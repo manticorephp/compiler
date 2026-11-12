@@ -1714,7 +1714,8 @@ trait EmitLlvmExpr
      * The same instance is equal. Anything that is not an rc'd class instance
      * — an enum case singleton (ENUM_TAG_MAGIC), a closure env — compares by
      * identity alone, and two distinct ones are UNCOMPARABLE (1), as php's
-     * enum and closure handlers answer. Two instances compare their COMPARE
+     * enum and closure handlers answer — except two FAKE closures of one
+     * function and receiver, which are equal. Two instances compare their COMPARE
      * VIEWS ({@see \Compile\MemoryAbi::DESCRIPTOR_CMP_VIEW_FN_OFFSET}) when
      * their compare GROUPS agree (the same class, or two `#[CompareKey]`
      * classes), else they are uncomparable. Everything is read through the
@@ -1746,7 +1747,56 @@ trait EmitLlvmExpr
         $out .= "  %mpb = getelementptr inbounds i8, ptr %pb, i64 -8\n  %mb = load i64, ptr %mpb\n";
         $out .= "  %oka = icmp eq i64 %ma, $rcMagic\n  %okb = icmp eq i64 %mb, $rcMagic\n";
         $out .= "  %okab = and i1 %oka, %okb\n";
-        $out .= "  br i1 %okab, label %descs, label %differ\n";
+        $out .= "  br i1 %okab, label %descs, label %clo\n";
+        // Two closure envs: php's FAKE closures (first-class callable /
+        // Closure::fromCallable) are equal when they forward to the same
+        // function — the identity hash their prefix carries
+        // ({@see EmitLlvmCalls::closureMetaPrefix}) — and capture the same
+        // receiver (`$this` or the bound object): the same shape word, then the
+        // same capture payloads (a raw object and its boxed cell agree). Any
+        // other pair of distinct closures differs.
+        // `-32` is read only when `-8` holds no 0x7E66 magic (the instanceof
+        // Closure probe, {@see emitClosureTest}).
+        $hiMagic = (string)(\Compile\MemoryAbi::CLOSURE_TAG_MAGIC >> 48);
+        $hOff = (string)\Compile\MemoryAbi::STRING_HASH_OFFSET;
+        $cMask = (string)\Compile\MemoryAbi::CLOSURE_MAGIC_MASK;
+        $cMagic = (string)\Compile\MemoryAbi::CLOSURE_TAG_MAGIC;
+        $out .= "clo:\n";
+        $out .= "  %ha = lshr i64 %ma, 48\n  %hb = lshr i64 %mb, 48\n";
+        $out .= "  %hma = icmp eq i64 %ha, $hiMagic\n  %hmb = icmp eq i64 %hb, $hiMagic\n  %hm = or i1 %hma, %hmb\n";
+        $out .= "  br i1 %hm, label %differ, label %cenv\n";
+        $out .= "cenv:\n";
+        $out .= "  %cpa = getelementptr inbounds i8, ptr %pa, i64 $hOff\n  %ca = load i64, ptr %cpa\n";
+        $out .= "  %cpb = getelementptr inbounds i8, ptr %pb, i64 $hOff\n  %cb = load i64, ptr %cpb\n";
+        $out .= "  %cam = and i64 %ca, $cMask\n  %isca = icmp eq i64 %cam, $cMagic\n";
+        $out .= "  %sameshape = icmp eq i64 %ca, %cb\n  %cok = and i1 %isca, %sameshape\n";
+        $out .= "  br i1 %cok, label %cfcc, label %differ\n";
+        $out .= "cfcc:\n";
+        $out .= "  %cfa = load i64, ptr %pa\n  %cfb = load i64, ptr %pb\n";
+        $out .= "  %tga = sub i64 %cfa, 24\n  %tgap = inttoptr i64 %tga to ptr\n  %tgva = load i64, ptr %tgap\n";
+        $out .= "  %tgb = sub i64 %cfb, 24\n  %tgbp = inttoptr i64 %tgb to ptr\n  %tgvb = load i64, ptr %tgbp\n";
+        $fccTag = (string)(self::CLOSURE_META_MAGIC | self::CLOSURE_META_FCC);
+        $fccMask = (string)(-65536 | self::CLOSURE_META_FCC);
+        $out .= "  %tma = and i64 %tgva, $fccMask\n  %tmb = and i64 %tgvb, $fccMask\n";
+        $out .= "  %fa1 = icmp eq i64 %tma, $fccTag\n  %fb1 = icmp eq i64 %tmb, $fccTag\n  %fab = and i1 %fa1, %fb1\n";
+        $out .= "  br i1 %fab, label %cid, label %differ\n";
+        $out .= "cid:\n";
+        $out .= "  %ida = sub i64 %cfa, 48\n  %idap = inttoptr i64 %ida to ptr\n  %idva = load i64, ptr %idap\n";
+        $out .= "  %idb = sub i64 %cfb, 48\n  %idbp = inttoptr i64 %idb to ptr\n  %idvb = load i64, ptr %idbp\n";
+        $out .= "  %sameid = icmp eq i64 %idva, %idvb\n";
+        $out .= "  %csh = lshr i64 %ca, " . (string)\Compile\MemoryAbi::CLOSURE_SHAPE_SHIFT . "\n";
+        $out .= "  %csl = and i64 %csh, 65535\n  %nslots = lshr i64 %csl, 1\n";
+        $out .= "  br i1 %sameid, label %cloop, label %differ\n";
+        $out .= "cloop:\n";
+        $out .= "  %ci = phi i64 [ 1, %cid ], [ %ci1, %cnext ]\n";
+        $out .= "  %clend = icmp uge i64 %ci, %nslots\n";
+        $out .= "  br i1 %clend, label %equal, label %cslot\n";
+        $out .= "cslot:\n";
+        $out .= "  %spa = getelementptr inbounds i64, ptr %pa, i64 %ci\n  %sva = load i64, ptr %spa\n";
+        $out .= "  %spb = getelementptr inbounds i64, ptr %pb, i64 %ci\n  %svb = load i64, ptr %spb\n";
+        $out .= "  %sma = and i64 %sva, 281474976710655\n  %smb = and i64 %svb, 281474976710655\n  %ssame = icmp eq i64 %sma, %smb\n";
+        $out .= "  br i1 %ssame, label %cnext, label %differ\n";
+        $out .= "cnext:\n  %ci1 = add i64 %ci, 1\n  br label %cloop\n";
         $out .= "descs:\n";
         $out .= "  %da = load ptr, ptr %pa\n  %db = load ptr, ptr %pb\n";
         $out .= "  %dan = icmp eq ptr %da, null\n  %dbn = icmp eq ptr %db, null\n  %dnn = or i1 %dan, %dbn\n";
@@ -6439,6 +6489,39 @@ trait EmitLlvmExpr
                 return \implode('', $chunks);
             }
             $chunks[] = $this->orderedFromCmpIr($v, $op);
+            return \implode('', $chunks);
+        }
+        // A `Closure` / `callable` slot loosely against another object-ish word:
+        // both as cells, so `__mir_obj_compare` sees two closure envs and applies
+        // php's fake-closure rule — the raw-carrier compare below was identity
+        // only, and a slot holding a callable string / array boxes as what it is.
+        $lClo = $lk === Type::KIND_CLOSURE;
+        $rClo = $rk === Type::KIND_CLOSURE;
+        $cloPeer = [Type::KIND_CLOSURE => true, Type::KIND_OBJ => true, Type::KIND_CELL => true];
+        if (($isEq || $isNe) && !$strictEq && ($lClo || $rClo)
+            && isset($cloPeer[$lk]) && isset($cloPeer[$rk])) {
+            $this->rt->needsTaggedEq = true;
+            if ($lk !== Type::KIND_CELL) {
+                $this->lastValue = $l; $this->lastValueType = $lt;
+                $chunks[] = $this->boxToCell($c->left->type);
+                $l = $this->lastValue; $lt = $this->lastValueType;
+            }
+            if ($rk !== Type::KIND_CELL) {
+                $this->lastValue = $r; $this->lastValueType = $rt;
+                $chunks[] = $this->boxToCell($c->right->type);
+                $r = $this->lastValue; $rt = $this->lastValueType;
+            }
+            if ($lt === 'ptr') { $tmp = $this->ssa->allocReg(); $chunks[] = '  ' . $tmp . ' = ptrtoint ptr ' . $l . " to i64\n"; $l = $tmp; }
+            if ($rt === 'ptr') { $tmp = $this->ssa->allocReg(); $chunks[] = '  ' . $tmp . ' = ptrtoint ptr ' . $r . " to i64\n"; $r = $tmp; }
+            $eqr = $this->ssa->allocReg();
+            $chunks[] = '  ' . $eqr . ' = call i64 @__manticore_tagged_loose_eq(i64 ' . $l . ', i64 ' . $r . ")\n";
+            $res = $eqr;
+            if ($isNe) {
+                $res = $this->ssa->allocReg();
+                $chunks[] = '  ' . $res . ' = xor i64 ' . $eqr . ", 1\n";
+            }
+            $this->lastValue = $res;
+            $this->lastValueType = 'i64';
             return \implode('', $chunks);
         }
         if (!$strictEq && $this->looseObjPair($c->left->type, $c->right->type, !$isEq && !$isNe)) {

@@ -151,6 +151,15 @@ final class FunctionDef
     public string $fccTargetClass = '';
 
     /**
+     * php's FAKE closure: the identity of what a first-class callable /
+     * `Closure::fromCallable` shim forwards to (`f:strlen`, `m:method`,
+     * `s:class::method`). Two shims with the same identity and the same
+     * captured receiver are `==` ({@see Passes\EmitLlvmCalls::closureMetaPrefix}).
+     * '' for a real closure.
+     */
+    public string $fccIdentity = '';
+
+    /**
      * Set by {@see Passes\OwnershipFlow}: the leaf statements a raise inside
      * may leave the frame from while locals the statement never names are
      * Own — a throw the emitter synthesises (a division by zero, a TypeError)
