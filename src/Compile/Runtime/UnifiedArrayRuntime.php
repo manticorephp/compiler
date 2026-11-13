@@ -5943,6 +5943,20 @@ final class UnifiedArrayRuntime
         $asis->ret($asis->call('__mir_deref_cell', Type::i64(), [$v]));
         $bd = $dec->call('__mir_box_by_repr', Type::i64(), [$v, $this->decodeHint($dec, $arr)]);
         $dec->ret($dec->call('__mir_deref_cell', Type::i64(), [$bd]));
+
+        // `__mir_elem_decode_slot(arr, v)`: the word a slot GAVE UP, as the
+        // cell the slot owned — a REF stays the REF, so the drop gives back the
+        // slot's count on the box, never the referenced value (a borrow).
+        $fn = $this->module->func('__mir_elem_decode_slot', Type::i64());
+        $fn->attrs = 'noinline';
+        $arr = $fn->param(Type::ptr(), 'arr');
+        $v = $fn->param(Type::i64(), 'v');
+        $e = $fn->block('entry');
+        $asis = $fn->block('asis');
+        $dec = $fn->block('dec');
+        $e->brIf($e->icmp('eq', $arr, Value::null()), $asis, $dec);
+        $asis->ret($v);
+        $dec->ret($dec->call('__mir_box_by_repr', Type::i64(), [$v, $this->decodeHint($dec, $arr)]));
     }
 
     /**
