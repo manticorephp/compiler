@@ -532,8 +532,9 @@ trait EmitLlvmLocals
             $out = '  ' . $addr . ' = load i64, ptr ' . $this->locals->slots[$ll->name] . "\n";
             $p = $this->ssa->allocReg();
             $out .= '  ' . $p . ' = inttoptr i64 ' . $addr . " to ptr\n";
-            if (isset($this->locals->refCellTargets[$ll->name]) && $this->isClosureValueType($ll->type)) {
-                // The box holds the env as an object cell (see the store): the closure ABI wants it raw.
+            if ($this->isClosureValueType($ll->type)) {
+                // A box holds the env as an object cell (see the store): the closure ABI
+                // wants it raw. The mask leaves a raw env (a slot that is no box) as it is.
                 $cw = $this->ssa->allocReg();
                 $out .= '  ' . $cw . ' = load i64, ptr ' . $p . "\n";
                 $out .= '  ' . $reg . ' = and i64 ' . $cw . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
@@ -1366,7 +1367,10 @@ trait EmitLlvmLocals
             // captured — leaked (Laravel's `$default` in Router::substituteImplicitBindings,
             // a by-ref-able local). Tag it as the object cell it is; a read unboxes it.
             $boxed = $val;
-            if (isset($this->locals->refCellTargets[$sl->name])
+            // A box this frame made for a by-ref capture of an untyped local
+            // (`$f = function () use (&$f) {}`) is a cell box too: its drop and the
+            // collector's walk read it as one.
+            if ((isset($this->locals->refCellTargets[$sl->name]) || $this->ownedBoxFlavor($sl->name) === 'cell')
                 && ($this->isClosureValueType($sl->type) || $this->isClosureValueType($sv->type))) {
                 $pl = $this->ssa->allocReg();
                 $boxed = $this->ssa->allocReg();

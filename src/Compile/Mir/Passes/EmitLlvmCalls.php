@@ -373,13 +373,18 @@ trait EmitLlvmCalls
         $out .= '  ' . $buf . ' = getelementptr inbounds i8, ptr ' . $base
               . ', i64 ' . (string)$hdr . "\n";
         $this->rt->needsClosureRc = true;
+        $flavors = $this->closureCaptureFlavors($cl);
+        $refcap = false;
+        foreach ($flavors as $fl) {
+            if (self::closureRefcapKind($fl) !== 0) { $refcap = true; }
+        }
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::STRING_HASH_OFFSET,
-            (string)(\Compile\MemoryAbi::CLOSURE_TAG_MAGIC | ($shape << \Compile\MemoryAbi::CLOSURE_SHAPE_SHIFT)));
+            (string)(\Compile\MemoryAbi::CLOSURE_TAG_MAGIC | ($shape << \Compile\MemoryAbi::CLOSURE_SHAPE_SHIFT)
+                | ($refcap ? \Compile\MemoryAbi::CLOSURE_REFCAP_BIT : 0)));
         // The per-closure retain/drop pair; both null when the closure owns
         // nothing through its env, which keeps release a plain free.
         $dropV = '0';
         $retV = '0';
-        $flavors = $this->closureCaptureFlavors($cl);
         if ($this->closureOwnsCaptures($flavors)) {
             $this->closureDrops[$fnName] = $flavors;
             $dropReg = $this->ssa->allocReg();
@@ -455,6 +460,8 @@ trait EmitLlvmCalls
             $this->closureCapKinds[$fnName][$i] = ($cl->captureByRef[$i] ?? false) ? \Compile\MemoryAbi::RMETA_CAP_UNSUPPORTED : $this->capKindOf($c->type);
             $i = $i + 1;
         }
+        // Every capture is in place: the collector may walk the env from here.
+        if ($refcap) { $out .= '  call void @__mir_closure_birth(ptr ' . $buf . ")\n"; }
         $this->lastValue = $buf;
         $this->lastValueType = 'ptr';
         return $out;
@@ -555,6 +562,20 @@ trait EmitLlvmCalls
         return $flavors;
     }
 
+    /**
+     * The closure-cycle pass's node kind for a by-ref capture of flavor
+     * `$flavor`: a box whose value it can follow — 2 a closure, 3 an array,
+     * 4 a cell — or 0 (a box holding nothing that can close a cycle, or one
+     * whose value's flavor this frame does not know).
+     */
+    private static function closureRefcapKind(string $flavor): int
+    {
+        if ($flavor === 'ref:closure') { return 2; }
+        if (\preg_match('/^ref:(arr|vec|assoc)/', $flavor) === 1 && !\str_ends_with($flavor, 'buf')) { return 3; }
+        if ($flavor === 'ref:cell') { return 4; }
+        return 0;
+    }
+
     /** @param string[] $flavors  Does this env own anything? */
     private function closureOwnsCaptures(array $flavors): bool
     {
@@ -602,6 +623,10 @@ trait EmitLlvmCalls
                 $out .= "declare extern_weak void @__manticore_cc_child_apply(ptr, i64)\n";
                 $out .= "declare extern_weak void @__cc_closure_walk(i64, i64)\n";
                 $out .= "declare extern_weak void @__cc_closure_free(i64)\n";
+                foreach (['__cc_cg_box(i64, i64, i64)', '__cc_cg_ptr(i64, i64)', '__cc_cg_cell(i64, i64)'] as $cg) {
+                    $this->weakSyms[\substr($cg, 0, (int)\strpos($cg, '('))] = true;
+                    $out .= 'declare extern_weak void @' . $cg . "\n";
+                }
             }
         }
         foreach ($this->closureDrops as $fnName => $flavors) {
@@ -621,12 +646,33 @@ trait EmitLlvmCalls
         // the cycle collector's walk actions over the captured objects (the env
         // is a transparent edge of the object holding its sole reference); -1
         // is the collector freeing that holder, which already reclaimed the
-        // captured objects through the walk and so skips them.
+        // captured objects through the walk and so skips them; 5 / 6 are the
+        // closure-cycle pass's count / mark walks over boxes, envs and arrays.
         $out = 'define internal void @manticore_' . $this->mangle($fnName . $suffix)
              . ($retain ? "(ptr %env) {\nentry:\n" : "(ptr %env, i64 %a) {\nentry:\n");
         if (!$retain) {
             $out .= "  %ccwalk = icmp ult i64 %a, 4\n";
-            $out .= "  br i1 %ccwalk, label %walk, label %rel\n";
+            $out .= "  br i1 %ccwalk, label %walk, label %cgchk\n";
+            // Modes 5 / 6: the closure-cycle pass counting / marking the edges
+            // out of this env ({@see EmitLlvmRuntime::ccClosureCycleIr}).
+            $out .= "cgchk:\n";
+            $out .= "  %cgw = icmp sgt i64 %a, 4\n";
+            $out .= "  br i1 %cgw, label %cg, label %rel\n";
+            $out .= "cg:\n";
+            $j = 0;
+            foreach ($flavors as $flavor) {
+                $j = $j + 1;
+                $bk = self::closureRefcapKind($flavor);
+                $cgfn = $bk !== 0 ? '__cc_cg_box' : ($flavor === 'cell' ? '__cc_cg_cell'
+                    : ($flavor === 'closure' || $flavor === 'arr' ? '__cc_cg_ptr' : ''));
+                if ($cgfn === '') { continue; }
+                $wg = $this->ssa->allocReg();
+                $out .= '  ' . $wg . ' = getelementptr inbounds i64, ptr %env, i64 ' . (string)$j . "\n";
+                $wv = $this->ssa->allocReg();
+                $out .= '  ' . $wv . ' = load i64, ptr ' . $wg . "\n";
+                $out .= '  call void @' . $cgfn . '(i64 ' . $wv . ($bk !== 0 ? ', i64 ' . (string)$bk : '') . ", i64 %a)\n";
+            }
+            $out .= "  ret void\n";
             $out .= "walk:\n";
             $j = 0;
             foreach ($flavors as $flavor) {

@@ -9345,7 +9345,11 @@ trait EmitLlvmObjects
         $out .= $this->closureMagicTestIr($srcMagic);
         $isOurs = $this->closureIsOursReg;
         $magicV = $this->ssa->allocReg();
-        $out .= '  ' . $magicV . ' = select i1 ' . $isOurs . ', i64 ' . $srcMagic . ", i64 0\n";
+        // The copy is not in the closure root buffer yet: its slot bits go, and
+        // `__mir_closure_birth` below buffers it when it captures a box.
+        $srcOwn = $this->ssa->allocReg();
+        $out .= '  ' . $srcOwn . ' = and i64 ' . $srcMagic . ', ' . (string)~\Compile\MemoryAbi::CLOSURE_SLOT_MASK . "\n";
+        $out .= '  ' . $magicV . ' = select i1 ' . $isOurs . ', i64 ' . $srcOwn . ", i64 0\n";
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::STRING_HASH_OFFSET, $magicV);
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::CLOSURE_RETAIN_OFFSET, $srcRet);
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::CLOSURE_DROP_OFFSET, $srcDrop);
@@ -9380,6 +9384,7 @@ trait EmitLlvmObjects
         $rf = $this->ssa->allocReg();
         $out .= '  ' . $rf . ' = inttoptr i64 ' . $srcRet . " to ptr\n";
         $out .= '  call void ' . $rf . '(ptr ' . $buf . ")\n";
+        $out .= '  call void @__mir_closure_birth(ptr ' . $buf . ")\n";
         $out .= '  br label %' . $endL . "\n";
         $out .= $endL . ":\n";
         $this->lastValue = $buf;
@@ -9425,7 +9430,11 @@ trait EmitLlvmObjects
         $srcDrop = $this->closureHdrLoad($src, \Compile\MemoryAbi::CLOSURE_DROP_OFFSET);
         $out .= $this->closureHdrLoadOut;
         $magicV = $this->ssa->allocReg();
-        $out .= '  ' . $magicV . ' = select i1 ' . $isOurs . ', i64 ' . $srcMagic . ", i64 0\n";
+        // The copy is not in the closure root buffer yet: its slot bits go, and
+        // `__mir_closure_birth` below buffers it when it captures a box.
+        $srcOwn = $this->ssa->allocReg();
+        $out .= '  ' . $srcOwn . ' = and i64 ' . $srcMagic . ', ' . (string)~\Compile\MemoryAbi::CLOSURE_SLOT_MASK . "\n";
+        $out .= '  ' . $magicV . ' = select i1 ' . $isOurs . ', i64 ' . $srcOwn . ", i64 0\n";
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::STRING_HASH_OFFSET, $magicV);
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::CLOSURE_RETAIN_OFFSET, $srcRet);
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::CLOSURE_DROP_OFFSET, $srcDrop);
@@ -9453,6 +9462,7 @@ trait EmitLlvmObjects
         $rf = $this->ssa->allocReg();
         $out .= '  ' . $rf . ' = inttoptr i64 ' . $srcRet . " to ptr\n";
         $out .= '  call void ' . $rf . '(ptr ' . $buf . ")\n";
+        $out .= '  call void @__mir_closure_birth(ptr ' . $buf . ")\n";
         $out .= '  br label %' . $endL . "\n";
         $out .= $endL . ":\n";
         $this->lastValue = $buf;

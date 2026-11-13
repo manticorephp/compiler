@@ -80,8 +80,13 @@ final class MemoryAbi
      * slot `@__mc_exc` and every call that may throw tests it (no unwinding,
      * no `EXC_*` exception object). A v25 object raises through the unwinder,
      * which a v26 caller never consults.
+     *
+     * v27: a closure env's magic word carries the cycle collector's bits
+     * ({@see CLOSURE_REFCAP_BIT}, {@see CLOSURE_SLOT_MASK}) and its DROP fn takes
+     * modes 5 / 6. A v26 object compares the magic without those bits masked and
+     * reads a mode 5 as a release.
      */
-    public const VERSION = 26;
+    public const VERSION = 27;
 
     // ─── rc self-routing tag (obj/vec only) ───────────────────────
 
@@ -222,8 +227,25 @@ final class MemoryAbi
      */
     public const CLOSURE_SHAPE_SHIFT = 8;
 
-    /** `~0xFFFF00`: the magic word with its shape bits cleared. */
-    public const CLOSURE_MAGIC_MASK = -16776961;
+    /** `~0xFFFFFFFFFF00`: the magic word with its shape and collector bits cleared. */
+    public const CLOSURE_MAGIC_MASK = -281474976710401;
+
+    /**
+     * Bit 24 of a closure env's magic word: the env captures a reference box
+     * whose value the cycle collector can follow (`use (&$f)`). Only such an
+     * env can close a cycle through a reference (`$f -> box -> env -> box`), so
+     * only it joins the collector's closure root buffer, at birth.
+     */
+    public const CLOSURE_REFCAP_BIT = 0x1000000;
+
+    /**
+     * Bits 25..47 of the magic word: the env's slot in the closure root buffer
+     * plus one (0 = not buffered), so its free leaves the buffer in O(1).
+     */
+    public const CLOSURE_SLOT_SHIFT = 25;
+    public const CLOSURE_SLOT_MASK = 0xFFFFFE000000;
+    /** The largest slot + 1 the field holds; an env past it is not buffered. */
+    public const CLOSURE_SLOT_MAX = 0x7FFFFF;
 
     /**
      * Sentinel at a REFERENCE BOX's `data-8`. A PHP reference is two or more
