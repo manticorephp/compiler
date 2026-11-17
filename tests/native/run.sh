@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Native backend cases: compile each with bin/manticore --backend=native, diff vs expected/ (php's output).
-#   bash tests/native/run.sh [--asm] [-k substr]
+#   [MC=compiler] bash tests/native/run.sh [--asm] [-k substr]
 #   default: our encoder + Mach-O writer;  --asm: text assembly assembled by cc (cross-checks the encoder)
 # stdout is compared alone against expected/<name>.out. Optional sidecars: expected/<name>.rc (exit code, default 0)
 # and expected/<name>.err (the binary's stderr, verbatim — the uncaught-exception line is the LLVM binary's, not php's).
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
+mc=${MC:-$root/bin/manticore}
 asm=; filter=
 while [ $# -gt 0 ]; do
   case $1 in --asm) asm=--emit-asm ;; -k) filter=$2; shift ;; esac; shift
@@ -15,7 +16,7 @@ pass=0; fail=0
 for src in "$root"/tests/native/cases/*.php; do
   name=$(basename "$src" .php)
   [ -n "$filter" ] && [[ $name != *$filter* ]] && continue
-  if ! "$root/bin/manticore" compile --backend=native $asm --quiet "$src" -o "$tmp/$name" 2> "$tmp/$name.cerr"; then
+  if ! "$mc" compile --backend=native $asm --quiet "$src" -o "$tmp/$name" 2> "$tmp/$name.cerr"; then
     echo "FAIL $name (compile): $(tail -3 "$tmp/$name.cerr")"; fail=$((fail+1)); continue
   fi
   "$tmp/$name" > "$tmp/$name.out" 2> "$tmp/$name.err"; rc=$?

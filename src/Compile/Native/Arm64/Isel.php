@@ -450,8 +450,10 @@ final class Isel
             } else {
                 $big = self::l($this->label++);
                 $done = self::l($this->label++);
-                $this->i('cmp', [$b, 31]);
-                $this->i('bcond', [], self::COND['lt'], $this->trapLabel());
+                if ($op->imm !== 2) {
+                    $this->i('cmp', [$b, 31]);
+                    $this->i('bcond', [], self::COND['lt'], $this->trapLabel());
+                }
                 $this->i('cmpi', [$b], 63);
                 $this->i('bcond', [], self::COND['hi'], $big);
                 $this->i($alu, [$d, $a, $b]);

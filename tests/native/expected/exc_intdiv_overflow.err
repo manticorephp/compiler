@@ -1,0 +1,1 @@
+PHP Fatal error:  Uncaught ArithmeticError: Division of PHP_INT_MIN by -1 is not an integer

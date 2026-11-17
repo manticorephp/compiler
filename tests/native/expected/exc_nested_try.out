@@ -1,0 +1,5 @@
+outer got inner
+inner got first
+outer got second
+deep b a
+rethrown a
