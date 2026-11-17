@@ -1,0 +1,25 @@
+open scoped
+in scope
+close scoped
+open a.child
+open a
+open b
+open b2
+close b
+open c
+close c
+open d
+close d
+open static
+open tmp
+tmp live=5
+open tmp2
+close tmp
+phoenix dies 1
+saved yes
+end live=5
+close tmp2
+close b2
+close a (child a.child)
+close a.child
+close static

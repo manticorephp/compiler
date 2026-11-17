@@ -40,9 +40,16 @@ trait LowerObjects
     /** @var array<string, bool> */
     private array $globalExtern = [];
 
+    private bool $hasDtors = false;
+
     private function initObjects(\Compile\Mir\Module $m): void
     {
         $this->ct = new ClassTable($m);
+        foreach ($this->ct->classes as $cd) {
+            if (!$cd->isPreludeClass && $this->ct->resolve($cd->name, '__destruct') !== '') {
+                $this->hasDtors = true;
+            }
+        }
         foreach ($m->globalNames as $i => $g) {
             $this->globalDefault[$g] = $m->globalDefaults[$i];
             if ($m->globalIsExtern[$i] ?? false) {
@@ -138,6 +145,7 @@ trait LowerObjects
             if (!$n->bare) {
                 $out[] = $ct->methodFn($n->class, '__construct');
             }
+            $out[] = $ct->methodFn($n->class, '__destruct');
         } elseif ($n instanceof MethodCall_) {
             if ($n->direct !== '') {
                 $out[] = $n->direct;
@@ -480,6 +488,9 @@ trait LowerObjects
         }
         $this->usedClasses[$c] = true;
         $p = $this->call(ObjectRuntime::NEW, [$this->kInt($cd->instanceSize()), $this->adrSym($this->ct->descSym($c))], 'i');
+        if ($this->ct->resolve($c, '__destruct') !== '') {
+            $this->call(ObjectRuntime::DTOR_REG, [$p], '');
+        }
         if (isset($this->callees[$c . '____mc_defaults'])) {
             $this->call(self::symbol($c . '____mc_defaults'), [$p], '');
         }
@@ -800,9 +811,54 @@ trait LowerObjects
         return $d;
     }
 
+    /** php's shutdown destructors for objects still alive when `__main` returns. */
+    private function mainExit(): void
+    {
+        if ($this->fn === '__main' && $this->hasDtors) {
+            $this->call(ObjectRuntime::DTOR_SWEEP, [], '');
+        }
+    }
+
+    /**
+     * The destructor half of a drop fn (`EmitLlvmRuntime` 2579-2640): once per object
+     * (`DTOR_CALLED_MASK`), unregistered, run with the count held +1; resurrected (rc still
+     * > 0 after it) → return, and the release does not free. In the shutdown sweep's
+     * destructor-only mode nothing past the destructor runs.
+     */
+    private function dropDtor(LirBuilder $b, int $p, string $dtor): void
+    {
+        $w = $b->ld($p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
+        $called = $b->op('and', $w, $b->k(MemoryAbi::DTOR_CALLED_MASK));
+        $run = $b->block();
+        $skip = $b->block();
+        $out = $b->block();
+        $members = $b->block();
+        $b->cbr('ne', $called, 0, true, $skip, $run);
+        $b->at($run);
+        $b->call(ObjectRuntime::DTOR_UNREG, [$p], false);
+        $b->st($b->addi($b->op('orr', $w, $b->k(MemoryAbi::DTOR_CALLED_MASK)), 1), $p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
+        $b->call(self::symbol($dtor), [$p], false);
+        $w2 = $b->addi($b->ld($p, MemoryAbi::OBJECT_RC_WORD_OFFSET), -1);
+        $b->st($w2, $p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
+        $s = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $s, [$w2], MemoryAbi::RC_SIGN_SHIFT));
+        $rc = $b->f->newVreg();
+        $b->emit(new LirOp('asri', $rc, [$s], MemoryAbi::RC_SIGN_SHIFT));
+        $alive = $b->block();
+        $b->cbr('gt', $rc, 0, true, $out, $alive);
+        $b->at($alive);
+        $b->br($skip);
+        $b->at($skip);
+        $b->cbr('ne', $b->ld($b->adr(ObjectRuntime::DTOR_ONLY), 0), 0, true, $out, $members);
+        $b->at($out);
+        $b->ret();
+        $b->at($members);
+    }
+
     /**
      * Descriptors of every instantiated class (`MemoryAbi` record: class id, drop fn, rest 0)
-     * and the drop fns: each releases the class's rc-managed slots in declaration order.
+     * and the drop fns: the destructor first, then the class's rc-managed slots in
+     * declaration order (php's order).
      * @return LirFunc[]
      */
     public function classFunctions(): array
@@ -813,6 +869,12 @@ trait LowerObjects
             $cd = $this->ct->classes[$c];
             $b = null;
             $p = -1;
+            $dtor = $this->ct->methodFn($c, '__destruct');
+            if ($dtor !== '') {
+                $b = new LirBuilder($this->ct->dropSym($c));
+                $p = $b->param();
+                $this->dropDtor($b, $p, $dtor);
+            }
             foreach ($cd->propertyNames as $prop) {
                 $fl = $this->dropFlavorOf($c, $prop);
                 if ($fl === '') {

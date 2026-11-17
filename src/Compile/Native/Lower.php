@@ -237,7 +237,8 @@ final class Lower
         $this->iterOwned = [];
         $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
         $rk = self::kind($fd->returnType);
-        $ctor = (\str_ends_with($fd->name, '____construct') || \str_contains($fd->name, '____construct__lsb'))
+        $ctor = (\str_ends_with($fd->name, '____construct') || \str_contains($fd->name, '____construct__lsb')
+                || \str_ends_with($fd->name, '____destruct'))
             && $fd->returnType->kind === Type::KIND_UNKNOWN;
         if (($rk === '' && $fd->returnType->kind !== Type::KIND_VOID && !$ctor) || $rk === 'c') {
             $this->reject('return type', $fd->returnType->toString());
@@ -272,6 +273,7 @@ final class Lower
         }
         $this->stmt($fd->body);
         if (!$this->cur->terminated()) {
+            $this->mainExit();
             $this->emit(new LirOp('ret'));
         }
         $this->prune();
@@ -281,7 +283,9 @@ final class Lower
     /** Local classes from every store, and the ownership registrations. */
     private function scan(Node $n): void
     {
-        if ($n instanceof StoreLocal) {
+        if ($n instanceof StoreLocal && $n->type->kind === Type::KIND_NULL) {
+            // `$o = null` on an object local: the local's class comes from its other stores.
+        } elseif ($n instanceof StoreLocal) {
             $k = self::kind($n->type);
             if ($k === '' || (isset($this->localKind[$n->name]) && $this->localKind[$n->name] !== $k)) {
                 $this->reject('local $' . $n->name, $n->type->toString());
@@ -644,6 +648,7 @@ final class Lower
                 $this->ownDrops($n, '');
                 $this->leaveArena();
             }
+            $this->mainExit();
             $this->emit(new LirOp('ret'));
             return;
         }
@@ -651,6 +656,7 @@ final class Lower
         if ($main) {
             $this->expr($v);
             $this->releaseIterOwned();
+            $this->mainExit();
             $this->emit(new LirOp('ret'));
             return;
         }
@@ -1250,6 +1256,12 @@ final class Lower
     private function store(StoreLocal $n): int
     {
         $k = self::kind($n->type);
+        if ($n->type->kind === Type::KIND_NULL) {
+            $k = $this->localKind[$n->name] ?? '';
+            if ($k !== 'o') {
+                $this->rejectNode($n);
+            }
+        }
         if ($k === 'a') {
             return $this->storeArray($n);
         }
