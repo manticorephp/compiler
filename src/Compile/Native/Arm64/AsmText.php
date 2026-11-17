@@ -2,7 +2,9 @@
 
 namespace Compile\Native\Arm64;
 
-/** `Inst[]` + data → Apple-syntax arm64 assembly (debug, and the `cc -c` cross-check). */
+use Compile\Native\Target;
+
+/** `Inst[]` + data → arm64 assembly, Apple syntax or GNU as ({@see Target}) (debug, and the `cc -c` cross-check). */
 final class AsmText
 {
     private const CONDS = ['eq', 'ne', 'hs', 'lo', 'mi', 'pl', 'vs', 'vc', 'hi', 'ls', 'ge', 'lt', 'gt', 'le'];
@@ -32,6 +34,9 @@ final class AsmText
         }
         foreach ($rwData as $name => $_) {
             $p->data[$name] = '';
+        }
+        if (Target::$linux) {
+            return $p->renderElf($functions, $data, $bss, $ptrData, $rwData, $relocs);
         }
         $out = "\t.section __TEXT,__text,regular,pure_instructions\n";
         $k = 0;
@@ -67,6 +72,57 @@ final class AsmText
             $out .= "\t.zerofill __DATA,__bss,l_" . $name . ',' . (string)$size . ",4\n";
         }
         return $out . ".subsections_via_symbols\n";
+    }
+
+    /**
+     * GNU as text for ELF: same sections the {@see \Compile\Native\Elf\ObjectWriter} writes.
+     * @param array<string, Inst[]> $functions
+     * @param array<string, string> $data
+     * @param array<string, int> $bss
+     * @param array<string, string> $ptrData
+     * @param array<string, string> $rwData
+     * @param array<string, array<int, string>> $relocs
+     */
+    private function renderElf(array $functions, array $data, array $bss, array $ptrData, array $rwData, array $relocs): string
+    {
+        $out = "\t.text\n";
+        $k = 0;
+        foreach ($functions as $name => $insts) {
+            $this->fnTag = '.L' . $k++ . '_';
+            $out .= "\t.globl " . $name . "\n\t.type " . $name . ",%function\n\t.p2align 2\n" . $name . ":\n";
+            foreach ($insts as $in) {
+                $out .= $this->inst($in) . "\n";
+            }
+            $out .= "\t.size " . $name . ", .-" . $name . "\n";
+        }
+        if ($data !== []) {
+            $out .= "\t.section .rodata\n";
+        }
+        foreach ($data as $name => $bytes) {
+            $out .= "\t.p2align 3\nl_" . $name . ":\n";
+            /** @var string[] $b */
+            $b = [];
+            $len = \strlen($bytes);
+            for ($i = 0; $i < $len; $i++) {
+                $b[] = (string)\ord($bytes[$i]);
+            }
+            foreach (\array_chunk($b, 16) as $row) {
+                $out .= "\t.byte " . \implode(',', $row) . "\n";
+            }
+        }
+        if ($ptrData !== []) {
+            $out .= "\t.section .data.rel.ro,\"aw\"\n" . $this->words($ptrData, $relocs);
+        }
+        if ($rwData !== []) {
+            $out .= "\t.data\n" . $this->words($rwData, $relocs);
+        }
+        if ($bss !== []) {
+            $out .= "\t.bss\n";
+        }
+        foreach ($bss as $name => $size) {
+            $out .= "\t.p2align 4\nl_" . $name . ":\n\t.zero " . (string)$size . "\n";
+        }
+        return $out . "\t.section .note.GNU-stack,\"\",@progbits\n";
     }
 
     /**
@@ -116,7 +172,7 @@ final class AsmText
 
     private function sym(string $s): string
     {
-        return isset($this->data[$s]) ? 'l_' . $s : '_' . $s;
+        return isset($this->data[$s]) ? 'l_' . $s : Target::sym($s);
     }
 
     private function inst(Inst $in): string
@@ -201,9 +257,9 @@ final class AsmText
             case 'ldp':
                 return "\t" . $op . ' ' . $x(0) . ', ' . $x(1) . ', [' . self::xs($r[2]) . ', #' . $in->imm . ']';
             case 'adrp':
-                return "\tadrp " . $x(0) . ', ' . $this->sym($in->sym) . '@PAGE';
+                return "\tadrp " . $x(0) . ', ' . $this->sym($in->sym) . (Target::$linux ? '' : '@PAGE');
             case 'addpo':
-                return "\tadd " . $x(0) . ', ' . $x(1) . ', ' . $this->sym($in->sym) . '@PAGEOFF';
+                return "\tadd " . $x(0) . ', ' . $x(1) . ', ' . (Target::$linux ? ':lo12:' . $this->sym($in->sym) : $this->sym($in->sym) . '@PAGEOFF');
             case 'fadd':
             case 'fsub':
             case 'fmul':
