@@ -235,8 +235,7 @@ trait LowerRefs
     private function refIncDec(IncDec $n, bool $value): int
     {
         $old = $this->refLoad($n->name);
-        $d = $this->f->newVreg();
-        $this->emit(new LirOp($n->op === '+' ? 'addi' : 'subi', $d, [$old], 1, true));
+        $d = $this->checkedInt($n->op === '+' ? 'add' : 'sub', $old, $this->kInt(1));
         $this->refPut($n->name, $d);
         return $value && !$n->prefix ? $old : $d;
     }

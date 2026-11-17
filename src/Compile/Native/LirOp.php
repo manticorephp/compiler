@@ -20,6 +20,8 @@ namespace Compile\Native;
  *           hasImm: args from index imm on are variadic, on the stack)
  *      calli(srcs[0] = function pointer, rest = args; sym = its possible targets, comma-separated, or empty; otherwise exactly `call`)
  * terminators: br(t1) cbr(cond, t1 taken, t2 not taken) ret(srcs 0|1) trap
+ *      ovf(sym add|sub|mul; srcs [a, b]; dst = a op b wrapped; t1 taken when the signed result overflows, else t2:
+ *      `adds` / `subs` + b.vs, mul by `smulh` against the sign of the low word)
  *      chkexc(t1 landing if the pending-exception register is nonzero, else t2)
  * exception state (the pending Throwable lives in x28, docs/design/native/exceptions.md): setexc(srcs [v]: xexc = v)
  *      takeexc(dst = xexc; xexc = 0). Both side-effecting, never folded, moved or removed.
@@ -46,7 +48,7 @@ final class LirOp
     public function isTerminator(): bool
     {
         return $this->op === 'br' || $this->op === 'cbr' || $this->op === 'ret' || $this->op === 'trap'
-            || $this->op === 'chkexc';
+            || $this->op === 'chkexc' || $this->op === 'ovf';
     }
 
     public function isCall(): bool
