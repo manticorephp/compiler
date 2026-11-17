@@ -410,3 +410,11 @@ heavy gates.
 5. Scoped-foreach condition 3 uses a borrow allow-list of builtins; should that list live in
    `NothrowSummary`-style shared metadata (a builtin "borrows its array arg" bit) instead of
    `RefPlan`?
+
+## Lead decisions on the open questions (2026-11-17)
+
+1. **`REF_RC_STATIC`:** use the immortal convention strings already use (`STRING_RC_IMMORTAL = -1`): a negative immortal count, never 0. rc 0 stays reserved for "being freed", so a stray static box can never pass for a freed one.
+2. **Step 0d (element refs through cell elements):** land it in the shared front end inside this epic. It fixes the LLVM path too, and that fix closes #720 (repro `tests/aot/repro/wrong/foreach_byref_elements_not_references.php`; move it to `cases/` with `Fixes #720`). The LLVM IR changes only for the shapes #720 covers; everything else must stay byte-identical.
+3. **Null in by-ref out-params for int/float:** MIR types such locals as cells (`CELL_NULL`, per cells.md). Native refuses these shapes until cells C1 lands.
+4. **Lazy box allocation:** measure before step 5, as proposed.
+5. **"Borrows its array argument" builtin list:** put it in shared metadata (next to the existing effect / escape summaries), one owner for both backends. Never a list private to `RefPlan`.

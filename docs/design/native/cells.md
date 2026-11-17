@@ -435,3 +435,13 @@ name the node. C1 is independent of objects, exceptions and O1.
 7. references.md open question 3 (a typed out-param local initialised to null): from the cells
    side the natural answer is that MIR types such a local `cell` (or `numericCell` for `?int`),
    which C1 represents with `CELL_NULL`; native then needs no typed-null convention.
+
+## Lead decisions on the open questions (2026-11-17)
+
+1. **Class and message for warn→throw cases:** pending the user's decision (see the epic notes). Until then those sites `trap`.
+2. **Native empty array = NULL payload:** accepted as a native-only encoding, because native binaries never mix with LLVM-built objects. Record it next to the array layout in `MemoryAbi`'s docs so the one-owner rule still holds.
+3. **Implicit boxing:** add an explicit `Box_` MIR node that OwnershipFlow plans, the root-cause fix, rather than patching emitters with `boxedTempOwned`. The LLVM path consumes it too, with byte-identical IR.
+4. **TypeError and typed-boundary messages:** both backends match php. php is the oracle for values and messages. LLVM-path mismatches get repro + issue.
+5. **numericCell atom set:** yes. Give numericCell an atom set so `?int` / `?float` / `?bool` are explicit and native can skip the null/bool paths where they are impossible.
+6. **Findings 1–3:** repro + issue (in progress).
+7. **references.md open question 3:** agreed, such locals are cells.
