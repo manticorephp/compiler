@@ -18,7 +18,9 @@ final class Runtime
     public const RETAIN = '__nrt_str_retain';
     public const RELEASE = '__nrt_str_release';
     public const CONCAT = '__nrt_concat';
-    public const APPEND = '__nrt_append';
+    public const RESERVE = '__nrt_reserve';
+    public const INT_LEN = '__nrt_int_len';
+    public const PUT_INT = '__nrt_put_int';
     public const ITOA = '__nrt_itoa';
     public const FTOA = '__nrt_ftoa';
     public const OUT = '__nrt_out';
@@ -125,8 +127,12 @@ final class Runtime
             $this->rc($b, $name === self::RETAIN);
         } elseif ($name === self::CONCAT || $name === self::CONCAT_A) {
             $this->concat($b, $name === self::CONCAT ? self::ALLOC : self::ALLOC_A);
-        } elseif ($name === self::APPEND) {
-            $this->append($b);
+        } elseif ($name === self::RESERVE) {
+            $this->reserve($b);
+        } elseif ($name === self::INT_LEN) {
+            $this->intLen($b);
+        } elseif ($name === self::PUT_INT) {
+            $this->putInt($b);
         } elseif ($name === self::ITOA || $name === self::ITOA_A) {
             $this->itoa($b, $name === self::ITOA ? self::ALLOC : self::ALLOC_A);
         } elseif ($name === self::FTOA || $name === self::FTOA_A) {
@@ -167,11 +173,15 @@ final class Runtime
             $s = $b->param();
             $b->call(self::OUT, [$s, $b->ld($s, MemoryAbi::STRING_LEN_OFFSET)], false);
             $b->ret();
-        } elseif ($name === self::OUT_INT || $name === self::OUT_FLOAT) {
-            $v = $name === self::OUT_INT ? $b->param() : $b->fparam();
-            $s = $b->call($name === self::OUT_INT ? self::ITOA : self::FTOA, [$v]);
+        } elseif ($name === self::OUT_INT) {
+            $s = $b->call(self::ITOA, [$b->param()]);
             $b->call(self::OUT_STR, [$s], false);
             $b->call(self::RELEASE, [$s], false);
+            $b->ret();
+        } elseif ($name === self::OUT_FLOAT) {
+            $sc = $b->adr(FloatRuntime::SCRATCH);
+            $n = $b->call(FloatRuntime::FTOA_BUF, [$b->fparam(), $sc]);
+            $b->call(self::OUT, [$sc, $n], false);
             $b->ret();
         } elseif ($name === self::FLUSH) {
             $this->buffers();
@@ -193,6 +203,8 @@ final class Runtime
             $r = $b->ld($buf, 32);
             $b->call('free', [$buf], false);
             $b->ret($r);
+        } elseif (FloatRuntime::owns($name)) {
+            (new FloatRuntime($this))->gen($b, $name);
         } else {
             if ($this->arrays === null) {
                 $this->arrays = new ArrayRuntime($this);
@@ -373,30 +385,27 @@ final class Runtime
     }
 
     /**
-     * `append(s, t)` CONSUMES `s` (the `$s = $s . $t` shape): in place while `s`
-     * is uniquely owned, growing its buffer ×2; else a fresh concat and a release.
+     * `reserve(s, extra)` CONSUMES `s` (the `$s .= …` shape) and returns a buffer with room
+     * for `extra` more bytes (and the NUL) after its `len`: `s` itself while it is uniquely
+     * owned (growing in place ×2), else a fresh copy with `s` released. The caller writes
+     * the bytes and the new `len`, NUL and hash.
      */
-    private function append(LirBuilder $b): void
+    private function reserve(LirBuilder $b): void
     {
         $s = $b->param();
-        $t = $b->param();
-        $own = $b->block();
+        $extra = $b->param();
         $fast = $b->block();
         $grow = $b->block();
         $big = $b->block();
         $realloc = $b->block();
-        $put = $b->block();
+        $done = $b->block();
         $slow = $b->block();
-        $b->cbr('eq', $s, $t, false, $slow, $own);
-        $b->at($own);
         $b->cbr('eq', $b->ld($s, MemoryAbi::STRING_RC_OFFSET), 1, true, $fast, $slow);
         $b->at($fast);
         $ls = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
-        $lt = $b->ld($t, MemoryAbi::STRING_LEN_OFFSET);
-        $n = $b->op('add', $ls, $lt);
-        $need = $b->addi($n, 1);
+        $need = $b->addi($b->op('add', $ls, $extra), 1);
         $cap = $b->ld($s, MemoryAbi::STRING_CAP_OFFSET);
-        $b->cbr('gt', $need, $cap, false, $grow, $put);
+        $b->cbr('gt', $need, $cap, false, $grow, $done);
         $b->at($grow);
         $nc = $b->op('add', $cap, $cap);
         $b->cbr('gt', $nc, $need, false, $realloc, $big);
@@ -406,163 +415,101 @@ final class Runtime
         $base = $b->call('realloc', [$b->addi($s, -self::HDR), $b->addi($nc, self::HDR)]);
         $b->addi($base, self::HDR, $s);
         $b->st($nc, $s, MemoryAbi::STRING_CAP_OFFSET);
-        $b->at($put);
-        $b->call('memcpy', [$b->op('add', $s, $ls), $t, $lt], false);
-        $b->st($n, $s, MemoryAbi::STRING_LEN_OFFSET);
-        $b->stb($b->k(0), $b->op('add', $s, $n));
-        $b->st($b->k(0), $s, MemoryAbi::STRING_HASH_OFFSET);
+        $b->at($done);
         $b->ret($s);
         $b->at($slow);
-        $d = $b->call(self::CONCAT, [$s, $t]);
+        $l = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
+        $d = $b->call(self::ALLOC, [$b->op('add', $l, $extra)]);
+        $b->st($l, $d, MemoryAbi::STRING_LEN_OFFSET);
+        $b->call('memcpy', [$d, $s, $l], false);
         $b->call(self::RELEASE, [$s], false);
         $b->ret($d);
     }
 
-    /** Decimal int → fresh string. Digits come off the NEGATED value, so PHP_INT_MIN needs no case. */
-    private function itoa(LirBuilder $b, string $alloc): void
+    /** Decimal digit count of an int, plus one for the sign. Digits come off the NEGATED value, so PHP_INT_MIN needs no case. */
+    private function intLen(LirBuilder $b): void
     {
         $v = $b->param();
         $ten = $b->k(10);
-        $n = $b->f->newVreg();
-        $b->mov($n, $v);
+        $t = $b->f->newVreg();
+        $b->mov($t, $v);
         $neg = $b->block();
         $count = $b->block();
         $loop = $b->block();
         $sign = $b->block();
-        $mk = $b->block();
-        $digits = $b->block();
         $minus = $b->block();
         $done = $b->block();
         $b->cbr('gt', $v, 0, true, $neg, $count);
         $b->at($neg);
-        $b->op('sub', $b->k(0), $v, $n);
+        $b->op('sub', $b->k(0), $v, $t);
         $b->at($count);
-        $t = $b->f->newVreg();
-        $b->mov($t, $n);
         $len = $b->k(0);
         $b->at($loop);
         $b->addi($len, 1, $len);
         $b->emit(new LirOp('div', $t, [$t, $ten], 1));
         $b->cbr('ne', $t, 0, true, $loop, $sign);
         $b->at($sign);
-        $b->cbr('lt', $v, 0, true, $minus, $mk);
+        $b->cbr('lt', $v, 0, true, $minus, $done);
         $b->at($minus);
         $b->addi($len, 1, $len);
-        $b->at($mk);
-        $d = $b->call($alloc, [$len]);
-        $p = $b->op('add', $d, $len);
-        $b->at($digits);
+        $b->at($done);
+        $b->ret($len);
+    }
+
+    /** `put_int(p, v, len)`: the decimal text of `v` into `p[0..len)`, `len` = `int_len(v)`. */
+    private function putInt(LirBuilder $b): void
+    {
+        $p = $b->param();
+        $v = $b->param();
+        $len = $b->param();
+        $ten = $b->k(10);
+        $n = $b->f->newVreg();
+        $b->mov($n, $v);
+        $neg = $b->block();
+        $setup = $b->block();
+        $digits = $b->block();
+        $done = $b->block();
+        $put = $b->block();
+        $fin = $b->block();
+        $b->cbr('gt', $v, 0, true, $neg, $setup);
+        $b->at($neg);
+        $b->op('sub', $b->k(0), $v, $n);
+        $b->at($setup);
         $q = $b->f->newVreg();
-        $b->emit(new LirOp('div', $q, [$n, $ten], 1));
-        $dg = $b->op('sub', $b->op('mul', $q, $ten), $n);
-        $b->addi($p, -1, $p);
-        $b->stb($b->addi($dg, 48), $p);
-        $b->mov($n, $q);
+        $b->mov($q, $b->op('add', $p, $len));
+        $b->at($digits);
+        $d = $b->f->newVreg();
+        $b->emit(new LirOp('div', $d, [$n, $ten], 1));
+        $dg = $b->op('sub', $b->op('mul', $d, $ten), $n);
+        $b->addi($q, -1, $q);
+        $b->stb($b->addi($dg, 48), $q);
+        $b->mov($n, $d);
         $b->cbr('ne', $n, 0, true, $digits, $done);
         $b->at($done);
-        $fin = $b->block();
-        $put = $b->block();
         $b->cbr('lt', $v, 0, true, $put, $fin);
         $b->at($put);
-        $b->stb($b->k(45), $d);
+        $b->stb($b->k(45), $p);
         $b->at($fin);
+        $b->ret();
+    }
+
+    private function itoa(LirBuilder $b, string $alloc): void
+    {
+        $v = $b->param();
+        $len = $b->call(self::INT_LEN, [$v]);
+        $d = $b->call($alloc, [$len]);
+        $b->call(self::PUT_INT, [$d, $v, $len], false);
         $b->ret($d);
     }
 
-    /**
-     * Float → PHP `echo` text (precision 14): `%.14G` picks the same fixed /
-     * exponent split as zend_gcvt; PHP then writes the exponent without zero
-     * padding and gives a one-digit mantissa a `.0` ("1.0E+25"); NAN prints
-     * unsigned. ponytail: libc snprintf, not zend_dtoa — compile the prelude's
-     * dtoa natively once its subset is supported.
-     */
+    /** Float → fresh string: format into the scratch, then size the heap result exactly. */
     private function ftoa(LirBuilder $b, string $alloc): void
     {
-        $this->data['nrt_fmt_g'] = "%.14G\0";
-        $this->data['nrt_nan'] = self::literal('NAN');
-        $d = $b->fparam();
-        $nan = $b->block();
-        $num = $b->block();
-        $b->emit(new LirOp('cbr', -1, [$d, $d], 0, false, '', 'vs', $nan->id, $num->id));
-        $b->at($nan);
-        $b->ret($b->adr('nrt_nan', self::HDR));
-        $b->at($num);
-        $buf = $b->call($alloc, [$b->k(31)]);
-        $n = $b->call('snprintf', [$buf, $b->k(32), $b->adr('nrt_fmt_g'), $d], true, 3);
-        $b->st($n, $buf, MemoryAbi::STRING_LEN_OFFSET);
-        $e = $b->k(0);
-        $scan = $b->block();
-        $s1 = $b->block();
-        $s2 = $b->block();
-        $plain = $b->block();
-        $found = $b->block();
-        $b->at($scan);
-        $b->cbr('ge', $e, $n, false, $plain, $s1);
-        $b->at($s1);
-        $b->cbr('eq', $b->ldb($b->op('add', $buf, $e)), 69, true, $found, $s2);
-        $b->at($s2);
-        $b->addi($e, 1, $e);
-        $b->br($scan);
-        $b->at($plain);
-        $b->ret($buf);
-        // mantissa has a '.'?
-        $b->at($found);
-        $dot = $b->k(0);
-        $i = $b->k(0);
-        $dl = $b->block();
-        $d1 = $b->block();
-        $d2 = $b->block();
-        $hasDot = $b->block();
-        $dd = $b->block();
-        $b->at($dl);
-        $b->cbr('ge', $i, $e, false, $dd, $d1);
-        $b->at($d1);
-        $b->cbr('eq', $b->ldb($b->op('add', $buf, $i)), 46, true, $hasDot, $d2);
-        $b->at($d2);
-        $b->addi($i, 1, $i);
-        $b->br($dl);
-        $b->at($hasDot);
-        $b->mov($dot, $b->k(1));
-        $b->at($dd);
-        // exponent digits: skip leading zeros, keep the last one
-        $j = $b->addi($e, 2);
-        $last = $b->addi($n, -1);
-        $zl = $b->block();
-        $z1 = $b->block();
-        $z2 = $b->block();
-        $zd = $b->block();
-        $b->at($zl);
-        $b->cbr('ge', $j, $last, false, $zd, $z1);
-        $b->at($z1);
-        $b->cbr('ne', $b->ldb($b->op('add', $buf, $j)), 48, true, $zd, $z2);
-        $b->at($z2);
-        $b->addi($j, 1, $j);
-        $b->br($zl);
-        $b->at($zd);
-        $out = $b->call($alloc, [$b->addi($n, 2)]);
-        $b->call('memcpy', [$out, $buf, $e], false);
-        $k = $b->f->newVreg();
-        $b->mov($k, $e);
-        $addDot = $b->block();
-        $ex = $b->block();
-        $b->cbr('ne', $dot, 0, true, $ex, $addDot);
-        $b->at($addDot);
-        $p = $b->op('add', $out, $k);
-        $b->stb($b->k(46), $p);
-        $b->stb($b->k(48), $b->addi($p, 1));
-        $b->addi($k, 2, $k);
-        $b->at($ex);
-        $p2 = $b->op('add', $out, $k);
-        $b->stb($b->k(69), $p2);
-        $b->stb($b->ldb($b->addi($b->op('add', $buf, $e), 1)), $b->addi($p2, 1));
-        $b->addi($k, 2, $k);
-        $rem = $b->op('sub', $n, $j);
-        $b->call('memcpy', [$b->op('add', $out, $k), $b->op('add', $buf, $j), $rem], false);
-        $b->op('add', $k, $rem, $k);
-        $b->stb($b->k(0), $b->op('add', $out, $k));
-        $b->st($k, $out, MemoryAbi::STRING_LEN_OFFSET);
-        $b->call(self::RELEASE, [$buf], false);
-        $b->ret($out);
+        $sc = $b->adr(FloatRuntime::SCRATCH);
+        $n = $b->call(FloatRuntime::FTOA_BUF, [$b->fparam(), $sc]);
+        $d = $b->call($alloc, [$n]);
+        $b->call('memcpy', [$d, $sc, $n], false);
+        $b->ret($d);
     }
 
     /** `out(p, n)`: append to the stdout buffer; flush when full, write a too-big chunk directly. */

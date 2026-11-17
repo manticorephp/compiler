@@ -94,6 +94,16 @@ final class Lower
     /** @var array<string, bool> */
     private array $paramNames = [];
     private bool $hasArena = false;
+    /** @var int[] concat parts being emitted: kind (0 string, 1 int, 2 float), value, length vregs, fresh flag, literal text */
+    private array $cpKind = [];
+    /** @var int[] */
+    private array $cpVal = [];
+    /** @var int[] */
+    private array $cpLen = [];
+    /** @var bool[] */
+    private array $cpFresh = [];
+    /** @var string[] */
+    private array $cpLit = [];
     /** @var int[] */
     private array $breakTo = [];
     /** @var int[] */
@@ -1208,9 +1218,10 @@ final class Lower
     }
 
     /**
-     * `$s = $s . …` → `append(s, rest)`, which consumes the old reference in place
-     * when it is unique ({@see \Compile\Mir\Passes\EmitLlvmLocals::emitSelfAppend}).
-     * -1 when the store is not that shape.
+     * `$s = $s . a . b …` → `reserve` (consumes the old reference, grows in place while it is
+     * unique — {@see \Compile\Mir\Passes\EmitLlvmLocals::emitSelfAppend}), then every part is
+     * written straight after the old bytes. A part that is the local itself (`reserve` may move
+     * it) builds a fresh string and releases the old one instead. -1 when the store is not that shape.
      */
     private function selfAppend(StoreLocal $n): int
     {
@@ -1225,22 +1236,42 @@ final class Lower
         if (\count($ops) < 2 || !($op0 instanceof LoadLocal) || $op0->name !== $n->name || self::kind($op0->type) !== 's') {
             return -1;
         }
+        $cnt = \count($ops);
+        $alias = false;
+        for ($j = 1; $j < $cnt; $j++) {
+            $o = $ops[$j];
+            if ($o instanceof LoadLocal && $o->name === $n->name) {
+                $alias = true;
+            }
+        }
         if ($n->ownOld !== null && $n->ownOld->op === 'drop') {
             $this->reject('drop before a self-append', '');
         }
         $this->ownOp($n->ownOld);
-        $rest = $ops[1];
-        $cnt = \count($ops);
-        for ($j = 2; $j < $cnt; $j++) {
-            $rest = new Concat($rest, $ops[$j]);
-        }
-        $r = $this->strOperand($rest);
         $l = $this->locals[$n->name];
-        $res = $this->call(Runtime::APPEND, [$l, $r], 's');
-        if ($this->freshStr($rest)) {
-            $this->release($r);
+        if ($alias) {
+            $total = $this->evalParts($ops, false);
+            $d = $this->call(Runtime::ALLOC, [$total], 's');
+            $q = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $q, [$d]));
+            $this->emitParts($q);
+            $this->releaseParts();
+            $this->release($l);
+            $this->emit(new LirOp('mov', $l, [$d]));
+            return $l;
         }
-        $this->emit(new LirOp('mov', $l, [$res]));
+        $extra = $this->evalParts(\array_slice($ops, 1), false);
+        $s = $this->call(Runtime::RESERVE, [$l, $extra], 's');
+        $ls = $this->ldw($s, MemoryAbi::STRING_LEN_OFFSET);
+        $p = $this->f->newVreg();
+        $this->emit(new LirOp('add', $p, [$s, $ls]));
+        $this->emitParts($p);
+        $nl = $this->alu('add', $ls, $extra);
+        $this->emit(new LirOp('st', -1, [$nl, $s], MemoryAbi::STRING_LEN_OFFSET));
+        $this->emit(new LirOp('stb', -1, [$this->kInt(0), $this->alu('add', $s, $nl)]));
+        $this->emit(new LirOp('st', -1, [$this->kInt(0), $s], MemoryAbi::STRING_HASH_OFFSET));
+        $this->releaseParts();
+        $this->emit(new LirOp('mov', $l, [$s]));
         return $l;
     }
 
@@ -1274,7 +1305,12 @@ final class Lower
         return $out;
     }
 
-    /** Concat chain, pairwise through the runtime; each fresh operand / partial is freed once copied. */
+    /**
+     * Concat chain: two plain strings go through the runtime pair; anything else is fused like
+     * EmitLlvm's `emitConcatFused` — total length, ONE allocation, every part copied in (an int
+     * formatted straight into the buffer, a float through the scratch), then each fresh part
+     * released.
+     */
     private function concat(Concat $n): int
     {
         /** @var Node[] $ops */
@@ -1282,22 +1318,149 @@ final class Lower
         $this->flatten($n, $ops);
         $ops = self::mergeLits($ops);
         $arena = $n->allocKind === AllocationKind::ARENA;
-        $acc = $this->strOperand($ops[0], $arena);
-        $accFresh = $this->freshStr($ops[0]);
-        $cnt = \count($ops);
-        for ($i = 1; $i < $cnt; $i++) {
-            $r = $this->strOperand($ops[$i], $arena);
-            $d = $this->call($arena ? Runtime::CONCAT_A : Runtime::CONCAT, [$acc, $r], 's');
-            if ($accFresh) {
-                $this->release($acc);
+        if (\count($ops) === 2 && self::kind($ops[0]->type) === 's' && self::kind($ops[1]->type) === 's'
+            && !($ops[0] instanceof StringConst) && !($ops[1] instanceof StringConst)) {
+            $x = $this->expr($ops[0]);
+            $y = $this->expr($ops[1]);
+            $d = $this->call($arena ? Runtime::CONCAT_A : Runtime::CONCAT, [$x, $y], 's');
+            if ($this->freshStr($ops[0])) {
+                $this->release($x);
             }
-            if ($this->freshStr($ops[$i])) {
-                $this->release($r);
+            if ($this->freshStr($ops[1])) {
+                $this->release($y);
             }
-            $acc = $d;
-            $accFresh = true;
+            return $d;
         }
-        return $acc;
+        $total = $this->evalParts($ops, $arena);
+        $d = $this->call($arena ? Runtime::ALLOC_A : Runtime::ALLOC, [$total], 's');
+        $p = $this->f->newVreg();
+        $this->emit(new LirOp('mov', $p, [$d]));
+        $this->emitParts($p);
+        $this->releaseParts();
+        return $d;
+    }
+
+    /**
+     * Evaluate every part (left to right), then size them: a string by its header length, an
+     * int by `int_len`, a float by formatting it into its scratch slot (after ALL parts ran, so
+     * a nested concat cannot clobber the slot). Fills `cp*` for {@see emitParts} / {@see releaseParts};
+     * returns the summed length.
+     * @param Node[] $ops
+     */
+    private function evalParts(array $ops, bool $arena): int
+    {
+        /** @var int[] $kind */
+        $kind = [];
+        /** @var int[] $val */
+        $val = [];
+        /** @var int[] $len */
+        $len = [];
+        /** @var bool[] $fresh */
+        $fresh = [];
+        /** @var string[] $lit */
+        $lit = [];
+        /** @var int[] $slot */
+        $slot = [];
+        $nf = 0;
+        foreach ($ops as $i => $op) {
+            $k = self::kind($op->type);
+            $kind[$i] = 0;
+            $fresh[$i] = false;
+            $lit[$i] = '';
+            $slot[$i] = 0;
+            if ($op instanceof StringConst) {
+                $val[$i] = $this->lit($op->value);
+                $len[$i] = $this->kInt(\strlen($op->value));
+                $lit[$i] = $op->value;
+            } elseif ($k === 's') {
+                $val[$i] = $this->expr($op);
+                $len[$i] = $this->ldw($val[$i], MemoryAbi::STRING_LEN_OFFSET);
+                $fresh[$i] = $this->freshStr($op);
+            } elseif ($k === 'f' && $nf < FloatRuntime::SLOTS) {
+                $kind[$i] = 2;
+                $val[$i] = $this->expr($op);
+                $len[$i] = -1;
+                $slot[$i] = $nf++;
+            } elseif ($k === 'i' && $op->type->kind === Type::KIND_INT) {
+                $kind[$i] = 1;
+                $val[$i] = $this->expr($op);
+                $len[$i] = $this->call(Runtime::INT_LEN, [$val[$i]], 'i');
+            } else {
+                $val[$i] = $this->strOperand($op, $arena);
+                $len[$i] = $this->ldw($val[$i], MemoryAbi::STRING_LEN_OFFSET);
+                $fresh[$i] = $this->freshStr($op);
+            }
+        }
+        $total = -1;
+        foreach ($ops as $i => $op) {
+            if ($kind[$i] === 2) {
+                $sc = $this->f->newVreg();
+                $this->emit(new LirOp('adr', $sc, [], FloatRuntime::SLOT * $slot[$i], false, FloatRuntime::SCRATCH));
+                $len[$i] = $this->call(FloatRuntime::FTOA_BUF, [$val[$i], $sc], 'i');
+                $val[$i] = $sc;
+            }
+            $total = $total < 0 ? $len[$i] : $this->alu('add', $total, $len[$i]);
+        }
+        $this->cpKind = $kind;
+        $this->cpVal = $val;
+        $this->cpLen = $len;
+        $this->cpFresh = $fresh;
+        $this->cpLit = $lit;
+        return $total;
+    }
+
+    /** Write the evaluated parts at `$p` (a mutable vreg, advanced past each part but the last). */
+    private function emitParts(int $p): void
+    {
+        $n = \count($this->cpKind);
+        for ($i = 0; $i < $n; $i++) {
+            $lit = $this->cpLit[$i];
+            $l = \strlen($lit);
+            if ($this->cpKind[$i] === 1) {
+                $this->call(Runtime::PUT_INT, [$p, $this->cpVal[$i], $this->cpLen[$i]], '');
+            } elseif ($lit !== '' && $l <= 8) {
+                for ($j = 0; $j < $l; $j++) {
+                    $at = $j === 0 ? $p : $this->alu('add', $p, $this->kInt($j));
+                    $this->emit(new LirOp('stb', -1, [$this->kInt(\ord($lit[$j])), $at]));
+                }
+            } else {
+                $this->call('memcpy', [$p, $this->cpVal[$i], $this->cpLen[$i]], '');
+            }
+            if ($i < $n - 1) {
+                $this->emit(new LirOp('add', $p, [$p, $this->cpLen[$i]]));
+            }
+        }
+    }
+
+    private function releaseParts(): void
+    {
+        $n = \count($this->cpKind);
+        for ($i = 0; $i < $n; $i++) {
+            if ($this->cpFresh[$i]) {
+                $this->release($this->cpVal[$i]);
+            }
+        }
+    }
+
+    private function kInt(int $v): int
+    {
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('const', $d, [], $v));
+        return $d;
+    }
+
+    private function ldw(int $base, int $off): int
+    {
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $d, [$base], $off));
+        return $d;
+    }
+
+    private function alu(string $op, int $a, int $b): int
+    {
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp($op, $d, [$a, $b]));
+        return $d;
     }
 
     /** An operand as a string: int / float format to a fresh string, bool to an immortal "1" / "". */

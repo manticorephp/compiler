@@ -163,11 +163,12 @@ refcount / concat, number formatting, output):
 
 `Native\Runtime` emits, on demand (only the helpers the program reaches,
 transitively): `str_alloc` (+ arena twin), `str_retain` / `str_release`
-(null and immortal rc < 0 skipped, free at 0), `concat` (+ arena twin),
-`append` (consumes the old reference; grows in place ×2 while rc = 1, else
-concat + release — `__mir_str_append`'s contract), `itoa` (digits off the
-negated value, so `PHP_INT_MIN` needs no case), `ftoa`, `out` / `out_str` /
-`out_int` / `out_float` / `flush` / `write_all` (a 64 KiB stdout buffer in
+(null and immortal rc < 0 skipped, free at 0), `concat` (+ arena twin; the pair
+of two plain strings), `reserve` (the `.=` primitive, below), `int_len` /
+`put_int` (digit count off the negated value, so `PHP_INT_MIN` needs no case; digits
+written backwards into the destination) with `itoa` (+ arena twin) built from them,
+`ftoa` (+ arena twin) / `out_float` over `Native\FloatRuntime`, `out` / `out_str` /
+`out_int` / `flush` / `write_all` (a 64 KiB stdout buffer in
 `__bss`, flushed when full and by `main` after `__main`; `write(2)`
 loops on short writes), `strtoupper`, `str_repeat`, `peak` (getrusage
 `ru_maxrss`), and the arena: `arena_alloc` (bump in 64 KiB chunks chained and
@@ -176,15 +177,62 @@ reused, never freed), `arena_enter` / `arena_leave` (a mark stack in `__bss`),
 from `MemoryAbi` (offsets, `STRING_RC_IMMORTAL`, and the literal hash
 `MemoryAbi::stringHash`, now shared with EmitLlvm), so a literal or a runtime
 string has exactly the LLVM path's layout and the helpers can move into PHP
-unchanged. libc calls: malloc, realloc, free, memcpy, write, snprintf,
-getrusage.
+unchanged. libc calls: malloc, realloc, free, memcpy, memset, write, getrusage; no
+formatter.
 
-Float → string (php `echo`, precision 14): libc `snprintf("%.14G")` picks the
-same fixed / exponent split as `zend_gcvt` (exponent < -4 or ≥ 14); the helper
-then rewrites the exponent without zero padding and gives a one-digit mantissa
-`.0` (`1E+25` → `1.0E+25`); NaN prints `NAN`. ponytail: snprintf, not
-`zend_dtoa` — compile the prelude's dtoa (`__mc_dtoa_core`) natively once the
-backend covers its subset.
+### Strings: fused concat
+
+`Lower::concat` flattens a `Concat` chain (interpolation lowers to the same nodes), merges
+adjacent literals, and, except for exactly two plain non-literal strings (which keep the
+`concat` helper), does what `EmitLlvm::emitConcatFused` does: evaluate every part left to
+right, sum the lengths, ONE allocation (`str_alloc`, or the arena twin when the node's
+`allocKind` says so), then copy each part in. A string part is `ld len` + `memcpy` (a literal
+of at most 8 bytes is stored inline as `stb`, its length a constant), an int is
+`int_len` before and `put_int` straight into the buffer, a float is formatted by `ftoa_buf`
+into one of 4 bss scratch slots and copied (no intermediate allocation). Floats are
+formatted only after every part ran, so a nested concat in a later part cannot clobber a slot;
+a fifth float, a bool or a cell part goes through `strOperand` (a fresh string, as before).
+Ownership is the plan's, unchanged: each part for which `freshStr` (`Ownership::tempStrOwned`)
+holds is released after the copy; ints and floats leave nothing to release.
+
+`$s = $s . a . b …` (`.=`): `ownOld` runs, parts are evaluated, `reserve(s, extra)` CONSUMES
+`s` and returns a buffer with room (`s` itself while `rc = 1`, its cap doubled in place via
+`realloc`; else a fresh copy with `s` released), and the parts are written straight after
+the old bytes; `len`, NUL and hash are stored last. A part that is the local itself
+(`$s .= $s`) builds a fresh string and releases the old one. This replaced the `append`
+helper (its `rest` temp and second copy are gone).
+
+### Float → string
+
+php `echo` / `(string)$f` / concat use `precision` = 14 (var_dump / json use
+`serialize_precision` = -1, a different, shortest-digits algorithm). `Native\FloatRuntime`
+produces 14 correctly rounded digits, round-half-even on the exact binary value, in the
+`zend_gcvt` layout: scientific when the decimal exponent is < -4 or >= 14 (`1.0E+25`, `1.5E-7`,
+exponent without padding), else fixed with trailing zeros stripped; `-0`, `INF`, `-INF`,
+`NAN` (unsigned). Standalone LIR, no libc: `dtoa14(m, e)` picks a path by the decimal
+exponent d (start `floor(log10(2^(e+52)))`, `+1` when the truncated quotient reaches 1e14):
+
+| path | range | how |
+|---|---|---|
+| A | 1e-5 <= x < 1e14 | `N = m * 10^(13-d) >> -e` in 128 bits (`mul` + `smulh`; both operands stay non-negative), shifted by s-1 with a sticky bit, so the half-way test is exact |
+| B | 1e14 <= x < 2^63 | one int64 `div` by `2^s * 10^(d-13)` (or `10^(d-13)`), remainder compare |
+| slow | everything else (tiny, huge, subnormal) | dragon-style digit loop over two 40-limb bignums (32-bit limbs in 64-bit slots: `big_mul`, `big_cmp`, `big_sub`), `malloc`ed scratch |
+
+zend_dtoa quirk reproduced: an integer-valued double in [1e14, 1e15) that ties exactly at the
+14th digit and rounds down keeps its trailing zero (`100000000000005.0` → `1.0000000000000E+14`,
+while `100000000000004.0` → `1.0E+14`): the small-integer path leaves the zeros unstripped.
+
+Verification: the algorithm was prototyped in PHP (GMP for the 128-bit step) and matched `(string)$f`
+on 400k random doubles (random bit patterns, decimal-ish values, exact ties, subnormals, huge);
+the LIR transcription matched php byte for byte on 18k more, compiled natively
+(`tests/native/cases/float_str.php` is the committed edge-case set).
+
+Feasibility of compiling the prelude's dtoa instead: **no**. `__mc_dtoa_core` is Ryu *shortest*
+(serialize_precision -1: var_dump / json / var_export), not precision 14, and its 128-bit
+power-of-five table sits behind the `__ryu_msp` codegen builtin (LLVM-only). The LLVM path's
+echo itself is `snprintf("%.14G")` plus a rewrite of the exponent, so there is no PHP source
+to reuse. A PHP version of the algorithm above would need 64-bit wrapping `mul` / `smulh`
+that PHP ints do not have, plus limb arrays per call. It stays LIR.
 
 
 ## Measured (fill in)
@@ -261,11 +309,29 @@ binary: 2.6 MB).
 
 Reading: float code is ~17% behind -O2 and 1.9× ahead of -O0 — the same
 shape as the int probe (no coalescing, every loop-carried value pinned by its
-hull). String code is ~1.7× behind -O2 and behind -O0: EmitLlvm fuses an N-way
-concat into one allocation and formats ints straight into the buffer, while
-native concatenates pairwise (an allocation + copy + release per operand) and
-formats floats through snprintf. Fused concat in `Native\Runtime` is the
-lever; it is not an optimizer job.
+hull). String code was ~1.7× behind -O2 (pairwise concat + snprintf); fused concat and the
+native float formatter closed it, see "Measured: fused concat + native float formatting".
+
+### Measured: fused concat + native float formatting
+
+2026-11-17, Apple M-series, `uptime` load average 50–85 throughout (rough; best of 3, user
+seconds, real within 5%). Native = `bin/manticore compile --backend=native` self-built from this
+tree; -O2 = the main checkout's `bin/manticore compile -O2`, read only.
+
+| program | run: native | run: -O2 | before (native) |
+|---|---|---|---|
+| concat: 40k × 50 `$s = $s . $j . ":" . ($j * 0.5) . ","` | 0.08 s | 0.28 s | 0.46 s |
+| word count 3e6, `assoc<string,int>`, key `"w" . ($i % 100000)` | 0.16 s | 0.13 s | 0.21 s (other key set) |
+| float → string: 3e6 × `strlen("v" . ($i * 0.37 + 1.0 / ($i + 1)))` | 0.12 s | 0.57 s | — (snprintf path) |
+
+Reading: concat is 3.5× ahead of -O2 (it was 1.6× behind): one allocation, ints formatted in
+place, the float through a 64-byte scratch, `.=` appended in place after one `reserve`. The
+-O2 binary pays `snprintf("%.14G")` (locale + dtoa per call) for every float; the native
+algorithm is a 128-bit multiply, a shift and a digit loop, so the float loop is 4.7× ahead.
+Word count is within ~25% of -O2: the string side is now one allocation per key, what is
+left is the array runtime (hash insert / probe), at the parity the arrays section measured.
+Binary size unchanged (~34 KB). Leak check: `concat_leak` (200k iterations of fused concat,
+`.=`, floats) flat.
 
 ### Open problems (phase 4)
 
@@ -280,7 +346,7 @@ lever; it is not an optimizer job.
 - No exceptions: every php `throw` site in the subset traps (`brk`).
 - No stdlib: `lib/manticore_stdlib.o` may never be linked; stdlib functions
   come when their PHP bodies compile natively.
-- ftoa via snprintf (ponytail); the prelude dtoa is the upgrade.
+- ftoa slow path (x < 1e-5, x >= 2^63, subnormals): 40-limb bignums, ~tens of µs per call; a Ryu-printf style 128-bit table is the upgrade if a workload prints such floats in a hot loop. NaN formatting is not covered by a php-diffed test (php 8.5 warns on coercing NAN to string; the native binary, by project rule, does not).
 - ELF / Linux not started; `peak` reads Darwin's `ru_maxrss` (bytes).
 
 ## Arrays (phase 5)
@@ -364,9 +430,9 @@ Run: best of 3. Compile: best of 3 wall, no cache (fresh `MANTICORE_HOME`+`HOME`
 
 Reading: the array runtime itself is at parity (sieve ahead — the packed read / overwrite /
 append arms are inline and the arena array never reallocates through libc; the prebuilt-key
-word count within ~15%). The word-count gap is the string side: `"w" . $i` costs an itoa
-allocation, a pairwise concat allocation and two releases per iteration where EmitLlvm fuses
-it into one buffer — the fused N-way concat already listed as the string lever. The all-pairs
+word count within ~15%). The word-count gap was the string side (`"w" . $i` cost an itoa allocation, a pairwise
+concat allocation and two releases per iteration); fused concat removed it (0.16 s vs 0.13 s, see
+"Measured: fused concat + native float formatting"). The all-pairs
 gap is the inline read's three checks per element (NULL, hashed bit, bound) that the optimizer
 cannot hoist (`ld` never moves, no LICM of loads, no bounds-check elimination).
 
@@ -517,9 +583,8 @@ noise next to the front end (~130 ms) and `cc` (~115 ms).
 
 Reading: mandel gained ~24% (float constants hoisted, exact ranges let a dead `x` share
 its d register, frameless leaf) and is ~17% behind -O2 — the remaining gap is the missing
-cross-block CSE, closed by `Gcse` (below). concat is unchanged (~1.6× behind -O2): it is bound
-by pairwise concat + snprintf in the runtime, not by codegen; fused N-way concat in
-`Native\Runtime` stays the lever. fib / loop are at their int-probe numbers, ~10% behind
+cross-block CSE, closed by `Gcse` (below). concat was unchanged (~1.6× behind -O2) at this point: it was bound
+by pairwise concat + snprintf in the runtime, not by codegen (fixed, see the fused concat section). fib / loop are at their int-probe numbers, ~10% behind
 -O2 on this loaded machine (parity at quieter moments, see the table above).
 
 ### Cross-block CSE (`spike/native-cse`)
