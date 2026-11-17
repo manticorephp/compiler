@@ -1,6 +1,6 @@
 # Native backend: exceptions
 
-Status: **design** (2026-11-17), for `src/Compile/Native` (see `backend.md`).
+Status: **steps 1-2 implemented** (branch `spike/native-exc`, see "As built, steps 1-2" at the end); steps 3-9 design (2026-11-17), for `src/Compile/Native` (see `backend.md`).
 Mirrors the LLVM path's error-return model (`error-return-exceptions.md`, PR #670) and
 keeps the no-LLVM rule: every helper below is `Native\Runtime` LIR or PHP compiled by
 this backend.
@@ -364,3 +364,66 @@ the real MemoryAbi header so step 8 replaces a helper, not a layout.
 2. **Uncaught stderr line:** keep the LLVM binary's current form for parity. stdout plus the exit code (255) is the gate. php's full form (`in file:line`, stack trace) is a separate change for both backends, tracked as its own issue, not in this epic.
 3. **Stub exception objects:** replaced. `docs/design/native/objects.md` now exists. Step 3 uses objects slice 1 (`Native\ClassTable`, `__nrt_obj_new`) instead of stubs, so slice 1 lands before exceptions step 3. Steps 1–2, which need no exception object, may land first.
 4. **`NothrowSummary` scope:** limit it to the reachable set only if the backend phase shows it in profiles. Measure before changing.
+
+## As built, steps 1-2 (2026-11-17)
+
+Landed as designed except where listed under Deviations.
+
+**Step 1.** `chkexc` (terminator, `[t1, t2]`), `setexc`, `takeexc` in `LirOp` / `LirBlock::successors` /
+`LirBuilder` / `Isel` (`cbnz x28` + `b`, or `cbz x28, t2` when the landing is next; `mov x28, v`; `mov d, x28; mov x28, xzr`).
+No new instruction was needed in `Encoder` / `AsmText`. `RangeScan::CALLEE` is `x19-x27`; x28 is never an
+Isel scratch. `Isel::mainStub($exc)`: when the program holds any `chkexc`/`setexc` (or `NBE_EH_ASSERT=1`) it saves
+the C caller's x28, zeroes it, calls `__main`, tests it (nonzero -> `__nrt_uncaught`), restores it; a program
+without them gets the old stub and does not link the handler. `__nrt_uncaught` takes the pending value with
+`takeexc` first (cleanup code runs with it clear, which also lets the assert mode instrument the runtime it calls),
+flushes stdout, `dprintf(2, "PHP Fatal error:  Uncaught Exception: \n")` (generic class, empty message until
+objects), `exit(255)`. `tests/native/run.sh` compares stdout alone; `expected/<name>.rc` (default 0) and
+`expected/<name>.err` (verbatim stderr) are optional sidecars. Optimizer audit: only `CfgClean` needed code
+(a `chkexc` target is forwarded through `br`-only blocks like any edge; a `chkexc` is never turned into a `br`).
+`LocalOpt`, `Dce`, `Gcse`, `Sink`, `Retarget`, `Licm` need none: the three ops are in no `PURE` list, `chkexc` ends a block
+so every block-local pass stops at it, and the dataflow passes follow `successors()`.
+
+**Step 2.** `Program::build` builds `NothrowSummary::fromModule($module)` and hands it, with the `Runtime`, to
+`Lower::useExceptions` (`LowerExceptions` trait). A user call with `callMayThrow` gets `chkexc pad, cont`; a helper
+call (`Lower::call`) gets one iff `Runtime::mayThrow($sym)`, read off the helper's generated LIR (it or a helper it
+reaches holds a `setexc`; the generated bodies are cached, so analysis and emission share them). Today the only
+landing is the frame's propagate pad: `arena_leave` (not in `__main`), `ret`. `EhVerify` (after Lower and the
+runtime, before Optimize): `leaves(f)` by forward may-analysis (`chkexc` sends "pending" down its landing edge and
+"clear" down its continue edge) with a fixpoint over the call graph; `check` fails the compile, naming caller and
+callee, when a call to a leaving function is not directly followed by `chkexc`. `NBE_EH_ASSERT=1` inserts
+`chkexc -> trap` after every call to a program function judged nothrow and not already checked.
+`Program::link($lirs, $rt, $data, $assert)` is the tail of `build` split out so tests can link hand-built LIR.
+
+**Tests.** `tools/native_eh_test.php` (new): hand-built LIR linked through both emitters (own Mach-O writer, cc over
+AsmText), run, compared on stdout / stderr / exit code: uncaught (stdout flushed first, `PHP Fatal error:  Uncaught
+Exception: `, 255), propagate through a frame, `takeexc` catch, no-exception program, all with and without
+`NBE_EH_ASSERT`; `EhVerify::leaves` / `check` positive and negative; the assert trap. `tools/native_gcse_test.php`: the
+random generator now emits `setexc` / `takeexc` / `chkexc` over a modelled x28, and checks `Gcse`+`Sink` and the
+`Optimize` pipeline minus `LocalOpt` (its exact-int folding disagrees with the interpreter's mod arithmetic) and
+`Licm` (random programs show a mismatch with or without exception ops: pre-existing, not investigated). 
+`tools/native_lir_test.php`: `LocalOpt` keeps the three ops in order. `tests/native` 32/32 in both modes.
+
+**x28 measurement** (arm64, best of 25-80 runs; A = x28 allocatable, no exceptions; B = x28 reserved; C = B plus
+`chkexc` wiring; the three differ in what the compiler emits, nothing else):
+
+| case | instructions A / B | time A / B / C |
+|---|---|---|
+| `spills` (`hot` looped x30M) | 579 / 589 (+1.7 %) | 234.2 / 235.6 / 236.1 ms (+0.6 %) |
+| `opt_string_spill` (`build(5000)`) | 1535 / 1537 (+0.1 %) | 28.3 / 28.5 / 28.4 ms (+0.7 %) |
+| mandel (`bench/cases/mandelbrot`) | 308 / 308 | 42.7 / 42.9 / 42.9 ms (+0.5 %) |
+
+No case loses 2 %: x28 stays a register, the memory-slot fallback is not needed. C = B in all three (their
+functions are nothrow, so no `chkexc` is emitted). A program with may-throw calls pays one `cbnz` per call, a
+cold pad per function and a larger `main` stub (`loop_mod`: 358 -> 404 instructions, 5 call sites).
+
+**Deviations.**
+- The `Retarget` / `Sink` extension across a `chkexc` edge is not done: it needs liveness at the landing, and the
+  only landing today is a bare `ret`. A checked call result is therefore copied by a `mov` in the continuation
+  block (`t = call; chkexc; mov d, t`). Do it with step 4, when landings read locals.
+- The pad drops nothing and releases no pending temps (`userCall`'s fresh string args leak on an exceptional edge):
+  step 4. Nothing raises yet, so no run can reach it.
+- `NBE_EH_ASSERT` traps with `brk` only; it does not name the callee like `MANTICORE_EH_ASSERT` does.
+- The helper-call check lives in `Lower::call`; helper calls emitted straight with `emit(new LirOp('call', ...))`
+  (the array runtime) are covered only by `EhVerify`, which fails the compile if such a helper ever leaves.
+- `EhVerify` runs once, before `Optimize`; it is not re-run on the optimized LIR.
+- `NothrowSummary::fromModule` runs over the whole module per compile (open question 4): not measured yet.

@@ -3,6 +3,7 @@
 Status: **spike** (`spike/native-backend`). Question it answers: how fast is a
 Go-style backend (MIR → machine code → `.o`, no LLVM) at compile time, and how
 far behind LLVM `-O2` is the code it produces.
+Exceptions: steps 1-2 landed (`x28` pending-exception register, `chkexc`/`setexc`/`takeexc`, `EhVerify`); see `exceptions.md`.
 
 ## Scope (phase 4)
 

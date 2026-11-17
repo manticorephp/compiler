@@ -66,6 +66,7 @@ use Compile\Mir\While_;
 final class Lower
 {
     use LowerArrays;
+    use LowerExceptions;
 
     /** @var string[] codegen builtins the native backend lowers itself */
     public const BUILTINS = ['strlen', 'strtoupper', 'str_repeat', 'abs', 'sqrt', 'floor', 'ceil', 'memory_get_peak_usage',
@@ -218,6 +219,7 @@ final class Lower
         $this->hasArena = false;
         $this->breakTo = [];
         $this->continueTo = [];
+        $this->propPad = null;
         $this->iterOwned = [];
         $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
         $rk = self::kind($fd->returnType);
@@ -256,6 +258,7 @@ final class Lower
         if (!$this->cur->terminated()) {
             $this->emit(new LirOp('ret'));
         }
+        $this->emitPads();
         $this->prune();
         return $this->f;
     }
@@ -400,6 +403,9 @@ final class Lower
     {
         $d = $result === 'f' ? $this->f->newFvreg() : ($result === '' ? -1 : $this->f->newVreg());
         $this->emit(new LirOp('call', $d, $args, 0, false, $sym));
+        if ($this->helperMayThrow($sym)) {
+            $this->checkExc();
+        }
         return $d;
     }
 
@@ -1511,6 +1517,9 @@ final class Lower
         }
         $rk = self::kind($fd->returnType);
         $d = $this->call(self::symbol($fd->name), $args, $rk === '' ? 'i' : $rk);
+        if ($this->userCallMayThrow($n)) {
+            $this->checkExc();
+        }
         foreach ($n->args as $i => $a) {
             if (self::kind($a->type) === 's' && $this->freshStr($a)) {
                 $this->release($args[$i]);
