@@ -327,7 +327,7 @@ Measurement switch (probe only): `NBE_OFF=cfg,local,cse,strength,dce,retarget,li
 (comma list). Tests: `bash tests/native/run.sh [--obj | --native]` (20 cases, all three
 modes; `opt_float_fold`, `opt_float_licm`, `opt_string_spill` cover the optimizer on floats,
 float loops / leaf float math / d8–d15 across calls, and string concat with spills;
-`opt_modmul_const`'s expected output is the wrapping int semantics, not php's float overflow), `php tools/native_probe_encoder_test.php`,
+every expected file is php's output; `opt_modmul_const` only multiplies pairs php keeps exact in int), `php tools/native_probe_encoder_test.php`,
 `php tools/native_magic_test.php` (smulh vs GMP, magic constants vs `intdiv`),
 `php tools/native_lir_test.php` (LocalOpt on hand-built LIR through an interpreter: div/mod/mul
 by ±{pow2, magic, INT_MIN neighbourhood} × boundary values — the only coverage of `Div`, which
