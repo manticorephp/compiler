@@ -289,6 +289,14 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'bitsf' || $o === 'fbits') {
+            $toF = $o === 'bitsf';
+            $a = $this->src($op->srcs[0], $toF ? 16 : 0);
+            $d = $this->dstReg($op->dst);
+            $this->i($toF ? 'fmov_dx' : 'fmov_xd', [$d, $a]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
         if ($o === 'fneg' || $o === 'fabs' || $o === 'fsqrt' || $o === 'frintm' || $o === 'frintp'
             || $o === 'i2f' || $o === 'f2i') {
             $a = $this->src($op->srcs[0], $o === 'i2f' ? 16 : 0);

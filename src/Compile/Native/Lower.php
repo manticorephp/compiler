@@ -6,6 +6,8 @@ use Compile\MemoryAbi;
 use Compile\Mir\AllocationKind;
 use Compile\Mir\ArenaContext;
 use Compile\Mir\Add;
+use Compile\Mir\ArrayAccess_;
+use Compile\Mir\ArrayLit;
 use Compile\Mir\BitNot_;
 use Compile\Mir\BitOp;
 use Compile\Mir\Block;
@@ -21,10 +23,12 @@ use Compile\Mir\DoWhile_;
 use Compile\Mir\Echo_;
 use Compile\Mir\FloatConst;
 use Compile\Mir\For_;
+use Compile\Mir\Foreach_;
 use Compile\Mir\FunctionDef;
 use Compile\Mir\If_;
 use Compile\Mir\IncDec;
 use Compile\Mir\IntConst;
+use Compile\Mir\Isset_;
 use Compile\Mir\LoadLocal;
 use Compile\Mir\MemoryOp_;
 use Compile\Mir\Mod;
@@ -33,14 +37,18 @@ use Compile\Mir\Mul;
 use Compile\Mir\Neg;
 use Compile\Mir\Node;
 use Compile\Mir\Not_;
+use Compile\Mir\NullCoalesce_;
 use Compile\Mir\Ownership;
 use Compile\Mir\OwnershipContext;
 use Compile\Mir\Return_;
+use Compile\Mir\StoreElement;
 use Compile\Mir\StoreLocal;
 use Compile\Mir\StringConst;
 use Compile\Mir\Sub;
 use Compile\Mir\Ternary;
 use Compile\Mir\Type;
+use Compile\Mir\Unset_;
+use Compile\Mir\VecCopyOnAssign;
 use Compile\Mir\While_;
 
 /**
@@ -57,8 +65,11 @@ use Compile\Mir\While_;
  */
 final class Lower
 {
+    use LowerArrays;
+
     /** @var string[] codegen builtins the native backend lowers itself */
-    public const BUILTINS = ['strlen', 'strtoupper', 'str_repeat', 'abs', 'sqrt', 'floor', 'ceil', 'memory_get_peak_usage'];
+    public const BUILTINS = ['strlen', 'strtoupper', 'str_repeat', 'abs', 'sqrt', 'floor', 'ceil', 'memory_get_peak_usage',
+        'count', 'sizeof', 'in_array', 'array_key_exists', 'implode', 'array_sum'];
 
     /** @var array<string, string> data symbol → bytes, shared by every function */
     public array $data = [];
@@ -197,7 +208,10 @@ final class Lower
         $this->hasArena = false;
         $this->breakTo = [];
         $this->continueTo = [];
-        if (self::kind($fd->returnType) === '' && $fd->returnType->kind !== Type::KIND_VOID) {
+        $this->iterOwned = [];
+        $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
+        $rk = self::kind($fd->returnType);
+        if (($rk === '' && $fd->returnType->kind !== Type::KIND_VOID) || $rk === 'c') {
             $this->reject('return type', $fd->returnType->toString());
         }
         $this->cur = $this->f->newBlock();
@@ -206,7 +220,7 @@ final class Lower
         $nf = 0;
         foreach ($fd->params as $p) {
             $k = self::kind($p->type);
-            if ($p->byRef || $p->variadic || $k === '') {
+            if ($p->byRef || $p->variadic || $k === '' || $k === 'c') {
                 $this->reject('param $' . $p->name, $p->type->toString());
             }
             $this->localKind[$p->name] = $k;
@@ -218,8 +232,14 @@ final class Lower
         }
         $this->scan($fd->body);
         foreach ($this->localKind as $name => $k) {
-            if ($k === 's' && !isset($this->locals[$name])) {
+            if (($k === 's' || $k === 'a' || $k === 'c') && !isset($this->locals[$name])) {
                 $this->emit(new LirOp('const', $this->local($name), [], 0));
+            }
+        }
+        foreach ($fd->params as $p) {
+            if ($this->localKind[$p->name] === 'a' && VecCopyOnAssign::paramCopiedOnEntry($fd, $p, false)) {
+                $l = $this->locals[$p->name];
+                $this->emit(new LirOp('call', $l, [$l], 0, false, ArrayRuntime::COPY));
             }
         }
         $this->stmt($fd->body);
@@ -239,6 +259,12 @@ final class Lower
                 $this->reject('local $' . $n->name, $n->type->toString());
             }
             $this->localKind[$n->name] = $k;
+        } elseif ($n instanceof Foreach_) {
+            $this->bindKind($n->valueVar, self::elemKind($n->array->type));
+            if ($n->keyVar !== null) {
+                $t = $n->array->type;
+                $this->bindKind($n->keyVar, $t->isAssoc() || ($t->key !== null && $t->key->kind === Type::KIND_CELL) ? 'c' : 'i');
+            }
         } elseif ($n instanceof MemoryOp_ && ($n->op === 'own_local' || $n->op === 'own_local_b')
             && $n->target instanceof LoadLocal) {
             $this->ownLocals[$n->target->name] = true;
@@ -246,6 +272,14 @@ final class Lower
         foreach ($n->children() as $c) {
             $this->scan($c);
         }
+    }
+
+    private function bindKind(string $name, string $k): void
+    {
+        if ($k === '' || (isset($this->localKind[$name]) && $this->localKind[$name] !== $k)) {
+            $this->reject('local $' . $name, $k);
+        }
+        $this->localKind[$name] = $k;
     }
 
     private function prune(): void
@@ -279,7 +313,7 @@ final class Lower
         $this->f->blocks = $kept;
     }
 
-    /** Value class of a type: i (int / bool), f (float), s (string), '' unsupported. */
+    /** Value class of a type: i (int / bool), f (float), s (string), a (array), c (cell: a foreach key), '' unsupported. */
     private static function kind(Type $t): string
     {
         $k = $t->kind;
@@ -289,7 +323,13 @@ final class Lower
         if ($k === Type::KIND_FLOAT) {
             return 'f';
         }
-        return $k === Type::KIND_STRING ? 's' : '';
+        if ($k === Type::KIND_STRING) {
+            return 's';
+        }
+        if ($k === Type::KIND_ARRAY) {
+            return 'a';
+        }
+        return $k === Type::KIND_CELL ? 'c' : '';
     }
 
     private function reject(string $what, string $type): never
@@ -374,7 +414,7 @@ final class Lower
     private function freshStr(Node $n): bool
     {
         $k = $n->type->kind;
-        if ($k === Type::KIND_INT || $k === Type::KIND_FLOAT) {
+        if ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_CELL) {
             return true;
         }
         return $k === Type::KIND_STRING && $this->own->tempStrOwned($n);
@@ -457,6 +497,14 @@ final class Lower
             }
             return;
         }
+        if ($n instanceof Foreach_) {
+            $this->foreachArray($n);
+            return;
+        }
+        if ($n instanceof Unset_) {
+            $this->unsetStmt($n);
+            return;
+        }
         if ($n instanceof IncDec) {
             $this->int($n);
             $l = $this->local($n->name);
@@ -466,6 +514,8 @@ final class Lower
         $v = $this->expr($n);
         if ($n->type->kind === Type::KIND_STRING && !($n instanceof StoreLocal) && $this->freshStr($n)) {
             $this->release($v);
+        } elseif (self::freshArr($n)) {
+            $this->arrRelease($v);
         }
     }
 
@@ -491,12 +541,10 @@ final class Lower
         if ($slot < 0) {
             return;
         }
-        if ($mo->op === 'own_retain') {
-            $this->call(Runtime::RETAIN, [$slot], '');
-            return;
+        $this->call($this->ownHelper($mo), [$slot], '');
+        if ($mo->op !== 'own_retain') {
+            $this->emit(new LirOp('const', $slot, [], 0));
         }
-        $this->release($slot);
-        $this->emit(new LirOp('const', $slot, [], 0));
     }
 
     /** The local a flow op acts on, -1 where the name is not rc-tracked ({@see EmitLlvm::ownOpSlot}). */
@@ -506,10 +554,30 @@ final class Lower
         if (!($t instanceof LoadLocal) || !isset($this->ownLocals[$t->name]) || !isset($this->locals[$t->name])) {
             return -1;
         }
-        if ($mo->flavor !== 'str' || ($this->localKind[$t->name] ?? '') !== 's') {
-            $this->reject('ownership op ' . $mo->op . ' ' . $mo->flavor, $t->type->toString());
-        }
         return $this->locals[$t->name];
+    }
+
+    /**
+     * The rc helper a flow op runs on its slot, by the slot's class and the op's flavor: a `…buf`
+     * array flavor releases the buffer and keys only ({@see EmitLlvm::rcReleaseFlavor}).
+     */
+    private function ownHelper(MemoryOp_ $mo): string
+    {
+        $t = $mo->target;
+        $name = $t instanceof LoadLocal ? $t->name : '';
+        $k = $this->localKind[$name] ?? '';
+        $fl = $mo->flavor;
+        $retain = $mo->op === 'own_retain' || $mo->op === 'own_share';
+        if ($k === 's' && $fl === 'str') {
+            return $retain ? Runtime::RETAIN : Runtime::RELEASE;
+        }
+        if ($k === 'a' && (\str_starts_with($fl, 'vec') || \str_starts_with($fl, 'assoc') || $fl === 'erasedarr')) {
+            return $retain ? ArrayRuntime::RETAIN : (\str_contains($fl, 'buf') ? ArrayRuntime::RELEASE_BUF : ArrayRuntime::RELEASE);
+        }
+        if ($k === 'c' && $fl === 'cell') {
+            return $retain ? ArrayRuntime::CELL_RETAIN : ArrayRuntime::CELL_DROP;
+        }
+        $this->reject('ownership op ' . $mo->op . ' ' . $fl, $t === null ? '' : $t->type->toString());
     }
 
     private function ownOp(?MemoryOp_ $mo): void
@@ -526,7 +594,7 @@ final class Lower
         if ($slot < 0) {
             return;
         }
-        $this->call($mo->op === 'own_retain' ? Runtime::RETAIN : Runtime::RELEASE, [$slot], '');
+        $this->call($this->ownHelper($mo), [$slot], '');
     }
 
     private function ret(Return_ $n): void
@@ -534,6 +602,7 @@ final class Lower
         $v = $n->value;
         $main = $this->fn === '__main';
         if ($v === null) {
+            $this->releaseIterOwned();
             if (!$main) {
                 $this->ownDrops($n, '');
                 $this->leaveArena();
@@ -544,6 +613,7 @@ final class Lower
         $k = self::kind($this->fd->returnType);
         if ($main) {
             $this->expr($v);
+            $this->releaseIterOwned();
             $this->emit(new LirOp('ret'));
             return;
         }
@@ -552,6 +622,19 @@ final class Lower
         }
         if ($k === 'f') {
             $r = $this->asF($v);
+        } elseif ($k === 'a') {
+            if (self::kind($v->type) !== 'a') {
+                $this->rejectNode($v);
+            }
+            $r = $this->expr($v);
+            $moved = $n->ownMove && $v instanceof LoadLocal ? $v->name : '';
+            $rk = $this->own->returnRetain($v, $this->fd->returnType, false, Ownership::erasedArrayReturn($this->fd), $moved !== '' && isset($this->ownLocals[$moved]));
+            if ($rk === Ownership::RET_TYPED || $rk === Ownership::RET_OBJ || $rk === Ownership::RET_ERASED) {
+                $this->call(ArrayRuntime::RETAIN, [$r], '');
+            } elseif ($rk !== Ownership::RET_NONE) {
+                $this->reject('array return retain kind ' . (string)$rk, '');
+            }
+            $this->ownDrops($n, $moved);
         } elseif ($k === 's') {
             if (self::kind($v->type) !== 's') {
                 $this->rejectNode($v);
@@ -569,9 +652,10 @@ final class Lower
             $this->scalar($v);
             $r = $this->expr($v);
         }
-        if ($k !== 's') {
+        if ($k !== 's' && $k !== 'a') {
             $this->ownDrops($n, '');
         }
+        $this->releaseIterOwned();
         $this->leaveArena();
         $this->emit(new LirOp('ret', -1, [$r]));
     }
@@ -671,6 +755,12 @@ final class Lower
         }
         if ($k === 'f') {
             $this->call(Runtime::OUT_FLOAT, [$this->expr($e)], '');
+            return;
+        }
+        if ($k === 'c') {
+            $s = $this->call(ArrayRuntime::CELL_STR, [$this->expr($e)], 's');
+            $this->call(Runtime::OUT_STR, [$s], '');
+            $this->release($s);
             return;
         }
         $this->scalar($e);
@@ -857,10 +947,28 @@ final class Lower
             if (!isset($this->locals[$n->name]) || self::kind($n->type) !== ($this->localKind[$n->name] ?? '')) {
                 $this->reject('read of $' . $n->name, $n->type->toString());
             }
+            if ($n->ownShare !== null && $this->ownSlot($n->ownShare) >= 0) {
+                $this->call($this->ownHelper($n->ownShare), [$this->locals[$n->name]], '');
+            }
             return $this->locals[$n->name];
         }
         if ($n instanceof StoreLocal) {
             return $this->store($n);
+        }
+        if ($n instanceof ArrayLit) {
+            return $this->arrayLit($n);
+        }
+        if ($n instanceof ArrayAccess_) {
+            return $this->arrayGet($n);
+        }
+        if ($n instanceof StoreElement) {
+            return $this->storeElement($n);
+        }
+        if ($n instanceof Isset_) {
+            return $this->issetExpr($n);
+        }
+        if ($n instanceof NullCoalesce_) {
+            return $this->coalesce($n);
         }
         if ($n instanceof Concat) {
             return $this->concat($n);
@@ -1065,6 +1173,12 @@ final class Lower
     private function store(StoreLocal $n): int
     {
         $k = self::kind($n->type);
+        if ($k === 'a') {
+            return $this->storeArray($n);
+        }
+        if ($k === 'c') {
+            return $this->storeCell($n);
+        }
         if ($k === 's') {
             $app = $this->selfAppend($n);
             if ($app >= 0) {
@@ -1074,6 +1188,7 @@ final class Lower
                 $this->rejectNode($n);
             }
             $v = $this->expr($n->value);
+            $this->elemReadCoOwn($n->value, $n->name, $v);
             $this->ownOp($n->ownOld);
             $l = $this->local($n->name);
             $this->emit(new LirOp('mov', $l, [$v]));
@@ -1195,6 +1310,9 @@ final class Lower
         if ($k === 'f') {
             return $this->call($arena ? Runtime::FTOA_A : Runtime::FTOA, [$this->expr($n)], 's');
         }
+        if ($k === 'c') {
+            return $this->call(ArrayRuntime::CELL_STR, [$this->expr($n)], 's');
+        }
         if ($k !== 'i') {
             $this->rejectNode($n);
         }
@@ -1233,6 +1351,8 @@ final class Lower
         foreach ($n->args as $i => $a) {
             if (self::kind($a->type) === 's' && $this->freshStr($a)) {
                 $this->release($args[$i]);
+            } elseif (self::freshArr($a)) {
+                $this->arrRelease($args[$i]);
             }
         }
         return $d;
@@ -1243,6 +1363,10 @@ final class Lower
         $name = $n->function;
         $a = $n->args;
         $argc = \count($a);
+        $r = $this->arrayBuiltin($n);
+        if ($r >= 0) {
+            return $r;
+        }
         if ($name === 'memory_get_peak_usage' && $argc <= 1) {
             return $this->call(Runtime::PEAK, [], 'i');
         }

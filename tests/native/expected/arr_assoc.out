@@ -1,0 +1,14 @@
+28 19 4 123
+bob=31 alice=28 carol=45 dave=19 
+yn
+-1 31
+3 alice=28 carol=45 dave=19 
+alice=28 carol=45 dave=19 bob=50 
+alice=28 carol=45 dave=19 bob=50 | alice=28 carol=1 bob=50 
+a=3 b=2 c=1 d=1 4
+10/1 x/2 007/3 -5/4 
+1 3 4 y
+5:five 1:one 3:three 6:next 
+k1->w1 k2->v2 k3->v3 YN
+x=1 p=2 q=1 
+19 17962 100 n

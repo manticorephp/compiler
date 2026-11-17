@@ -60,6 +60,7 @@ final class Runtime
     public array $data = [];
     /** @var array<string, int> zero-filled writable symbol → size (__DATA,__bss) */
     public array $bss = [];
+    private ?ArrayRuntime $arrays = null;
 
     /**
      * The helpers `$roots` name plus every helper they call, in a stable order.
@@ -193,7 +194,10 @@ final class Runtime
             $b->call('free', [$buf], false);
             $b->ret($r);
         } else {
-            throw new \LogicException('native runtime: no helper ' . $name);
+            if ($this->arrays === null) {
+                $this->arrays = new ArrayRuntime($this);
+            }
+            $this->arrays->gen($b, $name);
         }
         return $b->f;
     }

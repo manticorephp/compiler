@@ -268,6 +268,8 @@ final class MemoryAbi
      */
     public const CELL_TAG_REF = 9;
     public const CELL_TAG_OBJ = 8;
+    public const CELL_TAG_INT = 1;
+    public const CELL_TAG_PTR = 4;
     /** A cell's tag nibble is `(word >> CELL_TAG_SHIFT) & CELL_TAG_MASK`. */
     public const CELL_TAG_SHIFT = 48;
     public const CELL_TAG_MASK = 15;

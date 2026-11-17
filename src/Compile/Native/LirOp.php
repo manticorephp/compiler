@@ -10,7 +10,7 @@ namespace Compile\Native;
  *      smod2(imm = k: signed x mod 2^k)
  *      shl sar (imm=1: amount proven 0..63) div mod (imm=1: divisor proven ∉ {0,-1}) neg not bnot cset(cond)
  *      fconst(imm = IEEE bits) fadd fsub fmul fdiv (imm=1: divisor proven ≠ 0) fneg fabs fsqrt frintm frintp
- *      i2f f2i (scvtf / fcvtzs)
+ *      i2f f2i (scvtf / fcvtzs) bitsf fbits (raw bits X → d / d → X: an array element word)
  *      ld st (srcs [value, base]) at [base + imm]; ldb stb: one byte at [base]
  *      adr(sym: data symbol, imm: added offset — a string literal's data pointer is +header)
  *      call(sym; AAPCS: X args x0.., float args d0.., result x0 / d0; dst -1 = void;

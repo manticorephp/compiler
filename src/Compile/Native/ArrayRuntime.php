@@ -1,0 +1,1660 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\Debug;
+use Compile\MemoryAbi;
+
+/**
+ * The unified-array helpers of a native program, generated as LIR next to {@see Runtime}.
+ *
+ * Layout and algorithms are the LLVM path's (`UnifiedArrayRuntime`, MemoryAbi §4.1): the
+ * tag word at -8, the 56-byte header, packed i64 slots or 24-byte hashed entries, the v16
+ * bucket index (linear probing over `(h32 << 32) | (entry + 1)` words, FNV-1a + fmix64 for a
+ * string key, the folded golden-ratio multiply for an int key, built lazily at 8 entries),
+ * tombstone unset with compaction on the next full walk, and php's int-string key rule.
+ * Ownership is the buffer-only model: retain / release are rc ± 1, and the keys and the
+ * elements (by the element hint) are dropped once, when the count reaches 0.
+ *
+ * An empty array is NULL until its first write: every helper accepts NULL, and a mutator
+ * hands back a fresh heap buffer for it.
+ */
+final class ArrayRuntime
+{
+    public const ALLOC = '__nrt_a_alloc';
+    public const ALLOC_A = '__nrt_a_alloc_a';
+    public const RETAIN = '__nrt_a_retain';
+    public const RELEASE = '__nrt_a_release';
+    public const RELEASE_BUF = '__nrt_a_release_buf';
+    public const COPY = '__nrt_a_copy';
+    public const COW = '__nrt_a_cow';
+    public const GET = '__nrt_a_get';
+    public const SET = '__nrt_a_set';
+    public const APPEND = '__nrt_a_append';
+    public const HAS = '__nrt_a_has';
+    public const UNSET = '__nrt_a_unset';
+    public const GET_S = '__nrt_a_get_s';
+    public const SET_S = '__nrt_a_set_s';
+    public const HAS_S = '__nrt_a_has_s';
+    public const UNSET_S = '__nrt_a_unset_s';
+    public const GET_C = '__nrt_a_get_c';
+    public const SET_C = '__nrt_a_set_c';
+    public const HAS_C = '__nrt_a_has_c';
+    public const UNSET_C = '__nrt_a_unset_c';
+    public const COUNT = '__nrt_a_count';
+    public const LIVE_LEN = '__nrt_a_live_len';
+    public const KEY_CELL_AT = '__nrt_a_key_cell_at';
+    public const CELL_STR = '__nrt_cell_str';
+    public const CELL_RETAIN = '__nrt_cell_retain';
+    public const CELL_DROP = '__nrt_cell_drop';
+    public const STR_EQ = '__nrt_str_eq';
+    public const IN_ARRAY = '__nrt_a_in';
+    public const IN_ARRAY_S = '__nrt_a_in_s';
+    public const SUM = '__nrt_a_sum';
+    public const SUM_F = '__nrt_a_sum_f';
+    public const IMPLODE = '__nrt_a_implode';
+
+    private const REALLOC = '__nrt_a_realloc';
+    private const DTOR = '__nrt_a_dtor';
+    private const PROMOTE = '__nrt_a_promote';
+    private const HINSERT = '__nrt_a_hinsert';
+    private const PUSH = '__nrt_a_push';
+    private const FIND_INT = '__nrt_a_find_int';
+    private const FIND_STR = '__nrt_a_find_str';
+    private const IX_BUILD = '__nrt_a_ix_build';
+    private const IX_ADD = '__nrt_a_ix_add';
+    private const IX_REMOVE = '__nrt_a_ix_remove';
+    private const IX_DROP = '__nrt_a_ix_drop';
+    private const COMPACT = '__nrt_a_compact';
+    private const ELEM_DROP = '__nrt_a_elem_drop';
+    private const ELEM_RETAIN = '__nrt_a_elem_retain';
+    private const HASH_STR = '__nrt_hash_str';
+    private const CANON = '__nrt_canon_int';
+    private const CANON_V = 'nrt_canon_v';
+
+    private const H = MemoryAbi::ARRAY_HEADER_SIZE;
+    private const ESZ = MemoryAbi::ARRAY_ENTRY_SIZE;
+    private const K_OFF = MemoryAbi::ARRAY_ENTRY_KEY_OFFSET;
+    private const V_OFF = MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET;
+    private const INDEX_THRESHOLD = 8;
+    private const LOW32 = 4294967295;
+    private const GOLDEN = -7046029254386353131;
+    private const CELL_INT = MemoryAbi::CELL_TAGGED_MIN | (MemoryAbi::CELL_TAG_INT << MemoryAbi::CELL_TAG_SHIFT);
+    private const CELL_PTR = MemoryAbi::CELL_TAGGED_MIN | (MemoryAbi::CELL_TAG_PTR << MemoryAbi::CELL_TAG_SHIFT);
+
+    public function __construct(private Runtime $rt)
+    {
+    }
+
+    public function gen(LirBuilder $b, string $name): void
+    {
+        if ($name === self::ALLOC) {
+            $this->alloc($b, false);
+        } elseif ($name === self::ALLOC_A) {
+            $this->alloc($b, true);
+        } elseif ($name === self::REALLOC) {
+            $this->realloc($b);
+        } elseif ($name === self::RETAIN) {
+            $this->retain($b);
+        } elseif ($name === self::RELEASE) {
+            $this->release($b, true);
+        } elseif ($name === self::RELEASE_BUF) {
+            $this->release($b, false);
+        } elseif ($name === self::DTOR) {
+            $this->dtor($b);
+        } elseif ($name === self::ELEM_DROP) {
+            $this->elemOp($b, false);
+        } elseif ($name === self::ELEM_RETAIN) {
+            $this->elemOp($b, true);
+        } elseif ($name === self::COPY) {
+            $this->copy($b);
+        } elseif ($name === self::COW) {
+            $this->cow($b);
+        } elseif ($name === self::GET) {
+            $this->getInt($b, false);
+        } elseif ($name === self::HAS) {
+            $this->getInt($b, true);
+        } elseif ($name === self::SET) {
+            $this->setInt($b);
+        } elseif ($name === self::APPEND) {
+            $this->append($b);
+        } elseif ($name === self::PROMOTE) {
+            $this->promote($b);
+        } elseif ($name === self::HINSERT) {
+            $this->hinsert($b);
+        } elseif ($name === self::PUSH) {
+            $this->push($b);
+        } elseif ($name === self::UNSET) {
+            $this->unsetInt($b);
+        } elseif ($name === self::GET_S) {
+            $this->getStr($b, false);
+        } elseif ($name === self::HAS_S) {
+            $this->getStr($b, true);
+        } elseif ($name === self::SET_S) {
+            $this->setStr($b);
+        } elseif ($name === self::UNSET_S) {
+            $this->unsetStr($b);
+        } elseif ($name === self::GET_C || $name === self::HAS_C || $name === self::SET_C || $name === self::UNSET_C) {
+            $this->cellKey($b, $name);
+        } elseif ($name === self::FIND_INT) {
+            $this->findInt($b);
+        } elseif ($name === self::FIND_STR) {
+            $this->findStr($b);
+        } elseif ($name === self::IX_BUILD) {
+            $this->ixBuild($b);
+        } elseif ($name === self::IX_ADD) {
+            $this->ixAdd($b);
+        } elseif ($name === self::IX_REMOVE) {
+            $this->ixRemove($b);
+        } elseif ($name === self::IX_DROP) {
+            $this->ixDrop($b);
+        } elseif ($name === self::COMPACT) {
+            $this->compact($b);
+        } elseif ($name === self::LIVE_LEN) {
+            $this->liveLen($b);
+        } elseif ($name === self::COUNT) {
+            $this->count($b);
+        } elseif ($name === self::KEY_CELL_AT) {
+            $this->keyCellAt($b);
+        } elseif ($name === self::HASH_STR) {
+            $this->hashStr($b);
+        } elseif ($name === self::STR_EQ) {
+            $this->strEq($b);
+        } elseif ($name === self::CANON) {
+            $this->canon($b);
+        } elseif ($name === self::CELL_STR) {
+            $this->cellStr($b);
+        } elseif ($name === self::CELL_RETAIN) {
+            $this->cellRc($b, true);
+        } elseif ($name === self::CELL_DROP) {
+            $this->cellRc($b, false);
+        } elseif ($name === self::IN_ARRAY) {
+            $this->inArray($b, false);
+        } elseif ($name === self::IN_ARRAY_S) {
+            $this->inArray($b, true);
+        } elseif ($name === self::SUM) {
+            $this->sum($b, false);
+        } elseif ($name === self::SUM_F) {
+            $this->sum($b, true);
+        } elseif ($name === self::IMPLODE) {
+            $this->implode($b);
+        } else {
+            throw new \LogicException('native runtime: no array helper ' . $name);
+        }
+    }
+
+    // ── small LIR idioms ──────────────────────────────────────────────
+
+    private static function shl(LirBuilder $b, int $a, int $k): int
+    {
+        $d = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $d, [$a], $k));
+        return $d;
+    }
+
+    private static function lsr(LirBuilder $b, int $a, int $k): int
+    {
+        $d = $b->f->newVreg();
+        $b->emit(new LirOp('lsri', $d, [$a], $k));
+        return $d;
+    }
+
+    private static function andk(LirBuilder $b, int $a, int $k): int
+    {
+        return $b->op('and', $a, $b->k($k));
+    }
+
+    /** Address of hashed entry `$j` (fields at +H + field). */
+    private static function entry(LirBuilder $b, int $a, int $j): int
+    {
+        return $b->op('add', $a, $b->op('mul', $j, $b->k(self::ESZ)));
+    }
+
+    /** Address of packed slot `$i` (the value at +H). */
+    private static function slot(LirBuilder $b, int $a, int $i): int
+    {
+        return $b->op('add', $a, self::shl($b, $i, 3));
+    }
+
+    private static function hashed(LirBuilder $b, int $a): int
+    {
+        return self::andk($b, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_FLAG_HASHED);
+    }
+
+    private static function tombs(LirBuilder $b, int $flags): int
+    {
+        return self::andk($b, self::lsr($b, $flags, MemoryAbi::ARRAY_TOMB_SHIFT), MemoryAbi::ARRAY_TOMB_VALUE_MASK);
+    }
+
+    /** `if (a == 0) return <ret>` — `$ret` < 0: void. */
+    private static function nullRet(LirBuilder $b, int $a, int $ret): void
+    {
+        $z = $b->block();
+        $go = $b->block();
+        $b->cbr('eq', $a, 0, true, $z, $go);
+        $b->at($z);
+        $ret >= 0 ? $b->ret($ret) : $b->ret();
+        $b->at($go);
+    }
+
+    /** The folded golden-ratio int bucket hash (`intBucketHash`). */
+    private static function ihash(LirBuilder $b, int $k): int
+    {
+        return $b->op('mul', $b->op('eor', $k, self::lsr($b, $k, 12)), $b->k(self::GOLDEN));
+    }
+
+    // ── allocation, rc, copy ──────────────────────────────────────────
+
+    /** `alloc(cap, hashed)`: rc 1, empty; a hashed buffer holds at least 4 entries. */
+    private function alloc(LirBuilder $b, bool $arena): void
+    {
+        $cap = $b->param();
+        $h = $b->param();
+        $packed = $b->block();
+        $isH = $b->block();
+        $mk = $b->block();
+        $esz = $b->k(8);
+        $b->cbr('eq', $h, 0, true, $packed, $isH);
+        $b->at($isH);
+        $b->mov($esz, $b->k(self::ESZ));
+        $small = $b->block();
+        $b->cbr('lt', $cap, 4, true, $small, $mk);
+        $b->at($small);
+        $b->mov($cap, $b->k(4));
+        $b->br($mk);
+        $b->at($packed);
+        $b->at($mk);
+        $bytes = $b->addi($b->op('mul', $cap, $esz), self::H + 8);
+        $base = $b->call($arena ? Runtime::ARENA_ALLOC : 'malloc', [$bytes]);
+        $b->st($b->k($arena ? MemoryAbi::ARRAY_TAG_ARENA : MemoryAbi::ARRAY_TAG_MAGIC), $base, 0);
+        $a = $b->addi($base, 8);
+        $z = $b->k(0);
+        $b->st($z, $a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $b->st($cap, $a, MemoryAbi::ARRAY_CAPACITY_OFFSET);
+        $b->st($z, $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
+        $b->st($b->k(1), $a, MemoryAbi::ARRAY_RC_OFFSET);
+        $b->st($h, $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->st($z, $a, MemoryAbi::ARRAY_NBUCKETS_OFFSET);
+        $b->st($z, $a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET);
+        $b->ret($a);
+    }
+
+    /** `realloc(a, bytes)` (bytes: header + body): heap → libc realloc; arena → a fresh arena block, old abandoned. */
+    private function realloc(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $bytes = $b->param();
+        $ar = $b->block();
+        $hp = $b->block();
+        $base = $b->addi($a, -8);
+        $b->cbr('eq', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_ARENA), false, $ar, $hp);
+        $b->at($hp);
+        $b->ret($b->addi($b->call('realloc', [$base, $b->addi($bytes, 8)]), 8));
+        $b->at($ar);
+        $esz = $b->addi(self::shl($b, self::hashed($b, $a), 4), 8);
+        $old = $b->addi($b->op('mul', $b->ld($a, MemoryAbi::ARRAY_CAPACITY_OFFSET), $esz), self::H + 8);
+        $nb = $b->call(Runtime::ARENA_ALLOC, [$b->addi($bytes, 8)]);
+        $b->call('memcpy', [$nb, $base, $old], false);
+        $b->ret($b->addi($nb, 8));
+    }
+
+    private function retain(LirBuilder $b): void
+    {
+        $a = $b->param();
+        self::nullRet($b, $a, -1);
+        $bump = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_MAGIC), false, $bump, $done);
+        $b->at($bump);
+        $b->st($b->addi($b->ld($a, MemoryAbi::ARRAY_RC_OFFSET), 1), $a, MemoryAbi::ARRAY_RC_OFFSET);
+        $b->at($done);
+        $b->ret();
+    }
+
+    /** rc − 1 on a heap buffer; at 0 the dtor drops keys (and, `$walk`, elements) and frees. */
+    private function release(LirBuilder $b, bool $walk): void
+    {
+        $a = $b->param();
+        self::nullRet($b, $a, -1);
+        $dec = $b->block();
+        $done = $b->block();
+        $free = $b->block();
+        $b->cbr('eq', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_MAGIC), false, $dec, $done);
+        $b->at($dec);
+        $rc = $b->addi($b->ld($a, MemoryAbi::ARRAY_RC_OFFSET), -1);
+        $b->st($rc, $a, MemoryAbi::ARRAY_RC_OFFSET);
+        $b->cbr('le', $rc, 0, true, $free, $done);
+        $b->at($free);
+        $b->call(self::DTOR, [$a, $b->k($walk ? 1 : 0)], false);
+        $b->at($done);
+        $b->ret();
+    }
+
+    /** Drop every string key, every element the hint names rc-managed (`walk`), the index, the block. */
+    private function dtor(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $walk = $b->param();
+        $flags = $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $hint = self::andk($b, $flags, MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $rcEl = $b->k(0);
+        $chkA = $b->block();
+        $yes = $b->block();
+        $go = $b->block();
+        $b->cbr('ne', $walk, 0, true, $chkA, $go);
+        $b->at($chkA);
+        $chkB = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_STR, true, $yes, $chkB);
+        $b->at($chkB);
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_ARR, true, $yes, $go);
+        $b->at($yes);
+        $b->mov($rcEl, $b->k(1));
+        $b->at($go);
+        $i = $b->k(0);
+        $hs = $b->block();
+        $pk = $b->block();
+        $fin = $b->block();
+        $b->cbr('ne', self::andk($b, $flags, MemoryAbi::ARRAY_FLAG_HASHED), 0, true, $hs, $pk);
+        // packed
+        $b->at($pk);
+        $pl = $b->block();
+        $pb = $b->block();
+        $b->cbr('eq', $rcEl, 0, true, $fin, $pl);
+        $b->at($pl);
+        $b->cbr('ge', $i, $len, false, $fin, $pb);
+        $b->at($pb);
+        $b->call(self::ELEM_DROP, [$b->ld(self::slot($b, $a, $i), self::H), $flags], false);
+        $b->addi($i, 1, $i);
+        $b->br($pl);
+        // hashed
+        $b->at($hs);
+        $hl = $b->block();
+        $hb = $b->block();
+        $hlive = $b->block();
+        $hkey = $b->block();
+        $hval = $b->block();
+        $hdrop = $b->block();
+        $hnext = $b->block();
+        $frb = $b->block();
+        $b->at($hl);
+        $b->cbr('ge', $i, $len, false, $frb, $hb);
+        $b->at($hb);
+        $e = self::entry($b, $a, $i);
+        $kind = $b->ld($e, self::H);
+        $b->cbr('lt', $kind, 0, true, $hnext, $hlive);
+        $b->at($hlive);
+        $b->cbr('eq', $kind, MemoryAbi::ARRAY_KIND_STRING, true, $hkey, $hval);
+        $b->at($hkey);
+        $b->call(Runtime::RELEASE, [$b->ld($e, self::H + self::K_OFF)], false);
+        $b->at($hval);
+        $b->cbr('eq', $rcEl, 0, true, $hnext, $hdrop);
+        $b->at($hdrop);
+        $b->call(self::ELEM_DROP, [$b->ld($e, self::H + self::V_OFF), $flags], false);
+        $b->at($hnext);
+        $b->addi($i, 1, $i);
+        $b->br($hl);
+        $b->at($frb);
+        $bk = $b->ld($a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET);
+        $fbk = $b->block();
+        $b->cbr('eq', $bk, 0, true, $fin, $fbk);
+        $b->at($fbk);
+        $b->call('free', [$bk], false);
+        $b->at($fin);
+        $b->call('free', [$b->addi($a, -8)], false);
+        $b->ret();
+    }
+
+    /** `elem_drop(w, flags)` / `elem_retain(w, flags)`: by the element hint (STR, ARR); scalars untouched. */
+    private function elemOp(LirBuilder $b, bool $retain): void
+    {
+        $w = $b->param();
+        $flags = $b->param();
+        $hint = self::andk($b, $flags, MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $s = $b->block();
+        $na = $b->block();
+        $ar = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_STR, true, $s, $na);
+        $b->at($s);
+        $b->call($retain ? Runtime::RETAIN : Runtime::RELEASE, [$w], false);
+        $b->ret();
+        $b->at($na);
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_ARR, true, $ar, $done);
+        $b->at($ar);
+        $b->call($retain ? self::RETAIN : self::RELEASE, [$w], false);
+        $b->at($done);
+        $b->ret();
+    }
+
+    /**
+     * Value copy (`__mir_array_copy`): a fresh rc-1 heap buffer holding the same entries
+     * at the same positions, the index duplicated, and a count taken on every string key
+     * and every rc-managed element — the copy owns what its release will give back.
+     */
+    private function copy(LirBuilder $b): void
+    {
+        $a = $b->param();
+        self::nullRet($b, $a, $a);
+        $flags = $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $isH = self::andk($b, $flags, MemoryAbi::ARRAY_FLAG_HASHED);
+        $esz = $b->addi(self::shl($b, $isH, 4), 8);
+        $bytes = $b->addi($b->op('mul', $b->ld($a, MemoryAbi::ARRAY_CAPACITY_OFFSET), $esz), self::H);
+        $base = $b->call('malloc', [$b->addi($bytes, 8)]);
+        $b->st($b->k(MemoryAbi::ARRAY_TAG_MAGIC), $base, 0);
+        $c = $b->addi($base, 8);
+        $b->call('memcpy', [$c, $a, $bytes], false);
+        $z = $b->k(0);
+        $b->st($b->k(1), $c, MemoryAbi::ARRAY_RC_OFFSET);
+        $b->st($z, $c, MemoryAbi::ARRAY_NBUCKETS_OFFSET);
+        $b->st($z, $c, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET);
+        $nb = $b->ld($a, MemoryAbi::ARRAY_NBUCKETS_OFFSET);
+        $ix = $b->block();
+        $adopt = $b->block();
+        $chk = $b->block();
+        $b->cbr('eq', $isH, 0, true, $adopt, $chk);
+        $b->at($chk);
+        $b->cbr('eq', $nb, 0, true, $adopt, $ix);
+        $b->at($ix);
+        $nbytes = self::shl($b, $nb, 3);
+        $nbuf = $b->call('malloc', [$nbytes]);
+        $b->call('memcpy', [$nbuf, $b->ld($a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET), $nbytes], false);
+        $b->st($nbuf, $c, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET);
+        $b->st($nb, $c, MemoryAbi::ARRAY_NBUCKETS_OFFSET);
+        $b->at($adopt);
+        $len = $b->ld($c, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $i = $b->k(0);
+        $hs = $b->block();
+        $pk = $b->block();
+        $fin = $b->block();
+        $b->cbr('ne', $isH, 0, true, $hs, $pk);
+        $b->at($pk);
+        $pl = $b->block();
+        $pb = $b->block();
+        $b->at($pl);
+        $b->cbr('ge', $i, $len, false, $fin, $pb);
+        $b->at($pb);
+        $b->call(self::ELEM_RETAIN, [$b->ld(self::slot($b, $c, $i), self::H), $flags], false);
+        $b->addi($i, 1, $i);
+        $b->br($pl);
+        $b->at($hs);
+        $hl = $b->block();
+        $hb = $b->block();
+        $hlive = $b->block();
+        $hkey = $b->block();
+        $hval = $b->block();
+        $hnext = $b->block();
+        $b->at($hl);
+        $b->cbr('ge', $i, $len, false, $fin, $hb);
+        $b->at($hb);
+        $e = self::entry($b, $c, $i);
+        $kind = $b->ld($e, self::H);
+        $b->cbr('lt', $kind, 0, true, $hnext, $hlive);
+        $b->at($hlive);
+        $b->cbr('eq', $kind, MemoryAbi::ARRAY_KIND_STRING, true, $hkey, $hval);
+        $b->at($hkey);
+        $b->call(Runtime::RETAIN, [$b->ld($e, self::H + self::K_OFF)], false);
+        $b->at($hval);
+        $b->call(self::ELEM_RETAIN, [$b->ld($e, self::H + self::V_OFF), $flags], false);
+        $b->at($hnext);
+        $b->addi($i, 1, $i);
+        $b->br($hl);
+        $b->at($fin);
+        $b->ret($c);
+    }
+
+    /** Separate a shared buffer before a write: rc > 1 → copy and give the source one count back. */
+    private function cow(LirBuilder $b): void
+    {
+        $a = $b->param();
+        self::nullRet($b, $a, $a);
+        $rc = $b->ld($a, MemoryAbi::ARRAY_RC_OFFSET);
+        $keep = $b->block();
+        $clone = $b->block();
+        $b->cbr('le', $rc, 1, true, $keep, $clone);
+        $b->at($keep);
+        $b->ret($a);
+        $b->at($clone);
+        $c = $b->call(self::COPY, [$a]);
+        $b->st($b->addi($rc, -1), $a, MemoryAbi::ARRAY_RC_OFFSET);
+        $b->ret($c);
+    }
+
+    // ── int keys ──────────────────────────────────────────────────────
+
+    /** `get(a, i)` → the element word, 0 when absent; `has` → 1 / 0. */
+    private function getInt(LirBuilder $b, bool $has): void
+    {
+        $a = $b->param();
+        $i = $b->param();
+        $z = $b->k(0);
+        self::nullRet($b, $a, $z);
+        $hs = $b->block();
+        $pk = $b->block();
+        $miss = $b->block();
+        $b->cbr('ne', self::hashed($b, $a), 0, true, $hs, $pk);
+        $b->at($pk);
+        $hit = $b->block();
+        $b->cbr('hs', $i, $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET), false, $miss, $hit);
+        $b->at($hit);
+        $b->ret($has ? $b->k(1) : $b->ld(self::slot($b, $a, $i), self::H));
+        $b->at($hs);
+        $j = $b->call(self::FIND_INT, [$a, $i]);
+        $found = $b->block();
+        $b->cbr('lt', $j, 0, true, $miss, $found);
+        $b->at($found);
+        $b->ret($has ? $b->k(1) : $b->ld(self::entry($b, $a, $j), self::H + self::V_OFF));
+        $b->at($miss);
+        $b->ret($z);
+    }
+
+    /** `set(a, i, v)` → the (possibly moved / promoted) buffer: overwrite, append with ×2 growth, or promote. */
+    private function setInt(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $i = $b->param();
+        $v = $b->param();
+        $fresh = $b->block();
+        $go = $b->block();
+        $b->cbr('eq', $a, 0, true, $fresh, $go);
+        $b->at($fresh);
+        $b->mov($a, $b->call(self::ALLOC, [$b->k(0), $b->k(0)]));
+        $b->at($go);
+        $hs = $b->block();
+        $pk = $b->block();
+        $b->cbr('ne', self::hashed($b, $a), 0, true, $hs, $pk);
+        $b->at($pk);
+        $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $inb = $b->block();
+        $out = $b->block();
+        $b->cbr('lo', $i, $len, false, $inb, $out);
+        $b->at($inb);
+        $b->st($v, self::slot($b, $a, $i), self::H);
+        $b->ret($a);
+        $b->at($out);
+        $app = $b->block();
+        $sparse = $b->block();
+        $b->cbr('eq', $i, $len, false, $app, $sparse);
+        $b->at($app);
+        $cap = $b->ld($a, MemoryAbi::ARRAY_CAPACITY_OFFSET);
+        $grow = $b->block();
+        $put = $b->block();
+        $b->cbr('ge', $len, $cap, false, $grow, $put);
+        $b->at($grow);
+        $nc = $b->op('add', $cap, $cap);
+        $four = $b->block();
+        $rl = $b->block();
+        $b->cbr('lt', $nc, 4, true, $four, $rl);
+        $b->at($four);
+        $b->mov($nc, $b->k(4));
+        $b->at($rl);
+        $b->mov($a, $b->call(self::REALLOC, [$a, $b->addi(self::shl($b, $nc, 3), self::H)]));
+        $b->st($nc, $a, MemoryAbi::ARRAY_CAPACITY_OFFSET);
+        $b->at($put);
+        $b->st($v, self::slot($b, $a, $len), self::H);
+        $nl = $b->addi($len, 1);
+        $b->st($nl, $a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $b->st($nl, $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
+        $b->ret($a);
+        $b->at($sparse);
+        $b->mov($a, $b->call(self::PROMOTE, [$a]));
+        $b->at($hs);
+        $b->ret($b->call(self::HINSERT, [$a, $i, $v]));
+    }
+
+    /** Hashed int insert: update on a hit; a key at/above next_int is known absent and appends directly. */
+    private function hinsert(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $i = $b->param();
+        $v = $b->param();
+        $look = $b->block();
+        $push = $b->block();
+        $b->cbr('ge', $i, $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), false, $push, $look);
+        $b->at($look);
+        $j = $b->call(self::FIND_INT, [$a, $i]);
+        $upd = $b->block();
+        $b->cbr('lt', $j, 0, true, $push, $upd);
+        $b->at($upd);
+        $b->st($v, self::entry($b, $a, $j), self::H + self::V_OFF);
+        $b->ret($a);
+        $b->at($push);
+        $b->ret($b->call(self::PUSH, [$a, $b->k(MemoryAbi::ARRAY_KIND_INT), $i, $v]));
+    }
+
+    /**
+     * Append entry {kind, key, v} to a hashed buffer: when full, compact if tombstones are at
+     * least 1/{@see Debug::$tombRatio} of the entries, else grow ×2; an int key raises next_int;
+     * the index takes the entry incrementally.
+     */
+    private function push(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $kind = $b->param();
+        $key = $b->param();
+        $v = $b->param();
+        $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $cap = $b->ld($a, MemoryAbi::ARRAY_CAPACITY_OFFSET);
+        $full = $b->block();
+        $grow = $b->block();
+        $comp = $b->block();
+        $put = $b->block();
+        $b->cbr('ge', $len, $cap, false, $full, $put);
+        $b->at($full);
+        $ratio = Debug::$tombRatio;
+        if ($ratio < 0) {
+            $b->br($grow);
+        } else {
+            $t = self::tombs($b, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET));
+            $tchk = $b->block();
+            $b->cbr('eq', $t, 0, true, $grow, $ratio === 0 ? $comp : $tchk);
+            $b->at($tchk);
+            $b->cbr('ge', $b->op('mul', $t, $b->k($ratio)), $len, false, $comp, $grow);
+        }
+        $b->at($comp);
+        $b->call(self::COMPACT, [$a], false);
+        $b->mov($len, $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET));
+        $b->br($put);
+        $b->at($grow);
+        $nc = $b->op('add', $cap, $cap);
+        $four = $b->block();
+        $rl = $b->block();
+        $b->cbr('lt', $nc, 4, true, $four, $rl);
+        $b->at($four);
+        $b->mov($nc, $b->k(4));
+        $b->at($rl);
+        $b->mov($a, $b->call(self::REALLOC, [$a, $b->addi($b->op('mul', $nc, $b->k(self::ESZ)), self::H)]));
+        $b->st($nc, $a, MemoryAbi::ARRAY_CAPACITY_OFFSET);
+        $b->at($put);
+        $e = self::entry($b, $a, $len);
+        $b->st($kind, $e, self::H);
+        $b->st($key, $e, self::H + self::K_OFF);
+        $b->st($v, $e, self::H + self::V_OFF);
+        $b->st($b->addi($len, 1), $a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $ik = $b->block();
+        $ix = $b->block();
+        $b->cbr('eq', $kind, MemoryAbi::ARRAY_KIND_INT, true, $ik, $ix);
+        $b->at($ik);
+        $cand = $b->addi($key, 1);
+        $raise = $b->block();
+        $b->cbr('gt', $cand, $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), false, $raise, $ix);
+        $b->at($raise);
+        $b->st($cand, $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
+        $b->at($ix);
+        $b->call(self::IX_ADD, [$a, $len], false);
+        $b->ret($a);
+    }
+
+    /** `append(a, v)` (`$a[] = v`): packed → at len; hashed → at next_int. */
+    private function append(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $v = $b->param();
+        $fresh = $b->block();
+        $go = $b->block();
+        $b->cbr('eq', $a, 0, true, $fresh, $go);
+        $b->at($fresh);
+        $b->mov($a, $b->call(self::ALLOC, [$b->k(0), $b->k(0)]));
+        $b->at($go);
+        $hs = $b->block();
+        $pk = $b->block();
+        $b->cbr('ne', self::hashed($b, $a), 0, true, $hs, $pk);
+        $b->at($pk);
+        $b->ret($b->call(self::SET, [$a, $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET), $v]));
+        $b->at($hs);
+        $ni = $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
+        $b->st($b->addi($ni, 1), $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
+        $b->ret($b->call(self::HINSERT, [$a, $ni, $v]));
+    }
+
+    /** PACKED → HASHED: entry k = {INT, k, v}; len / next_int / rc / hint carried; same arena-ness. */
+    private function promote(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $isA = $b->block();
+        $isH = $b->block();
+        $mk = $b->block();
+        $n = $b->f->newVreg();
+        $arena = $b->k(0);
+        $one = $b->k(1);
+        $b->cbr('eq', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_ARENA), false, $isA, $isH);
+        $b->at($isA);
+        $b->mov($arena, $one);
+        $b->mov($n, $b->call(self::ALLOC_A, [$len, $one]));
+        $b->br($mk);
+        $b->at($isH);
+        $b->mov($n, $b->call(self::ALLOC, [$len, $one]));
+        $b->at($mk);
+        $b->st($len, $n, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $b->st($len, $n, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
+        $b->st($b->ld($a, MemoryAbi::ARRAY_RC_OFFSET), $n, MemoryAbi::ARRAY_RC_OFFSET);
+        $b->st($b->op('orr', $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $one), $n, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $i = $b->k(0);
+        $kInt = $b->k(MemoryAbi::ARRAY_KIND_INT);
+        $l = $b->block();
+        $body = $b->block();
+        $done = $b->block();
+        $b->at($l);
+        $b->cbr('ge', $i, $len, false, $done, $body);
+        $b->at($body);
+        $e = self::entry($b, $n, $i);
+        $b->st($kInt, $e, self::H);
+        $b->st($i, $e, self::H + self::K_OFF);
+        $b->st($b->ld(self::slot($b, $a, $i), self::H), $e, self::H + self::V_OFF);
+        $b->addi($i, 1, $i);
+        $b->br($l);
+        $b->at($done);
+        $fr = $b->block();
+        $ret = $b->block();
+        $b->cbr('ne', $arena, 0, true, $ret, $fr);
+        $b->at($fr);
+        $b->call('free', [$b->addi($a, -8)], false);
+        $b->at($ret);
+        $b->ret($n);
+    }
+
+    /** `unset($a[$i])` → the buffer: a packed in-range index promotes first (php leaves a hole); tombstone delete. */
+    private function unsetInt(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $i = $b->param();
+        self::nullRet($b, $a, $a);
+        $hs = $b->block();
+        $pk = $b->block();
+        $b->cbr('ne', self::hashed($b, $a), 0, true, $hs, $pk);
+        $b->at($pk);
+        $prom = $b->block();
+        $same = $b->block();
+        $b->cbr('lo', $i, $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET), false, $prom, $same);
+        $b->at($same);
+        $b->ret($a);
+        $b->at($prom);
+        $b->mov($a, $b->call(self::PROMOTE, [$a]));
+        $b->at($hs);
+        $j = $b->call(self::FIND_INT, [$a, $i]);
+        $del = $b->block();
+        $miss = $b->block();
+        $b->cbr('lt', $j, 0, true, $miss, $del);
+        $b->at($miss);
+        $b->ret($a);
+        $b->at($del);
+        $this->tombstone($b, $a, $j);
+        $b->ret($a);
+    }
+
+    /**
+     * ponytail: the VALUE of an unset entry is not dropped — the LLVM path's contract
+     * (`emitUnsetScan`: an element read is a borrow). Drop it once both backends do.
+     */
+    private function tombstone(LirBuilder $b, int $a, int $j): void
+    {
+        $b->call(self::IX_REMOVE, [$a, $j], false);
+        $b->st($b->k(MemoryAbi::ARRAY_KIND_DELETED), self::entry($b, $a, $j), self::H);
+        $b->st($b->addi($b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), 1 << MemoryAbi::ARRAY_TOMB_SHIFT), $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+    }
+
+    /** Entry index of int key `i` in a hashed buffer, -1 when absent (linear below the index threshold). */
+    private function findInt(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $key = $b->param();
+        $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $lin = $b->block();
+        $idx = $b->block();
+        $miss = $b->block();
+        $b->cbr('lt', $len, self::INDEX_THRESHOLD, true, $lin, $idx);
+        $b->at($lin);
+        $i = $b->k(0);
+        $ll = $b->block();
+        $lb = $b->block();
+        $lk = $b->block();
+        $lhit = $b->block();
+        $lnext = $b->block();
+        $b->at($ll);
+        $b->cbr('ge', $i, $len, false, $miss, $lb);
+        $b->at($lb);
+        $e = self::entry($b, $a, $i);
+        $b->cbr('eq', $b->ld($e, self::H), MemoryAbi::ARRAY_KIND_INT, true, $lk, $lnext);
+        $b->at($lk);
+        $b->cbr('eq', $b->ld($e, self::H + self::K_OFF), $key, false, $lhit, $lnext);
+        $b->at($lhit);
+        $b->ret($i);
+        $b->at($lnext);
+        $b->addi($i, 1, $i);
+        $b->br($ll);
+        $b->at($idx);
+        $h = self::ihash($b, $key);
+        $this->probe($b, $a, $h, $miss, function (LirBuilder $b, int $e, LirBlock $hit, LirBlock $next) use ($key): void {
+            $kk = $b->block();
+            $b->cbr('eq', $b->ld($e, self::H), MemoryAbi::ARRAY_KIND_INT, true, $kk, $next);
+            $b->at($kk);
+            $b->cbr('eq', $b->ld($e, self::H + self::K_OFF), $key, false, $hit, $next);
+        });
+        $b->at($miss);
+        $b->ret($b->k(-1));
+    }
+
+    /**
+     * The index probe of `__mir_array_index_find`: build lazily, start at `h & mask`, skip a slot whose
+     * 32-bit tag differs, `$match` decides on the entry; an empty slot is a miss. Returns the entry index.
+     * @param callable(LirBuilder, int, LirBlock, LirBlock): void $match
+     */
+    private function probe(LirBuilder $b, int $a, int $h, LirBlock $miss, callable $match): void
+    {
+        $bld = $b->block();
+        $ready = $b->block();
+        $b->cbr('eq', $b->ld($a, MemoryAbi::ARRAY_NBUCKETS_OFFSET), 0, true, $bld, $ready);
+        $b->at($bld);
+        $b->call(self::IX_BUILD, [$a], false);
+        $b->at($ready);
+        $mask = $b->addi($b->ld($a, MemoryAbi::ARRAY_NBUCKETS_OFFSET), -1);
+        $bk = $b->ld($a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET);
+        $tag = self::andk($b, $h, self::LOW32);
+        $s = $b->op('and', $h, $mask);
+        $head = $b->block();
+        $ftag = $b->block();
+        $fent = $b->block();
+        $hit = $b->block();
+        $next = $b->block();
+        $b->at($head);
+        $bv = $b->ld($b->op('add', $bk, self::shl($b, $s, 3)), 0);
+        $b->cbr('eq', $bv, 0, true, $miss, $ftag);
+        $b->at($ftag);
+        $b->cbr('ne', self::lsr($b, $bv, 32), $tag, false, $next, $fent);
+        $b->at($fent);
+        $j = $b->addi(self::andk($b, $bv, self::LOW32), -1);
+        $match($b, self::entry($b, $a, $j), $hit, $next);
+        $b->at($hit);
+        $b->ret($j);
+        $b->at($next);
+        $b->op('and', $b->addi($s, 1), $mask, $s);
+        $b->br($head);
+    }
+
+    /** Bucket hash of entry `j`'s key: FNV for a string, the int fold otherwise. */
+    private function entryHash(LirBuilder $b, int $a, int $j): int
+    {
+        $e = self::entry($b, $a, $j);
+        $h = $b->f->newVreg();
+        $s = $b->block();
+        $n = $b->block();
+        $done = $b->block();
+        $k = $b->ld($e, self::H + self::K_OFF);
+        $b->cbr('eq', $b->ld($e, self::H), MemoryAbi::ARRAY_KIND_STRING, true, $s, $n);
+        $b->at($s);
+        $b->mov($h, $b->call(self::HASH_STR, [$k]));
+        $b->br($done);
+        $b->at($n);
+        $b->mov($h, self::ihash($b, $k));
+        $b->at($done);
+        return $h;
+    }
+
+    private static function packBucket(LirBuilder $b, int $h, int $j): int
+    {
+        return $b->op('orr', self::shl($b, self::andk($b, $h, self::LOW32), 32), $b->addi($j, 1));
+    }
+
+    /** Store `word` at the first empty slot from `h & mask` (linear probing). */
+    private static function place(LirBuilder $b, int $bk, int $mask, int $h, int $word): void
+    {
+        $s = $b->op('and', $h, $mask);
+        $scan = $b->block();
+        $step = $b->block();
+        $put = $b->block();
+        $b->at($scan);
+        $p = $b->op('add', $bk, self::shl($b, $s, 3));
+        $b->cbr('eq', $b->ld($p, 0), 0, true, $put, $step);
+        $b->at($step);
+        $b->op('and', $b->addi($s, 1), $mask, $s);
+        $b->br($scan);
+        $b->at($put);
+        $b->st($word, $p, 0);
+    }
+
+    private function bucketsAlloc(LirBuilder $b, int $a, int $bytes): int
+    {
+        $r = $b->f->newVreg();
+        $ar = $b->block();
+        $hp = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_ARENA), false, $ar, $hp);
+        $b->at($ar);
+        $b->mov($r, $b->call(Runtime::ARENA_ALLOC, [$bytes]));
+        $b->br($done);
+        $b->at($hp);
+        $b->mov($r, $b->call('malloc', [$bytes]));
+        $b->at($done);
+        return $r;
+    }
+
+    /** (Re)build the index: next power of two ≥ max(16, 2·len) slots; tombstones are not indexed. */
+    private function ixBuild(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $b->call(self::IX_DROP, [$a], false);
+        $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $need = $b->op('add', $len, $len);
+        $nb = $b->k(16);
+        $cl = $b->block();
+        $cg = $b->block();
+        $cd = $b->block();
+        $b->at($cl);
+        $b->cbr('ge', $nb, $need, false, $cd, $cg);
+        $b->at($cg);
+        $b->op('add', $nb, $nb, $nb);
+        $b->br($cl);
+        $b->at($cd);
+        $bytes = self::shl($b, $nb, 3);
+        $bk = $this->bucketsAlloc($b, $a, $bytes);
+        $b->call('memset', [$bk, $b->k(0), $bytes], false);
+        $b->st($nb, $a, MemoryAbi::ARRAY_NBUCKETS_OFFSET);
+        $b->st($bk, $a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET);
+        $mask = $b->addi($nb, -1);
+        $i = $b->k(0);
+        $l = $b->block();
+        $body = $b->block();
+        $live = $b->block();
+        $next = $b->block();
+        $done = $b->block();
+        $b->at($l);
+        $b->cbr('ge', $i, $len, false, $done, $body);
+        $b->at($body);
+        $b->cbr('lt', $b->ld(self::entry($b, $a, $i), self::H), 0, true, $next, $live);
+        $b->at($live);
+        $h = $this->entryHash($b, $a, $i);
+        self::place($b, $bk, $mask, $h, self::packBucket($b, $h, $i));
+        $b->at($next);
+        $b->addi($i, 1, $i);
+        $b->br($l);
+        $b->at($done);
+        $b->ret();
+    }
+
+    /** Add entry `j` to a built index; past a 0.7 load factor drop it for a bigger lazy rebuild. */
+    private function ixAdd(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $j = $b->param();
+        $nb = $b->ld($a, MemoryAbi::ARRAY_NBUCKETS_OFFSET);
+        $ret = $b->block();
+        $chk = $b->block();
+        $full = $b->block();
+        $go = $b->block();
+        $b->cbr('eq', $nb, 0, true, $ret, $chk);
+        $b->at($chk);
+        $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $b->cbr('ge', $b->op('mul', $len, $b->k(10)), $b->op('mul', $nb, $b->k(7)), false, $full, $go);
+        $b->at($full);
+        $b->call(self::IX_DROP, [$a], false);
+        $b->ret();
+        $b->at($go);
+        $h = $this->entryHash($b, $a, $j);
+        self::place($b, $b->ld($a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET), $b->addi($nb, -1), $h, self::packBucket($b, $h, $j));
+        $b->at($ret);
+        $b->ret();
+    }
+
+    /** Remove entry `j` from the index by backshift deletion (no entry moves, so no sweep). */
+    private function ixRemove(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $j = $b->param();
+        $nb = $b->ld($a, MemoryAbi::ARRAY_NBUCKETS_OFFSET);
+        $ret = $b->block();
+        $go = $b->block();
+        $b->cbr('eq', $nb, 0, true, $ret, $go);
+        $b->at($go);
+        $bk = $b->ld($a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET);
+        $mask = $b->addi($nb, -1);
+        $h = $this->entryHash($b, $a, $j);
+        $want = self::packBucket($b, $h, $j);
+        $s = $b->op('and', $h, $mask);
+        $c = $b->k(0);
+        $loc = $b->block();
+        $lchk = $b->block();
+        $lstep = $b->block();
+        $bail = $b->block();
+        $bsInit = $b->block();
+        $b->at($loc);
+        $b->cbr('ge', $c, $nb, false, $bail, $lchk);
+        $b->at($lchk);
+        $b->cbr('eq', $b->ld($b->op('add', $bk, self::shl($b, $s, 3)), 0), $want, false, $bsInit, $lstep);
+        $b->at($lstep);
+        $b->op('and', $b->addi($s, 1), $mask, $s);
+        $b->addi($c, 1, $c);
+        $b->br($loc);
+        $b->at($bail);
+        $b->call(self::IX_DROP, [$a], false);
+        $b->ret();
+        $b->at($bsInit);
+        $t = $b->f->newVreg();
+        $b->mov($t, $s);
+        $step = $b->block();
+        $cmp = $b->block();
+        $move = $b->block();
+        $fin = $b->block();
+        $b->at($step);
+        $b->op('and', $b->addi($t, 1), $mask, $t);
+        $bv = $b->ld($b->op('add', $bk, self::shl($b, $t, 3)), 0);
+        $b->cbr('eq', $bv, 0, true, $fin, $cmp);
+        $b->at($cmp);
+        $home = $b->op('and', self::lsr($b, $bv, 32), $mask);
+        $dmk = $b->op('and', $b->op('sub', $t, $home), $mask);
+        $dms = $b->op('and', $b->op('sub', $t, $s), $mask);
+        $b->cbr('hs', $dmk, $dms, false, $move, $step);
+        $b->at($move);
+        $b->st($bv, $b->op('add', $bk, self::shl($b, $s, 3)), 0);
+        $b->mov($s, $t);
+        $b->br($step);
+        $b->at($fin);
+        $b->st($b->k(0), $b->op('add', $bk, self::shl($b, $s, 3)), 0);
+        $b->at($ret);
+        $b->ret();
+    }
+
+    private function ixDrop(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $ret = $b->block();
+        $go = $b->block();
+        $fr = $b->block();
+        $zero = $b->block();
+        $bk = $b->ld($a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET);
+        $b->cbr('eq', $b->ld($a, MemoryAbi::ARRAY_NBUCKETS_OFFSET), 0, true, $ret, $go);
+        $b->at($go);
+        $b->cbr('eq', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_ARENA), false, $zero, $fr);
+        $b->at($fr);
+        $b->call('free', [$bk], false);
+        $b->at($zero);
+        $z = $b->k(0);
+        $b->st($z, $a, MemoryAbi::ARRAY_NBUCKETS_OFFSET);
+        $b->st($z, $a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET);
+        $b->at($ret);
+        $b->ret();
+    }
+
+    /** Remove tombstones, order preserved; clears the tombstone and pointer fields and the index. */
+    private function compact(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $r = $b->k(0);
+        $w = $b->k(0);
+        $l = $b->block();
+        $body = $b->block();
+        $live = $b->block();
+        $mv = $b->block();
+        $adv = $b->block();
+        $next = $b->block();
+        $done = $b->block();
+        $b->at($l);
+        $b->cbr('ge', $r, $len, false, $done, $body);
+        $b->at($body);
+        $er = self::entry($b, $a, $r);
+        $b->cbr('lt', $b->ld($er, self::H), 0, true, $next, $live);
+        $b->at($live);
+        $b->cbr('eq', $w, $r, false, $adv, $mv);
+        $b->at($mv);
+        $b->call('memcpy', [$b->addi(self::entry($b, $a, $w), self::H), $b->addi($er, self::H), $b->k(self::ESZ)], false);
+        $b->at($adv);
+        $b->addi($w, 1, $w);
+        $b->at($next);
+        $b->addi($r, 1, $r);
+        $b->br($l);
+        $b->at($done);
+        $b->st($w, $a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $b->st(self::andk($b, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_FLAGS_LOW_MASK), $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->call(self::IX_DROP, [$a], false);
+        $b->ret();
+    }
+
+    /** The bound of a full walk: tombstones compacted away first, then len. */
+    private function liveLen(LirBuilder $b): void
+    {
+        $a = $b->param();
+        self::nullRet($b, $a, $a);
+        $comp = $b->block();
+        $ret = $b->block();
+        $b->cbr('eq', self::tombs($b, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET)), 0, true, $ret, $comp);
+        $b->at($comp);
+        $b->call(self::COMPACT, [$a], false);
+        $b->at($ret);
+        $b->ret($b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET));
+    }
+
+    private function count(LirBuilder $b): void
+    {
+        $a = $b->param();
+        self::nullRet($b, $a, $a);
+        $b->ret($b->op('sub', $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET), self::tombs($b, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET))));
+    }
+
+    /**
+     * Key of position `i` as a cell (`__mir_array_key_cell_at`): an int inline, a string key
+     * by pointer. ponytail: an int key outside ±2^47 traps — the LLVM path boxes it as a
+     * heap BIGINT cell, which the native backend does not have yet.
+     */
+    private function keyCellAt(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $i = $b->param();
+        $k = $b->f->newVreg();
+        $b->mov($k, $i);
+        $hs = $b->block();
+        $int = $b->block();
+        $str = $b->block();
+        $ik = $b->block();
+        $b->cbr('ne', self::hashed($b, $a), 0, true, $hs, $int);
+        $b->at($hs);
+        $e = self::entry($b, $a, $i);
+        $b->mov($k, $b->ld($e, self::H + self::K_OFF));
+        $b->cbr('eq', $b->ld($e, self::H), MemoryAbi::ARRAY_KIND_STRING, true, $str, $ik);
+        $b->at($str);
+        $b->ret($b->op('orr', self::andk($b, $k, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(self::CELL_PTR)));
+        $b->at($ik);
+        $bad = $b->block();
+        $b->cbr('ne', $b->op('sub', self::sext48($b, $k), $k), 0, true, $bad, $int);
+        $b->at($bad);
+        $b->trap();
+        $b->at($int);
+        $b->ret($b->op('orr', self::andk($b, $k, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(self::CELL_INT)));
+    }
+
+    private static function sext48(LirBuilder $b, int $v): int
+    {
+        $d = $b->f->newVreg();
+        $b->emit(new LirOp('asri', $d, [self::shl($b, $v, 16)], 16));
+        return $d;
+    }
+
+    // ── string keys ───────────────────────────────────────────────────
+
+    /**
+     * php's int-string key rule (`__mir_str_canon_int`): an optional '-', then "0" alone or a
+     * digit run without a leading zero, fitting an int64. 1 and the value in {@see CANON_V}, else 0.
+     */
+    private function canon(LirBuilder $b): void
+    {
+        $this->rt->bss[self::CANON_V] = 8;
+        $s = $b->param();
+        $z = $b->k(0);
+        $no = $b->block();
+        $st = $b->block();
+        $len = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
+        $b->cbr('le', $len, 0, true, $no, $st);
+        $b->at($st);
+        $neg = $b->k(0);
+        $c0 = $b->ldb($s);
+        $isNeg = $b->block();
+        $first = $b->block();
+        $b->cbr('eq', $c0, 45, true, $isNeg, $first);
+        $b->at($isNeg);
+        $b->mov($neg, $b->k(1));
+        $b->at($first);
+        $i = $b->f->newVreg();
+        $b->mov($i, $neg);
+        $fd = $b->block();
+        $b->cbr('ge', $i, $len, false, $no, $fd);
+        $b->at($fd);
+        $f = $b->ldb($b->op('add', $s, $i));
+        $zc = $b->block();
+        $dg = $b->block();
+        $b->cbr('eq', $f, 48, true, $zc, $dg);
+        $b->at($zc);
+        $zc1 = $b->block();
+        $zok = $b->block();
+        $b->cbr('eq', $len, 1, true, $zc1, $no);
+        $b->at($zc1);
+        $b->cbr('eq', $neg, 0, true, $zok, $no);
+        $b->at($zok);
+        $b->st($z, $b->adr(self::CANON_V), 0);
+        $b->ret($b->k(1));
+        $b->at($dg);
+        $dg1 = $b->block();
+        $loop = $b->block();
+        $b->cbr('lo', $f, 49, true, $no, $dg1);
+        $b->at($dg1);
+        $b->cbr('hi', $f, 57, true, $no, $loop);
+        $acc = $b->k(0);
+        $body = $b->block();
+        $acc1 = $b->block();
+        $acc2 = $b->block();
+        $step = $b->block();
+        $fin = $b->block();
+        $lim = $b->k(922337203685477580);
+        $b->at($loop);
+        $b->cbr('ge', $i, $len, false, $fin, $body);
+        $b->at($body);
+        $d = $b->addi($b->ldb($b->op('add', $s, $i)), -48);
+        $b->cbr('hi', $d, 9, true, $no, $acc1);
+        $b->at($acc1);
+        $b->cbr('gt', $acc, $lim, false, $no, $acc2);
+        $b->at($acc2);
+        $atEq = $b->block();
+        $b->cbr('eq', $acc, $lim, false, $atEq, $step);
+        $b->at($atEq);
+        $top = $b->addi($neg, 7);
+        $b->cbr('gt', $d, $top, false, $no, $step);
+        $b->at($step);
+        $b->op('add', $b->op('mul', $acc, $b->k(10)), $d, $acc);
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+        $b->at($fin);
+        $v = $b->f->newVreg();
+        $b->mov($v, $acc);
+        $ng = $b->block();
+        $put = $b->block();
+        $b->cbr('ne', $neg, 0, true, $ng, $put);
+        $b->at($ng);
+        $b->op('sub', $z, $acc, $v);
+        $b->at($put);
+        $b->st($v, $b->adr(self::CANON_V), 0);
+        $b->ret($b->k(1));
+        $b->at($no);
+        $b->ret($z);
+    }
+
+    private function canonValue(LirBuilder $b): int
+    {
+        return $b->ld($b->adr(self::CANON_V), 0);
+    }
+
+    /** `get_s(a, k)` / `has_s(a, k)`: an int-string key reads the int key; packed holds no string keys. */
+    private function getStr(LirBuilder $b, bool $has): void
+    {
+        $a = $b->param();
+        $k = $b->param();
+        $z = $b->k(0);
+        self::nullRet($b, $a, $z);
+        $ci = $b->block();
+        $str = $b->block();
+        $b->cbr('ne', $b->call(self::CANON, [$k]), 0, true, $ci, $str);
+        $b->at($ci);
+        $b->ret($b->call($has ? self::HAS : self::GET, [$a, $this->canonValue($b)]));
+        $b->at($str);
+        $hs = $b->block();
+        $miss = $b->block();
+        $b->cbr('eq', self::hashed($b, $a), 0, true, $miss, $hs);
+        $b->at($hs);
+        $j = $b->call(self::FIND_STR, [$a, $k]);
+        $found = $b->block();
+        $b->cbr('lt', $j, 0, true, $miss, $found);
+        $b->at($found);
+        $b->ret($has ? $b->k(1) : $b->ld(self::entry($b, $a, $j), self::H + self::V_OFF));
+        $b->at($miss);
+        $b->ret($z);
+    }
+
+    /** `set_s(a, k, v)` → buffer: update in place, else append a {STRING, k, v} entry co-owning the key. */
+    private function setStr(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $k = $b->param();
+        $v = $b->param();
+        $fresh = $b->block();
+        $go = $b->block();
+        $b->cbr('eq', $a, 0, true, $fresh, $go);
+        $b->at($fresh);
+        $b->mov($a, $b->call(self::ALLOC, [$b->k(0), $b->k(0)]));
+        $b->at($go);
+        $ci = $b->block();
+        $str = $b->block();
+        $b->cbr('ne', $b->call(self::CANON, [$k]), 0, true, $ci, $str);
+        $b->at($ci);
+        $b->ret($b->call(self::SET, [$a, $this->canonValue($b), $v]));
+        $b->at($str);
+        $hs = $b->block();
+        $prom = $b->block();
+        $b->cbr('eq', self::hashed($b, $a), 0, true, $prom, $hs);
+        $b->at($prom);
+        $b->mov($a, $b->call(self::PROMOTE, [$a]));
+        $b->at($hs);
+        $j = $b->call(self::FIND_STR, [$a, $k]);
+        $upd = $b->block();
+        $app = $b->block();
+        $b->cbr('lt', $j, 0, true, $app, $upd);
+        $b->at($upd);
+        $b->st($v, self::entry($b, $a, $j), self::H + self::V_OFF);
+        $b->ret($a);
+        $b->at($app);
+        $b->call(Runtime::RETAIN, [$k], false);
+        $b->ret($b->call(self::PUSH, [$a, $b->k(MemoryAbi::ARRAY_KIND_STRING), $k, $v]));
+    }
+
+    /** `unset($a[$k])`, string key: the key's reference dies with the entry. */
+    private function unsetStr(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $k = $b->param();
+        self::nullRet($b, $a, $a);
+        $ci = $b->block();
+        $str = $b->block();
+        $b->cbr('ne', $b->call(self::CANON, [$k]), 0, true, $ci, $str);
+        $b->at($ci);
+        $b->ret($b->call(self::UNSET, [$a, $this->canonValue($b)]));
+        $b->at($str);
+        $hs = $b->block();
+        $miss = $b->block();
+        $b->cbr('eq', self::hashed($b, $a), 0, true, $miss, $hs);
+        $b->at($hs);
+        $j = $b->call(self::FIND_STR, [$a, $k]);
+        $del = $b->block();
+        $b->cbr('lt', $j, 0, true, $miss, $del);
+        $b->at($del);
+        $b->call(self::IX_REMOVE, [$a, $j], false);
+        $e = self::entry($b, $a, $j);
+        $b->call(Runtime::RELEASE, [$b->ld($e, self::H + self::K_OFF)], false);
+        $b->st($b->k(0), $e, self::H + self::K_OFF);
+        $b->st($b->k(MemoryAbi::ARRAY_KIND_DELETED), $e, self::H);
+        $b->st($b->addi($b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), 1 << MemoryAbi::ARRAY_TOMB_SHIFT), $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->at($miss);
+        $b->ret($a);
+    }
+
+    private function findStr(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $key = $b->param();
+        $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $lin = $b->block();
+        $idx = $b->block();
+        $miss = $b->block();
+        $match = function (LirBuilder $b, int $e, LirBlock $hit, LirBlock $next) use ($key): void {
+            $kk = $b->block();
+            $cmp = $b->block();
+            $b->cbr('eq', $b->ld($e, self::H), MemoryAbi::ARRAY_KIND_STRING, true, $kk, $next);
+            $b->at($kk);
+            $ek = $b->ld($e, self::H + self::K_OFF);
+            $b->cbr('eq', $ek, $key, false, $hit, $cmp);
+            $b->at($cmp);
+            $b->cbr('ne', $b->call(self::STR_EQ, [$ek, $key]), 0, true, $hit, $next);
+        };
+        $b->cbr('lt', $len, self::INDEX_THRESHOLD, true, $lin, $idx);
+        $b->at($lin);
+        $i = $b->k(0);
+        $ll = $b->block();
+        $lb = $b->block();
+        $lhit = $b->block();
+        $lnext = $b->block();
+        $b->at($ll);
+        $b->cbr('ge', $i, $len, false, $miss, $lb);
+        $b->at($lb);
+        $match($b, self::entry($b, $a, $i), $lhit, $lnext);
+        $b->at($lhit);
+        $b->ret($i);
+        $b->at($lnext);
+        $b->addi($i, 1, $i);
+        $b->br($ll);
+        $b->at($idx);
+        $this->probe($b, $a, $b->call(self::HASH_STR, [$key]), $miss, $match);
+        $b->at($miss);
+        $b->ret($b->k(-1));
+    }
+
+    /** Byte equality over the header lengths. */
+    private function strEq(LirBuilder $b): void
+    {
+        $x = $b->param();
+        $y = $b->param();
+        $yes = $b->block();
+        $no = $b->block();
+        $c1 = $b->block();
+        $c2 = $b->block();
+        $b->cbr('eq', $x, $y, false, $yes, $c1);
+        $b->at($c1);
+        $n = $b->ld($x, MemoryAbi::STRING_LEN_OFFSET);
+        $b->cbr('ne', $n, $b->ld($y, MemoryAbi::STRING_LEN_OFFSET), false, $no, $c2);
+        $b->at($c2);
+        $b->cbr('eq', $b->call('memcmp', [$x, $y, $n]), 0, true, $yes, $no);
+        $b->at($yes);
+        $b->ret($b->k(1));
+        $b->at($no);
+        $b->ret($b->k(0));
+    }
+
+    /**
+     * {@see MemoryAbi::stringHash} at run time (`__mir_array_hash_str`): the cached word at
+     * hash@-32 when set, else FNV-1a over 8-byte little-endian words then the tail, fmix64;
+     * cached back into a heap string (rc > 0).
+     */
+    private function hashStr(LirBuilder $b): void
+    {
+        $s = $b->param();
+        $hit = $b->block();
+        $go = $b->block();
+        $cached = $b->ld($s, MemoryAbi::STRING_HASH_OFFSET);
+        $b->cbr('ne', $cached, 0, true, $hit, $go);
+        $b->at($hit);
+        $b->ret($cached);
+        $b->at($go);
+        $n = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
+        $h = $b->k(-3750763034362895579);
+        $prime = $b->k(1099511628211);
+        $i = $b->k(0);
+        $wl = $b->block();
+        $wb = $b->block();
+        $tl = $b->block();
+        $tb = $b->block();
+        $mix = $b->block();
+        $b->at($wl);
+        $b->cbr('gt', $b->addi($i, 8), $n, false, $tl, $wb);
+        $b->at($wb);
+        $b->op('mul', $b->op('eor', $h, $b->ld($b->op('add', $s, $i), 0)), $prime, $h);
+        $b->addi($i, 8, $i);
+        $b->br($wl);
+        $b->at($tl);
+        $b->cbr('ge', $i, $n, false, $mix, $tb);
+        $b->at($tb);
+        $b->op('mul', $b->op('eor', $h, $b->ldb($b->op('add', $s, $i))), $prime, $h);
+        $b->addi($i, 1, $i);
+        $b->br($tl);
+        $b->at($mix);
+        $b->op('eor', $h, self::lsr($b, $h, 33), $h);
+        $b->op('mul', $h, $b->k(-49064778989728563), $h);
+        $b->op('eor', $h, self::lsr($b, $h, 33), $h);
+        $b->op('mul', $h, $b->k(-4265267296055464877), $h);
+        $b->op('eor', $h, self::lsr($b, $h, 33), $h);
+        $store = $b->block();
+        $ret = $b->block();
+        $b->cbr('gt', $b->ld($s, MemoryAbi::STRING_RC_OFFSET), 0, true, $store, $ret);
+        $b->at($store);
+        $b->st($h, $s, MemoryAbi::STRING_HASH_OFFSET);
+        $b->at($ret);
+        $b->ret($h);
+    }
+
+    // ── cells (foreach keys of a string-keyed array) ──────────────────
+
+    /** Tag nibble of cell `c`. */
+    private static function cellTag(LirBuilder $b, int $c): int
+    {
+        return self::andk($b, self::lsr($b, $c, MemoryAbi::CELL_TAG_SHIFT), MemoryAbi::CELL_TAG_MASK);
+    }
+
+    /** A key cell as a string, +1: an int formats; a string retains. */
+    private function cellStr(LirBuilder $b): void
+    {
+        $c = $b->param();
+        $isP = $b->block();
+        $isI = $b->block();
+        $bad = $b->block();
+        $chk = $b->block();
+        $t = self::cellTag($b, $c);
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_PTR, true, $isP, $chk);
+        $b->at($chk);
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_INT, true, $isI, $bad);
+        $b->at($isP);
+        $p = self::andk($b, $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        $b->call(Runtime::RETAIN, [$p], false);
+        $b->ret($p);
+        $b->at($isI);
+        $b->ret($b->call(Runtime::ITOA, [self::sext48($b, $c)]));
+        $b->at($bad);
+        $b->trap();
+    }
+
+    private function cellRc(LirBuilder $b, bool $retain): void
+    {
+        $c = $b->param();
+        $isP = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', self::cellTag($b, $c), MemoryAbi::CELL_TAG_PTR, true, $isP, $done);
+        $b->at($isP);
+        $b->call($retain ? Runtime::RETAIN : Runtime::RELEASE, [self::andk($b, $c, MemoryAbi::CELL_PAYLOAD_MASK)], false);
+        $b->at($done);
+        $b->ret();
+    }
+
+    /** get / has / set / unset by a key cell: dispatch on its tag to the int or string helper. */
+    private function cellKey(LirBuilder $b, string $name): void
+    {
+        $a = $b->param();
+        $c = $b->param();
+        $v = $name === self::SET_C ? $b->param() : -1;
+        $intFn = $name === self::GET_C ? self::GET : ($name === self::HAS_C ? self::HAS : ($name === self::SET_C ? self::SET : self::UNSET));
+        $strFn = $name === self::GET_C ? self::GET_S : ($name === self::HAS_C ? self::HAS_S : ($name === self::SET_C ? self::SET_S : self::UNSET_S));
+        $isP = $b->block();
+        $isI = $b->block();
+        $bad = $b->block();
+        $chk = $b->block();
+        $t = self::cellTag($b, $c);
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_PTR, true, $isP, $chk);
+        $b->at($chk);
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_INT, true, $isI, $bad);
+        $b->at($isP);
+        /** @var int[] $pa */
+        $pa = [$a, self::andk($b, $c, MemoryAbi::CELL_PAYLOAD_MASK)];
+        if ($v >= 0) {
+            $pa[] = $v;
+        }
+        $b->ret($b->call($strFn, $pa));
+        $b->at($isI);
+        /** @var int[] $ia */
+        $ia = [$a, self::sext48($b, $c)];
+        if ($v >= 0) {
+            $ia[] = $v;
+        }
+        $b->ret($b->call($intFn, $ia));
+        $b->at($bad);
+        $b->trap();
+    }
+
+    // ── builtins over one walk ───────────────────────────────────────
+
+    /**
+     * Walk the live elements of `a` in order: `$body($b, $word)` per element.
+     * @param callable(LirBuilder, int): void $body
+     */
+    private function walk(LirBuilder $b, int $a, callable $body): void
+    {
+        $len = $b->call(self::LIVE_LEN, [$a]);
+        $i = $b->k(0);
+        $l = $b->block();
+        $go = $b->block();
+        $done = $b->block();
+        $off = $b->k(self::H);
+        $esz = $b->k(8);
+        $hs = $b->block();
+        $loop = $b->block();
+        $b->cbr('eq', $len, 0, true, $done, $go);
+        $b->at($go);
+        $b->cbr('ne', self::hashed($b, $a), 0, true, $hs, $loop);
+        $b->at($hs);
+        $b->mov($off, $b->k(self::H + self::V_OFF));
+        $b->mov($esz, $b->k(self::ESZ));
+        $b->at($loop);
+        $p = $b->op('add', $a, $off);
+        $b->at($l);
+        $next = $b->block();
+        $b->cbr('ge', $i, $len, false, $done, $next);
+        $b->at($next);
+        $body($b, $b->ld($p, 0));
+        $b->op('add', $p, $esz, $p);
+        $b->addi($i, 1, $i);
+        $b->br($l);
+        $b->at($done);
+    }
+
+    /** `in_array(v, a)` strict over raw words (int / bool), or by string bytes (`$str`). */
+    private function inArray(LirBuilder $b, bool $str): void
+    {
+        $v = $b->param();
+        $a = $b->param();
+        $this->walk($b, $a, function (LirBuilder $b, int $w) use ($v, $str): void {
+            $yes = $b->block();
+            $no = $b->block();
+            if ($str) {
+                $b->cbr('ne', $b->call(self::STR_EQ, [$w, $v]), 0, true, $yes, $no);
+            } else {
+                $b->cbr('eq', $w, $v, false, $yes, $no);
+            }
+            $b->at($yes);
+            $b->ret($b->k(1));
+            $b->at($no);
+        });
+        $b->ret($b->k(0));
+    }
+
+    /** `array_sum`: wrapping int sum, or a float sum over double bits (`$float`). */
+    private function sum(LirBuilder $b, bool $float): void
+    {
+        $a = $b->param();
+        if ($float) {
+            $acc = $b->f->newFvreg();
+            $b->emit(new LirOp('fconst', $acc, [], 0));
+            $this->walk($b, $a, function (LirBuilder $b, int $w) use ($acc): void {
+                $d = $b->f->newFvreg();
+                $b->emit(new LirOp('bitsf', $d, [$w]));
+                $b->emit(new LirOp('fadd', $acc, [$acc, $d]));
+            });
+            $b->ret($acc);
+            return;
+        }
+        $acc = $b->k(0);
+        $this->walk($b, $a, function (LirBuilder $b, int $w) use ($acc): void {
+            $b->op('add', $acc, $w, $acc);
+        });
+        $b->ret($acc);
+    }
+
+    /** `implode(sep, a)` over string elements: sized once, then copied. */
+    private function implode(LirBuilder $b): void
+    {
+        $sep = $b->param();
+        $a = $b->param();
+        $sl = $b->ld($sep, MemoryAbi::STRING_LEN_OFFSET);
+        $tot = $b->k(0);
+        $n = $b->k(0);
+        $this->walk($b, $a, function (LirBuilder $b, int $w) use ($tot, $n): void {
+            $b->op('add', $tot, $b->ld($w, MemoryAbi::STRING_LEN_OFFSET), $tot);
+            $b->addi($n, 1, $n);
+        });
+        $seps = $b->k(0);
+        $some = $b->block();
+        $mk = $b->block();
+        $b->cbr('eq', $n, 0, true, $mk, $some);
+        $b->at($some);
+        $b->mov($seps, $b->op('mul', $b->addi($n, -1), $sl));
+        $b->at($mk);
+        $d = $b->call(Runtime::ALLOC, [$b->op('add', $tot, $seps)]);
+        $p = $b->f->newVreg();
+        $b->mov($p, $d);
+        $first = $b->k(1);
+        $this->walk($b, $a, function (LirBuilder $b, int $w) use ($p, $first, $sep, $sl): void {
+            $put = $b->block();
+            $sp = $b->block();
+            $b->cbr('ne', $first, 0, true, $put, $sp);
+            $b->at($sp);
+            $b->call('memcpy', [$p, $sep, $sl], false);
+            $b->op('add', $p, $sl, $p);
+            $b->at($put);
+            $b->mov($first, $b->k(0));
+            $wl = $b->ld($w, MemoryAbi::STRING_LEN_OFFSET);
+            $b->call('memcpy', [$p, $w, $wl], false);
+            $b->op('add', $p, $wl, $p);
+        });
+        $b->ret($d);
+    }
+}

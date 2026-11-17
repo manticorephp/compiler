@@ -1,0 +1,759 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\MemoryAbi;
+use Compile\Mir\AllocationKind;
+use Compile\Mir\ArenaContext;
+use Compile\Mir\ArrayAccess_;
+use Compile\Mir\ArrayLit;
+use Compile\Mir\Call;
+use Compile\Mir\Foreach_;
+use Compile\Mir\IntConst;
+use Compile\Mir\Isset_;
+use Compile\Mir\LoadLocal;
+use Compile\Mir\Node;
+use Compile\Mir\NullCoalesce_;
+use Compile\Mir\Ownership;
+use Compile\Mir\Passes\InsertMemoryOps;
+use Compile\Mir\StoreElement;
+use Compile\Mir\StoreLocal;
+use Compile\Mir\StringConst;
+use Compile\Mir\Type;
+use Compile\Mir\Unset_;
+use Compile\Mir\VecCopyOnAssign;
+
+/**
+ * Arrays for {@see Lower}: the MIR array nodes onto {@see ArrayRuntime}, executing the
+ * same ownership plan EmitLlvm executes — `VecCopyOnAssign` copies, the alias and
+ * element-read co-owner retains of `InsertMemoryOps`, the element store's co-owner
+ * retain (`rcRetainByType`: a fresh value moves in, a borrowed one is retained), the
+ * displaced element's slot drop, COW before every write, foreach co-ownership and the
+ * snapshot copy of a loop whose body writes its subject.
+ *
+ * An array value is an X vreg holding the header pointer (NULL = empty array). An element
+ * is one i64 word: int / bool raw, float as its bits, string / nested array by pointer.
+ */
+trait LowerArrays
+{
+    /** @var array<string, bool> locals some store / unset / by-ref builtin writes through */
+    private array $mutatedArrays = [];
+    /** @var int[] arrays the enclosing foreach loops own (a snapshot or a fresh subject), released on exit */
+    private array $iterOwned = [];
+
+    /** The element value class of array type `$t`: i, f, s, a, or '' when not one of ours. */
+    private static function elemKind(?Type $t): string
+    {
+        if ($t === null || !$t->isArray() || $t->element === null) {
+            return '';
+        }
+        return self::kind($t->element);
+    }
+
+    /** MemoryAbi element hint for a value class. */
+    private static function hintOf(Type $t): int
+    {
+        $k = $t->kind;
+        if ($k === Type::KIND_INT) {
+            return MemoryAbi::ARRAY_ELEM_HINT_INT;
+        }
+        if ($k === Type::KIND_FLOAT) {
+            return MemoryAbi::ARRAY_ELEM_HINT_FLOAT;
+        }
+        if ($k === Type::KIND_BOOL) {
+            return MemoryAbi::ARRAY_ELEM_HINT_BOOL;
+        }
+        if ($k === Type::KIND_STRING) {
+            return MemoryAbi::ARRAY_ELEM_HINT_STR;
+        }
+        return $k === Type::KIND_ARRAY ? MemoryAbi::ARRAY_ELEM_HINT_ARR : -1;
+    }
+
+    /** The hint a store into `$base` stamps: the declared element, else what the value is. */
+    private function storeHint(Type $base, Type $value): int
+    {
+        $el = $base->element;
+        $h = ($el !== null && $el->kind !== Type::KIND_UNKNOWN) ? self::hintOf($el) : self::hintOf($value);
+        if ($h < 0) {
+            $this->reject('array element', $base->toString());
+        }
+        return $h;
+    }
+
+    /** flags = (flags & ~hint) | hint, the `__mir_elem_stamp_raw` of a buffer that is never CELL here. */
+    private function stamp(int $a, int $hint): void
+    {
+        $f = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $f, [$a], MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $m = $this->f->newVreg();
+        $this->emit(new LirOp('const', $m, [], ~MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $c = $this->f->newVreg();
+        $this->emit(new LirOp('and', $c, [$f, $m]));
+        $h = $this->f->newVreg();
+        $this->emit(new LirOp('const', $h, [], $hint));
+        $n = $this->f->newVreg();
+        $this->emit(new LirOp('orr', $n, [$c, $h]));
+        $this->emit(new LirOp('st', -1, [$n, $a], MemoryAbi::ARRAY_FLAGS_OFFSET));
+    }
+
+    /** A fresh array temp this consumer owns: a literal, or a call (every return hands back +1). */
+    private static function freshArr(Node $n): bool
+    {
+        return $n->type->isArray() && ($n instanceof ArrayLit || $n instanceof Call);
+    }
+
+    private function arrRelease(int $a): void
+    {
+        $this->call(ArrayRuntime::RELEASE, [$a], '');
+    }
+
+    /**
+     * The co-owner retain of a value a container (element, literal) now holds
+     * ({@see \Compile\Mir\Passes\EmitLlvmMemory::rcRetainByType}): a fresh string / array moves
+     * in, a borrowed one takes +1.
+     */
+    private function coOwn(Node $v, int $r): void
+    {
+        $k = self::kind($v->type);
+        if ($k === 's' && !($v instanceof StringConst) && !$this->own->tempStrOwned($v)) {
+            $this->call(Runtime::RETAIN, [$r], '');
+        } elseif ($k === 'a' && !self::freshArr($v)) {
+            $this->call(ArrayRuntime::RETAIN, [$r], '');
+        }
+    }
+
+    /** `$v` as the element word of a slot whose element class is `$slot` ('' = take the value's). */
+    private function elemWord(Node $v, string $slot): int
+    {
+        $k = self::kind($v->type);
+        if ($k === '' || $k === 'c') {
+            $this->rejectNode($v);
+        }
+        if ($slot === 'f' || $k === 'f') {
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('fbits', $d, [$this->asF($v)]));
+            return $d;
+        }
+        return $this->expr($v);
+    }
+
+    /** An element word read back as a value of type `$t`. */
+    private function fromWord(Type $t, int $w): int
+    {
+        if (self::kind($t) !== 'f') {
+            return $w;
+        }
+        $d = $this->f->newFvreg();
+        $this->emit(new LirOp('bitsf', $d, [$w]));
+        return $d;
+    }
+
+    /** Key class of an index node: i (int / bool), s (string), c (cell); rejects the rest. */
+    private function keyKind(Node $idx): string
+    {
+        $k = self::kind($idx->type);
+        if ($k === 'i' || $k === 's' || $k === 'c') {
+            return $k;
+        }
+        $this->reject('array key', $idx->type->toString());
+    }
+
+    /** A key evaluated more than once (nested write-back) must be side-effect free. */
+    private function pureKey(Node $idx): void
+    {
+        if (!($idx instanceof LoadLocal || $idx instanceof IntConst || $idx instanceof StringConst)) {
+            $this->reject('nested array write with a computed key', $idx->kind);
+        }
+    }
+
+    /** `[sym_int, sym_str, sym_cell]` by key class. */
+    private function keyed(string $kk, string $i, string $s, string $c): string
+    {
+        return $kk === 'i' ? $i : ($kk === 's' ? $s : $c);
+    }
+
+    private function freshKey(Node $idx, string $kk, int $key): void
+    {
+        if ($kk === 's' && $this->freshStr($idx)) {
+            $this->release($key);
+        }
+    }
+
+    // ── values ────────────────────────────────────────────────────────
+
+    private function arrayLit(ArrayLit $n): int
+    {
+        $arena = $n->allocKind === AllocationKind::ARENA;
+        $cnt = \count($n->elements);
+        if ($cnt === 0) {
+            if (!$arena) {
+                $d = $this->f->newVreg();
+                $this->emit(new LirOp('const', $d, [], 0));
+                return $d;
+            }
+            return $this->callK($arena ? ArrayRuntime::ALLOC_A : ArrayRuntime::ALLOC, [0, 0]);
+        }
+        $dense = $cnt <= 4000;
+        $strKey = false;
+        foreach ($n->elements as $i => $el) {
+            if ($el->key !== null && !($el->key instanceof IntConst && $el->key->value === $i)) {
+                $dense = false;
+            }
+            if ($el->key !== null && self::kind($el->key->type) !== 'i') {
+                $strKey = true;
+            }
+        }
+        $a = $this->callK($arena ? ArrayRuntime::ALLOC_A : ArrayRuntime::ALLOC, [$cnt, $strKey ? 1 : 0]);
+        $hint = -2;
+        foreach ($n->elements as $i => $el) {
+            $h = $this->storeHint($n->type, $el->value->type);
+            $hint = ($hint === -2 || $hint === $h) ? $h : -1;
+            if ($dense) {
+                $w = $this->elemWord($el->value, self::elemKind($n->type));
+                $this->coOwn($el->value, $w);
+                $this->emit(new LirOp('st', -1, [$w, $a], MemoryAbi::ARRAY_HEADER_SIZE + $i * 8));
+                continue;
+            }
+            if ($el->key === null) {
+                $w = $this->elemWord($el->value, self::elemKind($n->type));
+                $this->coOwn($el->value, $w);
+                $this->emit(new LirOp('call', $a, [$a, $w], 0, false, ArrayRuntime::APPEND));
+                continue;
+            }
+            $kk = $this->keyKind($el->key);
+            $key = $this->expr($el->key);
+            $w = $this->elemWord($el->value, self::elemKind($n->type));
+            $this->coOwn($el->value, $w);
+            $this->emit(new LirOp('call', $a, [$a, $key, $w], 0, false, $this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C)));
+            $this->freshKey($el->key, $kk, $key);
+        }
+        if ($dense) {
+            $len = $this->f->newVreg();
+            $this->emit(new LirOp('const', $len, [], $cnt));
+            $this->emit(new LirOp('st', -1, [$len, $a], MemoryAbi::ARRAY_LENGTH_OFFSET));
+            $this->emit(new LirOp('st', -1, [$len, $a], MemoryAbi::ARRAY_NEXT_INT_OFFSET));
+        }
+        if ($hint < 0) {
+            $this->reject('array literal of mixed element kinds', $n->type->toString());
+        }
+        $this->stamp($a, $hint);
+        return $a;
+    }
+
+    /** @param int[] $consts */
+    private function callK(string $sym, array $consts): int
+    {
+        /** @var int[] $args */
+        $args = [];
+        foreach ($consts as $c) {
+            $v = $this->f->newVreg();
+            $this->emit(new LirOp('const', $v, [], $c));
+            $args[] = $v;
+        }
+        return $this->call($sym, $args, 'i');
+    }
+
+    /** An array-valued operand (a local, a nested read, a call, a literal). */
+    private function arrBase(Node $base): int
+    {
+        if (self::kind($base->type) !== 'a') {
+            $this->rejectNode($base);
+        }
+        return $this->expr($base);
+    }
+
+    /** `$a[$k]` read: a missing key reads 0, as `__mir_array_get_*` answers. */
+    private function arrayGet(ArrayAccess_ $n): int
+    {
+        if (self::freshArr($n->array)) {
+            $this->reject('element read off a fresh array temp', '');
+        }
+        $a = $this->arrBase($n->array);
+        $kk = $this->keyKind($n->index);
+        $key = $this->expr($n->index);
+        $w = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i');
+        $this->freshKey($n->index, $kk, $key);
+        return $this->fromWord($n->type, $w);
+    }
+
+    /** isset / array_key_exists of one element: 1 / 0 (typed elements are never null). */
+    private function arrayHas(ArrayAccess_ $n): int
+    {
+        if (self::freshArr($n->array)) {
+            $this->reject('isset on a fresh array temp', '');
+        }
+        $a = $this->arrBase($n->array);
+        $kk = $this->keyKind($n->index);
+        $key = $this->expr($n->index);
+        $r = $this->call($this->keyed($kk, ArrayRuntime::HAS, ArrayRuntime::HAS_S, ArrayRuntime::HAS_C), [$a, $key], 'i');
+        $this->freshKey($n->index, $kk, $key);
+        return $r;
+    }
+
+    private function issetExpr(Isset_ $n): int
+    {
+        $d = $this->f->newVreg();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('const', $d, [], 0));
+        foreach ($n->targets as $t) {
+            if (!($t instanceof ArrayAccess_)) {
+                $this->rejectNode($t);
+            }
+            $h = $this->arrayHas($t);
+            $next = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'eq', $join->id, $next->id));
+            $this->start($next);
+        }
+        $this->emit(new LirOp('const', $d, [], 1));
+        $this->start($join);
+        return $d;
+    }
+
+    /** `$a[$k] ?? $default` over a scalar element: the element when present, else the default. */
+    private function coalesce(NullCoalesce_ $n): int
+    {
+        $l = $n->left;
+        $fk = self::kind($n->type);
+        if (!($l instanceof ArrayAccess_) || ($fk !== 'i' && $fk !== 'f')) {
+            $this->rejectNode($n);
+        }
+        $d = $fk === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
+        $yes = $this->f->newBlock();
+        $no = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->arrayHas($l)], 0, true, '', 'ne', $yes->id, $no->id));
+        $this->start($yes);
+        $v = $this->arrayGet($l);
+        $this->emit(new LirOp('mov', $d, [$fk === 'f' && self::kind($l->type) !== 'f' ? $this->toF($v) : $v]));
+        $this->br($join);
+        $this->start($no);
+        $this->emit(new LirOp('mov', $d, [$fk === 'f' ? $this->asF($n->right) : $this->expr($n->right)]));
+        $this->start($join);
+        return $d;
+    }
+
+    private function toF(int $v): int
+    {
+        $d = $this->f->newFvreg();
+        $this->emit(new LirOp('i2f', $d, [$v]));
+        return $d;
+    }
+
+    // ── writes ────────────────────────────────────────────────────────
+
+    /**
+     * The buffer of `$base` made unique for a write and stored back: a local is COW'd in
+     * place; a nested level is separated top-down (`emitSeparatedArray`) — an absent level
+     * stays NULL, the store below mints it and {@see writeBack} links it in.
+     */
+    private function separated(Node $base): int
+    {
+        if ($base instanceof LoadLocal) {
+            $l = $this->arrBase($base);
+            $this->emit(new LirOp('call', $l, [$l], 0, false, ArrayRuntime::COW));
+            return $l;
+        }
+        if (!($base instanceof ArrayAccess_) || self::kind($base->type) !== 'a') {
+            $this->rejectNode($base);
+        }
+        $this->pureKey($base->index);
+        $pa = $this->separated($base->array);
+        $kk = $this->keyKind($base->index);
+        $cur = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$pa, $this->expr($base->index)], 'i');
+        $do = $this->f->newBlock();
+        $end = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$cur], 0, true, '', 'eq', $end->id, $do->id));
+        $this->start($do);
+        $this->emit(new LirOp('call', $cur, [$cur], 0, false, ArrayRuntime::COW));
+        $this->writeBack($base, $cur);
+        $this->start($end);
+        return $cur;
+    }
+
+    /** Put the (possibly moved) buffer `$a` back where `$base` names it — a raw slot set, no count moves. */
+    private function writeBack(Node $base, int $a): void
+    {
+        if ($base instanceof LoadLocal) {
+            $this->emit(new LirOp('mov', $this->locals[$base->name], [$a]));
+            return;
+        }
+        if (!($base instanceof ArrayAccess_)) {
+            $this->rejectNode($base);
+        }
+        $parent = $this->arrBase($base->array);
+        $kk = $this->keyKind($base->index);
+        $np = $this->call($this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C), [$parent, $this->expr($base->index), $a], 'i');
+        $this->stamp($np, MemoryAbi::ARRAY_ELEM_HINT_ARR);
+        $this->writeBack($base->array, $np);
+    }
+
+    /**
+     * `$a[$k] = $v` / `$a[] = $v` (`emitStoreElementUnified`): separate, evaluate key and
+     * value (the value co-owned), read the displaced element, set, drop the displaced one,
+     * release a fresh key, stamp the hint, store the buffer back. Yields the value.
+     */
+    private function storeElement(StoreElement $n): int
+    {
+        $base = $n->array;
+        if ($base instanceof ArrayAccess_) {
+            $this->pureKey($base->index);
+        }
+        $a = $this->separated($base);
+        $append = $n->index->kind === Node::KIND_NULL_CONST;
+        $kk = $append ? '' : $this->keyKind($n->index);
+        $key = $append ? -1 : $this->expr($n->index);
+        $slot = self::elemKind($base->type);
+        $w = $this->elemWord($n->value, $slot);
+        $this->coOwn($n->value, $w);
+        $drop = !$append && ($slot === 's' || $slot === 'a');
+        $old = -1;
+        if ($drop) {
+            $old = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i');
+        }
+        $next = $append
+            ? $this->call(ArrayRuntime::APPEND, [$a, $w], 'i')
+            : $this->call($this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C), [$a, $key, $w], 'i');
+        if ($drop) {
+            $this->call($slot === 's' ? Runtime::RELEASE : ArrayRuntime::RELEASE, [$old], '');
+        }
+        if (!$append) {
+            $this->freshKey($n->index, $kk, $key);
+        }
+        $this->stamp($next, $this->storeHint($base->type, $n->value->type));
+        $this->writeBack($base, $next);
+        return self::kind($n->value->type) === 'f' || $slot === 'f' ? $this->fromWord(Type::float_(), $w) : $w;
+    }
+
+    private function unsetStmt(Unset_ $n): void
+    {
+        foreach ($n->targets as $t) {
+            if ($t instanceof LoadLocal && isset($this->locals[$t->name])) {
+                $this->emit(new LirOp('const', $this->locals[$t->name], [], 0));
+                continue;
+            }
+            if (!($t instanceof ArrayAccess_)) {
+                $this->rejectNode($t);
+            }
+            if ($t->array instanceof ArrayAccess_) {
+                $this->pureKey($t->array->index);
+            }
+            $a = $this->separated($t->array);
+            $kk = $this->keyKind($t->index);
+            $key = $this->expr($t->index);
+            $next = $this->call($this->keyed($kk, ArrayRuntime::UNSET, ArrayRuntime::UNSET_S, ArrayRuntime::UNSET_C), [$a, $key], 'i');
+            $this->freshKey($t->index, $kk, $key);
+            $this->writeBack($t->array, $next);
+        }
+    }
+
+    /**
+     * Array store into a local (`emitStoreLocal`): the element-read co-owner retain, then a
+     * `VecCopyOnAssign` copy or the `arrayAliasCoOwns` retain, then the plan's ownOld / ownNew.
+     */
+    private function storeArray(StoreLocal $n): int
+    {
+        $v = $n->value;
+        if ($v instanceof LoadLocal && $v->name === $n->name) {
+            return $this->local($n->name);
+        }
+        if (self::kind($v->type) !== 'a') {
+            $this->rejectNode($n);
+        }
+        $r = $this->expr($v);
+        $this->elemReadCoOwn($v, $n->name, $r);
+        if (VecCopyOnAssign::copies($v, $n->name, $this->mutatedArrays)) {
+            $r = $this->call(ArrayRuntime::COPY, [$r], 'i');
+        } elseif ($v instanceof LoadLocal && InsertMemoryOps::arrayAliasCoOwns($v->type, $n->type, [], [])) {
+            $this->call(ArrayRuntime::RETAIN, [$r], '');
+        }
+        $this->ownOp($n->ownOld);
+        $l = $this->local($n->name);
+        $this->emit(new LirOp('mov', $l, [$r]));
+        $this->ownOp($n->ownNew);
+        return $l;
+    }
+
+    /** `$x = $a[$k]` co-owns a string / array element when the plan manages `$x` (`elemReadCoOwn`). */
+    private function elemReadCoOwn(Node $v, string $dest, int $r): void
+    {
+        $v = \Compile\Mir\AliasOwn::peel($v);
+        if (!($v instanceof ArrayAccess_) || !isset($this->ownLocals[$dest])
+            || !InsertMemoryOps::elemReadCoOwns($v->type, [], [])) {
+            return;
+        }
+        $k = self::kind($v->type);
+        if ($k === 's') {
+            $this->call(Runtime::RETAIN, [$r], '');
+        } elseif ($k === 'a') {
+            $this->call(ArrayRuntime::RETAIN, [$r], '');
+        }
+    }
+
+    private function storeCell(StoreLocal $n): int
+    {
+        $v = $n->value;
+        if ($v instanceof LoadLocal && $v->name === $n->name) {
+            return $this->local($n->name);
+        }
+        if (self::kind($v->type) !== 'c' || !($v instanceof LoadLocal)) {
+            $this->rejectNode($n);
+        }
+        $r = $this->expr($v);
+        $this->ownOp($n->ownOld);
+        $l = $this->local($n->name);
+        $this->emit(new LirOp('mov', $l, [$r]));
+        $this->ownOp($n->ownNew);
+        return $l;
+    }
+
+    // ── foreach ───────────────────────────────────────────────────────
+
+    /**
+     * By-value foreach over a packed or hashed buffer (`emitForeach`, unified arm): the
+     * bound comes from `live_len` (tombstones compacted first), a body that writes the
+     * subject walks a snapshot copy, the value var co-owns its element when the plan says
+     * so (retain first, then drop what the slot held), a string-keyed array hands out cell keys.
+     */
+    private function foreachArray(Foreach_ $fe): void
+    {
+        if ($fe->byRef || $fe->iterClass !== '' || self::kind($fe->array->type) !== 'a') {
+            $this->reject('foreach', $fe->array->type->toString());
+        }
+        $vk = self::elemKind($fe->array->type);
+        if ($vk === '' || ($this->localKind[$fe->valueVar] ?? '') !== $vk) {
+            $this->reject('foreach value $' . $fe->valueVar, $fe->array->type->toString());
+        }
+        $arr = $this->expr($fe->array);
+        $owned = self::freshArr($fe->array);
+        if (!$owned && $this->bodyMutates($fe)) {
+            $arr = $this->call(ArrayRuntime::COPY, [$arr], 'i');
+            $owned = true;
+        }
+        if ($owned) {
+            $this->iterOwned[] = $arr;
+        }
+        $len = $this->call(ArrayRuntime::LIVE_LEN, [$arr], 'i');
+        $i = $this->f->newVreg();
+        $this->emit(new LirOp('const', $i, [], 0));
+        $base = $this->f->newVreg();
+        $stride = $this->f->newVreg();
+        $hs = $this->f->newVreg();
+        $bodyB = $this->f->newBlock();
+        $stepB = $this->f->newBlock();
+        $testB = $this->f->newBlock();
+        $exit = $this->f->newBlock();
+        $setup = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$len], 0, true, '', 'eq', $exit->id, $setup->id));
+        $this->start($setup);
+        $fl = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $fl, [$arr], MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $this->emit(new LirOp('andi', $hs, [$fl], MemoryAbi::ARRAY_FLAG_HASHED));
+        // stride = 8 + 16·hashed; first value word at +56 (packed) / +72 (hashed)
+        $sh = $this->f->newVreg();
+        $this->emit(new LirOp('lsli', $sh, [$hs], 4));
+        $this->emit(new LirOp('addi', $stride, [$sh], 8, true));
+        $this->emit(new LirOp('add', $base, [$arr, $sh]));
+        $this->emit(new LirOp('addi', $base, [$base], MemoryAbi::ARRAY_HEADER_SIZE, true));
+        $arena = new ArenaContext();
+        $reset = $arena->canResetForeach($fe, $this->fd->body, false, $this->paramNames);
+        if (!$reset && $arena->holdsArena(null, $fe->body, null)) {
+            $this->reject('arena allocation in a foreach without a reset', '');
+        }
+        $cur = -1;
+        $used = -1;
+        if ($reset) {
+            $cur = $this->call(Runtime::ARENA_CUR, [], 'i');
+            $used = $this->call(Runtime::ARENA_USED, [], 'i');
+        }
+        $this->br($bodyB);
+        $this->start($bodyB);
+        $e = $this->f->newVreg();
+        $this->emit(new LirOp('mul', $e, [$i, $stride]));
+        $this->emit(new LirOp('add', $e, [$e, $base]));
+        $w = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $w, [$e], 0));
+        $val = $this->fromWord($fe->array->type->element ?? Type::int_(), $w);
+        if ($fe->ownCoOwn && isset($this->ownLocals[$fe->valueVar])) {
+            if ($vk === 's') {
+                $this->call(Runtime::RETAIN, [$val], '');
+            } elseif ($vk === 'a') {
+                $this->call(ArrayRuntime::RETAIN, [$val], '');
+            }
+        }
+        $this->ownOp($fe->ownDropValue);
+        $this->assign($this->local($fe->valueVar), $val);
+        if ($fe->keyVar !== null) {
+            $this->foreachKey($fe, $arr, $e, $hs, $i);
+        }
+        $this->breakTo[] = $exit->id;
+        $this->continueTo[] = $stepB->id;
+        $this->stmt($fe->body);
+        \array_pop($this->breakTo);
+        \array_pop($this->continueTo);
+        $this->start($stepB);
+        $this->emit(new LirOp('addi', $i, [$i], 1, true));
+        $this->start($testB);
+        if ($reset) {
+            $this->call(Runtime::ARENA_RESTORE, [$cur, $used], '');
+        }
+        $this->emit(new LirOp('cbr', -1, [$i, $len], 0, false, '', 'lt', $bodyB->id, $exit->id));
+        $this->start($exit);
+        if ($reset) {
+            $this->call(Runtime::ARENA_RESTORE, [$cur, $used], '');
+        }
+        if ($owned) {
+            \array_pop($this->iterOwned);
+            $this->arrRelease($arr);
+        }
+    }
+
+    /** The key var: an int index / int key, or a cell over a string-keyed array (`key_cell_at`). */
+    private function foreachKey(Foreach_ $fe, int $arr, int $e, int $hs, int $i): void
+    {
+        $name = (string)$fe->keyVar;
+        $t = $fe->array->type;
+        $cell = $t->isAssoc() || ($t->key !== null && $t->key->kind === Type::KIND_CELL);
+        $want = $cell ? 'c' : 'i';
+        if (($this->localKind[$name] ?? '') !== $want) {
+            $this->reject('foreach key $' . $name, $t->toString());
+        }
+        $this->ownOp($fe->ownDropKey);
+        $l = $this->local($name);
+        if ($cell) {
+            $this->assign($l, $this->call(ArrayRuntime::KEY_CELL_AT, [$arr, $i], 'i'));
+            return;
+        }
+        $this->emit(new LirOp('mov', $l, [$i]));
+        $hk = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$hs], 0, true, '', 'ne', $hk->id, $done->id));
+        $this->start($hk);
+        $this->emit(new LirOp('ld', $l, [$e], MemoryAbi::ARRAY_ENTRY_KEY_OFFSET - MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET));
+        $this->start($done);
+    }
+
+    /** `foreachBodyMutatesBase`: a by-value loop over a local whose body writes that local's elements. */
+    private function bodyMutates(Foreach_ $fe): bool
+    {
+        return $fe->array instanceof LoadLocal && self::mutatesLocal($fe->body, $fe->array->name);
+    }
+
+    private static function mutatesLocal(Node $n, string $name): bool
+    {
+        if ($n instanceof Unset_) {
+            foreach ($n->targets as $t) {
+                if ($t instanceof ArrayAccess_ && self::rootIs($t, $name)) {
+                    return true;
+                }
+            }
+        }
+        if ($n instanceof StoreElement && self::rootIs($n->array, $name)) {
+            return true;
+        }
+        if ($n instanceof Call && \count($n->args) > 0 && VecCopyOnAssign::mutatesArg0($n->function) && self::rootIs($n->args[0], $name)) {
+            return true;
+        }
+        foreach ($n->children() as $c) {
+            if (self::mutatesLocal($c, $name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static function rootIs(Node $n, string $name): bool
+    {
+        while ($n instanceof ArrayAccess_) {
+            $n = $n->array;
+        }
+        return $n instanceof LoadLocal && $n->name === $name;
+    }
+
+    /** Release the arrays the enclosing loops own, on a `return` out of them. */
+    private function releaseIterOwned(): void
+    {
+        foreach ($this->iterOwned as $a) {
+            $this->arrRelease($a);
+        }
+    }
+
+    // ── builtins ──────────────────────────────────────────────────────
+
+    /** count / in_array / array_key_exists / implode / array_sum; -1 when `$n` is none of them. */
+    private function arrayBuiltin(Call $n): int
+    {
+        $name = $n->function;
+        $a = $n->args;
+        $argc = \count($a);
+        if (($name === 'count' || $name === 'sizeof') && $argc === 1) {
+            $arr = $this->arrBase($a[0]);
+            return $this->doneWith($a[0], $arr, $this->call(ArrayRuntime::COUNT, [$arr], 'i'));
+        }
+        if ($name === 'array_key_exists' && $argc === 2 && self::kind($a[1]->type) === 'a') {
+            $kk = $this->keyKind($a[0]);
+            $key = $this->expr($a[0]);
+            $arr = $this->arrBase($a[1]);
+            $r = $this->call($this->keyed($kk, ArrayRuntime::HAS, ArrayRuntime::HAS_S, ArrayRuntime::HAS_C), [$arr, $key], 'i');
+            $this->freshKey($a[0], $kk, $key);
+            return $this->doneWith($a[1], $arr, $r);
+        }
+        if ($name === 'in_array' && ($argc === 2 || $argc === 3) && self::kind($a[1]->type) === 'a') {
+            $el = $a[1]->type->element;
+            $ek = $el === null ? '' : self::kind($el);
+            $nk = $a[0]->type->kind;
+            $strict = $argc === 3 && $a[2] instanceof \Compile\Mir\BoolConst && $a[2]->value;
+            $intLike = $ek === 'i' && $el !== null && $el->kind === $nk;
+            if ($intLike || ($ek === 's' && $nk === Type::KIND_STRING && $strict)) {
+                $v = $this->expr($a[0]);
+                $arr = $this->arrBase($a[1]);
+                $r = $this->call($intLike ? ArrayRuntime::IN_ARRAY : ArrayRuntime::IN_ARRAY_S, [$v, $arr], 'i');
+                if (!$intLike && $this->freshStr($a[0])) {
+                    $this->release($v);
+                }
+                return $this->doneWith($a[1], $arr, $r);
+            }
+            // ponytail: loose string in_array ("1" == "01") and float needles are not lowered.
+            $this->reject('in_array', $a[1]->type->toString());
+        }
+        if ($name === 'implode' && $argc === 2 && self::kind($a[0]->type) === 's'
+            && (self::elemKind($a[1]->type) === 's' || self::emptyLit($a[1]))) {
+            $sep = $this->expr($a[0]);
+            $arr = $this->arrBase($a[1]);
+            $r = $this->call(ArrayRuntime::IMPLODE, [$sep, $arr], 's');
+            if ($this->freshStr($a[0])) {
+                $this->release($sep);
+            }
+            return $this->doneWith($a[1], $arr, $r);
+        }
+        if ($name === 'array_sum' && $argc === 1) {
+            $el = $a[0]->type->element;
+            $ek = $el === null ? '' : $el->kind;
+            $rk = $n->type->kind;
+            if (($ek === Type::KIND_INT && $rk === Type::KIND_INT) || ($ek === Type::KIND_FLOAT && $rk === Type::KIND_FLOAT)) {
+                $arr = $this->arrBase($a[0]);
+                $f = $ek === Type::KIND_FLOAT;
+                return $this->doneWith($a[0], $arr, $this->call($f ? ArrayRuntime::SUM_F : ArrayRuntime::SUM, [$arr], $f ? 'f' : 'i'));
+            }
+            $this->reject('array_sum', $a[0]->type->toString());
+        }
+        return -1;
+    }
+
+    /** `[]`, possibly spilled into a `__fb` local by SpillFreshBases. */
+    private static function emptyLit(Node $n): bool
+    {
+        if ($n instanceof StoreLocal) {
+            $n = $n->value;
+        }
+        return $n instanceof ArrayLit && $n->elements === [];
+    }
+
+    /** Release array operand `$n` (held in `$arr`) when it was a fresh temp; yields `$r`. */
+    private function doneWith(Node $n, int $arr, int $r): int
+    {
+        if (self::freshArr($n)) {
+            $this->arrRelease($arr);
+        }
+        return $r;
+    }
+}
