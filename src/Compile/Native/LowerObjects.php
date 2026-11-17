@@ -195,6 +195,10 @@ trait LowerObjects
     private function slotType(string $c, string $prop): Type
     {
         $pt = $this->ct->classes[$c]->propertyTypes[$prop] ?? null;
+        if ($pt !== null && $pt->kind === Type::KIND_UNKNOWN && ($this->ct->classes[$c]->propertyMeta[$prop]->typeHint ?? '') === 'array') {
+            // ponytail: a bare `array` slot (the prelude Throwables' `$trace`) is an erased vec: native arrays release shallow.
+            $pt = Type::vec(Type::unknown());
+        }
         // ponytail: an all-object UNION slot is refused: its shared drop flavor is '' (the LLVM path leaves it undropped too).
         if ($pt === null || $pt->kind === Type::KIND_UNION || !\in_array(self::kind($pt), ['i', 'f', 's', 'a', 'o'], true)) {
             $this->reject('property type ' . $c . '::$' . $prop, $pt === null ? '' : $pt->toString());
@@ -275,7 +279,9 @@ trait LowerObjects
         /** @var int[] $vals */
         $vals = [];
         foreach ($args as $i => $a) {
-            $vals[] = $this->argFor(self::kind($fd->params[$i + $skip]->type), $a);
+            $v = $this->argFor(self::kind($fd->params[$i + $skip]->type), $a);
+            $this->holdIfFresh($a, $v);
+            $vals[] = $v;
         }
         return $vals;
     }
@@ -322,15 +328,19 @@ trait LowerObjects
     /**
      * `$recv->fn(args)` to one known body: `$this` first, then the args.
      * @param Node[] $args
+     * @param array<string, \Compile\Mir\MemoryOp_> $live drops if the call throws out of the frame
      */
-    private function callMethod(string $fn, int $recv, array $args): int
+    private function callMethod(string $fn, int $recv, array $args, array $live = []): int
     {
         $fd = $this->callee($fn);
         if (\count($fd->params) === 0 || $fd->params[0]->name !== 'this') {
             $this->reject('instance call of ' . $fn, '');
         }
+        $mark = \count($this->tmpV);
         $vals = $this->argVals($fd, 1, $args);
         $d = $this->call(self::symbol($fn), \array_merge([$recv], $vals), self::retKind($fd) === 'f' ? 'f' : 'i');
+        $this->checkExc($live);
+        $this->truncTmp($mark);
         $this->releaseArgs($args, $vals);
         return $d;
     }
@@ -488,18 +498,23 @@ trait LowerObjects
         }
         $this->usedClasses[$c] = true;
         $p = $this->call(ObjectRuntime::NEW, [$this->kInt($cd->instanceSize()), $this->adrSym($this->ct->descSym($c))], 'i');
-        if ($this->ct->resolve($c, '__destruct') !== '') {
+        $dtor = $this->ct->resolve($c, '__destruct') !== '';
+        if ($dtor) {
             $this->call(ObjectRuntime::DTOR_REG, [$p], '');
         }
+        $mark = \count($this->tmpV);
+        $this->pushTmp($p, $dtor ? 'n' : 'o');
         if (isset($this->callees[$c . '____mc_defaults'])) {
             $this->call(self::symbol($c . '____mc_defaults'), [$p], '');
+            $this->checkExc($n->ownLive);
         }
         $ctor = $n->bare ? '' : $this->ct->methodFn($c, '__construct');
         if ($ctor !== '') {
-            $this->callMethod($ctor, $p, $n->args);
+            $this->callMethod($ctor, $p, $n->args, $n->ownLive);
         } elseif (\count($n->args) > 0) {
             $this->reject('new ' . $c . ' with arguments and no constructor', '');
         }
+        $this->truncTmp($mark);
         return $p;
     }
 
@@ -534,6 +549,7 @@ trait LowerObjects
         if ($fresh && $pk !== 'i' && $pk !== 'f') {
             $this->reject('property read off a fresh object temp', '');
         }
+        $this->initCheck($c, $n->property, $o, $fresh);
         if ($pk === 'f') {
             $d = $this->f->newFvreg();
             $this->emit(new LirOp('ldf', $d, [$o], $off));
@@ -565,17 +581,60 @@ trait LowerObjects
         $drop = $this->own->propSlotDropFlavor($n, $pt);
         $old = $drop !== '' ? $this->ldw($o, $off) : -1;
         $this->emit(new LirOp($pk === 'f' ? 'stf' : 'st', -1, [$v, $o], $off));
+        $this->initMark($c, $n->property, $o);
         if ($old >= 0) {
             $this->releaseFlavor($drop, $old, $c . '::$' . $n->property);
         }
         return $v;
     }
 
+    /**
+     * A typed property that may still be unset (`ClassDef::initChecked`): test its bit in the
+     * init bitmap and raise php's Error when it is clear.
+     */
+    private function initCheck(string $c, string $prop, int $o, bool $fresh): void
+    {
+        $cd = $this->ct->classes[$c];
+        if (!$cd->initChecked($prop)) {
+            return;
+        }
+        $mark = \count($this->tmpV);
+        if ($fresh) {
+            $this->pushTmp($o, 'o');
+        }
+        $bit = $cd->initMapBit($prop);
+        $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
+        $t = $this->f->newVreg();
+        $this->emit(new LirOp('andi', $t, [$w], 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS)));
+        $decl = $cd->propertyMeta[$prop]->declaringClass ?? '';
+        $shown = $this->ct->has($decl) ? $this->ct->classes[$decl]->display() : $cd->display();
+        $this->raiseIf('eq', $t, 0, true, 'Error', 'Typed property ' . \ltrim($shown, '\\') . '::$' . $prop . ' must not be accessed before initialization');
+        $this->truncTmp($mark);
+    }
+
+    /** A store into a tracked property sets its bit in the init bitmap (`emitInitMark`). */
+    private function initMark(string $c, string $prop, int $o): void
+    {
+        $cd = $this->ct->classes[$c];
+        $bit = $cd->initMapBit($prop);
+        if ($bit < 0) {
+            return;
+        }
+        $off = $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS);
+        $w = $this->ldw($o, $off);
+        $w2 = $this->f->newVreg();
+        $this->emit(new LirOp('orri', $w2, [$w], 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS)));
+        $this->emit(new LirOp('st', -1, [$w2, $o], $off));
+    }
+
     private function methodCall(MethodCall_ $n): int
     {
+        $mark = \count($this->tmpV);
         if ($n->direct !== '') {
             $r = $this->expr($n->object);
-            $d = $this->callMethod($n->direct, $r, $n->args);
+            $this->holdIfFresh($n->object, $r);
+            $d = $this->callMethod($n->direct, $r, $n->args, $n->ownLive);
+            $this->truncTmp($mark);
             if ($this->freshObj($n->object)) {
                 $this->objRelease($r);
             }
@@ -599,11 +658,13 @@ trait LowerObjects
             $this->reject('method call on ' . $c . ' with no concrete class', '');
         }
         $r = $this->expr($n->object);
+        $this->holdIfFresh($n->object, $r);
         if (\count($byFn) === 1) {
-            $d = $this->callMethod((string)\array_key_first($byFn), $r, $n->args);
+            $d = $this->callMethod((string)\array_key_first($byFn), $r, $n->args, $n->ownLive);
         } else {
-            $d = $this->dispatch($byFn, $r, $n->args, $n->method);
+            $d = $this->dispatch($byFn, $r, $n->args, $n->method, $n->ownLive);
         }
+        $this->truncTmp($mark);
         if ($this->freshObj($n->object)) {
             $this->objRelease($r);
         }
@@ -617,8 +678,9 @@ trait LowerObjects
      * same value classes.
      * @param array<string, int[]> $byFn
      * @param Node[] $args
+     * @param array<string, \Compile\Mir\MemoryOp_> $live drops if the call throws out of the frame
      */
-    private function dispatch(array $byFn, int $recv, array $args, string $method): int
+    private function dispatch(array $byFn, int $recv, array $args, string $method, array $live = []): int
     {
         /** @var FunctionDef[] $fds */
         $fds = [];
@@ -639,6 +701,7 @@ trait LowerObjects
                 }
             }
         }
+        $mark = \count($this->tmpV);
         $vals = $this->argVals($fd0, 1, $args);
         /** @var int[] $all */
         $all = [$recv];
@@ -671,6 +734,7 @@ trait LowerObjects
                     $this->start($arm);
                 }
                 $this->emit(new LirOp('call', $d, $all, 0, false, self::symbol((string)$fn)));
+                $this->checkExc($live);
                 $this->br($join);
                 if ($skip !== null) {
                     $this->cur = $skip;
@@ -684,8 +748,15 @@ trait LowerObjects
             foreach ($all as $v) {
                 $ind[] = $v;
             }
-            $this->emit(new LirOp('calli', $d, $ind));
+            /** @var string[] $targets */
+            $targets = [];
+            foreach ($byFn as $fn => $_) {
+                $targets[] = self::symbol((string)$fn);
+            }
+            $this->emit(new LirOp('calli', $d, $ind, 0, false, \implode(',', $targets)));
+            $this->checkExc($live);
         }
+        $this->truncTmp($mark);
         $this->releaseArgs($args, $vals);
         return $d;
     }
@@ -728,8 +799,11 @@ trait LowerObjects
         }
         $fn = $this->ct->methodFn($n->class, $n->method, $n->staticClass);
         $fd = $this->callee($fn);
+        $mark = \count($this->tmpV);
         $vals = $this->argVals($fd, 0, $n->args);
         $d = $this->call(self::symbol($fn), $vals, self::retKind($fd) === 'f' ? 'f' : 'i');
+        $this->checkExc($n->ownLive);
+        $this->truncTmp($mark);
         $this->releaseArgs($n->args, $vals);
         return $d;
     }

@@ -46,13 +46,60 @@ final class EhVerify
         foreach ($fns as $f) {
             foreach ($f->blocks as $b) {
                 foreach ($b->ops as $i => $op) {
-                    if ($op->isCall() && ($leaves[$op->sym] ?? false) && ($b->ops[$i + 1]->op ?? '') !== 'chkexc') {
+                    if ($op->isCall() && self::callLeaves($op, $leaves) === true && ($b->ops[$i + 1]->op ?? '') !== 'chkexc') {
                         throw new \RuntimeException('native: EhVerify: ' . $f->symbol . ' calls ' . $op->sym
                             . ', which can return with an exception pending, without a chkexc');
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Lower checks after every call; drop the check (`chkexc` → `br` to its continuation) after a call
+     * to a function that never leaves. The pads only those checks reached become unreachable.
+     * @param array<string, bool> $leaves
+     */
+    public static function strip(LirFunc $f, array $leaves): void
+    {
+        foreach ($f->blocks as $b) {
+            $n = \count($b->ops);
+            if ($n < 2) {
+                continue;
+            }
+            $t = $b->ops[$n - 1];
+            $c = $b->ops[$n - 2];
+            if ($t->op === 'chkexc' && $c->isCall() && self::callLeaves($c, $leaves) === false) {
+                $b->ops[$n - 1] = new LirOp('br', -1, [], 0, false, '', '', $t->t2);
+            }
+        }
+        /** @var array<int, LirBlock> $byId */
+        $byId = [];
+        foreach ($f->blocks as $b) {
+            $byId[$b->id] = $b;
+        }
+        /** @var array<int, bool> $live */
+        $live = [];
+        /** @var int[] $work */
+        $work = [$f->blocks[0]->id];
+        while (\count($work) > 0) {
+            $id = \array_pop($work);
+            if (isset($live[$id])) {
+                continue;
+            }
+            $live[$id] = true;
+            foreach ($byId[$id]->successors() as $s) {
+                $work[] = $s;
+            }
+        }
+        /** @var LirBlock[] $kept */
+        $kept = [];
+        foreach ($f->blocks as $b) {
+            if (isset($live[$b->id])) {
+                $kept[] = $b;
+            }
+        }
+        $f->blocks = $kept;
     }
 
     /**
@@ -70,7 +117,7 @@ final class EhVerify
             while (true) {
                 $at = -1;
                 foreach ($cur->ops as $i => $op) {
-                    if ($op->isCall() && isset($leaves[$op->sym]) && !$leaves[$op->sym] && ($cur->ops[$i + 1]->op ?? '') !== 'chkexc') {
+                    if ($op->isCall() && self::callLeaves($op, $leaves) === false && ($cur->ops[$i + 1]->op ?? '') !== 'chkexc') {
                         $at = $i;
                         break;
                     }
@@ -96,6 +143,27 @@ final class EhVerify
         $f->blocks = $out;
     }
 
+    /**
+     * May call `$op` return with an exception pending? Its `sym` names the callee, or for a `calli`
+     * every possible target, comma-separated. null: a callee outside the program (libc, never leaves)
+     * or an indirect call with no target list.
+     * @param array<string, bool> $leaves
+     */
+    private static function callLeaves(LirOp $op, array $leaves): ?bool
+    {
+        if ($op->sym === '') {
+            return null;
+        }
+        $any = false;
+        foreach (\explode(',', $op->sym) as $s) {
+            if (!isset($leaves[$s])) {
+                return null;
+            }
+            $any = $any || $leaves[$s];
+        }
+        return $any;
+    }
+
     /** @param array<string, bool> $leaves */
     private static function exits(LirFunc $f, array $leaves): bool
     {
@@ -111,19 +179,25 @@ final class EhVerify
         while (\count($work) > 0) {
             $bi = \array_pop($work);
             $p = $pend[$bi];
+            $prev = null;
             foreach ($f->blocks[$bi]->ops as $op) {
+                $last = $prev;
+                $prev = $op;
                 if ($op->op === 'setexc') {
                     $p = true;
                 } elseif ($op->op === 'takeexc') {
                     $p = false;
-                } elseif ($op->isCall() && ($leaves[$op->sym] ?? false)) {
+                } elseif ($op->isCall() && self::callLeaves($op, $leaves) === true) {
                     $p = true;
                 } elseif ($op->op === 'ret') {
                     if ($p) {
                         return true;
                     }
                 } elseif ($op->op === 'chkexc') {
-                    self::flow($pend, $work, $index[$op->t1], $p);
+                    // The check after a call that never leaves is stripped ({@see strip}): its pad is dead.
+                    if ($last === null || !$last->isCall() || self::callLeaves($last, $leaves) !== false) {
+                        self::flow($pend, $work, $index[$op->t1], $p);
+                    }
                     self::flow($pend, $work, $index[$op->t2], false);
                     continue 2;
                 }

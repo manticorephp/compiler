@@ -263,7 +263,10 @@ trait LowerArrays
         return $this->expr($base);
     }
 
-    /** `$a[$k]` read: a missing key reads 0, as `__mir_array_get_*` answers. */
+    /**
+     * `$a[$k]` read. A missing key raises `\OutOfBoundsException` with php's warning text (where php
+     * warns and reads null, the superset throws — issue #718); isset / ?? / array_key_exists do not read.
+     */
     private function arrayGet(ArrayAccess_ $n): int
     {
         if (self::freshArr($n->array)) {
@@ -275,9 +278,29 @@ trait LowerArrays
         if ($kk === 'i') {
             return $this->fromWord($n->type, $this->getInt($a, $key));
         }
-        $w = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i');
+        $mark = \count($this->tmpV);
+        if ($kk === 's' && $this->freshStr($n->index)) {
+            $this->pushTmp($key, 's');
+        }
+        $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
+        $this->missRaise($p, $kk, $key);
+        $this->truncTmp($mark);
+        $w = $this->ldw($p, 0);
         $this->freshKey($n->index, $kk, $key);
         return $this->fromWord($n->type, $w);
+    }
+
+    /** `$p` (an element address from `lookup*`) is 0: raise the missing-key exception in a cold block. */
+    private function missRaise(int $p, string $kk, int $key): void
+    {
+        $miss = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $miss->id, $ok->id));
+        $saved = $this->enterCold($miss);
+        $msg = $this->call($this->keyed($kk, ArrayRuntime::KEY_MSG, ArrayRuntime::KEY_MSG_S, ArrayRuntime::KEY_MSG_C), [$key], 's');
+        $this->raise('OutOfBoundsException', $msg, true);
+        $this->cur = $saved;
+        $this->start($ok);
     }
 
     /**
@@ -318,7 +341,9 @@ trait LowerArrays
         $this->emit(new LirOp('ld', $w, [$p], MemoryAbi::ARRAY_HEADER_SIZE));
         $this->br($join);
         $this->start($slow);
-        $this->emit(new LirOp('call', $w, [$a, $i], 0, false, ArrayRuntime::GET));
+        $q = $this->call(ArrayRuntime::LOOKUP, [$a, $i], 'i');
+        $this->missRaise($q, 'i', $i);
+        $this->emit(new LirOp('ld', $w, [$q], 0));
         $this->start($join);
         return $w;
     }
@@ -749,7 +774,9 @@ trait LowerArrays
         }
         $this->breakTo[] = $exit->id;
         $this->continueTo[] = $stepB->id;
+        $this->pushLoop($cur, $used, $owned ? $arr : -1);
         $this->stmt($fe->body);
+        $this->popLoop();
         \array_pop($this->breakTo);
         \array_pop($this->continueTo);
         $this->start($stepB);

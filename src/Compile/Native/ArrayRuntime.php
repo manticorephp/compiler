@@ -57,6 +57,10 @@ final class ArrayRuntime
     public const SUM = '__nrt_a_sum';
     public const SUM_F = '__nrt_a_sum_f';
     public const IMPLODE = '__nrt_a_implode';
+    /** `key_msg*(key)` → php's `Undefined array key 5` / `Undefined array key "y"`, +1 (the missing-key raise). */
+    public const KEY_MSG = '__nrt_key_msg';
+    public const KEY_MSG_S = '__nrt_key_msg_s';
+    public const KEY_MSG_C = '__nrt_key_msg_c';
 
     private const REALLOC = '__nrt_a_realloc';
     private const DTOR = '__nrt_a_dtor';
@@ -186,6 +190,8 @@ final class ArrayRuntime
             $this->sum($b, true);
         } elseif ($name === self::IMPLODE) {
             $this->implode($b);
+        } elseif ($name === self::KEY_MSG || $name === self::KEY_MSG_S || $name === self::KEY_MSG_C) {
+            $this->keyMsg($b, $name);
         } else {
             throw new \LogicException('native runtime: no array helper ' . $name);
         }
@@ -1470,6 +1476,36 @@ final class ArrayRuntime
         $b->st($h, $s, MemoryAbi::STRING_HASH_OFFSET);
         $b->at($ret);
         $b->ret($h);
+    }
+
+    private function keyMsg(LirBuilder $b, string $name): void
+    {
+        $k = $b->param();
+        if ($name === self::KEY_MSG_C) {
+            $isP = $b->block();
+            $isI = $b->block();
+            $b->cbr('eq', self::cellTag($b, $k), MemoryAbi::CELL_TAG_PTR, true, $isP, $isI);
+            $b->at($isP);
+            $b->ret($b->call(self::KEY_MSG_S, [self::andk($b, $k, MemoryAbi::CELL_PAYLOAD_MASK)]));
+            $b->at($isI);
+            $b->ret($b->call(self::KEY_MSG, [self::sext48($b, $k)]));
+            return;
+        }
+        $str = $name === self::KEY_MSG_S;
+        $head = 'Undefined array key ' . ($str ? '"' : '');
+        $this->rt->data['nrt_km_head' . ($str ? 's' : '')] = Runtime::literal($head);
+        $h = $b->adr('nrt_km_head' . ($str ? 's' : ''), MemoryAbi::STRING_HEADER_SIZE);
+        $v = $str ? $k : $b->call(Runtime::ITOA, [$k]);
+        $r = $b->call(Runtime::CONCAT, [$h, $v]);
+        if (!$str) {
+            $b->call(Runtime::RELEASE, [$v], false);
+            $b->ret($r);
+            return;
+        }
+        $this->rt->data['nrt_km_q'] = Runtime::literal('"');
+        $r2 = $b->call(Runtime::CONCAT, [$r, $b->adr('nrt_km_q', MemoryAbi::STRING_HEADER_SIZE)]);
+        $b->call(Runtime::RELEASE, [$r], false);
+        $b->ret($r2);
     }
 
     // ── cells (foreach keys of a string-keyed array) ──────────────────

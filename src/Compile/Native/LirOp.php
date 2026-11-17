@@ -8,7 +8,7 @@ namespace Compile\Native;
  * ops: param(imm = index within its class) const(imm) mov add sub mul and orr eor addi subi
  *      lsli lsri asri andi orri eori (imm: shift amount / logical immediate) smulh msub(srcs [n, m, a]: a - n*m)
  *      smod2(imm = k: signed x mod 2^k)
- *      shl sar (imm=1: amount proven 0..63) div mod (imm=1: divisor proven ∉ {0,-1}) neg not bnot cset(cond)
+ *      shl sar (imm=1: amount proven 0..63) div mod (imm=1: divisor proven ≠ 0, and for div ≠ -1 or the dividend ≠ PHP_INT_MIN) neg not bnot cset(cond)
  *      fconst(imm = IEEE bits) fadd fsub fmul fdiv (imm=1: divisor proven ≠ 0) fneg fabs fsqrt frintm frintp
  *      i2f f2i (scvtf / fcvtzs) bitsf fbits (raw bits X → d / d → X: an array element word)
  *      ld st (srcs [value, base]) at [base + imm]; ldb stb: one byte at [base]
@@ -17,7 +17,7 @@ namespace Compile\Native;
  *      adr(sym: data symbol, imm: added offset — a string literal's data pointer is +header)
  *      call(sym; AAPCS: X args x0.., float args d0.., result x0 / d0; dst -1 = void;
  *           hasImm: args from index imm on are variadic, on the stack)
- *      calli(srcs[0] = function pointer, rest = args; otherwise exactly `call`)
+ *      calli(srcs[0] = function pointer, rest = args; sym = its possible targets, comma-separated, or empty; otherwise exactly `call`)
  * terminators: br(t1) cbr(cond, t1 taken, t2 not taken) ret(srcs 0|1) trap
  *      chkexc(t1 landing if the pending-exception register is nonzero, else t2)
  * exception state (the pending Throwable lives in x28, docs/design/native/exceptions.md): setexc(srcs [v]: xexc = v)

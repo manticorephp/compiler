@@ -54,6 +54,87 @@ final class ClassTable
         }
     }
 
+    /**
+     * Give every class tree that has typed properties a constructor may leave unset its init bitmap
+     * (`ClassDef::$initMapOffset` / `$initMapWords` / `$initMapProps`), as `EmitLlvm::grantInitMaps`
+     * does: past the largest instance of the tree, one bit per word slot. Once per module.
+     * ponytail: no `unset($o->p)`, lazy ghosts or readonly tracking (the native backend refuses those).
+     */
+    public static function grantInitMaps(Module $m): void
+    {
+        $classes = $m->classes;
+        foreach ($classes as $cd) {
+            if ($cd->initMapOffset >= 0) {
+                return;
+            }
+        }
+        foreach ($classes as $cd) {
+            foreach ($cd->propertyMaybeUninit as $pn => $_) {
+                $cur = $cd->parent;
+                while ($cur !== '' && isset($classes[$cur]) && $classes[$cur]->propertyOffset((string)$pn) >= 0) {
+                    $classes[$cur]->propertyMaybeUninit[(string)$pn] = true;
+                    $cur = $classes[$cur]->parent;
+                }
+            }
+        }
+        /** @var array<string, string> $rootOf */
+        $rootOf = [];
+        foreach ($classes as $name => $cd) {
+            $cur = (string)$name;
+            while ($classes[$cur]->parent !== '' && isset($classes[$classes[$cur]->parent])) {
+                $cur = $classes[$cur]->parent;
+            }
+            $rootOf[(string)$name] = $cur;
+        }
+        /** @var array<string, array<string, bool>> $props */
+        $props = [];
+        foreach ($classes as $name => $cd) {
+            if ($cd->isStruct || $cd->isExternClass || $cd->typeDefRepr !== '') {
+                continue;
+            }
+            foreach ($cd->propertyMaybeUninit as $pn => $_) {
+                $p = (string)$pn;
+                $pm = $cd->propertyMeta[$p] ?? null;
+                if ($cd->propertyOffset($p) < 0 || $cd->propertyWidth($p) !== 8 || \str_starts_with($p, '__')
+                    || $pm === null || $pm->isStatic) {
+                    continue;
+                }
+                $dc = $pm->declaringClass;
+                if ($dc !== '' && isset($classes[$dc]) && ($classes[$dc]->isPreludeClass || $classes[$dc]->isExternClass)) {
+                    continue;
+                }
+                $props[$rootOf[(string)$name]][$p] = true;
+            }
+        }
+        foreach ($props as $root => $set) {
+            $off = 0;
+            $maxBit = -1;
+            foreach ($classes as $name => $cd) {
+                if ($rootOf[(string)$name] !== $root) {
+                    continue;
+                }
+                $off = \max($off, $cd->instanceSize());
+                foreach ($set as $pn => $_) {
+                    $po = $cd->propertyOffset((string)$pn);
+                    if ($po >= 0) {
+                        $maxBit = \max($maxBit, \intdiv($po - $cd->headerSize(), MemoryAbi::INIT_MAP_SLOT_BYTES));
+                    }
+                }
+            }
+            if ($maxBit < 0) {
+                continue;
+            }
+            foreach ($classes as $name => $cd) {
+                if ($rootOf[(string)$name] !== $root || $cd->isStruct || $cd->isExternClass || $cd->isPreludeClass) {
+                    continue;
+                }
+                $cd->initMapOffset = $off;
+                $cd->initMapWords = \intdiv($maxBit, MemoryAbi::INIT_MAP_WORD_BITS) + 1;
+                $cd->initMapProps = $set;
+            }
+        }
+    }
+
     public function has(string $c): bool
     {
         return isset($this->classes[$c]);

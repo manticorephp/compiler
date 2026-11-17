@@ -53,6 +53,8 @@ use Compile\Mir\StoreProperty;
 use Compile\Mir\StringConst;
 use Compile\Mir\Sub;
 use Compile\Mir\Ternary;
+use Compile\Mir\Throw_;
+use Compile\Mir\TryCatch_;
 use Compile\Mir\Type;
 use Compile\Mir\Unset_;
 use Compile\Mir\VecCopyOnAssign;
@@ -78,7 +80,7 @@ final class Lower
 
     /** @var string[] codegen builtins the native backend lowers itself */
     public const BUILTINS = ['strlen', 'strtoupper', 'str_repeat', 'abs', 'sqrt', 'floor', 'ceil', 'memory_get_peak_usage',
-        'count', 'sizeof', 'in_array', 'array_key_exists', 'implode', 'array_sum'];
+        'count', 'sizeof', 'in_array', 'array_key_exists', 'implode', 'array_sum', 'intdiv'];
 
     /** @var array<string, string> data symbol → bytes, shared by every function */
     public array $data = [];
@@ -170,7 +172,18 @@ final class Lower
                         $work[] = $callee;
                     }
                 }
-                foreach (self::objCallees($n, $ct) as $callee) {
+                /** @var string[] $extra */
+                $extra = self::objCallees($n, $ct);
+                foreach (self::raiseClasses($n) as $rc) {
+                    if ($ct->has($rc)) {
+                        $extra[] = $rc . '____mc_defaults';
+                        $extra[] = $ct->methodFn($rc, '__construct');
+                    }
+                }
+                if ($n instanceof TryCatch_ && $n->hasFinally) {
+                    $extra[] = '__mc_finally_chain';
+                }
+                foreach ($extra as $callee) {
                     if ($callee !== '' && isset($byName[$callee]) && !isset($seen[$callee])) {
                         $seen[$callee] = true;
                         $work[] = $callee;
@@ -235,7 +248,7 @@ final class Lower
         $this->hasArena = false;
         $this->breakTo = [];
         $this->continueTo = [];
-        $this->propPad = null;
+        $this->resetExceptions();
         $this->iterOwned = [];
         $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
         $rk = self::kind($fd->returnType);
@@ -429,7 +442,7 @@ final class Lower
         $d = $result === 'f' ? $this->f->newFvreg() : ($result === '' ? -1 : $this->f->newVreg());
         $this->emit(new LirOp('call', $d, $args, 0, false, $sym));
         if ($this->helperMayThrow($sym)) {
-            $this->checkExc();
+            $this->checkExc($this->stmtLive);
         }
         return $d;
     }
@@ -475,6 +488,28 @@ final class Lower
 
     private function stmt(Node $n): void
     {
+        $live = $this->leafLive($n);
+        if ($live === null) {
+            $this->stmtInner($n);
+            return;
+        }
+        $saved = $this->stmtLive;
+        $this->stmtLive = $live;
+        $this->stmtInner($n);
+        $this->stmtLive = $saved;
+    }
+
+    private function stmtInner(Node $n): void
+    {
+        if ($n instanceof TryCatch_) {
+            $this->tryCatch($n);
+            return;
+        }
+        if ($n instanceof Throw_) {
+            $this->throwStmt($n);
+            $this->start($this->f->newBlock());
+            return;
+        }
         if ($n instanceof Block) {
             foreach ($n->stmts as $s) {
                 $this->stmt($s);
@@ -523,6 +558,7 @@ final class Lower
             if ($n->level !== 1 || \count($stack) === 0) {
                 $this->rejectNode($n);
             }
+            $this->leaveFinallys($this->loopFin[\count($this->loopFin) - 1], false);
             $this->emit(new LirOp('br', -1, [], 0, false, '', '', $stack[\count($stack) - 1]));
             $this->start($this->f->newBlock());
             return;
@@ -649,6 +685,9 @@ final class Lower
         $v = $n->value;
         $main = $this->fn === '__main';
         if ($v === null) {
+            if ($main) {
+                $this->leaveFinallys(0, true);
+            }
             $this->releaseIterOwned();
             if (!$main) {
                 $this->ownDrops($n, '');
@@ -661,6 +700,7 @@ final class Lower
         $k = self::kind($this->fd->returnType);
         if ($main) {
             $this->expr($v);
+            $this->leaveFinallys(0, true);
             $this->releaseIterOwned();
             $this->mainExit();
             $this->emit(new LirOp('ret'));
@@ -726,8 +766,10 @@ final class Lower
         }
     }
 
+    /** A return's exit after its value: the finally bodies it leaves, then its drops. */
     private function ownDrops(Return_ $n, string $moved): void
     {
+        $this->leaveFinallys(0, true);
         foreach ($n->ownDrops as $d) {
             if ($d->target instanceof LoadLocal && $d->target->name === $moved) {
                 continue;
@@ -767,7 +809,9 @@ final class Lower
         }
         $this->breakTo[] = $exit->id;
         $this->continueTo[] = $cont->id;
+        $this->pushLoop($cur, $used, -1);
         $this->stmt($body);
+        $this->popLoop();
         \array_pop($this->breakTo);
         \array_pop($this->continueTo);
         if ($stepB !== null && $step !== null) {
@@ -1035,6 +1079,17 @@ final class Lower
         if ($n instanceof Concat) {
             return $this->concat($n);
         }
+        if ($n instanceof \Compile\Mir\CaughtValue_) {
+            if ($this->caught < 0) {
+                $this->rejectNode($n);
+            }
+            return $this->caught;
+        }
+        if ($n instanceof Throw_) {
+            $this->throwStmt($n);
+            $this->start($this->f->newBlock());
+            return $this->kInt(0);
+        }
         if ($n instanceof NewObj) {
             return $this->newObj($n);
         }
@@ -1064,8 +1119,11 @@ final class Lower
             $op = $n instanceof Add ? 'fadd' : ($n instanceof Sub ? 'fsub' : ($n instanceof Mul ? 'fmul' : 'fdiv'));
             $a = $this->asF($n->left);
             $b = $this->asF($n->right);
+            if ($op === 'fdiv' && !self::nonZero($n->right)) {
+                $this->raiseIf('eq', $b, 0, true, 'DivisionByZeroError', 'Division by zero');
+            }
             $d = $this->f->newFvreg();
-            $this->emit(new LirOp($op, $d, [$a, $b], $op === 'fdiv' && self::nonZero($n->right) ? 1 : 0));
+            $this->emit(new LirOp($op, $d, [$a, $b], $op === 'fdiv' ? 1 : 0));
             return $d;
         }
         if ($n instanceof Neg && $fk === 'f') {
@@ -1101,12 +1159,18 @@ final class Lower
             if ($n instanceof Mul) {
                 return $this->binary('mul', $n->left, $n->right);
             }
+            if ($n instanceof Div) {
+                return $this->intDiv($n->left, $n->right);
+            }
             $a = $this->expr($n->left);
             $b = $this->expr($n->right);
             $r = $n->right;
-            $safe = $r instanceof IntConst && $r->value !== 0 && $r->value !== -1;
+            if (!($r instanceof IntConst) || $r->value === 0) {
+                $this->raiseIf('eq', $b, 0, true, 'DivisionByZeroError', 'Modulo by zero');
+            }
+            // A divisor of -1 needs no guard: arm64 `sdiv` does not trap and `msub` then answers 0.
             $d = $this->f->newVreg();
-            $this->emit(new LirOp($n instanceof Div ? 'div' : 'mod', $d, [$a, $b], $safe ? 1 : 0));
+            $this->emit(new LirOp('mod', $d, [$a, $b], 1));
             return $d;
         }
         if ($n instanceof BitOp) {
@@ -1431,8 +1495,11 @@ final class Lower
         $arena = $n->allocKind === AllocationKind::ARENA;
         if (\count($ops) === 2 && self::kind($ops[0]->type) === 's' && self::kind($ops[1]->type) === 's'
             && !($ops[0] instanceof StringConst) && !($ops[1] instanceof StringConst)) {
+            $mark = \count($this->tmpV);
             $x = $this->expr($ops[0]);
+            $this->holdIfFresh($ops[0], $x);
             $y = $this->expr($ops[1]);
+            $this->truncTmp($mark);
             $d = $this->call($arena ? Runtime::CONCAT_A : Runtime::CONCAT, [$x, $y], 's');
             if ($this->freshStr($ops[0])) {
                 $this->release($x);
@@ -1473,7 +1540,11 @@ final class Lower
         /** @var int[] $slot */
         $slot = [];
         $nf = 0;
+        $mark = \count($this->tmpV);
         foreach ($ops as $i => $op) {
+            if ($i > 0 && $fresh[$i - 1]) {
+                $this->pushTmp($val[$i - 1], 's');
+            }
             $k = self::kind($op->type);
             $kind[$i] = 0;
             $fresh[$i] = false;
@@ -1502,6 +1573,7 @@ final class Lower
                 $fresh[$i] = $this->freshStr($op);
             }
         }
+        $this->truncTmp($mark);
         $total = -1;
         foreach ($ops as $i => $op) {
             if ($kind[$i] === 2) {
@@ -1611,13 +1683,39 @@ final class Lower
         if ($fd === null || \count($n->args) !== \count($fd->params)) {
             $this->reject('call ' . $n->function, $n->type->toString());
         }
+        $mark = \count($this->tmpV);
         $args = $this->argVals($fd, 0, $n->args);
         $rk = self::kind($fd->returnType);
         $d = $this->call(self::symbol($fd->name), $args, $rk === '' ? 'i' : $rk);
-        if ($this->userCallMayThrow($n)) {
-            $this->checkExc();
-        }
+        $this->checkExc($n->ownLive);
+        $this->truncTmp($mark);
         $this->releaseArgs($n->args, $args);
+        return $d;
+    }
+
+    /**
+     * `intdiv(a, b)` / an int `/`: DivisionByZeroError on 0, ArithmeticError on PHP_INT_MIN / -1
+     * (EmitLlvmBuiltins::intdiv), then a plain `sdiv`.
+     */
+    private function intDiv(Node $l, Node $r): int
+    {
+        $this->int($l);
+        $this->int($r);
+        $a = $this->expr($l);
+        $b = $this->expr($r);
+        if (!($r instanceof IntConst) || $r->value === 0) {
+            $this->raiseIf('eq', $b, 0, true, 'DivisionByZeroError', 'Division by zero');
+        }
+        if (!($r instanceof IntConst) || $r->value === -1) {
+            $m1 = $this->f->newBlock();
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$b, $this->kInt(-1)], 0, false, '', 'eq', $m1->id, $ok->id));
+            $this->start($m1);
+            $this->raiseIf('eq', $a, $this->kInt(\PHP_INT_MIN), false, 'ArithmeticError', 'Division of PHP_INT_MIN by -1 is not an integer');
+            $this->start($ok);
+        }
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('div', $d, [$a, $b], 1));
         return $d;
     }
 
@@ -1663,14 +1761,22 @@ final class Lower
             }
             return $d;
         }
+        if ($name === 'intdiv' && $argc === 2) {
+            return $this->intDiv($a[0], $a[1]);
+        }
         if (($name === 'strtoupper' && $argc === 1 || $name === 'str_repeat' && $argc === 2) && self::kind($a[0]->type) === 's') {
+            $mark = \count($this->tmpV);
             $s = $this->expr($a[0]);
+            $this->holdIfFresh($a[0], $s);
             /** @var int[] $args */
             $args = [$s];
             if ($argc === 2) {
                 $this->int($a[1]);
-                $args[] = $this->expr($a[1]);
+                $t = $this->expr($a[1]);
+                $args[] = $t;
+                $this->raiseIf('lt', $t, 0, true, 'ValueError', 'str_repeat(): Argument #2 ($times) must be greater than or equal to 0');
             }
+            $this->truncTmp($mark);
             $d = $this->call($name === 'strtoupper' ? Runtime::UPPER : Runtime::REPEAT, $args, 's');
             if ($this->freshStr($a[0])) {
                 $this->release($s);

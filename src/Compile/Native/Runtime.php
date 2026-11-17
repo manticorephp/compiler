@@ -68,6 +68,10 @@ final class Runtime
     private array $made = [];
     /** @var array<string, bool> */
     private array $throwMemo = [];
+    /** @var array<int, string> class id → name of every Throwable the program instantiates (`__nrt_uncaught`) */
+    public array $throwables = [];
+    /** Byte offset of `message` in the prelude Throwable layout; -1 = no exception objects (a bare value in x28). */
+    public int $messageOffset = -1;
 
     /**
      * The helpers `$roots` name plus every helper they call, in a stable order.
@@ -250,16 +254,7 @@ final class Runtime
             $b->call('free', [$buf], false);
             $b->ret($r);
         } elseif ($name === self::UNCAUGHT) {
-            // Generic class name until the objects land (exceptions.md step 3); the format is the LLVM binary's.
-            $this->data['nrt_ucfmt'] = "PHP Fatal error:  Uncaught %s: %s\n\0";
-            $this->data['nrt_ucname'] = "Exception\0";
-            $this->data['nrt_ucmsg'] = "\0";
-            $b->param();
-            $b->takeexc();
-            $b->call(self::FLUSH, [], false);
-            $b->call('dprintf', [$b->k(2), $b->adr('nrt_ucfmt'), $b->adr('nrt_ucname'), $b->adr('nrt_ucmsg')], false, 2);
-            $b->call('exit', [$b->k(255)], false);
-            $b->trap();
+            $this->uncaught($b);
         } elseif (FloatRuntime::owns($name)) {
             (new FloatRuntime($this))->gen($b, $name);
         } elseif (ObjectRuntime::owns($name)) {
@@ -643,7 +638,50 @@ final class Runtime
         $b->ret($d);
     }
 
-    /** ponytail: a negative count traps (PHP: ValueError) — no exceptions in the native subset yet. */
+    /**
+     * `emitUncaughtHandler`: flush stdout, then `PHP Fatal error:  Uncaught <Class>: <message>` on fd 2
+     * (the LLVM binary's line) and exit 255. The class name comes from a compare chain over the
+     * program's Throwable class ids (default `Exception`); a program with no exception objects (a bare
+     * value in x28, the hand-built LIR tests) prints the generic name and an empty message.
+     */
+    private function uncaught(LirBuilder $b): void
+    {
+        $this->data['nrt_ucfmt'] = "PHP Fatal error:  Uncaught %s: %.*s\n\0";
+        $this->data['nrt_ucname'] = "Exception\0";
+        $e = $b->param();
+        $b->takeexc();
+        $b->call(self::FLUSH, [], false);
+        $name = $b->adr('nrt_ucname');
+        $len = $b->k(0);
+        $this->data['nrt_ucmsg'] = "\0";
+        $msg = $b->adr('nrt_ucmsg');
+        if ($this->messageOffset >= 0) {
+            $cid = $b->ld($b->ld($e, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+            foreach ($this->throwables as $id => $cname) {
+                $sym = 'nrt_ucn_' . (string)$id;
+                $this->data[$sym] = $cname . "\0";
+                $yes = $b->block();
+                $no = $b->block();
+                $b->cbr('eq', $cid, $b->k($id), false, $yes, $no);
+                $b->at($yes);
+                $b->mov($name, $b->adr($sym));
+                $b->at($no);
+            }
+            $m = $b->ld($e, $this->messageOffset);
+            $has = $b->block();
+            $done = $b->block();
+            $b->cbr('ne', $m, 0, true, $has, $done);
+            $b->at($has);
+            $b->mov($msg, $m);
+            $b->mov($len, $b->ld($m, MemoryAbi::STRING_LEN_OFFSET));
+            $b->at($done);
+        }
+        $b->call('dprintf', [$b->k(2), $b->adr('nrt_ucfmt'), $name, $len, $msg], false, 2);
+        $b->call('exit', [$b->k(255)], false);
+        $b->trap();
+    }
+
+    /** The helper's own guard is an internal invariant: the call site raises php's ValueError first. */
     private function repeat(LirBuilder $b): void
     {
         $s = $b->param();

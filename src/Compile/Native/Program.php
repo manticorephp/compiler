@@ -3,7 +3,6 @@
 namespace Compile\Native;
 
 use Compile\Mir\Module;
-use Compile\Mir\NothrowSummary;
 
 /** A whole native program: the reachable PHP functions, the runtime they call, `main`. */
 final class Program
@@ -24,18 +23,24 @@ final class Program
 
     public static function build(Module $module): self
     {
+        ClassTable::grantInitMaps($module);
         $fns = Lower::reachable($module);
         $rt = new Runtime();
         $lower = new Lower($fns, $module);
-        $lower->useExceptions(NothrowSummary::fromModule($module), $rt);
+        $lower->useExceptions($rt);
         /** @var LirFunc[] $lirs */
         $lirs = [];
         foreach ($fns as $fd) {
             $lirs[] = $lower->lowerFunction($fd);
         }
+        foreach ($lower->raiseFunctions() as $rf) {
+            $lirs[] = $rf;
+        }
         foreach ($lower->classFunctions() as $cf) {
             $lirs[] = $cf;
         }
+        $rt->throwables = $lower->throwableNames();
+        $rt->messageOffset = $lower->messageOffset();
         return self::link($lirs, $rt, $lower->data, \getenv('NBE_EH_ASSERT') === '1', $lower->ptrData, $lower->relocs, $lower->rwData);
     }
 
@@ -51,17 +56,27 @@ final class Program
     public static function link(array $lirs, Runtime $rt, array $data, bool $assert = false, array $ptrData = [], array $relocs = [], array $rwData = []): self
     {
         $p = new self();
-        $exc = $assert || self::raises($lirs);
-        $roots = Lower::runtimeRoots($lirs);
-        if ($exc) {
-            $roots[] = Runtime::UNCAUGHT;
-        }
-        foreach ($rt->functions($roots) as $rf) {
+        /** @var array<string, bool> $have */
+        $have = [];
+        foreach ($rt->functions(Lower::runtimeRoots($lirs)) as $rf) {
             $lirs[] = $rf;
+            $have[$rf->symbol] = true;
+        }
+        $leaves = EhVerify::leaves($lirs);
+        foreach ($lirs as $lf) {
+            EhVerify::strip($lf, $leaves);
+        }
+        $exc = $assert || self::raises($lirs);
+        if ($exc) {
+            foreach ($rt->functions([Runtime::UNCAUGHT]) as $rf) {
+                if (!isset($have[$rf->symbol])) {
+                    $lirs[] = $rf;
+                    $leaves[$rf->symbol] = false;
+                }
+            }
         }
         EhVerify::check($lirs);
         if ($assert) {
-            $leaves = EhVerify::leaves($lirs);
             foreach ($lirs as $lf) {
                 EhVerify::assertNothrow($lf, $leaves);
             }
