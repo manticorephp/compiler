@@ -33,6 +33,12 @@ final class Runtime
     public const REPEAT = '__nrt_str_repeat';
     public const PEAK = '__nrt_peak';
     public const UNCAUGHT = '__nrt_uncaught';
+    /** The set_exception_handler stack: push a function pointer, pop one. */
+    public const XH_SET = '__nrt_xh_set';
+    public const XH_RESTORE = '__nrt_xh_restore';
+    private const XH = 'nrt_xh';
+    private const XH_N = 'nrt_xh_n';
+    private const XH_CAP = 64;
     /** Arena twins: the result is bump-allocated and immortal (rc < 0), reclaimed by a loop reset. */
     public const ALLOC_A = '__nrt_str_alloc_a';
     public const CONCAT_A = '__nrt_concat_a';
@@ -88,6 +94,8 @@ final class Runtime
     public bool $dtorsThrow = false;
     /** Every drop fn, comma-separated: the targets of a drop-fn `calli` ({@see setDropTargets}). */
     public string $dropTargets = '';
+    /** Every function installed by set_exception_handler, comma-separated ('' = none: no handler path) */
+    public string $handlers = '';
 
     /**
      * The helpers `$roots` name plus every helper they call, in a stable order.
@@ -291,6 +299,8 @@ final class Runtime
             $b->ret($r);
         } elseif ($name === self::UNCAUGHT) {
             $this->uncaught($b);
+        } elseif ($name === self::XH_SET || $name === self::XH_RESTORE) {
+            $this->xh($b, $name === self::XH_SET);
         } elseif (FloatRuntime::owns($name)) {
             (new FloatRuntime($this))->gen($b, $name);
         } elseif (CellRuntime::owns($name)) {
@@ -690,6 +700,12 @@ final class Runtime
         $this->data['nrt_ucname'] = "Exception\0";
         $e = $b->param();
         $b->takeexc();
+        if ($this->handlers !== '') {
+            $this->handled($b, $e);
+        }
+        $swept = $b->k(0);
+        $fatal = $b->block();
+        $b->at($fatal);
         $b->call(self::FLUSH, [], false);
         $name = $b->adr('nrt_ucname');
         $len = $b->k(0);
@@ -717,8 +733,90 @@ final class Runtime
             $b->at($done);
         }
         $b->call('dprintf', [$b->k(2), $b->adr('nrt_ucfmt'), $name, $len, $msg], false, 2);
+        if ($this->dtorsThrow) {
+            // php still destroys what is alive after the fatal line (the globals); a throw there is fatal too
+            $sweep = $b->block();
+            $out = $b->block();
+            $b->cbr('ne', $swept, 0, true, $out, $sweep);
+            $b->at($sweep);
+            $b->mov($swept, $b->k(1));
+            $b->call(ObjectRuntime::DTOR_SWEEP, [], false);
+            $threw = $b->block();
+            $b->chkexc($threw, $out);
+            $b->at($threw);
+            $b->mov($e, $b->takeexc());
+            $b->br($fatal);
+            $b->at($out);
+            $b->call(self::FLUSH, [], false);
+        }
         $b->call('exit', [$b->k(255)], false);
         $b->trap();
+    }
+
+    /** `xh_set(fn)` / `xh_restore()`. ponytail: XH_CAP nested handlers; a deeper push is dropped. */
+    private function xh(LirBuilder $b, bool $set): void
+    {
+        $this->bss[self::XH] = 8 * self::XH_CAP;
+        $this->bss[self::XH_N] = 8;
+        $na = $b->adr(self::XH_N);
+        $n = $b->ld($na, 0);
+        $go = $b->block();
+        $out = $b->block();
+        if ($set) {
+            $fn = $b->param();
+            $b->cbr('lt', $n, self::XH_CAP, true, $go, $out);
+            $b->at($go);
+            $o = $b->f->newVreg();
+            $b->emit(new LirOp('lsli', $o, [$n], 3));
+            $b->st($fn, $b->op('add', $b->adr(self::XH), $o), 0);
+            $b->st($b->addi($n, 1), $na, 0);
+        } else {
+            $b->cbr('gt', $n, 0, true, $go, $out);
+            $b->at($go);
+            $b->st($b->addi($n, -1), $na, 0);
+        }
+        $b->at($out);
+        $b->ret();
+    }
+
+    /**
+     * The top exception handler, if one is installed, gets `$e` (the stack is cleared first: php does not
+     * hand the handler's own throw back to it). It returning ends the program as php does: shutdown
+     * destructors, flush, exit 0. A throw from it (or from a shutdown destructor) becomes `$e` and falls
+     * through to the fatal line.
+     */
+    private function handled(LirBuilder $b, int $e): void
+    {
+        $this->bss[self::XH] = 8 * self::XH_CAP;
+        $this->bss[self::XH_N] = 8;
+        $na = $b->adr(self::XH_N);
+        $n = $b->ld($na, 0);
+        $call = $b->block();
+        $none = $b->block();
+        $b->cbr('gt', $n, 0, true, $call, $none);
+        $b->at($call);
+        $o = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $o, [$b->addi($n, -1)], 3));
+        $fn = $b->ld($b->op('add', $b->adr(self::XH), $o), 0);
+        $b->st($b->k(0), $na, 0);
+        $b->emit(new LirOp('calli', -1, [$fn, $e], 0, false, $this->handlers));
+        $threw = $b->block();
+        $ok = $b->block();
+        $b->chkexc($threw, $ok);
+        $b->at($threw);
+        $b->mov($e, $b->takeexc());
+        $b->br($none);
+        $b->at($ok);
+        if ($this->dtorsThrow) {
+            $b->call(ObjectRuntime::DTOR_SWEEP, [], false);
+            $swept = $b->block();
+            $b->chkexc($threw, $swept);
+            $b->at($swept);
+        }
+        $b->call(self::FLUSH, [], false);
+        $b->call('exit', [$b->k(0)], false);
+        $b->trap();
+        $b->at($none);
     }
 
     /** The helper's own guard is an internal invariant: the call site raises php's ValueError first. */

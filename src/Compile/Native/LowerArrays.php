@@ -528,7 +528,8 @@ trait LowerArrays
         if ($fk === 'c') {
             return $this->cellCoalesce($n);
         }
-        if (!($l instanceof ArrayAccess_) || ($fk !== 'i' && $fk !== 'f')) {
+        $str = $fk === 's' && self::kind($l->type) === 's' && $this->own->condOwnedTemp($n);
+        if (!($l instanceof ArrayAccess_) || ($fk !== 'i' && $fk !== 'f' && !$str)) {
             $this->rejectNode($n);
         }
         $d = $fk === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
@@ -547,6 +548,16 @@ trait LowerArrays
         $this->start($yes);
         $w = $this->f->newVreg();
         $this->emit(new LirOp('ld', $w, [$p], 0));
+        if ($str) {
+            // a string `??` hands out +1 from either arm (CondOwn): the element read is a borrow
+            $this->call(Runtime::RETAIN, [$w], '');
+            $this->emit(new LirOp('mov', $d, [$w]));
+            $this->br($join);
+            $this->start($no);
+            $this->ternArm($n->right, 's', $this->own->condFlavor($n->type), $d);
+            $this->start($join);
+            return $d;
+        }
         $v = $this->fromWord($l->type, $w);
         $this->emit(new LirOp('mov', $d, [$fk === 'f' && self::kind($l->type) !== 'f' ? $this->toF($v) : $v]));
         $this->br($join);

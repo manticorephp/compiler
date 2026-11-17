@@ -663,6 +663,9 @@ trait LowerObjects
             $this->reject('new ' . $c . ' with arguments and no constructor', '');
         }
         $this->truncTmp($mark);
+        if ($this->ct->isA($c, 'Throwable')) {
+            $this->captureSite($c, $p);
+        }
         return $p;
     }
 

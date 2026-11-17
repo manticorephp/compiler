@@ -1,0 +1,6 @@
+6
+file ok
+trace ok
+19 #0 {main}
+21 Division by zero
+deep ok

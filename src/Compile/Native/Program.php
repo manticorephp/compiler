@@ -30,6 +30,7 @@ final class Program
         $rt = new Runtime();
         $lower = new Lower($fns, $module);
         $lower->useExceptions($rt);
+        $lower->useTrace($module);
         /** @var LirFunc[] $lirs */
         $lirs = [];
         foreach ($fns as $fd) {
@@ -67,6 +68,7 @@ final class Program
             Inline::$single = (int)($k[2] ?? Inline::$single);
         }
         $rt->throwables = $lower->throwableNames();
+        $rt->handlers = \implode(',', \array_keys($lower->handlers));
         $rt->messageOffset = $lower->messageOffset();
         return self::link($lirs, $rt, $lower->data, \getenv('NBE_EH_ASSERT') === '1', $lower->ptrData, $lower->relocs, $lower->rwData);
     }

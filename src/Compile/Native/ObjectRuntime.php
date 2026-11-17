@@ -27,6 +27,12 @@ final class ObjectRuntime
     public const MERGE = '__nrt_exc_merge';
     /** Placeholder target list of a drop-fn `calli`, replaced by {@see Runtime::setDropTargets} once the classes are known. */
     public const DROPS = '@drops';
+    /** Trace shadow stack ({@see LowerExceptions::useTrace}): {name, line} entries, the next callee's index. */
+    public const BT = 'nrt_bt';
+    public const BT_DEPTH = 'nrt_bt_depth';
+    public const BT_CAP = 4096;
+    /** `bt_capture(obj, depth, off names, off lines)`: the frames above the caller into a Throwable's trace vecs. */
+    public const BT_CAPTURE = '__nrt_bt_capture';
     /** Live destructible objects in creation order (freed ones zeroed), count, capacity, sweep flag. */
     public const DTORS = 'nrt_dtors';
     public const DTOR_N = 'nrt_dtor_n';
@@ -41,7 +47,7 @@ final class ObjectRuntime
     {
         return $name === self::NEW || $name === self::RETAIN || $name === self::RELEASE || $name === self::RELEASE_SLOW
             || $name === self::CID_IN || $name === self::FIND
-            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE;
+            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE;
     }
 
     public function gen(LirBuilder $b, string $name): void
@@ -65,6 +71,8 @@ final class ObjectRuntime
             $this->dtorSweep($b);
         } elseif ($name === self::MERGE) {
             $this->merge($b);
+        } elseif ($name === self::BT_CAPTURE) {
+            $this->btCapture($b);
         } else {
             $this->search($b, $name === self::FIND);
         }
@@ -311,6 +319,58 @@ final class ObjectRuntime
         $b->addi($i, 1, $i);
         $b->br($test);
         $b->at($done);
+        $b->ret();
+    }
+
+    /**
+     * {@see BT_CAPTURE}: entries depth-1 … 0 (innermost first, at most BT_CAP) become a vec of frame names
+     * (immortal literals) and a vec of call lines, replacing the object's `traceNames` / `traceLines`.
+     */
+    private function btCapture(LirBuilder $b): void
+    {
+        $o = $b->param();
+        $d = $b->param();
+        $offN = $b->param();
+        $offL = $b->param();
+        $n = $b->f->newVreg();
+        $b->mov($n, $d);
+        $cap = $b->block();
+        $go = $b->block();
+        $b->cbr('gt', $n, $b->k(self::BT_CAP), false, $cap, $go);
+        $b->at($cap);
+        $b->mov($n, $b->k(self::BT_CAP));
+        $b->at($go);
+        $names = $b->call(ArrayRuntime::ALLOC, [$n, $b->k(0)]);
+        $lines = $b->call(ArrayRuntime::ALLOC, [$n, $b->k(0)]);
+        $base = $b->adr(self::BT);
+        $i = $b->k(0);
+        $test = $b->block();
+        $body = $b->block();
+        $done = $b->block();
+        $b->at($test);
+        $b->cbr('lt', $i, $n, false, $body, $done);
+        $b->at($body);
+        $j = $b->f->newVreg();
+        $b->emit(new LirOp('andi', $j, [$b->addi($b->op('sub', $d, $i), -1)], self::BT_CAP - 1));
+        $jo = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $jo, [$j], 4));
+        $ent = $b->op('add', $base, $jo);
+        $io = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $io, [$i], 3));
+        $b->st($b->ld($ent, 0), $b->op('add', $names, $io), MemoryAbi::ARRAY_HEADER_SIZE);
+        $b->st($b->ld($ent, 8), $b->op('add', $lines, $io), MemoryAbi::ARRAY_HEADER_SIZE);
+        $b->addi($i, 1, $i);
+        $b->br($test);
+        $b->at($done);
+        foreach ([[$names, $offN, MemoryAbi::ARRAY_ELEM_HINT_STR], [$lines, $offL, MemoryAbi::ARRAY_ELEM_HINT_INT]] as [$a, $off, $hint]) {
+            $b->st($n, $a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+            $b->st($n, $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
+            $fl = $b->op('and', $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(~MemoryAbi::ARRAY_ELEM_HINT_MASK));
+            $b->st($b->op('orr', $fl, $b->k($hint)), $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+            $at = $b->op('add', $o, $off);
+            $b->call(ArrayRuntime::RELEASE, [$b->ld($at, 0)], false);
+            $b->st($a, $at, 0);
+        }
         $b->ret();
     }
 

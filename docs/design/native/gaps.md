@@ -85,7 +85,7 @@ LocalOpt, Gcse, Licm, Sink, RangeScan, Dce. 81 `tests/native` cases green. Link 
 | Lazy box allocation | boxes allocated eagerly for every local named by `&` | Allocate on first `&` (frame slot first, promote), needed so hot loops with a rare by-ref path stay unboxed | steps 5-7 | M | none (RefPlan) |
 | Step 10: `box_drop` in exceptional pads (`ref_exc`) | per exceptions step 4 | Test cases `ref_exc` pass today for concrete kinds; extend to REF cells | step 7 | S | none |
 
-## 4. Exceptions (exceptions.md: steps 1-7 done, step 8 open)
+## 4. Exceptions (exceptions.md: steps 1-8 done; rows below closed by step 8 except where its ceilings say)
 
 | gap | now | needed | depends on | size | shared-MIR |
 |---|---|---|---|---|---|

@@ -1,6 +1,6 @@
 # Native backend: exceptions
 
-Status: **steps 1-7 implemented** (steps 1-2 on `spike/native-exc`, 3-7 on `spike/native-exc2`; see "As built" at the end); steps 8-9 design (2026-11-17), for `src/Compile/Native` (see `backend.md`).
+Status: **steps 1-8 implemented** (steps 1-2 on `spike/native-exc`, 3-7 on `spike/native-exc2`, 8 on `spike/native-m3`; see "As built" at the end); step 9 design (2026-11-17), for `src/Compile/Native` (see `backend.md`).
 Mirrors the LLVM path's error-return model (`error-return-exceptions.md`, PR #670) and
 keeps the no-LLVM rule: every helper below is `Native\Runtime` LIR or PHP compiled by
 this backend.
@@ -525,3 +525,73 @@ across the former check.
 - Line / file / trace of an exception object stay at their defaults (step 8); `set_exception_handler` not supported.
 - A pad's dedupe key is textual (temps, loop range, chain entries, drop op ids); pads are not shared across handlers.
 - `EhVerify` runs once, before `Optimize`, as in steps 1-2.
+## As built, step 8 (2026-11-17, branch `spike/native-m3`)
+
+**Throwing destructors.** A program with a user `__destruct` sets `Runtime::$dtorsThrow`; without one nothing below
+is emitted and the code is unchanged.
+- *Release bracket* (`ObjectRuntime` slow release): `save = takeexc`; `calli drop` (sym = every drop fn, set by
+  `Runtime::setDropTargets` once the classes are known, so the LIR fixpoint judges a release by the destructors it may
+  run); `chkexc` → thrown: `x28 = __nrt_exc_merge(new, save)` (the prelude `__mc_finally_chain` puts `save` as the
+  deepest `previous`), else `setexc save` with cond `r` (a *restore*: `EhVerify` does not count it as a new pending
+  exception, because a function is judged entered clear). A destructor always runs with x28 clear.
+- *Cleanup helpers carry on* (`EhVerify::tolerate`, applied by `Program::link` to `__nrt_*`, drop fns and `nrt_new_*`):
+  a call to a leaving callee without a check gets `chkexc c, c`, so a drop fn / cell drop / array release frees the rest
+  and returns with the exception pending (php frees members after a throwing destructor too).
+- *Pads*: while a pad is lowered (`mergeX`), a release that may throw is followed by a merge into the pad's exception
+  instead of a new pad: php's chaining when a destructor throws during unwinding.
+- *Release sites* in user code: a drop empties its slot before the release (php unsets first), so a handler in the same
+  frame never sees the freed value. A run of scope-exit `drop` statements gives each drop's pad the drops after it
+  (they are written after OwnershipFlow records leaf sets); a return's drops likewise, with the return value held, and
+  out of the frame past its own trys (php's leave helper). A store's old-value release holds the new value. A builtin
+  that raises uses its `Call::$ownLive` (the leaf set omits the locals the statement names: `$b->v = intdiv(1, $z)`
+  leaked `$b` to shutdown before).
+- *Shutdown*: the sweep stops at the first destructor that throws (php bails out) and the exception is uncaught. An
+  uncaught exception leaves `__main`'s locals (the globals) to a sweep that runs after the fatal line, php's order.
+- M1's "overflow in a destructor traps" ceiling is gone: a destructor raises like any function.
+
+**line / file / trace.** `new` of a Throwable and every raise site store the node's line and the source file (two
+stores, at construction, as php). The trace is a **shadow stack**, built only when the program queries one
+(`Module::$needsBacktrace`, the LLVM path's gate): bss `nrt_bt` holds `{name, line}` entries (4096, indexed modulo),
+`nrt_bt_depth` the next callee's index. A frame loads its index at entry (and its entry address); each call to a
+program function stores the callee's php frame name (`f`, `C->m`, `C::m`, the declaring class) and the call line into
+the frame's entry and index + 1 into the depth word, before the `call`. Nothing runs after a return, so an exceptional
+exit needs no cleanup and an inlined callee keeps its frame (its entry load reads the caller's store). A capture
+(`__nrt_bt_capture`) copies the entries above the frame into the `traceNames` / `traceLines` vecs.
+A frame walk over fp was not taken: it needs a return-address → line table with relocations into text in both
+object writers, and inlined frames would vanish.
+Cost (arm64, best of 7, ms; "trace" = the same program plus a `getTraceAsString()` reference):
+
+| bench | native | native trace | LLVM | LLVM trace |
+|---|---|---|---|---|
+| `fibx(35)` (a throw guard, never taken) | 60.0 | 77.7 (+30 %) | 51.9 | 87.3 (+68 %) |
+| 2M calls 3 deep, 500k throws caught | 27.4 | 53.5 | 25.6 | 68.4 |
+
+Programs that never query a trace pay nothing on calls; a throw pays two stores.
+The uncaught line stays the LLVM binary's (`PHP Fatal error:  Uncaught C: m`, lead decision 2).
+`getTraceAsString` needed `$a[$k] ?? ''` over a string vec: `coalesce` now lowers string elements (a +1 from either
+arm, CondOwn).
+
+**`set_exception_handler` / `restore_exception_handler`** with a function-name string: builtins pushing / popping a
+function pointer on a runtime stack (64 deep). `__nrt_uncaught` hands the exception to the top handler (stack cleared
+first); its return ends the program as php: shutdown destructors, flush, exit 0. A throw from it is the uncaught one
+(fatal line, 255). The errors.php shutdown drain is a no-op (`register_shutdown_function` is not lowered).
+
+**EH_ASSERT.** `NBE_EH_ASSERT=1` writes `EH ASSERT: exception set after nothrow call to <sym>` to fd 2 and traps
+(one failure block per callee). Cleanup functions that tolerate a pending exception are not instrumented.
+
+**Tests.** `exc_dtor_throw`, `exc_dtor_throw_helpers`, `exc_line_trace`, `exc_handler`, `exc_handler_throws`,
+`exc_uncaught_global_dtor`, `leak_exc_dtor_throw` and `leak_exc_trace` (200k iterations, flat); `native_eh_test`
+checks the assert message. 128/128 in `run.sh`, `--asm`, `NBE_EH_ASSERT=1`, `NBE_OFF=inline`, `--linux`,
+`--linux --asm`.
+
+**Ceilings.**
+- A property overwrite whose old value's destructor throws does not drop the holder local named in the statement
+  (`$b->v = 3` in a frame then unwound): it is destroyed at shutdown. Lone mid-scope drops: their pad drops only the
+  leaf set.
+- `getFile()` / `getTraceAsString()` called through `Exception` / `Throwable` dispatch reach `ErrorException::getFile`
+  (`??` on a nullable string, M1); call them on a concrete class. `getTrace()` needs `backtrace.php` (substr / strpos,
+  M2). Trace frames have no args (php prints them; the LLVM binary does not); a raise inside a builtin has no
+  builtin frame; a raise inside a runtime helper (cell TypeErrors) has line 0. A destructor run by a release reads a
+  possibly stale depth (its frame may be missing or follow a returned callee's).
+- Handlers: function-name strings only (closures / callable arrays wait for M5); the previous handler is answered null.
+- LLVM path: a throwing destructor at scope exit skips the other locals (issue #750); native follows php.

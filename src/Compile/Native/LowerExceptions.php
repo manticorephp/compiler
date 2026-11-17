@@ -74,6 +74,17 @@ trait LowerExceptions
     private array $raiseUsed = [];
     /** @var int while a pad is lowered: the vreg holding its exception; a release that throws there chains under it */
     private int $mergeX = -1;
+    /** The program queries a trace (`Module::$needsBacktrace`): every call site writes the shadow stack. */
+    private bool $bt = false;
+    /** @var array<string, string> callee symbol → php's frame name (`f`, `C->m`, `C::m`) */
+    private array $btNames = [];
+    /** This frame's shadow-stack entry address and depth + 1 (-1 when not traced) */
+    private int $btEnt = -1;
+    private int $btD = -1;
+    private int $btD1 = -1;
+    /** Source line of the node being lowered (call sites, `new` of a Throwable, raise sites) */
+    private int $curLine = 0;
+    private string $srcFile = '';
 
     public function useExceptions(Runtime $rt): void
     {
@@ -89,6 +100,10 @@ trait LowerExceptions
 
     private function resetExceptions(): void
     {
+        $this->btEnt = -1;
+        $this->btD = -1;
+        $this->btD1 = -1;
+        $this->curLine = 0;
         $this->padIds = [];
         $this->padList = [];
         $this->tmpV = [];
@@ -272,7 +287,9 @@ trait LowerExceptions
         if ($nh > 0) {
             $this->emit(new LirOp('br', -1, [], 0, false, '', '', $this->hLanding[$nh - 1]));
         } else {
-            foreach ($live as $op) {
+            // `__main`'s locals are the globals: an uncaught exception leaves them to the shutdown sweep that
+            // follows the fatal line (php's order), unless nothing has a destructor to order
+            foreach ($this->fn === '__main' && $this->hasDtors ? [] : $live as $op) {
                 $this->memoryOpNoZero($op);
             }
             $this->refExit();
@@ -381,6 +398,7 @@ trait LowerExceptions
         if ($fresh) {
             $this->release($msg);
         }
+        $this->captureSite($class, $e);
         $this->emit(new LirOp('setexc', -1, [$e]));
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $this->pad($this->stmtLive)));
     }
@@ -506,6 +524,136 @@ trait LowerExceptions
     public function messageOffset(): int
     {
         return $this->ct->has('Exception') ? $this->ct->classes['Exception']->propertyOffset('message') : -1;
+    }
+
+    // ── line / file / trace ───────────────────────────────────────────
+
+    /**
+     * Shadow stack for traces (only when the program queries one, as on the LLVM path): `nrt_bt` holds
+     * {name, line} entries, `nrt_bt_depth` the index the next callee gets. A frame reads its index at entry;
+     * each call site writes the callee's name and the call line into the frame's entry and the index + 1
+     * into the depth word, before the `call`. Nothing runs after a return, so an inlined callee keeps its
+     * frame and an exceptional exit needs no cleanup. ponytail: entries index modulo NBE_BT_CAP; a deeper
+     * recursion keeps the innermost frames only.
+     */
+    public function useTrace(\Compile\Mir\Module $m): void
+    {
+        $this->srcFile = $m->sourceFile;
+        $this->bt = $m->needsBacktrace;
+        if (!$this->bt) {
+            return;
+        }
+        foreach ($this->callees as $name => $fd) {
+            $this->btNames[self::symbol($name)] = $name;
+        }
+        foreach ($this->ct->classes as $c => $cd) {
+            foreach ($cd->methodMeta as $mn => $mm) {
+                $h = $this->ct->resolve($c, $mn);
+                if ($h === '' || !$this->ct->has($h)) {
+                    continue;
+                }
+                $disp = \ltrim($this->ct->classes[$h]->display(), '\\') . ($mm->isStatic ? '::' : '->') . $mn;
+                foreach ($this->callees as $name => $_) {
+                    if ($name === $h . '__' . $mn || \str_starts_with($name, $h . '__' . $mn . '__lsb')) {
+                        $this->btNames[self::symbol($name)] = $disp;
+                    }
+                }
+            }
+        }
+    }
+
+    /** At function entry, after the params: this frame's index and entry address. */
+    private function traceEntry(): void
+    {
+        if (!$this->bt) {
+            return;
+        }
+        $this->rt->bss[ObjectRuntime::BT] = 16 * ObjectRuntime::BT_CAP;
+        $this->rt->bss[ObjectRuntime::BT_DEPTH] = 8;
+        $this->btD = $this->ldw($this->adrSym(ObjectRuntime::BT_DEPTH), 0);
+        $i = $this->f->newVreg();
+        $this->emit(new LirOp('andi', $i, [$this->btD], ObjectRuntime::BT_CAP - 1));
+        $o = $this->f->newVreg();
+        $this->emit(new LirOp('lsli', $o, [$i], 4));
+        $this->btEnt = $this->alu('add', $this->adrSym(ObjectRuntime::BT), $o);
+        $this->btD1 = $this->f->newVreg();
+        $this->emit(new LirOp('addi', $this->btD1, [$this->btD], 1, true));
+    }
+
+    /** Before a call to a program function: its frame name and our line into our entry, the depth past us. */
+    private function traceCall(LirOp $op): void
+    {
+        $sym = $op->op === 'calli' ? \explode(',', $op->sym)[0] : $op->sym;
+        if ($this->btEnt < 0 || !isset($this->btNames[$sym])) {
+            return;
+        }
+        $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0);
+        $this->cur->ops[] = new LirOp('st', -1, [$this->kInt($this->curLine), $this->btEnt], 8);
+        $this->cur->ops[] = new LirOp('st', -1, [$this->btD1, $this->adrSym(ObjectRuntime::BT_DEPTH)], 0);
+    }
+
+    private function fileLit(): int
+    {
+        return $this->lit($this->fd->isPrelude ? "\0" : ($this->fd->file !== '' ? $this->fd->file : $this->srcFile));
+    }
+
+    /**
+     * A Throwable built here (`new`, a raise site) records where: `line` / `file` (php does it at construction;
+     * two stores), and with a trace the frames above this one.
+     */
+    private function captureSite(string $class, int $e): void
+    {
+        $cd = $this->ct->classes[$class];
+        $this->emit(new LirOp('st', -1, [$this->kInt($this->curLine), $e], $cd->propertyOffset('line')));
+        $this->emit(new LirOp('st', -1, [$this->fileLit(), $e], $cd->propertyOffset('file')));
+        if ($this->btEnt >= 0) {
+            $this->call(ObjectRuntime::BT_CAPTURE, [$e, $this->btD, $this->kInt($cd->propertyOffset('traceNames')),
+                $this->kInt($cd->propertyOffset('traceLines'))], '');
+        }
+    }
+
+    // ── set_exception_handler ─────────────────────────────────────────
+
+    /** @var array<string, bool> symbols installed as exception handlers */
+    public array $handlers = [];
+
+    /**
+     * The function a handler argument names: a string literal, possibly boxed into the `mixed` parameter.
+     * '' when it is anything else (a closure, a variable: callables are not lowered yet).
+     */
+    private static function handlerName(Node $a): string
+    {
+        while (!($a instanceof \Compile\Mir\StringConst)) {
+            $c = $a->children();
+            if (\count($c) !== 1 || $c[0] === null) {
+                return '';
+            }
+            $a = $c[0];
+        }
+        return \ltrim($a->value, '\\');
+    }
+
+    /**
+     * `set_exception_handler('f')` pushes `f` on the runtime's handler stack, `restore_exception_handler()`
+     * pops it; `__nrt_uncaught` hands an uncaught Throwable to the top one ({@see Runtime::uncaught}).
+     * The previous handler that php returns is answered as null.
+     */
+    private function exceptionHandler(\Compile\Mir\Call $n): int
+    {
+        if ($n->function === 'restore_exception_handler') {
+            $this->call(Runtime::XH_RESTORE, [], '');
+            return $this->kInt(1);
+        }
+        $fn = \count($n->args) === 1 ? self::handlerName($n->args[0]) : '';
+        if ($fn === '' || !isset($this->callees[$fn])) {
+            $this->reject('set_exception_handler with a callable other than a function name', '');
+        }
+        $sym = self::symbol($fn);
+        $this->handlers[$sym] = true;
+        $this->call(Runtime::XH_SET, [$this->adrSym($sym)], '');
+        $d = $this->kInt(MemoryAbi::CELL_NULL);
+        $this->f->cellVregs[$d] = true;
+        return $d;
     }
 
     // ── throw / try ───────────────────────────────────────────────────

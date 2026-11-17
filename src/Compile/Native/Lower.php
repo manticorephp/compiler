@@ -83,7 +83,8 @@ final class Lower
     /** @var string[] codegen builtins the native backend lowers itself */
     public const BUILTINS = ['strlen', 'strtoupper', 'str_repeat', 'abs', 'sqrt', 'floor', 'ceil', 'memory_get_peak_usage',
         'count', 'sizeof', 'in_array', 'array_key_exists', 'implode', 'array_sum', 'intdiv',
-        'is_int', 'is_float', 'is_string', 'is_bool', 'is_null', 'is_array', 'get_class'];
+        'is_int', 'is_float', 'is_string', 'is_bool', 'is_null', 'is_array', 'get_class',
+        'set_exception_handler', 'restore_exception_handler', '__mc_run_shutdown'];
 
     /** @var array<string, string> data symbol → bytes, shared by every function */
     public array $data = [];
@@ -194,6 +195,9 @@ final class Lower
                 if ($n instanceof TryCatch_ && $n->hasFinally) {
                     $extra[] = '__mc_finally_chain';
                 }
+                if ($n instanceof Call && $n->function === 'set_exception_handler' && \count($n->args) === 1) {
+                    $extra[] = self::handlerName($n->args[0]);
+                }
                 foreach ($extra as $callee) {
                     if ($callee !== '' && isset($byName[$callee]) && !isset($seen[$callee])) {
                         $seen[$callee] = true;
@@ -294,6 +298,7 @@ final class Lower
         if ($ng > 8 || $nf > 8) {
             $this->reject('more than 8 params of one class', '');
         }
+        $this->traceEntry();
         $this->scan($fd->body);
         $this->refKinds();
         $this->refEntry();
@@ -456,6 +461,9 @@ final class Lower
 
     private function emit(LirOp $op): void
     {
+        if ($this->bt && $op->isCall()) {
+            $this->traceCall($op);
+        }
         $this->cur->ops[] = $op;
     }
 
@@ -532,6 +540,9 @@ final class Lower
 
     private function stmt(Node $n): void
     {
+        if ($n->line > 0) {
+            $this->curLine = $n->line;
+        }
         $live = $this->leafLive($n);
         if ($live === null) {
             $this->stmtInner($n);
@@ -1327,6 +1338,18 @@ final class Lower
 
     private function expr(Node $n): int
     {
+        if ($n->line <= 0 || $n->line === $this->curLine) {
+            return $this->exprOf($n);
+        }
+        $saved = $this->curLine;
+        $this->curLine = $n->line;
+        $r = $this->exprOf($n);
+        $this->curLine = $saved;
+        return $r;
+    }
+
+    private function exprOf(Node $n): int
+    {
         if ($n instanceof IntConst || $n instanceof BoolConst) {
             $d = $this->f->newVreg();
             $this->emit(new LirOp('const', $d, [], self::constOf($n)));
@@ -2090,6 +2113,13 @@ final class Lower
         $r = $this->typeTest($n);
         if ($r >= 0) {
             return $r;
+        }
+        if ($name === '__mc_run_shutdown') {
+            // the shutdown queue's drain (errors.php): register_shutdown_function is not lowered, so it is empty
+            return $this->kInt(0);
+        }
+        if ($name === 'set_exception_handler' || $name === 'restore_exception_handler') {
+            return $this->exceptionHandler($n);
         }
         if ($name === 'memory_get_peak_usage' && $argc <= 1) {
             return $this->call(Runtime::PEAK, [], 'i');
