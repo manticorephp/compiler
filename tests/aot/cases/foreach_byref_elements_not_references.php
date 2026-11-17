@@ -1,6 +1,5 @@
 <?php
 // A by-ref foreach does not turn array elements into references: later reads, copies and the bound $v diverge from php.
-// issue: #720
 $a = [1, 2, 3];
 foreach ($a as &$v) {}
 foreach ($a as $v) {}

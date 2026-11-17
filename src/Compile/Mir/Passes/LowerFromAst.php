@@ -1957,6 +1957,8 @@ final class LowerFromAst implements Pass
      * loop) binds `$v = &$xs[$k]` per iteration ({@see foreachBindRef}), as php
      * does. The copy-and-write-back form handed every such reference the loop's
      * one copy, and a boxed `$v` wrote its box ADDRESS back into the element.
+     * So does every loop over a local whose element references are observable
+     * after it ({@see \Compile\Mir\ForeachRefScope}, issue #720).
      */
     private function bindRefTakenForeachVars(Module $module): void
     {
@@ -1964,7 +1966,7 @@ final class LowerFromAst implements Pass
             /** @var array<string, true> $taken */
             $taken = [];
             self::collectRefTakenNames($fd->body, $taken);
-            if ($taken !== []) { $this->rebindRefTakenForeach($fd->body, $taken); }
+            $this->rebindRefTakenForeach($fd->body, $taken, $fd);
         }
     }
 
@@ -1985,7 +1987,7 @@ final class LowerFromAst implements Pass
     }
 
     /** @param array<string, true> $taken */
-    private function rebindRefTakenForeach(Node $n, array $taken): void
+    private function rebindRefTakenForeach(Node $n, array $taken, \Compile\Mir\FunctionDef $fd): void
     {
         if ($n->kind === Node::KIND_BLOCK) {
             $b = self::asBlockNode($n);
@@ -1994,15 +1996,16 @@ final class LowerFromAst implements Pass
                 $s = $b->stmts[$i];
                 if ($s->kind === Node::KIND_FOREACH) {
                     $fe = self::asForeachNode($s);
-                    if ($fe->byRef && !$fe->bindRef && $fe->genSlotBase < 0 && isset($taken[$fe->valueVar])) {
+                    if ($fe->byRef && !$fe->bindRef && $fe->genSlotBase < 0 && (isset($taken[$fe->valueVar])
+                        || ($fe->array->kind === Node::KIND_LOAD_LOCAL && !\Compile\Mir\ForeachRefScope::scoped($fe, $fd)))) {
                         $b->stmts[$i] = $this->foreachBindRef($fe->array, $fe->keyVar, $fe->valueVar, $fe->body);
                     }
                 }
-                $this->rebindRefTakenForeach($b->stmts[$i], $taken);
+                $this->rebindRefTakenForeach($b->stmts[$i], $taken, $fd);
             }
             return;
         }
-        foreach (Walk::children($n) as $c) { $this->rebindRefTakenForeach($c, $taken); }
+        foreach (Walk::children($n) as $c) { $this->rebindRefTakenForeach($c, $taken, $fd); }
     }
 
     private static function asRefAliasNode(Node $n): \Compile\Mir\RefAlias_ { return $n; }
