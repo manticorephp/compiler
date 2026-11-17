@@ -128,6 +128,9 @@ final class CompileCommand extends Command
         if (\Manticore\CompileArgs::$checkOnly) {
             return \Manticore\lower_module($sources, null, $paths) === null ? 65 : 0;
         }
+        if (\Manticore\CompileArgs::$backend === 'native' && !\Manticore\CompileArgs::$emitLibrary) {
+            return $this->runNative($sources, $paths, $output);
+        }
         $ir = \Manticore\compile_with_backend($sources, $paths);
         if ($ir === null) {
             \Manticore\dprint("compile: front-end (parse/typeck/IR) returned null (rc=65)");
@@ -297,6 +300,64 @@ final class CompileCommand extends Command
         // --keep-ir, which is the escape hatch for reading what was emitted.
         if (!$keep) {
             \Manticore\system("rm -f " . $llPath . " " . $objPath . " " . $objList . " " . $base . ".p*.ll " . $base . ".s*.ll");
+        }
+        return 0;
+    }
+    /**
+     * `--backend=native`: MIR -> LIR -> linear scan -> arm64 -> Mach-O .o, no LLVM.
+     * A Lower rejection is an error, never a fallback to LLVM.
+     *
+     * @param string[] $sources
+     * @param string[] $paths
+     */
+    private function runNative(array $sources, array $paths, string $output): int
+    {
+        $module = \Manticore\lower_module($sources, null, $paths);
+        if ($module === null) {
+            \Manticore\dprint("compile: front-end (parse/typeck/IR) returned null (rc=65)");
+            return 65;
+        }
+        $objPath = $output . '.native.o';
+        try {
+            $t = \Compile\Stats::begin('native lower');
+            $fns = \Compile\Native\Lower::reachable($module);
+            $lower = new \Compile\Native\Lower($fns);
+            /** @var \Compile\Native\LirFunc[] $lirs */
+            $lirs = [];
+            foreach ($fns as $fd) {
+                $lirs[] = $lower->lowerFunction($fd);
+            }
+            \Compile\Stats::step('native lower', $t, \count($lirs), -1);
+            $t = \Compile\Stats::begin('native regalloc');
+            /** @var \Compile\Native\LinearScan[] $allocs */
+            $allocs = [];
+            foreach ($lirs as $k => $lf) {
+                $allocs[$k] = \Compile\Native\LinearScan::run(\Compile\Native\Liveness::compute($lf));
+            }
+            \Compile\Stats::step('native regalloc', $t, -1, -1);
+            $t = \Compile\Stats::begin('native isel');
+            $isel = new \Compile\Native\Arm64\Isel();
+            /** @var array<string, \Compile\Native\Arm64\Inst[]> $functions */
+            $functions = [];
+            foreach ($lirs as $k => $lf) {
+                $functions[$lf->symbol] = $isel->select($lf, $allocs[$k]);
+            }
+            $functions['main'] = \Compile\Native\Arm64\Isel::mainStub();
+            \Compile\Stats::step('native isel', $t, -1, -1);
+            $t = \Compile\Stats::begin('native emit');
+            \Compile\Native\MachO\ObjectWriter::writeObject($objPath, $functions, $lower->cstrings);
+            \Compile\Stats::step('native emit', $t, -1, -1);
+        } catch (\RuntimeException $e) {
+            \Manticore\dprint('compile: native backend: ' . $e->getMessage());
+            return 65;
+        }
+        $t = \Compile\Stats::begin('link');
+        $rc = \Manticore\system('cc ' . $objPath . ' -o ' . $output);
+        \Compile\Stats::step('link', $t, -1, -1);
+        \Manticore\system('rm -f ' . $objPath);
+        if ($rc !== 0) {
+            \Manticore\dprint("compile: cc link failed (rc=" . (string)$rc . ")");
+            return 76;
         }
         return 0;
     }

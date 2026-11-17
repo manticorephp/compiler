@@ -103,3 +103,28 @@ Probe code: ~14% behind -O2, 2.9× ahead of -O0, with no coalescing, no
 splitting, no strength reduction. `.o` path saves ~25 ms of `cc -c` vs `.s`.
 Side finding: a changed source with the populated `~/.manticore` cache took
 9–12 s vs 0.8 s with an empty cache — compile-cache issue, separate.
+
+### Measured inside the native compiler (phase 3)
+
+2026-11-17, `bin/manticore compile --backend=native` (self-hosted; the Native code
+compiled first try, no source changes needed; gen-2 built by gen-1 also fine).
+Machine loaded (load avg 8-10 throughout). Best of 3 wall, **no compile cache**:
+each run uses a fresh empty `MANTICORE_HOME`+`HOME` temp dir (deleted after) with
+`MANTICORE_OBJ_CACHE=0 MANTICORE_THINLTO_CACHE=0 MANTICORE_BUILD_CACHE=0`, `--no-analyze --quiet`.
+
+| program | native total | -O2 | -O0 | front end (lower_module) | backend (lower+regalloc+isel+emit) | link (`cc`) |
+|---|---|---|---|---|---|---|
+| fib (scratchpad, fib+loop) | 274 ms | 1012 ms | 802 ms | ~130 ms | <1 ms | ~115-180 ms |
+| tests/native args8 | 305 | 803 | 566 | 135 | ~1 | ~143 |
+| bitops | 272 | 783 | 553 | 128 | ~2 | ~120 |
+| bools | 279 | 801 | 562 | 133 | ~1 | ~115 |
+| fib | 269 | 791 | 551 | 132 | ~1 | ~113 |
+| loop_mod | 268 | 812 | 574 | 131 | ~1 | ~115 |
+| negatives | 267 | 777 | 558 | 128 | ~1 | ~121 |
+| spills | 1009 | 1523 | 1317 | 871 | ~1 | ~131 |
+| while_do | 270 | 812 | 564 | 132 | ~2 | ~110 |
+
+Front end / backend / link split from `MANTICORE_PHASE_TRACE=1` (ms resolution).
+Native is ~3x faster than -O2 and ~2x than -O0 end to end; backend is noise
+(<1-2 ms), the cost is the shared front end plus `cc` link.
+`bash tests/native/run.sh --native` runs every case through the native compiler.
