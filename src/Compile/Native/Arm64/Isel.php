@@ -54,7 +54,7 @@ final class Isel
             }
         }
         $saved = \count($ra->usedCallee) + \count($ra->usedCalleeF);
-        $this->frame = ($this->outArea + 8 * ($ra->nSlots + $saved) + 15) & ~15;
+        $this->frame = ($this->outArea + 8 * ($ra->nSlots + $f->frameSlots + $saved) + 15) & ~15;
         if ($this->frame > 4095) {
             throw new \RuntimeException('native: ' . $f->name . ': frame ' . $this->frame . ' > 4095 bytes');
         }
@@ -144,7 +144,7 @@ final class Isel
 
     private function calleeOff(int $j): int
     {
-        return $this->outArea + 8 * ($this->ra->nSlots + $j);
+        return $this->outArea + 8 * ($this->ra->nSlots + $this->f->frameSlots + $j);
     }
 
     /** Callee-saved X registers as stp/ldp pairs (str/ldr for an odd last one), then d8–d15 one by one. */
@@ -368,6 +368,12 @@ final class Isel
         }
         if ($o === 'stb') {
             $this->i('strb', [$this->src($op->srcs[0], 16), $this->src($op->srcs[1], 17)], 0);
+            return;
+        }
+        if ($o === 'fslot') {
+            $d = $this->dstReg($op->dst);
+            $this->i('addi', [$d, 31], $this->outArea + 8 * ($this->ra->nSlots + $op->imm));
+            $this->writeBack($op->dst, $d);
             return;
         }
         if ($o === 'adr') {

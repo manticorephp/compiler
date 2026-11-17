@@ -159,6 +159,7 @@ $main = [
     i('ldr', [9, 20], 0),
     ...prn(9),
     i('addi', [SP, SP], 16),
+    i('addi', [9, SP], 24),     // fslot: a frame slot's address
     i('ldp', [21, 22, SP], 32),
     i('ldp', [19, 20, SP], 16),
     i('ldp_post', [29, 30, SP], 48),

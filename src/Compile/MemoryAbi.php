@@ -373,6 +373,10 @@ final class MemoryAbi
     /** The rc word of an immortal string (a literal, an arena string): retain / release skip it. */
     public const STRING_RC_IMMORTAL = -1;
 
+    /** The rc word of a STATIC reference box (a module cell laid out as a box in writable data): immortal like
+     *  {@see STRING_RC_IMMORTAL}, never 0 — rc 0 stays "being freed"; ref retain / release skip it. */
+    public const REF_RC_STATIC = -1;
+
     /**
      * Header-relative (base = data_ptr - {@see STRING_HEADER_SIZE}) field
      * positions, derived so a single {@see STRING_HEADER_SIZE} change cascades.

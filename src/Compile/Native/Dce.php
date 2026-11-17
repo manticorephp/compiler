@@ -11,7 +11,7 @@ final class Dce
     private const PURE = ['param' => true, 'const' => true, 'mov' => true, 'add' => true, 'sub' => true, 'mul' => true,
         'and' => true, 'orr' => true, 'eor' => true, 'addi' => true, 'subi' => true, 'lsli' => true, 'lsri' => true,
         'asri' => true, 'smulh' => true, 'neg' => true, 'bnot' => true, 'cset' => true, 'msub' => true,
-        'andi' => true, 'orri' => true, 'eori' => true, 'smod2' => true, 'adr' => true,
+        'andi' => true, 'orri' => true, 'eori' => true, 'smod2' => true, 'fslot' => true, 'adr' => true,
         'fconst' => true, 'fadd' => true, 'fsub' => true, 'fmul' => true, 'fneg' => true, 'fabs' => true,
         'fsqrt' => true, 'frintm' => true, 'frintp' => true, 'i2f' => true, 'f2i' => true, 'ldh' => true];
 
