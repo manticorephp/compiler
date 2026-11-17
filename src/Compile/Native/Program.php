@@ -20,6 +20,8 @@ final class Program
     /** @var array<string, array<int, string>> data symbol → byte offset → symbol whose address is stored there */
     public array $relocs = [];
     public int $instCount = 0;
+    /** @var array<string, string> NBE_EH_ASSERT messages, data symbol → bytes */
+    public array $assertData = [];
 
     public static function build(Module $module): self
     {
@@ -40,9 +42,13 @@ final class Program
         foreach ($lower->raiseFunctions() as $rf) {
             $lirs[] = $rf;
         }
+        /** @var string[] $drops */
+        $drops = [];
         foreach ($lower->classFunctions() as $cf) {
             $lirs[] = $cf;
+            $drops[] = $cf->symbol;
         }
+        $rt->setDropTargets(\implode(',', $drops));
         if ($rt->needsCname) {
             $lirs[] = $lower->cnameFunction();
         }
@@ -76,7 +82,12 @@ final class Program
             $have[$rf->symbol] = true;
         }
         $leaves = EhVerify::leaves($lirs);
+        /** @var array<string, bool> $tolerant */
+        $tolerant = [];
         foreach ($lirs as $lf) {
+            if (self::cleanup($lf->symbol) && EhVerify::tolerate($lf, $leaves)) {
+                $tolerant[$lf->symbol] = true;
+            }
             EhVerify::strip($lf, $leaves);
         }
         $exc = $assert || self::raises($lirs);
@@ -91,7 +102,9 @@ final class Program
         EhVerify::check($lirs);
         if ($assert) {
             foreach ($lirs as $lf) {
-                EhVerify::assertNothrow($lf, $leaves);
+                if (!isset($tolerant[$lf->symbol])) {
+                    EhVerify::assertNothrow($lf, $leaves, $p->assertData);
+                }
             }
         }
         $isel = new Arm64\Isel();
@@ -100,7 +113,7 @@ final class Program
             $p->functions[$lf->symbol] = $isel->select($lf, RangeScan::run($lf));
         }
         $p->functions['main'] = Arm64\Isel::mainStub($exc);
-        $p->data = $data;
+        $p->data = $data + $p->assertData;
         foreach ($rt->data as $k => $v) {
             $p->data[$k] = $v;
         }
@@ -114,6 +127,16 @@ final class Program
             }
         }
         return $p;
+    }
+
+    /**
+     * Runtime helpers and drop fns release what they hold and carry on: a destructor that throws inside one
+     * leaves the exception pending while the rest is still freed ({@see EhVerify::tolerate}). A raise helper
+     * `nrt_new_*` too: its constructor stores into a fresh object, whose old slots hold nothing to destroy.
+     */
+    private static function cleanup(string $sym): bool
+    {
+        return \str_starts_with($sym, '__nrt_') || \str_starts_with($sym, 'nrt_drop_') || \str_starts_with($sym, 'nrt_new_');
     }
 
     /**

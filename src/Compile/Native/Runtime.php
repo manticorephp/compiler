@@ -84,6 +84,10 @@ final class Runtime
     public bool $needsTostr = false;
     /** A generated helper calls {@see CellRuntime::OCMP}: `Program` links the object-compare dispatcher. */
     public bool $needsOcmp = false;
+    /** A user class has `__destruct`: a release may run user code that throws ({@see ObjectRuntime::MERGE}). */
+    public bool $dtorsThrow = false;
+    /** Every drop fn, comma-separated: the targets of a drop-fn `calli` ({@see setDropTargets}). */
+    public string $dropTargets = '';
 
     /**
      * The helpers `$roots` name plus every helper they call, in a stable order.
@@ -169,7 +173,7 @@ final class Runtime
             $seen[$name] = true;
             foreach ($this->helper($name)->blocks as $b) {
                 foreach ($b->ops as $op) {
-                    if ($op->op === 'setexc' || ($op->op === 'call' && $op->sym === CellRuntime::TOSTR)) {
+                    if ($op->op === 'setexc' || $op->op === 'chkexc' || ($op->op === 'call' && $op->sym === CellRuntime::TOSTR)) {
                         $throws = true;
                     } elseif ($op->op === 'call' && \str_starts_with($op->sym, '__nrt_')) {
                         $work[] = $op->sym;
@@ -178,6 +182,24 @@ final class Runtime
             }
         }
         return $this->throwMemo[$sym] = $throws;
+    }
+
+    /**
+     * Give every drop-fn `calli` its targets (`$syms`, comma-separated), so the LIR fixpoint judges a release
+     * by the destructors it may run.
+     */
+    public function setDropTargets(string $syms): void
+    {
+        $this->dropTargets = $syms;
+        foreach ($this->made as $f) {
+            foreach ($f->blocks as $b) {
+                foreach ($b->ops as $i => $op) {
+                    if ($op->op === 'calli' && $op->sym === ObjectRuntime::DROPS) {
+                        $b->ops[$i] = new LirOp('calli', $op->dst, $op->srcs, 0, false, $syms);
+                    }
+                }
+            }
+        }
     }
 
     private function gen(string $name): LirFunc

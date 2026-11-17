@@ -72,11 +72,14 @@ trait LowerExceptions
     private int $caught = -1;
     /** @var array<string, bool> classes a raise site builds */
     private array $raiseUsed = [];
+    /** @var int while a pad is lowered: the vreg holding its exception; a release that throws there chains under it */
+    private int $mergeX = -1;
 
     public function useExceptions(Runtime $rt): void
     {
         $this->rt = $rt;
         $rt->hasToString = $this->hasToString();
+        $rt->dtorsThrow = $this->hasDtors;
         foreach (['TypeError', 'DivisionByZeroError', 'Error'] as $c) {
             if ($this->ct->has($c)) {
                 $rt->raiseSyms[$c] = $this->raiseSym($c);
@@ -194,6 +197,33 @@ trait LowerExceptions
     }
 
     /**
+     * Inside a pad, after a release that may throw (a destructor): the new exception takes the pad's `$x`
+     * as its deepest `previous` and becomes `$x` (php's zend_objects_destroy_object); the drops go on.
+     */
+    private function mergeExc(int $x): void
+    {
+        $m = $this->f->newBlock();
+        $cont = $this->f->newBlock();
+        $this->emit(new LirOp('chkexc', -1, [], 0, false, '', '', $m->id, $cont->id));
+        $this->start($m);
+        $n = $this->f->newVreg();
+        $this->emit(new LirOp('takeexc', $n));
+        $this->emit(new LirOp('call', $x, [$n, $x], 0, false, ObjectRuntime::MERGE));
+        $this->goOn($cont);
+    }
+
+    /**
+     * After a call that only links Throwables (`__mc_finally_chain`, {@see ObjectRuntime::MERGE}): the slot it
+     * overwrites is an empty `previous` and the older one stays held, so nothing it releases can be destroyed;
+     * the fixpoint cannot see that, `chkexc c, c` satisfies {@see EhVerify::check}.
+     */
+    private function goOn(LirBlock $cont): void
+    {
+        $this->emit(new LirOp('chkexc', -1, [], 0, false, '', '', $cont->id, $cont->id));
+        $this->start($cont);
+    }
+
+    /**
      * The block an exceptional edge from here enters with the exception pending in x28: it releases
      * the held temps, leaves the loops between here and the target, then branches to the innermost
      * handler's landing, or drops `$live`, leaves the arena and returns. Deduplicated by content.
@@ -230,6 +260,8 @@ trait LowerExceptions
         $this->cur = $b;
         $x = $nh > 0 ? $this->hExc[$nh - 1] : $this->f->newVreg();
         $this->emit(new LirOp('takeexc', $x));
+        $savedMerge = $this->mergeX;
+        $this->mergeX = $x;
         for ($i = \count($this->tmpV) - 1; $i >= 0; $i--) {
             $this->releaseKind($this->tmpK[$i], $this->tmpV[$i]);
         }
@@ -250,6 +282,7 @@ trait LowerExceptions
             $this->emit(new LirOp('setexc', -1, [$x]));
             $this->emit(new LirOp('ret'));
         }
+        $this->mergeX = $savedMerge;
         foreach ($this->f->blocks as $pb) {
             $this->padList[] = $pb;
         }
@@ -272,6 +305,7 @@ trait LowerExceptions
         $this->emit(new LirOp('cbr', -1, [$pf], 0, true, '', 'ne', $yes->id, $no->id));
         $this->start($yes);
         $this->emit(new LirOp('call', -1, [$x, $pv], 0, false, self::symbol('__mc_finally_chain')));
+        $this->goOn($this->f->newBlock());
         $this->objRelease($pv);
         $this->emit(new LirOp('const', $pf, [], 0));
         $this->emit(new LirOp('const', $pv, [], 0));
@@ -337,6 +371,13 @@ trait LowerExceptions
         $this->usedClasses[$class] = true;
         $e = $this->f->newVreg();
         $this->emit(new LirOp('call', $e, [$msg], 0, false, $this->raiseSym($class)));
+        // building the Throwable may itself throw (a destructor run by its constructor); stripped when it cannot
+        $mark = \count($this->tmpV);
+        if ($fresh) {
+            $this->pushTmp($msg, 's');
+        }
+        $this->checkExc($this->stmtLive);
+        $this->truncTmp($mark);
         if ($fresh) {
             $this->release($msg);
         }

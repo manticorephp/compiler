@@ -154,6 +154,14 @@ final class Lower
         $out = [];
         /** @var string[] $work */
         $work = ['__main'];
+        foreach ($ct->classes as $cd) {
+            // a destructor that throws chains under what is pending (ObjectRuntime::MERGE)
+            if (!$cd->isPreludeClass && $ct->resolve($cd->name, '__destruct') !== '' && isset($byName['__mc_finally_chain'])) {
+                $seen['__mc_finally_chain'] = true;
+                $work[] = '__mc_finally_chain';
+                break;
+            }
+        }
         while (\count($work) > 0) {
             $name = \array_pop($work);
             $fd = $byName[$name];
@@ -474,7 +482,11 @@ final class Lower
             $this->f->cellVregs[$d] = true;
         }
         if ($this->helperMayThrow($sym)) {
-            $this->checkExc($this->stmtLive);
+            if ($this->mergeX >= 0) {
+                $this->mergeExc($this->mergeX);
+            } else {
+                $this->checkExc($this->stmtLive);
+            }
         }
         return $d;
     }
@@ -543,7 +555,11 @@ final class Lower
             return;
         }
         if ($n instanceof Block) {
-            foreach ($n->stmts as $s) {
+            foreach ($n->stmts as $i => $s) {
+                if ($s instanceof MemoryOp_ && $s->op === 'drop' && $this->rt !== null && $this->rt->dtorsThrow) {
+                    $this->dropStmt($n->stmts, $i);
+                    continue;
+                }
                 $this->stmt($s);
             }
             return;
@@ -596,7 +612,11 @@ final class Lower
             return;
         }
         if ($n instanceof Return_) {
+            $live = $this->stmtLive;
+            $mark = \count($this->tmpV);
             $this->ret($n);
+            $this->truncTmp($mark);
+            $this->stmtLive = $live;
             $this->start($this->f->newBlock());
             return;
         }
@@ -658,6 +678,30 @@ final class Lower
     }
 
     /**
+     * A flow `drop` statement `$stmts[$i]` whose destructor may throw: the pad also drops the run of `drop`
+     * statements right after it (a scope's exit drops, which OwnershipFlow writes after recording the leaf sets).
+     * ponytail: a lone mid-scope drop's pad drops only its leaf set; locals the plan drops later leak on that throw.
+     * @param Node[] $stmts
+     */
+    private function dropStmt(array $stmts, int $i): void
+    {
+        $live = $this->leafLive($stmts[$i]) ?? $this->stmtLive;
+        for ($j = $i + 1; $j < \count($stmts); $j++) {
+            $t = $stmts[$j];
+            if (!($t instanceof MemoryOp_) || $t->op !== 'drop') {
+                break;
+            }
+            if ($t->target instanceof LoadLocal) {
+                $live[$t->target->name] = $t;
+            }
+        }
+        $saved = $this->stmtLive;
+        $this->stmtLive = $live;
+        $this->stmtInner($stmts[$i]);
+        $this->stmtLive = $saved;
+    }
+
+    /**
      * {@see \Compile\Mir\Passes\EmitLlvm::emitMemoryOp}: a flow `drop` releases the
      * slot and zeroes it, `own_retain` takes a +1; registrations emit nothing.
      */
@@ -679,10 +723,29 @@ final class Lower
         if ($slot < 0) {
             return;
         }
+        if ($this->dropFirstZeroes($mo, $slot)) {
+            return;
+        }
         $this->call($this->ownHelper($mo), [$slot], '');
         if ($mo->op !== 'own_retain') {
             $this->emit(new LirOp('const', $slot, [], 0));
         }
+    }
+
+    /**
+     * A drop whose destructor may throw empties the slot first (php unsets the variable before the destructor
+     * runs): an exceptional edge into this frame's handler must not see the freed value there again.
+     */
+    private function dropFirstZeroes(MemoryOp_ $mo, int $slot): bool
+    {
+        if ($mo->op !== 'drop' || $this->rt === null || !$this->rt->dtorsThrow) {
+            return false;
+        }
+        $t = $this->f->newVreg();
+        $this->emit(new LirOp('mov', $t, [$slot]));
+        $this->emit(new LirOp('const', $slot, [], 0));
+        $this->call($this->ownHelper($mo), [$t], '');
+        return true;
     }
 
     /** The local a flow op acts on, -1 where the name is not rc-tracked ({@see EmitLlvm::ownOpSlot}). */
@@ -732,7 +795,7 @@ final class Lower
     private function memoryOpNoZero(MemoryOp_ $mo): void
     {
         $slot = $this->ownSlot($mo);
-        if ($slot < 0) {
+        if ($slot < 0 || $this->dropFirstZeroes($mo, $slot)) {
             return;
         }
         $this->call($this->ownHelper($mo), [$slot], '');
@@ -796,6 +859,7 @@ final class Lower
             } elseif ($rk !== Ownership::RET_NONE) {
                 $this->reject('array return retain kind ' . (string)$rk, '');
             }
+            $this->holdForDrops($r, 'a');
             $this->ownDrops($n, $moved);
         } elseif ($k === 'o') {
             $r = $this->argFor('o', $v);
@@ -806,6 +870,7 @@ final class Lower
             } elseif ($rk !== Ownership::RET_NONE) {
                 $this->reject('object return retain kind ' . (string)$rk, '');
             }
+            $this->holdForDrops($r, 'o');
             $this->ownDrops($n, $moved);
         } elseif ($k === 's') {
             if (self::kind($v->type) !== 's') {
@@ -819,6 +884,7 @@ final class Lower
             } elseif ($rk !== Ownership::RET_NONE) {
                 $this->reject('string return retain kind ' . (string)$rk, '');
             }
+            $this->holdForDrops($r, 's');
             $this->ownDrops($n, $moved);
         } else {
             $this->scalar($v);
@@ -840,15 +906,51 @@ final class Lower
         }
     }
 
-    /** A return's exit after its value: the finally bodies it leaves, then its drops. */
+    /**
+     * A return's exit after its value: the finally bodies it leaves, then its drops. A drop whose destructor
+     * throws leaves through a pad dropping the ones after it (and the held return value); nothing after the
+     * drops owes the return statement's own set.
+     */
     private function ownDrops(Return_ $n, string $moved): void
     {
         $this->leaveFinallys(0, true);
+        // a destructor run by a return's drops throws out of the frame, past its own trys (php's leave helper)
+        $hl = $this->hLanding;
+        $he = $this->hExc;
+        $ho = $this->hLoops;
+        $this->hLanding = [];
+        $this->hExc = [];
+        $this->hLoops = [];
+        /** @var MemoryOp_[] $ds */
+        $ds = [];
         foreach ($n->ownDrops as $d) {
-            if ($d->target instanceof LoadLocal && $d->target->name === $moved) {
-                continue;
+            if (!($d->target instanceof LoadLocal && $d->target->name === $moved)) {
+                $ds[] = $d;
             }
+        }
+        foreach ($ds as $i => $d) {
+            /** @var array<string, MemoryOp_> $rest */
+            $rest = [];
+            foreach (\array_slice($ds, $i + 1) as $r) {
+                $t = $r->target;
+                if ($t instanceof LoadLocal) {
+                    $rest[$t->name] = $r;
+                }
+            }
+            $this->stmtLive = $rest;
             $this->memoryOpNoZero($d);
+        }
+        $this->stmtLive = [];
+        $this->hLanding = $hl;
+        $this->hExc = $he;
+        $this->hLoops = $ho;
+    }
+
+    /** Hold an owned value (a return value, a store's new value) while drops run, when one may throw. */
+    private function holdForDrops(int $r, string $k): void
+    {
+        if ($this->rt !== null && $this->rt->dtorsThrow) {
+            $this->pushTmp($r, $k);
         }
     }
 
@@ -1205,12 +1307,7 @@ final class Lower
         $ok = $this->f->newBlock();
         $this->emit(new LirOp('ovf', $d, [$a, $b], 0, false, $op, '', $bad->id, $ok->id));
         $saved = $this->enterCold($bad);
-        if (\str_ends_with($this->fn, '____destruct')) {
-            // ponytail: a destructor's release is judged nothrow (exceptions.md step 8, the dtor bracket), so it traps
-            $this->emit(new LirOp('trap'));
-        } else {
-            $this->raise('ArithmeticError', $this->lit('Integer overflow'), false);
-        }
+        $this->raise('ArithmeticError', $this->lit('Integer overflow'), false);
         $this->cur = $saved;
         $this->start($ok);
         return $d;
@@ -1576,7 +1673,7 @@ final class Lower
         if ($k === 'o') {
             $v = $this->argFor('o', $n->value);
             $this->aliasCoOwn($n, $v, ObjectRuntime::RETAIN);
-            $this->ownOp($n->ownOld);
+            $this->ownOld($n, $v, 'o');
             $l = $this->local($n->name);
             $this->emit(new LirOp('mov', $l, [$v]));
             $this->ownOp($n->ownNew);
@@ -1592,6 +1689,18 @@ final class Lower
         $l = $this->local($n->name);
         $this->assign($l, $v);
         return $l;
+    }
+
+    /**
+     * A store's release of the slot's old value (`ownOld`): when its destructor may throw, the new value
+     * `$v` (+1, not yet in the slot) is held, so the pad releases it.
+     */
+    private function ownOld(StoreLocal $n, int $v, string $k): void
+    {
+        $mark = \count($this->tmpV);
+        $this->holdForDrops($v, $k);
+        $this->ownOp($n->ownOld);
+        $this->truncTmp($mark);
     }
 
     /**
@@ -1953,7 +2062,23 @@ final class Lower
         return $d;
     }
 
+    /**
+     * A builtin that raises (intdiv, str_repeat, …) leaves with its call's drop set (`Call::$ownLive`, every
+     * owned local but what the call consumes), not the leaf statement's, which omits the locals it names.
+     */
     private function builtin(Call $n): int
+    {
+        if ($n->ownLive === []) {
+            return $this->builtinOf($n);
+        }
+        $saved = $this->stmtLive;
+        $this->stmtLive = $n->ownLive;
+        $r = $this->builtinOf($n);
+        $this->stmtLive = $saved;
+        return $r;
+    }
+
+    private function builtinOf(Call $n): int
     {
         $name = $n->function;
         $a = $n->args;

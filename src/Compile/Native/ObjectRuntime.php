@@ -21,6 +21,10 @@ final class ObjectRuntime
     public const DTOR_REG = '__nrt_dtor_reg';
     public const DTOR_UNREG = '__nrt_dtor_unreg';
     public const DTOR_SWEEP = '__nrt_dtor_sweep';
+    /** `exc_merge(new, old) → new`: `old` (or 0) becomes `new`'s deepest `previous`; the caller's +1 on `old` is consumed. */
+    public const MERGE = '__nrt_exc_merge';
+    /** Placeholder target list of a drop-fn `calli`, replaced by {@see Runtime::setDropTargets} once the classes are known. */
+    public const DROPS = '@drops';
     /** Live destructible objects in creation order (freed ones zeroed), count, capacity, sweep flag. */
     public const DTORS = 'nrt_dtors';
     public const DTOR_N = 'nrt_dtor_n';
@@ -35,7 +39,7 @@ final class ObjectRuntime
     {
         return $name === self::NEW || $name === self::RETAIN || $name === self::RELEASE
             || $name === self::CID_IN || $name === self::FIND
-            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP;
+            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE;
     }
 
     public function gen(LirBuilder $b, string $name): void
@@ -55,6 +59,8 @@ final class ObjectRuntime
             $this->dtorUnreg($b);
         } elseif ($name === self::DTOR_SWEEP) {
             $this->dtorSweep($b);
+        } elseif ($name === self::MERGE) {
+            $this->merge($b);
         } else {
             $this->search($b, $name === self::FIND);
         }
@@ -114,7 +120,24 @@ final class ObjectRuntime
         $free = $b->block();
         $b->cbr('eq', $fn, 0, true, $free, $drop);
         $b->at($drop);
-        $b->emit(new LirOp('calli', -1, [$fn, $p]));
+        if ($this->rt->dtorsThrow) {
+            // The drop (a destructor) runs with x28 clear; what was pending before is put back, or becomes
+            // the deepest `previous` of what the destructor threw (php's zend_objects_destroy_object).
+            $save = $b->takeexc();
+            $b->emit(new LirOp('calli', -1, [$fn, $p], 0, false, $this->rt->dropTargets !== '' ? $this->rt->dropTargets : self::DROPS));
+            $threw = $b->block();
+            $ok = $b->block();
+            $join = $b->block();
+            $b->chkexc($threw, $ok);
+            $b->at($threw);
+            $b->setexc($b->call(self::MERGE, [$b->takeexc(), $save]));
+            $b->br($join);
+            $b->at($ok);
+            $b->emit(new LirOp('setexc', -1, [$save], 0, false, '', 'r'));
+            $b->at($join);
+        } else {
+            $b->emit(new LirOp('calli', -1, [$fn, $p]));
+        }
         $back = $b->block();
         $b->cbr('gt', $this->rcOf($b, $b->ld($p, MemoryAbi::OBJECT_RC_WORD_OFFSET)), 0, true, $back, $free);
         $b->at($back);
@@ -262,12 +285,37 @@ final class ObjectRuntime
         $b->cbr('eq', $p, 0, true, $next, $call);
         $b->at($call);
         $fn = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET);
-        $b->emit(new LirOp('calli', -1, [$fn, $p]));
+        if ($this->rt->dtorsThrow) {
+            // A destructor that throws at shutdown ends the sweep (php bails out: the rest never run).
+            $b->emit(new LirOp('calli', -1, [$fn, $p], 0, false, $this->rt->dropTargets !== '' ? $this->rt->dropTargets : self::DROPS));
+            $stop = $b->block();
+            $b->chkexc($stop, $next);
+            $b->at($stop);
+            $b->ret();
+        } else {
+            $b->emit(new LirOp('calli', -1, [$fn, $p]));
+        }
         $b->at($next);
         $b->addi($i, 1, $i);
         $b->br($test);
         $b->at($done);
         $b->ret();
+    }
+
+    /** {@see MERGE}: the prelude `__mc_finally_chain` links `old` under `new` (it keeps its own count). */
+    private function merge(LirBuilder $b): void
+    {
+        $new = $b->param();
+        $old = $b->param();
+        $none = $b->block();
+        $chain = $b->block();
+        $b->cbr('eq', $old, 0, true, $none, $chain);
+        $b->at($none);
+        $b->ret($new);
+        $b->at($chain);
+        $b->call(Lower::symbol('__mc_finally_chain'), [$new, $old], false);
+        $b->call(self::RELEASE, [$old], false);
+        $b->ret($new);
     }
 
     /**

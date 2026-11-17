@@ -1034,6 +1034,8 @@ trait LowerObjects
     private function mainExit(): void
     {
         if ($this->fn === '__main' && $this->hasDtors) {
+            // a destructor that throws here is uncaught: nothing else is destroyed (php bails out)
+            $this->stmtLive = [];
             $this->call(ObjectRuntime::DTOR_SWEEP, [], '');
         }
     }

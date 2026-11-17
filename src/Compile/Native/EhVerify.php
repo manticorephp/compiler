@@ -103,15 +103,55 @@ final class EhVerify
     }
 
     /**
-     * NBE_EH_ASSERT=1: after every call to a function of the program judged nothrow that has no
-     * `chkexc`, test x28 and trap if it is set — the run-time twin of {@see check}.
+     * A cleanup function (runtime helper, drop fn) goes on after a callee that leaves an exception pending:
+     * each such call without a check gets `chkexc c, c`, which satisfies {@see check} and changes no fact.
+     * Answers whether any was added.
      * @param array<string, bool> $leaves
      */
-    public static function assertNothrow(LirFunc $f, array $leaves): void
+    public static function tolerate(LirFunc $f, array $leaves): bool
+    {
+        $any = false;
+        /** @var LirBlock[] $out */
+        $out = [];
+        foreach ($f->blocks as $b) {
+            $cur = $b;
+            while (true) {
+                $at = -1;
+                foreach ($cur->ops as $i => $op) {
+                    if ($op->isCall() && self::callLeaves($op, $leaves) === true && ($cur->ops[$i + 1]->op ?? '') !== 'chkexc') {
+                        $at = $i;
+                        break;
+                    }
+                }
+                $out[] = $cur;
+                if ($at < 0) {
+                    break;
+                }
+                $any = true;
+                $next = $f->newBlock();
+                $next->ops = \array_slice($cur->ops, $at + 1);
+                $cur->ops = \array_slice($cur->ops, 0, $at + 1);
+                $cur->ops[] = new LirOp('chkexc', -1, [], 0, false, '', '', $next->id, $next->id);
+                $cur = $next;
+            }
+        }
+        $f->blocks = $out;
+        return $any;
+    }
+
+    /**
+     * NBE_EH_ASSERT=1: after every call to a function of the program judged nothrow that has no
+     * `chkexc`, test x28 and, if it is set, write `EH ASSERT: exception set after nothrow call to <sym>`
+     * to stderr and trap — the run-time twin of {@see check} (`MANTICORE_EH_ASSERT`'s message).
+     * @param array<string, bool> $leaves
+     * @param array<string, string> $data the messages, added as data symbols
+     */
+    public static function assertNothrow(LirFunc $f, array $leaves, array &$data = []): void
     {
         /** @var LirBlock[] $out */
         $out = [];
-        $trap = null;
+        /** @var array<string, LirBlock> $fail callee → its failure block */
+        $fail = [];
         foreach ($f->blocks as $b) {
             $cur = $b;
             while (true) {
@@ -126,10 +166,23 @@ final class EhVerify
                 if ($at < 0) {
                     break;
                 }
-                if ($trap === null) {
-                    $trap = $f->newBlock();
-                    $trap->ops[] = new LirOp('trap');
+                $callee = $cur->ops[$at]->sym;
+                if (!isset($fail[$callee])) {
+                    $m = 'EH ASSERT: exception set after nothrow call to ' . $callee . "\n";
+                    $sym = 'nrt_ea_' . \substr(\md5($m), 0, 12);
+                    $data[$sym] = $m;
+                    $t = $f->newBlock();
+                    $a = $f->newVreg();
+                    $fd = $f->newVreg();
+                    $n = $f->newVreg();
+                    $t->ops[] = new LirOp('const', $fd, [], 2);
+                    $t->ops[] = new LirOp('adr', $a, [], 0, false, $sym);
+                    $t->ops[] = new LirOp('const', $n, [], \strlen($m));
+                    $t->ops[] = new LirOp('call', -1, [$fd, $a, $n], 0, false, 'write');
+                    $t->ops[] = new LirOp('trap');
+                    $fail[$callee] = $t;
                 }
+                $trap = $fail[$callee];
                 $next = $f->newBlock();
                 $next->ops = \array_slice($cur->ops, $at + 1);
                 $cur->ops = \array_slice($cur->ops, 0, $at + 1);
@@ -137,8 +190,8 @@ final class EhVerify
                 $cur = $next;
             }
         }
-        if ($trap !== null) {
-            $out[] = $trap;
+        foreach ($fail as $t) {
+            $out[] = $t;
         }
         $f->blocks = $out;
     }
@@ -184,7 +237,8 @@ final class EhVerify
                 $last = $prev;
                 $prev = $op;
                 if ($op->op === 'setexc') {
-                    $p = true;
+                    // cond 'r': puts back what a takeexc saved — nothing, when the function was entered clear
+                    $p = $p || $op->cond !== 'r';
                 } elseif ($op->op === 'takeexc') {
                     $p = false;
                 } elseif ($op->isCall() && self::callLeaves($op, $leaves) === true) {
