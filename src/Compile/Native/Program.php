@@ -35,6 +35,12 @@ final class Program
             CellVerify::check($lf);
             $lirs[] = $lf;
         }
+        foreach (Lower::$dead as $name) {
+            $sb = new LirBuilder(Lower::symbol($name));
+            $sb->trap();
+            $sb->ret();
+            $lirs[] = $sb->f;
+        }
         $rt->functions(Lower::runtimeRoots($lirs));
         foreach ($lower->raiseFunctions() as $rf) {
             $lirs[] = $rf;

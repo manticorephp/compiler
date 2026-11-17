@@ -144,7 +144,9 @@ final class AsmText
             case 'eor':
             case 'lslv':
             case 'asrv':
-                $m = $op === 'lslv' ? 'lsl' : ($op === 'asrv' ? 'asr' : $op);
+            case 'lsrv':
+            case 'umulh':
+                $m = $op === 'lslv' ? 'lsl' : ($op === 'asrv' ? 'asr' : ($op === 'lsrv' ? 'lsr' : $op));
                 return "\t" . $m . ' ' . $x(0) . ', ' . $x(1) . ', ' . $x(2);
             case 'msub':
                 return "\tmsub " . $x(0) . ', ' . $x(1) . ', ' . $x(2) . ', ' . $x(3);

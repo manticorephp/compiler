@@ -312,7 +312,7 @@ final class CompileCommand extends Command
      */
     private function runNative(array $sources, array $paths, string $output): int
     {
-        $module = \Manticore\lower_module($sources, null, $paths);
+        $module = $this->nativeModule($sources, $paths);
         if ($module === null) {
             \Manticore\dprint("compile: front-end (parse/typeck/IR) returned null (rc=65)");
             return 65;
@@ -357,5 +357,101 @@ final class CompileCommand extends Command
             return 76;
         }
         return 0;
+    }
+
+    /**
+     * The front end for a native compile: the program plus the stdlib bodies it can reach, as one
+     * extra source unit ({@see \Compile\Native\StdlibSource}; native never links stdlib.o). The roots
+     * are the program's identifiers; a stdlib extern the reachable walk still meets (a prelude
+     * function's callee) joins them and the front end runs again — at most a few rounds.
+     * @param string[] $sources
+     * @param string[] $paths
+     */
+    private function nativeModule(array $sources, array $paths): ?\Compile\Mir\Module
+    {
+        $t = \Compile\Stats::begin('native stdlib index');
+        $lib = \Compile\Native\StdlibSource::load();
+        /** @var array<string, bool> $roots */
+        $roots = [];
+        /** @var array<string, bool> $own */
+        $own = [];
+        foreach ($sources as $s) {
+            foreach (\Compile\Native\StdlibSource::mentions($s) as $id => $_) {
+                $roots[$id] = true;
+                $bi = \substr((string)$id, 2);
+                foreach (\Compile\Native\Lower::DEMAND[$bi] ?? [] as $dn) {
+                    $roots['f:' . $dn] = true;
+                }
+            }
+            foreach (\Compile\Mir\PreludeDemand::definedFunctions($s) as $fn) {
+                $own[$fn] = true;
+            }
+        }
+        \Compile\Stats::step('native stdlib index', $t, -1, -1);
+        $module = null;
+        for ($round = 0; $round < 4; $round++) {
+            /** @var array<string, bool> $taken */
+            $taken = [];
+            $unit = $lib->source($roots, $own, $taken);
+            $srcs = $sources;
+            $pths = $paths;
+            if ($unit !== '') {
+                \array_unshift($srcs, $unit);
+                \array_unshift($pths, '');
+                self::dropImportedClasses($taken);
+            }
+            $module = \Manticore\lower_module($srcs, null, $pths);
+            if ($module === null) {
+                return null;
+            }
+            /** @var array<string, bool> $externs */
+            $externs = [];
+            try {
+                \Compile\Native\Lower::reachable($module, $externs);
+            } catch (\RuntimeException $e) {
+                return $module;
+            }
+            $more = false;
+            foreach ($externs as $name => $_) {
+                $bare = \strtolower((string)$name);
+                $at = \strrpos($bare, '\\');
+                if ($at !== false) {
+                    $bare = \substr($bare, $at + 1);
+                }
+                if (!isset($roots['f:' . $bare]) && $lib->has($bare)) {
+                    $roots['f:' . $bare] = true;
+                    $more = true;
+                }
+            }
+            if (!$more) {
+                return $module;
+            }
+        }
+        return $module;
+    }
+
+    /**
+     * A stdlib class the unit now declares is no longer imported from the `.sig`: the front end
+     * refuses a program that redeclares a class its libraries export.
+     * @param array<string, bool> $taken
+     */
+    private static function dropImportedClasses(array $taken): void
+    {
+        /** @var array<string, \Compile\Mir\ExternClassMeta> $meta */
+        $meta = [];
+        foreach (\Manticore\CompileArgs::$externClassMeta as $k => $m) {
+            if (!isset($taken['c:' . \strtolower(\ltrim($m->name, '\\'))])) {
+                $meta[(string)$k] = $m;
+            }
+        }
+        \Manticore\CompileArgs::$externClassMeta = $meta;
+        /** @var \Parser\Ast\ClassDecl[] $keep */
+        $keep = [];
+        foreach (\Manticore\CompileArgs::$externClassDecls as $cd) {
+            if (!isset($taken['c:' . \strtolower(\ltrim($cd->name, '\\'))])) {
+                $keep[] = $cd;
+            }
+        }
+        \Manticore\CompileArgs::$externClassDecls = $keep;
     }
 }

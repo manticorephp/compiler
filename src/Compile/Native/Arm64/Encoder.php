@@ -68,6 +68,10 @@ final class Encoder
                 return $this->alu(0x9AC02000, $r);
             case 'asrv':
                 return $this->alu(0x9AC02800, $r);
+            case 'lsrv':
+                return $this->alu(0x9AC02400, $r);
+            case 'umulh':
+                return $this->alu(0x9BC07C00, $r);
             case 'msub':
                 return 0x9B008000 | ($this->reg($r, 2) << 16) | ($this->reg($r, 3) << 10)
                     | ($this->reg($r, 1) << 5) | $this->reg($r, 0);

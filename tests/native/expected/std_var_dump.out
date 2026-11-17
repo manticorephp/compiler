@@ -1,0 +1,78 @@
+float(1.5)
+float(0.30000000000000004)
+float(-0)
+float(1.0E+100)
+float(2.5E-10)
+float(100)
+float(7.0E-10)
+float(-INF)
+float(NAN)
+int(9223372036854775807)
+int(-9223372036854775808)
+array(3) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  array(4) {
+    [0]=>
+    float(1.25)
+    [1]=>
+    string(1) "x"
+    [2]=>
+    bool(true)
+    [3]=>
+    NULL
+  }
+  [3]=>
+  bool(false)
+}
+array(0) {
+}
+string(10) "multi
+line"
+string(0) ""
+array(2) {
+  [0]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  [1]=>
+  array(2) {
+    [0]=>
+    int(3)
+    [1]=>
+    array(2) {
+      [0]=>
+      int(4)
+      [1]=>
+      int(5)
+    }
+  }
+}
+Array
+(
+    [0] => 1.5
+    [1] => s
+    [2] => Array
+        (
+            [0] => 1
+            [1] => 
+            [2] => 
+        )
+
+    [3] => Array
+        (
+            [k] => Array
+                (
+                    [z] => 9
+                )
+
+        )
+
+)
+
+42|str|2.5
+1

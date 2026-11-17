@@ -1,0 +1,438 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\MemoryAbi;
+
+/**
+ * Helpers behind the native lowering of stdlib primitives ({@see LowerBuiltins}), generated as LIR on
+ * demand next to {@see Runtime}: byte-string primitives that php implements in C and the stdlib leaves
+ * to codegen builtins (no PHP body to compile), and the bridge from a typed array element to a cell.
+ */
+final class StdRuntime
+{
+    /** `substr(s, start, len, hasLen)` → a fresh string (php 8 clamping; `hasLen` 0 = `null` length). */
+    public const SUBSTR = '__nrt_x_substr';
+    public const LOWER = '__nrt_x_strtolower';
+    /** `fmt_*(cfmt, v)`: one C printf conversion of an int / double / string into a fresh string (`__mc_fmt_*`). */
+    public const FMT_I = '__nrt_x_fmt_i';
+    public const FMT_F = '__nrt_x_fmt_f';
+    public const FMT_S = '__nrt_x_fmt_s';
+    /** `str_at(s, i)` → the immortal one-byte string at offset `i` (negative from the end); 0 when out of range. */
+    public const STR_AT = '__nrt_x_str_at';
+    /** `str_set(s, i, c)` → `s` with byte `c` at offset `i` (php: past the end pads with spaces), in place when `s` is unshared, else a copy (`s` released); -1 offset out of range on the left. */
+    public const STR_SET = '__nrt_x_str_set';
+    /** `elem_cell(w, flags)`: element word `w` of an array whose flags are `flags`, as a cell (a borrow). */
+    public const ELEM_CELL = '__nrt_x_elem_cell';
+    /** 256 immortal one-byte strings, {@see CHR_STRIDE} apart: `chr($n)` is an address, never an allocation. */
+    public const CHR_TABLE = 'nrt_chr';
+    public const CHR_STRIDE = 40;
+
+    /** `ryu_msp(m, idx, j, inv)`: Ryu's mulShift64 of `m` by the (inverse) pow5 entry `idx`, shifted by `j` ({@see \Compile\Mir\RuntimeLibrary::ryuMsp}). */
+    public const RYU_MSP = '__nrt_x_ryu_msp';
+
+    private const PM = MemoryAbi::CELL_PAYLOAD_MASK;
+
+    // Ryu's small tables (RuntimeLibrary::ryuMsp), as signed 64-bit words.
+    private const P5TAB = [1, 5, 25, 125, 625, 3125, 15625, 78125, 390625, 1953125, 9765625, 48828125, 244140625, 1220703125, 6103515625, 30517578125, 152587890625, 762939453125, 3814697265625, 19073486328125, 95367431640625, 476837158203125, 2384185791015625, 11920928955078125, 59604644775390625, 298023223876953125];
+    private const S2 = [0, 1152921504606846976, 0, 1490116119384765625, 1032610780636961552, 1925929944387235853, 7910200175544436838, 1244603055572228341, -1504838264676837686, 1608611746708759036, -5421850118411349444, 2079081953128979843, 6607496772837067824, 1343575221513417750, -1113817083813899013, 1736530273035216783, -5409364890226003632, 2244412773384604712, 1605989338741628675, 1450417759929778918, -8816519005292960336, 1874621017369538693, 665883850346957067, 1211445438634777304, -3514853404985837908, 1565756531257009982];
+    private const IS2 = [1, 2305843009213693952, 5955668970331000884, 1784059615882449851, 8982663654677661702, 1380349269358112757, 7286864317269821294, 2135987035920910082, 7005857020398200553, 1652639921975621497, -481418970354774919, 1278668206209430417, 8928596168509315048, 1978643211784836272, -8371072500651252758, 1530901034580419511, 597001226353042382, 1184477304306571148, 1527430471115325346, 1832889850782397517, -5913534206540532074, 1418129833677084982, 5577825024675947042, 2194449627517475473, -7439769533505684065, 1697873161311732311, -8133250842069730034, 1313665730009899186, -5745727253942878843, 2032799256770390445];
+    private const OFF = [0, 0, 0, 0, 1073741824, 1500076437, 1431590229, 1448432917, 1091896580, 1079333904, 1146442053, 1146111296, 1163220304, 1073758208, 2521039936, 1431721317, 1413824581, 1075134801, 1431671125, 1363170645, 261];
+    private const IOFF = [1414808916, 67458373, 268701696, 4195348, 1073807360, 1091917141, 1108, 65604, 1073741824, 1140850753, 1346716752, 1431634004, 1365595476, 1073758208, 16777217, 66816, 1364284433, 89478484, 1346442496, 1074003968, 84148496, 0];
+
+    public function __construct(private Runtime $rt)
+    {
+    }
+
+    public static function owns(string $name): bool
+    {
+        return \str_starts_with($name, '__nrt_x_');
+    }
+
+    /** The data blob of {@see CHR_TABLE}. */
+    public static function chrTable(): string
+    {
+        $out = '';
+        for ($i = 0; $i < 256; $i++) {
+            $out .= \str_pad(Runtime::literal(\chr($i)), self::CHR_STRIDE, "\0");
+        }
+        return $out;
+    }
+
+    public function gen(LirBuilder $b, string $name): void
+    {
+        if ($name === self::SUBSTR) {
+            $this->substr($b);
+        } elseif ($name === self::LOWER) {
+            $this->lower($b);
+        } elseif ($name === self::FMT_I || $name === self::FMT_F || $name === self::FMT_S) {
+            $this->fmt($b, $name === self::FMT_F);
+        } elseif ($name === self::STR_AT) {
+            $this->strAt($b);
+        } elseif ($name === self::STR_SET) {
+            $this->strSet($b);
+        } elseif ($name === self::ELEM_CELL) {
+            $this->elemCell($b);
+        } elseif ($name === self::RYU_MSP) {
+            $this->ryuMsp($b);
+        } else {
+            throw new \RuntimeException('native: unknown helper ' . $name);
+        }
+    }
+
+    private function substr(LirBuilder $b): void
+    {
+        $s = $b->param();
+        $st = $b->param();
+        $ln = $b->param();
+        $has = $b->param();
+        $l = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
+        $neg = $b->block();
+        $clampLo = $b->block();
+        $chkHi = $b->block();
+        $over = $b->block();
+        $lenB = $b->block();
+        $b->cbr('lt', $st, 0, true, $neg, $chkHi);
+        $b->at($neg);
+        $b->op('add', $st, $l, $st);
+        $b->cbr('lt', $st, 0, true, $clampLo, $chkHi);
+        $b->at($clampLo);
+        $b->mov($st, $b->k(0));
+        $b->br($chkHi);
+        $b->at($chkHi);
+        $b->cbr('gt', $st, $l, false, $over, $lenB);
+        $b->at($over);
+        $b->mov($st, $l);
+        $b->br($lenB);
+        $b->at($lenB);
+        $rest = $b->op('sub', $l, $st);
+        $n = $b->f->newVreg();
+        $b->mov($n, $rest);
+        $given = $b->block();
+        $negLen = $b->block();
+        $zero = $b->block();
+        $posLen = $b->block();
+        $cap = $b->block();
+        $copy = $b->block();
+        $b->cbr('eq', $has, 0, true, $copy, $given);
+        $b->at($given);
+        $b->cbr('lt', $ln, 0, true, $negLen, $posLen);
+        $b->at($negLen);
+        $b->op('add', $rest, $ln, $n);
+        $b->cbr('lt', $n, 0, true, $zero, $copy);
+        $b->at($zero);
+        $b->mov($n, $b->k(0));
+        $b->br($copy);
+        $b->at($posLen);
+        $b->mov($n, $ln);
+        $b->cbr('gt', $n, $rest, false, $cap, $copy);
+        $b->at($cap);
+        $b->mov($n, $rest);
+        $b->br($copy);
+        $b->at($copy);
+        $d = $b->call(Runtime::ALLOC, [$n]);
+        $b->call('memcpy', [$d, $b->op('add', $s, $st), $n], false);
+        $b->ret($d);
+    }
+
+    private function strAt(LirBuilder $b): void
+    {
+        $s = $b->param();
+        $i = $b->param();
+        $l = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
+        $neg = $b->block();
+        $chk = $b->block();
+        $bad = $b->block();
+        $ok = $b->block();
+        $b->cbr('lt', $i, 0, true, $neg, $chk);
+        $b->at($neg);
+        $b->op('add', $i, $l, $i);
+        $b->at($chk);
+        $b->cbr('hs', $i, $l, false, $bad, $ok);
+        $b->at($bad);
+        $b->ret($b->k(0));
+        $b->at($ok);
+        $this->rt->data[self::CHR_TABLE] = self::chrTable();
+        $c = $b->ldb($b->op('add', $s, $i));
+        $b->ret($b->addi($b->op('add', $b->adr(self::CHR_TABLE), $b->op('mul', $c, $b->k(self::CHR_STRIDE))), MemoryAbi::STRING_HEADER_SIZE));
+    }
+
+    private function strSet(LirBuilder $b): void
+    {
+        $s = $b->param();
+        $i = $b->param();
+        $c = $b->param();
+        $l = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
+        $neg = $b->block();
+        $chk = $b->block();
+        $bad = $b->block();
+        $go = $b->block();
+        $b->cbr('lt', $i, 0, true, $neg, $go);
+        $b->at($neg);
+        $b->op('add', $i, $l, $i);
+        $b->cbr('lt', $i, 0, true, $bad, $go);
+        $b->at($bad);
+        $b->ret($b->k(-1));
+        $b->at($go);
+        // new length: max(len, i + 1); unshared and wide enough → in place
+        $nl = $b->f->newVreg();
+        $b->mov($nl, $l);
+        $grow = $b->block();
+        $sized = $b->block();
+        $b->cbr('ge', $i, $l, false, $grow, $sized);
+        $b->at($grow);
+        $b->mov($nl, $b->addi($i, 1));
+        $b->at($sized);
+        $d = $b->f->newVreg();
+        $b->mov($d, $s);
+        $copy = $b->block();
+        $write = $b->block();
+        $rcOk = $b->block();
+        $b->cbr('ne', $b->ld($s, MemoryAbi::STRING_RC_OFFSET), 1, true, $copy, $rcOk);
+        $b->at($rcOk);
+        $b->cbr('gt', $nl, $l, false, $copy, $write);
+        $b->at($copy);
+        $b->mov($d, $b->call(Runtime::ALLOC, [$nl]));
+        $b->call('memcpy', [$d, $s, $l], false);
+        $pad = $b->block();
+        $padded = $b->block();
+        $b->cbr('gt', $nl, $l, false, $pad, $padded);
+        $b->at($pad);
+        $b->call('memset', [$b->op('add', $d, $l), $b->k(32), $b->op('sub', $nl, $l)], false);
+        $b->at($padded);
+        $b->call(Runtime::RELEASE, [$s], false);
+        $b->at($write);
+        $b->stb($c, $b->op('add', $d, $i));
+        $b->st($b->k(0), $d, MemoryAbi::STRING_HASH_OFFSET);
+        $b->ret($d);
+    }
+
+    /**
+     * snprintf twice: the length, then into a fresh string of exactly that length. ponytail: the value is
+     * the variadic argument, which the Apple ABI passes on the stack (Isel's outgoing area); the Linux
+     * ABI puts a variadic double in a d register — revisit with the ELF target.
+     */
+    private function fmt(LirBuilder $b, bool $float): void
+    {
+        $cf = $b->param();
+        $v = $float ? $b->fparam() : $b->param();
+        $n = $b->call('snprintf', [$b->k(0), $b->k(0), $cf, $v], true, 3);
+        $n32 = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $n32, [$n], 32));
+        $b->emit(new LirOp('asri', $n32, [$n32], 32));
+        $d = $b->call(Runtime::ALLOC, [$n32]);
+        $b->call('snprintf', [$d, $b->addi($n32, 1), $cf, $v], false, 3);
+        $b->ret($d);
+    }
+
+    private function lower(LirBuilder $b): void
+    {
+        $s = $b->param();
+        $l = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
+        $d = $b->call(Runtime::ALLOC, [$l]);
+        $i = $b->k(0);
+        $loop = $b->block();
+        $body = $b->block();
+        $dn = $b->block();
+        $put = $b->block();
+        $done = $b->block();
+        $b->at($loop);
+        $b->cbr('ge', $i, $l, false, $done, $body);
+        $b->at($body);
+        $c = $b->ldb($b->op('add', $s, $i));
+        $b->cbr('hi', $b->addi($c, -65), 25, true, $put, $dn);
+        $b->at($dn);
+        $b->addi($c, 32, $c);
+        $b->at($put);
+        $b->stb($c, $b->op('add', $d, $i));
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+        $b->at($done);
+        $b->ret($d);
+    }
+
+    /**
+     * By the element hint: CELL as is, STR / ARR / OBJ boxed by pointer, BOOL by its bit, FLOAT through
+     * the float box, INT (and an unstamped buffer) inline when it fits 48 bits.
+     */
+    private function elemCell(LirBuilder $b): void
+    {
+        $w = $b->param();
+        $fl = $b->param();
+        $h = $b->op('and', $fl, $b->k(MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $cases = [
+            MemoryAbi::ARRAY_ELEM_HINT_CELL => -1,
+            MemoryAbi::ARRAY_ELEM_HINT_STR => MemoryAbi::CELL_TAG_PTR,
+            MemoryAbi::ARRAY_ELEM_HINT_ARR => MemoryAbi::CELL_TAG_ARRAY,
+            MemoryAbi::ARRAY_ELEM_HINT_OBJ => MemoryAbi::CELL_TAG_OBJ,
+            MemoryAbi::ARRAY_ELEM_HINT_BOOL => MemoryAbi::CELL_TAG_BOOL,
+            MemoryAbi::ARRAY_ELEM_HINT_FLOAT => -2,
+        ];
+        foreach ($cases as $hint => $tag) {
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $h, $hint, true, $y, $n);
+            $b->at($y);
+            if ($tag === -1) {
+                $b->ret($w);
+            } elseif ($tag === -2) {
+                $d = $b->f->newFvreg();
+                $b->emit(new LirOp('bitsf', $d, [$w]));
+                $b->ret($b->call(CellRuntime::BOX_F, [$d]));
+            } else {
+                $p = $tag === MemoryAbi::CELL_TAG_BOOL ? $w : $b->op('and', $w, $b->k(self::PM));
+                $b->ret($b->op('orr', $p, $b->k(MemoryAbi::cellHeader($tag))));
+            }
+            $b->at($n);
+        }
+        $s = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $s, [$w], 16));
+        $b->emit(new LirOp('asri', $s, [$s], 16));
+        $big = $b->block();
+        $fit = $b->block();
+        $b->cbr('ne', $s, $w, false, $big, $fit);
+        $b->at($fit);
+        $b->ret($b->op('orr', $b->op('and', $w, $b->k(self::PM)), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT))));
+        $b->at($big);
+        // ponytail: a fresh BIGINT box for an int past 48 bits; the reader treats the result as a borrow, so it leaks.
+        $b->ret($b->call(CellRuntime::BOX_BIG, [$w]));
+    }
+
+    /** A table of 64-bit words in read-only data. */
+    /** @param int[] $words */
+    private function table(LirBuilder $b, string $sym, array $words): int
+    {
+        if (!isset($this->rt->data[$sym])) {
+            $bytes = '';
+            foreach ($words as $w) {
+                $bytes .= \pack('P', $w);
+            }
+            $this->rt->data[$sym] = $bytes;
+        }
+        return $b->adr($sym);
+    }
+
+    /** Word `i` of a table of 64-bit words. */
+    private static function at(LirBuilder $b, int $tab, int $i): int
+    {
+        return $b->ld($b->op('add', $tab, self::sh($b, 'lsli', $i, 3)), 0);
+    }
+
+    /** A shift by a register amount known to be 0..63 (`imm` 1: no range check). */
+    private static function shv(LirBuilder $b, string $op, int $a, int $n): int
+    {
+        $d = $b->f->newVreg();
+        $b->emit(new LirOp($op, $d, [$a, $n], 1));
+        return $d;
+    }
+
+    private static function sh(LirBuilder $b, string $op, int $a, int $k): int
+    {
+        $d = $b->f->newVreg();
+        $b->emit(new LirOp($op, $d, [$a], $k));
+        return $d;
+    }
+
+    private static function pow5bits(LirBuilder $b, int $e): int
+    {
+        return $b->addi(self::sh($b, 'lsri', $b->op('mul', $e, $b->k(1217359)), 19), 1);
+    }
+
+    /**
+     * The pow5 entry `[lo, hi]` for `idx` (`inv`: the inverse table): an exact small-table entry, or one
+     * rebuilt from its base entry times 5^off, shifted by the bit-length difference, plus the stored
+     * rounding offset (and +1 for the inverse) — RuntimeLibrary::ryuMsp's computePow5 / computeInvPow5.
+     */
+    private function ryuMsp(LirBuilder $b): void
+    {
+        $m = $b->param();
+        $idx = $b->param();
+        $j = $b->param();
+        $inv = $b->param();
+        $p5 = $this->table($b, 'nrt_ryu_p5', self::P5TAB);
+        $lo = $b->f->newVreg();
+        $hi = $b->f->newVreg();
+        $merge = $b->block();
+        $powB = $b->block();
+        $invB = $b->block();
+        $b->cbr('ne', $inv, 0, true, $invB, $powB);
+        foreach ([false, true] as $isInv) {
+            $b->at($isInv ? $invB : $powB);
+            $tab = $isInv ? $this->table($b, 'nrt_ryu_is2', self::IS2) : $this->table($b, 'nrt_ryu_s2', self::S2);
+            $offs = $isInv ? $this->table($b, 'nrt_ryu_ioff', self::IOFF) : $this->table($b, 'nrt_ryu_off', self::OFF);
+            $base = $b->f->newVreg();
+            $b->emit(new LirOp('div', $base, [$isInv ? $b->addi($idx, 25) : $idx, $b->k(26)], 1));
+            $base2 = $b->op('mul', $base, $b->k(26));
+            $off = $isInv ? $b->op('sub', $base2, $idx) : $b->op('sub', $idx, $base2);
+            $bi = self::sh($b, 'lsli', $base, 1);
+            $mlo = self::at($b, $tab, $bi);
+            $mhi = self::at($b, $tab, $b->addi($bi, 1));
+            $exact = $b->block();
+            $comp = $b->block();
+            $b->cbr('eq', $off, 0, true, $exact, $comp);
+            $b->at($exact);
+            $b->mov($lo, $mlo);
+            $b->mov($hi, $mhi);
+            $b->br($merge);
+            $b->at($comp);
+            $m5 = self::at($b, $p5, $off);
+            $ml = $isInv ? $b->addi($mlo, -1) : $mlo;
+            // b0 = m5 * ml, b2 = m5 * mhi (128-bit)
+            $b0l = $b->op('mul', $m5, $ml);
+            $b0h = $b->op('umulh', $m5, $ml);
+            $b2l = $b->op('mul', $m5, $mhi);
+            $b2h = $b->op('umulh', $m5, $mhi);
+            $delta = $isInv ? $b->op('sub', self::pow5bits($b, $base2), self::pow5bits($b, $idx))
+                : $b->op('sub', self::pow5bits($b, $idx), self::pow5bits($b, $base2));
+            $rd = $b->op('sub', $b->k(64), $delta);
+            // b0 >> delta (0 < delta < 64)
+            $sl = $b->op('orr', self::shv($b, 'shr', $b0l, $delta), self::shv($b, 'shl', $b0h, $rd));
+            $sh = self::shv($b, 'shr', $b0h, $delta);
+            // b2 << (64 - delta)
+            $tl = self::shv($b, 'shl', $b2l, $rd);
+            $th = $b->op('orr', self::shv($b, 'shl', $b2h, $rd), self::shv($b, 'shr', $b2l, $delta));
+            $w = self::at($b, $offs, self::sh($b, 'lsri', $idx, 4));
+            $ov = $b->op('and', self::shv($b, 'shr', $w, self::sh($b, 'lsli', $b->op('and', $idx, $b->k(15)), 1)), $b->k(3));
+            if ($isInv) {
+                $ov = $b->addi($ov, 1);
+            }
+            // sum = (sl, sh) + (tl, th) + ov
+            $s1 = $b->op('add', $sl, $tl);
+            $c1 = self::ult($b, $s1, $sl);
+            $s2 = $b->op('add', $s1, $ov);
+            $c2 = self::ult($b, $s2, $s1);
+            $b->mov($lo, $s2);
+            $b->mov($hi, $b->op('add', $b->op('add', $sh, $th), $b->op('add', $c1, $c2)));
+            $b->br($merge);
+        }
+        $b->at($merge);
+        // mulShift64: ((m * lo) >> 64 + m * hi) >> (j - 64)
+        $b0h = $b->op('umulh', $m, $lo);
+        $b2l = $b->op('mul', $m, $hi);
+        $b2h = $b->op('umulh', $m, $hi);
+        $sl = $b->op('add', $b0h, $b2l);
+        $sh = $b->op('add', $b2h, self::ult($b, $sl, $b0h));
+        $s = $b->addi($j, -64);
+        $wide = $b->block();
+        $mid = $b->block();
+        $zero = $b->block();
+        $b->cbr('ge', $s, 64, true, $wide, $mid);
+        $b->at($wide);
+        $b->ret(self::shv($b, 'shr', $sh, $b->addi($s, -64)));
+        $b->at($mid);
+        $nz = $b->block();
+        $b->cbr('eq', $s, 0, true, $zero, $nz);
+        $b->at($nz);
+        $b->ret($b->op('orr', self::shv($b, 'shr', $sl, $s), self::shv($b, 'shl', $sh, $b->op('sub', $b->k(64), $s))));
+        $b->at($zero);
+        $b->ret($sl);
+    }
+
+    /** `a <u b` as 0 / 1. */
+    private static function ult(LirBuilder $b, int $a, int $c): int
+    {
+        $d = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $d, [$a, $c], 0, false, '', 'lo'));
+        return $d;
+    }
+}

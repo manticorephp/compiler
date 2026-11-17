@@ -413,11 +413,11 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
-        if ($o === 'smulh') {
+        if ($o === 'smulh' || $o === 'umulh' || $o === 'shr') {
             $a = $this->src($op->srcs[0], 16);
             $b = $this->src($op->srcs[1], 17);
             $d = $this->dstReg($op->dst);
-            $this->i('smulh', [$d, $a, $b]);
+            $this->i($o === 'shr' ? 'lsrv' : $o, [$d, $a, $b]);
             $this->writeBack($op->dst, $d);
             return;
         }

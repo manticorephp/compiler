@@ -1,0 +1,691 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\MemoryAbi;
+use Compile\Mir\ArenaContext;
+use Compile\Mir\BoolConst;
+use Compile\Mir\Call;
+use Compile\Mir\Foreach_;
+use Compile\Mir\Instanceof_;
+use Compile\Mir\IntConst;
+use Compile\Mir\NullConst;
+use Compile\Mir\Type;
+
+/**
+ * Builtins for {@see Lower} whose native lowering is a call to PHP compiled by this backend
+ * (`docs/design/native/stdlib.md`): a codegen builtin of the LLVM path that has no stdlib body
+ * but ends in a prelude function ({@see Lower::ROUTES}) becomes a call to that function, its
+ * argument boxed by the ordinary call path (`argVals` → the `mixed` parameter's cell).
+ */
+trait LowerBuiltins
+{
+    private function routed(Call $n): int
+    {
+        $name = $n->function;
+        $argc = \count($n->args);
+        if ($name === 'var_dump' && $argc >= 1) {
+            $r = -1;
+            foreach ($n->args as $a) {
+                $r = $this->userCall($this->synth('__mir_var_dump', [$a, new IntConst(0, Type::int_())], Type::void(), $n));
+            }
+            return $r;
+        }
+        if (($name === 'print_r' || $name === 'var_export') && ($argc === 1 || ($argc === 2 && $n->args[1] instanceof BoolConst))) {
+            $c = $this->synth($name === 'print_r' ? '__mir_print_r_str' : '__mir_var_export', [$n->args[0], new IntConst(0, Type::int_())], Type::string_(), $n);
+            if ($argc === 2 && $n->args[1] instanceof BoolConst && $n->args[1]->value) {
+                return $this->userCall($c);
+            }
+            $this->echo($c);
+            return $this->kInt($name === 'print_r' ? 1 : 0);
+        }
+        if (($name === 'sprintf' || $name === 'printf') && $argc >= 1) {
+            // the stdlib's runtime format engine over the arguments packed as a list of cells
+            /** @var \Compile\Mir\ArrayElement_[] $els */
+            $els = [];
+            for ($i = 1; $i < $argc; $i++) {
+                if ($n->args[$i]->kind === \Compile\Mir\Node::KIND_SPREAD) {
+                    $this->reject('builtin ' . $name . ' with a spread', '');
+                }
+                $els[] = new \Compile\Mir\ArrayElement_(null, $n->args[$i]);
+            }
+            $c = $this->synth('__mc_format', [$n->args[0], new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], Type::string_(), $n);
+            if ($name === 'sprintf') {
+                return $this->userCall($c);
+            }
+            $s = $this->userCall($c);
+            $this->call(Runtime::OUT_STR, [$s], '');
+            $len = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $len, [$s], MemoryAbi::STRING_LEN_OFFSET));
+            $this->release($s);
+            return $len;
+        }
+        if ($name === '__mir_float_repr' && $argc === 1) {
+            // var_dump's float: serialize_precision -1 (Ryu shortest) by the stdlib's own `__mc_dtoa_core`
+            $k = self::kind($n->args[0]->type);
+            if ($k === 'c') {
+                $c = $this->cellOf($n->args[0]);
+                $f = $this->call(CellRuntime::TO_FLOAT, [$c], 'f');
+                if ($this->cellOwned($n->args[0])) {
+                    $this->cellDrop($c);
+                }
+            } else {
+                $f = $this->asF($n->args[0]);
+            }
+            $bits = $this->f->newVreg();
+            $this->emit(new LirOp('fbits', $bits, [$f]));
+            $fd = $this->callees['__mc_dtoa_core'] ?? null;
+            if ($fd === null) {
+                $this->reject('builtin ' . $name . ' (no __mc_dtoa_core)', '');
+            }
+            $r = $this->call(self::symbol($fd->name), [$bits, $this->kInt(1), $this->kInt(0)], 's');
+            $this->checkExc($n->ownLive);
+            return $r;
+        }
+        $this->reject('builtin ' . $name, $n->type->toString());
+    }
+
+    /**
+     * A call the front end left unpadded because it took the name for a codegen builtin, to the PHP body
+     * the native compile supplies instead (a stdlib twin, `prelude/native`): the omitted trailing arguments
+     * from the parameters' constant defaults. Unchanged when a default is not a constant.
+     */
+    private function withDefaults(Call $n, \Compile\Mir\FunctionDef $fd): Call
+    {
+        $args = $n->args;
+        for ($i = \count($args); $i < \count($fd->params); $i++) {
+            $d = $fd->params[$i]->default;
+            if (!($d instanceof IntConst || $d instanceof BoolConst || $d instanceof NullConst
+                || $d instanceof \Compile\Mir\FloatConst || $d instanceof \Compile\Mir\StringConst)) {
+                return $n;
+            }
+            $args[] = $d;
+        }
+        return $this->synth($n->function, $args, $n->type, $n);
+    }
+
+    /**
+     * A call to PHP function `$fn` standing in for builtin call `$n`: its line, and the locals an
+     * unwind through it must drop.
+     * @param \Compile\Mir\Node[] $args
+     */
+    private function synth(string $fn, array $args, Type $t, Call $n): Call
+    {
+        $c = new Call($fn, $args, $t);
+        $c->line = $n->line;
+        $c->ownLive = $n->ownLive;
+        return $c;
+    }
+
+    /**
+     * Primitive builtins lowered inline or to a {@see StdRuntime} helper; -1 when `$n` is none of them
+     * (or not in a lowered form: the caller goes on to the older builtins and finally refuses).
+     */
+    private function stdBuiltin(Call $n): int
+    {
+        $name = $n->function;
+        $a = $n->args;
+        $argc = \count($a);
+        if ($name === '__ryu_msp' && $argc === 4) {
+            /** @var int[] $v */
+            $v = [];
+            foreach ($a as $x) {
+                $this->int($x);
+                $v[] = $this->expr($x);
+            }
+            return $this->call(StdRuntime::RYU_MSP, $v, 'i');
+        }
+        if (($name === '__mc_fmt_int' || $name === '__mc_fmt_float' || $name === '__mc_fmt_str') && $argc === 2
+            && self::kind($a[0]->type) === 's') {
+            $mark = \count($this->tmpV);
+            $cf = $this->expr($a[0]);
+            $this->holdIfFresh($a[0], $cf);
+            $rel = -1;
+            if ($name === '__mc_fmt_str') {
+                $v = $this->strOperand($a[1]);
+                $rel = $this->freshStr($a[1]) ? $v : -1;
+                $sym = StdRuntime::FMT_S;
+            } elseif ($name === '__mc_fmt_float') {
+                $v = self::kind($a[1]->type) === 'c' ? $this->numOf($a[1], 'f') : $this->asF($a[1]);
+                $sym = StdRuntime::FMT_F;
+            } else {
+                $v = $this->numOf($a[1], 'i');
+                $sym = StdRuntime::FMT_I;
+            }
+            $this->truncTmp($mark);
+            $d = $this->call($sym, [$cf, $v], 's');
+            if ($rel >= 0) {
+                $this->release($rel);
+            }
+            if ($this->freshStr($a[0])) {
+                $this->release($cf);
+            }
+            return $d;
+        }
+        if (($name === 'max' || $name === 'min') && $argc >= 2) {
+            // ponytail: two or more int or float scalars (the result's class); the one-array form and mixed
+            // int / float operands typed as a cell are refused.
+            $rk = self::kind($n->type);
+            foreach ($a as $x) {
+                $xk = self::kind($x->type);
+                if (!($xk === $rk || ($rk === 'f' && $xk === 'i')) || ($rk !== 'i' && $rk !== 'f') || $x->type->kind === Type::KIND_BOOL) {
+                    $this->reject('builtin ' . $name, $x->type->toString());
+                }
+            }
+            $f = $rk === 'f';
+            $d = $f ? $this->f->newFvreg() : $this->f->newVreg();
+            $this->emit(new LirOp('mov', $d, [$f ? $this->asF($a[0]) : $this->expr($a[0])]));
+            for ($i = 1; $i < $argc; $i++) {
+                $v = $f ? $this->asF($a[$i]) : $this->expr($a[$i]);
+                $take = $this->f->newBlock();
+                $keep = $this->f->newBlock();
+                // php keeps the earlier operand on a tie and when a NaN makes the comparison false
+                $this->emit(new LirOp('cbr', -1, [$v, $d], 0, false, '', $name === 'max' ? 'gt' : ($f ? 'mi' : 'lt'), $take->id, $keep->id));
+                $this->start($take);
+                $this->emit(new LirOp('mov', $d, [$v]));
+                $this->start($keep);
+            }
+            return $d;
+        }
+        if ($name === '__float_bits' && $argc === 1) {
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('fbits', $d, [$this->asF($a[0])]));
+            return $d;
+        }
+        if (($name === 'intval' || $name === 'floatval') && $argc === 1) {
+            return $this->numOf($a[0], $name === 'floatval' ? 'f' : 'i');
+        }
+        if ($name === 'spl_object_id' && $argc === 1 && self::kind($a[0]->type) === 'o') {
+            $o = $this->expr($a[0]);
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $d, [$o], MemoryAbi::OBJECT_HANDLE_OFFSET));
+            if ($this->freshObj($a[0])) {
+                $this->objRelease($o);
+            }
+            return $d;
+        }
+        if ($name === '__str_byte_at' && $argc === 2 && self::kind($a[0]->type) === 's') {
+            $mark = \count($this->tmpV);
+            $s = $this->expr($a[0]);
+            $this->holdIfFresh($a[0], $s);
+            $this->int($a[1]);
+            $i = $this->expr($a[1]);
+            $this->truncTmp($mark);
+            $p = $this->f->newVreg();
+            $this->emit(new LirOp('add', $p, [$s, $i]));
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('ldb', $d, [$p]));
+            if ($this->freshStr($a[0])) {
+                $this->release($s);
+            }
+            return $d;
+        }
+        if ($name === 'is_object' && $argc === 1) {
+            return $this->isObject($a[0]);
+        }
+        if (($name === 'count' || $name === 'sizeof') && $argc === 1 && self::kind($a[0]->type) === 'c') {
+            return $this->cellCount($a[0]);
+        }
+        if ($name === 'ord' && $argc === 1 && self::kind($a[0]->type) === 's') {
+            $s = $this->expr($a[0]);
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('ldb', $d, [$s]));
+            if ($this->freshStr($a[0])) {
+                $this->release($s);
+            }
+            return $d;
+        }
+        if ($name === 'chr' && $argc === 1 && self::kind($a[0]->type) === 'i') {
+            $this->data[StdRuntime::CHR_TABLE] = StdRuntime::chrTable();
+            $v = $this->aluK('andi', $this->expr($a[0]), 255);
+            $off = $this->f->newVreg();
+            $this->emit(new LirOp('mul', $off, [$v, $this->kInt(StdRuntime::CHR_STRIDE)]));
+            $t = $this->adrSym(StdRuntime::CHR_TABLE);
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('add', $d, [$t, $off]));
+            return $this->aluK('addi', $d, MemoryAbi::STRING_HEADER_SIZE);
+        }
+        if ($name === 'strtolower' && $argc === 1 && self::kind($a[0]->type) === 's') {
+            $mark = \count($this->tmpV);
+            $s = $this->expr($a[0]);
+            $this->holdIfFresh($a[0], $s);
+            $this->truncTmp($mark);
+            $d = $this->call(StdRuntime::LOWER, [$s], 's');
+            if ($this->freshStr($a[0])) {
+                $this->release($s);
+            }
+            return $d;
+        }
+        if ($name === 'substr' && ($argc === 2 || $argc === 3) && self::kind($a[0]->type) === 's'
+            && self::kind($a[1]->type) === 'i' && ($argc === 2 || self::kind($a[2]->type) === 'i' || self::kind($a[2]->type) === 'c'
+                || $a[2] instanceof NullConst)) {
+            $mark = \count($this->tmpV);
+            $s = $this->expr($a[0]);
+            $this->holdIfFresh($a[0], $s);
+            $st = $this->expr($a[1]);
+            $has = $argc === 3 && !($a[2] instanceof NullConst);
+            $hv = $this->kInt($has ? 1 : 0);
+            if ($has && self::kind($a[2]->type) === 'c') {
+                // a `?int` length: null means "to the end"
+                $c = $this->cellOf($a[2]);
+                $this->emit(new LirOp('cset', $hv, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
+                $ln = $this->call(CellRuntime::TO_INT, [$c], 'i');
+                if ($this->cellOwned($a[2])) {
+                    $this->cellDrop($c);
+                }
+            } else {
+                $ln = $has ? $this->expr($a[2]) : $this->kInt(0);
+            }
+            $this->truncTmp($mark);
+            $d = $this->call(StdRuntime::SUBSTR, [$s, $st, $ln, $hv], 's');
+            if ($this->freshStr($a[0])) {
+                $this->release($s);
+            }
+            return $d;
+        }
+        return -1;
+    }
+
+    /**
+     * `(int)` / `(float)` (`$to` i / f) of any scalar or cell (`intval` / `floatval` too): php's explicit cast —
+     * a string by its leading numeric prefix, never a raise — through the cell cast helpers; `$to` b: a
+     * string's or cell's truthiness.
+     */
+    private function numOf(\Compile\Mir\Node $a, string $to): int
+    {
+        $k = self::kind($a->type);
+        if ($to === 'b' && $k !== 's' && $k !== 'c') {
+            $this->reject('bool cast', $a->type->toString());
+        }
+        if ($k === $to && $a->type->kind !== Type::KIND_BOOL) {
+            return $this->expr($a);
+        }
+        if ($k === 'i' && $to === 'f') {
+            return $this->asF($a);
+        }
+        if ($k === 'i') {
+            return $this->expr($a);
+        }
+        if ($k === 'f') {
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('f2i', $d, [$this->expr($a)]));
+            return $d;
+        }
+        if ($k !== 's' && $k !== 'c') {
+            $this->reject('numeric cast', $a->type->toString());
+        }
+        $c = $this->cellOf($a);
+        $r = $this->call($to === 'f' ? CellRuntime::TO_FLOAT : ($to === 'b' ? CellRuntime::TRUTHY : CellRuntime::TO_INT), [$c], $to === 'f' ? 'f' : 'i');
+        if ($k === 's' ? $this->freshStr($a) : $this->cellOwned($a)) {
+            if ($k === 's') {
+                $this->release($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
+            } else {
+                $this->cellDrop($c);
+            }
+        }
+        return $r;
+    }
+
+    private function isObject(\Compile\Mir\Node $a): int
+    {
+        $k = self::kind($a->type);
+        if ($k === 'o') {
+            $o = $this->expr($a);
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $d, [$o], 0, true, '', 'ne'));
+            if ($this->freshObj($a)) {
+                $this->objRelease($o);
+            }
+            return $d;
+        }
+        if ($k !== 'c') {
+            if (!self::isNull($a)) {
+                $this->expr($a);
+            }
+            return $this->kInt(0);
+        }
+        $c = $this->cellOf($a);
+        $t = $this->f->newVreg();
+        $this->emit(new LirOp('asri', $t, [$c], MemoryAbi::CELL_TAG_SHIFT));
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('cset', $d, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq'));
+        if ($this->cellOwned($a)) {
+            $this->cellDrop($c);
+        }
+        return $d;
+    }
+
+    /** The array payload of cell `$c`, or php's TypeError `$site, <type> given` for anything else. */
+    private function cellArrayOr(int $c, string $site): int
+    {
+        $t = $this->f->newVreg();
+        $this->emit(new LirOp('asri', $t, [$c], MemoryAbi::CELL_TAG_SHIFT));
+        $bad = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
+        $saved = $this->enterCold($bad);
+        $tn = $this->call(CellRuntime::TYPENAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
+        $m1 = $this->call(Runtime::CONCAT, [$this->lit($site . ', '), $tn], 's');
+        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' given')], 's');
+        $this->release($m1);
+        $this->raise('TypeError', $m2, true);
+        $this->cur = $saved;
+        $this->start($ok);
+        return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+    }
+
+    private function cellCount(\Compile\Mir\Node $a): int
+    {
+        $c = $this->cellOf($a);
+        $arr = $this->cellArrayOr($c, 'count(): Argument #1 ($value) must be of type Countable|array');
+        $r = $this->call(ArrayRuntime::COUNT, [$arr], 'i');
+        if ($this->cellOwned($a)) {
+            $this->cellDrop($c);
+        }
+        return $r;
+    }
+
+    /**
+     * `$x instanceof T` on a cell: an OBJ atom whose class id is one of T's concrete classes. A class
+     * the program never declares (`\Resource` without the resource prelude) answers false.
+     */
+    private function instanceOfCell(Instanceof_ $n): int
+    {
+        /** @var array<int, bool> $want */
+        $want = [];
+        foreach ($this->ct->idsOf($n->class) as $id) {
+            $want[$id] = true;
+        }
+        /** @var int[] $ids */
+        $ids = [];
+        foreach ($this->ct->concrete($n->class) as $k) {
+            if (isset($want[$this->ct->classId($k)])) {
+                $ids[] = $this->ct->classId($k);
+            }
+        }
+        $c = $this->cellOf($n->operand);
+        $own = $this->cellOwned($n->operand);
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('const', $d, [], 0));
+        if (\count($ids) > 0) {
+            $t = $this->f->newVreg();
+            $this->emit(new LirOp('asri', $t, [$c], MemoryAbi::CELL_TAG_SHIFT));
+            $test = $this->f->newBlock();
+            $yes = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $test->id, $join->id));
+            $this->start($test);
+            $o = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+            $desc = $this->f->newVreg();
+            $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
+            $cid = $this->f->newVreg();
+            $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
+            foreach ($ids as $id) {
+                $next = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $yes->id, $next->id));
+                $this->start($next);
+            }
+            $this->br($join);
+            $this->start($yes);
+            $this->emit(new LirOp('const', $d, [], 1));
+            $this->start($join);
+        }
+        if ($own) {
+            $this->cellDrop($c);
+        }
+        return $d;
+    }
+
+    /**
+     * By-value `foreach` over a cell (a `mixed` subject): php's TypeError unless it holds an array, then
+     * the array walk of {@see foreachArray} with every value a cell made from the element by the buffer's
+     * hint ({@see StdRuntime::ELEM_CELL}, a borrow) and every key a cell. ponytail: object subjects
+     * (property iteration, Traversable) are refused at run time as the TypeError.
+     */
+    private function foreachCell(Foreach_ $fe): void
+    {
+        if ($fe->byRef || $fe->iterClass !== '') {
+            $this->reject('foreach', $fe->array->type->toString());
+        }
+        $c = $this->cellOf($fe->array);
+        if ($this->cellOwned($fe->array)) {
+            // ponytail: a fresh cell subject (a call's result) would need a drop on every exit of the loop.
+            $this->reject('foreach over a fresh cell', $fe->array->type->toString());
+        }
+        $arr = $this->cellArrayOr($c, 'foreach() argument must be of type array|object');
+        $len = $this->call(ArrayRuntime::LIVE_LEN, [$arr], 'i');
+        $i = $this->f->newVreg();
+        $this->emit(new LirOp('const', $i, [], 0));
+        $base = $this->f->newVreg();
+        $stride = $this->f->newVreg();
+        $hs = $this->f->newVreg();
+        $fl = $this->f->newVreg();
+        $bodyB = $this->f->newBlock();
+        $stepB = $this->f->newBlock();
+        $exit = $this->f->newBlock();
+        $setup = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$len], 0, true, '', 'eq', $exit->id, $setup->id));
+        $this->start($setup);
+        $this->emit(new LirOp('ld', $fl, [$arr], MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $this->emit(new LirOp('andi', $hs, [$fl], MemoryAbi::ARRAY_FLAG_HASHED));
+        $sh = $this->f->newVreg();
+        $this->emit(new LirOp('lsli', $sh, [$hs], 4));
+        $this->emit(new LirOp('addi', $stride, [$sh], 8, true));
+        $this->emit(new LirOp('add', $base, [$arr, $sh]));
+        $this->emit(new LirOp('addi', $base, [$base], MemoryAbi::ARRAY_HEADER_SIZE, true));
+        $arena = new ArenaContext();
+        $reset = $arena->canResetForeach($fe, $this->fd->body, false, $this->paramNames);
+        if (!$reset && $arena->holdsArena(null, $fe->body, null)) {
+            $this->reject('arena allocation in a foreach without a reset', '');
+        }
+        $cur = -1;
+        $used = -1;
+        if ($reset) {
+            $cur = $this->call(Runtime::ARENA_CUR, [], 'i');
+            $used = $this->call(Runtime::ARENA_USED, [], 'i');
+        }
+        $this->br($bodyB);
+        $this->start($bodyB);
+        $e = $this->f->newVreg();
+        $this->emit(new LirOp('mul', $e, [$i, $stride]));
+        $this->emit(new LirOp('add', $e, [$e, $base]));
+        $w = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $w, [$e], 0));
+        $val = $this->call(StdRuntime::ELEM_CELL, [$w, $fl], 'c');
+        if ($fe->ownCoOwn && isset($this->ownLocals[$fe->valueVar])) {
+            $this->call(CellRuntime::RETAIN, [$val], '');
+        }
+        $this->ownOp($fe->ownDropValue);
+        $this->assign($this->local($fe->valueVar), $val);
+        if ($fe->keyVar !== null) {
+            $this->ownOp($fe->ownDropKey);
+            $this->assign($this->local((string)$fe->keyVar), $this->call(ArrayRuntime::KEY_CELL_AT, [$arr, $i], 'c'));
+        }
+        $this->breakTo[] = $exit->id;
+        $this->continueTo[] = $stepB->id;
+        $this->pushLoop($cur, $used, -1);
+        $this->stmt($fe->body);
+        $this->popLoop();
+        \array_pop($this->breakTo);
+        \array_pop($this->continueTo);
+        $this->start($stepB);
+        $this->emit(new LirOp('addi', $i, [$i], 1, true));
+        if ($reset) {
+            $this->call(Runtime::ARENA_RESTORE, [$cur, $used], '');
+        }
+        $this->emit(new LirOp('cbr', -1, [$i, $len], 0, false, '', 'lt', $bodyB->id, $exit->id));
+        $this->start($exit);
+        if ($reset) {
+            $this->call(Runtime::ARENA_RESTORE, [$cur, $used], '');
+        }
+    }
+
+    private function aluK(string $op, int $a, int $k): int
+    {
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp($op, $d, [$a], $k, true));
+        return $d;
+    }
+
+    /**
+     * A call to a `#[Ffi\Symbol]` binding: straight into the C symbol (AAPCS64; the system linker resolves
+     * it in libc / libSystem). An int / bool / `Ffi\Ptr` argument goes in an X register, a string as its
+     * data pointer (NUL-terminated by the MemoryAbi layout), a float in a d register. A narrow C return is
+     * sign- or zero-extended as `#[CType]` says. ponytail: C variadics and `float` (f32) are refused.
+     */
+    private function ffiCall(Call $n, \Compile\Mir\FunctionDef $fd): int
+    {
+        $sym = (string)$fd->ffiSymbol;
+        if ($fd->ffiVariadicFixed >= 0 || \count($n->args) !== \count($fd->params)) {
+            $this->reject('ffi call ' . $sym, '');
+        }
+        $mark = \count($this->tmpV);
+        /** @var int[] $vals */
+        $vals = [];
+        /** @var int[] $rel */
+        $rel = [];
+        foreach ($n->args as $i => $a) {
+            $ct = $fd->ffiParamCTypes[$i] ?? 'i64';
+            $k = self::kind($a->type);
+            if ($ct === 'float' || ($k !== 'i' && $k !== 's' && $k !== 'f')) {
+                $this->reject('ffi argument ' . $sym . ' #' . (string)$i, $a->type->toString());
+            }
+            if ($ct === 'double') {
+                $vals[] = $this->asF($a);
+                continue;
+            }
+            if ($k === 'f') {
+                $this->reject('ffi argument ' . $sym . ' #' . (string)$i, $a->type->toString());
+            }
+            $v = $this->expr($a);
+            if ($this->holdIfFresh($a, $v)) {
+                $rel[] = $v;
+            }
+            $vals[] = $v;
+        }
+        $this->truncTmp($mark);
+        $rt = $fd->ffiRetCType;
+        $d = $this->call($sym, $vals, $rt === 'void' ? '' : ($rt === 'double' ? 'f' : 'i'));
+        foreach ($rel as $v) {
+            $this->release($v);
+        }
+        $w = ['i1' => 63, 'i8' => 56, 'i16' => 48, 'i32' => 32][$rt] ?? 0;
+        if ($w > 0) {
+            $d = $this->aluK($fd->ffiRetUnsigned || $rt === 'i1' ? 'lsri' : 'asri', $this->aluK('lsli', $d, $w), $w);
+        }
+        return $rt === 'void' ? $this->kInt(0) : $d;
+    }
+
+    /**
+     * `$s[$i]` on a string: the byte as an immortal one-byte string (no allocation). php warns and answers ""
+     * for an offset past either end; here that is an OutOfBoundsException `Uninitialized string offset N`.
+     */
+    private function strAt(\Compile\Mir\ArrayAccess_ $n): int
+    {
+        $this->int($n->index);
+        $mark = \count($this->tmpV);
+        $s = $this->expr($n->array);
+        $this->holdIfFresh($n->array, $s);
+        $i = $this->expr($n->index);
+        $this->truncTmp($mark);
+        $r = $this->call(StdRuntime::STR_AT, [$s, $i], 's');
+        $this->offsetRaise($r, 'eq', $i, 'Uninitialized string offset ');
+        if ($this->freshStr($n->array)) {
+            $this->release($s);
+        }
+        return $r;
+    }
+
+    /** OutOfBoundsException `$prefix<i>` when `r cond 0`. */
+    private function offsetRaise(int $r, string $cond, int $i, string $prefix): void
+    {
+        $bad = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$r], 0, true, '', $cond, $bad->id, $ok->id));
+        $saved = $this->enterCold($bad);
+        $num = $this->call(Runtime::ITOA, [$i], 's');
+        $msg = $this->call(Runtime::CONCAT, [$this->lit($prefix), $num], 's');
+        $this->release($num);
+        $this->raise('OutOfBoundsException', $msg, true);
+        $this->cur = $saved;
+        $this->start($ok);
+    }
+
+    /**
+     * `$s[$i] = $v` on a string local the frame owns: the first byte of `$v` at offset `$i` (php pads a gap
+     * with spaces; an empty `$v` is php's Error), copy-on-write through {@see StdRuntime::STR_SET}.
+     */
+    private function strSet(\Compile\Mir\StoreElement $n): int
+    {
+        $base = $n->array;
+        if (!($base instanceof \Compile\Mir\LoadLocal) || $this->isRef($base->name) || !isset($this->locals[$base->name])
+            || !$this->ownsBuffer($base->name, true) || $n->index->kind === \Compile\Mir\Node::KIND_NULL_CONST
+            || self::kind($n->value->type) !== 's') {
+            $this->reject('string offset write', $base->type->toString());
+        }
+        $this->int($n->index);
+        $mark = \count($this->tmpV);
+        $i = $this->expr($n->index);
+        $v = $this->expr($n->value);
+        $this->holdIfFresh($n->value, $v);
+        $this->truncTmp($mark);
+        $vl = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $vl, [$v], MemoryAbi::STRING_LEN_OFFSET));
+        $this->raiseIf('eq', $vl, 0, true, 'Error', 'Cannot assign an empty string to a string offset');
+        $c = $this->f->newVreg();
+        $this->emit(new LirOp('ldb', $c, [$v]));
+        $l = $this->locals[$base->name];
+        $r = $this->call(StdRuntime::STR_SET, [$l, $i, $c], 's');
+        $this->offsetRaise($r, 'eq', $i, 'Illegal string offset ');
+        $this->emit(new LirOp('mov', $l, [$r]));
+        $res = $this->f->newVreg();
+        $this->emit(new LirOp('mov', $res, [$v]));
+        if ($this->freshStr($n->value)) {
+            $this->release($v);
+        }
+        return $res;
+    }
+
+    /**
+     * `$a[$k] ?? $default` over strings. When the plan owns the conditional ({@see Ownership::tempStrOwned}:
+     * every arm hands out +1) the borrowed element and a borrowed default are retained; a borrowed result
+     * with a fresh default would leak it, and is refused.
+     */
+    private function coalesceStr(\Compile\Mir\NullCoalesce_ $n, \Compile\Mir\ArrayAccess_ $l): int
+    {
+        $owned = $this->own->tempStrOwned($n);
+        $freshR = $this->freshStr($n->right);
+        if (!$owned && $freshR) {
+            $this->reject('?? with a fresh default under a borrowed result', $n->type->toString());
+        }
+        if (self::freshArr($l->array)) {
+            $this->reject('?? on a fresh array temp', '');
+        }
+        $d = $this->f->newVreg();
+        $yes = $this->f->newBlock();
+        $no = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $a = $this->arrBase($l->array);
+        $kk = $this->keyKind($l->index);
+        $key = $this->expr($l->index);
+        $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
+        $this->freshKey($l->index, $kk, $key);
+        $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'ne', $yes->id, $no->id));
+        $this->start($yes);
+        $w = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $w, [$p], 0));
+        $this->emit(new LirOp('mov', $d, [$w]));
+        if ($owned) {
+            $this->call(Runtime::RETAIN, [$d], '');
+        }
+        $this->br($join);
+        $this->start($no);
+        $r = $this->expr($n->right);
+        $this->emit(new LirOp('mov', $d, [$r]));
+        if ($owned && !$freshR) {
+            $this->call(Runtime::RETAIN, [$d], '');
+        }
+        $this->start($join);
+        return $d;
+    }
+}

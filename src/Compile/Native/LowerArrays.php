@@ -416,6 +416,9 @@ trait LowerArrays
     {
         $l = $n->left;
         $fk = self::kind($n->type);
+        if ($l instanceof ArrayAccess_ && $fk === 's' && self::kind($l->type) === 's' && self::kind($n->right->type) === 's') {
+            return $this->coalesceStr($n, $l);
+        }
         if (!($l instanceof ArrayAccess_) || ($fk !== 'i' && $fk !== 'f')) {
             $this->rejectNode($n);
         }

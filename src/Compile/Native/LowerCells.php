@@ -697,6 +697,7 @@ trait LowerCells
         } elseif ($rk !== Ownership::RET_NONE && $rk !== Ownership::RET_CELL_PAYLOAD) {
             $this->reject('cell return retain kind ' . (string)$rk, '');
         }
+        $this->retWord = $c;
         $this->ownDrops($n, $moved);
         return $c;
     }
@@ -984,7 +985,7 @@ trait LowerCells
     {
         $lk = self::kind($n->left->type);
         $rk = self::kind($n->right->type);
-        if ($lk !== 'c' && $rk !== 'c') {
+        if ($lk !== 'c' && $rk !== 'c' && $lk !== 's' && $rk !== 's') {
             if (($lk !== 'i' && $lk !== 'f') || ($rk !== 'i' && $rk !== 'f')) {
                 $this->rejectNode($n);
             }
