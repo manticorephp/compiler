@@ -137,6 +137,8 @@ final class AsmText
                 return "\tmov " . self::xs($r[0]) . ', ' . self::xs($r[1]);
             case 'add':
             case 'sub':
+            case 'adds':
+            case 'subs':
             case 'mul':
             case 'sdiv':
             case 'and':

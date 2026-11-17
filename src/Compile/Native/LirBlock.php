@@ -28,7 +28,7 @@ final class LirBlock
         if ($t->op === 'br') {
             return [$t->t1];
         }
-        if ($t->op === 'cbr' || $t->op === 'chkexc') {
+        if ($t->op === 'cbr' || $t->op === 'chkexc' || $t->op === 'ovf') {
             return [$t->t1, $t->t2];
         }
         return [];
