@@ -4300,7 +4300,20 @@ final class EmitLlvm implements EmitVisitor
     private function builtinMintsOwnedArray(string $fn): bool { return \Compile\Mir\Ownership::builtinMintsOwnedArray($fn); }
 
     /** {@see \Compile\Mir\Ownership::tempArgFlavor} */
-    private function freshRcArgFlavor(Node $a): string { return $this->isPreEvaluated($a) ? '' : $this->own->tempArgFlavor($a, $this->lastCallWasBuiltin); }
+    private function freshRcArgFlavor(Node $a): string
+    {
+        if ($this->isPreEvaluated($a) || isset($this->decellifiedArgTemps[\spl_object_id($a)])) { return ''; }
+        return $this->own->tempArgFlavor($a, $this->lastCallWasBuiltin);
+    }
+
+    /**
+     * Owned argument temps a de-cellify rebuild already gave back
+     * ({@see EmitLlvmCalls::emitArgCollectingLitElems}): the call passes the
+     * typed copy, so the temp is not released again after it. Holding the node
+     * keeps its id from being reused.
+     * @var array<int, Node>
+     */
+    private array $decellifiedArgTemps = [];
 
     /**
      * Release flavor of an owned temp array a MERGE consumed — a spread source,

@@ -1,6 +1,5 @@
 <?php
 // Nested array_merge result passed to an int[] constructor param reads back as NaN-boxed cell words
-// issue: #724
 final class Op
 {
     /** @param int[] $srcs */

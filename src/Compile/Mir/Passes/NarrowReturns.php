@@ -279,6 +279,28 @@ final class NarrowReturns implements Pass
         return $module;
     }
 
+    /**
+     * Narrow `$fns` against their bodies as typed now, without a fixpoint of
+     * its own: {@see Monomorphize} hands a clone's return to its callers
+     * between rounds. Returns the names that narrowed.
+     * @param FunctionDef[] $fns
+     * @return array<string, bool>
+     */
+    public function narrowSome(Module $module, array $fns): array
+    {
+        $this->classes = $module->classes;
+        $this->enums = $module->enums;
+        /** @var array<string, bool> $out */
+        $out = [];
+        foreach ($fns as $fn) {
+            if ($this->narrowFunction($fn)) {
+                $out[$fn->name] = true;
+                if ($this->analysis !== null) { $this->analysis->changes->addReturn($fn->name); }
+            }
+        }
+        return $out;
+    }
+
     /** Returns true if the function's return type was narrowed. */
     private function narrowFunction(FunctionDef $fn): bool
     {

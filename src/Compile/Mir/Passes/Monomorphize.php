@@ -190,20 +190,49 @@ final class Monomorphize implements Pass
         // the pipeline ran just before this pass. The module scans have not seen
         // those bodies until the next full inference: {@see $lightRoundRan} makes
         // NarrowReturns run one, and it closes on a fixpoint.
-        if ($this->infer === null || $this->ctx !== null) {
+        $full = $this->infer === null || $this->ctx !== null;
+        if ($full) {
             $this->infer = new InferTypes(null, $this->ctx);
             $this->infer->run($module);
-            return true;
+        } else {
+            /** @var array<string, bool> $seed */
+            $seed = [];
+            foreach ($clonesByOrig as $clones) {
+                foreach ($clones as $clone) { $seed[$clone->name] = true; }
+            }
+            foreach ($this->newClosureFns as $clFn) { $seed[$clFn->name] = true; }
+            $this->infer->reinferAfterSplice($module, $seed);
+            $this->lightRoundRan = true;
         }
-        /** @var array<string, bool> $seed */
-        $seed = [];
-        foreach ($clonesByOrig as $clones) {
-            foreach ($clones as $clone) { $seed[$clone->name] = true; }
-        }
-        foreach ($this->newClosureFns as $clFn) { $seed[$clFn->name] = true; }
-        $this->infer->reinferAfterSplice($module, $seed);
-        $this->lightRoundRan = true;
+        $this->adoptCloneReturns($module, $full);
         return true;
+    }
+
+    /**
+     * A clone of a bare-`array` helper keeps the generic's `unknown` return
+     * until the late NarrowReturns, so a call repointed at it stays `unknown`
+     * through every round: an enclosing call fed that result
+     * (`array_merge([1], array_merge([2], [3]))`) never has a concrete key and
+     * stays on the generic, cell-floored body. Narrow the clones now, by the
+     * same concrete-only rule the pre-Monomorphize pass applies, and re-type
+     * their callers, so the next round sees them.
+     */
+    private function adoptCloneReturns(Module $module, bool $full): void
+    {
+        /** @var FunctionDef[] $mono */
+        $mono = [];
+        foreach ($module->functions as $fn) {
+            if (\str_contains($fn->name, '$mono$')) { $mono[] = $fn; }
+        }
+        $narrowed = (new NarrowReturns(true, $this->ctx))->narrowSome($module, $mono);
+        if (\count($narrowed) === 0 || $this->infer === null) { return; }
+        if ($full) {
+            if ($this->ctx !== null) { $this->ctx->refresh($module); }
+            $this->infer = new InferTypes(null, $this->ctx);
+            $this->infer->run($module);
+            return;
+        }
+        $this->infer->reinferAfterNarrow($module, $narrowed);
     }
 
     /**

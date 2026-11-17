@@ -6422,17 +6422,25 @@ trait EmitLlvmCalls
             $out .= '  call void @__mir_array_release_buf(ptr ' . $src . ")\n";
             $a->type = $paramType;
         } elseif ($collect && $paramType !== null && !$paramType->hasShape() && !$a->type->hasShape()
-            && $this->needsDeCellify($paramType, $a->type)
-            && $this->freshRcArgFlavor($a) === '') {
-            // A BORROWED cell-element array (a local whose whole stores disagree,
-            // retyped after the callee was bound to a concrete element: #376,
-            // #384) handed to a concrete-element param. The callee reads raw
+            && $this->needsDeCellify($paramType, $a->type)) {
+            // A cell-element array handed to a concrete-element param: a local
+            // whose whole stores disagree (#376, #384), or an owned temp such as
+            // a generic call's cell-floored result (#724). The callee reads raw
             // words, so it gets a co-owning typed copy; the copy is the call's
-            // own temp and goes after the call, whatever the arg's own release.
+            // own temp and goes after the call. An owned source is given back
+            // now, as the store boundary does ({@see decellifyFromTemp}), and is
+            // no longer the caller's to release.
             $out .= $this->coerceToPtr();
+            $src = $this->lastValue;
+            $srcFlavor = $this->cellifySourceFlavor($a);
             $out .= $this->emitCellArrayToTyped($paramType, true);
             $out .= $this->coerceToI64();
-            $this->litElemDropRegs[] = $this->lastValue;
+            $copy = $this->lastValue;
+            $out .= $this->decellifyFromTemp($src, $srcFlavor);
+            if ($srcFlavor !== '') { $this->decellifiedArgTemps[\spl_object_id($a)] = $a; }
+            $this->lastValue = $copy;
+            $this->lastValueType = 'i64';
+            $this->litElemDropRegs[] = $copy;
             $this->litElemDropFlavors[] = '!' . $this->discardReleaseFlavor($paramType);
         } elseif ($paramType !== null && $this->enumOrdinalsIntoErased($a->type, $paramType)
             && $a->type->element !== null && $this->isEnumType($a->type->element)
