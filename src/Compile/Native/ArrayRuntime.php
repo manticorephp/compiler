@@ -793,10 +793,6 @@ final class ArrayRuntime
         $b->ret($a);
     }
 
-    /**
-     * ponytail: the VALUE of an unset entry is not dropped — the LLVM path's contract
-     * (`emitUnsetScan`: an element read is a borrow). Drop it once both backends do.
-     */
     private function tombstone(LirBuilder $b, int $a, int $j): void
     {
         $b->call(self::IX_REMOVE, [$a, $j], false);

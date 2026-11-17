@@ -572,7 +572,13 @@ trait LowerArrays
             $a = $this->separated($t->array);
             $kk = $this->keyKind($t->index);
             $key = $this->expr($t->index);
+            $slot = self::elemKind($t->array->type);
+            $drop = $slot === 's' || $slot === 'a';
+            $old = $drop ? $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i') : -1;
             $next = $this->call($this->keyed($kk, ArrayRuntime::UNSET, ArrayRuntime::UNSET_S, ArrayRuntime::UNSET_C), [$a, $key], 'i');
+            if ($drop) {
+                $this->call($slot === 's' ? Runtime::RELEASE : ArrayRuntime::RELEASE, [$old], '');
+            }
             $this->freshKey($t->index, $kk, $key);
             $this->writeBack($t->array, $next);
         }
