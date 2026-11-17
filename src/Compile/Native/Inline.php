@@ -157,6 +157,12 @@ final class Inline
     private array $leaves;
     private int $budget = 0;
 
+    /** A helper's slow path, split out of its inlinable fast path on purpose (inliner.md §3.3): kept a call. */
+    public static function outlined(string $sym): bool
+    {
+        return $sym === ObjectRuntime::RELEASE_SLOW || \str_starts_with($sym, RefRuntime::FREE);
+    }
+
     /** Ops that count toward a body's size: everything but `param` and terminators. */
     public static function size(LirFunc $f): int
     {
@@ -287,7 +293,7 @@ final class Inline
             }
             foreach ($b->ops as $k => $op) {
                 if ($op->op !== 'call' || $op->hasImm || !isset($this->final[$op->sym]) || isset(self::NEVER[$op->sym])
-                        || $op->sym === $f->symbol || $this->isRecursive($op->sym)) {
+                        || $op->sym === $f->symbol || $this->isRecursive($op->sym) || self::outlined($op->sym)) {
                     continue;
                 }
                 $sz = $this->size[$op->sym];
