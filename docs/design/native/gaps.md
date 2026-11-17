@@ -44,7 +44,7 @@ LocalOpt, Gcse, Licm, Sink, RangeScan, Dce. 81 `tests/native` cases green. Link 
 | Heredoc / string interpolation / `match` / `switch` / `list()` / spread / named args / nullsafe / `goto` | partially in front end MIR; `Match_` over objects refused, `Switch_` over string unknown | Audit sweep: run each node kind through the refusal list; add the missing lowerings. Output is a table of node kinds with a case each | - | M | none |
 | String functions on offsets | `$s[0]`, string offsets, `$s[-1]` unsupported | `strat` LIR helper, write form `$s[i] = 'x'` (COW) | - | S | none |
 
-## 2. Cells (cells.md: C1-C4 done)
+## 2. Cells (cells.md: C1-C4 done; M1 done on spike/native-m1, see "M1 cell closure: as built": every row below except the `Box_` sinks and the cell-into-typed-slot table is closed or has its ceiling listed there)
 
 | gap | now | needed | depends on | size | shared-MIR |
 |---|---|---|---|---|---|
@@ -85,7 +85,7 @@ LocalOpt, Gcse, Licm, Sink, RangeScan, Dce. 81 `tests/native` cases green. Link 
 | Lazy box allocation | boxes allocated eagerly for every local named by `&` | Allocate on first `&` (frame slot first, promote), needed so hot loops with a rare by-ref path stay unboxed | steps 5-7 | M | none (RefPlan) |
 | Step 10: `box_drop` in exceptional pads (`ref_exc`) | per exceptions step 4 | Test cases `ref_exc` pass today for concrete kinds; extend to REF cells | step 7 | S | none |
 
-## 4. Exceptions (exceptions.md: steps 1-7 done, step 8 open)
+## 4. Exceptions (exceptions.md: steps 1-8 done; rows below closed by step 8 except where its ceilings say)
 
 | gap | now | needed | depends on | size | shared-MIR |
 |---|---|---|---|---|---|

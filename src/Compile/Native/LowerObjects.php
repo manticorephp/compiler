@@ -41,6 +41,39 @@ trait LowerObjects
     private array $globalExtern = [];
 
     private bool $hasDtors = false;
+    /** @var array<string, string> cell static slot → the literal whose tagged pointer `__main` stores into it first */
+    private array $cellStrInits = [];
+
+    /** Prepend to `__main` the stores of the tagged string pointers of cell static properties ({@see cellDefault}). */
+    public function staticInits(array $lirs): void
+    {
+        if ($this->cellStrInits === []) {
+            return;
+        }
+        foreach ($lirs as $f) {
+            if ($f->name !== '__main') {
+                continue;
+            }
+            $ops = [];
+            foreach ($this->cellStrInits as $slot => $lit) {
+                $p = $f->newVreg();
+                $ops[] = new LirOp('adr', $p, [], MemoryAbi::STRING_HEADER_SIZE, false, $lit);
+                $m = $f->newVreg();
+                $ops[] = new LirOp('const', $m, [], MemoryAbi::CELL_PAYLOAD_MASK);
+                $q = $f->newVreg();
+                $ops[] = new LirOp('and', $q, [$p, $m]);
+                $h = $f->newVreg();
+                $ops[] = new LirOp('const', $h, [], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR));
+                $w = $f->newVreg();
+                $ops[] = new LirOp('orr', $w, [$q, $h]);
+                $a = $f->newVreg();
+                $ops[] = new LirOp('adr', $a, [], 0, false, $slot);
+                $ops[] = new LirOp('st', -1, [$w, $a], 0);
+            }
+            $f->blocks[0]->ops = \array_merge($ops, $f->blocks[0]->ops);
+            return;
+        }
+    }
 
     private function initObjects(\Compile\Mir\Module $m): void
     {
@@ -63,7 +96,7 @@ trait LowerObjects
      * __DATA,__data with its constant default (int / bool / float bits / a literal's data
      * pointer, else 0 — `globalInit`).
      */
-    private function globalSym(string $g): string
+    private function globalSym(string $g, bool $cell = false): string
     {
         if (!isset($this->globalDefault[$g]) || isset($this->globalExtern[$g])) {
             $this->reject('static property cell ' . $g, '');
@@ -74,7 +107,9 @@ trait LowerObjects
         }
         $def = $this->globalDefault[$g];
         $w = 0;
-        if ($def instanceof \Compile\Mir\IntConst) {
+        if ($cell) {
+            $w = $this->cellDefault($def, $sym, $g);
+        } elseif ($def instanceof \Compile\Mir\IntConst) {
             $w = $def->value;
         } elseif ($def instanceof \Compile\Mir\BoolConst) {
             $w = $def->value ? 1 : 0;
@@ -89,10 +124,51 @@ trait LowerObjects
         return $sym;
     }
 
-    /** Declared value class of a static property slot; cell / unknown slots (boxed) are refused. */
+    /**
+     * The cell word of a cell static property's constant default (null, bool, int, float, string, empty
+     * array); a string's tagged pointer is stored by {@see staticInits} when `__main` starts.
+     */
+    private function cellDefault(Node $def, string $sym, string $g): int
+    {
+        if ($def instanceof \Compile\Mir\Call && $def->function === '__mir_to_cell' && \count($def->args) === 1) {
+            // the front end boxes a typed constant default through this call; the slot starts as the cell
+            $def = $def->args[0];
+        }
+        if ($def instanceof \Compile\Mir\NullConst) {
+            return MemoryAbi::CELL_NULL;
+        }
+        if ($def instanceof \Compile\Mir\BoolConst) {
+            return MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BOOL) | ($def->value ? 1 : 0);
+        }
+        if ($def instanceof \Compile\Mir\IntConst && $def->value >= -(1 << 52) && $def->value < -(1 << 47)) {
+            // the front end already spelled the slot's start as a cell word (a boxed null)
+            return $def->value;
+        }
+        if ($def instanceof \Compile\Mir\IntConst && self::fits48($def->value)) {
+            return MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT) | ($def->value & MemoryAbi::CELL_PAYLOAD_MASK);
+        }
+        if ($def instanceof \Compile\Mir\FloatConst) {
+            return CellRuntime::floatWord($def->value);
+        }
+        if ($def instanceof \Compile\Mir\StringConst) {
+            // a data reloc cannot carry the tag bits (chained fixups keep 8 high bits): `staticInits` stores the word at start
+            $this->lit($def->value);
+            $this->cellStrInits[$sym] = $this->strNames[$def->value];
+            return MemoryAbi::CELL_NULL;
+        }
+        if ($def instanceof \Compile\Mir\ArrayLit && \count($def->elements) === 0) {
+            return MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY);
+        }
+        $this->reject('static property cell default of ' . $g, $def->kind);
+    }
+
+    /** Declared value class of a static property slot; a cell slot is `c`, a union / unknown one is refused. */
     private function staticKind(Type $t, string $g): string
     {
         $k = self::kind($t);
+        if ($t->kind === Type::KIND_CELL) {
+            return 'c';
+        }
         if ($t->kind === Type::KIND_UNION || !\in_array($k, ['i', 'f', 's', 'a', 'o'], true)) {
             $this->reject('static property ' . $g, $t->toString());
         }
@@ -102,7 +178,10 @@ trait LowerObjects
     private function staticProp(\Compile\Mir\StaticProp_ $n): int
     {
         $k = $this->staticKind($n->type, $n->global);
-        $a = $this->adrSym($this->globalSym($n->global));
+        $a = $this->adrSym($this->globalSym($n->global, $k === 'c'));
+        if ($k === 'c') {
+            return $this->cellElemRead($this->ldw($a, 0));
+        }
         if ($k === 'f') {
             $d = $this->f->newFvreg();
             $this->emit(new LirOp('ldf', $d, [$a], 0));
@@ -119,9 +198,13 @@ trait LowerObjects
             $this->rejectNode($n);
         }
         $k = $this->staticKind($dt, $n->global);
-        $v = $this->argFor($k, $n->value);
-        $this->retainFlavor($this->own->storeRetainFlavor($n->value, null), $v, $n->value);
-        $a = $this->adrSym($this->globalSym($n->global));
+        if ($k === 'c') {
+            $v = $this->cellElemWord($n->value);
+        } else {
+            $v = $this->argFor($k, $n->value);
+            $this->retainFlavor($this->own->storeRetainFlavor($n->value, null), $v, $n->value);
+        }
+        $a = $this->adrSym($this->globalSym($n->global, $k === 'c'));
         $drop = $this->own->releaseFlavor($dt);
         $old = $drop !== '' ? $this->ldw($a, 0) : -1;
         $this->emit(new LirOp($k === 'f' ? 'stf' : 'st', -1, [$v, $a], 0));
@@ -146,6 +229,7 @@ trait LowerObjects
                 $out[] = $ct->methodFn($n->class, '__construct');
             }
             $out[] = $ct->methodFn($n->class, '__destruct');
+            $out[] = $ct->userToString($n->class);
         } elseif ($n instanceof MethodCall_) {
             if ($n->direct !== '') {
                 $out[] = $n->direct;
@@ -354,19 +438,56 @@ trait LowerObjects
      * @param Node[] $args
      * @param array<string, \Compile\Mir\MemoryOp_> $live drops if the call throws out of the frame
      */
-    private function callMethod(string $fn, int $recv, array $args, array $live = []): int
+    private function callMethod(string $fn, int $recv, array $args, array $live = [], int $line = 0): int
     {
         $fd = $this->callee($fn);
         if (\count($fd->params) === 0 || $fd->params[0]->name !== 'this') {
             $this->reject('instance call of ' . $fn, '');
         }
         $mark = \count($this->tmpV);
-        $vals = $this->argVals($fd, 1, $args);
+        $vals = $this->argVals($fd, 1, $args, $line);
         $d = $this->call(self::symbol($fn), \array_merge([$recv], $vals), self::retKind($fd) === 'f' ? 'f' : 'i');
         $this->checkExc($live);
         $this->truncTmp($mark);
         $this->releaseArgs($args, $vals);
         return $d;
+    }
+
+    /**
+     * `==` / `!=` / `<` ... between two typed objects: identical pointers short-circuit, else
+     * {@see CellRuntime::OCMP} (property-wise, same class only).
+     */
+    private function objCmpValue(\Compile\Mir\Cmp $n, string $dst, int $t1, int $t2): int
+    {
+        $op = $n->op;
+        if (!isset(self::CELL_CONDS[$op]) || self::kind($n->left->type) !== 'o' || self::kind($n->right->type) !== 'o'
+            || $this->freshObj($n->left) || $this->freshObj($n->right)) {
+            $this->reject('cmp ' . $op, $n->left->type->toString() . ', ' . $n->right->type->toString());
+        }
+        $mode = $op === '==' || $op === '!=' || $op === '<>' ? ArrayRuntime::CMP_EQ : ArrayRuntime::CMP_ORDER;
+        $a = $this->expr($n->left);
+        $b = $this->expr($n->right);
+        $this->rt->needsOcmp = true;
+        $ident = $this->f->newBlock();
+        $call = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $c = $this->f->newVreg();
+        $this->emit(new LirOp('cbr', -1, [$a, $b], 0, false, '', 'eq', $ident->id, $call->id));
+        $this->start($ident);
+        $this->emit(new LirOp('const', $c, [], $mode === ArrayRuntime::CMP_EQ ? 1 : 0));
+        $this->br($join);
+        $this->start($call);
+        $this->emit(new LirOp('mov', $c, [$this->call(CellRuntime::OCMP, [$a, $b, $this->kInt($mode)], 'i')]));
+        $this->start($join);
+        $res = $this->f->newVreg();
+        if ($mode === ArrayRuntime::CMP_EQ) {
+            $this->emit(new LirOp('cset', $res, [$c], 0, true, '', $op === '==' ? 'ne' : 'eq'));
+        } else {
+            $conds = ['<' => 'eq', '<=' => 'le', '>' => 'eq', '>=' => 'ls'];
+            $imms = ['<' => -1, '<=' => 0, '>' => 1, '>=' => 1];
+            $this->emit(new LirOp('cset', $res, [$c], $imms[$op], true, '', $conds[$op]));
+        }
+        return $this->branchOn($res, $dst, $t1, $t2);
     }
 
     /** `===` / `!==` (and `==` / `!=` against null) on objects: pointer identity. */
@@ -382,6 +503,9 @@ trait LowerObjects
         $op = $n->op;
         $eq = $op === '===' || ($op === '==' && $nullR);
         $ne = $op === '!==' || (($op === '!=' || $op === '<>') && $nullR);
+        if (!$eq && !$ne && !$nullR && self::kind($l->type) === 'o' && self::kind($r->type) === 'o') {
+            return $this->objCmpValue($n, $dst, $t1, $t2);
+        }
         if ((!$eq && !$ne) || self::kind($l->type) !== 'o' || (!$nullR && self::kind($r->type) !== 'o')
             || $this->freshObj($l) || $this->freshObj($r)) {
             $this->reject('cmp ' . $op, $n->left->type->toString() . ', ' . $n->right->type->toString());
@@ -534,11 +658,14 @@ trait LowerObjects
         }
         $ctor = $n->bare ? '' : $this->ct->methodFn($c, '__construct');
         if ($ctor !== '') {
-            $this->callMethod($ctor, $p, $n->args, $n->ownLive);
+            $this->callMethod($ctor, $p, $n->args, $n->ownLive, $n->line);
         } elseif (\count($n->args) > 0) {
             $this->reject('new ' . $c . ' with arguments and no constructor', '');
         }
         $this->truncTmp($mark);
+        if ($this->ct->isA($c, 'Throwable')) {
+            $this->captureSite($c, $p);
+        }
         return $p;
     }
 
@@ -663,7 +790,7 @@ trait LowerObjects
         if ($n->direct !== '') {
             $r = $this->expr($n->object);
             $this->holdIfFresh($n->object, $r);
-            $d = $this->callMethod($n->direct, $r, $n->args, $n->ownLive);
+            $d = $this->callMethod($n->direct, $r, $n->args, $n->ownLive, $n->line);
             $this->truncTmp($mark);
             if ($this->freshObj($n->object)) {
                 $this->objRelease($r);
@@ -690,9 +817,9 @@ trait LowerObjects
         $r = $this->expr($n->object);
         $this->holdIfFresh($n->object, $r);
         if (\count($byFn) === 1) {
-            $d = $this->callMethod((string)\array_key_first($byFn), $r, $n->args, $n->ownLive);
+            $d = $this->callMethod((string)\array_key_first($byFn), $r, $n->args, $n->ownLive, $n->line);
         } else {
-            $d = $this->dispatch($byFn, $r, $n->args, $n->method, $n->ownLive);
+            $d = $this->dispatch($byFn, $r, $n->args, $n->method, $n->ownLive, $n->line);
         }
         $this->truncTmp($mark);
         if ($this->freshObj($n->object)) {
@@ -710,7 +837,7 @@ trait LowerObjects
      * @param Node[] $args
      * @param array<string, \Compile\Mir\MemoryOp_> $live drops if the call throws out of the frame
      */
-    private function dispatch(array $byFn, int $recv, array $args, string $method, array $live = []): int
+    private function dispatch(array $byFn, int $recv, array $args, string $method, array $live = [], int $line = 0): int
     {
         /** @var FunctionDef[] $fds */
         $fds = [];
@@ -732,7 +859,7 @@ trait LowerObjects
             }
         }
         $mark = \count($this->tmpV);
-        $vals = $this->argVals($fd0, 1, $args);
+        $vals = $this->argVals($fd0, 1, $args, $line);
         $all = \array_merge([$recv], $vals);
         $rk = self::retKind($fd0);
         $d = $this->resultVreg($rk);
@@ -821,7 +948,7 @@ trait LowerObjects
         $fn = $this->ct->methodFn($n->class, $n->method, $n->staticClass);
         $fd = $this->callee($fn);
         $mark = \count($this->tmpV);
-        $vals = $this->argVals($fd, 0, $n->args);
+        $vals = $this->argVals($fd, 0, $n->args, $n->line);
         $d = $this->call(self::symbol($fn), $vals, self::retKind($fd) === 'f' ? 'f' : 'i');
         $this->checkExc($n->ownLive);
         $this->truncTmp($mark);
@@ -910,6 +1037,8 @@ trait LowerObjects
     private function mainExit(): void
     {
         if ($this->fn === '__main' && $this->hasDtors) {
+            // a destructor that throws here is uncaught: nothing else is destroyed (php bails out)
+            $this->stmtLive = [];
             $this->call(ObjectRuntime::DTOR_SWEEP, [], '');
         }
     }

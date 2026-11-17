@@ -47,19 +47,152 @@ final class StdlibSource
     }
 
     /**
-     * The stdlib sources (`src/Runtime`, as the stdlib build reads them) plus the native-only PHP runtime
-     * (`prelude/native/*.php`: bodies for codegen builtins the stdlib has no twin of).
+     * The stdlib sources (`src/Runtime`, the stdlib build's input; `MANTICORE_STDLIB` overrides) plus the
+     * native-only PHP runtime (`prelude/native/*.php`: bodies for codegen builtins the stdlib has no twin of).
+     * The index is a pure function of those files and the compiler, so it is kept on disk beside the object
+     * cache, keyed by the compiler and every file's path, size and mtime; any cache error is a miss.
      */
     public static function load(): self
     {
-        $files = \Manticore\discover_stdlib_files();
+        /** @var string[] $paths */
+        $paths = [];
+        $env = \getenv('MANTICORE_STDLIB');
+        $dir = \is_string($env) && $env !== '' ? $env : '';
+        if ($dir === '') {
+            $self = \Manticore\self_dir();
+            foreach ([$self . '/../src/Runtime', $self . '/Runtime'] as $cand) {
+                if ($self !== '' && $dir === '' && \is_dir($cand)) {
+                    $dir = $cand;
+                }
+            }
+        }
+        if ($dir !== '') {
+            self::phpFiles($dir, $paths);
+        }
         $probe = \Manticore\find_prelude_path('native/math.php');
         if ($probe !== '') {
-            foreach (\Manticore\read_stdlib_dir(\dirname($probe)) as $src) {
+            self::phpFiles(\dirname($probe), $paths);
+        }
+        $key = 'nsi1';
+        try {
+            $key .= "\0" . \Manticore\self_exe_id();
+        } catch (\Throwable $e) {
+            $key .= "\0zend";
+        }
+        foreach ($paths as $p) {
+            $key .= "\0" . $p . "\0" . (string)\filesize($p) . "\0" . (string)\filemtime($p);
+        }
+        $cache = '';
+        try {
+            $cache = \dirname(\Manticore\obj_cache_dir()) . '/native-stdlib/' . \sha1($key) . '.idx';
+            if (\is_file($cache)) {
+                $c = \file_get_contents($cache);
+                if (\is_string($c)) {
+                    $lib = new self([]);
+                    if ($lib->thaw($c)) {
+                        return $lib;
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            $cache = '';
+        }
+        /** @var string[] $files */
+        $files = [];
+        foreach ($paths as $p) {
+            $src = \file_get_contents($p);
+            if (\is_string($src)) {
                 $files[] = $src;
             }
         }
-        return new self($files);
+        $lib = new self($files);
+        if ($cache !== '') {
+            try {
+                $d = \dirname($cache);
+                if (!\is_dir($d)) {
+                    \mkdir($d, 0777, true);
+                }
+                $txt = $lib->freeze();
+                $tmp = $cache . '.tmp' . (string)\getmypid();
+                if (\file_put_contents($tmp, $txt) === \strlen($txt)) {
+                    \rename($tmp, $cache);
+                }
+                \Manticore\side_cache_prune($d);
+            } catch (\Throwable $e) {
+                // not cached
+            }
+        }
+        return $lib;
+    }
+
+    /**
+     * `*.php` under `$dir`, recursively, in sorted order (the stdlib build's `find | sort`).
+     * @param string[] $out
+     */
+    private static function phpFiles(string $dir, array &$out): void
+    {
+        $names = \scandir($dir);
+        if (!\is_array($names)) {
+            return;
+        }
+        \sort($names);
+        foreach ($names as $n) {
+            $nm = (string)$n;
+            if ($nm === '.' || $nm === '..') {
+                continue;
+            }
+            $p = $dir . '/' . $nm;
+            if (\is_dir($p)) {
+                self::phpFiles($p, $out);
+            } elseif (\str_ends_with($nm, '.php')) {
+                $out[] = $p;
+            }
+        }
+    }
+
+    /** The index as text: one record per unit (fields `\x1f`, records `\x1e`), then the files' `use` lines. */
+    private function freeze(): string
+    {
+        $out = (string)\count($this->name) . "\x1e";
+        foreach ($this->name as $u => $nm) {
+            $out .= $this->ns[$u] . "\x1f" . $nm . "\x1f" . $this->kind[$u] . "\x1f" . (string)$this->file[$u] . "\x1f"
+                . \implode(' ', $this->deps[$u]) . "\x1f" . $this->text[$u] . "\x1e";
+        }
+        foreach ($this->uses as $use) {
+            $out .= $use . "\x1e";
+        }
+        return $out;
+    }
+
+    private function thaw(string $c): bool
+    {
+        $recs = \explode("\x1e", $c);
+        $n = (int)$recs[0];
+        if ($n <= 0 || \count($recs) < $n + 2) {
+            return false;
+        }
+        for ($u = 0; $u < $n; $u++) {
+            $f = \explode("\x1f", $recs[$u + 1], 6);
+            if (\count($f) !== 6) {
+                return false;
+            }
+            $this->ns[] = $f[0];
+            $this->name[] = $f[1];
+            $this->kind[] = $f[2];
+            $this->file[] = (int)$f[3];
+            $this->deps[] = $f[4] === '' ? [] : \explode(' ', $f[4]);
+            $this->text[] = $f[5];
+            if ($f[2] !== 'k') {
+                $this->byName['f:' . $f[1]][] = $u;
+            }
+            if ($f[2] !== 'f') {
+                $this->byName['r:' . $f[1]][] = $u;
+            }
+        }
+        for ($i = $n + 1; $i < \count($recs) - 1; $i++) {
+            $this->uses[] = $recs[$i];
+        }
+        return true;
     }
 
     /** A function (or class) unit is defined under bare lowercased name `$n`. */
@@ -286,5 +419,122 @@ final class StdlibSource
             $prevEnd = $endLine;
             $start = -1;
         }
+    }
+
+    /**
+     * The front end for a native compile: the program plus the stdlib bodies it can reach, as one
+     * extra source unit ({@see \Compile\Native\StdlibSource}; native never links stdlib.o). The roots
+     * are the program's identifiers ({@see \Cli\Commands\CompileCommand}, tools/native_dev.php); a stdlib extern the reachable walk still meets (a prelude
+     * function's callee) joins them and the front end runs again — at most a few rounds.
+     * @param string[] $sources
+     * @param string[] $paths
+     */
+    public static function frontEnd(array $sources, array $paths): ?\Compile\Mir\Module
+    {
+        $t = \Compile\Stats::begin('native stdlib index');
+        $lib = self::load();
+        /** @var array<string, bool> $roots */
+        $roots = [];
+        /** @var array<string, bool> $own */
+        $own = [];
+        foreach ($sources as $s) {
+            foreach (self::mentions($s) as $id => $_) {
+                $roots[$id] = true;
+                $bi = \substr((string)$id, 2);
+                foreach (Lower::DEMAND[$bi] ?? [] as $dn) {
+                    $roots['f:' . $dn] = true;
+                }
+            }
+            foreach (\Compile\Mir\PreludeDemand::definedFunctions($s) as $fn) {
+                $own[$fn] = true;
+            }
+        }
+        \Compile\Stats::step('native stdlib index', $t, -1, -1);
+        $module = null;
+        $allExterns = \Manticore\CompileArgs::$externDecls;
+        for ($round = 0; $round < 8; $round++) {
+            \Compile\Stats::line('native stdlib round ' . (string)$round . ': ' . (string)\count($roots) . ' roots');
+            /** @var array<string, bool> $taken */
+            $taken = [];
+            $unit = $lib->source($roots, $own, $taken);
+            $dump = (string)\getenv('NBE_STDLIB_DUMP');
+            if ($dump !== '') {
+                // debug: the stdlib unit this round hands the front end
+                \Manticore\write_file($dump, $unit);
+            }
+            $srcs = $sources;
+            $pths = $paths;
+            if ($unit !== '') {
+                \array_unshift($srcs, $unit);
+                \array_unshift($pths, '');
+                self::dropImportedClasses($taken);
+            }
+            // the stdlib build's own Monomorphize clones (`f$mono$p0_vec_int`) of a function the unit now
+            // defines leave the `.sig` imports: this module mints them again from the body
+            /** @var \Parser\Ast\FunctionDecl[] $keepX */
+            $keepX = [];
+            foreach ($allExterns as $xd) {
+                $cut = \strpos($xd->name, '$');
+                if ($cut === false || !isset($taken['f:' . \strtolower(\substr($xd->name, 0, $cut))])) {
+                    $keepX[] = $xd;
+                }
+            }
+            \Manticore\CompileArgs::$externDecls = $keepX;
+            $module = \Manticore\lower_module($srcs, null, $pths);
+            if ($module === null) {
+                return null;
+            }
+            try {
+                $externs = Lower::externCallees($module);
+            } catch (\RuntimeException $e) {
+                return $module;
+            }
+            $more = false;
+            foreach ($externs as $name => $_) {
+                $bare = \strtolower((string)$name);
+                $at = \strrpos($bare, '\\');
+                if ($at !== false) {
+                    $bare = \substr($bare, $at + 1);
+                }
+                $mono = \strpos($bare, '$');
+                if ($mono !== false) {
+                    // a Monomorphize clone (`f$mono$p0_vec_int`) of the stdlib function `f`
+                    $bare = \substr($bare, 0, $mono);
+                }
+                if (!isset($roots['f:' . $bare]) && $lib->has($bare)) {
+                    $roots['f:' . $bare] = true;
+                    $more = true;
+                }
+            }
+            if (!$more) {
+                return $module;
+            }
+        }
+        return $module;
+    }
+
+    /**
+     * A stdlib class the unit now declares is no longer imported from the `.sig`: the front end
+     * refuses a program that redeclares a class its libraries export.
+     * @param array<string, bool> $taken
+     */
+    private static function dropImportedClasses(array $taken): void
+    {
+        /** @var array<string, \Compile\Mir\ExternClassMeta> $meta */
+        $meta = [];
+        foreach (\Manticore\CompileArgs::$externClassMeta as $k => $m) {
+            if (!isset($taken['c:' . \strtolower(\ltrim($m->name, '\\'))])) {
+                $meta[(string)$k] = $m;
+            }
+        }
+        \Manticore\CompileArgs::$externClassMeta = $meta;
+        /** @var \Parser\Ast\ClassDecl[] $keep */
+        $keep = [];
+        foreach (\Manticore\CompileArgs::$externClassDecls as $cd) {
+            if (!isset($taken['c:' . \strtolower(\ltrim($cd->name, '\\'))])) {
+                $keep[] = $cd;
+            }
+        }
+        \Manticore\CompileArgs::$externClassDecls = $keep;
     }
 }

@@ -6,7 +6,8 @@ namespace Compile\Native;
  * Hoists constants (magic numbers, wide immediates, float bit patterns; widest first) out of
  * call-free loops into the loop's single outside predecessor. Loops come from
  * layout back edges (the function entry block counts as an entry edge); Lower and CfgClean keep a loop's blocks contiguous.
- * ponytail: constants only, at most MAX per loop (register pressure), no general invariants.
+ * Also addresses (`adr` of a symbol, `fslot`): no operands, no memory access.
+ * ponytail: constants and addresses only, at most MAX per loop (register pressure), no general invariants.
  */
 final class Licm
 {
@@ -80,6 +81,8 @@ final class Licm
             foreach ($f->blocks[$i]->ops as $op) {
                 if (($op->op === 'const' || $op->op === 'fconst') && ($defs[$op->dst] ?? 0) === 1 && $op->imm !== 0) {
                     $cand[$op->dst] = self::words($op->imm) + ($op->op === 'fconst' ? 1 : 0);
+                } elseif (($op->op === 'adr' || $op->op === 'fslot') && ($defs[$op->dst] ?? 0) === 1) {
+                    $cand[$op->dst] = $op->op === 'adr' ? 2 : 1;
                 }
             }
         }
@@ -93,7 +96,7 @@ final class Licm
             /** @var LirOp[] $kept */
             $kept = [];
             foreach ($b->ops as $op) {
-                if (isset($take[$op->dst]) && ($op->op === 'const' || $op->op === 'fconst')) {
+                if (isset($take[$op->dst]) && ($op->op === 'const' || $op->op === 'fconst' || $op->op === 'adr' || $op->op === 'fslot')) {
                     $moved[] = $op;
                 } else {
                     $kept[] = $op;

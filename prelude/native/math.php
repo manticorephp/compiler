@@ -5,12 +5,12 @@
 // stdlib; the LLVM path never reads this directory.
 
 /**
- * php's round() (PHP_ROUND_HALF_UP): split off the integral part at the scale and step away from zero
- * when the value reaches the decimal midpoint — the midpoint computed back in the value's own scale, so
- * a binary near-miss (1.955 * 100 = 195.49999999999997) still rounds up. A scaled value past 2^53 has no
- * fraction left and comes back unchanged. Verified against php 8.5 on 300k random cases: equal except
- * 51, all with |value * 10^places| in [7e15, 2^53), where php's answer is 2 ulps off this one.
- * ponytail: the other rounding modes are refused (only HALF_UP).
+ * php's round() (PHP_ROUND_HALF_UP), reconstructed against php 8.5 (0 differences on 900k random values and
+ * precisions): take the integral part at the scale; when the next integral divided back is the same double as
+ * the value, the value IS that next step (php's guard against the floor landing one short); then step away from
+ * zero when the value reaches the midpoint computed back in the value's own scale (so 1.955 * 100 =
+ * 195.49999999999997 still rounds up). A scaled value of 1e16 or more has no decimal left and comes back as is.
+ * ponytail: the other rounding modes throw (only HALF_UP).
  */
 function round(int|float $num, int $precision = 0, int $mode = PHP_ROUND_HALF_UP): float
 {
@@ -24,14 +24,21 @@ function round(int|float $num, int $precision = 0, int $mode = PHP_ROUND_HALF_UP
     $places = $precision;
     $exp = __nat_pow10($places < 0 ? -$places : $places);
     $scaled = $places > 0 ? $value * $exp : $value / $exp;
-    if (!(($scaled < 0.0 ? -$scaled : $scaled) < 9007199254740992.0)) {
+    if (!(($scaled < 0.0 ? -$scaled : $scaled) < 1e16)) {
         return $value;
     }
-    $tmp = $value >= 0.0 ? floor($scaled) : ceil($scaled);
-    $abs = $value < 0.0 ? -$tmp : $tmp;
+    $neg = $value < 0.0;
+    $tmp = $neg ? ceil($scaled) : floor($scaled);
+    $next = $neg ? $tmp - 1.0 : $tmp + 1.0;
+    if (($places > 0 ? $next / $exp : $next * $exp) == $value) {
+        $tmp = $next;
+    } elseif (($places > 0 ? $tmp / $exp : $tmp * $exp) == $value) {
+        return $value;
+    }
+    $abs = $neg ? -$tmp : $tmp;
     $edge = $places > 0 ? ($abs + 0.5) / $exp : ($abs + 0.5) * $exp;
-    if (($value < 0.0 ? -$value : $value) >= $edge) {
-        $tmp = $value < 0.0 ? $tmp - 1.0 : $tmp + 1.0;
+    if (($neg ? -$value : $value) >= $edge) {
+        $tmp = $neg ? $tmp - 1.0 : $tmp + 1.0;
     }
     return $places > 0 ? $tmp / $exp : $tmp * $exp;
 }

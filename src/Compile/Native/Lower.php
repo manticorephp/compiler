@@ -89,7 +89,8 @@ final class Lower
         'ord' => true, 'chr' => true, 'strtolower' => true, 'substr' => true, '__ryu_msp' => true, 'intval' => true,
         'floatval' => true, 'spl_object_id' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
-        '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true];
+        '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
+        'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true];
 
     /**
      * Codegen builtins with no stdlib body that native lowers as a call to the prelude function
@@ -241,6 +242,14 @@ final class Lower
         $out = [];
         /** @var string[] $work */
         $work = ['__main'];
+        foreach ($ct->classes as $cd) {
+            // a destructor that throws chains under what is pending (ObjectRuntime::MERGE)
+            if (!$cd->isPreludeClass && $ct->resolve($cd->name, '__destruct') !== '' && isset($byName['__mc_finally_chain'])) {
+                $seen['__mc_finally_chain'] = true;
+                $work[] = '__mc_finally_chain';
+                break;
+            }
+        }
         while (true) {
             if (\count($work) === 0) {
                 if (!$objects || \count($arms) === 0) {
@@ -320,6 +329,9 @@ final class Lower
                 }
                 if ($n instanceof TryCatch_ && $n->hasFinally) {
                     $extra[] = '__mc_finally_chain';
+                }
+                if ($n instanceof Call && $n->function === 'set_exception_handler' && \count($n->args) === 1) {
+                    $extra[] = self::handlerName($n->args[0]);
                 }
                 foreach ($extra as $callee) {
                     if ($callee !== '' && isset($byName[$callee]) && !isset($seen[$callee])) {
@@ -448,6 +460,7 @@ final class Lower
         if ($ng > 8 || $nf > 8) {
             $this->reject('more than 8 params of one class', '');
         }
+        $this->traceEntry();
         $this->scan($fd->body);
         $this->refKinds();
         $this->refEntry();
@@ -624,6 +637,9 @@ final class Lower
 
     private function emit(LirOp $op): void
     {
+        if ($this->bt && $op->isCall()) {
+            $this->traceCall($op);
+        }
         $this->cur->ops[] = $op;
     }
 
@@ -650,7 +666,11 @@ final class Lower
             $this->f->cellVregs[$d] = true;
         }
         if ($this->helperMayThrow($sym)) {
-            $this->checkExc($this->stmtLive);
+            if ($this->mergeX >= 0) {
+                $this->mergeExc($this->mergeX);
+            } else {
+                $this->checkExc($this->stmtLive);
+            }
         }
         return $d;
     }
@@ -676,7 +696,7 @@ final class Lower
     private function freshStr(Node $n): bool
     {
         $k = $n->type->kind;
-        if ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_CELL) {
+        if ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_CELL || $k === Type::KIND_OBJ) {
             return true;
         }
         return $k === Type::KIND_STRING && $this->own->tempStrOwned($n);
@@ -696,6 +716,9 @@ final class Lower
 
     private function stmt(Node $n): void
     {
+        if ($n->line > 0) {
+            $this->curLine = $n->line;
+        }
         $live = $this->leafLive($n);
         if ($live === null) {
             $this->stmtInner($n);
@@ -719,7 +742,11 @@ final class Lower
             return;
         }
         if ($n instanceof Block) {
-            foreach ($n->stmts as $s) {
+            foreach ($n->stmts as $i => $s) {
+                if ($s instanceof MemoryOp_ && $s->op === 'drop' && $this->rt !== null && $this->rt->dtorsThrow) {
+                    $this->dropStmt($n->stmts, $i);
+                    continue;
+                }
                 $this->stmt($s);
             }
             return;
@@ -772,7 +799,11 @@ final class Lower
             return;
         }
         if ($n instanceof Return_) {
+            $live = $this->stmtLive;
+            $mark = \count($this->tmpV);
             $this->ret($n);
+            $this->truncTmp($mark);
+            $this->stmtLive = $live;
             $this->start($this->f->newBlock());
             return;
         }
@@ -795,13 +826,21 @@ final class Lower
             return;
         }
         if ($n instanceof IncDec) {
+            if ($this->cellIncDecNode($n)) {
+                $this->cellIncDec($n);
+                return;
+            }
             $this->int($n);
             if ($this->isRef($n->name)) {
                 $this->refIncDec($n, false);
                 return;
             }
             $l = $this->local($n->name);
-            $this->emit(new LirOp($n->op === '+' ? 'addi' : 'subi', $l, [$l], 1, true));
+            if (isset($this->safeSteps[\spl_object_id($n)])) {
+                $this->emit(new LirOp($n->op === '+' ? 'addi' : 'subi', $l, [$l], 1, true));
+                return;
+            }
+            $this->emit(new LirOp('mov', $l, [$this->checkedInt($n->op === '+' ? 'add' : 'sub', $l, $this->kInt(1))]));
             return;
         }
         if ($n instanceof \Compile\Mir\RefAlias_) {
@@ -830,6 +869,30 @@ final class Lower
     }
 
     /**
+     * A flow `drop` statement `$stmts[$i]` whose destructor may throw: the pad also drops the run of `drop`
+     * statements right after it (a scope's exit drops, which OwnershipFlow writes after recording the leaf sets).
+     * ponytail: a lone mid-scope drop's pad drops only its leaf set; locals the plan drops later leak on that throw.
+     * @param Node[] $stmts
+     */
+    private function dropStmt(array $stmts, int $i): void
+    {
+        $live = $this->leafLive($stmts[$i]) ?? $this->stmtLive;
+        for ($j = $i + 1; $j < \count($stmts); $j++) {
+            $t = $stmts[$j];
+            if (!($t instanceof MemoryOp_) || $t->op !== 'drop') {
+                break;
+            }
+            if ($t->target instanceof LoadLocal) {
+                $live[$t->target->name] = $t;
+            }
+        }
+        $saved = $this->stmtLive;
+        $this->stmtLive = $live;
+        $this->stmtInner($stmts[$i]);
+        $this->stmtLive = $saved;
+    }
+
+    /**
      * {@see \Compile\Mir\Passes\EmitLlvm::emitMemoryOp}: a flow `drop` releases the
      * slot and zeroes it, `own_retain` takes a +1; registrations emit nothing.
      */
@@ -851,10 +914,29 @@ final class Lower
         if ($slot < 0) {
             return;
         }
+        if ($this->dropFirstZeroes($mo, $slot)) {
+            return;
+        }
         $this->call($this->ownHelper($mo), [$slot], '');
         if ($mo->op !== 'own_retain') {
             $this->emit(new LirOp('const', $slot, [], 0));
         }
+    }
+
+    /**
+     * A drop whose destructor may throw empties the slot first (php unsets the variable before the destructor
+     * runs): an exceptional edge into this frame's handler must not see the freed value there again.
+     */
+    private function dropFirstZeroes(MemoryOp_ $mo, int $slot): bool
+    {
+        if ($mo->op !== 'drop' || $this->rt === null || !$this->rt->dtorsThrow) {
+            return false;
+        }
+        $t = $this->f->newVreg();
+        $this->emit(new LirOp('mov', $t, [$slot]));
+        $this->emit(new LirOp('const', $slot, [], 0));
+        $this->call($this->ownHelper($mo), [$t], '');
+        return true;
     }
 
     /** The local a flow op acts on, -1 where the name is not rc-tracked ({@see EmitLlvm::ownOpSlot}). */
@@ -904,7 +986,7 @@ final class Lower
     private function memoryOpNoZero(MemoryOp_ $mo): void
     {
         $slot = $this->ownSlot($mo);
-        if ($slot < 0) {
+        if ($slot < 0 || $this->dropFirstZeroes($mo, $slot)) {
             return;
         }
         $this->call($this->ownHelper($mo), [$slot], '');
@@ -966,6 +1048,7 @@ final class Lower
             } elseif ($rk !== Ownership::RET_NONE) {
                 $this->reject('array return retain kind ' . (string)$rk, '');
             }
+            $this->holdForDrops($r, 'a');
             $this->retWord = $r;
             $this->ownDrops($n, $moved);
         } elseif ($k === 'o') {
@@ -977,6 +1060,7 @@ final class Lower
             } elseif ($rk !== Ownership::RET_NONE) {
                 $this->reject('object return retain kind ' . (string)$rk, '');
             }
+            $this->holdForDrops($r, 'o');
             $this->retWord = $r;
             $this->ownDrops($n, $moved);
         } elseif ($k === 's') {
@@ -991,6 +1075,7 @@ final class Lower
             } elseif ($rk !== Ownership::RET_NONE) {
                 $this->reject('string return retain kind ' . (string)$rk, '');
             }
+            $this->holdForDrops($r, 's');
             $this->retWord = $r;
             $this->ownDrops($n, $moved);
         } else {
@@ -1014,9 +1099,10 @@ final class Lower
         }
     }
 
-    /** A return's exit after its value: the finally bodies it leaves, then its drops. */
     /**
-     * A return's drops ({@see OwnershipFlow}). A local in {@see Return_::$ownArms} waits for the returned
+     * A return's exit after its value: the finally bodies it leaves, then its drops. A drop whose destructor
+     * throws leaves through a pad dropping the ones after it (and the held return value); nothing after the
+     * drops owes the return statement's own set. A local in {@see Return_::$ownArms} waits for the returned
      * word ({@see $retWord}): the first whose payload is that word moves to the caller, the others drop
      * (EmitLlvmModule::ownReturnIr).
      */
@@ -1026,12 +1112,32 @@ final class Lower
         if ($n->ownArms !== [] && $this->retWord < 0) {
             $this->reject('conditional return arms', '');
         }
+        // a destructor run by a return's drops throws out of the frame, past its own trys (php's leave helper)
+        $hl = $this->hLanding;
+        $he = $this->hExc;
+        $ho = $this->hLoops;
+        $this->hLanding = [];
+        $this->hExc = [];
+        $this->hLoops = [];
+        /** @var MemoryOp_[] $ds */
+        $ds = [];
+        foreach ($n->ownDrops as $d) {
+            if (!($d->target instanceof LoadLocal && $d->target->name === $moved)) {
+                $ds[] = $d;
+            }
+        }
         $vm = -1;
         $taken = -1;
-        foreach ($n->ownDrops as $d) {
-            if ($d->target instanceof LoadLocal && $d->target->name === $moved) {
-                continue;
+        foreach ($ds as $i => $d) {
+            /** @var array<string, MemoryOp_> $rest */
+            $rest = [];
+            foreach (\array_slice($ds, $i + 1) as $r) {
+                $t = $r->target;
+                if ($t instanceof LoadLocal) {
+                    $rest[$t->name] = $r;
+                }
             }
+            $this->stmtLive = $rest;
             if (!($d->target instanceof LoadLocal) || !isset($n->ownArms[$d->target->name]) || $this->ownSlot($d) < 0) {
                 $this->memoryOpNoZero($d);
                 continue;
@@ -1052,6 +1158,18 @@ final class Lower
             $this->memoryOpNoZero($d);
             $this->start($keep);
             $this->emit(new LirOp('orr', $taken, [$taken, $first]));
+        }
+        $this->stmtLive = [];
+        $this->hLanding = $hl;
+        $this->hExc = $he;
+        $this->hLoops = $ho;
+    }
+
+    /** Hold an owned value (a return value, a store's new value) while drops run, when one may throw. */
+    private function holdForDrops(int $r, string $k): void
+    {
+        if ($this->rt !== null && $this->rt->dtorsThrow) {
+            $this->pushTmp($r, $k);
         }
     }
 
@@ -1080,6 +1198,7 @@ final class Lower
         if (!$bodyFirst) {
             $this->br($testB);
         }
+        $this->markSafeStep($cond, $step, $body);
         $this->start($bodyB);
         if ($reset && $bodyFirst) {
             $this->call(Runtime::ARENA_RESTORE, [$cur, $used], '');
@@ -1110,6 +1229,51 @@ final class Lower
         }
     }
 
+    /** @var array<int, true> `++` / `--` step nodes of a counting loop whose test bounds the counter: no overflow check */
+    private array $safeSteps = [];
+
+    /**
+     * `for (...; $i < N; $i++)` (or `<=` a constant below PHP_INT_MAX, `$i > N; $i--`): when the body never stores
+     * `$i`, the step cannot overflow (the test just held), so it stays a plain add.
+     */
+    private function markSafeStep(?Node $cond, ?Node $step, Node $body): void
+    {
+        if ($step instanceof Block && \count($step->stmts) === 1) {
+            $step = $step->stmts[0];
+        }
+        if (!($step instanceof IncDec) || $step->type->kind !== Type::KIND_INT || !($cond instanceof Cmp)
+            || !($cond->left instanceof LoadLocal) || $cond->left->name !== $step->name || $this->isRef($step->name)) {
+            return;
+        }
+        $up = $step->op === '+';
+        $ok = $up ? ($cond->op === '<' || ($cond->op === '<=' && $cond->right instanceof IntConst && $cond->right->value < \PHP_INT_MAX))
+            : ($cond->op === '>' || ($cond->op === '>=' && $cond->right instanceof IntConst && $cond->right->value > \PHP_INT_MIN));
+        if ($ok && !self::stores($body, $step->name)) {
+            $this->safeSteps[\spl_object_id($step)] = true;
+        }
+    }
+
+    /** Does `$n` assign, step, unset or bind local `$name`? */
+    private static function stores(Node $n, string $name): bool
+    {
+        if (($n instanceof StoreLocal || $n instanceof IncDec) && $n->name === $name) {
+            return true;
+        }
+        if ($n instanceof Foreach_ && ($n->valueVar === $name || $n->keyVar === $name)) {
+            return true;
+        }
+        if ($n instanceof \Compile\Mir\Unset_ || $n instanceof \Compile\Mir\RefAlias_ || $n instanceof \Compile\Mir\RefBind_
+            || $n instanceof \Compile\Mir\RefAddr_ || $n instanceof \Compile\Mir\TryCatch_) {
+            return true;
+        }
+        foreach ($n->children() as $c) {
+            if (self::stores($c, $name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private function echo(Node $e): void
     {
         if ($e instanceof StringConst) {
@@ -1137,7 +1301,7 @@ final class Lower
             $this->call(Runtime::OUT_FLOAT, [$this->expr($e)], '');
             return;
         }
-        if ($k === 'c') {
+        if ($k === 'c' || ($k === 'o' && $e->type->kind !== Type::KIND_UNION)) {
             $this->cellEcho($e);
             return;
         }
@@ -1223,8 +1387,15 @@ final class Lower
         if ($lk === 'c' || $rk === 'c' || ($n->left->type->kind === Type::KIND_NULL && $n->right->type->kind === Type::KIND_NULL)) {
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
+        if (($lk === 'o' && $rk === 's') || ($lk === 's' && $rk === 'o') || ($lk === 's' && $rk === 's')) {
+            // an object against a string: php's `__toString` cast, in the cell helpers
+            return $this->cellCmp($n, $dst, $t1, $t2);
+        }
         if ($lk === 'o' || $rk === 'o') {
             return $this->objCmp($n, $dst, $t1, $t2);
+        }
+        if ($lk === 'a' && $rk === 'a') {
+            return $this->arrayCmp($n, $dst, $t1, $t2);
         }
         if (($lk === 's' || $rk === 's') && ($lk === 's' || $lk === 'i' || $lk === 'f' || self::isNull($n->left))
             && ($rk === 's' || $rk === 'i' || $rk === 'f' || self::isNull($n->right))) {
@@ -1310,8 +1481,59 @@ final class Lower
         if ($k !== 'i') {
             $this->rejectNode($n);
         }
+        if (($n instanceof Add || $n instanceof Sub || $n instanceof Mul) && $n->type->kind === Type::KIND_INT) {
+            return $this->floatSink($n);
+        }
         $d = $this->f->newFvreg();
         $this->emit(new LirOp('i2f', $d, [$this->expr($n)]));
+        return $d;
+    }
+
+    /**
+     * An int `+ - *` consumed as a float (`EmitLlvmExpr::emitNodeFloatSink`): php promotes an overflow to float
+     * instead of throwing, so the cold arm recomputes in double and the plain arm is the exact int as a double.
+     */
+    private function floatSink(Node $n): int
+    {
+        $this->scalar($n->left);
+        $this->scalar($n->right);
+        $a = $this->expr($n->left);
+        $b = $this->expr($n->right);
+        $op = $n instanceof Add ? 'add' : ($n instanceof Sub ? 'sub' : 'mul');
+        $d = $this->f->newFvreg();
+        $v = $this->f->newVreg();
+        $bad = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('ovf', $v, [$a, $b], 0, false, $op, '', $bad->id, $ok->id));
+        $this->start($ok);
+        $this->emit(new LirOp('i2f', $d, [$v]));
+        $saved = $this->enterCold($bad);
+        $fa = $this->f->newFvreg();
+        $fb = $this->f->newFvreg();
+        $this->emit(new LirOp('i2f', $fa, [$a]));
+        $this->emit(new LirOp('i2f', $fb, [$b]));
+        $this->emit(new LirOp('f' . $op, $d, [$fa, $fb]));
+        $this->br($join);
+        $this->cur = $saved;
+        $this->start($join);
+        return $d;
+    }
+
+    /**
+     * `a op b` over ints with php's overflow answered as the LLVM path does: ArithmeticError `Integer overflow`
+     * (`emitCheckedInt`). `adds` / `subs` + b.vs, mul by `smulh`; the raise block is cold.
+     */
+    private function checkedInt(string $op, int $a, int $b): int
+    {
+        $d = $this->f->newVreg();
+        $bad = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('ovf', $d, [$a, $b], 0, false, $op, '', $bad->id, $ok->id));
+        $saved = $this->enterCold($bad);
+        $this->raise('ArithmeticError', $this->lit('Integer overflow'), false);
+        $this->cur = $saved;
+        $this->start($ok);
         return $d;
     }
 
@@ -1328,6 +1550,18 @@ final class Lower
     }
 
     private function expr(Node $n): int
+    {
+        if ($n->line <= 0 || $n->line === $this->curLine) {
+            return $this->exprOf($n);
+        }
+        $saved = $this->curLine;
+        $this->curLine = $n->line;
+        $r = $this->exprOf($n);
+        $this->curLine = $saved;
+        return $r;
+    }
+
+    private function exprOf(Node $n): int
     {
         if ($n instanceof IntConst || $n instanceof BoolConst) {
             $d = $this->f->newVreg();
@@ -1393,6 +1627,9 @@ final class Lower
         }
         if ($n instanceof Concat) {
             return $this->concat($n);
+        }
+        if ($n instanceof Add && $n->type->isArray()) {
+            return $this->arrayUnion($n);
         }
         if ($n instanceof \Compile\Mir\CaughtValue_) {
             if ($this->caught < 0) {
@@ -1467,20 +1704,18 @@ final class Lower
             }
             if ($right instanceof IntConst && $right->value > -4096 && $right->value < 4096) {
                 $a = $this->expr($left);
-                $k = $right->value;
-                $plus = $isAdd === ($k >= 0);
-                $d = $this->f->newVreg();
-                $this->emit(new LirOp($plus ? 'addi' : 'subi', $d, [$a], $k >= 0 ? $k : -$k, true));
-                return $d;
+                return $this->checkedInt($isAdd ? 'add' : 'sub', $a, $this->kInt($right->value));
             }
-            return $this->binary($isAdd ? 'add' : 'sub', $left, $right);
+            $a = $this->expr($left);
+            return $this->checkedInt($isAdd ? 'add' : 'sub', $a, $this->expr($right));
         }
         if ($n instanceof Mul || $n instanceof Div || $n instanceof Mod) {
             $this->int($n);
             $this->scalar($n->left);
             $this->scalar($n->right);
             if ($n instanceof Mul) {
-                return $this->binary('mul', $n->left, $n->right);
+                $a = $this->expr($n->left);
+                return $this->checkedInt('mul', $a, $this->expr($n->right));
             }
             if ($n instanceof Div) {
                 return $this->intDiv($n->left, $n->right);
@@ -1522,8 +1757,11 @@ final class Lower
             $this->int($n);
             $this->int($n->operand);
             $a = $this->expr($n->operand);
+            if ($n instanceof Neg) {
+                return $this->checkedInt('sub', $this->kInt(0), $a);
+            }
             $d = $this->f->newVreg();
-            $this->emit(new LirOp($n instanceof Neg ? 'neg' : 'bnot', $d, [$a]));
+            $this->emit(new LirOp('bnot', $d, [$a]));
             return $d;
         }
         if ($n instanceof Not_) {
@@ -1567,19 +1805,22 @@ final class Lower
             return $d;
         }
         if ($n instanceof IncDec) {
+            if ($this->cellIncDecNode($n)) {
+                return $this->cellIncDec($n);
+            }
             $this->int($n);
             if ($this->isRef($n->name)) {
                 return $this->refIncDec($n, true);
             }
             $l = $this->local($n->name);
-            $op = $n->op === '+' ? 'addi' : 'subi';
+            $op = $n->op === '+' ? 'add' : 'sub';
             if ($n->prefix) {
-                $this->emit(new LirOp($op, $l, [$l], 1, true));
+                $this->emit(new LirOp('mov', $l, [$this->checkedInt($op, $l, $this->kInt(1))]));
                 return $l;
             }
             $d = $this->f->newVreg();
             $this->emit(new LirOp('mov', $d, [$l]));
-            $this->emit(new LirOp($op, $l, [$l], 1, true));
+            $this->emit(new LirOp('mov', $l, [$this->checkedInt($op, $d, $this->kInt(1))]));
             return $d;
         }
         if ($n instanceof Call) {
@@ -1693,7 +1934,7 @@ final class Lower
         if ($k === 'o') {
             $v = $this->argFor('o', $n->value);
             $this->aliasCoOwn($n, $v, ObjectRuntime::RETAIN);
-            $this->ownOp($n->ownOld);
+            $this->ownOld($n, $v, 'o');
             $l = $this->local($n->name);
             $this->emit(new LirOp('mov', $l, [$v]));
             $this->ownOp($n->ownNew);
@@ -1709,6 +1950,18 @@ final class Lower
         $l = $this->local($n->name);
         $this->assign($l, $v);
         return $l;
+    }
+
+    /**
+     * A store's release of the slot's old value (`ownOld`): when its destructor may throw, the new value
+     * `$v` (+1, not yet in the slot) is held, so the pad releases it.
+     */
+    private function ownOld(StoreLocal $n, int $v, string $k): void
+    {
+        $mark = \count($this->tmpV);
+        $this->holdForDrops($v, $k);
+        $this->ownOp($n->ownOld);
+        $this->truncTmp($mark);
     }
 
     /**
@@ -1998,7 +2251,7 @@ final class Lower
         if ($k === 'f') {
             return $this->call($arena ? Runtime::FTOA_A : Runtime::FTOA, [$this->expr($n)], 's');
         }
-        if ($k === 'c') {
+        if ($k === 'c' || ($k === 'o' && $n->type->kind !== Type::KIND_UNION)) {
             return $this->cellStrOf($n);
         }
         if ($k === 'a') {
@@ -2079,7 +2332,23 @@ final class Lower
         return $d;
     }
 
+    /**
+     * A builtin that raises (intdiv, str_repeat, …) leaves with its call's drop set (`Call::$ownLive`, every
+     * owned local but what the call consumes), not the leaf statement's, which omits the locals it names.
+     */
     private function builtin(Call $n): int
+    {
+        if ($n->ownLive === []) {
+            return $this->builtinOf($n);
+        }
+        $saved = $this->stmtLive;
+        $this->stmtLive = $n->ownLive;
+        $r = $this->builtinOf($n);
+        $this->stmtLive = $saved;
+        return $r;
+    }
+
+    private function builtinOf(Call $n): int
     {
         $name = $n->function;
         $a = $n->args;
@@ -2096,6 +2365,13 @@ final class Lower
         if ($r >= 0) {
             return $r;
         }
+        if ($name === '__mc_run_shutdown') {
+            // the shutdown queue's drain (errors.php): register_shutdown_function is not lowered, so it is empty
+            return $this->kInt(0);
+        }
+        if ($name === 'set_exception_handler' || $name === 'restore_exception_handler') {
+            return $this->exceptionHandler($n);
+        }
         if ($name === 'memory_get_peak_usage' && $argc <= 1) {
             return $this->call(Runtime::PEAK, [], 'i');
         }
@@ -2107,7 +2383,7 @@ final class Lower
             return $d;
         }
         if ($name === 'abs' && $argc === 1 && $a[0]->type->kind === Type::KIND_INT) {
-            // ponytail: abs(PHP_INT_MIN) traps; PHP answers a float.
+            // abs(PHP_INT_MIN): ArithmeticError `Integer overflow` (the LLVM path's checked negate)
             $v = $this->expr($a[0]);
             $d = $this->f->newVreg();
             $this->emit(new LirOp('mov', $d, [$v]));
@@ -2115,8 +2391,8 @@ final class Lower
             $join = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'lt', $negB->id, $join->id));
             $this->start($negB);
-            $this->emit(new LirOp('neg', $d, [$v]));
-            $this->trapIf('lt', $d, 0);
+            $this->emit(new LirOp('mov', $d, [$this->checkedInt('sub', $this->kInt(0), $v)]));
+            $this->br($join);
             $this->start($join);
             return $d;
         }

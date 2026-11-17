@@ -4,9 +4,11 @@ Status: **spike** (`spike/native-backend`). Question it answers: how fast is a
 Go-style backend (MIR → machine code → `.o`, no LLVM) at compile time, and how
 far behind LLVM `-O2` is the code it produces.
 Exceptions: steps 1-7 landed (`x28` pending-exception register, prelude Throwable objects, raise sites with php's messages, pads with the ownership plan's drops, try/catch/finally, nothrow by LIR fixpoint); see `exceptions.md`.
+Exceptions step 8 landed: throwing destructors (release bracket, chaining, shutdown order), line / file, shadow-stack traces when a program queries one, `set_exception_handler`, EH_ASSERT naming the callee; see `exceptions.md`.
 References: steps 0, 0d, 1–6 landed (by-ref params with frame-slot copy-in/out, module cells as static boxes, `=&` / `&f()` / by-ref returns over concrete kinds, element by-ref args, scoped by-ref foreach; REF cells / property refs / closures refused); see `references.md`.
 Stdlib (M2): stdlib and prelude functions are compiled from their PHP bodies (a demand-pruned source unit cut from `src/Runtime` + `prelude/native`), libc `#[Ffi\Symbol]` bindings are direct calls, `var_dump` / `print_r` / `var_export` / `printf` route to their prelude / stdlib PHP; see `stdlib.md`.
 Cells: slices C1–C4 landed (NaN-boxed `c` values: numeric / string / bool / null / array / object atoms, inline two-int fast paths, php 8 comparisons and typed boundaries, TypeErrors raised from cell helpers, cell elements / keys / properties); see `cells.md`.
+ELF / Linux: M10 landed (`--os linux`: ELF64 ET_REL writer + GNU as text, linked by `cc` on Linux; per-OS table `Native\Target`); see `elf.md`.
 
 ## Scope (phase 4)
 
@@ -349,7 +351,7 @@ Binary size unchanged (~34 KB). Leak check: `concat_leak` (200k iterations of fu
   hybrid mode (arena included) rather than forcing RC. Front-end ownership bug,
   not filed yet: it does not reproduce under the default mode the xfail
   harness compiles with.
-- Exceptions: see `exceptions.md` (no generators, fibers, destructors that throw, `set_exception_handler`).
+- Exceptions: see `exceptions.md` (no generators, fibers; handlers are function names only).
 - No stdlib: `lib/manticore_stdlib.o` may never be linked; stdlib functions
   come when their PHP bodies compile natively.
 - ftoa slow path (x < 1e-5, x >= 2^63, subnormals): 40-limb bignums, ~tens of µs per call; a Ryu-printf style 128-bit table is the upgrade if a workload prints such floats in a hot loop. NaN formatting is not covered by a php-diffed test (php 8.5 warns on coercing NAN to string; the native binary, by project rule, does not).
@@ -703,6 +705,15 @@ Upgrade path: the MemoryAbi pool allocator in LIR, inline rc fast paths, an inst
 Leak checks: `leak_obj` (200k objects with string / array / object slots, a 2000-node chain
 ×50) max RSS 2.1 MB, `leak_obj_dtor` 1.8 MB, both flat; all `obj_*` cases clean under Guard
 Malloc. 44/44 native cases pass in both modes.
+
+## Dev loop: `tools/native_dev.php`
+
+`php -d error_reporting=0 tools/native_dev.php <file.php> <out>` runs the compiler's own sources under Zend
+(`lower_module` + `Program::build` + the Mach-O writer + `cc`), about 0.7 s a case, no `bin/build` needed after a
+change under `src/Compile/Native`. It deletes `<out>.native.o` (`--keep-o` keeps it). Its binary is NOT
+byte-identical to `bin/manticore compile --backend=native` (about 1% more instructions on the compared cases,
+extra register moves, so some optimizer step orders differently under Zend); the output of every `tests/native` case
+is the same. Use it to iterate, `bin/build` + `tests/native/run.sh` for evidence and timing.
 
 ### Measured: M2 (stdlib from source)
 

@@ -103,7 +103,108 @@ trait LowerArrays
     /** A fresh array temp this consumer owns: a literal, or a call (every return hands back +1). */
     private static function freshArr(Node $n): bool
     {
-        return $n->type->isArray() && ($n instanceof ArrayLit || $n instanceof Call);
+        return $n->type->isArray() && ($n instanceof ArrayLit || $n instanceof Call || $n instanceof \Compile\Mir\Add);
+    }
+
+    /** The element type of a union / compare operand as text; null for an empty literal (it fits any shape). */
+    private static function unionShape(Node $n): ?string
+    {
+        if ($n instanceof ArrayLit && \count($n->elements) === 0) {
+            return null;
+        }
+        $el = $n->type->element;
+        return $el === null ? '?' : $el->toString();
+    }
+
+    /**
+     * `$a + $b` over arrays: {@see ArrayRuntime::UNION}, a fresh +1 array. Operands and result must share one
+     * element type (the buffers are copied word for word); a mixed-shape union (the front end's cell
+     * result over typed operands) is refused. A fresh operand is released after.
+     */
+    private function arrayUnion(\Compile\Mir\Add $n): int
+    {
+        if (self::kind($n->left->type) !== 'a' || self::kind($n->right->type) !== 'a') {
+            $this->rejectNode($n);
+        }
+        $shapes = [self::unionShape($n->left), self::unionShape($n->right), $n->type->element === null ? '?' : $n->type->element->toString()];
+        foreach ($shapes as $sh) {
+            if ($sh === '?' || ($sh !== null && $sh !== $shapes[2])) {
+                $this->reject('array union of different element shapes', $n->type->toString());
+            }
+        }
+        $mark = \count($this->tmpV);
+        $a = $this->expr($n->left);
+        $fa = self::freshArr($n->left);
+        if ($fa) {
+            $this->pushTmp($a, 'a');
+        }
+        $b = $this->expr($n->right);
+        $fb = self::freshArr($n->right);
+        if ($fb) {
+            $this->pushTmp($b, 'a');
+        }
+        $d = $this->call(ArrayRuntime::UNION, [$a, $b], 'a');
+        $this->truncTmp($mark);
+        if ($fb) {
+            $this->arrRelease($b);
+        }
+        if ($fa) {
+            $this->arrRelease($a);
+        }
+        return $d;
+    }
+
+    /** `$a == $b` / `===` / `<` ... between typed arrays through {@see ArrayRuntime::CMP}; `$dst` as {@see cmp}. */
+    private function arrayCmp(\Compile\Mir\Cmp $n, string $dst, int $t1, int $t2): int
+    {
+        $res = $this->arrayCmpValue($n->op, $n->left, $n->right, false);
+        return $this->branchOn($res, $dst, $t1, $t2);
+    }
+
+    /**
+     * 0/1 for comparison `$op` of two arrays; `$spaceship`: the `<=>` value (-1 / 0 / 1) instead. Fresh
+     * operands are released after the call.
+     */
+    private function arrayCmpValue(string $op, Node $l, Node $r, bool $spaceship): int
+    {
+        $mode = $spaceship || !($op === '==' || $op === '!=' || $op === '<>' || $op === '===' || $op === '!==')
+            ? ArrayRuntime::CMP_ORDER : ($op === '===' || $op === '!==' ? ArrayRuntime::CMP_SAME : ArrayRuntime::CMP_EQ);
+        $mark = \count($this->tmpV);
+        $a = $this->expr($l);
+        $fa = self::freshArr($l);
+        if ($fa) {
+            $this->pushTmp($a, 'a');
+        }
+        $b = $this->expr($r);
+        $fb = self::freshArr($r);
+        if ($fb) {
+            $this->pushTmp($b, 'a');
+        }
+        $c = $this->call(ArrayRuntime::CMP, [$a, $b, $this->kInt($mode)], 'i');
+        $this->truncTmp($mark);
+        if ($fb) {
+            $this->arrRelease($b);
+        }
+        if ($fa) {
+            $this->arrRelease($a);
+        }
+        if ($spaceship) {
+            $two = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $two, [$c], 2, true, '', 'eq'));
+            return $this->alu('sub', $c, $two);
+        }
+        $res = $this->f->newVreg();
+        if ($mode !== ArrayRuntime::CMP_ORDER) {
+            $this->emit(new LirOp('cset', $res, [$c], 0, true, '', $op === '!=' || $op === '<>' || $op === '!==' ? 'eq' : 'ne'));
+            return $res;
+        }
+        $conds = ['<' => 'eq', '<=' => 'le', '>' => 'eq', '>=' => 'ls'];
+        $imms = ['<' => -1, '<=' => 0, '>' => 1, '>=' => 1];
+        if (!isset($conds[$op])) {
+            $this->reject('cmp ' . $op, 'array');
+        }
+        $this->emit(new LirOp('cset', $res, [$c], $imms[$op], true, '', $conds[$op]));
+        return $res;
     }
 
     private function arrRelease(int $a): void
@@ -283,6 +384,9 @@ trait LowerArrays
      */
     private function arrayGet(ArrayAccess_ $n): int
     {
+        if (self::kind($n->array->type) === 'c') {
+            return $this->cellBaseGet($n);
+        }
         if (self::freshArr($n->array)) {
             $this->reject('element read off a fresh array temp', '');
         }
@@ -398,10 +502,15 @@ trait LowerArrays
         $join = $this->f->newBlock();
         $this->emit(new LirOp('const', $d, [], 0));
         foreach ($n->targets as $t) {
-            if (!($t instanceof ArrayAccess_)) {
+            if ($t instanceof LoadLocal && self::kind($t->type) === 'c') {
+                $h = $this->cellSet($t);
+            } elseif ($t instanceof ArrayAccess_ && $t->type->kind === Type::KIND_CELL) {
+                $h = $this->cellElemSet($t);
+            } elseif ($t instanceof ArrayAccess_) {
+                $h = $this->arrayHas($t);
+            } else {
                 $this->rejectNode($t);
             }
-            $h = $this->arrayHas($t);
             $next = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'eq', $join->id, $next->id));
             $this->start($next);
@@ -416,10 +525,14 @@ trait LowerArrays
     {
         $l = $n->left;
         $fk = self::kind($n->type);
-        if ($l instanceof ArrayAccess_ && $fk === 's' && self::kind($l->type) === 's' && self::kind($n->right->type) === 's') {
+        if ($fk === 'c') {
+            return $this->cellCoalesce($n);
+        }
+        $str = $fk === 's' && self::kind($l->type) === 's' && $this->own->condOwnedTemp($n);
+        if (!$str && $l instanceof ArrayAccess_ && $fk === 's' && self::kind($l->type) === 's' && self::kind($n->right->type) === 's') {
             return $this->coalesceStr($n, $l);
         }
-        if (!($l instanceof ArrayAccess_) || ($fk !== 'i' && $fk !== 'f')) {
+        if (!($l instanceof ArrayAccess_) || ($fk !== 'i' && $fk !== 'f' && !$str)) {
             $this->rejectNode($n);
         }
         $d = $fk === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
@@ -438,6 +551,16 @@ trait LowerArrays
         $this->start($yes);
         $w = $this->f->newVreg();
         $this->emit(new LirOp('ld', $w, [$p], 0));
+        if ($str) {
+            // a string `??` hands out +1 from either arm (CondOwn): the element read is a borrow
+            $this->call(Runtime::RETAIN, [$w], '');
+            $this->emit(new LirOp('mov', $d, [$w]));
+            $this->br($join);
+            $this->start($no);
+            $this->ternArm($n->right, 's', $this->own->condFlavor($n->type), $d);
+            $this->start($join);
+            return $d;
+        }
         $v = $this->fromWord($l->type, $w);
         $this->emit(new LirOp('mov', $d, [$fk === 'f' && self::kind($l->type) !== 'f' ? $this->toF($v) : $v]));
         $this->br($join);
@@ -524,6 +647,9 @@ trait LowerArrays
     private function storeElement(StoreElement $n): int
     {
         $base = $n->array;
+        if (self::kind($base->type) === 'c') {
+            return $this->cellStoreElement($n);
+        }
         if ($base instanceof ArrayAccess_) {
             $this->pureKey($base->index);
         }
@@ -823,7 +949,7 @@ trait LowerArrays
             } elseif ($vk === 'a') {
                 $this->call(ArrayRuntime::RETAIN, [$val], '');
             } elseif ($vk === 'c') {
-                $this->call(CellRuntime::RETAIN, [$val], '');
+                $this->cellRetain($val);
             }
         }
         $this->ownOp($fe->ownDropValue);

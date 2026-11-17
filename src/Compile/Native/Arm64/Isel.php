@@ -7,6 +7,7 @@ use Compile\Native\LirFunc;
 use Compile\Native\LirOp;
 use Compile\Native\Lower;
 use Compile\Native\Runtime;
+use Compile\Native\Target;
 
 /**
  * LIR + allocation → arm64 {@see Inst} list. Frame, sp-relative after the
@@ -45,7 +46,7 @@ final class Isel
         $this->hasCall = false;
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
-                if ($op->op === 'call' && $op->hasImm) {
+                if ($op->op === 'call' && $op->hasImm && Target::variadicOnStack()) {
                     $this->outArea = \max($this->outArea, (8 * (\count($op->srcs) - $op->imm) + 15) & ~15);
                 }
                 if ($op->isCall() || self::$noLeaf) {
@@ -69,6 +70,9 @@ final class Isel
         $nb = \count($f->blocks);
         foreach ($f->blocks as $bi => $b) {
             $next = $bi + 1 < $nb ? $f->blocks[$bi + 1]->id : -1;
+            if (isset($f->inlined[$b->id])) {
+                $this->i('note', [], 0, 'inlined ' . $f->inlined[$b->id]);
+            }
             $this->i('label', [], 0, self::l($b->id));
             $ops = $b->ops;
             $nops = \count($ops);
@@ -499,6 +503,32 @@ final class Isel
             $this->call($op);
             return;
         }
+        if ($o === 'ovf') {
+            $a = $this->src($op->srcs[0], 16);
+            $b = $this->src($op->srcs[1], 17);
+            $d = $this->dstReg($op->dst);
+            if ($op->sym === 'mul') {
+                // overflow iff the high word is not the sign of the low word (x8 = hi, x17 = sign)
+                $this->i('smulh', [8, $a, $b]);
+                $this->i('mul', [$d, $a, $b]);
+                $this->i('asri', [17, $d], 63);
+                $this->i('cmp', [8, 17]);
+                $c = self::COND['ne'];
+            } else {
+                $this->i($op->sym === 'add' ? 'adds' : 'subs', [$d, $a, $b]);
+                $c = self::COND['vs'];
+            }
+            $this->writeBack($op->dst, $d);
+            if ($op->t1 === $next) {
+                $this->i('bcond', [], $c ^ 1, self::l($op->t2));
+                return;
+            }
+            $this->i('bcond', [], $c, self::l($op->t1));
+            if ($op->t2 !== $next) {
+                $this->i('b', [], 0, self::l($op->t2));
+            }
+            return;
+        }
         if ($o === 'chkexc') {
             if ($op->t1 === $next) {
                 $this->i('cbz', [self::XEXC], 0, self::l($op->t2));
@@ -593,7 +623,7 @@ final class Isel
                 $this->i('mov', [17, $r]);
             }
         }
-        $fixed = $op->hasImm ? $op->imm : \count($srcs);
+        $fixed = $op->hasImm && Target::variadicOnStack() ? $op->imm : \count($srcs);
         foreach ($srcs as $k => $v) {
             if ($k >= $fixed) {
                 $f = $this->isF($v);

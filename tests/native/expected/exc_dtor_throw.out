@@ -1,0 +1,43 @@
+-- two
+two body
+dtor a
+quiet q
+dtor b
+caught RuntimeException: from b
+  prev RuntimeException: from a
+-- reassign
+dtor r1
+dtor r2
+caught RuntimeException: from r2
+  prev RuntimeException: from r1
+-- member
+member body
+holder h
+dtor m
+caught RuntimeException: from m
+-- nested
+nested body
+outer o
+outer end
+dtor inner-of-o
+caught RuntimeException: from inner-of-o
+-- ret
+dtor ret
+quiet ret-q
+caught RuntimeException: from ret
+-- localCatch
+dtor lc
+local caught RuntimeException: from lc
+after local
+-- temp
+dtor temp
+caught RuntimeException: from temp
+-- loop
+dtor loop0
+l0 from loop0
+dtor loop1
+l1 from loop1
+dtor loop2
+l2 from loop2
+end
+dtor g2

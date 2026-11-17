@@ -81,9 +81,9 @@ function main(string $callee, bool $checked = true): LirFunc
 }
 
 /** @return array{string, string, int} stdout, stderr, exit code */
-function run(array $lirs, bool $asm, bool $assert = false): array
+function run(array $lirs, bool $asm, bool $assert = false, array $data = []): array
 {
-    $p = Program::link($lirs, new Runtime(), [], $assert);
+    $p = Program::link($lirs, new Runtime(), $data, $assert);
     $dir = \sys_get_temp_dir() . '/nbe_eh_' . \getmypid();
     @\mkdir($dir);
     $obj = $dir . ($asm ? '/t.s' : '/t.o');
@@ -151,11 +151,13 @@ foreach ([false, true] as $asm) {
         expect("$m$a no exception", $o === '78' && $e === '' && $rc === 0, \json_encode([$o, $e, $rc]));
     }
     $lirs = \array_merge($fns(), [main('php_thrower', false)]);
+    $ad = [];
     foreach ($lirs as $f) {
-        EhVerify::assertNothrow($f, ['php_thrower' => false]);
+        EhVerify::assertNothrow($f, ['php_thrower' => false], $ad);
     }
-    [$o, $e, $rc] = run($lirs, $asm);
-    expect("$m assert trap", $o === '' && ($rc >= 128 || $rc === 5), \json_encode([$o, $e, $rc]));
+    [$o, $e, $rc] = run($lirs, $asm, false, $ad);
+    expect("$m assert trap", $o === '' && ($rc >= 128 || $rc === 5)
+        && $e === "EH ASSERT: exception set after nothrow call to php_thrower\n", \json_encode([$o, $e, $rc]));
 }
 
 echo $bad === 0 ? "eh ok\n" : "eh FAIL: $bad\n";

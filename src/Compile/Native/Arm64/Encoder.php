@@ -18,14 +18,14 @@ final class Encoder
         foreach ($insts as $in) {
             if ($in->op === 'label') {
                 $labels[$in->sym] = $off;
-            } else {
+            } elseif ($in->op !== 'note') {
                 $off += 4;
             }
         }
         $out = '';
         $off = 0;
         foreach ($insts as $in) {
-            if ($in->op === 'label') {
+            if ($in->op === 'label' || $in->op === 'note') {
                 continue;
             }
             $out .= \pack('V', $this->word($in, $off, $labels));
@@ -54,6 +54,10 @@ final class Encoder
                 return $this->alu(0x8B000000, $r);
             case 'sub':
                 return $this->alu(0xCB000000, $r);
+            case 'adds':
+                return $this->alu(0xAB000000, $r);
+            case 'subs':
+                return $this->alu(0xEB000000, $r);
             case 'and':
                 return $this->alu(0x8A000000, $r);
             case 'orr':

@@ -16,11 +16,23 @@ final class ObjectRuntime
     public const NEW = '__nrt_obj_new';
     public const RETAIN = '__nrt_obj_retain';
     public const RELEASE = '__nrt_obj_release';
+    /** The release slow path (count reached 0): destructor, members, free. The fast path above is small enough to inline. */
+    public const RELEASE_SLOW = '__nrt_obj_release_slow';
     public const CID_IN = '__nrt_cid_in';
     public const FIND = '__nrt_find';
     public const DTOR_REG = '__nrt_dtor_reg';
     public const DTOR_UNREG = '__nrt_dtor_unreg';
     public const DTOR_SWEEP = '__nrt_dtor_sweep';
+    /** `exc_merge(new, old) → new`: `old` (or 0) becomes `new`'s deepest `previous`; the caller's +1 on `old` is consumed. */
+    public const MERGE = '__nrt_exc_merge';
+    /** Placeholder target list of a drop-fn `calli`, replaced by {@see Runtime::setDropTargets} once the classes are known. */
+    public const DROPS = '@drops';
+    /** Trace shadow stack ({@see LowerExceptions::useTrace}): {name, line} entries, the next callee's index. */
+    public const BT = 'nrt_bt';
+    public const BT_DEPTH = 'nrt_bt_depth';
+    public const BT_CAP = 4096;
+    /** `bt_capture(obj, depth, off names, off lines)`: the frames above the caller into a Throwable's trace vecs. */
+    public const BT_CAPTURE = '__nrt_bt_capture';
     /** Live destructible objects in creation order (freed ones zeroed), count, capacity, sweep flag. */
     public const DTORS = 'nrt_dtors';
     public const DTOR_N = 'nrt_dtor_n';
@@ -35,9 +47,9 @@ final class ObjectRuntime
 
     public static function owns(string $name): bool
     {
-        return $name === self::NEW || $name === self::RETAIN || $name === self::RELEASE
+        return $name === self::NEW || $name === self::RETAIN || $name === self::RELEASE || $name === self::RELEASE_SLOW
             || $name === self::CID_IN || $name === self::FIND
-            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP;
+            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE;
     }
 
     public function gen(LirBuilder $b, string $name): void
@@ -51,12 +63,18 @@ final class ObjectRuntime
             $b->ret();
         } elseif ($name === self::RELEASE) {
             $this->release($b);
+        } elseif ($name === self::RELEASE_SLOW) {
+            $this->releaseSlow($b);
         } elseif ($name === self::DTOR_REG) {
             $this->dtorReg($b);
         } elseif ($name === self::DTOR_UNREG) {
             $this->dtorUnreg($b);
         } elseif ($name === self::DTOR_SWEEP) {
             $this->dtorSweep($b);
+        } elseif ($name === self::MERGE) {
+            $this->merge($b);
+        } elseif ($name === self::BT_CAPTURE) {
+            $this->btCapture($b);
         } else {
             $this->search($b, $name === self::FIND);
         }
@@ -131,12 +149,37 @@ final class ObjectRuntime
         $b->at($live);
         $b->ret();
         $b->at($dead);
+        $b->call(self::RELEASE_SLOW, [$p], false);
+        $b->ret();
+    }
+
+    /** The count reached 0: the descriptor's drop fn, then free unless it resurrected the object. */
+    private function releaseSlow(LirBuilder $b): void
+    {
+        $p = $b->param();
         $fn = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET);
         $drop = $b->block();
         $free = $b->block();
         $b->cbr('eq', $fn, 0, true, $free, $drop);
         $b->at($drop);
-        $b->emit(new LirOp('calli', -1, [$fn, $p]));
+        if ($this->rt->dtorsThrow) {
+            // The drop (a destructor) runs with x28 clear; what was pending before is put back, or becomes
+            // the deepest `previous` of what the destructor threw (php's zend_objects_destroy_object).
+            $save = $b->takeexc();
+            $b->emit(new LirOp('calli', -1, [$fn, $p], 0, false, $this->rt->dropTargets !== '' ? $this->rt->dropTargets : self::DROPS));
+            $threw = $b->block();
+            $ok = $b->block();
+            $join = $b->block();
+            $b->chkexc($threw, $ok);
+            $b->at($threw);
+            $b->setexc($b->call(self::MERGE, [$b->takeexc(), $save]));
+            $b->br($join);
+            $b->at($ok);
+            $b->emit(new LirOp('setexc', -1, [$save], 0, false, '', 'r'));
+            $b->at($join);
+        } else {
+            $b->emit(new LirOp('calli', -1, [$fn, $p]));
+        }
         $back = $b->block();
         $b->cbr('gt', $this->rcOf($b, $b->ld($p, MemoryAbi::OBJECT_RC_WORD_OFFSET)), 0, true, $back, $free);
         $b->at($back);
@@ -308,12 +351,89 @@ final class ObjectRuntime
         $b->cbr('eq', $p, 0, true, $next, $call);
         $b->at($call);
         $fn = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET);
-        $b->emit(new LirOp('calli', -1, [$fn, $p]));
+        if ($this->rt->dtorsThrow) {
+            // A destructor that throws at shutdown ends the sweep (php bails out: the rest never run).
+            $b->emit(new LirOp('calli', -1, [$fn, $p], 0, false, $this->rt->dropTargets !== '' ? $this->rt->dropTargets : self::DROPS));
+            $stop = $b->block();
+            $b->chkexc($stop, $next);
+            $b->at($stop);
+            $b->ret();
+        } else {
+            $b->emit(new LirOp('calli', -1, [$fn, $p]));
+        }
         $b->at($next);
         $b->addi($i, 1, $i);
         $b->br($test);
         $b->at($done);
         $b->ret();
+    }
+
+    /**
+     * {@see BT_CAPTURE}: entries depth-1 … 0 (innermost first, at most BT_CAP) become a vec of frame names
+     * (immortal literals) and a vec of call lines, replacing the object's `traceNames` / `traceLines`.
+     */
+    private function btCapture(LirBuilder $b): void
+    {
+        $o = $b->param();
+        $d = $b->param();
+        $offN = $b->param();
+        $offL = $b->param();
+        $n = $b->f->newVreg();
+        $b->mov($n, $d);
+        $cap = $b->block();
+        $go = $b->block();
+        $b->cbr('gt', $n, $b->k(self::BT_CAP), false, $cap, $go);
+        $b->at($cap);
+        $b->mov($n, $b->k(self::BT_CAP));
+        $b->at($go);
+        $names = $b->call(ArrayRuntime::ALLOC, [$n, $b->k(0)]);
+        $lines = $b->call(ArrayRuntime::ALLOC, [$n, $b->k(0)]);
+        $base = $b->adr(self::BT);
+        $i = $b->k(0);
+        $test = $b->block();
+        $body = $b->block();
+        $done = $b->block();
+        $b->at($test);
+        $b->cbr('lt', $i, $n, false, $body, $done);
+        $b->at($body);
+        $j = $b->f->newVreg();
+        $b->emit(new LirOp('andi', $j, [$b->addi($b->op('sub', $d, $i), -1)], self::BT_CAP - 1));
+        $jo = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $jo, [$j], 4));
+        $ent = $b->op('add', $base, $jo);
+        $io = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $io, [$i], 3));
+        $b->st($b->ld($ent, 0), $b->op('add', $names, $io), MemoryAbi::ARRAY_HEADER_SIZE);
+        $b->st($b->ld($ent, 8), $b->op('add', $lines, $io), MemoryAbi::ARRAY_HEADER_SIZE);
+        $b->addi($i, 1, $i);
+        $b->br($test);
+        $b->at($done);
+        foreach ([[$names, $offN, MemoryAbi::ARRAY_ELEM_HINT_STR], [$lines, $offL, MemoryAbi::ARRAY_ELEM_HINT_INT]] as [$a, $off, $hint]) {
+            $b->st($n, $a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+            $b->st($n, $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
+            $fl = $b->op('and', $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(~MemoryAbi::ARRAY_ELEM_HINT_MASK));
+            $b->st($b->op('orr', $fl, $b->k($hint)), $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+            $at = $b->op('add', $o, $off);
+            $b->call(ArrayRuntime::RELEASE, [$b->ld($at, 0)], false);
+            $b->st($a, $at, 0);
+        }
+        $b->ret();
+    }
+
+    /** {@see MERGE}: the prelude `__mc_finally_chain` links `old` under `new` (it keeps its own count). */
+    private function merge(LirBuilder $b): void
+    {
+        $new = $b->param();
+        $old = $b->param();
+        $none = $b->block();
+        $chain = $b->block();
+        $b->cbr('eq', $old, 0, true, $none, $chain);
+        $b->at($none);
+        $b->ret($new);
+        $b->at($chain);
+        $b->call(Lower::symbol('__mc_finally_chain'), [$new, $old], false);
+        $b->call(self::RELEASE, [$old], false);
+        $b->ret($new);
     }
 
     /**
