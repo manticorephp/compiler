@@ -35,6 +35,7 @@ final class Program
             CellVerify::check($lf);
             $lirs[] = $lf;
         }
+        $lower->staticInits($lirs);
         $rt->functions(Lower::runtimeRoots($lirs));
         foreach ($lower->raiseFunctions() as $rf) {
             $lirs[] = $rf;
@@ -44,6 +45,12 @@ final class Program
         }
         if ($rt->needsCname) {
             $lirs[] = $lower->cnameFunction();
+        }
+        if ($rt->needsOcmp) {
+            $lirs[] = $lower->ocmpFunction();
+        }
+        if ($rt->needsTostr) {
+            $lirs[] = $lower->tostrFunction();
         }
         Inline::$trace = \getenv('NBE_INLINE_TRACE') === '1';
         $knobs = \getenv('NBE_INLINE');

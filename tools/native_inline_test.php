@@ -124,7 +124,7 @@ function genFunc(string $name, int $np, bool $byref, array $callees, array $sig,
     }
     while (\count($locals) < 3) {
         $v = $f->newVreg();
-        $entry->ops[] = new LirOp('const', $v, [], \mt_rand(-5, 9));
+        $entry->ops[] = new LirOp('const', $v, [], \mt_rand(0, 5) === 0 ? \PHP_INT_MAX - \mt_rand(0, 6) : \mt_rand(-5, 9));
         $locals[] = $v;
     }
     $pick = static fn(array $pool): int => $pool[\mt_rand(0, \count($pool) - 1)];
@@ -225,7 +225,7 @@ function genFunc(string $name, int $np, bool $byref, array $callees, array $sig,
         }
         if ($r === 4) {
             $e = $f->newVreg();
-            $b->ops[] = new LirOp('addi', $e, [$pick($pool)], 100, true);
+            $b->ops[] = new LirOp('orri', $e, [$pick($pool)], 1, true); // a Throwable pointer is never 0
             $b->ops[] = new LirOp('setexc', -1, [$e]);
             if (\mt_rand(0, 1) === 0) {
                 $b->ops[] = new LirOp('ret');
@@ -239,6 +239,11 @@ function genFunc(string $name, int $np, bool $byref, array $callees, array $sig,
             $b->ops[] = new LirOp('ret', -1, [$pick($pool)]);
         } elseif ($r === 6) {
             $b->ops[] = new LirOp('br', -1, [], 0, false, '', '', $fwd($pos[$b->id]));
+        } elseif ($r === 8 && \mt_rand(0, 1) === 0) {
+            // checked arithmetic: dst on both edges, t1 on signed overflow
+            $dst = \mt_rand(0, 1) === 0 ? $pick($locals) : $f->newVreg();
+            $b->ops[] = new LirOp('ovf', $dst, [$pick($pool), $pick($pool)], 0, false, \mt_rand(0, 1) === 0 ? 'add' : 'sub', '',
+                $fwd($pos[$b->id]), $fwd($pos[$b->id]));
         } elseif ($r === 7) {
             $back($b, $blocks[\mt_rand(1, \count($blocks) - 1)]->id);
         } else {
@@ -346,6 +351,16 @@ final class Interp
                     case 'chkexc': $bi = $this->x !== 0 ? $op->t1 : $op->t2; continue 3;
                     case 'ret': return \count($s) > 0 ? $v(0) : 0;
                     case 'br': $bi = $op->t1; continue 3;
+                    case 'ovf':
+                        $x0 = $v(0);
+                        $y0 = $op->sym === 'add' ? $v(1) : wadd(~$v(1), 1);
+                        $res = wadd($x0, $y0);
+                        $over = $op->sym === 'add'
+                            ? (($x0 < 0) === ($v(1) < 0) && ($res < 0) !== ($x0 < 0))
+                            : (($x0 < 0) !== ($v(1) < 0) && ($res < 0) !== ($x0 < 0));
+                        $r[$op->dst] = $res;
+                        $bi = $over ? $op->t1 : $op->t2;
+                        continue 3;
                     case 'cbr':
                         $c = match ($op->cond) { 'lt' => $v(0) < ($op->hasImm ? $op->imm : $v(1)), 'ge' => $v(0) >= ($op->hasImm ? $op->imm : $v(1)),
                             'eq' => $v(0) === ($op->hasImm ? $op->imm : $v(1)), 'ne' => $v(0) !== ($op->hasImm ? $op->imm : $v(1)),
@@ -387,7 +402,7 @@ function linkProgram(array $fns): int
     $inl = new Inline($fns, $leaves);
     $changed = 0;
     foreach ($inl->order() as $f) {
-        if (\getenv('INL_OFF') !== '1' && $inl->into($f)) {
+        if (\getenv('INL_OFF') !== '1' && (\getenv('INL_CALLER') === false || \getenv('INL_CALLER') === $f->symbol) && $inl->into($f)) {
             $changed++;
             EhVerify::check([$f], $leaves);
         }

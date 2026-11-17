@@ -500,7 +500,7 @@ final class Lower
     private function freshStr(Node $n): bool
     {
         $k = $n->type->kind;
-        if ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_CELL) {
+        if ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_CELL || $k === Type::KIND_OBJ) {
             return true;
         }
         return $k === Type::KIND_STRING && $this->own->tempStrOwned($n);
@@ -615,13 +615,21 @@ final class Lower
             return;
         }
         if ($n instanceof IncDec) {
+            if ($this->cellIncDecNode($n)) {
+                $this->cellIncDec($n);
+                return;
+            }
             $this->int($n);
             if ($this->isRef($n->name)) {
                 $this->refIncDec($n, false);
                 return;
             }
             $l = $this->local($n->name);
-            $this->emit(new LirOp($n->op === '+' ? 'addi' : 'subi', $l, [$l], 1, true));
+            if (isset($this->safeSteps[\spl_object_id($n)])) {
+                $this->emit(new LirOp($n->op === '+' ? 'addi' : 'subi', $l, [$l], 1, true));
+                return;
+            }
+            $this->emit(new LirOp('mov', $l, [$this->checkedInt($n->op === '+' ? 'add' : 'sub', $l, $this->kInt(1))]));
             return;
         }
         if ($n instanceof \Compile\Mir\RefAlias_) {
@@ -869,6 +877,7 @@ final class Lower
         if (!$bodyFirst) {
             $this->br($testB);
         }
+        $this->markSafeStep($cond, $step, $body);
         $this->start($bodyB);
         if ($reset && $bodyFirst) {
             $this->call(Runtime::ARENA_RESTORE, [$cur, $used], '');
@@ -899,6 +908,51 @@ final class Lower
         }
     }
 
+    /** @var array<int, true> `++` / `--` step nodes of a counting loop whose test bounds the counter: no overflow check */
+    private array $safeSteps = [];
+
+    /**
+     * `for (...; $i < N; $i++)` (or `<=` a constant below PHP_INT_MAX, `$i > N; $i--`): when the body never stores
+     * `$i`, the step cannot overflow (the test just held), so it stays a plain add.
+     */
+    private function markSafeStep(?Node $cond, ?Node $step, Node $body): void
+    {
+        if ($step instanceof Block && \count($step->stmts) === 1) {
+            $step = $step->stmts[0];
+        }
+        if (!($step instanceof IncDec) || $step->type->kind !== Type::KIND_INT || !($cond instanceof Cmp)
+            || !($cond->left instanceof LoadLocal) || $cond->left->name !== $step->name || $this->isRef($step->name)) {
+            return;
+        }
+        $up = $step->op === '+';
+        $ok = $up ? ($cond->op === '<' || ($cond->op === '<=' && $cond->right instanceof IntConst && $cond->right->value < \PHP_INT_MAX))
+            : ($cond->op === '>' || ($cond->op === '>=' && $cond->right instanceof IntConst && $cond->right->value > \PHP_INT_MIN));
+        if ($ok && !self::stores($body, $step->name)) {
+            $this->safeSteps[\spl_object_id($step)] = true;
+        }
+    }
+
+    /** Does `$n` assign, step, unset or bind local `$name`? */
+    private static function stores(Node $n, string $name): bool
+    {
+        if (($n instanceof StoreLocal || $n instanceof IncDec) && $n->name === $name) {
+            return true;
+        }
+        if ($n instanceof Foreach_ && ($n->valueVar === $name || $n->keyVar === $name)) {
+            return true;
+        }
+        if ($n instanceof \Compile\Mir\Unset_ || $n instanceof \Compile\Mir\RefAlias_ || $n instanceof \Compile\Mir\RefBind_
+            || $n instanceof \Compile\Mir\RefAddr_ || $n instanceof \Compile\Mir\TryCatch_) {
+            return true;
+        }
+        foreach ($n->children() as $c) {
+            if (self::stores($c, $name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private function echo(Node $e): void
     {
         if ($e instanceof StringConst) {
@@ -926,7 +980,7 @@ final class Lower
             $this->call(Runtime::OUT_FLOAT, [$this->expr($e)], '');
             return;
         }
-        if ($k === 'c') {
+        if ($k === 'c' || ($k === 'o' && $e->type->kind !== Type::KIND_UNION)) {
             $this->cellEcho($e);
             return;
         }
@@ -1012,8 +1066,15 @@ final class Lower
         if ($lk === 'c' || $rk === 'c' || ($n->left->type->kind === Type::KIND_NULL && $n->right->type->kind === Type::KIND_NULL)) {
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
+        if (($lk === 'o' && $rk === 's') || ($lk === 's' && $rk === 'o') || ($lk === 's' && $rk === 's')) {
+            // an object against a string: php's `__toString` cast, in the cell helpers
+            return $this->cellCmp($n, $dst, $t1, $t2);
+        }
         if ($lk === 'o' || $rk === 'o') {
             return $this->objCmp($n, $dst, $t1, $t2);
+        }
+        if ($lk === 'a' && $rk === 'a') {
+            return $this->arrayCmp($n, $dst, $t1, $t2);
         }
         if ($lk === 's' || $rk === 's' || $lk === '' || $rk === '' || !isset(self::CONDS[$n->op])) {
             $this->reject('cmp ' . $n->op, $n->left->type->toString() . ', ' . $n->right->type->toString());
@@ -1094,8 +1155,64 @@ final class Lower
         if ($k !== 'i') {
             $this->rejectNode($n);
         }
+        if (($n instanceof Add || $n instanceof Sub || $n instanceof Mul) && $n->type->kind === Type::KIND_INT) {
+            return $this->floatSink($n);
+        }
         $d = $this->f->newFvreg();
         $this->emit(new LirOp('i2f', $d, [$this->expr($n)]));
+        return $d;
+    }
+
+    /**
+     * An int `+ - *` consumed as a float (`EmitLlvmExpr::emitNodeFloatSink`): php promotes an overflow to float
+     * instead of throwing, so the cold arm recomputes in double and the plain arm is the exact int as a double.
+     */
+    private function floatSink(Node $n): int
+    {
+        $this->scalar($n->left);
+        $this->scalar($n->right);
+        $a = $this->expr($n->left);
+        $b = $this->expr($n->right);
+        $op = $n instanceof Add ? 'add' : ($n instanceof Sub ? 'sub' : 'mul');
+        $d = $this->f->newFvreg();
+        $v = $this->f->newVreg();
+        $bad = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('ovf', $v, [$a, $b], 0, false, $op, '', $bad->id, $ok->id));
+        $this->start($ok);
+        $this->emit(new LirOp('i2f', $d, [$v]));
+        $saved = $this->enterCold($bad);
+        $fa = $this->f->newFvreg();
+        $fb = $this->f->newFvreg();
+        $this->emit(new LirOp('i2f', $fa, [$a]));
+        $this->emit(new LirOp('i2f', $fb, [$b]));
+        $this->emit(new LirOp('f' . $op, $d, [$fa, $fb]));
+        $this->br($join);
+        $this->cur = $saved;
+        $this->start($join);
+        return $d;
+    }
+
+    /**
+     * `a op b` over ints with php's overflow answered as the LLVM path does: ArithmeticError `Integer overflow`
+     * (`emitCheckedInt`). `adds` / `subs` + b.vs, mul by `smulh`; the raise block is cold.
+     */
+    private function checkedInt(string $op, int $a, int $b): int
+    {
+        $d = $this->f->newVreg();
+        $bad = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('ovf', $d, [$a, $b], 0, false, $op, '', $bad->id, $ok->id));
+        $saved = $this->enterCold($bad);
+        if (\str_ends_with($this->fn, '____destruct')) {
+            // ponytail: a destructor's release is judged nothrow (exceptions.md step 8, the dtor bracket), so it traps
+            $this->emit(new LirOp('trap'));
+        } else {
+            $this->raise('ArithmeticError', $this->lit('Integer overflow'), false);
+        }
+        $this->cur = $saved;
+        $this->start($ok);
         return $d;
     }
 
@@ -1159,6 +1276,9 @@ final class Lower
         }
         if ($n instanceof Concat) {
             return $this->concat($n);
+        }
+        if ($n instanceof Add && $n->type->isArray()) {
+            return $this->arrayUnion($n);
         }
         if ($n instanceof \Compile\Mir\CaughtValue_) {
             if ($this->caught < 0) {
@@ -1229,20 +1349,18 @@ final class Lower
             }
             if ($right instanceof IntConst && $right->value > -4096 && $right->value < 4096) {
                 $a = $this->expr($left);
-                $k = $right->value;
-                $plus = $isAdd === ($k >= 0);
-                $d = $this->f->newVreg();
-                $this->emit(new LirOp($plus ? 'addi' : 'subi', $d, [$a], $k >= 0 ? $k : -$k, true));
-                return $d;
+                return $this->checkedInt($isAdd ? 'add' : 'sub', $a, $this->kInt($right->value));
             }
-            return $this->binary($isAdd ? 'add' : 'sub', $left, $right);
+            $a = $this->expr($left);
+            return $this->checkedInt($isAdd ? 'add' : 'sub', $a, $this->expr($right));
         }
         if ($n instanceof Mul || $n instanceof Div || $n instanceof Mod) {
             $this->int($n);
             $this->scalar($n->left);
             $this->scalar($n->right);
             if ($n instanceof Mul) {
-                return $this->binary('mul', $n->left, $n->right);
+                $a = $this->expr($n->left);
+                return $this->checkedInt('mul', $a, $this->expr($n->right));
             }
             if ($n instanceof Div) {
                 return $this->intDiv($n->left, $n->right);
@@ -1284,8 +1402,11 @@ final class Lower
             $this->int($n);
             $this->int($n->operand);
             $a = $this->expr($n->operand);
+            if ($n instanceof Neg) {
+                return $this->checkedInt('sub', $this->kInt(0), $a);
+            }
             $d = $this->f->newVreg();
-            $this->emit(new LirOp($n instanceof Neg ? 'neg' : 'bnot', $d, [$a]));
+            $this->emit(new LirOp('bnot', $d, [$a]));
             return $d;
         }
         if ($n instanceof Not_) {
@@ -1329,19 +1450,22 @@ final class Lower
             return $d;
         }
         if ($n instanceof IncDec) {
+            if ($this->cellIncDecNode($n)) {
+                return $this->cellIncDec($n);
+            }
             $this->int($n);
             if ($this->isRef($n->name)) {
                 return $this->refIncDec($n, true);
             }
             $l = $this->local($n->name);
-            $op = $n->op === '+' ? 'addi' : 'subi';
+            $op = $n->op === '+' ? 'add' : 'sub';
             if ($n->prefix) {
-                $this->emit(new LirOp($op, $l, [$l], 1, true));
+                $this->emit(new LirOp('mov', $l, [$this->checkedInt($op, $l, $this->kInt(1))]));
                 return $l;
             }
             $d = $this->f->newVreg();
             $this->emit(new LirOp('mov', $d, [$l]));
-            $this->emit(new LirOp($op, $l, [$l], 1, true));
+            $this->emit(new LirOp('mov', $l, [$this->checkedInt($op, $d, $this->kInt(1))]));
             return $d;
         }
         if ($n instanceof Call) {
@@ -1757,7 +1881,7 @@ final class Lower
         if ($k === 'f') {
             return $this->call($arena ? Runtime::FTOA_A : Runtime::FTOA, [$this->expr($n)], 's');
         }
-        if ($k === 'c') {
+        if ($k === 'c' || ($k === 'o' && $n->type->kind !== Type::KIND_UNION)) {
             return $this->cellStrOf($n);
         }
         if ($k === 'a') {
@@ -1853,7 +1977,7 @@ final class Lower
             return $d;
         }
         if ($name === 'abs' && $argc === 1 && $a[0]->type->kind === Type::KIND_INT) {
-            // ponytail: abs(PHP_INT_MIN) traps; PHP answers a float.
+            // abs(PHP_INT_MIN): ArithmeticError `Integer overflow` (the LLVM path's checked negate)
             $v = $this->expr($a[0]);
             $d = $this->f->newVreg();
             $this->emit(new LirOp('mov', $d, [$v]));
@@ -1861,8 +1985,8 @@ final class Lower
             $join = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'lt', $negB->id, $join->id));
             $this->start($negB);
-            $this->emit(new LirOp('neg', $d, [$v]));
-            $this->trapIf('lt', $d, 0);
+            $this->emit(new LirOp('mov', $d, [$this->checkedInt('sub', $this->kInt(0), $v)]));
+            $this->br($join);
             $this->start($join);
             return $d;
         }

@@ -702,3 +702,12 @@ Upgrade path: the MemoryAbi pool allocator in LIR, inline rc fast paths, an inst
 Leak checks: `leak_obj` (200k objects with string / array / object slots, a 2000-node chain
 ×50) max RSS 2.1 MB, `leak_obj_dtor` 1.8 MB, both flat; all `obj_*` cases clean under Guard
 Malloc. 44/44 native cases pass in both modes.
+
+## Dev loop: `tools/native_dev.php`
+
+`php -d error_reporting=0 tools/native_dev.php <file.php> <out>` runs the compiler's own sources under Zend
+(`lower_module` + `Program::build` + the Mach-O writer + `cc`), about 0.7 s a case, no `bin/build` needed after a
+change under `src/Compile/Native`. It deletes `<out>.native.o` (`--keep-o` keeps it). Its binary is NOT
+byte-identical to `bin/manticore compile --backend=native` (about 1% more instructions on the compared cases,
+extra register moves, so some optimizer step orders differently under Zend); the output of every `tests/native` case
+is the same. Use it to iterate, `bin/build` + `tests/native/run.sh` for evidence and timing.

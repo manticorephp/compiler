@@ -62,6 +62,16 @@ final class ArrayRuntime
     public const KEY_MSG_S = '__nrt_key_msg_s';
     public const KEY_MSG_C = '__nrt_key_msg_c';
 
+    /** `(l, r)` → a fresh array: php's `l + r` over arrays of one element hint (keys of `l` win). */
+    /** `(a)` → a fresh cell-hinted array with `a`'s keys and every element boxed; consumes the caller's reference to `a`. */
+    public const CELLIFY = '__nrt_a_cellify';
+    public const UNION = '__nrt_a_union';
+    /** `(l, r, mode)`: mode 0 `==` (0/1), 1 `===` (0/1), 2 `<=>` (-1 / 0 / 1, 2 uncomparable) between two arrays. */
+    public const CMP = '__nrt_a_cmp';
+    public const CMP_EQ = 0;
+    public const CMP_SAME = 1;
+    public const CMP_ORDER = 2;
+
     private const REALLOC = '__nrt_a_realloc';
     private const DTOR = '__nrt_a_dtor';
     private const PROMOTE = '__nrt_a_promote';
@@ -184,6 +194,12 @@ final class ArrayRuntime
             $this->implode($b);
         } elseif ($name === self::KEY_MSG || $name === self::KEY_MSG_S || $name === self::KEY_MSG_C) {
             $this->keyMsg($b, $name);
+        } elseif ($name === self::UNION) {
+            $this->union($b);
+        } elseif ($name === self::CELLIFY) {
+            $this->cellify($b);
+        } elseif ($name === self::CMP) {
+            $this->cmp($b);
         } else {
             throw new \LogicException('native runtime: no array helper ' . $name);
         }
@@ -1542,6 +1558,285 @@ final class ArrayRuntime
             $ia[] = $v;
         }
         $b->ret($b->call($intFn, $ia));
+    }
+
+    // ── union, comparison ─────────────────────────────────────────────
+
+    /**
+     * A copy of `a` (elements retained by the hint) whose every slot becomes a cell that owns that retain, hint CELL;
+     * then `a` is released, so the caller's reference moves to the copy's elements.
+     */
+    private function cellify(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $c = $b->call(self::COPY, [$a]);
+        $flags = $b->ld($c, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $len = $b->call(self::LIVE_LEN, [$c]);
+        $h = self::hashed($b, $c);
+        $i = $b->k(0);
+        $loop = $b->block();
+        $body = $b->block();
+        $fin = $b->block();
+        $b->at($loop);
+        $b->cbr('ge', $i, $len, false, $fin, $body);
+        $b->at($body);
+        $addr = $b->f->newVreg();
+        $hs = $b->block();
+        $pk = $b->block();
+        $go = $b->block();
+        $b->cbr('ne', $h, 0, true, $hs, $pk);
+        $b->at($pk);
+        $b->mov($addr, $b->op('add', self::slot($b, $c, $i), $b->k(self::H)));
+        $b->br($go);
+        $b->at($hs);
+        $b->mov($addr, $b->op('add', self::entry($b, $c, $i), $b->k(self::H + self::V_OFF)));
+        $b->at($go);
+        $b->st(CellRuntime::boxElem($b, $b->ld($addr, 0), $flags), $addr, 0);
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+        $b->at($fin);
+        $keep = self::andk($b, $flags, ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $b->st($b->op('orr', $keep, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)), $c, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->call(self::RELEASE, [$a], false);
+        $b->ret($c);
+    }
+
+    /** The element word at position `$i` of a compacted array with flags `$hashed`. */
+    private static function elemAt(LirBuilder $b, int $a, int $i, int $hashed): int
+    {
+        $w = $b->f->newVreg();
+        $hs = $b->block();
+        $pk = $b->block();
+        $done = $b->block();
+        $b->cbr('ne', $hashed, 0, true, $hs, $pk);
+        $b->at($pk);
+        $b->mov($w, $b->ld(self::slot($b, $a, $i), self::H));
+        $b->br($done);
+        $b->at($hs);
+        $b->mov($w, $b->ld(self::entry($b, $a, $i), self::H + self::V_OFF));
+        $b->at($done);
+        return $w;
+    }
+
+    /** `KEY_CELL_AT` boxes a key past 48 bits into a counted BIGINT; give that box back (a string key is borrowed). */
+    private function dropKey(LirBuilder $b, int $k): void
+    {
+        $big = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $b->op('and', $k, $b->k(~MemoryAbi::CELL_PAYLOAD_MASK)), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BIGINT)), false, $big, $done);
+        $b->at($big);
+        $b->call(CellRuntime::DROP, [$k], false);
+        $b->at($done);
+    }
+
+    /**
+     * `l + r` for two arrays of ONE element hint (Lower refuses other shapes): a copy of `l`, then every key of
+     * `r` that `l` lacks, in `r`'s order, its element retained by the hint. An empty `l` takes `r`'s hint.
+     */
+    private function union(LirBuilder $b): void
+    {
+        $l = $b->param();
+        $r = $b->param();
+        $res = $b->f->newVreg();
+        $b->mov($res, $b->call(self::COPY, [$l]));
+        $rn = $b->block();
+        $go = $b->block();
+        $b->cbr('eq', $r, 0, true, $rn, $go);
+        $b->at($rn);
+        $b->ret($res);
+        $b->at($go);
+        $len = $b->call(self::LIVE_LEN, [$r]);
+        $rflags = $b->ld($r, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $rh = self::hashed($b, $r);
+        $i = $b->k(0);
+        $loop = $b->block();
+        $body = $b->block();
+        $fin = $b->block();
+        $b->at($loop);
+        $b->cbr('ge', $i, $len, false, $fin, $body);
+        $b->at($body);
+        $k = $b->call(self::KEY_CELL_AT, [$r, $i]);
+        $has = $b->call(self::HAS_C, [$res, $k]);
+        $add = $b->block();
+        $next = $b->block();
+        $b->cbr('ne', $has, 0, true, $next, $add);
+        $b->at($add);
+        $w = self::elemAt($b, $r, $i, $rh);
+        $b->call(self::ELEM_RETAIN, [$w, $rflags], false);
+        $b->mov($res, $b->call(self::SET_C, [$res, $k, $w]));
+        $b->at($next);
+        $this->dropKey($b, $k);
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+        $b->at($fin);
+        $out = $b->block();
+        $stamp = $b->block();
+        $b->cbr('eq', $res, 0, true, $out, $stamp);
+        $b->at($stamp);
+        $f0 = $b->ld($res, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $keep = self::andk($b, $f0, ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $b->st($b->op('orr', $keep, self::andk($b, $rflags, MemoryAbi::ARRAY_ELEM_HINT_MASK)), $res, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->at($out);
+        $b->ret($res);
+    }
+
+    /** Element `$w` under `$flags`' hint as a cell-helper operand: `$ow` the word, `$ok` its {@see CellRuntime} kind. */
+    private function operandOf(LirBuilder $b, int $w, int $flags, int $ow, int $ok): void
+    {
+        $hint = self::andk($b, $flags, MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $b->mov($ow, $w);
+        $done = $b->block();
+        $map = [MemoryAbi::ARRAY_ELEM_HINT_INT => CellRuntime::K_INT, MemoryAbi::ARRAY_ELEM_HINT_FLOAT => CellRuntime::K_FLOAT,
+            MemoryAbi::ARRAY_ELEM_HINT_BOOL => CellRuntime::K_BOOL, MemoryAbi::ARRAY_ELEM_HINT_STR => CellRuntime::K_STR,
+            MemoryAbi::ARRAY_ELEM_HINT_CELL => CellRuntime::K_CELL];
+        foreach ($map as $h => $kind) {
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $hint, $h, true, $y, $n);
+            $b->at($y);
+            $b->mov($ok, $b->k($kind));
+            $b->br($done);
+            $b->at($n);
+        }
+        $arr = $b->block();
+        $bad = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_ARR, true, $arr, $bad);
+        // an element hint with no cell form (objects): trap, never a wrong answer
+        $b->at($bad);
+        $b->trap();
+        $b->at($arr);
+        $b->mov($ow, $b->op('orr', self::andk($b, $w, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY))));
+        $b->mov($ok, $b->k(CellRuntime::K_CELL));
+        $b->at($done);
+    }
+
+    /**
+     * `l == r`, `l === r`, `l <=> r` between arrays (php's `zend_compare` / `zend_is_identical` over
+     * hashes): count first; `==` / `<=>` look each key of `l` up in `r`, `===` walks both in order and
+     * wants identical keys; elements go through {@see CellRuntime}'s compare helpers by their hints.
+     */
+    private function cmp(LirBuilder $b): void
+    {
+        $l = $b->param();
+        $r = $b->param();
+        $mode = $b->param();
+        $nl = $b->call(self::COUNT, [$l]);
+        $nr = $b->call(self::COUNT, [$r]);
+        $eqc = $b->block();
+        $neq = $b->block();
+        $b->cbr('eq', $nl, $nr, false, $eqc, $neq);
+        $b->at($neq);
+        $ord = $b->block();
+        $no = $b->block();
+        $b->cbr('eq', $mode, self::CMP_ORDER, true, $ord, $no);
+        $b->at($no);
+        $b->ret($b->k(0));
+        $b->at($ord);
+        $lt = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $lt, [$nl, $nr], 0, false, '', 'lt'));
+        $b->ret($b->op('sub', $b->k(1), $b->op('add', $lt, $lt)));
+        $b->at($eqc);
+        // the answer when every element matched: `==` / `===` true, `<=>` 0
+        $allSame = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $allSame, [$mode], self::CMP_ORDER, true, '', 'ne'));
+        $zero = $b->block();
+        $walk = $b->block();
+        $b->cbr('eq', $nl, 0, true, $zero, $walk);
+        $b->at($zero);
+        $b->ret($allSame);
+        $b->at($walk);
+        $len = $b->call(self::LIVE_LEN, [$l]);
+        $b->call(self::LIVE_LEN, [$r], false);
+        $lflags = $b->ld($l, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $rflags = $b->ld($r, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $lh = self::hashed($b, $l);
+        $rh = self::hashed($b, $r);
+        $i = $b->k(0);
+        $loop = $b->block();
+        $body = $b->block();
+        $cont = $b->block();
+        $fin = $b->block();
+        $b->at($loop);
+        $b->cbr('ge', $i, $len, false, $fin, $body);
+        $b->at($body);
+        $k = $b->call(self::KEY_CELL_AT, [$l, $i]);
+        $wl = self::elemAt($b, $l, $i, $lh);
+        $wr = $b->f->newVreg();
+        $strict = $b->block();
+        $loose = $b->block();
+        $have = $b->block();
+        $b->cbr('eq', $mode, self::CMP_SAME, true, $strict, $loose);
+        $b->at($strict);
+        $k2 = $b->call(self::KEY_CELL_AT, [$r, $i]);
+        $same = $b->call(CellRuntime::SAME, [$k, $k2, $b->k(0)]);
+        $this->dropKey($b, $k2);
+        $kok = $b->block();
+        $kbad = $b->block();
+        $b->cbr('ne', $same, 0, true, $kok, $kbad);
+        $b->at($kbad);
+        $this->dropKey($b, $k);
+        $b->ret($b->k(0));
+        $b->at($kok);
+        $b->mov($wr, self::elemAt($b, $r, $i, $rh));
+        $b->br($have);
+        $b->at($loose);
+        $p = $b->call(self::LOOKUP_C, [$r, $k]);
+        $hit = $b->block();
+        $miss = $b->block();
+        $b->cbr('ne', $p, 0, true, $hit, $miss);
+        $b->at($miss);
+        $this->dropKey($b, $k);
+        // a key `r` lacks: `==` false, `<=>` uncomparable (2)
+        $isOrd = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $isOrd, [$mode], self::CMP_ORDER, true, '', 'eq'));
+        $b->ret(self::shl($b, $isOrd, 1));
+        $b->at($hit);
+        $b->mov($wr, $b->ld($p, 0));
+        $b->at($have);
+        $this->dropKey($b, $k);
+        $ow1 = $b->f->newVreg();
+        $ok1 = $b->f->newVreg();
+        $ow2 = $b->f->newVreg();
+        $ok2 = $b->f->newVreg();
+        $this->operandOf($b, $wl, $lflags, $ow1, $ok1);
+        $this->operandOf($b, $wr, $rflags, $ow2, $ok2);
+        $m = $b->op('orr', self::shl($b, $ok1, 4), self::shl($b, $ok2, 8));
+        $isS = $b->block();
+        $notS = $b->block();
+        $b->cbr('eq', $mode, self::CMP_SAME, true, $isS, $notS);
+        $b->at($isS);
+        $sr = $b->call(CellRuntime::SAME, [$ow1, $ow2, $m]);
+        $b->cbr("ne", $sr, 0, true, $cont, $this->retBlock($b, 0));
+        $b->at($notS);
+        $isE = $b->block();
+        $isO = $b->block();
+        $b->cbr('eq', $mode, self::CMP_EQ, true, $isE, $isO);
+        $b->at($isE);
+        $er = $b->call(CellRuntime::EQ, [$ow1, $ow2, $m]);
+        $b->cbr('ne', $er, 0, true, $cont, $this->retBlock($b, 0));
+        $b->at($isO);
+        $or = $b->call(CellRuntime::CMP, [$ow1, $ow2, $m]);
+        $oDiff = $b->block();
+        $b->cbr('eq', $or, 0, true, $cont, $oDiff);
+        $b->at($oDiff);
+        $b->ret($or);
+        $b->at($cont);
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+        $b->at($fin);
+        $b->ret($allSame);
+    }
+
+    /** A block that returns the constant `$v`, laid out after the current code (the builder resumes where it was). */
+    private function retBlock(LirBuilder $b, int $v): LirBlock
+    {
+        $blk = $b->block();
+        $saved = $b->cur;
+        $b->f->blocks[] = $blk;
+        $b->cur = $blk;
+        $b->ret($b->k($v));
+        $b->cur = $saved;
+        return $blk;
     }
 
     // ── builtins over one walk ───────────────────────────────────────

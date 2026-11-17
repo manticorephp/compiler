@@ -44,7 +44,7 @@ LocalOpt, Gcse, Licm, Sink, RangeScan, Dce. 81 `tests/native` cases green. Link 
 | Heredoc / string interpolation / `match` / `switch` / `list()` / spread / named args / nullsafe / `goto` | partially in front end MIR; `Match_` over objects refused, `Switch_` over string unknown | Audit sweep: run each node kind through the refusal list; add the missing lowerings. Output is a table of node kinds with a case each | - | M | none |
 | String functions on offsets | `$s[0]`, string offsets, `$s[-1]` unsupported | `strat` LIR helper, write form `$s[i] = 'x'` (COW) | - | S | none |
 
-## 2. Cells (cells.md: C1-C4 done)
+## 2. Cells (cells.md: C1-C4 done; M1 done on spike/native-m1, see "M1 cell closure: as built": every row below except the `Box_` sinks and the cell-into-typed-slot table is closed or has its ceiling listed there)
 
 | gap | now | needed | depends on | size | shared-MIR |
 |---|---|---|---|---|---|

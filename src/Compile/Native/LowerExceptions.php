@@ -76,6 +76,7 @@ trait LowerExceptions
     public function useExceptions(Runtime $rt): void
     {
         $this->rt = $rt;
+        $rt->hasToString = $this->hasToString();
         foreach (['TypeError', 'DivisionByZeroError', 'Error'] as $c) {
             if ($this->ct->has($c)) {
                 $rt->raiseSyms[$c] = $this->raiseSym($c);
@@ -379,6 +380,11 @@ trait LowerExceptions
      */
     private static function raiseClasses(Node $n, ClassTable $ct): array
     {
+        if (($n instanceof \Compile\Mir\Add || $n instanceof \Compile\Mir\Sub || $n instanceof \Compile\Mir\Mul || $n instanceof \Compile\Mir\Neg
+                || $n instanceof \Compile\Mir\IncDec || ($n instanceof Call && $n->function === 'abs')) && $n->type->kind === Type::KIND_INT) {
+            $more = $n instanceof Mod ? [] : ['ArithmeticError'];
+            return $more;
+        }
         if ($n instanceof Mod && !self::safeDivisor($n->right)) {
             return ['DivisionByZeroError'];
         }

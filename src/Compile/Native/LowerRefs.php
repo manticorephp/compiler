@@ -91,8 +91,10 @@ trait LowerRefs
                 }
             }
             $k = $this->localKind[$name] ?? '';
-            if ($k === '' || $k === 'c') {
-                $this->reject('reference $' . $name . ($k === 'c' ? ' of a cell (needs cells C1)' : ''), ($this->rp->binding[$name] ?? Type::unknown())->toString());
+            // a module cell (static local / global) may hold a cell: never dropped, so no box walk needs the cell arm;
+            // a frame box or a by-ref param of a cell is references step 7
+            if ($k === '' || ($k === 'c' && !isset($this->rp->cell[$name]))) {
+                $this->reject('reference $' . $name . ($k === 'c' ? ' of a cell (needs REF cells, step 7)' : ''), ($this->rp->binding[$name] ?? Type::unknown())->toString());
             }
         }
     }
@@ -104,7 +106,7 @@ trait LowerRefs
             $k = $this->localKind[$name];
             if (isset($this->rp->cell[$name])) {
                 $a = $this->f->newVreg();
-                $this->emit(new LirOp('adr', $a, [], -MemoryAbi::REF_MAGIC_OFFSET, false, $this->cellSym($this->rp->cell[$name])));
+                $this->emit(new LirOp('adr', $a, [], -MemoryAbi::REF_MAGIC_OFFSET, false, $this->cellSym($this->rp->cell[$name], $k === 'c')));
                 $this->refAddr[$name] = $a;
                 if (isset($this->rp->owning[$name])) {
                     $o = $this->f->newVreg();
@@ -157,10 +159,10 @@ trait LowerRefs
      * A module cell as a static box in `__DATA,__data`: `[magic, 0, REF_RC_STATIC]` (§2.2, lead decision 1).
      * `$cell` is the MIR global (`@g_x`, `@f__sl_x`); the address of its value word is the symbol + 8.
      */
-    private function cellSym(string $cell): string
+    private function cellSym(string $cell, bool $cellKind = false): string
     {
         $sym = 'nrt_g_' . \substr(self::symbol(\ltrim($cell, '@')), 4);
-        $this->rwData[$sym] ??= \pack('P', MemoryAbi::REF_TAG_MAGIC) . \pack('P', 0) . \pack('P', MemoryAbi::REF_RC_STATIC);
+        $this->rwData[$sym] ??= \pack('P', MemoryAbi::REF_TAG_MAGIC) . \pack('P', $cellKind ? MemoryAbi::CELL_NULL : 0) . \pack('P', MemoryAbi::REF_RC_STATIC);
         return $sym;
     }
 
@@ -192,6 +194,9 @@ trait LowerRefs
             $this->emit(new LirOp('ldf', $d, [$a], 0));
             return $d;
         }
+        if ($this->localKind[$name] === 'c') {
+            return $this->cellElemRead($this->ldw($a, 0));
+        }
         return $this->ldw($a, 0);
     }
 
@@ -220,13 +225,17 @@ trait LowerRefs
             $v = $this->asF($val);
         } elseif ($k === 'o') {
             $v = $this->argFor('o', $val);
+        } elseif ($k === 'c') {
+            $v = $this->cellElemWord($val);
         } else {
             if (self::kind($val->type) !== $k) {
                 $this->rejectNode($n);
             }
             $v = $this->expr($val);
         }
-        $this->refCoOwn($val, $v, $k);
+        if ($k !== 'c') {
+            $this->refCoOwn($val, $v, $k);
+        }
         $drop = $this->own->refSlotDropFlavor($this->rp->binding[$name] ?? $n->type, isset($this->rp->cell[$name]));
         $old = $drop !== '' ? $this->ldw($this->boxAt($name), 0) : -1;
         $this->refPut($name, $v);
@@ -249,8 +258,7 @@ trait LowerRefs
     private function refIncDec(IncDec $n, bool $value): int
     {
         $old = $this->refLoad($n->name);
-        $d = $this->f->newVreg();
-        $this->emit(new LirOp($n->op === '+' ? 'addi' : 'subi', $d, [$old], 1, true));
+        $d = $this->checkedInt($n->op === '+' ? 'add' : 'sub', $old, $this->kInt(1));
         $this->refPut($n->name, $d);
         return $value && !$n->prefix ? $old : $d;
     }
