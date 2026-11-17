@@ -78,6 +78,12 @@ final class Runtime
     public array $raisedClasses = [];
     /** A generated helper names an object's class ({@see CellRuntime::CNAME}). */
     public bool $needsCname = false;
+    /** Some user class has `__toString`: object cells stringify through {@see CellRuntime::TOSTR}. */
+    public bool $hasToString = false;
+    /** A generated helper calls {@see CellRuntime::TOSTR}: `Program` links the dispatcher. */
+    public bool $needsTostr = false;
+    /** A generated helper calls {@see CellRuntime::OCMP}: `Program` links the object-compare dispatcher. */
+    public bool $needsOcmp = false;
 
     /**
      * The helpers `$roots` name plus every helper they call, in a stable order.
@@ -163,7 +169,7 @@ final class Runtime
             $seen[$name] = true;
             foreach ($this->helper($name)->blocks as $b) {
                 foreach ($b->ops as $op) {
-                    if ($op->op === 'setexc') {
+                    if ($op->op === 'setexc' || ($op->op === 'call' && $op->sym === CellRuntime::TOSTR)) {
                         $throws = true;
                     } elseif ($op->op === 'call' && \str_starts_with($op->sym, '__nrt_')) {
                         $work[] = $op->sym;

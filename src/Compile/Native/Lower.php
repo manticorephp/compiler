@@ -500,7 +500,7 @@ final class Lower
     private function freshStr(Node $n): bool
     {
         $k = $n->type->kind;
-        if ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_CELL) {
+        if ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_CELL || $k === Type::KIND_OBJ) {
             return true;
         }
         return $k === Type::KIND_STRING && $this->own->tempStrOwned($n);
@@ -615,6 +615,10 @@ final class Lower
             return;
         }
         if ($n instanceof IncDec) {
+            if ($this->cellIncDecNode($n)) {
+                $this->cellIncDec($n);
+                return;
+            }
             $this->int($n);
             if ($this->isRef($n->name)) {
                 $this->refIncDec($n, false);
@@ -926,7 +930,7 @@ final class Lower
             $this->call(Runtime::OUT_FLOAT, [$this->expr($e)], '');
             return;
         }
-        if ($k === 'c') {
+        if ($k === 'c' || ($k === 'o' && $e->type->kind !== Type::KIND_UNION)) {
             $this->cellEcho($e);
             return;
         }
@@ -1012,8 +1016,15 @@ final class Lower
         if ($lk === 'c' || $rk === 'c' || ($n->left->type->kind === Type::KIND_NULL && $n->right->type->kind === Type::KIND_NULL)) {
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
+        if (($lk === 'o' && $rk === 's') || ($lk === 's' && $rk === 'o') || ($lk === 's' && $rk === 's')) {
+            // an object against a string: php's `__toString` cast, in the cell helpers
+            return $this->cellCmp($n, $dst, $t1, $t2);
+        }
         if ($lk === 'o' || $rk === 'o') {
             return $this->objCmp($n, $dst, $t1, $t2);
+        }
+        if ($lk === 'a' && $rk === 'a') {
+            return $this->arrayCmp($n, $dst, $t1, $t2);
         }
         if ($lk === 's' || $rk === 's' || $lk === '' || $rk === '' || !isset(self::CONDS[$n->op])) {
             $this->reject('cmp ' . $n->op, $n->left->type->toString() . ', ' . $n->right->type->toString());
@@ -1159,6 +1170,9 @@ final class Lower
         }
         if ($n instanceof Concat) {
             return $this->concat($n);
+        }
+        if ($n instanceof Add && $n->type->isArray()) {
+            return $this->arrayUnion($n);
         }
         if ($n instanceof \Compile\Mir\CaughtValue_) {
             if ($this->caught < 0) {
@@ -1329,6 +1343,9 @@ final class Lower
             return $d;
         }
         if ($n instanceof IncDec) {
+            if ($this->cellIncDecNode($n)) {
+                return $this->cellIncDec($n);
+            }
             $this->int($n);
             if ($this->isRef($n->name)) {
                 return $this->refIncDec($n, true);
@@ -1757,7 +1774,7 @@ final class Lower
         if ($k === 'f') {
             return $this->call($arena ? Runtime::FTOA_A : Runtime::FTOA, [$this->expr($n)], 's');
         }
-        if ($k === 'c') {
+        if ($k === 'c' || ($k === 'o' && $n->type->kind !== Type::KIND_UNION)) {
             return $this->cellStrOf($n);
         }
         if ($k === 'a') {

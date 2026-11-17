@@ -187,6 +187,16 @@ final class ClassTable
      * late-static-binding clone `<holder>__<m>__lsb<scope>` when Monomorphize made one for
      * the called class `$scope` (default `$class`), else `<holder>__<m>` (`lsbTarget`).
      */
+    /** The user-defined `__toString` function of `$class` ('' when none: the prelude Throwables' stay uncompiled). */
+    public function userToString(string $class): string
+    {
+        $h = $this->resolve($class, '__toString');
+        if ($h === '' || !isset($this->classes[$h]) || $this->classes[$h]->isPreludeClass) {
+            return '';
+        }
+        return $this->methodFn($class, '__toString');
+    }
+
     public function methodFn(string $class, string $method, string $scope = ''): string
     {
         $h = $this->resolve($class, $method);

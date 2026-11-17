@@ -5,13 +5,14 @@ namespace Compile\Native;
 /**
  * The cell soundness net (docs/design/native/cells.md §2.5): a vreg Lower marked as a cell may be
  * defined only by a producer that yields a truthful tag — a `param` / `call` / `calli` of kind `c`, a
- * `ld` from a cell slot, the box (`orr` of a payload and a header), an encoded `const`, or a `mov`
+ * `ld` from a cell slot, the box (`orr` of a payload and a header; `fbits` of a plain finite double, whose own
+ * bits are its cell word: the inline float box of C6), an encoded `const`, or a `mov`
  * from another cell vreg. Run after Lower, before Optimize; a violation fails the compile.
  */
 final class CellVerify
 {
     private const PRODUCERS = ['param' => true, 'const' => true, 'call' => true, 'calli' => true, 'ld' => true,
-        'orr' => true, 'mov' => true];
+        'orr' => true, 'mov' => true, 'fbits' => true];
 
     public static function check(LirFunc $f): void
     {
