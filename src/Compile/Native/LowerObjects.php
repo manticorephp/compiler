@@ -640,11 +640,7 @@ trait LowerObjects
             }
         }
         $vals = $this->argVals($fd0, 1, $args);
-        /** @var int[] $all */
-        $all = [$recv];
-        foreach ($vals as $v) {
-            $all[] = $v;
-        }
+        $all = \array_merge([$recv], $vals);
         $rk = self::retKind($fd0);
         $d = $this->resultVreg($rk);
         $desc = $this->f->newVreg();
@@ -679,12 +675,7 @@ trait LowerObjects
             $this->start($join);
         } else {
             $fp = $this->call(ObjectRuntime::FIND, [$this->shapeTable($byFn), $this->kInt($ncand), $cid], 'i');
-            /** @var int[] $ind */
-            $ind = [$fp];
-            foreach ($all as $v) {
-                $ind[] = $v;
-            }
-            $this->emit(new LirOp('calli', $d, $ind));
+            $this->emit(new LirOp('calli', $d, \array_merge([$fp], $all)));
         }
         $this->releaseArgs($args, $vals);
         return $d;

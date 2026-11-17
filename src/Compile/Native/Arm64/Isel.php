@@ -579,8 +579,7 @@ final class Isel
     {
         $srcs = $op->srcs;
         if ($op->op === 'calli') {
-            $fp = $srcs[0];
-            $srcs = \array_slice($srcs, 1);
+            $fp = \array_shift($srcs);
             $r = $this->src($fp, 17);
             if ($r !== 17) {
                 $this->i('mov', [17, $r]);
