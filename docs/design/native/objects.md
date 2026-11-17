@@ -1,6 +1,6 @@
 # Native backend: objects
 
-Status: design (no code). Scope: classes and objects in `src/Compile/Native`
+Status: slices 1–3 + destructors implemented (see "Implementation status" at the end). Scope: classes and objects in `src/Compile/Native`
 (MIR -> LIR -> optimizer -> RangeScan -> Isel -> Mach-O). Companion docs:
 `backend.md` (LIR, optimizer rules), `exceptions.md` (another
 agent). Binding rule: **no LLVM, no LLVM-built objects, no fallback**. Runtime
@@ -443,3 +443,46 @@ tests (own class hierarchy, step 2) and is independent of arrays.
 4. **Exception array props:** no zero-init flag. Exceptions land after arrays merge, so the real props are available.
 5. **Property-store ownership:** move the predicate (`rcRetainByType`, `EmitLlvmObjects.php:3700`/`3745`) into MIR so both backends consume one decision (mir.md §6: emitters execute memory ops, never invent them). Done as its own step before slice 1. The LLVM path must stay byte-identical, checked with `tests/aot -k` on the object cases.
 6. **Weak definitions for a native compile cache:** not needed. The native backend compiles whole programs in milliseconds, so it has no object cache. Closed world stays.
+
+## Implementation status (2026-11-17, branch spike/native-objects)
+
+Code: `Native\ClassTable` (class ids, descriptor symbols, `isA` / `idsOf`, `resolve`,
+`methodFn` with late-static-binding clones, `concrete` / `concreteOf` for CHA),
+`Native\ObjectRuntime` (LIR helpers `__nrt_obj_new` / `retain` / `release`, `__nrt_cid_in`,
+`__nrt_find`, `__nrt_dtor_reg` / `unreg` / `sweep`), `Native\LowerObjects` (trait of
+`Lower`). LIR ops `ldf` / `stf` / `ldh` (pure: Gcse, LocalOpt CSE, Dce) / `calli` (a call
+everywhere: Ranges, Licm, Sink); `Inst` `blr`. `ObjectWriter` / `AsmText`: `__DATA,__const`
+and `__DATA,__data` with `ARM64_RELOC_UNSIGNED` (extern, addend in the word).
+
+| slice | status | tests |
+|---|---|---|
+| 1: final classes, typed int/float/string/bool/array props, ctor (promoted params, defaults via `____mc_defaults`), methods, `$this`, refcount, property store/drop by `Ownership::storeRetainFlavor` / `propSlotDropFlavor`, objects as params / returns / locals / property values, object ternaries (`condOwnedTemp` arms) | done | `obj_basic`, `obj_defaults`, `obj_args_ret`, `obj_chain`, `leak_obj` |
+| 2: inheritance, `parent::` (args already carry `$this`), LSB clones (`lsbTarget`), static props (`__DATA,__data`, constant defaults from `Module::$globalDefaults`), class constants (folded by the front end), instanceof | done | `obj_inherit`, `obj_static`, `obj_instanceof` |
+| 3: CHA direct call; ≤ 4 candidate classes → class-id compare chain with one direct-call arm per target; more → sorted `{cid, fn}` table + `__nrt_find` + `calli`; interface and all-object union receivers; abstract classes; instanceof > 4 ids → `__nrt_cid_in` | done | `obj_dispatch`, `obj_many_classes` |
+| 6: destructors (drop fn: `__destruct` once via `DTOR_CALLED_MASK`, rc held +1, resurrection → no free; then members in declaration order), registry (creation order, tombstones compacted on growth) + shutdown sweep at `__main` exit in destructor-only mode | done | `obj_dtor`, `leak_obj_dtor` |
+| clone, enums, `__toString`, `__get/__set`, closures | not started | |
+
+Deviations from the design, and why:
+- Allocation is `calloc` + per-slot defaults through the class's `____mc_defaults` function
+  (no instance template, no pool): simplest correct; the template / pool is a perf follow-up.
+- Shape table has no `{n, fallback}` header: `n` is a compile-time constant passed to
+  `__nrt_find`.
+- Lead decision 5 (move the `…own` property-drop census into MIR) was not needed: native arrays
+  retain and release SHALLOW (one count per buffer), so the `…own` deepening has no native
+  meaning. Every other store / drop decision is the shared `Ownership` one; no shared code
+  changed, so the LLVM IR is untouched (no byte-identity run was required).
+- Shutdown sweep is called at the end of `__main` (not from `main`), to stay out of
+  `Isel::mainStub`, which the exceptions work owns.
+- Native `store` now takes `emitStoreLocal`'s alias co-owner retain (`AliasOwn::coOwns` /
+  `strPropCoOwns`, `Ownership::propReadCoOwns`) for strings and objects. This also fixes a
+  pre-existing native bug: `$t = $s; $s = …; echo $t;` freed `$t`'s string.
+
+Ceilings (`ponytail:` in code where it applies):
+- Refused: union-typed property / static slots (their shared drop flavor is `''`), bare
+  `array` props (type `unknown`), cell / mixed props, hooks, readonly guards, uninitialized
+  typed-property reads (read 0 instead of throwing), dynamic props / bag, `#[Struct]` /
+  narrow slots, arrays of objects, union-typed parameters (the front end types them `cell`),
+  `static::` in generic bodies, `match` producing objects, `$o?->`.
+- Retain / release are calls (not inlined); objects come from `calloc` — allocation-heavy code
+  is ~2× behind -O2 (see backend.md).
+- The registry unregisters by a linear scan from the newest entry.
