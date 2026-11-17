@@ -212,6 +212,17 @@ final class StoreLocal extends Node
      *  overwrite the slot ({@see Passes\SpillFreshBases::coOwnHeld}): it
      *  co-owns the value by a retain — never a copy, it is never written. */
     public bool $coOwnRead = false;
+    /** Box-back facts of a cell slot taking a typed value, set by
+     *  {@see Passes\OwnershipFlow}: {@see BOX_REBIND} (an owned slot rebound to
+     *  another value), {@see BOX_COOWNS} (the value is an alias that co-owns what
+     *  it boxes, {@see AliasOwn::coOwns}), {@see BOX_SELF_DROP} (the slot boxes its
+     *  own raw array, whose predecessor the plan drops). Storage facts (global,
+     *  reference box, by-ref capture) stay with the emitter. */
+    public int $boxBack = 0;
+
+    public const BOX_REBIND = 1;
+    public const BOX_COOWNS = 2;
+    public const BOX_SELF_DROP = 4;
 }
 
 // ── Arithmetic ────────────────────────────────────────────────────

@@ -3617,15 +3617,9 @@ final class EmitLlvm implements EmitVisitor
      */
     private function dropOperandCell(Node $n, string $cell): string
     {
-        if ($this->isFreshCellTemp($n) || $n->type->kind === Type::KIND_INT) {
-            return $this->rcReleaseReg($cell, 'cell');
-        }
-        // An element READ used right here is a one-use temp that may be the
-        // owner-less box the read minted. Only the read itself: a LOCAL may hold a
-        // borrowed box it reads again (a foreach value is a borrow).
-        if ($n->type->kind === Type::KIND_CELL && $n->kind === Node::KIND_ARRAY_ACCESS) {
-            return '  call void @__mir_cell_float_free(i64 ' . $cell . ")\n";
-        }
+        $fl = $this->own->boxedTempOwned($n, $this->isPreEvaluated($n), $this->lastCallWasBuiltin);
+        if ($fl === 'cell') { return $this->rcReleaseReg($cell, 'cell'); }
+        if ($fl === 'float_free') { return '  call void @__mir_cell_float_free(i64 ' . $cell . ")\n"; }
         return '';
     }
 
@@ -4370,103 +4364,24 @@ final class EmitLlvm implements EmitVisitor
      */
     private function retainCellPayload(Node $value): string
     {
+        if (!$this->own->cellBoxRetains($value, $this->frame->erasedCond)) { return ''; }
         $k = $value->type->kind;
-        // A borrowed CELL-array (element cell/unknown) is boxed by ptr — NOT
-        // rebuilt — so the cell co-owns it and needs a retain to balance the
-        // tag7 release in __mir_cell_drop (rcRetainByType skips a fresh literal /
-        // spread). A concrete-element array IS rebuilt fresh by boxToCell, so it
-        // must NOT be retained (that new +1 is the cell's outright).
-        $el = $value->type->element ?? null;
-        $borrowedCellArray = $k === Type::KIND_ARRAY
-            && ($el === null || $el->kind === Type::KIND_CELL || $el->kind === Type::KIND_UNKNOWN);
-        // An ALREADY-BOXED cell moved into a cell slot (`$out[$k] = $v` where
-        // `$v` is a foreach value off another cell array) is stored by its
-        // tagged payload — the destination's release runs __mir_cell_drop on
-        // it, so a borrowed source needs the mirror retain or the payload is
-        // freed while the destination still points at it. rcRetainByType bails
-        // on KIND_CELL (it is a raw i64 there, never inttoptr'd), so route it
-        // through the tag-dispatched helper directly; it no-ops on an
-        // int/float/bool/null cell. An OWNED producer's +1 transfers.
-        // KIND_UNKNOWN travels the same way and must retain for the same reason:
-        // the destination is a cell container, so its release runs
-        // `__mir_cell_drop` on this slot regardless of what the STATIC type
-        // called it. The identical body typed `$v` a cell as a module function
-        // and `unknown` as a monomorphised PRELUDE clone, so `array_merge`
-        // silently skipped the retain that `mymerge` emitted — every element of a
-        // merged array was freed while the result still pointed at it
-        // (`is_array($r[0])` true, `count($r[0])` 0, every symfony Table cell
-        // blank).
+        $sv = $this->lastValue;
+        $st = $this->lastValueType;
+        $o = $this->coerceToI64();
         if ($k === Type::KIND_CELL || $k === Type::KIND_UNKNOWN) {
-            // `__mir_to_cell($x)` is pure BOXING ({@see EmitLlvmBuiltins::biToCell}
-            // = emit the arg, then boxToCell), so ownership follows its ARGUMENT.
-            // Reading the call itself as an owned producer stored the payload with
-            // NO co-owner: `__preg_cells` boxed borrowed `$groups` elements into a
-            // vec[cell], the caller's per-iteration release of $groups freed them,
-            // and preg_replace_callback's closure read `$mm[0]` out of a reused
-            // block ('<' for '3'). It only ever worked because the append site
-            // double-retained the string before the ownership contract landed.
-            $src = $this->cellBoxSource($value);
-            $vk = $src->kind;
-            if ($this->condOwnsResult($src)) { return ''; }
-            if ($vk === Node::KIND_CALL || $vk === Node::KIND_METHOD_CALL
-                || $vk === Node::KIND_STATIC_CALL || $vk === Node::KIND_INVOKE
-                || $vk === Node::KIND_ARRAY_LIT || $vk === Node::KIND_NEW_OBJ || $vk === Node::KIND_NEW_DYN_OBJ
-                || $vk === Node::KIND_CLONE || $vk === Node::KIND_CONCAT
-                || \Compile\Mir\BitOp::mintsFresh($src)) {
-                return '';
-            }
-            $sv = $this->lastValue;
-            $st = $this->lastValueType;
-            $o = $this->coerceToI64();
             // An ERASED word may still be RAW (a bare-`array` local, a conditional
-            // over one), and the tag retain is a no-op on an untagged word — the
-            // container then held it with no count and freed it under the local.
-            // Retain through a probe-boxed copy: raw buffer, raw object or cell alike.
+            // over one), and the tag retain is a no-op on an untagged word:
+            // retain through a probe-boxed copy.
             if ($k === Type::KIND_UNKNOWN) { $o .= $this->boxUnknownShallowIr(); }
             $o .= $this->rcRetainReg($this->lastValue, 'cell');
-            $this->lastValue = $sv;
-            $this->lastValueType = $st;
-            return $o;
+        } else {
+            $o .= $this->rcRetainByType($value, $this->lastValue, null, 2);
         }
-        // A closure boxes as an OBJECT cell whose drop reaches the env
-        // (`__mir_cell_drop` → `__mir_closure_release`), so the box co-owns it
-        // like any object: rcRetainByType's closure arm, fresh ones transfer.
-        // A borrowed one (a `\Closure` param appended to a cell element) stored
-        // with no co-owner was freed by the caller's release of its temporary
-        // while the array still held it.
-        if ($k !== Type::KIND_STRING && $k !== Type::KIND_OBJ && $k !== Type::KIND_UNION
-            && $k !== Type::KIND_CLOSURE && !$borrowedCellArray) {
-            return '';
-        }
-        // `(array)` over a minting operand ({@see \Compile\Mir\Ownership::castArrayMints})
-        // hands its +1 on: retained again, `$out[$k] = (array) resolve($n)` leaked it.
-        if ($value instanceof \Compile\Mir\Cast && \Compile\Mir\Ownership::castArrayMints($value)) {
-            return '';
-        }
-        $saveV = $this->lastValue;
-        $saveT = $this->lastValueType;
-        $out = $this->coerceToI64();
-        $out .= $this->rcRetainByType($value, $this->lastValue, null, 2);
-        $this->lastValue = $saveV;
-        $this->lastValueType = $saveT;
-        return $out;
+        $this->lastValue = $sv;
+        $this->lastValueType = $st;
+        return $o;
     }
-
-    /**
-     * Look through a pure boxing call to the value whose ownership actually
-     * decides a cell co-owner retain. `__mir_to_cell($x)` emits `$x` and boxes
-     * it — the call node is not a producer, `$x` is.
-     */
-    private function cellBoxSource(Node $value): Node
-    {
-        $value = \Compile\Mir\Ownership::promotedInvoke($value);
-        if ($value->kind !== Node::KIND_CALL) { return $value; }
-        if (\ltrim($value->function, '\\') !== '__mir_to_cell') { return $value; }
-        $args = $value->args;
-        if (\count($args) !== 1) { return $value; }
-        return $this->cellBoxSource($args[0]);
-    }
-
     private function isEmptyArrayLit(Node $n): bool
     {
         return $n->kind === Node::KIND_ARRAY_LIT

@@ -823,9 +823,8 @@ trait EmitLlvmLocals
             // previous string on the floor.
             $v0 = $sl->value;
             $selfBox = $v0->kind === Node::KIND_LOAD_LOCAL && $v0->name === $sl->name;
-            $rebind = !$selfBox && !$refBox
-                && !isset($this->locals->globalBacked[$sl->name])
-                && isset($this->frame->ownLocals[$sl->name]);
+            $rebind = ($sl->boxBack & StoreLocal::BOX_REBIND) !== 0 && !$refBox
+                && !isset($this->locals->globalBacked[$sl->name]);
             // The enclosing frame's own slot of a by-ref captured name IS the
             // box the closure writes through ({@see ownedBoxOverwriteIr} covers
             // only a heap box): it holds a cell it owns, so a rebind gives the
@@ -835,7 +834,7 @@ trait EmitLlvmLocals
                 && isset($this->locals->byRefCaptured[$sl->name])
                 && !isset($this->locals->ownedBoxes[$sl->name])
                 && !isset($this->locals->refLocals[$sl->name]);
-            if (($rebind || $capRebind || ($refBox && !$selfBox)) && $coOwn === '' && \Compile\Mir\AliasOwn::coOwns($v0)) {
+            if (($rebind || $capRebind || ($refBox && !$selfBox)) && $coOwn === '' && ($sl->boxBack & StoreLocal::BOX_COOWNS) !== 0) {
                 $out .= $this->coerceToI64();
                 $rawV = $this->lastValue;
                 $out .= $this->rcRetainByType($v0, $rawV, null, 3);
@@ -847,8 +846,8 @@ trait EmitLlvmLocals
             // tag, but an array may be REBUILT as a fresh cell array that
             // co-owns every element — then the raw predecessor is this slot's
             // reference to give back. A shallow box keeps the pointer: moved.
-            $selfDrop = $selfBox && !$refBox && $v0->type->kind === Type::KIND_ARRAY
-                && !isset($this->locals->globalBacked[$sl->name]) && $sl->ownOld !== null
+            $selfDrop = ($sl->boxBack & StoreLocal::BOX_SELF_DROP) !== 0 && !$refBox
+                && !isset($this->locals->globalBacked[$sl->name])
                 && $this->ownOpSlot($sl->ownOld) !== '';
             $oldRaw = '';
             if ($selfDrop) {
