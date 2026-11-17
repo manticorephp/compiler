@@ -1019,6 +1019,9 @@ final class Lower
         if ($lk === 'o' || $rk === 'o') {
             return $this->objCmp($n, $dst, $t1, $t2);
         }
+        if ($lk === 'a' && $rk === 'a') {
+            return $this->arrayCmp($n, $dst, $t1, $t2);
+        }
         if ($lk === 's' || $rk === 's' || $lk === '' || $rk === '' || !isset(self::CONDS[$n->op])) {
             $this->reject('cmp ' . $n->op, $n->left->type->toString() . ', ' . $n->right->type->toString());
         }
@@ -1163,6 +1166,9 @@ final class Lower
         }
         if ($n instanceof Concat) {
             return $this->concat($n);
+        }
+        if ($n instanceof Add && $n->type->isArray()) {
+            return $this->arrayUnion($n);
         }
         if ($n instanceof \Compile\Mir\CaughtValue_) {
             if ($this->caught < 0) {

@@ -103,7 +103,108 @@ trait LowerArrays
     /** A fresh array temp this consumer owns: a literal, or a call (every return hands back +1). */
     private static function freshArr(Node $n): bool
     {
-        return $n->type->isArray() && ($n instanceof ArrayLit || $n instanceof Call);
+        return $n->type->isArray() && ($n instanceof ArrayLit || $n instanceof Call || $n instanceof \Compile\Mir\Add);
+    }
+
+    /** The element type of a union / compare operand as text; null for an empty literal (it fits any shape). */
+    private static function unionShape(Node $n): ?string
+    {
+        if ($n instanceof ArrayLit && \count($n->elements) === 0) {
+            return null;
+        }
+        $el = $n->type->element;
+        return $el === null ? '?' : $el->toString();
+    }
+
+    /**
+     * `$a + $b` over arrays: {@see ArrayRuntime::UNION}, a fresh +1 array. Operands and result must share one
+     * element type (the buffers are copied word for word); a mixed-shape union (the front end's cell
+     * result over typed operands) is refused. A fresh operand is released after.
+     */
+    private function arrayUnion(\Compile\Mir\Add $n): int
+    {
+        if (self::kind($n->left->type) !== 'a' || self::kind($n->right->type) !== 'a') {
+            $this->rejectNode($n);
+        }
+        $shapes = [self::unionShape($n->left), self::unionShape($n->right), $n->type->element === null ? '?' : $n->type->element->toString()];
+        foreach ($shapes as $sh) {
+            if ($sh === '?' || ($sh !== null && $sh !== $shapes[2])) {
+                $this->reject('array union of different element shapes', $n->type->toString());
+            }
+        }
+        $mark = \count($this->tmpV);
+        $a = $this->expr($n->left);
+        $fa = self::freshArr($n->left);
+        if ($fa) {
+            $this->pushTmp($a, 'a');
+        }
+        $b = $this->expr($n->right);
+        $fb = self::freshArr($n->right);
+        if ($fb) {
+            $this->pushTmp($b, 'a');
+        }
+        $d = $this->call(ArrayRuntime::UNION, [$a, $b], 'a');
+        $this->truncTmp($mark);
+        if ($fb) {
+            $this->arrRelease($b);
+        }
+        if ($fa) {
+            $this->arrRelease($a);
+        }
+        return $d;
+    }
+
+    /** `$a == $b` / `===` / `<` ... between typed arrays through {@see ArrayRuntime::CMP}; `$dst` as {@see cmp}. */
+    private function arrayCmp(\Compile\Mir\Cmp $n, string $dst, int $t1, int $t2): int
+    {
+        $res = $this->arrayCmpValue($n->op, $n->left, $n->right, false);
+        return $this->branchOn($res, $dst, $t1, $t2);
+    }
+
+    /**
+     * 0/1 for comparison `$op` of two arrays; `$spaceship`: the `<=>` value (-1 / 0 / 1) instead. Fresh
+     * operands are released after the call.
+     */
+    private function arrayCmpValue(string $op, Node $l, Node $r, bool $spaceship): int
+    {
+        $mode = $spaceship || !($op === '==' || $op === '!=' || $op === '<>' || $op === '===' || $op === '!==')
+            ? ArrayRuntime::CMP_ORDER : ($op === '===' || $op === '!==' ? ArrayRuntime::CMP_SAME : ArrayRuntime::CMP_EQ);
+        $mark = \count($this->tmpV);
+        $a = $this->expr($l);
+        $fa = self::freshArr($l);
+        if ($fa) {
+            $this->pushTmp($a, 'a');
+        }
+        $b = $this->expr($r);
+        $fb = self::freshArr($r);
+        if ($fb) {
+            $this->pushTmp($b, 'a');
+        }
+        $c = $this->call(ArrayRuntime::CMP, [$a, $b, $this->kInt($mode)], 'i');
+        $this->truncTmp($mark);
+        if ($fb) {
+            $this->arrRelease($b);
+        }
+        if ($fa) {
+            $this->arrRelease($a);
+        }
+        if ($spaceship) {
+            $two = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $two, [$c], 2, true, '', 'eq'));
+            return $this->alu('sub', $c, $two);
+        }
+        $res = $this->f->newVreg();
+        if ($mode !== ArrayRuntime::CMP_ORDER) {
+            $this->emit(new LirOp('cset', $res, [$c], 0, true, '', $op === '!=' || $op === '<>' || $op === '!==' ? 'eq' : 'ne'));
+            return $res;
+        }
+        $conds = ['<' => 'eq', '<=' => 'le', '>' => 'eq', '>=' => 'ls'];
+        $imms = ['<' => -1, '<=' => 0, '>' => 1, '>=' => 1];
+        if (!isset($conds[$op])) {
+            $this->reject('cmp ' . $op, 'array');
+        }
+        $this->emit(new LirOp('cset', $res, [$c], $imms[$op], true, '', $conds[$op]));
+        return $res;
     }
 
     private function arrRelease(int $a): void

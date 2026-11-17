@@ -1324,6 +1324,9 @@ trait LowerCells
     {
         $lk = self::kind($n->left->type);
         $rk = self::kind($n->right->type);
+        if ($lk === 'a' && $rk === 'a') {
+            return $this->arrayCmpValue('<=>', $n->left, $n->right, true);
+        }
         if ($lk !== 'c' && $rk !== 'c') {
             if (($lk !== 'i' && $lk !== 'f') || ($rk !== 'i' && $rk !== 'f')) {
                 $this->rejectNode($n);

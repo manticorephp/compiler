@@ -1452,7 +1452,6 @@ final class CellRuntime
         $b->at($isS);
         $b->ret($this->strEq($b, $va, $vb));
         $b->at($word);
-        // ponytail: two distinct arrays compare element-wise in php; not implemented, so they trap
         $arr = $b->block();
         $scalar = $b->block();
         $b->cbr('eq', $ca, 6, true, $arr, $scalar);
@@ -1463,7 +1462,7 @@ final class CellRuntime
         $b->at($ident);
         $b->ret($b->k(1));
         $b->at($deep);
-        $b->trap();
+        $b->ret($b->call(ArrayRuntime::CMP, [$va, $vb, $b->k(ArrayRuntime::CMP_SAME)]));
         $b->at($scalar);
         $r2 = $b->f->newVreg();
         $b->emit(new LirOp('cset', $r2, [$va, $vb], 0, false, '', 'eq'));
@@ -1649,7 +1648,6 @@ final class CellRuntime
         $b->at($other);
         // array / object against anything else, or two of them: identity for ==; arrays vs non-arrays are
         // uncomparable in php's order (array is always greater).
-        // ponytail: element-wise array comparison and object property comparison are not implemented.
         $bothA = $b->block();
         $mixed = $b->block();
         $aArr = $b->block();
@@ -1657,7 +1655,7 @@ final class CellRuntime
         $b->at($aArr);
         $b->cbr('eq', $cb, 6, true, $bothA, $mixed);
         $b->at($bothA);
-        $b->trap();
+        $b->ret($b->call(ArrayRuntime::CMP, [$va, $vb, $b->k($eq ? ArrayRuntime::CMP_EQ : ArrayRuntime::CMP_ORDER)]));
         $b->at($mixed);
         $aIsArr = $b->block();
         $bIsArr = $b->block();
