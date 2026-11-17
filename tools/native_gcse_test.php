@@ -1,7 +1,7 @@
 <?php
 
-// Randomized differential test of Compile\Native\Gcse and Sink, and of the Optimize pipeline minus LocalOpt (its folding is exact-int, the interpreter wraps mod 1000003) and Licm (random programs expose a pre-existing mismatch, with or without exception ops): random multi-block
-// int LIR (multi-def locals, single-def temps, loops, and the exception ops setexc / takeexc / chkexc over a modelled
+// Randomized differential test of Compile\Native\Gcse and Sink, and of the Optimize pipeline minus LocalOpt (its folding is exact-int, the interpreter wraps mod 1000003): random multi-block
+// int LIR (seeds 1476/2496/3752/4891 pin Licm hoisting out of a loop headed by the entry block; multi-def locals, single-def temps, loops, and the exception ops setexc / takeexc / chkexc over a modelled
 // x28), interpreted before and after the passes; results (including the final x28) and step counts must match.
 //   php -d xdebug.mode=off tools/native_gcse_test.php [seeds]
 
@@ -128,7 +128,6 @@ for ($seed = 0; $seed < $seeds; $seed++) {
     $changed += \json_encode($g) !== \json_encode($f) ? 1 : 0;
     $h = gen($seed);
     Optimize::$off['local'] = true;
-    Optimize::$off['licm'] = true;
     Optimize::run($h);
     $gotAll = interp($h);
     foreach ([['gcse', $got], ['optimize', $gotAll]] as [$what, $res]) {

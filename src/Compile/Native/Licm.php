@@ -5,7 +5,7 @@ namespace Compile\Native;
 /**
  * Hoists constants (magic numbers, wide immediates, float bit patterns; widest first) out of
  * call-free loops into the loop's single outside predecessor. Loops come from
- * layout back edges; Lower and CfgClean keep a loop's blocks contiguous.
+ * layout back edges (the function entry block counts as an entry edge); Lower and CfgClean keep a loop's blocks contiguous.
  * ponytail: constants only, at most MAX per loop (register pressure), no general invariants.
  */
 final class Licm
@@ -49,6 +49,9 @@ final class Licm
      */
     private static function hoist(LirFunc $f, array $index, array $defs, int $lo, int $hi): void
     {
+        if ($lo === 0) {
+            return;
+        }
         $pre = -1;
         $entries = 0;
         foreach ($f->blocks as $i => $b) {

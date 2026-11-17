@@ -399,8 +399,9 @@ AsmText), run, compared on stdout / stderr / exit code: uncaught (stdout flushed
 Exception: `, 255), propagate through a frame, `takeexc` catch, no-exception program, all with and without
 `NBE_EH_ASSERT`; `EhVerify::leaves` / `check` positive and negative; the assert trap. `tools/native_gcse_test.php`: the
 random generator now emits `setexc` / `takeexc` / `chkexc` over a modelled x28, and checks `Gcse`+`Sink` and the
-`Optimize` pipeline minus `LocalOpt` (its exact-int folding disagrees with the interpreter's mod arithmetic) and
-`Licm` (random programs show a mismatch with or without exception ops: pre-existing, not investigated). 
+`Optimize` pipeline minus `LocalOpt` (its exact-int folding disagrees with the interpreter's mod arithmetic); `Licm`
+is in the pipeline: it once hoisted constants out of a loop headed by the entry block into a later block (the function
+entry is an implicit entry edge; fixed by skipping loops with lo = 0).
 `tools/native_lir_test.php`: `LocalOpt` keeps the three ops in order. `tests/native` 32/32 in both modes.
 
 **x28 measurement** (arm64, best of 25-80 runs; A = x28 allocatable, no exceptions; B = x28 reserved; C = B plus
