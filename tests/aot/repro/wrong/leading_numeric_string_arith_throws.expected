@@ -1,0 +1,4 @@
+TypeError: A non-numeric value encountered
+TypeError: Unsupported operand types: string + int
+int(6)
+int(6)
