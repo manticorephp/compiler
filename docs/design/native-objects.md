@@ -1,0 +1,436 @@
+# Native backend: objects
+
+Status: design (no code). Scope: classes and objects in `src/Compile/Native`
+(MIR -> LIR -> optimizer -> RangeScan -> Isel -> Mach-O). Companion docs:
+`native-backend.md` (LIR, optimizer rules), `native-exceptions.md` (another
+agent). Binding rule: **no LLVM, no LLVM-built objects, no fallback**. Runtime
+= LIR helpers from `Native\Runtime` or prelude/stdlib PHP compiled by this
+backend. A program using an unsupported object feature is refused, naming the
+node (same as today). A `throw` still traps until the exceptions design lands.
+
+Layout comes only from `MemoryAbi` / `ClassDef` (`propertyOffset`,
+`propertyWidth`, `instanceSize`, `bagOffset`, `initMapOffset`). Nothing below
+hard-codes a number; constants are written symbolically.
+
+## 1. Inventory: what the LLVM path supports, and how
+
+Whole picture: `EmitLlvmObjects.php` is 12.9k lines because it fuses (a) object
+construction and layout, (b) typed property read/write, (c) cell/erased and
+union property paths, (d) dynamic properties (`DynProp_`, bag), (e) method /
+static dispatch including erased receivers, trampolines and `vdisp`
+helpers, (f) reflection / `Closure::bind`, (g) enums, (h) clone. Native takes
+(a), (b-typed), (e-static + CHA), (h) first; (c), (d), (f) are later or never.
+
+| Group | LLVM lowering (file:line) | Native verdict |
+|---|---|---|
+| Layout | header 24 B: desc@0, rc word@8, handle@16 (`MemoryAbi` OBJECT_HEADER_SIZE/HANDLE_OFFSET, MemoryAbi.php:434-470); props at `ClassDef::propertyOffset` (ClassDef.php:351), widths 8 except `#[TypeDef]`; bag slot (`bagOffset`, :211); init bitmap (`initMapOffset`, :408); `#[Struct]` has no header (EmitLlvmObjects.php:128-140) | slice 1: 8-byte slots only, no bag/bitmap-checked reads/struct; refuse the rest |
+| Allocation | `__mir_alloc_tagged(size)` = pool alloc + RC_TAG_MAGIC at -8, returns base+8 (EmitLlvmRuntime.php:407); header + defaults from one constant template via memcpy (`objInitTemplate`, EmitLlvmObjects.php:206) else per-slot stores (:96-170); `__mir_obj_handle_alloc` (EmitLlvmRuntime.php:342) | port: `__nrt_obj_new`; handle word written 0 until a handle allocator is needed (var_dump `#N`, spl_object_id, shutdown dtor order) |
+| Construction | `emitNewObj` (EmitLlvmObjects.php:762): unknown class -> Error; abstract -> Error; allocate; `Class____mc_defaults` call (:54); ctor `resolveMethodClass(C,'__construct')` + `____construct` call with `$this` as first arg (:463-525); `ctorCallIr` wraps may-throw ctors with a cleanup that releases the half-built object (:994) | slice 1: alloc + defaults inline + direct ctor call. Ctor-failure release comes with exceptions |
+| Typed props | `emitPropertyAccess` (:1529), `emitFixedPropLoad` (:2156), `emitStoreProperty` (:3378): GEP at `propertyOffset`, float via bitcast; store retains rc payload unless fresh (`rcRetainByType`, :3700) and releases old value AFTER the store (:3745) | slice 1/2 (ownership rule is the emitter's, NOT a MIR op: see 3.3) |
+| Untyped / cell props | `emitCellPropertyRead` (:1912), `emitCellStoreProperty` (:2448), boxed NULL default `-3659174697238528` (:146) | later, with cells |
+| Uninitialized typed props | init bitmap, `emitInitMark` (:12695), `PropertyAccess_::initCheck`, `propertyMaybeUninit` | store sets bit; read of a maybe-uninit prop = `trap` until exceptions |
+| Readonly | `propertyReadonly`, `emitReadonlyReinitGuard` (:3361), scope check `emitPropertyAccessAllowed` (:1543) | stores outside ctor scope are compile-time known: refuse until Error exists |
+| Hooks | `propHooks` -> `<Decl>____hook_<prop>_get/set` methods; `hookPropHolders` (:2089) | hook = a method; read/write of a hooked prop lowers to a direct call. Later slice |
+| Method dispatch | `emitMethodCall*` (:10575-11173); `MethodCall_::direct` resolved route; else candidates `methodHolders` (:10097) + `emitVirtualDispatch` (:9655): per-shape `__mir_vdisp_*` helper = class-id compare chain, binary tree for >4 (`emitAdaptiveClassIdBranch`, :12830) | native: CHA at lowering -> direct call when 1 target; shape table otherwise (3.4) |
+| Interface / union | same `cands/targets`; `ifaceMethodHolders` (:3057); union receiver = `Type::union` object arms, dispatch on class_id | same mechanism as virtual (candidates are just the implementing classes) |
+| Static calls / LSB | `emitStaticCall` (:8755); LSB resolved at COMPILE TIME: `lsbTarget` picks the monomorphised clone `Owner__method__lsb<Scope>` (:8391), `StaticCall_::staticClass/lateStatic` | no runtime "called class" parameter exists; native inherits it. Direct calls only |
+| Static props | `StaticProp_::global` = external global symbol, `load i64` (:8217) / `StoreStaticProp_` | writable data symbol (2.4) |
+| Magic | `__get/__set` via `emitMagicGetCell` (:3224) / `emitDynMagicSet` (:2949); `__call` `magicCallHelper` (:10836); `__invoke` -> `Invoke_`; `__toString` via Stringable class-ids (`classIsA`, EmitLlvm.php:3743); `__destruct` (4) | `__toString`/`__invoke` = plain method calls once resolved; `__get/__set/__call` need cells/arrays -> refuse |
+| Destructors | `emitObjAllocInit` registers class with `__destruct` in `__mir_dtor_reg` (EmitLlvmObjects.php:66); drop fn runs dtor FIRST at rc held=1, DTOR_CALLED bit, resurrection check, then members (EmitLlvmRuntime.php:2579-2640); shutdown sweep `__mir_dtor_sweep` (:1839) | 3.6 |
+| Clone | `emitClone` (:1165), `emitCloneOfClass` (:1357): alloc, word copy, per-slot retain/array value-copy, new handle, `__clone`, dtor reg; clone-with (`Clone_::withProps`) | slice 5 (scalar+string+obj slots) |
+| instanceof | `emitInstanceof` (EmitLlvmExpr.php:3575): enum -> compile-time, Closure -> tag probe, else `instanceofMatchIds` (EmitLlvm.php:3728: ids of all classes that are-a target) + `emitClassIdTest` (:3739) | 3.5 |
+| Enums | static enum type = bare ordinal (no object); erased use = case singletons carrying the enum class_id (`emitEnumCellSingletons`, EmitLlvm.php:1853; tables EmitLlvmModule.php:913) | static ordinal enums early (int); singletons later |
+| Closures | `emitClosure` (EmitLlvmCalls.php:350): env = code ptr@0 + captures, CLOSURE_TAG_MAGIC at hash@-32; drop fns :577; `Invoke_` :2126 | out of scope here; needs indirect call (`calli`) which 3.4 adds |
+| Reflection | `DESCRIPTOR_RMETA_OFFSET` null unless reflection reaches the class; `ReflectAnalysis` gate | native descriptor keeps the field 0; reflection refused |
+| Dynamic props | `DynProp_`, bag at `bagOffset`, `emitDynPropDispatch` (:5063) | refuse |
+
+Observations that shape the design:
+- The compiler is closed-world: class table, hierarchy and all method bodies are
+  in `Module`. Native needs no `linkonce_odr`, no per-module coalescing and no
+  cross-object class-id stability, but **keeps `ClassDef::stableId` as class_id**
+  (prelude PHP and `MemoryAbi` consumers read it; ids must not change meaning).
+- `$this` is the first parameter of every method (`Class__method`, i64); a
+  constructor is `Class____construct`; hooks and defaults are ordinary
+  functions (`____mc_defaults`).
+- Ownership of object-typed locals/args is already in MIR as `MemoryOp_` with
+  flavor `obj`. Native must execute those literally; `Lower::ownSlot` today
+  rejects flavor != `str` (Lower.php:503-512) and is the place to extend.
+
+## 2. Data the native backend must emit
+
+### 2.1 What exists, what is missing
+
+`Program::$data` is `symbol -> bytes` in `__TEXT,__const`, local `l_<name>`, no
+relocations (`ObjectWriter` header comment, MachO/ObjectWriter.php:9; sections
+`__const`, `__bss` at :114-115). Class tables hold pointers (descriptor ->
+functions, tables -> descriptors, descriptor -> name string), so the writer
+needs **data relocations**.
+
+### 2.2 Writer additions
+
+1. `Program::$dataRelocs`: `array<string, list<array{int, string, int}>>` --
+   data symbol -> (byte offset, target symbol, addend). Targets are text
+   symbols (functions) or data symbols.
+2. New section `__DATA,__const` (8-aligned) for pointer-bearing read-only data
+   (dyld rebases it; it must not sit in `__TEXT`). Pointer-free blobs (string
+   literals, id tables) stay in `__TEXT,__const`.
+3. New section `__DATA,__data` for initialised writable data (static props).
+   `__bss` already exists.
+4. Relocation entries on the data sections: `ARM64_RELOC_UNSIGNED`, length 3
+   (8 bytes), `pcrel=0`. Local target (data/text in this object): `extern=0`,
+   `symbolnum` = target section ordinal, 8-byte content = target address within
+   the object. Function targets are global symbols already: `extern=1`.
+   (ELF later: `R_AARCH64_ABS64` + addend in `.data.rel.ro`.)
+5. `adr` of a pointer-data symbol uses the existing `adrp`+`addpo`
+   (`Isel`); no new relocation kinds for code.
+6. Weak/coalesced definitions are NOT needed (single object per program). If
+   per-module native objects ever appear (compile cache / shared generics),
+   switch descriptors to `N_WEAK_DEF` in `__DATA,__const_coal`, keyed by name,
+   exactly the `@__mir_cd_<id>` scheme; out of scope now.
+7. `tools/native_probe_encoder_test.php`: add a case that writes a data
+   pointer and checks it against `cc -c` output of the equivalent `.s`.
+
+### 2.3 Class record
+
+One per non-abstract-or-abstract class that can be instantiated or named:
+symbol `nrt_cd_<classId>`, in `__DATA,__const`. It is the `MemoryAbi`
+descriptor verbatim, so any prelude PHP / future helper reading it by
+`MemoryAbi` offsets works:
+
+```
++DESCRIPTOR_CLASS_ID_OFFSET (0)   i64  class_id (ClassDef::classId, never 0)
++DESCRIPTOR_DROP_FN_OFFSET  (8)   ptr  drop_fn  -> nrt_drop_<id> (LIR fn, see 3.6) or null if rc-free and no members
++DESCRIPTOR_RMETA_OFFSET    (16)  ptr  null
++DESCRIPTOR_DYN_METHODS_OFFSET (24)  null
++PROPS/CMP_VIEW/CMP_GROUP/JSON/VISIT (32..64)  null (refuse any program that needs them)
+```
+
+Total size is the MemoryAbi descriptor size; the emitter derives it from the
+highest `DESCRIPTOR_*_OFFSET` (a `MemoryAbi::DESCRIPTOR_SIZE` constant should be
+added, append-only, in step 0 below). The pointer carried in an object's header
+is the address of this record (desc@0 of the object).
+
+Optional vtable (slice 7): slots at NEGATIVE offsets from the record symbol
+(`desc - 8*(k+1)`), so they never collide with fields other epics append
+(table-dispatch appends at the end). One new constant
+`MemoryAbi::DESCRIPTOR_VTABLE_BASE = -8` documents it.
+
+### 2.4 Other tables
+
+| Symbol | Section | Content |
+|---|---|---|
+| `nrt_cname_<id>` | `__TEXT,__const` | MemoryAbi-headered immortal string with the display name (`get_class`, uncaught message) |
+| `nrt_tmpl_<id>` | `__TEXT,__const` | instance template: `instanceSize()` bytes, defaults at `propertyOffset`, header words zero (desc/rc/handle written by `__nrt_obj_new`). Only for word-wide layouts with >= 2 props, mirrors `objInitTemplate` (:206); else per-slot stores |
+| `nrt_isa_<hash>` | `__TEXT,__const` | sorted `i64` class-id set for an instanceof/catch target (`instanceofMatchIds`), `n` known statically |
+| `nrt_shape_<hash>` | `__DATA,__const` | dispatch shape table: `n` then sorted rows `{i64 cid, ptr fn}`; one per distinct (method, candidate set -> target set) (3.4) |
+| `nrt_sp_<mangled>` | `__DATA,__data` (initialised const) else `__bss` | static property, 8 bytes (`StaticProp_::global` names it); non-constant initialisers via an init function called before `__main` |
+| `nrt_enum_<id>` | `__DATA,__const` | enum case singletons (objects with header) for erased enums; later |
+
+All symbols are local. Everything derives from `Module`; no state is shared
+between programs (the shared-generics byte-stability rule only concerns
+prelude generics, which the native backend does not split).
+
+## 3. LIR ops and helpers
+
+### 3.1 New LIR ops
+
+Existing: `ld/st` (X, `srcs [value, base]`, `imm` offset), `ldb/stb`, `adr`,
+`call`. Needed:
+
+| op | form | notes |
+|---|---|---|
+| `ldf` / `stf` | float load/store `[base+imm]` into a d vreg | Isel `ldrd/strd` already exist (spills). Float props are stored as raw bits; no X round trip |
+| `ldh` | `dst = ld [base+imm]` of an IMMUTABLE header word (desc@0, then class_id@0 of the record) | PURE for Gcse/Licm/Dce (5). The word never changes while the object is reachable |
+| `calli` | `call` through a register: `srcs[0]` = fn pointer, rest = args; same AAPCS rules as `call` | Isel `blr`; new `Inst` op `blr` [n]; Encoder + AsmText + encoder test. Call-clobber rules identical to `call` |
+| `adr` | extend: symbol may be a pointer-data symbol or a function symbol (function address) | Isel `adrp/addpo` on a text symbol already has reloc kinds PAGE21/PAGEOFF12 |
+
+No special "alloc object" op: allocation is a `call` to a runtime helper
+(opaque, may-throw-free until exceptions, side-effecting, like `str_alloc`).
+Typed property access is `ld/st` at constant offsets, so Lower stays simple
+and the optimizer sees plain memory ops.
+
+### 3.2 Runtime helpers (`Native\Runtime`, generated as LIR, on demand)
+
+```
+__nrt_obj_new(size:i64, desc:ptr) -> ptr
+    malloc(size+8); [base]=RC_TAG_MAGIC; p=base+8
+    [p+OBJECT_DESCRIPTOR_OFFSET]=desc; [p+OBJECT_RC_WORD_OFFSET]=1; [p+OBJECT_HANDLE_OFFSET]=0
+    zero [p+OBJECT_HEADER_SIZE, size) ; return p
+__nrt_obj_new_t(size, desc, tmpl) -> ptr      (memcpy template, then the three header stores)
+__nrt_obj_retain(p)    null-safe; rc word += 1 (low field; immortal skip not needed for objects)
+__nrt_obj_release(p)   null-safe; port of __mir_rc_release minus the collector
+                       (EmitLlvmRuntime.php:929): rc1 = word-1; store; sign-extend the low field
+                       (shl/asr RC_SIGN_SHIFT); if <= 0: call drop_fn(p) from the descriptor
+                       (indirect; null = nothing), then if rc word still <= 0 free(p-8)
+                       (resurrection check), else keep.
+__nrt_cid_in(cid:i64, tab:ptr, n:i64) -> i64   binary search over the sorted id table
+__nrt_find(tab:ptr, cid:i64) -> ptr            binary search a shape table, fn or null
+__nrt_dtor_reg(p) / __nrt_dtor_unreg(p) / __nrt_dtor_sweep()   slice 6
+```
+
+Heap: `malloc`/`free` only (as strings today). The pool allocator
+(`POOL_*` constants) is a perf follow-up, written in LIR, same ABI (no block
+header: free finds the class by masking to the span). `BUFFERED_MASK` / colour
+bits are never set (no cycle collector); the release path therefore ignores
+them but must not clear them (header stays collector-compatible when GC
+arrives).
+
+### 3.3 Construction, properties, ownership
+
+`NewObj(class, args)`, class `C` known, non-abstract:
+
+1. `p = call __nrt_obj_new_t(instanceSize, adr nrt_cd_<id>, adr nrt_tmpl_<id>)`
+   (or `__nrt_obj_new` + per-slot `st` of defaults for layouts with no template).
+2. If `C` has `____mc_defaults`, call it with `p` (it is an ordinary function).
+3. If a constructor resolves (`resolveMethodClass(C,'__construct')`), direct
+   `call <Decl>____construct(p, args...)`. Arg count/defaults: the MIR call
+   already carries padded args when `srcArgc` is set; otherwise refuse.
+4. Result is a fresh +1 reference (owned). A temp that is not stored is
+   released by whatever MIR `MemoryOp_` follows; Lower must not invent drops.
+
+Property read `PropertyAccess_(obj, p)` with `obj` of class type `C` and no
+hook / enum / union: `ld`/`ldf` at `ClassDef::propertyOffset(p)` with the width
+check `propertyWidth == 8`. Result is a BORROW (as in LLVM): never released
+by the reader. `initCheck` or `propertyMaybeUninit` -> test the init-map bit
+word (`initMapOffset`, `INIT_MAP_*`), `trap` on unset until exceptions.
+
+Property store `StoreProperty(obj, p, v)`: mirrors `emitStoreProperty`
+(EmitLlvmObjects.php:3700, 3745): retain the new rc payload unless `v` is a
+fresh temp (the same predicate as `freshRcArgFlavor` / `Ownership`; port,
+do not reinvent), `st`, then release the old payload AFTER the store (string:
+`Runtime::RELEASE`; object: `__nrt_obj_release`). Set the init bit if the slot
+is bitmap-tracked. Float: `stf`. This rule lives in the emitter in LLVM, not in
+`OwnershipFlow`; the native `Lower` is its single home.
+
+Object-typed locals and args: execute `MemoryOp_` (`own_local`, `own_retain`,
+`drop`, `ownMove`, `ownDrops`, `returnRetain`) with flavor `obj` exactly like
+flavor `str`; only the helper changes (`__nrt_obj_release` / `retain`).
+`Lower::kind()` (Lower.php:283) gains kind `o` (X register, pointer). Calls
+returning `obj` follow `Ownership::*` return rules unchanged.
+
+### 3.4 Method dispatch
+
+Decision per `MethodCall_(obj, m)`:
+
+1. `mc->direct !== ''` (MIR already resolved a route): direct `call`.
+2. **CHA at lowering** (closed world). Receiver static class `C` (type
+   `KIND_OBJ`), candidates = `{C} U subclasses(C)` that are non-abstract, mapped
+   through `resolveMethodClass` to a target symbol. One distinct target ->
+   direct `call target(obj, args)`. This covers final classes, private/final
+   methods and every non-overridden method; it is the dominant case.
+3. More than one target: **shape table** `nrt_shape_<hash>`
+   (cid -> fn rows, sorted by cid). Emit:
+   `d = ldh obj,[OBJECT_DESCRIPTOR_OFFSET]; cid = ldh d,[DESCRIPTOR_CLASS_ID_OFFSET]`.
+   <= 4 candidates: compare chain (`cmpi`/`cbr`), one `call` arm per distinct
+   target (an arm per target keeps each arm a direct call, which the optimizer
+   and branch predictor like). > 4: `fn = call __nrt_find(shape, cid)`;
+   `calli fn(obj, args)`. This is `emitAdaptiveClassIdBranch` as data, exactly
+   shape (B) of `docs/design/table-dispatch.md` (`[{i64 cid, ptr fn}]` sorted,
+   header `{n, fallback}`), so the two designs agree and a later per-site
+   inline cache (IC word keyed by descriptor pointer, as in that doc) plugs in
+   without a layout change.
+4. Interface receivers and union receivers (`Type::union` of object arms) use
+   step 3 unchanged: the candidate set is the union of implementors / arms;
+   the method name's targets come from `ifaceMethodHolders` /
+   `methodHolders`. No itable is needed for correctness. Upgrade path (slice
+   7): single-inheritance chains get real vtables at negative descriptor
+   offsets (slot index inherited by overrides): `fn = ld [ld [obj]-8*(k+1)]`,
+   `calli`.
+5. Erased/cell receivers, `__call` fallback, `$o->$m()`, trampolines: refuse
+   (need cells and name tables).
+
+A candidate arm that reaches no body (abstract, interface-only) is
+unreachable: `trap`. All arms take `$this` first; arg words follow the same
+parameter types as direct calls (the callee set of one shape shares a
+signature because they override one method; `Monomorphize` already erases
+per-class differences in a shape, or the site is refused).
+
+Static call `StaticCall_(class, m, staticClass)` / `parent::m()` / `self::`:
+always one symbol: `lsbTarget` result (monomorphised clone `__lsb<Scope>` when
+the MIR carries one), direct `call`. A static method has no `$this`; an
+instance method called statically (`parent::m()`) passes the current `$this`.
+No called-class runtime parameter is introduced; if Monomorphize ever stops
+cloning for LSB, native must refuse rather than guess.
+
+### 3.5 instanceof
+
+`Instanceof_(x, T)`, `x` a typed object (non-null known) or nullable object:
+- Folding: enum type -> constant (as LLVM, EmitLlvmExpr.php:3592); `x` static
+  class `<:` T -> `x != null`; `ids == []` -> 0.
+- `ids = instanceofMatchIds(T)` (EmitLlvm.php:3728; includes interface and
+  `Stringable`-by-`__toString` rules; port the function into
+  `Native\ClassTable::idsOf`, do not re-derive).
+- null check, then `cid = ldh (ldh x)`. One id -> `cmp`; 2..4 -> compare chain;
+  more -> `call __nrt_cid_in(cid, adr nrt_isa_<hash>, n)`.
+- Cell/erased operands: refuse (LLVM guards tags here).
+- `catch (T $e)` is the same test on the thrown object; exceptions use
+  `ClassTable::idsOf(T)` directly.
+
+### 3.6 Destructors and drop order
+
+Per class `C` a drop function `nrt_drop_<id>(p)` (LIR, generated by
+`Native\Classes`), pointed to by `DESCRIPTOR_DROP_FN_OFFSET`:
+
+```
+if C resolves __destruct (resolveMethodClass(C,'__destruct') = D):
+    w = [p+8]
+    if w & DTOR_CALLED_MASK: goto members        (second rc->0: skip)
+    nrt_dtor_unreg(p)
+    [p+8] = (w & ~RC_MASK) | DTOR_CALLED_MASK | 1  (hold: dtor runs at rc 1)
+    call D____destruct(p)
+    w1 = [p+8]; rc = signext(w1) - 1; [p+8] = (w1 & ~RC_MASK) | (rc & RC_MASK)
+    if rc > 0: return                             (resurrected: caller must not free)
+members:
+    for each rc-managed property slot of C (declaration order = ClassDef::propertyNames):
+        load slot; release by its type flavor (string / object / ...); 
+return
+```
+
+This is EmitLlvmRuntime.php:2579-2640 minus the `__mir_dtor_only` sweep mode
+(added with the registry) and the collector pre-pass. php order is: destructor
+first, then properties in declaration order; keep it. The caller
+(`__nrt_obj_release`) frees only if rc is still <= 0 after drop.
+Parent properties are included (the layout is flat), the most-derived
+destructor is the one resolved. A class with no rc members and no dtor gets a
+null `drop_fn` (release just frees).
+
+Shutdown (php `zend_call_destructors`): registry of live objects whose class
+declares a destructor, swept at the end of `_main` for objects the script never
+released (statics, cycles, `exit`). LLVM keys by (ptr, creation seq)
+(EmitLlvmRuntime.php:1640-1700). Native slice 6 may start with an append-only
+array + linear unregister (small programs) and move to the handle word once a
+handle allocator exists; whichever is picked must be checked against php's
+order with a test where handles are reused (open question 2).
+
+## 4. Interface to exceptions (minimal early API)
+
+The exceptions design needs three things from objects; define them first so it
+can proceed in parallel:
+
+1. `Native\ClassTable` (new, `src/Compile/Native/ClassTable.php`), built once
+   from `Module`: `descSym(string $class): string`, `classId(string): int`,
+   `idsOf(string $target): int[]` (sorted; the instanceof / catch set),
+   `isFinal`, `instanceSize`, `dropSym`. Pure functions of `Module`.
+2. Runtime: `__nrt_obj_new[_t]`, `__nrt_obj_retain/release`, `__nrt_cid_in`
+   (3.2). A throw stores the object into a `__bss` slot `nrt_exc` (+1); a
+   catch does `cid = ldh (ldh exc)` + the 3.5 test; a catch that does not
+   match re-stores/propagates. Release of the exception object after the
+   handler uses `__nrt_obj_release`. No object-side hook beyond that.
+3. Constructing `new Exception($m)`: `Exception` is a PRELUDE class
+   (`prelude/exceptions.php:35`) with string/int props, `?Throwable $previous`,
+   AND array props (`traceNames`, `traceLines`, `traceFiles`, `trace`).
+   Slice 1-3 of objects cannot compile it (arrays). Early options for the
+   exceptions agent: (a) user classes `extends Exception` are refused until
+   arrays exist; (b) objects slice 3 adds a native-only reduced `Throwable`
+   family: when the program references no trace API, Lower treats the array
+   props as zero-initialised pointer slots (value 0 = empty) and
+   `getTrace/getTraceAsString` are refused. Recommendation: (b), gated by an
+   explicit flag `Native\ClassTable::$lazyArrayProps`, because no test needs a
+   trace before arrays land and the layout stays MemoryAbi-exact. Uncaught
+   output (`PHP Fatal error: Uncaught ...`) needs `getMessage` string props
+   only plus the class display name `nrt_cname_<id>`.
+
+## 5. Optimizer impact
+
+| op | Gcse/CSE | Dce | Licm | RangeScan/Ranges |
+|---|---|---|---|---|
+| `ldh` | PURE (key: op, imm, src); never killed by calls/stores | removable if unread | hoistable out of call-free loops if base is loop-invariant (extend LICM beyond constants: `ldh` of an invariant vreg) | normal X def |
+| `ld`/`ldf` (fields) | NOT pure, barrier like today | kept | no | `ldf` d-class |
+| `st`/`stf` | side-effecting | kept | no | |
+| `calli` | side-effecting, may-throw (once exceptions: it is a call), clobbers caller-saved | kept | blocks call-free loop test | same as `call`; fn-ptr operand is a use that must survive to the call |
+| `call __nrt_obj_*`, `nrt_drop_*` | opaque | kept | | |
+| `adr` of class record / shape / tmpl | PURE (already) | removable | hoistable (const-like; allow `adr` in Licm's constant set) | |
+
+Correctness notes: `ldh` purity is sound only because a header word changes
+only on free + reuse, and a use of the pointer after that is already a bug in
+the MIR ownership plan (Gcse replaces the second load by `mov dst, holder` only
+where both loads read the same still-live vreg). Do not mark ordinary property
+loads pure: any `call`, `st` or `__nrt_*` helper may write them. `readonly`
+properties after construction could get an `ldro` later (needs construction
+scope knowledge; not now).
+
+Cheap devirtualization the LIR optimizer can add after Lower's CHA:
+- `calli fn` where `fn` is defined by `adr`/`mov` from a function symbol ->
+  `call sym` (post-LocalOpt const-prop; one rule).
+- Shape arm chain: after `new C` the descriptor is known (`obj_new` result has
+  `adr nrt_cd_<id>` stored); Lower can annotate the vreg with a known class
+  (a side table, not an op) so a `MethodCall_` on it skips the table. Same for
+  `$this` inside a `final` class and for receivers of `final` class type.
+- `cid` already loaded: Gcse removes the repeated `ldh` pair when the same
+  object is dispatched on several times in a block/loop.
+- Inlining (not in this backend yet) would turn tiny getters into one load;
+  the CHA direct call is the prerequisite.
+
+## 6. Test plan
+
+Native cases live in `tests/native/cases/<name>.php` with
+`tests/native/expected/<name>.out` = php output (`php -d xdebug.mode=off`),
+run by `bash tests/native/run.sh [--obj|--native] [-k name]`. Leak cases use the
+`memory_get_peak_usage` idiom of `leak_strings.php` (print `flat` under a
+threshold). Cyclic object graphs are excluded until a cycle collector exists.
+
+| Group | Cases |
+|---|---|
+| construct/props | `obj_basic` (final class, int/float/string props, ctor, getters), `obj_defaults` (property defaults, promoted ctor params), `obj_float_props` (float slots, NaN/-0.0 round trip), `obj_str_props` (string prop overwrite releases old: leak variant `leak_obj_str_prop`) |
+| ownership | `obj_args_ret` (pass/return objects, temp objects `(new C)->m()`), `leak_obj_loop` (alloc/free 1M objects flat), `obj_in_prop` (object stored in an object prop, release chain), `leak_obj_chain` (linked list built then dropped) |
+| dispatch | `obj_final_direct`, `obj_inherit_override` (CHA 2 targets, compare chain), `obj_many_classes` (>4 targets: `__nrt_find`), `obj_abstract_iface` (interface method call, union `A|B` receiver), `obj_parent_call` (`parent::m()`), `obj_static_lsb` (`static::`/`new static`, one case per LSB clone) |
+| static | `obj_static_props` (const initialisers, int/float/string), `obj_static_methods`, `obj_class_consts` |
+| instanceof | `obj_instanceof` (class, parent, interface, final fold, null, > 4 ids), `obj_stringable` |
+| magic | `obj_tostring` (echo `$o`, concat), `obj_invoke` |
+| destructors | `obj_dtor_order` (dtor then props, nested), `obj_dtor_scope` (scope exit, reassign), `obj_dtor_shutdown` (leftover statics/globals, creation order, handle reuse), `obj_dtor_resurrect` (rc held), `leak_obj_dtor` |
+| clone | `obj_clone` (scalar/string/object slots, `__clone`), `obj_clone_with` |
+| enums | `obj_enum_pure` (ordinal enum, `cases()`, backed `from`) |
+| negative | `tools/native_probe.php` refusal tests: dynamic prop, `__get`, reflection each name the node |
+
+AOT corpus (`tests/aot/cases`, 275 files declare classes): drive via
+`bash tests/aot/run.sh -k <substr>` with `--backend=native` where the runner
+supports it. Start from `class_*`, `inherit*`, `interface*`, `static*`,
+`dtor*`/`destruct*`, `clone*`, `enum*` names; keep an allow-list file
+(`tests/native/aot_ok.txt`) of cases that must pass, grown per slice; every case
+outside it must be refused with a message, never miscompiled (compile-fail OK,
+wrong output not). Record a refusal histogram per run (node kind -> count) to
+rank the next slice. Never run the whole suite without asking.
+
+Encoder/unit: `native_probe_encoder_test.php` gains `blr`, data-pointer
+relocations; `native_lir_test.php` and `native_gcse_test.php` gain `ldh`
+(purity), `calli` and `ldf/stf`.
+
+## 7. Implementation plan
+
+Sizes are lines of PHP in `src/Compile/Native` plus tests, rough.
+
+| # | Step | Adds | Size |
+|---|---|---|---|
+| 0 | `MemoryAbi` append-only constants: `DESCRIPTOR_SIZE`, `DESCRIPTOR_VTABLE_BASE` (no existing offset moves; no pin raise). Or keep native-private until agreed | none | 20 |
+| 1 | **Slice 1: final classes, typed int/float/string props, ctor, non-virtual methods, `$this`**. `ClassTable` (desc symbols, ids, templates); `ObjectWriter` data relocs + `__DATA,__const`; `Lower::kind` `o`; ops `ldf/stf`; `Runtime`: `obj_new[_t]`, `obj_retain/release`; Lower: `NewObj`, `PropertyAccess_`, `StoreProperty`, `MethodCall_` (CHA -> single target), object `MemoryOp_` flavor `obj`; drop fn for classes with string/object members | `obj_basic`, `obj_defaults`, `obj_float_props`, `obj_str_props`, `obj_args_ret`, `leak_obj_*` | 600-800 |
+| 2 | Inheritance + abstract + parent calls, static methods, `parent::`, `self::`, LSB clones, class consts, static props (`__DATA,__data`, init function) | `obj_inherit_*`, `obj_static_*` | 300 |
+| 3 | `ldh`, `instanceof`, `ClassTable::idsOf`, `__nrt_cid_in`; the exceptions-facing API of section 4 (reduced Throwable family) | `obj_instanceof` | 250 |
+| 4 | Virtual dispatch: shape tables, compare chain, `__nrt_find`, `calli` + `blr` in Isel/Encoder/AsmText; interface + union receivers | `obj_many_classes`, `obj_abstract_iface` | 400 |
+| 5 | Optimizer: `ldh` pure in Gcse/Licm/Dce, `calli` -> `call` rule, known-class side table | measurable on dispatch bench; unit tests | 150 |
+| 6 | Destructors: drop fn dtor path, registry + shutdown sweep, hold/resurrect; handle allocator if needed for order | `obj_dtor_*` | 350 |
+| 7 | Clone (+ `__clone`, clone-with), `__toString`/`__invoke` calls, hooks as methods, readonly guards (after exceptions), init-bitmap reads | `obj_clone*`, `obj_tostring` | 350 |
+| 8 | Erased enums/singletons, closures-as-objects (`Closure_`, `Invoke_`, needs `calli`), vtables for single chains, pool allocator | | 600+ |
+| - | Never (until cells/arrays/GC): dynamic props, bag, `__get/__set/__call`, reflection, struct/TypeDef narrow slots, cycles | refused with a message | |
+
+Gate per slice: new `tests/native` cases + a refusal check; run only
+`-k obj` subsets; the user runs the heavy gates. Slice 1 is the minimum
+that lets the exceptions agent write `class E extends Exception`-free
+tests (own class hierarchy, step 2) and is independent of arrays.
+
+## Open questions
+
+1. Where do descriptor extensions go: negative-offset vtable (proposed) vs an
+   appended `MemoryAbi` field the table-dispatch branch may also append?
+   Needs the lead's choice before step 4/8.
+2. Shutdown destructor order: php iterates the object store by handle; LLVM
+   sweeps by creation sequence. Which is the oracle for reused handles? Needs
+   a php check before step 6 picks a registry shape.
+3. Static property initialisers: does MIR expose them as constants + an init
+   function, or only inside `__main`? Determines `__data` vs init-fn (step 2).
+4. Reduced `Throwable` (section 4): acceptable to gate array props to
+   zero-init until arrays land, or should exceptions wait for arrays?
+5. Property-store ownership is emitter-owned in LLVM (`rcRetainByType`); OK to
+   port that predicate into `Native\Lower`, or should it first move into MIR
+   (`StoreProperty` own ops) so both backends share it?
+6. Is a per-program (non-coalesced) descriptor acceptable long-term, given a
+   possible native compile cache (would need weak defs, 2.2 item 6)?
