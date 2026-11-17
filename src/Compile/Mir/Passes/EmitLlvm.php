@@ -277,6 +277,12 @@ final class EmitLlvm implements EmitVisitor
     private array $dynamicMethodHelpers = [];
     /** @var array<string, int[]>|null lower-cased method name → ids of the classes the method_exists table lists it for */
     private ?array $methodClassIds = null;
+    /** Dispatch-table data and inline-cache slots ({@see icSlot}), written once after every body. */
+    private string $dispatchDataIr = '';
+    /** @var array<string, int> function symbol => inline-cache slots handed out in it */
+    private array $icOrdinals = [];
+    /** The magic-only helper's symbol once its table is built, else ''. */
+    private string $magicOnlySym = '';
     /** Prevent recursive uniform-ABI selection while emitting an extracted fallback. */
     private bool $dynamicMethodAbiDisabled = false;
 
@@ -789,6 +795,9 @@ final class EmitLlvm implements EmitVisitor
         $this->propDenyRows = [];
         $this->dynamicMethodHelpers = [];
         $this->methodClassIds = null;
+        $this->dispatchDataIr = '';
+        $this->icOrdinals = [];
+        $this->magicOnlySym = '';
         $this->raiseRejected = [];
         $this->dynamicMethodAbiDisabled = false;
         $this->reflectNames = $module->reflectNames;
@@ -969,6 +978,7 @@ final class EmitLlvm implements EmitVisitor
         $this->needsObjectVarsFn = false;
         $this->needsObjectVarsMgFn = false;
         $this->needsGetClassFn = false;
+        $this->needsSerObjFn = false;
         $this->needsBagOfFn = false;
         $this->needsBoxUnknownFn = false;
         $this->eidxNeeded = [];
@@ -983,7 +993,7 @@ final class EmitLlvm implements EmitVisitor
         // program (shared object reuse), and `app` is not hex, so it can never
         // equal a library's token.
         $this->modToken = $this->emitLibrary
-            ? \dechex($this->fnvHash64($module->sourceFile . '|lib'))
+            ? \dechex($this->fnvHash64(($module->sourceFile !== '' ? $module->sourceFile : $this->libIdentity) . '|lib'))
             : 'app';
         $this->vdSyms = [];
         $this->vdExtraBodies = '';
@@ -1372,6 +1382,7 @@ final class EmitLlvm implements EmitVisitor
         if ($this->needsObjectVarsFn) { $extraBodies .= $this->emitObjectVarsFn(); }
         if ($this->needsObjectVarsMgFn) { $extraBodies .= $this->emitObjectVarsFn(true); }
         if ($this->needsGetClassFn) { $extraBodies .= $this->emitGetClassFn(); }
+        if ($this->needsSerObjFn) { $extraBodies .= $this->emitSerObjFn(); }
         if ($this->needsBagOfFn) { $extraBodies .= $this->emitBagOfFn(); }
         if ($this->needsBoxUnknownFn) { $extraBodies .= $this->emitBoxUnknownFn(); }
         $extraBodies .= $this->emitErasedIfaceFns();
@@ -1383,6 +1394,8 @@ final class EmitLlvm implements EmitVisitor
         $extraBodies = '';
         $this->litTablesFlushed = true;
         if ($this->needsInclResolveFn) { $extraParts[] = $this->emitInclResolveFn(); }
+        $extraParts[] = $this->dispatchDataIr;
+        $this->dispatchDataIr = '';
         // Erased fixed-property readers are generated lazily while ordinary
         // functions emit. Append each helper exactly once after the function
         // loop; callers then contain only a small call instead of a repeated
@@ -1557,7 +1570,7 @@ final class EmitLlvm implements EmitVisitor
             }
             $stagedBytes = $eh->bytes;
             \Compile\Stats::step('  exceptions: slot lowering (staged)', $statT, $eh->checks, $eh->mayThrow);
-            \Compile\Stats::line('eh: checks=' . (string)$eh->checks . ' mayThrow=' . (string)$eh->mayThrow);
+            \Compile\Stats::line('eh: checks=' . (string)$eh->checks . ' mayThrow=' . (string)$eh->mayThrow . ' ranges=' . (string)$eh->ranges);
             // PruneIr used to be unreachable from here: this branch returns the
             // staged marker before the in-memory pruner below ever runs, so every
             // manifest build has been handing clang the discardable helpers it
@@ -2490,6 +2503,9 @@ final class EmitLlvm implements EmitVisitor
     /** A site asked for the erased `get_class()` body. */
     private bool $needsGetClassFn = false;
 
+    /** A `serialize()` site asked for the per-class object writers. */
+    private bool $needsSerObjFn = false;
+
     /** A site asked for the unknown-class dynamic-property-bag body. */
     private bool $needsBagOfFn = false;
 
@@ -2562,6 +2578,8 @@ final class EmitLlvm implements EmitVisitor
      * pinned through the optimizer by `@llvm.compiler.used`.
      */
     private string $modToken = '';
+    /** A library's name for {@see $modToken} when its module has no source file (every manifest build): the output's basename. */
+    public string $libIdentity = '';
 
     /** A module-local helper's symbol, tagged with {@see $modToken}. */
     protected function mirHelperSym(string $base): string
@@ -4050,69 +4068,8 @@ final class EmitLlvm implements EmitVisitor
     /** {@see \Compile\Mir\Ownership::releaseFlavor} */
     private function discardReleaseFlavor(Type $t): string { return $this->own->releaseFlavor($t); }
 
-    /**
-     * The flavor with which an ELEMENT SLOT of `$arrType` releases the value an
-     * overwrite or an `unset` takes off it — the array analogue of
-     * {@see EmitLlvmObjects::propSlotDropsOldValue}, '' when nothing may drop.
-     *
-     * The slot owns what it holds: every element store retains the value it
-     * writes ({@see EmitLlvmArrays::emitStoreElemValue}), so the reference the
-     * slot loses is one the slot itself took. That is the whole argument, and it
-     * is why the answer is read off the CONTAINER's element type and never off
-     * the value being written — depth follows the DESTINATION.
-     *
-     * Refused, deliberately:
-     *  - a base that is not a proven vec/assoc (a `cell` / erased base carries
-     *    no element type we may trust);
-     *  - an UNKNOWN element — the erased channel is not self-describing, and
-     *    the repr nibble it does carry is stamped only by the stores that erase;
-     *
-     * A CELL element drops too. It was refused while `cell` was a static claim
-     * rather than a runtime guarantee; the value channel is verified since
-     * (W4), every cell store retains what it boxes, and the buffer's own
-     * release already drops every element it holds — so refusing the
-     * overwrite only stranded the displaced value: `$this->__data[$i] = $v`
-     * in SplFixedArray::offsetSet kept every token php-cs-fixer replaced. The
-     * word is decoded by the buffer's hint first ({@see elemSlotReleaseIr}),
-     * so a raw word in a raw-hinted buffer is never read as a cell.
-     * (`$cellElemOwned` — a superglobal base — predates this and is kept for
-     * its callers.)
-     */
-    private function elemSlotDropFlavor(Type $arrType, bool $cellElemOwned = false): string
-    {
-        if (!\Compile\Debug::$rcElemSlotDrop) { return ''; }
-        // A CELL base (a superglobal, a global two kinds share) holds an array
-        // whose element representation only its buffer knows: the old word is
-        // decoded by the buffer's HINT ({@see EmitLlvmArrays::elemSlotReleaseIr}),
-        // and an unstamped buffer's raw word is a no-op to the cell drop.
-        if ($arrType->kind === Type::KIND_CELL) { return 'cell'; }
-        if (!$arrType->isVec() && !$arrType->isAssoc()) { return ''; }
-        $el = $arrType->element;
-        if ($el === null) { return ''; }
-        $k = $el->kind;
-        if ($k === Type::KIND_UNKNOWN) { return ''; }
-        if ($k === Type::KIND_CELL) { return 'cell'; }
-        // A closure slot drops through the buffer's own ownership record
-        // (`__mir_array_clo_drop`, {@see \Compile\MemoryAbi::ARRAY_REPR_CLO}):
-        // the static type cannot say whether this buffer counted its closure
-        // words, and a `callable` slot may hold a word that is no env at all.
-        if ($this->isClosureValueType($el)) { return 'clogated'; }
-        // Which element KINDS may drop — `obj,arr` by default, because a
-        // compiler built with STRING-element drops miscompiles itself
-        // ({@see \Compile\Debug::$elemDropKinds} carries the repro). Also the
-        // bisect hook that attributed the cluster to one flavor in three
-        // builds instead of three branches.
-        $only = \Compile\Debug::$elemDropKinds;
-        $objUnion = $this->own->objUnionElem($el);
-        if ($only !== '') {
-            $tag = $k === Type::KIND_OBJ || $objUnion ? 'obj'
-                : ($k === Type::KIND_STRING ? 'str'
-                : ($k === Type::KIND_ARRAY ? 'arr' : 'other'));
-            if (!\str_contains($only, $tag)) { return ''; }
-        }
-        if ($objUnion) { return 'obj'; }
-        return $this->discardReleaseFlavor($el);
-    }
+    /** {@see \Compile\Mir\Ownership::elemSlotDropFlavor} */
+    private function elemSlotDropFlavor(Type $arrType): string { return $this->own->elemSlotDropFlavor($arrType); }
 
     /**
      * Set the rc-runtime flags for every non-struct class property's release

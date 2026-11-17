@@ -477,7 +477,8 @@ trait LowerArrays
         $slot = self::elemKind($base->type);
         $w = $this->elemWord($n->value, $slot);
         $this->coOwn($n->value, $w);
-        $drop = !$append && ($slot === 's' || $slot === 'a');
+        $dropF = $append ? '' : $this->own->elemSlotDropFlavor($base->type);
+        $drop = $dropF !== '';
         $old = -1;
         if ($append) {
             $next = $this->appendInline($a, $w);
@@ -506,7 +507,7 @@ trait LowerArrays
             $next = $this->call($this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C), [$a, $key, $w], 'i');
         }
         if ($drop) {
-            $this->call($slot === 's' ? Runtime::RELEASE : ArrayRuntime::RELEASE, [$old], '');
+            $this->elemSlotDrop($dropF, $old, $n);
         }
         if (!$append) {
             $this->freshKey($n->index, $kk, $key);
@@ -556,6 +557,21 @@ trait LowerArrays
         return $next;
     }
 
+    /**
+     * Release the word an overwrite or `unset` took off an element slot, at the
+     * flavor {@see Ownership::elemSlotDropFlavor} decided — the one EmitLlvm executes.
+     */
+    private function elemSlotDrop(string $flavor, int $old, Node $at): void
+    {
+        if ($flavor === 'str') {
+            $this->call(Runtime::RELEASE, [$old], '');
+        } elseif (\str_starts_with($flavor, 'vec') || \str_starts_with($flavor, 'assoc')) {
+            $this->call(ArrayRuntime::RELEASE, [$old], '');
+        } else {
+            $this->rejectNode($at);
+        }
+    }
+
     private function unsetStmt(Unset_ $n): void
     {
         foreach ($n->targets as $t) {
@@ -572,12 +588,12 @@ trait LowerArrays
             $a = $this->separated($t->array);
             $kk = $this->keyKind($t->index);
             $key = $this->expr($t->index);
-            $slot = self::elemKind($t->array->type);
-            $drop = $slot === 's' || $slot === 'a';
+            $dropF = $this->own->elemSlotDropFlavor($t->array->type);
+            $drop = $dropF !== '';
             $old = $drop ? $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i') : -1;
             $next = $this->call($this->keyed($kk, ArrayRuntime::UNSET, ArrayRuntime::UNSET_S, ArrayRuntime::UNSET_C), [$a, $key], 'i');
             if ($drop) {
-                $this->call($slot === 's' ? Runtime::RELEASE : ArrayRuntime::RELEASE, [$old], '');
+                $this->elemSlotDrop($dropF, $old, $t);
             }
             $this->freshKey($t->index, $kk, $key);
             $this->writeBack($t->array, $next);
