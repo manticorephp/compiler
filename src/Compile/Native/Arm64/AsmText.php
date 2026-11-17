@@ -2,23 +2,27 @@
 
 namespace Compile\Native\Arm64;
 
-/** `Inst[]` + cstrings → Apple-syntax arm64 assembly (debug, and the `cc -c` cross-check). */
+/** `Inst[]` + data → Apple-syntax arm64 assembly (debug, and the `cc -c` cross-check). */
 final class AsmText
 {
     private const CONDS = ['eq', 'ne', 'hs', 'lo', 'mi', 'pl', 'vs', 'vc', 'hi', 'ls', 'ge', 'lt', 'gt', 'le'];
 
     /** @var array<string, string> */
-    private array $cstrings = [];
+    private array $data = [];
     private string $fnTag = '';
 
     /**
      * @param array<string, Inst[]> $functions
-     * @param array<string, string> $cstrings
+     * @param array<string, string> $data symbol → bytes, 8-aligned in __TEXT,__const
+     * @param array<string, int> $bss symbol → size, zero-filled in __DATA,__bss
      */
-    public static function render(array $functions, array $cstrings): string
+    public static function render(array $functions, array $data, array $bss = []): string
     {
         $p = new self();
-        $p->cstrings = $cstrings;
+        $p->data = $data;
+        foreach ($bss as $name => $_) {
+            $p->data[$name] = '';
+        }
         $out = "\t.section __TEXT,__text,regular,pure_instructions\n";
         $k = 0;
         foreach ($functions as $name => $insts) {
@@ -28,29 +32,25 @@ final class AsmText
                 $out .= $p->inst($in) . "\n";
             }
         }
-        $out .= "\t.section __TEXT,__cstring,cstring_literals\n";
-        foreach ($cstrings as $name => $bytes) {
-            $out .= 'l_' . $name . ":\n\t.asciz \"" . self::escape(\substr($bytes, 0, -1)) . "\"\n";
+        if ($data !== []) {
+            $out .= "\t.section __TEXT,__const\n";
         }
-        return $out . ".subsections_via_symbols\n";
-    }
-
-    private static function escape(string $s): string
-    {
-        $out = '';
-        $len = \strlen($s);
-        for ($i = 0; $i < $len; $i++) {
-            $c = $s[$i];
-            $o = \ord($c);
-            if ($c === '"' || $c === '\\') {
-                $out .= '\\' . $c;
-            } elseif ($o < 32 || $o > 126) {
-                $out .= '\\' . \sprintf('%03o', $o);
-            } else {
-                $out .= $c;
+        foreach ($data as $name => $bytes) {
+            $out .= "\t.p2align 3\nl_" . $name . ":\n";
+            /** @var string[] $b */
+            $b = [];
+            $len = \strlen($bytes);
+            for ($i = 0; $i < $len; $i++) {
+                $b[] = (string)\ord($bytes[$i]);
+            }
+            foreach (\array_chunk($b, 16) as $row) {
+                $out .= "\t.byte " . \implode(',', $row) . "\n";
             }
         }
-        return $out;
+        foreach ($bss as $name => $size) {
+            $out .= "\t.zerofill __DATA,__bss,l_" . $name . ',' . (string)$size . ",4\n";
+        }
+        return $out . ".subsections_via_symbols\n";
     }
 
     private static function x(int $r): string
@@ -70,7 +70,7 @@ final class AsmText
 
     private function sym(string $s): string
     {
-        return isset($this->cstrings[$s]) ? 'l_' . $s : '_' . $s;
+        return isset($this->data[$s]) ? 'l_' . $s : '_' . $s;
     }
 
     private function inst(Inst $in): string
@@ -138,6 +138,36 @@ final class AsmText
                 return "\tadrp " . $x(0) . ', ' . $this->sym($in->sym) . '@PAGE';
             case 'addpo':
                 return "\tadd " . $x(0) . ', ' . $x(1) . ', ' . $this->sym($in->sym) . '@PAGEOFF';
+            case 'fadd':
+            case 'fsub':
+            case 'fmul':
+            case 'fdiv':
+                return "\t" . $op . ' d' . $r[0] . ', d' . $r[1] . ', d' . $r[2];
+            case 'fmovd':
+            case 'fabs':
+            case 'fneg':
+            case 'fsqrt':
+            case 'frintm':
+            case 'frintp':
+                return "\t" . ($op === 'fmovd' ? 'fmov' : $op) . ' d' . $r[0] . ', d' . $r[1];
+            case 'fmov_dx':
+                return "\tfmov d" . $r[0] . ', ' . $x(1);
+            case 'scvtf':
+                return "\tscvtf d" . $r[0] . ', ' . $x(1);
+            case 'fmov_xd':
+                return "\tfmov " . $x(0) . ', d' . $r[1];
+            case 'fcvtzs':
+                return "\tfcvtzs " . $x(0) . ', d' . $r[1];
+            case 'fcmp':
+                return "\tfcmp d" . $r[0] . ', d' . $r[1];
+            case 'fcmpz':
+                return "\tfcmp d" . $r[0] . ', #0.0';
+            case 'ldrb':
+            case 'strb':
+                return "\t" . $op . ' w' . $r[0] . ', [' . self::xs($r[1]) . ', #' . $in->imm . ']';
+            case 'ldrd':
+            case 'strd':
+                return "\t" . \substr($op, 0, 3) . ' d' . $r[0] . ', [' . self::xs($r[1]) . ', #' . $in->imm . ']';
             case 'brk':
                 return "\tbrk #" . $in->imm;
         }

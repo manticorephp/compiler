@@ -116,6 +116,46 @@ final class Encoder
             case 'addpo':
                 $this->relocs[] = new Reloc($off, $in->sym, Reloc::PAGEOFF12);
                 return 0x91000000 | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'fadd':
+                return $this->alu(0x1E602800, $r);
+            case 'fsub':
+                return $this->alu(0x1E603800, $r);
+            case 'fmul':
+                return $this->alu(0x1E600800, $r);
+            case 'fdiv':
+                return $this->alu(0x1E601800, $r);
+            case 'fmovd':
+                return $this->unary(0x1E604000, $r);
+            case 'fabs':
+                return $this->unary(0x1E60C000, $r);
+            case 'fneg':
+                return $this->unary(0x1E614000, $r);
+            case 'fsqrt':
+                return $this->unary(0x1E61C000, $r);
+            case 'frintm':
+                return $this->unary(0x1E654000, $r);
+            case 'frintp':
+                return $this->unary(0x1E64C000, $r);
+            case 'fmov_dx':
+                return $this->unary(0x9E670000, $r);
+            case 'fmov_xd':
+                return $this->unary(0x9E660000, $r);
+            case 'scvtf':
+                return $this->unary(0x9E620000, $r);
+            case 'fcvtzs':
+                return $this->unary(0x9E780000, $r);
+            case 'fcmp':
+                return 0x1E602000 | ($this->reg($r, 1) << 16) | ($this->reg($r, 0) << 5);
+            case 'fcmpz':
+                return 0x1E602008 | ($this->reg($r, 0) << 5);
+            case 'ldrb':
+                return 0x39400000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'strb':
+                return 0x39000000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'ldrd':
+                return 0xFD400000 | $this->scaled($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'strd':
+                return 0xFD000000 | $this->scaled($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
             case 'brk':
                 if ($imm < 0 || $imm > 0xFFFF) {
                     throw new \LogicException("brk imm out of range: $imm");
@@ -138,6 +178,12 @@ final class Encoder
     private function alu(int $base, array $r): int
     {
         return $base | ($this->reg($r, 2) << 16) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+    }
+
+    /** @param int[] $r */
+    private function unary(int $base, array $r): int
+    {
+        return $base | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
     }
 
     private function wide(int $base, Inst $in): int

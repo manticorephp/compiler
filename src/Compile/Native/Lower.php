@@ -2,6 +2,9 @@
 
 namespace Compile\Native;
 
+use Compile\MemoryAbi;
+use Compile\Mir\AllocationKind;
+use Compile\Mir\ArenaContext;
 use Compile\Mir\Add;
 use Compile\Mir\BitNot_;
 use Compile\Mir\BitOp;
@@ -11,10 +14,12 @@ use Compile\Mir\Break_;
 use Compile\Mir\Call;
 use Compile\Mir\Cast;
 use Compile\Mir\Cmp;
+use Compile\Mir\Concat;
 use Compile\Mir\Continue_;
 use Compile\Mir\Div;
 use Compile\Mir\DoWhile_;
 use Compile\Mir\Echo_;
+use Compile\Mir\FloatConst;
 use Compile\Mir\For_;
 use Compile\Mir\FunctionDef;
 use Compile\Mir\If_;
@@ -28,6 +33,8 @@ use Compile\Mir\Mul;
 use Compile\Mir\Neg;
 use Compile\Mir\Node;
 use Compile\Mir\Not_;
+use Compile\Mir\Ownership;
+use Compile\Mir\OwnershipContext;
 use Compile\Mir\Return_;
 use Compile\Mir\StoreLocal;
 use Compile\Mir\StringConst;
@@ -38,38 +45,56 @@ use Compile\Mir\While_;
 
 /**
  * MIR FunctionDef → LIR. Rejects (RuntimeException naming function, node kind
- * and type) anything outside the phase-1 subset of docs/design/native-backend.md.
+ * and type) anything outside the subset of docs/design/native-backend.md.
+ *
+ * Value classes: int / bool and string (a data pointer) in X vregs, float in d
+ * vregs. Strings follow the LLVM path's ownership contract exactly: the plan
+ * {@see \Compile\Mir\Passes\OwnershipFlow} wrote into the MIR (`ownOld` / `ownNew`
+ * on stores, `drop` / `own_retain` ops, a return's `ownDrops`) plus the temp
+ * rule {@see Ownership::tempStrOwned}. Arena allocations (ApplyMemoryMode's
+ * hybrid default) bump-allocate immortal strings, reclaimed by the loop resets
+ * {@see ArenaContext::canResetPerIteration} grants — the same verdict EmitLlvm reads.
  */
 final class Lower
 {
-    public const FMT_INT = 'fmt_d';
-    public const FMT_STR = 'fmt_s';
+    /** @var string[] codegen builtins the native backend lowers itself */
+    public const BUILTINS = ['strlen', 'strtoupper', 'str_repeat', 'abs', 'sqrt', 'floor', 'ceil', 'memory_get_peak_usage'];
 
-    /** @var array<string, string> cstring name → bytes incl. NUL, shared by every function */
-    public array $cstrings = [self::FMT_INT => "%lld\0", self::FMT_STR => "%s\0"];
-    /** @var array<string, string> literal → cstring name */
+    /** @var array<string, string> data symbol → bytes, shared by every function */
+    public array $data = [];
+    /** @var array<string, string> literal → data symbol */
     private array $strNames = [];
     /** @var array<string, FunctionDef> PHP name → callee, the compiled set */
     private array $callees = [];
+    private Ownership $own;
 
     private LirFunc $f;
     private LirBlock $cur;
+    private FunctionDef $fd;
     private string $fn = '';
     /** @var array<string, int> */
     private array $locals = [];
+    /** @var array<string, string> local → value class: i (int/bool), f (float), s (string) */
+    private array $localKind = [];
     /** @var array<int, bool> */
     private array $isLocal = [];
+    /** @var array<string, bool> names {@see \Compile\Mir\Passes\OwnershipFlow} registered */
+    private array $ownLocals = [];
+    /** @var array<string, bool> */
+    private array $paramNames = [];
+    private bool $hasArena = false;
     /** @var int[] */
     private array $breakTo = [];
     /** @var int[] */
     private array $continueTo = [];
 
     /** @param FunctionDef[] $fns */
-    public function __construct(array $fns)
+    public function __construct(array $fns, Module $module)
     {
         foreach ($fns as $fd) {
             $this->callees[$fd->name] = $fd;
         }
+        $this->own = new Ownership(OwnershipContext::fromModule($module));
     }
 
     /**
@@ -103,7 +128,7 @@ final class Lower
             $stack = [$fd->body];
             while (\count($stack) > 0) {
                 $n = \array_pop($stack);
-                if ($n instanceof Call) {
+                if ($n instanceof Call && !\in_array($n->function, self::BUILTINS, true)) {
                     $callee = $n->function;
                     if (!isset($byName[$callee])) {
                         throw new \RuntimeException('native: ' . $name . ': call to non-user function ' . $callee);
@@ -138,27 +163,64 @@ final class Lower
         return $out;
     }
 
+    /**
+     * Runtime helpers the lowered functions call.
+     * @param LirFunc[] $fns
+     * @return string[]
+     */
+    public static function runtimeRoots(array $fns): array
+    {
+        /** @var array<string, bool> $set */
+        $set = [Runtime::FLUSH => true];
+        foreach ($fns as $f) {
+            foreach ($f->blocks as $b) {
+                foreach ($b->ops as $op) {
+                    if ($op->op === 'call' && \str_starts_with($op->sym, '__nrt_')) {
+                        $set[$op->sym] = true;
+                    }
+                }
+            }
+        }
+        return \array_keys($set);
+    }
+
     public function lowerFunction(FunctionDef $fd): LirFunc
     {
+        $this->fd = $fd;
         $this->fn = $fd->name;
         $this->f = new LirFunc($fd->name, self::symbol($fd->name));
         $this->locals = [];
+        $this->localKind = [];
         $this->isLocal = [];
+        $this->ownLocals = [];
+        $this->paramNames = [];
+        $this->hasArena = false;
         $this->breakTo = [];
         $this->continueTo = [];
-        if (!self::isScalar($fd->returnType) && $fd->returnType->kind !== Type::KIND_VOID) {
+        if (self::kind($fd->returnType) === '' && $fd->returnType->kind !== Type::KIND_VOID) {
             $this->reject('return type', $fd->returnType->toString());
-        }
-        if (\count($fd->params) > 8) {
-            $this->reject('more than 8 params', '');
         }
         $this->cur = $this->f->newBlock();
         $this->f->blocks[] = $this->cur;
-        foreach ($fd->params as $i => $p) {
-            if ($p->byRef || $p->variadic || !self::isScalar($p->type)) {
+        $ng = 0;
+        $nf = 0;
+        foreach ($fd->params as $p) {
+            $k = self::kind($p->type);
+            if ($p->byRef || $p->variadic || $k === '') {
                 $this->reject('param $' . $p->name, $p->type->toString());
             }
-            $this->emit(new LirOp('param', $this->local($p->name), [], $i));
+            $this->localKind[$p->name] = $k;
+            $this->paramNames[$p->name] = true;
+            $this->emit(new LirOp('param', $this->local($p->name), [], $k === 'f' ? $nf++ : $ng++));
+        }
+        if ($ng > 8 || $nf > 8) {
+            $this->reject('more than 8 params of one class', '');
+        }
+        $this->scan($fd->body);
+        foreach ($this->localKind as $name => $k) {
+            if ($k === 's' && !isset($this->locals[$name])) {
+                $this->emit(new LirOp('const', $this->local($name), [], 0));
+            }
         }
         $this->stmt($fd->body);
         if (!$this->cur->terminated()) {
@@ -166,6 +228,24 @@ final class Lower
         }
         $this->prune();
         return $this->f;
+    }
+
+    /** Local classes from every store, and the ownership registrations. */
+    private function scan(Node $n): void
+    {
+        if ($n instanceof StoreLocal) {
+            $k = self::kind($n->type);
+            if ($k === '' || (isset($this->localKind[$n->name]) && $this->localKind[$n->name] !== $k)) {
+                $this->reject('local $' . $n->name, $n->type->toString());
+            }
+            $this->localKind[$n->name] = $k;
+        } elseif ($n instanceof MemoryOp_ && ($n->op === 'own_local' || $n->op === 'own_local_b')
+            && $n->target instanceof LoadLocal) {
+            $this->ownLocals[$n->target->name] = true;
+        }
+        foreach ($n->children() as $c) {
+            $this->scan($c);
+        }
     }
 
     private function prune(): void
@@ -199,9 +279,17 @@ final class Lower
         $this->f->blocks = $kept;
     }
 
-    private static function isScalar(Type $t): bool
+    /** Value class of a type: i (int / bool), f (float), s (string), '' unsupported. */
+    private static function kind(Type $t): string
     {
-        return $t->kind === Type::KIND_INT || $t->kind === Type::KIND_BOOL;
+        $k = $t->kind;
+        if ($k === Type::KIND_INT || $k === Type::KIND_BOOL) {
+            return 'i';
+        }
+        if ($k === Type::KIND_FLOAT) {
+            return 'f';
+        }
+        return $k === Type::KIND_STRING ? 's' : '';
     }
 
     private function reject(string $what, string $type): never
@@ -216,7 +304,7 @@ final class Lower
 
     private function scalar(Node $n): void
     {
-        if (!self::isScalar($n->type)) {
+        if (self::kind($n->type) !== 'i') {
             $this->rejectNode($n);
         }
     }
@@ -231,7 +319,7 @@ final class Lower
     private function local(string $name): int
     {
         if (!isset($this->locals[$name])) {
-            $v = $this->f->newVreg();
+            $v = ($this->localKind[$name] ?? 'i') === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
             $this->locals[$name] = $v;
             $this->isLocal[$v] = true;
         }
@@ -258,14 +346,48 @@ final class Lower
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $b->id));
     }
 
-    private function cstring(string $s): string
+    private function call(string $sym, array $args, string $result): int
+    {
+        $d = $result === 'f' ? $this->f->newFvreg() : ($result === '' ? -1 : $this->f->newVreg());
+        $this->emit(new LirOp('call', $d, $args, 0, false, $sym));
+        return $d;
+    }
+
+    private function lit(string $s): int
     {
         if (!isset($this->strNames[$s])) {
             $name = 's' . \count($this->strNames);
             $this->strNames[$s] = $name;
-            $this->cstrings[$name] = $s . "\0";
+            $this->data[$name] = Runtime::literal($s);
         }
-        return $this->strNames[$s];
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('adr', $d, [], MemoryAbi::STRING_HEADER_SIZE, false, $this->strNames[$s]));
+        return $d;
+    }
+
+    private function release(int $v): void
+    {
+        $this->call(Runtime::RELEASE, [$v], '');
+    }
+
+    /** A string temp this consumer must free ({@see Ownership::tempStrOwned}). */
+    private function freshStr(Node $n): bool
+    {
+        $k = $n->type->kind;
+        if ($k === Type::KIND_INT || $k === Type::KIND_FLOAT) {
+            return true;
+        }
+        return $k === Type::KIND_STRING && $this->own->tempStrOwned($n);
+    }
+
+    private function trapIf(string $cond, int $a, int $imm): void
+    {
+        $bad = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$a], $imm, true, '', $cond, $bad->id, $ok->id));
+        $this->start($bad);
+        $this->emit(new LirOp('trap'));
+        $this->start($ok);
     }
 
     // ── statements ────────────────────────────────────────────────────
@@ -279,6 +401,7 @@ final class Lower
             return;
         }
         if ($n instanceof MemoryOp_) {
+            $this->memoryOp($n);
             return;
         }
         if ($n instanceof If_) {
@@ -324,12 +447,7 @@ final class Lower
             return;
         }
         if ($n instanceof Return_) {
-            if ($n->value === null) {
-                $this->emit(new LirOp('ret'));
-            } else {
-                $this->scalar($n->value);
-                $this->emit(new LirOp('ret', -1, [$this->expr($n->value)]));
-            }
+            $this->ret($n);
             $this->start($this->f->newBlock());
             return;
         }
@@ -345,7 +463,134 @@ final class Lower
             $this->emit(new LirOp($n->op === '+' ? 'addi' : 'subi', $l, [$l], 1, true));
             return;
         }
-        $this->expr($n);
+        $v = $this->expr($n);
+        if ($n->type->kind === Type::KIND_STRING && !($n instanceof StoreLocal) && $this->freshStr($n)) {
+            $this->release($v);
+        }
+    }
+
+    /**
+     * {@see \Compile\Mir\Passes\EmitLlvm::emitMemoryOp}: a flow `drop` releases the
+     * slot and zeroes it, `own_retain` takes a +1; registrations emit nothing.
+     */
+    private function memoryOp(MemoryOp_ $mo): void
+    {
+        if ($mo->op === 'arena_enter') {
+            $this->hasArena = true;
+            $this->call(Runtime::ARENA_ENTER, [], '');
+            return;
+        }
+        if ($mo->op === 'arena_leave') {
+            $this->call(Runtime::ARENA_LEAVE, [], '');
+            return;
+        }
+        if ($mo->op !== 'drop' && $mo->op !== 'own_retain') {
+            return;
+        }
+        $slot = $this->ownSlot($mo);
+        if ($slot < 0) {
+            return;
+        }
+        if ($mo->op === 'own_retain') {
+            $this->call(Runtime::RETAIN, [$slot], '');
+            return;
+        }
+        $this->release($slot);
+        $this->emit(new LirOp('const', $slot, [], 0));
+    }
+
+    /** The local a flow op acts on, -1 where the name is not rc-tracked ({@see EmitLlvm::ownOpSlot}). */
+    private function ownSlot(MemoryOp_ $mo): int
+    {
+        $t = $mo->target;
+        if (!($t instanceof LoadLocal) || !isset($this->ownLocals[$t->name]) || !isset($this->locals[$t->name])) {
+            return -1;
+        }
+        if ($mo->flavor !== 'str' || ($this->localKind[$t->name] ?? '') !== 's') {
+            $this->reject('ownership op ' . $mo->op . ' ' . $mo->flavor, $t->type->toString());
+        }
+        return $this->locals[$t->name];
+    }
+
+    private function ownOp(?MemoryOp_ $mo): void
+    {
+        if ($mo !== null) {
+            $this->memoryOpNoZero($mo);
+        }
+    }
+
+    /** A store's `ownOld` / `ownNew`: like {@see memoryOp} but the slot is overwritten next. */
+    private function memoryOpNoZero(MemoryOp_ $mo): void
+    {
+        $slot = $this->ownSlot($mo);
+        if ($slot < 0) {
+            return;
+        }
+        $this->call($mo->op === 'own_retain' ? Runtime::RETAIN : Runtime::RELEASE, [$slot], '');
+    }
+
+    private function ret(Return_ $n): void
+    {
+        $v = $n->value;
+        $main = $this->fn === '__main';
+        if ($v === null) {
+            if (!$main) {
+                $this->ownDrops($n, '');
+                $this->leaveArena();
+            }
+            $this->emit(new LirOp('ret'));
+            return;
+        }
+        $k = self::kind($this->fd->returnType);
+        if ($main) {
+            $this->expr($v);
+            $this->emit(new LirOp('ret'));
+            return;
+        }
+        if ($n->ownArms !== []) {
+            $this->reject('conditional return arms', '');
+        }
+        if ($k === 'f') {
+            $r = $this->asF($v);
+        } elseif ($k === 's') {
+            if (self::kind($v->type) !== 's') {
+                $this->rejectNode($v);
+            }
+            $r = $this->expr($v);
+            $moved = $n->ownMove && $v instanceof LoadLocal ? $v->name : '';
+            $rk = $this->own->returnRetain($v, $this->fd->returnType, false, false, $moved !== '' && isset($this->ownLocals[$moved]));
+            if ($rk === Ownership::RET_TYPED || $rk === Ownership::RET_OBJ) {
+                $this->call(Runtime::RETAIN, [$r], '');
+            } elseif ($rk !== Ownership::RET_NONE) {
+                $this->reject('string return retain kind ' . (string)$rk, '');
+            }
+            $this->ownDrops($n, $moved);
+        } else {
+            $this->scalar($v);
+            $r = $this->expr($v);
+        }
+        if ($k !== 's') {
+            $this->ownDrops($n, '');
+        }
+        $this->leaveArena();
+        $this->emit(new LirOp('ret', -1, [$r]));
+    }
+
+    private function leaveArena(): void
+    {
+        if ($this->hasArena) {
+            $this->call(Runtime::ARENA_LEAVE, [], '');
+        }
+    }
+
+    private function ownDrops(Return_ $n, string $moved): void
+    {
+        foreach ($n->ownDrops as $d) {
+            if ($d->target instanceof LoadLocal && $d->target->name === $moved) {
+                continue;
+            }
+            $this->memoryOpNoZero($d);
+        }
     }
 
     /**
@@ -359,10 +604,24 @@ final class Lower
         $testB = $this->f->newBlock();
         $exit = $this->f->newBlock();
         $cont = $stepB ?? $testB;
+        $arena = new ArenaContext();
+        $reset = $arena->canResetPerIteration($cond, $body, $step, $this->fd->body, false, $this->paramNames);
+        if (!$reset && $arena->holdsArena($cond, $body, $step)) {
+            $this->reject('arena allocation in a loop without a reset', '');
+        }
+        $cur = -1;
+        $used = -1;
+        if ($reset) {
+            $cur = $this->call(Runtime::ARENA_CUR, [], 'i');
+            $used = $this->call(Runtime::ARENA_USED, [], 'i');
+        }
         if (!$bodyFirst) {
             $this->br($testB);
         }
         $this->start($bodyB);
+        if ($reset && $bodyFirst) {
+            $this->call(Runtime::ARENA_RESTORE, [$cur, $used], '');
+        }
         $this->breakTo[] = $exit->id;
         $this->continueTo[] = $cont->id;
         $this->stmt($body);
@@ -373,35 +632,59 @@ final class Lower
             $this->stmt($step);
         }
         $this->start($testB);
+        if ($reset && !$bodyFirst) {
+            $this->call(Runtime::ARENA_RESTORE, [$cur, $used], '');
+        }
         if ($cond === null) {
             $this->br($bodyB);
         } else {
             $this->cond($cond, $bodyB, $exit);
         }
         $this->start($exit);
+        if ($reset) {
+            $this->call(Runtime::ARENA_RESTORE, [$cur, $used], '');
+        }
     }
 
     private function echo(Node $e): void
     {
         if ($e instanceof StringConst) {
-            if ($e->value === '') {
-                return;
+            if ($e->value !== '') {
+                $this->call(Runtime::OUT_STR, [$this->lit($e->value)], '');
             }
-            if (\str_contains($e->value, "\0")) {
-                $this->reject('echo of a string with NUL', '');
-            }
-            $this->emit(new LirOp('echo_s', -1, [], 0, false, $this->cstring($e->value)));
             return;
         }
         if ($e instanceof BoolConst) {
             if ($e->value) {
-                $this->emit(new LirOp('echo_s', -1, [], 0, false, $this->cstring('1')));
+                $this->call(Runtime::OUT_STR, [$this->lit('1')], '');
             }
+            return;
+        }
+        $k = self::kind($e->type);
+        if ($k === 's') {
+            $v = $this->expr($e);
+            $this->call(Runtime::OUT_STR, [$v], '');
+            if ($this->freshStr($e)) {
+                $this->release($v);
+            }
+            return;
+        }
+        if ($k === 'f') {
+            $this->call(Runtime::OUT_FLOAT, [$this->expr($e)], '');
             return;
         }
         $this->scalar($e);
         $v = $this->expr($e);
-        $this->emit(new LirOp($e->type->kind === Type::KIND_BOOL ? 'echo_b' : 'echo_i', -1, [$v]));
+        if ($e->type->kind === Type::KIND_INT) {
+            $this->call(Runtime::OUT_INT, [$v], '');
+            return;
+        }
+        $yes = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $yes->id, $join->id));
+        $this->start($yes);
+        $this->call(Runtime::OUT_STR, [$this->lit('1')], '');
+        $this->start($join);
     }
 
     // ── conditions: branch, never materialize ─────────────────────────
@@ -443,19 +726,43 @@ final class Lower
             $this->cond($n->stmts[$last], $t, $f);
             return;
         }
-        $this->scalar($n);
+        $k = self::kind($n->type);
+        if ($k === 's' || $k === '') {
+            $this->rejectNode($n);
+        }
         $v = $this->expr($n);
         $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $t->id, $f->id));
     }
 
     private const CONDS = ['<' => 'lt', '<=' => 'le', '>' => 'gt', '>=' => 'ge', '==' => 'eq', '===' => 'eq', '!=' => 'ne', '<>' => 'ne', '!==' => 'ne'];
+    /** Float conditions false on NaN (unordered sets C and V), but `!=`. */
+    private const FCONDS = ['<' => 'mi', '<=' => 'ls', '>' => 'gt', '>=' => 'ge', '==' => 'eq', '===' => 'eq', '!=' => 'ne', '<>' => 'ne', '!==' => 'ne'];
     private const SWAPPED = ['lt' => 'gt', 'le' => 'ge', 'gt' => 'lt', 'ge' => 'le', 'eq' => 'eq', 'ne' => 'ne'];
 
     /** `$dst` === '' → fused cbr to t1/t2; else a cset into a fresh vreg (returned). */
     private function cmp(Cmp $n, string $dst, int $t1, int $t2): int
     {
-        $lk = $n->left->type->kind;
-        if (!self::isScalar($n->left->type) || $lk !== $n->right->type->kind || !isset(self::CONDS[$n->op])) {
+        $lk = self::kind($n->left->type);
+        $rk = self::kind($n->right->type);
+        if ($lk === 's' || $rk === 's' || $lk === '' || $rk === '' || !isset(self::CONDS[$n->op])) {
+            $this->reject('cmp ' . $n->op, $n->left->type->toString() . ', ' . $n->right->type->toString());
+        }
+        if ($lk === 'f' || $rk === 'f') {
+            if (($n->op === '===' || $n->op === '!==') && $lk !== $rk) {
+                $this->reject('strict cmp of int and float', '');
+            }
+            /** @var int[] $srcs */
+            $srcs = [$this->asF($n->left), $this->asF($n->right)];
+            $cond = self::FCONDS[$n->op];
+            if ($dst === '') {
+                $this->emit(new LirOp('cbr', -1, $srcs, 0, false, '', $cond, $t1, $t2));
+                return -1;
+            }
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $d, $srcs, 0, false, '', $cond));
+            return $d;
+        }
+        if ($n->left->type->kind !== $n->right->type->kind) {
             $this->reject('cmp ' . $n->op, $n->left->type->toString() . ', ' . $n->right->type->toString());
         }
         $cond = self::CONDS[$n->op];
@@ -506,6 +813,33 @@ final class Lower
 
     // ── values ────────────────────────────────────────────────────────
 
+    /** `$n` as a float vreg: an int / bool operand converts (scvtf), as MIR's mixed arithmetic does. */
+    private function asF(Node $n): int
+    {
+        $k = self::kind($n->type);
+        if ($k === 'f') {
+            return $this->expr($n);
+        }
+        if ($k !== 'i') {
+            $this->rejectNode($n);
+        }
+        $d = $this->f->newFvreg();
+        $this->emit(new LirOp('i2f', $d, [$this->expr($n)]));
+        return $d;
+    }
+
+    private function fconst(float $v): int
+    {
+        $d = $this->f->newFvreg();
+        $this->emit(new LirOp('fconst', $d, [], \__float_bits($v)));
+        return $d;
+    }
+
+    private static function nonZero(Node $n): bool
+    {
+        return ($n instanceof FloatConst && $n->value != 0.0) || ($n instanceof IntConst && $n->value !== 0);
+    }
+
     private function expr(Node $n): int
     {
         if ($n instanceof IntConst || $n instanceof BoolConst) {
@@ -513,19 +847,37 @@ final class Lower
             $this->emit(new LirOp('const', $d, [], self::constOf($n)));
             return $d;
         }
+        if ($n instanceof FloatConst) {
+            return $this->fconst($n->value);
+        }
+        if ($n instanceof StringConst) {
+            return $this->lit($n->value);
+        }
         if ($n instanceof LoadLocal) {
-            $this->scalar($n);
-            if (!isset($this->locals[$n->name])) {
-                $this->reject('read of undefined $' . $n->name, '');
+            if (!isset($this->locals[$n->name]) || self::kind($n->type) !== ($this->localKind[$n->name] ?? '')) {
+                $this->reject('read of $' . $n->name, $n->type->toString());
             }
             return $this->locals[$n->name];
         }
         if ($n instanceof StoreLocal) {
-            $this->scalar($n->value);
-            $v = $this->expr($n->value);
-            $l = $this->local($n->name);
-            $this->assign($l, $v);
-            return $l;
+            return $this->store($n);
+        }
+        if ($n instanceof Concat) {
+            return $this->concat($n);
+        }
+        $fk = self::kind($n->type);
+        if (($n instanceof Add || $n instanceof Sub || $n instanceof Mul || $n instanceof Div) && $fk === 'f') {
+            $op = $n instanceof Add ? 'fadd' : ($n instanceof Sub ? 'fsub' : ($n instanceof Mul ? 'fmul' : 'fdiv'));
+            $a = $this->asF($n->left);
+            $b = $this->asF($n->right);
+            $d = $this->f->newFvreg();
+            $this->emit(new LirOp($op, $d, [$a, $b], $op === 'fdiv' && self::nonZero($n->right) ? 1 : 0));
+            return $d;
+        }
+        if ($n instanceof Neg && $fk === 'f') {
+            $d = $this->f->newFvreg();
+            $this->emit(new LirOp('fneg', $d, [$this->asF($n->operand)]));
+            return $d;
         }
         if ($n instanceof Add || $n instanceof Sub) {
             $this->int($n);
@@ -601,19 +953,14 @@ final class Lower
             return $this->cmp($n, 'v', -1, -1);
         }
         if ($n instanceof Cast) {
-            $this->scalar($n);
-            $this->scalar($n->operand);
-            $a = $this->expr($n->operand);
-            if ($n->type->kind === Type::KIND_INT || $n->operand->type->kind === Type::KIND_BOOL) {
-                return $a;
-            }
-            $d = $this->f->newVreg();
-            $this->emit(new LirOp('cset', $d, [$a], 0, true, '', 'ne'));
-            return $d;
+            return $this->cast($n);
         }
         if ($n instanceof Ternary) {
-            $this->scalar($n);
-            $d = $this->f->newVreg();
+            // A string ternary only over literals: immortal arms, nothing to own.
+            if ($fk === '' || ($fk === 's' && !self::literalTree($n))) {
+                $this->rejectNode($n);
+            }
+            $d = $fk === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
             $join = $this->f->newBlock();
             $elseB = $this->f->newBlock();
             if ($n->then === null) {
@@ -624,13 +971,11 @@ final class Lower
                 $thenB = $this->f->newBlock();
                 $this->cond($n->cond, $thenB, $elseB);
                 $this->start($thenB);
-                $this->scalar($n->then);
-                $this->emit(new LirOp('mov', $d, [$this->expr($n->then)]));
+                $this->emit(new LirOp('mov', $d, [$fk === 'f' ? $this->asF($n->then) : $this->expr($n->then)]));
                 $this->br($join);
             }
             $this->start($elseB);
-            $this->scalar($n->else_);
-            $this->emit(new LirOp('mov', $d, [$this->expr($n->else_)]));
+            $this->emit(new LirOp('mov', $d, [$fk === 'f' ? $this->asF($n->else_) : $this->expr($n->else_)]));
             $this->start($join);
             return $d;
         }
@@ -648,19 +993,10 @@ final class Lower
             return $d;
         }
         if ($n instanceof Call) {
-            $fd = $this->callees[$n->function] ?? null;
-            if ($fd === null || \count($n->args) !== \count($fd->params)) {
-                $this->reject('call ' . $n->function, $n->type->toString());
+            if (\in_array($n->function, self::BUILTINS, true)) {
+                return $this->builtin($n);
             }
-            /** @var int[] $args */
-            $args = [];
-            foreach ($n->args as $a) {
-                $this->scalar($a);
-                $args[] = $this->expr($a);
-            }
-            $d = $this->f->newVreg();
-            $this->emit(new LirOp('call', $d, $args, 0, false, self::symbol($fd->name)));
-            return $d;
+            return $this->userCall($n);
         }
         if ($n instanceof Block && \count($n->stmts) > 0) {
             $last = \count($n->stmts) - 1;
@@ -669,10 +1005,16 @@ final class Lower
             }
             return $this->expr($n->stmts[$last]);
         }
-        if ($n instanceof MemoryOp_ && $n->target !== null) {
-            return $this->expr($n->target);
-        }
         $this->rejectNode($n);
+    }
+
+    /** A string literal, or a ternary whose every arm is one. */
+    private static function literalTree(Node $n): bool
+    {
+        if ($n instanceof StringConst) {
+            return true;
+        }
+        return $n instanceof Ternary && $n->then !== null && self::literalTree($n->then) && self::literalTree($n->else_);
     }
 
     private function binary(string $op, Node $l, Node $r): int
@@ -684,6 +1026,273 @@ final class Lower
         return $d;
     }
 
+    private function cast(Cast $n): int
+    {
+        $to = self::kind($n->type);
+        $from = self::kind($n->operand->type);
+        if ($to === '' || $from === '') {
+            $this->rejectNode($n);
+        }
+        if ($to === 's') {
+            return $this->strOperand($n->operand, $n->allocKind === AllocationKind::ARENA);
+        }
+        if ($from === 's') {
+            $this->rejectNode($n);
+        }
+        if ($to === 'f') {
+            return $this->asF($n->operand);
+        }
+        $a = $this->expr($n->operand);
+        $isBool = $n->type->kind === Type::KIND_BOOL;
+        if ($from === 'f') {
+            $d = $this->f->newVreg();
+            if ($isBool) {
+                $this->emit(new LirOp('cset', $d, [$a], 0, true, '', 'ne'));
+            } else {
+                $this->emit(new LirOp('f2i', $d, [$a]));
+            }
+            return $d;
+        }
+        if (!$isBool || $n->operand->type->kind === Type::KIND_BOOL) {
+            return $a;
+        }
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('cset', $d, [$a], 0, true, '', 'ne'));
+        return $d;
+    }
+
+    /** String store: value, then the flow's op on the OLD value, the move, then `ownNew`. */
+    private function store(StoreLocal $n): int
+    {
+        $k = self::kind($n->type);
+        if ($k === 's') {
+            $app = $this->selfAppend($n);
+            if ($app >= 0) {
+                return $app;
+            }
+            if (self::kind($n->value->type) !== 's') {
+                $this->rejectNode($n);
+            }
+            $v = $this->expr($n->value);
+            $this->ownOp($n->ownOld);
+            $l = $this->local($n->name);
+            $this->emit(new LirOp('mov', $l, [$v]));
+            $this->ownOp($n->ownNew);
+            return $l;
+        }
+        if ($n->ownOld !== null || $n->ownNew !== null) {
+            $this->rejectNode($n);
+        }
+        $v = $k === 'f' ? $this->asF($n->value) : $this->expr($n->value);
+        if ($k === 'i') {
+            $this->scalar($n->value);
+        }
+        $l = $this->local($n->name);
+        $this->assign($l, $v);
+        return $l;
+    }
+
+    /**
+     * `$s = $s . …` → `append(s, rest)`, which consumes the old reference in place
+     * when it is unique ({@see \Compile\Mir\Passes\EmitLlvmLocals::emitSelfAppend}).
+     * -1 when the store is not that shape.
+     */
+    private function selfAppend(StoreLocal $n): int
+    {
+        if (!($n->value instanceof Concat) || !isset($this->locals[$n->name])) {
+            return -1;
+        }
+        /** @var Node[] $ops */
+        $ops = [];
+        $this->flatten($n->value, $ops);
+        $ops = self::mergeLits($ops);
+        $op0 = $ops[0];
+        if (\count($ops) < 2 || !($op0 instanceof LoadLocal) || $op0->name !== $n->name || self::kind($op0->type) !== 's') {
+            return -1;
+        }
+        if ($n->ownOld !== null && $n->ownOld->op === 'drop') {
+            $this->reject('drop before a self-append', '');
+        }
+        $this->ownOp($n->ownOld);
+        $rest = $ops[1];
+        $cnt = \count($ops);
+        for ($j = 2; $j < $cnt; $j++) {
+            $rest = new Concat($rest, $ops[$j]);
+        }
+        $r = $this->strOperand($rest);
+        $l = $this->locals[$n->name];
+        $res = $this->call(Runtime::APPEND, [$l, $r], 's');
+        if ($this->freshStr($rest)) {
+            $this->release($r);
+        }
+        $this->emit(new LirOp('mov', $l, [$res]));
+        return $l;
+    }
+
+    /** @param Node[] $ops */
+    private function flatten(Node $n, array &$ops): void
+    {
+        if ($n instanceof Concat) {
+            $this->flatten($n->left, $ops);
+            $this->flatten($n->right, $ops);
+            return;
+        }
+        $ops[] = $n;
+    }
+
+    /**
+     * @param Node[] $ops
+     * @return Node[]
+     */
+    private static function mergeLits(array $ops): array
+    {
+        /** @var Node[] $out */
+        $out = [];
+        foreach ($ops as $op) {
+            $c = \count($out);
+            if ($op instanceof StringConst && $c > 0 && $out[$c - 1] instanceof StringConst) {
+                $out[$c - 1] = new StringConst($out[$c - 1]->value . $op->value, Type::string_());
+                continue;
+            }
+            $out[] = $op;
+        }
+        return $out;
+    }
+
+    /** Concat chain, pairwise through the runtime; each fresh operand / partial is freed once copied. */
+    private function concat(Concat $n): int
+    {
+        /** @var Node[] $ops */
+        $ops = [];
+        $this->flatten($n, $ops);
+        $ops = self::mergeLits($ops);
+        $arena = $n->allocKind === AllocationKind::ARENA;
+        $acc = $this->strOperand($ops[0], $arena);
+        $accFresh = $this->freshStr($ops[0]);
+        $cnt = \count($ops);
+        for ($i = 1; $i < $cnt; $i++) {
+            $r = $this->strOperand($ops[$i], $arena);
+            $d = $this->call($arena ? Runtime::CONCAT_A : Runtime::CONCAT, [$acc, $r], 's');
+            if ($accFresh) {
+                $this->release($acc);
+            }
+            if ($this->freshStr($ops[$i])) {
+                $this->release($r);
+            }
+            $acc = $d;
+            $accFresh = true;
+        }
+        return $acc;
+    }
+
+    /** An operand as a string: int / float format to a fresh string, bool to an immortal "1" / "". */
+    private function strOperand(Node $n, bool $arena = false): int
+    {
+        $k = self::kind($n->type);
+        if ($k === 's') {
+            return $this->expr($n);
+        }
+        if ($k === 'f') {
+            return $this->call($arena ? Runtime::FTOA_A : Runtime::FTOA, [$this->expr($n)], 's');
+        }
+        if ($k !== 'i') {
+            $this->rejectNode($n);
+        }
+        $v = $this->expr($n);
+        if ($n->type->kind === Type::KIND_INT) {
+            return $this->call($arena ? Runtime::ITOA_A : Runtime::ITOA, [$v], 's');
+        }
+        $d = $this->lit('');
+        $yes = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $yes->id, $join->id));
+        $this->start($yes);
+        $this->emit(new LirOp('mov', $d, [$this->lit('1')]));
+        $this->start($join);
+        return $d;
+    }
+
+    /** User call: args borrowed by the callee; a fresh string arg is freed after the call. */
+    private function userCall(Call $n): int
+    {
+        $fd = $this->callees[$n->function] ?? null;
+        if ($fd === null || \count($n->args) !== \count($fd->params)) {
+            $this->reject('call ' . $n->function, $n->type->toString());
+        }
+        /** @var int[] $args */
+        $args = [];
+        foreach ($n->args as $i => $a) {
+            $pk = self::kind($fd->params[$i]->type);
+            $args[] = $pk === 'f' ? $this->asF($a) : $this->expr($a);
+            if ($pk !== 'f' && self::kind($a->type) !== $pk) {
+                $this->rejectNode($a);
+            }
+        }
+        $rk = self::kind($fd->returnType);
+        $d = $this->call(self::symbol($fd->name), $args, $rk === '' ? 'i' : $rk);
+        foreach ($n->args as $i => $a) {
+            if (self::kind($a->type) === 's' && $this->freshStr($a)) {
+                $this->release($args[$i]);
+            }
+        }
+        return $d;
+    }
+
+    private function builtin(Call $n): int
+    {
+        $name = $n->function;
+        $a = $n->args;
+        $argc = \count($a);
+        if ($name === 'memory_get_peak_usage' && $argc <= 1) {
+            return $this->call(Runtime::PEAK, [], 'i');
+        }
+        if ($argc === 1 && ($name === 'sqrt' || $name === 'floor' || $name === 'ceil')
+            || ($name === 'abs' && $argc === 1 && self::kind($a[0]->type) === 'f')) {
+            $op = ['sqrt' => 'fsqrt', 'floor' => 'frintm', 'ceil' => 'frintp', 'abs' => 'fabs'][$name];
+            $d = $this->f->newFvreg();
+            $this->emit(new LirOp($op, $d, [$this->asF($a[0])]));
+            return $d;
+        }
+        if ($name === 'abs' && $argc === 1 && $a[0]->type->kind === Type::KIND_INT) {
+            // ponytail: abs(PHP_INT_MIN) traps; PHP answers a float.
+            $v = $this->expr($a[0]);
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $d, [$v]));
+            $negB = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'lt', $negB->id, $join->id));
+            $this->start($negB);
+            $this->emit(new LirOp('neg', $d, [$v]));
+            $this->trapIf('lt', $d, 0);
+            $this->start($join);
+            return $d;
+        }
+        if ($name === 'strlen' && $argc === 1 && self::kind($a[0]->type) === 's') {
+            $s = $this->expr($a[0]);
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $d, [$s], MemoryAbi::STRING_LEN_OFFSET));
+            if ($this->freshStr($a[0])) {
+                $this->release($s);
+            }
+            return $d;
+        }
+        if (($name === 'strtoupper' && $argc === 1 || $name === 'str_repeat' && $argc === 2) && self::kind($a[0]->type) === 's') {
+            $s = $this->expr($a[0]);
+            /** @var int[] $args */
+            $args = [$s];
+            if ($argc === 2) {
+                $this->int($a[1]);
+                $args[] = $this->expr($a[1]);
+            }
+            $d = $this->call($name === 'strtoupper' ? Runtime::UPPER : Runtime::REPEAT, $args, 's');
+            if ($this->freshStr($a[0])) {
+                $this->release($s);
+            }
+            return $d;
+        }
+        $this->reject('builtin ' . $name, $n->type->toString());
+    }
+
     /** `local = v`: retarget the op that just produced temp `v` instead of copying it. */
     private function assign(int $l, int $v): void
     {
@@ -693,7 +1302,7 @@ final class Lower
         $n = \count($this->cur->ops);
         if ($n > 0 && !isset($this->isLocal[$v])) {
             $p = $this->cur->ops[$n - 1];
-            if ($p->dst === $v) {
+            if ($p->dst === $v && $p->op !== 'param') {
                 $this->cur->ops[$n - 1] = new LirOp($p->op, $l, $p->srcs, $p->imm, $p->hasImm, $p->sym, $p->cond, $p->t1, $p->t2);
                 return;
             }

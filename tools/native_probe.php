@@ -42,6 +42,9 @@ if (!\function_exists('str_bytes')) {
     function str_bytes(string $s): int { return $s === '' ? 0 : 1; }
     function manticore_raw_str_bytes(string $s): int { return $s === '' ? 0 : 1; }
 }
+if (!\function_exists('__float_bits')) {
+    function __float_bits(float $f): int { return \unpack('q', \pack('d', $f))[1]; }
+}
 
 \Compile\Debug::initFromEnvironment();
 
@@ -94,51 +97,26 @@ if ($module === null) {
 $lap('lower_module');
 
 try {
-    $fns = \Compile\Native\Lower::reachable($module);
-    $lower = new \Compile\Native\Lower($fns);
-    /** @var \Compile\Native\LirFunc[] $lirs */
-    $lirs = [];
-    foreach ($fns as $fd) {
-        $lirs[] = $lower->lowerFunction($fd);
-    }
-    $lap('Lower');
-    /** @var \Compile\Native\LinearScan[] $allocs */
-    $allocs = [];
-    foreach ($lirs as $k => $lf) {
-        $allocs[$k] = \Compile\Native\LinearScan::run(\Compile\Native\Liveness::compute($lf));
-    }
-    $lap('regalloc');
-    $isel = new \Compile\Native\Arm64\Isel();
-    /** @var array<string, \Compile\Native\Arm64\Inst[]> $functions */
-    $functions = [];
-    $count = 0;
-    foreach ($lirs as $k => $lf) {
-        $functions[$lf->symbol] = $isel->select($lf, $allocs[$k]);
-    }
-    $functions['main'] = \Compile\Native\Arm64\Isel::mainStub();
-    foreach ($functions as $insts) {
-        foreach ($insts as $in) {
-            $count += $in->op === 'label' ? 0 : 1;
-        }
-    }
-    $lap('isel');
+    $prog = \Compile\Native\Program::build($module);
+    $lap('backend');
 } catch (\RuntimeException $e) {
     \fwrite(STDERR, $e->getMessage() . "\n");
     exit(65);
 }
 
 $base = $outPath . '.native';
+$asm = \Compile\Native\Arm64\AsmText::render($prog->functions, $prog->data, $prog->bss);
 if ($obj) {
-    \Compile\Native\MachO\ObjectWriter::writeObject($base . '.o', $functions, $lower->cstrings);
+    \Compile\Native\MachO\ObjectWriter::writeObject($base . '.o', $prog->functions, $prog->data, $prog->bss);
     $lap('emit');
     $cmd = 'cc ' . \escapeshellarg($base . '.o') . ' -o ' . \escapeshellarg($outPath);
 } else {
-    \file_put_contents($base . '.s', \Compile\Native\Arm64\AsmText::render($functions, $lower->cstrings));
+    \file_put_contents($base . '.s', $asm);
     $lap('emit');
     $cmd = 'cc ' . \escapeshellarg($base . '.s') . ' -o ' . \escapeshellarg($outPath);
 }
 if ($keepS) {
-    \file_put_contents($outPath . '.s', \Compile\Native\Arm64\AsmText::render($functions, $lower->cstrings));
+    \file_put_contents($outPath . '.s', $asm);
     $t = \hrtime(true);
 }
 \exec($cmd . ' 2>&1', $ccOut, $rc);
@@ -149,6 +127,8 @@ if ($rc !== 0) {
     \fwrite(STDERR, \implode("\n", \array_slice($ccOut, 0, 20)) . "\n");
     exit(1);
 }
+$count = $prog->instCount;
+$functions = $prog->functions;
 $line = 'native_probe: ' . \count($functions) . ' fns, ' . $count . ' insts;';
 foreach ($times as $phase => $ms) {
     $line .= ' ' . $phase . '=' . \sprintf('%.1f', $ms) . 'ms';

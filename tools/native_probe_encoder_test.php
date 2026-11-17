@@ -153,6 +153,36 @@ foreach ([
     }
 }
 
+// Every float / byte / memory op: Encoder bytes == the system assembler's for AsmText's spelling.
+$cross = [
+    i('fadd', [1, 2, 3]), i('fsub', [31, 0, 17]), i('fmul', [8, 9, 10]), i('fdiv', [16, 30, 2]),
+    i('fmovd', [3, 4]), i('fabs', [5, 6]), i('fneg', [7, 8]), i('fsqrt', [9, 10]),
+    i('frintm', [11, 12]), i('frintp', [13, 14]),
+    i('fmov_dx', [1, 2]), i('fmov_dx', [3, 31]), i('fmov_xd', [4, 5]), i('scvtf', [6, 7]), i('fcvtzs', [8, 9]),
+    i('fcmp', [1, 2]), i('fcmpz', [3]),
+    i('ldrd', [8, SP], 16), i('strd', [15, 29], 32760), i('ldrb', [1, 2], 5), i('strb', [3, 4], 4095),
+    i('ldur', [1, 2], -16), i('stur', [3, 4], -8), i('cset', [5], 4), i('cset', [6], 6),
+];
+$enc = (new Encoder())->encode($cross);
+$want = '';
+foreach (\str_split($enc, 4) as $w) {
+    $want .= \sprintf('%08x', \unpack('V', $w)[1]);
+}
+\file_put_contents("$dir/x.s", \Compile\Native\Arm64\AsmText::render(['f' => $cross], []));
+\exec('cc -c ' . \escapeshellarg("$dir/x.s") . ' -o ' . \escapeshellarg("$dir/x.o") . ' 2>&1 && otool -t ' . \escapeshellarg("$dir/x.o"), $ot, $orc);
+$have = '';
+foreach ($ot as $l) {
+    if (\preg_match('/^[0-9a-f]{16}\s+(.*)$/', $l, $m) === 1) {
+        $have .= \str_replace(' ', '', \trim($m[1]));
+    }
+}
+if ($have !== $want) {
+    echo "FAIL: encoder vs assembler\n  enc $want\n  as  $have\n" . \implode("\n", \array_slice($ot, 0, 5)) . "\n";
+    $bad++;
+}
+@\unlink("$dir/x.s");
+@\unlink("$dir/x.o");
+
 if ($got === $expected && $bad === 0) {
     echo "PASS\n";
 } else {

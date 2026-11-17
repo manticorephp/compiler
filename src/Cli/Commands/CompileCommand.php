@@ -319,33 +319,11 @@ final class CompileCommand extends Command
         }
         $objPath = $output . '.native.o';
         try {
-            $t = \Compile\Stats::begin('native lower');
-            $fns = \Compile\Native\Lower::reachable($module);
-            $lower = new \Compile\Native\Lower($fns);
-            /** @var \Compile\Native\LirFunc[] $lirs */
-            $lirs = [];
-            foreach ($fns as $fd) {
-                $lirs[] = $lower->lowerFunction($fd);
-            }
-            \Compile\Stats::step('native lower', $t, \count($lirs), -1);
-            $t = \Compile\Stats::begin('native regalloc');
-            /** @var \Compile\Native\LinearScan[] $allocs */
-            $allocs = [];
-            foreach ($lirs as $k => $lf) {
-                $allocs[$k] = \Compile\Native\LinearScan::run(\Compile\Native\Liveness::compute($lf));
-            }
-            \Compile\Stats::step('native regalloc', $t, -1, -1);
-            $t = \Compile\Stats::begin('native isel');
-            $isel = new \Compile\Native\Arm64\Isel();
-            /** @var array<string, \Compile\Native\Arm64\Inst[]> $functions */
-            $functions = [];
-            foreach ($lirs as $k => $lf) {
-                $functions[$lf->symbol] = $isel->select($lf, $allocs[$k]);
-            }
-            $functions['main'] = \Compile\Native\Arm64\Isel::mainStub();
-            \Compile\Stats::step('native isel', $t, -1, -1);
+            $t = \Compile\Stats::begin('native backend');
+            $prog = \Compile\Native\Program::build($module);
+            \Compile\Stats::step('native backend', $t, \count($prog->functions), $prog->instCount);
             $t = \Compile\Stats::begin('native emit');
-            \Compile\Native\MachO\ObjectWriter::writeObject($objPath, $functions, $lower->cstrings);
+            \Compile\Native\MachO\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss);
             \Compile\Stats::step('native emit', $t, -1, -1);
         } catch (\RuntimeException $e) {
             \Manticore\dprint('compile: native backend: ' . $e->getMessage());

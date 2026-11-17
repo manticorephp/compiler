@@ -5,11 +5,18 @@ namespace Compile\Native;
 /**
  * One 3-address LIR op over virtual registers.
  *
- * ops: param(imm=index) const(imm) mov add sub mul and orr eor addi subi
+ * ops: param(imm = index within its class) const(imm) mov add sub mul and orr eor addi subi
  *      shl sar (imm=1: amount proven 0..63) div mod (imm=1: divisor proven ∉ {0,-1}) neg not bnot cset(cond)
- *      call(sym) echo_i echo_b echo_s(sym)
- * terminators: br(t1) cbr(cond, t1 taken, t2 not taken) ret(srcs 0|1)
- * `hasImm` on addi/subi/cset/cbr: second operand is `imm`.
+ *      fconst(imm = IEEE bits) fadd fsub fmul fdiv (imm=1: divisor proven ≠ 0) fneg fabs fsqrt frintm frintp
+ *      i2f f2i (scvtf / fcvtzs)
+ *      ld st (srcs [value, base]) at [base + imm]; ldb stb: one byte at [base]
+ *      adr(sym: data symbol, imm: added offset — a string literal's data pointer is +header)
+ *      call(sym; AAPCS: X args x0.., float args d0.., result x0 / d0; dst -1 = void;
+ *           hasImm: args from index imm on are variadic, on the stack)
+ * terminators: br(t1) cbr(cond, t1 taken, t2 not taken) ret(srcs 0|1) trap
+ * `hasImm` on addi/subi/cset/cbr: second operand is `imm` (a float compare: only 0.0).
+ * cset/cbr over float vregs compare with fcmp; `cond` is then the arm64 name that is
+ * false on NaN (mi ls gt ge eq), ne, or vs (unordered).
  */
 final class LirOp
 {
@@ -29,11 +36,11 @@ final class LirOp
 
     public function isTerminator(): bool
     {
-        return $this->op === 'br' || $this->op === 'cbr' || $this->op === 'ret';
+        return $this->op === 'br' || $this->op === 'cbr' || $this->op === 'ret' || $this->op === 'trap';
     }
 
     public function isCall(): bool
     {
-        return $this->op === 'call' || $this->op === 'echo_i' || $this->op === 'echo_b' || $this->op === 'echo_s';
+        return $this->op === 'call';
     }
 }
