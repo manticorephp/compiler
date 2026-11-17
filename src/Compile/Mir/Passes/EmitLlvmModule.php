@@ -2076,14 +2076,8 @@ trait EmitLlvmModule
         return $this->boxValueFlavor($t);
     }
 
-    /** {@see discardReleaseFlavor}, plus the closure env it leaves out. */
-    private function boxValueFlavor(Type $t): string
-    {
-        if ($t->kind === Type::KIND_CLOSURE) { return 'closure'; }
-        if ($t->kind === Type::KIND_OBJ && $this->isClosureClass($t->class ?? '')) { return 'closure'; }
-        if ($t->kind === Type::KIND_UNKNOWN) { return 'cell'; }
-        return $this->discardReleaseFlavor($t);
-    }
+    /** {@see \Compile\Mir\Ownership::boxValueFlavor} */
+    private function boxValueFlavor(Type $t): string { return $this->own->boxValueFlavor($t); }
 
     /**
      * A BY-VALUE parameter a storable reference points at (`function f($x) {

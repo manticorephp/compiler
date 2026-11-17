@@ -11,6 +11,8 @@ final class LirFunc
     public int $nextBlock = 0;
     /** @var array<int, bool> vregs of class `float` (d registers); every other vreg is an X register */
     public array $fpr = [];
+    /** 8-byte frame slots `fslot` addresses (a by-ref argument's copy), placed after the spill slots */
+    public int $frameSlots = 0;
     /** @var array<int, true> vregs holding a cell word, marked at every def by Lower ({@see CellVerify}) */
     public array $cellVregs = [];
 

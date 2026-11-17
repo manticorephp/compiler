@@ -667,6 +667,17 @@ final class EscapeSummaries
     }
 
     /**
+     * A builtin that only BORROWS its array argument: reads it in place, never copies, keeps or writes
+     * it ({@see ForeachRefScope}; the native backend's scoped by-ref foreach). Both backends ask this one list.
+     */
+    public static function borrowsArrayArg(string $fn): bool
+    {
+        $p = \strrpos($fn, \chr(92));
+        $bare = $p === false ? $fn : \substr($fn, $p + 1);
+        return \in_array($bare, ['count', 'sizeof', 'implode', 'in_array', 'array_sum', 'array_key_exists'], true);
+    }
+
+    /**
      * Whether this builtin READS its arguments and keeps nothing. A NAME list
      * on purpose: the contract is php's, not our implementation's. `fwrite` /
      * `fputs` are NOT here — their stdlib body parks on back-pressure.

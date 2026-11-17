@@ -267,6 +267,8 @@ final class Runtime
             (new CellRuntime($this))->gen($b, $name);
         } elseif (ObjectRuntime::owns($name)) {
             (new ObjectRuntime($this))->gen($b, $name);
+        } elseif (RefRuntime::owns($name)) {
+            (new RefRuntime())->gen($b, $name);
         } else {
             if ($this->arrays === null) {
                 $this->arrays = new ArrayRuntime($this);

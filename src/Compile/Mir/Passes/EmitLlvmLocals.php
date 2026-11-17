@@ -1410,7 +1410,7 @@ trait EmitLlvmLocals
         }
         if ($pt === null || isset($this->locals->aliasLocals[$name])
             || isset($this->locals->ownedBoxes[$name])) { return ''; }
-        $flavor = $this->discardReleaseFlavor($pt);
+        $flavor = $this->own->refSlotDropFlavor($pt, false);
         // A closure's by-ref parameter is cell-typed by the ABI: the caller hands
         // over cell storage that owns its value. Only that cell flavor is known.
         if ($viaCapture) {
@@ -1510,13 +1510,10 @@ trait EmitLlvmLocals
         // $s->data; $_SESSION['x'] = 1;` then wrote into the property's own
         // buffer (rc 1, so the COW copied nothing).
         $dt = $this->locals->globalBackedType[$sl->name] ?? null;
-        $flavor = $dt === null ? '' : $this->discardReleaseFlavor($dt);
-        // A closure env carries its own lifetime header, but nothing else in
-        // the compiler releases one by slot, so {@see EmitLlvm::discardReleaseFlavor}
-        // answers '' for it. A module cell OWNS what it holds, so name the
-        // flavor here: `__mir_closure_release` self-guards on the magic, so a
-        // slot that disagrees with its decl releases nothing.
-        if ($flavor === '' && $dt !== null && $this->isClosureValueType($dt)) { $flavor = 'closure'; }
+        // A module cell OWNS what it holds, a closure env included
+        // (`__mir_closure_release` self-guards on the magic, so a slot that
+        // disagrees with its decl releases nothing).
+        $flavor = $dt === null ? '' : $this->own->refSlotDropFlavor($dt, true);
         $out = '';
         $v = $sl->value;
         $vk = $v->type->kind;

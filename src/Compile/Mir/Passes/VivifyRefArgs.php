@@ -197,10 +197,9 @@ final class VivifyRefArgs implements Pass
         }
         $module->refStoredPropNames = $this->storedProps;
         $module->refStoredProps = $this->storedPropKeys;
-        $module->refStoringParams = [];
-        foreach ($this->refStoring as $fname => $per) {
-            foreach ($per as $pi => $on) {
-                if ($on) { $module->refStoringParams[$fname . '#' . (string)$pi] = true; }
+        foreach ($module->functions as $fn) {
+            foreach ($fn->params as $pi => $p) {
+                $p->refKept = $this->refStoring[$fn->name][$pi] ?? false;
             }
         }
         $module->hasRefStoredElems = $this->storedElems;

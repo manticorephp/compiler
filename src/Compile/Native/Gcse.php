@@ -19,7 +19,7 @@ final class Gcse
     private const PURE = ['add' => true, 'sub' => true, 'mul' => true, 'and' => true, 'orr' => true, 'eor' => true,
         'addi' => true, 'subi' => true, 'lsli' => true, 'lsri' => true, 'asri' => true, 'smulh' => true,
         'neg' => true, 'bnot' => true, 'cset' => true, 'msub' => true,
-        'andi' => true, 'orri' => true, 'eori' => true, 'smod2' => true,
+        'andi' => true, 'orri' => true, 'eori' => true, 'smod2' => true, 'fslot' => true,
         'fadd' => true, 'fsub' => true, 'fmul' => true, 'fneg' => true, 'fabs' => true,
         'fsqrt' => true, 'frintm' => true, 'frintp' => true, 'i2f' => true, 'f2i' => true, 'ldh' => true];
     private const COMMUTATIVE = ['add' => true, 'mul' => true, 'and' => true, 'orr' => true, 'eor' => true, 'smulh' => true];

@@ -1,6 +1,6 @@
 # Native backend: references
 
-Status: design (no code), 2026-11-17. Scope: every PHP `&` in `src/Compile/Native`
+Status: steps 0, 0d and 1–6 built (branch `spike/native-refs`, 2026-11-17; see "As built" at the end); 7–10 open. Scope: every PHP `&` in `src/Compile/Native`
 (MIR → LIR → optimizer → RangeScan → Isel → Mach-O). Companions: `backend.md` (LIR, optimizer
 rules, shared ownership), `objects.md`, `exceptions.md`, `cells.md` (reconciled in §8: its
 §2.6 reserves nibble 9 for this doc, its C4 / C7 steps are this doc's step 7). The rule this doc applies is the LLVM path's
@@ -418,3 +418,47 @@ heavy gates.
 3. **Null in by-ref out-params for int/float:** MIR types such locals as cells (`CELL_NULL`, per cells.md). Native refuses these shapes until cells C1 lands.
 4. **Lazy box allocation:** measure before step 5, as proposed.
 5. **"Borrows its array argument" builtin list:** put it in shared metadata (next to the existing effect / escape summaries), one owner for both backends. Never a list private to `RefPlan`.
+
+## As built, steps 0, 0d, 1–6 (2026-11-17, branch `spike/native-refs`)
+
+| step | status | where |
+|---|---|---|
+| 0a | done: `Param::$refKept` (appended), written by `VivifyRefArgs` from its fixpoint; `InferScans` reads it; `Module::$refStoringParams` (its only other reader) removed | `Param.php`, `VivifyRefArgs.php` |
+| 0b | done as pure flavor decisions: `Ownership::boxValueFlavor` (moved from `EmitLlvmModule`, which delegates) and `Ownership::refSlotDropFlavor($binding, $moduleCell)` (what a store through a by-ref param / owned box / module cell releases; `refParamOverwriteIr` and `globalCellOwnIr` delegate). The retain half and the emitter's storage facts (alias / owned box / capture / closure ABI) stay in EmitLlvm | `Ownership.php` |
+| 0c | already in the plan: OwnershipFlow's `refArgIn` takes a count on a borrowed local before a by-ref call (`mem_own_retain` before the call); native executes it | — |
+| 0d | done: `Compile\Mir\ForeachRefScope::scoped` (shape predicate, blind to memory ops, order-aware: uses before the loop's outermost enclosing loop do not count); `LowerFromAst::bindRefTakenForeachVars` rewrites every NON-scoped by-ref foreach over a local into the existing `$v = &$a[$k]` form (`foreachBindRef`). Builtin borrow list = `EscapeSummaries::borrowsArrayArg` (lead decision 5). Fixes #720; #72 went XPASS and was promoted | `ForeachRefScope.php`, `LowerFromAst.php` |
+| 1 | `Native\RefPlan`: V / S / A, module cells, frame boxes, `owning` (alias / `&f()` / unset targets), `nonBox`, binding types, scoped loops; refusals name the node | `RefPlan.php` |
+| 2 | `fslot` (pure in Dce / LocalOpt / Gcse; Isel `add xd, sp, #off`; area after the spill slots, `LirFunc::$frameSlots`), `Native\RefRuntime` (`ref_new`, `ref_retain`, `ref_rel{,_s,_o,_a,_ab}`, `a_ref_slot{,_s,_c}`), `MemoryAbi::REF_RC_STATIC = -1` | `RefRuntime.php`, `Isel.php` |
+| 3 | by-ref params of int / float / bool / string / array (object kinds follow the same path, untested), S copy-in/out, A forwarding, same local twice shares one slot | `LowerRefs.php` |
+| 4 | `global` / `static` (+ once-init guard) / superglobal cells as static boxes `[magic, 0, -1]` in `__DATA,__data`; `C::$p` as a by-ref arg passes its word | `LowerRefs::cellSym` |
+| 5 | frame boxes at entry for non-param, non-cell A names; `$y = &$x` over concrete kinds; `&f()` + by-ref returns (static box / frame box / fresh box for any other value); `unset` of an A name rebinds to a fresh box; every return and every propagate pad releases the `own` boxes (disabling the pad release turns `ref_exc` red) | `LowerRefs.php`, `LowerExceptions::pad` |
+| 6 | element by-ref args through `a_ref_slot` per level (pinned-base rule: base is a V/S local, the callee does not keep), element hint stamped; scoped by-ref foreach: subject separated once, `$v`'s addr = element address | `LowerRefs::refElem`, `LowerArrays::foreachArray` |
+
+**IR evidence.** Step 0: `dump-llvm-mir` on 130 ref-heavy `tests/aot` cases (`byref*`, `ref*`, `refbox*`, `foreach_by*`, `global*`, `static_local*`, `unset_ref*` / `unset_local*`, plus 30 more containing `&$`), base vs rebuilt: 0 differences. Step 0d: 7 differ, all by-ref foreach shapes now bound per element: `array_param_widen_on_write` (`return $a` after the loop), `foreach_byref_break`, `foreach_byref_erased_base_live`, `foreach_byref_erased_raw_store`, `foreach_byref_grow_then_read`, `foreach_byref_live_unset`, `foreach_byref_live_write_before_exit`. AOT `-k ref / foreach / byref / global / static`: 317 / 90 / 145 / 39 / 104 before, 319 / 92 / 147 / 39 / 104 after (the two promoted cases), 0 failures; `xfail.sh` 52 XFAIL before, 50 XFAIL + 0 XPASS after (#720, #72 promoted).
+
+**Deviations.**
+- `box_new` / `box_drop` are not MemoryOp_s: the two backends box different sets (LLVM shares an alloca for a plain alias and boxes ref-cell targets; native boxes every non-param, non-cell A name), so a shared op would be wrong for one of them. `RefPlan` is the per-function fact; the flavor is the shared `Ownership::boxValueFlavor`.
+- `refSlotStoreFlavor` became `refSlotDropFlavor` (drop half only); native's retain is its existing fresh-producer `coOwn` (shallow arrays), as for element stores.
+- An alias between two plain locals is typed `cell` by the front end (`LocalSlots::aliasBoxNames`), so it is refused until a box can hold a cell (`ref_rel_c`, step 7). Concrete aliases exist where one end is a by-ref param, a module cell, or in a by-ref-returning function.
+- `return $p` (a by-ref param) from a by-ref function is refused (design: needs `$p` kept); `$refKept` does not count it.
+- Static props keep their plain 8-byte word (not moved onto the box layout): nothing hands out a counted reference to one before step 8.
+- The static-local guard is a box-shaped word in `__DATA,__data`, not `__bss`.
+- S copy-back runs on both edges of the call's `chkexc` (a cold landing block copies back, then enters the pad), so the call stays directly before its check for EhVerify / strip / Retarget.
+- A reference-rooted element store evaluates key and value before fetching the base (php's order; a call there may rebind it).
+- Steps 3–6 landed in one commit (one trait); steps 0, 0d, 1, 2 have their own.
+- No `__nrt_ref_shared` (copy unwrap is step 7).
+
+**Refused, with the node named:** element / property `RefAddr_`, `RefCell_`, kept by-ref params and args to them, `&...$xs`, by-ref closure captures, non-scoped by-ref foreach (bound per element), references whose value is a cell, by-ref args to methods / constructors, property by-ref args, an array and its element by ref in one call, `unset` of a module cell in the main scope, by-ref method returns, a by-ref foreach / element by-ref arg over a by-value array param not copied on entry (`VecCopyOnAssign` does not count a by-ref foreach as a mutation; counting it changes LLVM IR).
+
+**Tests.** `tests/native`: `ref_param_scalar`, `ref_param_string`, `ref_param_array`, `ref_static_global`, `ref_return` (incl. aliases), `ref_foreach_scoped`, `ref_exc`, `leak_refs`; each carries a 200k-iteration `memory_get_peak_usage` check (`leak_refs` max RSS 1.9 MB). 89/89 with `run.sh`, `--asm`, `NBE_EH_ASSERT=1` on the tree merged with cells C1–C4; unit tools pass (encoder test gained `add x9, sp, #24`).
+
+**Measured** (arm64, best of 3, `uptime` load 14–27, rough; -O2 = main checkout `bin/manticore compile -O2`):
+
+| bench | native | -O2 |
+|---|---|---|
+| `swap(&$x, &$y)` × 3e7 | 0.097 s | 0.018 s |
+| `acc(&$s, $i)` + `facc(&$f, 1.0)` × 3e7 | 0.161 s | 0.038 s |
+| `global $counter; $counter++` × 3e7 + `static $n` × 3e7 | 0.137 s | 0.039 s |
+| `$r = &cell(); $r += $k` × 1e7 | 0.182 s | 0.015 s |
+
+Reading: the by-ref call itself is tight (`swap` is 4 instructions; the caller pays `add / str` before and `ldr` after per slot), but native has no inliner and -O2 folds these loops. The `&cell()` case pays a `malloc` + `free` per call for `$r`'s entry box, released at the rebinding: lead decision 4's lazy allocation is worth doing (allocate at the first store before any binding). Upgrade paths: Licm of `fslot`, lazy boxes, inline `ref_retain` / `ref_rel` fast paths.

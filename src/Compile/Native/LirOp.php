@@ -15,6 +15,7 @@ namespace Compile\Native;
  *      ldf stf: a float (d vreg) at [base + imm]; ldh: ld of an IMMUTABLE header word (an object's
  *      descriptor, a descriptor's class id) — pure: CSE'd and DCE'd like arithmetic
  *      adr(sym: data symbol, imm: added offset — a string literal's data pointer is +header)
+ *      fslot(imm = frame slot index < LirFunc::$frameSlots): the address of that 8-byte frame slot — pure
  *      call(sym; AAPCS: X args x0.., float args d0.., result x0 / d0; dst -1 = void;
  *           hasImm: args from index imm on are variadic, on the stack)
  *      calli(srcs[0] = function pointer, rest = args; sym = its possible targets, comma-separated, or empty; otherwise exactly `call`)
