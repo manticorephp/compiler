@@ -47,7 +47,10 @@ for src in "$@"; do
     fi
 
     crc=0; rc=0
-    mc_limit 300 bin/manticore compile "$src" -o "$WORK/p.bin" > "$WORK/p.err" 2>&1 || crc=$?
+    memargs=(); mm=""
+    mm=$(grep -o "@memory [a-z]*" "$src" | head -1 | cut -d" " -f2)
+    if [[ -n "$mm" ]]; then memargs=(--memory "$mm"); fi
+    mc_limit 300 bin/manticore compile ${memargs[@]+"${memargs[@]}"} "$src" -o "$WORK/p.bin" > "$WORK/p.err" 2>&1 || crc=$?
     if [[ $crc -ne 0 ]]; then
         actual="$(printf 'compile failed (rc=%s):\n%s' "$crc" \
             "$(grep -v -E '^$|warning:|Found 0 error' "$WORK/p.err" | head -8 \
