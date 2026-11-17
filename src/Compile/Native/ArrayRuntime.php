@@ -1437,7 +1437,7 @@ final class ArrayRuntime
         $n = $b->ld($x, MemoryAbi::STRING_LEN_OFFSET);
         $b->cbr('ne', $n, $b->ld($y, MemoryAbi::STRING_LEN_OFFSET), false, $no, $c2);
         $b->at($c2);
-        $b->cbr('eq', $b->call('memcmp', [$x, $y, $n]), 0, true, $yes, $no);
+        $b->cbr('eq', $b->callInt32('memcmp', [$x, $y, $n]), 0, true, $yes, $no);
         $b->at($yes);
         $b->ret($b->k(1));
         $b->at($no);

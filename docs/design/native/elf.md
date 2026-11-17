@@ -53,7 +53,7 @@ relocation is emitted either; the writer would need `ADR_GOT_PAGE` / `LD64_GOT_L
 | local labels | `L0_5` | `.L0_5` | `AsmText` |
 | variadic args (`dprintf`, the only variadic libc call) | on the stack | registers (AAPCS64) | `Target::variadicOnStack()` in `Isel::call` |
 | `getrusage` `ru_maxrss` | bytes | KiB | `Runtime::PEAK` multiplies by 1024 |
-| `int` result of libc (`memcmp`) | w0 happens to arrive sign-extended | upper half of x0 is zero | `CellRuntime::strOrder` sign-extends on Linux only |
+| `int` result of libc (`memcmp`) | w0 happens to arrive sign-extended | upper half of x0 is zero | every `int`-returning libc call goes through `LirBuilder::callInt32` (sign-extends w0 on both OSes; AAPCS64 leaves the upper half unspecified) |
 | errno | not used by the runtime | not used | none (`__error` vs `__errno_location` never appears) |
 
 libc calls the runtime makes: `malloc calloc realloc free memcpy memset memcmp write dprintf exit getrusage`.
@@ -73,9 +73,6 @@ copy the objects into a VM-local temp dir (the lima mount is read-only), `cc` an
 ## Deviations and open items
 
 - `Target::$linux` is process-global static state (like `Isel::$noLeaf`); fine for one compile per process.
-- The `memcmp` sign extension is Linux-only so the Mach-O output stays byte-identical; Apple's memcmp
-  returns a sign-extended value in practice, but the ABI does not promise it. Making it unconditional would
-  add two instructions on Darwin.
 - Dynamically linked glibc only. Not done: static linking, musl / alpine (the LLVM path has it). The writer
   emits plain symbols and no `.eh_frame`, so musl needs nothing new except a musl `cc` in the test VM and
   re-checking the int-result and `dprintf` assumptions against it.
