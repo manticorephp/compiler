@@ -75,6 +75,16 @@ final class Encoder
                 return 0x91000000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
             case 'subi':
                 return 0xD1000000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'lsli':
+                return 0xD3400000 | ((-$this->shift($imm) & 63) << 16) | ((63 - $imm) << 10) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'lsri':
+                return 0xD3400000 | ($this->shift($imm) << 16) | (63 << 10) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'asri':
+                return 0x93400000 | ($this->shift($imm) << 16) | (63 << 10) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'smulh':
+                return $this->alu(0x9B407C00, $r);
+            case 'cmni':
+                return 0xB100001F | $this->imm12($imm) | ($this->reg($r, 0) << 5);
             case 'cmp':
                 return 0xEB00001F | ($this->reg($r, 1) << 16) | ($this->reg($r, 0) << 5);
             case 'cmpi':
@@ -155,6 +165,14 @@ final class Encoder
             throw new \LogicException("imm12 out of range: $imm");
         }
         return $imm << 10;
+    }
+
+    private function shift(int $imm): int
+    {
+        if ($imm < 0 || $imm > 63) {
+            throw new \LogicException("shift out of range: $imm");
+        }
+        return $imm;
     }
 
     private function cond(int $c): int

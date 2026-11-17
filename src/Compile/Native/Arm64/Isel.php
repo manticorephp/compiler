@@ -22,6 +22,7 @@ final class Isel
     private LinearScan $ra;
     private int $outArea = 0;
     private int $frame = 0;
+    private bool $hasCall = false;
     private int $label = 0;
     private int $trap = -1;
 
@@ -33,10 +34,14 @@ final class Isel
         $this->label = $f->nextBlock;
         $this->trap = -1;
         $this->outArea = 0;
+        $this->hasCall = false;
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
                 if ($op->op === 'echo_i' || $op->op === 'echo_b' || $op->op === 'echo_s') {
                     $this->outArea = 16;
+                }
+                if ($op->isCall()) {
+                    $this->hasCall = true;
                 }
             }
         }
@@ -44,8 +49,10 @@ final class Isel
         if ($this->frame > 4095) {
             throw new \RuntimeException('native: ' . $f->name . ': frame ' . $this->frame . ' > 4095 bytes');
         }
-        $this->i('stp_pre', [29, 30, 31], -16);
-        $this->i('movsp', [29, 31]);
+        if ($this->hasCall) {
+            $this->i('stp_pre', [29, 30, 31], -16);
+            $this->i('movsp', [29, 31]);
+        }
         if ($this->frame > 0) {
             $this->i('subi', [31, 31], $this->frame);
         }
@@ -218,6 +225,30 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'lsli' || $o === 'lsri' || $o === 'asri') {
+            $a = $this->src($op->srcs[0], 16);
+            $d = $this->dstReg($op->dst);
+            $this->i($o, [$d, $a], $op->imm);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'msub') {
+            $n = $this->src($op->srcs[0], 16);
+            $m = $this->src($op->srcs[1], 17);
+            $a = $this->src($op->srcs[2], 8);
+            $d = $this->dstReg($op->dst);
+            $this->i('msub', [$d, $n, $m, $a]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'smulh') {
+            $a = $this->src($op->srcs[0], 16);
+            $b = $this->src($op->srcs[1], 17);
+            $d = $this->dstReg($op->dst);
+            $this->i('smulh', [$d, $a, $b]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
         if ($o === 'div' || $o === 'mod') {
             $a = $this->src($op->srcs[0], 16);
             $b = $this->src($op->srcs[1], 17);
@@ -367,8 +398,12 @@ final class Isel
             foreach ($this->ra->usedCallee as $j => $r) {
                 $this->i('ldr', [$r, 31], $this->calleeOff($j));
             }
-            $this->i('movsp', [31, 29]);
-            $this->i('ldp_post', [29, 30, 31], 16);
+            if ($this->hasCall) {
+                $this->i('movsp', [31, 29]);
+                $this->i('ldp_post', [29, 30, 31], 16);
+            } elseif ($this->frame > 0) {
+                $this->i('addi', [31, 31], $this->frame);
+            }
             $this->i('ret');
             return;
         }
@@ -379,7 +414,7 @@ final class Isel
     {
         $a = $this->src($op->srcs[0], 16);
         if ($op->hasImm) {
-            $this->i('cmpi', [$a], $op->imm);
+            $this->i($op->imm < 0 ? 'cmni' : 'cmpi', [$a], $op->imm < 0 ? -$op->imm : $op->imm);
         } else {
             $this->i('cmp', [$a, $this->src($op->srcs[1], 17)]);
         }
