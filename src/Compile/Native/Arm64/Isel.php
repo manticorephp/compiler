@@ -92,9 +92,34 @@ final class Isel
         return $this->out;
     }
 
-    /** `main`: the PHP entry, then the stdout buffer's flush; exit 0. */
-    public static function mainStub(): array
+    /** The pending-exception register (docs/design/native/exceptions.md): callee-saved, never allocated, never scratch. */
+    public const XEXC = 28;
+
+    /**
+     * `main`: the PHP entry, then the stdout buffer's flush; exit 0. `$exc`: the program can raise —
+     * save the C caller's x28, run with it zeroed, and an exception left pending is uncaught.
+     * @return Inst[]
+     */
+    public static function mainStub(bool $exc = false): array
     {
+        if ($exc) {
+            return [
+                new Inst('stp_pre', [29, 30, 31], -16),
+                new Inst('movsp', [29, 31]),
+                new Inst('stp_pre', [self::XEXC, 31, 31], -16),
+                new Inst('mov', [self::XEXC, 31]),
+                new Inst('bl', [], 0, Lower::symbol('__main')),
+                new Inst('cbnz', [self::XEXC], 0, '.Lunc'),
+                new Inst('bl', [], 0, Runtime::FLUSH),
+                new Inst('mov', [0, 31]),
+                new Inst('ldp_post', [self::XEXC, 31, 31], 16),
+                new Inst('ldp_post', [29, 30, 31], 16),
+                new Inst('ret'),
+                new Inst('label', [], 0, '.Lunc'),
+                new Inst('mov', [0, self::XEXC]),
+                new Inst('bl', [], 0, Runtime::UNCAUGHT),
+            ];
+        }
         return [
             new Inst('stp_pre', [29, 30, 31], -16),
             new Inst('movsp', [29, 31]),
@@ -453,6 +478,28 @@ final class Isel
         }
         if ($o === 'call') {
             $this->call($op);
+            return;
+        }
+        if ($o === 'chkexc') {
+            if ($op->t1 === $next) {
+                $this->i('cbz', [self::XEXC], 0, self::l($op->t2));
+                return;
+            }
+            $this->i('cbnz', [self::XEXC], 0, self::l($op->t1));
+            if ($op->t2 !== $next) {
+                $this->i('b', [], 0, self::l($op->t2));
+            }
+            return;
+        }
+        if ($o === 'setexc') {
+            $this->i('mov', [self::XEXC, $this->src($op->srcs[0], 16)]);
+            return;
+        }
+        if ($o === 'takeexc') {
+            $d = $this->dstReg($op->dst);
+            $this->i('mov', [$d, self::XEXC]);
+            $this->i('mov', [self::XEXC, 31]);
+            $this->writeBack($op->dst, $d);
             return;
         }
         if ($o === 'trap') {

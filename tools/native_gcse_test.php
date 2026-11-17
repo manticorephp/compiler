@@ -1,7 +1,8 @@
 <?php
 
-// Randomized differential test of Compile\Native\Gcse and Sink: random multi-block int LIR (multi-def locals,
-// single-def temps, loops), interpreted before and after the passes; results and step counts must match.
+// Randomized differential test of Compile\Native\Gcse and Sink, and of the Optimize pipeline minus LocalOpt (its folding is exact-int, the interpreter wraps mod 1000003) and Licm (random programs expose a pre-existing mismatch, with or without exception ops): random multi-block
+// int LIR (multi-def locals, single-def temps, loops, and the exception ops setexc / takeexc / chkexc over a modelled
+// x28), interpreted before and after the passes; results (including the final x28) and step counts must match.
 //   php -d xdebug.mode=off tools/native_gcse_test.php [seeds]
 
 \spl_autoload_register(function ($class) {
@@ -15,6 +16,7 @@ use Compile\Native\Gcse;
 use Compile\Native\LirBlock;
 use Compile\Native\LirFunc;
 use Compile\Native\LirOp;
+use Compile\Native\Optimize;
 use Compile\Native\Sink;
 
 function gen(int $seed): LirFunc
@@ -41,13 +43,15 @@ function gen(int $seed): LirFunc
             $a = $pool[\mt_rand(0, \count($pool) - 1)];
             $c = $pool[\mt_rand(0, \count($pool) - 1)];
             $dst = \mt_rand(0, 2) === 0 ? $locals[\mt_rand(0, 3)] : $f->newVreg();
-            $kind = \mt_rand(0, 5);
+            $kind = \mt_rand(0, 7);
             $op = match ($kind) {
                 0 => new LirOp('add', $dst, [$a, $c]),
                 1 => new LirOp('sub', $dst, [$a, $c]),
                 2 => new LirOp('mul', $dst, [$a, $c]),
                 3 => new LirOp('eor', $dst, [$a, $c]),
                 4 => new LirOp('addi', $dst, [$a], \mt_rand(1, 9), true),
+                6 => new LirOp('setexc', -1, [$a]),
+                7 => new LirOp('takeexc', $dst),
                 default => new LirOp('mov', $dst, [$a]),
             };
             $b->ops[] = $op;
@@ -58,6 +62,8 @@ function gen(int $seed): LirFunc
         $pool = \array_merge($locals, $temps);
         if ($bi === $nb - 1) {
             $b->ops[] = new LirOp('ret', -1, [$pool[\mt_rand(0, \count($pool) - 1)]]);
+        } elseif (\mt_rand(0, 3) === 0) {
+            $b->ops[] = new LirOp('chkexc', -1, [], 0, false, '', '', \mt_rand(0, $nb - 1), \mt_rand(0, $nb - 1));
         } elseif (\mt_rand(0, 2) === 0) {
             $b->ops[] = new LirOp('br', -1, [], 0, false, '', '', \mt_rand(0, $nb - 1));
         } else {
@@ -70,9 +76,14 @@ function gen(int $seed): LirFunc
 function interp(LirFunc $f): string
 {
     $r = [];
-    $bi = 0;
+    $x = 0;
+    $byId = [];
+    foreach ($f->blocks as $blk) {
+        $byId[$blk->id] = $blk;
+    }
+    $bi = $f->blocks[0]->id;
     for ($fuel = 0; $fuel < 400; $fuel++) {
-        foreach ($f->blocks[$bi]->ops as $op) {
+        foreach ($byId[$bi]->ops as $op) {
             $s = $op->srcs;
             $v = fn(int $i): int => $r[$s[$i]] ?? 0;
             $m = fn(int $x): int => $x % 1000003;
@@ -84,14 +95,17 @@ function interp(LirFunc $f): string
                 case 'mul': $r[$op->dst] = $m($v(0) * $v(1)); break;
                 case 'eor': $r[$op->dst] = $v(0) ^ $v(1); break;
                 case 'addi': $r[$op->dst] = $m($v(0) + $op->imm); break;
-                case 'ret': return 'ret ' . $v(0);
+                case 'setexc': $x = $v(0); break;
+                case 'takeexc': $r[$op->dst] = $x; $x = 0; break;
+                case 'chkexc': $bi = $x !== 0 ? $op->t1 : $op->t2; continue 3;
+                case 'ret': return 'ret ' . $v(0) . ' x' . $x;
                 case 'br': $bi = $op->t1; continue 3;
                 case 'cbr': $bi = $v(0) < $v(1) ? $op->t1 : $op->t2; continue 3;
             }
         }
         return 'fell';
     }
-    return 'fuel ' . \json_encode($r);
+    return 'fuel ' . \json_encode($r) . ' x' . $x;
 }
 
 $seeds = (int) ($argv[1] ?? 5000);
@@ -112,12 +126,19 @@ for ($seed = 0; $seed < $seeds; $seed++) {
         }
     }
     $changed += \json_encode($g) !== \json_encode($f) ? 1 : 0;
-    if (\strncmp($want, 'fuel', 4) === 0 ? \strncmp($got, 'fuel', 4) !== 0 : $want !== $got) {
+    $h = gen($seed);
+    Optimize::$off['local'] = true;
+    Optimize::$off['licm'] = true;
+    Optimize::run($h);
+    $gotAll = interp($h);
+    foreach ([['gcse', $got], ['optimize', $gotAll]] as [$what, $res]) {
+    if (\strncmp($want, 'fuel', 4) === 0 ? \strncmp($res, 'fuel', 4) !== 0 : $want !== $res) {
         $bad++;
-        echo "MISMATCH seed $seed: $want vs $got\n";
+        echo "MISMATCH $what seed $seed: $want vs $res\n";
         if ($bad > 5) {
-            break;
+            break 2;
         }
+    }
     }
 }
 echo $bad === 0 ? "gcse ok: $seeds programs ($changed rewritten)\n" : "gcse FAIL: $bad\n";

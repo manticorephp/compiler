@@ -32,6 +32,7 @@ final class Runtime
     public const UPPER = '__nrt_strtoupper';
     public const REPEAT = '__nrt_str_repeat';
     public const PEAK = '__nrt_peak';
+    public const UNCAUGHT = '__nrt_uncaught';
     /** Arena twins: the result is bump-allocated and immortal (rc < 0), reclaimed by a loop reset. */
     public const ALLOC_A = '__nrt_str_alloc_a';
     public const CONCAT_A = '__nrt_concat_a';
@@ -63,6 +64,10 @@ final class Runtime
     /** @var array<string, int> zero-filled writable symbol → size (__DATA,__bss) */
     public array $bss = [];
     private ?ArrayRuntime $arrays = null;
+    /** @var array<string, LirFunc> generated helpers by symbol, so analysis and emission share one body */
+    private array $made = [];
+    /** @var array<string, bool> */
+    private array $throwMemo = [];
 
     /**
      * The helpers `$roots` name plus every helper they call, in a stable order.
@@ -83,7 +88,7 @@ final class Runtime
                 continue;
             }
             $seen[$name] = true;
-            $f = $this->gen($name);
+            $f = $this->helper($name);
             $out[] = $f;
             foreach ($f->blocks as $b) {
                 foreach ($b->ops as $op) {
@@ -116,6 +121,47 @@ final class Runtime
             $hdr = \substr_replace($hdr, \pack('P', $v), $off, 8);
         }
         return $hdr . $s . "\0";
+    }
+
+    private function helper(string $name): LirFunc
+    {
+        return $this->made[$name] ??= $this->gen($name);
+    }
+
+    /**
+     * May helper `$sym` leave an exception pending: it, or a helper it reaches, holds a `setexc`.
+     * Read off the generated LIR, never a hand list; a non-helper symbol (libc, user code) answers false.
+     */
+    public function mayThrow(string $sym): bool
+    {
+        if (isset($this->throwMemo[$sym])) {
+            return $this->throwMemo[$sym];
+        }
+        if (!\str_starts_with($sym, '__nrt_')) {
+            return false;
+        }
+        /** @var array<string, bool> $seen */
+        $seen = [];
+        /** @var string[] $work */
+        $work = [$sym];
+        $throws = false;
+        while (!$throws && \count($work) > 0) {
+            $name = \array_pop($work);
+            if (isset($seen[$name])) {
+                continue;
+            }
+            $seen[$name] = true;
+            foreach ($this->helper($name)->blocks as $b) {
+                foreach ($b->ops as $op) {
+                    if ($op->op === 'setexc') {
+                        $throws = true;
+                    } elseif ($op->op === 'call' && \str_starts_with($op->sym, '__nrt_')) {
+                        $work[] = $op->sym;
+                    }
+                }
+            }
+        }
+        return $this->throwMemo[$sym] = $throws;
     }
 
     private function gen(string $name): LirFunc
@@ -203,6 +249,17 @@ final class Runtime
             $r = $b->ld($buf, 32);
             $b->call('free', [$buf], false);
             $b->ret($r);
+        } elseif ($name === self::UNCAUGHT) {
+            // Generic class name until the objects land (exceptions.md step 3); the format is the LLVM binary's.
+            $this->data['nrt_ucfmt'] = "PHP Fatal error:  Uncaught %s: %s\n\0";
+            $this->data['nrt_ucname'] = "Exception\0";
+            $this->data['nrt_ucmsg'] = "\0";
+            $b->param();
+            $b->takeexc();
+            $b->call(self::FLUSH, [], false);
+            $b->call('dprintf', [$b->k(2), $b->adr('nrt_ucfmt'), $b->adr('nrt_ucname'), $b->adr('nrt_ucmsg')], false, 2);
+            $b->call('exit', [$b->k(255)], false);
+            $b->trap();
         } elseif (FloatRuntime::owns($name)) {
             (new FloatRuntime($this))->gen($b, $name);
         } else {

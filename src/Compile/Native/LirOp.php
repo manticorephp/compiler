@@ -16,6 +16,9 @@ namespace Compile\Native;
  *      call(sym; AAPCS: X args x0.., float args d0.., result x0 / d0; dst -1 = void;
  *           hasImm: args from index imm on are variadic, on the stack)
  * terminators: br(t1) cbr(cond, t1 taken, t2 not taken) ret(srcs 0|1) trap
+ *      chkexc(t1 landing if the pending-exception register is nonzero, else t2)
+ * exception state (the pending Throwable lives in x28, docs/design/native/exceptions.md): setexc(srcs [v]: xexc = v)
+ *      takeexc(dst = xexc; xexc = 0). Both side-effecting, never folded, moved or removed.
  * `hasImm` on addi/subi/cset/cbr: second operand is `imm` (a float compare: only 0.0).
  * cset/cbr over float vregs compare with fcmp; `cond` is then the arm64 name that is
  * false on NaN (mi ls gt ge eq), ne, or vs (unordered).
@@ -38,7 +41,8 @@ final class LirOp
 
     public function isTerminator(): bool
     {
-        return $this->op === 'br' || $this->op === 'cbr' || $this->op === 'ret' || $this->op === 'trap';
+        return $this->op === 'br' || $this->op === 'cbr' || $this->op === 'ret' || $this->op === 'trap'
+            || $this->op === 'chkexc';
     }
 
     public function isCall(): bool

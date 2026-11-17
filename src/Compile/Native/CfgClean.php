@@ -34,6 +34,8 @@ final class CfgClean
             $t = $b->ops[$n - 1];
             if ($t->op === 'br') {
                 $b->ops[$n - 1] = new LirOp('br', -1, [], 0, false, '', '', $resolve($t->t1));
+            } elseif ($t->op === 'chkexc') {
+                $b->ops[$n - 1] = new LirOp('chkexc', -1, [], 0, false, '', '', $resolve($t->t1), $resolve($t->t2));
             } elseif ($t->op === 'cbr') {
                 $t1 = $resolve($t->t1);
                 $t2 = $resolve($t->t2);

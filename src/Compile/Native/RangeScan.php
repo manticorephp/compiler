@@ -5,7 +5,7 @@ namespace Compile\Native;
 /**
  * Linear scan over exact {@see Ranges} (lifetime holes honoured, so a value dead
  * across a call does not need a callee-saved register), one register file per class.
- * X: live across a call → x19–x28; others → x9–x15, then x7…x0, then x19–x28.
+ * X: live across a call → x19–x27 (x28 is the pending-exception register); others → x9–x15, then x7…x0, then x19–x27.
  * Float: across a call → d8–d15 (callee-saved low 64 bits); others → d16–d31, then d8–d15.
  * d0–d7 stay out of the pool: they carry float args / results and are Isel's float scratch.
  * x8, x16, x17 stay out too (Isel scratch). Hints (X only): parameters → x_i, call
@@ -16,7 +16,7 @@ namespace Compile\Native;
  */
 final class RangeScan
 {
-    public const CALLEE = [19, 20, 21, 22, 23, 24, 25, 26, 27, 28];
+    public const CALLEE = [19, 20, 21, 22, 23, 24, 25, 26, 27];
     public const CALLEE_F = [8, 9, 10, 11, 12, 13, 14, 15];
     private const TMP = [9, 10, 11, 12, 13, 14, 15];
     private const ARG = [7, 6, 5, 4, 3, 2, 1, 0];

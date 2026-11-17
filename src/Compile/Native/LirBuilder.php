@@ -141,6 +141,24 @@ final class LirBuilder
         $this->emit(new LirOp('ret', -1, $v >= 0 ? [$v] : []));
     }
 
+    /** Branch to `$landing` when an exception is pending, else continue in `$cont`. */
+    public function chkexc(LirBlock $landing, LirBlock $cont): void
+    {
+        $this->emit(new LirOp('chkexc', -1, [], 0, false, '', '', $landing->id, $cont->id));
+    }
+
+    public function setexc(int $v): void
+    {
+        $this->emit(new LirOp('setexc', -1, [$v]));
+    }
+
+    public function takeexc(): int
+    {
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('takeexc', $d));
+        return $d;
+    }
+
     public function trap(): void
     {
         $this->emit(new LirOp('trap'));

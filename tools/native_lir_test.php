@@ -106,4 +106,26 @@ foreach (['div', 'mod', 'mul'] as $kind) {
         }
     }
 }
+// Exception ops are side-effecting machine-state ops: LocalOpt keeps setexc / takeexc / chkexc and their order.
+$f = new LirFunc('t', 't');
+$b = $f->newBlock();
+$land = $f->newBlock();
+$cont = $f->newBlock();
+$f->blocks = [$b, $cont, $land];
+$v = $f->newVreg();
+$e = $f->newVreg();
+$b->ops = [
+    new LirOp('const', $v, [], 1),
+    new LirOp('setexc', -1, [$v]),
+    new LirOp('takeexc', $e),
+    new LirOp('chkexc', -1, [], 0, false, '', '', $land->id, $cont->id),
+];
+$cont->ops = [new LirOp('ret')];
+$land->ops = [new LirOp('ret')];
+LocalOpt::run($f);
+$kinds = \array_map(static fn(LirOp $o): string => $o->op, $b->ops);
+if ($kinds !== ['const', 'setexc', 'takeexc', 'chkexc'] || \count($b->successors()) !== 2 || !$b->terminated()) {
+    $bad++;
+    echo 'FAIL exception ops after LocalOpt: ' . \implode(',', $kinds) . "\n";
+}
 echo $bad === 0 ? "PASS\n" : "FAIL $bad\n";
