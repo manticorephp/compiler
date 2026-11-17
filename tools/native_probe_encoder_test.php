@@ -114,6 +114,24 @@ $main = [
     i('ldr', [13, SP], 8),
     i('add', [12, 12, 13]),
     ...prn(12),
+    // lsli 1<<10, lsri -1>>>60, asri -1024>>3, smulh 2^62*4>>64, cmni -5+5==0
+    i('movz', [11], 1),
+    i('lsli', [12, 11], 10),
+    ...prn(12),
+    i('movn', [11], 0),
+    i('lsri', [12, 11], 60),
+    ...prn(12),
+    i('movn', [11], 1023),
+    i('asri', [12, 11], 3),
+    ...prn(12),
+    i('movz', [11], 0x4000 | (3 << 16)),
+    i('movz', [12], 4),
+    i('smulh', [13, 11, 12]),
+    ...prn(13),
+    i('movn', [11], 4),
+    i('cmni', [11], 5),
+    i('cset', [13], 0),
+    ...prn(13),
     i('addi', [9, 21], 4095),
     ...prn(9),
     i('addi', [SP, SP], 16),
@@ -130,7 +148,7 @@ $dir = '/private/tmp/claude-501/-Users-taras-var-projects-manticore/bdae6896-126
 @\mkdir($dir, 0777, true);
 ObjectWriter::writeObject("$dir/t.o", ['main' => $main, 'twice' => $twice], ['fmt' => "%lld\n\0"]);
 
-$expected = \implode("\n", [15, -7, 0x123456789ABCDEF0, 14, 2, 42, 1, 0, 8, 14, 6, 1024, -128, 84, 4101]) . "\n";
+$expected = \implode("\n", [15, -7, 0x123456789ABCDEF0, 14, 2, 42, 1, 0, 8, 14, 6, 1024, -128, 84, 1024, 15, -128, 1, 1, 4101]) . "\n";
 
 
 \exec('cd ' . \escapeshellarg($dir) . ' && cc t.o -o t 2>&1 && ./t 2>&1 | head -c 4000', $lines, $rc);

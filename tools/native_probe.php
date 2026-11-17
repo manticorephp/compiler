@@ -97,6 +97,10 @@ if ($module === null) {
 $lap('lower_module');
 
 try {
+    foreach (\explode(',', (string) \getenv('NBE_OFF')) as $off) {
+        \Compile\Native\Optimize::$off[$off] = true;
+        \Compile\Native\Arm64\Isel::$noLeaf = $off === 'leaf' || \Compile\Native\Arm64\Isel::$noLeaf;
+    }
     $prog = \Compile\Native\Program::build($module);
     $lap('backend');
 } catch (\RuntimeException $e) {

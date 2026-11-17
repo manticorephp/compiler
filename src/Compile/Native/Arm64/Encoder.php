@@ -75,6 +75,26 @@ final class Encoder
                 return 0x91000000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
             case 'subi':
                 return 0xD1000000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'lsli':
+                return 0xD3400000 | ((-$this->shift($imm) & 63) << 16) | ((63 - $imm) << 10) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'lsri':
+                return 0xD3400000 | ($this->shift($imm) << 16) | (63 << 10) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'asri':
+                return 0x93400000 | ($this->shift($imm) << 16) | (63 << 10) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'smulh':
+                return $this->alu(0x9B407C00, $r);
+            case 'cmni':
+                return 0xB100001F | $this->imm12($imm) | ($this->reg($r, 0) << 5);
+            case 'andi':
+                return 0x92000000 | $this->logical($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'orri':
+                return 0xB2000000 | $this->logical($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'eori':
+                return 0xD2000000 | $this->logical($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'negs':
+                return 0xEB0003E0 | ($this->reg($r, 1) << 16) | $this->reg($r, 0);
+            case 'csneg':
+                return 0xDA800400 | ($this->reg($r, 2) << 16) | ($this->cond($imm) << 12) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
             case 'cmp':
                 return 0xEB00001F | ($this->reg($r, 1) << 16) | ($this->reg($r, 0) << 5);
             case 'cmpi':
@@ -201,6 +221,48 @@ final class Encoder
             throw new \LogicException("imm12 out of range: $imm");
         }
         return $imm << 10;
+    }
+
+    /**
+     * 64-bit logical-immediate field (N=1, immr, imms) for a single rotated run of ones, or -1.
+     * Element sizes below 64 are not generated.
+     */
+    public static function bitmask(int $v): int
+    {
+        if ($v === 0 || $v === -1) {
+            return -1;
+        }
+        $n = 0;
+        $s = -1;
+        for ($i = 0; $i < 64; $i++) {
+            $bit = ($v >> $i) & 1;
+            $prev = ($v >> (($i + 63) & 63)) & 1;
+            $n += $bit;
+            if ($bit === 1 && $prev === 0) {
+                if ($s >= 0) {
+                    return -1;
+                }
+                $s = $i;
+            }
+        }
+        return (1 << 22) | (((64 - $s) & 63) << 16) | (($n - 1) << 10);
+    }
+
+    private function logical(int $imm): int
+    {
+        $f = self::bitmask($imm);
+        if ($f < 0) {
+            throw new \LogicException('not a logical immediate: ' . $imm);
+        }
+        return $f;
+    }
+
+    private function shift(int $imm): int
+    {
+        if ($imm < 0 || $imm > 63) {
+            throw new \LogicException("shift out of range: $imm");
+        }
+        return $imm;
     }
 
     private function cond(int $c): int

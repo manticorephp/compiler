@@ -31,7 +31,8 @@ final class Program
         }
         $isel = new Arm64\Isel();
         foreach ($lirs as $lf) {
-            $p->functions[$lf->symbol] = $isel->select($lf, LinearScan::run(Liveness::compute($lf), $lf->fpr));
+            Optimize::run($lf);
+            $p->functions[$lf->symbol] = $isel->select($lf, RangeScan::run($lf));
         }
         $p->functions['main'] = Arm64\Isel::mainStub();
         $p->data = $lower->data;
