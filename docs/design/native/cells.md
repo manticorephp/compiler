@@ -1,6 +1,6 @@
 # Native backend: cells (`cell`, `numericCell`, `unknown`)
 
-Status: design (no code), 2026-11-17. Scope: NaN-boxed values in `src/Compile/Native`
+Status: design, 2026-11-17; shared-MIR preparation (steps 0, O1, Box, Atoms) landed, see the status section at the end. Scope: NaN-boxed values in `src/Compile/Native`
 (MIR → LIR → optimizer → RangeScan → Isel → Mach-O). Companions: `backend.md` (LIR, optimizer
 rules, shared ownership), `objects.md`, `exceptions.md`, `references.md` (REF cells; its §8
 interface R1–R5 is answered in §2.6). Binding: no LLVM, no LLVM-built object, no fallback. Every helper
@@ -445,3 +445,40 @@ name the node. C1 is independent of objects, exceptions and O1.
 5. **numericCell atom set:** yes. Give numericCell an atom set so `?int` / `?float` / `?bool` are explicit and native can skip the null/bool paths where they are impossible.
 6. **Findings 1–3:** repro + issue (in progress).
 7. **references.md open question 3:** agreed, such locals are cells.
+
+## Shared-MIR preparation: status (2026-11-17, branch spike/native-cell-prep)
+
+Each step was checked by comparing LLVM IR byte for byte (`dump-llvm-mir`, 85 `tests/aot` cases that
+match `cell|mixed|numeric|null|box|bigint|nullable|int_overflow|union`, base compiler vs rebuilt):
+no difference after any step.
+
+| step | status | where |
+|---|---|---|
+| 0 | done: `CELL_TAG_BOOL/NULL/FLOAT/ARRAY`, `MemoryAbi::cellHeader()`; `ArrayRuntime` dropped its private `CELL_INT` / `CELL_PTR`; Zend-hosted cross-check `tools/native_cell_abi_test.php` | `MemoryAbi.php` |
+| O1 | done for §4 items 1–3. (1) `Ownership::boxedTempOwned($n, $preEvaluated, $lastCallWasBuiltin)` → `'cell'` / `'float_free'` / `''` (EmitLlvm `dropOperandCell` executes it). (2) `Ownership::cellBoxRetains($value, $erasedCond)` (EmitLlvm `retainCellPayload` only executes the retain; `cellBoxSource` moved with it). (3) `StoreLocal::$boxBack` bits `BOX_REBIND` / `BOX_COOWNS` / `BOX_SELF_DROP`, written by OwnershipFlow from its `own_local` registrations; the emitter keeps only the storage facts (global-backed, reference box, by-ref capture), which describe slots, not ownership. Items 4–5 stay as §4 says | `Ownership.php`, `OwnershipFlow::markBoxBack` |
+| Box | done for the first site class (below): `Box_` node (`Nodes.php`, `KIND_BOX`, Dump `box` / `box.own`, NodeClone, `children()`; Verify / Walk generic). `Passes\MaterializeBoxes` runs right before InsertMemoryOps; OwnershipFlow sets `Box_::$owned` from `Ownership::boxMints` (an int may box into a counted BIGINT). EmitLlvm lowers a `Box_` with exactly the old `boxToCell`; `emitTaggedArith` reads guards and messages from the typed value under it; `NothrowSummary` looks through it. Native refuses `Box_` (generic unsupported node) until C1 | `MaterializeBoxes.php` |
+| Atoms | done: `Type::$numericAtoms` bit set `NUM_INT 1 / NUM_FLOAT 2 / NUM_BOOL 4 / NUM_NULL 8 / NUM_OTHER 16`, `NUM_ANY = 31` (the default; claims nothing, so the old `numericCell()` keeps its meaning). One interned instance per mask. Producers: `?int` int\|null, `?float` float\|null, `?bool` bool\|null, `int\|float` int\|float (LowerTypes); arithmetic and unary `-` → int\|float unless an operand may be `NUM_OTHER` (`Type::arithAtoms`); a numeric-string operand → int\|float; `unifyToCell` / `nullableOf` → the union of their arms. Join: two numeric cells OR their masks; a narrowed numeric cell joined with a plain cell widens to `NUM_ANY`. `exactString` adds the mask when it is not `NUM_ANY`; `toString` is unchanged, so no dump golden changed. Consumer API: `numericMay(Type::NUM_NULL \| Type::NUM_BOOL)` | `Type.php` |
+
+### Implicit boxing inventory (LLVM path: `boxToCell` / `boxToCellShallow` callers, 146 sites)
+
+Implicit boxing happens when a typed value reaches a cell sink and the emitter boxes it because the
+types differ. Grouped by sink. **Materialized** means MIR now carries a `Box_` there.
+
+| class | sites (method) | allocates? | status |
+|---|---|---|---|
+| numeric-cell `+ - *` operand (read-only helper) | `emitTaggedArith` | int → BIGINT | **materialized** |
+| other read-only helper operands | `biPowCell`, `biAbs`, `minMaxFold2/N`, `biMinMax`, `emitCmp` (10), `truthinessOf`, `emitCast`, `emitNullCoalesceBody` (5), `emitCoalesceChain`, `biGettype`, `biVarDump`, `biPrintR`, `varExportStr`, `biJsonEncode*`, `biJsonSer`, `biSerNative`, `biImplode`, `biFormatRuntime`, `biNbuf`, `biArrayKeyExists`, `biArrayKeysSearch`, `hmapProbe`, `dsIntKey`, `emitIsCallableDyn`, `biCountableModeCall`, `coerceStrOffset`, `emitErasedIndexGet`, `erasedIndexCoreIr`, `emitErasedIssetElem` (4), `emitUnionToString`, `objectWithoutToStringIr` | int → BIGINT (released by `dropOperandCell` only on the arith / pow paths) | next: same shape as arith; each needs its guard / message reads moved to the typed value |
+| local box-back | `emitStoreLocal`, `boxForViewSlot`, `foreachVarStore` | int → BIGINT, array → rebuilt cell array | O1 flag; Box_ next (the store's `selfDrop` / rebind arms read the value's own type) |
+| return / generator | `emitReturn`, `genBoxOwned`, `hookResultAs` | yes | next |
+| property / static / static local | `emitStoreProperty`, `emitStorePropertyAllowed` (4), `emitCellStoreProperty`, `emitBagStoreValue`, `emitStoreStaticProp` (2), `emitStaticLocalDecl` | yes | next |
+| element / literal entry | `emitStoreElement`, `emitStoreElemValue`, `emitArrayLitValue` (2), `hmapSet` (2), `emitArraySpreadUnified`, `rebuildEnumOrdinals` | yes (+ `retainCellPayload`) | next |
+| call argument into a cell param | `closureArgRepr` (2), `emitDynFnCall` (4), `dynfThunk`, `dynfSpreadThunk`, `emitDynfTablePath`, `emitDynfSpreadTablePath`, `emitDynClosureSpreadBody` (2), `emitClosureStructInvoke`, `emitErasedInvokeShared`, `emitSpreadFill` (3), `emitArgPack` (2), `emitParamDefault`, `boxOmittedDefault`, `emitNewObj`, `emitStaticCallInner`, `emitMethodCallInnerBody` (2), `emitDynMethodDispatch`, `emitDynMethodInlineFallback` (2), `emitMixedMagicCall` (3), `dynamicMethod*Helper` (2), `vdArmArgs*` (3), `vdArmPackVariadic`, `newDynChainIr`, `emitCloneOfClass`, `emitDynPropDispatch` | yes | next (several are emitter-built thunks with no MIR node: they stay emitter boxes) |
+| by-ref / reference boxes | `emitByRefCellBox` (2), `emitByRefCellBoxArg`, `emitByRefCellRebox` (2), `emitDynByRefRebox`, `emitDynByRefValueArg`, `emitRefValueSlot`, `emitRefCell`, `byRefAddrOf`, `boxRefCellParamIr` | yes | with references.md |
+| control-flow join arms | `emitTernary` (3), `emitMatch` (2), `emitSwitch` | yes | next (arm normalization `armRetainPreBox` reads the arm type) |
+| explicit already | `biToCell` (`__mir_to_cell($x)`, a call node; Ownership looks through it) | — | could become `Box_` |
+| boxing primitives | `boxToCell` / `boxToCellShallow` themselves, closures `f` / `g` / `m` / `mk` inside emitter helpers | — | n/a |
+
+Not done in this pass: the other site classes. Each needs its consumer's type-directed reads
+(guards, messages, `selfDrop`, arm normalization) to look under the `Box_`. The IR comparison is the
+gate for that work. No site hit the stop rule (a box the old code leaked or handled twice). The
+count-0 element-read box (§4 item 4) is still minted and released by `__mir_cell_float_free`.
