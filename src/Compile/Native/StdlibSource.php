@@ -173,6 +173,17 @@ final class StdlibSource
         return $out;
     }
 
+    /** No unit yet declares `$name` of `$kind` in namespace `$ns`: the first file read wins (stdlib before prelude/native). */
+    private function fresh(string $ns, string $name, string $kind): bool
+    {
+        foreach ($this->byName[($kind === 'k' ? 'r:' : 'f:') . $name] ?? [] as $u) {
+            if ($this->ns[$u] === $ns && $this->kind[$u] === $kind) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private function index(string $src): void
     {
         try {
@@ -257,7 +268,7 @@ final class StdlibSource
             $text = \implode("\n", \array_slice($lines, $startLine - 1, $endLine - $startLine + 1));
             if ($kind === 'u') {
                 $this->uses[$fileId] .= $text . "\n";
-            } elseif ($kind === 'f' || $kind === 'c' || $kind === 'k') {
+            } elseif (($kind === 'f' || $kind === 'c' || $kind === 'k') && $this->fresh($ns, $name, $kind)) {
                 $u = \count($this->name);
                 $this->ns[] = $ns;
                 $this->name[] = $name;

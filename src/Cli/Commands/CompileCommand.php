@@ -389,10 +389,17 @@ final class CompileCommand extends Command
         }
         \Compile\Stats::step('native stdlib index', $t, -1, -1);
         $module = null;
-        for ($round = 0; $round < 4; $round++) {
+        $allExterns = \Manticore\CompileArgs::$externDecls;
+        for ($round = 0; $round < 8; $round++) {
+            \Compile\Stats::line('native stdlib round ' . (string)$round . ': ' . (string)\count($roots) . ' roots');
             /** @var array<string, bool> $taken */
             $taken = [];
             $unit = $lib->source($roots, $own, $taken);
+            $dump = (string)\getenv('NBE_STDLIB_DUMP');
+            if ($dump !== '') {
+                // debug: the stdlib unit this round hands the front end
+                \Manticore\write_file($dump, $unit);
+            }
             $srcs = $sources;
             $pths = $paths;
             if ($unit !== '') {
@@ -400,14 +407,23 @@ final class CompileCommand extends Command
                 \array_unshift($pths, '');
                 self::dropImportedClasses($taken);
             }
+            // the stdlib build's own Monomorphize clones (`f$mono$p0_vec_int`) of a function the unit now
+            // defines leave the `.sig` imports: this module mints them again from the body
+            /** @var \Parser\Ast\FunctionDecl[] $keepX */
+            $keepX = [];
+            foreach ($allExterns as $xd) {
+                $cut = \strpos($xd->name, '$');
+                if ($cut === false || !isset($taken['f:' . \strtolower(\substr($xd->name, 0, $cut))])) {
+                    $keepX[] = $xd;
+                }
+            }
+            \Manticore\CompileArgs::$externDecls = $keepX;
             $module = \Manticore\lower_module($srcs, null, $pths);
             if ($module === null) {
                 return null;
             }
-            /** @var array<string, bool> $externs */
-            $externs = [];
             try {
-                \Compile\Native\Lower::reachable($module, $externs);
+                $externs = \Compile\Native\Lower::externCallees($module);
             } catch (\RuntimeException $e) {
                 return $module;
             }
@@ -417,6 +433,11 @@ final class CompileCommand extends Command
                 $at = \strrpos($bare, '\\');
                 if ($at !== false) {
                     $bare = \substr($bare, $at + 1);
+                }
+                $mono = \strpos($bare, '$');
+                if ($mono !== false) {
+                    // a Monomorphize clone (`f$mono$p0_vec_int`) of the stdlib function `f`
+                    $bare = \substr($bare, 0, $mono);
                 }
                 if (!isset($roots['f:' . $bare]) && $lib->has($bare)) {
                     $roots['f:' . $bare] = true;

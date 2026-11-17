@@ -39,6 +39,12 @@ trait LowerBuiltins
             $this->echo($c);
             return $this->kInt($name === 'print_r' ? 1 : 0);
         }
+        if (($name === 'implode' || $name === 'join') && $argc === 2 && self::kind($n->args[0]->type) === 's') {
+            if (self::elemKind($n->args[1]->type) === 's' || self::emptyLit($n->args[1])) {
+                return $this->arrayBuiltin(new Call('implode', $n->args, $n->type));
+            }
+            return $this->userCall($this->synth('__nat_implode', $n->args, Type::string_(), $n));
+        }
         if (($name === 'sprintf' || $name === 'printf') && $argc >= 1) {
             // the stdlib's runtime format engine over the arguments packed as a list of cells
             /** @var \Compile\Mir\ArrayElement_[] $els */
@@ -83,6 +89,16 @@ trait LowerBuiltins
             return $r;
         }
         $this->reject('builtin ' . $name, $n->type->toString());
+    }
+
+    /** `array_keys($a, $search[, $strict])`: the stdlib worker the LLVM builtin calls for the search form. */
+    private function overArity(Call $n): int
+    {
+        $args = $n->args;
+        if (\count($args) === 2) {
+            $args[] = new BoolConst(false, Type::bool_());
+        }
+        return $this->userCall($this->synth(self::ARITY_ROUTES[$n->function], $args, $n->type, $n));
     }
 
     /**
@@ -166,17 +182,21 @@ trait LowerBuiltins
             // ponytail: two or more int or float scalars (the result's class); the one-array form and mixed
             // int / float operands typed as a cell are refused.
             $rk = self::kind($n->type);
+            if ($rk === 'c') {
+                return $this->cellMinMax($n);
+            }
             foreach ($a as $x) {
                 $xk = self::kind($x->type);
-                if (!($xk === $rk || ($rk === 'f' && $xk === 'i')) || ($rk !== 'i' && $rk !== 'f') || $x->type->kind === Type::KIND_BOOL) {
+                if (!($xk === $rk || $xk === 'c' || ($rk === 'f' && $xk === 'i')) || ($rk !== 'i' && $rk !== 'f') || $x->type->kind === Type::KIND_BOOL) {
                     $this->reject('builtin ' . $name, $x->type->toString());
                 }
             }
             $f = $rk === 'f';
             $d = $f ? $this->f->newFvreg() : $this->f->newVreg();
-            $this->emit(new LirOp('mov', $d, [$f ? $this->asF($a[0]) : $this->expr($a[0])]));
+            // a cell operand (the front end proved the result's class) converts like a typed boundary
+            $this->emit(new LirOp('mov', $d, [self::kind($a[0]->type) === 'c' ? $this->numOf($a[0], $rk) : ($f ? $this->asF($a[0]) : $this->expr($a[0]))]));
             for ($i = 1; $i < $argc; $i++) {
-                $v = $f ? $this->asF($a[$i]) : $this->expr($a[$i]);
+                $v = self::kind($a[$i]->type) === 'c' ? $this->numOf($a[$i], $rk) : ($f ? $this->asF($a[$i]) : $this->expr($a[$i]));
                 $take = $this->f->newBlock();
                 $keep = $this->f->newBlock();
                 // php keeps the earlier operand on a tie and when a NaN makes the comparison false
@@ -186,6 +206,19 @@ trait LowerBuiltins
                 $this->start($keep);
             }
             return $d;
+        }
+        if (($name === '__mc_fast_list' || $name === '__mc_fast_cat') && $argc === 1) {
+            // the bulk-copy fast paths of the prelude array functions: never taken natively (their
+            // stdlib twins answer the same `false`), so the generic walk runs
+            if (self::freshArr($a[0])) {
+                $this->reject('builtin ' . $name . ' of a fresh array', '');
+            }
+            return $this->kInt(0);
+        }
+        if (($name === '__mc_list_range_into' || $name === '__mc_list_cat_into')) {
+            // only behind `__mc_fast_list` / `__mc_fast_cat`, which answer false here
+            $this->emit(new LirOp('trap'));
+            return $this->kInt(0);
         }
         if ($name === '__float_bits' && $argc === 1) {
             $d = $this->f->newVreg();
@@ -218,6 +251,14 @@ trait LowerBuiltins
             if ($this->freshStr($a[0])) {
                 $this->release($s);
             }
+            return $d;
+        }
+        if ($name === 'strlen' && $argc === 1 && self::kind($a[0]->type) === 'c') {
+            // php's string form of the cell (a TypeError for an array), then its length
+            $s = $this->strOperand($a[0]);
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $d, [$s], MemoryAbi::STRING_LEN_OFFSET));
+            $this->release($s);
             return $d;
         }
         if ($name === 'is_object' && $argc === 1) {
@@ -257,12 +298,12 @@ trait LowerBuiltins
             return $d;
         }
         if ($name === 'substr' && ($argc === 2 || $argc === 3) && self::kind($a[0]->type) === 's'
-            && self::kind($a[1]->type) === 'i' && ($argc === 2 || self::kind($a[2]->type) === 'i' || self::kind($a[2]->type) === 'c'
+            && (self::kind($a[1]->type) === 'i' || self::kind($a[1]->type) === 'c') && ($argc === 2 || self::kind($a[2]->type) === 'i' || self::kind($a[2]->type) === 'c'
                 || $a[2] instanceof NullConst)) {
             $mark = \count($this->tmpV);
             $s = $this->expr($a[0]);
             $this->holdIfFresh($a[0], $s);
-            $st = $this->expr($a[1]);
+            $st = self::kind($a[1]->type) === 'c' ? $this->numOf($a[1], 'i') : $this->expr($a[1]);
             $has = $argc === 3 && !($a[2] instanceof NullConst);
             $hv = $this->kInt($has ? 1 : 0);
             if ($has && self::kind($a[2]->type) === 'c') {
@@ -447,12 +488,26 @@ trait LowerBuiltins
         if ($fe->byRef || $fe->iterClass !== '') {
             $this->reject('foreach', $fe->array->type->toString());
         }
-        $c = $this->cellOf($fe->array);
-        if ($this->cellOwned($fe->array)) {
-            // ponytail: a fresh cell subject (a call's result) would need a drop on every exit of the loop.
-            $this->reject('foreach over a fresh cell', $fe->array->type->toString());
+        $owned = false;
+        if (self::kind($fe->array->type) === 'a') {
+            // foreachArray's subject rules: a fresh subject is owned by the loop, a body that writes it walks a copy
+            $arr = $this->expr($fe->array);
+            $owned = self::freshArr($fe->array);
+            if (!$owned && $this->bodyMutates($fe)) {
+                $arr = $this->call(ArrayRuntime::COPY, [$arr], 'i');
+                $owned = true;
+            }
+            if ($owned) {
+                $this->iterOwned[] = $arr;
+            }
+        } else {
+            $c = $this->cellOf($fe->array);
+            if ($this->cellOwned($fe->array)) {
+                // ponytail: a fresh cell subject (a call's result) would need a drop on every exit of the loop.
+                $this->reject('foreach over a fresh cell', $fe->array->type->toString());
+            }
+            $arr = $this->cellArrayOr($c, 'foreach() argument must be of type array|object');
         }
-        $arr = $this->cellArrayOr($c, 'foreach() argument must be of type array|object');
         $len = $this->call(ArrayRuntime::LIVE_LEN, [$arr], 'i');
         $i = $this->f->newVreg();
         $this->emit(new LirOp('const', $i, [], 0));
@@ -499,11 +554,23 @@ trait LowerBuiltins
         $this->assign($this->local($fe->valueVar), $val);
         if ($fe->keyVar !== null) {
             $this->ownOp($fe->ownDropKey);
-            $this->assign($this->local((string)$fe->keyVar), $this->call(ArrayRuntime::KEY_CELL_AT, [$arr, $i], 'c'));
+            $kl = $this->local((string)$fe->keyVar);
+            if (($this->localKind[(string)$fe->keyVar] ?? '') === 'i') {
+                // an int key the front end proved (a list): the index, or a hashed entry's int key word
+                $this->emit(new LirOp('mov', $kl, [$i]));
+                $hk = $this->f->newBlock();
+                $kd = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$hs], 0, true, '', 'ne', $hk->id, $kd->id));
+                $this->start($hk);
+                $this->emit(new LirOp('ld', $kl, [$e], MemoryAbi::ARRAY_ENTRY_KEY_OFFSET - MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET));
+                $this->start($kd);
+            } else {
+                $this->assign($kl, $this->call(ArrayRuntime::KEY_CELL_AT, [$arr, $i], 'c'));
+            }
         }
         $this->breakTo[] = $exit->id;
         $this->continueTo[] = $stepB->id;
-        $this->pushLoop($cur, $used, -1);
+        $this->pushLoop($cur, $used, $owned ? $arr : -1);
         $this->stmt($fe->body);
         $this->popLoop();
         \array_pop($this->breakTo);
@@ -518,6 +585,99 @@ trait LowerBuiltins
         if ($reset) {
             $this->call(Runtime::ARENA_RESTORE, [$cur, $used], '');
         }
+        if ($owned) {
+            \array_pop($this->iterOwned);
+            $this->arrRelease($arr);
+        }
+    }
+
+    /**
+     * A foreach the dynamic-element walk takes: over a cell, or over an array whose element type the
+     * front end erased (a bare `array` parameter of a stdlib body) — native arrays always carry their
+     * element hint, so the value is the cell {@see StdRuntime::ELEM_CELL} makes of it.
+     */
+    private static function dynForeach(Foreach_ $fe): bool
+    {
+        $k = self::kind($fe->array->type);
+        $el = $fe->array->type->element;
+        return $k === 'c' || ($k === 'a' && ($el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL));
+    }
+
+    /** The key var's class on the dynamic walk: 'i' when every read of it is typed int, else 'c'. */
+    private static function dynKeyKind(Foreach_ $fe): string
+    {
+        /** @var \Compile\Mir\Node[] $stack */
+        $stack = [$fe->body];
+        while (\count($stack) > 0) {
+            $n = \array_pop($stack);
+            if ($n instanceof \Compile\Mir\LoadLocal && $n->name === $fe->keyVar && $n->type->kind !== Type::KIND_INT) {
+                return 'c';
+            }
+            foreach ($n->children() as $c) {
+                $stack[] = $c;
+            }
+        }
+        return 'i';
+    }
+
+    /**
+     * An element read: a typed slot's word as its class; an element of an erased array (`array<unknown>`)
+     * read as a cell, made from the word by the buffer's hint (never the word reinterpreted as a cell).
+     */
+    private function erasedRead(\Compile\Mir\ArrayAccess_ $n, int $a, int $w): int
+    {
+        $el = $n->array->type->element;
+        if (self::kind($n->type) === 'c' && ($el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL)) {
+            // a `cell` element type does not prove a CELL buffer: a typed array passed where the front end
+            // erased (a bare `array` parameter typed vec[cell]) keeps its raw words; the hint decides
+            $fl = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $fl, [$a], MemoryAbi::ARRAY_FLAGS_OFFSET));
+            $h = $this->aluK('andi', $fl, MemoryAbi::ARRAY_ELEM_HINT_MASK);
+            $d = $this->f->newVreg();
+            $this->f->cellVregs[$d] = true;
+            $this->f->cellVregs[$w] = true;
+            $this->emit(new LirOp('mov', $d, [$w]));
+            $slow = $this->f->newBlock();
+            $done = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'ne', $slow->id, $done->id));
+            $saved = $this->enterCold($slow);
+            $this->emit(new LirOp('call', $d, [$w, $fl], 0, false, StdRuntime::ELEM_CELL));
+            $this->br($done);
+            $this->cur = $saved;
+            $this->start($done);
+            return $d;
+        }
+        return $this->fromWord($n->type, $w);
+    }
+
+    /**
+     * `max` / `min` typed as a cell (int and float operands mixed): php's comparison through the cell
+     * `CMP` helper, keeping the earlier operand on a tie or an uncomparable pair. ponytail: only int /
+     * float / cell operands; a BIGINT box made for a temp operand is not dropped.
+     */
+    private function cellMinMax(Call $n): int
+    {
+        $d = $this->f->newVreg();
+        $this->f->cellVregs[$d] = true;
+        foreach ($n->args as $i => $x) {
+            $xk = self::kind($x->type);
+            if (($xk !== 'i' && $xk !== 'f' && $xk !== 'c') || $x->type->kind === Type::KIND_BOOL) {
+                $this->reject('builtin ' . $n->function, $x->type->toString());
+            }
+            $c = $this->cellOf($x);
+            if ($i === 0) {
+                $this->emit(new LirOp('mov', $d, [$c]));
+                continue;
+            }
+            $r = $this->call(CellRuntime::CMP, [$c, $d, $this->kInt(0)], 'i');
+            $take = $this->f->newBlock();
+            $keep = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$r], $n->function === 'max' ? 1 : -1, true, '', 'eq', $take->id, $keep->id));
+            $this->start($take);
+            $this->emit(new LirOp('mov', $d, [$c]));
+            $this->start($keep);
+        }
+        return $d;
     }
 
     private function aluK(string $op, int $a, int $k): int

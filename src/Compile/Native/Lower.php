@@ -88,7 +88,8 @@ final class Lower
         'is_string' => true, 'is_bool' => true, 'is_null' => true, 'is_array' => true, 'get_class' => true, 'is_object' => true,
         'ord' => true, 'chr' => true, 'strtolower' => true, 'substr' => true, '__ryu_msp' => true, 'intval' => true,
         'floatval' => true, 'spl_object_id' => true, '__str_byte_at' => true, '__float_bits' => true,
-        '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true];
+        '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
+        '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true];
 
     /**
      * Codegen builtins with no stdlib body that native lowers as a call to the prelude function
@@ -96,7 +97,15 @@ final class Lower
      * @var array<string, string>
      */
     public const ROUTES = ['var_dump' => '__mir_var_dump', 'print_r' => '__mir_print_r_str', 'var_export' => '__mir_var_export',
-        '__mir_float_repr' => '__mc_dtoa_core', 'sprintf' => '__mc_format', 'printf' => '__mc_format'];
+        '__mir_float_repr' => '__mc_dtoa_core', 'sprintf' => '__mc_format', 'printf' => '__mc_format',
+        'implode' => '__nat_implode', 'join' => '__nat_implode'];
+
+    /**
+     * A stdlib function whose php signature has a form its PHP body lacks: past the body's arity the call
+     * goes to the worker the LLVM builtin calls for that form ({@see LowerBuiltins::overArity}).
+     * @var array<string, string>
+     */
+    public const ARITY_ROUTES = ['array_keys' => '__mc_array_keys_search'];
 
     /**
      * Stdlib functions a builtin's native lowering reaches through prelude code the program does not
@@ -104,7 +113,8 @@ final class Lower
      * @var array<string, string[]>
      */
     public const DEMAND = ['var_dump' => ['__mc_dtoa_core'], 'var_export' => ['__mc_dtoa_core', '__mc_var_export_qstr'],
-        'sprintf' => ['__mc_format'], 'printf' => ['__mc_format']];
+        'sprintf' => ['__mc_format'], 'printf' => ['__mc_format'], 'implode' => ['__nat_implode'], 'join' => ['__nat_implode'],
+        'array_keys' => ['__mc_array_keys_search']];
 
     /** @var array<string, string> data symbol → bytes, shared by every function */
     public array $data = [];
@@ -177,12 +187,34 @@ final class Lower
     public static array $dead = [];
 
     /**
-     * Functions reachable from `__main` over Call edges, `__main` first. `$externs` (when given)
-     * collects the reachable functions without a body instead of refusing them.
-     * @param array<string, bool>|null $externs
+     * Functions reachable from `__main` over Call edges, `__main` first.
      * @return FunctionDef[]
      */
-    public static function reachable(Module $m, ?array &$externs = null): array
+    public static function reachable(Module $m): array
+    {
+        /** @var array<string, bool> $none */
+        $none = [];
+        return self::walk($m, false, $none);
+    }
+
+    /**
+     * The reachable callees without a body (stdlib externs, unknown names) — the stdlib demand of the
+     * next front-end round ({@see \Cli\Commands\CompileCommand}). Never refuses.
+     * @return array<string, bool>
+     */
+    public static function externCallees(Module $m): array
+    {
+        /** @var array<string, bool> $externs */
+        $externs = [];
+        self::walk($m, true, $externs);
+        return $externs;
+    }
+
+    /**
+     * @param array<string, bool> $externs filled when `$collect` (else a refusal names the first one)
+     * @return FunctionDef[]
+     */
+    private static function walk(Module $m, bool $collect, array &$externs): array
     {
         self::$dead = [];
         /** @var string[] $arms */
@@ -193,7 +225,11 @@ final class Lower
         /** @var array<string, FunctionDef> $byName */
         $byName = [];
         foreach ($m->functions as $fd) {
-            $byName[$fd->name] = $fd;
+            // a body beats a `.sig` extern of the same name (the stdlib build exports its own Monomorphize
+            // clones, `f$mono$p0_vec_int`, which this module may mint again from the source body)
+            if (!isset($byName[$fd->name]) || $byName[$fd->name]->isExtern) {
+                $byName[$fd->name] = $fd;
+            }
         }
         if (!isset($byName['__main'])) {
             throw new \RuntimeException('native: no __main');
@@ -220,7 +256,7 @@ final class Lower
                 continue;
             }
             if ($fd->isExtern && $fd->ffiSymbol === null) {
-                if ($externs !== null) {
+                if ($collect) {
                     $externs[$name] = true;
                     continue;
                 }
@@ -230,7 +266,7 @@ final class Lower
                 continue;
             }
             if ($fd->isGenerator) {
-                if ($externs !== null) {
+                if ($collect) {
                     continue;
                 }
                 throw new \RuntimeException('native: ' . $name . ': generator');
@@ -249,8 +285,11 @@ final class Lower
                 }
                 if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !isset(self::ROUTES[$n->function])) {
                     $callee = $n->function;
-                    if (!isset($byName[$callee]) && $externs === null) {
-                        throw new \RuntimeException('native: ' . $name . ': call to non-user function ' . $callee);
+                    if (!isset($byName[$callee])) {
+                        if (!$collect) {
+                            throw new \RuntimeException('native: ' . $name . ': call to non-user function ' . $callee);
+                        }
+                        $externs[$callee] = true;
                     }
                     if (isset($byName[$callee]) && !isset($seen[$callee])) {
                         $seen[$callee] = true;
@@ -261,6 +300,9 @@ final class Lower
                 $extra = self::objCallees($n, $ct);
                 if ($n instanceof Call && isset(self::ROUTES[$n->function])) {
                     $extra[] = self::ROUTES[$n->function];
+                }
+                if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
+                    $extra[] = self::ARITY_ROUTES[$n->function];
                 }
                 foreach (\array_merge(self::raiseClasses($n, $ct), self::cellRaiseClasses($n)) as $rc) {
                     if ($ct->has($rc)) {
@@ -356,7 +398,8 @@ final class Lower
         $nf = 0;
         foreach ($fd->params as $p) {
             $k = self::kind($p->type);
-            if ($p->variadic || $k === '') {
+            if (($p->variadic && $k !== 'a') || $k === '') {
+                // a variadic arrives packed: the call site's MIR passes one array literal
                 $this->reject('param $' . $p->name, $p->type->toString());
             }
             $this->localKind[$p->name] = $k;
@@ -404,14 +447,20 @@ final class Lower
             // `$o = null` on an object local: the local's class comes from its other stores.
         } elseif ($n instanceof StoreLocal) {
             $k = self::kind($n->type);
-            if ($k === '' || (isset($this->localKind[$n->name]) && $this->localKind[$n->name] !== $k)) {
+            $old = $this->localKind[$n->name] ?? '';
+            if (($k === 'c' && ($old === 'i' || $old === 'f')) || ($old === 'c' && ($k === 'i' || $k === 'f'))
+                || ($k === 'i' && $old === 'f') || ($k === 'f' && $old === 'i')) {
+                // a local the front end types int / float at some stores and cell at others: a cell local,
+                // its scalar stores boxed ({@see storeCell}) and its scalar reads unboxed
+                $k = 'c';
+            } elseif ($k === '' || ($old !== '' && $old !== $k)) {
                 $this->reject('local $' . $n->name, $n->type->toString());
             }
             $this->localKind[$n->name] = $k;
-        } elseif ($n instanceof Foreach_ && self::kind($n->array->type) === 'c') {
+        } elseif ($n instanceof Foreach_ && self::dynForeach($n)) {
             $this->bindKind($n->valueVar, 'c');
             if ($n->keyVar !== null) {
-                $this->bindKind($n->keyVar, 'c');
+                $this->bindKind($n->keyVar, self::dynKeyKind($n));
             }
         } elseif ($n instanceof Foreach_) {
             $this->bindKind($n->valueVar, self::elemKind($n->array->type));
@@ -700,7 +749,7 @@ final class Lower
             }
             return;
         }
-        if ($n instanceof Foreach_ && self::kind($n->array->type) === 'c') {
+        if ($n instanceof Foreach_ && self::dynForeach($n)) {
             $this->foreachCell($n);
             return;
         }
@@ -1270,6 +1319,12 @@ final class Lower
             // pointer payload, borrowed
             return $this->aluK('andi', $this->locals[$n->name], MemoryAbi::CELL_PAYLOAD_MASK);
         }
+        if ($n instanceof LoadLocal && isset($this->locals[$n->name]) && ($this->localKind[$n->name] ?? '') === 'c'
+            && (self::kind($n->type) === 'i' || self::kind($n->type) === 'f')) {
+            // a scalar read of a cell local (see scan): php's int / float of the cell it holds
+            $f = self::kind($n->type) === 'f';
+            return $this->call($f ? CellRuntime::TO_FLOAT : CellRuntime::TO_INT, [$this->locals[$n->name]], $f ? 'f' : 'i');
+        }
         if ($n instanceof LoadLocal) {
             if (!isset($this->locals[$n->name]) || self::kind($n->type) !== ($this->localKind[$n->name] ?? '')) {
                 $this->reject('read of $' . $n->name, $n->type->toString());
@@ -1582,7 +1637,7 @@ final class Lower
         if ($k === 'a') {
             return $this->storeArray($n);
         }
-        if ($k === 'c') {
+        if ($k === 'c' || (($k === 'i' || $k === 'f') && ($this->localKind[$n->name] ?? '') === 'c')) {
             return $this->storeCell($n);
         }
         if ($k === 's') {
@@ -1944,11 +1999,14 @@ final class Lower
             return $this->ffiCall($n, $this->ffi[$n->function]);
         }
         $fd = $this->callees[$n->function] ?? null;
+        if ($fd !== null && \count($n->args) > \count($fd->params) && isset(self::ARITY_ROUTES[$n->function])) {
+            return $this->overArity($n);
+        }
         if ($fd !== null && \count($n->args) < \count($fd->params)) {
             $n = $this->withDefaults($n, $fd);
         }
         if ($fd === null || \count($n->args) !== \count($fd->params)) {
-            $this->reject('call ' . $n->function, $n->type->toString());
+            $this->reject('call ' . $n->function . ($fd === null ? ' (not compiled)' : ' with ' . (string)\count($n->args) . ' of ' . (string)\count($fd->params) . ' args'), $n->type->toString());
         }
         $mark = \count($this->tmpV);
         $post = \count($this->postName);

@@ -290,7 +290,7 @@ trait LowerArrays
         $kk = $this->keyKind($n->index);
         $key = $this->expr($n->index);
         if ($kk === 'i') {
-            return $this->fromWord($n->type, $this->getInt($a, $key));
+            return $this->erasedRead($n, $a, $this->getInt($a, $key));
         }
         $mark = \count($this->tmpV);
         if ($kk === 's' && $this->freshStr($n->index)) {
@@ -301,7 +301,7 @@ trait LowerArrays
         $this->truncTmp($mark);
         $w = $this->ldw($p, 0);
         $this->freshKey($n->index, $kk, $key);
-        return $this->fromWord($n->type, $w);
+        return $this->erasedRead($n, $a, $w);
     }
 
     /** `$p` (an element address from `lookup*`) is 0: raise the missing-key exception in a cold block. */
