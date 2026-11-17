@@ -5570,39 +5570,8 @@ final class EmitLlvm implements EmitVisitor
         return ', i64 0, i64 0';
     }
 
-    /**
-     * The string hash — MUST match __mir_array_hash_str and __mc_refl_hash
-     * exactly: FNV-1a (basis 0xCBF29CE484222325, prime 0x100000001B3) over
-     * little-endian 8-byte words, then the tail bytes, then murmur's fmix64.
-     * Byte-at-a-time FNV made every fresh multi-KB key (a php-cs-fixer regex,
-     * rebuilt per call) cost a multiply per byte. PHP's `*` overflows to float, so the multiply goes through
-     * {@see mulmod64} (16-bit limb schoolbook) — exact under BOTH the Zend
-     * bootstrap and the native self-build, which native i64 `mul` would also give.
-     */
-    private function fnvHash64(string $s): int
-    {
-        $h = -3750763034362895579; // 0xCBF29CE484222325 as signed i64
-        $n = \strlen($s);
-        $i = 0;
-        // Eight bytes a step, little-endian — the runtime loads an unaligned i64.
-        while ($i + 8 <= $n) {
-            $w = 0;
-            for ($k = 7; $k >= 0; $k = $k - 1) { $w = ($w << 8) | \ord($s[$i + $k]); }
-            $h = $this->mulmod64($h ^ $w, 1099511628211);
-            $i = $i + 8;
-        }
-        for (; $i < $n; $i = $i + 1) {
-            $h = $this->mulmod64($h ^ \ord($s[$i]), 1099511628211);
-        }
-        // fmix64: a word step leaves the LOW bits — the bucket index — blind to
-        // a word's upper bytes, so everything is folded down before use.
-        $h = $h ^ (($h >> 33) & 0x7FFFFFFF);
-        $h = $this->mulmod64($h, -49064778989728563);
-        $h = $h ^ (($h >> 33) & 0x7FFFFFFF);
-        $h = $this->mulmod64($h, -4265267296055464877);
-        $h = $h ^ (($h >> 33) & 0x7FFFFFFF);
-        return $h;
-    }
+    /** {@see \Compile\MemoryAbi::stringHash} */
+    private function fnvHash64(string $s): int { return \Compile\MemoryAbi::stringHash($s); }
 
     // ── Arrays (unified PhpArray, docs/16) ─────────────────────
 

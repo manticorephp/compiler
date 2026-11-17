@@ -351,6 +351,9 @@ final class MemoryAbi
     /** Refcount word, at `data_ptr - 8` (small count, or -1 immortal). */
     public const STRING_RC_OFFSET = -8;
 
+    /** The rc word of an immortal string (a literal, an arena string): retain / release skip it. */
+    public const STRING_RC_IMMORTAL = -1;
+
     /**
      * Header-relative (base = data_ptr - {@see STRING_HEADER_SIZE}) field
      * positions, derived so a single {@see STRING_HEADER_SIZE} change cascades.
@@ -1224,4 +1227,55 @@ final class MemoryAbi
     public const HMAP_SLOT_EMPTY     = -1;  // u32 0xFFFFFFFF
     public const HMAP_SLOT_DEAD      = -2;  // u32 0xFFFFFFFE: deleted slot, probes continue past it; an insert may reuse it
     public const HMAP_MIN_CAP        = 8;
+    /**
+     * The string hash baked into a literal's header at {@see STRING_HASH_OFFSET} —
+     * MUST match __mir_array_hash_str and __mc_refl_hash exactly: FNV-1a (basis
+     * 0xCBF29CE484222325, prime 0x100000001B3) over little-endian 8-byte words,
+     * then the tail bytes, then murmur's fmix64. PHP's `*` overflows to float, so
+     * the multiply goes through {@see mulmod64} — exact under BOTH the Zend
+     * bootstrap and the native self-build.
+     */
+    public static function stringHash(string $s): int
+    {
+        $h = -3750763034362895579; // 0xCBF29CE484222325 as signed i64
+        $n = \strlen($s);
+        $i = 0;
+        // Eight bytes a step, little-endian — the runtime loads an unaligned i64.
+        while ($i + 8 <= $n) {
+            $w = 0;
+            for ($k = 7; $k >= 0; $k = $k - 1) { $w = ($w << 8) | \ord($s[$i + $k]); }
+            $h = self::mulmod64($h ^ $w, 1099511628211);
+            $i = $i + 8;
+        }
+        for (; $i < $n; $i = $i + 1) {
+            $h = self::mulmod64($h ^ \ord($s[$i]), 1099511628211);
+        }
+        // fmix64: a word step leaves the LOW bits — the bucket index — blind to
+        // a word's upper bytes, so everything is folded down before use.
+        $h = $h ^ (($h >> 33) & 0x7FFFFFFF);
+        $h = self::mulmod64($h, -49064778989728563);
+        $h = $h ^ (($h >> 33) & 0x7FFFFFFF);
+        $h = self::mulmod64($h, -4265267296055464877);
+        $h = $h ^ (($h >> 33) & 0x7FFFFFFF);
+        return $h;
+    }
+
+    /** (a * b) mod 2^64, exact (no float overflow) — 16-bit limb multiply. */
+    private static function mulmod64(int $a, int $b): int
+    {
+        $a0 = $a & 0xFFFF; $a1 = ($a >> 16) & 0xFFFF; $a2 = ($a >> 32) & 0xFFFF; $a3 = ($a >> 48) & 0xFFFF;
+        $b0 = $b & 0xFFFF; $b1 = ($b >> 16) & 0xFFFF; $b2 = ($b >> 32) & 0xFFFF; $b3 = ($b >> 48) & 0xFFFF;
+        $c0 = $a0 * $b0;
+        $c1 = $a0 * $b1 + $a1 * $b0;
+        $c2 = $a0 * $b2 + $a1 * $b1 + $a2 * $b0;
+        $c3 = $a0 * $b3 + $a1 * $b2 + $a2 * $b1 + $a3 * $b0;
+        $r0 = $c0 & 0xFFFF;
+        $k1 = ($c0 >> 16) + $c1; $r1 = $k1 & 0xFFFF;
+        $k2 = ($k1 >> 16) + $c2; $r2 = $k2 & 0xFFFF;
+        $k3 = ($k2 >> 16) + $c3; $r3 = $k3 & 0xFFFF;
+        $low = $r0 | ($r1 << 16) | ($r2 << 32);   // < 2^48
+        $hiLow = ($r3 & 0x7FFF) << 48;            // < 2^63 (no overflow)
+        $bit63 = (($r3 >> 15) & 1) << 63;         // 0 or PHP_INT_MIN
+        return $low | $hiLow | $bit63;
+    }
 }

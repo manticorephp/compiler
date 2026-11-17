@@ -5122,7 +5122,7 @@ trait EmitLlvmBuiltins
         $len = $content + 1;
         return $sym . ' = private unnamed_addr constant { i64, i64, i64, i64, ['
             . (string)$len . ' x i8] } { i64 ' . (string)$hash . ', i64 '
-            . (string)$content . ', i64 ' . (string)$content . ', i64 -1, ['
+            . (string)$content . ', i64 ' . (string)$content . ', i64 ' . (string)\Compile\MemoryAbi::STRING_RC_IMMORTAL . ', ['
             . (string)$len . ' x i8] c"' . $bytes . '\\00" }, align 8' . "\n";
     }
 

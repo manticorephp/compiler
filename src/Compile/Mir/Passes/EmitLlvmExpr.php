@@ -7381,25 +7381,6 @@ trait EmitLlvmExpr
         return $out;
     }
 
-    /** (a * b) mod 2^64, exact (no float overflow) — 16-bit limb multiply. */
-    private function mulmod64(int $a, int $b): int
-    {
-        $a0 = $a & 0xFFFF; $a1 = ($a >> 16) & 0xFFFF; $a2 = ($a >> 32) & 0xFFFF; $a3 = ($a >> 48) & 0xFFFF;
-        $b0 = $b & 0xFFFF; $b1 = ($b >> 16) & 0xFFFF; $b2 = ($b >> 32) & 0xFFFF; $b3 = ($b >> 48) & 0xFFFF;
-        $c0 = $a0 * $b0;
-        $c1 = $a0 * $b1 + $a1 * $b0;
-        $c2 = $a0 * $b2 + $a1 * $b1 + $a2 * $b0;
-        $c3 = $a0 * $b3 + $a1 * $b2 + $a2 * $b1 + $a3 * $b0;
-        $r0 = $c0 & 0xFFFF;
-        $k1 = ($c0 >> 16) + $c1; $r1 = $k1 & 0xFFFF;
-        $k2 = ($k1 >> 16) + $c2; $r2 = $k2 & 0xFFFF;
-        $k3 = ($k2 >> 16) + $c3; $r3 = $k3 & 0xFFFF;
-        $low = $r0 | ($r1 << 16) | ($r2 << 32);   // < 2^48
-        $hiLow = ($r3 & 0x7FFF) << 48;            // < 2^63 (no overflow)
-        $bit63 = (($r3 >> 15) & 1) << 63;         // 0 or PHP_INT_MIN
-        return $low | $hiLow | $bit63;
-    }
-
     /**
      * Materialize `$this->lastValue` as a `ptr` — used when an
      * inttoptr is needed (e.g. a vec ptr came in as the i64 slot
