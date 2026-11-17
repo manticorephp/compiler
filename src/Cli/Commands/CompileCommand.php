@@ -337,7 +337,7 @@ final class CompileCommand extends Command
             /** @var \Compile\Native\LinearScan[] $allocs */
             $allocs = [];
             foreach ($lirs as $k => $lf) {
-                $allocs[$k] = \Compile\Native\LinearScan::run(\Compile\Native\Liveness::compute($lf));
+                $allocs[$k] = \Compile\Native\RangeScan::run($lf);
             }
             \Compile\Stats::step('native regalloc', $t, -1, -1);
             $t = \Compile\Stats::begin('native isel');

@@ -104,6 +104,7 @@ try {
     $lap('Lower');
     foreach (\explode(',', (string) \getenv('NBE_OFF')) as $off) {
         \Compile\Native\Optimize::$off[$off] = true;
+        \Compile\Native\Arm64\Isel::$noLeaf = $off === 'leaf' || \Compile\Native\Arm64\Isel::$noLeaf;
     }
     foreach ($lirs as $lf) {
         \Compile\Native\Optimize::run($lf);
@@ -112,7 +113,7 @@ try {
     /** @var \Compile\Native\LinearScan[] $allocs */
     $allocs = [];
     foreach ($lirs as $k => $lf) {
-        $allocs[$k] = \Compile\Native\LinearScan::run(\Compile\Native\Liveness::compute($lf));
+        $allocs[$k] = \getenv('NBE_LINEAR') === '1' ? \Compile\Native\LinearScan::run(\Compile\Native\Liveness::compute($lf)) : \Compile\Native\RangeScan::run($lf);
     }
     $lap('regalloc');
     $isel = new \Compile\Native\Arm64\Isel();

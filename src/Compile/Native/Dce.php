@@ -7,7 +7,8 @@ final class Dce
 {
     private const PURE = ['param' => true, 'const' => true, 'mov' => true, 'add' => true, 'sub' => true, 'mul' => true,
         'and' => true, 'orr' => true, 'eor' => true, 'addi' => true, 'subi' => true, 'lsli' => true, 'lsri' => true,
-        'asri' => true, 'smulh' => true, 'neg' => true, 'bnot' => true, 'cset' => true, 'msub' => true];
+        'asri' => true, 'smulh' => true, 'neg' => true, 'bnot' => true, 'cset' => true, 'msub' => true,
+        'andi' => true, 'orri' => true, 'eori' => true, 'smod2' => true];
 
     public static function run(LirFunc $f): void
     {

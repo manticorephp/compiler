@@ -15,7 +15,8 @@ final class LocalOpt
     private const FLIP = ['lt' => 'gt', 'le' => 'ge', 'gt' => 'lt', 'ge' => 'le', 'eq' => 'eq', 'ne' => 'ne'];
     private const PURE = ['add' => true, 'sub' => true, 'mul' => true, 'and' => true, 'orr' => true, 'eor' => true,
         'addi' => true, 'subi' => true, 'lsli' => true, 'lsri' => true, 'asri' => true, 'smulh' => true,
-        'neg' => true, 'bnot' => true, 'cset' => true, 'msub' => true];
+        'neg' => true, 'bnot' => true, 'cset' => true, 'msub' => true,
+        'andi' => true, 'orri' => true, 'eori' => true, 'smod2' => true];
     private const COMMUTATIVE = ['add' => true, 'mul' => true, 'and' => true, 'orr' => true, 'eor' => true, 'smulh' => true];
 
     /** @var array<int, int> */
@@ -201,6 +202,12 @@ final class LocalOpt
                     $this->put($this->mk('const', $d, [], $o === 'and' ? $ca & $cb : ($o === 'orr' ? $ca | $cb : $ca ^ $cb)));
                     return;
                 }
+                if ($cb !== null && $this->logicalConst($o, $d, $s[0], $cb)) {
+                    return;
+                }
+                if ($ca !== null && $this->logicalConst($o, $d, $s[1], $ca)) {
+                    return;
+                }
                 break;
             case 'shl':
             case 'sar':
@@ -248,6 +255,29 @@ final class LocalOpt
             return;
         }
         $this->put($op);
+    }
+
+    private function logicalConst(string $o, int $d, int $x, int $c): bool
+    {
+        if ($c === 0) {
+            $this->put($o === 'and' ? $this->mk('const', $d, [], 0) : $this->mk('mov', $d, [$x]));
+            return true;
+        }
+        if ($c === -1) {
+            if ($o === 'and') {
+                $this->put($this->mk('mov', $d, [$x]));
+            } elseif ($o === 'orr') {
+                $this->put($this->mk('const', $d, [], -1));
+            } else {
+                $this->put($this->mk('bnot', $d, [$x]));
+            }
+            return true;
+        }
+        if (Arm64\Encoder::bitmask($c) < 0) {
+            return false;
+        }
+        $this->put($this->mk($o . 'i', $d, [$x], $c, true));
+        return true;
     }
 
     private function addImm(int $d, int $x, int $k): void
@@ -348,6 +378,10 @@ final class LocalOpt
         }
         $ad = $c < 0 ? -$c : $c;
         $k = self::pow2($ad);
+        if ($k >= 1 && !$isDiv) {
+            $this->put($this->mk('smod2', $d, [$x], $k));
+            return true;
+        }
         if ($k >= 1) {
             $t = $this->f->newVreg();
             $u = $this->f->newVreg();
@@ -355,21 +389,13 @@ final class LocalOpt
             $this->put($this->mk('lsri', $u, [$t], 64 - $k));
             $w = $this->f->newVreg();
             $this->put($this->mk('add', $w, [$x, $u]));
-            if ($isDiv) {
-                if ($c > 0) {
-                    $this->put($this->mk('asri', $d, [$w], $k));
-                } else {
-                    $q = $this->f->newVreg();
-                    $this->put($this->mk('asri', $q, [$w], $k));
-                    $this->put($this->mk('neg', $d, [$q]));
-                }
-                return true;
+            if ($c > 0) {
+                $this->put($this->mk('asri', $d, [$w], $k));
+            } else {
+                $q = $this->f->newVreg();
+                $this->put($this->mk('asri', $q, [$w], $k));
+                $this->put($this->mk('neg', $d, [$q]));
             }
-            $q = $this->f->newVreg();
-            $m = $this->f->newVreg();
-            $this->put($this->mk('asri', $q, [$w], $k));
-            $this->put($this->mk('lsli', $m, [$q], $k));
-            $this->put($this->mk('sub', $d, [$x, $m]));
             return true;
         }
         [$mg, $sh] = MagicDiv::magic($c);

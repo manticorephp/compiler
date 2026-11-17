@@ -23,6 +23,8 @@ final class Isel
     private int $outArea = 0;
     private int $frame = 0;
     private bool $hasCall = false;
+    /** Measurement switch (NBE_OFF=leaf): give every function the full call frame. */
+    public static bool $noLeaf = false;
     private int $label = 0;
     private int $trap = -1;
 
@@ -40,7 +42,7 @@ final class Isel
                 if ($op->op === 'echo_i' || $op->op === 'echo_b' || $op->op === 'echo_s') {
                     $this->outArea = 16;
                 }
-                if ($op->isCall()) {
+                if ($op->isCall() || self::$noLeaf) {
                     $this->hasCall = true;
                 }
             }
@@ -56,15 +58,24 @@ final class Isel
         if ($this->frame > 0) {
             $this->i('subi', [31, 31], $this->frame);
         }
-        foreach ($ra->usedCallee as $j => $r) {
-            $this->i('str', [$r, 31], $this->calleeOff($j));
-        }
+        $this->saveRestore('stp', 'str');
         $nb = \count($f->blocks);
         foreach ($f->blocks as $bi => $b) {
             $next = $bi + 1 < $nb ? $f->blocks[$bi + 1]->id : -1;
             $this->i('label', [], 0, self::l($b->id));
-            foreach ($b->ops as $op) {
-                $this->op($op, $next);
+            $ops = $b->ops;
+            $nops = \count($ops);
+            for ($k = 0; $k < $nops; $k++) {
+                if ($ops[$k]->op === 'param') {
+                    $run = [];
+                    while ($k < $nops && $ops[$k]->op === 'param') {
+                        $run[] = $ops[$k++];
+                    }
+                    $k--;
+                    $this->params($run);
+                    continue;
+                }
+                $this->op($ops[$k], $next);
             }
         }
         if ($this->trap >= 0) {
@@ -101,6 +112,24 @@ final class Isel
     private function calleeOff(int $j): int
     {
         return $this->outArea + 8 * ($this->ra->nSlots + $j);
+    }
+
+    /** Callee-saved registers as stp/ldp pairs (str/ldr for an odd last one). */
+    private function saveRestore(string $pair, string $single): void
+    {
+        $cs = $this->ra->usedCallee;
+        $n = \count($cs);
+        for ($j = 0; $j < $n; $j += 2) {
+            $off = $this->calleeOff($j);
+            if ($j + 1 < $n && $off <= 504) {
+                $this->i($pair, [$cs[$j], $cs[$j + 1], 31], $off);
+            } else {
+                $this->i($single, [$cs[$j], 31], $off);
+                if ($j + 1 < $n) {
+                    $this->i($single, [$cs[$j + 1], 31], $this->calleeOff($j + 1));
+                }
+            }
+        }
     }
 
     private function slotOff(int $v): int
@@ -189,12 +218,6 @@ final class Isel
     private function op(LirOp $op, int $next): void
     {
         $o = $op->op;
-        if ($o === 'param') {
-            $d = $this->dstReg($op->dst);
-            $this->i('mov', [$d, $op->imm]);
-            $this->writeBack($op->dst, $d);
-            return;
-        }
         if ($o === 'const') {
             $d = $this->dstReg($op->dst);
             $this->movImm($d, $op->imm);
@@ -229,6 +252,24 @@ final class Isel
             $a = $this->src($op->srcs[0], 16);
             $d = $this->dstReg($op->dst);
             $this->i($o, [$d, $a], $op->imm);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'andi' || $o === 'orri' || $o === 'eori') {
+            $a = $this->src($op->srcs[0], 16);
+            $d = $this->dstReg($op->dst);
+            $this->i($o, [$d, $a], $op->imm);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'smod2') {
+            $a = $this->src($op->srcs[0], 16);
+            $d = $this->dstReg($op->dst);
+            $mask = (1 << $op->imm) - 1;
+            $this->i('andi', [8, $a], $mask);
+            $this->i('negs', [17, $a]);
+            $this->i('andi', [17, 17], $mask);
+            $this->i('csneg', [$d, 8, 17], 4);
             $this->writeBack($op->dst, $d);
             return;
         }
@@ -322,15 +363,24 @@ final class Isel
             return;
         }
         if ($o === 'call') {
+            /** @var array<int, int> $moves */
+            $moves = [];
             foreach ($op->srcs as $k => $v) {
-                $s = $this->src($v, $k);
-                if ($s !== $k) {
-                    $this->i('mov', [$k, $s]);
+                if (isset($this->ra->reg[$v])) {
+                    $moves[$k] = $this->ra->reg[$v];
+                }
+            }
+            $this->parallelMove($moves);
+            foreach ($op->srcs as $k => $v) {
+                if (!isset($this->ra->reg[$v])) {
+                    $this->i('ldr', [$k, 31], $this->slotOff($v));
                 }
             }
             $this->i('bl', [], 0, $op->sym);
             if (isset($this->ra->reg[$op->dst])) {
-                $this->i('mov', [$this->ra->reg[$op->dst], 0]);
+                if ($this->ra->reg[$op->dst] !== 0) {
+                    $this->i('mov', [$this->ra->reg[$op->dst], 0]);
+                }
             } else {
                 $this->writeBack($op->dst, 0);
             }
@@ -395,9 +445,7 @@ final class Isel
                     $this->i('mov', [0, $s]);
                 }
             }
-            foreach ($this->ra->usedCallee as $j => $r) {
-                $this->i('ldr', [$r, 31], $this->calleeOff($j));
-            }
+            $this->saveRestore('ldp', 'ldr');
             if ($this->hasCall) {
                 $this->i('movsp', [31, 29]);
                 $this->i('ldp_post', [29, 30, 31], 16);
@@ -408,6 +456,50 @@ final class Isel
             return;
         }
         throw new \LogicException('isel: unknown LIR op ' . $o);
+    }
+
+    /** Entry `param` ops as one parallel move x_i → home of each parameter. @param LirOp[] $run */
+    private function params(array $run): void
+    {
+        /** @var array<int, int> $moves */
+        $moves = [];
+        foreach ($run as $p) {
+            if (isset($this->ra->reg[$p->dst])) {
+                $moves[$this->ra->reg[$p->dst]] = $p->imm;
+            } elseif (isset($this->ra->slot[$p->dst])) {
+                $this->i('str', [$p->imm, 31], $this->slotOff($p->dst));
+            }
+        }
+        $this->parallelMove($moves);
+    }
+
+    /** dst reg → src reg, all at once; a cycle is broken through x8. @param array<int, int> $moves */
+    private function parallelMove(array $moves): void
+    {
+        foreach ($moves as $d => $s) {
+            if ($d === $s) {
+                unset($moves[$d]);
+            }
+        }
+        while (\count($moves) > 0) {
+            $progress = false;
+            foreach ($moves as $d => $s) {
+                if (!\in_array($d, $moves, true)) {
+                    $this->i('mov', [$d, $s]);
+                    unset($moves[$d]);
+                    $progress = true;
+                }
+            }
+            if (!$progress) {
+                $d = \array_key_first($moves);
+                $this->i('mov', [8, $d]);
+                foreach ($moves as $d2 => $s2) {
+                    if ($s2 === $d) {
+                        $moves[$d2] = 8;
+                    }
+                }
+            }
+        }
     }
 
     private function compare(LirOp $op): void

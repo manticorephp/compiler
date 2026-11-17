@@ -113,6 +113,14 @@ final class AsmText
                 return "\tsmulh " . $x(0) . ', ' . $x(1) . ', ' . $x(2);
             case 'cmni':
                 return "\tcmn " . $x(0) . ', #' . $in->imm;
+            case 'andi':
+            case 'orri':
+            case 'eori':
+                return "\t" . \substr($op, 0, 3) . ' ' . $x(0) . ', ' . $x(1) . ', #0x' . \dechex($in->imm);
+            case 'negs':
+                return "\tnegs " . $x(0) . ', ' . $x(1);
+            case 'csneg':
+                return "\tcsneg " . $x(0) . ', ' . $x(1) . ', ' . $x(2) . ', ' . self::CONDS[$in->imm];
             case 'cmp':
                 return "\tcmp " . $x(0) . ', ' . $x(1);
             case 'cmpi':
