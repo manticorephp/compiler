@@ -182,6 +182,37 @@ final class ClassTable
     }
 
     /**
+     * The classes a value of type `$t` can be at run time: {@see concrete} of its class or
+     * interface, or of every arm of an all-object union; null when `$t` names none.
+     * @return ?string[]
+     */
+    public function concreteOf(\Compile\Mir\Type $t): ?array
+    {
+        /** @var string[] $names */
+        $names = [];
+        if ($t->kind === \Compile\Mir\Type::KIND_OBJ) {
+            $names[] = $t->class ?? '';
+        } elseif ($t->kind === \Compile\Mir\Type::KIND_UNION) {
+            foreach ($t->atoms as $a) {
+                $names[] = $a->class ?? '';
+            }
+        } else {
+            return null;
+        }
+        /** @var array<string, bool> $set */
+        $set = [];
+        foreach ($names as $c) {
+            if (!$this->has($c) && !$this->isInterface($c)) {
+                return null;
+            }
+            foreach ($this->concrete($c) as $k) {
+                $set[$k] = true;
+            }
+        }
+        return \array_keys($set);
+    }
+
+    /**
      * The classes a receiver of static type `$c` can be at run time (closed world):
      * every non-abstract class that is-a `$c`, in class-table order.
      * @return string[]

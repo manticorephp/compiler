@@ -120,5 +120,38 @@ for ($seed = 0; $seed < $seeds; $seed++) {
         }
     }
 }
+// Object ops: `ldh` (immutable header word) is pure — a repeat, even across a store or an indirect
+// call, becomes a mov and an unread one is dropped; field loads (`ld`, `ldf`) never are.
+$h = new LirFunc('h', 'h');
+$hb = $h->newBlock();
+$h->blocks[] = $hb;
+[$p, $d1, $d2, $x1, $x2, $d3, $dead, $fl] = [0, 1, 2, 3, 4, 5, 6, 7];
+$h->nextVreg = 8;
+$h->fpr[$fl] = true;
+$hb->ops = [
+    new LirOp('param', $p, [], 0),
+    new LirOp('ldh', $d1, [$p], 0),
+    new LirOp('ldh', $d2, [$p], 0),
+    new LirOp('st', -1, [$d2, $p], 8),
+    new LirOp('ld', $x1, [$p], 8),
+    new LirOp('ld', $x2, [$p], 8),
+    new LirOp('ldf', $fl, [$p], 16),
+    new LirOp('calli', -1, [$d1, $p, $x1, $x2]),
+    new LirOp('ldh', $d3, [$p], 0),
+    new LirOp('ldh', $dead, [$p], 8),
+    new LirOp('stf', -1, [$fl, $p], 16),
+    new LirOp('ret', -1, [$d3]),
+];
+Gcse::run($h);
+\Compile\Native\Dce::run($h);
+$seq = [];
+foreach ($hb->ops as $op) {
+    $seq[] = $op->op;
+}
+$wantSeq = 'param ldh mov st ld ld ldf calli mov stf ret';
+if (\implode(' ', $seq) !== $wantSeq) {
+    $bad++;
+    echo 'ldh purity: got ' . \implode(' ', $seq) . "\n  want $wantSeq\n";
+}
 echo $bad === 0 ? "gcse ok: $seeds programs ($changed rewritten)\n" : "gcse FAIL: $bad\n";
 exit($bad === 0 ? 0 : 1);

@@ -237,7 +237,8 @@ final class Lower
         $this->iterOwned = [];
         $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
         $rk = self::kind($fd->returnType);
-        $ctor = \str_ends_with($fd->name, '____construct') && $fd->returnType->kind === Type::KIND_UNKNOWN;
+        $ctor = (\str_ends_with($fd->name, '____construct') || \str_contains($fd->name, '____construct__lsb'))
+            && $fd->returnType->kind === Type::KIND_UNKNOWN;
         if (($rk === '' && $fd->returnType->kind !== Type::KIND_VOID && !$ctor) || $rk === 'c') {
             $this->reject('return type', $fd->returnType->toString());
         }
@@ -356,7 +357,7 @@ final class Lower
         if ($k === Type::KIND_ARRAY) {
             return 'a';
         }
-        if ($k === Type::KIND_OBJ) {
+        if ($k === Type::KIND_OBJ || $k === Type::KIND_UNION) {
             return 'o';
         }
         return $k === Type::KIND_CELL ? 'c' : '';

@@ -86,7 +86,7 @@ trait LowerObjects
     private function staticKind(Type $t, string $g): string
     {
         $k = self::kind($t);
-        if (!\in_array($k, ['i', 'f', 's', 'a', 'o'], true)) {
+        if ($t->kind === Type::KIND_UNION || !\in_array($k, ['i', 'f', 's', 'a', 'o'], true)) {
             $this->reject('static property ' . $g, $t->toString());
         }
         return $k;
@@ -139,11 +139,10 @@ trait LowerObjects
                 $out[] = $ct->methodFn($n->class, '__construct');
             }
         } elseif ($n instanceof MethodCall_) {
-            $rc = $n->object->type->class ?? '';
             if ($n->direct !== '') {
                 $out[] = $n->direct;
-            } elseif ($n->object->type->kind === Type::KIND_OBJ && ($ct->has($rc) || $ct->isInterface($rc))) {
-                foreach ($ct->concrete($n->object->type->class ?? '') as $c) {
+            } else {
+                foreach ($ct->concreteOf($n->object->type) ?? [] as $c) {
                     $out[] = $ct->methodFn($c, $n->method);
                 }
             }
@@ -188,7 +187,8 @@ trait LowerObjects
     private function slotType(string $c, string $prop): Type
     {
         $pt = $this->ct->classes[$c]->propertyTypes[$prop] ?? null;
-        if ($pt === null || !\in_array(self::kind($pt), ['i', 'f', 's', 'a', 'o'], true)) {
+        // ponytail: an all-object UNION slot is refused: its shared drop flavor is '' (the LLVM path leaves it undropped too).
+        if ($pt === null || $pt->kind === Type::KIND_UNION || !\in_array(self::kind($pt), ['i', 'f', 's', 'a', 'o'], true)) {
             $this->reject('property type ' . $c . '::$' . $prop, $pt === null ? '' : $pt->toString());
         }
         return $pt;
@@ -570,10 +570,14 @@ trait LowerObjects
             }
             return $d;
         }
-        $c = $this->objClass($n->object);
+        $cands = $this->ct->concreteOf($n->object->type);
+        if ($cands === null) {
+            $this->reject('method call receiver', $n->object->type->toString());
+        }
+        $c = $n->object->type->toString();
         /** @var array<string, int[]> $byFn target function → class ids */
         $byFn = [];
-        foreach ($this->ct->concrete($c) as $k) {
+        foreach ($cands as $k) {
             $fn = $this->ct->methodFn($k, $n->method);
             if ($fn === '') {
                 $this->reject('method ' . $k . '::' . $n->method, '');
@@ -625,7 +629,11 @@ trait LowerObjects
             }
         }
         $vals = $this->argVals($fd0, 1, $args);
-        $all = \array_merge([$recv], $vals);
+        /** @var int[] $all */
+        $all = [$recv];
+        foreach ($vals as $v) {
+            $all[] = $v;
+        }
         $rk = self::retKind($fd0);
         $d = $this->resultVreg($rk);
         $desc = $this->f->newVreg();
@@ -660,7 +668,12 @@ trait LowerObjects
             $this->start($join);
         } else {
             $fp = $this->call(ObjectRuntime::FIND, [$this->shapeTable($byFn), $this->kInt($ncand), $cid], 'i');
-            $this->emit(new LirOp('calli', $d, \array_merge([$fp], $all)));
+            /** @var int[] $ind */
+            $ind = [$fp];
+            foreach ($all as $v) {
+                $ind[] = $v;
+            }
+            $this->emit(new LirOp('calli', $d, $ind));
         }
         $this->releaseArgs($args, $vals);
         return $d;
@@ -711,38 +724,44 @@ trait LowerObjects
     }
 
     /**
-     * `$x instanceof T` on a typed object: folded when the static class is-a T, else a class-id
-     * test against the ids of T that the static class can be. An object local the front end
-     * re-typed `cell` at this read (T is an interface outside its class) is tested against all of T.
+     * `$x instanceof T` on a typed object: `$x !== null` when every class it can be is-a T,
+     * else a class-id test against those that are. An object local the front end re-typed
+     * `cell` at this read (T an interface outside its class) is tested against every class of T.
      */
     private function instanceOf(Instanceof_ $n): int
     {
         $op = $n->operand;
         if ($op instanceof \Compile\Mir\LoadLocal && $op->type->kind === Type::KIND_CELL
             && ($this->localKind[$op->name] ?? '') === 'o' && isset($this->locals[$op->name])) {
-            $c = '';
+            $cands = null;
             $o = $this->locals[$op->name];
         } else {
-            $c = $this->objClass($op);
+            $cands = $this->ct->concreteOf($op->type);
+            if ($cands === null || $this->freshObj($op)) {
+                $this->rejectNode($op);
+            }
             $o = $this->expr($op);
         }
         $d = $this->f->newVreg();
-        if ($c !== '' && $this->ct->isA($c, $n->class)) {
-            $this->emit(new LirOp('cset', $d, [$o], 0, true, '', 'ne'));
-            return $d;
+        /** @var array<int, bool> $want */
+        $want = [];
+        foreach ($this->ct->idsOf($n->class) as $id) {
+            $want[$id] = true;
         }
         /** @var int[] $ids */
         $ids = [];
-        foreach ($this->ct->idsOf($n->class) as $id) {
-            if ($c === '') {
-                $ids[] = $id;
-                continue;
+        $all = $cands !== null;
+        foreach ($cands ?? $this->ct->concrete($n->class) as $k) {
+            if (isset($want[$this->ct->classId($k)])) {
+                $ids[] = $this->ct->classId($k);
+            } else {
+                $all = false;
             }
-            foreach ($this->ct->concrete($c) as $k) {
-                if ($this->ct->classId($k) === $id) {
-                    $ids[] = $id;
-                }
-            }
+        }
+        \sort($ids);
+        if ($all) {
+            $this->emit(new LirOp('cset', $d, [$o], 0, true, '', 'ne'));
+            return $d;
         }
         $this->emit(new LirOp('const', $d, [], 0));
         if (\count($ids) === 0) {
