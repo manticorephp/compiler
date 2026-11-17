@@ -283,7 +283,7 @@ function, user code and generated runtime alike. Every pass is linear (or near-l
 the op count and lives in its own file under `src/Compile/Native/`. Order (`Program::build`):
 
 ```
-Lower (+ Runtime) → Optimize::run (CfgClean → LocalOpt → Dce → Retarget → CfgClean → Dce → Licm)
+Lower (+ Runtime) → Optimize::run (CfgClean → LocalOpt → Dce → Gcse → Sink → Retarget → CfgClean → Dce → Licm)
                   → RangeScan::run (Ranges) → Isel → Encoder
 ```
 
@@ -313,6 +313,8 @@ Rules that keep the passes correct on phase-4 LIR:
 | local opt | `LocalOpt` | const-prop/fold (single-def consts global, others per block), imm forms (`addi/subi`, `cmpi/cmni`, `andi/orri/eori` logical immediates, `lsli/lsri/asri`), strength reduction, block-local CSE |
 | strength | `LocalOpt`, `MagicDiv` | `x*c`: `lsl`, `lsl+add/sub` (2^k±1), `-2^k`; `x%c`: 2^k → `and/negs/and/csneg`; other → `smulh` + shift + sign fix + `msub`; `x/c`: 2^k → shift with bias, other → magic; `c ∈ {0,-1,INT_MIN}` keep `sdiv` + trap path |
 | DCE | `Dce` | unread pure ops (and proven-safe div/mod), fixpoint |
+| global CSE | `Gcse` | available-expression dataflow over (pure op, single-def holder) pairs: a repeat whose holder is available on every path becomes `mov dst, holder`; multi-def operands are fine (any def kills the pairs that read it); never loads / calls / trapping ops; floats exact repeats only |
+| sink | `Sink` | `t = op; …reads d…; mov d, t` → the op moves next to the `mov` (not past calls or defs of its srcs) so Retarget writes `d` directly |
 | retarget | `Retarget` | `t = op; mov d,t` → `d = op` (ternary joins, call results into locals) |
 | LICM | `Licm` | constants of call-free loops → the loop's single outside predecessor (≤4, widest first) |
 | ranges | `Ranges` | exact live ranges with holes (replaced the hull `Liveness`) |
@@ -323,7 +325,7 @@ New `Inst` ops (Encoder + AsmText + `tools/native_probe_encoder_test.php`): `lsl
 smulh cmni andi orri eori negs csneg`. New LIR ops: `lsli lsri asri smulh msub smod2 andi
 orri eori`.
 
-Measurement switch (probe only): `NBE_OFF=cfg,local,cse,strength,dce,retarget,licm,leaf`
+Measurement switch (probe only): `NBE_OFF=cfg,local,cse,strength,dce,gcse,sink,retarget,licm,leaf`
 (comma list). Tests: `bash tests/native/run.sh [--obj | --native]` (20 cases, all three
 modes; `opt_float_fold`, `opt_float_licm`, `opt_string_spill` cover the optimizer on floats,
 float loops / leaf float math / d8–d15 across calls, and string concat with spills;
@@ -402,19 +404,40 @@ noise next to the front end (~130 ms) and `cc` (~115 ms).
 
 Reading: mandel gained ~24% (float constants hoisted, exact ranges let a dead `x` share
 its d register, frameless leaf) and is ~17% behind -O2 — the remaining gap is the missing
-cross-block CSE noted under Ceilings. concat is unchanged (~1.6× behind -O2): it is bound
+cross-block CSE, closed by `Gcse` (below). concat is unchanged (~1.6× behind -O2): it is bound
 by pairwise concat + snprintf in the runtime, not by codegen; fused N-way concat in
 `Native\Runtime` stays the lever. fib / loop are at their int-probe numbers, ~10% behind
 -O2 on this loaded machine (parity at quieter moments, see the table above).
+
+### Cross-block CSE (`spike/native-cse`)
+
+`Gcse`: forward must-analysis (iterative, RPO) over bit-vectors of (expression, holder) pairs.
+Not SSA, so soundness comes from the kill rule: a pair exists only for a pure op whose dst has
+one def and is not among its srcs; any def of a vreg clears every pair that reads it (per op, in
+the transfer function and again in the rewrite walk); a pair is available at a block entry iff it
+is available on all predecessor exits (entry: none). A later pure op with an equal key (op, imm,
+cond, srcs in order; int-only commutation) and an available pair becomes `mov dst, holder`; the
+holder cannot have changed since it has one def. This subsumes a dominator tree (available on all
+paths implies dominated, with no intervening def), so none is built. Cost: pairs × blocks / 64
+words, skipped past 6M. `Sink` then pulls `t = fadd …` down to its `mov x, t` over the ops that
+read `x`, so Retarget removes mandel's loop `fmov`. Tests: `opt_gcse` (redef on one join path,
+loop values that change, NaN / -0.0 repeats, values across calls; 21/21 default and `--obj`),
+`php tools/native_gcse_test.php` (30k random multi-block LIR programs interpreted before / after).
+
+Mandel inner loop 14 → 11 instructions (`x*x`, `y*y` once per iteration, no `fmov`), the same
+count as `-O2`. Run (best of 5 user s, load average 20–70, so rough): 0.84–0.88 → 0.74–0.77
+native, -O2 0.72–0.75. Gcse alone: 0.81–0.84; Sink supplies the rest. fib / loop emit
+byte-identical assembly. Instruction counts: mandel 278 → 275, floats 801 → 799, mixed 796 →
+791, opt_gcse 1196 → 1190, strings 1096 → 1094; other cases unchanged. Backend (Zend-hosted)
++0.5–1 ms per program (~10%, e.g. 40 → 48 ms on the 8.6k-instruction `opt_modmul_const`).
 
 ### Ceilings (`ponytail:` in code)
 
 - `LocalOpt`: no cross-block propagation of multi-def locals, no value ranges, no
   algebraic reassociation (`x*8 + x*15 - x*31` stays three multiplies; LLVM folds it).
-- CSE is block-local and replaces with a `mov` (the allocator coalesces it).
+- `LocalOpt` CSE is block-local; `Gcse` is global but replaces with a `mov` (the allocator coalesces it), has no PRE and no phi for differing holders.
 - `Licm`: constants only, ≤4 per loop, call-free loops with one outside predecessor.
-- No cross-block CSE: mandel's loop recomputes `x*x` / `y*y` at the loop head after the
-  body computed them (LLVM keeps them) — the bulk of the float gap below.
+- `Sink` moves one pure op per `mov` (no general scheduling); `Gcse` skips functions with pairs × blocks > 6M.
 - `RangeScan`: whole-interval spill/evict, no splitting, no slot reuse; a hole-aware range
   test is the only live-range feature (no second-chance bin packing). Float params / args
   pay an `fmov` from / to d0–d7 (no float hints, d0–d7 not allocatable).

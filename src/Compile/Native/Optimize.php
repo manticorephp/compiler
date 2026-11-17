@@ -4,7 +4,7 @@ namespace Compile\Native;
 
 /**
  * LIR → LIR optimization pipeline, every pass linear in the op count:
- * CFG clean → const-prop / strength reduction / CSE → DCE → copy retargeting → CFG clean → DCE.
+ * CFG clean → const-prop / strength reduction / CSE → DCE → global CSE → copy retargeting → CFG clean → DCE.
  * `$off` (pass name → true) disables a pass; the probe fills it from NBE_OFF for A/B timing.
  */
 final class Optimize
@@ -22,6 +22,12 @@ final class Optimize
         }
         if (!isset(self::$off['dce'])) {
             Dce::run($f);
+        }
+        if (!isset(self::$off['gcse'])) {
+            Gcse::run($f);
+        }
+        if (!isset(self::$off['sink'])) {
+            Sink::run($f);
         }
         if (!isset(self::$off['retarget'])) {
             Retarget::run($f);
