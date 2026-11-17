@@ -5,7 +5,7 @@ namespace Compile\Native;
 /**
  * LIR → LIR optimization pipeline, every pass linear in the op count:
  * CFG clean → const-prop / strength reduction / CSE → DCE → global CSE → copy retargeting → CFG clean → DCE.
- * `$off` (pass name → true) disables a pass; the probe fills it from NBE_OFF for A/B timing.
+ * `$off` (pass name → true) disables a pass; `compile --backend=native` fills it from NBE_OFF for A/B timing.
  */
 final class Optimize
 {

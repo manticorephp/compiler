@@ -317,13 +317,28 @@ final class CompileCommand extends Command
             \Manticore\dprint("compile: front-end (parse/typeck/IR) returned null (rc=65)");
             return 65;
         }
-        $objPath = $output . '.native.o';
+        $nbeOff = \getenv('NBE_OFF');
+        if (\is_string($nbeOff) && $nbeOff !== '') {
+            foreach (\explode(',', $nbeOff) as $pass) {
+                \Compile\Native\Optimize::$off[$pass] = true;
+                \Compile\Native\Arm64\Isel::$noLeaf = $pass === 'leaf' || \Compile\Native\Arm64\Isel::$noLeaf;
+            }
+        }
+        $asm = \Manticore\CompileArgs::$emitAsm;
+        $objPath = $output . ($asm ? '.native.s' : '.native.o');
         try {
             $t = \Compile\Stats::begin('native backend');
             $prog = \Compile\Native\Program::build($module);
             \Compile\Stats::step('native backend', $t, \count($prog->functions), $prog->instCount);
             $t = \Compile\Stats::begin('native emit');
-            \Compile\Native\MachO\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss);
+            if ($asm) {
+                if (!\Manticore\write_file($objPath, \Compile\Native\Arm64\AsmText::render($prog->functions, $prog->data, $prog->bss))) {
+                    \Manticore\dprint('compile: cannot write ' . $objPath . ' (rc=73)');
+                    return 73;
+                }
+            } else {
+                \Compile\Native\MachO\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss);
+            }
             \Compile\Stats::step('native emit', $t, -1, -1);
         } catch (\RuntimeException $e) {
             \Manticore\dprint('compile: native backend: ' . $e->getMessage());
@@ -332,7 +347,11 @@ final class CompileCommand extends Command
         $t = \Compile\Stats::begin('link');
         $rc = \Manticore\system('cc ' . $objPath . ' -o ' . $output);
         \Compile\Stats::step('link', $t, -1, -1);
-        \Manticore\system('rm -f ' . $objPath);
+        if ($asm && \Manticore\CompileArgs::$keepIr) {
+            \Manticore\dprint('compile: kept assembly ' . $objPath);
+        } else {
+            \Manticore\system('rm -f ' . $objPath);
+        }
         if ($rc !== 0) {
             \Manticore\dprint("compile: cc link failed (rc=" . (string)$rc . ")");
             return 76;

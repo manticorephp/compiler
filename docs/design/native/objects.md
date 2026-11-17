@@ -365,7 +365,7 @@ Cheap devirtualization the LIR optimizer can add after Lower's CHA:
 
 Native cases live in `tests/native/cases/<name>.php` with
 `tests/native/expected/<name>.out` = php output (`php -d xdebug.mode=off`),
-run by `bash tests/native/run.sh [--obj|--native] [-k name]`. Leak cases use the
+run by `bash tests/native/run.sh [--asm] [-k name]`. Leak cases use the
 `memory_get_peak_usage` idiom of `leak_strings.php` (print `flat` under a
 threshold). Cyclic object graphs are excluded until a cycle collector exists.
 
@@ -380,7 +380,7 @@ threshold). Cyclic object graphs are excluded until a cycle collector exists.
 | destructors | `obj_dtor_order` (dtor then props, nested), `obj_dtor_scope` (scope exit, reassign), `obj_dtor_shutdown` (leftover statics/globals, creation order, handle reuse), `obj_dtor_resurrect` (rc held), `leak_obj_dtor` |
 | clone | `obj_clone` (scalar/string/object slots, `__clone`), `obj_clone_with` |
 | enums | `obj_enum_pure` (ordinal enum, `cases()`, backed `from`) |
-| negative | `tools/native_probe.php` refusal tests: dynamic prop, `__get`, reflection each name the node |
+| negative | `bin/manticore compile --backend=native` refusal tests: dynamic prop, `__get`, reflection each name the node |
 
 AOT corpus (`tests/aot/cases`, 275 files declare classes): drive via
 `bash tests/aot/run.sh -k <substr>` with `--backend=native` where the runner

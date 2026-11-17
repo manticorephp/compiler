@@ -306,7 +306,7 @@ binary's stderr (the LLVM binary's fatal line, not php's — php adds `in file:l
 | `exc_finally_pending_rethrow` | exception pending across finally, re-raised after it |
 | `exc_uncaught` | stdout flushed first, `.rc` = 255, `.err` = `PHP Fatal error:  Uncaught RuntimeException: boom` |
 | `exc_str_repeat_negative` | ValueError message |
-| `exc_nothrow_calls` | calls into nothrow functions in a hot loop (asm check: no `cbnz x28` — via `--obj` disasm grep in the runner, or `tools/native_eh_test.php`) |
+| `exc_nothrow_calls` | calls into nothrow functions in a hot loop (asm check: no `cbnz x28` — via `--emit-asm --keep-ir` grep in the runner, or `tools/native_eh_test.php`) |
 | `exc_loop_arena_unwind` | throw out of a resetting loop inside a try inside a loop, 200k iterations, flat |
 | `leak_exc_owned_locals` | owned string locals in 3 unwound frames (mirror `tests/aot/cases/throw_frames_no_leak.php`): `memory_get_peak_usage` before/after 40k throws, prints `flat` |
 | `leak_exc_pending_temps` | `strtoupper($x) . f($i)` where `f` throws: the left temp released (mirror `throw_from_call_leaks_temporary_argument`) |

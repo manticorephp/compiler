@@ -14,7 +14,8 @@ final class CompileOptions
         return [
             new Option('o', ArgParse::VALUE, 'Output path (default a.out)', 'path'),
             new Option('memory', ArgParse::VALUE, 'Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)', 'mode'),
-            new Option('backend', ArgParse::VALUE, 'Codegen backend: llvm (default) | native (arm64 probe, int/bool subset, no LLVM)', 'name'),
+            new Option('backend', ArgParse::VALUE, 'Codegen backend: llvm (default) | native (own arm64 backend, no LLVM; subset)', 'name'),
+            new Option('emit-asm', ArgParse::FLAG, 'With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s'),
             new Option('O', ArgParse::VALUE, 'Optimisation level: 0|1|2|3|s|z (default 2)', 'level'),
             new Option('prelude', ArgParse::FLAG, 'dump-*: include the prelude in the dump'),
             new Option('effects', ArgParse::FLAG, 'dump-mir: show inferred effects'),

@@ -73,9 +73,11 @@ MIR (lower_module, unchanged)
   → cc prog.o -o prog (system linker; libc only)
 ```
 
-Source: `src/Compile/Native/`; `Native\Program::build` runs the whole chain. Driver
-(Zend-hosted, like `tools/compile_user_mir.php`): `tools/native_probe.php prog.php -o prog`.
-Phase 3 wires `compile --backend=native` so it can be timed natively.
+Source: `src/Compile/Native/`; `Native\Program::build` runs the whole chain. Driver:
+`bin/manticore compile --backend=native prog.php -o prog`. `--emit-asm` writes text
+assembly that cc assembles instead of our object (cross-checks the encoder); `--keep-ir`
+keeps the `.s`. The Zend-hosted probe driver (`tools/native_probe.php`) is removed:
+`src/` must parse under Zend but need not run there (AGENTS.md).
 
 ## Interface between Isel and Encoder: `Compile\Native\Arm64\Inst`
 
@@ -554,8 +556,8 @@ New `Inst` ops (Encoder + AsmText + `tools/native_probe_encoder_test.php`): `lsl
 smulh cmni andi orri eori negs csneg`. New LIR ops: `lsli lsri asri smulh msub smod2 andi
 orri eori`.
 
-Measurement switch (probe only): `NBE_OFF=cfg,local,cse,strength,dce,gcse,sink,retarget,licm,leaf`
-(comma list). Tests: `bash tests/native/run.sh [--obj | --native]` (20 cases, all three
+Measurement switch: `NBE_OFF=cfg,local,cse,strength,dce,gcse,sink,retarget,licm,leaf`
+(comma list). Tests: `bash tests/native/run.sh [--asm]` (20 cases at the time, all
 modes; `opt_float_fold`, `opt_float_licm`, `opt_string_spill` cover the optimizer on floats,
 float loops / leaf float math / d8–d15 across calls, and string concat with spills;
 every expected file is php's output; `opt_modmul_const` only multiplies pairs php keeps exact in int), `php tools/native_probe_encoder_test.php`,

@@ -2631,6 +2631,9 @@ final class CompileArgs
      */
     public static string $backend = '';
 
+    /** `--emit-asm`: the native backend writes text assembly for cc instead of its own object. */
+    public static bool $emitAsm = false;
+
     /**
      * `dump-mir --prelude` includes the built-in Throwable / Exception
      * hierarchy in the dump. Off by default so golden snapshots stay
@@ -2891,6 +2894,7 @@ function apply_compile_args(\Cli\ParsedArgs $p): bool
     CompileArgs::$files = $p->positional;
     CompileArgs::$memory = $memory;
     CompileArgs::$backend = $p->value("backend", "");
+    CompileArgs::$emitAsm = $p->flag("emit-asm");
     CompileArgs::$optLevel = $optLevel;
     CompileArgs::$dumpPrelude = $p->flag("prelude");
     CompileArgs::$dumpEffects = $p->flag("effects");

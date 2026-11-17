@@ -35,7 +35,8 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
@@ -61,7 +62,8 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
@@ -87,7 +89,8 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
@@ -104,7 +107,8 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
@@ -127,7 +131,8 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
@@ -149,7 +154,8 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
@@ -166,7 +172,8 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
@@ -188,7 +195,8 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
