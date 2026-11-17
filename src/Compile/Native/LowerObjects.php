@@ -229,6 +229,7 @@ trait LowerObjects
                 $out[] = $ct->methodFn($n->class, '__construct');
             }
             $out[] = $ct->methodFn($n->class, '__destruct');
+            $out[] = $ct->userToString($n->class);
         } elseif ($n instanceof MethodCall_) {
             if ($n->direct !== '') {
                 $out[] = $n->direct;
@@ -452,6 +453,43 @@ trait LowerObjects
         return $d;
     }
 
+    /**
+     * `==` / `!=` / `<` ... between two typed objects: identical pointers short-circuit, else
+     * {@see CellRuntime::OCMP} (property-wise, same class only).
+     */
+    private function objCmpValue(\Compile\Mir\Cmp $n, string $dst, int $t1, int $t2): int
+    {
+        $op = $n->op;
+        if (!isset(self::CELL_CONDS[$op]) || self::kind($n->left->type) !== 'o' || self::kind($n->right->type) !== 'o'
+            || $this->freshObj($n->left) || $this->freshObj($n->right)) {
+            $this->reject('cmp ' . $op, $n->left->type->toString() . ', ' . $n->right->type->toString());
+        }
+        $mode = $op === '==' || $op === '!=' || $op === '<>' ? ArrayRuntime::CMP_EQ : ArrayRuntime::CMP_ORDER;
+        $a = $this->expr($n->left);
+        $b = $this->expr($n->right);
+        $this->rt->needsOcmp = true;
+        $ident = $this->f->newBlock();
+        $call = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $c = $this->f->newVreg();
+        $this->emit(new LirOp('cbr', -1, [$a, $b], 0, false, '', 'eq', $ident->id, $call->id));
+        $this->start($ident);
+        $this->emit(new LirOp('const', $c, [], $mode === ArrayRuntime::CMP_EQ ? 1 : 0));
+        $this->br($join);
+        $this->start($call);
+        $this->emit(new LirOp('mov', $c, [$this->call(CellRuntime::OCMP, [$a, $b, $this->kInt($mode)], 'i')]));
+        $this->start($join);
+        $res = $this->f->newVreg();
+        if ($mode === ArrayRuntime::CMP_EQ) {
+            $this->emit(new LirOp('cset', $res, [$c], 0, true, '', $op === '==' ? 'ne' : 'eq'));
+        } else {
+            $conds = ['<' => 'eq', '<=' => 'le', '>' => 'eq', '>=' => 'ls'];
+            $imms = ['<' => -1, '<=' => 0, '>' => 1, '>=' => 1];
+            $this->emit(new LirOp('cset', $res, [$c], $imms[$op], true, '', $conds[$op]));
+        }
+        return $this->branchOn($res, $dst, $t1, $t2);
+    }
+
     /** `===` / `!==` (and `==` / `!=` against null) on objects: pointer identity. */
     private function objCmp(\Compile\Mir\Cmp $n, string $dst, int $t1, int $t2): int
     {
@@ -465,6 +503,9 @@ trait LowerObjects
         $op = $n->op;
         $eq = $op === '===' || ($op === '==' && $nullR);
         $ne = $op === '!==' || (($op === '!=' || $op === '<>') && $nullR);
+        if (!$eq && !$ne && !$nullR && self::kind($l->type) === 'o' && self::kind($r->type) === 'o') {
+            return $this->objCmpValue($n, $dst, $t1, $t2);
+        }
         if ((!$eq && !$ne) || self::kind($l->type) !== 'o' || (!$nullR && self::kind($r->type) !== 'o')
             || $this->freshObj($l) || $this->freshObj($r)) {
             $this->reject('cmp ' . $op, $n->left->type->toString() . ', ' . $n->right->type->toString());

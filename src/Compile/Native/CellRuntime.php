@@ -43,6 +43,10 @@ final class CellRuntime
     public const NUM = 'nrt_num';
     /** Lowered by {@see Lower}: class id → immortal class-name string (object type names in messages). */
     public const CNAME = 'nrt_cname';
+    /** Lowered by {@see Lower}: object → its `__toString()` string (+1), 0 when the class has none or it threw (x28 set). */
+    public const TOSTR = 'nrt_tostr';
+    /** Lowered by {@see Lower}: `(a, b, mode)` two distinct objects: property-wise `==` (0/1, mode 0) or `<=>` (-1 / 0 / 1, 2 uncomparable; mode 2). */
+    public const OCMP = 'nrt_ocmp';
 
     public const K_CELL = 0;
     public const K_INT = 1;
@@ -1156,7 +1160,29 @@ final class CellRuntime
         $b->at($isA);
         $this->raise($b, 'TypeError', $this->lit($b, 'Array to string conversion'), false);
         $b->at($rest);
-        // an object: php's Error (a `__toString` class is refused at compile time, LowerCells::noToString)
+        if ($this->rt->hasToString) {
+            $this->rt->needsTostr = true;
+            $s = $b->call(self::TOSTR, [$p]);
+            $prop = $b->block();
+            $cont = $b->block();
+            $b->chkexc($prop, $cont);
+            $b->at($prop);
+            $echo ? $b->ret() : $b->ret($b->k(0));
+            $b->at($cont);
+            $none = $b->block();
+            $have = $b->block();
+            $b->cbr('eq', $s, 0, true, $none, $have);
+            $b->at($have);
+            if ($echo) {
+                $b->call(Runtime::OUT_STR, [$s], false);
+                $b->call(Runtime::RELEASE, [$s], false);
+                $b->ret();
+            } else {
+                $b->ret($s);
+            }
+            $b->at($none);
+        }
+        // an object without `__toString`: php's Error
         $this->rt->needsCname = true;
         $cn = $b->call(self::CNAME, [$b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET)]);
         $m1 = $b->call(Runtime::CONCAT, [$this->lit($b, 'Object of class '), $cn]);
@@ -1535,8 +1561,20 @@ final class CellRuntime
         $b->at($ss);
         $this->strStr($b, $va, $vb, $eq);
         $b->at($sn);
+        $isOb = $b->block();
+        $notOb = $b->block();
+        $b->cbr('eq', $cb, 7, true, $isOb, $notOb);
+        $b->at($isOb);
+        $this->objStrCmp($b, $vb, $va, $eq, false);
+        $b->at($notOb);
         $this->strNumCmp($b, $va, $cb, $vb, $eq, false);
         $b->at($sB);
+        $isOa = $b->block();
+        $notOa = $b->block();
+        $b->cbr('eq', $ca, 7, true, $isOa, $notOa);
+        $b->at($isOa);
+        $this->objStrCmp($b, $va, $vb, $eq, true);
+        $b->at($notOa);
         $this->strNumCmp($b, $vb, $ca, $va, $eq, true);
         $b->at($num);
         $this->numNum($b, $ca, $va, $cb, $vb, $eq);
@@ -1682,10 +1720,57 @@ final class CellRuntime
         $b->at($same);
         $b->ret($b->k($eq ? 1 : 0));
         $b->at($diff);
-        $b->trap();
+        // two distinct objects: property-wise through the per-program dispatcher; an enum case (payload <= the
+        // ordinal limit) is its own identity
+        $real1 = $b->block();
+        $real2 = $b->block();
+        $noReal = $b->block();
+        $b->cbr('hi', $va, $b->k(MemoryAbi::CELL_OBJ_MIN_PAYLOAD), false, $real1, $noReal);
+        $b->at($real1);
+        $b->cbr('hi', $vb, $b->k(MemoryAbi::CELL_OBJ_MIN_PAYLOAD), false, $real2, $noReal);
+        $b->at($real2);
+        $this->rt->needsOcmp = true;
+        $b->ret($b->call(self::OCMP, [$va, $vb, $b->k($eq ? ArrayRuntime::CMP_EQ : ArrayRuntime::CMP_ORDER)]));
+        $b->at($noReal);
+        $b->ret($b->k($eq ? 0 : 2));
         $b->at($oneO);
         // object vs number: the object reads as 1 (php notices; uncomparable class otherwise)
         $b->ret($b->k($eq ? 0 : 1));
+    }
+
+    /**
+     * An object against a string (`==` / `<=>`): php casts the object to string through `__toString` and compares
+     * the two strings; an object without one is uncomparable (greater). `$objFirst`: the object is the left operand.
+     * A throwing `__toString` leaves x28 set and returns 0.
+     */
+    private function objStrCmp(LirBuilder $b, int $obj, int $str, bool $eq, bool $objFirst): void
+    {
+        $un = $eq ? 0 : ($objFirst ? 1 : -1);
+        if (!$this->rt->hasToString) {
+            $b->ret($b->k($un));
+            return;
+        }
+        $real = $b->block();
+        $none = $b->block();
+        $b->cbr('hi', $obj, $b->k(MemoryAbi::CELL_OBJ_MIN_PAYLOAD), false, $real, $none);
+        $b->at($real);
+        $this->rt->needsTostr = true;
+        $s = $b->call(self::TOSTR, [$obj]);
+        $prop = $b->block();
+        $cont = $b->block();
+        $b->chkexc($prop, $cont);
+        $b->at($prop);
+        $b->ret($b->k(0));
+        $b->at($cont);
+        $have = $b->block();
+        $b->cbr('eq', $s, 0, true, $none, $have);
+        $b->at($have);
+        $mode = $b->k((self::K_STR << 4) | (self::K_STR << 8));
+        $r = $b->call($eq ? self::EQ : self::CMP, $objFirst ? [$s, $str, $mode] : [$str, $s, $mode]);
+        $b->call(Runtime::RELEASE, [$s], false);
+        $b->ret($r);
+        $b->at($none);
+        $b->ret($b->k($un));
     }
 
     /** Two strings: both numeric → numeric compare, else bytes (memcmp, then length). */
@@ -1845,6 +1930,26 @@ final class CellRuntime
             $notNull = $b->block();
             $b->cbr('eq', $t, MemoryAbi::CELL_TAG_NULL, true, $bad, $notNull);
             $b->at($notNull);
+            if ($name === self::ARG_STR && $this->rt->hasToString) {
+                // an object whose class has `__toString` is a string argument (php's coercive mode)
+                $isO = $b->block();
+                $notO = $b->block();
+                $b->cbr('eq', $t, MemoryAbi::CELL_TAG_OBJ, true, $isO, $notO);
+                $b->at($isO);
+                $this->rt->needsTostr = true;
+                $os = $b->call(self::TOSTR, [self::payload($b, $c)]);
+                $oprop = $b->block();
+                $ocont = $b->block();
+                $b->chkexc($oprop, $ocont);
+                $b->at($oprop);
+                $b->ret($b->k(0));
+                $b->at($ocont);
+                $oHave = $b->block();
+                $b->cbr('eq', $os, 0, true, $bad, $oHave);
+                $b->at($oHave);
+                $b->ret($os);
+                $b->at($notO);
+            }
             $b->cbr('ge', $t, MemoryAbi::CELL_TAG_ARRAY, true, $bad, $raw);
             $b->at($raw);
             $r = $b->call($name === self::ARG_STR ? self::STR : self::TRUTHY, [$c]);

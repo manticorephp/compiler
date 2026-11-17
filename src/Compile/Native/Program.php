@@ -46,6 +46,12 @@ final class Program
         if ($rt->needsCname) {
             $lirs[] = $lower->cnameFunction();
         }
+        if ($rt->needsOcmp) {
+            $lirs[] = $lower->ocmpFunction();
+        }
+        if ($rt->needsTostr) {
+            $lirs[] = $lower->tostrFunction();
+        }
         $rt->throwables = $lower->throwableNames();
         $rt->messageOffset = $lower->messageOffset();
         return self::link($lirs, $rt, $lower->data, \getenv('NBE_EH_ASSERT') === '1', $lower->ptrData, $lower->relocs, $lower->rwData);

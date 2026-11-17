@@ -500,7 +500,7 @@ final class Lower
     private function freshStr(Node $n): bool
     {
         $k = $n->type->kind;
-        if ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_CELL) {
+        if ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_CELL || $k === Type::KIND_OBJ) {
             return true;
         }
         return $k === Type::KIND_STRING && $this->own->tempStrOwned($n);
@@ -930,7 +930,7 @@ final class Lower
             $this->call(Runtime::OUT_FLOAT, [$this->expr($e)], '');
             return;
         }
-        if ($k === 'c') {
+        if ($k === 'c' || ($k === 'o' && $e->type->kind !== Type::KIND_UNION)) {
             $this->cellEcho($e);
             return;
         }
@@ -1014,6 +1014,10 @@ final class Lower
         $lk = self::kind($n->left->type);
         $rk = self::kind($n->right->type);
         if ($lk === 'c' || $rk === 'c' || ($n->left->type->kind === Type::KIND_NULL && $n->right->type->kind === Type::KIND_NULL)) {
+            return $this->cellCmp($n, $dst, $t1, $t2);
+        }
+        if (($lk === 'o' && $rk === 's') || ($lk === 's' && $rk === 'o')) {
+            // an object against a string: php's `__toString` cast, in the cell helpers
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
         if ($lk === 'o' || $rk === 'o') {
@@ -1770,7 +1774,7 @@ final class Lower
         if ($k === 'f') {
             return $this->call($arena ? Runtime::FTOA_A : Runtime::FTOA, [$this->expr($n)], 's');
         }
-        if ($k === 'c') {
+        if ($k === 'c' || ($k === 'o' && $n->type->kind !== Type::KIND_UNION)) {
             return $this->cellStrOf($n);
         }
         if ($k === 'a') {

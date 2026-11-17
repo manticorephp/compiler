@@ -729,7 +729,6 @@ trait LowerCells
 
     private function cellEcho(Node $e): void
     {
-        $this->noToString();
         $c = $this->cellOf($e);
         $this->call(CellRuntime::ECHO, [$c], '');
         if ($this->cellOwned($e)) {
@@ -740,7 +739,6 @@ trait LowerCells
     /** `(string)` / concat part of a cell: a fresh +1 string; a fresh cell temp is dropped after. */
     private function cellStrOf(Node $n): int
     {
-        $this->noToString();
         $c = $this->cellOf($n);
         $mark = \count($this->tmpV);
         $own = $this->cellOwned($n);
@@ -753,19 +751,6 @@ trait LowerCells
             $this->cellDrop($c);
         }
         return $s;
-    }
-
-    /**
-     * ponytail: an object cell's string form (`__toString` through its runtime class) is not dispatched:
-     * the helpers raise php's Error for any object, so a program with a `__toString` class is refused.
-     */
-    private function noToString(): void
-    {
-        foreach ($this->ct->classes as $c => $cd) {
-            if (!$cd->isPreludeClass && $this->ct->resolve($c, '__toString') !== '') {
-                $this->reject('string form of a cell (class ' . $c . ' has __toString)', '');
-            }
-        }
     }
 
     /** A typed array in a string context: php's warning is the superset's TypeError `Array to string conversion` (lead decision 1). */
@@ -1202,6 +1187,153 @@ trait LowerCells
         return [];
     }
 
+    /** Does a user class define `__toString`? */
+    public function hasToString(): bool
+    {
+        foreach ($this->ct->classes as $c => $cd) {
+            if ($this->ct->userToString($c) !== '') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * `nrt_tostr(obj)` → the object's `__toString()` string (+1) through its runtime class, 0 when its class
+     * has none; a pending exception returns 0 with x28 set (the callers check). A compare chain over the
+     * class ids of every instantiated class that defines it.
+     */
+    public function tostrFunction(): LirFunc
+    {
+        $b = new LirBuilder(CellRuntime::TOSTR);
+        $o = $b->param();
+        $cid = $b->ld($b->ld($o, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        foreach ($this->usedClasses as $c => $_) {
+            $m = $this->ct->userToString($c);
+            if ($m === '') {
+                continue;
+            }
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $cid, $b->k($this->ct->classId($c)), false, $y, $n);
+            $b->at($y);
+            $s = $b->call(self::symbol($m), [$o]);
+            $prop = $b->block();
+            $cont = $b->block();
+            $b->chkexc($prop, $cont);
+            $b->at($prop);
+            $b->ret($b->k(0));
+            $b->at($cont);
+            $b->ret($s);
+            $b->at($n);
+        }
+        $b->ret($b->k(0));
+        return $b->f;
+    }
+
+    /**
+     * `nrt_ocmp(a, b, mode)`: two distinct objects of one class compare property by property in declaration
+     * order (`==`: all equal; `<=>`: the first difference decides); different classes are unequal and
+     * uncomparable (2). Values go through {@see CellRuntime::EQ} / {@see CellRuntime::CMP} by the slot's kind.
+     */
+    public function ocmpFunction(): LirFunc
+    {
+        $b = new LirBuilder(CellRuntime::OCMP);
+        $x = $b->param();
+        $y = $b->param();
+        $mode = $b->param();
+        $order = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $order, [$mode], ArrayRuntime::CMP_ORDER, true, '', 'eq'));
+        $same = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $same, [$mode], ArrayRuntime::CMP_ORDER, true, '', 'ne'));
+        $cx = $b->ld($b->ld($x, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        $cy = $b->ld($b->ld($y, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        $cls = $b->block();
+        $diff = $b->block();
+        $b->cbr('eq', $cx, $cy, false, $cls, $diff);
+        $b->at($diff);
+        $two = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $two, [$order], 1));
+        $b->ret($two);
+        $b->at($cls);
+        foreach ($this->usedClasses as $c => $_) {
+            $cd = $this->ct->classes[$c];
+            $y1 = $b->block();
+            $n1 = $b->block();
+            $b->cbr('eq', $cx, $b->k($this->ct->classId($c)), false, $y1, $n1);
+            $b->at($y1);
+            foreach ($cd->propertyNames as $prop) {
+                $off = $this->slotOf($c, $prop);
+                $pt = $this->slotType($c, $prop);
+                $pk = self::kind($pt);
+                $wx = $b->ld($x, $off);
+                $wy = $b->ld($y, $off);
+                [$ax, $kind] = $this->propOperand($b, $wx, $pt, $pk);
+                [$ay] = $this->propOperand($b, $wy, $pt, $pk);
+                $m = $b->k(($kind << 4) | ($kind << 8));
+                $isO = $b->block();
+                $isE = $b->block();
+                $next = $b->block();
+                $b->cbr('eq', $mode, ArrayRuntime::CMP_ORDER, true, $isO, $isE);
+                $b->at($isE);
+                $e = $b->call(CellRuntime::EQ, [$ax, $ay, $m]);
+                $eOk = $b->block();
+                $eBad = $b->block();
+                $b->cbr('ne', $e, 0, true, $eOk, $eBad);
+                $b->at($eBad);
+                $b->ret($b->k(0));
+                $b->at($eOk);
+                $b->br($next);
+                $b->at($isO);
+                $o = $b->call(CellRuntime::CMP, [$ax, $ay, $m]);
+                $oBad = $b->block();
+                $b->cbr('eq', $o, 0, true, $next, $oBad);
+                $b->at($oBad);
+                $b->ret($o);
+                $b->at($next);
+            }
+            $b->ret($same);
+            $b->at($n1);
+        }
+        $b->ret($same);
+        return $b->f;
+    }
+
+    /**
+     * Property word `$w` of declared type `$pt` (value class `$pk`) as a {@see CellRuntime} operand:
+     * [word, kind]. An array / object / cell slot is boxed (a null object slot is the null cell).
+     * @return int[]
+     */
+    private function propOperand(LirBuilder $b, int $w, Type $pt, string $pk): array
+    {
+        if ($pk === 'f') {
+            return [$w, CellRuntime::K_FLOAT];
+        }
+        if ($pk === 's') {
+            return [$w, CellRuntime::K_STR];
+        }
+        if ($pk === 'c') {
+            return [$w, CellRuntime::K_CELL];
+        }
+        if ($pk === 'i') {
+            return [$w, $pt->kind === Type::KIND_BOOL ? CellRuntime::K_BOOL : CellRuntime::K_INT];
+        }
+        $m = $b->k(MemoryAbi::CELL_PAYLOAD_MASK);
+        if ($pk === 'a') {
+            return [$b->op('orr', $b->op('and', $w, $m), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY))), CellRuntime::K_CELL];
+        }
+        // an object slot: the null object is the null cell
+        $d = $b->f->newVreg();
+        $b->mov($d, $b->k(MemoryAbi::CELL_NULL));
+        $yes = $b->block();
+        $done = $b->block();
+        $b->cbr('ne', $w, 0, true, $yes, $done);
+        $b->at($yes);
+        $b->mov($d, $b->op('orr', $b->op('and', $w, $m), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ))));
+        $b->at($done);
+        return [$d, CellRuntime::K_CELL];
+    }
+
     /** `nrt_cname(cid)` → the class's name as an immortal string ({@see CellRuntime::CNAME}), over every instantiated class. */
     public function cnameFunction(): LirFunc
     {
@@ -1327,10 +1459,7 @@ trait LowerCells
         if ($lk === 'a' && $rk === 'a') {
             return $this->arrayCmpValue('<=>', $n->left, $n->right, true);
         }
-        if ($lk !== 'c' && $rk !== 'c') {
-            if (($lk !== 'i' && $lk !== 'f') || ($rk !== 'i' && $rk !== 'f')) {
-                $this->rejectNode($n);
-            }
+        if (($lk === 'i' || $lk === 'f') && ($rk === 'i' || $rk === 'f')) {
             $f = $lk === 'f' || $rk === 'f';
             $a = $f ? $this->asF($n->left) : $this->expr($n->left);
             $b = $f ? $this->asF($n->right) : $this->expr($n->right);

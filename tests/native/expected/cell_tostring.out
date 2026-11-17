@@ -1,0 +1,11 @@
+P(a) P(a)! <P(a)> P(a)
+Q:b Q:b! <Q:b> Q:b
+5 5! <5> 5
+s s! <s> s
+[P(a)][Q:b][s]
+P(typed) P(typed)x i:P(typed)
+P(z)Q:y
+Error: Object of class NoStr could not be converted to string
+TypeError
+caught no string
+caught2 no string

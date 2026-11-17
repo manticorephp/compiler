@@ -76,6 +76,7 @@ trait LowerExceptions
     public function useExceptions(Runtime $rt): void
     {
         $this->rt = $rt;
+        $rt->hasToString = $this->hasToString();
         foreach (['TypeError', 'DivisionByZeroError', 'Error'] as $c) {
             if ($this->ct->has($c)) {
                 $rt->raiseSyms[$c] = $this->raiseSym($c);
