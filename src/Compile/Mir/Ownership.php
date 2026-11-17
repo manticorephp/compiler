@@ -1180,6 +1180,194 @@ final class Ownership
         return '';
     }
 
+    // ── container stores: retain, overwrite, unset ─────────────────────────
+
+    /**
+     * The flavor for a buffer whose ELEMENTS are arrays, carrying the INNER
+     * element's flavor with it: `vec[vec[string]]` is `vecarrstr`, whose walk
+     * releases each element as a `vecstr`.
+     *
+     * Without the inner half the walk is `arr` — the repr-driven
+     * `__mir_array_release`, which goes only as deep as the element's OWN bits
+     * describe it, and a producer stamps none. So the nested BUFFERS were freed
+     * and their strings stranded.
+     *
+     * Depth four falls back to `arr` and its repr walk.
+     */
+    public function nestedArrFlavor(Type $el, string $prefix): string
+    {
+        $inner = $this->releaseFlavor($el);
+        if ($inner === 'vecstr' || $inner === 'assocstr') { return $prefix . 'arrstr'; }
+        if ($inner === 'veccell' || $inner === 'assoccell') { return $prefix . 'arrcell'; }
+        if ($inner === 'vecbuf' || $inner === 'assocbuf') { return $prefix . 'arrbuf'; }
+        if ($inner === 'vecobj' || $inner === 'assocobj'
+            || $inner === 'vecobjown' || $inner === 'assocobjown') { return $prefix . 'arrobj'; }
+        if ($inner === 'vec' || $inner === 'assoc') {
+            $deeper = $el->element;
+            if ($deeper !== null && $deeper->kind === Type::KIND_ARRAY) {
+                $sub = $this->nestedArrFlavor($deeper, '');
+                // Bounded HERE: a fourth level asked for a helper nobody emits
+                // (`__mir_array_release_ownel_arrarrarrarrstr`).
+                if ($sub !== 'arr' && \substr_count('arr' . $sub, 'arr') <= 3) { return $prefix . 'arr' . $sub; }
+            }
+        }
+        return $prefix . 'arr';
+    }
+
+    /**
+     * The DEPTH an array retain co-owns to. Decided by the DESTINATION's type,
+     * never the value's: a bare-`array` property (`Isset_::$targets`) erases its
+     * element, so retaining by the value's type takes the buffer alone while the
+     * caller — who sees the declared `Node[]` — drops every element. The
+     * fallback IS what the other side assumes.
+     */
+    public function arrayRetainFlavor(Node $valueNode, ?Type $fallback): string
+    {
+        $at = $valueNode->type->kind === Type::KIND_ARRAY ? $valueNode->type : null;
+        // An UNKNOWN element is as uninformative as a missing one: `$a = []`
+        // types as `vec[unknown]` while the destination is `vec[obj<T>]`.
+        $uninformative = $at === null || $at->element === null
+            || (\Compile\Debug::$rcElemType && $at->element->kind === Type::KIND_UNKNOWN);
+        if ($fallback !== null && $fallback->kind === Type::KIND_ARRAY && $uninformative) {
+            $at = $fallback;
+        }
+        $flavor = $at !== null ? $this->releaseFlavor($at) : 'vec';
+        if ($flavor === '') { $flavor = 'vec'; }
+        // A NESTED array element, the claim the release side makes too — or the
+        // release walks the elements while the retain took the buffer alone.
+        // Kept out of releaseFlavor: that one also answers for PROPERTIES and
+        // the erased repr path, where the claim over-releases.
+        if (($flavor === 'vec' || $flavor === 'assoc') && $at !== null
+            && $at->element !== null && $at->element->kind === Type::KIND_ARRAY) {
+            $flavor = $this->nestedArrFlavor($at->element, $flavor);
+        }
+        return $flavor;
+    }
+
+    /**
+     * The co-owner retain a container store (element, property, static slot,
+     * literal entry) takes on `$valueNode`: '' when none — an owned producer's
+     * +1 transfers, a value with no rc header has nothing to count — else the
+     * flavor: `closure`, `str` (a Generator frame too), `obj`, or the array
+     * flavor of {@see arrayRetainFlavor}. `$fallback` is the destination's type,
+     * read when the value's own is erased.
+     *
+     * Two inputs are emitter state: `$preEvaluated` (the operand was evaluated
+     * ahead of its statement, so its string is no fresh temp) and `$erasedCond`
+     * (the conditional an erased-array return is emitting, owned on every arm).
+     * A backend without either passes the defaults.
+     */
+    public function storeRetainFlavor(Node $valueNode, ?Type $fallback, bool $preEvaluated = false, ?Node $erasedCond = null): string
+    {
+        $valueNode = self::promotedInvoke($valueNode);
+        $tk = $valueNode->type->kind;
+        $cls = $valueNode->type->class ?? '';
+        // An all-object union is a bare object pointer: rc-managed as KIND_OBJ,
+        // or the array's release_obj over-frees the borrowed arm.
+        if ($tk === Type::KIND_UNION) { $tk = Type::KIND_OBJ; $cls = ''; }
+        // Value erased, destination a known rc kind → co-own per the destination.
+        if (($tk === Type::KIND_UNKNOWN || $tk === Type::KIND_CELL) && $fallback !== null) {
+            $fk = $fallback->kind;
+            if ($fk === Type::KIND_OBJ || $fk === Type::KIND_ARRAY
+                || $fk === Type::KIND_STRING || $fk === Type::KIND_CLOSURE) {
+                $tk = $fk;
+                $cls = $fallback->class ?? '';
+            }
+        }
+        // A capturing closure env has a lifetime header: a borrow (alias,
+        // element / property read, param) co-owns it; the literal and a call
+        // returning one under the +1 convention transfer.
+        if ($tk === Type::KIND_CLOSURE || ($tk === Type::KIND_OBJ && self::isClosureClass($cls))) {
+            $k0 = $valueNode->kind;
+            if ($k0 === Node::KIND_CLOSURE || $k0 === Node::KIND_CALL
+                || $k0 === Node::KIND_METHOD_CALL || $k0 === Node::KIND_STATIC_CALL
+                || $k0 === Node::KIND_INVOKE) { return ''; }
+            return 'closure';
+        }
+        if ($tk !== Type::KIND_OBJ && $tk !== Type::KIND_ARRAY
+            && $tk !== Type::KIND_STRING) { return ''; }
+        if ($tk === Type::KIND_OBJ) {
+            // No rc header: a raw foreign address, a #[Struct], an enum case.
+            if ($cls === 'Ffi\\Ptr') { return ''; }
+            if ($cls !== '' && isset($this->ctx->classes[$cls]) && $this->ctx->classes[$cls]->isStruct) { return ''; }
+            if (self::isClosureClass($cls)) { return ''; }
+            if ($this->isEnumClass($cls)) { return ''; }
+            // A Generator frame uses the string-style rc header (rc@-8).
+            if ($cls === 'Generator') { $tk = Type::KIND_STRING; }
+        }
+        // An owned producer (`new` / literal / concat / call return) carries a
+        // fresh +1 that transfers to the new owner.
+        $k = $valueNode->kind;
+        if ($k === Node::KIND_CALL || $k === Node::KIND_METHOD_CALL || $k === Node::KIND_NEW_DYN_OBJ
+            || $k === Node::KIND_STATIC_CALL || $k === Node::KIND_INVOKE
+            || BitOp::mintsFresh($valueNode)) {
+            return '';
+        }
+        // A normalized conditional already carries a +1 from whichever arm ran.
+        if (($erasedCond !== null && $valueNode === $erasedCond) || $this->condOwnedTemp($valueNode)) { return ''; }
+        if ($tk === Type::KIND_OBJ && ($k === Node::KIND_NEW_OBJ || $k === Node::KIND_NEW_DYN_OBJ || $k === Node::KIND_CLONE)) { return ''; }
+        // `(object)$v` is owned on every path: a fresh stdClass, or the object
+        // retained by the cast.
+        if (($tk === Type::KIND_OBJ || $tk === Type::KIND_CELL) && $valueNode instanceof Cast && $valueNode->target === 'object') { return ''; }
+        // An array literal / spread / `+` is a fresh +1.
+        if ($tk === Type::KIND_ARRAY && ($k === Node::KIND_ARRAY_LIT || $k === Node::KIND_SPREAD || $k === Node::KIND_ADD)) { return ''; }
+        // `(array)` over a minting operand hands its +1 on.
+        if ($tk === Type::KIND_ARRAY && $valueNode instanceof Cast && self::castArrayMints($valueNode)) { return ''; }
+        // A concat is a fresh +1; a literal is immortal.
+        if ($tk === Type::KIND_STRING
+            && ($k === Node::KIND_CONCAT || $k === Node::KIND_STRING_CONST)) { return ''; }
+        // A `(string)` cast that mints or retains its result is +1 already:
+        // `$chunks[] = (string)$c` over a `mixed` element stranded every string.
+        if ($tk === Type::KIND_STRING && $k === Node::KIND_CAST
+            && !$preEvaluated && $this->tempStrOwned($valueNode)) { return ''; }
+        if ($tk === Type::KIND_STRING) { return 'str'; }
+        if ($tk === Type::KIND_ARRAY) { return $this->arrayRetainFlavor($valueNode, $fallback); }
+        return 'obj';
+    }
+
+    /**
+     * The flavor with which an ELEMENT SLOT of `$arrType` releases the value an
+     * overwrite or an `unset` takes off it, '' when nothing may drop.
+     *
+     * The slot owns what it holds: every element store retains the value it
+     * writes, so the reference the slot loses is one the slot itself took. The
+     * answer is read off the CONTAINER's element type, never off the value
+     * written — depth follows the DESTINATION.
+     *
+     * Refused: a base that is not a proven vec/assoc or cell, and an UNKNOWN
+     * element (the erased channel is not self-describing). A CELL base or
+     * element drops by tag: every cell store retains what it boxes, and the old
+     * word is decoded by the buffer's hint first, so a raw word in a raw-hinted
+     * buffer is never read as a cell.
+     */
+    public function elemSlotDropFlavor(Type $arrType): string
+    {
+        if (!\Compile\Debug::$rcElemSlotDrop) { return ''; }
+        if ($arrType->kind === Type::KIND_CELL) { return 'cell'; }
+        if (!$arrType->isVec() && !$arrType->isAssoc()) { return ''; }
+        $el = $arrType->element;
+        if ($el === null) { return ''; }
+        $k = $el->kind;
+        if ($k === Type::KIND_UNKNOWN) { return ''; }
+        if ($k === Type::KIND_CELL) { return 'cell'; }
+        // A closure slot drops through the buffer's own ownership record
+        // (`__mir_array_clo_drop`): the static type cannot say whether this
+        // buffer counted its closure words.
+        if (self::isClosureValueType($el)) { return 'clogated'; }
+        // Which element KINDS may drop ({@see \Compile\Debug::$elemDropKinds}):
+        // the bisect hook that attributed a miscompile to one flavor.
+        $only = \Compile\Debug::$elemDropKinds;
+        $objUnion = $this->objUnionElem($el);
+        if ($only !== '') {
+            $tag = $k === Type::KIND_OBJ || $objUnion ? 'obj'
+                : ($k === Type::KIND_STRING ? 'str'
+                : ($k === Type::KIND_ARRAY ? 'arr' : 'other'));
+            if (!\str_contains($only, $tag)) { return ''; }
+        }
+        if ($objUnion) { return 'obj'; }
+        return $this->releaseFlavor($el);
+    }
+
     // ── the return convention ──────────────────────────────────────────────
 
     /** The release class of an ERASED array word — raw buffer or tagged cell,
@@ -1740,6 +1928,61 @@ final class Ownership
             }
         }
         return $propType;
+    }
+
+    /**
+     * The release flavor for the value a property store OVERWRITES, '' when the
+     * slot cannot say what it holds. A slot OWNS its value: every store retains
+     * (or moves) what it writes, so the old value is always released. The
+     * refusals are structural:
+     *   - a LIBRARY module: its classes go into a `.sig`, and a program compiled
+     *     against an older one reads them;
+     *   - an extern class (foreign layout), a narrowed slot (a scalar);
+     *   - a CELL-typed retain type on a slot that is not boxed;
+     *   - a value kind with no release ({@see releaseFlavor}).
+     *
+     * The per-module `own` suffix (the slot provably owns its element refs) is
+     * the emitter's census and is applied on top of this answer.
+     */
+    public function propSlotDropFlavor(StoreProperty $n, ?Type $propType): string
+    {
+        $dbg = \getenv('MANTICORE_DROP_TRACE') !== false;
+        $cls = $n->object->type->class ?? '';
+        if ($dbg) { \error_log('DROP? ' . $cls . '::' . $n->property); }
+        if ($this->ctx->isLibrary) { return self::propDropRefused($dbg, 'library', true); }
+        // Compiler-owned MIR bodies: these internal classes can be absent from a
+        // target module's class table, which would silently disable the release
+        // exactly where it matters.
+        if ($n->property === 'body'
+            && ($cls === 'Compile\\Mir\\FunctionDef' || $cls === 'Compile\\Mir\\FunctionEmitFrame')) {
+            return 'obj';
+        }
+        if ($cls === '' || !isset($this->ctx->classes[$cls])) { return self::propDropRefused($dbg, 'class', false); }
+        $holder = $this->propHolder($n->object, $n->property);
+        if ($holder === null || $holder->isExternClass) { return self::propDropRefused($dbg, 'holder', $holder !== null); }
+        if ($holder->propertyWidth($n->property) !== 8) { return self::propDropRefused($dbg, 'width', false); }
+        // A boxed CELL slot owns what it holds; an overwrite gives it back by tag.
+        if (self::cellPropBoxed($propType)) { return 'cell'; }
+        $t = $this->propStoreRetainType($n);
+        if ($t === null) { return self::propDropRefused($dbg, 'type', false); }
+        if ($t->kind === Type::KIND_CELL) { return self::propDropRefused($dbg, 'cell slot', true); }
+        return self::isClosureValueType($t) ? 'closure' : $this->releaseFlavor($t);
+    }
+
+    /** A cell / `mixed` property is self-describing: boxed at every store, its
+     *  repr decided by the declaration alone. */
+    public static function cellPropBoxed(?Type $ptype): bool
+    {
+        return $ptype !== null && $ptype->kind === Type::KIND_CELL;
+    }
+
+    /** A refusal of {@see propSlotDropFlavor}, traced; `$residual` when the slot
+     *  may hold an rc value it now keeps (census `own.residual.prop-drop-*`). */
+    private static function propDropRefused(bool $dbg, string $why, bool $residual): string
+    {
+        if ($dbg) { \error_log('  no: ' . $why); }
+        if ($residual && \Compile\Stats::$on) { \Compile\Stats::bump('own.residual.prop-drop-' . \str_replace(' ', '-', $why), 1); }
+        return '';
     }
 
     /**

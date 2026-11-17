@@ -2311,7 +2311,7 @@ trait EmitLlvmExpr
      */
     private function cellPropBoxed(?Type $ptype, string $class, string $prop): bool
     {
-        return $ptype !== null && $ptype->kind === Type::KIND_CELL;
+        return \Compile\Mir\Ownership::cellPropBoxed($ptype);
     }
 
     private function emitStringConst(StringConst $n): string

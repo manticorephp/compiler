@@ -389,6 +389,56 @@ cannot hoist (`ld` never moves, no LICM of loads, no bounds-check elimination).
   rest of the array stdlib comes when the prelude / stdlib PHP bodies compile natively.
 - A missing key reads 0 (`__mir_array_get_*`'s answer); php warns and reads null.
 
+## Shared ownership decisions
+
+mir.md §6: an emitter executes the memory ops MIR plans and never invents one. Where a
+retain / release is still chosen at emission time, the CHOICE lives in one pure place,
+`Compile\Mir\Ownership` (built per module from `OwnershipContext::fromModule`, so
+`OwnershipFlow`, EmitLlvm and `Native\Lower` read the same facts); each backend only
+executes the flavor it is handed. EmitLlvm's IR was byte-identical across the move.
+
+Moved out of EmitLlvm (the EmitLlvm methods are now one-line delegates):
+
+| Decision | Inputs | Was | Now |
+|---|---|---|---|
+| `storeRetainFlavor`: does a container store (element, property, static slot, literal entry) co-own the value, and at which flavor (`closure` / `str` / `obj` / array depth) | value node (kind, type, producer), destination type (`$fallback`), class table (struct / enum / closure / `Ffi\Ptr`), `condOwnedTemp`, `tempStrOwned` | decision interleaved with IR in `EmitLlvmMemory::rcRetainByType` | `Ownership::storeRetainFlavor`; `rcRetainByType` emits the retain for the flavor |
+| `arrayRetainFlavor` / `nestedArrFlavor`: the DEPTH an array retain co-owns to | value type, destination type, `Debug::$rcElemType` | `EmitLlvmMemory` | `Ownership` |
+| `elemSlotDropFlavor`: what an element overwrite / `unset($a[$k])` releases | container type only (+ `Debug::$rcElemSlotDrop` / `$elemDropKinds`) | `EmitLlvm` (dead `$cellElemOwned` param dropped) | `Ownership`; also `Native\LowerArrays::storeElement` / `unsetStmt` (`elemSlotDrop` executes `str` / `vec*` / `assoc*`, rejects the rest) |
+| `propSlotDropFlavor`: what a property overwrite releases (library module, extern holder, narrowed width, boxed cell, closure, `releaseFlavor`) | store node, declared property type, class table, `OwnershipContext::$isLibrary` (new) | `EmitLlvmObjects::propSlotDropsOldValue` | `Ownership::propSlotDropFlavor`; the emitter adds only the `…own` suffix (below) |
+| `cellPropBoxed` | declared property type | `EmitLlvmExpr` | `Ownership` (static) |
+
+Already shared before this step: `releaseFlavor` (EmitLlvm's `discardReleaseFlavor`, also the
+static-property and local `unset` drops), `condFlavor`, `elemObjFlavor`, `propStoreRetainType`,
+`containerStoreRetains` / `containerMoves` (OwnershipFlow), `returnRetain` / `returnBorrows*`,
+`tempStrOwned`, `storeRetainFallback` / `storeElemBoxesValue` / `erasedElemCopy`.
+
+Two emitter-state inputs of `storeRetainFlavor` stay parameters, defaulted for a backend
+without them: `$preEvaluated` (the operand was evaluated ahead of its statement, so its
+string is not a fresh temp) and `$erasedCond` (the conditional an erased-array return is
+emitting — owned on every arm). Both are facts about the emitter's own scheduling, not the
+program; moving them means MIR naming pre-evaluated operands, which it does not yet.
+
+Not moved, and why:
+
+- **The `…own` property-drop suffix** (`propOwnElem` / `propOwnElemVeto`,
+  `markPropOwnElem`): a module-wide census the emitter runs before emission, keyed by
+  `cellPropKey` (the declaring class, an emitter lookup); `classDropFlavorFor` reads it too.
+  Movable as a whole into a pre-emission pass writing a per-slot flag on `ClassDef`; the
+  native backend has no object slots yet, so it waits for objects slice 1.
+- **`rcReleaseFlavor`'s `…own` suffix for local slots**: reads `frame->ownElemLocals`,
+  collected per function by the emitter from the plan; same remedy (a flag on the MemoryOp_).
+- **`storeBaseReleaseType`, `elemReadCoOwn`, `foreachValueOwns`**: already execute plan
+  facts (`ownLocals`, `ownCoOwn`, `mixedFlagSlots`) the emitter collected per function — the
+  decision is in MIR, only its per-function index is emitter state.
+- **Twin left**: `containerStoreRetains` (OwnershipFlow's "does the store retain, else the
+  local's ref MOVES") restates the retain gate of `storeRetainFlavor` without the producer
+  rules. Unifying them changes the plan, so not under the byte-identity rule.
+- **Native `coOwn`** (element / literal retain) still uses its own fresh-producer test, not
+  `storeRetainFlavor`: the LLVM answer for a conditional or `(array)` cast assumes producers
+  that hand out +1 (`condOwnsResult` normalization), which native does not lower yet, and
+  native arrays retain shallow where `rcRetainReg` retains to depth. Switch when native
+  executes those producers.
+
 ## Optimizations
 
 Written on the int/bool subset (`spike/native-opt`), merged onto phase 4: they run on every

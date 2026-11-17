@@ -4050,69 +4050,8 @@ final class EmitLlvm implements EmitVisitor
     /** {@see \Compile\Mir\Ownership::releaseFlavor} */
     private function discardReleaseFlavor(Type $t): string { return $this->own->releaseFlavor($t); }
 
-    /**
-     * The flavor with which an ELEMENT SLOT of `$arrType` releases the value an
-     * overwrite or an `unset` takes off it — the array analogue of
-     * {@see EmitLlvmObjects::propSlotDropsOldValue}, '' when nothing may drop.
-     *
-     * The slot owns what it holds: every element store retains the value it
-     * writes ({@see EmitLlvmArrays::emitStoreElemValue}), so the reference the
-     * slot loses is one the slot itself took. That is the whole argument, and it
-     * is why the answer is read off the CONTAINER's element type and never off
-     * the value being written — depth follows the DESTINATION.
-     *
-     * Refused, deliberately:
-     *  - a base that is not a proven vec/assoc (a `cell` / erased base carries
-     *    no element type we may trust);
-     *  - an UNKNOWN element — the erased channel is not self-describing, and
-     *    the repr nibble it does carry is stamped only by the stores that erase;
-     *
-     * A CELL element drops too. It was refused while `cell` was a static claim
-     * rather than a runtime guarantee; the value channel is verified since
-     * (W4), every cell store retains what it boxes, and the buffer's own
-     * release already drops every element it holds — so refusing the
-     * overwrite only stranded the displaced value: `$this->__data[$i] = $v`
-     * in SplFixedArray::offsetSet kept every token php-cs-fixer replaced. The
-     * word is decoded by the buffer's hint first ({@see elemSlotReleaseIr}),
-     * so a raw word in a raw-hinted buffer is never read as a cell.
-     * (`$cellElemOwned` — a superglobal base — predates this and is kept for
-     * its callers.)
-     */
-    private function elemSlotDropFlavor(Type $arrType, bool $cellElemOwned = false): string
-    {
-        if (!\Compile\Debug::$rcElemSlotDrop) { return ''; }
-        // A CELL base (a superglobal, a global two kinds share) holds an array
-        // whose element representation only its buffer knows: the old word is
-        // decoded by the buffer's HINT ({@see EmitLlvmArrays::elemSlotReleaseIr}),
-        // and an unstamped buffer's raw word is a no-op to the cell drop.
-        if ($arrType->kind === Type::KIND_CELL) { return 'cell'; }
-        if (!$arrType->isVec() && !$arrType->isAssoc()) { return ''; }
-        $el = $arrType->element;
-        if ($el === null) { return ''; }
-        $k = $el->kind;
-        if ($k === Type::KIND_UNKNOWN) { return ''; }
-        if ($k === Type::KIND_CELL) { return 'cell'; }
-        // A closure slot drops through the buffer's own ownership record
-        // (`__mir_array_clo_drop`, {@see \Compile\MemoryAbi::ARRAY_REPR_CLO}):
-        // the static type cannot say whether this buffer counted its closure
-        // words, and a `callable` slot may hold a word that is no env at all.
-        if ($this->isClosureValueType($el)) { return 'clogated'; }
-        // Which element KINDS may drop — `obj,arr` by default, because a
-        // compiler built with STRING-element drops miscompiles itself
-        // ({@see \Compile\Debug::$elemDropKinds} carries the repro). Also the
-        // bisect hook that attributed the cluster to one flavor in three
-        // builds instead of three branches.
-        $only = \Compile\Debug::$elemDropKinds;
-        $objUnion = $this->own->objUnionElem($el);
-        if ($only !== '') {
-            $tag = $k === Type::KIND_OBJ || $objUnion ? 'obj'
-                : ($k === Type::KIND_STRING ? 'str'
-                : ($k === Type::KIND_ARRAY ? 'arr' : 'other'));
-            if (!\str_contains($only, $tag)) { return ''; }
-        }
-        if ($objUnion) { return 'obj'; }
-        return $this->discardReleaseFlavor($el);
-    }
+    /** {@see \Compile\Mir\Ownership::elemSlotDropFlavor} */
+    private function elemSlotDropFlavor(Type $arrType): string { return $this->own->elemSlotDropFlavor($arrType); }
 
     /**
      * Set the rc-runtime flags for every non-struct class property's release

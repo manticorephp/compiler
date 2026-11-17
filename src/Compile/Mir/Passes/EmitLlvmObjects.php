@@ -8002,8 +8002,7 @@ trait EmitLlvmObjects
                     // overwrite leak ({@see \Compile\Debug::$rcElemSlotDrop}).
                     // Read the word BEFORE the helper removes the entry; drop it
                     // after, so the array never observes a freed element.
-                    $sgBase = $this->superglobalCellBase($aa->array);
-                    $dropFlavor = $this->elemSlotDropFlavor($aa->array->type, $sgBase);
+                    $dropFlavor = $this->elemSlotDropFlavor($aa->array->type);
                     $curE = '';
                     if ($dropFlavor !== '') {
                         $curE = $this->ssa->allocReg();
@@ -12287,81 +12286,28 @@ trait EmitLlvmObjects
     private function propStoreRetainType(\Compile\Mir\StoreProperty $n): ?Type { return $this->own->propStoreRetainType($n); }
 
     /**
-     * The release flavor for the value a property store OVERWRITES, or '' when
-     * the slot cannot say what it holds.
-     *
-     * A slot OWNS its value: every store retains (or moves) what it writes, and
-     * every read that outlives its statement co-owns — stored into a local
-     * ({@see \Compile\Mir\Ownership::propReadCoOwns}), or spilled across a call
-     * that may write the slot or suspend ({@see SpillFreshBases}). So the old
-     * value is always released. The refusals left are structural:
-     *   - a LIBRARY module ({@see EmitLlvm::$moduleIsLibrary}): its classes go
-     *     into a `.sig`, and a program compiled against an older one reads them;
-     *   - an extern class (its layout is foreign), a narrowed slot (a scalar);
-     *   - a CELL slot that is not boxed: a raw pointer whose static type claims
-     *     a tag it does not carry — `__mir_cell_drop` would dispatch on bits
-     *     that are an address;
-     *   - a value kind the rc vocabulary has no release for
-     *     ({@see EmitLlvm::discardReleaseFlavor} — '' for a #[Struct] / enum
-     *     ordinal / Ffi\Ptr).
+     * The release flavor for the value a property store OVERWRITES:
+     * {@see \Compile\Mir\Ownership::propSlotDropFlavor}, deepened to `…own` when
+     * this module's census proved the slot owns one ref per element.
      */
     private function propSlotDropsOldValue(\Compile\Mir\StoreProperty $n, ?Type $propType): string
     {
-        $dbg = \getenv('MANTICORE_DROP_TRACE') !== false;
-        $cls = $n->object->type->class ?? '';
-        if ($dbg) { \error_log('DROP? ' . $cls . '::' . $n->property); }
-        if ($this->moduleIsLibrary) { return $this->propDropRefused($dbg, 'library', true); }
-        // Compiler-owned MIR bodies: these internal classes can be absent from
-        // a target module's class table, which would silently disable the
-        // release exactly where it matters. The exact class-name guard is the
-        // proof, and target user objects cannot reach these compiler-only
-        // classes. Both declarations are source-level object references.
-        if ($n->property === 'body'
-            && ($cls === 'Compile\\Mir\\FunctionDef' || $cls === 'Compile\\Mir\\FunctionEmitFrame')) {
-            if ($dbg) { \error_log('  YES compiler-body obj'); }
-            return 'obj';
-        }
-        if ($cls === '' || !isset($this->classes[$cls])) { return $this->propDropRefused($dbg, 'class', false); }
-        $holder = $this->slotHolder($n->object, $n->property);
-        if ($holder === null || $holder->isExternClass) { return $this->propDropRefused($dbg, 'holder', $holder !== null); }
-        if ($holder->propertyWidth($n->property) !== 8) { return $this->propDropRefused($dbg, 'width', false); }
-        // A boxed CELL slot owns what it holds (every store takes a count, the
-        // class drop gives it back), so an overwrite gives the old one back by tag.
-        if ($this->cellPropBoxed($propType, $cls, $n->property)) {
-            if ($dbg) { \error_log('  YES cell'); }
-            return 'cell';
-        }
-        $t = $this->propStoreRetainType($n);
-        if ($t === null) { return $this->propDropRefused($dbg, 'type', false); }
-        if ($t->kind === Type::KIND_CELL) { return $this->propDropRefused($dbg, 'cell slot', true); }
-        $key = $this->cellPropKey($cls, $n->property);
-        // The slot owns the closure env it holds ({@see EmitLlvm::classDropFlavorFor}).
-        $flavor = $this->isClosureValueType($t) ? 'closure' : $this->discardReleaseFlavor($t);
+        $flavor = $this->own->propSlotDropFlavor($n, $propType);
+        if (!$this->isOwnElemFlavor($flavor)) { return $flavor; }
         // The slot owns one element ref per element (every store hands it a
         // reference that carries them — {@see EmitLlvm::$propOwnElem}), so it
         // gives one back on EVERY release. Without this the drop runs at rc > 0
         // whenever anything else holds the buffer, returns NOTHING, and strands
         // the ref its own store's retain took: `$m = build(); $h->set($m);` in a
         // loop leaked every key and value while the buffer itself was reclaimed.
-        if ($this->isOwnElemFlavor($flavor)
-            && isset($this->propOwnElem[$key])
+        $key = $this->cellPropKey($n->object->type->class ?? '', $n->property);
+        if (isset($this->propOwnElem[$key])
             && !isset($this->propOwnElemVeto[$key])
             && !isset($this->propOwnElemVeto[$n->property])
             && $this->propOwnElem[$key] === $flavor) {
-            if ($dbg) { \error_log('  YES ' . $flavor . 'own'); }
             return $flavor . 'own';
         }
-        if ($dbg) { \error_log('  YES ' . $flavor); }
         return $flavor;
-    }
-
-    /** A refusal of {@see propSlotDropsOldValue}, traced; `$residual` when the
-     *  slot may hold an rc value it now keeps (census `own.residual.prop-drop-*`). */
-    private function propDropRefused(bool $dbg, string $why, bool $residual): string
-    {
-        if ($dbg) { \error_log('  no: ' . $why); }
-        if ($residual && \Compile\Stats::$on) { \Compile\Stats::bump('own.residual.prop-drop-' . \str_replace(' ', '-', $why), 1); }
-        return '';
     }
 
     private function slotIsArrayHinted(Node $objExpr, string $prop, ?Type $propType): bool

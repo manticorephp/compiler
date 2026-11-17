@@ -3236,8 +3236,7 @@ trait EmitLlvmArrays
         // so only the keyed arms read the old word — and each of them already
         // reads it when reference cells are live, so the extra lookup is paid
         // only where the drop is what needs it.
-        $sgBase = $this->superglobalCellBase($se->array);
-        $dropFlavor = $isAppend ? '' : $this->elemSlotDropFlavor($se->array->type, $sgBase);
+        $dropFlavor = $isAppend ? '' : $this->elemSlotDropFlavor($se->array->type);
         // A REF-cell value (`$a[$k] = &$v`) REBINDS the slot: php replaces the
         // element's binding, it does not write through the reference the slot
         // held. So the old word is never read for write-through — but the slot
