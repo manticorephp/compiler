@@ -657,7 +657,12 @@ trait LowerCells
     private function cellTruthy(Node $n): int
     {
         $c = $this->cellOf($n);
-        $own = $this->cellOwned($n);
+        return $this->cellTruthyOf($c, $this->cellOwned($n));
+    }
+
+    /** {@see cellTruthy} over the cell vreg `$c`; `$own`: drop it after the test. */
+    private function cellTruthyOf(int $c, bool $own): int
+    {
         $r = $this->f->newVreg();
         $slow = $this->f->newBlock();
         $join = $this->f->newBlock();
@@ -862,8 +867,11 @@ trait LowerCells
     /** A cell ternary: owned on every arm ({@see Ownership::condOwnedTemp}): a fresh arm moves in, a borrowed one is co-owned. */
     private function cellTernary(Ternary $n): int
     {
-        if (!$this->own->condOwnedTemp($n) || $n->then === null) {
+        if (!$this->own->condOwnedTemp($n)) {
             $this->rejectNode($n);
+        }
+        if ($n->then === null) {
+            return $this->cellElvis($n);
         }
         $d = $this->cellMark($this->f->newVreg());
         $thenB = $this->f->newBlock();
@@ -877,6 +885,151 @@ trait LowerCells
         $this->cellArm($n->else_, $d);
         $this->start($join);
         return $d;
+    }
+
+    /** `$c ?: $e` over a cell: the condition value IS the first arm (evaluated once); the else arm drops what it owned. */
+    private function cellElvis(Ternary $n): int
+    {
+        $cond = $n->cond;
+        $d = $this->cellMark($this->f->newVreg());
+        [$c, $raw] = $this->boxNode($cond);
+        $t = $this->cellTruthyOf($c, false);
+        $thenB = $this->f->newBlock();
+        $elseB = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$t], 0, true, '', 'ne', $thenB->id, $elseB->id));
+        $this->start($thenB);
+        $this->cellArmOf($cond, $c, $raw, $d);
+        $this->br($join);
+        $this->start($elseB);
+        $this->dropBoxed($cond, $c, $raw);
+        $this->cellArm($n->else_, $d);
+        $this->start($join);
+        return $d;
+    }
+
+    /** What `boxNode($n)` made owns and nobody took: a fresh cell temp / int box, a fresh string / array / object. */
+    private function dropBoxed(Node $n, int $c, int $raw): void
+    {
+        if ($this->cellOwned($n)) {
+            $this->cellDrop($c);
+        } elseif ($raw >= 0 && $this->rawRel($n) !== '') {
+            $this->releaseKind($this->rawRel($n), $raw);
+        }
+    }
+
+    /**
+     * `$a ?? $b` over a cell result: a cell left is tested against null, a `$arr[$k]` left probes the
+     * element (a missing key is not a read: no OutOfBoundsException) and tests the element. Owned on
+     * every arm like {@see cellTernary}.
+     */
+    private function cellCoalesce(\Compile\Mir\NullCoalesce_ $n): int
+    {
+        if (!$this->own->condOwnedTemp($n)) {
+            $this->rejectNode($n);
+        }
+        $l = $n->left;
+        $d = $this->cellMark($this->f->newVreg());
+        $yes = $this->f->newBlock();
+        $no = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        if ($l instanceof \Compile\Mir\ArrayAccess_) {
+            [$c, $raw] = $this->probeElem($l, $no);
+            $this->cellArmOf($l, $c, $raw, $d);
+        } else {
+            [$c, $raw] = $this->boxNode($l);
+            $k = $this->kInt(MemoryAbi::CELL_NULL);
+            $this->emit(new LirOp('cbr', -1, [$c, $k], 0, false, '', 'eq', $no->id, $yes->id));
+            $this->start($yes);
+            $this->cellArmOf($l, $c, $raw, $d);
+        }
+        $this->br($join);
+        $this->start($no);
+        $this->cellArm($n->right, $d);
+        $this->start($join);
+        return $d;
+    }
+
+    /**
+     * `$arr[$k]` as a probe: [element boxed as a cell, the raw value under it (-1 for a cell / float)];
+     * control goes to `$no` when the key is missing or a cell element is null.
+     * @return int[]
+     */
+    private function probeElem(\Compile\Mir\ArrayAccess_ $l, LirBlock $no): array
+    {
+        if (self::freshArr($l->array)) {
+            $this->reject('?? on a fresh array temp', '');
+        }
+        $a = $this->arrBase($l->array);
+        $kk = $this->keyKind($l->index);
+        $key = $this->expr($l->index);
+        $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
+        $this->freshKey($l->index, $kk, $key);
+        $yes = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'ne', $yes->id, $no->id));
+        $this->start($yes);
+        $w = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $w, [$p], 0));
+        $t = $l->type;
+        if ($t->kind === Type::KIND_CELL) {
+            $c = $this->cellElemRead($w);
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $ok->id));
+            $this->start($ok);
+            return [$c, -1];
+        }
+        if ($t->kind === Type::KIND_FLOAT) {
+            return [$this->call(CellRuntime::BOX_F, [$this->fromWord($t, $w)], 'c'), -1];
+        }
+        if ($t->kind === Type::KIND_INT) {
+            return [$this->boxInt($w), $w];
+        }
+        $tag = $t->kind === Type::KIND_BOOL ? MemoryAbi::CELL_TAG_BOOL : ($t->kind === Type::KIND_STRING ? MemoryAbi::CELL_TAG_PTR
+            : ($t->kind === Type::KIND_ARRAY ? MemoryAbi::CELL_TAG_ARRAY : -1));
+        if ($tag < 0) {
+            $this->reject('?? over elements of', $t->toString());
+        }
+        return [$this->boxPayload($w, $tag), $w];
+    }
+
+    /** `isset($cell)`: 1 unless the cell is null. */
+    private function cellSet(Node $t): int
+    {
+        $c = $this->cellOf($t);
+        $r = $this->f->newVreg();
+        $this->emit(new LirOp('cset', $r, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
+        return $r;
+    }
+
+    /** `isset($arr[$k])` over cell elements: the key exists and holds a non-null cell. */
+    private function cellElemSet(\Compile\Mir\ArrayAccess_ $t): int
+    {
+        $r = $this->f->newVreg();
+        $no = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->probeElem($t, $no);
+        $this->emit(new LirOp('const', $r, [], 1));
+        $this->br($join);
+        $this->start($no);
+        $this->emit(new LirOp('const', $r, [], 0));
+        $this->start($join);
+        return $r;
+    }
+
+    /** Arm `$arm` already boxed (`$c`, `$raw`): take it into `$d` with the +1 the conditional hands out. */
+    private function cellArmOf(Node $arm, int $c, int $raw, int $d): void
+    {
+        if ($arm instanceof Box_) {
+            $arm = $arm->value;
+        }
+        if (self::kind($arm->type) === 'c') {
+            if (!$this->cellFresh($arm)) {
+                $this->call(CellRuntime::RETAIN, [$c], '');
+            }
+        } elseif ($raw >= 0) {
+            $this->cellCoOwn($arm, $c, $raw);
+        }
+        $this->emit(new LirOp('mov', $d, [$c]));
     }
 
     private function cellArm(Node $arm, int $d): void

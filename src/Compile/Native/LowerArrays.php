@@ -398,10 +398,15 @@ trait LowerArrays
         $join = $this->f->newBlock();
         $this->emit(new LirOp('const', $d, [], 0));
         foreach ($n->targets as $t) {
-            if (!($t instanceof ArrayAccess_)) {
+            if ($t instanceof LoadLocal && self::kind($t->type) === 'c') {
+                $h = $this->cellSet($t);
+            } elseif ($t instanceof ArrayAccess_ && $t->type->kind === Type::KIND_CELL) {
+                $h = $this->cellElemSet($t);
+            } elseif ($t instanceof ArrayAccess_) {
+                $h = $this->arrayHas($t);
+            } else {
                 $this->rejectNode($t);
             }
-            $h = $this->arrayHas($t);
             $next = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'eq', $join->id, $next->id));
             $this->start($next);
@@ -416,6 +421,9 @@ trait LowerArrays
     {
         $l = $n->left;
         $fk = self::kind($n->type);
+        if ($fk === 'c') {
+            return $this->cellCoalesce($n);
+        }
         if (!($l instanceof ArrayAccess_) || ($fk !== 'i' && $fk !== 'f')) {
             $this->rejectNode($n);
         }
