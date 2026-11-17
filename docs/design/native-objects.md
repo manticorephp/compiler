@@ -434,3 +434,12 @@ tests (own class hierarchy, step 2) and is independent of arrays.
    (`StoreProperty` own ops) so both backends share it?
 6. Is a per-program (non-coalesced) descriptor acceptable long-term, given a
    possible native compile cache (would need weak defs, 2.2 item 6)?
+
+## Lead decisions on the open questions (2026-11-17)
+
+1. **Descriptor extensions:** append-only fields at the end of the descriptor, every offset a `MemoryAbi` constant. No negative offsets. Coordinate the field order with `table-dispatch.md` when either lands first.
+2. **Shutdown destructor order:** php is the oracle. Check php's order (including reused handles) before slice 6 picks the registry shape. If the LLVM path differs, that is an LLVM-path bug: repro + issue.
+3. **Static property initialisers:** the slice that adds statics checks how MIR exposes them. If they exist only inside `__main`, emit zero-initialised `__bss` plus init code, never a guess at constants.
+4. **Exception array props:** no zero-init flag. Exceptions land after arrays merge, so the real props are available.
+5. **Property-store ownership:** move the predicate (`rcRetainByType`, `EmitLlvmObjects.php:3700`/`3745`) into MIR so both backends consume one decision (mir.md §6: emitters execute memory ops, never invent them). Done as its own step before slice 1. The LLVM path must stay byte-identical, checked with `tests/aot -k` on the object cases.
+6. **Weak definitions for a native compile cache:** not needed. The native backend compiles whole programs in milliseconds, so it has no object cache. Closed world stays.
