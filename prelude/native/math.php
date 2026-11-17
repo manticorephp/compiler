@@ -32,8 +32,6 @@ function round(int|float $num, int $precision = 0, int $mode = PHP_ROUND_HALF_UP
     $next = $neg ? $tmp - 1.0 : $tmp + 1.0;
     if (($places > 0 ? $next / $exp : $next * $exp) == $value) {
         $tmp = $next;
-    } elseif (($places > 0 ? $tmp / $exp : $tmp * $exp) == $value) {
-        return $value;
     }
     $abs = $neg ? -$tmp : $tmp;
     $edge = $places > 0 ? ($abs + 0.5) / $exp : ($abs + 0.5) * $exp;
