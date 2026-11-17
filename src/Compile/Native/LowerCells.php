@@ -109,7 +109,10 @@ trait LowerCells
             return [$this->cellConst(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BOOL) | ($n->value ? 1 : 0)), -1];
         }
         if ($k === 'f') {
-            return [$this->call(CellRuntime::BOX_F, [$this->asF($n)], 'c'), -1];
+            if ($n instanceof \Compile\Mir\FloatConst) {
+                return [$this->cellConst(CellRuntime::floatWord($n->value)), -1];
+            }
+            return [$this->boxFloat($this->asF($n)), -1];
         }
         $v = $this->expr($n);
         $tk = $n->type->kind;
@@ -177,6 +180,34 @@ trait LowerCells
         return $d;
     }
 
+    /**
+     * Box the double `$fv`: its own bits are the cell word unless it is a NaN (canonical form) or its top 16
+     * bits are 0 (a denormal, tagged) — those two go to {@see CellRuntime::BOX_F} in a cold block.
+     */
+    private function boxFloat(int $fv): int
+    {
+        $d = $this->cellMark($this->f->newVreg());
+        $x = $this->cellMark($this->f->newVreg());
+        $this->emit(new LirOp('fbits', $x, [$fv]));
+        $cold = $this->f->newBlock();
+        $notNan = $this->f->newBlock();
+        $plain = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$fv, $fv], 0, false, '', 'vs', $cold->id, $notNan->id));
+        $this->start($notNan);
+        $top = $this->f->newVreg();
+        $this->emit(new LirOp('lsri', $top, [$x], 48));
+        $this->emit(new LirOp('cbr', -1, [$top], 0, true, '', 'eq', $cold->id, $plain->id));
+        $this->start($plain);
+        $this->emit(new LirOp('mov', $d, [$x]));
+        $saved = $this->enterCold($cold);
+        $this->emit(new LirOp('mov', $d, [$this->call(CellRuntime::BOX_F, [$fv], 'c')]));
+        $this->br($join);
+        $this->cur = $saved;
+        $this->start($join);
+        return $d;
+    }
+
     private function sext48(int $v): int
     {
         $s = $this->f->newVreg();
@@ -203,7 +234,28 @@ trait LowerCells
 
     private function cellDrop(int $c): void
     {
-        $this->call(CellRuntime::DROP, [$c], '');
+        $this->cellRc($c, CellRuntime::DROP);
+    }
+
+    private function cellRetain(int $c): void
+    {
+        $this->cellRc($c, CellRuntime::RETAIN);
+    }
+
+    /**
+     * rc step of cell `$c`: only a heap tag (string, BIGINT, array, object, REF: header >= the PTR one) calls
+     * the helper, in a cold block; an inline INT / bool / null / double (the hot cases) costs one compare.
+     */
+    private function cellRc(int $c, string $sym): void
+    {
+        $do = $this->f->newBlock();
+        $skip = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR))], 0, false, '', 'hs', $do->id, $skip->id));
+        $saved = $this->enterCold($do);
+        $this->call($sym, [$c], '');
+        $this->br($skip);
+        $this->cur = $saved;
+        $this->start($skip);
     }
 
     /**
@@ -218,7 +270,7 @@ trait LowerCells
         $k = $v->type->kind;
         if ($k === Type::KIND_CELL) {
             if (!$this->cellFresh($v)) {
-                $this->call(CellRuntime::RETAIN, [$c], '');
+                $this->cellRetain($c);
             }
         } elseif ($k === Type::KIND_STRING && !$this->own->tempStrOwned($v) && !($v instanceof StringConst)) {
             $this->call(Runtime::RETAIN, [$raw], '');
@@ -252,7 +304,7 @@ trait LowerCells
         [$c, $raw] = $this->boxNode($v);
         if (self::kind($v->type) === 'c') {
             if (!$this->cellFresh($v)) {
-                $this->call(CellRuntime::RETAIN, [$c], '');
+                $this->cellRetain($c);
             }
         } elseif ($raw >= 0) {
             $this->cellCoOwn($v, $c, $raw);
@@ -469,9 +521,9 @@ trait LowerCells
             && $ka !== CellRuntime::K_STR && $kb !== CellRuntime::K_STR;
         $sym = $lean ? CellRuntime::ARITH_N : CellRuntime::ARITH;
         $mode = $op | ($ka << 4) | ($kb << 8);
-        if ($op <= CellRuntime::OP_MUL && ($ka === CellRuntime::K_CELL || $ka === CellRuntime::K_INT)
-            && ($kb === CellRuntime::K_CELL || $kb === CellRuntime::K_INT) && !self::isNull($l) && !self::isNull($r)) {
-            $d = $this->fastIntArith($a, $ka, $b, $kb, $op, $sym, $mode, $ra, $rb, $xa, $xb);
+        if ($op <= CellRuntime::OP_MUL && $ka <= CellRuntime::K_FLOAT && $kb <= CellRuntime::K_FLOAT
+            && !self::isNull($l) && !self::isNull($r)) {
+            $d = $this->fastNumArith($a, $ka, $b, $kb, $op, $sym, $mode, $ra, $rb, $xa, $xb);
         } else {
             if ($ra !== 0 || $rb !== 0) {
                 $mark2 = \count($this->tmpV);
@@ -488,14 +540,34 @@ trait LowerCells
         return $d;
     }
 
-    /** §2.4: both operands inline ints (a raw int needs no tag test) → op, 48-bit fit test, inline box; else the helper. */
-    private function fastIntArith(int $a, int $ka, int $b, int $kb, int $op, string $sym, int $mode, int $ra, int $rb, int $xa, int $xb): int
+    /**
+     * §2.4 / C6: `+ - *` over operands that are cells, raw ints or raw floats, all inline. Both inline INT →
+     * op, 48-bit fit test, inline box. Otherwise each operand is an inline INT (`i2f`) or a plain finite
+     * double (exponent field != 0x7FF: INF, NaN, boxed denormals and every tag fail it) → one fp op; the
+     * result IS its own cell word unless its top 16 bits are 0 (a denormal: boxed by the helper). Anything
+     * else, an int overflow and a tiny result go to {@see CellRuntime::ARITH}.
+     */
+    private function fastNumArith(int $a, int $ka, int $b, int $kb, int $op, string $sym, int $mode, int $ra, int $rb, int $xa, int $xb): int
     {
         $d = $this->cellMark($this->f->newVreg());
         $slow = $this->f->newBlock();
         $join = $this->f->newBlock();
-        $ia = $ka === CellRuntime::K_INT ? $a : $this->intPayloadOr($a, $slow);
-        $ib = $kb === CellRuntime::K_INT ? $b : $this->intPayloadOr($b, $slow);
+        $fa = $this->f->newFvreg();
+        $fb = $this->f->newFvreg();
+        $fx = $this->f->newFvreg();
+        $fy = $this->f->newFvreg();
+        $farm = $this->f->newBlock();
+        $aI = $this->f->newBlock();
+        $aF = $this->f->newBlock();
+        $this->numClass($a, $ka, $aI, $aF, $slow, $fa);
+        // a is an int
+        $this->start($aI);
+        $ia = $ka === CellRuntime::K_INT ? $a : $this->sext48($a);
+        $bII = $this->f->newBlock();
+        $bIF = $this->f->newBlock();
+        $this->numClass($b, $kb, $bII, $bIF, $slow, $fb);
+        $this->start($bII);
+        $ib = $kb === CellRuntime::K_INT ? $b : $this->sext48($b);
         if ($op === CellRuntime::OP_MUL) {
             $res = $this->alu('mul', $ia, $ib);
             $hi = $this->alu('smulh', $ia, $ib);
@@ -515,19 +587,79 @@ trait LowerCells
         $h = $this->f->newVreg();
         $this->emit(new LirOp('const', $h, [], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT)));
         $this->emit(new LirOp('orr', $d, [$this->alu('and', $res, $m), $h]));
+        $this->br($join);
+        // a int, b float
+        $this->start($bIF);
+        $this->emit(new LirOp('i2f', $fx, [$ia]));
+        $this->emit(new LirOp('mov', $fy, [$fb]));
+        $this->br($farm);
+        // a is a float
+        $this->start($aF);
+        $bFI = $this->f->newBlock();
+        $bFF = $this->f->newBlock();
+        $this->numClass($b, $kb, $bFI, $bFF, $slow, $fb);
+        $this->start($bFI);
+        $ib2 = $kb === CellRuntime::K_INT ? $b : $this->sext48($b);
+        $this->emit(new LirOp('mov', $fx, [$fa]));
+        $this->emit(new LirOp('i2f', $fy, [$ib2]));
+        $this->br($farm);
+        $this->start($bFF);
+        $this->emit(new LirOp('mov', $fx, [$fa]));
+        $this->emit(new LirOp('mov', $fy, [$fb]));
+        $this->start($farm);
+        $r = $this->f->newFvreg();
+        $this->emit(new LirOp($op === CellRuntime::OP_ADD ? 'fadd' : ($op === CellRuntime::OP_SUB ? 'fsub' : 'fmul'), $r, [$fx, $fy]));
+        $bits = $this->cellMark($this->f->newVreg());
+        $this->emit(new LirOp('fbits', $bits, [$r]));
+        $top = $this->f->newVreg();
+        $this->emit(new LirOp('lsri', $top, [$bits], 48));
+        $plain = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$top], 0, true, '', 'eq', $slow->id, $plain->id));
+        $this->start($plain);
+        $this->emit(new LirOp('mov', $d, [$bits]));
         $saved = $this->enterCold($slow);
         $mark = \count($this->tmpV);
         $this->holdOperand($ra, $xa);
         $this->holdOperand($rb, $xb);
-        $r = $this->call($sym, [$a, $b, $this->kInt($mode)], 'c');
+        $c = $this->call($sym, [$a, $b, $this->kInt($mode)], 'c');
         $this->truncTmp($mark);
-        $this->emit(new LirOp('mov', $d, [$r]));
+        $this->emit(new LirOp('mov', $d, [$c]));
         $this->br($join);
         $this->cur = $saved;
         $this->start($join);
         return $d;
     }
 
+    /**
+     * Operand `$v` of kind `$k` as a number: control goes to `$intBlk` (an inline INT / raw int; the consumer
+     * reads the payload), to `$fltBlk` with `$fx` = the double (raw float, or a plain finite cell double), or
+     * to `$slow` (any other cell).
+     */
+    private function numClass(int $v, int $k, LirBlock $intBlk, LirBlock $fltBlk, LirBlock $slow, int $fx): void
+    {
+        if ($k === CellRuntime::K_INT) {
+            $this->br($intBlk);
+            return;
+        }
+        if ($k === CellRuntime::K_FLOAT) {
+            $this->emit(new LirOp('bitsf', $fx, [$v]));
+            $this->br($fltBlk);
+            return;
+        }
+        $t = $this->f->newVreg();
+        $this->emit(new LirOp('asri', $t, [$v], MemoryAbi::CELL_TAG_SHIFT));
+        $notInt = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$t], self::intHdr(), true, '', 'eq', $intBlk->id, $notInt->id));
+        $this->start($notInt);
+        $e = $this->f->newVreg();
+        $this->emit(new LirOp('lsri', $e, [$v], 52));
+        $e2 = $this->alu('and', $e, $this->kInt(0x7FF));
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$e2], 0x7FF, true, '', 'eq', $slow->id, $ok->id));
+        $this->start($ok);
+        $this->emit(new LirOp('bitsf', $fx, [$v]));
+        $this->br($fltBlk);
+    }
     /** The signed 48-bit payload of cell `$c` when it is an inline INT, else branch to `$no`. */
     private function intPayloadOr(int $c, LirBlock $no): int
     {
@@ -730,9 +862,9 @@ trait LowerCells
         [$c, $raw] = $this->boxNode($v);
         if (self::kind($v->type) === 'c') {
             if (AliasOwn::coOwns($v) || $this->own->propReadCoOwns($v)) {
-                $this->call(CellRuntime::RETAIN, [$c], '');
+                $this->cellRetain($c);
             } elseif (isset($this->ownLocals[$n->name]) && !$this->cellFresh($v) && !($v instanceof LoadLocal)) {
-                $this->call(CellRuntime::RETAIN, [$c], '');
+                $this->cellRetain($c);
             }
         } elseif (isset($this->ownLocals[$n->name]) && $raw >= 0) {
             $this->cellCoOwn($v, $c, $raw);
@@ -751,7 +883,7 @@ trait LowerCells
         $moved = $n->ownMove && $v instanceof LoadLocal ? $v->name : '';
         $rk = $this->own->returnRetain($v, $this->fd->returnType, false, false, $moved !== '' && isset($this->ownLocals[$moved]));
         if ($rk === Ownership::RET_CELL_TAG) {
-            $this->call(CellRuntime::RETAIN, [$c], '');
+            $this->cellRetain($c);
         } elseif ($rk === Ownership::RET_CELL_PAYLOAD && $raw >= 0) {
             $this->cellCoOwn($v, $c, $raw);
         } elseif ($rk !== Ownership::RET_NONE && $rk !== Ownership::RET_CELL_PAYLOAD) {
@@ -979,7 +1111,7 @@ trait LowerCells
             return [$c, -1];
         }
         if ($t->kind === Type::KIND_FLOAT) {
-            return [$this->call(CellRuntime::BOX_F, [$this->fromWord($t, $w)], 'c'), -1];
+            return [$this->boxFloat($this->fromWord($t, $w)), -1];
         }
         if ($t->kind === Type::KIND_INT) {
             return [$this->boxInt($w), $w];
@@ -1024,7 +1156,7 @@ trait LowerCells
         }
         if (self::kind($arm->type) === 'c') {
             if (!$this->cellFresh($arm)) {
-                $this->call(CellRuntime::RETAIN, [$c], '');
+                $this->cellRetain($c);
             }
         } elseif ($raw >= 0) {
             $this->cellCoOwn($arm, $c, $raw);
@@ -1037,7 +1169,7 @@ trait LowerCells
         [$c, $raw] = $this->boxNode($arm);
         if (self::kind($arm->type) === 'c') {
             if (!$this->cellFresh($arm)) {
-                $this->call(CellRuntime::RETAIN, [$c], '');
+                $this->cellRetain($c);
             }
         } elseif ($raw >= 0) {
             $this->cellCoOwn($arm, $c, $raw);

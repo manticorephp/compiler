@@ -823,7 +823,7 @@ trait LowerArrays
             } elseif ($vk === 'a') {
                 $this->call(ArrayRuntime::RETAIN, [$val], '');
             } elseif ($vk === 'c') {
-                $this->call(CellRuntime::RETAIN, [$val], '');
+                $this->cellRetain($val);
             }
         }
         $this->ownOp($fe->ownDropValue);
