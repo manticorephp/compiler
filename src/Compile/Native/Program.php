@@ -104,6 +104,9 @@ final class Program
             Optimize::run($lf);
             $inl->done($lf);
         }
+        if ($inline) {
+            $lirs = self::live($lirs, $relocs);
+        }
         $isel = new Arm64\Isel();
         foreach ($lirs as $lf) {
             $p->functions[$lf->symbol] = $isel->select($lf, RangeScan::run($lf));
@@ -123,6 +126,58 @@ final class Program
             }
         }
         return $p;
+    }
+
+    /**
+     * The functions still referenced once inlining is done (inliner.md §2.6): reachable from `main`'s callees
+     * and every data relocation (descriptors, drop fns, shape tables) through `call` / `calli` / `adr` symbols.
+     * Layout order is kept.
+     * @param LirFunc[] $lirs
+     * @param array<string, array<int, string>> $relocs
+     * @return LirFunc[]
+     */
+    private static function live(array $lirs, array $relocs): array
+    {
+        /** @var array<string, LirFunc> $by */
+        $by = [];
+        foreach ($lirs as $lf) {
+            $by[$lf->symbol] = $lf;
+        }
+        /** @var string[] $work */
+        $work = [Lower::symbol('__main'), Runtime::FLUSH, Runtime::UNCAUGHT];
+        foreach ($relocs as $at) {
+            foreach ($at as $s) {
+                $work[] = $s;
+            }
+        }
+        /** @var array<string, bool> $live */
+        $live = [];
+        while (\count($work) > 0) {
+            $s = \array_pop($work);
+            if (isset($live[$s]) || !isset($by[$s])) {
+                continue;
+            }
+            $live[$s] = true;
+            foreach ($by[$s]->blocks as $b) {
+                foreach ($b->ops as $op) {
+                    if ($op->op === 'adr') {
+                        $work[] = $op->sym;
+                    } else {
+                        foreach (Inline::callees($op) as $c) {
+                            $work[] = $c;
+                        }
+                    }
+                }
+            }
+        }
+        /** @var LirFunc[] $out */
+        $out = [];
+        foreach ($lirs as $lf) {
+            if (isset($live[$lf->symbol])) {
+                $out[] = $lf;
+            }
+        }
+        return $out;
     }
 
     /**
