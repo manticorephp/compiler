@@ -248,14 +248,13 @@ final class Inline
     }
 
     /**
-     * Mark `$f` final once optimized: its size, ret states and hot blocks are what a copy will carry.
+     * Mark `$f` final once optimized: a copy carries this body. Its ret states and hot blocks are computed
+     * on its first inlining.
      */
     public function done(LirFunc $f): void
     {
         $this->final[$f->symbol] = true;
         $this->size[$f->symbol] = self::size($f);
-        $this->rets[$f->symbol] = EhVerify::retStates($f, $this->leaves);
-        $this->hot[$f->symbol] = self::hotBlocks($f);
     }
 
     /**
@@ -264,6 +263,17 @@ final class Inline
      */
     public function into(LirFunc $f): bool
     {
+        $any = false;
+        foreach ($f->blocks as $b) {
+            foreach ($b->ops as $k => $op) {
+                if ($op->op === 'call' && isset($this->final[$op->sym])) {
+                    $any = true;
+                }
+            }
+        }
+        if (!$any) {
+            return false;
+        }
         $orig = self::size($f);
         $cap = \min(self::$callerMax, \max(2 * $orig, $orig + 300));
         $cur = $orig;
@@ -284,7 +294,7 @@ final class Inline
                 $dp = $depth[$b->id];
                 $ok = $sz - (2 + \count($op->srcs)) <= self::$always
                     || ($dp >= 1 && $sz <= \min(self::$loopPer * $dp, self::$loopMax))
-                    || (($this->refs[$op->sym] ?? 0) === 1 && $sz <= self::$single);
+                    || ($dp >= 1 && ($this->refs[$op->sym] ?? 0) === 1 && $sz <= self::$single);
                 if (self::$trace) {
                     \fwrite(\STDERR, 'inline: ' . $f->symbol . ' <- ' . $op->sym . ' depth ' . (string)$dp . ' size ' . (string)$sz
                         . ' refs ' . (string)($this->refs[$op->sym] ?? 0) . ($ok ? ' candidate' : ' no') . "\n");
@@ -395,8 +405,8 @@ final class Inline
         $pre[] = new LirOp('br', -1, [], 0, false, '', '', $entry);
         $b->ops = $pre;
         $f->inlined[$entry] = $g->symbol;
-        $rets = $this->rets[$g->symbol];
-        $ghot = $this->hot[$g->symbol];
+        $rets = $this->rets[$g->symbol] ??= EhVerify::retStates($g, $this->leaves);
+        $ghot = $this->hot[$g->symbol] ??= self::hotBlocks($g);
         $d = $call->dst;
         /** @var LirBlock[] $hotBlocks */
         $hotBlocks = [];

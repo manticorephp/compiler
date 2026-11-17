@@ -97,19 +97,39 @@ final class Program
         }
         $inl = new Inline($lirs, $leaves, $relocs);
         $inline = !isset(Optimize::$off['inline']);
+        $time = \getenv('NBE_TIME') === '1';
+        /** @var array<string, int> $us phase → microseconds (NBE_TIME=1) */
+        $us = ['inline' => 0, 'opt' => 0, 'regalloc' => 0, 'isel' => 0];
         foreach ($inl->order() as $lf) {
+            $t0 = \hrtime(true);
             if ($inline && $inl->into($lf)) {
                 EhVerify::check([$lf], $leaves);
             }
+            $t1 = \hrtime(true);
             Optimize::run($lf);
+            $t2 = \hrtime(true);
             $inl->done($lf);
+            $us['inline'] += \intdiv($t1 - $t0 + \hrtime(true) - $t2, 1000);
+            $us['opt'] += \intdiv($t2 - $t1, 1000);
         }
         if ($inline) {
             $lirs = self::live($lirs, $relocs);
         }
         $isel = new Arm64\Isel();
         foreach ($lirs as $lf) {
-            $p->functions[$lf->symbol] = $isel->select($lf, RangeScan::run($lf));
+            $t0 = \hrtime(true);
+            $ra = RangeScan::run($lf);
+            $t1 = \hrtime(true);
+            $p->functions[$lf->symbol] = $isel->select($lf, $ra);
+            $us['regalloc'] += \intdiv($t1 - $t0, 1000);
+            $us['isel'] += \intdiv(\hrtime(true) - $t1, 1000);
+        }
+        if ($time) {
+            $line = 'native time (us):';
+            foreach ($us as $k => $v) {
+                $line .= ' ' . $k . '=' . (string)$v;
+            }
+            \fwrite(\STDERR, $line . "\n");
         }
         $p->functions['main'] = Arm64\Isel::mainStub($exc);
         $p->data = $data;
