@@ -67,6 +67,9 @@ trait LowerArrays
         if ($k === Type::KIND_STRING) {
             return MemoryAbi::ARRAY_ELEM_HINT_STR;
         }
+        if ($k === Type::KIND_CELL) {
+            return MemoryAbi::ARRAY_ELEM_HINT_CELL;
+        }
         return $k === Type::KIND_ARRAY ? MemoryAbi::ARRAY_ELEM_HINT_ARR : -1;
     }
 
@@ -123,6 +126,17 @@ trait LowerArrays
         }
     }
 
+    /** `$v` as the element word a container slot of class `$slot` co-owns ('' = the value's class; a cell slot boxes). */
+    private function slotWord(Node $v, string $slot): int
+    {
+        if ($slot === 'c') {
+            return $this->cellElemWord($v);
+        }
+        $w = $this->elemWord($v, $slot);
+        $this->coOwn($v, $w);
+        return $w;
+    }
+
     /** `$v` as the element word of a slot whose element class is `$slot` ('' = take the value's). */
     private function elemWord(Node $v, string $slot): int
     {
@@ -141,6 +155,9 @@ trait LowerArrays
     /** An element word read back as a value of type `$t`. */
     private function fromWord(Type $t, int $w): int
     {
+        if (self::kind($t) === 'c') {
+            return $this->cellElemRead($w);
+        }
         if (self::kind($t) !== 'f') {
             return $w;
         }
@@ -210,21 +227,18 @@ trait LowerArrays
             $h = $this->storeHint($n->type, $el->value->type);
             $hint = ($hint === -2 || $hint === $h) ? $h : -1;
             if ($dense) {
-                $w = $this->elemWord($el->value, self::elemKind($n->type));
-                $this->coOwn($el->value, $w);
+                $w = $this->slotWord($el->value, self::elemKind($n->type));
                 $this->emit(new LirOp('st', -1, [$w, $a], MemoryAbi::ARRAY_HEADER_SIZE + $i * 8));
                 continue;
             }
             if ($el->key === null) {
-                $w = $this->elemWord($el->value, self::elemKind($n->type));
-                $this->coOwn($el->value, $w);
+                $w = $this->slotWord($el->value, self::elemKind($n->type));
                 $this->emit(new LirOp('call', $a, [$a, $w], 0, false, ArrayRuntime::APPEND));
                 continue;
             }
             $kk = $this->keyKind($el->key);
             $key = $this->expr($el->key);
-            $w = $this->elemWord($el->value, self::elemKind($n->type));
-            $this->coOwn($el->value, $w);
+            $w = $this->slotWord($el->value, self::elemKind($n->type));
             $this->emit(new LirOp('call', $a, [$a, $key, $w], 0, false, $this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C)));
             $this->freshKey($el->key, $kk, $key);
         }
@@ -508,8 +522,7 @@ trait LowerArrays
         $kk = $append ? '' : $this->keyKind($n->index);
         $key = $append ? -1 : $this->expr($n->index);
         $slot = self::elemKind($base->type);
-        $w = $this->elemWord($n->value, $slot);
-        $this->coOwn($n->value, $w);
+        $w = $this->slotWord($n->value, $slot);
         $dropF = $append ? '' : $this->own->elemSlotDropFlavor($base->type);
         $drop = $dropF !== '';
         $old = -1;
@@ -600,6 +613,8 @@ trait LowerArrays
             $this->call(Runtime::RELEASE, [$old], '');
         } elseif (\str_starts_with($flavor, 'vec') || \str_starts_with($flavor, 'assoc')) {
             $this->call(ArrayRuntime::RELEASE, [$old], '');
+        } elseif ($flavor === 'cell') {
+            $this->cellDrop($old);
         } else {
             $this->rejectNode($at);
         }
@@ -748,6 +763,8 @@ trait LowerArrays
                 $this->call(Runtime::RETAIN, [$val], '');
             } elseif ($vk === 'a') {
                 $this->call(ArrayRuntime::RETAIN, [$val], '');
+            } elseif ($vk === 'c') {
+                $this->call(CellRuntime::RETAIN, [$val], '');
             }
         }
         $this->ownOp($fe->ownDropValue);
@@ -786,13 +803,19 @@ trait LowerArrays
         $t = $fe->array->type;
         $cell = $t->isAssoc() || ($t->key !== null && $t->key->kind === Type::KIND_CELL);
         $want = $cell ? 'c' : 'i';
-        if (($this->localKind[$name] ?? '') !== $want) {
+        $lk = $this->localKind[$name] ?? '';
+        if ($lk !== $want && $lk !== 'c') {
             $this->reject('foreach key $' . $name, $t->toString());
         }
         $this->ownOp($fe->ownDropKey);
         $l = $this->local($name);
         if ($cell) {
-            $this->assign($l, $this->call(ArrayRuntime::KEY_CELL_AT, [$arr, $i], 'i'));
+            $this->assign($l, $this->call(ArrayRuntime::KEY_CELL_AT, [$arr, $i], 'c'));
+            return;
+        }
+        if ($lk === 'c') {
+            // an int key into a cell local (a vec's index; the local also holds string keys elsewhere)
+            $this->assign($l, $this->call(ArrayRuntime::KEY_CELL_AT, [$arr, $i], 'c'));
             return;
         }
         $this->emit(new LirOp('mov', $l, [$i]));
