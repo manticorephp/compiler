@@ -2047,6 +2047,13 @@ final class CellRuntime
         $b->mov($n, $ly);
         $b->at($go);
         $m = $b->call('memcmp', [$x, $y, $n]);
+        if (Target::$linux) {
+            // memcmp returns an int in w0; glibc leaves x0's upper half zero where Darwin sign-extends
+            $s = $b->f->newVreg();
+            $b->emit(new LirOp('lsli', $s, [$m], 32));
+            $m = $b->f->newVreg();
+            $b->emit(new LirOp('asri', $m, [$s], 32));
+        }
         $r = $b->f->newVreg();
         $byLen = $b->block();
         $byM = $b->block();

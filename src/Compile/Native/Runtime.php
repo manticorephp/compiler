@@ -258,11 +258,13 @@ final class Runtime
         } elseif ($name === self::REPEAT) {
             $this->repeat($b);
         } elseif ($name === self::PEAK) {
-            // ru_maxrss: bytes on Darwin, after ru_utime + ru_stime (two 16-byte timevals).
-            // ponytail: Darwin layout; Linux reports KiB at the same offset.
+            // ru_maxrss after ru_utime + ru_stime (two 16-byte timevals): bytes on Darwin, KiB on Linux.
             $buf = $b->call('malloc', [$b->k(144)]);
             $b->call('getrusage', [$b->k(0), $buf], false);
             $r = $b->ld($buf, 32);
+            if (Target::maxrssScale() !== 1) {
+                $r = $b->op('mul', $r, $b->k(Target::maxrssScale()));
+            }
             $b->call('free', [$buf], false);
             $b->ret($r);
         } elseif ($name === self::UNCAUGHT) {
