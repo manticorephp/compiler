@@ -1733,7 +1733,7 @@ final class CellRuntime
         $lx = $b->ld($x, MemoryAbi::STRING_LEN_OFFSET);
         $b->cbr('ne', $lx, $b->ld($y, MemoryAbi::STRING_LEN_OFFSET), false, $done, $lenEq);
         $b->at($lenEq);
-        $b->emit(new LirOp('cset', $r, [$b->call('memcmp', [$x, $y, $lx])], 0, true, '', 'eq'));
+        $b->emit(new LirOp('cset', $r, [$b->callInt32('memcmp', [$x, $y, $lx])], 0, true, '', 'eq'));
         $b->at($done);
         return $r;
     }
@@ -2046,7 +2046,7 @@ final class CellRuntime
         $b->at($shorter);
         $b->mov($n, $ly);
         $b->at($go);
-        $m = $b->call('memcmp', [$x, $y, $n]);
+        $m = $b->callInt32('memcmp', [$x, $y, $n]);
         $r = $b->f->newVreg();
         $byLen = $b->block();
         $byM = $b->block();

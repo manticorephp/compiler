@@ -325,7 +325,14 @@ final class CompileCommand extends Command
             }
         }
         $asm = \Manticore\CompileArgs::$emitAsm;
-        $objPath = $output . ($asm ? '.native.s' : '.native.o');
+        $os = \Manticore\CompileArgs::$targetOs === '' ? \strtolower(\Manticore\target_os_family()) : \Manticore\CompileArgs::$targetOs;
+        if ($os !== 'linux' && $os !== 'darwin') {
+            \Manticore\dprint('compile: --os must be linux or darwin');
+            return 64;
+        }
+        \Compile\Native\Target::linux($os === 'linux');
+        $cross = $os !== \strtolower(\Manticore\target_os_family());
+        $objPath = $cross ? $output : $output . ($asm ? '.native.s' : '.native.o');
         try {
             $t = \Compile\Stats::begin('native backend');
             $prog = \Compile\Native\Program::build($module);
@@ -336,6 +343,8 @@ final class CompileCommand extends Command
                     \Manticore\dprint('compile: cannot write ' . $objPath . ' (rc=73)');
                     return 73;
                 }
+            } elseif (\Compile\Native\Target::$linux) {
+                \Compile\Native\Elf\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs);
             } else {
                 \Compile\Native\MachO\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs);
             }
@@ -343,6 +352,9 @@ final class CompileCommand extends Command
         } catch (\RuntimeException $e) {
             \Manticore\dprint('compile: native backend: ' . $e->getMessage());
             return 65;
+        }
+        if ($cross) {
+            return 0;
         }
         $t = \Compile\Stats::begin('link');
         $rc = \Manticore\system('cc ' . $objPath . ' -o ' . $output);

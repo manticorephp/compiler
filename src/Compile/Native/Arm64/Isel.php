@@ -7,6 +7,7 @@ use Compile\Native\LirFunc;
 use Compile\Native\LirOp;
 use Compile\Native\Lower;
 use Compile\Native\Runtime;
+use Compile\Native\Target;
 
 /**
  * LIR + allocation → arm64 {@see Inst} list. Frame, sp-relative after the
@@ -45,7 +46,7 @@ final class Isel
         $this->hasCall = false;
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
-                if ($op->op === 'call' && $op->hasImm) {
+                if ($op->op === 'call' && $op->hasImm && Target::variadicOnStack()) {
                     $this->outArea = \max($this->outArea, (8 * (\count($op->srcs) - $op->imm) + 15) & ~15);
                 }
                 if ($op->isCall() || self::$noLeaf) {
@@ -622,7 +623,7 @@ final class Isel
                 $this->i('mov', [17, $r]);
             }
         }
-        $fixed = $op->hasImm ? $op->imm : \count($srcs);
+        $fixed = $op->hasImm && Target::variadicOnStack() ? $op->imm : \count($srcs);
         foreach ($srcs as $k => $v) {
             if ($k >= $fixed) {
                 $f = $this->isF($v);

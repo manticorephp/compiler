@@ -107,6 +107,16 @@ final class LirBuilder
         return $d;
     }
 
+    /** Call a C function returning `int`: AAPCS64 leaves x0's upper half unspecified, so sign-extend w0. */
+    public function callInt32(string $sym, array $args): int
+    {
+        $s = $this->f->newVreg();
+        $this->emit(new LirOp('lsli', $s, [$this->call($sym, $args)], 32));
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('asri', $d, [$s], 32));
+        return $d;
+    }
+
     public function block(): LirBlock
     {
         return $this->f->newBlock();

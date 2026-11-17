@@ -1,25 +1,55 @@
 #!/usr/bin/env bash
 # Native backend cases: compile each with bin/manticore --backend=native, diff vs expected/ (php's output).
-#   [MC=compiler] bash tests/native/run.sh [--asm] [-k substr]
+#   [MC=compiler] bash tests/native/run.sh [--asm] [--linux] [-k substr]
 #   default: our encoder + Mach-O writer;  --asm: text assembly assembled by cc (cross-checks the encoder)
+#   --linux: cross-compile every case to a Linux arm64 object (ELF writer, or GNU as text with --asm) on this host,
+#            then link and run the whole batch in the lima VM `docker` ($LIMA_VM; needs `cc` there) in one
+#            `limactl shell` call; the repo (and so the work dir under it) must be mounted at the same path.
 # stdout is compared alone against expected/<name>.out. Optional sidecars: expected/<name>.rc (exit code, default 0)
 # and expected/<name>.err (the binary's stderr, verbatim — the uncaught-exception line is the LLVM binary's, not php's).
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mc=${MC:-$root/bin/manticore}
-asm=; filter=
+asm=; linux=; filter=
 while [ $# -gt 0 ]; do
-  case $1 in --asm) asm=--emit-asm ;; -k) filter=$2; shift ;; esac; shift
+  case $1 in --asm) asm=--emit-asm ;; --linux) linux=1 ;; -k) filter=$2; shift ;; esac; shift
 done
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+if [ -n "$linux" ]; then tmp=$(mktemp -d "$root/.nbe-linux.XXXXXX"); else tmp=$(mktemp -d); fi
+trap 'rm -rf "$tmp"' EXIT
 pass=0; fail=0
+names=()
 for src in "$root"/tests/native/cases/*.php; do
   name=$(basename "$src" .php)
   [ -n "$filter" ] && [[ $name != *$filter* ]] && continue
+  if [ -n "$linux" ]; then
+    ext=o; [ -n "$asm" ] && ext=s
+    if ! "$mc" compile --backend=native --os linux $asm --quiet "$src" -o "$tmp/$name.$ext" 2> "$tmp/$name.cerr"; then
+      echo "FAIL $name (compile): $(tail -3 "$tmp/$name.cerr")"; fail=$((fail+1)); continue
+    fi
+    names+=("$name"); continue
+  fi
   if ! "$mc" compile --backend=native $asm --quiet "$src" -o "$tmp/$name" 2> "$tmp/$name.cerr"; then
     echo "FAIL $name (compile): $(tail -3 "$tmp/$name.cerr")"; fail=$((fail+1)); continue
   fi
-  "$tmp/$name" > "$tmp/$name.out" 2> "$tmp/$name.err"; rc=$?
+  "$tmp/$name" > "$tmp/$name.out" 2> "$tmp/$name.err"; echo $? > "$tmp/$name.rc"
+  names+=("$name")
+done
+if [ -n "$linux" ] && [ ${#names[@]} -gt 0 ]; then
+  # the mount is read-only: build and run in a VM-local dir, stream the results back as a tar
+  cat > "$tmp/vm.sh" <<VM
+w=\$(mktemp -d); trap 'rm -rf "\$w"' EXIT
+cp "$tmp"/*.o "$tmp"/*.s "\$w" 2>/dev/null; cd "\$w"
+for n in ${names[*]}; do
+  f=\$n.o; [ -f \$n.s ] && f=\$n.s
+  if ! cc \$f -o \$n.bin 2> \$n.lerr; then echo 255 > \$n.rc; : > \$n.out; : > \$n.err; continue; fi
+  timeout 20 ./\$n.bin > \$n.out 2> \$n.err; echo \$? > \$n.rc
+done
+tar cf - *.out *.err *.rc *.lerr 2>/dev/null
+VM
+  limactl shell "${LIMA_VM:-docker}" -- bash "$tmp/vm.sh" | tar xf - -C "$tmp" || { echo "FAIL: lima VM run"; exit 1; }
+fi
+for name in ${names[@]+"${names[@]}"}; do
+  rc=$(cat "$tmp/$name.rc")
   want_rc=0; [ -f "$root/tests/native/expected/$name.rc" ] && want_rc=$(tr -d '[:space:]' < "$root/tests/native/expected/$name.rc")
   ok=1
   diff -q "$tmp/$name.out" "$root/tests/native/expected/$name.out" > /dev/null || ok=0
@@ -32,6 +62,7 @@ for src in "$root"/tests/native/cases/*.php; do
   else
     echo "FAIL $name (rc $rc, want $want_rc)"; diff "$tmp/$name.out" "$root/tests/native/expected/$name.out" | head -10
     [ -f "$root/tests/native/expected/$name.err" ] && diff "$tmp/$name.err" "$root/tests/native/expected/$name.err" | head -5
+    [ -f "$tmp/$name.lerr" ] && head -5 "$tmp/$name.lerr"
     fail=$((fail+1))
   fi
 done
