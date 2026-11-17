@@ -30,7 +30,7 @@ final class CellRuntime
     public const EQ = '__nrt_cell_eq';
     public const SAME = '__nrt_cell_same';
     public const CMP = '__nrt_cell_cmp';
-    /** `(c, site) → value`: php's coercive typed-boundary conversion; `site` is the message prefix. */
+    /** `(c, site, suffix) → value`: php's coercive typed-boundary conversion; the TypeError reads `<site>, <type><suffix>`. */
     public const ARG_INT = '__nrt_cell_arg_int';
     public const ARG_FLOAT = '__nrt_cell_arg_float';
     public const ARG_BOOL = '__nrt_cell_arg_bool';
@@ -254,6 +254,51 @@ final class CellRuntime
         }
         $b->setexc($e);
         $b->ret($b->k(0));
+    }
+
+    /**
+     * Cell `c` as an array key (php's key casts): `isStr` 1 with the string pointer in `val`, else 0 with
+     * the int — INT / BIGINT as is, bool 0 / 1, a float truncated, null the empty string. An array or object
+     * key is a php TypeError the front end reports; here it traps.
+     */
+    public static function keyOf(LirBuilder $b, Runtime $rt, int $c, int $isStr, int $val): void
+    {
+        $done = $b->block();
+        $b->mov($isStr, $b->k(0));
+        $tg = $b->block();
+        $raw = $b->block();
+        self::isTagged($b, $c, $tg, $raw);
+        $b->at($raw);
+        $b->emit(new LirOp('f2i', $val, [self::bitsF($b, self::floatBits($b, $c))]));
+        $b->br($done);
+        $b->at($tg);
+        $t = self::tag($b, $c);
+        $isI = $b->block();
+        $isBig = $b->block();
+        $isB = $b->block();
+        $isN = $b->block();
+        $isS = $b->block();
+        self::dispatch($b, $t, [MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_PTR, MemoryAbi::CELL_TAG_BIGINT,
+            MemoryAbi::CELL_TAG_BOOL, MemoryAbi::CELL_TAG_NULL], [$isI, $isS, $isBig, $isB, $isN]);
+        $b->trap();
+        $b->at($isI);
+        $b->mov($val, self::sext48($b, $c));
+        $b->br($done);
+        $b->at($isS);
+        $b->mov($isStr, $b->k(1));
+        $b->mov($val, self::payload($b, $c));
+        $b->br($done);
+        $b->at($isBig);
+        $b->mov($val, $b->ld(self::payload($b, $c), 0));
+        $b->br($done);
+        $b->at($isB);
+        $b->mov($val, $b->op('and', $c, $b->k(1)));
+        $b->br($done);
+        $b->at($isN);
+        $rt->data['nrt_cl_'] = Runtime::literal('');
+        $b->mov($isStr, $b->k(1));
+        $b->mov($val, $b->adr('nrt_cl_', self::HDR));
+        $b->at($done);
     }
 
     // ── decoding ──────────────────────────────────────────────────────
@@ -699,6 +744,19 @@ final class CellRuntime
         }
         $b->at($err);
         if (!$lean) {
+            // ponytail: `array + array` (the union) is not implemented; it traps rather than answer a TypeError.
+            $chkU = $b->block();
+            $chkU2 = $b->block();
+            $union = $b->block();
+            $notU = $b->block();
+            $b->cbr('eq', $op, self::OP_ADD, true, $chkU, $notU);
+            $b->at($chkU);
+            $b->cbr('eq', self::un($b, 'asri', $a, MemoryAbi::CELL_TAG_SHIFT), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT), false, $chkU2, $notU);
+            $b->at($chkU2);
+            $b->cbr('eq', self::un($b, 'asri', $bb, MemoryAbi::CELL_TAG_SHIFT), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT), false, $union, $notU);
+            $b->at($union);
+            $b->trap();
+            $b->at($notU);
             $this->arithError($b, $a, $ka, $bb, $kb, $op, $kA, $kB);
         } else {
             $b->trap();
@@ -868,8 +926,13 @@ final class CellRuntime
         $b->at($isA);
         $this->raise($b, 'TypeError', $this->lit($b, 'Array to string conversion'), false);
         $b->at($rest);
-        // ponytail: an object cell (`__toString`) arrives with the C4 object atoms.
-        $b->trap();
+        // an object: php's Error (a `__toString` class is refused at compile time, LowerCells::noToString)
+        $this->rt->needsCname = true;
+        $cn = $b->call(self::CNAME, [$b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET)]);
+        $m1 = $b->call(Runtime::CONCAT, [$this->lit($b, 'Object of class '), $cn]);
+        $m2 = $b->call(Runtime::CONCAT, [$m1, $this->lit($b, ' could not be converted to string')]);
+        $b->call(Runtime::RELEASE, [$m1], false);
+        $this->raise($b, 'Error', $m2, true);
     }
 
     // ── refcount ──────────────────────────────────────────────────────
@@ -1159,6 +1222,19 @@ final class CellRuntime
         $b->at($isS);
         $b->ret($this->strEq($b, $va, $vb));
         $b->at($word);
+        // ponytail: two distinct arrays compare element-wise in php; not implemented, so they trap
+        $arr = $b->block();
+        $scalar = $b->block();
+        $b->cbr('eq', $ca, 6, true, $arr, $scalar);
+        $b->at($arr);
+        $ident = $b->block();
+        $deep = $b->block();
+        $b->cbr('eq', $va, $vb, false, $ident, $deep);
+        $b->at($ident);
+        $b->ret($b->k(1));
+        $b->at($deep);
+        $b->trap();
+        $b->at($scalar);
         $r2 = $b->f->newVreg();
         $b->emit(new LirOp('cset', $r2, [$va, $vb], 0, false, '', 'eq'));
         $b->ret($r2);
@@ -1204,7 +1280,7 @@ final class CellRuntime
         $b->cbr('eq', $cb, 4, true, $nsA, $boolA);
         $b->at($nsA);
         // null vs string: "" vs the string
-        $this->retOrder($b, $eq, $b->k(0), $b->op('sub', $b->k(0), $this->cset($b, 'ne', $b->ld($vb, MemoryAbi::STRING_LEN_OFFSET), 0)));
+        $this->retOrder($b, $eq, $b->k(0), $this->cset($b, 'ne', $b->ld($vb, MemoryAbi::STRING_LEN_OFFSET), 0));
         $b->at($nullB);
         $nsB = $b->block();
         $b->cbr('eq', $ca, 4, true, $nsB, $boolA);
@@ -1485,6 +1561,17 @@ final class CellRuntime
             $this->numNum($b, $r, $sv, $c, $v, $eq);
         }
         $b->at($asStr);
+        // a NaN is uncomparable even with a non-numeric string
+        $nanChk = $b->block();
+        $notNan = $b->block();
+        $uncmp = $b->block();
+        $b->cbr('eq', $c, 2, true, $nanChk, $notNan);
+        $b->at($nanChk);
+        $nd = self::bitsF($b, $v);
+        $b->cbr('vs', $nd, $nd, false, $uncmp, $notNan);
+        $b->at($uncmp);
+        $b->ret($b->k($eq ? 0 : 2));
+        $b->at($notNan);
         $ns = $b->f->newVreg();
         $isI = $b->block();
         $isF = $b->block();
@@ -1512,12 +1599,13 @@ final class CellRuntime
      * Cell → typed parameter / return (php's coercive mode): int accepts int, BIGINT, bool, an integral
      * float, a numeric string with an integral value; float accepts every number and numeric string; bool
      * accepts scalars by truthiness; string accepts scalars by their string form (+1). Anything else
-     * raises TypeError `<site>, <type> given` (`site` = php's message prefix as a string).
+     * raises TypeError `<site>, <type><suffix>` (`site` = php's message prefix, `suffix` ` given, called in …` / ` returned`).
      */
     private function boundary(LirBuilder $b, string $name): void
     {
         $c = $b->param();
         $site = $b->param();
+        $suffix = $b->param();
         $tg = $b->block();
         $raw = $b->block();
         $bad = $b->block();
@@ -1531,7 +1619,17 @@ final class CellRuntime
             $b->at($notNull);
             $b->cbr('ge', $t, MemoryAbi::CELL_TAG_ARRAY, true, $bad, $raw);
             $b->at($raw);
-            $b->ret($b->call($name === self::ARG_STR ? self::STR : self::TRUTHY, [$c]));
+            $r = $b->call($name === self::ARG_STR ? self::STR : self::TRUTHY, [$c]);
+            if ($name === self::ARG_STR) {
+                // STR raises only for arrays / objects, refused above; EhVerify still sees the call
+                $prop = $b->block();
+                $cont = $b->block();
+                $b->chkexc($prop, $cont);
+                $b->at($prop);
+                $b->ret($b->k(0));
+                $b->at($cont);
+            }
+            $b->ret($r);
         } else {
             $this->numBoundary($b, $c, $t, $raw, $bad, $name === self::ARG_FLOAT);
         }
@@ -1540,7 +1638,7 @@ final class CellRuntime
         $m1 = $b->call(Runtime::CONCAT, [$site, $this->lit($b, ', ')]);
         $m2 = $b->call(Runtime::CONCAT, [$m1, $tn]);
         $b->call(Runtime::RELEASE, [$m1], false);
-        $m3 = $b->call(Runtime::CONCAT, [$m2, $this->lit($b, ' given')]);
+        $m3 = $b->call(Runtime::CONCAT, [$m2, $suffix]);
         $b->call(Runtime::RELEASE, [$m2], false);
         $this->raise($b, 'TypeError', $m3, true);
     }

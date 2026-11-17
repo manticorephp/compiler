@@ -121,6 +121,13 @@ trait LowerCells
         if ($tk === Type::KIND_STRING) {
             return [$this->boxPayload($v, MemoryAbi::CELL_TAG_PTR), $v];
         }
+        if ($tk === Type::KIND_ARRAY) {
+            // native `[]` is NULL: an ARRAY cell with payload 0 is the empty array (cells.md lead decision 2)
+            return [$this->boxPayload($v, MemoryAbi::CELL_TAG_ARRAY), $v];
+        }
+        if ($tk === Type::KIND_OBJ || $tk === Type::KIND_UNION) {
+            return [$this->boxPayload($v, MemoryAbi::CELL_TAG_OBJ), $v];
+        }
         $this->rejectNode($n);
     }
 
@@ -214,7 +221,51 @@ trait LowerCells
             }
         } elseif ($k === Type::KIND_STRING && !$this->own->tempStrOwned($v) && !($v instanceof StringConst)) {
             $this->call(Runtime::RETAIN, [$raw], '');
+        } elseif ($k === Type::KIND_ARRAY && !self::freshArr($v)) {
+            $this->call(ArrayRuntime::RETAIN, [$raw], '');
+        } elseif (($k === Type::KIND_OBJ || $k === Type::KIND_UNION) && !$this->freshObj($v)) {
+            $this->call(ObjectRuntime::RETAIN, [$raw], '');
         }
+    }
+
+    /** The value class a typed operand boxed for a read-only use releases afterwards ('' none): a fresh string / array / object. */
+    private function rawRel(Node $v): string
+    {
+        $v = self::under($v);
+        $k = $v->type->kind;
+        if ($k === Type::KIND_STRING && $this->freshStr($v)) {
+            return 's';
+        }
+        if ($k === Type::KIND_ARRAY && self::freshArr($v)) {
+            return 'a';
+        }
+        if (($k === Type::KIND_OBJ || $k === Type::KIND_UNION) && $this->freshObj($v)) {
+            return 'o';
+        }
+        return '';
+    }
+
+    /** A cell slot (array element) takes `$v`: boxed, the slot co-owning what it holds. */
+    private function cellElemWord(Node $v): int
+    {
+        [$c, $raw] = $this->boxNode($v);
+        if (self::kind($v->type) === 'c') {
+            if (!$this->cellFresh($v)) {
+                $this->call(CellRuntime::RETAIN, [$c], '');
+            }
+        } elseif ($raw >= 0) {
+            $this->cellCoOwn($v, $c, $raw);
+        }
+        return $c;
+    }
+
+    /**
+     * THE cell-element / cell-slot read (references.md R3 / R4): the word is a BORROW of the slot.
+     * ponytail: no REF cells yet (references step 7 adds the deref arm here); a store of one is refused.
+     */
+    private function cellElemRead(int $w): int
+    {
+        return $this->cellMark($w);
     }
 
     /** A cell producer that hands over its own +1 (call, arithmetic, owned conditional). */
@@ -287,10 +338,25 @@ trait LowerCells
         return $r;
     }
 
-    /** `is_int` / `is_float` / `is_string` / `is_bool` / `is_null` / `is_array` of a cell: inline tag tests; -1 when `$n` is none. */
+    /** `is_int` / `is_float` / `is_string` / `is_bool` / `is_null` / `is_array` of a cell: inline tag tests; `get_class`; -1 when `$n` is none. */
     private function typeTest(\Compile\Mir\Call $n): int
     {
         $fn = $n->function;
+        if ($fn === 'get_class' && \count($n->args) === 1 && self::kind($n->args[0]->type) === 'o') {
+            $o = $this->expr($n->args[0]);
+            $desc = $this->f->newVreg();
+            $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
+            $cid = $this->f->newVreg();
+            $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
+            if ($this->rt !== null) {
+                $this->rt->needsCname = true;
+            }
+            $s = $this->call(CellRuntime::CNAME, [$cid], 's');
+            if ($this->freshObj($n->args[0])) {
+                $this->objRelease($o);
+            }
+            return $s;
+        }
         $tags = ['is_int' => MemoryAbi::CELL_TAG_INT, 'is_string' => MemoryAbi::CELL_TAG_PTR, 'is_bool' => MemoryAbi::CELL_TAG_BOOL,
             'is_array' => MemoryAbi::CELL_TAG_ARRAY, 'is_null' => MemoryAbi::CELL_TAG_NULL, 'is_float' => MemoryAbi::CELL_TAG_FLOAT];
         if (!isset($tags[$fn]) || \count($n->args) !== 1) {
@@ -329,7 +395,8 @@ trait LowerCells
 
     /**
      * Operand `$n` of a helper: [vreg, kind (CellRuntime::K_*), release after use (an index into
-     * {@see REL}: none, cell drop, string release)]. A typed operand is passed raw, never boxed.
+     * {@see REL}), the vreg that release acts on]. A typed scalar / string operand is passed raw, never
+     * boxed; an array / object operand is boxed by pointer (borrowed).
      * @return int[]
      */
     private function operand(Node $n): array
@@ -338,31 +405,38 @@ trait LowerCells
             return $this->operand($n->value);
         }
         if (self::isNull($n)) {
-            return [$this->cellConst(MemoryAbi::CELL_NULL), CellRuntime::K_CELL, 0];
+            return [$this->cellConst(MemoryAbi::CELL_NULL), CellRuntime::K_CELL, 0, -1];
         }
         $tk = $n->type->kind;
         if ($tk === Type::KIND_INT) {
-            return [$this->expr($n), CellRuntime::K_INT, 0];
+            return [$this->expr($n), CellRuntime::K_INT, 0, -1];
         }
         if ($tk === Type::KIND_BOOL) {
-            return [$this->expr($n), CellRuntime::K_BOOL, 0];
+            return [$this->expr($n), CellRuntime::K_BOOL, 0, -1];
         }
         if ($tk === Type::KIND_FLOAT) {
             $d = $this->f->newVreg();
             $this->emit(new LirOp('fbits', $d, [$this->asF($n)]));
-            return [$d, CellRuntime::K_FLOAT, 0];
+            return [$d, CellRuntime::K_FLOAT, 0, -1];
         }
         if ($tk === Type::KIND_STRING) {
-            return [$this->expr($n), CellRuntime::K_STR, $this->freshStr($n) ? 2 : 0];
+            $v = $this->expr($n);
+            return [$v, CellRuntime::K_STR, $this->freshStr($n) ? 2 : 0, $v];
         }
         if ($tk === Type::KIND_CELL) {
-            return [$this->cellMark($this->expr($n)), CellRuntime::K_CELL, $this->own->tempCellOwned($n, false) ? 1 : 0];
+            $v = $this->cellMark($this->expr($n));
+            return [$v, CellRuntime::K_CELL, $this->own->tempCellOwned($n, false) ? 1 : 0, $v];
+        }
+        if ($tk === Type::KIND_ARRAY || $tk === Type::KIND_OBJ || $tk === Type::KIND_UNION) {
+            [$c, $raw] = $this->boxNode($n);
+            $rel = $this->rawRel($n);
+            return [$c, CellRuntime::K_CELL, $rel === 'a' ? 3 : ($rel === 'o' ? 4 : 0), $raw];
         }
         $this->rejectNode($n);
     }
 
     /** Release kinds of {@see operand}: none, a fresh cell temp, a fresh string temp. */
-    private const REL = ['', 'c', 's'];
+    private const REL = ['', 'c', 's', 'a', 'o'];
 
     private function releaseOperand(int $rel, int $v): void
     {
@@ -386,9 +460,9 @@ trait LowerCells
     private function cellArith(Node $l, Node $r, int $op): int
     {
         $mark = \count($this->tmpV);
-        [$a, $ka, $ra] = $this->operand($l);
-        $this->holdOperand($ra, $a);
-        [$b, $kb, $rb] = $this->operand($r);
+        [$a, $ka, $ra, $xa] = $this->operand($l);
+        $this->holdOperand($ra, $xa);
+        [$b, $kb, $rb, $xb] = $this->operand($r);
         $this->truncTmp($mark);
         $lean = $op <= CellRuntime::OP_MUL && self::intOrFloat(self::under($l)->type) && self::intOrFloat(self::under($r)->type)
             && $ka !== CellRuntime::K_STR && $kb !== CellRuntime::K_STR;
@@ -396,25 +470,25 @@ trait LowerCells
         $mode = $op | ($ka << 4) | ($kb << 8);
         if ($op <= CellRuntime::OP_MUL && ($ka === CellRuntime::K_CELL || $ka === CellRuntime::K_INT)
             && ($kb === CellRuntime::K_CELL || $kb === CellRuntime::K_INT) && !self::isNull($l) && !self::isNull($r)) {
-            $d = $this->fastIntArith($a, $ka, $b, $kb, $op, $sym, $mode, $ra, $rb);
+            $d = $this->fastIntArith($a, $ka, $b, $kb, $op, $sym, $mode, $ra, $rb, $xa, $xb);
         } else {
             if ($ra !== 0 || $rb !== 0) {
                 $mark2 = \count($this->tmpV);
-                $this->holdOperand($ra, $a);
-                $this->holdOperand($rb, $b);
+                $this->holdOperand($ra, $xa);
+                $this->holdOperand($rb, $xb);
                 $d = $this->call($sym, [$a, $b, $this->kInt($mode)], $op <= CellRuntime::OP_MUL ? 'c' : 'i');
                 $this->truncTmp($mark2);
             } else {
                 $d = $this->call($sym, [$a, $b, $this->kInt($mode)], $op <= CellRuntime::OP_MUL ? 'c' : 'i');
             }
         }
-        $this->releaseOperand($ra, $a);
-        $this->releaseOperand($rb, $b);
+        $this->releaseOperand($ra, $xa);
+        $this->releaseOperand($rb, $xb);
         return $d;
     }
 
     /** §2.4: both operands inline ints (a raw int needs no tag test) → op, 48-bit fit test, inline box; else the helper. */
-    private function fastIntArith(int $a, int $ka, int $b, int $kb, int $op, string $sym, int $mode, int $ra, int $rb): int
+    private function fastIntArith(int $a, int $ka, int $b, int $kb, int $op, string $sym, int $mode, int $ra, int $rb, int $xa, int $xb): int
     {
         $d = $this->cellMark($this->f->newVreg());
         $slow = $this->f->newBlock();
@@ -442,8 +516,8 @@ trait LowerCells
         $this->emit(new LirOp('orr', $d, [$this->alu('and', $res, $m), $h]));
         $saved = $this->enterCold($slow);
         $mark = \count($this->tmpV);
-        $this->holdOperand($ra, $a);
-        $this->holdOperand($rb, $b);
+        $this->holdOperand($ra, $xa);
+        $this->holdOperand($rb, $xb);
         $r = $this->call($sym, [$a, $b, $this->kInt($mode)], 'c');
         $this->truncTmp($mark);
         $this->emit(new LirOp('mov', $d, [$r]));
@@ -468,6 +542,7 @@ trait LowerCells
 
     private function cellEcho(Node $e): void
     {
+        $this->noToString();
         $c = $this->cellOf($e);
         $this->call(CellRuntime::ECHO, [$c], '');
         if ($this->cellOwned($e)) {
@@ -478,6 +553,7 @@ trait LowerCells
     /** `(string)` / concat part of a cell: a fresh +1 string; a fresh cell temp is dropped after. */
     private function cellStrOf(Node $n): int
     {
+        $this->noToString();
         $c = $this->cellOf($n);
         $mark = \count($this->tmpV);
         $own = $this->cellOwned($n);
@@ -488,6 +564,36 @@ trait LowerCells
         $this->truncTmp($mark);
         if ($own) {
             $this->cellDrop($c);
+        }
+        return $s;
+    }
+
+    /**
+     * ponytail: an object cell's string form (`__toString` through its runtime class) is not dispatched:
+     * the helpers raise php's Error for any object, so a program with a `__toString` class is refused.
+     */
+    private function noToString(): void
+    {
+        foreach ($this->ct->classes as $c => $cd) {
+            if (!$cd->isPreludeClass && $this->ct->resolve($c, '__toString') !== '') {
+                $this->reject('string form of a cell (class ' . $c . ' has __toString)', '');
+            }
+        }
+    }
+
+    /** A typed array in a string context: php's warning is the superset's TypeError `Array to string conversion` (lead decision 1). */
+    private function arrToStr(Node $n): int
+    {
+        $a = $this->expr($n);
+        $mark = \count($this->tmpV);
+        $fresh = self::freshArr($n);
+        if ($fresh) {
+            $this->pushTmp($a, 'a');
+        }
+        $s = $this->call(CellRuntime::ARR_STR, [$a], 's');
+        $this->truncTmp($mark);
+        if ($fresh) {
+            $this->arrRelease($a);
         }
         return $s;
     }
@@ -647,8 +753,8 @@ trait LowerCells
             [$c, $raw] = $this->boxNode($a);
             if ($this->cellOwned($a)) {
                 $this->holdArg($c, 'c', $c);
-            } elseif ($raw >= 0 && $a->type->kind === Type::KIND_STRING && $this->freshStr($a)) {
-                $this->holdArg($c, 's', $raw);
+            } elseif ($raw >= 0 && $this->rawRel($a) !== '') {
+                $this->holdArg($c, $this->rawRel($a), $raw);
             }
             return $c;
         }
@@ -669,6 +775,15 @@ trait LowerCells
             $this->holdArg($v, 's', $v);
         }
         return $v;
+    }
+
+    /** TypeCheck's `(string)` (keepNull) of a cell bound to a `string` param: the boundary helper does that conversion, with php's message. */
+    private function peelArgCast(Node $a, string $pk): Node
+    {
+        if ($pk === 's' && $a instanceof Cast && $a->keepNull && self::kind($a->operand->type) === 'c') {
+            return $a->operand;
+        }
+        return $a;
     }
 
     private function holdArg(int $v, string $rel, int $raw): void
@@ -729,12 +844,19 @@ trait LowerCells
      */
     private static function cellRaiseClasses(Node $n): array
     {
+        if ($n->kind === Node::KIND_CONCAT || $n->kind === Node::KIND_ECHO) {
+            foreach ($n->children() as $c) {
+                if ($c->type->kind === Type::KIND_ARRAY) {
+                    return ['TypeError'];
+                }
+            }
+        }
         if ($n->type->kind === Type::KIND_CELL) {
-            return ['TypeError', 'DivisionByZeroError'];
+            return ['TypeError', 'DivisionByZeroError', 'Error'];
         }
         foreach ($n->children() as $c) {
             if ($c->type->kind === Type::KIND_CELL) {
-                return ['TypeError', 'DivisionByZeroError'];
+                return ['TypeError', 'DivisionByZeroError', 'Error'];
             }
         }
         return [];
@@ -789,10 +911,10 @@ trait LowerCells
             return $this->branchOn($res, $dst, $t1, $t2);
         }
         $mark = \count($this->tmpV);
-        [$a, $ka, $ra] = $this->operand($n->left);
-        $this->holdOperand($ra, $a);
-        [$b, $kb, $rb] = $this->operand($n->right);
-        $this->holdOperand($rb, $b);
+        [$a, $ka, $ra, $xa] = $this->operand($n->left);
+        $this->holdOperand($ra, $xa);
+        [$b, $kb, $rb, $xb] = $this->operand($n->right);
+        $this->holdOperand($rb, $xb);
         $mode = ($ka << 4) | ($kb << 8);
         $res = $this->f->newVreg();
         $strict = $op === '===' || $op === '!==';
@@ -814,8 +936,8 @@ trait LowerCells
         }
         $this->start($join);
         $this->truncTmp($mark);
-        $this->releaseOperand($ra, $a);
-        $this->releaseOperand($rb, $b);
+        $this->releaseOperand($ra, $xa);
+        $this->releaseOperand($rb, $xb);
         return $this->branchOn($res, $dst, $t1, $t2);
     }
 
@@ -878,14 +1000,14 @@ trait LowerCells
             return $d;
         }
         $mark = \count($this->tmpV);
-        [$a, $ka, $ra] = $this->operand($n->left);
-        $this->holdOperand($ra, $a);
-        [$b, $kb, $rb] = $this->operand($n->right);
-        $this->holdOperand($rb, $b);
+        [$a, $ka, $ra, $xa] = $this->operand($n->left);
+        $this->holdOperand($ra, $xa);
+        [$b, $kb, $rb, $xb] = $this->operand($n->right);
+        $this->holdOperand($rb, $xb);
         $c = $this->call(CellRuntime::CMP, [$a, $b, $this->kInt(($ka << 4) | ($kb << 8))], 'i');
         $this->truncTmp($mark);
-        $this->releaseOperand($ra, $a);
-        $this->releaseOperand($rb, $b);
+        $this->releaseOperand($ra, $xa);
+        $this->releaseOperand($rb, $xb);
         $two = $this->f->newVreg();
         $this->emit(new LirOp('cset', $two, [$c], 2, true, '', 'eq'));
         return $this->alu('sub', $c, $two);

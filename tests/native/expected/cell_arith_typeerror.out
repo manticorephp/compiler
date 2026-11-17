@@ -1,0 +1,52 @@
+TE(Unsupported operand types: string + int) TE(Unsupported operand types: int + string)
+TE(Unsupported operand types: string - int) TE(Unsupported operand types: int - string)
+TE(Unsupported operand types: string * int) TE(Unsupported operand types: int * string)
+TE(Unsupported operand types: string / int) TE(Unsupported operand types: int / string)
+TE(Unsupported operand types: string % int) TE(Unsupported operand types: int % string)
+TE(Unsupported operand types: array + int) TE(Unsupported operand types: int + array)
+TE(Unsupported operand types: array - int) TE(Unsupported operand types: int - array)
+TE(Unsupported operand types: array * int) TE(Unsupported operand types: int * array)
+TE(Unsupported operand types: array / int) TE(Unsupported operand types: int / array)
+TE(Unsupported operand types: array % int) TE(Unsupported operand types: int % array)
+TE(Unsupported operand types: P + int) TE(Unsupported operand types: int + P)
+TE(Unsupported operand types: P - int) TE(Unsupported operand types: int - P)
+TE(Unsupported operand types: P * int) TE(Unsupported operand types: int * P)
+TE(Unsupported operand types: P / int) TE(Unsupported operand types: int / P)
+TE(Unsupported operand types: P % int) TE(Unsupported operand types: int % P)
+2 4
+-2 4
+0 0
+0 DZ(Division by zero)
+0 DZ(Modulo by zero)
+3 5
+-1 3
+2 4
+0.5 4
+1 0
+3.5 5.5
+-0.5 2.5
+3 6
+0.75 2.6666666666667
+1 0
+5 7
+1 1
+6 12
+1.5 1.3333333333333
+1 1
+TE(Unsupported operand types: string + int) TE(Unsupported operand types: int + string)
+TE(Unsupported operand types: string - int) TE(Unsupported operand types: int - string)
+TE(Unsupported operand types: string * int) TE(Unsupported operand types: int * string)
+TE(Unsupported operand types: string / int) TE(Unsupported operand types: int / string)
+TE(Unsupported operand types: string % int) TE(Unsupported operand types: int % string)
+14 16
+10 -8
+24 48
+6 0.33333333333333
+0 4
+2 4
+-2 4
+0 0
+0 DZ(Division by zero)
+0 DZ(Modulo by zero)
+TE(Unsupported operand types: string * int) 0 -7 TE(Unsupported operand types: P * int)
+Unsupported operand types: P + int

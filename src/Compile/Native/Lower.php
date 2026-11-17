@@ -82,7 +82,7 @@ final class Lower
     /** @var string[] codegen builtins the native backend lowers itself */
     public const BUILTINS = ['strlen', 'strtoupper', 'str_repeat', 'abs', 'sqrt', 'floor', 'ceil', 'memory_get_peak_usage',
         'count', 'sizeof', 'in_array', 'array_key_exists', 'implode', 'array_sum', 'intdiv',
-        'is_int', 'is_float', 'is_string', 'is_bool', 'is_null', 'is_array'];
+        'is_int', 'is_float', 'is_string', 'is_bool', 'is_null', 'is_array', 'get_class'];
 
     /** @var array<string, string> data symbol → bytes, shared by every function */
     public array $data = [];
@@ -328,6 +328,14 @@ final class Lower
 
     private function bindKind(string $name, string $k): void
     {
+        $old = $this->localKind[$name] ?? '';
+        if ($k === 'i' && $old === 'c') {
+            return;
+        }
+        if ($k === 'c' && $old === 'i') {
+            $this->localKind[$name] = 'c';
+            return;
+        }
         if ($k === '' || (isset($this->localKind[$name]) && $this->localKind[$name] !== $k)) {
             $this->reject('local $' . $name, $k);
         }
@@ -881,6 +889,10 @@ final class Lower
         }
         if ($k === 'c') {
             $this->cellEcho($e);
+            return;
+        }
+        if ($k === 'a') {
+            $this->arrToStr($e);
             return;
         }
         $this->scalar($e);
@@ -1689,6 +1701,9 @@ final class Lower
         }
         if ($k === 'c') {
             return $this->cellStrOf($n);
+        }
+        if ($k === 'a') {
+            return $this->arrToStr($n);
         }
         if ($k !== 'i') {
             $this->rejectNode($n);
