@@ -1,0 +1,437 @@
+# Native backend: cells (`cell`, `numericCell`, `unknown`)
+
+Status: design (no code), 2026-11-17. Scope: NaN-boxed values in `src/Compile/Native`
+(MIR → LIR → optimizer → RangeScan → Isel → Mach-O). Companions: `backend.md` (LIR, optimizer
+rules, shared ownership), `objects.md`, `exceptions.md`, `references.md` (REF cells; its §8
+interface R1–R5 is answered in §2.6). Binding: no LLVM, no LLVM-built object, no fallback. Every helper
+below is `Native\*Runtime` LIR or PHP compiled by this backend. Every bit pattern comes from
+`MemoryAbi`; no constant is spelled in an emitter.
+
+Native today: `Lower::kind()` maps `cell` to `c` (Lower.php:330), but a `c` value exists only as
+the key var of a foreach over a string-keyed array (Lower.php:279, `key_cell_at`
+ArrayRuntime.php:1141). Params / returns of kind `c` are refused (Lower.php:226, :235); a cell
+store must be `cell ← cell` local (LowerArrays.php:646); echo / concat of a cell go through
+`__nrt_cell_str`, which knows int and string only (ArrayRuntime.php:1484); `cell_retain` /
+`cell_drop` handle the string tag only (ArrayRuntime.php:1505).
+
+## 1. Inventory: where cells appear and what the LLVM path does
+
+### 1.1 Types (mir.md §3, Type.php)
+
+| type | meaning | producers |
+|---|---|---|
+| `cell` (`Type::cell(atoms)`, Type.php:781) | NaN-boxed tagged word; `atoms` narrows | `mixed` / `object` / `iterable` hints (LowerTypes.php:284), two different container kinds joined (Type.php:864ff), cell-element arrays |
+| `numericCell` (Type.php:789, `isNumericCell` :796) | a cell whose arithmetic promotes at run time | `int\|float` union (LowerTypes.php:189), **`?int` / `?float` / `?bool`** (LowerTypes.php:287-290), arithmetic over a numeric cell or a numeric string (InferTypes.php:2749-2796), `-$x` (InferNodes.php:1525), `**` / builtins (InferCalls.php:411, :613, :941, :1209) |
+| `unknown` | raw i64, no tag, no repr | lattice top when no refinement exists (Type.php:864ff), erased prelude channels |
+| `union` | static object union, a bare object pointer | `objects.md` (not a cell; boxed with the object header when it reaches a cell sink) |
+
+Consequence for native: a `numericCell` may hold **int, float, null, bool and numeric-string**
+words (the `?T` producers), not only int|float. Every numeric helper accepts every tag.
+
+### 1.2 Sites (LLVM path, file:line)
+
+| MIR site | LLVM path | native slice (§7) |
+|---|---|---|
+| box int | `__manticore_box_int`: fits signed 48 → `(v & PAYLOAD) \| hdr(INT)`, else `malloc(BIGINT_BOX_SIZE)` rc=1 value@8, payload → value, `hdr(BIGINT)` (EmitLlvmExpr.php:125) | C1 |
+| unbox int | `__manticore_unbox_int`: nibble 5 → load, else `sext48` (EmitLlvmExpr.php:146) | C1 |
+| box bool / null | `(v&1)\|hdr(BOOL)`; `CELL_NULL` (EmitLlvmExpr.php:218, :225) | C1 |
+| box float | raw bits; NaN → canonical `0x7FF8…`; denormal bits in (0xFFFF, 2^48) → `\| FLOAT_DENORM_TAG` (EmitLlvmExpr.php:250); decode `denormDecodeIr` (RuntimeLibrary.php:50) | C1 |
+| box string / array / object | `(p & PAYLOAD) \| hdr(4/7/8)`, `p == 0` → `CELL_NULL` (EmitLlvmExpr.php:232-290) | C2 / C4 |
+| box typed array | REBUILDS a `vec[cell]` / cell-assoc copy (EmitLlvmBuiltins.php:1310-1360), shallow box when allowed | C4 |
+| box `unknown` | runtime probe `__mir_box_unknown` (allocator-magic read via `plausiblePtrIr`, EmitLlvmExpr.php:308; EmitLlvmBuiltins.php:851, :1400) | **never** (§2.5) |
+| tag of a cell | `__manticore_tag` (deref REF, `ugt CELL_TAGGED_MIN` else synthetic FLOAT 6, BIGINT→1) (EmitLlvmExpr.php:200); inline `cellTagIr` (:408) | C1 |
+| `+ - *` numericCell | `emitTaggedArith` (EmitLlvm.php:3578): box both, inline two-int-48 add/sub (`taggedIntStepInline` :3540), else `__manticore_tagged_<op>` (EmitLlvmExpr.php:2051): array+array = union, `__mir_cell_num_is_float` (:2020) picks float arm, int arm `llvm.s*.with.overflow` → float on overflow, re-box | C1 (C2 strings, C4 arrays) |
+| TypeError guard | `__manticore_cell_int_bad` 0 ok / 1 null / 2 array / 3 non-numeric string (EmitLlvmExpr.php:822); `cellArithGuard` / `cellAddGuard` (:2421, :2441) → `Unsupported operand types: L op R` (:2474) | C3 |
+| `-$x` numericCell | `tagged_sub(box 0, x)` (EmitLlvmExpr.php:2796) | C1 |
+| `/` | always float in MIR (`emitDiv` EmitLlvmExpr.php:2768); cell operand → `tagged_to_double` (:2723) | C2 |
+| plain-cell / int arithmetic | `coerceArithOperand` → `unbox_int` / `__mir_str_to_int` (EmitLlvmExpr.php:2697); `int` result: `emitCheckedInt` → **ArithmeticError "Integer overflow"**, float sink recomputes in double (:2519, :2536) | C5 (native wraps today, backend.md:40) |
+| `++/--` on a cell local | inline 48-bit int step, else PHP body `__mir_str_increment/decrement` (EmitLlvmExpr.php:4535) | C7 |
+| `(int)` / `(float)` / `(bool)` / `(string)` | `__manticore_tagged_to_int` (inline int + slow, :767), `tagged_to_double` (:894), `tagged_truthy` (:2155), `coerceCellToStr` → `tagged_to_str` (:4923, :667) + `cellStrResultOwnIr` (:4884) | C2 |
+| string → number | `__mir_str_to_int` strtol, `.`/`e`/`E` → strtod + truncate (EmitLlvmExpr.php:737); `__mir_php_strtod` = libc strtod minus hex/inf/nan (RuntimeLibrary.php:5086) | C2 |
+| truthiness | `__manticore_tagged_truthy`: int≠0, bool bit, null 0, `""`/`"0"`, float≠0.0, array live count, object 1 (EmitLlvmExpr.php:2155); `truthinessOf` (:7269) | C2 |
+| echo / concat | `__manticore_echo_tagged` (EmitLlvmExpr.php:540; `Array` printed silently), object → `__toString` hook (:6683); concat via `coerceCellToStr` | C1 (int/float/bool/null/string), C4 (array/object) |
+| `=== null` | inline tag test `== 3` (EmitLlvmExpr.php:5736) | C2 |
+| `==` / `===` | `__manticore_tagged_loose_eq` / `strict_eq` (EmitLlvmExpr.php:1806, used :6504); raw side boxed first (:6490) | C2 |
+| `< <= > >= <=>` | `__manticore_tagged_compare` (EmitLlvmExpr.php:1586): two inline ints direct; `juggleRows` (:1447) null/string, bool/null, objects, arrays; numeric strings numerically, else strcmp; NaN uncomparable = 1; operand swap `orderSwaps` (:5586); numericCell vs raw (:6553) | C2 |
+| cell → typed param / return / slot | `unboxCellArg` (EmitLlvmExpr.php:6932) → `unboxCellToTypeRaw` (:7087): int → `cell_int_bad` raises `TypeError "Argument must be of type int, X given"`, then `__manticore_cell_to_int_arg` (:854); float → `tagged_to_double`; **bool → `and 1`** | C2 / C3 |
+| typed → cell param / return / local | `boxToCell` at the sink (EmitLlvmBuiltins.php:1282); StoreLocal box-back (EmitLlvmLocals.php:800-905) | C1 |
+| cell local | slot i64; cell flavor `MemoryOp_` → `__mir_cell_retain` / `__mir_cell_drop` | C1 |
+| cell element | hint `ARRAY_ELEM_HINT_CELL` (MemoryAbi.php:1047), repr `ARRAY_REPR_CELL` (:1002); release walk `__mir_array_release_cell`; element read co-own `cellElemReadCoOwns` (Ownership.php:615) | C4 |
+| cell key | `__mir_array_*_cell` tag dispatch; BIGINT key cell | C4 (native: int/str only, traps past 2^47) |
+| cell property | boxed only when `Ownership::cellPropBoxed` (Ownership.php:1974); otherwise the slot is raw and NOT self-describing (EmitLlvmExpr.php:5724 comment) | C4 (boxed slots only) |
+| cell payload rc | `__mir_cell_drop_slow`: tag 4 string, 8 object (payload > 0xFFFF and `RC_TAG_MAGIC` at -8, else closure/generator arms), 7 `array_release_cell`, 9 `ref_release`, 5 BIGINT (UnifiedArrayRuntime.php:2176, `bigintRcArm` :2687) | C1 (BIGINT), C2 (string), C4 (array/object) |
+| count-0 BIGINT box | an array read mints a box with rc 0; read-only consumers free it via `__mir_cell_float_free` (UnifiedArrayRuntime.php:2662, EmitLlvm.php:3627) | **never** (§4) |
+| provenance census | `EmitLlvmCellGuard` boxed / opaque / probed / raw (EmitLlvmCellGuard.php:1-45) | replaced by `CellVerify` (§2.5) |
+
+### 1.3 LLVM-path findings (verified 2026-11-17 against the main checkout binary; repro + issue owed)
+
+```php
+function f(int $x) { return $x; }   function b(bool $x) { return $x ? "T" : "F"; }
+function g(int $k): mixed { if ($k === 1) return 2.0; if ($k === 2) return 2; return "x"; }
+echo f(g(1));  // php 2      LLVM 0   : float cell → int param reads the double bits (cellToIntArg `plain` arm, EmitLlvmExpr.php:854)
+echo b(g(2));  // php T      LLVM F   : int cell → bool param is `and 1` (EmitLlvmExpr.php:7090)
+g(3) + 1;      // php "Unsupported operand types: string + int"   LLVM "... mixed + int" (cellArithThrow names a non-local cell `mixed`, :2479)
+```
+
+Plus two warn→throw gaps: `"5 apples" + 1` computes 6 silently (php warns "A non-numeric value
+encountered"; project rule says throw), and `echo` of an array cell prints `Array` silently (php
+warns "Array to string conversion"). Native implements php's values for the three bugs (§3.4) and
+the lead's decision for the two warn cases (open question 1).
+
+## 2. Representation
+
+### 2.1 Bit layout (MemoryAbi only)
+
+| word (unsigned) | meaning | MemoryAbi |
+|---|---|---|
+| `≤ CELL_TAGGED_MIN` (`0xFFF0…0`) | raw double bits (finite, ±INF, canonical NaN `0x7FF8…`) | `CELL_TAGGED_MIN` :164 |
+| top 16 = `0x7FF0`, low48 > `FLOAT_DENORM_MIN_BITS` | boxed risky denormal: value = low48 | `FLOAT_DENORM_TAG` :301, `FLOAT_DENORM_MIN_BITS` :303 |
+| `> CELL_TAGGED_MIN` | tagged: nibble = `(w >> CELL_TAG_SHIFT) & CELL_TAG_MASK`, payload = `w & CELL_PAYLOAD_MASK` | :274-275, :306 |
+| nibble 1 INT | signed 48-bit payload | `CELL_TAG_INT` :271 |
+| nibble 2 BOOL | payload 0/1 | **new** `CELL_TAG_BOOL` |
+| nibble 3 NULL | the one word `CELL_NULL` | `CELL_NULL` :144, **new** `CELL_TAG_NULL` |
+| nibble 4 PTR | headered string data pointer | `CELL_TAG_PTR` :272 |
+| nibble 5 BIGINT | payload → value; box `[rc@-8 \| value@0]` relative to payload | :287-292 |
+| (6) | synthetic FLOAT tag reported by tag queries, never stored | **new** `CELL_TAG_FLOAT` |
+| nibble 7 ARRAY | array header pointer | `CELL_ARRAY_TAG_BITS` :314, **new** `CELL_TAG_ARRAY` |
+| nibble 8 OBJ | object pointer; payload ≤ `CELL_OBJ_MIN_PAYLOAD` = enum ordinal | :270, :277, `CELL_OBJ` :159 |
+| nibble 9 REF | reference box | :269, `CELL_REF_TAG_BITS` :310 (§2.6) |
+
+Step 0 adds, append-only, `CELL_TAG_BOOL = 2`, `CELL_TAG_NULL = 3`, `CELL_TAG_FLOAT = 6`,
+`CELL_TAG_ARRAY = 7` and `MemoryAbi::cellHeader(int $tag): int` = `CELL_TAGGED_MIN | ($tag <<
+CELL_TAG_SHIFT)`; `ArrayRuntime`'s private `CELL_INT` / `CELL_PTR` (ArrayRuntime.php:86-87) switch
+to it. Cross-check in the unit test: `cellHeader(CELL_TAG_NULL) === CELL_NULL`,
+`cellHeader(7) === CELL_ARRAY_TAG_BITS`, `cellHeader(9) === CELL_REF_TAG_BITS`. No ABI bump.
+
+### 2.2 LIR value kind
+
+`c` = an X-register vreg holding one cell word. Params, returns, locals and call args of kind
+`c` follow AAPCS like `i`/`s`/`a` (x0–x7 / x0). A float operand handed to a helper as a word
+goes through `fbits` (existing op), so every cell helper has an all-X signature.
+`LirFunc` gains `/** @var array<int, true> */ $cellVregs`, filled by Lower at every def of a
+`c` vreg (input to `CellVerify`, §2.5); Ranges / RangeScan / Isel ignore it.
+
+### 2.3 arm64 sequences (Lower emits LIR; these are what Isel produces)
+
+Constants `KTAG = CELL_TAGGED_MIN`, `HINT = cellHeader(INT)`, `CELL_NULL` are `const` vregs
+(one `movz …, lsl #48`, hoisted by Licm). `PAYLOAD_MASK` is a logical immediate (one run of 48
+ones), so `andi` encodes it.
+
+| test / op | LIR | arm64 |
+|---|---|---|
+| is tagged | `cbr hi c, KTAG` | `cmp x0, x16; b.hi` |
+| is raw double (incl. denorm-tagged) | `cbr ls c, KTAG` | `cmp; b.ls` |
+| exact tag `n` (any of 1,2,3,4,5,7,8,9) | `t = asri c, 48; cbr eq t, n-16` | `asr x9, x0, #48; cmn x9, #(16-n); b.eq` (one header test, no mask; `-16+n` fits `cmni`) |
+| nibble (switch) | `t = lsri c, 48; t = andi t, 15` | `lsr; and` (→ `ubfx x9, x0, #48, #4`, C6) |
+| payload pointer | `andi c, PAYLOAD_MASK` | `and x9, x0, #0xffffffffffff` |
+| int payload | `lsli c, 16; asri 16` | `lsl; asr` (→ `sbfx x9, x0, #0, #48`, C6) |
+| fits 48 | `s = lsli v,16; s = asri s,16; cbr ne s, v → big` | `sbfx; cmp; b.ne` |
+| box int (fits) | `t = andi v, PAYLOAD_MASK; c = orr t, HINT` | `and; orr` |
+| box int (no fit) | `call __nrt_box_big(v)` (cold block) | `bl` |
+| box bool (v ∈ {0,1}) | `orr v, HBOOL` | `orr` |
+| box null | `const CELL_NULL` | `movz` |
+| box float | `x = fbits d`; `cbr vs d,d → canonical NaN const`; `t = lsri x,48; cbr ne t,0 → done`; `t2 = lsri x,16; cbr eq t2,0 → done`; `x = orr x, KDENORM` | `fmov; fcmp; b.vs; lsr; cbnz; lsr; cbz; orr` — two cold edges |
+| unbox float | `cbr hi c, KTAG → slow`; `h = lsri c, 52; cbr eq h, 0x7FF → slow` (INF/NaN/denorm-tagged, cold); `d = bitsf c` | `cmp; b.hi; lsr; cmp #0x7ff; b.eq; fmov d0, x0` |
+| `=== null` | `cbr eq c, CELL_NULL` | `cmp; b.eq` |
+| box string (`?string` may be 0) | `cbr eq p, 0 → CELL_NULL`; `orr (andi p, PAYLOAD), HPTR` | `cbz; and; orr` |
+| box array | native `[]` is NULL (backend.md "Arrays"): `orr (andi p, PAYLOAD), HARR` with **no** null test — an ARRAY cell with payload 0 is the empty array | `and; orr` |
+| box object | `orr (andi p, PAYLOAD), HOBJ` (objects; enum ordinal → singleton, later) | `and; orr` |
+
+### 2.4 The two-operand fast paths (Lower, inline)
+
+`$a + $b`, both `c` (sub identical; mul in §3.3):
+
+```
+  ta = asri a, 48 ; cbr ne ta, -15 → slow        // a is inline INT
+  tb = asri b, 48 ; cbr ne tb, -15 → slow
+  ia = asri (lsli a,16),16 ; ib = asri (lsli b,16),16
+  r  = add ia, ib
+  rs = asri (lsli r,16),16 ; cbr ne rs, r → slow  // result leaves 48 bits (BIGINT or float later)
+  d  = orr (andi r, PAYLOAD_MASK), HINT ; br join
+slow:
+  d  = call __nrt_arith(a, b, mode)               // + chkexc once it may raise (§3.5)
+join:
+```
+
+One operand statically `int` (raw i64, full 64 bits): skip its tag test, use it as is. The
+48-bit fit test still catches 64-bit wrap: with `|ia| < 2^47` a wrapped sum lies within
+`2^47` of `∓2^63`, so it never fits 48 bits. Both operands statically `float` never reach here
+(MIR types the node `float`). Float fast path (C6): both "raw double, not top12 = 0x7FF" →
+`bitsf`, `fadd`, inline box float; everything else stays in the helper.
+
+### 2.5 The soundness rule: a native `c` vreg always carries a truthful tag
+
+Memory: "`cell` is a static CLAIM, not a runtime GUARANTEE — fix at producers";
+"`plausiblePtrIr` dereferences unvalidated words". Native makes the claim a guarantee:
+
+1. **`unknown` is refused** everywhere (kind `''`, as today). No raw-word channel, no
+   `__mir_box_unknown`, no allocator-magic probe, no `plausiblePtrIr`. A program whose MIR
+   still carries `unknown` on a reached path is refused naming the node; the fix belongs in the
+   front end (type the producer `cell`), never a native probe.
+2. **One door in.** A `c` vreg is defined only by: `box(kind, v)` in `Native\LowerCells` (the
+   single function that turns a typed value into a cell, by its static kind), a cell helper's
+   result, a `call` to a native function whose return kind is `c`, `param` of kind `c`, `mov`
+   from a `c` vreg, a `ld` from a slot stamped `ARRAY_ELEM_HINT_CELL` / a `cellPropBoxed`
+   property, `key_cell_at`, or `const` of an encoded word.
+3. **`CellVerify`** (new, after Lower, before Optimize, next to `EhVerify`): walks every op whose
+   dst is in `$cellVregs` and fails the compile, naming function and op, when the producer is
+   not in the list above. Closed world makes this complete: every caller and callee is native.
+4. Consequence: helpers dereference a payload only by its tag. Two guards stay because they
+   are about VALUES, not provenance: `p == 0` for string / array payloads, and
+   `payload > CELL_OBJ_MIN_PAYLOAD` before reading an object header (enum ordinals).
+
+### 2.6 REF cells (coordinate with `references.md`)
+
+Answers to `references.md` §8:
+
+- **R1**: §2.1; `CELL_TAG_REF` = "payload = box `data`, box value is a cell"; header
+  `cellHeader(CELL_TAG_REF)` = `CELL_REF_TAG_BITS`.
+- **R2**: `__nrt_cell_retain` / `__nrt_cell_drop` get the REF arm (`ref_retain(payload)` /
+  `ref_rel_c(payload)` from `Native\RefRuntime`) in references step 7.
+- **R3**: C4 builds ONE cell-element read path and ONE cell-element store path in `LowerCells`
+  (`cellElemRead`, `cellElemStore`); the REF deref / store-through arm lives there, and the copy /
+  COW walk takes the rc-1 unwrap.
+- **R4 — readers deref; consumers never see a REF.** A REF cell exists only in a cell-channel
+  element or a cell property slot (references.md §2.1: a reference-bound LOCAL is a frame box
+  reached by address, never a REF word in a vreg). So the single element-read and property-read
+  paths deref (`tag == REF → ld [payload]`), and every other consumer (unbox, `cell_str`,
+  compare, echo, arithmetic, inline tag tests) decodes tags 1–8 only. `CellVerify` enforces it:
+  a `c` vreg defined by a `ld` from a cell slot is legal only through those two paths. The rc
+  walks (`cell_retain` / `cell_drop`, copy, release) read raw slots and keep the REF arm (R2).
+  The LLVM path derefs in every consumer because its bodies are `linkonce_odr`
+  (EmitLlvmExpr.php:166-198); native needs neither that nor a per-program switch.
+- **R5**: C1 (kind `c` locals, params, returns).
+
+Until references step 7, a program that stores a REF cell is refused.
+
+## 3. LIR ops and runtime helpers
+
+### 3.1 New LIR ops
+
+None for slices C1–C4. Every inline sequence above uses existing ops (`asri lsli lsri andi orr
+cbr fbits bitsf const`). Overflow detection uses existing pure ops (§3.3). Optional in C6: a
+fused terminator `brov` (see §3.3) only if measurement asks for it.
+
+### 3.2 Helpers (`Native\CellRuntime`, new file, generated on demand like `ArrayRuntime`)
+
+`__nrt_cell_str` / `__nrt_cell_retain` / `__nrt_cell_drop` move here from ArrayRuntime.
+Operand descriptor `mode` = `op | (ka << 4) | (kb << 8)`: op 0 add, 1 sub, 2 mul (3 div, 4 mod,
+5 pow later); kind 0 cell, 1 raw int, 2 raw float bits, 3 raw bool, 4 borrowed string pointer.
+**A typed operand is never boxed to feed a helper** (no transient BIGINT box, no ownership
+question; the LLVM path boxes and then needs `dropOperandCell`, EmitLlvm.php:3618).
+
+| helper | signature | does | throws |
+|---|---|---|---|
+| `__nrt_box_big(v)` | i64 → c | `malloc(BIGINT_BOX_SIZE)`, `[base] = 1`, `[base+VALUE_OFFSET] = v`, `(base+VALUE_OFFSET) & PAYLOAD \| hdr(BIGINT)` | no |
+| `__nrt_box_int(v)` | i64 → c | inline-fit or `box_big` (call form for cold sites) | no |
+| `__nrt_cell_int(c)` | c → i64 | php `(int)`: int / BIGINT, bool, null 0, string `__nrt_str_to_int`, float truncation (as `fcvtzs`, backend.md:37), array live count ≠ 0 | no |
+| `__nrt_cell_float(c)` | c → d | php `(float)`, denormal decode | no |
+| `__nrt_cell_truthy(c)` | c → i64 | as `tagged_truthy` (EmitLlvmExpr.php:2155); object 1 | no |
+| `__nrt_cell_str(c)` | c → s (+1 always) | int `itoa`, float `ftoa` (precision 14), bool `"1"`/`""`, null `""`, string **retained** (so the result is always owned; replaces `cellStrResultOwnIr`, EmitLlvmExpr.php:4884), array / object: §3.4 | C4 (object `__toString`, array) |
+| `__nrt_cell_echo(c)` | c → void | per tag: `out_int` / `out_float` / `out_str` / `"1"`; null prints nothing | C4 (array, object) |
+| `__nrt_arith(a, b, mode)` | i64, i64, i64 → c (+1) | normalize each operand by kind: int / float / null→0 / bool→0,1 / string → `__nrt_str_num` (int or float, leading-numeric per §3.4, non-numeric → TypeError) / array → `+`: union of two arrays, else TypeError. Either float → `fadd/fsub/fmul` + box float. Both int → op with overflow test (§3.3) → box int (BIGINT past 48) or, on overflow, redo in double | TypeError (C3) |
+| `__nrt_cell_cmp(a, b, mode)` | → i64 −1/0/1 | `tagged_compare` incl. `juggleRows` order (null/string, bool/null, object, array, numeric strings, NaN → 1). Lower applies `orderSwaps` (EmitLlvmExpr.php:5586) before the call | object compare later (C4) |
+| `__nrt_cell_eq(a, b, mode)` | → i64 0/1 | php 8 loose `==` (EmitLlvmExpr.php:1806) | no |
+| `__nrt_cell_same(a, b, mode)` | → i64 0/1 | `===`: tags differ → 0 (INT vs BIGINT compare values); float `fcmp eq` (NaN ≠ NaN, -0.0 = 0.0, so never a bit compare); string len + `memcmp`; array strict eq (C4); object / null / bool word eq | no |
+| `__nrt_str_num(s)` | s → kind | php numeric-string parse: 0 non-numeric, 1 int, 2 float, +4 leading-numeric (trailing garbage). Value in bss `nrt_num_i` / `nrt_num_f` (ponytail: leaf helper, single value slot; return pair when LIR gets 2-word returns) | no |
+| `__nrt_php_strtod(s, endp)` | s, ptr → d | libc `strtod` with php's reading: `i`/`n` after sign → 0 consumed, `0x` stops after `0` (RuntimeLibrary.php:5086) | no |
+| `__nrt_str_to_int(s)` | s → i64 | `strtol`, float literal prefix → strtod + truncate (EmitLlvmExpr.php:737) | no |
+| `__nrt_cell_to_int_arg(c, site)` | c, ptr → i64 | typed-boundary coercion: int, BIGINT, bool, integral float, numeric string → value; null / array / non-numeric string / object → TypeError; `site` = literal with the php message prefix (`f(): Argument #1 ($x) must be of type int`) | TypeError (C3) |
+| `__nrt_cell_to_float_arg`, `__nrt_cell_to_bool_arg`, `__nrt_cell_to_str_arg` | same shape | php coercive typing (bool: int ≠ 0 → true, not `and 1`) | TypeError (C3) |
+| `__nrt_cell_retain(c)` / `__nrt_cell_drop(c)` | c → void | tag dispatch: 4 string, 5 BIGINT (`bigintRcArm` port), 7 array (`release_cell` walk, C4), 8 object (`__nrt_obj_release`, payload > `CELL_OBJ_MIN_PAYLOAD`), 9 REF (`ref_retain` / `ref_rel_c`, references.md step 7); scalars no-op | drop: iff `__nrt_obj_release` may (destructors, exceptions.md §4) |
+
+libc additions: `strtod`, `strtol` (C2). No formatter.
+
+### 3.3 Overflow detection (pure LIR, no flags)
+
+| op | LIR | arm64 today | peephole (C6) |
+|---|---|---|---|
+| add | `r = add a,b; t = and (eor a,r), (eor b,r); cbr lt t, 0 → ovf` | `add; eor; eor; and; cmp #0; b.lt` | `adds r,a,b; b.vs` |
+| sub | `r = sub a,b; t = and (eor a,b), (eor a,r); cbr lt t, 0 → ovf` | 5 instrs | `subs; b.vs` |
+| mul | `lo = mul a,b; hi = smulh a,b; cbr ne hi, (asri lo,63) → ovf` | `mul; smulh; asr; cmp; b.ne` | `cmp hi, lo, asr #63` |
+
+Pure ops keep Gcse / Dce / LocalOpt valid with no new rule. The fast path of §2.4 needs no
+64-bit test for add/sub (48-bit operands); mul of two 48-bit payloads does (96-bit product), then
+the 48-bit fit test. `brov` (a terminator defining `dst` on both edges) is the alternative if the
+peephole cannot match after scheduling; it would need a def-at-terminator rule in `Ranges`, so it
+is deferred until a benchmark shows the 3-instruction cost.
+
+### 3.4 Semantics decisions (php is the oracle for values)
+
+- Numeric strings (php 8): leading / trailing whitespace allowed; `"1e3"` float; hex, `inf`,
+  `nan` non-numeric; leading-numeric (`"5 apples"`) → value + php warning → **throw per project
+  rule** (class / message: open question 1; until decided: trap, never a silent value).
+- Array to string (echo / concat / `(string)` of an array cell): php warning → throw (open
+  question 1).
+- TypeError message `Unsupported operand types: L op R`: L/R from the RUNTIME tag
+  (`int float string bool null array` / class name), php-exact; differs from the LLVM path's
+  `mixed` (§1.3).
+- Typed-boundary coercion: php coercive mode values (float 2.0 → 2; int 2 → bool true; fractional
+  float → int per php 8.1+ truncation, deprecation ignored), not the LLVM bugs of §1.3.
+- `KIND_INT` overflow: Manticore semantic is `ArithmeticError "Integer overflow"` (LLVM
+  `emitCheckedInt`, corpus `int_overflow_checked`), float sinks recompute (`int_overflow_float`).
+  numericCell overflow promotes to float (php). Native adopts both in C5.
+
+### 3.5 Exceptions integration
+
+- A helper that raises contains `raise TypeError, msg` (exceptions.md §3.1) followed by its
+  propagate `ret`; `Runtime::mayThrow` sees it in the generated LIR and `Lower::call` emits
+  `chkexc` after every call to it (exceptions.md as-built step 2). No hand list. `EhVerify`
+  covers helper calls emitted with a raw `LirOp('call')`.
+- The message is built inside the helper from literal pieces + `__nrt_cell_typename(c)` (an
+  immortal literal per tag; a class name via `nrt_cname_<id>`, objects.md §2.4) and the existing
+  fused concat runtime; `raise` consumes it.
+- Inline fast paths never raise: only the slow helper does, so the hot path carries no
+  `chkexc` beyond the one after the cold call (the join reads the helper's dst only on the
+  continue edge).
+- Until exceptions step 3 (TypeError constructible): the raise points are `trap`, exactly the
+  backend.md "throw sites trap" rule. Slice C1 reaches no raise point when the program's numeric
+  cells come from int / float / null / bool producers; a string or array operand traps.
+- Cell drops on exceptional edges come from the plan (`Call::$ownLive`, exceptions.md §4) with
+  flavor `cell` → `__nrt_cell_drop`; nothing cell-specific.
+
+## 4. Ownership
+
+The plan (OwnershipFlow / InsertMemoryOps) decides; Lower executes. Cell flavor `cell` exists in
+every shared predicate already: `releaseFlavor` (Ownership.php:1132), `tempArgFlavor` (:974,
+`'cell'` at :997), `tempCellOwned` (:872), `cellArithMints` (:208), `storeRetainFlavor` (:1260),
+`returnRetain` (:1686), `cellElemReadCoOwns` (:615), `cellPropBoxed` (:1974). Native rules:
+
+| point | rule | source |
+|---|---|---|
+| cell local `own_local` / `drop` / `own_retain` / `ownOld` / `ownNew` | `__nrt_cell_drop` / `__nrt_cell_retain` on the slot (Lower.php:593 already maps flavor `cell`) | MIR `MemoryOp_` |
+| boxing a borrowed string / object / array | the cell borrows the payload (box keeps the pointer, no count) | representation |
+| boxing an int past 48 bits | a fresh box, count 1, owned by whoever holds the cell | MemoryAbi §7c |
+| arithmetic result | fresh (+1 when BIGINT / union array, else no payload) | `cellArithMints` / `tempCellOwned` |
+| helper operands | borrowed for the call; never boxed (§3.2), so nothing to drop for typed operands; a fresh cell temp operand is dropped after the call iff `tempCellOwned` | shared predicate |
+| `__nrt_cell_str` result | always +1 (helper contract); concat part released after copy (`freshStr`, Lower.php:430) | helper contract |
+| call arg of kind `c` | callee borrows; caller drops a fresh temp after the call (`tempArgFlavor` = `cell`) | shared |
+| return of kind `c` | `returnRetain` (retain a borrowed cell; a moved local / fresh temp transfers) | shared |
+| element read of a cell element | BORROW (the stored word); co-owned into a local only when `cellElemReadCoOwns` | shared |
+| count-0 boxes | **none**: native never mints a box with count 0; an int element boxed into a cell context is a fresh box like any other | — |
+
+**To move into Ownership** (emitter-decided in the LLVM path; one step, O1, before C2; the LLVM
+IR stays byte-identical, checked with `tests/aot -k cell`):
+
+1. `dropOperandCell` (EmitLlvm.php:3618): "an operand boxed from `int`, or a fresh cell temp, is
+   released after a read-only helper" → `Ownership::boxedTempOwned(Node $src, Type $sink)`. Native
+   uses it for non-helper sinks that box an int but do not keep the cell (a cell param of a
+   callee, `echo`), since BIGINT boxing allocates.
+2. `retainCellPayload` (EmitLlvm.php:4371): the producer list (call / literal / new / clone /
+   concat / `BitOp::mintsFresh` / `condOwnsResult` transfer, else retain) for a payload boxed into
+   an owned cell slot → `Ownership::cellBoxRetains(Node $value): bool`.
+3. StoreLocal box-back (EmitLlvmLocals.php:800-905): `rebind` / `capRebind` co-own via
+   `AliasOwn::coOwns` + `frame->ownLocals`, and `selfDrop` (a slot boxing its own raw array) →
+   a flag on `StoreLocal` written by OwnershipFlow (the per-function index is emitter state).
+4. `__mir_cell_float_free` on element reads (EmitLlvm.php:3627) and the count-0 box minting it
+   balances: an emitter-invented ownership state; becomes unnecessary once (1) covers element
+   reads. Not ported.
+5. `cellStrResultOwnIr` (EmitLlvmExpr.php:4884): moves into the helper (`__nrt_cell_str` always
+   +1); the LLVM path can adopt the same helper contract independently.
+
+Until O1 lands, native C1 needs none of these: its cells hold no string / object / array
+payloads, only ints (BIGINT), floats, bools and null.
+
+## 5. Optimizer impact
+
+| item | rule |
+|---|---|
+| inline tag tests, box / unbox sequences | ordinary pure ops (`asri lsli lsri andi orr fbits bitsf const`): LocalOpt / Gcse CSE them, Dce removes unread ones. Repeated `asri a, 48` on the same single-def `a` is one op after Gcse |
+| `fbits` / `bitsf` | pure (already); float rules unchanged (no folding of the boxed double) |
+| `__nrt_box_big`, every `__nrt_cell_*` / `__nrt_arith` call | calls: never CSE'd, moved or hoisted (backend.md "Side effects") |
+| read-only helpers (`cell_int`, `cell_float`, `cell_truthy`, `str_num`) | Dce may remove an unread call when `Runtime::readonly(sym)` holds: computed from the helper's LIR (no `st`/`stb`, no `setexc`/`raise`, calls only to read-only helpers), the `mayThrow` fixpoint's twin. Not CSE'd (a string can die between two calls) |
+| Licm | `KTAG`, `HINT`, `CELL_NULL`, `KDENORM`, canonical NaN are `const` → hoisted from call-free loops. The ≤ 4-constants cap (backend.md Licm) is hit by a loop doing cell arith + compare; raise it to 6 when C1 measures it |
+| `chkexc` after a raising helper | exceptions.md §5 unchanged; the helper call sits in a cold block, so the hot block has no `chkexc` |
+| redundant tag branch (C6, `CondElim`) | available-condition dataflow over `(cond, single-def vreg, imm)` keyed like Gcse pairs, edge-sensitive: a `cbr` whose predicate is decided on every path folds to `br`. Generic (also kills repeated array NULL / hashed tests, backend.md arrays all-pairs gap) |
+| box → unbox cancellation (C6) | Lower memo per block: `c = box(r)` records `c ↦ (kind, r)`; an unbox of `c` before any redefinition of `c` or `r` uses `r`. Covers `$x = $a + 1; echo $x * 2;` on numeric cells |
+| type feedback | AOT, no runtime feedback. Static narrowing (a numericCell local whose every def is float) is a front-end job (fix at the producer); the backend does not re-infer types |
+| Isel peepholes (C6) | `lsli 16 + asri 16` → `sbfx`; `lsri 48 + andi 15` → `ubfx`; overflow triples → `adds/subs + b.vs`. New `Inst` ops `sbfx ubfx adds subs` (Encoder, AsmText, `native_probe_encoder_test.php`) |
+| RangeScan | `c` is X class; no change |
+
+## 6. Test plan
+
+`tests/native/cases/<name>.php` + `expected/<name>.out` = `php -d xdebug.mode=off` output;
+`bash tests/native/run.sh -k cell` (`--asm` too). Native has no `var_dump`: cases print with
+`echo` (float precision 14 = php echo). Leak cases use the `memory_get_peak_usage` idiom of
+`leak_strings.php` (print `flat`).
+
+| case | slice | covers |
+|---|---|---|
+| `cell_num_arith` | C1 | `function f(bool $b) { if ($b) return 10; return 2.5; }` sums / products / differences all four combos; ternary `int\|float`; if/else merge; `numericCell + int`; `-$x`; mirrors `tests/aot/cases/numeric_cell_arith.php` with echo |
+| `cell_num_overflow` | C1 | inline 48-bit edge (`2^47-1 + 1`, `-2^47 - 1`), BIGINT results, `PHP_INT_MAX + 1` → `9.2233720368548E+18`, mul overflow → float, mul of two 2^30 → BIGINT |
+| `cell_num_null_bool` | C1 | `?int` / `?bool` params (numericCell) with null / true / false in arithmetic and echo |
+| `cell_num_loop` | C1 | 1e6-iteration accumulation in a numericCell local (int phase then float phase); instruction count of the inner loop recorded in backend.md |
+| `leak_cell_bigint` | C1 | 200k iterations of BIGINT temps, locals overwritten, returned, discarded → `flat` |
+| `cell_echo` | C1 | echo / concat of int, float (`INF`, `-0`, `1.0E+25`), bool, null, string cells |
+| `cell_truthy_cast` | C2 | `if`, `!`, `(int) (float) (bool) (string)` of every tag; numeric strings `"1e3"`, `" 12 "`, `"0x1A"`, `"abc"`, `"0"`, `""` |
+| `cell_cmp` | C2 | `== === <=> < > <= >=` over the php 8 juggling table: `0 == "a"`, `"1" == "01"`, `"10" == "1e1"`, `100 == "1e2"`, `null == false`, `"abc" <=> 5`, NaN, `-0.0 === 0.0`; mirrors `compare_juggling_table.php`, `compare_spaceship.php` |
+| `cell_str_ops` | C2 | string cells: arithmetic on numeric strings (int vs float result), concat, compare; `leak_cell_str` (200k overwrites, flat) |
+| `cell_params` | C2 | `mixed` params / returns across functions; the three §1.3 cases (expected = php: `2`, `T`) |
+| `cell_arith_typeerror` | C3 | `"x" + 1`, `[1] + 1`, `1 - "abc"` caught: message = php's (runtime-tag names). Before exceptions step 5: uncaught variant with `.rc` 255 and `.err` |
+| `cell_warn_throws` | C3 | `"5 apples" + 1`, `echo $arrCell`: hand-written expected = the decided exception (open question 1); a comment in the case says php warns instead |
+| `int_overflow_native` | C5 | `int` `+ - * ++ -- neg` overflow → ArithmeticError; float sinks; hand-written expected = LLVM binary output (php promotes; Manticore superset), mirrors `int_overflow_checked.php` |
+| `cell_containers` | C4 | `vec[cell]` / `assoc[string, cell]` literals, reads, writes, foreach, copy-on-write, nested; `leak_cell_elems` |
+| `opt_cell_cse` | C6 | repeated tag tests / box-unbox in one block and across blocks; asm instruction count check |
+
+AOT corpus (`tests/aot/cases`, drive with `--backend=native` through the allow-list
+`tests/native/aot_ok.txt` that objects.md defines; outside the list: refused with a message, never
+wrong output): `numeric_cell_arith`, `numeric_cell_compare`, `cell_float_arith`, `cell_float_cast`,
+`cell_float_consume`, `cell_loose_eq`, `cell_identical_null`, `cell_string_ordering`,
+`cell_string_to_int_param`, `compare_juggling_table`, `compare_spaceship`, `is_numeric_cell_tags`,
+`numeric_string_eq`, `numeric_string_arith_pow`, `fractional_numeric_strings_truncated_in_arithmetic`,
+`int_overflow_checked`, `int_overflow_float`, `bigint_cell`, `bigint_cell_no_leak`,
+`big_int_cell_strict_eq`, `builtin_int_arg_float_cell`, `cell_read_temp_no_leak`,
+`cell_promoted_string_no_leak`, `cell_merge_local`, `cell_alias_value_semantics`, `cell_elem_drop`,
+`cell_array_param`. Most print with `var_dump`: they join the list when var_dump compiles natively
+(prelude PHP). Run `-k` subsets only; the user runs the heavy gates.
+
+Unit: `tools/native_lir_test.php` (the §2.4 / §3.3 sequences through the LIR interpreter against
+PHP arithmetic at the 2^47 / 2^63 boundaries, before and after Optimize), `native_gcse_test.php`
+(random programs with tag tests), `native_probe_encoder_test.php` (C6 `Inst` ops).
+
+## 7. Implementation plan
+
+Sizes: lines of PHP in `src/Compile/Native` (+ `Compile\Mir\Ownership` for O1), plus tests.
+
+| # | step | depends | size |
+|---|---|---|---|
+| 0 | `MemoryAbi`: `CELL_TAG_BOOL/NULL/FLOAT/ARRAY`, `cellHeader()`; ArrayRuntime uses them; unit cross-check | — | 30 |
+| C1 | **Minimal slice: numericCell int\|float arithmetic + echo.** `Native\LowerCells` trait (`box`, `cellOf`, fast paths §2.4); kind `c` allowed for params / returns / locals / Ternary arms; boxing at every sink (StoreLocal, Return_, call arg, Ternary) for int / float / bool / null; `Add Sub Mul Neg` on numericCell; `Native\CellRuntime`: `box_big`, `arith` (int / float / null / bool operands; string / array operand → trap), `cell_echo` (int / float / bool / null), `cell_str` extended likewise for concat, `cell_drop` / `cell_retain` + BIGINT; `key_cell_at` boxes BIGINT instead of trapping; `$cellVregs` + `CellVerify` | 0 | 600 |
+| O1 | Ownership moves 1–3 of §4 (LLVM byte-identical on `tests/aot -k cell`) | — | 150 |
+| C2 | Strings in cells: `box` string, `str_num`, `php_strtod`, `str_to_int`; string operands in `arith`; `/` on cells; truthiness, casts, `=== null` inline; `cell_cmp` / `cell_eq` / `cell_same` with fast paths; cell → typed param / return / local (`*_arg` helpers, php values incl. §1.3); string payload rc | C1, O1 | 700 |
+| C3 | Raising: TypeError in `arith` / `*_arg` (runtime-tag messages), warn→throw cases per decision; `chkexc` via `Runtime::mayThrow` | C2, exceptions step 3 (+ step 5 for caught tests) | 200 |
+| C4 | Containers and heap atoms: `vec[cell]` / `assoc[…, cell]` elements through ONE read / ONE store path (`cellElemRead` / `cellElemStore`, the home of references.md's REF arm; hint CELL, `release_cell` walk, copy retain, `cellElemReadCoOwns`), general cell keys, boxed cell props (`cellPropBoxed` only), array / object atoms (`box` array with payload-0 = empty, `box` object, drop arms 7 / 8, echo / str / cmp of array and object, `__toString`) | C2, objects slice 1 | 600 |
+| C5 | `KIND_INT` `+ - * ++ -- neg` overflow → ArithmeticError, float sinks recompute (`emitNodeFloatSink` parity) | exceptions step 4 | 150 |
+| C6 | Perf: Isel `sbfx ubfx adds subs` peepholes, inline float fast path, `CondElim`, box→unbox memo, Licm cap, concat `cell_len` / `put_cell` without an intermediate string; measure vs `-O2` on `cell_num_loop` and `numeric_cell_arith` shapes | C1 | 350 |
+| C7 | REF cells: references.md step 7 (deref arm in the C4 read / store paths, rc arms of R2); `++/--` on cell locals (inline int, float step; string increment when its PHP body compiles natively) | references.md, C2 | per design |
+
+Gate per step: its `tests/native` cases in both modes plus `-k cell` corpus subsets; refusals
+name the node. C1 is independent of objects, exceptions and O1.
+
+## Open questions
+
+1. **Warn→throw cases** (`"5 apples" + 1`, array to string): which class and message? Proposal:
+   `TypeError` with php's warning text (`A non-numeric value encountered`, `Array to string
+   conversion`). Both backends must change together; the LLVM path is silent today, so this is an
+   issue against both.
+2. **Native empty array in a cell**: native `[]` is NULL, so an ARRAY cell with payload 0 means
+   "empty array" (the LLVM path maps a 0 array pointer to `CELL_NULL`, since its `?array` null rides
+   raw 0). Acceptable as a native-private encoding (no LLVM object is ever linked), or should
+   native gain an immortal empty-array record in `__DATA,__const` and box that?
+3. **Implicit boxing in MIR**: boxing is implicit (a type mismatch at a sink), so the BIGINT
+   allocation it may cause is outside the plan; `boxedTempOwned` (O1) patches that. The clean fix
+   is an explicit `Box_` node inserted before OwnershipFlow, planned like any producer. Worth it
+   before C4?
+4. **TypeError messages**: native derives operand names from runtime tags (php-exact); the LLVM
+   path prints `mixed` for a non-local cell. Fix the LLVM path (repro + issue) or keep parity?
+   Same for typed-boundary messages (php: `f(): Argument #1 ($x) must be of type int, string
+   given, called in … on line N`; LLVM: `Argument must be of type int, string given`).
+5. **numericCell atoms**: `?int` / `?float` / `?bool` lower to `numericCell` (LowerTypes.php:287-290),
+   so the type cannot say "int|float only". Should the front end give `numericCell` an atom set
+   (`int|float` vs `int|float|null|bool`) so native can drop the null / bool arms from fast paths
+   and helpers, or is the generic helper enough?
+6. The three §1.3 LLVM-path bugs need repros under `tests/aot/repro/wrong/` + issues
+   (`tools/file_bug.sh`); not filed by this design (doc-only task).
+7. references.md open question 3 (a typed out-param local initialised to null): from the cells
+   side the natural answer is that MIR types such a local `cell` (or `numericCell` for `?int`),
+   which C1 represents with `CELL_NULL`; native then needs no typed-null convention.
