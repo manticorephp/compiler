@@ -16,6 +16,8 @@ final class RefRuntime
     public const RETAIN = '__nrt_ref_retain';
     /** Release by the box value's kind: '' scalar, s string, o object, a array, ab array of scalars (buffer only). */
     public const REL = '__nrt_ref_rel';
+    /** The release slow path of {@see REL} (count reached 0): the value by kind, then the box. */
+    public const FREE = '__nrt_ref_free';
     public const SLOT = '__nrt_a_ref_slot';
 
     public static function owns(string $name): bool
@@ -56,6 +58,8 @@ final class RefRuntime
             $rc = $this->counted($b, $d);
             $b->st($b->addi($rc, 1), $d, MemoryAbi::REF_RC_OFFSET);
             $b->ret();
+        } elseif (\str_starts_with($name, self::FREE)) {
+            $this->free($b, \substr($name, \strlen(self::FREE)));
         } elseif (\str_starts_with($name, self::REL)) {
             $this->release($b, \substr($name, \strlen(self::REL)));
         } else {
@@ -91,6 +95,13 @@ final class RefRuntime
         $b->st($n, $d, MemoryAbi::REF_RC_OFFSET);
         $b->ret();
         $b->at($free);
+        $b->call(self::FREE . $k, [$d], false);
+        $b->ret();
+    }
+
+    private function free(LirBuilder $b, string $k): void
+    {
+        $d = $b->param();
         $sym = ['' => '', '_s' => Runtime::RELEASE, '_o' => ObjectRuntime::RELEASE, '_a' => ArrayRuntime::RELEASE, '_ab' => ArrayRuntime::RELEASE_BUF][$k];
         if ($sym !== '') {
             $b->call($sym, [$b->ld($d, MemoryAbi::REF_VALUE_OFFSET)], false);

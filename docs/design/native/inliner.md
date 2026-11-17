@@ -1,6 +1,6 @@
 # Native backend: inliner
 
-Status: **design** (2026-11-17), for `src/Compile/Native` (see `backend.md`). No code yet.
+Status: **I0–I6 implemented** (2026-11-17, see "As built" at the end); I7 deferred. For `src/Compile/Native` (see `backend.md`).
 Keeps the no-LLVM rule: the inliner is a LIR → LIR pass of this backend; it inlines user
 functions, prelude / stdlib bodies the backend compiled, and the `Native\Runtime` helpers alike.
 
@@ -345,3 +345,114 @@ Each slice is independently testable and lands with its tests.
    are measured. The global counter row is the only target that needs it.
 9. **Full box elision after inlining** (§3.5). *Recommend deferring*: lazy boxes (I6) cover the
    measured case.
+
+## As built, I0–I6 (2026-11-17, branch `spike/native-inline`)
+
+All nine lead decisions taken as recommended; I7 deferred.
+
+| step | commit | what landed |
+|---|---|---|
+| I0 | `f7d6aed6` | `Native\Inline` (call graph, Tarjan SCCs); `Program::link` optimizes callees first; `Inst` `note` (`// inlined <sym>` in `--emit-asm`, skipped by the Encoder). `--emit-asm` byte-identical on all 89 cases |
+| I1 | `5100a19c` | the transform of §2.2: renumbered clone, params renamed to args unless the callee redefines them, `ret` → `mov` + `br` to the continuation / landing / kept check by `EhVerify::retStates` (CLEAR / PENDING / MAYBE must-analysis), cold blocks last, `EhVerify::check` rerun on every changed function; `NBE_OFF=inline`, `NBE_INLINE=always,loopMax,single`, `NBE_INLINE_TRACE=1`; `tools/native_inline_test.php`; cases `inl_*`, `leak_inl_*` |
+| I2 | `a52faf4f` | `Program::live`: functions reachable from `__main` / flush / uncaught and every data relocation; the rest skips RangeScan and Isel |
+| I3 | `e11d428c` | `SlotPromote` (first pass of `Optimize`, `NBE_OFF=slotpromote`); `NBE_TIME=1` prints inline / opt / regalloc / isel microseconds |
+| I4 | `76fc477a` | `__nrt_obj_release` → fast path + `__nrt_obj_release_slow`; `__nrt_ref_rel*` → fast path + `__nrt_ref_free*`; `Inline::outlined` keeps the slow halves calls. `str` / `a` retain / release were already small or already split (`__nrt_a_dtor`) and inline whole |
+| I5 | `c1193867` | single-target `calli` → `call`; Licm hoists `adr` / `fslot` (no operands, no memory access). No `ldh` hoisting: a rotated `while` loop may run zero times, and an `ldh` hoisted above it would load from a null receiver |
+| I6 | `fd0a9165` | lazy frame boxes in `LowerRefs`: address and `own` start at 0; `boxAt` allocates at run time on the first access before any binding; `unset` of a lazy name goes back to 0; case `ref_lazy_box` |
+| tuning | (last commit) | runtime helpers take no inlining (callers inline them); loop tier `16 · depth ≤ 48`; single-site tier only in loops; ret states / hot blocks computed on a callee's first inlining; one pass per block for several sites and one layout rebuild per function (the per-site splice was quadratic: +5 ms on `opt_modmul_const`); `Retarget::forwardCopies` (`x = mov s` read once later in the block takes `s`); promoted slot vregs get no initial def (it started their range at the entry and defeated copy coalescing: the float accumulator kept two `fmov` on its chain) |
+
+**Deviations from the design.**
+- SlotPromote: Lower reuses one slot index for the by-ref args of successive calls, so one slot can be
+  read as an integer at one site and as a float at another. The first version moved raw bits (`fbits` /
+  `bitsf`) for such a slot, which put two cross-domain moves on the float accumulator's dependency chain
+  (acc 0.15 → 0.24 s). Now each value class gets its own vreg. This is sound because Lower types every
+  access of one call's slot by the param's value class: it refuses a by-ref arg of another class.
+- No inlining into runtime helpers (compile time, see tuning). User code inlines the helpers it calls.
+- The single-call-site tier applies only inside loops. At depth 0 it bought nothing measurable and re-optimized
+  formatting helpers.
+- `EhVerify::retStates` treats only calls to leaving functions as "maybe pending". libc and target-less
+  `calli` count as nothrow, as they do in `EhVerify::leaves`.
+
+**Measured** (2026-11-17, Apple M-series, `uptime` load average 7–9 during the runs; best of 3 wall,
+seconds). Native = this branch; inline off = the same binary with `NBE_OFF=inline` (lazy boxes still on);
+-O2 = the main checkout's `bin/manticore compile -O2`.
+
+| bench | native before (ffe90f8c) | inline off | **native** | -O2 | target |
+|---|---|---|---|---|---|
+| `swap(&$x, &$y)` × 3e7 | 0.09 | 0.09 | **0.01** | 0.01 | ≤ 0.025 ✓ |
+| `acc(&$s, $i)` + `facc(&$f, 1.0)` × 3e7 | 0.15 | 0.17 | **0.03** | 0.03 | ≤ 0.05 ✓ |
+| `global` + `static` counters × 3e7 each | 0.13 | 0.13 | **0.03** | 0.03 | ≤ 0.08 ✓ (≤ 0.05 without I7) |
+| `$r = &cell(); $r += $k` × 1e7 | 0.17 | 0.07 | **0.02** | crashes (#746); 0.015 in references.md | ≤ 0.03 ✓ |
+| vector class 5e6 × (`new`, `add`, `scale`, `dot`) | 0.22 | 0.24 | **0.19** | 0.10 | ≤ 0.15 ✗ (calloc / free per object) |
+| linked list 50 × 1e5 nodes | 0.21 | 0.24 | **0.17** | 0.11 | ≤ 0.14 ✗ (same) |
+| int\|float accumulator 30M + int twin | 0.35 | 0.35 | **0.33** | 0.25 | ≤ 0.30 ✗ (needs the C6 float arm) |
+| fib(38) | 0.17 | 0.17 | 0.17 | 0.16 | no regression ✓ |
+| 3-class dispatch × 3e7 | 0.18 | 0.18 | **0.07** | 0.16 | ✓ |
+| mandel 800×600 | 0.87 | 0.88 | 0.89 | 0.86 | noise ✓ |
+| concat 40k × 50 | 0.08 | 0.08 | 0.08 | 0.41 | ✓ |
+
+The swap / acc loops are now `add` / `fadd` on registers (`fadd d8, d8, d16`), as in -O2. Inline off
+is slower than before on some rows: functions are now optimized once, callees first, and the by-ref
+function boxes are lazy. The difference is within this machine's noise except vec / list (0.22 → 0.24),
+which are not re-measured below that.
+
+Backend time (best of 7; `NBE_TIME` = inline + opt + regalloc + isel, the part this work touches; `native
+backend` = the whole backend including Lower, ms): `opt_modmul_const` 24.9 → 30.1 ms (+21%), whole 33
+→ 39 ms (+18%); mandel 2.2 → 2.8 ms (+27%), whole 3 → 4 ms; vec 3.2 → 3.7 ms (+17%); acc 3.2 → 3.3 ms
+(+2%). Whole-backend growth is under the 25% budget. mandel's post-Lower slice is at 27%: its inlined code is
+float formatting called from `echo`. Static size: all `tests/native` cases 198,021 → 219,723 instructions (+11%).
+
+**Follow-ups (not done).** `__nrt_cell_retain` / `__nrt_cell_drop` / `__nrt_box_f` fast/slow split after
+the M1 cells work merges (it moves float boxing inline). Object allocation is still `calloc` + `free` per
+object, which is the rest of the vector / list gap (pool allocator). I7 (loop scalar promotion, rc pair
+peephole) is not needed for the by-ref rows: they reached -O2 without it.
+
+**Tests.** All 100 `tests/native` cases pass in all four modes (`run.sh`, `--asm`, `NBE_EH_ASSERT=1`,
+`NBE_OFF=inline`). `tools/native_inline_test.php`: 3000 random programs, none out of fuel, about 90% of them
+inlined into. A mutation of each of the ret target, the param rename, SlotPromote's store and the multi-site
+split turns it red. Every other `tools/native_*_test.php` passes unchanged.
+
+### After merging M1 (cells, `ovf`) and M10 (ELF arm64), 2026-11-17
+
+- **`ovf`** (a checked-arithmetic terminator: its dst is defined on both edges, and t1 is the overflow raise or the
+  float fallback) needed no inliner change. The clone remaps it like any terminator. A raise target is cold
+  (it holds `setexc`), so it goes to the end of the caller. `EhVerify::retStates` follows its successors.
+  SlotPromote counts its dst as a non-address def and its srcs as non-address uses. Licm sees no call.
+  `tools/native_inline_test.php` now generates `ovf` add / sub near `PHP_INT_MAX` and a helper called several
+  times per block. Fuzz fix: a thrown value is never 0 (`setexc 0` is not a pending exception, and the inliner
+  rightly treats `setexc` as pending).
+- **Cold-only functions** take no inlining: functions reachable from `__main` only through cold blocks (a raise
+  site's `nrt_new_*`, the Throwable constructor and defaults) are compile time for nothing. After M1, every
+  checked int op can raise, and mandel's post-Lower slice grew +41% before this rule; it is +24% now. Data
+  relocations count as hot (drop fns).
+  ponytail: a function called only from a catch body is cold by this rule. Mark catch landings hot if one shows up.
+- **cell_retain / cell_drop / box_f split: moot.** M1 already gates each `cellRc` call site with one compare
+  (`c >= PTR header`) and puts the helper call in a cold block. `box_f` is called only from the cold arm of the
+  inline float box. There is no hot call left to split.
+- **The "BIGINT + int wraps" report was wrong.** In `big(int $i): int|float { return $i === 3 ? PHP_INT_MAX : $i; }`,
+  NarrowReturns narrows the return to `int`, so `$b + big($i)` is a typed int add. Before M1, native wrapped there;
+  now it raises `ArithmeticError: Integer overflow`, as the LLVM path does (superset rule, not CellRuntime). With a
+  genuine cell (a function that can also return a float), BIGINT on either side of `+ - *`, unary minus and
+  `++` / `--` overflows into a float exactly as php does: new case `cell_bigint_overflow`. `inl_cell` keeps its
+  `1 << 50` shape; the original shape now (correctly, by the superset rule) raises.
+
+Gates on `fd04a0c9`: `tests/native` 120/120 in `run.sh`, `--asm`, `NBE_EH_ASSERT=1`, `NBE_OFF=inline`,
+`--linux`, `--linux --asm`; every `tools/native_*_test.php` passes.
+
+| bench (s, best of 3, load 17–40) | inline off | **native** | -O2 |
+|---|---|---|---|
+| swap | 0.09 | **0.01** | 0.01 |
+| acc + facc | 0.21 | **0.03** | 0.03 |
+| global + static | 0.14 | **0.03** | 0.03 |
+| `&cell()` | 0.08 | **0.02** | crashes (#746) |
+| vector class | 0.25 | **0.19** | 0.10 |
+| linked list | 0.28 | **0.17** | 0.11 |
+| int\|float accumulator | 0.14 | **0.14** | 0.30 |
+| fib(38) | 0.18 | 0.17 | 0.18 |
+| dispatch | 0.18 | **0.07** | 0.19 |
+| mandel | 0.88 | 0.88 | 0.86–1.24 (load) |
+| concat | 0.08 | 0.08 | 0.41–0.56 |
+
+Backend time (best of 7, inline off → on): `opt_modmul_const` post-Lower 31.2 → 36.8 ms (+18%), whole 43 → 49 ms
+(+14%); mandel 2.5 → 3.1 ms (+24%), whole 4 → 4 ms; vec 3.9 → 4.2 ms (+7%); acc 4.3 → 4.6 ms (+7%). Static size
+339,848 → 379,049 instructions (+11.5%).

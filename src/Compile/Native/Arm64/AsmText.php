@@ -183,6 +183,8 @@ final class AsmText
         switch ($op) {
             case 'label':
                 return $this->label($in->sym) . ':';
+            case 'note':
+                return "\t// " . $in->sym;
             case 'movz':
             case 'movk':
             case 'movn':

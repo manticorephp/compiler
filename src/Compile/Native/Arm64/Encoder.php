@@ -18,14 +18,14 @@ final class Encoder
         foreach ($insts as $in) {
             if ($in->op === 'label') {
                 $labels[$in->sym] = $off;
-            } else {
+            } elseif ($in->op !== 'note') {
                 $off += 4;
             }
         }
         $out = '';
         $off = 0;
         foreach ($insts as $in) {
-            if ($in->op === 'label') {
+            if ($in->op === 'label' || $in->op === 'note') {
                 continue;
             }
             $out .= \pack('V', $this->word($in, $off, $labels));

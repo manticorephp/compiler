@@ -16,6 +16,8 @@ final class ObjectRuntime
     public const NEW = '__nrt_obj_new';
     public const RETAIN = '__nrt_obj_retain';
     public const RELEASE = '__nrt_obj_release';
+    /** The release slow path (count reached 0): destructor, members, free. The fast path above is small enough to inline. */
+    public const RELEASE_SLOW = '__nrt_obj_release_slow';
     public const CID_IN = '__nrt_cid_in';
     public const FIND = '__nrt_find';
     public const DTOR_REG = '__nrt_dtor_reg';
@@ -37,7 +39,7 @@ final class ObjectRuntime
 
     public static function owns(string $name): bool
     {
-        return $name === self::NEW || $name === self::RETAIN || $name === self::RELEASE
+        return $name === self::NEW || $name === self::RETAIN || $name === self::RELEASE || $name === self::RELEASE_SLOW
             || $name === self::CID_IN || $name === self::FIND
             || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE;
     }
@@ -53,6 +55,8 @@ final class ObjectRuntime
             $b->ret();
         } elseif ($name === self::RELEASE) {
             $this->release($b);
+        } elseif ($name === self::RELEASE_SLOW) {
+            $this->releaseSlow($b);
         } elseif ($name === self::DTOR_REG) {
             $this->dtorReg($b);
         } elseif ($name === self::DTOR_UNREG) {
@@ -115,6 +119,14 @@ final class ObjectRuntime
         $b->at($live);
         $b->ret();
         $b->at($dead);
+        $b->call(self::RELEASE_SLOW, [$p], false);
+        $b->ret();
+    }
+
+    /** The count reached 0: the descriptor's drop fn, then free unless it resurrected the object. */
+    private function releaseSlow(LirBuilder $b): void
+    {
+        $p = $b->param();
         $fn = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET);
         $drop = $b->block();
         $free = $b->block();

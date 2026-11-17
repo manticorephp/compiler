@@ -27,6 +27,7 @@ final class Retarget
                 }
             }
         }
+        self::forwardCopies($f, $defs, $uses);
         foreach ($f->blocks as $b) {
             $ops = $b->ops;
             $n = \count($ops);
@@ -60,6 +61,61 @@ final class Retarget
             $b->ops = $kept;
         }
         self::acrossChecks($f, $defs, $uses);
+    }
+
+    /**
+     * `x = mov s` with x single-def single-use, read later in the same block with no def of `s` between:
+     * the reader takes `s` and the copy goes (the copies SlotPromote leaves around an inlined by-ref body).
+     * @param array<int, int> $defs
+     * @param array<int, int> $uses
+     */
+    private static function forwardCopies(LirFunc $f, array &$defs, array &$uses): void
+    {
+        foreach ($f->blocks as $b) {
+            $ops = $b->ops;
+            $n = \count($ops);
+            $changed = false;
+            for ($i = 0; $i < $n; $i++) {
+                $op = $ops[$i];
+                if ($op->op !== 'mov') {
+                    continue;
+                }
+                $x = $op->dst;
+                $src = $op->srcs[0];
+                if ($x === $src || ($defs[$x] ?? 0) !== 1 || ($uses[$x] ?? 0) !== 1 || isset($f->fpr[$x]) !== isset($f->fpr[$src])) {
+                    continue;
+                }
+                for ($j = $i + 1; $j < $n; $j++) {
+                    $o = $ops[$j];
+                    if (\in_array($x, $o->srcs, true)) {
+                        /** @var int[] $srcs */
+                        $srcs = [];
+                        foreach ($o->srcs as $v) {
+                            $srcs[] = $v === $x ? $src : $v;
+                        }
+                        $ops[$j] = new LirOp($o->op, $o->dst, $srcs, $o->imm, $o->hasImm, $o->sym, $o->cond, $o->t1, $o->t2);
+                        $ops[$i] = new LirOp('nop');
+                        $defs[$x] = 0;
+                        $uses[$x] = 0;
+                        $changed = true;
+                        break;
+                    }
+                    if ($o->dst === $src || $o->dst === $x) {
+                        break;
+                    }
+                }
+            }
+            if ($changed) {
+                /** @var LirOp[] $kept */
+                $kept = [];
+                foreach ($ops as $o) {
+                    if ($o->op !== 'nop') {
+                        $kept[] = $o;
+                    }
+                }
+                $b->ops = $kept;
+            }
+        }
     }
 
     /**

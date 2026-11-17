@@ -70,6 +70,9 @@ final class Isel
         $nb = \count($f->blocks);
         foreach ($f->blocks as $bi => $b) {
             $next = $bi + 1 < $nb ? $f->blocks[$bi + 1]->id : -1;
+            if (isset($f->inlined[$b->id])) {
+                $this->i('note', [], 0, 'inlined ' . $f->inlined[$b->id]);
+            }
             $this->i('label', [], 0, self::l($b->id));
             $ops = $b->ops;
             $nops = \count($ops);
