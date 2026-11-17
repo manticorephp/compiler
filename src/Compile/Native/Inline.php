@@ -272,6 +272,11 @@ final class Inline
         $any = false;
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $k => $op) {
+                if ($op->op === 'calli' && $op->sym !== '' && !\str_contains($op->sym, ',') && isset($this->bySym[$op->sym])) {
+                    // one possible target (inliner.md §3.4): a direct call, so it can inline
+                    $op = new LirOp('call', $op->dst, \array_slice($op->srcs, 1), 0, false, $op->sym);
+                    $b->ops[$k] = $op;
+                }
                 if ($op->op === 'call' && isset($this->final[$op->sym])) {
                     $any = true;
                 }
