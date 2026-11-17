@@ -1,0 +1,197 @@
+# Native backend: gap-closure plan
+
+Status: plan (document only), 2026-11-17, `spike/native-backend` @ be793f2c. Sources: `backend.md`, `objects.md`,
+`exceptions.md`, `cells.md`, `references.md` (as-built sections, ceilings, lead decisions) and the `reject(` /
+`refuse(` sites in `src/Compile/Native/` (about 120). The inliner is a separate track: `inliner.md`.
+
+Goal: the native backend replaces LLVM. The whole `tests/aot` corpus, then the self-host (`src/`), compile and
+run through it. No LLVM pairing, ever. The runtime is LIR helpers or PHP (prelude / stdlib) compiled by this
+backend; the only things linked are libc and the system libraries a program names. A construct the backend does
+not cover is refused with the node named, never miscompiled, never falling back (`CompileCommand::runNative`).
+
+Columns. **Now** = current behaviour (refuse = compile error naming the node; trap = runtime `brk`; wrong = silent
+deviation). **Shared-MIR** = does the work touch files LLVM also reads (`Nodes.php`, `Ownership.php`,
+`OwnershipFlow`, passes, `MemoryAbi`)? Rule: any such change must keep `dump-llvm-mir` / LLVM IR byte-identical (the
+85-case IR diff used for `native-cell-prep`), or ship with a plan that says which LLVM output changes and why (a
+bug fix gated on the AOT corpus). `none` = only `src/Compile/Native/**`, `prelude/`, runner. Sizes: S < 200 lines,
+M 200-600, L > 600 (PHP lines in the backend plus tests).
+
+## 0. What exists (one paragraph)
+
+arm64 Mach-O only, whole program in one module, reachable-function walk from `__main`. Types int / bool / float /
+string / array (vec, assoc, sparse; scalar, string, nested, cell elements) / object (final and inheriting classes,
+CHA + compare chain + shape table dispatch, destructors) / cell (NaN-boxed; numeric, string, bool, null, array,
+object atoms). Exceptions: `x28` pending register, try / catch / finally, raises with php messages. References:
+steps 0-6 (by-ref params, module cells, `=&` over concrete kinds, element by-ref args, scoped foreach). Optimizer:
+LocalOpt, Gcse, Licm, Sink, RangeScan, Dce. 81 `tests/native` cases green. Link = `cc obj -o out` (libc only).
+
+## 1. Language and runtime surface (largest blocker for the corpus)
+
+| gap | now | needed | depends on | size | shared-MIR |
+|---|---|---|---|---|---|
+| Stdlib / prelude linkage | `Lower::reachable` throws on `isExtern` / `ffiSymbol` functions; `lib/manticore_stdlib.o` is LLVM-built and must never be linked; builtin list is ~12 names (`strlen strtoupper str_repeat abs sqrt floor ceil count in_array array_key_exists implode array_sum memory_get_peak_usage intdiv`, `is_*`, `get_class`); every other call: `reject('builtin <name>')` | The front end must hand native the stdlib PHP BODIES, not the `.o.sig` externs: add a source-level stdlib mode (parse `src/Runtime/Stdlib/*.php` as part of the module for `--backend=native`, demand-pruned by the reachable walk, so unused functions cost nothing). Then native compiles `var_dump`, `print_r`, `round`, `sprintf`, `str_*`, `array_*`, `json_*` itself. Needs a policy for functions that are codegen builtins on LLVM (they have a PHP body by the BOOTSTRAP RULE, so the body is what native takes) | all language items below the stdlib uses (cells, refs, closures, static, generics, exceptions) | L (driver M, then a long tail per ext) | none if the body is loaded in `lower_module` for native only; touching the shared stdlib resolution path must leave LLVM output identical |
+| Stdlib needs libc FFI | `#[Library]` / `ffiSymbol` refused | Native ELF/Mach-O undefined-symbol relocs already exist for libc; map `ffiSymbol` to an extern call with AAPCS64 (no varargs apart from printf-like, which need the Darwin variadic stack rule) | stdlib linkage | M | none |
+| Builtin tail | `reject('builtin ' . $name)` | Rule: PHP body first (stdlib) and a native builtin only where it pays; hot set (`substr strpos str_contains ord chr min max round number_format sprintf`) as LIR helpers after the generic path works | stdlib linkage | M per batch | none |
+| printf / sprintf / number formatting | none; float to string exists (own ftoa, `backend.md`) | PHP body of `sprintf` through the stdlib route; `printf` family needs a variadic-safe by-value pack (arrays), no libc `printf` | stdlib linkage, arrays of cells | M | none |
+| Closures | `isGenerator` refused; `Closure_` / `Invoke_` unsupported node; by-ref capture refused | Closures as objects (objects step 8): env struct, `calli` through a function-pointer slot, `static fn`, `$this` binding, `Closure::fromCallable`, first-class callable syntax, by-value capture with retain | objects slices 1-4 (done), cells | L | none; `InlineClosures` already runs in shared MIR (must stay) |
+| Callable strings / arrays, `call_user_func`, `array_map` family | refuse (no callable value) | Callable cell atom + `__nrt_call_dyn` trampoline (arity-checked), `array_map` etc. via stdlib bodies | closures, cells | M | none |
+| Generators | whole function refused | No MIR lowering: generators are lowered inside EmitLlvm (`EmitLlvmGenerator`, `GeneratorContext`); native needs its own frame-in-heap state machine + resume op; `yield from`, `->send`, `->throw`, `finally` in a generator (exceptions step 9) | closures, objects, exceptions step 9 | L | none if native lowers it itself; a shared MIR state-machine pass would change LLVM IR |
+| Fibers / async engine | absent | Stack switch (arm64 context swap in LIR asm helper), `x28` zeroing per fiber (exceptions §9), scheduler, `src/Runtime/Async` compiled by native, epoll/kqueue FFI | generators or independent, FFI, ELF | L | none |
+| Static locals, `static` props, class constants | static props: constant defaults only, plain word, cell-typed refused; static locals with cell type refused | Static-prop init function for non-constant defaults, cell static props (own gap in section 2), static prop refs (section 3) | cells, refs step 4 | M | none |
+| Objects: remaining | clone, enums, `__toString`, `__get/__set/__call/__invoke`, hooks, readonly guards, union / `array` / cell / mixed props, uninitialized typed-prop read (reads 0), dynamic props / bag, `#[Struct]`, arrays of objects, `$o?->`, `match` producing objects, `static::` in generic bodies, `extends Exception` user classes (check against as-built), reflection: all refused | Objects slices 7-8 (clone, `__clone`, enums as erased singletons, magic methods through `calli`), property-slot kind `c` (cell props done in C4; union props follow), `ArrayObject`-style bag later, uninit-prop `Error`, readonly `Error` | cells (done), exceptions (done) | L | `ReflectAnalysis` gate untouched; none otherwise |
+| Interfaces: Countable / ArrayAccess / IteratorAggregate / Stringable, `foreach` over objects | refuse (foreach over non-array) | Iterator protocol lowering (CHA call of `current/next/valid/key`), `Traversable` generator path | generators, objects slice 7 | M | none |
+| Namespaces, includes, `require`, autoload | front end resolves at compile time | verify only (front end is shared); runtime `include` of unknown files stays unsupported as on LLVM | - | S | none |
+| Heredoc / string interpolation / `match` / `switch` / `list()` / spread / named args / nullsafe / `goto` | partially in front end MIR; `Match_` over objects refused, `Switch_` over string unknown | Audit sweep: run each node kind through the refusal list; add the missing lowerings. Output is a table of node kinds with a case each | - | M | none |
+| String functions on offsets | `$s[0]`, string offsets, `$s[-1]` unsupported | `strat` LIR helper, write form `$s[i] = 'x'` (COW) | - | S | none |
+
+## 2. Cells (cells.md: C1-C4 done)
+
+| gap | now | needed | depends on | size | shared-MIR |
+|---|---|---|---|---|---|
+| C5 `int\|float` return narrowing, overflow | `typedResult` reads a fresh cell back with `(float)` / `(int)`, then drops it; an `int` function returning a float cell is accepted wrong on LLVM, native follows php for what it lowers | A float-returning helper variant; overflow-to-float for `+ - *` result typed `int\|float`; narrowing at return with php's TypeError | C1 (done) | S | none (reads `Type::$numericAtoms` only) |
+| C6 inline float fast path, float boxing | Float boxing is the call `__nrt_box_f`; no inline float arm (`__nrt_arith_n` call); the `int\|float` accumulator bench is 35% behind -O2 | Inline float box (NaN-box check: a double that is not a canonical NaN IS its own cell word, so box = `fmov`; BIGINT/tag arms only for the NaN patterns), inline two-float and int/float arith, `fcmp` compare arm | C1 | M | none |
+| C7 `++` / `--` on cells | refused | Inline INT arm with overflow check + helper for float / string-increment (`"a"++ = "b"`, `"Az"`, `"zz"`) / null (`null++ = 1`, `null-- = null`) | C1 | S | none |
+| `?:` on cells | refused | Truthiness of the cell + select, owned result arms (retain by `Ownership` predicate) | C2 | S | none |
+| `??` on a cell element, `??` on cell | refused | `isset`-style probe on a cell-typed base returning cell or default; typed element read of a missing key without the warn | cell-typed array base | S | none |
+| Cell static props / static locals | refused | Static slot of kind `c` in `__DATA,__data` (drop at shutdown not needed); ref-box variant joins refs step 8 | objects slice 2 (done) | S | none |
+| Cell-typed array base read / write (erased arrays) | refused | `ArrayAccess_` / `StoreElement` where the base is a cell: runtime tag test for array atom, string offset, ArrayAccess object (calls offsetGet), null autovivify on write, scalar `Error`s | C4, objects `__call`-like dispatch | M | none |
+| `array + array` union | traps | `__nrt_array_union` over the unified layout (vec/assoc, keep left) | arrays | S | none |
+| `array == / === / <=>` between distinct arrays | traps | Element-wise compare helper (count first, key order for `===`, uncomparable for `<`) incl. cell elements | arrays, C2 | M | none |
+| Object ordering, object vs string compare, `==` of distinct objects | traps | Same-class property-wise compare helper, `uncomparable` rule, object `==` string via `__toString` | objects slice 7 | M | none |
+| `__toString` dispatch for object cells | refuses any program with a class that has `__toString` that stringifies a cell | `nrt_cell_str` obj arm: `calli` the descriptor's `__toString` slot, result string co-owned, exceptions propagate | objects slice 7 | S | none |
+| BIGINT in arena literals | Boxes inside an arena-allocated literal leak (arena arrays never freed) | Either mint BIGINT boxes as immortal in arena mode or free-list them with the arena reset; test `leak_cell_bigint` in arena loop | arena | S | none |
+| "called in F on line N" for method boundary TypeErrors | Method calls lack the suffix (line not threaded through `callMethod`) | Thread the call-site line (const) through `callMethod`; free function path already has it | exceptions step 8 (line numbers) | S | none |
+| Remaining `Box_` sites | `MaterializeBoxes` covers only numeric `+ - *`. Other sinks (return, property / static, element / literal entry, call arg into cell param, ternary / match arms, by-ref boxes, local box-back) are still emitter-internal boxes; native boxes them itself via `boxNode` / `cellOf`, so it works, but ownership of those boxes is not planned by `OwnershipFlow` | Per sink class: add `Box_` to MIR, plan ownership (`Ownership::boxMints`), keep LLVM IR byte-identical. Each class closes a silent-leak/double-free risk on the native side and removes duplicated rules | none (this is a shared change) | M per 2-3 classes; L total | YES: `Nodes.php`, `MaterializeBoxes`, EmitLlvm lowering of the new node. IR diff gate per class (cells.md prep table) |
+| `numericCell` atom consumers | atoms computed; native uses `__nrt_arith_n` only | Use atoms to skip null/bool arms in `++`, compare, truthiness | C5-C7 | S | none |
+| Cell params with float values into `int` etc. | coercion implemented per #721-#722; out-of-range / NaN / null refused | Complete table (null into non-nullable = TypeError; `1e30` into int = TypeError) | C2 | S | none |
+| LLVM-path bugs seen | `/ %` with non-numeric cells, `-"abc"`, etc. wrong on LLVM | Not native work; repro + issues (`bug tracking` rule), so the corpus oracle is php, not LLVM | - | S | none |
+
+## 3. References (references.md: steps 0-6 done)
+
+| gap | now | needed | depends on | size | shared-MIR |
+|---|---|---|---|---|---|
+| Step 7: REF cells (`a_ref_box*`, `cell(REF, box)` atom), `cell_drop` / copy-unwrap arms, `__nrt_ref_shared` | refused ("reference box of", "ref_cell of") | REF atom in cells (nibble 9 reserved), box holding a cell, deref on read (`cell_unref`), store-through on write, copy unwrap on `$b = $a` of a ref'd element | C1 + C4 (done), step 0d (done, be793f2c) | L | none planned (0d already landed: Fixes #720, #72) |
+| `$y = &$x` where `$x` is a cell (alias between plain locals typed `cell` by `LocalSlots::aliasBoxNames`) | refused (`ref_rel_c`) | Box that can hold a cell; rebind op | step 7 | M | none |
+| Element references `&$a[$k]`, `RefAddr_` / `RefCell_` on elements | refused | Promote the element slot to a REF cell in place (copy-on-write interplay: a ref'd element survives array copy shared) | step 7 | M | none (0d done) |
+| Property references `&$o->p`, by-ref arg of a property | refused | Slot address for transient; stored / bound -> REF cell in the property slot, clone shares | step 7, objects | M | none |
+| Kept by-ref params (`return $p`, `$refKept`), by-ref method returns | refused | `Param::$refKept` fact (step 0, landed), box retained past the call | step 0 (done) | M | done in step 0 (IR byte-identical); Monomorphize clones must copy `refKept` |
+| `&...$xs`, ref spread | refused | Array of REF cells at call; per-element box | step 7, closures | M | none |
+| By-ref closure captures `use (&$x)` | refused ("by-ref closure capture (closures, step 9)") | Env slot holds box pointer | closures, step 7 | M | none |
+| Non-scoped by-ref foreach (bound per element, key by ref, over borrowed) | refused ("by-ref foreach over borrowed", "by-ref foreach subject") | Per-element REF promotion; copy unwrap at loop end | step 7 | M | none |
+| By-ref args to methods / constructors | refused ("by-ref argument to") | Same S/A rules through `callMethod`; virtual dispatch arms must agree on by-ref-ness (already checked for signature equality) | step 3-6 (done), objects | S-M | none |
+| Static props on the box layout | plain 8-byte word | Move onto `RefRuntime` box layout (`MemoryAbi::REF_RC_STATIC`) so `&A::$x` and `global` agree | objects slice 2, step 4 | S | `LowerObjects::globalSym` only |
+| `VecCopyOnAssign` does not count a by-ref foreach as a mutation | refused for by-value array params | Count it as a mutation (copy on entry) | - | S | YES: changes LLVM IR for those programs (correct output change). Needs a plan + AOT corpus gate |
+| `unset` of a module cell in main scope, array + its element by ref in one call, `$a[] = &$x` | refused | Per-form lowering after step 7 | step 7 | S each | none |
+| Lazy box allocation | boxes allocated eagerly for every local named by `&` | Allocate on first `&` (frame slot first, promote), needed so hot loops with a rare by-ref path stay unboxed | steps 5-7 | M | none (RefPlan) |
+| Step 10: `box_drop` in exceptional pads (`ref_exc`) | per exceptions step 4 | Test cases `ref_exc` pass today for concrete kinds; extend to REF cells | step 7 | S | none |
+
+## 4. Exceptions (exceptions.md: steps 1-7 done, step 8 open)
+
+| gap | now | needed | depends on | size | shared-MIR |
+|---|---|---|---|---|---|
+| Object release that may throw (destructor) | `__nrt_obj_release` judged nothrow (its `calli` has no target list); a throwing `__destruct` leaves `x28` set unchecked | Target-list for the drop-fn `calli` (all dtors CHA), mark may-throw only when a dtor can throw; bracket the release: save pending, run, `chkexc`, merge (php: exception thrown from dtor replaces / chains) | objects slice 6 (done) | M | none |
+| Line / file / trace on exception objects | defaults (0 / ""), `getLine()` etc. wrong, uncaught message lacks the php "in F:L" and stack trace | Const line at each `Throw_` / raise helper call (MIR nodes carry lines? verify, else a shared-MIR add), file table, trace array built lazily from a shadow-frame stack or omitted with a documented difference (the Zend oracle prints traces: difftest compares stdout, uncaught goes to stderr, so a coarse trace may do) | objects, strings | M | possibly: line on `Throw_` / `New_` nodes if not already present (check `Node::$line`) |
+| `set_exception_handler`, `set_error_handler`, `restore_*` | unsupported | Handler slot in data; `__nrt_uncaught` calls it; error handler is moot (no warnings by project rule) | closures (callable) | S | none |
+| `NBE_EH_ASSERT` names the callee | bare `brk` | Emit `brk` with a per-site immediate + a table callee name, or call `__nrt_eh_assert(name)` that prints and traps (matches LLVM `EH ASSERT: exception set after nothrow call to @f`) | - | S | none |
+| `previous` chaining, `getPrevious`, `getTraceAsString`, `__toString` of throwable | verify against as-built (step 8 item) | `__nrt_exc_chain` | line/trace | S | none |
+| throw-in-finally while pending | rejected | Chain rule (php replaces and chains the pending as previous) | step 6 | S | none |
+| Finally chaining ("`__mc_finally_chain` not compiled") | `reject` | Compile the prelude function natively (needs stdlib/prelude linkage for prelude PHP) | prelude route | S | none |
+| Generators / fibers / FFI trampolines | n/a | exceptions step 9, per feature | those | per feature | none |
+| `exit()` / `die`, shutdown functions, `register_shutdown_function` | verify | Run shutdown handlers + dtor sweep in php order | closures | S | none |
+
+## 5. Arrays and strings (backend.md ceilings)
+
+| gap | now | needed | depends on | size | shared-MIR |
+|---|---|---|---|---|---|
+| Missing key read | returns 0 (php: warn -> by project rule an exception? decision needed; LLVM returns the same default) | Follow whatever LLVM does for parity, then adopt the project "throw where Zend warns" decision as one change in both | decision | S | LLVM too |
+| `unset` of string / array element leaks the removed value | leak (LLVM parity) | Drop on unset; element read is a borrow, so unset must know it owns the slot | - | S | none |
+| Immortal literal tables, `[]` singleton | literals rebuilt per evaluation | `__DATA,__const` literal arrays with immortal rc; shared empty singleton (native-only NULL encoding is decided: keep) | ObjectWriter (exists) | M | none |
+| Internal pointer (`current next reset end key each`), `array_walk` by ref | unsupported | PHP bodies via stdlib + per-array position word (MemoryAbi has one?) verify | stdlib route | S | none |
+| Object / closure elements, arrays of objects | refused | Element kind `o` with retain / release flavor `obj` in the array dtor walk and copy walk | objects, ArrayRuntime hint nibble | M | none |
+| Nested writes with computed keys, `f()[0]`, `??` / `isset` on a fresh array temp | refused | Evaluate the key once into a vreg, write path re-walks with the saved key; fresh temps materialize then drop | arrays | S | none |
+| Local with one value class per function (foreach `$v` reused for int and float arrays) | refused | MIR already splits locals by type? If not, SSA-like rename in `LowerArrays` for foreach vars | - | S | none |
+| Loose `in_array` over strings, `implode` of non-string | not lowered | stdlib bodies | stdlib route | S | none |
+| `array_*` / `str_*` / `sort` family | absent | Stdlib route. `sort` / `usort` need a stable merge in PHP (as stdlib has), closures for `usort` | stdlib route, closures | L | none |
+| Sparse / hash performance, string keys | exists (assoc, sparse) | Measure on corpus; tune later | - | S | none |
+| Memory modes | hybrid (arena) only; `MemoryMode::RC` leaks on both backends | Keep hybrid; file the RC leak as an issue + repro (open problem in backend.md) | - | S | none |
+| Arena allocation in a loop without a reset ("arena allocation in a loop / foreach without a reset" rejects) | refuse | Fall back to rc kind for that node (the plan from `ArenaContext`), or lift the restriction by freeing at scope exit | arena | M | possibly (ApplyMemoryMode verdict): avoid; handle native-side |
+
+## 6. Performance (not correctness, but part of "replacement")
+
+| gap | now | needed | depends on | size | shared-MIR |
+|---|---|---|---|---|---|
+| Object allocation | `calloc` + defaults function + `free`; allocation-heavy code ~2x behind -O2 | Pool allocator in LIR (MemoryAbi size classes), instance template memcpy, inline rc retain / release fast path (`ldr; add; str`; slow path call), `cell_retain` inline tag test | objects (done) | M | none (MemoryAbi pool constants only read; no layout change) |
+| Inliner | `inliner.md` (other agent) | one track; unlocks `LocalOpt` across calls, removes the `fib` call-bound gap | - | M-L | none expected (works on LIR or on shared MIR copy; decided in `inliner.md`) |
+| Tail-call-to-loop, `csel` if-conversion, divisibility trick, loop alignment, value ranges, reassociation | not done (backend.md ceilings) | Per measured need | inliner | M each | none |
+| Float params in `d0-d7` pay `fmov`; no float hints | open | Hints in `RangeScan` | - | S | none |
+| ftoa slow path (tens of microseconds for tiny / huge floats) | open | Ryu-printf table | - | M | none |
+
+## 7. Targets and build system
+
+| gap | now | needed | depends on | size | shared-MIR |
+|---|---|---|---|---|---|
+| ELF arm64 + Linux | Mach-O only; `peak` uses Darwin `ru_maxrss`; syscall / errno / libc symbol names differ (`__errno_location`, `stdout`) | `ElfWriter` (relocatable `.o`: sections, symtab, `R_AARCH64_CALL26`, `ADR_PREL_PG_HI21` / `ADD_ABS_LO12_NC`, `ABS64` for data), cc link on Linux, `getrusage` unit fix, Linux libc names behind one table; Linux is the target that must be green (AGENTS.md principle 3) | none; Isel text fixtures | L | none |
+| x86_64 | none | Second Isel + Encoder + AsmText + calling convention (SysV), `RangeScan` register sets; LIR is already target-neutral except the `x28` pending register (map to a callee-saved GPR, `r15`) | ELF | L (largest single item) | none |
+| Compile cache / `-j` | Single module, no object cache, single thread; native is already ~3x faster to compile than -O2 | Split by function group (stable partition by reachable-closure hash), per-part `.o`, cache key = part hash + compiler version, `-j` fork per part (same scheme as shared generics, `docs/design/shared-generics.md`), linker coalesces `linkonce`-style duplicates (needs weak symbols in the writer) | stdlib linkage (parts), writers | M-L | `ShareSplit` is shared; reuse only, no change |
+| Debug info / backtraces / `-g` | none | line table (`__debug_line`), needed for traces and crash triage | exceptions line/trace | M | none |
+| Self-host through native | the compiler's own `src/` uses everything above plus `Manticore\Ds`, FFI attributes, `preg_*` (PCRE2 linked) | Final integration: build the pinned-release compiler's output through native; fixpoint gen2 == gen3 binary-identical | all | L (integration) | none; BOOTSTRAP rules unchanged |
+| `tests/native` runner on Linux, difftest for native | macOS-only runner | Make `tests/native/run.sh` target-aware; add `--backend=native` to `tests/aot/run.sh` (env switch) | ELF | S | none |
+
+## 8. Ordered roadmap
+
+Tracks: A language (cells / refs / exceptions finish), B stdlib route, C objects / closures / generators, D targets,
+E performance, I inliner (`inliner.md`). Milestones list what must be green at the end; the user runs the gates.
+"||" = may run in parallel (disjoint files).
+
+- **M1 Cell closure (A).** C5, C6, C7, `?:`, `??` on cells, cell static props, array union and array compare,
+  object ordering / compare, `__toString` for cells, BIGINT arena fix, "called in" suffix. Files: `LowerCells`,
+  `CellRuntime`, `ArrayRuntime`. No shared MIR. || with M2, M3, I.
+- **M2 Stdlib from source (B).** Front-end mode loading stdlib PHP bodies into the native module; first targets
+  `var_dump`, `print_r`, `round`, `number_format`, `sprintf`, `str_*`, `array_*`; `reject('builtin ...')` becomes
+  the rare path. Files: `lower_module` for native + `Lower` builtin list, driver. This is the single biggest
+  corpus unlock; start with a spike on `var_dump` to learn what it needs. || with M1, M3.
+- **M3 Exceptions step 8 (A).** Dtor-throw bracket, line / file, trace, `set_exception_handler`, `EH_ASSERT` naming,
+  finally chain via prelude. Files: `LowerExceptions`, `Runtime`, `ObjectRuntime`. || with M1, M2 (line threading is
+  also what M1's "called in" needs: do it first inside M3, M1 takes it after).
+- **M4 Objects remainder (C).** Clone, enums, magic methods, `__invoke`, hooks, readonly, uninit props, union props,
+  arrays of objects, iterator protocol. Needs M1 (object compare) and M3 (readonly / uninit errors). `LowerObjects`.
+- **M5 Closures and callables (C).** Closure objects, by-value capture, callable atoms, `array_map` family through
+  M2's stdlib, first-class callables. Unlocks most stdlib and the compiler's own `src/`. After M2, M4.
+- **M6 References finish (A).** Step 7, 8, 9, lazy boxes,
+  by-ref method args, static props on box layout, `VecCopyOnAssign` fix. After M1 (C4 cells) and M5 (closure
+  capture). The only milestone with LLVM-output impact: write the plan before starting.
+- **M7 Remaining `Box_` sites (shared MIR).** One PR per 2-3 sink classes, IR byte-identical per class. Can start any
+  time after M1; do it before M6 if M6's boxes need planned ownership. Files: `Nodes.php`, `MaterializeBoxes`,
+  `OwnershipFlow`, EmitLlvm. Not parallel with M6 (same ownership code).
+- **M8 Generators, fibers, async (C).** After M5 and M3 step 9. Defer until the AOT corpus without them passes;
+  the self-host does not use async.
+- **M9 Corpus pass #1 (milestone gate): `tests/aot` -k subsets by area pass natively** (strings, arrays, objects,
+  cells, exceptions; no generators / async yet). Add `--backend=native` to the AOT runner now; refusals are the
+  worklist (sorted by frequency, `reject` message as the key). After M1-M5.
+- **M10 ELF arm64 (D).** Writer + Linux libc table; independent of M1-M9 for code (new files), so it may start
+  at once (`||` with everything): it only needs a stable LIR. The Linux gate is the one that counts for `src/Runtime`.
+  Finish before M9's gate is called green on Linux.
+- **M11 Performance (E).** Pool allocator, inline rc, instance template; inliner results; float hints. `||` after M4.
+- **M12 Compile cache / `-j` (D).** After M2 (stdlib parts exist). Writer must support weak symbols.
+- **M13 Full corpus: all `tests/aot` + generators / async + difftest vs php natively on Linux arm64 (M8, M10).**
+- **M14 amd64 (D).** Second Isel / Encoder; starts after M10 (reuses the ELF writer, only relocs differ) and is
+  mostly independent of M9+ (LIR is neutral). Can run in parallel with M11-M13 by a different agent.
+- **M15 Self-host through native.** The compiler's `src/` compiles with the native backend, gen2 == gen3 binary
+  fixpoint, install smoke. Everything above. Never touches the LLVM path; the bootstrap pin stays the LLVM release
+  until native is a published release (two-step rule applies to any new syntax only).
+
+Parallel tracks, summarised: {M1, M2, M3, M10, I} start together (different files: cells / driver+stdlib /
+exceptions / ELF writer / optimizer). {M4, M11, M12, M14} follow in parallel after their one dependency. M6 and M7
+serialize (shared ownership code). The inliner track I touches `Optimize` / LIR, never `Lower*`, and merges
+independently; its only coupling is M5 (closures inline) and M11 (measure).
+
+## 9. Risks and rules
+
+- Shared-MIR changes are only M6 (`VecCopyOnAssign`, `refKept` on Monomorphize clones) and M7 (`Box_`) (MIR nodes already carry `Node::$line`, so M3 needs no MIR change).
+  Each ships alone with an IR diff or an explicit LLVM-output plan.
+- A stdlib function compiled natively inherits every language gap; always compile the PHP body first and measure how
+  often it refuses before adding a builtin.
+- Corpus oracle is php, not LLVM: LLVM-path bugs found on the way are filed (repro + issue), never copied.
+- Counts of refusals are the roadmap driver: keep a `tests/native/refusals.sh` that compiles `tests/aot/cases/*.php`
+  natively and tallies `reject` messages (frequency table), so milestones are re-ordered by measured blockage, not
+  by this document's guess.
