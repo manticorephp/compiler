@@ -7,19 +7,27 @@ use Compile\Native\Arm64\Inst;
 
 /**
  * Writes an arm64 MH_OBJECT: __TEXT,__text, __TEXT,__const (8-aligned read-only
- * blobs) and __DATA,__bss (zero-filled, 16-aligned); data symbols are local `l_<name>`.
+ * blobs), __DATA,__const (pointer-bearing read-only data: class descriptors, dispatch
+ * tables), __DATA,__data (initialised writable data) and __DATA,__bss (zero-filled,
+ * 16-aligned). Data symbols are local `l_<name>`. A pointer word inside the two
+ * __DATA sections is an ARM64_RELOC_UNSIGNED (8 bytes, extern, addend 0 in place)
+ * against a data or function symbol.
  */
 final class ObjectWriter
 {
     private const HEADER = 32;
-    private const CMDS = 440;
+    private const CMDS = 600;
 
     /**
      * @param array<string, Inst[]> $functions
      * @param array<string, string> $data symbol → bytes
      * @param array<string, int> $bss symbol → size
+     * @param array<string, string> $ptrData symbol → bytes (__DATA,__const)
+     * @param array<string, string> $rwData symbol → bytes (__DATA,__data)
+     * @param array<string, array<int, string>> $relocs data symbol → byte offset → target symbol
      */
-    public static function writeObject(string $path, array $functions, array $data, array $bss = []): void
+    public static function writeObject(string $path, array $functions, array $data, array $bss = [],
+                                       array $ptrData = [], array $rwData = [], array $relocs = []): void
     {
         $enc = new Encoder();
         $text = '';
@@ -44,14 +52,23 @@ final class ObjectWriter
 
         $textPad = (-\strlen($text)) & 7;
         $text .= \str_repeat("\0", $textPad);
-        $cstr = '';
         /** @var array<string, int> $csOff */
         $csOff = [];
-        foreach ($data as $name => $bytes) {
-            $cstr .= \str_repeat("\0", (-\strlen($cstr)) & 7);
-            $csOff[$name] = \strlen($cstr);
-            $cstr .= $bytes;
-        }
+        $cstr = self::blob($data, $csOff);
+        /** @var array<string, int> $pdOff */
+        $pdOff = [];
+        $pdat = self::blob($ptrData, $pdOff);
+        /** @var array<string, int> $rwOff */
+        $rwOff = [];
+        $rdat = self::blob($rwData, $rwOff);
+
+        $tLen = \strlen($text);
+        $cLen = \strlen($cstr);
+        $pAddr = ($tLen + $cLen + 7) & ~7;
+        $pLen = \strlen($pdat);
+        $rAddr = ($pAddr + $pLen + 7) & ~7;
+        $rLen = \strlen($rdat);
+        $bssAddr = ($rAddr + $rLen + 15) & ~15;
 
         $strtab = "\0";
         /** @var array<int, string> $nlist */
@@ -60,14 +77,23 @@ final class ObjectWriter
         $symIdx = [];
         $n = 0;
         foreach ($csOff as $name => $o) {
-            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 2, 0, \strlen($text) + $o);
+            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 2, 0, $tLen + $o);
             $strtab .= 'l_' . $name . "\0";
             $symIdx[$name] = $n++;
         }
-        $bssAddr = (\strlen($text) + \strlen($cstr) + 15) & ~15;
+        foreach ($pdOff as $name => $o) {
+            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 3, 0, $pAddr + $o);
+            $strtab .= 'l_' . $name . "\0";
+            $symIdx[$name] = $n++;
+        }
+        foreach ($rwOff as $name => $o) {
+            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 4, 0, $rAddr + $o);
+            $strtab .= 'l_' . $name . "\0";
+            $symIdx[$name] = $n++;
+        }
         $bssLen = 0;
         foreach ($bss as $name => $size) {
-            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 3, 0, $bssAddr + $bssLen);
+            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 5, 0, $bssAddr + $bssLen);
             $strtab .= 'l_' . $name . "\0";
             $symIdx[$name] = $n++;
             $bssLen += ($size + 15) & ~15;
@@ -79,7 +105,14 @@ final class ObjectWriter
             $symIdx[$name] = $n++;
         }
         $nExt = $n - $nLocal;
-        foreach ($relSym as $name) {
+        /** @var string[] $targets */
+        $targets = $relSym;
+        foreach ($relocs as $rows) {
+            foreach ($rows as $t) {
+                $targets[] = $t;
+            }
+        }
+        foreach ($targets as $name) {
             if (isset($symIdx[$name])) {
                 continue;
             }
@@ -89,41 +122,81 @@ final class ObjectWriter
         }
         $nUndef = $n - $nLocal - $nExt;
 
-        $relocs = '';
+        $relocs0 = '';
         foreach ($relSym as $i => $name) {
             $type = $relType[$i];
             $pcrel = $type === 4 ? 0 : 1;
             $word = $symIdx[$name] | ($pcrel << 24) | (2 << 25) | (1 << 27) | ($type << 28);
-            $relocs .= \pack('VV', $relAddr[$i], $word);
+            $relocs0 .= \pack('VV', $relAddr[$i], $word);
         }
+        $relocsP = self::dataRelocs($pdOff, $relocs, $symIdx);
+        $relocsR = self::dataRelocs($rwOff, $relocs, $symIdx);
+        $nP = \intdiv(\strlen($relocsP), 8);
+        $nR = \intdiv(\strlen($relocsR), 8);
 
-        $tLen = \strlen($text);
-        $cLen = \strlen($cstr);
         $textOff = self::HEADER + self::CMDS;
-        $cstrOff = $textOff + $tLen;
-        $relOff = ($cstrOff + $cLen + 3) & ~3;
-        $symOff = ($relOff + \strlen($relocs) + 7) & ~7;
+        $relOff = ($textOff + $rAddr + $rLen + 3) & ~3;
+        $relOffP = $relOff + \strlen($relocs0);
+        $relOffR = $relOffP + \strlen($relocsP);
+        $symOff = ($relOffR + \strlen($relocsR) + 7) & ~7;
         $strOff = $symOff + 16 * $n;
         $strPad = (-\strlen($strtab)) & 7;
         $strtab .= \str_repeat("\0", $strPad);
 
         $out = \pack('VVVVVVVV', 0xFEEDFACF, 0x0100000C, 0, 1, 4, self::CMDS, 0x2000, 0);
-        $out .= \pack('VV', 0x19, 72 + 240) . \str_repeat("\0", 16)
-            . \pack('PPPPVVVV', 0, $bssAddr + $bssLen, $textOff, $tLen + $cLen, 7, 7, 3, 0);
+        $out .= \pack('VV', 0x19, 72 + 400) . \str_repeat("\0", 16)
+            . \pack('PPPPVVVV', 0, $bssAddr + $bssLen, $textOff, $rAddr + $rLen, 7, 7, 5, 0);
         $out .= self::sect('__text', '__TEXT', 0, $tLen, $textOff, 2, $relOff, \count($relSym), 0x80000400);
-        $out .= self::sect('__const', '__TEXT', $tLen, $cLen, $cstrOff, 3, 0, 0, 0);
+        $out .= self::sect('__const', '__TEXT', $tLen, $cLen, $textOff + $tLen, 3, 0, 0, 0);
+        $out .= self::sect('__const', '__DATA', $pAddr, $pLen, $textOff + $pAddr, 3, $nP > 0 ? $relOffP : 0, $nP, 0);
+        $out .= self::sect('__data', '__DATA', $rAddr, $rLen, $textOff + $rAddr, 3, $nR > 0 ? $relOffR : 0, $nR, 0);
         $out .= self::sect('__bss', '__DATA', $bssAddr, $bssLen, 0, 4, 0, 0, 0x1);
         $out .= \pack('VVVVVV', 0x32, 24, 1, 0x000B0000, 0x000B0000, 0);
         $out .= \pack('VVVVVV', 0x2, 24, $symOff, $n, $strOff, \strlen($strtab));
         $out .= \pack('VVVVVVVV', 0xB, 80, 0, $nLocal, $nLocal, $nExt, $nLocal + $nExt, $nUndef)
             . \str_repeat("\0", 48);
         $out .= $text . $cstr;
-        $out .= \str_repeat("\0", $relOff - \strlen($out)) . $relocs;
+        $out .= \str_repeat("\0", $textOff + $pAddr - \strlen($out)) . $pdat;
+        $out .= \str_repeat("\0", $textOff + $rAddr - \strlen($out)) . $rdat;
+        $out .= \str_repeat("\0", $relOff - \strlen($out)) . $relocs0 . $relocsP . $relocsR;
         $out .= \str_repeat("\0", $symOff - \strlen($out)) . \implode('', $nlist);
         $out .= $strtab;
         if (\file_put_contents($path, $out) === false) {
             throw new \RuntimeException("cannot write $path");
         }
+    }
+
+    /**
+     * Concatenate 8-aligned blobs, recording each symbol's offset.
+     * @param array<string, string> $blobs
+     * @param array<string, int> $off
+     */
+    private static function blob(array $blobs, array &$off): string
+    {
+        $s = '';
+        foreach ($blobs as $name => $bytes) {
+            $s .= \str_repeat("\0", (-\strlen($s)) & 7);
+            $off[$name] = \strlen($s);
+            $s .= $bytes;
+        }
+        return $s;
+    }
+
+    /**
+     * ARM64_RELOC_UNSIGNED entries (length 3, extern) for the pointer words of one section.
+     * @param array<string, int> $off
+     * @param array<string, array<int, string>> $relocs
+     * @param array<string, int> $symIdx
+     */
+    private static function dataRelocs(array $off, array $relocs, array $symIdx): string
+    {
+        $s = '';
+        foreach ($off as $name => $base) {
+            foreach ($relocs[$name] ?? [] as $at => $target) {
+                $s .= \pack('VV', $base + $at, $symIdx[$target] | (3 << 25) | (1 << 27));
+            }
+        }
+        return $s;
     }
 
     private static function sect(string $name, string $seg, int $addr, int $size, int $off, int $align, int $relOff, int $nrel, int $flags): string

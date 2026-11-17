@@ -1,0 +1,727 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\MemoryAbi;
+use Compile\Mir\FunctionDef;
+use Compile\Mir\Instanceof_;
+use Compile\Mir\MethodCall_;
+use Compile\Mir\NewObj;
+use Compile\Mir\Node;
+use Compile\Mir\PropertyAccess_;
+use Compile\Mir\StaticCall_;
+use Compile\Mir\StoreProperty;
+use Compile\Mir\Type;
+
+/**
+ * Objects for {@see Lower} (docs/design/native/objects.md): `new`, typed property
+ * read / write at `ClassDef::propertyOffset`, method calls (direct when class-hierarchy
+ * analysis finds one target, else a class-id compare chain or a sorted `{cid, fn}` table),
+ * static calls, `instanceof`. Ownership is the plan's: the store retain
+ * ({@see \Compile\Mir\Ownership::storeRetainFlavor}), the overwritten slot's drop
+ * ({@see \Compile\Mir\Ownership::propSlotDropFlavor}), the temp rule
+ * ({@see \Compile\Mir\Ownership::tempArgFlavor}); an object value is an X vreg holding
+ * the object pointer (NULL = null).
+ */
+trait LowerObjects
+{
+    private ClassTable $ct;
+    /** @var array<string, bool> classes a `new` instantiates: they get a descriptor */
+    private array $usedClasses = [];
+    /** @var array<string, string> pointer-bearing read-only data (descriptors, tables) → __DATA,__const */
+    public array $ptrData = [];
+    /** @var array<string, array<int, string>> data symbol → byte offset → symbol whose address goes there */
+    public array $relocs = [];
+    private int $nTables = 0;
+
+    /**
+     * The functions an object node calls, for {@see reachable}: a `new`'s defaults and
+     * constructor, every target class-hierarchy analysis gives a method call, a static call's.
+     * @return string[]
+     */
+    private static function objCallees(Node $n, ClassTable $ct): array
+    {
+        /** @var string[] $out */
+        $out = [];
+        if ($n instanceof NewObj && $ct->has($n->class)) {
+            $out[] = $n->class . '____mc_defaults';
+            if (!$n->bare) {
+                $out[] = $ct->methodFn($n->class, '__construct');
+            }
+        } elseif ($n instanceof MethodCall_) {
+            $rc = $n->object->type->class ?? '';
+            if ($n->direct !== '') {
+                $out[] = $n->direct;
+            } elseif ($n->object->type->kind === Type::KIND_OBJ && ($ct->has($rc) || $ct->isInterface($rc))) {
+                foreach ($ct->concrete($n->object->type->class ?? '') as $c) {
+                    $out[] = $ct->methodFn($c, $n->method);
+                }
+            }
+        } elseif ($n instanceof StaticCall_ && $ct->has($n->class)) {
+            $out[] = $ct->methodFn($n->class, $n->method);
+        }
+        return $out;
+    }
+
+    /** The class of an object operand this backend can lay out; rejects the rest. */
+    private function objClass(Node $o): string
+    {
+        $c = $o->type->kind === Type::KIND_OBJ ? ($o->type->class ?? '') : '';
+        if ($c !== '' && $this->ct->isInterface($c)) {
+            return $c;
+        }
+        if ($c === '' || !$this->ct->has($c)) {
+            $this->reject('object operand', $o->type->toString());
+        }
+        $cd = $this->ct->classes[$c];
+        if ($cd->isStruct || $cd->hasBag || $cd->isExternClass) {
+            $this->reject('class layout of ' . $c, '');
+        }
+        return $c;
+    }
+
+    /** Offset of a plain word slot `$c::$prop`, rejecting hooked, narrow and unknown ones. */
+    private function slotOf(string $c, string $prop): int
+    {
+        if (!$this->ct->has($c)) {
+            $this->reject('property ' . $c . '::$' . $prop, '');
+        }
+        $cd = $this->ct->classes[$c];
+        $off = $cd->propertyOffset($prop);
+        if ($off < 0 || $cd->propertyWidth($prop) !== 8 || isset($cd->propHooks[$prop])) {
+            $this->reject('property ' . $c . '::$' . $prop, '');
+        }
+        return $off;
+    }
+
+    /** Declared type of `$c::$prop` and its value class (one of i f s a o). */
+    private function slotType(string $c, string $prop): Type
+    {
+        $pt = $this->ct->classes[$c]->propertyTypes[$prop] ?? null;
+        if ($pt === null || !\in_array(self::kind($pt), ['i', 'f', 's', 'a', 'o'], true)) {
+            $this->reject('property type ' . $c . '::$' . $prop, $pt === null ? '' : $pt->toString());
+        }
+        return $pt;
+    }
+
+    private function objRelease(int $v): void
+    {
+        $this->call(ObjectRuntime::RELEASE, [$v], '');
+    }
+
+    /** A fresh object temp this consumer must release ({@see \Compile\Mir\Ownership::tempArgFlavor}). */
+    private function freshObj(Node $n): bool
+    {
+        return self::kind($n->type) === 'o' && $this->own->tempArgFlavor($n, false) === 'obj';
+    }
+
+    /** Retain a value at the rc flavor an ownership decision named ('' = nothing). */
+    private function retainFlavor(string $fl, int $v, Node $at): void
+    {
+        if ($fl === '') {
+            return;
+        }
+        if ($fl === 'str') {
+            $this->call(Runtime::RETAIN, [$v], '');
+        } elseif ($fl === 'obj') {
+            $this->call(ObjectRuntime::RETAIN, [$v], '');
+        } elseif (\str_starts_with($fl, 'vec') || \str_starts_with($fl, 'assoc')) {
+            $this->call(ArrayRuntime::RETAIN, [$v], '');
+        } else {
+            $this->reject('retain flavor ' . $fl, $at->type->toString());
+        }
+    }
+
+    /** Release a value at an rc flavor ('' = nothing). */
+    private function releaseFlavor(string $fl, int $v, string $what): void
+    {
+        if ($fl === '') {
+            return;
+        }
+        if ($fl === 'str') {
+            $this->release($v);
+        } elseif ($fl === 'obj') {
+            $this->objRelease($v);
+        } elseif (\str_starts_with($fl, 'vec') || \str_starts_with($fl, 'assoc')) {
+            $this->call(\str_contains($fl, 'buf') ? ArrayRuntime::RELEASE_BUF : ArrayRuntime::RELEASE, [$v], '');
+        } else {
+            $this->reject('release flavor ' . $fl, $what);
+        }
+    }
+
+    /** `$a` evaluated for a parameter of value class `$pk` (an int converts to a float slot, null to an object one). */
+    private function argFor(string $pk, Node $a): int
+    {
+        if ($pk === 'f') {
+            return $this->asF($a);
+        }
+        if ($pk === 'o' && $a->kind === Node::KIND_NULL_CONST) {
+            return $this->kInt(0);
+        }
+        if (self::kind($a->type) !== $pk) {
+            $this->rejectNode($a);
+        }
+        return $this->expr($a);
+    }
+
+    /**
+     * Evaluate `$args` against `$fd`'s parameters from index `$skip` on.
+     * @param Node[] $args
+     * @return int[]
+     */
+    private function argVals(FunctionDef $fd, int $skip, array $args): array
+    {
+        if (\count($args) + $skip !== \count($fd->params)) {
+            $this->reject('call ' . $fd->name . ' with ' . (string)\count($args) . ' args', '');
+        }
+        /** @var int[] $vals */
+        $vals = [];
+        foreach ($args as $i => $a) {
+            $vals[] = $this->argFor(self::kind($fd->params[$i + $skip]->type), $a);
+        }
+        return $vals;
+    }
+
+    /**
+     * Give back the fresh temps a call borrowed.
+     * @param Node[] $args
+     * @param int[] $vals
+     */
+    private function releaseArgs(array $args, array $vals): void
+    {
+        foreach ($args as $i => $a) {
+            if (self::kind($a->type) === 's' && $this->freshStr($a)) {
+                $this->release($vals[$i]);
+            } elseif (self::freshArr($a)) {
+                $this->arrRelease($vals[$i]);
+            } elseif ($this->freshObj($a)) {
+                $this->objRelease($vals[$i]);
+            }
+        }
+    }
+
+    private function callee(string $fn): FunctionDef
+    {
+        $fd = $this->callees[$fn] ?? null;
+        if ($fd === null) {
+            $this->reject('call ' . $fn, '');
+        }
+        return $fd;
+    }
+
+    /** Result class of a call to `$fd`: '' for void / a constructor's unknown. */
+    private static function retKind(FunctionDef $fd): string
+    {
+        $k = self::kind($fd->returnType);
+        return $k === 'c' ? '' : $k;
+    }
+
+    private function resultVreg(string $rk): int
+    {
+        return $rk === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
+    }
+
+    /**
+     * `$recv->fn(args)` to one known body: `$this` first, then the args.
+     * @param Node[] $args
+     */
+    private function callMethod(string $fn, int $recv, array $args): int
+    {
+        $fd = $this->callee($fn);
+        if (\count($fd->params) === 0 || $fd->params[0]->name !== 'this') {
+            $this->reject('instance call of ' . $fn, '');
+        }
+        $vals = $this->argVals($fd, 1, $args);
+        $d = $this->call(self::symbol($fn), \array_merge([$recv], $vals), self::retKind($fd) === 'f' ? 'f' : 'i');
+        $this->releaseArgs($args, $vals);
+        return $d;
+    }
+
+    /** `===` / `!==` (and `==` / `!=` against null) on objects: pointer identity. */
+    private function objCmp(\Compile\Mir\Cmp $n, string $dst, int $t1, int $t2): int
+    {
+        $l = $n->left;
+        $r = $n->right;
+        if ($l->kind === Node::KIND_NULL_CONST) {
+            $l = $n->right;
+            $r = $n->left;
+        }
+        $nullR = $r->kind === Node::KIND_NULL_CONST;
+        $op = $n->op;
+        $eq = $op === '===' || ($op === '==' && $nullR);
+        $ne = $op === '!==' || (($op === '!=' || $op === '<>') && $nullR);
+        if ((!$eq && !$ne) || self::kind($l->type) !== 'o' || (!$nullR && self::kind($r->type) !== 'o')
+            || $this->freshObj($l) || $this->freshObj($r)) {
+            $this->reject('cmp ' . $op, $n->left->type->toString() . ', ' . $n->right->type->toString());
+        }
+        /** @var int[] $srcs */
+        $srcs = [$this->expr($l)];
+        if (!$nullR) {
+            $srcs[] = $this->expr($r);
+        }
+        $cond = $eq ? 'eq' : 'ne';
+        if ($dst === '') {
+            $this->emit(new LirOp('cbr', -1, $srcs, 0, $nullR, '', $cond, $t1, $t2));
+            return -1;
+        }
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('cset', $d, $srcs, 0, $nullR, '', $cond));
+        return $d;
+    }
+
+    /**
+     * An array property made unique for an element write (`$o->a[k] = v`): COW the slot's
+     * buffer when shared and store it back; NULL stays NULL until the store mints it.
+     */
+    private function separatedProp(PropertyAccess_ $base): int
+    {
+        if (!($base->object instanceof \Compile\Mir\LoadLocal)) {
+            $this->reject('array property write through a computed object', $base->object->kind);
+        }
+        $c = $this->objClass($base->object);
+        $off = $this->slotOf($c, $base->property);
+        if (self::kind($this->slotType($c, $base->property)) !== 'a') {
+            $this->rejectNode($base);
+        }
+        $o = $this->expr($base->object);
+        $cur = $this->ldw($o, $off);
+        $do = $this->f->newBlock();
+        $end = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$cur], 0, true, '', 'eq', $end->id, $do->id));
+        $this->start($do);
+        $this->emit(new LirOp('call', $cur, [$cur], 0, false, ArrayRuntime::COW));
+        $this->emit(new LirOp('st', -1, [$cur, $o], $off));
+        $this->start($end);
+        return $cur;
+    }
+
+    /** Store the (possibly moved) buffer back into its property slot: a raw set, no count moves. */
+    private function propWriteBack(PropertyAccess_ $base, int $a): void
+    {
+        $c = $this->objClass($base->object);
+        $this->emit(new LirOp('st', -1, [$a, $this->expr($base->object)], $this->slotOf($c, $base->property)));
+    }
+
+    /**
+     * A ternary over rc values (`emitTernary` + `armRetainPostBox`): an owned conditional
+     * ({@see \Compile\Mir\Ownership::condOwnedTemp}) is +1 on every arm — a fresh arm moves
+     * in, a borrowed one is retained. A borrowed conditional is refused.
+     */
+    private function rcTernary(\Compile\Mir\Ternary $n, string $fk): int
+    {
+        if (!$this->own->condOwnedTemp($n)) {
+            $this->rejectNode($n);
+        }
+        $fl = $this->own->condFlavor($n->type);
+        $d = $this->f->newVreg();
+        $join = $this->f->newBlock();
+        $elseB = $this->f->newBlock();
+        if ($n->then === null) {
+            if ($fk !== 'o') {
+                $this->rejectNode($n);
+            }
+            $this->emit(new LirOp('mov', $d, [$this->argFor($fk, $n->cond)]));
+            $hold = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$d], 0, true, '', 'ne', $hold->id, $elseB->id));
+            $this->start($hold);
+            if (!$this->armIsFresh($n->cond, $fl)) {
+                $this->retainFlavor($fl, $d, $n);
+            }
+            $this->br($join);
+        } else {
+            $thenB = $this->f->newBlock();
+            $this->cond($n->cond, $thenB, $elseB);
+            $this->start($thenB);
+            $this->ternArm($n->then, $fk, $fl, $d);
+            $this->br($join);
+        }
+        $this->start($elseB);
+        $this->ternArm($n->else_, $fk, $fl, $d);
+        $this->start($join);
+        return $d;
+    }
+
+    private function ternArm(Node $arm, string $fk, string $fl, int $d): void
+    {
+        $v = $this->argFor($fk, $arm);
+        if (!$this->armIsFresh($arm, $fl)) {
+            $this->retainFlavor($fl, $v, $arm);
+        }
+        $this->emit(new LirOp('mov', $d, [$v]));
+    }
+
+    /** `armIsFresh`: an arm that already hands over a +1 (literal, producer, user call, owned conditional). */
+    private function armIsFresh(Node $arm, string $flavor): bool
+    {
+        if ($arm->type->kind === Type::KIND_NULL) {
+            return true;
+        }
+        $k = $arm->kind;
+        if ($k === Node::KIND_STRING_CONST || $k === Node::KIND_CONCAT || $k === Node::KIND_ARRAY_LIT
+            || $k === Node::KIND_NEW_OBJ || $k === Node::KIND_METHOD_CALL || $k === Node::KIND_STATIC_CALL
+            || \Compile\Mir\BitOp::mintsFresh($arm)) {
+            return true;
+        }
+        if ($arm instanceof \Compile\Mir\Call) {
+            return $flavor === 'str' || isset($this->callees[$arm->function]);
+        }
+        if ($k === Node::KIND_CAST && $arm->type->kind === Type::KIND_STRING) {
+            return $this->freshStr($arm);
+        }
+        return $this->own->condOwnedTemp($arm);
+    }
+
+    // ── nodes ─────────────────────────────────────────────────────────
+
+    /** `new C(args)`: block + header, the class's declared defaults, the resolved constructor. */
+    private function newObj(NewObj $n): int
+    {
+        $c = $n->class;
+        if (!$this->ct->has($c)) {
+            $this->reject('new ' . $c, '');
+        }
+        $cd = $this->ct->classes[$c];
+        if ($cd->isAbstract || $cd->isStruct || $cd->hasBag || $cd->isExternClass) {
+            $this->reject('new ' . $c, '');
+        }
+        foreach ($cd->propertyNames as $prop) {
+            $this->slotOf($c, $prop);
+            $this->dropFlavorOf($c, $prop);
+        }
+        $this->usedClasses[$c] = true;
+        $p = $this->call(ObjectRuntime::NEW, [$this->kInt($cd->instanceSize()), $this->adrSym($this->ct->descSym($c))], 'i');
+        if (isset($this->callees[$c . '____mc_defaults'])) {
+            $this->call(self::symbol($c . '____mc_defaults'), [$p], '');
+        }
+        $ctor = $n->bare ? '' : $this->ct->methodFn($c, '__construct');
+        if ($ctor !== '') {
+            $this->callMethod($ctor, $p, $n->args);
+        } elseif (\count($n->args) > 0) {
+            $this->reject('new ' . $c . ' with arguments and no constructor', '');
+        }
+        return $p;
+    }
+
+    private function adrSym(string $sym): int
+    {
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('adr', $d, [], 0, false, $sym));
+        return $d;
+    }
+
+    /** The flavor a class's drop releases `$prop` with: the slot's declared type ({@see \Compile\Mir\Ownership::releaseFlavor}). */
+    private function dropFlavorOf(string $c, string $prop): string
+    {
+        $fl = $this->own->releaseFlavor($this->slotType($c, $prop));
+        if ($fl !== '' && $fl !== 'str' && $fl !== 'obj' && !\str_starts_with($fl, 'vec') && !\str_starts_with($fl, 'assoc')) {
+            $this->reject('property drop ' . $fl . ' of ' . $c . '::$' . $prop, '');
+        }
+        return $fl;
+    }
+
+    /** `$o->p` read: a BORROW of the slot's word (a fresh scalar-yielding base is released after). */
+    private function propertyAccess(PropertyAccess_ $n): int
+    {
+        $c = $this->objClass($n->object);
+        $off = $this->slotOf($c, $n->property);
+        $pk = self::kind($this->slotType($c, $n->property));
+        if (self::kind($n->type) !== $pk) {
+            $this->rejectNode($n);
+        }
+        $o = $this->expr($n->object);
+        $fresh = $this->freshObj($n->object);
+        if ($fresh && $pk !== 'i' && $pk !== 'f') {
+            $this->reject('property read off a fresh object temp', '');
+        }
+        if ($pk === 'f') {
+            $d = $this->f->newFvreg();
+            $this->emit(new LirOp('ldf', $d, [$o], $off));
+        } else {
+            $d = $this->ldw($o, $off);
+        }
+        if ($fresh) {
+            $this->objRelease($o);
+        }
+        return $d;
+    }
+
+    /**
+     * `$o->p = v` (`emitStoreProperty`): the value's co-owner retain, load the old word, store,
+     * then release the old word (php's order: a destructor already sees the new value).
+     */
+    private function storeProperty(StoreProperty $n): int
+    {
+        $c = $this->objClass($n->object);
+        $off = $this->slotOf($c, $n->property);
+        $pt = $this->slotType($c, $n->property);
+        $pk = self::kind($pt);
+        if ($this->freshObj($n->object)) {
+            $this->reject('property store into a fresh object temp', '');
+        }
+        $o = $this->expr($n->object);
+        $v = $this->argFor($pk, $n->value);
+        $this->retainFlavor($this->own->storeRetainFlavor($n->value, $this->own->propStoreRetainType($n)), $v, $n->value);
+        $drop = $this->own->propSlotDropFlavor($n, $pt);
+        $old = $drop !== '' ? $this->ldw($o, $off) : -1;
+        $this->emit(new LirOp($pk === 'f' ? 'stf' : 'st', -1, [$v, $o], $off));
+        if ($old >= 0) {
+            $this->releaseFlavor($drop, $old, $c . '::$' . $n->property);
+        }
+        return $v;
+    }
+
+    private function methodCall(MethodCall_ $n): int
+    {
+        if ($n->direct !== '') {
+            $r = $this->expr($n->object);
+            $d = $this->callMethod($n->direct, $r, $n->args);
+            if ($this->freshObj($n->object)) {
+                $this->objRelease($r);
+            }
+            return $d;
+        }
+        $c = $this->objClass($n->object);
+        /** @var array<string, int[]> $byFn target function → class ids */
+        $byFn = [];
+        foreach ($this->ct->concrete($c) as $k) {
+            $fn = $this->ct->methodFn($k, $n->method);
+            if ($fn === '') {
+                $this->reject('method ' . $k . '::' . $n->method, '');
+            }
+            $byFn[$fn][] = $this->ct->classId($k);
+        }
+        if (\count($byFn) === 0) {
+            $this->reject('method call on ' . $c . ' with no concrete class', '');
+        }
+        $r = $this->expr($n->object);
+        if (\count($byFn) === 1) {
+            $d = $this->callMethod((string)\array_key_first($byFn), $r, $n->args);
+        } else {
+            $d = $this->dispatch($byFn, $r, $n->args, $n->method);
+        }
+        if ($this->freshObj($n->object)) {
+            $this->objRelease($r);
+        }
+        return $d;
+    }
+
+    /**
+     * A call with several targets: the receiver's class id (two `ldh`), then a compare chain
+     * with one direct-call arm per target when at most 4 classes are candidates, else
+     * `find` over a sorted `{cid, fn}` table and an indirect call. Every target must take the
+     * same value classes.
+     * @param array<string, int[]> $byFn
+     * @param Node[] $args
+     */
+    private function dispatch(array $byFn, int $recv, array $args, string $method): int
+    {
+        /** @var FunctionDef[] $fds */
+        $fds = [];
+        $ncand = 0;
+        foreach ($byFn as $fn => $ids) {
+            $fds[] = $this->callee((string)$fn);
+            $ncand += \count($ids);
+        }
+        $fd0 = $fds[0];
+        foreach ($fds as $fd) {
+            if (\count($fd->params) !== \count($fd0->params) || self::retKind($fd) !== self::retKind($fd0)
+                || $fd->params[0]->name !== 'this') {
+                $this->reject('dispatch of ' . $method . ' over differing signatures', '');
+            }
+            foreach ($fd->params as $i => $p) {
+                if (self::kind($p->type) !== self::kind($fd0->params[$i]->type)) {
+                    $this->reject('dispatch of ' . $method . ' over differing signatures', '');
+                }
+            }
+        }
+        $vals = $this->argVals($fd0, 1, $args);
+        $all = \array_merge([$recv], $vals);
+        $rk = self::retKind($fd0);
+        $d = $this->resultVreg($rk);
+        $desc = $this->f->newVreg();
+        $this->emit(new LirOp('ldh', $desc, [$recv], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
+        $cid = $this->f->newVreg();
+        $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
+        if ($ncand <= 4) {
+            $join = $this->f->newBlock();
+            $fns = \array_keys($byFn);
+            $last = \count($fns) - 1;
+            foreach ($fns as $j => $fn) {
+                $arm = $this->f->newBlock();
+                if ($j < $last) {
+                    foreach ($byFn[$fn] as $id) {
+                        $next = $this->f->newBlock();
+                        $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $arm->id, $next->id));
+                        $this->start($next);
+                    }
+                    $skip = $this->cur;
+                    $this->f->blocks[] = $arm;
+                    $this->cur = $arm;
+                } else {
+                    $skip = null;
+                    $this->start($arm);
+                }
+                $this->emit(new LirOp('call', $d, $all, 0, false, self::symbol((string)$fn)));
+                $this->br($join);
+                if ($skip !== null) {
+                    $this->cur = $skip;
+                }
+            }
+            $this->start($join);
+        } else {
+            $fp = $this->call(ObjectRuntime::FIND, [$this->shapeTable($byFn), $this->kInt($ncand), $cid], 'i');
+            $this->emit(new LirOp('calli', $d, \array_merge([$fp], $all)));
+        }
+        $this->releaseArgs($args, $vals);
+        return $d;
+    }
+
+    /**
+     * `{i64 cid, ptr fn}` rows sorted by class id, in __DATA,__const.
+     * @param array<string, int[]> $byFn
+     */
+    private function shapeTable(array $byFn): int
+    {
+        /** @var array<int, string> $rows */
+        $rows = [];
+        foreach ($byFn as $fn => $ids) {
+            foreach ($ids as $id) {
+                $rows[$id] = self::symbol((string)$fn);
+            }
+        }
+        \ksort($rows);
+        $sym = 'nrt_shape_' . (string)$this->nTables++;
+        $bytes = '';
+        /** @var array<int, string> $rel */
+        $rel = [];
+        foreach ($rows as $id => $fsym) {
+            $rel[\strlen($bytes) + 8] = $fsym;
+            $bytes .= \pack('P', $id) . \str_repeat("\0", 8);
+        }
+        $this->ptrData[$sym] = $bytes;
+        $this->relocs[$sym] = $rel;
+        return $this->adrSym($sym);
+    }
+
+    /** `C::m(args)` / `parent::m()` / `self::m()`: one resolved body; an instance method gets the current `$this`. */
+    private function staticCall(StaticCall_ $n): int
+    {
+        if ($n->lateStatic) {
+            $this->reject('static:: call in a generic body', '');
+        }
+        if (!$this->ct->has($n->class)) {
+            $this->reject('static call ' . $n->class . '::' . $n->method, '');
+        }
+        $fn = $this->ct->methodFn($n->class, $n->method);
+        $fd = $this->callee($fn);
+        if (\count($fd->params) > 0 && $fd->params[0]->name === 'this') {
+            if (!isset($this->locals['this'])) {
+                $this->reject('instance method ' . $fn . ' called statically', '');
+            }
+            return $this->callMethod($fn, $this->locals['this'], $n->args);
+        }
+        $vals = $this->argVals($fd, 0, $n->args);
+        $d = $this->call(self::symbol($fn), $vals, self::retKind($fd) === 'f' ? 'f' : 'i');
+        $this->releaseArgs($n->args, $vals);
+        return $d;
+    }
+
+    /** `$x instanceof T` on a typed object: folded when the static class is-a T, else a class-id test. */
+    private function instanceOf(Instanceof_ $n): int
+    {
+        $c = $this->objClass($n->operand);
+        $o = $this->expr($n->operand);
+        $d = $this->f->newVreg();
+        if ($this->ct->isA($c, $n->class)) {
+            $this->emit(new LirOp('cset', $d, [$o], 0, true, '', 'ne'));
+            return $d;
+        }
+        /** @var int[] $ids */
+        $ids = [];
+        foreach ($this->ct->idsOf($n->class) as $id) {
+            foreach ($this->ct->concrete($c) as $k) {
+                if ($this->ct->classId($k) === $id) {
+                    $ids[] = $id;
+                }
+            }
+        }
+        $this->emit(new LirOp('const', $d, [], 0));
+        if (\count($ids) === 0) {
+            return $d;
+        }
+        $test = $this->f->newBlock();
+        $yes = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'eq', $join->id, $test->id));
+        $this->start($test);
+        $desc = $this->f->newVreg();
+        $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
+        $cid = $this->f->newVreg();
+        $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
+        if (\count($ids) <= 4) {
+            foreach ($ids as $id) {
+                $next = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $yes->id, $next->id));
+                $this->start($next);
+            }
+            $this->br($join);
+        } else {
+            $sym = 'nrt_isa_' . (string)$this->nTables++;
+            $bytes = '';
+            foreach ($ids as $id) {
+                $bytes .= \pack('P', $id);
+            }
+            $this->data[$sym] = $bytes;
+            $tab = $this->adrSym($sym);
+            $hit = $this->call(ObjectRuntime::CID_IN, [$cid, $tab, $this->kInt(\count($ids))], 'i');
+            $this->emit(new LirOp('cbr', -1, [$hit], 0, true, '', 'ne', $yes->id, $join->id));
+        }
+        $this->start($yes);
+        $this->emit(new LirOp('const', $d, [], 1));
+        $this->start($join);
+        return $d;
+    }
+
+    /**
+     * Descriptors of every instantiated class (`MemoryAbi` record: class id, drop fn, rest 0)
+     * and the drop fns: each releases the class's rc-managed slots in declaration order.
+     * @return LirFunc[]
+     */
+    public function classFunctions(): array
+    {
+        /** @var LirFunc[] $out */
+        $out = [];
+        foreach ($this->usedClasses as $c => $_) {
+            $cd = $this->ct->classes[$c];
+            $b = null;
+            $p = -1;
+            foreach ($cd->propertyNames as $prop) {
+                $fl = $this->dropFlavorOf($c, $prop);
+                if ($fl === '') {
+                    continue;
+                }
+                if ($b === null) {
+                    $b = new LirBuilder($this->ct->dropSym($c));
+                    $p = $b->param();
+                }
+                $v = $b->ld($p, $cd->propertyOffset($prop));
+                if ($fl === 'str') {
+                    $b->call(Runtime::RELEASE, [$v], false);
+                } elseif ($fl === 'obj') {
+                    $b->call(ObjectRuntime::RELEASE, [$v], false);
+                } else {
+                    $b->call(\str_contains($fl, 'buf') ? ArrayRuntime::RELEASE_BUF : ArrayRuntime::RELEASE, [$v], false);
+                }
+            }
+            $desc = \pack('P', $cd->classId) . \str_repeat("\0", ClassTable::descriptorSize() - 8);
+            $sym = $this->ct->descSym($c);
+            $this->ptrData[$sym] = $desc;
+            if ($b !== null) {
+                $b->ret();
+                $out[] = $b->f;
+                $this->relocs[$sym] = [MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET => $this->ct->dropSym($c)];
+            }
+        }
+        return $out;
+    }
+}

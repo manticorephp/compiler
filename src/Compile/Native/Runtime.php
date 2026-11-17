@@ -205,6 +205,8 @@ final class Runtime
             $b->ret($r);
         } elseif (FloatRuntime::owns($name)) {
             (new FloatRuntime($this))->gen($b, $name);
+        } elseif (ObjectRuntime::owns($name)) {
+            (new ObjectRuntime())->gen($b, $name);
         } else {
             if ($this->arrays === null) {
                 $this->arrays = new ArrayRuntime($this);

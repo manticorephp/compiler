@@ -13,6 +13,12 @@ final class Program
     public array $data = [];
     /** @var array<string, int> zero-filled data symbol → size */
     public array $bss = [];
+    /** @var array<string, string> pointer-bearing read-only data symbol → bytes (__DATA,__const) */
+    public array $ptrData = [];
+    /** @var array<string, string> initialised writable data symbol → bytes (__DATA,__data) */
+    public array $rwData = [];
+    /** @var array<string, array<int, string>> data symbol → byte offset → symbol whose address is stored there */
+    public array $relocs = [];
     public int $instCount = 0;
 
     public static function build(Module $module): self
@@ -24,6 +30,9 @@ final class Program
         $lirs = [];
         foreach ($fns as $fd) {
             $lirs[] = $lower->lowerFunction($fd);
+        }
+        foreach ($lower->classFunctions() as $cf) {
+            $lirs[] = $cf;
         }
         $rt = new Runtime();
         foreach ($rt->functions(Lower::runtimeRoots($lirs)) as $rf) {
@@ -40,6 +49,8 @@ final class Program
             $p->data[$k] = $v;
         }
         $p->bss = $rt->bss;
+        $p->ptrData = $lower->ptrData;
+        $p->relocs = $lower->relocs;
         foreach ($p->functions as $insts) {
             foreach ($insts as $in) {
                 $p->instCount += $in->op === 'label' ? 0 : 1;

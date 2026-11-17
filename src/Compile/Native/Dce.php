@@ -13,7 +13,7 @@ final class Dce
         'asri' => true, 'smulh' => true, 'neg' => true, 'bnot' => true, 'cset' => true, 'msub' => true,
         'andi' => true, 'orri' => true, 'eori' => true, 'smod2' => true, 'adr' => true,
         'fconst' => true, 'fadd' => true, 'fsub' => true, 'fmul' => true, 'fneg' => true, 'fabs' => true,
-        'fsqrt' => true, 'frintm' => true, 'frintp' => true, 'i2f' => true, 'f2i' => true];
+        'fsqrt' => true, 'frintm' => true, 'frintp' => true, 'i2f' => true, 'f2i' => true, 'ldh' => true];
 
     public static function run(LirFunc $f): void
     {

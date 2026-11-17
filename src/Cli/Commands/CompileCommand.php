@@ -332,12 +332,12 @@ final class CompileCommand extends Command
             \Compile\Stats::step('native backend', $t, \count($prog->functions), $prog->instCount);
             $t = \Compile\Stats::begin('native emit');
             if ($asm) {
-                if (!\Manticore\write_file($objPath, \Compile\Native\Arm64\AsmText::render($prog->functions, $prog->data, $prog->bss))) {
+                if (!\Manticore\write_file($objPath, \Compile\Native\Arm64\AsmText::render($prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs))) {
                     \Manticore\dprint('compile: cannot write ' . $objPath . ' (rc=73)');
                     return 73;
                 }
             } else {
-                \Compile\Native\MachO\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss);
+                \Compile\Native\MachO\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs);
             }
             \Compile\Stats::step('native emit', $t, -1, -1);
         } catch (\RuntimeException $e) {

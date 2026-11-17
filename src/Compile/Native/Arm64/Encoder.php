@@ -114,6 +114,8 @@ final class Encoder
                 return 0x94000000;
             case 'ret':
                 return 0xD65F03C0;
+            case 'blr':
+                return 0xD63F0000 | ($this->reg($r, 0) << 5);
             case 'ldr':
                 return 0xF9400000 | $this->scaled($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
             case 'str':
