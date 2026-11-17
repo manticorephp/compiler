@@ -82,4 +82,5 @@ interface EmitVisitor
     public function visitStoreProperty(StoreProperty $n): string;
     public function visitMethodCall(MethodCall_ $n): string;
     public function visitStaticCall(StaticCall_ $n): string;
+    public function visitBox(Box_ $n): string;
 }

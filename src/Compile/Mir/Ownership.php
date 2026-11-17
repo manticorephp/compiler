@@ -934,6 +934,87 @@ final class Ownership
     }
 
     /**
+     * What happens to the cell an operand became for a runtime helper that only
+     * READS it: `'cell'` releases it (a fresh cell producer's +1, or the box an
+     * INT was just wrapped in, past the 48-bit inline form a counted heap block,
+     * {@see \Compile\MemoryAbi::CELL_TAG_BIGINT}); `'float_free'` frees the
+     * owner-less count-0 box a cell element READ may have minted (only the read
+     * itself: a local may hold a borrowed box it reads again); `''` keeps it (a
+     * string / object / array boxed by pointer is a borrow). `$preEvaluated` and
+     * `$lastCallWasBuiltin` are emitter-only, as for {@see storeRetainFlavor}.
+     */
+    public function boxedTempOwned(Node $n, bool $preEvaluated = false, bool $lastCallWasBuiltin = false): string
+    {
+        if ($n->kind === Node::KIND_BOX) { return self::asBox($n)->owned ? 'cell' : ''; }
+        if ((!$preEvaluated && $this->tempCellOwned($n, $lastCallWasBuiltin)) || $n->type->kind === Type::KIND_INT) {
+            return 'cell';
+        }
+        if ($n->type->kind === Type::KIND_CELL && $n->kind === Node::KIND_ARRAY_ACCESS) { return 'float_free'; }
+        return '';
+    }
+
+    /** Does boxing `$b` hand its consumer a +1? An int may leave the signed-48
+     *  inline form and box into a counted BIGINT; a float, bool or null boxes by
+     *  value, a string / object / array by a borrowed pointer. */
+    public static function boxMints(Box_ $b): bool
+    {
+        return $b->value->type->kind === Type::KIND_INT;
+    }
+
+    private static function asBox(Node $n): Box_ { return $n; }
+
+    /**
+     * Does a cell slot that boxes `$value` (a cell container element, an owned
+     * cell local, a cell return) co-own its payload with a retain? A borrowed
+     * string / object / union / closure / cell-element array is boxed by
+     * pointer and needs the retain that balances the slot's `__mir_cell_drop`;
+     * a concrete-element array is REBUILT fresh by the box (its +1 is the
+     * slot's outright); a scalar boxes by value. An already-boxed cell (or an
+     * erased word) retains unless an owned producer hands its +1 over: a call,
+     * a literal, `new`, `clone`, a concat, {@see BitOp::mintsFresh}, an owned
+     * conditional — looked at through `__mir_to_cell`, which is pure boxing.
+     * `$erasedCond` is emitter-only (the conditional an erased-array return is
+     * emitting, owned on every arm).
+     */
+    public function cellBoxRetains(Node $value, ?Node $erasedCond = null): bool
+    {
+        $k = $value->type->kind;
+        if ($k === Type::KIND_CELL || $k === Type::KIND_UNKNOWN) {
+            $src = self::cellBoxSource($value);
+            if ($erasedCond !== null && $src === $erasedCond) { return false; }
+            if ($this->condOwnedTemp($src)) { return false; }
+            $vk = $src->kind;
+            return !($vk === Node::KIND_CALL || $vk === Node::KIND_METHOD_CALL
+                || $vk === Node::KIND_STATIC_CALL || $vk === Node::KIND_INVOKE
+                || $vk === Node::KIND_ARRAY_LIT || $vk === Node::KIND_NEW_OBJ || $vk === Node::KIND_NEW_DYN_OBJ
+                || $vk === Node::KIND_CLONE || $vk === Node::KIND_CONCAT
+                || BitOp::mintsFresh($src));
+        }
+        $el = $value->type->element ?? null;
+        $borrowedCellArray = $k === Type::KIND_ARRAY
+            && ($el === null || $el->kind === Type::KIND_CELL || $el->kind === Type::KIND_UNKNOWN);
+        if ($k !== Type::KIND_STRING && $k !== Type::KIND_OBJ && $k !== Type::KIND_UNION
+            && $k !== Type::KIND_CLOSURE && !$borrowedCellArray) {
+            return false;
+        }
+        // `(array)` over a minting operand hands its +1 on.
+        if ($value instanceof Cast && self::castArrayMints($value)) { return false; }
+        return true;
+    }
+
+    /** Look through a pure boxing call: `__mir_to_cell($x)` emits `$x` and boxes
+     *  it — the call node is not a producer, `$x` is. */
+    private static function cellBoxSource(Node $value): Node
+    {
+        $value = self::promotedInvoke($value);
+        if ($value->kind !== Node::KIND_CALL) { return $value; }
+        if (\ltrim($value->function, '\\') !== '__mir_to_cell') { return $value; }
+        $args = $value->args;
+        if (\count($args) !== 1) { return $value; }
+        return self::cellBoxSource($args[0]);
+    }
+
+    /**
      * A builtin whose ARRAY result is a fresh allocation the caller owns
      * outright — every element minted or copied WITH a reference.
      *

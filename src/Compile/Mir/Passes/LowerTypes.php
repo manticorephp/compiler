@@ -186,7 +186,7 @@ trait LowerTypes
             if (!($a->kind === \Semantic\SourceType::SCALAR && ($a->name === 'int' || $a->name === 'float'))) { $numeric = false; }
         }
         if ($arrays) { return Type::vec(Type::unknown()); }
-        if ($numeric) { return Type::numericCell(); }
+        if ($numeric) { return Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT); }
         return Type::cell();
     }
 
@@ -284,10 +284,10 @@ trait LowerTypes
         if ($low === 'mixed' || $low === 'iterable' || $low === 'object') { return Type::cell(); }
         if ($low === 'int' || $low === 'integer' || $low === 'positive-int' || $low === 'negative-int'
             || $low === 'non-negative-int' || $low === 'non-positive-int' || $low === 'non-zero-int') {
-            return $nullable ? Type::numericCell() : Type::int_();
+            return $nullable ? Type::numericCell(Type::NUM_INT | Type::NUM_NULL) : Type::int_();
         }
-        if ($low === 'float' || $low === 'double') { return $nullable ? Type::numericCell() : Type::float_(); }
-        if ($low === 'bool' || $low === 'boolean') { return $nullable ? Type::numericCell() : Type::bool_(); }
+        if ($low === 'float' || $low === 'double') { return $nullable ? Type::numericCell(Type::NUM_FLOAT | Type::NUM_NULL) : Type::float_(); }
+        if ($low === 'bool' || $low === 'boolean') { return $nullable ? Type::numericCell(Type::NUM_BOOL | Type::NUM_NULL) : Type::bool_(); }
         if ($low === 'string' || $low === 'non-empty-string' || $low === 'numeric-string' || $low === 'class-string'
             || $low === 'literal-string' || $low === 'lowercase-string' || $low === 'non-falsy-string'
             || $low === 'truthy-string') {

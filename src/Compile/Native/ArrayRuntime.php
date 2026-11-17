@@ -83,8 +83,6 @@ final class ArrayRuntime
     private const INDEX_THRESHOLD = 8;
     private const LOW32 = 4294967295;
     private const GOLDEN = -7046029254386353131;
-    private const CELL_INT = MemoryAbi::CELL_TAGGED_MIN | (MemoryAbi::CELL_TAG_INT << MemoryAbi::CELL_TAG_SHIFT);
-    private const CELL_PTR = MemoryAbi::CELL_TAGGED_MIN | (MemoryAbi::CELL_TAG_PTR << MemoryAbi::CELL_TAG_SHIFT);
 
     public function __construct(private Runtime $rt)
     {
@@ -1158,14 +1156,14 @@ final class ArrayRuntime
         $b->mov($k, $b->ld($e, self::H + self::K_OFF));
         $b->cbr('eq', $b->ld($e, self::H), MemoryAbi::ARRAY_KIND_STRING, true, $str, $ik);
         $b->at($str);
-        $b->ret($b->op('orr', self::andk($b, $k, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(self::CELL_PTR)));
+        $b->ret($b->op('orr', self::andk($b, $k, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR))));
         $b->at($ik);
         $bad = $b->block();
         $b->cbr('ne', $b->op('sub', self::sext48($b, $k), $k), 0, true, $bad, $int);
         $b->at($bad);
         $b->trap();
         $b->at($int);
-        $b->ret($b->op('orr', self::andk($b, $k, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(self::CELL_INT)));
+        $b->ret($b->op('orr', self::andk($b, $k, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT))));
     }
 
     private static function sext48(LirBuilder $b, int $v): int

@@ -74,6 +74,7 @@ use Compile\Mir\Mod;
 use Compile\Mir\Module;
 use Compile\Mir\Mul;
 use Compile\Mir\Neg;
+use Compile\Mir\Box_;
 use Compile\Mir\Node;
 use Compile\Mir\Not_;
 use Compile\Mir\NullConst;
@@ -204,6 +205,11 @@ trait EmitLlvmVisit
     public function visitMod(Mod $n): string
     {
         return $this->emitArith($n, $this->binLeft($n), $this->binRight($n), 'srem', 'frem');
+    }
+
+    public function visitBox(Box_ $n): string
+    {
+        return $this->emitNode($n->value) . $this->boxToCell($n->value->type);
     }
 
     public function visitNeg(Neg $n): string

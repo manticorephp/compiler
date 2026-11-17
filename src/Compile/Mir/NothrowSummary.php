@@ -422,11 +422,14 @@ final class NothrowSummary
             || $k === Node::KIND_FOR || $k === Node::KIND_DOWHILE || $k === Node::KIND_BREAK
             || $k === Node::KIND_CONTINUE || $k === Node::KIND_RETURN || $k === Node::KIND_ARRAY_LIT
             || $k === Node::KIND_MEMORY_OP || $k === Node::KIND_CAUGHT_VALUE || $k === Node::KIND_TRY_CATCH
-            || $k === Node::KIND_STATIC_LOCAL_DECL || $k === Node::KIND_STATIC_PROP || $k === Node::KIND_CLOSURE) {
+            || $k === Node::KIND_STATIC_LOCAL_DECL || $k === Node::KIND_STATIC_PROP || $k === Node::KIND_CLOSURE
+            || $k === Node::KIND_BOX) {
             return '';
         }
         if ($k === Node::KIND_ADD || $k === Node::KIND_SUB || $k === Node::KIND_MUL) {
-            $l = Walk::children($n);
+            /** @var Node[] $l */
+            $l = [];
+            foreach (Walk::children($n) as $c) { $l[] = $c->kind === Node::KIND_BOX ? Walk::children($c)[0] : $c; }
             if ($k === Node::KIND_ADD && $l[0]->type->kind === Type::KIND_ARRAY && $l[1]->type->kind === Type::KIND_ARRAY) {
                 return '';
             }

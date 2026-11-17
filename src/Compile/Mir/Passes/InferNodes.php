@@ -1530,7 +1530,7 @@ trait InferNodes
         } else if ($t->isNumericCell()) {
             // `-$x` on an int|float cell stays a dynamic numeric cell (EmitLlvm
             // negates via tagged_sub, preserving the runtime tag).
-            $node->type = Type::numericCell();
+            $node->type = Type::numericCell(Type::arithAtoms($t, $t));
         } else if ($t->kind === Type::KIND_CELL) {
             // A mixed/untyped operand is unboxed to int and negated as a raw
             // integer (EmitLlvm coerceArithOperand) → the result is an int.

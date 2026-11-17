@@ -217,6 +217,7 @@ final class OwnershipFlow implements Pass
                 $this->retry = false;
                 $this->lowerFunction($fn);
             }
+            $this->markBoxBack($fn);
         }
         foreach ($this->errors as $e) { $module->ownFlowErrors[] = $e; }
         $module->markPassApplied(self::NAME);
@@ -2040,7 +2041,57 @@ final class OwnershipFlow implements Pass
 
     // ── typed reads (a base-Node field read resolves by offset natively) ──
 
+    /** Plan the boxes: {@see \Compile\Mir\Box_::$owned} on every materialized box, and
+     *  {@see StoreLocal::$boxBack} on every store that boxes a typed value into a
+     *  cell slot, from this function's `own_local` registrations. */
+    private function markBoxBack(FunctionDef $fn): void
+    {
+        /** @var array<string, true> $owned */
+        $owned = [];
+        $this->collectOwnedNames($fn->body, $owned);
+        $this->markBoxBackIn($fn->body, $owned);
+    }
+
+    /** @param array<string, true> $owned */
+    private function collectOwnedNames(Node $n, array &$owned): void
+    {
+        if ($n->kind === Node::KIND_MEMORY_OP) {
+            $mo = self::asMemoryOp($n);
+            if (($mo->op === 'own_local' || $mo->op === 'own_local_b')
+                && $mo->target !== null && $mo->target->kind === Node::KIND_LOAD_LOCAL) {
+                $owned[self::asLoadLocal($mo->target)->name] = true;
+            }
+            return;
+        }
+        foreach (Walk::children($n) as $c) { $this->collectOwnedNames($c, $owned); }
+    }
+
+    /** @param array<string, true> $owned */
+    private function markBoxBackIn(Node $n, array $owned): void
+    {
+        if ($n->kind === Node::KIND_BOX) {
+            $b = self::asBox($n);
+            $b->owned = Ownership::boxMints($b);
+        }
+        if ($n->kind === Node::KIND_STORE_LOCAL) {
+            $sl = self::asStoreLocal($n);
+            $v = $sl->value;
+            if ($sl->type->kind === Type::KIND_CELL && $v->type->kind !== Type::KIND_CELL) {
+                $selfBox = $v->kind === Node::KIND_LOAD_LOCAL && self::asLoadLocal($v)->name === $sl->name;
+                $f = 0;
+                if (!$selfBox && isset($owned[$sl->name])) { $f = $f | StoreLocal::BOX_REBIND; }
+                if (\Compile\Mir\AliasOwn::coOwns($v)) { $f = $f | StoreLocal::BOX_COOWNS; }
+                if ($selfBox && $v->type->kind === Type::KIND_ARRAY && $sl->ownOld !== null) {
+                    $f = $f | StoreLocal::BOX_SELF_DROP;
+                }
+                $sl->boxBack = $f;
+            }
+        }
+        foreach (Walk::children($n) as $c) { $this->markBoxBackIn($c, $owned); }
+    }
+
     private static function asStoreLocal(Node $n): StoreLocal { return $n; }
+    private static function asBox(Node $n): \Compile\Mir\Box_ { return $n; }
     private static function asLoadLocal(Node $n): LoadLocal { return $n; }
     private static function asForeach(Node $n): Foreach_ { return $n; }
     private static function asUnset(Node $n): Unset_ { return $n; }

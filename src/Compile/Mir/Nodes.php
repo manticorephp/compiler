@@ -212,6 +212,17 @@ final class StoreLocal extends Node
      *  overwrite the slot ({@see Passes\SpillFreshBases::coOwnHeld}): it
      *  co-owns the value by a retain — never a copy, it is never written. */
     public bool $coOwnRead = false;
+    /** Box-back facts of a cell slot taking a typed value, set by
+     *  {@see Passes\OwnershipFlow}: {@see BOX_REBIND} (an owned slot rebound to
+     *  another value), {@see BOX_COOWNS} (the value is an alias that co-owns what
+     *  it boxes, {@see AliasOwn::coOwns}), {@see BOX_SELF_DROP} (the slot boxes its
+     *  own raw array, whose predecessor the plan drops). Storage facts (global,
+     *  reference box, by-ref capture) stay with the emitter. */
+    public int $boxBack = 0;
+
+    public const BOX_REBIND = 1;
+    public const BOX_COOWNS = 2;
+    public const BOX_SELF_DROP = 4;
 }
 
 // ── Arithmetic ────────────────────────────────────────────────────
@@ -2117,5 +2128,38 @@ final class CaughtValue_ extends Node
     public function children(): array
     {
         return [];
+    }
+}
+
+/**
+ * An explicit box of a typed value into a cell, materialized by
+ * {@see Passes\MaterializeBoxes} where the emitter used to box implicitly on a
+ * type mismatch. The type is the cell the sink reads. Boxing an int past the
+ * signed-48 inline form allocates a counted BIGINT box
+ * ({@see \Compile\MemoryAbi::CELL_TAG_BIGINT}): {@see $owned} says the consumer
+ * holds that +1.
+ */
+final class Box_ extends Node
+{
+    public function __construct(
+        public Node $value,
+        Type $type,
+    ) {
+        parent::__construct(Node::KIND_BOX, $type);
+    }
+
+    /** Set by {@see Passes\OwnershipFlow} ({@see Ownership::boxMints}): the box is
+     *  a fresh +1 its consumer releases. Field order is layout: append after the last. */
+    public bool $owned = false;
+
+    public function accept(EmitVisitor $v): string
+    {
+        return $v->visitBox($this);
+    }
+
+    /** @return Node[] */
+    public function children(): array
+    {
+        return [$this->value];
     }
 }

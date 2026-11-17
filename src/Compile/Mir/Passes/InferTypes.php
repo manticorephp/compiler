@@ -205,7 +205,7 @@ final class InferTypes implements Pass
         if ($cls !== null) { $c = $c + 3 * \crc32($cls); }
         if ($t->element !== null) { $c = $c + 5 * \crc32($t->element->kind); }
         if ($t->key !== null) { $c = $c + 11 * \crc32($t->key->kind); }
-        if ($t->numeric) { $c = $c + 17; }
+        if ($t->numeric) { $c = $c + 17 + ($t->numericAtoms === Type::NUM_ANY ? 0 : 19 * $t->numericAtoms); }
         return $c;
     }
 
@@ -2753,7 +2753,7 @@ final class InferTypes implements Pass
         // relies on — broadening to every cell SIGKILLs the self-build.
         if (($lt->isNumericCell() || $rt->isNumericCell())
             && $this->isNumericish($lt) && $this->isNumericish($rt)) {
-            return Type::numericCell();
+            return Type::numericCell(Type::arithAtoms($lt, $rt));
         }
         // Inside a CLOSURE body, a plain cell + cell (untyped callback params,
         // e.g. array_reduce's `fn($c, $x) => $c + $x`) is a runtime numeric op:
@@ -2786,14 +2786,14 @@ final class InferTypes implements Pass
         // {@see docs/design/unknown-cell-soundness.md §18.3}
         if (($lt->kind === Type::KIND_CELL || $rt->kind === Type::KIND_CELL)
             && $this->cellArithOperand($lt) && $this->cellArithOperand($rt)) {
-            return Type::numericCell();
+            return Type::numericCell(Type::arithAtoms($lt, $rt));
         }
         // A numeric STRING operand beside a string / int / cell: php decides
         // int-or-float from the text (`"10" + "5.5"` is float(15.5)), so the result
         // is a numeric cell and the tagged helper reads the strings at run time.
         if ($lt->kind === Type::KIND_STRING && ($rt->kind === Type::KIND_STRING || $this->cellArithOperand($rt))
             || $rt->kind === Type::KIND_STRING && $this->cellArithOperand($lt)) {
-            return Type::numericCell();
+            return Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT);
         }
         // Everything left takes the INTEGER path, and that path is total: it
         // coerces every operand to i64 first (strtol for a string, unbox_int
@@ -3358,7 +3358,7 @@ final class InferTypes implements Pass
     private function unifyToCell(Type $a, Type $b): Type
     {
         if ($this->isNumericish($a) && $this->isNumericish($b)) {
-            return Type::numericCell();
+            return Type::numericCell(Type::numericAtomsOf($a) | Type::numericAtomsOf($b));
         }
         return Type::cell();
     }
@@ -3379,7 +3379,7 @@ final class InferTypes implements Pass
     {
         $k = $t->kind;
         if ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_BOOL) {
-            return Type::numericCell();
+            return Type::numericCell(Type::numericAtomsOf($t) | Type::NUM_NULL);
         }
         if ($k === Type::KIND_STRING || $k === Type::KIND_OBJ || $k === Type::KIND_ARRAY) {
             return Type::cell();

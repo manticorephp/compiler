@@ -96,6 +96,8 @@ abstract class Node
 
     public const KIND_CAUGHT_VALUE = 'caught_value';
 
+    public const KIND_BOX = 'box';
+
 
     /**
      * Double dispatch to the emitter: the node picks the visit method, so the
