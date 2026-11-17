@@ -384,6 +384,9 @@ trait LowerArrays
      */
     private function arrayGet(ArrayAccess_ $n): int
     {
+        if (self::kind($n->array->type) === 'c') {
+            return $this->cellBaseGet($n);
+        }
         if (self::freshArr($n->array)) {
             $this->reject('element read off a fresh array temp', '');
         }
@@ -630,6 +633,9 @@ trait LowerArrays
     private function storeElement(StoreElement $n): int
     {
         $base = $n->array;
+        if (self::kind($base->type) === 'c') {
+            return $this->cellStoreElement($n);
+        }
         if ($base instanceof ArrayAccess_) {
             $this->pureKey($base->index);
         }

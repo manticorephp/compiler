@@ -63,6 +63,8 @@ final class ArrayRuntime
     public const KEY_MSG_C = '__nrt_key_msg_c';
 
     /** `(l, r)` → a fresh array: php's `l + r` over arrays of one element hint (keys of `l` win). */
+    /** `(a)` → a fresh cell-hinted array with `a`'s keys and every element boxed; consumes the caller's reference to `a`. */
+    public const CELLIFY = '__nrt_a_cellify';
     public const UNION = '__nrt_a_union';
     /** `(l, r, mode)`: mode 0 `==` (0/1), 1 `===` (0/1), 2 `<=>` (-1 / 0 / 1, 2 uncomparable) between two arrays. */
     public const CMP = '__nrt_a_cmp';
@@ -194,6 +196,8 @@ final class ArrayRuntime
             $this->keyMsg($b, $name);
         } elseif ($name === self::UNION) {
             $this->union($b);
+        } elseif ($name === self::CELLIFY) {
+            $this->cellify($b);
         } elseif ($name === self::CMP) {
             $this->cmp($b);
         } else {
@@ -1557,6 +1561,45 @@ final class ArrayRuntime
     }
 
     // ── union, comparison ─────────────────────────────────────────────
+
+    /**
+     * A copy of `a` (elements retained by the hint) whose every slot becomes a cell that owns that retain, hint CELL;
+     * then `a` is released, so the caller's reference moves to the copy's elements.
+     */
+    private function cellify(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $c = $b->call(self::COPY, [$a]);
+        $flags = $b->ld($c, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $len = $b->call(self::LIVE_LEN, [$c]);
+        $h = self::hashed($b, $c);
+        $i = $b->k(0);
+        $loop = $b->block();
+        $body = $b->block();
+        $fin = $b->block();
+        $b->at($loop);
+        $b->cbr('ge', $i, $len, false, $fin, $body);
+        $b->at($body);
+        $addr = $b->f->newVreg();
+        $hs = $b->block();
+        $pk = $b->block();
+        $go = $b->block();
+        $b->cbr('ne', $h, 0, true, $hs, $pk);
+        $b->at($pk);
+        $b->mov($addr, $b->op('add', self::slot($b, $c, $i), $b->k(self::H)));
+        $b->br($go);
+        $b->at($hs);
+        $b->mov($addr, $b->op('add', self::entry($b, $c, $i), $b->k(self::H + self::V_OFF)));
+        $b->at($go);
+        $b->st(CellRuntime::boxElem($b, $b->ld($addr, 0), $flags), $addr, 0);
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+        $b->at($fin);
+        $keep = self::andk($b, $flags, ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $b->st($b->op('orr', $keep, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)), $c, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->call(self::RELEASE, [$a], false);
+        $b->ret($c);
+    }
 
     /** The element word at position `$i` of a compacted array with flags `$hashed`. */
     private static function elemAt(LirBuilder $b, int $a, int $i, int $hashed): int

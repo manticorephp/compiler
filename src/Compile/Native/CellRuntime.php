@@ -39,6 +39,16 @@ final class CellRuntime
     public const ARR_STR = '__nrt_arr_to_str';
     /** `(c, dec)` → the cell stepped by php's `++` / `--` (a fresh +1). */
     public const INCDEC = '__nrt_cell_incdec';
+    /**
+     * `(c, key, mode)` → the element `key` of the array in cell `c`, as a BORROWED cell, or {@see MISSING}.
+     * mode: key class (0 int, 1 string, 2 cell) | 16 for a probe (`??` / isset: never raises). A string base with
+     * an int key answers its one-byte string; any other non-array raises TypeError (a probe answers MISSING).
+     */
+    public const ELEM = '__nrt_cell_elem';
+    /** `(c)` → the raw array pointer of the array in cell `c`, unique and cell-hinted, ready for an element write; 0 for null / false / an empty array. */
+    public const SEP = '__nrt_cell_sep';
+    /** No cell has this word: the answer of {@see ELEM} for an absent key. */
+    public const MISSING = -1;
     /** bss value slot of `STR_NUM` (int value or float bits). ponytail: one slot, single thread; a 2-word return when LIR has one. */
     public const NUM = 'nrt_num';
     /** Lowered by {@see Lower}: class id → immortal class-name string (object type names in messages). */
@@ -87,7 +97,7 @@ final class CellRuntime
     {
         return \in_array($name, [self::BOX_BIG, self::BOX_F, self::ARITH, self::ARITH_N, self::STR_NUM, self::ECHO,
             self::STR, self::RETAIN, self::DROP, self::TO_INT, self::TO_FLOAT, self::TRUTHY, self::EQ, self::SAME,
-            self::CMP, self::ARG_INT, self::ARG_FLOAT, self::ARG_BOOL, self::ARG_STR, self::TYPENAME, self::ARR_STR, self::INCDEC], true);
+            self::CMP, self::ARG_INT, self::ARG_FLOAT, self::ARG_BOOL, self::ARG_STR, self::TYPENAME, self::ARR_STR, self::INCDEC, self::ELEM, self::SEP], true);
     }
 
     public function gen(LirBuilder $b, string $name): void
@@ -116,6 +126,10 @@ final class CellRuntime
             $this->compare($b, $name);
         } elseif ($name === self::INCDEC) {
             $this->incdec($b);
+        } elseif ($name === self::ELEM) {
+            $this->elem($b);
+        } elseif ($name === self::SEP) {
+            $this->sep($b);
         } elseif ($name === self::TYPENAME) {
             $this->typeName($b);
         } elseif ($name === self::ARR_STR) {
@@ -872,6 +886,221 @@ final class CellRuntime
         $this->rt->needsCname = true;
         $o = self::payload($b, $w);
         $b->ret($b->call(self::CNAME, [$b->ld($b->ld($o, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET)]));
+    }
+
+    // ── element access through a cell ─────────────────────────────────
+
+    /** Element word `$w` of an array with `$flags` as a cell: by its hint (an int past 48 bits boxes into a fresh BIGINT: ponytail, a read leaks that box). */
+    public static function boxElem(LirBuilder $b, int $w, int $flags): int
+    {
+        $out = $b->f->newVreg();
+        $hint = $b->op('and', $flags, $b->k(MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $done = $b->block();
+        $cell = $b->block();
+        $next = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_CELL, true, $cell, $next);
+        $b->at($cell);
+        $b->mov($out, $w);
+        $b->br($done);
+        $b->at($next);
+        foreach ([MemoryAbi::ARRAY_ELEM_HINT_STR => MemoryAbi::CELL_TAG_PTR, MemoryAbi::ARRAY_ELEM_HINT_ARR => MemoryAbi::CELL_TAG_ARRAY,
+            MemoryAbi::ARRAY_ELEM_HINT_OBJ => MemoryAbi::CELL_TAG_OBJ] as $h => $tag) {
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $hint, $h, true, $y, $n);
+            $b->at($y);
+            $b->mov($out, self::tagged($b, $w, $tag));
+            $b->br($done);
+            $b->at($n);
+        }
+        $yb = $b->block();
+        $nb = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_BOOL, true, $yb, $nb);
+        $b->at($yb);
+        $b->mov($out, $b->op('orr', $b->op('and', $w, $b->k(1)), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BOOL))));
+        $b->br($done);
+        $b->at($nb);
+        $yf = $b->block();
+        $nf = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_FLOAT, true, $yf, $nf);
+        $b->at($yf);
+        $b->mov($out, $b->call(self::BOX_F, [self::bitsF($b, $w)]));
+        $b->br($done);
+        $b->at($nf);
+        $yi = $b->block();
+        $ni = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_INT, true, $yi, $ni);
+        $b->at($yi);
+        $fit = $b->block();
+        $big = $b->block();
+        $b->cbr('ne', self::sext48($b, $w), $w, false, $big, $fit);
+        $b->at($fit);
+        $b->mov($out, self::tagged($b, $w, MemoryAbi::CELL_TAG_INT));
+        $b->br($done);
+        $b->at($big);
+        $b->mov($out, $b->call(self::BOX_BIG, [$w]));
+        $b->br($done);
+        $b->at($ni);
+        // an element hint with no cell form: trap, never a wrong answer
+        $b->trap();
+        $b->at($done);
+        return $out;
+    }
+
+    private function elem(LirBuilder $b): void
+    {
+        $c = $b->param();
+        $key = $b->param();
+        $mode = $b->param();
+        $kc = $b->op('and', $mode, $b->k(3));
+        $probe = $b->op('and', self::un($b, 'lsri', $mode, 4), $b->k(1));
+        $tg = $b->block();
+        $notArr = $b->block();
+        self::isTagged($b, $c, $tg, $notArr);
+        $b->at($tg);
+        $t = self::tag($b, $c);
+        $arr = $b->block();
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_ARRAY, true, $arr, $notArr);
+        $b->at($arr);
+        $a = self::payload($b, $c);
+        $p = $b->f->newVreg();
+        $ki = $b->block();
+        $k1 = $b->block();
+        $ks = $b->block();
+        $kcell = $b->block();
+        $got = $b->block();
+        $b->cbr('eq', $kc, 0, true, $ki, $k1);
+        $b->at($ki);
+        $b->mov($p, $b->call(ArrayRuntime::LOOKUP, [$a, $key]));
+        $b->br($got);
+        $b->at($k1);
+        $b->cbr('eq', $kc, 1, true, $ks, $kcell);
+        $b->at($ks);
+        $b->mov($p, $b->call(ArrayRuntime::LOOKUP_S, [$a, $key]));
+        $b->br($got);
+        $b->at($kcell);
+        $b->mov($p, $b->call(ArrayRuntime::LOOKUP_C, [$a, $key]));
+        $b->at($got);
+        $hit = $b->block();
+        $miss = $b->block();
+        $b->cbr('ne', $p, 0, true, $hit, $miss);
+        $b->at($miss);
+        $b->ret($b->k(self::MISSING));
+        $b->at($hit);
+        $b->ret(self::boxElem($b, $b->ld($p, 0), $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET)));
+        // not an array: a string base with an int key reads its byte; a probe answers MISSING; the rest is php's warning as a TypeError
+        $b->at($notArr);
+        $tg2 = $b->block();
+        $bad = $b->block();
+        self::isTagged($b, $c, $tg2, $bad);
+        $b->at($tg2);
+        $isS = $b->block();
+        $b->cbr('eq', self::tag($b, $c), MemoryAbi::CELL_TAG_PTR, true, $isS, $bad);
+        $b->at($isS);
+        $intKey = $b->block();
+        $cellKey = $b->block();
+        $notI = $b->block();
+        $b->cbr('eq', $kc, 0, true, $intKey, $notI);
+        $b->at($notI);
+        $b->cbr('eq', $kc, 2, true, $cellKey, $bad);
+        $b->at($intKey);
+        $i = $b->f->newVreg();
+        $b->mov($i, $key);
+        $haveI = $b->block();
+        $b->br($haveI);
+        $b->at($cellKey);
+        $ks = $b->f->newVreg();
+        $kv = $b->f->newVreg();
+        self::keyOf($b, $this->rt, $key, $ks, $kv);
+        $cellInt = $b->block();
+        $b->cbr('ne', $ks, 0, true, $bad, $cellInt);
+        $b->at($cellInt);
+        $b->mov($i, $kv);
+        $b->br($haveI);
+        $b->at($haveI);
+        $sp = self::payload($b, $c);
+        $len = $b->ld($sp, MemoryAbi::STRING_LEN_OFFSET);
+        $neg = $b->block();
+        $chk = $b->block();
+        $b->cbr('lt', $i, 0, true, $neg, $chk);
+        $b->at($neg);
+        $b->op('add', $i, $len, $i);
+        $b->at($chk);
+        $inb = $b->block();
+        $oob = $b->block();
+        $b->cbr('lo', $i, $len, false, $inb, $oob);
+        $b->at($oob);
+        $b->ret($b->k(self::MISSING));
+        $b->at($inb);
+        $lit = Runtime::literal('a');
+        $blob = '';
+        for ($ch = 0; $ch < 256; $ch++) {
+            $blob .= Runtime::literal(\chr($ch));
+        }
+        $this->rt->data['nrt_chars'] = $blob;
+        $byte = $b->ldb($b->op('add', $sp, $i));
+        $ptr = $b->op('add', $b->adr('nrt_chars', self::HDR), $b->op('mul', $byte, $b->k(\strlen($lit))));
+        $b->ret(self::tagged($b, $ptr, MemoryAbi::CELL_TAG_PTR));
+        $b->at($bad);
+        $pr = $b->block();
+        $np = $b->block();
+        $b->cbr('ne', $probe, 0, true, $pr, $np);
+        $b->at($pr);
+        $b->ret($b->k(self::MISSING));
+        $b->at($np);
+        $tn = $b->call(self::TYPENAME, [$c, $b->k(self::K_CELL)]);
+        $m = $b->call(Runtime::CONCAT, [$this->lit($b, 'Trying to access array offset on value of type '), $tn]);
+        $this->raise($b, 'TypeError', $m, true);
+    }
+
+    /** See {@see SEP}: separate (copy when shared) or cellify (a typed array is re-boxed to cell elements) the array a write goes to. */
+    private function sep(LirBuilder $b): void
+    {
+        $c = $b->param();
+        $tg = $b->block();
+        $scalar = $b->block();
+        self::isTagged($b, $c, $tg, $scalar);
+        $b->at($tg);
+        $t = self::tag($b, $c);
+        $arr = $b->block();
+        $n1 = $b->block();
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_ARRAY, true, $arr, $n1);
+        $b->at($arr);
+        $a = self::payload($b, $c);
+        $empty = $b->block();
+        $some = $b->block();
+        $b->cbr('eq', $a, 0, true, $empty, $some);
+        $b->at($empty);
+        $b->ret($b->k(0));
+        $b->at($some);
+        $hint = $b->op('and', $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $typed = $b->block();
+        $plain = $b->block();
+        $isCell = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_CELL, true, $plain, $isCell);
+        $b->at($isCell);
+        $b->cbr('eq', $hint, 0, true, $plain, $typed);
+        $b->at($typed);
+        $b->ret($b->call(ArrayRuntime::CELLIFY, [$a]));
+        $b->at($plain);
+        $b->ret($b->call(ArrayRuntime::COW, [$a]));
+        $b->at($n1);
+        $isNull = $b->block();
+        $n2 = $b->block();
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_NULL, true, $isNull, $n2);
+        $b->at($isNull);
+        $b->ret($b->k(0));
+        $b->at($n2);
+        $isB = $b->block();
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_BOOL, true, $isB, $scalar);
+        $b->at($isB);
+        $truth = $b->block();
+        $fls = $b->block();
+        $b->cbr('ne', $b->op('and', $c, $b->k(1)), 0, true, $scalar, $fls);
+        $b->at($fls);
+        $b->ret($b->k(0));
+        $b->at($scalar);
+        $this->raise($b, 'Error', $this->lit($b, 'Cannot use a scalar value as an array'), false);
     }
 
     // ── ++ / -- ───────────────────────────────────────────────────────

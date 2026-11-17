@@ -1082,6 +1082,16 @@ trait LowerCells
      */
     private function probeElem(\Compile\Mir\ArrayAccess_ $l, LirBlock $no): array
     {
+        if (self::kind($l->array->type) === 'c') {
+            $r = $this->cellElemCall($l, 16);
+            $ok = $this->f->newBlock();
+            $yes = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$r, $this->kInt(CellRuntime::MISSING)], 0, false, '', 'eq', $no->id, $yes->id));
+            $this->start($yes);
+            $this->emit(new LirOp('cbr', -1, [$r, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $ok->id));
+            $this->start($ok);
+            return [$r, -1];
+        }
         if (self::freshArr($l->array)) {
             $this->reject('?? on a fresh array temp', '');
         }
@@ -1115,6 +1125,90 @@ trait LowerCells
             $this->reject('?? over elements of', $t->toString());
         }
         return [$this->boxPayload($w, $tag), $w];
+    }
+
+    /**
+     * `$base[$k]` over a cell base through {@see CellRuntime::ELEM}: the borrowed element cell, or
+     * {@see CellRuntime::MISSING}. `$flags` 16: a probe. A fresh base temp is refused (the element is a
+     * borrow of it, as with a typed array).
+     */
+    private function cellElemCall(\Compile\Mir\ArrayAccess_ $n, int $flags): int
+    {
+        if ($this->cellOwned($n->array)) {
+            $this->reject('element read off a fresh cell temp', '');
+        }
+        $c = $this->cellOf($n->array);
+        $kk = $this->keyKind($n->index);
+        $key = $this->expr($n->index);
+        $mark = \count($this->tmpV);
+        if ($kk === 's' && $this->freshStr($n->index)) {
+            $this->pushTmp($key, 's');
+        }
+        $this->raiseUsed['TypeError'] = true;
+        $r = $this->call(CellRuntime::ELEM, [$c, $key, $this->kInt($flags | ($kk === 'i' ? 0 : ($kk === 's' ? 1 : 2)))], 'c');
+        $this->truncTmp($mark);
+        $this->freshKey($n->index, $kk, $key);
+        return $r;
+    }
+
+    /** `$cell[$k]` read: the element (a borrow), `OutOfBoundsException` for an absent key (php's warning text, as for typed arrays). */
+    private function cellBaseGet(\Compile\Mir\ArrayAccess_ $n): int
+    {
+        if ($this->cellOwned($n->array)) {
+            $this->reject('element read off a fresh cell temp', '');
+        }
+        $c = $this->cellOf($n->array);
+        $kk = $this->keyKind($n->index);
+        $key = $this->expr($n->index);
+        $mark = \count($this->tmpV);
+        if ($kk === 's' && $this->freshStr($n->index)) {
+            $this->pushTmp($key, 's');
+        }
+        $this->raiseUsed['TypeError'] = true;
+        $r = $this->call(CellRuntime::ELEM, [$c, $key, $this->kInt($kk === 'i' ? 0 : ($kk === 's' ? 1 : 2))], 'c');
+        $miss = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$r, $this->kInt(CellRuntime::MISSING)], 0, false, '', 'eq', $miss->id, $ok->id));
+        $saved = $this->enterCold($miss);
+        $msg = $this->call($this->keyed($kk, ArrayRuntime::KEY_MSG, ArrayRuntime::KEY_MSG_S, ArrayRuntime::KEY_MSG_C), [$key], 's');
+        $this->raise('OutOfBoundsException', $msg, true);
+        $this->cur = $saved;
+        $this->start($ok);
+        $this->truncTmp($mark);
+        $this->freshKey($n->index, $kk, $key);
+        return $r;
+    }
+
+    /**
+     * `$m[$k] = v` / `$m[] = v` with `$m` a cell local that owns its value (the plan retained it): key and value
+     * first, then {@see CellRuntime::SEP} gives the array separated and cell-hinted, the store goes in, and the
+     * local becomes the (possibly moved) array again. Null / false autovivify; an object or a scalar raises.
+     */
+    private function cellStoreElement(\Compile\Mir\StoreElement $n): int
+    {
+        $base = $n->array;
+        if (!($base instanceof LoadLocal) || $this->isRef($base->name) || !isset($this->ownLocals[$base->name])) {
+            $this->reject('element write through a cell base (not an owned local)', $base->kind);
+        }
+        $append = $n->index->kind === Node::KIND_NULL_CONST;
+        $kk = $append ? '' : $this->keyKind($n->index);
+        $key = $append ? -1 : $this->expr($n->index);
+        $w = $this->cellElemWord($n->value);
+        $this->raiseUsed['Error'] = true;
+        $l = $this->local($base->name);
+        $a = $this->call(CellRuntime::SEP, [$l], 'i');
+        $old = -1;
+        if ($append) {
+            $next = $this->call(ArrayRuntime::APPEND, [$a, $w], 'i');
+        } else {
+            $old = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i');
+            $next = $this->call($this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C), [$a, $key, $w], 'i');
+            $this->cellDrop($old);
+            $this->freshKey($n->index, $kk, $key);
+        }
+        $this->stamp($next, MemoryAbi::ARRAY_ELEM_HINT_CELL);
+        $this->emit(new LirOp('mov', $l, [$this->boxPayload($next, MemoryAbi::CELL_TAG_ARRAY)]));
+        return $w;
     }
 
     /** `isset($cell)`: 1 unless the cell is null. */
