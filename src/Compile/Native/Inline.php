@@ -135,8 +135,8 @@ final class Inline
     private const NEVER = ['php___main' => true, Runtime::UNCAUGHT => true];
     /** ponytail: fixed thresholds (inliner.md §4), tuned once; NBE_INLINE overrides for measurement only */
     public static int $always = 8;
-    public static int $loopPer = 24;
-    public static int $loopMax = 64;
+    public static int $loopPer = 16;
+    public static int $loopMax = 48;
     public static int $single = 120;
     public static int $callerMax = 3000;
     public static int $maxFrameSlots = 128;
@@ -156,6 +156,12 @@ final class Inline
     /** @var array<string, bool> */
     private array $leaves;
     private int $budget = 0;
+    /** @var array<string, array<int, int>> callee → vreg → number of defs */
+    private array $defs = [];
+    /** @var array<int, LirBlock[]> block id → the inlined blocks laid out after it (one {@see into}) */
+    private array $after = [];
+    /** @var LirBlock[] inlined cold blocks, laid out last */
+    private array $cold = [];
 
     /** A helper's slow path, split out of its inlinable fast path on purpose (inliner.md §3.3): kept a call. */
     public static function outlined(string $sym): bool
@@ -269,6 +275,10 @@ final class Inline
      */
     public function into(LirFunc $f): bool
     {
+        // ponytail: runtime helpers take no inlining (compile time; their callers inline them); add if a helper loop shows hot
+        if (\str_starts_with($f->symbol, '__nrt_')) {
+            return false;
+        }
         $any = false;
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $k => $op) {
@@ -339,19 +349,48 @@ final class Inline
         foreach ($chosen as $bi => $_) {
             $at[$bi] = $f->blocks[$bi];
         }
+        $this->after = [];
+        $this->cold = [];
         foreach ($chosen as $bi => $ks) {
-            \rsort($ks);
+            // one pass over the block: each site splits off the ops up to it, the rest moves on
+            \sort($ks);
+            $ops = $at[$bi]->ops;
+            $cur = $at[$bi];
+            $start = 0;
             foreach ($ks as $k) {
-                $this->inlineAt($f, $at[$bi], $k);
+                $cur = $this->inlineAt($f, $cur, $ops[$k], \array_slice($ops, $start, $k - $start), $ops[$k + 1] ?? null);
+                $start = $k + 1;
+            }
+            $cur->ops = \array_slice($ops, $start);
+        }
+        /** @var LirBlock[] $out */
+        $out = [];
+        foreach ($f->blocks as $fb) {
+            /** @var LirBlock[] $stack */
+            $stack = [$fb];
+            while (\count($stack) > 0) {
+                $nb = \array_pop($stack);
+                $out[] = $nb;
+                $next = $this->after[$nb->id] ?? [];
+                for ($i = \count($next) - 1; $i >= 0; $i--) {
+                    $stack[] = $next[$i];
+                }
             }
         }
+        foreach ($this->cold as $cb) {
+            $out[] = $cb;
+        }
+        $f->blocks = $out;
         return true;
     }
 
-    /** Replace the call at `$b->ops[$k]` by a copy of its callee's body (inliner.md §2.2). */
-    private function inlineAt(LirFunc $f, LirBlock $b, int $k): void
+    /**
+     * `$b` becomes `$pre`, then a copy of `$call`'s callee (inliner.md §2.2); `$next` is the op after the call.
+     * Returns the empty continuation block, which the caller fills with the ops after the call.
+     * @param LirOp[] $pre
+     */
+    private function inlineAt(LirFunc $f, LirBlock $b, LirOp $call, array $pre, ?LirOp $next): LirBlock
     {
-        $call = $b->ops[$k];
         $g = $this->bySym[$call->sym];
         $ov = $f->nextVreg;
         $f->nextVreg += $g->nextVreg;
@@ -369,8 +408,6 @@ final class Inline
             $f->inlined[$id + $ob] = $s;
         }
         $j = $f->newBlock();
-        $j->ops = \array_slice($b->ops, $k + 1);
-        $pre = \array_slice($b->ops, 0, $k);
         /** @var int[] $xa */
         $xa = [];
         /** @var int[] $fa */
@@ -382,15 +419,19 @@ final class Inline
                 $xa[] = $s;
             }
         }
-        /** @var array<int, int> $defs */
-        $defs = [];
-        foreach ($g->blocks as $gb) {
-            foreach ($gb->ops as $op) {
-                if ($op->dst >= 0) {
-                    $defs[$op->dst] = ($defs[$op->dst] ?? 0) + 1;
+        if (!isset($this->defs[$g->symbol])) {
+            /** @var array<int, int> $dc */
+            $dc = [];
+            foreach ($g->blocks as $gb) {
+                foreach ($gb->ops as $op) {
+                    if ($op->dst >= 0) {
+                        $dc[$op->dst] = ($dc[$op->dst] ?? 0) + 1;
+                    }
                 }
             }
+            $this->defs[$g->symbol] = $dc;
         }
+        $defs = $this->defs[$g->symbol];
         /** @var array<int, int> $map callee param vreg → the caller's arg vreg (renamed, no copy) */
         $map = [];
         foreach ($g->blocks as $gb) {
@@ -408,9 +449,9 @@ final class Inline
         }
         $land = -1;
         $cont = -1;
-        if (($j->ops[0] ?? null) !== null && $j->ops[0]->op === 'chkexc') {
-            $land = $j->ops[0]->t1;
-            $cont = $j->ops[0]->t2;
+        if ($next !== null && $next->op === 'chkexc') {
+            $land = $next->t1;
+            $cont = $next->t2;
         }
         $entry = $g->blocks[0]->id + $ob;
         $pre[] = new LirOp('br', -1, [], 0, false, '', '', $entry);
@@ -454,16 +495,10 @@ final class Inline
             }
         }
         $hotBlocks[] = $j;
-        $pos = 0;
-        foreach ($f->blocks as $i => $fb) {
-            if ($fb === $b) {
-                $pos = $i;
-                break;
-            }
-        }
-        \array_splice($f->blocks, $pos + 1, 0, $hotBlocks);
+        $this->after[$b->id] = $hotBlocks;
         foreach ($coldBlocks as $cb) {
-            $f->blocks[] = $cb;
+            $this->cold[] = $cb;
         }
+        return $j;
     }
 }

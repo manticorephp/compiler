@@ -35,6 +35,7 @@ function genProgram(int $seed): array
     $sig = [];
     $rec = 'r';
     $fns[$n] = genRec($rec);
+    $fns[$n + 1] = genLeaf();
     $sig[$rec] = [1, false];
     $throws[$rec] = false;
     for ($i = $n - 1; $i >= 0; $i--) {
@@ -51,6 +52,19 @@ function genProgram(int $seed): array
     }
     \ksort($fns);
     return [\array_values($fns), $throws];
+}
+
+/** `leaf(p) = p * 2 + 5` through a local the body redefines: several leaf calls in one block are inlined in one pass. */
+function genLeaf(): LirFunc
+{
+    $f = new LirFunc('leaf', 'leaf');
+    $b = $f->newBlock();
+    $f->blocks = [$b];
+    $p = $f->newVreg();
+    $t = $f->newVreg();
+    $b->ops = [new LirOp('param', $p, [], 0), new LirOp('add', $t, [$p, $p]), new LirOp('addi', $p, [$t], 5, true),
+        new LirOp('ret', -1, [$p])];
+    return $f;
 }
 
 function genRec(string $name): LirFunc
@@ -138,7 +152,7 @@ function genFunc(string $name, int $np, bool $byref, array $callees, array $sig,
             $a = $pick($pool);
             $c = $pick($pool);
             $dst = \mt_rand(0, 2) === 0 ? $pick($locals) : $f->newVreg();
-            $kind = \mt_rand(0, 9);
+            $kind = \mt_rand(0, 10);
             if (($kind === 7 || $kind === 8) && $addr < 0) {
                 $kind = 0;
             }
@@ -148,6 +162,7 @@ function genFunc(string $name, int $np, bool $byref, array $callees, array $sig,
                 3 => new LirOp('eor', $dst, [$a, $c]),
                 4 => new LirOp('addi', $dst, [$a], \mt_rand(1, 9), true),
                 5 => new LirOp('call', -1, [$a], 0, false, 'ext'),
+                6 => new LirOp('call', $dst, [$a], 0, false, 'leaf'),
                 7 => new LirOp('ld', $dst, [$addr], 0),
                 8 => new LirOp('st', -1, [$a, $addr], 0),
                 default => new LirOp('mov', $dst, [$a]),

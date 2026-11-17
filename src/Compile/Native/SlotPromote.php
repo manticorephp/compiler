@@ -8,7 +8,8 @@ namespace Compile\Native;
  * when every vreg holding its address (defined only by `fslot i`, or by `mov` from such a vreg) is used only as
  * the base of `ld` / `st` / `ldf` / `stf` at offset 0, or copied into another such
  * vreg: never stored, passed to a call or computed with. Then nothing else can address it (a frame slot is
- * private to its frame), and it becomes a vreg: `st v,[a]` → `mov s, v`, `ld d,[a]` → `mov d, s`. A slot used both
+ * private to its frame), and it becomes a vreg (no initial value: Lower stores a slot before any read of it,
+ * and an initial def would start the vreg's live range at the entry and defeat the allocator's copy coalescing): `st v,[a]` → `mov s, v`, `ld d,[a]` → `mov d, s`. A slot used both
  * as an integer and as a float (Lower reuses one slot index for the by-ref args of successive calls) gets one
  * vreg per class: Lower types every access of one call's slot by the param's value class (it refuses a by-ref
  * argument of another class), so a float load never reads an integer store.
@@ -107,14 +108,5 @@ final class SlotPromote
                     : new LirOp('mov', $r, [$op->srcs[0]]);
             }
         }
-        /** @var LirOp[] $init */
-        $init = [];
-        foreach ($reg as $byClass) {
-            foreach ($byClass as $k => $v) {
-                $init[] = $k === 2 ? new LirOp('fconst', $v, [], 0) : new LirOp('const', $v, [], 0);
-            }
-        }
-        $entry = $f->blocks[0];
-        $entry->ops = \array_merge($init, $entry->ops);
     }
 }
