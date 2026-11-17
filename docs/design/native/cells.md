@@ -1,6 +1,6 @@
 # Native backend: cells (`cell`, `numericCell`, `unknown`)
 
-Status: design, 2026-11-17; shared-MIR preparation (steps 0, O1, Box, Atoms) landed, see the status section at the end. Scope: NaN-boxed values in `src/Compile/Native`
+Status: slices C1–C4 implemented (branch spike/native-cells, 2026-11-17), see "Slices C1–C4: as built" at the end; shared-MIR preparation (steps 0, O1, Box, Atoms) landed before them. Scope: NaN-boxed values in `src/Compile/Native`
 (MIR → LIR → optimizer → RangeScan → Isel → Mach-O). Companions: `backend.md` (LIR, optimizer
 rules, shared ownership), `objects.md`, `exceptions.md`, `references.md` (REF cells; its §8
 interface R1–R5 is answered in §2.6). Binding: no LLVM, no LLVM-built object, no fallback. Every helper
@@ -482,3 +482,75 @@ Not done in this pass: the other site classes. Each needs its consumer's type-di
 (guards, messages, `selfDrop`, arm normalization) to look under the `Box_`. The IR comparison is the
 gate for that work. No site hit the stop rule (a box the old code leaked or handled twice). The
 count-0 element-read box (§4 item 4) is still minted and released by `__mir_cell_float_free`.
+
+## Slices C1–C4: as built (2026-11-17, branch spike/native-cells)
+
+Code: `Native\LowerCells` (trait of `Lower`: the one boxing door `boxNode` / `cellOf`, operands, the inline fast
+paths, sinks, comparisons, typed boundaries, element / slot word and read), `Native\CellRuntime` (the helpers,
+generated as LIR on demand), `Native\CellVerify` (after Lower, before Optimize, from `Program::build`),
+`LirFunc::$cellVregs`. Edits elsewhere are local: dispatch lines in `Lower`, `argVals` / `releaseArgs` / property
+slot in `LowerObjects`, `slotWord` / `fromWord` / CELL hint / foreach in `LowerArrays`, the CELL arms of the
+array dtor / element rc walk and the key canonicalisation in `ArrayRuntime`, `Runtime::$raiseSyms` /
+`$raisedClasses` / `$needsCname`. No shared-MIR file changed (no LLVM IR identity run was needed); the slices only
+READ `Box_`, `Type::$numericAtoms` and the `Ownership` predicates.
+
+| slice | status | commit | tests (`tests/native/cases`) |
+|---|---|---|---|
+| C1 numeric cells | done: kind `c` for params / returns / locals / call results / ternary arms; `Box_` lowered by `boxNode`; inline `+ - *` of two inline ints (§2.4, mul via `smulh`); `__nrt_arith` (int / float / null / bool / string operands, overflow → float, BIGINT past 48 bits) and its lean twin `__nrt_arith_n` (picked when both operands' numeric atoms are int\|float: no null / bool / string arms, never raises, so no `chkexc`); `-x` as `x * -1`; `/` and `%` with a cell operand; echo / concat; `cell_retain` / `cell_drop` with the BIGINT arm; `key_cell_at` boxes a BIGINT instead of trapping; `CellVerify` | `faf3f771` | `cell_num_arith`, `cell_num_overflow`, `cell_num_null_bool`, `cell_num_loop`, `cell_echo`, `leak_cell_bigint` |
+| C2 strings, casts, comparisons, boundaries | done: string payloads boxed by pointer (borrowed, co-owned by an owning slot); `__nrt_str_num` (php 8 numeric strings: whitespace, sign, fraction, exponent; integer text past int64 and every fraction through libc `strtod` over the validated prefix, so hex / inf / nan never parse); `(int) (float) (bool) (string)`; truthiness (inline for an inline INT); `== === <=> < <= > >=` by `EQ` / `SAME` / `CMP` (zend_compare's table: bool / null by truthiness, null vs string as "", numeric strings numerically, number vs non-numeric string by the number's text, NaN uncomparable even against a string) with an inline two-ints arm; `=== null` inline; `<=>` node (also for typed int / float); cell → int / float / bool / string params and returns with php's coercive values (#721 float 2.0 → 2, #722 int 2 → true, a fractional float truncates, out-of-range / NaN floats and null refused) | `eaaa4999` | `cell_truthy_cast`, `cell_cmp`, `cell_str_ops`, `cell_params`, `leak_cell_str` |
+| C3 TypeError raising | done: helpers raise real Throwables (`raise` in CellRuntime: `nrt_new_<id>(msg)`, `setexc`, propagate `ret`; `Runtime::mayThrow` sees the `setexc`, `Lower::call` checks): `Unsupported operand types: L op R` from the runtime tags (class names through `nrt_cname`, #723), `A non-numeric value encountered` for a leading-numeric string (#725), `Array to string conversion` for echo / concat / interpolation / `(string)` of an array cell or a typed array (#726), `Modulo by zero` / `Division by zero`, boundary TypeErrors `f(): Argument #1 ($x) must be of type int, string given, called in F on line N` / `f(): Return value must be of type int, string returned`, `Object of class C could not be converted to string` (Error) | `eaaa4999` | `cell_arith_typeerror`, `cell_warn_throws` (hand-written expected), `leak_cell_exc` (hand-written) |
+| C4 containers and heap atoms | done: `vec[cell]` / `assoc[…, cell]` literals, element reads (ONE read path `cellElemRead`, a borrow; co-owned into a local by the plan), element writes (ONE write path `cellElemWord`: box + co-own; the displaced cell dropped by `elemSlotDropFlavor` = `cell`), foreach values, hint CELL stamped, the array dtor and copy walk drop / retain CELL elements by tag; general cell keys (INT, BIGINT, string, bool, float truncated, null → ""); array atoms (payload 0 = native empty array, lead decision 2) and object atoms in cells with their drop arms; boxed cell properties (`cellPropBoxed`: read, store + co-own + drop of the old cell, class drop fn); `is_int` … `is_array` / `get_class` as native builtins | `3fbdebf0` | `cell_containers`, `leak_cell_elems` |
+
+All 81 `tests/native` cases pass with `run.sh`, `--asm` and `NBE_EH_ASSERT=1`; the unit tools pass unchanged.
+
+**Leak checks** (the `memory_get_peak_usage` idiom, all flat): `leak_cell_bigint` (200k iterations of BIGINT temps,
+overwritten locals, returns, discarded results), `leak_cell_str` (200k string cells: aliases, concat parts, casts,
+discarded results), `leak_cell_elems` (200k × cell vectors / assocs holding strings, BIGINTs, nested arrays and
+objects, element overwrites, a COW copy, a cell property overwritten with a string, a BIGINT and an array),
+`leak_cell_exc` (40k × three caught helper raises).
+
+**Deviations from the design, and why.**
+- Raises inside helpers: `Runtime::$raiseSyms` (class → `nrt_new_<id>`, set by `useExceptions` for TypeError,
+  DivisionByZeroError, Error) and `$raisedClasses` (what a generated helper raises) — `raiseFunctions` emits those
+  constructors too. `Lower::reachable` compiles the three constructors for any node with a cell value or operand
+  (`cellRaiseClasses`, a superset), and `Program::build` generates the reached helpers before `raiseFunctions`.
+- MIR types `cell * float` (and the `?float` entry coercion) as `float`: such a node runs the cell helper and reads
+  the fresh cell back with `(float)` / `(int)`, then drops it (`typedResult`). A float-returning helper variant is a
+  C6 item.
+- An array / object operand of a helper is boxed by pointer (a borrow), not passed raw; a fresh one is released
+  after the call (`operand`'s holder vreg).
+- TypeCheck's `(string)` cast (keepNull) of a cell bound to a `string` parameter is peeled: `ARG_STR` does that
+  conversion with php's message (`peelArgCast`).
+- `noToString`: a cell's string form does not dispatch `__toString` (object helpers raise php's Error), so a program
+  with a user class that has `__toString` is refused when it stringifies a cell — refused, never wrong output.
+- Float boxing is the helper `__nrt_box_f` (no inline sequence), and there is no inline float fast path: both C6.
+- No LIR-interpreter unit test of the fast paths (`native_lir_test` unchanged): `cell_num_overflow` covers the 2^47
+  and 2^63 edges end to end.
+
+**Ceilings** (`ponytail:` in code where it applies): `array + array` (the union) traps; two distinct arrays under
+`==` / `===` / ordering trap (element-wise comparison not implemented), as do two distinct objects under ordering and
+an object against a string; static properties of cell type, `?:` on cells, `??` on a cell element, `++` / `--` on a
+cell (C7), element reads / writes on a cell-typed base (erased arrays), a local shared between a cell foreach and a
+string / array foreach, REF cells (references step 7) are refused; a boundary TypeError from a method call has no
+`called in` suffix (its line is not threaded through `callMethod`); BIGINT boxes inside an arena-allocated literal
+are not freed (arena arrays are never released).
+
+**Measured** (2026-11-17, Apple M-series, `uptime` load average 50–53 throughout, so rough; best of 3 wall). Native
+= this tree's `bin/manticore compile --backend=native`; -O2 = the main checkout's `bin/manticore compile -O2` (read only).
+
+| bench | native | -O2 |
+|---|---|---|
+| mixed-typed array sum: 20k × foreach over a 1000-element `vec[cell]` (int, float, `"7"`, `true`) into a numeric cell | 0.32 s | 0.41 s |
+| numeric-string parsing: 5M × `$t = $t + $s[$i]` over `string[]` (`"693"`, `" 4.25"`, `"5e1"`) into an int\|float cell | 0.13 s | 0.15 s |
+| int\|float accumulators: 30M × `$a = $a + step($i)` (int, every 8th a float) and an int-only twin | 0.35 s | 0.26 s |
+
+Reading: the two loops whose operands are mostly ints or strings are ahead of -O2 (inline two-int arm, numeric-string
+scan without libc for integer text). The accumulator is 35% behind: its float iterations pay `step`'s `__nrt_box_f`
+call and an `__nrt_arith_n` call (no inline float arm) — the C6 float fast path and inline float box close it.
+
+**LLVM-path bugs seen while diffing these cases through the LLVM backend** (reported, not fixed; besides the known
+#721–#726): `/` and `%` with a non-numeric string, array or object cell operand return a number instead of php's
+TypeError; `4 % $c` with a float cell 1.5 raises "Modulo by zero" (the float's bits read as int 0); `-"abc"` and
+`-$obj` on a cell return garbage; a fractional float cell into an `int` param (2.9 → 562949953421310), `1e30` and
+`"5 apples"` into an `int` param are accepted with garbage values; an `int` function returning a float cell 2.0
+returns 0 (#721's return twin).

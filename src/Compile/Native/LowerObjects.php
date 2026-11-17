@@ -200,7 +200,8 @@ trait LowerObjects
             $pt = Type::vec(Type::unknown());
         }
         // ponytail: an all-object UNION slot is refused: its shared drop flavor is '' (the LLVM path leaves it undropped too).
-        if ($pt === null || $pt->kind === Type::KIND_UNION || !\in_array(self::kind($pt), ['i', 'f', 's', 'a', 'o'], true)) {
+        if ($pt === null || $pt->kind === Type::KIND_UNION || !\in_array(self::kind($pt), ['i', 'f', 's', 'a', 'o', 'c'], true)
+            || (self::kind($pt) === 'c' && !\Compile\Mir\Ownership::cellPropBoxed($pt))) {
             $this->reject('property type ' . $c . '::$' . $prop, $pt === null ? '' : $pt->toString());
         }
         return $pt;
@@ -244,6 +245,8 @@ trait LowerObjects
             $this->release($v);
         } elseif ($fl === 'obj') {
             $this->objRelease($v);
+        } elseif ($fl === 'cell') {
+            $this->cellDrop($v);
         } elseif (\str_starts_with($fl, 'vec') || \str_starts_with($fl, 'assoc')) {
             $this->call(\str_contains($fl, 'buf') ? ArrayRuntime::RELEASE_BUF : ArrayRuntime::RELEASE, [$v], '');
         } else {
@@ -272,7 +275,7 @@ trait LowerObjects
      * @param Node[] $args
      * @return int[]
      */
-    private function argVals(FunctionDef $fd, int $skip, array $args, bool $refOk = false): array
+    private function argVals(FunctionDef $fd, int $skip, array $args, int $line = 0, bool $refOk = false): array
     {
         if (\count($args) + $skip !== \count($fd->params)) {
             $this->reject('call ' . $fd->name . ' with ' . (string)\count($args) . ' args', '');
@@ -288,7 +291,13 @@ trait LowerObjects
                 $vals[] = $this->refArg($p, $a);
                 continue;
             }
-            $v = $this->argFor(self::kind($p->type), $a);
+            $pk = self::kind($p->type);
+            $ca = $this->peelArgCast($a, $pk);
+            if ($pk === 'c' || (self::kind($ca->type) === 'c' && $ca->kind !== Node::KIND_NULL_CONST)) {
+                $vals[] = $this->cellArg($fd, $i + $skip, $ca, $line);
+                continue;
+            }
+            $v = $this->argFor($pk, $a);
             $this->holdIfFresh($a, $v);
             $vals[] = $v;
         }
@@ -303,6 +312,9 @@ trait LowerObjects
     private function releaseArgs(array $args, array $vals): void
     {
         foreach ($args as $i => $a) {
+            if ($this->cellArgDone($vals[$i])) {
+                continue;
+            }
             if (self::kind($a->type) === 's' && $this->freshStr($a)) {
                 $this->release($vals[$i]);
             } elseif (self::freshArr($a)) {
@@ -541,7 +553,7 @@ trait LowerObjects
     private function dropFlavorOf(string $c, string $prop): string
     {
         $fl = $this->own->releaseFlavor($this->slotType($c, $prop));
-        if ($fl !== '' && $fl !== 'str' && $fl !== 'obj' && !\str_starts_with($fl, 'vec') && !\str_starts_with($fl, 'assoc')) {
+        if ($fl !== '' && $fl !== 'str' && $fl !== 'obj' && $fl !== 'cell' && !\str_starts_with($fl, 'vec') && !\str_starts_with($fl, 'assoc')) {
             $this->reject('property drop ' . $fl . ' of ' . $c . '::$' . $prop, '');
         }
         return $fl;
@@ -565,6 +577,8 @@ trait LowerObjects
         if ($pk === 'f') {
             $d = $this->f->newFvreg();
             $this->emit(new LirOp('ldf', $d, [$o], $off));
+        } elseif ($pk === 'c') {
+            $d = $this->cellElemRead($this->ldw($o, $off));
         } else {
             $d = $this->ldw($o, $off);
         }
@@ -588,8 +602,12 @@ trait LowerObjects
             $this->reject('property store into a fresh object temp', '');
         }
         $o = $this->expr($n->object);
-        $v = $this->argFor($pk, $n->value);
-        $this->retainFlavor($this->own->storeRetainFlavor($n->value, $this->own->propStoreRetainType($n)), $v, $n->value);
+        if ($pk === 'c') {
+            $v = $this->cellElemWord($n->value);
+        } else {
+            $v = $this->argFor($pk, $n->value);
+            $this->retainFlavor($this->own->storeRetainFlavor($n->value, $this->own->propStoreRetainType($n)), $v, $n->value);
+        }
         $drop = $this->own->propSlotDropFlavor($n, $pt);
         $old = $drop !== '' ? $this->ldw($o, $off) : -1;
         $this->emit(new LirOp($pk === 'f' ? 'stf' : 'st', -1, [$v, $o], $off));
@@ -966,6 +984,8 @@ trait LowerObjects
                     $b->call(Runtime::RELEASE, [$v], false);
                 } elseif ($fl === 'obj') {
                     $b->call(ObjectRuntime::RELEASE, [$v], false);
+                } elseif ($fl === 'cell') {
+                    $b->call(CellRuntime::DROP, [$v], false);
                 } else {
                     $b->call(\str_contains($fl, 'buf') ? ArrayRuntime::RELEASE_BUF : ArrayRuntime::RELEASE, [$v], false);
                 }

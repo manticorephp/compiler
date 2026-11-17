@@ -4,6 +4,7 @@ Status: **spike** (`spike/native-backend`). Question it answers: how fast is a
 Go-style backend (MIR → machine code → `.o`, no LLVM) at compile time, and how
 far behind LLVM `-O2` is the code it produces.
 Exceptions: steps 1-7 landed (`x28` pending-exception register, prelude Throwable objects, raise sites with php's messages, pads with the ownership plan's drops, try/catch/finally, nothrow by LIR fixpoint); see `exceptions.md`.
+Cells: slices C1–C4 landed (NaN-boxed `c` values: numeric / string / bool / null / array / object atoms, inline two-int fast paths, php 8 comparisons and typed boundaries, TypeErrors raised from cell helpers, cell elements / keys / properties); see `cells.md`.
 
 ## Scope (phase 4)
 
@@ -15,7 +16,7 @@ no fallback to EmitLlvm, ever (see "Runtime: the no-LLVM rule").
   `string` (X register: the data pointer of a MemoryAbi-headered string),
   `array` (X register: the header pointer of a MemoryAbi unified array, NULL = empty;
   vec / assoc / sparse int keys of int, float, bool, string or nested arrays — see
-  "Arrays (phase 5)"), `cell` only as the key var of a foreach over a string-keyed array
+  "Arrays (phase 5)"), `cell` (NaN-boxed, `cells.md`)
 - nodes: `IntConst`, `BoolConst`, `FloatConst`, `StringConst`, `LoadLocal`,
   `StoreLocal`, `Add`, `Sub`, `Mul`, `Div`, `Mod`, `Neg`, `Not_`, `BitOp`,
   `BitNot_`, `Cmp` (int/bool, float, mixed int/float), `Cast` (int ↔ float ↔
@@ -441,10 +442,7 @@ cannot hoist (`ld` never moves, no LICM of loads, no bounds-check elimination).
 
 ### Ceilings (arrays, `ponytail:` in code where it applies)
 
-- Cells only as foreach keys of a string-keyed array; `vec[cell]` / `assoc[…, cell]` (what
-  the front end infers for `$m = []` filled without a docblock, or `$t[0][] = 1`
-  autovivification) is refused. An int key outside ±2^47 in `key_cell_at` traps (LLVM boxes a
-  BIGINT cell).
+- Cell elements, keys and atoms: see `cells.md` (slices C1–C4 and their ceilings).
 - A local keeps one value class per function: reusing a foreach `$v` for an int and a float
   array (php allows it) is refused.
 - `unset` does not drop the removed VALUE (LLVM parity: `emitUnsetScan` — an element read is

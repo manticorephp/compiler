@@ -13,6 +13,8 @@ final class LirFunc
     public array $fpr = [];
     /** 8-byte frame slots `fslot` addresses (a by-ref argument's copy), placed after the spill slots */
     public int $frameSlots = 0;
+    /** @var array<int, true> vregs holding a cell word, marked at every def by Lower ({@see CellVerify}) */
+    public array $cellVregs = [];
 
     public function __construct(public readonly string $name, public readonly string $symbol)
     {

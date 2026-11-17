@@ -31,13 +31,19 @@ final class Program
         /** @var LirFunc[] $lirs */
         $lirs = [];
         foreach ($fns as $fd) {
-            $lirs[] = $lower->lowerFunction($fd);
+            $lf = $lower->lowerFunction($fd);
+            CellVerify::check($lf);
+            $lirs[] = $lf;
         }
+        $rt->functions(Lower::runtimeRoots($lirs));
         foreach ($lower->raiseFunctions() as $rf) {
             $lirs[] = $rf;
         }
         foreach ($lower->classFunctions() as $cf) {
             $lirs[] = $cf;
+        }
+        if ($rt->needsCname) {
+            $lirs[] = $lower->cnameFunction();
         }
         $rt->throwables = $lower->throwableNames();
         $rt->messageOffset = $lower->messageOffset();
