@@ -11,6 +11,7 @@ use Compile\Mir\Cast;
 use Compile\Mir\Cmp;
 use Compile\Mir\Div;
 use Compile\Mir\FunctionDef;
+use Compile\Mir\IncDec;
 use Compile\Mir\IntConst;
 use Compile\Mir\LoadLocal;
 use Compile\Mir\Mod;
@@ -536,6 +537,60 @@ trait LowerCells
         $this->emit(new LirOp('cbr', -1, [$t], self::intHdr(), true, '', 'ne', $no->id, $yes->id));
         $this->start($yes);
         return $this->sext48($c);
+    }
+
+    // ── ++ / -- ───────────────────────────────────────────────────────
+
+    /** Is `$n` a `++` / `--` of a cell local (typed cell by inference)? A cell local stepped as an int is refused. */
+    private function cellIncDecNode(IncDec $n): bool
+    {
+        if ($n->type->kind === Type::KIND_CELL) {
+            return true;
+        }
+        if (($this->localKind[$n->name] ?? '') === 'c') {
+            $this->rejectNode($n);
+        }
+        return false;
+    }
+
+    /**
+     * `$x++` / `--$x` on a cell local: an inline INT stays inline (48-bit fit test), everything else is
+     * {@see CellRuntime::INCDEC}. The value is the old cell (postfix) or the new one.
+     * ponytail: the plan excludes a stepped local from ownership (OwnershipFlow), so the fresh +1 a string
+     * step or a BIGINT result carries is never dropped (LLVM parity); int / float / null / bool steps own nothing.
+     */
+    private function cellIncDec(IncDec $n): int
+    {
+        $l = $this->local($n->name);
+        $old = -1;
+        if (!$n->prefix) {
+            $old = $this->cellMark($this->f->newVreg());
+            $this->emit(new LirOp('mov', $old, [$l]));
+        }
+        $dec = $n->op === '-';
+        $new = $this->cellMark($this->f->newVreg());
+        $slow = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $iv = $this->intPayloadOr($l, $slow);
+        $r = $this->f->newVreg();
+        $this->emit(new LirOp($dec ? 'subi' : 'addi', $r, [$iv], 1, true));
+        $fit = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->sext48($r), $r], 0, false, '', 'ne', $slow->id, $fit->id));
+        $this->start($fit);
+        $m = $this->f->newVreg();
+        $this->emit(new LirOp('const', $m, [], MemoryAbi::CELL_PAYLOAD_MASK));
+        $h = $this->f->newVreg();
+        $this->emit(new LirOp('const', $h, [], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT)));
+        $this->emit(new LirOp('orr', $new, [$this->alu('and', $r, $m), $h]));
+        $saved = $this->enterCold($slow);
+        $this->raiseUsed['TypeError'] = true;
+        $c = $this->call(CellRuntime::INCDEC, [$l, $this->kInt($dec ? 1 : 0)], 'c');
+        $this->emit(new LirOp('mov', $new, [$c]));
+        $this->br($join);
+        $this->cur = $saved;
+        $this->start($join);
+        $this->emit(new LirOp('mov', $l, [$new]));
+        return $n->prefix ? $l : $old;
     }
 
     // ── statements and sinks ──────────────────────────────────────────

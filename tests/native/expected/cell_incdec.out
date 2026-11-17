@@ -1,0 +1,39 @@
+null ++ int(1) -- null post null
+true ++ true -- true post true
+false ++ false -- false post false
+int(5) ++ int(6) -- int(4) post int(5)
+int(9223372036854775807) ++ float(9.2233720368548E+18) -- int(9223372036854775806) post int(9223372036854775807)
+int(-9223372036854775808) ++ int(-9223372036854775807) -- float(-9.2233720368548E+18) post int(-9223372036854775808)
+int(140737488355327) ++ int(140737488355328) -- int(140737488355326) post int(140737488355327)
+int(-140737488355328) ++ int(-140737488355327) -- int(-140737488355329) post int(-140737488355328)
+float(1.5) ++ float(2.5) -- float(0.5) post float(1.5)
+'a' ++ 'b' -- 'a' post 'a'
+'Az' ++ 'Ba' -- 'Az' post 'Az'
+'zz' ++ 'aaa' -- 'zz' post 'zz'
+'Zz' ++ 'AAa' -- 'Zz' post 'Zz'
+'a9' ++ 'b0' -- 'a9' post 'a9'
+'' ++ '1' -- int(-1) post ''
+'5' ++ int(6) -- int(4) post '5'
+' 5' ++ int(6) -- int(4) post ' 5'
+'5 ' ++ int(6) -- int(4) post '5 '
+'5 apples' ++ '5 applet' -- '5 apples' post '5 apples'
+'1e2' ++ float(101) -- float(99) post '1e2'
+'0x1' ++ '0x2' -- '0x1' post '0x1'
+'-' ++ '-' -- '-' post '-'
+'9' ++ int(10) -- int(8) post '9'
+'9z' ++ '10a' -- '9z' post '9z'
+'-5' ++ int(-4) -- int(-6) post '-5'
+'.5' ++ float(1.5) -- float(-0.5) post '.5'
+'abc' ++ 'abd' -- 'abc' post 'abc'
+'Zz9' ++ 'AAa0' -- 'Zz9' post 'Zz9'
+'z9' ++ 'aa0' -- 'z9' post 'z9'
+5
+z
+Cannot increment array
+Cannot decrement array
+Cannot increment array
+Cannot decrement array
+Cannot increment Bar
+Cannot decrement Bar
+Cannot increment Foo
+Cannot decrement Foo

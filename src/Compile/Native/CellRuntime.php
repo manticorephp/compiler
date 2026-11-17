@@ -37,6 +37,8 @@ final class CellRuntime
     public const ARG_STR = '__nrt_cell_arg_str';
     public const TYPENAME = '__nrt_cell_typename';
     public const ARR_STR = '__nrt_arr_to_str';
+    /** `(c, dec)` → the cell stepped by php's `++` / `--` (a fresh +1). */
+    public const INCDEC = '__nrt_cell_incdec';
     /** bss value slot of `STR_NUM` (int value or float bits). ponytail: one slot, single thread; a 2-word return when LIR has one. */
     public const NUM = 'nrt_num';
     /** Lowered by {@see Lower}: class id → immortal class-name string (object type names in messages). */
@@ -68,7 +70,7 @@ final class CellRuntime
     {
         return \in_array($name, [self::BOX_BIG, self::BOX_F, self::ARITH, self::ARITH_N, self::STR_NUM, self::ECHO,
             self::STR, self::RETAIN, self::DROP, self::TO_INT, self::TO_FLOAT, self::TRUTHY, self::EQ, self::SAME,
-            self::CMP, self::ARG_INT, self::ARG_FLOAT, self::ARG_BOOL, self::ARG_STR, self::TYPENAME, self::ARR_STR], true);
+            self::CMP, self::ARG_INT, self::ARG_FLOAT, self::ARG_BOOL, self::ARG_STR, self::TYPENAME, self::ARR_STR, self::INCDEC], true);
     }
 
     public function gen(LirBuilder $b, string $name): void
@@ -95,6 +97,8 @@ final class CellRuntime
             $this->truthy($b);
         } elseif ($name === self::EQ || $name === self::SAME || $name === self::CMP) {
             $this->compare($b, $name);
+        } elseif ($name === self::INCDEC) {
+            $this->incdec($b);
         } elseif ($name === self::TYPENAME) {
             $this->typeName($b);
         } elseif ($name === self::ARR_STR) {
@@ -851,6 +855,219 @@ final class CellRuntime
         $this->rt->needsCname = true;
         $o = self::payload($b, $w);
         $b->ret($b->call(self::CNAME, [$b->ld($b->ld($o, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET)]));
+    }
+
+    // ── ++ / -- ───────────────────────────────────────────────────────
+
+    /**
+     * `(c, dec)` → the cell `c` stepped by php's `++` (`dec` 0) / `--` (1), a fresh +1: int / BIGINT with
+     * overflow into a float, float ±1.0, null (`++` 1, `--` stays null), bool unchanged, a numeric string
+     * as its number, any other string alphanumerically incremented (`--` leaves it; "" `--` is -1, `++` is
+     * "1"); an array / object is php's TypeError `Cannot increment|decrement <type>`.
+     */
+    private function incdec(LirBuilder $b): void
+    {
+        $c = $b->param();
+        $dec = $b->param();
+        $delta = $b->op('sub', $b->k(1), $b->op('add', $dec, $dec));
+        $tg = $b->block();
+        $raw = $b->block();
+        self::isTagged($b, $c, $tg, $raw);
+        $b->at($raw);
+        $b->ret($this->boxStepF($b, self::bitsF($b, self::floatBits($b, $c)), $delta));
+        $b->at($tg);
+        $t = self::tag($b, $c);
+        $p = self::payload($b, $c);
+        $isI = $b->block();
+        $isBig = $b->block();
+        $isNull = $b->block();
+        $isStr = $b->block();
+        $isBool = $b->block();
+        self::dispatch($b, $t, [MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT, MemoryAbi::CELL_TAG_NULL,
+            MemoryAbi::CELL_TAG_PTR, MemoryAbi::CELL_TAG_BOOL], [$isI, $isBig, $isNull, $isStr, $isBool]);
+        $this->incdecError($b, $c, $dec);
+        $b->at($isI);
+        $b->ret($this->boxStepI($b, self::sext48($b, $c), $delta));
+        $b->at($isBig);
+        $b->ret($this->boxStepI($b, $b->ld($p, 0), $delta));
+        $b->at($isBool);
+        $b->ret($c);
+        $b->at($isNull);
+        $nd = $b->block();
+        $ni = $b->block();
+        $b->cbr('ne', $dec, 0, true, $nd, $ni);
+        $b->at($nd);
+        $b->ret($c);
+        $b->at($ni);
+        $b->ret($b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT) | 1));
+        $b->at($isStr);
+        $this->rt->bss[self::NUM] = 8;
+        $r = $b->call(self::STR_NUM, [$p]);
+        $kind = $b->op('and', $r, $b->k(3));
+        $nonNum = $b->block();
+        $num = $b->block();
+        $b->cbr('ne', $b->op('and', $r, $b->k(4)), 0, true, $nonNum, $num);
+        $b->at($num);
+        $isInt = $b->block();
+        $isFl = $b->block();
+        $isNum = $b->block();
+        $b->cbr('eq', $r, 0, true, $nonNum, $isNum);
+        $b->at($isNum);
+        $b->cbr('eq', $kind, 1, true, $isInt, $isFl);
+        $b->at($isInt);
+        $b->ret($this->boxStepI($b, $b->ld($b->adr(self::NUM), 0), $delta));
+        $b->at($isFl);
+        $b->ret($this->boxStepF($b, $b->ld($b->adr(self::NUM), 0), $delta));
+        $b->at($nonNum);
+        // not a number: `--` leaves the string ("" is -1), `++` increments it alphanumerically
+        $inc = $b->block();
+        $decB = $b->block();
+        $b->cbr('eq', $dec, 0, true, $inc, $decB);
+        $b->at($decB);
+        $empty = $b->block();
+        $keep = $b->block();
+        $b->cbr('eq', $b->ld($p, MemoryAbi::STRING_LEN_OFFSET), 0, true, $empty, $keep);
+        $b->at($empty);
+        $b->ret($b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT) | MemoryAbi::CELL_PAYLOAD_MASK));
+        $b->at($keep);
+        $b->call(Runtime::RETAIN, [$p], false);
+        $b->ret($c);
+        $b->at($inc);
+        $b->ret(self::tagged($b, $this->strIncrement($b, $p), MemoryAbi::CELL_TAG_PTR));
+    }
+
+    /** `box(v + delta)` for an int `v` (delta ±1): the int box, or a float past int64. */
+    private function boxStepI(LirBuilder $b, int $v, int $delta): int
+    {
+        $r = $b->op('add', $v, $delta);
+        $out = $b->f->newVreg();
+        $ovf = $b->block();
+        $ok = $b->block();
+        $done = $b->block();
+        // overflow iff `v` and `delta` share a sign the result lacks
+        $b->cbr('lt', $b->op('and', $b->op('eor', $v, $r), $b->op('eor', $delta, $r)), 0, true, $ovf, $ok);
+        $b->at($ovf);
+        $b->mov($out, $this->boxStepF($b, self::i2f($b, $v), $delta));
+        $b->br($done);
+        $b->at($ok);
+        $fit = $b->block();
+        $big = $b->block();
+        $b->cbr('ne', self::sext48($b, $r), $r, false, $big, $fit);
+        $b->at($big);
+        $b->mov($out, $b->call(self::BOX_BIG, [$r]));
+        $b->br($done);
+        $b->at($fit);
+        $b->mov($out, self::tagged($b, $r, MemoryAbi::CELL_TAG_INT));
+        $b->at($done);
+        return $out;
+    }
+
+    /** `box(d + delta)` for a double `d` (an fp vreg, or its bits when it is an int vreg). */
+    private function boxStepF(LirBuilder $b, int $d, int $delta): int
+    {
+        if (!isset($b->f->fpr[$d])) {
+            $d = self::bitsF($b, $d);
+        }
+        $f = $b->f->newFvreg();
+        $b->emit(new LirOp('fadd', $f, [$d, self::i2f($b, $delta)]));
+        return $b->call(self::BOX_F, [$f]);
+    }
+
+    /** php's `increment_string` over the string `$s`: a fresh string. */
+    private function strIncrement(LirBuilder $b, int $s): int
+    {
+        $len = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
+        $out = $b->f->newVreg();
+        $empty = $b->block();
+        $work = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $len, 0, true, $empty, $work);
+        $b->at($empty);
+        $one = $b->call(Runtime::ALLOC, [$b->k(1)]);
+        $b->stb($b->k(\ord('1')), $one);
+        $b->mov($out, $one);
+        $b->br($done);
+        $b->at($work);
+        $d = $b->call(Runtime::ALLOC, [$len]);
+        $b->call('memcpy', [$d, $s, $len], false);
+        $pos = $b->f->newVreg();
+        $b->mov($pos, $b->addi($len, -1));
+        $carry = $b->f->newVreg();
+        $b->mov($carry, $b->k(0));
+        $last = $b->f->newVreg();
+        $b->mov($last, $b->k(\ord('1')));
+        $loop = $b->block();
+        $body = $b->block();
+        $fin = $b->block();
+        $b->at($loop);
+        $b->cbr('lt', $pos, 0, true, $fin, $body);
+        $b->at($body);
+        $addr = $b->op('add', $d, $pos);
+        $ch = $b->ldb($addr);
+        $lower = $b->block();
+        $nl = $b->block();
+        $upper = $b->block();
+        $nu = $b->block();
+        $digit = $b->block();
+        $other = $b->block();
+        $b->cbr('ls', $b->addi($ch, -\ord('a')), 25, true, $lower, $nl);
+        $b->at($nl);
+        $b->cbr('ls', $b->addi($ch, -\ord('A')), 25, true, $upper, $nu);
+        $b->at($nu);
+        $b->cbr('ls', $b->addi($ch, -\ord('0')), 9, true, $digit, $other);
+        foreach ([[$lower, 'z', 'a'], [$upper, 'Z', 'A'], [$digit, '9', '0']] as [$blk, $wrap, $reset]) {
+            $b->at($blk);
+            $b->mov($last, $b->k(\ord($wrap === '9' ? '1' : $reset)));
+            $wr = $b->block();
+            $step = $b->block();
+            $next = $b->block();
+            $b->cbr('eq', $ch, \ord($wrap), true, $wr, $step);
+            $b->at($wr);
+            $b->stb($b->k(\ord($reset)), $addr);
+            $b->mov($carry, $b->k(1));
+            $b->br($next);
+            $b->at($step);
+            $b->stb($b->addi($ch, 1), $addr);
+            $b->mov($carry, $b->k(0));
+            $b->at($next);
+            $more = $b->block();
+            $b->cbr('ne', $carry, 0, true, $more, $fin);
+            $b->at($more);
+            $b->addi($pos, -1, $pos);
+            $b->br($loop);
+        }
+        $b->at($other);
+        $b->mov($carry, $b->k(0));
+        $b->at($fin);
+        $grow = $b->block();
+        $same = $b->block();
+        $b->cbr('ne', $carry, 0, true, $grow, $same);
+        $b->at($same);
+        $b->mov($out, $d);
+        $b->br($done);
+        $b->at($grow);
+        $n = $b->call(Runtime::ALLOC, [$b->addi($len, 1)]);
+        $b->stb($last, $n);
+        $b->call('memcpy', [$b->addi($n, 1), $d, $len], false);
+        $b->call(Runtime::RELEASE, [$d], false);
+        $b->mov($out, $n);
+        $b->at($done);
+        return $out;
+    }
+
+    /** An array / object operand: `Cannot increment array` / `Cannot decrement ClassName`. */
+    private function incdecError(LirBuilder $b, int $c, int $dec): void
+    {
+        $name = $b->call(self::TYPENAME, [$c, $b->k(self::K_CELL)]);
+        $verb = $b->f->newVreg();
+        $b->mov($verb, $this->lit($b, 'Cannot increment '));
+        $d = $b->block();
+        $n = $b->block();
+        $b->cbr('ne', $dec, 0, true, $d, $n);
+        $b->at($d);
+        $b->mov($verb, $this->lit($b, 'Cannot decrement '));
+        $b->at($n);
+        $this->raise($b, 'TypeError', $b->call(Runtime::CONCAT, [$verb, $name]), true);
     }
 
     // ── output / string conversion ────────────────────────────────────

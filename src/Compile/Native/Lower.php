@@ -615,6 +615,10 @@ final class Lower
             return;
         }
         if ($n instanceof IncDec) {
+            if ($this->cellIncDecNode($n)) {
+                $this->cellIncDec($n);
+                return;
+            }
             $this->int($n);
             if ($this->isRef($n->name)) {
                 $this->refIncDec($n, false);
@@ -1329,6 +1333,9 @@ final class Lower
             return $d;
         }
         if ($n instanceof IncDec) {
+            if ($this->cellIncDecNode($n)) {
+                return $this->cellIncDec($n);
+            }
             $this->int($n);
             if ($this->isRef($n->name)) {
                 return $this->refIncDec($n, true);
