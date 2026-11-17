@@ -2,7 +2,7 @@
 
 /**
  * Zend-hosted driver for the native arm64 backend probe
- * (docs/design/native-backend.md).
+ * (docs/design/native/backend.md).
  *
  *   MC_SRC=$PWD/src MC_SIG=…/lib/manticore_stdlib.o.sig MANTICORE_PRELUDE=$PWD/prelude \
  *   php -d memory_limit=2048M -d xdebug.mode=off -d error_reporting=0 \
