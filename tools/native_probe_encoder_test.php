@@ -1,0 +1,162 @@
+<?php
+
+// Zend-hosted check of Compile\Native\Arm64\Encoder + MachO\ObjectWriter:
+//   php -d xdebug.mode=off tools/native_probe_encoder_test.php
+
+\spl_autoload_register(function ($class) {
+    $f = __DIR__ . '/../src/' . \str_replace('\\', '/', $class) . '.php';
+    if (\is_file($f)) {
+        require $f;
+    }
+});
+
+use Compile\Native\Arm64\Encoder;
+use Compile\Native\Arm64\Inst;
+use Compile\Native\MachO\ObjectWriter;
+
+const SP = 31;
+const LT = 11;
+const NE = 1;
+const GE = 10;
+
+function i(string $op, array $r = [], int $imm = 0, string $sym = ''): Inst
+{
+    return new Inst($op, $r, $imm, $sym);
+}
+
+/** @return Inst[] */
+function prn(int $reg): array
+{
+    return [
+        i('str', [$reg, SP], 0),
+        i('adrp', [0], 0, 'fmt'),
+        i('addpo', [0, 0], 0, 'fmt'),
+        i('bl', [], 0, 'printf'),
+    ];
+}
+
+$main = [
+    i('stp_pre', [29, 30, SP], -48),
+    i('stp', [19, 20, SP], 16),
+    i('stp', [21, 22, SP], 32),
+    i('movsp', [29, SP]),
+    i('subi', [SP, SP], 16),
+    // sum 5..1 -> 15
+    i('movz', [19], 0),
+    i('movz', [20], 5),
+    i('label', [], 0, '.L1'),
+    i('cbz', [20], 0, '.L2'),
+    i('add', [19, 19, 20]),
+    i('subi', [20, 20], 1),
+    i('b', [], 0, '.L1'),
+    i('label', [], 0, '.L2'),
+    ...prn(19),
+    // negative constant -7
+    i('movn', [9], 6),
+    ...prn(9),
+    // 64-bit constant 0x123456789ABCDEF0
+    i('movz', [9], 0xDEF0),
+    i('movk', [9], 0x9ABC | (1 << 16)),
+    i('movk', [9], 0x5678 | (2 << 16)),
+    i('movk', [9], 0x1234 | (3 << 16)),
+    ...prn(9),
+    // 100 / 7 and 100 % 7 via sdiv + msub
+    i('movz', [21], 100),
+    i('movz', [22], 7),
+    i('sdiv', [9, 21, 22]),
+    ...prn(9),
+    i('sdiv', [9, 21, 22]),
+    i('msub', [10, 9, 22, 21]),
+    ...prn(10),
+    // call twice(21) = 42
+    i('movz', [0], 21),
+    i('bl', [], 0, 'twice'),
+    i('mov', [9, 0]),
+    ...prn(9),
+    // cset: 3 < 5 -> 1 ; cmpi/bcond skip over brk
+    i('movz', [21], 3),
+    i('movz', [22], 5),
+    i('cmp', [21, 22]),
+    i('cset', [19], LT),
+    ...prn(19),
+    i('cmpi', [21], 3),
+    i('bcond', [], NE, '.L3'),
+    i('cset', [19], NE),
+    ...prn(19),
+    i('label', [], 0, '.L3'),
+    i('movz', [19], 1),
+    i('cbnz', [19], 0, '.L4'),
+    i('brk', [], 1),
+    i('label', [], 0, '.L4'),
+    // bit ops: 12&10=8 12|10=14 12^10=6 1<<10=1024 -1024>>3=-128
+    i('movz', [21], 12),
+    i('movz', [22], 10),
+    i('and', [11, 21, 22]),
+    ...prn(11),
+    i('orr', [11, 21, 22]),
+    ...prn(11),
+    i('eor', [11, 21, 22]),
+    ...prn(11),
+    i('movz', [11], 1),
+    i('lslv', [11, 11, 22]),
+    ...prn(11),
+    i('movn', [11], 1023),
+    i('movz', [12], 3),
+    i('asrv', [11, 11, 12]),
+    ...prn(11),
+    // mul, spill slots: stur/ldur [x29,#-8], str/ldr [sp,#8]
+    i('movz', [21], 6),
+    i('movz', [22], 7),
+    i('mul', [11, 21, 22]),
+    i('stur', [11, 29], -8),
+    i('str', [11, SP], 8),
+    i('ldur', [12, 29], -8),
+    i('ldr', [13, SP], 8),
+    i('add', [12, 12, 13]),
+    ...prn(12),
+    i('addi', [9, 21], 4095),
+    ...prn(9),
+    i('addi', [SP, SP], 16),
+    i('ldp', [21, 22, SP], 32),
+    i('ldp', [19, 20, SP], 16),
+    i('ldp_post', [29, 30, SP], 48),
+    i('movz', [0], 0),
+    i('ret'),
+];
+
+$twice = [i('add', [0, 0, 0]), i('ret')];
+
+$dir = '/private/tmp/claude-501/-Users-taras-var-projects-manticore/bdae6896-1269-438c-b6e2-c2942776d8b6/scratchpad/enc';
+@\mkdir($dir, 0777, true);
+ObjectWriter::writeObject("$dir/t.o", ['main' => $main, 'twice' => $twice], ['fmt' => "%lld\n\0"]);
+
+$expected = \implode("\n", [15, -7, 0x123456789ABCDEF0, 14, 2, 42, 1, 0, 8, 14, 6, 1024, -128, 84, 4101]) . "\n";
+
+
+\exec('cd ' . \escapeshellarg($dir) . ' && cc t.o -o t 2>&1 && ./t 2>&1 | head -c 4000', $lines, $rc);
+$got = \implode("\n", $lines) . "\n";
+
+$bad = 0;
+foreach ([
+    [new Inst('addi', [1, 1], 4096), 'imm12'],
+    [new Inst('ldr', [1, 2], 12), 'ldr'],
+    [new Inst('ldur', [1, 2], 256), 'ldur'],
+    [new Inst('b', [], 0, '.Lnone'), 'label'],
+    [new Inst('nope'), 'op'],
+    [new Inst('movz', [1], 0x40000), 'wide'],
+] as [$inst, $what]) {
+    try {
+        (new Encoder())->encode([$inst]);
+        echo "FAIL: no throw for $what\n";
+        $bad++;
+    } catch (\LogicException $e) {
+    }
+}
+
+if ($got === $expected && $bad === 0) {
+    echo "PASS\n";
+} else {
+    echo "FAIL\n--- got\n$got--- expected\n$expected";
+}
+@\unlink("$dir/t");
+@\unlink("$dir/t.o");

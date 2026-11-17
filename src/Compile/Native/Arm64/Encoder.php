@@ -1,0 +1,208 @@
+<?php
+
+namespace Compile\Native\Arm64;
+
+/** Inst[] of one function -> little-endian code bytes plus relocations. */
+final class Encoder
+{
+    /** @var Reloc[] */
+    public array $relocs = [];
+
+    /** @param Inst[] $insts */
+    public function encode(array $insts): string
+    {
+        $this->relocs = [];
+        /** @var array<string, int> $labels */
+        $labels = [];
+        $off = 0;
+        foreach ($insts as $in) {
+            if ($in->op === 'label') {
+                $labels[$in->sym] = $off;
+            } else {
+                $off += 4;
+            }
+        }
+        $out = '';
+        $off = 0;
+        foreach ($insts as $in) {
+            if ($in->op === 'label') {
+                continue;
+            }
+            $out .= \pack('V', $this->word($in, $off, $labels));
+            $off += 4;
+        }
+        return $out;
+    }
+
+    /** @param array<string, int> $labels */
+    private function word(Inst $in, int $off, array $labels): int
+    {
+        $r = $in->r;
+        $imm = $in->imm;
+        switch ($in->op) {
+            case 'movz':
+                return $this->wide(0xD2800000, $in);
+            case 'movk':
+                return $this->wide(0xF2800000, $in);
+            case 'movn':
+                return $this->wide(0x92800000, $in);
+            case 'mov':
+                return 0xAA0003E0 | ($this->reg($r, 1) << 16) | $this->reg($r, 0);
+            case 'movsp':
+                return 0x91000000 | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'add':
+                return $this->alu(0x8B000000, $r);
+            case 'sub':
+                return $this->alu(0xCB000000, $r);
+            case 'and':
+                return $this->alu(0x8A000000, $r);
+            case 'orr':
+                return $this->alu(0xAA000000, $r);
+            case 'eor':
+                return $this->alu(0xCA000000, $r);
+            case 'mul':
+                return $this->alu(0x9B007C00, $r);
+            case 'sdiv':
+                return $this->alu(0x9AC00C00, $r);
+            case 'lslv':
+                return $this->alu(0x9AC02000, $r);
+            case 'asrv':
+                return $this->alu(0x9AC02800, $r);
+            case 'msub':
+                return 0x9B008000 | ($this->reg($r, 2) << 16) | ($this->reg($r, 3) << 10)
+                    | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'addi':
+                return 0x91000000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'subi':
+                return 0xD1000000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'cmp':
+                return 0xEB00001F | ($this->reg($r, 1) << 16) | ($this->reg($r, 0) << 5);
+            case 'cmpi':
+                return 0xF100001F | $this->imm12($imm) | ($this->reg($r, 0) << 5);
+            case 'cset':
+                return 0x9A9F07E0 | (($this->cond($imm) ^ 1) << 12) | $this->reg($r, 0);
+            case 'b':
+                return 0x14000000 | $this->branch($in->sym, $off, $labels, 26);
+            case 'bcond':
+                return 0x54000000 | ($this->branch($in->sym, $off, $labels, 19) << 5) | $this->cond($imm);
+            case 'cbz':
+                return 0xB4000000 | ($this->branch($in->sym, $off, $labels, 19) << 5) | $this->reg($r, 0);
+            case 'cbnz':
+                return 0xB5000000 | ($this->branch($in->sym, $off, $labels, 19) << 5) | $this->reg($r, 0);
+            case 'bl':
+                $this->relocs[] = new Reloc($off, $in->sym, Reloc::BRANCH26);
+                return 0x94000000;
+            case 'ret':
+                return 0xD65F03C0;
+            case 'ldr':
+                return 0xF9400000 | $this->scaled($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'str':
+                return 0xF9000000 | $this->scaled($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'ldur':
+                return 0xF8400000 | $this->unscaled($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'stur':
+                return 0xF8000000 | $this->unscaled($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'stp_pre':
+                return $this->pair(0xA9800000, $r, $imm);
+            case 'ldp_post':
+                return $this->pair(0xA8C00000, $r, $imm);
+            case 'stp':
+                return $this->pair(0xA9000000, $r, $imm);
+            case 'ldp':
+                return $this->pair(0xA9400000, $r, $imm);
+            case 'adrp':
+                $this->relocs[] = new Reloc($off, $in->sym, Reloc::PAGE21);
+                return 0x90000000 | $this->reg($r, 0);
+            case 'addpo':
+                $this->relocs[] = new Reloc($off, $in->sym, Reloc::PAGEOFF12);
+                return 0x91000000 | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'brk':
+                if ($imm < 0 || $imm > 0xFFFF) {
+                    throw new \LogicException("brk imm out of range: $imm");
+                }
+                return 0xD4200000 | ($imm << 5);
+        }
+        throw new \LogicException("unknown arm64 op: {$in->op}");
+    }
+
+    /** @param int[] $r */
+    private function reg(array $r, int $i): int
+    {
+        if (!isset($r[$i]) || $r[$i] < 0 || $r[$i] > 31) {
+            throw new \LogicException("bad register operand $i");
+        }
+        return $r[$i];
+    }
+
+    /** @param int[] $r */
+    private function alu(int $base, array $r): int
+    {
+        return $base | ($this->reg($r, 2) << 16) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+    }
+
+    private function wide(int $base, Inst $in): int
+    {
+        $imm = $in->imm;
+        if ($imm < 0 || $imm > 0x3FFFF) {
+            throw new \LogicException("wide-move imm out of range: $imm");
+        }
+        return $base | (($imm >> 16) << 21) | (($imm & 0xFFFF) << 5) | $this->reg($in->r, 0);
+    }
+
+    private function imm12(int $imm): int
+    {
+        if ($imm < 0 || $imm > 4095) {
+            throw new \LogicException("imm12 out of range: $imm");
+        }
+        return $imm << 10;
+    }
+
+    private function cond(int $c): int
+    {
+        if ($c < 0 || $c > 13) {
+            throw new \LogicException("bad condition: $c");
+        }
+        return $c;
+    }
+
+    private function scaled(int $imm): int
+    {
+        if ($imm < 0 || $imm > 32760 || ($imm & 7) !== 0) {
+            throw new \LogicException("ldr/str offset out of range: $imm");
+        }
+        return ($imm >> 3) << 10;
+    }
+
+    private function unscaled(int $imm): int
+    {
+        if ($imm < -256 || $imm > 255) {
+            throw new \LogicException("ldur/stur offset out of range: $imm");
+        }
+        return ($imm & 0x1FF) << 12;
+    }
+
+    /** @param int[] $r */
+    private function pair(int $base, array $r, int $imm): int
+    {
+        if ($imm < -512 || $imm > 504 || ($imm & 7) !== 0) {
+            throw new \LogicException("ldp/stp offset out of range: $imm");
+        }
+        return $base | ((($imm >> 3) & 0x7F) << 15) | ($this->reg($r, 1) << 10)
+            | ($this->reg($r, 2) << 5) | $this->reg($r, 0);
+    }
+
+    /** @param array<string, int> $labels */
+    private function branch(string $label, int $off, array $labels, int $bits): int
+    {
+        if (!isset($labels[$label])) {
+            throw new \LogicException("undefined label: $label");
+        }
+        $delta = $labels[$label] - $off;
+        $words = $delta >> 2;
+        $lim = 1 << ($bits - 1);
+        if ($words < -$lim || $words >= $lim) {
+            throw new \LogicException("branch to $label out of range");
+        }
+        return $words & ((1 << $bits) - 1);
+    }
+}
