@@ -411,3 +411,48 @@ peephole) is not needed for the by-ref rows: they reached -O2 without it.
 `NBE_OFF=inline`). `tools/native_inline_test.php`: 3000 random programs, none out of fuel, about 90% of them
 inlined into. A mutation of each of the ret target, the param rename, SlotPromote's store and the multi-site
 split turns it red. Every other `tools/native_*_test.php` passes unchanged.
+
+### After merging M1 (cells, `ovf`) and M10 (ELF arm64), 2026-11-17
+
+- **`ovf`** (a checked-arithmetic terminator: its dst is defined on both edges, and t1 is the overflow raise or the
+  float fallback) needed no inliner change. The clone remaps it like any terminator. A raise target is cold
+  (it holds `setexc`), so it goes to the end of the caller. `EhVerify::retStates` follows its successors.
+  SlotPromote counts its dst as a non-address def and its srcs as non-address uses. Licm sees no call.
+  `tools/native_inline_test.php` now generates `ovf` add / sub near `PHP_INT_MAX` and a helper called several
+  times per block. Fuzz fix: a thrown value is never 0 (`setexc 0` is not a pending exception, and the inliner
+  rightly treats `setexc` as pending).
+- **Cold-only functions** take no inlining: functions reachable from `__main` only through cold blocks (a raise
+  site's `nrt_new_*`, the Throwable constructor and defaults) are compile time for nothing. After M1, every
+  checked int op can raise, and mandel's post-Lower slice grew +41% before this rule; it is +24% now. Data
+  relocations count as hot (drop fns).
+  ponytail: a function called only from a catch body is cold by this rule. Mark catch landings hot if one shows up.
+- **cell_retain / cell_drop / box_f split: moot.** M1 already gates each `cellRc` call site with one compare
+  (`c >= PTR header`) and puts the helper call in a cold block. `box_f` is called only from the cold arm of the
+  inline float box. There is no hot call left to split.
+- **The "BIGINT + int wraps" report was wrong.** In `big(int $i): int|float { return $i === 3 ? PHP_INT_MAX : $i; }`,
+  NarrowReturns narrows the return to `int`, so `$b + big($i)` is a typed int add. Before M1, native wrapped there;
+  now it raises `ArithmeticError: Integer overflow`, as the LLVM path does (superset rule, not CellRuntime). With a
+  genuine cell (a function that can also return a float), BIGINT on either side of `+ - *`, unary minus and
+  `++` / `--` overflows into a float exactly as php does: new case `cell_bigint_overflow`. `inl_cell` keeps its
+  `1 << 50` shape; the original shape now (correctly, by the superset rule) raises.
+
+Gates on `0e7df2b3`+: `tests/native` 120/120 in `run.sh`, `--asm`, `NBE_EH_ASSERT=1`, `NBE_OFF=inline`,
+`--linux`, `--linux --asm`; every `tools/native_*_test.php` passes.
+
+| bench (s, best of 3, load 17–40) | inline off | **native** | -O2 |
+|---|---|---|---|
+| swap | 0.09 | **0.01** | 0.01 |
+| acc + facc | 0.21 | **0.03** | 0.03 |
+| global + static | 0.14 | **0.03** | 0.03 |
+| `&cell()` | 0.08 | **0.02** | crashes (#746) |
+| vector class | 0.25 | **0.19** | 0.10 |
+| linked list | 0.28 | **0.17** | 0.11 |
+| int\|float accumulator | 0.14 | **0.14** | 0.30 |
+| fib(38) | 0.18 | 0.17 | 0.18 |
+| dispatch | 0.18 | **0.07** | 0.19 |
+| mandel | 0.88 | 0.88 | 0.86–1.24 (load) |
+| concat | 0.08 | 0.08 | 0.41–0.56 |
+
+Backend time (best of 7, inline off → on): `opt_modmul_const` post-Lower 31.2 → 36.8 ms (+18%), whole 43 → 49 ms
+(+14%); mandel 2.5 → 3.1 ms (+24%), whole 4 → 4 ms; vec 3.9 → 4.2 ms (+7%); acc 4.3 → 4.6 ms (+7%). Static size
+339,848 → 379,049 instructions (+11.5%).
