@@ -2,7 +2,7 @@
 
 Status: design (no code). Scope: classes and objects in `src/Compile/Native`
 (MIR -> LIR -> optimizer -> RangeScan -> Isel -> Mach-O). Companion docs:
-`native-backend.md` (LIR, optimizer rules), `native-exceptions.md` (another
+`backend.md` (LIR, optimizer rules), `exceptions.md` (another
 agent). Binding rule: **no LLVM, no LLVM-built objects, no fallback**. Runtime
 = LIR helpers from `Native\Runtime` or prelude/stdlib PHP compiled by this
 backend. A program using an unsupported object feature is refused, naming the
