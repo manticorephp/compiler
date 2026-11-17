@@ -102,6 +102,13 @@ try {
         $lirs[] = $lower->lowerFunction($fd);
     }
     $lap('Lower');
+    foreach (\explode(',', (string) \getenv('NBE_OFF')) as $off) {
+        \Compile\Native\Optimize::$off[$off] = true;
+    }
+    foreach ($lirs as $lf) {
+        \Compile\Native\Optimize::run($lf);
+    }
+    $lap('opt');
     /** @var \Compile\Native\LinearScan[] $allocs */
     $allocs = [];
     foreach ($lirs as $k => $lf) {

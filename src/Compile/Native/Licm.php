@@ -1,0 +1,124 @@
+<?php
+
+namespace Compile\Native;
+
+/**
+ * Hoists constants (magic numbers, wide immediates; widest first) out of
+ * call-free loops into the loop's single outside predecessor. Loops come from
+ * layout back edges; Lower and CfgClean keep a loop's blocks contiguous.
+ * ponytail: constants only, at most MAX per loop (register pressure), no general invariants.
+ */
+final class Licm
+{
+    private const MAX = 4;
+
+    public static function run(LirFunc $f): void
+    {
+        /** @var array<int, int> $index */
+        $index = [];
+        foreach ($f->blocks as $i => $b) {
+            $index[$b->id] = $i;
+        }
+        /** @var array<int, int> $defs */
+        $defs = [];
+        foreach ($f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                if ($op->dst >= 0) {
+                    $defs[$op->dst] = ($defs[$op->dst] ?? 0) + 1;
+                }
+            }
+        }
+        /** @var array<int, array{int, int}> $loops */
+        $loops = [];
+        foreach ($f->blocks as $j => $b) {
+            foreach ($b->successors() as $s) {
+                if ($index[$s] <= $j) {
+                    $loops[] = [$index[$s], $j];
+                }
+            }
+        }
+        \usort($loops, static fn(array $a, array $b): int => ($a[1] - $a[0]) <=> ($b[1] - $b[0]));
+        foreach ($loops as [$lo, $hi]) {
+            self::hoist($f, $index, $defs, $lo, $hi);
+        }
+    }
+
+    /**
+     * @param array<int, int> $index
+     * @param array<int, int> $defs
+     */
+    private static function hoist(LirFunc $f, array $index, array $defs, int $lo, int $hi): void
+    {
+        $pre = -1;
+        $entries = 0;
+        foreach ($f->blocks as $i => $b) {
+            $inside = $i >= $lo && $i <= $hi;
+            if ($inside) {
+                foreach ($b->ops as $op) {
+                    if ($op->isCall()) {
+                        return;
+                    }
+                }
+                continue;
+            }
+            foreach ($b->successors() as $s) {
+                if ($index[$s] >= $lo && $index[$s] <= $hi) {
+                    $entries++;
+                    $pre = $i;
+                }
+            }
+        }
+        if ($entries !== 1 || $f->blocks[$pre]->ops[\count($f->blocks[$pre]->ops) - 1]->op !== 'br') {
+            return;
+        }
+        /** @var array<int, int> $cand vreg → words */
+        $cand = [];
+        for ($i = $lo; $i <= $hi; $i++) {
+            foreach ($f->blocks[$i]->ops as $op) {
+                if ($op->op === 'const' && ($defs[$op->dst] ?? 0) === 1 && $op->imm !== 0) {
+                    $cand[$op->dst] = self::words($op->imm);
+                }
+            }
+        }
+        \arsort($cand);
+        /** @var array<int, bool> $take */
+        $take = \array_fill_keys(\array_slice(\array_keys($cand), 0, self::MAX), true);
+        /** @var LirOp[] $moved */
+        $moved = [];
+        for ($i = $lo; $i <= $hi; $i++) {
+            $b = $f->blocks[$i];
+            /** @var LirOp[] $kept */
+            $kept = [];
+            foreach ($b->ops as $op) {
+                if ($op->op === 'const' && isset($take[$op->dst])) {
+                    $moved[] = $op;
+                } else {
+                    $kept[] = $op;
+                }
+            }
+            $b->ops = $kept;
+        }
+        $p = $f->blocks[$pre];
+        $term = \array_pop($p->ops);
+        foreach ($moved as $op) {
+            $p->ops[] = $op;
+        }
+        $p->ops[] = $term;
+    }
+
+    /** Number of 16-bit chunks mov-immediate needs (ones/zeros are free). */
+    private static function words(int $v): int
+    {
+        $zeros = 0;
+        $ones = 0;
+        for ($hw = 0; $hw < 4; $hw++) {
+            $c = ($v >> (16 * $hw)) & 0xFFFF;
+            if ($c === 0) {
+                $zeros++;
+            } elseif ($c === 0xFFFF) {
+                $ones++;
+            }
+        }
+        return 4 - \max($zeros, $ones);
+    }
+}

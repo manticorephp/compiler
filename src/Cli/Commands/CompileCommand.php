@@ -328,6 +328,11 @@ final class CompileCommand extends Command
                 $lirs[] = $lower->lowerFunction($fd);
             }
             \Compile\Stats::step('native lower', $t, \count($lirs), -1);
+            $t = \Compile\Stats::begin('native opt');
+            foreach ($lirs as $lf) {
+                \Compile\Native\Optimize::run($lf);
+            }
+            \Compile\Stats::step('native opt', $t, -1, -1);
             $t = \Compile\Stats::begin('native regalloc');
             /** @var \Compile\Native\LinearScan[] $allocs */
             $allocs = [];

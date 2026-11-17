@@ -1,0 +1,45 @@
+<?php
+
+namespace Compile\Native;
+
+/** Removes side-effect-free ops whose result nothing reads, to a fixpoint (reverse sweep per round). */
+final class Dce
+{
+    private const PURE = ['param' => true, 'const' => true, 'mov' => true, 'add' => true, 'sub' => true, 'mul' => true,
+        'and' => true, 'orr' => true, 'eor' => true, 'addi' => true, 'subi' => true, 'lsli' => true, 'lsri' => true,
+        'asri' => true, 'smulh' => true, 'neg' => true, 'bnot' => true, 'cset' => true, 'msub' => true];
+
+    public static function run(LirFunc $f): void
+    {
+        /** @var array<int, int> $uses */
+        $uses = [];
+        foreach ($f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                foreach ($op->srcs as $s) {
+                    $uses[$s] = ($uses[$s] ?? 0) + 1;
+                }
+            }
+        }
+        do {
+            $changed = false;
+            foreach ($f->blocks as $b) {
+                /** @var LirOp[] $kept */
+                $kept = [];
+                for ($i = \count($b->ops) - 1; $i >= 0; $i--) {
+                    $op = $b->ops[$i];
+                    $dead = $op->dst >= 0 && ($uses[$op->dst] ?? 0) === 0
+                        && (isset(self::PURE[$op->op]) || (($op->op === 'div' || $op->op === 'mod') && $op->imm === 1));
+                    if ($dead) {
+                        foreach ($op->srcs as $s) {
+                            $uses[$s]--;
+                        }
+                        $changed = true;
+                        continue;
+                    }
+                    $kept[] = $op;
+                }
+                $b->ops = \array_reverse($kept);
+            }
+        } while ($changed);
+    }
+}
