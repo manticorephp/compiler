@@ -98,4 +98,9 @@ final class Param
      *  a docblock, so a body that casts the param with `(array)` is expecting a non-array (an object row
      *  handed to `newFromBuilder($attributes)`); {@see Passes\InferTypes::withdrawDocArrayClaims}. */
     public bool $docOnly = false;
+
+    /** A by-ref param whose callee KEEPS a reference to it past the call (stores it, aliases it into a
+     *  kept reference, captures it, forwards it to a keeper): {@see Passes\VivifyRefArgs::computeRefStoring},
+     *  a fixpoint over the module, conservative for dispatch. The caller's slot must then be a counted box. */
+    public bool $refKept = false;
 }

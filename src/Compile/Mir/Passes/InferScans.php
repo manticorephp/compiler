@@ -3354,12 +3354,12 @@ trait InferScans
                 // An array has one reason only: the body keeps a reference to it, and the
                 // holder shares the caller's box. A capture binds an address already.
                 if (!$this->isByRefRetypeKind($p->type) && ($idx < $caps
-                    || (!($module->refStoringParams[$fn->name . '#' . (string)$idx] ?? false)
+                    || (!($p->refKept)
                         && !$this->refCellOfLocal($fn->body, $p->name)))) { continue; }
                 // A param the body keeps a reference to is handed the caller's REF cell (a
                 // property slot retyped by scanRefCellProps): a raw scalar param would be fed a
                 // scratch copy written back only on a normal return.
-                if (!($module->refStoringParams[$fn->name . '#' . (string)$idx] ?? false)
+                if (!($p->refKept)
                     && !$this->refWordForeign($fn->body, $p->name, $p->type->kind, 0)
                     && !$this->refCellOfLocal($fn->body, $p->name)) { continue; }
                 $this->retypeByRefParamCell($fn, $p);

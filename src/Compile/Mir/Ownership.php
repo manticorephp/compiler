@@ -2275,4 +2275,31 @@ final class Ownership
             || $ok === Type::KIND_STRING || $ok === Type::KIND_INT || $ok === Type::KIND_FLOAT
             || $ok === Type::KIND_BOOL || $ok === Type::KIND_NULL;
     }
+    // ── references: boxes and stores through a reference ───────────────────
+
+    /**
+     * What a reference BOX (a frame box, a by-ref capture box, a module box) releases its value word by
+     * when its last holder lets go — box creation, rebinding (`$y = &$x`, `&f()`, `unset`) and every exit
+     * share it: {@see releaseFlavor}, plus the closure env it leaves out; an erased value is a cell.
+     */
+    public function boxValueFlavor(Type $t): string
+    {
+        if (self::isClosureValueType($t)) { return 'closure'; }
+        if ($t->kind === Type::KIND_UNKNOWN) { return 'cell'; }
+        return $this->releaseFlavor($t);
+    }
+
+    /**
+     * What a whole store THROUGH a reference slot gives back — a by-ref parameter's target, an owned
+     * box, a module cell (`$moduleCell`: `global` / `static` / superglobal): the slot OWNS its value, so
+     * the displaced word is released by the BINDING's type (the representation every holder agreed on),
+     * never the value's. A module cell also names the closure env {@see releaseFlavor} leaves out.
+     * '' = nothing to release (a scalar, or an erased binding that names no flavor).
+     */
+    public function refSlotDropFlavor(Type $binding, bool $moduleCell): string
+    {
+        $f = $this->releaseFlavor($binding);
+        if ($f === '' && $moduleCell && self::isClosureValueType($binding)) { return 'closure'; }
+        return $f;
+    }
 }
