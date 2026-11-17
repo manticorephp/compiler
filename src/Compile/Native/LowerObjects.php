@@ -438,14 +438,14 @@ trait LowerObjects
      * @param Node[] $args
      * @param array<string, \Compile\Mir\MemoryOp_> $live drops if the call throws out of the frame
      */
-    private function callMethod(string $fn, int $recv, array $args, array $live = []): int
+    private function callMethod(string $fn, int $recv, array $args, array $live = [], int $line = 0): int
     {
         $fd = $this->callee($fn);
         if (\count($fd->params) === 0 || $fd->params[0]->name !== 'this') {
             $this->reject('instance call of ' . $fn, '');
         }
         $mark = \count($this->tmpV);
-        $vals = $this->argVals($fd, 1, $args);
+        $vals = $this->argVals($fd, 1, $args, $line);
         $d = $this->call(self::symbol($fn), \array_merge([$recv], $vals), self::retKind($fd) === 'f' ? 'f' : 'i');
         $this->checkExc($live);
         $this->truncTmp($mark);
@@ -658,7 +658,7 @@ trait LowerObjects
         }
         $ctor = $n->bare ? '' : $this->ct->methodFn($c, '__construct');
         if ($ctor !== '') {
-            $this->callMethod($ctor, $p, $n->args, $n->ownLive);
+            $this->callMethod($ctor, $p, $n->args, $n->ownLive, $n->line);
         } elseif (\count($n->args) > 0) {
             $this->reject('new ' . $c . ' with arguments and no constructor', '');
         }
@@ -787,7 +787,7 @@ trait LowerObjects
         if ($n->direct !== '') {
             $r = $this->expr($n->object);
             $this->holdIfFresh($n->object, $r);
-            $d = $this->callMethod($n->direct, $r, $n->args, $n->ownLive);
+            $d = $this->callMethod($n->direct, $r, $n->args, $n->ownLive, $n->line);
             $this->truncTmp($mark);
             if ($this->freshObj($n->object)) {
                 $this->objRelease($r);
@@ -814,9 +814,9 @@ trait LowerObjects
         $r = $this->expr($n->object);
         $this->holdIfFresh($n->object, $r);
         if (\count($byFn) === 1) {
-            $d = $this->callMethod((string)\array_key_first($byFn), $r, $n->args, $n->ownLive);
+            $d = $this->callMethod((string)\array_key_first($byFn), $r, $n->args, $n->ownLive, $n->line);
         } else {
-            $d = $this->dispatch($byFn, $r, $n->args, $n->method, $n->ownLive);
+            $d = $this->dispatch($byFn, $r, $n->args, $n->method, $n->ownLive, $n->line);
         }
         $this->truncTmp($mark);
         if ($this->freshObj($n->object)) {
@@ -834,7 +834,7 @@ trait LowerObjects
      * @param Node[] $args
      * @param array<string, \Compile\Mir\MemoryOp_> $live drops if the call throws out of the frame
      */
-    private function dispatch(array $byFn, int $recv, array $args, string $method, array $live = []): int
+    private function dispatch(array $byFn, int $recv, array $args, string $method, array $live = [], int $line = 0): int
     {
         /** @var FunctionDef[] $fds */
         $fds = [];
@@ -856,7 +856,7 @@ trait LowerObjects
             }
         }
         $mark = \count($this->tmpV);
-        $vals = $this->argVals($fd0, 1, $args);
+        $vals = $this->argVals($fd0, 1, $args, $line);
         $all = \array_merge([$recv], $vals);
         $rk = self::retKind($fd0);
         $d = $this->resultVreg($rk);
@@ -945,7 +945,7 @@ trait LowerObjects
         $fn = $this->ct->methodFn($n->class, $n->method, $n->staticClass);
         $fd = $this->callee($fn);
         $mark = \count($this->tmpV);
-        $vals = $this->argVals($fd, 0, $n->args);
+        $vals = $this->argVals($fd, 0, $n->args, $n->line);
         $d = $this->call(self::symbol($fn), $vals, self::retKind($fd) === 'f' ? 'f' : 'i');
         $this->checkExc($n->ownLive);
         $this->truncTmp($mark);

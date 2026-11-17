@@ -887,7 +887,7 @@ trait LowerCells
         if ($own) {
             $this->pushTmp($c, 'c');
         }
-        $r = $this->unboxTo($rt, $c, self::fnDisplay($this->fd) . '(): Return value must be of type ' . $rt->toString(), ' returned');
+        $r = $this->unboxTo($rt, $c, $this->fnDisplay($this->fd) . '(): Return value must be of type ' . $rt->toString(), ' returned');
         $this->truncTmp($mark);
         if ($own) {
             $this->cellDrop($c);
@@ -912,11 +912,19 @@ trait LowerCells
         return $this->call($sym, [$c, $this->lit($prefix), $this->lit($suffix)], $k === Type::KIND_FLOAT ? 'f' : ($k === Type::KIND_STRING ? 's' : 'i'));
     }
 
-    /** php's name of a function in messages: `f`, `C::m`. */
-    private static function fnDisplay(FunctionDef $fd): string
+    /** php's name of a function in messages: `f`, `C::m` (the method's class is the longest class name `C__` prefixes). */
+    private function fnDisplay(FunctionDef $fd): string
     {
-        $p = \strpos($fd->name, '____');
-        return $p === false ? $fd->name : \substr($fd->name, 0, $p) . '::' . \substr($fd->name, $p + 4);
+        $best = '';
+        foreach ($this->ct->classes as $c => $cd) {
+            if (\strlen($c) > \strlen($best) && \str_starts_with($fd->name, $c . '__') && \strlen($fd->name) > \strlen($c) + 2) {
+                $best = $c;
+            }
+        }
+        if ($best === '') {
+            return $fd->name;
+        }
+        return \ltrim($this->ct->classes[$best]->display(), '\\') . '::' . \substr($fd->name, \strlen($best) + 2);
     }
 
     /**
@@ -942,7 +950,7 @@ trait LowerCells
             $this->pushTmp($c, 'c');
         }
         $suffix = ' given' . ($this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
-        $v = $this->unboxTo($p->type, $c, self::fnDisplay($fd) . '(): Argument #' . (string)($pi + 1) . ' ($' . $p->name . ') must be of type '
+        $v = $this->unboxTo($p->type, $c, $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
             . $p->type->toString(), $suffix);
         $this->truncTmp($mark);
         if ($own) {
