@@ -70,7 +70,7 @@ final class AsmText
     }
 
     /**
-     * 8-byte words (`.quad`), a relocated word as `.quad <symbol>`.
+     * 8-byte words (`.quad`), a relocated word as `.quad <symbol>+<addend>` (the addend is the word's own value).
      * @param array<string, string> $blobs
      * @param array<string, array<int, string>> $relocs
      */
@@ -82,13 +82,13 @@ final class AsmText
             $len = \strlen($bytes);
             for ($i = 0; $i + 8 <= $len; $i += 8) {
                 $t = $relocs[$name][$i] ?? '';
-                if ($t !== '') {
-                    $out .= "\t.quad " . $this->sym($t) . "\n";
-                    continue;
-                }
                 $w = 0;
                 for ($k = 7; $k >= 0; $k--) {
                     $w = ($w << 8) | \ord($bytes[$i + $k]);
+                }
+                if ($t !== '') {
+                    $out .= "\t.quad " . $this->sym($t) . ($w !== 0 ? '+' . (string)$w : '') . "\n";
+                    continue;
                 }
                 $out .= "\t.quad " . (string)$w . "\n";
             }

@@ -10,7 +10,7 @@ use Compile\Native\Arm64\Inst;
  * blobs), __DATA,__const (pointer-bearing read-only data: class descriptors, dispatch
  * tables), __DATA,__data (initialised writable data) and __DATA,__bss (zero-filled,
  * 16-aligned). Data symbols are local `l_<name>`. A pointer word inside the two
- * __DATA sections is an ARM64_RELOC_UNSIGNED (8 bytes, extern, addend 0 in place)
+ * __DATA sections is an ARM64_RELOC_UNSIGNED (8 bytes, extern; the word's bytes are the addend)
  * against a data or function symbol.
  */
 final class ObjectWriter

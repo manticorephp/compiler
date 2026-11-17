@@ -51,6 +51,7 @@ final class Program
         $p->bss = $rt->bss;
         $p->ptrData = $lower->ptrData;
         $p->relocs = $lower->relocs;
+        $p->rwData = $lower->rwData;
         foreach ($p->functions as $insts) {
             foreach ($insts as $in) {
                 $p->instCount += $in->op === 'label' ? 0 : 1;

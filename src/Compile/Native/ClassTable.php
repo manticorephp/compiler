@@ -23,6 +23,8 @@ final class ClassTable
     private array $ifaceAncestors = [];
     /** @var array<string, array<string, bool>> */
     private array $ancestors = [];
+    /** @var array<string, bool> module function names (late-static-binding clones are looked up here) */
+    private array $fns = [];
     /** @var array<string, array<string, string>> method → class → the class whose body it runs */
     private array $holders = [];
 
@@ -31,6 +33,9 @@ final class ClassTable
         $this->classes = $m->classes;
         $this->ifaceAncestors = $m->interfaceAncestors;
         $this->ifaces = $m->interfaceNames;
+        foreach ($m->functions as $fd) {
+            $this->fns[$fd->name] = true;
+        }
         foreach ($this->classes as $cd) {
             /** @var array<string, bool> $seen */
             $seen = [];
@@ -96,11 +101,23 @@ final class ClassTable
         return $this->holders[$method][$class] ?? '';
     }
 
-    /** Module function name of `$class`'s `$method`, '' when it resolves to none. */
-    public function methodFn(string $class, string $method): string
+    /**
+     * Module function name of `$class`'s `$method`, '' when it resolves to none: the
+     * late-static-binding clone `<holder>__<m>__lsb<scope>` when Monomorphize made one for
+     * the called class `$scope` (default `$class`), else `<holder>__<m>` (`lsbTarget`).
+     */
+    public function methodFn(string $class, string $method, string $scope = ''): string
     {
         $h = $this->resolve($class, $method);
-        return $h === '' ? '' : $h . '__' . $method;
+        if ($h === '') {
+            return '';
+        }
+        $base = $h . '__' . $method;
+        $scope = $scope === '' ? $class : $scope;
+        if ($scope !== $h && isset($this->fns[$base . '__lsb' . $scope])) {
+            return $base . '__lsb' . $scope;
+        }
+        return $base;
     }
 
     /**

@@ -124,7 +124,7 @@ final class Lower
             $this->callees[$fd->name] = $fd;
         }
         $this->own = new Ownership(OwnershipContext::fromModule($module));
-        $this->ct = new ClassTable($module);
+        $this->initObjects($module);
     }
 
     /**
@@ -546,7 +546,8 @@ final class Lower
             $this->release($v);
         } elseif (self::freshArr($n)) {
             $this->arrRelease($v);
-        } elseif (!($n instanceof StoreLocal) && !($n instanceof StoreProperty) && $this->freshObj($n)) {
+        } elseif (!($n instanceof StoreLocal) && !($n instanceof StoreProperty) && !($n instanceof \Compile\Mir\StoreStaticProp_)
+            && $this->freshObj($n)) {
             $this->objRelease($v);
         }
     }
@@ -1038,6 +1039,12 @@ final class Lower
         }
         if ($n instanceof Instanceof_) {
             return $this->instanceOf($n);
+        }
+        if ($n instanceof \Compile\Mir\StaticProp_) {
+            return $this->staticProp($n);
+        }
+        if ($n instanceof \Compile\Mir\StoreStaticProp_) {
+            return $this->storeStaticProp($n);
         }
         $fk = self::kind($n->type);
         if (($n instanceof Add || $n instanceof Sub || $n instanceof Mul || $n instanceof Div) && $fk === 'f') {

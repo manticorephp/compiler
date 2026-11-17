@@ -33,6 +33,96 @@ trait LowerObjects
     /** @var array<string, array<int, string>> data symbol → byte offset → symbol whose address goes there */
     public array $relocs = [];
     private int $nTables = 0;
+    /** @var array<string, string> initialised writable data (static properties) → __DATA,__data */
+    public array $rwData = [];
+    /** @var array<string, Node> module global cell → its constant default */
+    private array $globalDefault = [];
+    /** @var array<string, bool> */
+    private array $globalExtern = [];
+
+    private function initObjects(\Compile\Mir\Module $m): void
+    {
+        $this->ct = new ClassTable($m);
+        foreach ($m->globalNames as $i => $g) {
+            $this->globalDefault[$g] = $m->globalDefaults[$i];
+            if ($m->globalIsExtern[$i] ?? false) {
+                $this->globalExtern[$g] = true;
+            }
+        }
+    }
+
+    /**
+     * The data word of a module global cell (a static property), emitted on first use in
+     * __DATA,__data with its constant default (int / bool / float bits / a literal's data
+     * pointer, else 0 — `globalInit`).
+     */
+    private function globalSym(string $g): string
+    {
+        if (!isset($this->globalDefault[$g]) || isset($this->globalExtern[$g])) {
+            $this->reject('static property cell ' . $g, '');
+        }
+        $sym = 'nrt_g_' . \substr(self::symbol(\ltrim($g, '@')), 4);
+        if (isset($this->rwData[$sym])) {
+            return $sym;
+        }
+        $def = $this->globalDefault[$g];
+        $w = 0;
+        if ($def instanceof \Compile\Mir\IntConst) {
+            $w = $def->value;
+        } elseif ($def instanceof \Compile\Mir\BoolConst) {
+            $w = $def->value ? 1 : 0;
+        } elseif ($def instanceof \Compile\Mir\FloatConst) {
+            $w = \__float_bits($def->value);
+        } elseif ($def instanceof \Compile\Mir\StringConst) {
+            $this->lit($def->value);
+            $this->relocs[$sym] = [0 => $this->strNames[$def->value]];
+            $w = MemoryAbi::STRING_HEADER_SIZE;
+        }
+        $this->rwData[$sym] = \pack('P', $w);
+        return $sym;
+    }
+
+    /** Declared value class of a static property slot; cell / unknown slots (boxed) are refused. */
+    private function staticKind(Type $t, string $g): string
+    {
+        $k = self::kind($t);
+        if (!\in_array($k, ['i', 'f', 's', 'a', 'o'], true)) {
+            $this->reject('static property ' . $g, $t->toString());
+        }
+        return $k;
+    }
+
+    private function staticProp(\Compile\Mir\StaticProp_ $n): int
+    {
+        $k = $this->staticKind($n->type, $n->global);
+        $a = $this->adrSym($this->globalSym($n->global));
+        if ($k === 'f') {
+            $d = $this->f->newFvreg();
+            $this->emit(new LirOp('ldf', $d, [$a], 0));
+            return $d;
+        }
+        return $this->ldw($a, 0);
+    }
+
+    /** `C::$p = v` (`emitStoreStaticProp`): retain the value, store, release the old word by the slot's flavor. */
+    private function storeStaticProp(\Compile\Mir\StoreStaticProp_ $n): int
+    {
+        $dt = $n->declared;
+        if ($dt === null) {
+            $this->rejectNode($n);
+        }
+        $k = $this->staticKind($dt, $n->global);
+        $v = $this->argFor($k, $n->value);
+        $this->retainFlavor($this->own->storeRetainFlavor($n->value, null), $v, $n->value);
+        $a = $this->adrSym($this->globalSym($n->global));
+        $drop = $this->own->releaseFlavor($dt);
+        $old = $drop !== '' ? $this->ldw($a, 0) : -1;
+        $this->emit(new LirOp($k === 'f' ? 'stf' : 'st', -1, [$v, $a], 0));
+        if ($old >= 0) {
+            $this->releaseFlavor($drop, $old, $n->global);
+        }
+        return $v;
+    }
 
     /**
      * The functions an object node calls, for {@see reachable}: a `new`'s defaults and
@@ -58,7 +148,7 @@ trait LowerObjects
                 }
             }
         } elseif ($n instanceof StaticCall_ && $ct->has($n->class)) {
-            $out[] = $ct->methodFn($n->class, $n->method);
+            $out[] = $ct->methodFn($n->class, $n->method, $n->staticClass);
         }
         return $out;
     }
@@ -603,7 +693,7 @@ trait LowerObjects
         return $this->adrSym($sym);
     }
 
-    /** `C::m(args)` / `parent::m()` / `self::m()`: one resolved body; an instance method gets the current `$this`. */
+    /** `C::m(args)` / `parent::m()` / `self::m()`: one resolved body (an instance one already has `$this` as its first arg). */
     private function staticCall(StaticCall_ $n): int
     {
         if ($n->lateStatic) {
@@ -612,33 +702,42 @@ trait LowerObjects
         if (!$this->ct->has($n->class)) {
             $this->reject('static call ' . $n->class . '::' . $n->method, '');
         }
-        $fn = $this->ct->methodFn($n->class, $n->method);
+        $fn = $this->ct->methodFn($n->class, $n->method, $n->staticClass);
         $fd = $this->callee($fn);
-        if (\count($fd->params) > 0 && $fd->params[0]->name === 'this') {
-            if (!isset($this->locals['this'])) {
-                $this->reject('instance method ' . $fn . ' called statically', '');
-            }
-            return $this->callMethod($fn, $this->locals['this'], $n->args);
-        }
         $vals = $this->argVals($fd, 0, $n->args);
         $d = $this->call(self::symbol($fn), $vals, self::retKind($fd) === 'f' ? 'f' : 'i');
         $this->releaseArgs($n->args, $vals);
         return $d;
     }
 
-    /** `$x instanceof T` on a typed object: folded when the static class is-a T, else a class-id test. */
+    /**
+     * `$x instanceof T` on a typed object: folded when the static class is-a T, else a class-id
+     * test against the ids of T that the static class can be. An object local the front end
+     * re-typed `cell` at this read (T is an interface outside its class) is tested against all of T.
+     */
     private function instanceOf(Instanceof_ $n): int
     {
-        $c = $this->objClass($n->operand);
-        $o = $this->expr($n->operand);
+        $op = $n->operand;
+        if ($op instanceof \Compile\Mir\LoadLocal && $op->type->kind === Type::KIND_CELL
+            && ($this->localKind[$op->name] ?? '') === 'o' && isset($this->locals[$op->name])) {
+            $c = '';
+            $o = $this->locals[$op->name];
+        } else {
+            $c = $this->objClass($op);
+            $o = $this->expr($op);
+        }
         $d = $this->f->newVreg();
-        if ($this->ct->isA($c, $n->class)) {
+        if ($c !== '' && $this->ct->isA($c, $n->class)) {
             $this->emit(new LirOp('cset', $d, [$o], 0, true, '', 'ne'));
             return $d;
         }
         /** @var int[] $ids */
         $ids = [];
         foreach ($this->ct->idsOf($n->class) as $id) {
+            if ($c === '') {
+                $ids[] = $id;
+                continue;
+            }
             foreach ($this->ct->concrete($c) as $k) {
                 if ($this->ct->classId($k) === $id) {
                     $ids[] = $id;
