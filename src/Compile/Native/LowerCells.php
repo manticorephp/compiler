@@ -895,6 +895,11 @@ trait LowerCells
         $op = $n->op;
         $l = $n->left;
         $r = $n->right;
+        if ($l->type->kind === Type::KIND_NULL && $r->type->kind === Type::KIND_NULL) {
+            // a local the front end narrowed to null at this read: null against null
+            $same = $op === '===' || $op === '==' || $op === '<=' || $op === '>=';
+            return $this->branchOn($this->kInt($same ? 1 : 0), $dst, $t1, $t2);
+        }
         if (self::isNull($l)) {
             $l = $n->right;
             $r = $n->left;

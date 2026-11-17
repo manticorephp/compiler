@@ -39,3 +39,7 @@ echo $b->v, "\n";
 $t = 0;
 foreach ([1, 2.5, "3", true, null] as $x) { $t = $t + $x; }
 echo $t, "\n";
+$z = id(5);
+echo $z, "\n";
+$z = null;
+echo $z === null ? "null" : "set", "\n";

@@ -970,7 +970,7 @@ final class Lower
     {
         $lk = self::kind($n->left->type);
         $rk = self::kind($n->right->type);
-        if ($lk === 'c' || $rk === 'c') {
+        if ($lk === 'c' || $rk === 'c' || ($n->left->type->kind === Type::KIND_NULL && $n->right->type->kind === Type::KIND_NULL)) {
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
         if ($lk === 'o' || $rk === 'o') {
@@ -1371,7 +1371,7 @@ final class Lower
         $k = self::kind($n->type);
         if ($n->type->kind === Type::KIND_NULL) {
             $k = $this->localKind[$n->name] ?? '';
-            if ($k !== 'o') {
+            if ($k !== 'o' && $k !== 'c') {
                 $this->rejectNode($n);
             }
         }
