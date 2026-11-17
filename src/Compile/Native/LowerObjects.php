@@ -267,11 +267,12 @@ trait LowerObjects
     }
 
     /**
-     * Evaluate `$args` against `$fd`'s parameters from index `$skip` on.
+     * Evaluate `$args` against `$fd`'s parameters from index `$skip` on; a by-ref parameter takes an
+     * address ({@see refArg}) where the call site copies back (`$refOk`, a plain user call).
      * @param Node[] $args
      * @return int[]
      */
-    private function argVals(FunctionDef $fd, int $skip, array $args): array
+    private function argVals(FunctionDef $fd, int $skip, array $args, bool $refOk = false): array
     {
         if (\count($args) + $skip !== \count($fd->params)) {
             $this->reject('call ' . $fd->name . ' with ' . (string)\count($args) . ' args', '');
@@ -279,7 +280,15 @@ trait LowerObjects
         /** @var int[] $vals */
         $vals = [];
         foreach ($args as $i => $a) {
-            $v = $this->argFor(self::kind($fd->params[$i + $skip]->type), $a);
+            $p = $fd->params[$i + $skip];
+            if ($p->byRef) {
+                if (!$refOk) {
+                    $this->reject('by-ref argument to ' . $fd->name . ' (method / constructor calls)', '');
+                }
+                $vals[] = $this->refArg($p, $a);
+                continue;
+            }
+            $v = $this->argFor(self::kind($p->type), $a);
             $this->holdIfFresh($a, $v);
             $vals[] = $v;
         }
@@ -316,6 +325,9 @@ trait LowerObjects
     /** Result class of a call to `$fd`: '' for void / a constructor's unknown. */
     private static function retKind(FunctionDef $fd): string
     {
+        if ($fd->returnsByRef) {
+            throw new \RuntimeException('native: ' . $fd->name . ': unsupported by-ref method return');
+        }
         $k = self::kind($fd->returnType);
         return $k === 'c' ? '' : $k;
     }

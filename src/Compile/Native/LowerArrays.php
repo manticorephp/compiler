@@ -449,6 +449,9 @@ trait LowerArrays
         if ($base instanceof LoadLocal) {
             $l = $this->arrBase($base);
             $this->cowInline($l);
+            if ($this->isRef($base->name)) {
+                $this->refPut($base->name, $l);
+            }
             return $l;
         }
         if ($base instanceof \Compile\Mir\PropertyAccess_) {
@@ -474,6 +477,10 @@ trait LowerArrays
     /** Put the (possibly moved) buffer `$a` back where `$base` names it — a raw slot set, no count moves. */
     private function writeBack(Node $base, int $a): void
     {
+        if ($base instanceof LoadLocal && $this->isRef($base->name)) {
+            $this->refPut($base->name, $a);
+            return;
+        }
         if ($base instanceof LoadLocal) {
             $this->emit(new LirOp('mov', $this->locals[$base->name], [$a]));
             return;
@@ -503,13 +510,17 @@ trait LowerArrays
         if ($base instanceof ArrayAccess_) {
             $this->pureKey($base->index);
         }
-        $a = $this->separated($base);
+        $late = self::rootIsRef($base, $this->rp);
+        $a = $late ? -1 : $this->separated($base);
         $append = $n->index->kind === Node::KIND_NULL_CONST;
         $kk = $append ? '' : $this->keyKind($n->index);
         $key = $append ? -1 : $this->expr($n->index);
         $slot = self::elemKind($base->type);
         $w = $this->elemWord($n->value, $slot);
         $this->coOwn($n->value, $w);
+        if ($late) {
+            $a = $this->separated($base);
+        }
         $dropF = $append ? '' : $this->own->elemSlotDropFlavor($base->type);
         $drop = $dropF !== '';
         $old = -1;
@@ -608,6 +619,10 @@ trait LowerArrays
     private function unsetStmt(Unset_ $n): void
     {
         foreach ($n->targets as $t) {
+            if ($t instanceof LoadLocal && $this->isRef($t->name)) {
+                $this->refUnset($t->name);
+                continue;
+            }
             if ($t instanceof LoadLocal && isset($this->locals[$t->name])) {
                 $this->emit(new LirOp('const', $this->locals[$t->name], [], 0));
                 continue;
@@ -703,16 +718,17 @@ trait LowerArrays
      */
     private function foreachArray(Foreach_ $fe): void
     {
-        if ($fe->byRef || $fe->iterClass !== '' || self::kind($fe->array->type) !== 'a') {
+        $byRef = isset($this->rp->scoped[\spl_object_id($fe)]);
+        if (($fe->byRef && !$byRef) || $fe->iterClass !== '' || self::kind($fe->array->type) !== 'a') {
             $this->reject('foreach', $fe->array->type->toString());
         }
         $vk = self::elemKind($fe->array->type);
         if ($vk === '' || ($this->localKind[$fe->valueVar] ?? '') !== $vk) {
             $this->reject('foreach value $' . $fe->valueVar, $fe->array->type->toString());
         }
-        $arr = $this->expr($fe->array);
+        $arr = $byRef ? $this->scopedSubject($fe) : $this->expr($fe->array);
         $owned = self::freshArr($fe->array);
-        if (!$owned && $this->bodyMutates($fe)) {
+        if (!$byRef && !$owned && $this->bodyMutates($fe)) {
             $arr = $this->call(ArrayRuntime::COPY, [$arr], 'i');
             $owned = true;
         }
@@ -757,18 +773,11 @@ trait LowerArrays
         $e = $this->f->newVreg();
         $this->emit(new LirOp('mul', $e, [$i, $stride]));
         $this->emit(new LirOp('add', $e, [$e, $base]));
-        $w = $this->f->newVreg();
-        $this->emit(new LirOp('ld', $w, [$e], 0));
-        $val = $this->fromWord($fe->array->type->element ?? Type::int_(), $w);
-        if ($fe->ownCoOwn && isset($this->ownLocals[$fe->valueVar])) {
-            if ($vk === 's') {
-                $this->call(Runtime::RETAIN, [$val], '');
-            } elseif ($vk === 'a') {
-                $this->call(ArrayRuntime::RETAIN, [$val], '');
-            }
+        if ($byRef) {
+            $this->emit(new LirOp('mov', $this->refAddr[$fe->valueVar], [$e]));
+        } else {
+            $this->foreachValue($fe, $e, $vk);
         }
-        $this->ownOp($fe->ownDropValue);
-        $this->assign($this->local($fe->valueVar), $val);
         if ($fe->keyVar !== null) {
             $this->foreachKey($fe, $arr, $e, $hs, $i);
         }
@@ -794,6 +803,53 @@ trait LowerArrays
             \array_pop($this->iterOwned);
             $this->arrRelease($arr);
         }
+    }
+
+    /** The value var of a by-value loop: the element word, co-owned when the plan says so. */
+    private function foreachValue(Foreach_ $fe, int $e, string $vk): void
+    {
+        $w = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $w, [$e], 0));
+        $val = $this->fromWord($fe->array->type->element ?? Type::int_(), $w);
+        if ($fe->ownCoOwn && isset($this->ownLocals[$fe->valueVar])) {
+            if ($vk === 's') {
+                $this->call(Runtime::RETAIN, [$val], '');
+            } elseif ($vk === 'a') {
+                $this->call(ArrayRuntime::RETAIN, [$val], '');
+            }
+        }
+        $this->ownOp($fe->ownDropValue);
+        $this->assign($this->local($fe->valueVar), $val);
+    }
+
+    /**
+     * The subject of a scoped by-ref foreach (references.md §3.5), separated once and stored back:
+     * `$v` addresses its elements in place, and nothing in the body can grow, compact or share it.
+     * The local must own its buffer (a borrowed parameter's would be written under its owner).
+     */
+    private function scopedSubject(Foreach_ $fe): int
+    {
+        $s = $fe->array;
+        if (!($s instanceof LoadLocal) || $this->isRef($s->name) || !isset($this->locals[$s->name])) {
+            $this->reject('by-ref foreach subject', $s->type->toString());
+        }
+        $name = $s->name;
+        if (!$this->ownsBuffer($name, false)) {
+            $this->reject('by-ref foreach over borrowed $' . $name, $s->type->toString());
+        }
+        $l = $this->locals[$name];
+        $this->cowInline($l);
+        return $l;
+    }
+
+    private function paramOf(string $name): \Compile\Mir\Param
+    {
+        foreach ($this->fd->params as $p) {
+            if ($p->name === $name) {
+                return $p;
+            }
+        }
+        $this->reject('param $' . $name, '');
     }
 
     /** The key var: an int index / int key, or a cell over a string-keyed array (`key_cell_at`). */
@@ -848,6 +904,15 @@ trait LowerArrays
             }
         }
         return false;
+    }
+
+    /** The local an element lvalue chain is rooted at is a reference (A) name. */
+    private static function rootIsRef(Node $n, RefPlan $rp): bool
+    {
+        while ($n instanceof ArrayAccess_) {
+            $n = $n->array;
+        }
+        return $n instanceof LoadLocal && $rp->isA($n->name);
     }
 
     private static function rootIs(Node $n, string $name): bool

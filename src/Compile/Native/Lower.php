@@ -77,6 +77,7 @@ final class Lower
     use LowerArrays;
     use LowerExceptions;
     use LowerObjects;
+    use LowerRefs;
 
     /** @var string[] codegen builtins the native backend lowers itself */
     public const BUILTINS = ['strlen', 'strtoupper', 'str_repeat', 'abs', 'sqrt', 'floor', 'ceil', 'memory_get_peak_usage',
@@ -249,6 +250,7 @@ final class Lower
         $this->breakTo = [];
         $this->continueTo = [];
         $this->resetExceptions();
+        $this->resetRefs($fd);
         $this->iterOwned = [];
         $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
         $rk = self::kind($fd->returnType);
@@ -264,30 +266,39 @@ final class Lower
         $nf = 0;
         foreach ($fd->params as $p) {
             $k = self::kind($p->type);
-            if ($p->byRef || $p->variadic || $k === '' || $k === 'c') {
+            if ($p->variadic || $k === '' || $k === 'c') {
                 $this->reject('param $' . $p->name, $p->type->toString());
             }
             $this->localKind[$p->name] = $k;
             $this->paramNames[$p->name] = true;
+            if ($p->byRef) {
+                $a = $this->f->newVreg();
+                $this->refAddr[$p->name] = $a;
+                $this->emit(new LirOp('param', $a, [], $ng++));
+                continue;
+            }
             $this->emit(new LirOp('param', $this->local($p->name), [], $k === 'f' ? $nf++ : $ng++));
         }
         if ($ng > 8 || $nf > 8) {
             $this->reject('more than 8 params of one class', '');
         }
         $this->scan($fd->body);
+        $this->refKinds();
+        $this->refEntry();
         foreach ($this->localKind as $name => $k) {
-            if (($k === 's' || $k === 'a' || $k === 'c' || $k === 'o') && !isset($this->locals[$name])) {
+            if (($k === 's' || $k === 'a' || $k === 'c' || $k === 'o') && !isset($this->locals[$name]) && !$this->isRef($name)) {
                 $this->emit(new LirOp('const', $this->local($name), [], 0));
             }
         }
         foreach ($fd->params as $p) {
-            if ($this->localKind[$p->name] === 'a' && VecCopyOnAssign::paramCopiedOnEntry($fd, $p, false)) {
+            if (!$p->byRef && $this->localKind[$p->name] === 'a' && VecCopyOnAssign::paramCopiedOnEntry($fd, $p, false)) {
                 $l = $this->locals[$p->name];
                 $this->emit(new LirOp('call', $l, [$l], 0, false, ArrayRuntime::COPY));
             }
         }
         $this->stmt($fd->body);
         if (!$this->cur->terminated()) {
+            $this->refExit();
             $this->mainExit();
             $this->emit(new LirOp('ret'));
         }
@@ -409,6 +420,9 @@ final class Lower
 
     private function local(string $name): int
     {
+        if ($this->isRef($name)) {
+            $this->reject('reference $' . $name . ' in a by-value slot', '');
+        }
         if (!isset($this->locals[$name])) {
             $v = ($this->localKind[$name] ?? 'i') === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
             $this->locals[$name] = $v;
@@ -584,8 +598,24 @@ final class Lower
         }
         if ($n instanceof IncDec) {
             $this->int($n);
+            if ($this->isRef($n->name)) {
+                $this->refIncDec($n, false);
+                return;
+            }
             $l = $this->local($n->name);
             $this->emit(new LirOp($n->op === '+' ? 'addi' : 'subi', $l, [$l], 1, true));
+            return;
+        }
+        if ($n instanceof \Compile\Mir\RefAlias_) {
+            $this->refAlias($n);
+            return;
+        }
+        if ($n instanceof \Compile\Mir\RefBind_) {
+            $this->refBind($n);
+            return;
+        }
+        if ($n instanceof \Compile\Mir\StaticLocalDecl_) {
+            $this->staticDecl($n);
             return;
         }
         $v = $this->expr($n);
@@ -691,6 +721,9 @@ final class Lower
             $this->releaseIterOwned();
             if (!$main) {
                 $this->ownDrops($n, '');
+            }
+            $this->refExit();
+            if (!$main) {
                 $this->leaveArena();
             }
             $this->mainExit();
@@ -702,6 +735,7 @@ final class Lower
             $this->expr($v);
             $this->leaveFinallys(0, true);
             $this->releaseIterOwned();
+            $this->refExit();
             $this->mainExit();
             $this->emit(new LirOp('ret'));
             return;
@@ -709,7 +743,10 @@ final class Lower
         if ($n->ownArms !== []) {
             $this->reject('conditional return arms', '');
         }
-        if ($k === 'f') {
+        if ($this->fd->returnsByRef) {
+            $r = $this->refReturnBox($v);
+            $this->ownDrops($n, '');
+        } elseif ($k === 'f') {
             $r = $this->asF($v);
         } elseif ($k === 'a') {
             if (self::kind($v->type) !== 'a') {
@@ -751,10 +788,11 @@ final class Lower
             $this->scalar($v);
             $r = $this->expr($v);
         }
-        if ($k !== 's' && $k !== 'a' && $k !== 'o') {
+        if (!$this->fd->returnsByRef && $k !== 's' && $k !== 'a' && $k !== 'o') {
             $this->ownDrops($n, '');
         }
         $this->releaseIterOwned();
+        $this->refExit();
         $this->leaveArena();
         $this->emit(new LirOp('ret', -1, [$r]));
     }
@@ -1049,6 +1087,12 @@ final class Lower
         if ($n instanceof StringConst) {
             return $this->lit($n->value);
         }
+        if ($n instanceof LoadLocal && $this->isRef($n->name)) {
+            if (self::kind($n->type) !== $this->localKind[$n->name]) {
+                $this->reject('read of $' . $n->name, $n->type->toString());
+            }
+            return $this->refLoad($n->name);
+        }
         if ($n instanceof LoadLocal) {
             if (!isset($this->locals[$n->name]) || self::kind($n->type) !== ($this->localKind[$n->name] ?? '')) {
                 $this->reject('read of $' . $n->name, $n->type->toString());
@@ -1245,6 +1289,9 @@ final class Lower
         }
         if ($n instanceof IncDec) {
             $this->int($n);
+            if ($this->isRef($n->name)) {
+                return $this->refIncDec($n, true);
+            }
             $l = $this->local($n->name);
             $op = $n->op === '+' ? 'addi' : 'subi';
             if ($n->prefix) {
@@ -1328,6 +1375,9 @@ final class Lower
     /** String store: value, then the flow's op on the OLD value, the move, then `ownNew`. */
     private function store(StoreLocal $n): int
     {
+        if ($this->isRef($n->name)) {
+            return $this->refStore($n);
+        }
         $k = self::kind($n->type);
         if ($n->type->kind === Type::KIND_NULL) {
             $k = $this->localKind[$n->name] ?? '';
@@ -1403,7 +1453,8 @@ final class Lower
      */
     private function selfAppend(StoreLocal $n): int
     {
-        if (!($n->value instanceof Concat) || !isset($this->locals[$n->name])) {
+        $ref = $this->isRef($n->name);
+        if (!($n->value instanceof Concat) || (!$ref && !isset($this->locals[$n->name]))) {
             return -1;
         }
         /** @var Node[] $ops */
@@ -1426,7 +1477,7 @@ final class Lower
             $this->reject('drop before a self-append', '');
         }
         $this->ownOp($n->ownOld);
-        $l = $this->locals[$n->name];
+        $l = $ref ? $this->refLoad($n->name) : $this->locals[$n->name];
         if ($alias) {
             $total = $this->evalParts($ops, false);
             $d = $this->call(Runtime::ALLOC, [$total], 's');
@@ -1436,6 +1487,9 @@ final class Lower
             $this->releaseParts();
             $this->release($l);
             $this->emit(new LirOp('mov', $l, [$d]));
+            if ($ref) {
+                $this->refPut($n->name, $l);
+            }
             return $l;
         }
         $extra = $this->evalParts(\array_slice($ops, 1), false);
@@ -1450,6 +1504,9 @@ final class Lower
         $this->emit(new LirOp('st', -1, [$this->kInt(0), $s], MemoryAbi::STRING_HASH_OFFSET));
         $this->releaseParts();
         $this->emit(new LirOp('mov', $l, [$s]));
+        if ($ref) {
+            $this->refPut($n->name, $l);
+        }
         return $l;
     }
 
@@ -1679,21 +1736,27 @@ final class Lower
         return $d;
     }
 
-    /** User call: args borrowed by the callee; a fresh string arg is freed after the call. */
-    private function userCall(Call $n): int
+    /**
+     * User call: args borrowed by the callee; a fresh string arg is freed after the call. By-ref args
+     * are addresses ({@see refArg}), copied back on both edges of the exception check. A by-ref function answers a
+     * box: `$raw` keeps it (`$r = &f()`), else its value is taken ({@see derefResult}).
+     */
+    private function userCall(Call $n, bool $raw = false): int
     {
         $fd = $this->callees[$n->function] ?? null;
         if ($fd === null || \count($n->args) !== \count($fd->params)) {
             $this->reject('call ' . $n->function, $n->type->toString());
         }
         $mark = \count($this->tmpV);
-        $args = $this->argVals($fd, 0, $n->args);
-        $rk = self::kind($fd->returnType);
+        $post = \count($this->postName);
+        $top = $this->slotTop;
+        $args = $this->argVals($fd, 0, $n->args, true);
+        $rk = $fd->returnsByRef ? 'i' : self::kind($fd->returnType);
         $d = $this->call(self::symbol($fd->name), $args, $rk === '' ? 'i' : $rk);
-        $this->checkExc($n->ownLive);
+        $this->refCheck($post, $top, $n->ownLive);
         $this->truncTmp($mark);
         $this->releaseArgs($n->args, $args);
-        return $d;
+        return $fd->returnsByRef && !$raw ? $this->derefResult($n, $d) : $d;
     }
 
     /**

@@ -237,6 +237,7 @@ trait LowerExceptions
             foreach ($live as $op) {
                 $this->memoryOpNoZero($op);
             }
+            $this->refExit();
             if ($this->fn !== '__main') {
                 $this->leaveArena();
             }
