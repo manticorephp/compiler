@@ -53,7 +53,7 @@ use Compile\Mir\While_;
 
 /**
  * MIR FunctionDef → LIR. Rejects (RuntimeException naming function, node kind
- * and type) anything outside the subset of docs/design/native-backend.md.
+ * and type) anything outside the subset of docs/design/native/backend.md.
  *
  * Value classes: int / bool and string (a data pointer) in X vregs, float in d
  * vregs. Strings follow the LLVM path's ownership contract exactly: the plan
