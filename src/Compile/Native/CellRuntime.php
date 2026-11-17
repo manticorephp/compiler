@@ -62,6 +62,19 @@ final class CellRuntime
     private const BAD = 16;
     private const LEADING = 17;
 
+    /** The cell word of a float constant (the raw bits, except the canonical NaN and the risky denormals). */
+    public static function floatWord(float $v): int
+    {
+        if (\is_nan($v)) {
+            return self::NAN;
+        }
+        $x = \__float_bits($v);
+        if (($x >> 48) === 0 && $x > MemoryAbi::FLOAT_DENORM_MIN_BITS) {
+            return $x | MemoryAbi::FLOAT_DENORM_TAG;
+        }
+        return $x;
+    }
+
     public function __construct(private Runtime $rt)
     {
     }

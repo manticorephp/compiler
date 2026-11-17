@@ -35,6 +35,7 @@ final class Program
             CellVerify::check($lf);
             $lirs[] = $lf;
         }
+        $lower->staticInits($lirs);
         $rt->functions(Lower::runtimeRoots($lirs));
         foreach ($lower->raiseFunctions() as $rf) {
             $lirs[] = $rf;

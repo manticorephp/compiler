@@ -41,6 +41,39 @@ trait LowerObjects
     private array $globalExtern = [];
 
     private bool $hasDtors = false;
+    /** @var array<string, string> cell static slot → the literal whose tagged pointer `__main` stores into it first */
+    private array $cellStrInits = [];
+
+    /** Prepend to `__main` the stores of the tagged string pointers of cell static properties ({@see cellDefault}). */
+    public function staticInits(array $lirs): void
+    {
+        if ($this->cellStrInits === []) {
+            return;
+        }
+        foreach ($lirs as $f) {
+            if ($f->name !== '__main') {
+                continue;
+            }
+            $ops = [];
+            foreach ($this->cellStrInits as $slot => $lit) {
+                $p = $f->newVreg();
+                $ops[] = new LirOp('adr', $p, [], MemoryAbi::STRING_HEADER_SIZE, false, $lit);
+                $m = $f->newVreg();
+                $ops[] = new LirOp('const', $m, [], MemoryAbi::CELL_PAYLOAD_MASK);
+                $q = $f->newVreg();
+                $ops[] = new LirOp('and', $q, [$p, $m]);
+                $h = $f->newVreg();
+                $ops[] = new LirOp('const', $h, [], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR));
+                $w = $f->newVreg();
+                $ops[] = new LirOp('orr', $w, [$q, $h]);
+                $a = $f->newVreg();
+                $ops[] = new LirOp('adr', $a, [], 0, false, $slot);
+                $ops[] = new LirOp('st', -1, [$w, $a], 0);
+            }
+            $f->blocks[0]->ops = \array_merge($ops, $f->blocks[0]->ops);
+            return;
+        }
+    }
 
     private function initObjects(\Compile\Mir\Module $m): void
     {
@@ -63,7 +96,7 @@ trait LowerObjects
      * __DATA,__data with its constant default (int / bool / float bits / a literal's data
      * pointer, else 0 — `globalInit`).
      */
-    private function globalSym(string $g): string
+    private function globalSym(string $g, bool $cell = false): string
     {
         if (!isset($this->globalDefault[$g]) || isset($this->globalExtern[$g])) {
             $this->reject('static property cell ' . $g, '');
@@ -74,7 +107,9 @@ trait LowerObjects
         }
         $def = $this->globalDefault[$g];
         $w = 0;
-        if ($def instanceof \Compile\Mir\IntConst) {
+        if ($cell) {
+            $w = $this->cellDefault($def, $sym, $g);
+        } elseif ($def instanceof \Compile\Mir\IntConst) {
             $w = $def->value;
         } elseif ($def instanceof \Compile\Mir\BoolConst) {
             $w = $def->value ? 1 : 0;
@@ -89,10 +124,51 @@ trait LowerObjects
         return $sym;
     }
 
-    /** Declared value class of a static property slot; cell / unknown slots (boxed) are refused. */
+    /**
+     * The cell word of a cell static property's constant default (null, bool, int, float, string, empty
+     * array); a string's tagged pointer is stored by {@see staticInits} when `__main` starts.
+     */
+    private function cellDefault(Node $def, string $sym, string $g): int
+    {
+        if ($def instanceof \Compile\Mir\Call && $def->function === '__mir_to_cell' && \count($def->args) === 1) {
+            // the front end boxes a typed constant default through this call; the slot starts as the cell
+            $def = $def->args[0];
+        }
+        if ($def instanceof \Compile\Mir\NullConst) {
+            return MemoryAbi::CELL_NULL;
+        }
+        if ($def instanceof \Compile\Mir\BoolConst) {
+            return MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BOOL) | ($def->value ? 1 : 0);
+        }
+        if ($def instanceof \Compile\Mir\IntConst && $def->value >= -(1 << 52) && $def->value < -(1 << 47)) {
+            // the front end already spelled the slot's start as a cell word (a boxed null)
+            return $def->value;
+        }
+        if ($def instanceof \Compile\Mir\IntConst && self::fits48($def->value)) {
+            return MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT) | ($def->value & MemoryAbi::CELL_PAYLOAD_MASK);
+        }
+        if ($def instanceof \Compile\Mir\FloatConst) {
+            return CellRuntime::floatWord($def->value);
+        }
+        if ($def instanceof \Compile\Mir\StringConst) {
+            // a data reloc cannot carry the tag bits (chained fixups keep 8 high bits): `staticInits` stores the word at start
+            $this->lit($def->value);
+            $this->cellStrInits[$sym] = $this->strNames[$def->value];
+            return MemoryAbi::CELL_NULL;
+        }
+        if ($def instanceof \Compile\Mir\ArrayLit && \count($def->elements) === 0) {
+            return MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY);
+        }
+        $this->reject('static property cell default of ' . $g, $def->kind);
+    }
+
+    /** Declared value class of a static property slot; a cell slot is `c`, a union / unknown one is refused. */
     private function staticKind(Type $t, string $g): string
     {
         $k = self::kind($t);
+        if ($t->kind === Type::KIND_CELL) {
+            return 'c';
+        }
         if ($t->kind === Type::KIND_UNION || !\in_array($k, ['i', 'f', 's', 'a', 'o'], true)) {
             $this->reject('static property ' . $g, $t->toString());
         }
@@ -102,7 +178,10 @@ trait LowerObjects
     private function staticProp(\Compile\Mir\StaticProp_ $n): int
     {
         $k = $this->staticKind($n->type, $n->global);
-        $a = $this->adrSym($this->globalSym($n->global));
+        $a = $this->adrSym($this->globalSym($n->global, $k === 'c'));
+        if ($k === 'c') {
+            return $this->cellElemRead($this->ldw($a, 0));
+        }
         if ($k === 'f') {
             $d = $this->f->newFvreg();
             $this->emit(new LirOp('ldf', $d, [$a], 0));
@@ -119,9 +198,13 @@ trait LowerObjects
             $this->rejectNode($n);
         }
         $k = $this->staticKind($dt, $n->global);
-        $v = $this->argFor($k, $n->value);
-        $this->retainFlavor($this->own->storeRetainFlavor($n->value, null), $v, $n->value);
-        $a = $this->adrSym($this->globalSym($n->global));
+        if ($k === 'c') {
+            $v = $this->cellElemWord($n->value);
+        } else {
+            $v = $this->argFor($k, $n->value);
+            $this->retainFlavor($this->own->storeRetainFlavor($n->value, null), $v, $n->value);
+        }
+        $a = $this->adrSym($this->globalSym($n->global, $k === 'c'));
         $drop = $this->own->releaseFlavor($dt);
         $old = $drop !== '' ? $this->ldw($a, 0) : -1;
         $this->emit(new LirOp($k === 'f' ? 'stf' : 'st', -1, [$v, $a], 0));
