@@ -34,6 +34,8 @@ trait LowerRefs
     private array $refAddr = [];
     /** @var array<string, int> owning A name → box vreg (0 = none) */
     private array $refOwn = [];
+    /** @var array<string, string> frame-boxed name → value class: its box is allocated at the first access that needs one ({@see boxAt}) */
+    private array $lazyBox = [];
     /** frame slots in use by the call being lowered (a nested call allocates above) */
     private int $slotTop = 0;
     /** @var string[] copy-backs owed after the current call: local name */
@@ -53,6 +55,7 @@ trait LowerRefs
         $this->rp = new RefPlan($fd, $this->callees);
         $this->refAddr = [];
         $this->refOwn = [];
+        $this->lazyBox = [];
         $this->slotTop = 0;
         $this->postName = [];
         $this->postSlot = [];
@@ -109,11 +112,10 @@ trait LowerRefs
                     $this->refOwn[$name] = $o;
                 }
             } elseif (isset($this->rp->boxed[$name])) {
-                $b = $this->newBox($k);
-                $this->refAddr[$name] = $b;
-                $o = $this->f->newVreg();
-                $this->emit(new LirOp('mov', $o, [$b]));
-                $this->refOwn[$name] = $o;
+                // lazy (references.md lead decision 4): a name bound by `=&` / `&f()` before any access never allocates
+                $this->refAddr[$name] = $this->kInt(0);
+                $this->refOwn[$name] = $this->kInt(0);
+                $this->lazyBox[$name] = $k;
             } elseif (isset($this->rp->owning[$name])) {
                 $this->refOwn[$name] = $this->kInt(0);
             }
@@ -121,6 +123,27 @@ trait LowerRefs
                 $this->refAddr[$name] = $this->kInt(0);
             }
         }
+    }
+
+    /**
+     * The address of `$name`'s value word. A lazily boxed name with no box yet (address 0) gets a fresh one
+     * here, at run time: the first access before any binding.
+     */
+    private function boxAt(string $name): int
+    {
+        $a = $this->refAddr[$name];
+        if (!isset($this->lazyBox[$name])) {
+            return $a;
+        }
+        $alloc = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $alloc->id, $join->id));
+        $this->start($alloc);
+        $b = $this->newBox($this->lazyBox[$name]);
+        $this->emit(new LirOp('mov', $a, [$b]));
+        $this->emit(new LirOp('mov', $this->refOwn[$name], [$b]));
+        $this->start($join);
+        return $a;
     }
 
     /** A fresh box holding the null of value class `$k` ('' for a string: the immortal empty literal). */
@@ -163,7 +186,7 @@ trait LowerRefs
 
     private function refLoad(string $name): int
     {
-        $a = $this->refAddr[$name];
+        $a = $this->boxAt($name);
         if ($this->localKind[$name] === 'f') {
             $d = $this->f->newFvreg();
             $this->emit(new LirOp('ldf', $d, [$a], 0));
@@ -175,7 +198,7 @@ trait LowerRefs
     /** Raw store of `$v` into the value word (no counts move). */
     private function refPut(string $name, int $v): void
     {
-        $this->emit(new LirOp($this->localKind[$name] === 'f' ? 'stf' : 'st', -1, [$v, $this->refAddr[$name]], 0));
+        $this->emit(new LirOp($this->localKind[$name] === 'f' ? 'stf' : 'st', -1, [$v, $this->boxAt($name)], 0));
     }
 
     /** `$name = value` through `addr` (§4): the new value co-owned unless fresh, the displaced one released after the store. */
@@ -205,7 +228,7 @@ trait LowerRefs
         }
         $this->refCoOwn($val, $v, $k);
         $drop = $this->own->refSlotDropFlavor($this->rp->binding[$name] ?? $n->type, isset($this->rp->cell[$name]));
-        $old = $drop !== '' ? $this->ldw($this->refAddr[$name], 0) : -1;
+        $old = $drop !== '' ? $this->ldw($this->boxAt($name), 0) : -1;
         $this->refPut($name, $v);
         if ($old >= 0) {
             $this->releaseFlavor($drop, $old, '$' . $name);
@@ -238,6 +261,7 @@ trait LowerRefs
     private function ownExpr(string $name): int
     {
         if (isset($this->refOwn[$name])) {
+            $this->boxAt($name);
             return $this->refOwn[$name];
         }
         return isset($this->rp->cell[$name]) ? $this->refAddr[$name] : -1;
@@ -342,6 +366,11 @@ trait LowerRefs
             $this->reject('unset of module cell $' . $name . ' in the main scope', '');
         }
         $this->call($this->boxRel($name), [$this->refOwn[$name]], '');
+        if (isset($this->lazyBox[$name])) {
+            $this->emit(new LirOp('const', $this->refAddr[$name], [], 0));
+            $this->emit(new LirOp('const', $this->refOwn[$name], [], 0));
+            return;
+        }
         $b = $this->newBox($this->localKind[$name]);
         $this->emit(new LirOp('mov', $this->refAddr[$name], [$b]));
         $this->emit(new LirOp('mov', $this->refOwn[$name], [$b]));
@@ -398,7 +427,7 @@ trait LowerRefs
             if ($this->localKind[$name] !== $pk) {
                 $this->reject('by-ref argument $' . $name . ' of another value class than $' . $p->name, $a->type->toString());
             }
-            return $this->refAddr[$name];
+            return $this->boxAt($name);
         }
         if ($this->isRef($name)) {
             $this->reject('by-ref element of reference $' . $name . ' (pinned-base rule: needs an element box, step 7)', '');
