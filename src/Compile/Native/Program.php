@@ -14,6 +14,12 @@ final class Program
     public array $data = [];
     /** @var array<string, int> zero-filled data symbol → size */
     public array $bss = [];
+    /** @var array<string, string> pointer-bearing read-only data symbol → bytes (__DATA,__const) */
+    public array $ptrData = [];
+    /** @var array<string, string> initialised writable data symbol → bytes (__DATA,__data) */
+    public array $rwData = [];
+    /** @var array<string, array<int, string>> data symbol → byte offset → symbol whose address is stored there */
+    public array $relocs = [];
     public int $instCount = 0;
 
     public static function build(Module $module): self
@@ -27,7 +33,10 @@ final class Program
         foreach ($fns as $fd) {
             $lirs[] = $lower->lowerFunction($fd);
         }
-        return self::link($lirs, $rt, $lower->data, \getenv('NBE_EH_ASSERT') === '1');
+        foreach ($lower->classFunctions() as $cf) {
+            $lirs[] = $cf;
+        }
+        return self::link($lirs, $rt, $lower->data, \getenv('NBE_EH_ASSERT') === '1', $lower->ptrData, $lower->relocs, $lower->rwData);
     }
 
     /**
@@ -35,8 +44,11 @@ final class Program
      * `$assert` (NBE_EH_ASSERT=1): trap when x28 is set after a call judged nothrow.
      * @param LirFunc[] $lirs
      * @param array<string, string> $data
+     * @param array<string, string> $ptrData
+     * @param array<string, array<int, string>> $relocs
+     * @param array<string, string> $rwData
      */
-    public static function link(array $lirs, Runtime $rt, array $data, bool $assert = false): self
+    public static function link(array $lirs, Runtime $rt, array $data, bool $assert = false, array $ptrData = [], array $relocs = [], array $rwData = []): self
     {
         $p = new self();
         $exc = $assert || self::raises($lirs);
@@ -65,6 +77,9 @@ final class Program
             $p->data[$k] = $v;
         }
         $p->bss = $rt->bss;
+        $p->ptrData = $ptrData;
+        $p->relocs = $relocs;
+        $p->rwData = $rwData;
         foreach ($p->functions as $insts) {
             foreach ($insts as $in) {
                 $p->instCount += $in->op === 'label' ? 0 : 1;

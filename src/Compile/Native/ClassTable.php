@@ -1,0 +1,231 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\MemoryAbi;
+use Compile\Mir\ClassDef;
+use Compile\Mir\Module;
+
+/**
+ * The closed-world class facts the native backend needs, all pure functions of the
+ * {@see Module}: class ids (`ClassDef::$classId`), descriptor symbols, the is-a relation
+ * (EmitLlvm's `classIsA` / `ancestorSetOf`), method resolution (`resolveMethodClass`)
+ * and class-hierarchy analysis for dispatch. Also the interface the exceptions work
+ * reads (docs/design/native/exceptions.md §3.5): `descSym`, `classId`, `idsOf`.
+ */
+final class ClassTable
+{
+    /** @var array<string, ClassDef> */
+    public array $classes = [];
+    /** @var array<string, true> declared interfaces (no ClassDef) */
+    private array $ifaces = [];
+    /** @var array<string, string[]> interface → every interface it extends */
+    private array $ifaceAncestors = [];
+    /** @var array<string, array<string, bool>> */
+    private array $ancestors = [];
+    /** @var array<string, bool> module function names (late-static-binding clones are looked up here) */
+    private array $fns = [];
+    /** @var array<string, array<string, string>> method → class → the class whose body it runs */
+    private array $holders = [];
+
+    public function __construct(Module $m)
+    {
+        $this->classes = $m->classes;
+        $this->ifaceAncestors = $m->interfaceAncestors;
+        $this->ifaces = $m->interfaceNames;
+        foreach ($m->functions as $fd) {
+            $this->fns[$fd->name] = true;
+        }
+        foreach ($this->classes as $cd) {
+            /** @var array<string, bool> $seen */
+            $seen = [];
+            $c = $cd->name;
+            while ($c !== '' && isset($this->classes[$c])) {
+                $pc = $this->classes[$c];
+                foreach ($pc->methodNames as $mn => $_) {
+                    $mname = (string)$mn;
+                    if (!isset($seen[$mname])) {
+                        $seen[$mname] = true;
+                        $this->holders[$mname][$cd->name] = $c;
+                    }
+                }
+                $c = $pc->parent;
+            }
+        }
+    }
+
+    public function has(string $c): bool
+    {
+        return isset($this->classes[$c]);
+    }
+
+    public function isInterface(string $c): bool
+    {
+        return isset($this->ifaces[$c]);
+    }
+
+    public function classId(string $c): int
+    {
+        return $this->classes[$c]->classId;
+    }
+
+    public function descSym(string $c): string
+    {
+        return 'nrt_cd_' . (string)$this->classId($c);
+    }
+
+    public function dropSym(string $c): string
+    {
+        return 'nrt_drop_' . (string)$this->classId($c);
+    }
+
+    public function isFinal(string $c): bool
+    {
+        return $this->classes[$c]->isFinal;
+    }
+
+    public function instanceSize(string $c): int
+    {
+        return $this->classes[$c]->instanceSize();
+    }
+
+    /** Descriptor bytes: the {@see MemoryAbi} record, every field past the class id and drop fn zero. */
+    public static function descriptorSize(): int
+    {
+        return MemoryAbi::DESCRIPTOR_VISIT_FN_OFFSET + 8;
+    }
+
+    /** The class whose `$method` body `$class` runs ('' = none): `resolveMethodClass`. */
+    public function resolve(string $class, string $method): string
+    {
+        return $this->holders[$method][$class] ?? '';
+    }
+
+    /**
+     * Module function name of `$class`'s `$method`, '' when it resolves to none: the
+     * late-static-binding clone `<holder>__<m>__lsb<scope>` when Monomorphize made one for
+     * the called class `$scope` (default `$class`), else `<holder>__<m>` (`lsbTarget`).
+     */
+    public function methodFn(string $class, string $method, string $scope = ''): string
+    {
+        $h = $this->resolve($class, $method);
+        if ($h === '') {
+            return '';
+        }
+        $base = $h . '__' . $method;
+        $scope = $scope === '' ? $class : $scope;
+        if ($scope !== $h && isset($this->fns[$base . '__lsb' . $scope])) {
+            return $base . '__lsb' . $scope;
+        }
+        return $base;
+    }
+
+    /**
+     * Every name `$name` is-a: its parent chain, their interfaces and those interfaces'
+     * ancestors, and the origin classes of reified specializations.
+     * @return array<string, bool>
+     */
+    private function ancestorSet(string $name): array
+    {
+        if (isset($this->ancestors[$name])) {
+            return $this->ancestors[$name];
+        }
+        /** @var array<string, bool> $set */
+        $set = [];
+        $c = $name;
+        while ($c !== '' && isset($this->classes[$c])) {
+            $cd = $this->classes[$c];
+            $set[$c] = true;
+            foreach ($cd->interfaces as $i) {
+                $set[$i] = true;
+                foreach ($this->ifaceAncestors[$i] ?? [] as $ia) {
+                    $set[$ia] = true;
+                }
+            }
+            if ($cd->originClass !== '') {
+                foreach ($this->ancestorSet($cd->originClass) as $k => $_) {
+                    $set[$k] = true;
+                }
+            }
+            $c = $cd->parent;
+        }
+        $this->ancestors[$name] = $set;
+        return $set;
+    }
+
+    /** `classIsA`: `Stringable` is every class with `__toString`. */
+    public function isA(string $name, string $target): bool
+    {
+        if ($target === 'Stringable') {
+            return $this->resolve($name, '__toString') !== '';
+        }
+        $set = $this->ancestorSet($name);
+        return isset($set[$target]);
+    }
+
+    /**
+     * Sorted class ids of every class that is-a `$target`: the instanceof / catch set
+     * (`instanceofMatchIds`, enums aside).
+     * @return int[]
+     */
+    public function idsOf(string $target): array
+    {
+        /** @var int[] $ids */
+        $ids = [];
+        foreach ($this->classes as $name => $cd) {
+            if ($this->isA($name, $target)) {
+                $ids[] = $cd->classId;
+            }
+        }
+        \sort($ids);
+        return $ids;
+    }
+
+    /**
+     * The classes a value of type `$t` can be at run time: {@see concrete} of its class or
+     * interface, or of every arm of an all-object union; null when `$t` names none.
+     * @return ?string[]
+     */
+    public function concreteOf(\Compile\Mir\Type $t): ?array
+    {
+        /** @var string[] $names */
+        $names = [];
+        if ($t->kind === \Compile\Mir\Type::KIND_OBJ) {
+            $names[] = $t->class ?? '';
+        } elseif ($t->kind === \Compile\Mir\Type::KIND_UNION) {
+            foreach ($t->atoms as $a) {
+                $names[] = $a->class ?? '';
+            }
+        } else {
+            return null;
+        }
+        /** @var array<string, bool> $set */
+        $set = [];
+        foreach ($names as $c) {
+            if (!$this->has($c) && !$this->isInterface($c)) {
+                return null;
+            }
+            foreach ($this->concrete($c) as $k) {
+                $set[$k] = true;
+            }
+        }
+        return \array_keys($set);
+    }
+
+    /**
+     * The classes a receiver of static type `$c` can be at run time (closed world):
+     * every non-abstract class that is-a `$c`, in class-table order.
+     * @return string[]
+     */
+    public function concrete(string $c): array
+    {
+        /** @var string[] $out */
+        $out = [];
+        foreach ($this->classes as $name => $cd) {
+            if (!$cd->isAbstract && $this->isA($name, $c)) {
+                $out[] = $name;
+            }
+        }
+        return $out;
+    }
+}

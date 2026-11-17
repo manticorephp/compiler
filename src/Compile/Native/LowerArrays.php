@@ -47,7 +47,8 @@ trait LowerArrays
         if ($t === null || !$t->isArray() || $t->element === null) {
             return '';
         }
-        return self::kind($t->element);
+        $k = self::kind($t->element);
+        return $k === 'o' ? '' : $k;
     }
 
     /** MemoryAbi element hint for a value class. */
@@ -425,6 +426,9 @@ trait LowerArrays
             $this->cowInline($l);
             return $l;
         }
+        if ($base instanceof \Compile\Mir\PropertyAccess_) {
+            return $this->separatedProp($base);
+        }
         if (!($base instanceof ArrayAccess_) || self::kind($base->type) !== 'a') {
             $this->rejectNode($base);
         }
@@ -447,6 +451,10 @@ trait LowerArrays
     {
         if ($base instanceof LoadLocal) {
             $this->emit(new LirOp('mov', $this->locals[$base->name], [$a]));
+            return;
+        }
+        if ($base instanceof \Compile\Mir\PropertyAccess_) {
+            $this->propWriteBack($base, $a);
             return;
         }
         if (!($base instanceof ArrayAccess_)) {

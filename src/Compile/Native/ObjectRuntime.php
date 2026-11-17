@@ -1,0 +1,321 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\MemoryAbi;
+
+/**
+ * Object helpers for {@see Runtime}, generated as LIR on demand. Layout and refcount
+ * word are the {@see MemoryAbi} object exactly (tag word `RC_TAG_MAGIC` at -8, descriptor
+ * at `OBJECT_DESCRIPTOR_OFFSET`, packed rc word at `OBJECT_RC_WORD_OFFSET`, handle word 0),
+ * so prelude PHP reading an object by those offsets sees the LLVM path's shape.
+ * The collector bits of the rc word are never set and never cleared (no cycle collector).
+ */
+final class ObjectRuntime
+{
+    public const NEW = '__nrt_obj_new';
+    public const RETAIN = '__nrt_obj_retain';
+    public const RELEASE = '__nrt_obj_release';
+    public const CID_IN = '__nrt_cid_in';
+    public const FIND = '__nrt_find';
+    public const DTOR_REG = '__nrt_dtor_reg';
+    public const DTOR_UNREG = '__nrt_dtor_unreg';
+    public const DTOR_SWEEP = '__nrt_dtor_sweep';
+    /** Live destructible objects in creation order (freed ones zeroed), count, capacity, sweep flag. */
+    public const DTORS = 'nrt_dtors';
+    public const DTOR_N = 'nrt_dtor_n';
+    public const DTOR_CAP = 'nrt_dtor_cap';
+    public const DTOR_ONLY = 'nrt_dtor_only';
+
+    public function __construct(private Runtime $rt)
+    {
+    }
+
+    public static function owns(string $name): bool
+    {
+        return $name === self::NEW || $name === self::RETAIN || $name === self::RELEASE
+            || $name === self::CID_IN || $name === self::FIND
+            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP;
+    }
+
+    public function gen(LirBuilder $b, string $name): void
+    {
+        if ($name === self::NEW) {
+            $this->alloc($b);
+        } elseif ($name === self::RETAIN) {
+            $p = $b->param();
+            $this->nullRet($b, $p);
+            $b->st($b->addi($b->ld($p, MemoryAbi::OBJECT_RC_WORD_OFFSET), 1), $p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
+            $b->ret();
+        } elseif ($name === self::RELEASE) {
+            $this->release($b);
+        } elseif ($name === self::DTOR_REG) {
+            $this->dtorReg($b);
+        } elseif ($name === self::DTOR_UNREG) {
+            $this->dtorUnreg($b);
+        } elseif ($name === self::DTOR_SWEEP) {
+            $this->dtorSweep($b);
+        } else {
+            $this->search($b, $name === self::FIND);
+        }
+    }
+
+    private function nullRet(LirBuilder $b, int $p): void
+    {
+        $z = $b->block();
+        $go = $b->block();
+        $b->cbr('eq', $p, 0, true, $z, $go);
+        $b->at($z);
+        $b->ret();
+        $b->at($go);
+    }
+
+    /** `obj_new(size, desc)`: zeroed block + tag word; desc, rc 1, handle 0. */
+    private function alloc(LirBuilder $b): void
+    {
+        $size = $b->param();
+        $desc = $b->param();
+        $base = $b->call('calloc', [$b->k(1), $b->addi($size, 8)]);
+        $b->st($b->k(MemoryAbi::RC_TAG_MAGIC), $base, 0);
+        $p = $b->addi($base, -MemoryAbi::RC_TAG_OFFSET);
+        $b->st($desc, $p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET);
+        $b->st($b->k(1), $p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
+        $b->ret($p);
+    }
+
+    /** The low field of an rc word, sign-extended (`RC_SIGN_SHIFT`). */
+    private function rcOf(LirBuilder $b, int $w): int
+    {
+        $s = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $s, [$w], MemoryAbi::RC_SIGN_SHIFT));
+        $r = $b->f->newVreg();
+        $b->emit(new LirOp('asri', $r, [$s], MemoryAbi::RC_SIGN_SHIFT));
+        return $r;
+    }
+
+    /**
+     * `__mir_rc_release` minus the collector: rc − 1; at ≤ 0 the descriptor's drop fn runs
+     * (destructor, then the members), and the block is freed unless the drop resurrected it.
+     */
+    private function release(LirBuilder $b): void
+    {
+        $p = $b->param();
+        $this->nullRet($b, $p);
+        $w = $b->addi($b->ld($p, MemoryAbi::OBJECT_RC_WORD_OFFSET), -1);
+        $b->st($w, $p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
+        $dead = $b->block();
+        $live = $b->block();
+        $b->cbr('gt', $this->rcOf($b, $w), 0, true, $live, $dead);
+        $b->at($live);
+        $b->ret();
+        $b->at($dead);
+        $fn = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET);
+        $drop = $b->block();
+        $free = $b->block();
+        $b->cbr('eq', $fn, 0, true, $free, $drop);
+        $b->at($drop);
+        $b->emit(new LirOp('calli', -1, [$fn, $p]));
+        $back = $b->block();
+        $b->cbr('gt', $this->rcOf($b, $b->ld($p, MemoryAbi::OBJECT_RC_WORD_OFFSET)), 0, true, $back, $free);
+        $b->at($back);
+        $b->ret();
+        $b->at($free);
+        $b->call('free', [$b->addi($p, MemoryAbi::RC_TAG_OFFSET)], false);
+        $b->ret();
+    }
+
+    private function registry(): void
+    {
+        $this->rt->bss[self::DTORS] = 8;
+        $this->rt->bss[self::DTOR_N] = 8;
+        $this->rt->bss[self::DTOR_CAP] = 8;
+        $this->rt->bss[self::DTOR_ONLY] = 8;
+    }
+
+    /**
+     * Append a new destructible object (`__mir_dtor_reg`). A full array is first compacted
+     * (the zeroed slots of destroyed objects squeezed out, order kept); it doubles through
+     * realloc only when that frees less than half.
+     */
+    private function dtorReg(LirBuilder $b): void
+    {
+        $this->registry();
+        $p = $b->param();
+        $na = $b->adr(self::DTOR_N);
+        $ca = $b->adr(self::DTOR_CAP);
+        $ta = $b->adr(self::DTORS);
+        $n = $b->f->newVreg();
+        $b->mov($n, $b->ld($na, 0));
+        $cap = $b->ld($ca, 0);
+        $full = $b->block();
+        $grow = $b->block();
+        $put = $b->block();
+        $b->cbr('lt', $n, $cap, false, $put, $full);
+        $b->at($full);
+        $t = $b->ld($ta, 0);
+        $i = $b->k(0);
+        $j = $b->k(0);
+        $test = $b->block();
+        $body = $b->block();
+        $keep = $b->block();
+        $step = $b->block();
+        $after = $b->block();
+        $b->at($test);
+        $b->cbr('lt', $i, $n, false, $body, $after);
+        $b->at($body);
+        $io = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $io, [$i], 3));
+        $v = $b->ld($b->op('add', $t, $io), 0);
+        $b->cbr('eq', $v, 0, true, $step, $keep);
+        $b->at($keep);
+        $jo = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $jo, [$j], 3));
+        $b->st($v, $b->op('add', $t, $jo), 0);
+        $b->addi($j, 1, $j);
+        $b->at($step);
+        $b->addi($i, 1, $i);
+        $b->br($test);
+        $b->at($after);
+        $b->mov($n, $j);
+        $b->st($j, $na, 0);
+        $b->cbr('lt', $b->op('add', $j, $j), $cap, false, $put, $grow);
+        $b->at($grow);
+        $nc = $b->op('add', $b->op('add', $cap, $cap), $b->k(16));
+        $bytes = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $bytes, [$nc], 3));
+        $b->st($b->call('realloc', [$b->ld($ta, 0), $bytes]), $ta, 0);
+        $b->st($nc, $ca, 0);
+        $b->at($put);
+        $off = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $off, [$n], 3));
+        $b->st($p, $b->op('add', $b->ld($ta, 0), $off), 0);
+        $b->st($b->addi($n, 1), $na, 0);
+        $b->ret();
+    }
+
+    /**
+     * Forget a destroyed object: its slot, scanned from the newest, is zeroed, and trailing
+     * zeros are popped. ponytail: linear scan; the handle word becomes the index when a
+     * handle allocator exists.
+     */
+    private function dtorUnreg(LirBuilder $b): void
+    {
+        $this->registry();
+        $p = $b->param();
+        $na = $b->adr(self::DTOR_N);
+        $t = $b->ld($b->adr(self::DTORS), 0);
+        $n = $b->ld($na, 0);
+        $i = $b->f->newVreg();
+        $b->mov($i, $n);
+        $test = $b->block();
+        $body = $b->block();
+        $hit = $b->block();
+        $done = $b->block();
+        $b->at($test);
+        $b->cbr('gt', $i, 0, true, $body, $done);
+        $b->at($body);
+        $b->addi($i, -1, $i);
+        $off = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $off, [$i], 3));
+        $at = $b->op('add', $t, $off);
+        $b->cbr('eq', $b->ld($at, 0), $p, false, $hit, $test);
+        $b->at($hit);
+        $b->st($b->k(0), $at, 0);
+        $pop = $b->block();
+        $popTest = $b->block();
+        $b->at($popTest);
+        $m = $b->ld($na, 0);
+        $chk = $b->block();
+        $b->cbr('gt', $m, 0, true, $chk, $done);
+        $b->at($chk);
+        $lo = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $lo, [$m], 3));
+        $b->cbr('eq', $b->ld($b->op('add', $t, $lo), -8), 0, true, $pop, $done);
+        $b->at($pop);
+        $b->st($b->addi($m, -1), $na, 0);
+        $b->br($popTest);
+        $b->at($done);
+        $b->ret();
+    }
+
+    /**
+     * php's shutdown pass over objects still alive (`zend_call_destructors`, here in creation
+     * order): each one's drop fn runs in destructor-only mode — the destructor once, no member
+     * release, no free.
+     */
+    private function dtorSweep(LirBuilder $b): void
+    {
+        $this->registry();
+        $b->st($b->k(1), $b->adr(self::DTOR_ONLY), 0);
+        $i = $b->k(0);
+        $test = $b->block();
+        $body = $b->block();
+        $call = $b->block();
+        $next = $b->block();
+        $done = $b->block();
+        $b->at($test);
+        $b->cbr('lt', $i, $b->ld($b->adr(self::DTOR_N), 0), false, $body, $done);
+        $b->at($body);
+        $off = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $off, [$i], 3));
+        $p = $b->ld($b->op('add', $b->ld($b->adr(self::DTORS), 0), $off), 0);
+        $b->cbr('eq', $p, 0, true, $next, $call);
+        $b->at($call);
+        $fn = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET);
+        $b->emit(new LirOp('calli', -1, [$fn, $p]));
+        $b->at($next);
+        $b->addi($i, 1, $i);
+        $b->br($test);
+        $b->at($done);
+        $b->ret();
+    }
+
+    /**
+     * Binary search of a sorted table: `cid_in(cid, tab, n)` over `n` i64 class ids → 1 / 0;
+     * `find(tab, n, cid)` over `n` rows `{i64 cid, ptr fn}` → fn / 0.
+     */
+    private function search(LirBuilder $b, bool $rows): void
+    {
+        if ($rows) {
+            $tab = $b->param();
+            $n = $b->param();
+            $cid = $b->param();
+        } else {
+            $cid = $b->param();
+            $tab = $b->param();
+            $n = $b->param();
+        }
+        $lo = $b->k(0);
+        $hi = $b->f->newVreg();
+        $b->mov($hi, $n);
+        $test = $b->block();
+        $body = $b->block();
+        $hit = $b->block();
+        $ne = $b->block();
+        $less = $b->block();
+        $more = $b->block();
+        $miss = $b->block();
+        $b->at($test);
+        $b->cbr('lt', $lo, $hi, false, $body, $miss);
+        $b->at($body);
+        $mid = $b->f->newVreg();
+        $b->emit(new LirOp('lsri', $mid, [$b->op('add', $lo, $hi)], 1));
+        $off = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $off, [$mid], $rows ? 4 : 3));
+        $at = $b->op('add', $tab, $off);
+        $v = $b->ld($at, 0);
+        $b->cbr('eq', $v, $cid, false, $hit, $ne);
+        $b->at($hit);
+        $b->ret($rows ? $b->ld($at, 8) : $b->k(1));
+        $b->at($ne);
+        $b->cbr('lt', $v, $cid, false, $less, $more);
+        $b->at($less);
+        $b->addi($mid, 1, $lo);
+        $b->br($test);
+        $b->at($more);
+        $b->mov($hi, $mid);
+        $b->br($test);
+        $b->at($miss);
+        $b->ret($b->k(0));
+    }
+}

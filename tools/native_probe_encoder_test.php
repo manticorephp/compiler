@@ -134,6 +134,30 @@ $main = [
     ...prn(13),
     i('addi', [9, 21], 4095),
     ...prn(9),
+    // __DATA,__const pointer table: blr through tab[0] (twice(21) = 42), tab[16] = 7,
+    // tab[8] == &fmt; __DATA,__data word 100 += 5
+    i('adrp', [19], 0, 'tab'),
+    i('addpo', [19, 19], 0, 'tab'),
+    i('ldr', [9, 19], 0),
+    i('movz', [0], 21),
+    i('blr', [9]),
+    i('mov', [9, 0]),
+    ...prn(9),
+    i('ldr', [9, 19], 16),
+    ...prn(9),
+    i('ldr', [9, 19], 8),
+    i('adrp', [10], 0, 'fmt'),
+    i('addpo', [10, 10], 0, 'fmt'),
+    i('cmp', [9, 10]),
+    i('cset', [9], 0),
+    ...prn(9),
+    i('adrp', [20], 0, 'rw'),
+    i('addpo', [20, 20], 0, 'rw'),
+    i('ldr', [9, 20], 0),
+    i('addi', [9, 9], 5),
+    i('str', [9, 20], 0),
+    i('ldr', [9, 20], 0),
+    ...prn(9),
     i('addi', [SP, SP], 16),
     i('ldp', [21, 22, SP], 32),
     i('ldp', [19, 20, SP], 16),
@@ -146,13 +170,26 @@ $twice = [i('add', [0, 0, 0]), i('ret')];
 
 $dir = '/private/tmp/claude-501/-Users-taras-var-projects-manticore/bdae6896-1269-438c-b6e2-c2942776d8b6/scratchpad/enc';
 @\mkdir($dir, 0777, true);
-ObjectWriter::writeObject("$dir/t.o", ['main' => $main, 'twice' => $twice], ['fmt' => "%lld\n\0"]);
+$fns = ['main' => $main, 'twice' => $twice];
+$cdata = ['fmt' => "%lld\n\0"];
+$pdata = ['tab' => \str_repeat("\0", 16) . \pack('P', 7)];
+$rdata = ['rw' => \pack('P', 100)];
+$relocs = ['tab' => [0 => 'twice', 8 => 'fmt']];
+ObjectWriter::writeObject("$dir/t.o", $fns, $cdata, [], $pdata, $rdata, $relocs);
 
-$expected = \implode("\n", [15, -7, 0x123456789ABCDEF0, 14, 2, 42, 1, 0, 8, 14, 6, 1024, -128, 84, 1024, 15, -128, 1, 1, 4101]) . "\n";
+$expected = \implode("\n", [15, -7, 0x123456789ABCDEF0, 14, 2, 42, 1, 0, 8, 14, 6, 1024, -128, 84, 1024, 15, -128, 1, 1, 4101, 42, 7, 1, 105]) . "\n";
 
 
 \exec('cd ' . \escapeshellarg($dir) . ' && cc t.o -o t 2>&1 && ./t 2>&1 | head -c 4000', $lines, $rc);
 $got = \implode("\n", $lines) . "\n";
+// The same program as text through the system assembler (AsmText's data sections + relocations).
+\file_put_contents("$dir/ta.s", \Compile\Native\Arm64\AsmText::render($fns, $cdata, [], $pdata, $rdata, $relocs));
+\exec('cd ' . \escapeshellarg($dir) . ' && cc ta.s -o ta 2>&1 && ./ta 2>&1 | head -c 4000', $alines, $arc);
+if (\implode("\n", $alines) . "\n" !== $expected) {
+    echo "FAIL: AsmText path\n" . \implode("\n", $alines) . "\n";
+}
+@\unlink("$dir/ta.s");
+@\unlink("$dir/ta");
 
 $bad = 0;
 foreach ([
@@ -179,7 +216,7 @@ $cross = [
     i('fmov_dx', [1, 2]), i('fmov_dx', [3, 31]), i('fmov_xd', [4, 5]), i('scvtf', [6, 7]), i('fcvtzs', [8, 9]),
     i('fcmp', [1, 2]), i('fcmpz', [3]),
     i('ldrd', [8, SP], 16), i('strd', [15, 29], 32760), i('ldrb', [1, 2], 5), i('strb', [3, 4], 4095),
-    i('ldur', [1, 2], -16), i('stur', [3, 4], -8), i('cset', [5], 4), i('cset', [6], 6),
+    i('ldur', [1, 2], -16), i('stur', [3, 4], -8), i('cset', [5], 4), i('cset', [6], 6), i('blr', [17]),
 ];
 $enc = (new Encoder())->encode($cross);
 $want = '';
@@ -201,7 +238,7 @@ if ($have !== $want) {
 @\unlink("$dir/x.s");
 @\unlink("$dir/x.o");
 
-if ($got === $expected && $bad === 0) {
+if ($got === $expected && $bad === 0 && \implode("\n", $alines) . "\n" === $expected) {
     echo "PASS\n";
 } else {
     echo "FAIL\n--- got\n$got--- expected\n$expected";

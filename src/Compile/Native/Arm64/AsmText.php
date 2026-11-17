@@ -15,12 +15,22 @@ final class AsmText
      * @param array<string, Inst[]> $functions
      * @param array<string, string> $data symbol → bytes, 8-aligned in __TEXT,__const
      * @param array<string, int> $bss symbol → size, zero-filled in __DATA,__bss
+     * @param array<string, string> $ptrData symbol → bytes in __DATA,__const
+     * @param array<string, string> $rwData symbol → bytes in __DATA,__data
+     * @param array<string, array<int, string>> $relocs data symbol → byte offset → symbol whose address is stored there
      */
-    public static function render(array $functions, array $data, array $bss = []): string
+    public static function render(array $functions, array $data, array $bss = [], array $ptrData = [], array $rwData = [],
+                                  array $relocs = []): string
     {
         $p = new self();
         $p->data = $data;
         foreach ($bss as $name => $_) {
+            $p->data[$name] = '';
+        }
+        foreach ($ptrData as $name => $_) {
+            $p->data[$name] = '';
+        }
+        foreach ($rwData as $name => $_) {
             $p->data[$name] = '';
         }
         $out = "\t.section __TEXT,__text,regular,pure_instructions\n";
@@ -47,10 +57,46 @@ final class AsmText
                 $out .= "\t.byte " . \implode(',', $row) . "\n";
             }
         }
+        if ($ptrData !== []) {
+            $out .= "\t.section __DATA,__const\n" . $p->words($ptrData, $relocs);
+        }
+        if ($rwData !== []) {
+            $out .= "\t.section __DATA,__data\n" . $p->words($rwData, $relocs);
+        }
         foreach ($bss as $name => $size) {
             $out .= "\t.zerofill __DATA,__bss,l_" . $name . ',' . (string)$size . ",4\n";
         }
         return $out . ".subsections_via_symbols\n";
+    }
+
+    /**
+     * 8-byte words (`.quad`), a relocated word as `.quad <symbol>+<addend>` (the addend is the word's own value).
+     * @param array<string, string> $blobs
+     * @param array<string, array<int, string>> $relocs
+     */
+    private function words(array $blobs, array $relocs): string
+    {
+        $out = '';
+        foreach ($blobs as $name => $bytes) {
+            $out .= "\t.p2align 3\nl_" . $name . ":\n";
+            $len = \strlen($bytes);
+            for ($i = 0; $i + 8 <= $len; $i += 8) {
+                $t = $relocs[$name][$i] ?? '';
+                $w = 0;
+                for ($k = 7; $k >= 0; $k--) {
+                    $w = ($w << 8) | \ord($bytes[$i + $k]);
+                }
+                if ($t !== '') {
+                    $out .= "\t.quad " . $this->sym($t) . ($w !== 0 ? '+' . (string)$w : '') . "\n";
+                    continue;
+                }
+                $out .= "\t.quad " . (string)$w . "\n";
+            }
+            for ($i = $len & ~7; $i < $len; $i++) {
+                $out .= "\t.byte " . (string)\ord($bytes[$i]) . "\n";
+            }
+        }
+        return $out;
     }
 
     private static function x(int $r): string
@@ -138,6 +184,8 @@ final class AsmText
                 return "\tbl " . $this->sym($in->sym);
             case 'ret':
                 return "\tret";
+            case 'blr':
+                return "\tblr " . $x(0);
             case 'ldr':
             case 'str':
             case 'ldur':

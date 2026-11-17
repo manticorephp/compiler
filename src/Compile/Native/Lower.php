@@ -6,6 +6,7 @@ use Compile\MemoryAbi;
 use Compile\Mir\AllocationKind;
 use Compile\Mir\ArenaContext;
 use Compile\Mir\Add;
+use Compile\Mir\AliasOwn;
 use Compile\Mir\ArrayAccess_;
 use Compile\Mir\ArrayLit;
 use Compile\Mir\BitNot_;
@@ -27,22 +28,28 @@ use Compile\Mir\Foreach_;
 use Compile\Mir\FunctionDef;
 use Compile\Mir\If_;
 use Compile\Mir\IncDec;
+use Compile\Mir\Instanceof_;
 use Compile\Mir\IntConst;
 use Compile\Mir\Isset_;
 use Compile\Mir\LoadLocal;
 use Compile\Mir\MemoryOp_;
+use Compile\Mir\MethodCall_;
 use Compile\Mir\Mod;
 use Compile\Mir\Module;
 use Compile\Mir\Mul;
 use Compile\Mir\Neg;
+use Compile\Mir\NewObj;
 use Compile\Mir\Node;
 use Compile\Mir\Not_;
 use Compile\Mir\NullCoalesce_;
 use Compile\Mir\Ownership;
+use Compile\Mir\PropertyAccess_;
 use Compile\Mir\OwnershipContext;
 use Compile\Mir\Return_;
+use Compile\Mir\StaticCall_;
 use Compile\Mir\StoreElement;
 use Compile\Mir\StoreLocal;
+use Compile\Mir\StoreProperty;
 use Compile\Mir\StringConst;
 use Compile\Mir\Sub;
 use Compile\Mir\Ternary;
@@ -67,6 +74,7 @@ final class Lower
 {
     use LowerArrays;
     use LowerExceptions;
+    use LowerObjects;
 
     /** @var string[] codegen builtins the native backend lowers itself */
     public const BUILTINS = ['strlen', 'strtoupper', 'str_repeat', 'abs', 'sqrt', 'floor', 'ceil', 'memory_get_peak_usage',
@@ -117,6 +125,7 @@ final class Lower
             $this->callees[$fd->name] = $fd;
         }
         $this->own = new Ownership(OwnershipContext::fromModule($module));
+        $this->initObjects($module);
     }
 
     /**
@@ -133,6 +142,7 @@ final class Lower
         if (!isset($byName['__main'])) {
             throw new \RuntimeException('native: no __main');
         }
+        $ct = new ClassTable($m);
         /** @var array<string, bool> $seen */
         $seen = ['__main' => true];
         /** @var FunctionDef[] $out */
@@ -156,6 +166,12 @@ final class Lower
                         throw new \RuntimeException('native: ' . $name . ': call to non-user function ' . $callee);
                     }
                     if (!isset($seen[$callee])) {
+                        $seen[$callee] = true;
+                        $work[] = $callee;
+                    }
+                }
+                foreach (self::objCallees($n, $ct) as $callee) {
+                    if ($callee !== '' && isset($byName[$callee]) && !isset($seen[$callee])) {
                         $seen[$callee] = true;
                         $work[] = $callee;
                     }
@@ -223,7 +239,10 @@ final class Lower
         $this->iterOwned = [];
         $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
         $rk = self::kind($fd->returnType);
-        if (($rk === '' && $fd->returnType->kind !== Type::KIND_VOID) || $rk === 'c') {
+        $ctor = (\str_ends_with($fd->name, '____construct') || \str_contains($fd->name, '____construct__lsb')
+                || \str_ends_with($fd->name, '____destruct'))
+            && $fd->returnType->kind === Type::KIND_UNKNOWN;
+        if (($rk === '' && $fd->returnType->kind !== Type::KIND_VOID && !$ctor) || $rk === 'c') {
             $this->reject('return type', $fd->returnType->toString());
         }
         $this->cur = $this->f->newBlock();
@@ -244,7 +263,7 @@ final class Lower
         }
         $this->scan($fd->body);
         foreach ($this->localKind as $name => $k) {
-            if (($k === 's' || $k === 'a' || $k === 'c') && !isset($this->locals[$name])) {
+            if (($k === 's' || $k === 'a' || $k === 'c' || $k === 'o') && !isset($this->locals[$name])) {
                 $this->emit(new LirOp('const', $this->local($name), [], 0));
             }
         }
@@ -256,6 +275,7 @@ final class Lower
         }
         $this->stmt($fd->body);
         if (!$this->cur->terminated()) {
+            $this->mainExit();
             $this->emit(new LirOp('ret'));
         }
         $this->emitPads();
@@ -266,7 +286,9 @@ final class Lower
     /** Local classes from every store, and the ownership registrations. */
     private function scan(Node $n): void
     {
-        if ($n instanceof StoreLocal) {
+        if ($n instanceof StoreLocal && $n->type->kind === Type::KIND_NULL) {
+            // `$o = null` on an object local: the local's class comes from its other stores.
+        } elseif ($n instanceof StoreLocal) {
             $k = self::kind($n->type);
             if ($k === '' || (isset($this->localKind[$n->name]) && $this->localKind[$n->name] !== $k)) {
                 $this->reject('local $' . $n->name, $n->type->toString());
@@ -326,7 +348,7 @@ final class Lower
         $this->f->blocks = $kept;
     }
 
-    /** Value class of a type: i (int / bool), f (float), s (string), a (array), c (cell: a foreach key), '' unsupported. */
+    /** Value class of a type: i (int / bool), f (float), s (string), a (array), o (object), c (cell: a foreach key), '' unsupported. */
     private static function kind(Type $t): string
     {
         $k = $t->kind;
@@ -341,6 +363,9 @@ final class Lower
         }
         if ($k === Type::KIND_ARRAY) {
             return 'a';
+        }
+        if ($k === Type::KIND_OBJ || $k === Type::KIND_UNION) {
+            return 'o';
         }
         return $k === Type::KIND_CELL ? 'c' : '';
     }
@@ -532,6 +557,9 @@ final class Lower
             $this->release($v);
         } elseif (self::freshArr($n)) {
             $this->arrRelease($v);
+        } elseif (!($n instanceof StoreLocal) && !($n instanceof StoreProperty) && !($n instanceof \Compile\Mir\StoreStaticProp_)
+            && $this->freshObj($n)) {
+            $this->objRelease($v);
         }
     }
 
@@ -590,6 +618,9 @@ final class Lower
         if ($k === 'a' && (\str_starts_with($fl, 'vec') || \str_starts_with($fl, 'assoc') || $fl === 'erasedarr')) {
             return $retain ? ArrayRuntime::RETAIN : (\str_contains($fl, 'buf') ? ArrayRuntime::RELEASE_BUF : ArrayRuntime::RELEASE);
         }
+        if ($k === 'o' && $fl === 'obj') {
+            return $retain ? ObjectRuntime::RETAIN : ObjectRuntime::RELEASE;
+        }
         if ($k === 'c' && $fl === 'cell') {
             return $retain ? ArrayRuntime::CELL_RETAIN : ArrayRuntime::CELL_DROP;
         }
@@ -623,6 +654,7 @@ final class Lower
                 $this->ownDrops($n, '');
                 $this->leaveArena();
             }
+            $this->mainExit();
             $this->emit(new LirOp('ret'));
             return;
         }
@@ -630,6 +662,7 @@ final class Lower
         if ($main) {
             $this->expr($v);
             $this->releaseIterOwned();
+            $this->mainExit();
             $this->emit(new LirOp('ret'));
             return;
         }
@@ -651,6 +684,16 @@ final class Lower
                 $this->reject('array return retain kind ' . (string)$rk, '');
             }
             $this->ownDrops($n, $moved);
+        } elseif ($k === 'o') {
+            $r = $this->argFor('o', $v);
+            $moved = $n->ownMove && $v instanceof LoadLocal ? $v->name : '';
+            $rk = $this->own->returnRetain($v, $this->fd->returnType, false, false, $moved !== '' && isset($this->ownLocals[$moved]));
+            if ($rk === Ownership::RET_TYPED || $rk === Ownership::RET_OBJ) {
+                $this->call(ObjectRuntime::RETAIN, [$r], '');
+            } elseif ($rk !== Ownership::RET_NONE) {
+                $this->reject('object return retain kind ' . (string)$rk, '');
+            }
+            $this->ownDrops($n, $moved);
         } elseif ($k === 's') {
             if (self::kind($v->type) !== 's') {
                 $this->rejectNode($v);
@@ -668,7 +711,7 @@ final class Lower
             $this->scalar($v);
             $r = $this->expr($v);
         }
-        if ($k !== 's' && $k !== 'a') {
+        if ($k !== 's' && $k !== 'a' && $k !== 'o') {
             $this->ownDrops($n, '');
         }
         $this->releaseIterOwned();
@@ -850,6 +893,9 @@ final class Lower
     {
         $lk = self::kind($n->left->type);
         $rk = self::kind($n->right->type);
+        if ($lk === 'o' || $rk === 'o') {
+            return $this->objCmp($n, $dst, $t1, $t2);
+        }
         if ($lk === 's' || $rk === 's' || $lk === '' || $rk === '' || !isset(self::CONDS[$n->op])) {
             $this->reject('cmp ' . $n->op, $n->left->type->toString() . ', ' . $n->right->type->toString());
         }
@@ -989,6 +1035,30 @@ final class Lower
         if ($n instanceof Concat) {
             return $this->concat($n);
         }
+        if ($n instanceof NewObj) {
+            return $this->newObj($n);
+        }
+        if ($n instanceof PropertyAccess_) {
+            return $this->propertyAccess($n);
+        }
+        if ($n instanceof StoreProperty) {
+            return $this->storeProperty($n);
+        }
+        if ($n instanceof MethodCall_) {
+            return $this->methodCall($n);
+        }
+        if ($n instanceof StaticCall_) {
+            return $this->staticCall($n);
+        }
+        if ($n instanceof Instanceof_) {
+            return $this->instanceOf($n);
+        }
+        if ($n instanceof \Compile\Mir\StaticProp_) {
+            return $this->staticProp($n);
+        }
+        if ($n instanceof \Compile\Mir\StoreStaticProp_) {
+            return $this->storeStaticProp($n);
+        }
         $fk = self::kind($n->type);
         if (($n instanceof Add || $n instanceof Sub || $n instanceof Mul || $n instanceof Div) && $fk === 'f') {
             $op = $n instanceof Add ? 'fadd' : ($n instanceof Sub ? 'fsub' : ($n instanceof Mul ? 'fmul' : 'fdiv'));
@@ -1081,7 +1151,10 @@ final class Lower
         }
         if ($n instanceof Ternary) {
             // A string ternary only over literals: immortal arms, nothing to own.
-            if ($fk === '' || ($fk === 's' && !self::literalTree($n))) {
+            if ($fk === 'o' || ($fk === 's' && !self::literalTree($n))) {
+                return $this->rcTernary($n, $fk);
+            }
+            if ($fk === '' || $fk === 'c') {
                 $this->rejectNode($n);
             }
             $d = $fk === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
@@ -1189,6 +1262,12 @@ final class Lower
     private function store(StoreLocal $n): int
     {
         $k = self::kind($n->type);
+        if ($n->type->kind === Type::KIND_NULL) {
+            $k = $this->localKind[$n->name] ?? '';
+            if ($k !== 'o') {
+                $this->rejectNode($n);
+            }
+        }
         if ($k === 'a') {
             return $this->storeArray($n);
         }
@@ -1205,6 +1284,16 @@ final class Lower
             }
             $v = $this->expr($n->value);
             $this->elemReadCoOwn($n->value, $n->name, $v);
+            $this->aliasCoOwn($n, $v, Runtime::RETAIN);
+            $this->ownOp($n->ownOld);
+            $l = $this->local($n->name);
+            $this->emit(new LirOp('mov', $l, [$v]));
+            $this->ownOp($n->ownNew);
+            return $l;
+        }
+        if ($k === 'o') {
+            $v = $this->argFor('o', $n->value);
+            $this->aliasCoOwn($n, $v, ObjectRuntime::RETAIN);
             $this->ownOp($n->ownOld);
             $l = $this->local($n->name);
             $this->emit(new LirOp('mov', $l, [$v]));
@@ -1221,6 +1310,22 @@ final class Lower
         $l = $this->local($n->name);
         $this->assign($l, $v);
         return $l;
+    }
+
+    /**
+     * `$x = $y` / `$x = $o->p` of a string or object co-owns the value (`emitStoreLocal`'s
+     * alias retain, {@see AliasOwn::coOwns} / {@see AliasOwn::strPropCoOwns} /
+     * {@see Ownership::propReadCoOwns}: the release half the plan schedules reads the same predicates).
+     */
+    private function aliasCoOwn(StoreLocal $n, int $v, string $retain): void
+    {
+        $val = $n->value;
+        if ($val instanceof LoadLocal && $val->name === $n->name) {
+            return;
+        }
+        if (AliasOwn::coOwns($val) || AliasOwn::strPropCoOwns($val) || $this->own->propReadCoOwns($val)) {
+            $this->call($retain, [$v], '');
+        }
     }
 
     /**
@@ -1506,27 +1611,13 @@ final class Lower
         if ($fd === null || \count($n->args) !== \count($fd->params)) {
             $this->reject('call ' . $n->function, $n->type->toString());
         }
-        /** @var int[] $args */
-        $args = [];
-        foreach ($n->args as $i => $a) {
-            $pk = self::kind($fd->params[$i]->type);
-            $args[] = $pk === 'f' ? $this->asF($a) : $this->expr($a);
-            if ($pk !== 'f' && self::kind($a->type) !== $pk) {
-                $this->rejectNode($a);
-            }
-        }
+        $args = $this->argVals($fd, 0, $n->args);
         $rk = self::kind($fd->returnType);
         $d = $this->call(self::symbol($fd->name), $args, $rk === '' ? 'i' : $rk);
         if ($this->userCallMayThrow($n)) {
             $this->checkExc();
         }
-        foreach ($n->args as $i => $a) {
-            if (self::kind($a->type) === 's' && $this->freshStr($a)) {
-                $this->release($args[$i]);
-            } elseif (self::freshArr($a)) {
-                $this->arrRelease($args[$i]);
-            }
-        }
+        $this->releaseArgs($n->args, $args);
         return $d;
     }
 

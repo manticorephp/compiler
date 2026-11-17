@@ -677,3 +677,25 @@ byte-identical assembly. Instruction counts: mandel 278 → 275, floats 801 → 
 - `smod2`/`andi` assume `k ≤ 62`; INT_MIN divisors keep the `sdiv` path.
 - Logical immediates cover single rotated runs of ones at element size 64 only (`0x5555…` goes
   through a register).
+
+## Objects (slices 1–3 + destructors)
+
+Design and status: `objects.md`. Measured 2026-11-17, Apple M-series, `uptime` load 12–17
+(rough). Native = this tree's `bin/manticore compile --backend=native`; -O2 = main checkout's
+`bin/manticore compile -O2`. Run best of 3; compile best of 3 wall, no cache (fresh
+`HOME`/`MANTICORE_HOME`, `MANTICORE_OBJ_CACHE=0 MANTICORE_BUILD_CACHE=0
+MANTICORE_THINLTO_CACHE=0`, `--no-analyze`).
+
+| program | run: native | run: -O2 | compile: native | compile: -O2 | size native / -O2 |
+|---|---|---|---|---|---|
+| vector class: 5e6 × (`new`, `add`, `scale`, `dot`) | 0.22 s | 0.10 s | 0.33 s | 0.99 s | 35 / 109 KB |
+| linked list: 50 × build + walk 1e5 nodes | 0.19 s | 0.09 s | — | — | 34 / 109 KB |
+| virtual dispatch: 3 receivers × 3e7, abstract base, 3 classes (compare chain) | 0.11 s | 0.25 s | 0.31 s | 0.80 s | 34 / 110 KB |
+
+Reading: dispatch is 2.3× ahead (the compare chain's arms are direct calls; -O2 goes through
+the per-shape `vdisp` helper). Allocation-heavy code is ~2× behind: every object is a `calloc`
++ `free` and every retain / release a call, where -O2 has the pool allocator and inlined rc.
+Upgrade path: the MemoryAbi pool allocator in LIR, inline rc fast paths, an instance template.
+Leak checks: `leak_obj` (200k objects with string / array / object slots, a 2000-node chain
+×50) max RSS 2.1 MB, `leak_obj_dtor` 1.8 MB, both flat; all `obj_*` cases clean under Guard
+Malloc. 44/44 native cases pass in both modes.

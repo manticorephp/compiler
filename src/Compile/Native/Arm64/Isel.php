@@ -337,7 +337,7 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
-        if ($o === 'ld') {
+        if ($o === 'ld' || $o === 'ldh') {
             $a = $this->src($op->srcs[0], 16);
             $d = $this->dstReg($op->dst);
             $this->mem('ldr', $d, $a, $op->imm);
@@ -346,6 +346,17 @@ final class Isel
         }
         if ($o === 'st') {
             $this->mem('str', $this->src($op->srcs[0], 16), $this->src($op->srcs[1], 17), $op->imm);
+            return;
+        }
+        if ($o === 'ldf') {
+            $a = $this->src($op->srcs[0], 16);
+            $d = $this->dstReg($op->dst);
+            $this->i('ldrd', [$d, $a], $op->imm);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'stf') {
+            $this->i('strd', [$this->src($op->srcs[0], 0), $this->src($op->srcs[1], 17)], $op->imm);
             return;
         }
         if ($o === 'ldb') {
@@ -476,7 +487,7 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
-        if ($o === 'call') {
+        if ($o === 'call' || $o === 'calli') {
             $this->call($op);
             return;
         }
@@ -566,8 +577,17 @@ final class Isel
      */
     private function call(LirOp $op): void
     {
-        $fixed = $op->hasImm ? $op->imm : \count($op->srcs);
-        foreach ($op->srcs as $k => $v) {
+        $srcs = $op->srcs;
+        if ($op->op === 'calli') {
+            $fp = $srcs[0];
+            $srcs = \array_slice($srcs, 1);
+            $r = $this->src($fp, 17);
+            if ($r !== 17) {
+                $this->i('mov', [17, $r]);
+            }
+        }
+        $fixed = $op->hasImm ? $op->imm : \count($srcs);
+        foreach ($srcs as $k => $v) {
             if ($k >= $fixed) {
                 $f = $this->isF($v);
                 $this->i($f ? 'strd' : 'str', [$this->src($v, $f ? 2 : 16), 31], 8 * ($k - $fixed));
@@ -581,7 +601,7 @@ final class Isel
         $floads = [];
         $ng = 0;
         $nf = 0;
-        foreach ($op->srcs as $k => $v) {
+        foreach ($srcs as $k => $v) {
             if ($k >= $fixed) {
                 break;
             }
@@ -609,7 +629,11 @@ final class Isel
         foreach ($floads as $t => $v) {
             $this->i('ldrd', [$t, 31], $this->slotOff($v));
         }
-        $this->i('bl', [], 0, $op->sym);
+        if ($op->op === 'calli') {
+            $this->i('blr', [17]);
+        } else {
+            $this->i('bl', [], 0, $op->sym);
+        }
         if ($op->dst >= 0) {
             $this->setFrom($op->dst, 0);
         }

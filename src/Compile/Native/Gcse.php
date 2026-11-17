@@ -21,7 +21,7 @@ final class Gcse
         'neg' => true, 'bnot' => true, 'cset' => true, 'msub' => true,
         'andi' => true, 'orri' => true, 'eori' => true, 'smod2' => true,
         'fadd' => true, 'fsub' => true, 'fmul' => true, 'fneg' => true, 'fabs' => true,
-        'fsqrt' => true, 'frintm' => true, 'frintp' => true, 'i2f' => true, 'f2i' => true];
+        'fsqrt' => true, 'frintm' => true, 'frintp' => true, 'i2f' => true, 'f2i' => true, 'ldh' => true];
     private const COMMUTATIVE = ['add' => true, 'mul' => true, 'and' => true, 'orr' => true, 'eor' => true, 'smulh' => true];
     private const CAP = 6000000;
 
