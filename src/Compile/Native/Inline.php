@@ -56,6 +56,7 @@ final class Inline
             }
         }
         $this->budget = \intdiv(4 * $total, 10) + 500;
+        $this->hotFns($relocs);
         foreach ($fns as $f) {
             if (!isset($this->index[$f->symbol])) {
                 $this->strong($f->symbol);
@@ -156,6 +157,8 @@ final class Inline
     /** @var array<string, bool> */
     private array $leaves;
     private int $budget = 0;
+    /** @var array<string, bool> functions that run on a hot path ({@see hotFns}) */
+    private array $hotFn = [];
     /** @var array<string, array<int, int>> callee → vreg → number of defs */
     private array $defs = [];
     /** @var array<int, LirBlock[]> block id → the inlined blocks laid out after it (one {@see into}) */
@@ -167,6 +170,45 @@ final class Inline
     public static function outlined(string $sym): bool
     {
         return $sym === ObjectRuntime::RELEASE_SLOW || \str_starts_with($sym, RefRuntime::FREE);
+    }
+
+    /**
+     * Functions reachable from `__main` through calls in hot blocks (or named by a data relocation: drop fns,
+     * method tables). The rest (a raise site's constructor, its class defaults) runs only on a cold path and
+     * takes no inlining: compile time for nothing. Empty when `__main` is not in the program (the unit test).
+     * @param array<string, array<int, string>> $relocs
+     */
+    private function hotFns(array $relocs): void
+    {
+        if (!isset($this->bySym['php___main'])) {
+            return;
+        }
+        /** @var string[] $work */
+        $work = ['php___main'];
+        foreach ($relocs as $at) {
+            foreach ($at as $sym) {
+                $work[] = $sym;
+            }
+        }
+        while (\count($work) > 0) {
+            $sym = \array_pop($work);
+            if (isset($this->hotFn[$sym]) || !isset($this->bySym[$sym])) {
+                continue;
+            }
+            $this->hotFn[$sym] = true;
+            $g = $this->bySym[$sym];
+            $hot = self::hotBlocks($g);
+            foreach ($g->blocks as $b) {
+                if (!isset($hot[$b->id])) {
+                    continue;
+                }
+                foreach ($b->ops as $op) {
+                    foreach ($op->op === 'adr' ? [$op->sym] : self::callees($op) as $c) {
+                        $work[] = $c;
+                    }
+                }
+            }
+        }
     }
 
     /** Ops that count toward a body's size: everything but `param` and terminators. */
@@ -276,7 +318,7 @@ final class Inline
     public function into(LirFunc $f): bool
     {
         // ponytail: runtime helpers take no inlining (compile time; their callers inline them); add if a helper loop shows hot
-        if (\str_starts_with($f->symbol, '__nrt_')) {
+        if (\str_starts_with($f->symbol, '__nrt_') || ($this->hotFn !== [] && !isset($this->hotFn[$f->symbol]))) {
             return false;
         }
         $any = false;
