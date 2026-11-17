@@ -438,7 +438,7 @@ name the node. C1 is independent of objects, exceptions and O1.
 
 ## Lead decisions on the open questions (2026-11-17)
 
-1. **Class and message for warn→throw cases:** pending the user's decision (see the epic notes). Until then those sites `trap`.
+1. **Class and message for warn→throw cases:** a leading-numeric string in arithmetic (`"5 apples" + 1`) throws `TypeError("A non-numeric value encountered")` (user decision 2026-11-17, issue #725 for the LLVM path). Array to string conversion is still pending; it `trap`s until decided.
 2. **Native empty array = NULL payload:** accepted as a native-only encoding, because native binaries never mix with LLVM-built objects. Record it next to the array layout in `MemoryAbi`'s docs so the one-owner rule still holds.
 3. **Implicit boxing:** add an explicit `Box_` MIR node that OwnershipFlow plans, the root-cause fix, rather than patching emitters with `boxedTempOwned`. The LLVM path consumes it too, with byte-identical IR.
 4. **TypeError and typed-boundary messages:** both backends match php. php is the oracle for values and messages. LLVM-path mismatches get repro + issue.
