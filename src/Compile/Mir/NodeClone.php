@@ -107,6 +107,7 @@ final class NodeClone
 
         // ── Unary ─────────────────────────────────────────────────
         if ($k === Node::KIND_NEG)    { $x = self::asNeg($n);    return new Neg(self::node($x->operand), $n->type); }
+        if ($k === Node::KIND_BOX)    { $x = self::asBox($n);    return new Box_(self::node($x->value), $n->type); }
         if ($k === Node::KIND_NOT)    { $x = self::asNot($n);    return new Not_(self::node($x->operand)); }
         if ($k === Node::KIND_BITNOT) { $x = self::asBitNot($n); return new BitNot_(self::node($x->operand), $n->type); }
         if ($k === Node::KIND_CAST)   { $x = self::asCast($n);   $cc = new Cast($x->target, self::node($x->operand), $n->type); $cc->keepNull = $x->keepNull; $cc->typeErr = $x->typeErr; return $cc; }
@@ -288,6 +289,7 @@ final class NodeClone
     private static function asConcat(Node $n): Concat { return $n; }
     private static function asBitOp(Node $n): BitOp { return $n; }
     private static function asNeg(Node $n): Neg { return $n; }
+    private static function asBox(Node $n): Box_ { return $n; }
     private static function asNot(Node $n): Not_ { return $n; }
     private static function asBitNot(Node $n): BitNot_ { return $n; }
     private static function asCast(Node $n): Cast { return $n; }

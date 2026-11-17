@@ -428,6 +428,15 @@ final class Dump implements EmitVisitor
              . ' : ' . $n->type->toString() . $this->eff($n) . self::own($n->ownLive) . "\n";
     }
 
+    public function visitBox(Box_ $n): string
+    {
+        $chunk = $n->value->accept($this);
+        $opName = $this->lastSlot;
+        $name = $this->allocSlot();
+        return $chunk . $this->indent . $name . ' = box' . ($n->owned ? '.own ' : ' ') . $opName
+             . ' : ' . $n->type->toString() . "\n";
+    }
+
     public function visitNeg(Neg $n): string
     {
         $chunk = $n->operand->accept($this);

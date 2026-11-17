@@ -945,12 +945,23 @@ final class Ownership
      */
     public function boxedTempOwned(Node $n, bool $preEvaluated = false, bool $lastCallWasBuiltin = false): string
     {
+        if ($n->kind === Node::KIND_BOX) { return self::asBox($n)->owned ? 'cell' : ''; }
         if ((!$preEvaluated && $this->tempCellOwned($n, $lastCallWasBuiltin)) || $n->type->kind === Type::KIND_INT) {
             return 'cell';
         }
         if ($n->type->kind === Type::KIND_CELL && $n->kind === Node::KIND_ARRAY_ACCESS) { return 'float_free'; }
         return '';
     }
+
+    /** Does boxing `$b` hand its consumer a +1? An int may leave the signed-48
+     *  inline form and box into a counted BIGINT; a float, bool or null boxes by
+     *  value, a string / object / array by a borrowed pointer. */
+    public static function boxMints(Box_ $b): bool
+    {
+        return $b->value->type->kind === Type::KIND_INT;
+    }
+
+    private static function asBox(Node $n): Box_ { return $n; }
 
     /**
      * Does a cell slot that boxes `$value` (a cell container element, an owned

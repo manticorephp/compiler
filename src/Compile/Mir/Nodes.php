@@ -2130,3 +2130,36 @@ final class CaughtValue_ extends Node
         return [];
     }
 }
+
+/**
+ * An explicit box of a typed value into a cell, materialized by
+ * {@see Passes\MaterializeBoxes} where the emitter used to box implicitly on a
+ * type mismatch. The type is the cell the sink reads. Boxing an int past the
+ * signed-48 inline form allocates a counted BIGINT box
+ * ({@see \Compile\MemoryAbi::CELL_TAG_BIGINT}): {@see $owned} says the consumer
+ * holds that +1.
+ */
+final class Box_ extends Node
+{
+    public function __construct(
+        public Node $value,
+        Type $type,
+    ) {
+        parent::__construct(Node::KIND_BOX, $type);
+    }
+
+    /** Set by {@see Passes\OwnershipFlow} ({@see Ownership::boxMints}): the box is
+     *  a fresh +1 its consumer releases. Field order is layout: append after the last. */
+    public bool $owned = false;
+
+    public function accept(EmitVisitor $v): string
+    {
+        return $v->visitBox($this);
+    }
+
+    /** @return Node[] */
+    public function children(): array
+    {
+        return [$this->value];
+    }
+}

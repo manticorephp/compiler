@@ -3583,15 +3583,19 @@ final class EmitLlvm implements EmitVisitor
         $this->rt->needsStrtol = true;
         $this->rt->needsTaggedToFloat = true;
         $this->rt->needsStrtod = true;
+        // A materialized {@see \Compile\Mir\Box_} emits its own box; the guards
+        // and messages read the typed value under it.
+        $lv = self::unboxed($left);
+        $rv = self::unboxed($right);
         $out = $this->emitNode($left);
-        $out .= $this->boxToCell($left->type);
-        if ($op !== 'add') { $out .= $this->cellArithGuard($left, $left, $right, $op); }
+        if ($lv === $left) { $out .= $this->boxToCell($left->type); }
+        if ($op !== 'add') { $out .= $this->cellArithGuard($lv, $lv, $rv, $op); }
         $l = $this->lastValue;
         $out .= $this->emitNode($right);
-        $out .= $this->boxToCell($right->type);
-        if ($op !== 'add') { $out .= $this->cellArithGuard($right, $left, $right, $op); }
+        if ($rv === $right) { $out .= $this->boxToCell($right->type); }
+        if ($op !== 'add') { $out .= $this->cellArithGuard($rv, $lv, $rv, $op); }
         $r = $this->lastValue;
-        if ($op === 'add') { $out .= $this->cellAddGuard($left, $right, $l, $r); }
+        if ($op === 'add') { $out .= $this->cellAddGuard($lv, $rv, $l, $r); }
         $reg = $this->ssa->allocReg();
         if ($op === 'add' || $op === 'sub') {
             $out .= $this->taggedIntStepInline($op, $l, $r, $reg);
@@ -3606,6 +3610,12 @@ final class EmitLlvm implements EmitVisitor
         // The helper re-boxes on every path (int cell, float cell, promoted).
         $this->markCellBoxed($reg);
         return $out;
+    }
+
+    /** The typed value under a materialized box, else the node itself. */
+    private static function unboxed(Node $n): Node
+    {
+        return $n->kind === Node::KIND_BOX ? \Compile\Mir\Walk::children($n)[0] : $n;
     }
 
     /**

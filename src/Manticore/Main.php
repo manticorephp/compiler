@@ -6320,6 +6320,9 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $module = (new \Compile\Mir\Passes\SpillFreshBases())->run($module);
         \Compile\Stats::step('SpillFreshBases', $statT, -1, -1);
         if (CompileArgs::$stopBeforeMemoryOps) { return $module; }
+        $statT = \Compile\Stats::begin('MaterializeBoxes');
+        $module = (new \Compile\Mir\Passes\MaterializeBoxes())->run($module);
+        \Compile\Stats::step('MaterializeBoxes', $statT, -1, -1);
         $statT = \Compile\Stats::begin('InsertMemoryOps');
         $module = (new \Compile\Mir\Passes\InsertMemoryOps())->run($module);
         \Compile\Stats::step('InsertMemoryOps', $statT, -1, -1);
