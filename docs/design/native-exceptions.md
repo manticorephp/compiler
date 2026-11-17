@@ -357,3 +357,10 @@ the real MemoryAbi header so step 8 replaces a helper, not a layout.
 4. `NothrowSummary` judges the whole module; native reaches a subset. Fine (a reachable callee
    is judged on the same MIR) but the summary costs a module walk per compile — measure; if it
    shows up, restrict `fromModule` to the reachable set.
+
+## Lead decisions on the open questions (2026-11-17)
+
+1. **`x28` as the pending-exception register:** adopted. Step 1 measures `spills`, `opt_string_spill` and `mandel` with x19–x27 against x19–x28. If a case loses more than 2%, fall back to the memory slot (only the Isel code for the new ops changes).
+2. **Uncaught stderr line:** keep the LLVM binary's current form for parity. stdout plus the exit code (255) is the gate. php's full form (`in file:line`, stack trace) is a separate change for both backends, tracked as its own issue, not in this epic.
+3. **Stub exception objects:** replaced. `docs/design/native-objects.md` now exists. Step 3 uses objects slice 1 (`Native\ClassTable`, `__nrt_obj_new`) instead of stubs, so slice 1 lands before exceptions step 3. Steps 1–2, which need no exception object, may land first.
+4. **`NothrowSummary` scope:** limit it to the reachable set only if the backend phase shows it in profiles. Measure before changing.
