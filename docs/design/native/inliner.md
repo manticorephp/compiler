@@ -436,7 +436,7 @@ split turns it red. Every other `tools/native_*_test.php` passes unchanged.
   `++` / `--` overflows into a float exactly as php does: new case `cell_bigint_overflow`. `inl_cell` keeps its
   `1 << 50` shape; the original shape now (correctly, by the superset rule) raises.
 
-Gates on `0e7df2b3`+: `tests/native` 120/120 in `run.sh`, `--asm`, `NBE_EH_ASSERT=1`, `NBE_OFF=inline`,
+Gates on `fd04a0c9`: `tests/native` 120/120 in `run.sh`, `--asm`, `NBE_EH_ASSERT=1`, `NBE_OFF=inline`,
 `--linux`, `--linux --asm`; every `tools/native_*_test.php` passes.
 
 | bench (s, best of 3, load 17–40) | inline off | **native** | -O2 |
