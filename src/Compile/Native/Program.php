@@ -87,9 +87,12 @@ final class Program
                 EhVerify::assertNothrow($lf, $leaves);
             }
         }
+        $inl = new Inline($lirs);
+        foreach ($inl->order() as $lf) {
+            Optimize::run($lf);
+        }
         $isel = new Arm64\Isel();
         foreach ($lirs as $lf) {
-            Optimize::run($lf);
             $p->functions[$lf->symbol] = $isel->select($lf, RangeScan::run($lf));
         }
         $p->functions['main'] = Arm64\Isel::mainStub($exc);
@@ -103,7 +106,7 @@ final class Program
         $p->rwData = $rwData;
         foreach ($p->functions as $insts) {
             foreach ($insts as $in) {
-                $p->instCount += $in->op === 'label' ? 0 : 1;
+                $p->instCount += $in->op === 'label' || $in->op === 'note' ? 0 : 1;
             }
         }
         return $p;

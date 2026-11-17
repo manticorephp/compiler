@@ -15,6 +15,8 @@ final class LirFunc
     public int $frameSlots = 0;
     /** @var array<int, true> vregs holding a cell word, marked at every def by Lower ({@see CellVerify}) */
     public array $cellVregs = [];
+    /** @var array<int, string> block id → symbol of the callee whose inlined body starts there (an asm note) */
+    public array $inlined = [];
 
     public function __construct(public readonly string $name, public readonly string $symbol)
     {
