@@ -12,12 +12,13 @@ namespace Compile\Mir;
  * 1. the subject is a plain local, not a module cell, not a reference endpoint;
  * 2. the body never names the subject, and binds `$v` to nothing else (no alias, element / cell
  *    reference, unset, by-ref capture);
- * 3. outside the loop `$v` is only unset or rebound by another by-ref foreach, and every use of the
+ * 3. from the loop on (from the outermost enclosing loop, when it is nested in one) `$v` is only unset or rebound by another by-ref foreach, and every use of the
  *    subject is a whole store, an element read / write / isset / unset, a foreach subject, or an
  *    argument of a builtin that only borrows its array ({@see EscapeSummaries::borrowsArrayArg}) —
  *    never a copy.
  *
- * Shape only (no types): the front end decides with it before inference. A non-scoped loop binds
+ * Shape only (no types), blind to the ownership plan's memory ops: the front end decides with it before
+ * inference, the native backend asks again on the final MIR and gets the same answer. A non-scoped loop binds
  * `$v = &$a[$k]` per iteration ({@see Passes\LowerStmts::foreachBindRef}); a scoped one keeps the cheaper
  * value-copy form, and the native backend lowers it as an element address.
  */
@@ -42,11 +43,34 @@ final class ForeachRefScope
         if (!self::bodyOk($fe->body, $s, $v)) {
             return false;
         }
-        return self::outsideOk($fn->body, $fe, $s, $v, null, false);
+        $region = self::region($fn->body, $fe, null) ?? $fe;
+        $active = false;
+        return self::outsideOk($fn->body, $fe, $region, $s, $v, null, false, $active);
+    }
+
+    /** The outermost loop around `$fe` (a use anywhere in it may run after the loop), else `$fe`; null = not under `$n`. */
+    private static function region(Node $n, Foreach_ $fe, ?Node $loop): ?Node
+    {
+        if ($n === $fe) {
+            return $loop ?? $fe;
+        }
+        if ($loop === null && ($n instanceof While_ || $n instanceof DoWhile_ || $n instanceof For_ || $n instanceof Foreach_)) {
+            $loop = $n;
+        }
+        foreach (Walk::children($n) as $c) {
+            $r = self::region($c, $fe, $loop);
+            if ($r !== null) {
+                return $r;
+            }
+        }
+        return null;
     }
 
     private static function bodyOk(Node $n, string $s, string $v): bool
     {
+        if ($n instanceof MemoryOp_) {
+            return true;
+        }
         if ($n instanceof LoadLocal) {
             return $n->name !== $s;
         }
@@ -83,10 +107,27 @@ final class ForeachRefScope
         return true;
     }
 
-    /** `$skipV`: inside another by-ref foreach over `$v`, whose names are its own binding. */
-    private static function outsideOk(Node $n, Foreach_ $fe, string $s, string $v, ?Node $parent, bool $skipV): bool
+    /**
+     * Uses in program order from `$region` on (`$active`); before it only what makes the subject a module
+     * cell or an alias counts. `$skipV`: inside another by-ref foreach over `$v`, whose names are its own binding.
+     */
+    private static function outsideOk(Node $n, Foreach_ $fe, Node $region, string $s, string $v, ?Node $parent, bool $skipV, bool &$active): bool
     {
-        if ($n === $fe) {
+        if ($n === $region) {
+            $active = true;
+        }
+        if ($n === $fe || $n instanceof MemoryOp_) {
+            return true;
+        }
+        if (($n instanceof StaticLocalDecl_ && $n->name === $s) || ($n instanceof RefAlias_ && ($n->target === $s || $n->source === $s))) {
+            return false;
+        }
+        if (!$active) {
+            foreach (Walk::children($n) as $c) {
+                if (!self::outsideOk($c, $fe, $region, $s, $v, $n, $skipV, $active)) {
+                    return false;
+                }
+            }
             return true;
         }
         if ($n instanceof LoadLocal) {
@@ -125,7 +166,7 @@ final class ForeachRefScope
             return false;
         }
         foreach (Walk::children($n) as $c) {
-            if (!self::outsideOk($c, $fe, $s, $v, $n, $skipV)) {
+            if (!self::outsideOk($c, $fe, $region, $s, $v, $n, $skipV, $active)) {
                 return false;
             }
         }
