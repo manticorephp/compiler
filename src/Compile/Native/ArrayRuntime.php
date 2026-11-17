@@ -38,6 +38,10 @@ final class ArrayRuntime
     public const HAS_S = '__nrt_a_has_s';
     public const UNSET_S = '__nrt_a_unset_s';
     public const GET_C = '__nrt_a_get_c';
+    /** `lookup*(a, key)`: the ADDRESS of the element word, 0 when absent — one probe for `??`. */
+    public const LOOKUP = '__nrt_a_lookup';
+    public const LOOKUP_S = '__nrt_a_lookup_s';
+    public const LOOKUP_C = '__nrt_a_lookup_c';
     public const SET_C = '__nrt_a_set_c';
     public const HAS_C = '__nrt_a_has_c';
     public const UNSET_C = '__nrt_a_unset_c';
@@ -111,9 +115,9 @@ final class ArrayRuntime
         } elseif ($name === self::COW) {
             $this->cow($b);
         } elseif ($name === self::GET) {
-            $this->getInt($b, false);
+            $this->getInt($b, 0);
         } elseif ($name === self::HAS) {
-            $this->getInt($b, true);
+            $this->getInt($b, 1);
         } elseif ($name === self::SET) {
             $this->setInt($b);
         } elseif ($name === self::APPEND) {
@@ -127,14 +131,18 @@ final class ArrayRuntime
         } elseif ($name === self::UNSET) {
             $this->unsetInt($b);
         } elseif ($name === self::GET_S) {
-            $this->getStr($b, false);
+            $this->getStr($b, 0);
         } elseif ($name === self::HAS_S) {
-            $this->getStr($b, true);
+            $this->getStr($b, 1);
         } elseif ($name === self::SET_S) {
             $this->setStr($b);
         } elseif ($name === self::UNSET_S) {
             $this->unsetStr($b);
-        } elseif ($name === self::GET_C || $name === self::HAS_C || $name === self::SET_C || $name === self::UNSET_C) {
+        } elseif ($name === self::LOOKUP) {
+            $this->getInt($b, 2);
+        } elseif ($name === self::LOOKUP_S) {
+            $this->getStr($b, 2);
+        } elseif ($name === self::GET_C || $name === self::LOOKUP_C || $name === self::HAS_C || $name === self::SET_C || $name === self::UNSET_C) {
             $this->cellKey($b, $name);
         } elseif ($name === self::FIND_INT) {
             $this->findInt($b);
@@ -522,8 +530,8 @@ final class ArrayRuntime
 
     // ── int keys ──────────────────────────────────────────────────────
 
-    /** `get(a, i)` → the element word, 0 when absent; `has` → 1 / 0. */
-    private function getInt(LirBuilder $b, bool $has): void
+    /** mode 0: `get(a, i)` → the element word, 0 when absent; 1: `has` → 1 / 0; 2: `lookup` → its address / 0. */
+    private function getInt(LirBuilder $b, int $mode): void
     {
         $a = $b->param();
         $i = $b->param();
@@ -537,13 +545,15 @@ final class ArrayRuntime
         $hit = $b->block();
         $b->cbr('hs', $i, $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET), false, $miss, $hit);
         $b->at($hit);
-        $b->ret($has ? $b->k(1) : $b->ld(self::slot($b, $a, $i), self::H));
+        $p = self::slot($b, $a, $i);
+        $b->ret($mode === 1 ? $b->k(1) : ($mode === 2 ? $b->addi($p, self::H) : $b->ld($p, self::H)));
         $b->at($hs);
         $j = $b->call(self::FIND_INT, [$a, $i]);
         $found = $b->block();
         $b->cbr('lt', $j, 0, true, $miss, $found);
         $b->at($found);
-        $b->ret($has ? $b->k(1) : $b->ld(self::entry($b, $a, $j), self::H + self::V_OFF));
+        $e = self::entry($b, $a, $j);
+        $b->ret($mode === 1 ? $b->k(1) : ($mode === 2 ? $b->addi($e, self::H + self::V_OFF) : $b->ld($e, self::H + self::V_OFF)));
         $b->at($miss);
         $b->ret($z);
     }
@@ -1262,7 +1272,7 @@ final class ArrayRuntime
     }
 
     /** `get_s(a, k)` / `has_s(a, k)`: an int-string key reads the int key; packed holds no string keys. */
-    private function getStr(LirBuilder $b, bool $has): void
+    private function getStr(LirBuilder $b, int $mode): void
     {
         $a = $b->param();
         $k = $b->param();
@@ -1272,7 +1282,7 @@ final class ArrayRuntime
         $str = $b->block();
         $b->cbr('ne', $b->call(self::CANON, [$k]), 0, true, $ci, $str);
         $b->at($ci);
-        $b->ret($b->call($has ? self::HAS : self::GET, [$a, $this->canonValue($b)]));
+        $b->ret($b->call($mode === 1 ? self::HAS : ($mode === 2 ? self::LOOKUP : self::GET), [$a, $this->canonValue($b)]));
         $b->at($str);
         $hs = $b->block();
         $miss = $b->block();
@@ -1282,7 +1292,8 @@ final class ArrayRuntime
         $found = $b->block();
         $b->cbr('lt', $j, 0, true, $miss, $found);
         $b->at($found);
-        $b->ret($has ? $b->k(1) : $b->ld(self::entry($b, $a, $j), self::H + self::V_OFF));
+        $e = self::entry($b, $a, $j);
+        $b->ret($mode === 1 ? $b->k(1) : ($mode === 2 ? $b->addi($e, self::H + self::V_OFF) : $b->ld($e, self::H + self::V_OFF)));
         $b->at($miss);
         $b->ret($z);
     }
@@ -1513,8 +1524,8 @@ final class ArrayRuntime
         $a = $b->param();
         $c = $b->param();
         $v = $name === self::SET_C ? $b->param() : -1;
-        $intFn = $name === self::GET_C ? self::GET : ($name === self::HAS_C ? self::HAS : ($name === self::SET_C ? self::SET : self::UNSET));
-        $strFn = $name === self::GET_C ? self::GET_S : ($name === self::HAS_C ? self::HAS_S : ($name === self::SET_C ? self::SET_S : self::UNSET_S));
+        $intFn = $name === self::GET_C ? self::GET : ($name === self::HAS_C ? self::HAS : ($name === self::SET_C ? self::SET : ($name === self::LOOKUP_C ? self::LOOKUP : self::UNSET)));
+        $strFn = $name === self::GET_C ? self::GET_S : ($name === self::HAS_C ? self::HAS_S : ($name === self::SET_C ? self::SET_S : ($name === self::LOOKUP_C ? self::LOOKUP_S : self::UNSET_S)));
         $isP = $b->block();
         $isI = $b->block();
         $bad = $b->block();

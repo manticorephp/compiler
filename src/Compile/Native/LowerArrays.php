@@ -271,9 +271,71 @@ trait LowerArrays
         $a = $this->arrBase($n->array);
         $kk = $this->keyKind($n->index);
         $key = $this->expr($n->index);
+        if ($kk === 'i') {
+            return $this->fromWord($n->type, $this->getInt($a, $key));
+        }
         $w = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i');
         $this->freshKey($n->index, $kk, $key);
         return $this->fromWord($n->type, $w);
+    }
+
+    /**
+     * The packed arm inline, the way `__mir_array_get_int`'s is inlined on the LLVM path:
+     * non-NULL, not hashed, `i < len` (unsigned) → the slot address (value at +H); else `$slow`.
+     */
+    private function packedSlot(int $a, int $i, LirBlock $slow): int
+    {
+        $c1 = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $slow->id, $c1->id));
+        $this->start($c1);
+        $fl = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $fl, [$a], MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $h = $this->f->newVreg();
+        $this->emit(new LirOp('andi', $h, [$fl], MemoryAbi::ARRAY_FLAG_HASHED));
+        $c2 = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'ne', $slow->id, $c2->id));
+        $this->start($c2);
+        $len = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $len, [$a], MemoryAbi::ARRAY_LENGTH_OFFSET));
+        $c3 = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$i, $len], 0, false, '', 'hs', $slow->id, $c3->id));
+        $this->start($c3);
+        $sh = $this->f->newVreg();
+        $this->emit(new LirOp('lsli', $sh, [$i], 3));
+        $p = $this->f->newVreg();
+        $this->emit(new LirOp('add', $p, [$a, $sh]));
+        return $p;
+    }
+
+    /** `get(a, i)` with the packed arm inline. */
+    private function getInt(int $a, int $i): int
+    {
+        $w = $this->f->newVreg();
+        $slow = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $p = $this->packedSlot($a, $i, $slow);
+        $this->emit(new LirOp('ld', $w, [$p], MemoryAbi::ARRAY_HEADER_SIZE));
+        $this->br($join);
+        $this->start($slow);
+        $this->emit(new LirOp('call', $w, [$a, $i], 0, false, ArrayRuntime::GET));
+        $this->start($join);
+        return $w;
+    }
+
+    /** COW only when shared: the call is skipped for NULL and rc ≤ 1 (an rc-1 or arena buffer). */
+    private function cowInline(int $l): void
+    {
+        $chk = $this->f->newBlock();
+        $do = $this->f->newBlock();
+        $skip = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$l], 0, true, '', 'eq', $skip->id, $chk->id));
+        $this->start($chk);
+        $rc = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $rc, [$l], MemoryAbi::ARRAY_RC_OFFSET));
+        $this->emit(new LirOp('cbr', -1, [$rc], 1, true, '', 'le', $skip->id, $do->id));
+        $this->start($do);
+        $this->emit(new LirOp('call', $l, [$l], 0, false, ArrayRuntime::COW));
+        $this->start($skip);
     }
 
     /** isset / array_key_exists of one element: 1 / 0 (typed elements are never null). */
@@ -309,7 +371,7 @@ trait LowerArrays
         return $d;
     }
 
-    /** `$a[$k] ?? $default` over a scalar element: the element when present, else the default. */
+    /** `$a[$k] ?? $default` over a scalar element: one probe, the element when present, else the default. */
     private function coalesce(NullCoalesce_ $n): int
     {
         $l = $n->left;
@@ -321,9 +383,19 @@ trait LowerArrays
         $yes = $this->f->newBlock();
         $no = $this->f->newBlock();
         $join = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$this->arrayHas($l)], 0, true, '', 'ne', $yes->id, $no->id));
+        if (self::freshArr($l->array)) {
+            $this->reject('?? on a fresh array temp', '');
+        }
+        $a = $this->arrBase($l->array);
+        $kk = $this->keyKind($l->index);
+        $key = $this->expr($l->index);
+        $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
+        $this->freshKey($l->index, $kk, $key);
+        $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'ne', $yes->id, $no->id));
         $this->start($yes);
-        $v = $this->arrayGet($l);
+        $w = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $w, [$p], 0));
+        $v = $this->fromWord($l->type, $w);
         $this->emit(new LirOp('mov', $d, [$fk === 'f' && self::kind($l->type) !== 'f' ? $this->toF($v) : $v]));
         $this->br($join);
         $this->start($no);
@@ -350,7 +422,7 @@ trait LowerArrays
     {
         if ($base instanceof LoadLocal) {
             $l = $this->arrBase($base);
-            $this->emit(new LirOp('call', $l, [$l], 0, false, ArrayRuntime::COW));
+            $this->cowInline($l);
             return $l;
         }
         if (!($base instanceof ArrayAccess_) || self::kind($base->type) !== 'a') {
@@ -407,12 +479,32 @@ trait LowerArrays
         $this->coOwn($n->value, $w);
         $drop = !$append && ($slot === 's' || $slot === 'a');
         $old = -1;
-        if ($drop) {
-            $old = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i');
+        if ($append) {
+            $next = $this->appendInline($a, $w);
+        } elseif ($kk === 'i') {
+            $next = $this->f->newVreg();
+            $old = $drop ? $this->f->newVreg() : -1;
+            $slow = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $p = $this->packedSlot($a, $key, $slow);
+            if ($drop) {
+                $this->emit(new LirOp('ld', $old, [$p], MemoryAbi::ARRAY_HEADER_SIZE));
+            }
+            $this->emit(new LirOp('st', -1, [$w, $p], MemoryAbi::ARRAY_HEADER_SIZE));
+            $this->emit(new LirOp('mov', $next, [$a]));
+            $this->br($join);
+            $this->start($slow);
+            if ($drop) {
+                $this->emit(new LirOp('call', $old, [$a, $key], 0, false, ArrayRuntime::GET));
+            }
+            $this->emit(new LirOp('call', $next, [$a, $key, $w], 0, false, ArrayRuntime::SET));
+            $this->start($join);
+        } else {
+            if ($drop) {
+                $old = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i');
+            }
+            $next = $this->call($this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C), [$a, $key, $w], 'i');
         }
-        $next = $append
-            ? $this->call(ArrayRuntime::APPEND, [$a, $w], 'i')
-            : $this->call($this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C), [$a, $key, $w], 'i');
         if ($drop) {
             $this->call($slot === 's' ? Runtime::RELEASE : ArrayRuntime::RELEASE, [$old], '');
         }
@@ -422,6 +514,46 @@ trait LowerArrays
         $this->stamp($next, $this->storeHint($base->type, $n->value->type));
         $this->writeBack($base, $next);
         return self::kind($n->value->type) === 'f' || $slot === 'f' ? $this->fromWord(Type::float_(), $w) : $w;
+    }
+
+    /** `$a[] = w` with the room-left packed arm inline (`set_int` at len without a grow). */
+    private function appendInline(int $a, int $w): int
+    {
+        $next = $this->f->newVreg();
+        $slow = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $c1 = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $slow->id, $c1->id));
+        $this->start($c1);
+        $fl = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $fl, [$a], MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $h = $this->f->newVreg();
+        $this->emit(new LirOp('andi', $h, [$fl], MemoryAbi::ARRAY_FLAG_HASHED));
+        $c2 = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'ne', $slow->id, $c2->id));
+        $this->start($c2);
+        $len = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $len, [$a], MemoryAbi::ARRAY_LENGTH_OFFSET));
+        $cap = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $cap, [$a], MemoryAbi::ARRAY_CAPACITY_OFFSET));
+        $c3 = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$len, $cap], 0, false, '', 'ge', $slow->id, $c3->id));
+        $this->start($c3);
+        $sh = $this->f->newVreg();
+        $this->emit(new LirOp('lsli', $sh, [$len], 3));
+        $p = $this->f->newVreg();
+        $this->emit(new LirOp('add', $p, [$a, $sh]));
+        $this->emit(new LirOp('st', -1, [$w, $p], MemoryAbi::ARRAY_HEADER_SIZE));
+        $nl = $this->f->newVreg();
+        $this->emit(new LirOp('addi', $nl, [$len], 1, true));
+        $this->emit(new LirOp('st', -1, [$nl, $a], MemoryAbi::ARRAY_LENGTH_OFFSET));
+        $this->emit(new LirOp('st', -1, [$nl, $a], MemoryAbi::ARRAY_NEXT_INT_OFFSET));
+        $this->emit(new LirOp('mov', $next, [$a]));
+        $this->br($join);
+        $this->start($slow);
+        $this->emit(new LirOp('call', $next, [$a, $w], 0, false, ArrayRuntime::APPEND));
+        $this->start($join);
+        return $next;
     }
 
     private function unsetStmt(Unset_ $n): void

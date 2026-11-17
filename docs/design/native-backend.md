@@ -11,16 +11,23 @@ the backend refuses the program, naming function, node kind and type. There is
 no fallback to EmitLlvm, ever (see "Runtime: the no-LLVM rule").
 
 - types: `int`, `bool` (X register; bool = 0/1), `float` (d register),
-  `string` (X register: the data pointer of a MemoryAbi-headered string)
+  `string` (X register: the data pointer of a MemoryAbi-headered string),
+  `array` (X register: the header pointer of a MemoryAbi unified array, NULL = empty;
+  vec / assoc / sparse int keys of int, float, bool, string or nested arrays — see
+  "Arrays (phase 5)"), `cell` only as the key var of a foreach over a string-keyed array
 - nodes: `IntConst`, `BoolConst`, `FloatConst`, `StringConst`, `LoadLocal`,
   `StoreLocal`, `Add`, `Sub`, `Mul`, `Div`, `Mod`, `Neg`, `Not_`, `BitOp`,
   `BitNot_`, `Cmp` (int/bool, float, mixed int/float), `Cast` (int ↔ float ↔
   bool, int/float/bool → string), `Concat`, `Ternary` (scalar, float, or a
   string ternary over literals only), `IncDec`, `If_`, `While_`, `DoWhile_`,
   `For_`, `Break_`, `Continue_` (level 1), `Return_`, `Call` (user function in
-  the subset, or a builtin below), `Block`, `Echo_`, `MemoryOp_`
+  the subset, or a builtin below), `Block`, `Echo_`, `MemoryOp_`, `ArrayLit`,
+  `ArrayAccess_`, `StoreElement`, `Foreach_` (by value), `Isset_` / `Unset_`
+  (element targets), `NullCoalesce_` (element `??` scalar)
 - builtins: `strlen`, `strtoupper`, `str_repeat`, `abs`, `sqrt`, `floor`,
-  `ceil`, `memory_get_peak_usage`. No stdlib (`lib/manticore_stdlib.o`)
+  `ceil`, `memory_get_peak_usage`, `count` / `sizeof`, `in_array` (int / bool, or
+  strict string), `array_key_exists`, `implode` (string elements), `array_sum`
+  (int or float elements). No stdlib (`lib/manticore_stdlib.o`)
   function: those arrive when the backend compiles their PHP bodies itself
   (the reachable-function walk would then include them)
 - float semantics: mixed arithmetic converts the int operand (`scvtf`) where
@@ -275,6 +282,112 @@ lever; it is not an optimizer job.
   come when their PHP bodies compile natively.
 - ftoa via snprintf (ponytail); the prelude dtoa is the upgrade.
 - ELF / Linux not started; `peak` reads Darwin's `ru_maxrss` (bytes).
+
+## Arrays (phase 5)
+
+Same layout and refcount contract as the LLVM path, so the helpers can move into PHP (or be
+diffed against `UnifiedArrayRuntime`) unchanged: `MemoryAbi` §4.1 is the single owner of
+every offset, tag, flag and hint used (one addition: `CELL_TAG_INT` / `CELL_TAG_PTR`, the
+nibbles `key_cell_at` writes, previously only spelled as literals in `UnifiedArrayRuntime`).
+MIR's ownership plan decides every retain / release / copy; the backend executes it.
+
+**Representation.** An array is the header pointer (tag word at -8: `ARRAY_TAG_MAGIC` heap,
+`ARRAY_TAG_ARENA` arena), 56-byte header, packed i64 slots or 24-byte hashed entries. An
+element is one word: int / bool raw, float as its bits (`fbits` / `bitsf`, two new LIR ops →
+`fmov`), string / nested array by pointer. The element hint (`ARRAY_ELEM_HINT_*`) is stamped
+on every store from the declared element (else the value), and is what the release / copy
+walks dispatch on. Differences from the LLVM path, all representation-only: an empty `[]` is
+NULL until its first write (every helper accepts NULL; the LLVM path points at an immortal
+singleton), and a constant literal is built at run time (no immortal `.ilit` table: that
+needs a writable data section with relocations — ponytail).
+
+**Runtime** (`Native\ArrayRuntime`, LIR, ~1.4k lines, generated on demand like `Runtime`):
+`alloc` / `alloc_a` (heap / arena), `realloc` (libc realloc; arena: a fresh block, old
+abandoned), `retain` / `release` / `release_buf` (rc ± 1 on a heap buffer; at 0 `dtor` drops
+string keys and — not for `…buf` flavors — the hint-named elements, frees the index and the
+block), `copy` (value copy: fresh rc-1 heap buffer, same entries at the same positions, index
+duplicated, a count taken on every key / rc element — `__mir_array_copy`), `cow` (copy when
+rc > 1, give the source one count back), `get` / `has` / `lookup` / `set` / `append` /
+`unset` by int key, `get_s` / `has_s` / `lookup_s` / `set_s` / `unset_s` by string key (php's
+int-string rule via `canon_int`: `"10"` is key 10, `"007"` stays a string), `*_c` by key cell
+(tag dispatch), `promote` (packed → hashed, arena-ness kept), `hinsert` / `push` (the
+next_int fast append; a full buffer compacts when tombstones ≥ 1/`Debug::$tombRatio` of it,
+else grows ×2), `find_int` / `find_str` (linear below 8 entries, else the index), the v16
+bucket index `ix_build` / `ix_add` (0.7 load factor) / `ix_remove` (backshift) / `ix_drop`,
+`hash_str` (= `MemoryAbi::stringHash`, cached in hash@-32 of a heap string), `compact` /
+`live_len` (tombstones removed in order before a full walk), `count`, `key_cell_at`,
+`cell_str` / `cell_retain` / `cell_drop`, and the builtins `in` / `in_s` / `sum` / `sum_f` /
+`implode`. libc added: memset, memcmp.
+
+**Lowering** (`Native\LowerArrays`, a trait of `Lower`), each rule the LLVM emitter's:
+
+| MIR | native |
+|---|---|
+| `ArrayLit` | alloc (arena when `allocKind` says so) + direct slot stores for a dense list, else append / set / set_s per element; each element co-owned (`rcRetainByType`: a fresh value moves in, a borrow takes +1); hint stamped |
+| `ArrayAccess_` read | int key: packed arm inline (non-NULL, not hashed, `i <u len` → load), else `get`; string / cell key → `get_s` / `get_c`; a missing key reads 0 (as `__mir_array_get_*`) |
+| `StoreElement` | separate the base (local: COW inline, call only when rc > 1; nested: top-down, `emitSeparatedArray`), key, value + co-owner retain, read the displaced element (string / array slots), set (packed overwrite / room-left append inline), drop the displaced one, release a fresh key, stamp, write back up the chain |
+| `StoreLocal` array | `elemReadCoOwn` retain, `VecCopyOnAssign::copies` → `copy`, `InsertMemoryOps::arrayAliasCoOwns` → retain, then `ownOld` / `ownNew`; strings also take `elemReadCoOwn` now |
+| param | `VecCopyOnAssign::paramCopiedOnEntry` → `copy` at entry (flat copy + adopt; the LLVM path deep-copies a nested vec, equivalent under per-level COW) |
+| return | `Ownership::returnRetain` with `erasedArrayReturn` (TYPED / OBJ / ERASED → retain) |
+| call arg / discarded result | a fresh array temp (literal, call) is released after use |
+| `MemoryOp_` | `vec*` / `assoc*` / `erasedarr` flavors → array retain / release (`…buf` → `release_buf`), `cell` → cell drop; `LoadLocal::$ownShare` → retain |
+| `Foreach_` | `live_len` once; a body that writes the subject (`foreachBodyMutatesBase`) walks a `copy`; element `i` at `base + i·stride` (stride 8 / 24 chosen once); value co-owned when `ownCoOwn` (retain, then `ownDropValue`); key = index / entry key, or `key_cell_at` over a string-keyed array; arena reset by `ArenaContext::canResetForeach`; an owned subject is released at exit and on `return` |
+| `Isset_` / `??` / `Unset_` | `has*`; one `lookup*` probe; COW + `unset*` (packed in-range promotes) + write back |
+
+**Tests** (`tests/native/cases/arr_*.php`, expected = `php -d xdebug.mode=off`): `arr_vec`
+(int / float / string / bool lists, COW, params / returns, growth), `arr_foreach` (key / value,
+break / continue, nested, snapshot under writes, unset during and after the loop),
+`arr_assoc` (string / int / numeric-string keys, isset / `??` / unset / reinsertion order,
+cell keys), `arr_hash` (20k keys, half unset, re-add, 4096-stride and negative int keys,
+1e5 set/unset churn), `arr_nested` (grids, nested COW, nested writes into missing levels),
+`arr_builtins` (300k growth, builtins, arena sieve), `arr_leak` (200k iterations of string /
+nested / assoc copies, overwrites, unsets — flat). All 27 cases pass in all three modes, and
+the array cases run clean under Guard Malloc (`libgmalloc`, scribble on).
+
+**Leak check.** `arr_leak` (200k × string lists, copies, COW, element overwrites, assoc with
+string keys + unset, a nested copy written two levels deep, a 20-element builder): max RSS
+2.1 MB, the `memory_get_peak_usage` idiom reports flat.
+
+### Measured: arrays
+
+2026-11-17, Apple M-series, `uptime` load 8–15 (rough). Native = `bin/manticore compile
+--backend=native` self-built from this tree; -O2 = the main checkout's `bin/manticore`.
+Run: best of 3. Compile: best of 3 wall, no cache (fresh `MANTICORE_HOME`+`HOME`,
+`MANTICORE_OBJ_CACHE=0 MANTICORE_BUILD_CACHE=0 MANTICORE_THINLTO_CACHE=0`, `--no-analyze`).
+
+| program | run: native | run: -O2 | compile: native | compile: -O2 | size native / -O2 |
+|---|---|---|---|---|---|
+| sieve(2e6) ×10, `vec<bool>` in the arena | 0.20 s | 0.30 s | 0.27 s | 0.76 s | 35 / 109 KB |
+| word count 3e6, `assoc<string,int>`, key `"w" . int` per iteration | 0.21 s | 0.13 s | 0.28 s | 0.80 s | 36 / 109 KB |
+| same, keys read from a prebuilt `string[]` | 0.08 s | 0.07 s | — | — | 36 / 109 KB |
+| all-pairs over `vec<int>` 20k (4e8 reads) | 0.43 s | 0.36 s | 0.28 s | 0.80 s | 35 / 109 KB |
+
+Reading: the array runtime itself is at parity (sieve ahead — the packed read / overwrite /
+append arms are inline and the arena array never reallocates through libc; the prebuilt-key
+word count within ~15%). The word-count gap is the string side: `"w" . $i` costs an itoa
+allocation, a pairwise concat allocation and two releases per iteration where EmitLlvm fuses
+it into one buffer — the fused N-way concat already listed as the string lever. The all-pairs
+gap is the inline read's three checks per element (NULL, hashed bit, bound) that the optimizer
+cannot hoist (`ld` never moves, no LICM of loads, no bounds-check elimination).
+
+### Ceilings (arrays, `ponytail:` in code where it applies)
+
+- Cells only as foreach keys of a string-keyed array; `vec[cell]` / `assoc[…, cell]` (what
+  the front end infers for `$m = []` filled without a docblock, or `$t[0][] = 1`
+  autovivification) is refused. An int key outside ±2^47 in `key_cell_at` traps (LLVM boxes a
+  BIGINT cell).
+- A local keeps one value class per function: reusing a foreach `$v` for an int and a float
+  array (php allows it) is refused.
+- `unset` does not drop the removed VALUE (LLVM parity: `emitUnsetScan` — an element read is
+  a borrow there); an unset of a string / array element leaks that element.
+- Constant literals are rebuilt per evaluation (no immortal literal tables in a writable
+  data section); `[]` is NULL rather than the immortal singleton.
+- No by-ref foreach, no `&$a[$k]`, no internal pointer (`current` / `next`), no string
+  offsets (`$s[0]`), no object / closure elements, no fresh array temp as an element base
+  (`f()[0]` — MIR spills those anyway), nested writes only with side-effect-free keys.
+- Loose `in_array` over strings and `implode` of non-string elements are not lowered; the
+  rest of the array stdlib comes when the prelude / stdlib PHP bodies compile natively.
+- A missing key reads 0 (`__mir_array_get_*`'s answer); php warns and reads null.
 
 ## Optimizations
 
