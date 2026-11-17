@@ -3,7 +3,7 @@
 Status: **spike** (`spike/native-backend`). Question it answers: how fast is a
 Go-style backend (MIR → machine code → `.o`, no LLVM) at compile time, and how
 far behind LLVM `-O2` is the code it produces.
-Exceptions: steps 1-2 landed (`x28` pending-exception register, `chkexc`/`setexc`/`takeexc`, `EhVerify`); see `exceptions.md`.
+Exceptions: steps 1-7 landed (`x28` pending-exception register, prelude Throwable objects, raise sites with php's messages, pads with the ownership plan's drops, try/catch/finally, nothrow by LIR fixpoint); see `exceptions.md`.
 
 ## Scope (phase 4)
 
@@ -37,9 +37,9 @@ no fallback to EmitLlvm, ever (see "Runtime: the no-LLVM rule").
   `(int)$f` is `fcvtzs` — saturating, which is what EmitLlvm's `fptosi`
   becomes on arm64 (php wraps out-of-range values; neither backend matches
   php there)
-- int semantics kept from phase 1: wrapping arithmetic; `%`/`intdiv` by zero,
-  `PHP_INT_MIN % -1`, `abs(PHP_INT_MIN)`, `str_repeat` with a negative count →
-  `brk` trap (php throws; no exceptions in the subset yet)
+- int semantics kept from phase 1: wrapping arithmetic; `%`/`intdiv`/`/` by zero,
+  `PHP_INT_MIN / -1`, a negative shift, `str_repeat` with a negative count throw php's Error
+  (`exceptions.md`, step 3); `PHP_INT_MIN % -1` is 0; `abs(PHP_INT_MIN)` still traps
 - calls: AAPCS64 for everything — X-class args x0–x7, float args d0–d7, result
   x0 / d0. Native PHP functions only ever call native PHP functions, the
   native runtime and libc, so no i64 float ABI is needed
@@ -346,7 +346,7 @@ Binary size unchanged (~34 KB). Leak check: `concat_leak` (200k iterations of fu
   hybrid mode (arena included) rather than forcing RC. Front-end ownership bug,
   not filed yet: it does not reproduce under the default mode the xfail
   harness compiles with.
-- No exceptions: every php `throw` site in the subset traps (`brk`).
+- Exceptions: see `exceptions.md` (no generators, fibers, destructors that throw, `set_exception_handler`).
 - No stdlib: `lib/manticore_stdlib.o` may never be linked; stdlib functions
   come when their PHP bodies compile natively.
 - ftoa slow path (x < 1e-5, x >= 2^63, subnormals): 40-limb bignums, ~tens of µs per call; a Ryu-printf style 128-bit table is the upgrade if a workload prints such floats in a hot loop. NaN formatting is not covered by a php-diffed test (php 8.5 warns on coercing NAN to string; the native binary, by project rule, does not).

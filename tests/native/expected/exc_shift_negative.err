@@ -1,0 +1,1 @@
+PHP Fatal error:  Uncaught ArithmeticError: Bit shift by negative number

@@ -174,7 +174,7 @@ final class Lower
                 }
                 /** @var string[] $extra */
                 $extra = self::objCallees($n, $ct);
-                foreach (self::raiseClasses($n) as $rc) {
+                foreach (self::raiseClasses($n, $ct) as $rc) {
                     if ($ct->has($rc)) {
                         $extra[] = $rc . '____mc_defaults';
                         $extra[] = $ct->methodFn($rc, '__construct');
@@ -1182,8 +1182,11 @@ final class Lower
                 $b = $this->expr($n->right);
                 $r = $n->right;
                 $safe = $r instanceof IntConst && $r->value >= 0 && $r->value <= 63;
+                if (!$safe && (!($r instanceof IntConst) || $r->value < 0)) {
+                    $this->raiseIf('lt', $b, 0, true, 'ArithmeticError', 'Bit shift by negative number');
+                }
                 $d = $this->f->newVreg();
-                $this->emit(new LirOp($n->op === 'shl' ? 'shl' : 'sar', $d, [$a, $b], $safe ? 1 : 0));
+                $this->emit(new LirOp($n->op === 'shl' ? 'shl' : 'sar', $d, [$a, $b], $safe ? 1 : 2));
                 return $d;
             }
             $ops = ['and' => 'and', 'or' => 'orr', 'xor' => 'eor'];

@@ -369,7 +369,7 @@ trait LowerExceptions
      * defaults must be compiled.
      * @return string[]
      */
-    private static function raiseClasses(Node $n): array
+    private static function raiseClasses(Node $n, ClassTable $ct): array
     {
         if ($n instanceof Mod && !self::safeDivisor($n->right)) {
             return ['DivisionByZeroError'];
@@ -380,6 +380,10 @@ trait LowerExceptions
         if ($n instanceof Call && $n->function === 'intdiv') {
             return ['DivisionByZeroError', 'ArithmeticError'];
         }
+        if ($n instanceof \Compile\Mir\BitOp && ($n->op === 'shl' || $n->op === 'shr')
+            && !($n->right instanceof IntConst && $n->right->value >= 0)) {
+            return ['ArithmeticError'];
+        }
         if ($n instanceof Call && $n->function === 'str_repeat') {
             return ['ValueError'];
         }
@@ -387,7 +391,8 @@ trait LowerExceptions
             return ['OutOfBoundsException'];
         }
         if ($n instanceof PropertyAccess_) {
-            return ['Error'];
+            $c = $n->object->type->class ?? '';
+            return $ct->has($c) && $ct->classes[$c]->initChecked($n->property) ? ['Error'] : [];
         }
         return [];
     }

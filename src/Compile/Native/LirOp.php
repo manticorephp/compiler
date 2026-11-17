@@ -8,7 +8,7 @@ namespace Compile\Native;
  * ops: param(imm = index within its class) const(imm) mov add sub mul and orr eor addi subi
  *      lsli lsri asri andi orri eori (imm: shift amount / logical immediate) smulh msub(srcs [n, m, a]: a - n*m)
  *      smod2(imm = k: signed x mod 2^k)
- *      shl sar (imm=1: amount proven 0..63) div mod (imm=1: divisor proven ≠ 0, and for div ≠ -1 or the dividend ≠ PHP_INT_MIN) neg not bnot cset(cond)
+ *      shl sar (imm=1: amount proven 0..63, imm=2: proven ≥ 0) div mod (imm=1: divisor proven ≠ 0, and for div ≠ -1 or the dividend ≠ PHP_INT_MIN) neg not bnot cset(cond)
  *      fconst(imm = IEEE bits) fadd fsub fmul fdiv (imm=1: divisor proven ≠ 0) fneg fabs fsqrt frintm frintp
  *      i2f f2i (scvtf / fcvtzs) bitsf fbits (raw bits X → d / d → X: an array element word)
  *      ld st (srcs [value, base]) at [base + imm]; ldb stb: one byte at [base]
