@@ -28,12 +28,34 @@ final class Inline
     private int $counter = 0;
     private int $sccCount = 0;
 
-    /** @param LirFunc[] $fns */
-    public function __construct(array $fns)
+    /**
+     * @param LirFunc[] $fns
+     * @param array<string, bool> $leaves EhVerify::leaves over the whole program
+     * @param array<string, array<int, string>> $relocs data symbol → offset → symbol stored there
+     */
+    public function __construct(array $fns, array $leaves = [], array $relocs = [])
     {
+        $this->leaves = $leaves;
+        $total = 0;
         foreach ($fns as $f) {
             $this->bySym[$f->symbol] = $f;
+            $total += self::size($f);
+            foreach ($f->blocks as $b) {
+                foreach ($b->ops as $op) {
+                    if ($op->isCall() || $op->op === 'adr') {
+                        foreach ($op->op === 'calli' ? self::callees($op) : [$op->sym] as $s) {
+                            $this->refs[$s] = ($this->refs[$s] ?? 0) + 1;
+                        }
+                    }
+                }
+            }
         }
+        foreach ($relocs as $at) {
+            foreach ($at as $s) {
+                $this->refs[$s] = ($this->refs[$s] ?? 0) + 1;
+            }
+        }
+        $this->budget = \intdiv(4 * $total, 10) + 500;
         foreach ($fns as $f) {
             if (!isset($this->index[$f->symbol])) {
                 $this->strong($f->symbol);
@@ -106,6 +128,321 @@ final class Inline
                 $this->recursive[$m] = true;
             }
             $this->order[] = $this->bySym[$m];
+        }
+    }
+
+    /** Never inlined: the entry and the uncaught handler run once, from `main`. */
+    private const NEVER = ['php___main' => true, Runtime::UNCAUGHT => true];
+    /** ponytail: fixed thresholds (inliner.md §4), tuned once; NBE_INLINE overrides for measurement only */
+    public static int $always = 8;
+    public static int $loopPer = 24;
+    public static int $loopMax = 64;
+    public static int $single = 120;
+    public static int $callerMax = 3000;
+    public static int $maxFrameSlots = 128;
+    /** NBE_INLINE_TRACE=1: one stderr line per considered site */
+    public static bool $trace = false;
+
+    /** @var array<string, bool> symbol → final (optimized), may be copied */
+    private array $final = [];
+    /** @var array<string, int> symbol → size of the final body */
+    private array $size = [];
+    /** @var array<string, array<int, int>> symbol → ret block id → EhVerify state */
+    private array $rets = [];
+    /** @var array<string, array<int, bool>> symbol → hot block ids */
+    private array $hot = [];
+    /** @var array<string, int> symbol → references (call sites, calli lists, adr, data relocations) */
+    private array $refs = [];
+    /** @var array<string, bool> */
+    private array $leaves;
+    private int $budget = 0;
+
+    /** Ops that count toward a body's size: everything but `param` and terminators. */
+    public static function size(LirFunc $f): int
+    {
+        $n = 0;
+        foreach ($f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                if ($op->op !== 'param' && !$op->isTerminator()) {
+                    $n++;
+                }
+            }
+        }
+        return $n;
+    }
+
+    /**
+     * Blocks reachable from the entry without a `chkexc` landing edge and without passing a block that
+     * holds `setexc` / `takeexc` (raise sites, pads): the rest is cold.
+     * @return array<int, bool> block id → hot
+     */
+    public static function hotBlocks(LirFunc $f): array
+    {
+        /** @var array<int, LirBlock> $byId */
+        $byId = [];
+        foreach ($f->blocks as $b) {
+            $byId[$b->id] = $b;
+        }
+        /** @var array<int, bool> $hot */
+        $hot = [];
+        /** @var int[] $work */
+        $work = [$f->blocks[0]->id];
+        while (\count($work) > 0) {
+            $id = \array_pop($work);
+            if (isset($hot[$id])) {
+                continue;
+            }
+            $b = $byId[$id];
+            foreach ($b->ops as $op) {
+                if ($op->op === 'setexc' || $op->op === 'takeexc') {
+                    continue 2;
+                }
+            }
+            $hot[$id] = true;
+            $n = \count($b->ops);
+            $t = $n > 0 ? $b->ops[$n - 1] : null;
+            if ($t !== null && $t->op === 'chkexc') {
+                $work[] = $t->t2;
+                continue;
+            }
+            foreach ($b->successors() as $s) {
+                $work[] = $s;
+            }
+        }
+        return $hot;
+    }
+
+    /**
+     * Loop depth per block: the layout loops (back edges from hot blocks, as Licm finds them) around it.
+     * @param array<int, bool> $hot
+     * @return array<int, int> block id → depth
+     */
+    public static function depths(LirFunc $f, array $hot): array
+    {
+        /** @var array<int, int> $index */
+        $index = [];
+        foreach ($f->blocks as $i => $b) {
+            $index[$b->id] = $i;
+        }
+        /** @var array<int, int> $delta position → +1 at a loop's head, -1 after its tail */
+        $delta = [];
+        foreach ($f->blocks as $j => $b) {
+            if (!isset($hot[$b->id])) {
+                continue;
+            }
+            foreach ($b->successors() as $s) {
+                if ($index[$s] <= $j) {
+                    $delta[$index[$s]] = ($delta[$index[$s]] ?? 0) + 1;
+                    $delta[$j + 1] = ($delta[$j + 1] ?? 0) - 1;
+                }
+            }
+        }
+        /** @var array<int, int> $out */
+        $out = [];
+        $d = 0;
+        foreach ($f->blocks as $i => $b) {
+            $d += $delta[$i] ?? 0;
+            $out[$b->id] = $d;
+        }
+        return $out;
+    }
+
+    /**
+     * Mark `$f` final once optimized: its size, ret states and hot blocks are what a copy will carry.
+     */
+    public function done(LirFunc $f): void
+    {
+        $this->final[$f->symbol] = true;
+        $this->size[$f->symbol] = self::size($f);
+        $this->rets[$f->symbol] = EhVerify::retStates($f, $this->leaves);
+        $this->hot[$f->symbol] = self::hotBlocks($f);
+    }
+
+    /**
+     * Inline into `$f` the calls the heuristics pick (inliner.md §4). Callees are final; a copied body's
+     * own calls are not reconsidered. Returns whether anything changed.
+     */
+    public function into(LirFunc $f): bool
+    {
+        $orig = self::size($f);
+        $cap = \min(self::$callerMax, \max(2 * $orig, $orig + 300));
+        $cur = $orig;
+        $hot = self::hotBlocks($f);
+        $depth = self::depths($f, $hot);
+        /** @var array<int, array{int, int, int, int}> $sites depth, size, block position, op index */
+        $sites = [];
+        foreach ($f->blocks as $bi => $b) {
+            if (!isset($hot[$b->id])) {
+                continue;
+            }
+            foreach ($b->ops as $k => $op) {
+                if ($op->op !== 'call' || $op->hasImm || !isset($this->final[$op->sym]) || isset(self::NEVER[$op->sym])
+                        || $op->sym === $f->symbol || $this->isRecursive($op->sym)) {
+                    continue;
+                }
+                $sz = $this->size[$op->sym];
+                $dp = $depth[$b->id];
+                $ok = $sz - (2 + \count($op->srcs)) <= self::$always
+                    || ($dp >= 1 && $sz <= \min(self::$loopPer * $dp, self::$loopMax))
+                    || (($this->refs[$op->sym] ?? 0) === 1 && $sz <= self::$single);
+                if (self::$trace) {
+                    \fwrite(\STDERR, 'inline: ' . $f->symbol . ' <- ' . $op->sym . ' depth ' . (string)$dp . ' size ' . (string)$sz
+                        . ' refs ' . (string)($this->refs[$op->sym] ?? 0) . ($ok ? ' candidate' : ' no') . "\n");
+                }
+                if ($ok) {
+                    $sites[] = [$dp, $sz, $bi, $k];
+                }
+            }
+        }
+        \usort($sites, static fn(array $a, array $b): int => $a[0] !== $b[0] ? $b[0] <=> $a[0] : $a[1] <=> $b[1]);
+        /** @var array<int, int[]> $chosen block position → op indexes */
+        $chosen = [];
+        $slots = $f->frameSlots;
+        foreach ($sites as [$dp, $sz, $bi, $k]) {
+            $sym = $f->blocks[$bi]->ops[$k]->sym;
+            $grow = $sz - 1;
+            $fs = $this->bySym[$sym]->frameSlots;
+            if ($cur + $grow > $cap || $grow > $this->budget || $slots + $fs > self::$maxFrameSlots) {
+                continue;
+            }
+            $cur += $grow;
+            $this->budget -= \max(0, $grow);
+            $slots += $fs;
+            $chosen[$bi][] = $k;
+        }
+        if ($chosen === []) {
+            return false;
+        }
+        /** @var array<int, LirBlock> $at */
+        $at = [];
+        foreach ($chosen as $bi => $_) {
+            $at[$bi] = $f->blocks[$bi];
+        }
+        foreach ($chosen as $bi => $ks) {
+            \rsort($ks);
+            foreach ($ks as $k) {
+                $this->inlineAt($f, $at[$bi], $k);
+            }
+        }
+        return true;
+    }
+
+    /** Replace the call at `$b->ops[$k]` by a copy of its callee's body (inliner.md §2.2). */
+    private function inlineAt(LirFunc $f, LirBlock $b, int $k): void
+    {
+        $call = $b->ops[$k];
+        $g = $this->bySym[$call->sym];
+        $ov = $f->nextVreg;
+        $f->nextVreg += $g->nextVreg;
+        $ob = $f->nextBlock;
+        $f->nextBlock += $g->nextBlock;
+        $os = $f->frameSlots;
+        $f->frameSlots += $g->frameSlots;
+        foreach ($g->fpr as $v => $_) {
+            $f->fpr[$v + $ov] = true;
+        }
+        foreach ($g->cellVregs as $v => $_) {
+            $f->cellVregs[$v + $ov] = true;
+        }
+        foreach ($g->inlined as $id => $s) {
+            $f->inlined[$id + $ob] = $s;
+        }
+        $j = $f->newBlock();
+        $j->ops = \array_slice($b->ops, $k + 1);
+        $pre = \array_slice($b->ops, 0, $k);
+        /** @var int[] $xa */
+        $xa = [];
+        /** @var int[] $fa */
+        $fa = [];
+        foreach ($call->srcs as $s) {
+            if (isset($f->fpr[$s])) {
+                $fa[] = $s;
+            } else {
+                $xa[] = $s;
+            }
+        }
+        /** @var array<int, int> $defs */
+        $defs = [];
+        foreach ($g->blocks as $gb) {
+            foreach ($gb->ops as $op) {
+                if ($op->dst >= 0) {
+                    $defs[$op->dst] = ($defs[$op->dst] ?? 0) + 1;
+                }
+            }
+        }
+        /** @var array<int, int> $map callee param vreg → the caller's arg vreg (renamed, no copy) */
+        $map = [];
+        foreach ($g->blocks as $gb) {
+            foreach ($gb->ops as $op) {
+                if ($op->op !== 'param') {
+                    continue;
+                }
+                $a = isset($g->fpr[$op->dst]) ? $fa[$op->imm] : $xa[$op->imm];
+                if ($defs[$op->dst] === 1) {
+                    $map[$op->dst] = $a;
+                } else {
+                    $pre[] = new LirOp('mov', $op->dst + $ov, [$a]);
+                }
+            }
+        }
+        $land = -1;
+        $cont = -1;
+        if (($j->ops[0] ?? null) !== null && $j->ops[0]->op === 'chkexc') {
+            $land = $j->ops[0]->t1;
+            $cont = $j->ops[0]->t2;
+        }
+        $entry = $g->blocks[0]->id + $ob;
+        $pre[] = new LirOp('br', -1, [], 0, false, '', '', $entry);
+        $b->ops = $pre;
+        $f->inlined[$entry] = $g->symbol;
+        $rets = $this->rets[$g->symbol];
+        $ghot = $this->hot[$g->symbol];
+        $d = $call->dst;
+        /** @var LirBlock[] $hotBlocks */
+        $hotBlocks = [];
+        /** @var LirBlock[] $coldBlocks */
+        $coldBlocks = [];
+        foreach ($g->blocks as $gb) {
+            $nb = new LirBlock($gb->id + $ob);
+            foreach ($gb->ops as $op) {
+                if ($op->op === 'param') {
+                    continue;
+                }
+                if ($op->op === 'ret') {
+                    if ($d >= 0 && \count($op->srcs) > 0) {
+                        $nb->ops[] = new LirOp('mov', $d, [$map[$op->srcs[0]] ?? $op->srcs[0] + $ov]);
+                    }
+                    $st = $rets[$gb->id] ?? EhVerify::MAYBE;
+                    $to = $land < 0 || $st === EhVerify::MAYBE ? $j->id : ($st === EhVerify::CLEAR ? $cont : $land);
+                    $nb->ops[] = new LirOp('br', -1, [], 0, false, '', '', $to);
+                    continue;
+                }
+                /** @var int[] $srcs */
+                $srcs = [];
+                foreach ($op->srcs as $s) {
+                    $srcs[] = $map[$s] ?? $s + $ov;
+                }
+                $nb->ops[] = new LirOp($op->op, $op->dst >= 0 ? ($map[$op->dst] ?? $op->dst + $ov) : -1, $srcs,
+                    $op->op === 'fslot' ? $op->imm + $os : $op->imm, $op->hasImm, $op->sym, $op->cond,
+                    $op->t1 >= 0 ? $op->t1 + $ob : -1, $op->t2 >= 0 ? $op->t2 + $ob : -1);
+            }
+            if (isset($ghot[$gb->id])) {
+                $hotBlocks[] = $nb;
+            } else {
+                $coldBlocks[] = $nb;
+            }
+        }
+        $hotBlocks[] = $j;
+        $pos = 0;
+        foreach ($f->blocks as $i => $fb) {
+            if ($fb === $b) {
+                $pos = $i;
+                break;
+            }
+        }
+        \array_splice($f->blocks, $pos + 1, 0, $hotBlocks);
+        foreach ($coldBlocks as $cb) {
+            $f->blocks[] = $cb;
         }
     }
 }

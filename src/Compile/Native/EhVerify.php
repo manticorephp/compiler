@@ -37,12 +37,14 @@ final class EhVerify
     }
 
     /**
+     * `$leaves`: the whole program's answer when `$fns` is a part of it (the inliner re-checks one function).
      * @param LirFunc[] $fns
+     * @param ?array<string, bool> $leaves
      * @throws \RuntimeException naming caller, callee and the reason
      */
-    public static function check(array $fns): void
+    public static function check(array $fns, ?array $leaves = null): void
     {
-        $leaves = self::leaves($fns);
+        $leaves ??= self::leaves($fns);
         foreach ($fns as $f) {
             foreach ($f->blocks as $b) {
                 foreach ($b->ops as $i => $op) {
@@ -162,6 +164,73 @@ final class EhVerify
             $any = $any || $leaves[$s];
         }
         return $any;
+    }
+
+    public const CLEAR = 0;
+    public const PENDING = 1;
+    public const MAYBE = 2;
+
+    /**
+     * The pending-exception state at each `ret` of `$f`, entered with x28 clear (code runs only while it
+     * is): {@see CLEAR} on every path, {@see PENDING} on every path, else {@see MAYBE}. Forward must-analysis:
+     * `setexc` → pending, `takeexc` → clear, a call that may leave → maybe; a `chkexc` sends pending down
+     * its landing edge and clear down its continue edge. The inliner sends each ret straight to the call
+     * site's continuation, its landing, or its kept check.
+     * @param array<string, bool> $leaves
+     * @return array<int, int> ret block id → state
+     */
+    public static function retStates(LirFunc $f, array $leaves): array
+    {
+        /** @var array<int, int> $index */
+        $index = [];
+        foreach ($f->blocks as $i => $b) {
+            $index[$b->id] = $i;
+        }
+        /** @var array<int, int> $in block position → state on entry */
+        $in = [0 => self::CLEAR];
+        /** @var int[] $work */
+        $work = [0];
+        /** @var array<int, int> $out */
+        $out = [];
+        while (\count($work) > 0) {
+            $bi = \array_pop($work);
+            $s = $in[$bi];
+            $b = $f->blocks[$bi];
+            foreach ($b->ops as $op) {
+                if ($op->op === 'setexc') {
+                    $s = self::PENDING;
+                } elseif ($op->op === 'takeexc') {
+                    $s = self::CLEAR;
+                } elseif ($op->isCall() && self::callLeaves($op, $leaves) === true) {
+                    $s = self::MAYBE;
+                } elseif ($op->op === 'ret') {
+                    $out[$b->id] = $s;
+                } elseif ($op->op === 'chkexc') {
+                    self::meet($in, $work, $index[$op->t1], self::PENDING);
+                    self::meet($in, $work, $index[$op->t2], self::CLEAR);
+                    continue 2;
+                }
+            }
+            foreach ($b->successors() as $t) {
+                self::meet($in, $work, $index[$t], $s);
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * @param array<int, int> $in
+     * @param int[] $work
+     */
+    private static function meet(array &$in, array &$work, int $to, int $s): void
+    {
+        if (!isset($in[$to])) {
+            $in[$to] = $s;
+            $work[] = $to;
+        } elseif ($in[$to] !== $s && $in[$to] !== self::MAYBE) {
+            $in[$to] = self::MAYBE;
+            $work[] = $to;
+        }
     }
 
     /** @param array<string, bool> $leaves */

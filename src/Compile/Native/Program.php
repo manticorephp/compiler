@@ -45,6 +45,14 @@ final class Program
         if ($rt->needsCname) {
             $lirs[] = $lower->cnameFunction();
         }
+        Inline::$trace = \getenv('NBE_INLINE_TRACE') === '1';
+        $knobs = \getenv('NBE_INLINE');
+        if (\is_string($knobs) && $knobs !== '') {
+            $k = \explode(',', $knobs);
+            Inline::$always = (int)$k[0];
+            Inline::$loopMax = (int)($k[1] ?? Inline::$loopMax);
+            Inline::$single = (int)($k[2] ?? Inline::$single);
+        }
         $rt->throwables = $lower->throwableNames();
         $rt->messageOffset = $lower->messageOffset();
         return self::link($lirs, $rt, $lower->data, \getenv('NBE_EH_ASSERT') === '1', $lower->ptrData, $lower->relocs, $lower->rwData);
@@ -87,9 +95,14 @@ final class Program
                 EhVerify::assertNothrow($lf, $leaves);
             }
         }
-        $inl = new Inline($lirs);
+        $inl = new Inline($lirs, $leaves, $relocs);
+        $inline = !isset(Optimize::$off['inline']);
         foreach ($inl->order() as $lf) {
+            if ($inline && $inl->into($lf)) {
+                EhVerify::check([$lf], $leaves);
+            }
             Optimize::run($lf);
+            $inl->done($lf);
         }
         $isel = new Arm64\Isel();
         foreach ($lirs as $lf) {
