@@ -1,0 +1,6 @@
+Unsupported operand types: string / int
+Unsupported operand types: string % int
+Unsupported operand types: array / int
+Unsupported operand types: array % int
+Unsupported operand types: stdClass / int
+Unsupported operand types: stdClass % int
