@@ -313,6 +313,23 @@ final class MemoryAbi
      *  `mixed` slot holds when it holds an array. Same formula as the REF one. */
     public const CELL_ARRAY_TAG_BITS = -2533274790395904;
 
+    /** Cell tag nibbles beside INT / PTR / BIGINT / OBJ / REF: BOOL payload 0/1,
+     *  NULL the one word {@see CELL_NULL}, ARRAY an array header pointer. FLOAT
+     *  is synthetic: a tag query answers it for any word at or below
+     *  {@see CELL_TAGGED_MIN}; it is never stored. */
+    public const CELL_TAG_BOOL = 2;
+    public const CELL_TAG_NULL = 3;
+    public const CELL_TAG_FLOAT = 6;
+    public const CELL_TAG_ARRAY = 7;
+
+    /** The header word of a cell tagged `$tag`: `CELL_TAGGED_MIN | ($tag << CELL_TAG_SHIFT)`.
+     *  `cellHeader(CELL_TAG_NULL) === CELL_NULL`, `cellHeader(CELL_TAG_ARRAY) ===
+     *  CELL_ARRAY_TAG_BITS`, `cellHeader(CELL_TAG_REF) === CELL_REF_TAG_BITS`. */
+    public static function cellHeader(int $tag): int
+    {
+        return self::CELL_TAGGED_MIN | ($tag << self::CELL_TAG_SHIFT);
+    }
+
     /** Per-closure retain fn, at `env - 24` (the string's unused `cap`). */
     public const CLOSURE_RETAIN_OFFSET = -24;
 
