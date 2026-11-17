@@ -72,6 +72,12 @@ final class Runtime
     public array $throwables = [];
     /** Byte offset of `message` in the prelude Throwable layout; -1 = no exception objects (a bare value in x28). */
     public int $messageOffset = -1;
+    /** @var array<string, string> Throwable class → its `nrt_new_<id>` constructor helper, for raises inside helpers */
+    public array $raiseSyms = [];
+    /** @var array<string, bool> classes a generated helper raises (their `nrt_new_*` must be emitted) */
+    public array $raisedClasses = [];
+    /** A generated helper names an object's class ({@see CellRuntime::CNAME}). */
+    public bool $needsCname = false;
 
     /**
      * The helpers `$roots` name plus every helper they call, in a stable order.
@@ -257,6 +263,8 @@ final class Runtime
             $this->uncaught($b);
         } elseif (FloatRuntime::owns($name)) {
             (new FloatRuntime($this))->gen($b, $name);
+        } elseif (CellRuntime::owns($name)) {
+            (new CellRuntime($this))->gen($b, $name);
         } elseif (ObjectRuntime::owns($name)) {
             (new ObjectRuntime($this))->gen($b, $name);
         } else {

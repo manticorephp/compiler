@@ -76,6 +76,11 @@ trait LowerExceptions
     public function useExceptions(Runtime $rt): void
     {
         $this->rt = $rt;
+        foreach (['TypeError', 'DivisionByZeroError'] as $c) {
+            if ($this->ct->has($c)) {
+                $rt->raiseSyms[$c] = $this->raiseSym($c);
+            }
+        }
     }
 
     private function resetExceptions(): void
@@ -290,6 +295,8 @@ trait LowerExceptions
             $this->release($v);
         } elseif ($k === 'a') {
             $this->arrRelease($v);
+        } elseif ($k === 'c') {
+            $this->cellDrop($v);
         } elseif ($k === 'n') {
             // An object whose constructor threw: php never runs its destructor.
             $this->call(ObjectRuntime::DTOR_UNREG, [$v], '');
@@ -411,6 +418,10 @@ trait LowerExceptions
     {
         /** @var LirFunc[] $out */
         $out = [];
+        foreach ($this->rt === null ? [] : $this->rt->raisedClasses as $c => $_) {
+            $this->raiseUsed[$c] = true;
+            $this->usedClasses[$c] = true;
+        }
         foreach ($this->raiseUsed as $c => $_) {
             $cd = $this->ct->classes[$c];
             $b = new LirBuilder($this->raiseSym($c));

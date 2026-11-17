@@ -676,23 +676,6 @@ trait LowerArrays
         }
     }
 
-    private function storeCell(StoreLocal $n): int
-    {
-        $v = $n->value;
-        if ($v instanceof LoadLocal && $v->name === $n->name) {
-            return $this->local($n->name);
-        }
-        if (self::kind($v->type) !== 'c' || !($v instanceof LoadLocal)) {
-            $this->rejectNode($n);
-        }
-        $r = $this->expr($v);
-        $this->ownOp($n->ownOld);
-        $l = $this->local($n->name);
-        $this->emit(new LirOp('mov', $l, [$r]));
-        $this->ownOp($n->ownNew);
-        return $l;
-    }
-
     // ── foreach ───────────────────────────────────────────────────────
 
     /**

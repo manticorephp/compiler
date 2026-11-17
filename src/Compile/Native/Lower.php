@@ -75,12 +75,14 @@ use Compile\Mir\While_;
 final class Lower
 {
     use LowerArrays;
+    use LowerCells;
     use LowerExceptions;
     use LowerObjects;
 
     /** @var string[] codegen builtins the native backend lowers itself */
     public const BUILTINS = ['strlen', 'strtoupper', 'str_repeat', 'abs', 'sqrt', 'floor', 'ceil', 'memory_get_peak_usage',
-        'count', 'sizeof', 'in_array', 'array_key_exists', 'implode', 'array_sum', 'intdiv'];
+        'count', 'sizeof', 'in_array', 'array_key_exists', 'implode', 'array_sum', 'intdiv',
+        'is_int', 'is_float', 'is_string', 'is_bool', 'is_null', 'is_array'];
 
     /** @var array<string, string> data symbol → bytes, shared by every function */
     public array $data = [];
@@ -174,7 +176,7 @@ final class Lower
                 }
                 /** @var string[] $extra */
                 $extra = self::objCallees($n, $ct);
-                foreach (self::raiseClasses($n, $ct) as $rc) {
+                foreach (\array_merge(self::raiseClasses($n, $ct), self::cellRaiseClasses($n)) as $rc) {
                     if ($ct->has($rc)) {
                         $extra[] = $rc . '____mc_defaults';
                         $extra[] = $ct->methodFn($rc, '__construct');
@@ -250,12 +252,14 @@ final class Lower
         $this->continueTo = [];
         $this->resetExceptions();
         $this->iterOwned = [];
+        $this->cellArgRel = [];
+        $this->cellArgRaw = [];
         $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
         $rk = self::kind($fd->returnType);
         $ctor = (\str_ends_with($fd->name, '____construct') || \str_contains($fd->name, '____construct__lsb')
                 || \str_ends_with($fd->name, '____destruct'))
             && $fd->returnType->kind === Type::KIND_UNKNOWN;
-        if (($rk === '' && $fd->returnType->kind !== Type::KIND_VOID && !$ctor) || $rk === 'c') {
+        if ($rk === '' && $fd->returnType->kind !== Type::KIND_VOID && !$ctor) {
             $this->reject('return type', $fd->returnType->toString());
         }
         $this->cur = $this->f->newBlock();
@@ -264,7 +268,7 @@ final class Lower
         $nf = 0;
         foreach ($fd->params as $p) {
             $k = self::kind($p->type);
-            if ($p->byRef || $p->variadic || $k === '' || $k === 'c') {
+            if ($p->byRef || $p->variadic || $k === '') {
                 $this->reject('param $' . $p->name, $p->type->toString());
             }
             $this->localKind[$p->name] = $k;
@@ -277,7 +281,7 @@ final class Lower
         $this->scan($fd->body);
         foreach ($this->localKind as $name => $k) {
             if (($k === 's' || $k === 'a' || $k === 'c' || $k === 'o') && !isset($this->locals[$name])) {
-                $this->emit(new LirOp('const', $this->local($name), [], 0));
+                $this->emit(new LirOp('const', $this->local($name), [], $k === 'c' ? MemoryAbi::CELL_NULL : 0));
             }
         }
         foreach ($fd->params as $p) {
@@ -413,6 +417,9 @@ final class Lower
             $v = ($this->localKind[$name] ?? 'i') === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
             $this->locals[$name] = $v;
             $this->isLocal[$v] = true;
+            if (($this->localKind[$name] ?? '') === 'c') {
+                $this->f->cellVregs[$v] = true;
+            }
         }
         return $this->locals[$name];
     }
@@ -441,6 +448,9 @@ final class Lower
     {
         $d = $result === 'f' ? $this->f->newFvreg() : ($result === '' ? -1 : $this->f->newVreg());
         $this->emit(new LirOp('call', $d, $args, 0, false, $sym));
+        if ($result === 'c') {
+            $this->f->cellVregs[$d] = true;
+        }
         if ($this->helperMayThrow($sym)) {
             $this->checkExc($this->stmtLive);
         }
@@ -596,6 +606,8 @@ final class Lower
         } elseif (!($n instanceof StoreLocal) && !($n instanceof StoreProperty) && !($n instanceof \Compile\Mir\StoreStaticProp_)
             && $this->freshObj($n)) {
             $this->objRelease($v);
+        } elseif (!($n instanceof StoreLocal) && $n->type->kind === Type::KIND_CELL && $this->own->tempCellOwned($n, false)) {
+            $this->cellDrop($v);
         }
     }
 
@@ -709,7 +721,14 @@ final class Lower
         if ($n->ownArms !== []) {
             $this->reject('conditional return arms', '');
         }
-        if ($k === 'f') {
+        $dropped = false;
+        if ($k === 'c') {
+            $r = $this->cellReturn($n, $v);
+            $dropped = true;
+        } elseif (self::kind($v->type) === 'c') {
+            $r = $this->cellReturnTyped($n, $v, $this->fd->returnType);
+            $dropped = true;
+        } elseif ($k === 'f') {
             $r = $this->asF($v);
         } elseif ($k === 'a') {
             if (self::kind($v->type) !== 'a') {
@@ -751,7 +770,7 @@ final class Lower
             $this->scalar($v);
             $r = $this->expr($v);
         }
-        if ($k !== 's' && $k !== 'a' && $k !== 'o') {
+        if ($k !== 's' && $k !== 'a' && $k !== 'o' && !$dropped) {
             $this->ownDrops($n, '');
         }
         $this->releaseIterOwned();
@@ -861,9 +880,7 @@ final class Lower
             return;
         }
         if ($k === 'c') {
-            $s = $this->call(ArrayRuntime::CELL_STR, [$this->expr($e)], 's');
-            $this->call(Runtime::OUT_STR, [$s], '');
-            $this->release($s);
+            $this->cellEcho($e);
             return;
         }
         $this->scalar($e);
@@ -920,6 +937,10 @@ final class Lower
             return;
         }
         $k = self::kind($n->type);
+        if ($k === 'c') {
+            $this->cellCond($n, $t, $f);
+            return;
+        }
         if ($k === 's' || $k === '') {
             $this->rejectNode($n);
         }
@@ -937,6 +958,9 @@ final class Lower
     {
         $lk = self::kind($n->left->type);
         $rk = self::kind($n->right->type);
+        if ($lk === 'c' || $rk === 'c') {
+            return $this->cellCmp($n, $dst, $t1, $t2);
+        }
         if ($lk === 'o' || $rk === 'o') {
             return $this->objCmp($n, $dst, $t1, $t2);
         }
@@ -1113,6 +1137,10 @@ final class Lower
         }
         if ($n instanceof \Compile\Mir\StoreStaticProp_) {
             return $this->storeStaticProp($n);
+        }
+        $cr = $this->cellExpr($n);
+        if ($cr >= 0) {
+            return $cr;
         }
         $fk = self::kind($n->type);
         if (($n instanceof Add || $n instanceof Sub || $n instanceof Mul || $n instanceof Div) && $fk === 'f') {
@@ -1660,7 +1688,7 @@ final class Lower
             return $this->call($arena ? Runtime::FTOA_A : Runtime::FTOA, [$this->expr($n)], 's');
         }
         if ($k === 'c') {
-            return $this->call(ArrayRuntime::CELL_STR, [$this->expr($n)], 's');
+            return $this->cellStrOf($n);
         }
         if ($k !== 'i') {
             $this->rejectNode($n);
@@ -1687,7 +1715,7 @@ final class Lower
             $this->reject('call ' . $n->function, $n->type->toString());
         }
         $mark = \count($this->tmpV);
-        $args = $this->argVals($fd, 0, $n->args);
+        $args = $this->argVals($fd, 0, $n->args, $n->line);
         $rk = self::kind($fd->returnType);
         $d = $this->call(self::symbol($fd->name), $args, $rk === '' ? 'i' : $rk);
         $this->checkExc($n->ownLive);
@@ -1728,6 +1756,10 @@ final class Lower
         $a = $n->args;
         $argc = \count($a);
         $r = $this->arrayBuiltin($n);
+        if ($r >= 0) {
+            return $r;
+        }
+        $r = $this->typeTest($n);
         if ($r >= 0) {
             return $r;
         }

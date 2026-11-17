@@ -1,0 +1,1610 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\MemoryAbi;
+
+/**
+ * Cell helpers for {@see Runtime} (docs/design/native/cells.md §3.2), generated as LIR on demand.
+ * A cell is one NaN-boxed word; every bit pattern comes from {@see MemoryAbi}. Operand descriptor
+ * `mode = op | (ka << 4) | (kb << 8)`: op 0 add, 1 sub, 2 mul (a cell back, +1), 3 div (raw double
+ * bits back), 4 mod (raw int back); kind 0 cell, 1 raw int, 2 raw float bits, 3 raw bool, 4 borrowed
+ * string pointer. A typed operand is never boxed to feed a helper. Readers decode tags 1–8 only
+ * (a REF never reaches a consumer, cells.md §2.6 R4); the rc walks dispatch on the tag.
+ */
+final class CellRuntime
+{
+    public const BOX_BIG = '__nrt_box_big';
+    public const BOX_F = '__nrt_box_f';
+    public const ARITH = '__nrt_arith';
+    /** `ARITH` for int|float operands only (numeric atoms say so): no string / null / bool arms, never raises. */
+    public const ARITH_N = '__nrt_arith_n';
+    public const STR_NUM = '__nrt_str_num';
+    public const ECHO = '__nrt_cell_echo';
+    public const STR = '__nrt_cell_str';
+    public const RETAIN = '__nrt_cell_retain';
+    public const DROP = '__nrt_cell_drop';
+    public const TO_INT = '__nrt_cell_int';
+    public const TO_FLOAT = '__nrt_cell_float';
+    public const TRUTHY = '__nrt_cell_truthy';
+    public const EQ = '__nrt_cell_eq';
+    public const SAME = '__nrt_cell_same';
+    public const CMP = '__nrt_cell_cmp';
+    /** `(c, site) → value`: php's coercive typed-boundary conversion; `site` is the message prefix. */
+    public const ARG_INT = '__nrt_cell_arg_int';
+    public const ARG_FLOAT = '__nrt_cell_arg_float';
+    public const ARG_BOOL = '__nrt_cell_arg_bool';
+    public const ARG_STR = '__nrt_cell_arg_str';
+    public const TYPENAME = '__nrt_cell_typename';
+    public const ARR_STR = '__nrt_arr_to_str';
+    /** bss value slot of `STR_NUM` (int value or float bits). ponytail: one slot, single thread; a 2-word return when LIR has one. */
+    public const NUM = 'nrt_num';
+    /** Lowered by {@see Lower}: class id → immortal class-name string (object type names in messages). */
+    public const CNAME = 'nrt_cname';
+
+    public const K_CELL = 0;
+    public const K_INT = 1;
+    public const K_FLOAT = 2;
+    public const K_BOOL = 3;
+    public const K_STR = 4;
+    public const OP_ADD = 0;
+    public const OP_SUB = 1;
+    public const OP_MUL = 2;
+    public const OP_DIV = 3;
+    public const OP_MOD = 4;
+
+    private const HDR = MemoryAbi::STRING_HEADER_SIZE;
+    private const PM = MemoryAbi::CELL_PAYLOAD_MASK;
+    private const NAN = 9221120237041090560;
+    /** decode result kinds beyond 1 int / 2 float */
+    private const BAD = 16;
+    private const LEADING = 17;
+
+    public function __construct(private Runtime $rt)
+    {
+    }
+
+    public static function owns(string $name): bool
+    {
+        return \in_array($name, [self::BOX_BIG, self::BOX_F, self::ARITH, self::ARITH_N, self::STR_NUM, self::ECHO,
+            self::STR, self::RETAIN, self::DROP, self::TO_INT, self::TO_FLOAT, self::TRUTHY, self::EQ, self::SAME,
+            self::CMP, self::ARG_INT, self::ARG_FLOAT, self::ARG_BOOL, self::ARG_STR, self::TYPENAME, self::ARR_STR], true);
+    }
+
+    public function gen(LirBuilder $b, string $name): void
+    {
+        if ($name === self::BOX_BIG) {
+            $v = $b->param();
+            $p = $b->call('malloc', [$b->k(MemoryAbi::BIGINT_BOX_SIZE)]);
+            $b->st($b->k(1), $p, 0);
+            $b->st($v, $p, MemoryAbi::BIGINT_BOX_VALUE_OFFSET);
+            $b->ret(self::tagged($b, $b->addi($p, MemoryAbi::BIGINT_BOX_VALUE_OFFSET), MemoryAbi::CELL_TAG_BIGINT));
+        } elseif ($name === self::BOX_F) {
+            $this->retBoxF($b, $b->fparam());
+        } elseif ($name === self::ARITH || $name === self::ARITH_N) {
+            $this->arith($b, $name === self::ARITH_N);
+        } elseif ($name === self::STR_NUM) {
+            $this->strNum($b);
+        } elseif ($name === self::ECHO || $name === self::STR) {
+            $this->show($b, $name === self::ECHO);
+        } elseif ($name === self::RETAIN || $name === self::DROP) {
+            $this->rc($b, $name === self::RETAIN);
+        } elseif ($name === self::TO_INT || $name === self::TO_FLOAT) {
+            $this->cast($b, $name === self::TO_FLOAT);
+        } elseif ($name === self::TRUTHY) {
+            $this->truthy($b);
+        } elseif ($name === self::EQ || $name === self::SAME || $name === self::CMP) {
+            $this->compare($b, $name);
+        } elseif ($name === self::TYPENAME) {
+            $this->typeName($b);
+        } elseif ($name === self::ARR_STR) {
+            $b->param();
+            $this->raise($b, 'TypeError', $this->lit($b, 'Array to string conversion'), false);
+        } else {
+            $this->boundary($b, $name);
+        }
+    }
+
+    // ── idioms ────────────────────────────────────────────────────────
+
+    private static function un(LirBuilder $b, string $op, int $a, int $k): int
+    {
+        $d = $b->f->newVreg();
+        $b->emit(new LirOp($op, $d, [$a], $k));
+        return $d;
+    }
+
+    private static function sext48(LirBuilder $b, int $v): int
+    {
+        return self::un($b, 'asri', self::un($b, 'lsli', $v, 16), 16);
+    }
+
+    private static function payload(LirBuilder $b, int $c): int
+    {
+        return $b->op('and', $c, $b->k(self::PM));
+    }
+
+    private static function tagged(LirBuilder $b, int $p, int $tag): int
+    {
+        return $b->op('orr', self::payload($b, $p), $b->k(MemoryAbi::cellHeader($tag)));
+    }
+
+    /** Tag nibble of a word known to be tagged (`> CELL_TAGGED_MIN`). */
+    private static function tag(LirBuilder $b, int $c): int
+    {
+        return $b->op('and', self::un($b, 'lsri', $c, MemoryAbi::CELL_TAG_SHIFT), $b->k(MemoryAbi::CELL_TAG_MASK));
+    }
+
+    /**
+     * `t == tags[i]` → `blocks[i]`, chained; the builder goes on in the fall-through block.
+     * @param int[] $tags
+     * @param LirBlock[] $blocks
+     */
+    private static function dispatch(LirBuilder $b, int $t, array $tags, array $blocks): void
+    {
+        foreach ($tags as $i => $tt) {
+            $n = $b->block();
+            $b->cbr('eq', $t, $tt, true, $blocks[$i], $n);
+            $b->at($n);
+        }
+    }
+
+    /** Branch on "tagged" (`c >u CELL_TAGGED_MIN`); a raw double otherwise. */
+    private static function isTagged(LirBuilder $b, int $c, LirBlock $yes, LirBlock $no): void
+    {
+        $b->cbr('hi', $c, $b->k(MemoryAbi::CELL_TAGGED_MIN), false, $yes, $no);
+    }
+
+    /** The double bits of a raw-double word: a boxed risky denormal decodes to its low 48 bits. */
+    private static function floatBits(LirBuilder $b, int $w): int
+    {
+        $x = $b->f->newVreg();
+        $b->mov($x, $w);
+        $chk = $b->block();
+        $den = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', self::un($b, 'lsri', $w, 48), $b->k(MemoryAbi::FLOAT_DENORM_TAG >> 48), false, $chk, $done);
+        $b->at($chk);
+        $lo = self::payload($b, $w);
+        $b->cbr('hi', $lo, $b->k(MemoryAbi::FLOAT_DENORM_MIN_BITS), false, $den, $done);
+        $b->at($den);
+        $b->mov($x, $lo);
+        $b->at($done);
+        return $x;
+    }
+
+    private static function bitsF(LirBuilder $b, int $bits): int
+    {
+        $d = $b->f->newFvreg();
+        $b->emit(new LirOp('bitsf', $d, [$bits]));
+        return $d;
+    }
+
+    private static function fBits(LirBuilder $b, int $d): int
+    {
+        $x = $b->f->newVreg();
+        $b->emit(new LirOp('fbits', $x, [$d]));
+        return $x;
+    }
+
+    private static function i2f(LirBuilder $b, int $v): int
+    {
+        $d = $b->f->newFvreg();
+        $b->emit(new LirOp('i2f', $d, [$v]));
+        return $d;
+    }
+
+    /** An immortal literal's data pointer. */
+    private function lit(LirBuilder $b, string $s): int
+    {
+        $sym = 'nrt_cl_' . \bin2hex($s);
+        $this->rt->data[$sym] = Runtime::literal($s);
+        return $b->adr($sym, self::HDR);
+    }
+
+    /** `return box(int r)`: inline 48-bit form, else a counted BIGINT box. */
+    private static function retBoxInt(LirBuilder $b, int $r): void
+    {
+        $big = $b->block();
+        $fit = $b->block();
+        $b->cbr('ne', self::sext48($b, $r), $r, false, $big, $fit);
+        $b->at($fit);
+        $b->ret(self::tagged($b, $r, MemoryAbi::CELL_TAG_INT));
+        $b->at($big);
+        $b->ret($b->call(self::BOX_BIG, [$r]));
+    }
+
+    /** `return box(float d)`: canonical NaN, risky denormal bits tagged (EmitLlvm's float box). */
+    private static function retBoxF(LirBuilder $b, int $d): void
+    {
+        $x = self::fBits($b, $d);
+        $nan = $b->block();
+        $num = $b->block();
+        $small = $b->block();
+        $den = $b->block();
+        $out = $b->block();
+        $b->cbr('vs', $d, $d, false, $nan, $num);
+        $b->at($nan);
+        $b->ret($b->k(self::NAN));
+        $b->at($num);
+        $b->cbr('eq', self::un($b, 'lsri', $x, 48), 0, true, $small, $out);
+        $b->at($small);
+        $b->cbr('hi', $x, $b->k(MemoryAbi::FLOAT_DENORM_MIN_BITS), false, $den, $out);
+        $b->at($den);
+        $b->ret($b->op('orr', $x, $b->k(MemoryAbi::FLOAT_DENORM_TAG)));
+        $b->at($out);
+        $b->ret($x);
+    }
+
+    /**
+     * `raise new $class(msg)` from inside a helper (cells.md §3.5): the exception goes into x28 and the
+     * helper returns 0 through its propagate exit. `$fresh`: release `msg` after the constructor took it.
+     */
+    private function raise(LirBuilder $b, string $class, int $msg, bool $fresh): void
+    {
+        $sym = $this->rt->raiseSyms[$class] ?? '';
+        if ($sym === '') {
+            $b->trap();
+            return;
+        }
+        $this->rt->raisedClasses[$class] = true;
+        $e = $b->call($sym, [$msg]);
+        if ($fresh) {
+            $b->call(Runtime::RELEASE, [$msg], false);
+        }
+        $b->setexc($e);
+        $b->ret($b->k(0));
+    }
+
+    // ── decoding ──────────────────────────────────────────────────────
+
+    /**
+     * Operand `w` of kind `k` (a vreg) as a number for arithmetic: `kind` = 1 int / 2 float bits in
+     * `val`, BAD (array, object, non-numeric string), LEADING (a leading-numeric string, its prefix in
+     * `val`). `$lean`: int|float only, anything else traps.
+     */
+    private function decode(LirBuilder $b, int $w, int $k, int $kind, int $val, bool $lean): void
+    {
+        $done = $b->block();
+        $b->mov($val, $w);
+        $b->mov($kind, $b->k(1));
+        $notI = $b->block();
+        $b->cbr('eq', $k, self::K_INT, true, $done, $notI);
+        $b->at($notI);
+        $notF = $b->block();
+        $isF = $b->block();
+        $b->cbr('eq', $k, self::K_FLOAT, true, $isF, $notF);
+        $b->at($isF);
+        $b->mov($kind, $b->k(2));
+        $b->br($done);
+        $b->at($notF);
+        if (!$lean) {
+            $notB = $b->block();
+            $b->cbr('eq', $k, self::K_BOOL, true, $done, $notB);
+            $b->at($notB);
+            $notS = $b->block();
+            $isS = $b->block();
+            $b->cbr('eq', $k, self::K_STR, true, $isS, $notS);
+            $b->at($isS);
+            $this->decodeStr($b, $w, $kind, $val, $done);
+            $b->at($notS);
+        }
+        $tg = $b->block();
+        $raw = $b->block();
+        self::isTagged($b, $w, $tg, $raw);
+        $b->at($raw);
+        $b->mov($val, self::floatBits($b, $w));
+        $b->mov($kind, $b->k(2));
+        $b->br($done);
+        $b->at($tg);
+        $t = self::tag($b, $w);
+        $tInt = $b->block();
+        $n1 = $b->block();
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_INT, true, $tInt, $n1);
+        $b->at($tInt);
+        $b->mov($val, self::sext48($b, $w));
+        $b->br($done);
+        $b->at($n1);
+        $tBig = $b->block();
+        $n2 = $b->block();
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_BIGINT, true, $tBig, $n2);
+        $b->at($tBig);
+        $b->mov($val, $b->ld(self::payload($b, $w), 0));
+        $b->br($done);
+        $b->at($n2);
+        if ($lean) {
+            $b->trap();
+            $b->at($done);
+            return;
+        }
+        $tBool = $b->block();
+        $n3 = $b->block();
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_BOOL, true, $tBool, $n3);
+        $b->at($tBool);
+        $b->mov($val, $b->op('and', $w, $b->k(1)));
+        $b->br($done);
+        $b->at($n3);
+        $tNull = $b->block();
+        $n4 = $b->block();
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_NULL, true, $tNull, $n4);
+        $b->at($tNull);
+        $b->mov($val, $b->k(0));
+        $b->br($done);
+        $b->at($n4);
+        $tStr = $b->block();
+        $bad = $b->block();
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_PTR, true, $tStr, $bad);
+        $b->at($tStr);
+        $this->decodeStr($b, self::payload($b, $w), $kind, $val, $done);
+        $b->at($bad);
+        $b->mov($kind, $b->k(self::BAD));
+        $b->br($done);
+        $b->at($done);
+    }
+
+    private function decodeStr(LirBuilder $b, int $s, int $kind, int $val, LirBlock $done): void
+    {
+        $this->rt->bss[self::NUM] = 8;
+        $r = $b->call(self::STR_NUM, [$s]);
+        $num = $b->block();
+        $bad = $b->block();
+        $b->cbr('eq', $r, 0, true, $bad, $num);
+        $b->at($bad);
+        $b->mov($kind, $b->k(self::BAD));
+        $b->br($done);
+        $b->at($num);
+        $b->mov($val, $b->ld($b->adr(self::NUM), 0));
+        $b->mov($kind, $b->op('and', $r, $b->k(3)));
+        $lead = $b->block();
+        $b->cbr('ne', $b->op('and', $r, $b->k(4)), 0, true, $lead, $done);
+        $b->at($lead);
+        $b->mov($kind, $b->k(self::LEADING));
+        $b->br($done);
+    }
+
+    /**
+     * php's numeric-string reading (`_is_numeric_string_ex`): leading whitespace, sign, digits,
+     * fraction, exponent, trailing whitespace. 0 non-numeric, 1 int, 2 float (+4 when garbage follows the
+     * number: leading-numeric); the value goes to {@see NUM}. Integer-only text that leaves int64 and every
+     * fraction / exponent read through libc `strtod` over the validated prefix (hex, inf, nan never reach it).
+     */
+    private function strNum(LirBuilder $b): void
+    {
+        $this->rt->bss[self::NUM] = 8;
+        $s = $b->param();
+        $end = $b->op('add', $s, $b->ld($s, MemoryAbi::STRING_LEN_OFFSET));
+        $p = $b->f->newVreg();
+        $b->mov($p, $s);
+        $ws = $b->block();
+        $wsTest = $b->block();
+        $wsGo = $b->block();
+        $signed = $b->block();
+        $b->at($ws);
+        $b->cbr('hs', $p, $end, false, $signed, $wsTest);
+        $b->at($wsTest);
+        $this->isSpace($b, $b->ldb($p), $wsGo, $signed);
+        $b->at($wsGo);
+        $b->addi($p, 1, $p);
+        $b->br($ws);
+        $b->at($signed);
+        $start = $b->f->newVreg();
+        $b->mov($start, $p);
+        $neg = $b->k(0);
+        $sgn = $b->block();
+        $sgnMinus = $b->block();
+        $sgnPlus = $b->block();
+        $digits = $b->block();
+        $b->cbr('hs', $p, $end, false, $digits, $sgn);
+        $b->at($sgn);
+        $c0 = $b->ldb($p);
+        $b->cbr('eq', $c0, \ord('-'), true, $sgnMinus, $sgnPlus);
+        $b->at($sgnMinus);
+        $b->mov($neg, $b->k(1));
+        $b->addi($p, 1, $p);
+        $b->br($digits);
+        $b->at($sgnPlus);
+        $plus = $b->block();
+        $b->cbr('eq', $c0, \ord('+'), true, $plus, $digits);
+        $b->at($plus);
+        $b->addi($p, 1, $p);
+        $b->at($digits);
+        // acc accumulates NEGATIVELY so PHP_INT_MIN parses; ovf once it leaves int64.
+        $acc = $b->k(0);
+        $nd = $b->k(0);
+        $ovf = $b->k(0);
+        $dl = $b->block();
+        $dTest = $b->block();
+        $dGo = $b->block();
+        $dAcc = $b->block();
+        $dOvf = $b->block();
+        $dNext = $b->block();
+        $intDone = $b->block();
+        $b->at($dl);
+        $b->cbr('hs', $p, $end, false, $intDone, $dTest);
+        $b->at($dTest);
+        $dg = $b->addi($b->ldb($p), -\ord('0'));
+        $b->cbr('hi', $dg, 9, true, $intDone, $dGo);
+        $b->at($dGo);
+        $b->addi($nd, 1, $nd);
+        $b->cbr('ne', $ovf, 0, true, $dNext, $dAcc);
+        $b->at($dAcc);
+        $ok1 = $b->block();
+        $b->cbr('lt', $acc, $b->k(-922337203685477580), false, $dOvf, $ok1);
+        $b->at($ok1);
+        $m = $b->op('mul', $acc, $b->k(10));
+        $ok2 = $b->block();
+        $b->cbr('lt', $m, $b->op('add', $b->k(\PHP_INT_MIN), $dg), false, $dOvf, $ok2);
+        $b->at($ok2);
+        $b->op('sub', $m, $dg, $acc);
+        $b->br($dNext);
+        $b->at($dOvf);
+        $b->mov($ovf, $b->k(1));
+        $b->at($dNext);
+        $b->addi($p, 1, $p);
+        $b->br($dl);
+        $b->at($intDone);
+        $isf = $b->k(0);
+        $nf = $b->k(0);
+        $frac = $b->block();
+        $fl = $b->block();
+        $fTest = $b->block();
+        $fGo = $b->block();
+        $expo = $b->block();
+        $noDot = $b->block();
+        $b->cbr('hs', $p, $end, false, $expo, $noDot);
+        $b->at($noDot);
+        $b->cbr('eq', $b->ldb($p), \ord('.'), true, $frac, $expo);
+        $b->at($frac);
+        $b->addi($p, 1, $p);
+        $b->mov($isf, $b->k(1));
+        $b->at($fl);
+        $b->cbr('hs', $p, $end, false, $expo, $fTest);
+        $b->at($fTest);
+        $b->cbr('hi', $b->addi($b->ldb($p), -\ord('0')), 9, true, $expo, $fGo);
+        $b->at($fGo);
+        $b->addi($nf, 1, $nf);
+        $b->addi($p, 1, $p);
+        $b->br($fl);
+        $b->at($expo);
+        $none = $b->block();
+        $some = $b->block();
+        $b->cbr('eq', $b->op('add', $nd, $nf), 0, true, $none, $some);
+        $b->at($none);
+        $b->ret($b->k(0));
+        $b->at($some);
+        $eChk = $b->block();
+        $eIs = $b->block();
+        $tail = $b->block();
+        $b->cbr('hs', $p, $end, false, $tail, $eChk);
+        $b->at($eChk);
+        $ec = $b->op('orr', $b->ldb($p), $b->k(32));
+        $b->cbr('eq', $ec, \ord('e'), true, $eIs, $tail);
+        $b->at($eIs);
+        $q = $b->addi($p, 1);
+        $eSgn = $b->block();
+        $eSgnChk = $b->block();
+        $eDig = $b->block();
+        $eDigChk = $b->block();
+        $eTake = $b->block();
+        $b->cbr('hs', $q, $end, false, $tail, $eSgnChk);
+        $b->at($eSgnChk);
+        $qc = $b->ldb($q);
+        $isMinus = $b->block();
+        $b->cbr('eq', $qc, \ord('-'), true, $eSgn, $isMinus);
+        $b->at($isMinus);
+        $b->cbr('eq', $qc, \ord('+'), true, $eSgn, $eDig);
+        $b->at($eSgn);
+        $b->addi($q, 1, $q);
+        $b->at($eDig);
+        $b->cbr('hs', $q, $end, false, $tail, $eDigChk);
+        $b->at($eDigChk);
+        $b->cbr('hi', $b->addi($b->ldb($q), -\ord('0')), 9, true, $tail, $eTake);
+        $b->at($eTake);
+        $b->mov($isf, $b->k(1));
+        $b->mov($p, $q);
+        $el = $b->block();
+        $elTest = $b->block();
+        $elGo = $b->block();
+        $b->at($el);
+        $b->cbr('hs', $p, $end, false, $tail, $elTest);
+        $b->at($elTest);
+        $b->cbr('hi', $b->addi($b->ldb($p), -\ord('0')), 9, true, $tail, $elGo);
+        $b->at($elGo);
+        $b->addi($p, 1, $p);
+        $b->br($el);
+        $b->at($tail);
+        $lead = $b->k(0);
+        $tl = $b->block();
+        $tlTest = $b->block();
+        $tlGo = $b->block();
+        $tlEnd = $b->block();
+        $tlGarbage = $b->block();
+        $b->at($tl);
+        $b->cbr('hs', $p, $end, false, $tlEnd, $tlTest);
+        $b->at($tlTest);
+        $this->isSpace($b, $b->ldb($p), $tlGo, $tlGarbage);
+        $b->at($tlGo);
+        $b->addi($p, 1, $p);
+        $b->br($tl);
+        $b->at($tlGarbage);
+        $b->mov($lead, $b->k(4));
+        $b->at($tlEnd);
+        $slot = $b->adr(self::NUM);
+        $asF = $b->block();
+        $asI = $b->block();
+        $b->cbr('ne', $b->op('orr', $isf, $ovf), 0, true, $asF, $asI);
+        $b->at($asI);
+        $pos = $b->block();
+        $store = $b->block();
+        $b->cbr('ne', $neg, 0, true, $store, $pos);
+        $b->at($pos);
+        $posOk = $b->block();
+        $b->cbr('eq', $acc, $b->k(\PHP_INT_MIN), false, $asF, $posOk);
+        $b->at($posOk);
+        $b->emit(new LirOp('neg', $acc, [$acc]));
+        $b->at($store);
+        $b->st($acc, $slot, 0);
+        $b->ret($b->op('orr', $lead, $b->k(1)));
+        $b->at($asF);
+        $d = $b->f->newFvreg();
+        $b->emit(new LirOp('call', $d, [$start, $b->k(0)], 0, false, 'strtod'));
+        $b->st(self::fBits($b, $d), $slot, 0);
+        $b->ret($b->op('orr', $lead, $b->k(2)));
+    }
+
+
+    private function isSpace(LirBuilder $b, int $c, LirBlock $yes, LirBlock $no): void
+    {
+        $n1 = $b->block();
+        $b->cbr('eq', $c, 32, true, $yes, $n1);
+        $b->at($n1);
+        // \t \n \v \f \r = 9..13
+        $b->cbr('ls', $b->addi($c, -9), 4, true, $yes, $no);
+    }
+
+    // ── arithmetic ────────────────────────────────────────────────────
+
+    private function arith(LirBuilder $b, bool $lean): void
+    {
+        $a = $b->param();
+        $bb = $b->param();
+        $mode = $b->param();
+        $op = $b->op('and', $mode, $b->k(15));
+        $ka = $b->op('and', self::un($b, 'lsri', $mode, 4), $b->k(15));
+        $kb = $b->op('and', self::un($b, 'lsri', $mode, 8), $b->k(15));
+        $kA = $b->f->newVreg();
+        $vA = $b->f->newVreg();
+        $kB = $b->f->newVreg();
+        $vB = $b->f->newVreg();
+        $this->decode($b, $a, $ka, $kA, $vA, $lean);
+        $this->decode($b, $bb, $kb, $kB, $vB, $lean);
+        $err = $b->block();
+        if (!$lean) {
+            $okA = $b->block();
+            $okB = $b->block();
+            $b->cbr('ge', $kA, self::BAD, true, $err, $okA);
+            $b->at($okA);
+            $b->cbr('ge', $kB, self::BAD, true, $err, $okB);
+            $b->at($okB);
+        }
+        $ints = $b->block();
+        $floats = $b->block();
+        $chkB = $b->block();
+        $modB = $b->block();
+        if (!$lean) {
+            // `%` reads both operands as ints (a float truncates, php's zval_get_long).
+            $notMod = $b->block();
+            $b->cbr('eq', $op, self::OP_MOD, true, $modB, $notMod);
+            $b->at($modB);
+            /** @var int[] $kinds */
+            $kinds = [$kA, $kB];
+            /** @var int[] $vals */
+            $vals = [$vA, $vB];
+            foreach ($kinds as $ix => $kk) {
+                $vv = $vals[$ix];
+                $cv = $b->block();
+                $nx = $b->block();
+                $b->cbr('eq', $kk, 2, true, $cv, $nx);
+                $b->at($cv);
+                $iv = $b->f->newVreg();
+                $b->emit(new LirOp('f2i', $iv, [self::bitsF($b, $vv)]));
+                $b->mov($vv, $iv);
+                $b->at($nx);
+            }
+            $zero = $b->block();
+            $nz = $b->block();
+            $b->cbr('eq', $vB, 0, true, $zero, $nz);
+            $b->at($zero);
+            $this->raise($b, 'DivisionByZeroError', $this->lit($b, 'Modulo by zero'), false);
+            $b->at($nz);
+            $m1 = $b->block();
+            $go = $b->block();
+            $b->cbr('eq', $vB, $b->k(-1), false, $m1, $go);
+            $b->at($m1);
+            $b->ret($b->k(0));
+            $b->at($go);
+            $r = $b->f->newVreg();
+            $b->emit(new LirOp('mod', $r, [$vA, $vB], 1));
+            $b->ret($r);
+            $b->at($notMod);
+        }
+        $b->cbr('eq', $kA, 1, true, $chkB, $floats);
+        $b->at($chkB);
+        $b->cbr('eq', $kB, 1, true, $ints, $floats);
+        $b->at($ints);
+        $iadd = $b->block();
+        $isub = $b->block();
+        $imul = $b->block();
+        $n0 = $b->block();
+        $n1 = $b->block();
+        $b->cbr('eq', $op, self::OP_ADD, true, $iadd, $n0);
+        $b->at($n0);
+        $b->cbr('eq', $op, self::OP_SUB, true, $isub, $n1);
+        $b->at($n1);
+        $b->cbr('eq', $op, self::OP_MUL, true, $imul, $floats);
+        $b->at($iadd);
+        $r = $b->op('add', $vA, $vB);
+        $okAdd = $b->block();
+        $b->cbr('lt', $b->op('and', $b->op('eor', $vA, $r), $b->op('eor', $vB, $r)), 0, true, $floats, $okAdd);
+        $b->at($okAdd);
+        self::retBoxInt($b, $r);
+        $b->at($isub);
+        $r = $b->op('sub', $vA, $vB);
+        $okSub = $b->block();
+        $b->cbr('lt', $b->op('and', $b->op('eor', $vA, $vB), $b->op('eor', $vA, $r)), 0, true, $floats, $okSub);
+        $b->at($okSub);
+        self::retBoxInt($b, $r);
+        $b->at($imul);
+        $lo = $b->op('mul', $vA, $vB);
+        $hi = $b->op('smulh', $vA, $vB);
+        $okMul = $b->block();
+        $b->cbr('ne', $hi, self::un($b, 'asri', $lo, 63), false, $floats, $okMul);
+        $b->at($okMul);
+        self::retBoxInt($b, $lo);
+        $b->at($floats);
+        $fa = $this->toF($b, $kA, $vA);
+        $fb = $this->toF($b, $kB, $vB);
+        $fadd = $b->block();
+        $fsub = $b->block();
+        $fmul = $b->block();
+        $fdiv = $b->block();
+        $m0 = $b->block();
+        $m1b = $b->block();
+        $b->cbr('eq', $op, self::OP_ADD, true, $fadd, $m0);
+        $b->at($m0);
+        $b->cbr('eq', $op, self::OP_SUB, true, $fsub, $m1b);
+        $b->at($m1b);
+        $b->cbr('eq', $op, self::OP_MUL, true, $fmul, $fdiv);
+        /** @var LirBlock[] $fblocks */
+        $fblocks = [$fadd, $fsub, $fmul];
+        foreach (['fadd', 'fsub', 'fmul'] as $ix => $fop) {
+            $b->at($fblocks[$ix]);
+            $d = $b->f->newFvreg();
+            $b->emit(new LirOp($fop, $d, [$fa, $fb]));
+            self::retBoxF($b, $d);
+        }
+        $b->at($fdiv);
+        if ($lean) {
+            $b->trap();
+        } else {
+            $dz = $b->block();
+            $dok = $b->block();
+            $b->cbr('eq', $fb, 0, true, $dz, $dok);
+            $b->at($dz);
+            $this->raise($b, 'DivisionByZeroError', $this->lit($b, 'Division by zero'), false);
+            $b->at($dok);
+            $d = $b->f->newFvreg();
+            $b->emit(new LirOp('fdiv', $d, [$fa, $fb], 1));
+            $b->ret(self::fBits($b, $d));
+        }
+        $b->at($err);
+        if (!$lean) {
+            $this->arithError($b, $a, $ka, $bb, $kb, $op, $kA, $kB);
+        } else {
+            $b->trap();
+        }
+    }
+
+    private function toF(LirBuilder $b, int $kind, int $v): int
+    {
+        $d = $b->f->newFvreg();
+        $isI = $b->block();
+        $isF = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $kind, 1, true, $isI, $isF);
+        $b->at($isI);
+        $b->emit(new LirOp('i2f', $d, [$v]));
+        $b->br($done);
+        $b->at($isF);
+        $b->emit(new LirOp('bitsf', $d, [$v]));
+        $b->at($done);
+        return $d;
+    }
+
+    /**
+     * php 8's TypeError for an operand that is no number: `Unsupported operand types: L op R` (names from
+     * the runtime tags), or — the superset rule for php's warning — `A non-numeric value encountered` when
+     * every operand is a number or a leading-numeric string (cells.md lead decision 1).
+     */
+    private function arithError(LirBuilder $b, int $a, int $ka, int $bb, int $kb, int $op, int $kA, int $kB): void
+    {
+        $unsup = $b->block();
+        $lead = $b->block();
+        $chk = $b->block();
+        $b->cbr('eq', $kA, self::BAD, true, $unsup, $chk);
+        $b->at($chk);
+        $b->cbr('eq', $kB, self::BAD, true, $unsup, $lead);
+        $b->at($lead);
+        $this->raise($b, 'TypeError', $this->lit($b, 'A non-numeric value encountered'), false);
+        $b->at($unsup);
+        $sym = $b->f->newVreg();
+        $b->mov($sym, $this->lit($b, ' + '));
+        foreach ([' - ', ' * ', ' / ', ' % '] as $ix => $txt) {
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $op, self::OP_SUB + $ix, true, $y, $n);
+            $b->at($y);
+            $b->mov($sym, $this->lit($b, $txt));
+            $b->at($n);
+        }
+        $l = $b->call(self::TYPENAME, [$a, $ka]);
+        $r = $b->call(self::TYPENAME, [$bb, $kb]);
+        $m1 = $b->call(Runtime::CONCAT, [$this->lit($b, 'Unsupported operand types: '), $l]);
+        $m2 = $b->call(Runtime::CONCAT, [$m1, $sym]);
+        $b->call(Runtime::RELEASE, [$m1], false);
+        $m3 = $b->call(Runtime::CONCAT, [$m2, $r]);
+        $b->call(Runtime::RELEASE, [$m2], false);
+        $this->raise($b, 'TypeError', $m3, true);
+    }
+
+    /** php's type name of operand `w` of kind `k` (an immortal string): int float string bool null array, or the class. */
+    private function typeName(LirBuilder $b): void
+    {
+        $w = $b->param();
+        $k = $b->param();
+        /** @var int[] $kinds */
+        $kinds = [self::K_INT, self::K_FLOAT, self::K_BOOL, self::K_STR];
+        foreach (['int', 'float', 'bool', 'string'] as $ix => $txt) {
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $k, $kinds[$ix], true, $y, $n);
+            $b->at($y);
+            $b->ret($this->lit($b, $txt));
+            $b->at($n);
+        }
+        $tg = $b->block();
+        $raw = $b->block();
+        self::isTagged($b, $w, $tg, $raw);
+        $b->at($raw);
+        $b->ret($this->lit($b, 'float'));
+        $b->at($tg);
+        $t = self::tag($b, $w);
+        /** @var int[] $tags */
+        $tags = [MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT, MemoryAbi::CELL_TAG_BOOL, MemoryAbi::CELL_TAG_NULL,
+            MemoryAbi::CELL_TAG_PTR, MemoryAbi::CELL_TAG_ARRAY];
+        foreach (['int', 'int', 'bool', 'null', 'string', 'array'] as $ix => $txt) {
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $t, $tags[$ix], true, $y, $n);
+            $b->at($y);
+            $b->ret($this->lit($b, $txt));
+            $b->at($n);
+        }
+        $this->rt->needsCname = true;
+        $o = self::payload($b, $w);
+        $b->ret($b->call(self::CNAME, [$b->ld($b->ld($o, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET)]));
+    }
+
+    // ── output / string conversion ────────────────────────────────────
+
+    /**
+     * `$echo`: print the cell (php's echo: float at precision 14, true "1", false / null nothing); else
+     * the cell as a string, always +1 (a string payload retained, an immortal literal for bool / null).
+     */
+    private function show(LirBuilder $b, bool $echo): void
+    {
+        $c = $b->param();
+        $tg = $b->block();
+        $raw = $b->block();
+        self::isTagged($b, $c, $tg, $raw);
+        $b->at($raw);
+        $d = self::bitsF($b, self::floatBits($b, $c));
+        if ($echo) {
+            $b->call(Runtime::OUT_FLOAT, [$d], false);
+            $b->ret();
+        } else {
+            $b->ret($b->call(Runtime::FTOA, [$d]));
+        }
+        $b->at($tg);
+        $t = self::tag($b, $c);
+        $p = self::payload($b, $c);
+        $isI = $b->block();
+        $isBig = $b->block();
+        $isB = $b->block();
+        $isN = $b->block();
+        $isS = $b->block();
+        $isA = $b->block();
+        $rest = $b->block();
+        self::dispatch($b, $t, [MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT, MemoryAbi::CELL_TAG_BOOL,
+            MemoryAbi::CELL_TAG_NULL, MemoryAbi::CELL_TAG_PTR, MemoryAbi::CELL_TAG_ARRAY], [$isI, $isBig, $isB, $isN, $isS, $isA]);
+        $b->br($rest);
+        foreach ([$isI, $isBig] as $blk) {
+            $b->at($blk);
+            $iv = $blk === $isI ? self::sext48($b, $c) : $b->ld($p, 0);
+            if ($echo) {
+                $b->call(Runtime::OUT_INT, [$iv], false);
+                $b->ret();
+            } else {
+                $b->ret($b->call(Runtime::ITOA, [$iv]));
+            }
+        }
+        $b->at($isB);
+        $one = $b->block();
+        $zero = $b->block();
+        $b->cbr('ne', $b->op('and', $c, $b->k(1)), 0, true, $one, $zero);
+        $b->at($one);
+        if ($echo) {
+            $b->call(Runtime::OUT_STR, [$this->lit($b, '1')], false);
+            $b->ret();
+        } else {
+            $b->ret($this->lit($b, '1'));
+        }
+        $b->at($zero);
+        $b->br($isN);
+        $b->at($isN);
+        if ($echo) {
+            $b->ret();
+        } else {
+            $b->ret($this->lit($b, ''));
+        }
+        $b->at($isS);
+        if ($echo) {
+            $b->call(Runtime::OUT_STR, [$p], false);
+            $b->ret();
+        } else {
+            $b->call(Runtime::RETAIN, [$p], false);
+            $b->ret($p);
+        }
+        $b->at($isA);
+        $this->raise($b, 'TypeError', $this->lit($b, 'Array to string conversion'), false);
+        $b->at($rest);
+        // ponytail: an object cell (`__toString`) arrives with the C4 object atoms.
+        $b->trap();
+    }
+
+    // ── refcount ──────────────────────────────────────────────────────
+
+    /** Tag dispatch: 4 string, 5 BIGINT, 7 array, 8 object (payload > enum ordinals); scalars are no-ops. */
+    private function rc(LirBuilder $b, bool $retain): void
+    {
+        $c = $b->param();
+        $tg = $b->block();
+        $done = $b->block();
+        self::isTagged($b, $c, $tg, $done);
+        $b->at($tg);
+        $t = self::tag($b, $c);
+        $p = self::payload($b, $c);
+        $isS = $b->block();
+        $isBig = $b->block();
+        $isA = $b->block();
+        $isO = $b->block();
+        self::dispatch($b, $t, [MemoryAbi::CELL_TAG_PTR, MemoryAbi::CELL_TAG_BIGINT, MemoryAbi::CELL_TAG_ARRAY,
+            MemoryAbi::CELL_TAG_OBJ], [$isS, $isBig, $isA, $isO]);
+        $b->br($done);
+        $b->at($isS);
+        $b->call($retain ? Runtime::RETAIN : Runtime::RELEASE, [$p], false);
+        $b->br($done);
+        $b->at($isBig);
+        $rcp = $b->addi($p, MemoryAbi::BIGINT_BOX_RC_OFFSET);
+        $rc = $b->ld($rcp, 0);
+        if ($retain) {
+            $b->st($b->addi($rc, 1), $rcp, 0);
+            $b->br($done);
+        } else {
+            $rc1 = $b->addi($rc, -1);
+            $b->st($rc1, $rcp, 0);
+            $free = $b->block();
+            $b->cbr('le', $rc1, 0, true, $free, $done);
+            $b->at($free);
+            $b->call('free', [$rcp], false);
+            $b->br($done);
+        }
+        $b->at($isA);
+        $b->call($retain ? ArrayRuntime::RETAIN : ArrayRuntime::RELEASE, [$p], false);
+        $b->br($done);
+        $b->at($isO);
+        $real = $b->block();
+        $b->cbr('hi', $p, $b->k(MemoryAbi::CELL_OBJ_MIN_PAYLOAD), false, $real, $done);
+        $b->at($real);
+        $b->call($retain ? ObjectRuntime::RETAIN : ObjectRuntime::RELEASE, [$p], false);
+        $b->at($done);
+        $b->ret();
+    }
+
+    // ── casts / truthiness ────────────────────────────────────────────
+
+    /**
+     * php's `(int)` / `(float)` of a cell: int / BIGINT, bool, null 0, a string's leading number (else 0),
+     * a float truncated (`fcvtzs`, saturating like every native float → int), an array 0 / 1 by count,
+     * an object 1.
+     */
+    private function cast(LirBuilder $b, bool $toF): void
+    {
+        $c = $b->param();
+        $tg = $b->block();
+        $raw = $b->block();
+        self::isTagged($b, $c, $tg, $raw);
+        $b->at($raw);
+        $bits = self::floatBits($b, $c);
+        $this->retNum($b, $toF, 2, $bits);
+        $b->at($tg);
+        $t = self::tag($b, $c);
+        $p = self::payload($b, $c);
+        $isI = $b->block();
+        $isBig = $b->block();
+        $isB = $b->block();
+        $isS = $b->block();
+        $isA = $b->block();
+        $isO = $b->block();
+        $zero = $b->block();
+        self::dispatch($b, $t, [MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT, MemoryAbi::CELL_TAG_BOOL,
+            MemoryAbi::CELL_TAG_PTR, MemoryAbi::CELL_TAG_ARRAY, MemoryAbi::CELL_TAG_OBJ], [$isI, $isBig, $isB, $isS, $isA, $isO]);
+        $b->br($zero);
+        $b->at($isI);
+        $this->retNum($b, $toF, 1, self::sext48($b, $c));
+        $b->at($isBig);
+        $this->retNum($b, $toF, 1, $b->ld($p, 0));
+        $b->at($isB);
+        $this->retNum($b, $toF, 1, $b->op('and', $c, $b->k(1)));
+        $b->at($isS);
+        $this->rt->bss[self::NUM] = 8;
+        $r = $b->call(self::STR_NUM, [$p]);
+        $sNum = $b->block();
+        $b->cbr('eq', $r, 0, true, $zero, $sNum);
+        $b->at($sNum);
+        $v = $b->ld($b->adr(self::NUM), 0);
+        $sF = $b->block();
+        $sI = $b->block();
+        $b->cbr('ne', $b->op('and', $r, $b->k(2)), 0, true, $sF, $sI);
+        $b->at($sF);
+        $this->retNum($b, $toF, 2, $v);
+        $b->at($sI);
+        $this->retNum($b, $toF, 1, $v);
+        $b->at($isA);
+        $ne = $b->block();
+        $b->cbr('eq', $p, 0, true, $zero, $ne);
+        $b->at($ne);
+        $this->retNum($b, $toF, 1, $b->call(ArrayRuntime::COUNT, [$p]));
+        $b->at($isO);
+        $this->retNum($b, $toF, 1, $b->k(1));
+        $b->at($zero);
+        $this->retNum($b, $toF, 1, $b->k(0));
+    }
+
+    /** Return number `v` (kind 1 int / 2 float bits) as the cast's target: an int, or a double. */
+    private function retNum(LirBuilder $b, bool $toF, int $kind, int $v): void
+    {
+        if ($toF) {
+            $b->ret($kind === 1 ? self::i2f($b, $v) : self::bitsF($b, $v));
+            return;
+        }
+        if ($kind === 1) {
+            $b->ret($v);
+            return;
+        }
+        $i = $b->f->newVreg();
+        $b->emit(new LirOp('f2i', $i, [self::bitsF($b, $v)]));
+        $b->ret($i);
+    }
+
+    /** php truthiness: int ≠ 0, float ≠ 0.0 (NaN true), bool bit, null false, "" / "0" false, array non-empty, object true. */
+    private function truthy(LirBuilder $b): void
+    {
+        $c = $b->param();
+        $tg = $b->block();
+        $raw = $b->block();
+        self::isTagged($b, $c, $tg, $raw);
+        $b->at($raw);
+        $d = self::bitsF($b, self::floatBits($b, $c));
+        $r = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $r, [$d], 0, true, '', 'ne'));
+        $b->ret($r);
+        $b->at($tg);
+        $t = self::tag($b, $c);
+        $p = self::payload($b, $c);
+        $isS = $b->block();
+        $isA = $b->block();
+        $isBig = $b->block();
+        $isO = $b->block();
+        $rest = $b->block();
+        self::dispatch($b, $t, [MemoryAbi::CELL_TAG_PTR, MemoryAbi::CELL_TAG_ARRAY, MemoryAbi::CELL_TAG_BIGINT,
+            MemoryAbi::CELL_TAG_OBJ], [$isS, $isA, $isBig, $isO]);
+        $b->br($rest);
+        $b->at($rest);
+        // INT, BOOL: payload ≠ 0 (sext48 keeps the sign; BOOL's payload is 0/1); NULL's payload is 0.
+        $nul = $b->block();
+        $scal = $b->block();
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_NULL, true, $nul, $scal);
+        $b->at($nul);
+        $b->ret($b->k(0));
+        $b->at($scal);
+        $r2 = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $r2, [$p], 0, true, '', 'ne'));
+        $b->ret($r2);
+        $b->at($isBig);
+        $b->ret($b->k(1));
+        $b->at($isO);
+        $b->ret($b->k(1));
+        $b->at($isA);
+        $an = $b->block();
+        $ae = $b->block();
+        $b->cbr('eq', $p, 0, true, $ae, $an);
+        $b->at($ae);
+        $b->ret($b->k(0));
+        $b->at($an);
+        $r3 = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $r3, [$b->call(ArrayRuntime::COUNT, [$p])], 0, true, '', 'ne'));
+        $b->ret($r3);
+        $b->at($isS);
+        $len = $b->ld($p, MemoryAbi::STRING_LEN_OFFSET);
+        $sn = $b->block();
+        $s1 = $b->block();
+        $b->cbr('eq', $len, 0, true, $ae, $sn);
+        $b->at($sn);
+        $sTrue = $b->block();
+        $b->cbr('ne', $len, 1, true, $sTrue, $s1);
+        $b->at($s1);
+        $r4 = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $r4, [$b->ldb($p)], \ord('0'), true, '', 'ne'));
+        $b->ret($r4);
+        $b->at($sTrue);
+        $b->ret($b->k(1));
+    }
+
+    // ── comparisons ───────────────────────────────────────────────────
+
+    /**
+     * `EQ(a, b, mode)` php 8 loose `==` → 0/1, `SAME` `===` → 0/1, `CMP` `<=>` → -1/0/1 (2 = uncomparable:
+     * a NaN, which every ordering test reads as false). Operands as in `mode` (kinds only, no op).
+     * php 8's juggling (zend_compare): null <=> string compares "" with the string, bool / null against
+     * anything compares truthiness, two numeric strings and a number against a numeric string compare
+     * numerically, a number against a non-numeric string compares the number's string form.
+     */
+    private function compare(LirBuilder $b, string $name): void
+    {
+        $a = $b->param();
+        $bb = $b->param();
+        $mode = $b->param();
+        $ka = $b->op('and', self::un($b, 'lsri', $mode, 4), $b->k(15));
+        $kb = $b->op('and', self::un($b, 'lsri', $mode, 8), $b->k(15));
+        // Normalize each side to a class: 1 int, 2 float, 3 bool, 4 string, 5 null, 6 array, 7 object, with value.
+        $ca = $b->f->newVreg();
+        $va = $b->f->newVreg();
+        $cb = $b->f->newVreg();
+        $vb = $b->f->newVreg();
+        $this->classify($b, $a, $ka, $ca, $va);
+        $this->classify($b, $bb, $kb, $cb, $vb);
+        if ($name === self::SAME) {
+            $this->same($b, $ca, $va, $cb, $vb);
+            return;
+        }
+        $this->loose($b, $ca, $va, $cb, $vb, $name === self::EQ);
+    }
+
+    /** Class (1 int, 2 float bits, 3 bool, 4 string ptr, 5 null, 6 array ptr, 7 object ptr) and payload of an operand. */
+    private function classify(LirBuilder $b, int $w, int $k, int $cls, int $val): void
+    {
+        $done = $b->block();
+        $b->mov($val, $w);
+        $b->mov($cls, $k);
+        $isCell = $b->block();
+        $b->cbr('eq', $k, self::K_CELL, true, $isCell, $done);
+        $b->at($isCell);
+        $tg = $b->block();
+        $raw = $b->block();
+        self::isTagged($b, $w, $tg, $raw);
+        $b->at($raw);
+        $b->mov($cls, $b->k(2));
+        $b->mov($val, self::floatBits($b, $w));
+        $b->br($done);
+        $b->at($tg);
+        $t = self::tag($b, $w);
+        $p = self::payload($b, $w);
+        $b->mov($val, $p);
+        /** @var int[] $tags */
+        $tags = [MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT, MemoryAbi::CELL_TAG_BOOL, MemoryAbi::CELL_TAG_NULL,
+            MemoryAbi::CELL_TAG_PTR, MemoryAbi::CELL_TAG_ARRAY, MemoryAbi::CELL_TAG_OBJ];
+        /** @var int[] $classes */
+        $classes = [1, 1, 3, 5, 4, 6, 7];
+        foreach (['i', 'big', 'b', '', '', '', ''] as $ix => $how) {
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $t, $tags[$ix], true, $y, $n);
+            $b->at($y);
+            $b->mov($cls, $b->k($classes[$ix]));
+            if ($how === 'i') {
+                $b->mov($val, self::sext48($b, $w));
+            } elseif ($how === 'big') {
+                $b->mov($val, $b->ld($p, 0));
+            } elseif ($how === 'b') {
+                $b->mov($val, $b->op('and', $w, $b->k(1)));
+            }
+            $b->br($done);
+            $b->at($n);
+        }
+        $b->trap();
+        $b->at($done);
+    }
+
+    /** `===`: classes differ → 0; int / bool / null by value, float by `fcmp` (NaN ≠ NaN, -0.0 = 0.0), strings by bytes, arrays / objects by identity. */
+    private function same(LirBuilder $b, int $ca, int $va, int $cb, int $vb): void
+    {
+        $no = $b->block();
+        $sameCls = $b->block();
+        $b->cbr('ne', $ca, $cb, false, $no, $sameCls);
+        $b->at($no);
+        $b->ret($b->k(0));
+        $b->at($sameCls);
+        $isF = $b->block();
+        $notF = $b->block();
+        $b->cbr('eq', $ca, 2, true, $isF, $notF);
+        $b->at($isF);
+        $r = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $r, [self::bitsF($b, $va), self::bitsF($b, $vb)], 0, false, '', 'eq'));
+        $b->ret($r);
+        $b->at($notF);
+        $isS = $b->block();
+        $word = $b->block();
+        $b->cbr('eq', $ca, 4, true, $isS, $word);
+        $b->at($isS);
+        $b->ret($this->strEq($b, $va, $vb));
+        $b->at($word);
+        $r2 = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $r2, [$va, $vb], 0, false, '', 'eq'));
+        $b->ret($r2);
+    }
+
+    /** Byte equality of two strings (0/1). */
+    private function strEq(LirBuilder $b, int $x, int $y): int
+    {
+        $r = $b->k(0);
+        $lenEq = $b->block();
+        $done = $b->block();
+        $lx = $b->ld($x, MemoryAbi::STRING_LEN_OFFSET);
+        $b->cbr('ne', $lx, $b->ld($y, MemoryAbi::STRING_LEN_OFFSET), false, $done, $lenEq);
+        $b->at($lenEq);
+        $b->emit(new LirOp('cset', $r, [$b->call('memcmp', [$x, $y, $lx])], 0, true, '', 'eq'));
+        $b->at($done);
+        return $r;
+    }
+
+    /**
+     * Loose `==` (`$eq`) or `<=>` over classified operands (zend_compare's table). Returns 0/1 for `==`,
+     * -1/0/1 (2 uncomparable) for `<=>`.
+     */
+    private function loose(LirBuilder $b, int $ca, int $va, int $cb, int $vb, bool $eq): void
+    {
+        // bool or null on either side (null <=> string excepted): compare truthiness.
+        $boolA = $b->block();
+        $n1 = $b->block();
+        $b->cbr('eq', $ca, 3, true, $boolA, $n1);
+        $b->at($n1);
+        $n2 = $b->block();
+        $b->cbr('eq', $cb, 3, true, $boolA, $n2);
+        $b->at($n2);
+        $nullA = $b->block();
+        $n3 = $b->block();
+        $b->cbr('eq', $ca, 5, true, $nullA, $n3);
+        $b->at($n3);
+        $nullB = $b->block();
+        $n4 = $b->block();
+        $b->cbr('eq', $cb, 5, true, $nullB, $n4);
+        $b->at($nullA);
+        $nsA = $b->block();
+        $b->cbr('eq', $cb, 4, true, $nsA, $boolA);
+        $b->at($nsA);
+        // null vs string: "" vs the string
+        $this->retOrder($b, $eq, $b->k(0), $b->op('sub', $b->k(0), $this->cset($b, 'ne', $b->ld($vb, MemoryAbi::STRING_LEN_OFFSET), 0)));
+        $b->at($nullB);
+        $nsB = $b->block();
+        $b->cbr('eq', $ca, 4, true, $nsB, $boolA);
+        $b->at($nsB);
+        $this->retOrder($b, $eq, $this->cset($b, 'ne', $b->ld($va, MemoryAbi::STRING_LEN_OFFSET), 0), $b->k(0));
+        $b->at($boolA);
+        $ta = $this->truth($b, $ca, $va);
+        $tb = $this->truth($b, $cb, $vb);
+        $this->retOrder($b, $eq, $ta, $tb);
+        $b->at($n4);
+        // both numbers / strings / arrays / objects
+        $sA = $b->block();
+        $nsa = $b->block();
+        $b->cbr('eq', $ca, 4, true, $sA, $nsa);
+        $b->at($nsa);
+        $sB = $b->block();
+        $num = $b->block();
+        $b->cbr('eq', $cb, 4, true, $sB, $num);
+        $b->at($sA);
+        $ss = $b->block();
+        $sn = $b->block();
+        $b->cbr('eq', $cb, 4, true, $ss, $sn);
+        $b->at($ss);
+        $this->strStr($b, $va, $vb, $eq);
+        $b->at($sn);
+        $this->strNumCmp($b, $va, $cb, $vb, $eq, false);
+        $b->at($sB);
+        $this->strNumCmp($b, $vb, $ca, $va, $eq, true);
+        $b->at($num);
+        $this->numNum($b, $ca, $va, $cb, $vb, $eq);
+    }
+
+    private function cset(LirBuilder $b, string $cond, int $a, int $imm): int
+    {
+        $r = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $r, [$a], $imm, true, '', $cond));
+        return $r;
+    }
+
+    /** Truthiness of a classified operand (int, float, bool, string, null, array; object true). */
+    private function truth(LirBuilder $b, int $c, int $v): int
+    {
+        $r = $b->f->newVreg();
+        $done = $b->block();
+        $isF = $b->block();
+        $nf = $b->block();
+        $b->cbr('eq', $c, 2, true, $isF, $nf);
+        $b->at($isF);
+        $b->emit(new LirOp('cset', $r, [self::bitsF($b, $v)], 0, true, '', 'ne'));
+        $b->br($done);
+        $b->at($nf);
+        $isS = $b->block();
+        $ns = $b->block();
+        $b->cbr('eq', $c, 4, true, $isS, $ns);
+        $b->at($isS);
+        $b->mov($r, $b->call(self::TRUTHY, [self::tagged($b, $v, MemoryAbi::CELL_TAG_PTR)]));
+        $b->br($done);
+        $b->at($ns);
+        $isA = $b->block();
+        $na = $b->block();
+        $b->cbr('eq', $c, 6, true, $isA, $na);
+        $b->at($isA);
+        $b->mov($r, $b->call(self::TRUTHY, [self::tagged($b, $v, MemoryAbi::CELL_TAG_ARRAY)]));
+        $b->br($done);
+        $b->at($na);
+        $isO = $b->block();
+        $word = $b->block();
+        $b->cbr('eq', $c, 7, true, $isO, $word);
+        $b->at($isO);
+        $b->mov($r, $b->k(1));
+        $b->br($done);
+        $b->at($word);
+        $b->emit(new LirOp('cset', $r, [$v], 0, true, '', 'ne'));
+        $b->at($done);
+        return $r;
+    }
+
+    /** `==` → x == y; `<=>` → (x > y) - (x < y), over ints. */
+    private function retOrder(LirBuilder $b, bool $eq, int $x, int $y): void
+    {
+        if ($eq) {
+            $r = $b->f->newVreg();
+            $b->emit(new LirOp('cset', $r, [$x, $y], 0, false, '', 'eq'));
+            $b->ret($r);
+            return;
+        }
+        $gt = $b->f->newVreg();
+        $lt = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $gt, [$x, $y], 0, false, '', 'gt'));
+        $b->emit(new LirOp('cset', $lt, [$x, $y], 0, false, '', 'lt'));
+        $b->ret($b->op('sub', $gt, $lt));
+    }
+
+    /** Two doubles: `==` (NaN false) or `<=>` (2 when unordered). */
+    private function retOrderF(LirBuilder $b, bool $eq, int $x, int $y): void
+    {
+        if ($eq) {
+            $r = $b->f->newVreg();
+            $b->emit(new LirOp('cset', $r, [$x, $y], 0, false, '', 'eq'));
+            $b->ret($r);
+            return;
+        }
+        $un = $b->block();
+        $ord = $b->block();
+        $b->cbr('vs', $x, $y, false, $un, $ord);
+        $b->at($un);
+        $b->ret($b->k(2));
+        $b->at($ord);
+        $gt = $b->f->newVreg();
+        $lt = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $gt, [$x, $y], 0, false, '', 'gt'));
+        $b->emit(new LirOp('cset', $lt, [$x, $y], 0, false, '', 'mi'));
+        $b->ret($b->op('sub', $gt, $lt));
+    }
+
+    /** int / float / array / object pairs (no bool, null, string). */
+    private function numNum(LirBuilder $b, int $ca, int $va, int $cb, int $vb, bool $eq): void
+    {
+        $ii = $b->block();
+        $nii = $b->block();
+        $aInt = $b->block();
+        $b->cbr('eq', $ca, 1, true, $aInt, $nii);
+        $b->at($aInt);
+        $b->cbr('eq', $cb, 1, true, $ii, $nii);
+        $b->at($ii);
+        $this->retOrder($b, $eq, $va, $vb);
+        $b->at($nii);
+        $numA = $b->block();
+        $other = $b->block();
+        $b->cbr('ls', $ca, 2, true, $numA, $other);
+        $b->at($numA);
+        $ff = $b->block();
+        $b->cbr('ls', $cb, 2, true, $ff, $other);
+        $b->at($ff);
+        $this->retOrderF($b, $eq, $this->toF($b, $ca, $va), $this->toF($b, $cb, $vb));
+        $b->at($other);
+        // array / object against anything else, or two of them: identity for ==; arrays vs non-arrays are
+        // uncomparable in php's order (array is always greater).
+        // ponytail: element-wise array comparison and object property comparison are not implemented.
+        $bothA = $b->block();
+        $mixed = $b->block();
+        $aArr = $b->block();
+        $b->cbr('eq', $ca, 6, true, $aArr, $mixed);
+        $b->at($aArr);
+        $b->cbr('eq', $cb, 6, true, $bothA, $mixed);
+        $b->at($bothA);
+        $b->trap();
+        $b->at($mixed);
+        $aIsArr = $b->block();
+        $bIsArr = $b->block();
+        $objs = $b->block();
+        $b->cbr('eq', $ca, 6, true, $aIsArr, $bIsArr);
+        $b->at($aIsArr);
+        $b->ret($b->k($eq ? 0 : 1));
+        $b->at($bIsArr);
+        $bArr = $b->block();
+        $b->cbr('eq', $cb, 6, true, $bArr, $objs);
+        $b->at($bArr);
+        $b->ret($b->k($eq ? 0 : -1));
+        $b->at($objs);
+        $both = $b->block();
+        $oneO = $b->block();
+        $aO = $b->block();
+        $b->cbr('eq', $ca, 7, true, $aO, $oneO);
+        $b->at($aO);
+        $b->cbr('eq', $cb, 7, true, $both, $oneO);
+        $b->at($both);
+        $same = $b->block();
+        $diff = $b->block();
+        $b->cbr('eq', $va, $vb, false, $same, $diff);
+        $b->at($same);
+        $b->ret($b->k($eq ? 1 : 0));
+        $b->at($diff);
+        $b->trap();
+        $b->at($oneO);
+        // object vs number: the object reads as 1 (php notices; uncomparable class otherwise)
+        $b->ret($b->k($eq ? 0 : 1));
+    }
+
+    /** Two strings: both numeric → numeric compare, else bytes (memcmp, then length). */
+    private function strStr(LirBuilder $b, int $x, int $y, bool $eq): void
+    {
+        $this->rt->bss[self::NUM] = 8;
+        $slot = $b->adr(self::NUM);
+        $rx = $b->call(self::STR_NUM, [$x]);
+        $nx = $b->ld($slot, 0);
+        $bytes = $b->block();
+        $chkY = $b->block();
+        $b->cbr('eq', $b->op('and', $rx, $b->k(4)), 0, true, $chkY, $bytes);
+        $b->at($chkY);
+        $chkY2 = $b->block();
+        $b->cbr('eq', $rx, 0, true, $bytes, $chkY2);
+        $b->at($chkY2);
+        $ry = $b->call(self::STR_NUM, [$y]);
+        $ny = $b->ld($slot, 0);
+        $numer = $b->block();
+        $c3 = $b->block();
+        $b->cbr('eq', $ry, 0, true, $bytes, $c3);
+        $b->at($c3);
+        $b->cbr('ne', $b->op('and', $ry, $b->k(4)), 0, true, $bytes, $numer);
+        $b->at($numer);
+        $this->numNum($b, $rx, $nx, $ry, $ny, $eq);
+        $b->at($bytes);
+        if ($eq) {
+            $b->ret($this->strEq($b, $x, $y));
+            return;
+        }
+        $b->ret($this->strOrder($b, $x, $y));
+    }
+
+    /** `<=>` of two strings by bytes: memcmp over the shorter length, then the lengths. */
+    private function strOrder(LirBuilder $b, int $x, int $y): int
+    {
+        $lx = $b->ld($x, MemoryAbi::STRING_LEN_OFFSET);
+        $ly = $b->ld($y, MemoryAbi::STRING_LEN_OFFSET);
+        $n = $b->f->newVreg();
+        $b->mov($n, $lx);
+        $shorter = $b->block();
+        $go = $b->block();
+        $b->cbr('lt', $ly, $lx, false, $shorter, $go);
+        $b->at($shorter);
+        $b->mov($n, $ly);
+        $b->at($go);
+        $m = $b->call('memcmp', [$x, $y, $n]);
+        $r = $b->f->newVreg();
+        $byLen = $b->block();
+        $byM = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $m, 0, true, $byLen, $byM);
+        $b->at($byM);
+        $gt = $this->cset($b, 'gt', $m, 0);
+        $lt = $this->cset($b, 'lt', $m, 0);
+        $b->op('sub', $gt, $lt, $r);
+        $b->br($done);
+        $b->at($byLen);
+        $g2 = $b->f->newVreg();
+        $l2 = $b->f->newVreg();
+        $b->emit(new LirOp('cset', $g2, [$lx, $ly], 0, false, '', 'gt'));
+        $b->emit(new LirOp('cset', $l2, [$lx, $ly], 0, false, '', 'lt'));
+        $b->op('sub', $g2, $l2, $r);
+        $b->at($done);
+        return $r;
+    }
+
+    /**
+     * String `s` against a number / array / object of class `c` (`$swap`: the string is the right
+     * operand). A numeric string compares numerically; else the number's string form against the string
+     * (php 8); an array is always greater, an object compares as 1.
+     */
+    private function strNumCmp(LirBuilder $b, int $s, int $c, int $v, bool $eq, bool $swap): void
+    {
+        $isNum = $b->block();
+        $other = $b->block();
+        $b->cbr('ls', $c, 2, true, $isNum, $other);
+        $b->at($other);
+        $isArr = $b->block();
+        $isObj = $b->block();
+        $b->cbr('eq', $c, 6, true, $isArr, $isObj);
+        $b->at($isArr);
+        $b->ret($b->k($eq ? 0 : ($swap ? 1 : -1)));
+        $b->at($isObj);
+        // ponytail: object vs string (`__toString`) arrives with the C4 object atoms.
+        $b->trap();
+        $b->at($isNum);
+        $this->rt->bss[self::NUM] = 8;
+        $r = $b->call(self::STR_NUM, [$s]);
+        $sv = $b->ld($b->adr(self::NUM), 0);
+        $numer = $b->block();
+        $asStr = $b->block();
+        $c1 = $b->block();
+        $b->cbr('eq', $r, 0, true, $asStr, $c1);
+        $b->at($c1);
+        $b->cbr('ne', $b->op('and', $r, $b->k(4)), 0, true, $asStr, $numer);
+        $b->at($numer);
+        if ($swap) {
+            $this->numNum($b, $c, $v, $r, $sv, $eq);
+        } else {
+            $this->numNum($b, $r, $sv, $c, $v, $eq);
+        }
+        $b->at($asStr);
+        $ns = $b->f->newVreg();
+        $isI = $b->block();
+        $isF = $b->block();
+        $go = $b->block();
+        $b->cbr('eq', $c, 1, true, $isI, $isF);
+        $b->at($isI);
+        $b->mov($ns, $b->call(Runtime::ITOA, [$v]));
+        $b->br($go);
+        $b->at($isF);
+        $b->mov($ns, $b->call(Runtime::FTOA, [self::bitsF($b, $v)]));
+        $b->at($go);
+        $res = $b->f->newVreg();
+        if ($eq) {
+            $b->mov($res, $this->strEq($b, $ns, $s));
+        } else {
+            $b->mov($res, $swap ? $this->strOrder($b, $ns, $s) : $this->strOrder($b, $s, $ns));
+        }
+        $b->call(Runtime::RELEASE, [$ns], false);
+        $b->ret($res);
+    }
+
+    // ── typed boundaries ──────────────────────────────────────────────
+
+    /**
+     * Cell → typed parameter / return (php's coercive mode): int accepts int, BIGINT, bool, an integral
+     * float, a numeric string with an integral value; float accepts every number and numeric string; bool
+     * accepts scalars by truthiness; string accepts scalars by their string form (+1). Anything else
+     * raises TypeError `<site>, <type> given` (`site` = php's message prefix as a string).
+     */
+    private function boundary(LirBuilder $b, string $name): void
+    {
+        $c = $b->param();
+        $site = $b->param();
+        $tg = $b->block();
+        $raw = $b->block();
+        $bad = $b->block();
+        self::isTagged($b, $c, $tg, $raw);
+        $b->at($tg);
+        $t = self::tag($b, $c);
+        if ($name === self::ARG_STR || $name === self::ARG_BOOL) {
+            // a user function's scalar parameter refuses null (php coerces it only for internal functions)
+            $notNull = $b->block();
+            $b->cbr('eq', $t, MemoryAbi::CELL_TAG_NULL, true, $bad, $notNull);
+            $b->at($notNull);
+            $b->cbr('ge', $t, MemoryAbi::CELL_TAG_ARRAY, true, $bad, $raw);
+            $b->at($raw);
+            $b->ret($b->call($name === self::ARG_STR ? self::STR : self::TRUTHY, [$c]));
+        } else {
+            $this->numBoundary($b, $c, $t, $raw, $bad, $name === self::ARG_FLOAT);
+        }
+        $b->at($bad);
+        $tn = $b->call(self::TYPENAME, [$c, $b->k(self::K_CELL)]);
+        $m1 = $b->call(Runtime::CONCAT, [$site, $this->lit($b, ', ')]);
+        $m2 = $b->call(Runtime::CONCAT, [$m1, $tn]);
+        $b->call(Runtime::RELEASE, [$m1], false);
+        $m3 = $b->call(Runtime::CONCAT, [$m2, $this->lit($b, ' given')]);
+        $b->call(Runtime::RELEASE, [$m2], false);
+        $this->raise($b, 'TypeError', $m3, true);
+    }
+
+    private function numBoundary(LirBuilder $b, int $c, int $t, LirBlock $raw, LirBlock $bad, bool $toF): void
+    {
+        $isI = $b->block();
+        $isBig = $b->block();
+        $isB = $b->block();
+        $isS = $b->block();
+        self::dispatch($b, $t, [MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT, MemoryAbi::CELL_TAG_BOOL,
+            MemoryAbi::CELL_TAG_PTR], [$isI, $isBig, $isB, $isS]);
+        $b->br($bad);
+        $b->at($isI);
+        $this->retNum($b, $toF, 1, self::sext48($b, $c));
+        $b->at($isBig);
+        $this->retNum($b, $toF, 1, $b->ld(self::payload($b, $c), 0));
+        $b->at($isB);
+        $this->retNum($b, $toF, 1, $b->op('and', $c, $b->k(1)));
+        $b->at($isS);
+        $this->rt->bss[self::NUM] = 8;
+        $r = $b->call(self::STR_NUM, [self::payload($b, $c)]);
+        $v = $b->ld($b->adr(self::NUM), 0);
+        $ok = $b->block();
+        $c1 = $b->block();
+        $b->cbr('eq', $r, 0, true, $bad, $c1);
+        $b->at($c1);
+        $b->cbr('ne', $b->op('and', $r, $b->k(4)), 0, true, $bad, $ok);
+        $b->at($ok);
+        $sF = $b->block();
+        $sI = $b->block();
+        $b->cbr('eq', $r, 2, true, $sF, $sI);
+        $b->at($sI);
+        $this->retNum($b, $toF, 1, $v);
+        $b->at($sF);
+        $this->floatArg($b, $v, $toF, $bad);
+        $b->at($raw);
+        $this->floatArg($b, self::floatBits($b, $c), $toF, $bad);
+    }
+
+    /**
+     * A float into an int slot truncates (php 8.1 only deprecates a fractional part) but must lie in
+     * [-2^63, 2^63) and not be NaN; else TypeError.
+     */
+    private function floatArg(LirBuilder $b, int $bits, bool $toF, LirBlock $bad): void
+    {
+        $d = self::bitsF($b, $bits);
+        if ($toF) {
+            $b->ret($d);
+            return;
+        }
+        $lim = $b->f->newFvreg();
+        $b->emit(new LirOp('fconst', $lim, [], \__float_bits(9.2233720368547758E+18)));
+        $nlim = $b->f->newFvreg();
+        $b->emit(new LirOp('fconst', $nlim, [], \__float_bits(-9.2233720368547758E+18)));
+        $ok = $b->block();
+        $ok2 = $b->block();
+        $b->cbr('ge', $d, $lim, false, $bad, $ok);
+        $b->at($ok);
+        // `ge` is false on NaN: a NaN passes neither bound test
+        $b->cbr('ge', $d, $nlim, false, $ok2, $bad);
+        $b->at($ok2);
+        $i = $b->f->newVreg();
+        $b->emit(new LirOp('f2i', $i, [$d]));
+        $b->ret($i);
+    }
+}

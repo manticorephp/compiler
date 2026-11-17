@@ -271,7 +271,7 @@ trait LowerObjects
      * @param Node[] $args
      * @return int[]
      */
-    private function argVals(FunctionDef $fd, int $skip, array $args): array
+    private function argVals(FunctionDef $fd, int $skip, array $args, int $line = 0): array
     {
         if (\count($args) + $skip !== \count($fd->params)) {
             $this->reject('call ' . $fd->name . ' with ' . (string)\count($args) . ' args', '');
@@ -279,7 +279,12 @@ trait LowerObjects
         /** @var int[] $vals */
         $vals = [];
         foreach ($args as $i => $a) {
-            $v = $this->argFor(self::kind($fd->params[$i + $skip]->type), $a);
+            $pk = self::kind($fd->params[$i + $skip]->type);
+            if ($pk === 'c' || (self::kind($a->type) === 'c' && $a->kind !== Node::KIND_NULL_CONST)) {
+                $vals[] = $this->cellArg($fd, $i + $skip, $a, $line);
+                continue;
+            }
+            $v = $this->argFor($pk, $a);
             $this->holdIfFresh($a, $v);
             $vals[] = $v;
         }
@@ -294,6 +299,9 @@ trait LowerObjects
     private function releaseArgs(array $args, array $vals): void
     {
         foreach ($args as $i => $a) {
+            if ($this->cellArgDone($vals[$i])) {
+                continue;
+            }
             if (self::kind($a->type) === 's' && $this->freshStr($a)) {
                 $this->release($vals[$i]);
             } elseif (self::freshArr($a)) {

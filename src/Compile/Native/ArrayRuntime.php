@@ -48,9 +48,9 @@ final class ArrayRuntime
     public const COUNT = '__nrt_a_count';
     public const LIVE_LEN = '__nrt_a_live_len';
     public const KEY_CELL_AT = '__nrt_a_key_cell_at';
-    public const CELL_STR = '__nrt_cell_str';
-    public const CELL_RETAIN = '__nrt_cell_retain';
-    public const CELL_DROP = '__nrt_cell_drop';
+    public const CELL_STR = CellRuntime::STR;
+    public const CELL_RETAIN = CellRuntime::RETAIN;
+    public const CELL_DROP = CellRuntime::DROP;
     public const STR_EQ = '__nrt_str_eq';
     public const IN_ARRAY = '__nrt_a_in';
     public const IN_ARRAY_S = '__nrt_a_in_s';
@@ -172,12 +172,6 @@ final class ArrayRuntime
             $this->strEq($b);
         } elseif ($name === self::CANON) {
             $this->canon($b);
-        } elseif ($name === self::CELL_STR) {
-            $this->cellStr($b);
-        } elseif ($name === self::CELL_RETAIN) {
-            $this->cellRc($b, true);
-        } elseif ($name === self::CELL_DROP) {
-            $this->cellRc($b, false);
         } elseif ($name === self::IN_ARRAY) {
             $this->inArray($b, false);
         } elseif ($name === self::IN_ARRAY_S) {
@@ -1142,9 +1136,8 @@ final class ArrayRuntime
     }
 
     /**
-     * Key of position `i` as a cell (`__mir_array_key_cell_at`): an int inline, a string key
-     * by pointer. ponytail: an int key outside ±2^47 traps — the LLVM path boxes it as a
-     * heap BIGINT cell, which the native backend does not have yet.
+     * Key of position `i` as a cell (`__mir_array_key_cell_at`): an int inline (a counted BIGINT box past
+     * ±2^47), a string key by pointer (borrowed).
      */
     private function keyCellAt(LirBuilder $b): void
     {
@@ -1167,7 +1160,7 @@ final class ArrayRuntime
         $bad = $b->block();
         $b->cbr('ne', $b->op('sub', self::sext48($b, $k), $k), 0, true, $bad, $int);
         $b->at($bad);
-        $b->trap();
+        $b->ret($b->call(CellRuntime::BOX_BIG, [$k]));
         $b->at($int);
         $b->ret($b->op('orr', self::andk($b, $k, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT))));
     }
@@ -1512,40 +1505,6 @@ final class ArrayRuntime
     private static function cellTag(LirBuilder $b, int $c): int
     {
         return self::andk($b, self::lsr($b, $c, MemoryAbi::CELL_TAG_SHIFT), MemoryAbi::CELL_TAG_MASK);
-    }
-
-    /** A key cell as a string, +1: an int formats; a string retains. */
-    private function cellStr(LirBuilder $b): void
-    {
-        $c = $b->param();
-        $isP = $b->block();
-        $isI = $b->block();
-        $bad = $b->block();
-        $chk = $b->block();
-        $t = self::cellTag($b, $c);
-        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_PTR, true, $isP, $chk);
-        $b->at($chk);
-        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_INT, true, $isI, $bad);
-        $b->at($isP);
-        $p = self::andk($b, $c, MemoryAbi::CELL_PAYLOAD_MASK);
-        $b->call(Runtime::RETAIN, [$p], false);
-        $b->ret($p);
-        $b->at($isI);
-        $b->ret($b->call(Runtime::ITOA, [self::sext48($b, $c)]));
-        $b->at($bad);
-        $b->trap();
-    }
-
-    private function cellRc(LirBuilder $b, bool $retain): void
-    {
-        $c = $b->param();
-        $isP = $b->block();
-        $done = $b->block();
-        $b->cbr('eq', self::cellTag($b, $c), MemoryAbi::CELL_TAG_PTR, true, $isP, $done);
-        $b->at($isP);
-        $b->call($retain ? Runtime::RETAIN : Runtime::RELEASE, [self::andk($b, $c, MemoryAbi::CELL_PAYLOAD_MASK)], false);
-        $b->at($done);
-        $b->ret();
     }
 
     /** get / has / set / unset by a key cell: dispatch on its tag to the int or string helper. */
