@@ -271,6 +271,14 @@ final class Lower
                 }
                 throw new \RuntimeException('native: ' . $name . ': generator');
             }
+            if (self::defersToBuiltin($fd)) {
+                // `function is_numeric(mixed $v): bool { return \is_numeric($v); }`: a stdlib twin that is
+                // only a name for the LLVM codegen builtin; compiled here it would call itself forever
+                if ($collect) {
+                    continue;
+                }
+                throw new \RuntimeException('native: ' . $name . ': unsupported builtin ' . $name . ' (its stdlib twin defers to the LLVM builtin)');
+            }
             $out[] = $fd;
             /** @var Node[] $stack */
             $stack = [$fd->body];
@@ -326,6 +334,31 @@ final class Lower
         }
         self::$dead = $arms;
         return $out;
+    }
+
+    private static function defersToBuiltin(FunctionDef $fd): bool
+    {
+        // the whole body is `return <itself>(<its own parameters, in order>)` (memory ops aside)
+        $ret = null;
+        foreach ($fd->body->children() as $s) {
+            if ($s instanceof MemoryOp_) {
+                continue;
+            }
+            if ($ret !== null || !($s instanceof Return_)) {
+                return false;
+            }
+            $ret = $s;
+        }
+        $v = $ret === null ? null : $ret->value;
+        if (!($v instanceof Call) || $v->function !== $fd->name || \count($v->args) !== \count($fd->params)) {
+            return false;
+        }
+        foreach ($v->args as $i => $a) {
+            if (!($a instanceof LoadLocal) || $a->name !== $fd->params[$i]->name) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** PHP function name → linker-safe symbol (no Mach-O `_` prefix). */

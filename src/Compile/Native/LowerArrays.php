@@ -537,6 +537,11 @@ trait LowerArrays
         if ($late) {
             $a = $this->separated($base);
         }
+        if ($slot === 'c') {
+            // a cell store into a buffer that may still hold raw words (a typed array passed where the
+            // front end erased): box them in place first, so the CELL hint the store stamps is true
+            $this->call(StdRuntime::CELLIFY, [$a], '');
+        }
         $dropF = $append ? '' : $this->own->elemSlotDropFlavor($base->type);
         $drop = $dropF !== '';
         $old = -1;

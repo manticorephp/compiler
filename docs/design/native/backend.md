@@ -5,6 +5,7 @@ Go-style backend (MIR → machine code → `.o`, no LLVM) at compile time, and h
 far behind LLVM `-O2` is the code it produces.
 Exceptions: steps 1-7 landed (`x28` pending-exception register, prelude Throwable objects, raise sites with php's messages, pads with the ownership plan's drops, try/catch/finally, nothrow by LIR fixpoint); see `exceptions.md`.
 References: steps 0, 0d, 1–6 landed (by-ref params with frame-slot copy-in/out, module cells as static boxes, `=&` / `&f()` / by-ref returns over concrete kinds, element by-ref args, scoped by-ref foreach; REF cells / property refs / closures refused); see `references.md`.
+Stdlib (M2): stdlib and prelude functions are compiled from their PHP bodies (a demand-pruned source unit cut from `src/Runtime` + `prelude/native`), libc `#[Ffi\Symbol]` bindings are direct calls, `var_dump` / `print_r` / `var_export` / `printf` route to their prelude / stdlib PHP; see `stdlib.md`.
 Cells: slices C1–C4 landed (NaN-boxed `c` values: numeric / string / bool / null / array / object atoms, inline two-int fast paths, php 8 comparisons and typed boundaries, TypeErrors raised from cell helpers, cell elements / keys / properties); see `cells.md`.
 
 ## Scope (phase 4)
@@ -30,9 +31,9 @@ no fallback to EmitLlvm, ever (see "Runtime: the no-LLVM rule").
 - builtins: `strlen`, `strtoupper`, `str_repeat`, `abs`, `sqrt`, `floor`,
   `ceil`, `memory_get_peak_usage`, `count` / `sizeof`, `in_array` (int / bool, or
   strict string), `array_key_exists`, `implode` (string elements), `array_sum`
-  (int or float elements). No stdlib (`lib/manticore_stdlib.o`)
-  function: those arrive when the backend compiles their PHP bodies itself
-  (the reachable-function walk would then include them)
+  (int or float elements), and the M2 set (`stdlib.md` §2). Never
+  `lib/manticore_stdlib.o`: every other stdlib / prelude function is compiled from
+  its PHP body (`stdlib.md`)
 - float semantics: mixed arithmetic converts the int operand (`scvtf`) where
   MIR types the node `float`; `/` by 0.0 traps (php: DivisionByZeroError);
   every comparison with NaN is false except `!=` (`fcmp` + `mi ls gt ge eq ne`);
@@ -702,3 +703,17 @@ Upgrade path: the MemoryAbi pool allocator in LIR, inline rc fast paths, an inst
 Leak checks: `leak_obj` (200k objects with string / array / object slots, a 2000-node chain
 ×50) max RSS 2.1 MB, `leak_obj_dtor` 1.8 MB, both flat; all `obj_*` cases clean under Guard
 Malloc. 44/44 native cases pass in both modes.
+
+### Measured: M2 (stdlib from source)
+
+2026-11-17, M-series, load average 8-20. `var_dump` of a 5-element mixed array + one `printf`, best of 3,
+fresh `HOME` / `MANTICORE_HOME`, object / ThinLTO / build caches off.
+
+| | native | -O2 |
+|---|---|---|
+| compile (wall) | 0.48 s | 1.14 s |
+| binary | 89.7 KB | 178.7 KB |
+
+Native split (`MANTICORE_PHASE_TRACE=1`): stdlib index 92 ms (lexing all of `src/Runtime`, the largest single
+item: a disk cache keyed by compiler + file hash, like `PreludeDemand::definedFunctions`, is the next step),
+front end ~100 ms (one round, a 19.6 KB unit), backend 33 ms (115 functions), emit 10 ms, link 50 ms.

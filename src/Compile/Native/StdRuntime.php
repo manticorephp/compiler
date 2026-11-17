@@ -24,6 +24,8 @@ final class StdRuntime
     public const STR_SET = '__nrt_x_str_set';
     /** `elem_cell(w, flags)`: element word `w` of an array whose flags are `flags`, as a cell (a borrow). */
     public const ELEM_CELL = '__nrt_x_elem_cell';
+    /** `cellify(a)`: a buffer (unshared, or NULL) whose hint is not CELL gets every element boxed by its hint and the CELL hint. */
+    public const CELLIFY = '__nrt_x_cellify';
     /** 256 immortal one-byte strings, {@see CHR_STRIDE} apart: `chr($n)` is an address, never an allocation. */
     public const CHR_TABLE = 'nrt_chr';
     public const CHR_STRIDE = 40;
@@ -73,6 +75,8 @@ final class StdRuntime
             $this->strSet($b);
         } elseif ($name === self::ELEM_CELL) {
             $this->elemCell($b);
+        } elseif ($name === self::CELLIFY) {
+            $this->cellify($b);
         } elseif ($name === self::RYU_MSP) {
             $this->ryuMsp($b);
         } else {
@@ -249,6 +253,44 @@ final class StdRuntime
         $b->br($loop);
         $b->at($done);
         $b->ret($d);
+    }
+
+    private function cellify(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $go = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $a, 0, true, $done, $go);
+        $b->at($go);
+        $fl = $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $h = $b->op('and', $fl, $b->k(MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $conv = $b->block();
+        $known = $b->block();
+        $b->cbr('eq', $h, MemoryAbi::ARRAY_ELEM_HINT_CELL, true, $done, $known);
+        $b->at($known);
+        // ponytail: an unstamped buffer (hint 0) is left as it is — its words' class is not recorded
+        $b->cbr('eq', $h, 0, true, $done, $conv);
+        $b->at($conv);
+        $len = $b->call(ArrayRuntime::LIVE_LEN, [$a]);
+        $hs = $b->op('and', $fl, $b->k(MemoryAbi::ARRAY_FLAG_HASHED));
+        $sh = self::sh($b, 'lsli', $hs, 4);
+        $stride = $b->addi($sh, 8);
+        $base = $b->addi($b->op('add', $a, $sh), MemoryAbi::ARRAY_HEADER_SIZE);
+        $i = $b->k(0);
+        $loop = $b->block();
+        $body = $b->block();
+        $stamp = $b->block();
+        $b->at($loop);
+        $b->cbr('ge', $i, $len, false, $stamp, $body);
+        $b->at($body);
+        $p = $b->op('add', $base, $b->op('mul', $i, $stride));
+        $b->st($b->call(self::ELEM_CELL, [$b->ld($p, 0), $fl]), $p, 0);
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+        $b->at($stamp);
+        $b->st($b->op('orr', $b->op('and', $fl, $b->k(~MemoryAbi::ARRAY_ELEM_HINT_MASK)), $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)), $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->at($done);
+        $b->ret();
     }
 
     /**
