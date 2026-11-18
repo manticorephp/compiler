@@ -67,7 +67,7 @@ trait LowerObjects
                 $w = $f->newVreg();
                 $ops[] = new LirOp('orr', $w, [$q, $h]);
                 $a = $f->newVreg();
-                $ops[] = new LirOp('adr', $a, [], 0, false, $slot);
+                $ops[] = new LirOp('adr', $a, [], -MemoryAbi::REF_MAGIC_OFFSET, false, $slot);
                 $ops[] = new LirOp('st', -1, [$w, $a], 0);
             }
             $f->blocks[0]->ops = \array_merge($ops, $f->blocks[0]->ops);
@@ -93,9 +93,10 @@ trait LowerObjects
     }
 
     /**
-     * The data word of a module global cell (a static property), emitted on first use in
-     * __DATA,__data with its constant default (int / bool / float bits / a literal's data
-     * pointer, else 0 — `globalInit`).
+     * The static box of a static property, emitted on first use in __DATA,__data: `[REF_TAG_MAGIC, default,
+     * REF_RC_STATIC]` (the {@see cellSym} layout), so `&C::$p` and a by-ref return of it hand out a box. The
+     * default is its constant (int / bool / float bits / a literal's data pointer, else 0 — `globalInit`); the
+     * value word is at symbol − {@see MemoryAbi::REF_MAGIC_OFFSET}.
      */
     private function globalSym(string $g, bool $cell = false): string
     {
@@ -121,10 +122,10 @@ trait LowerObjects
             $w = \__float_bits($def->value);
         } elseif ($def instanceof \Compile\Mir\StringConst) {
             $this->lit($def->value);
-            $this->relocs[$sym] = [0 => $this->strNames[$def->value]];
+            $this->relocs[$sym] = [-MemoryAbi::REF_MAGIC_OFFSET => $this->strNames[$def->value]];
             $w = MemoryAbi::STRING_HEADER_SIZE;
         }
-        $this->rwData[$sym] = \pack('P', $w);
+        $this->rwData[$sym] = \pack('P', MemoryAbi::REF_TAG_MAGIC) . \pack('P', $w) . \pack('P', MemoryAbi::REF_RC_STATIC);
         return $sym;
     }
 
@@ -264,7 +265,8 @@ trait LowerObjects
 
     /**
      * The address of a static slot's value word. A global variable (`@g_x`, what `$GLOBALS['x']` names) is a
-     * module cell, the static box `global $x` binds ({@see cellSym}: value at +8); a static property is a plain word.
+     * module cell, the static box `global $x` binds ({@see cellSym}); a static property its own static box
+     * ({@see globalSym}). Either way the value word is at symbol + 8.
      */
     private function staticSlot(string $g, string $k): int
     {
@@ -278,7 +280,9 @@ trait LowerObjects
             }
             $this->globalInitKind[$g] = $k;
         }
-        return $this->adrSym($this->globalSym($g, $k === 'c'));
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('adr', $d, [], -MemoryAbi::REF_MAGIC_OFFSET, false, $this->globalSym($g, $k === 'c')));
+        return $d;
     }
 
     private function staticProp(\Compile\Mir\StaticProp_ $n): int

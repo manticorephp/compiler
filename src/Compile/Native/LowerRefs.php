@@ -330,6 +330,33 @@ trait LowerRefs
         }
     }
 
+    /**
+     * The value-word address of `C::$p` / `$GLOBALS['x']` as a static box (count-free: `REF_RC_STATIC`), read as
+     * value class `$k`; a slot of another class (a `global` binding of another representation) is refused.
+     */
+    private function staticBox(\Compile\Mir\StaticProp_ $sp, string $k, Node $at): int
+    {
+        $bt = $this->globalBinding[$sp->global] ?? null;
+        if ($this->staticKind($sp->type, $sp->global) !== $k || ($bt !== null && self::kind($bt) !== $k)) {
+            $this->rejectNode($at);
+        }
+        return $this->staticSlot($sp->global, $k);
+    }
+
+    /** `$r = &C::$p` (`$r = &$GLOBALS['x']`): `$r` binds the static box (no count to take), releasing its old binding. */
+    private function refAddr(\Compile\Mir\RefAddr_ $n): void
+    {
+        $lv = $n->lvalue;
+        if (!($lv instanceof \Compile\Mir\StaticProp_)) {
+            $this->rejectNode($n);
+        }
+        $t = $n->target;
+        $a = $this->staticBox($lv, $this->localKind[$t], $n);
+        $this->call($this->boxRel($t), [$this->refOwn[$t]], '');
+        $this->emit(new LirOp('mov', $this->refAddr[$t], [$a]));
+        $this->emit(new LirOp('mov', $this->refOwn[$t], [$a]));
+    }
+
     /** `$r = &f()`: the callee hands back an owned box (+1), which becomes `$r`'s binding. */
     private function refBind(RefBind_ $n): void
     {
@@ -409,9 +436,13 @@ trait LowerRefs
             return $src;
         }
         $u = self::under($v);
-        if ($u instanceof \Compile\Mir\PropertyAccess_ || $u instanceof ArrayAccess_ || $u instanceof \Compile\Mir\StaticProp_) {
+        if ($u instanceof \Compile\Mir\StaticProp_) {
+            // the static box itself (its count is static: nothing to take)
+            return $this->staticBox($u, $k, $v);
+        }
+        if ($u instanceof \Compile\Mir\PropertyAccess_ || $u instanceof ArrayAccess_) {
             // php hands out a reference to the slot itself: a fresh box would be a silent copy
-            $this->reject('return by reference of ' . $u->kind . ' (a slot: needs its box, M6.2 / M6.6 / M6.8)', $v->type->toString());
+            $this->reject('return by reference of ' . $u->kind . ' (a slot: needs its box, M6.6 / M6.8)', $v->type->toString());
         }
         if ($k === '' || $k === 'c' || self::kind($v->type) !== $k) {
             $this->rejectNode($v);
@@ -433,7 +464,15 @@ trait LowerRefs
             return;
         }
         if (isset($this->rp->cell[$name]) && $this->fn === '__main') {
-            $this->reject('unset of module cell $' . $name . ' in the main scope', '');
+            // the main scope's name IS the global: no frame holds it while main runs, so dropping the value is
+            // the unset (a later `global $x` sees null). An alias in main would keep the value: refused
+            if (isset($this->rp->mainAliased[$name])) {
+                $this->reject('unset of module cell $' . $name . ' aliased in the main scope', '');
+            }
+            $k = $this->localKind[$name];
+            $this->refStore(new StoreLocal($name, $k === 'c' ? new \Compile\Mir\NullConst(Type::null_())
+                : ($k === 's' ? new \Compile\Mir\StringConst('', Type::string_()) : new \Compile\Mir\IntConst(0, Type::int_())), $this->rp->binding[$name] ?? Type::unknown()));
+            return;
         }
         $this->call($this->boxRel($name), [$this->refOwn[$name]], '');
         if (isset($this->lazyBox[$name])) {
@@ -482,12 +521,7 @@ trait LowerRefs
             $root = $root->array;
         }
         if ($root instanceof \Compile\Mir\StaticProp_ && $levels === []) {
-            if ($this->staticKind($root->type, $root->global) !== $pk) {
-                $this->rejectNode($a);
-            }
-            $adr = $this->f->newVreg();
-            $this->emit(new LirOp('adr', $adr, [], 0, false, $this->globalSym($root->global)));
-            return $adr;
+            return $this->staticBox($root, $pk, $a);
         }
         if (($pk === 'i' || $pk === 'f') && $levels === []
             && ($a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\BoolConst || $a instanceof \Compile\Mir\FloatConst)) {

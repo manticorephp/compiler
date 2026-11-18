@@ -994,6 +994,10 @@ final class Lower
             $this->refBind($n);
             return;
         }
+        if ($n instanceof \Compile\Mir\RefAddr_) {
+            $this->refAddr($n);
+            return;
+        }
         if ($n instanceof \Compile\Mir\StaticLocalDecl_) {
             $this->staticDecl($n);
             return;

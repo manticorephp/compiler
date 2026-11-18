@@ -17,6 +17,7 @@ use Compile\Mir\RefAlias_;
 use Compile\Mir\RefBind_;
 use Compile\Mir\RefCell_;
 use Compile\Mir\StaticCall_;
+use Compile\Mir\StaticProp_;
 use Compile\Mir\StaticLocalDecl_;
 use Compile\Mir\StoreLocal;
 use Compile\Mir\Type;
@@ -61,6 +62,8 @@ final class RefPlan
     public array $binding = [];
     /** @var array<int, array<int, string>> `[target, source]` of every alias */
     public array $aliases = [];
+    /** @var array<string, bool> names an alias / `=&` binds or shares (an `unset` of a main-scope global must not drop their value) */
+    public array $mainAliased = [];
 
     /**
      * @param array<string, FunctionDef> $callees
@@ -145,6 +148,8 @@ final class RefPlan
             $this->addressed[$n->source] = true;
             $this->owning[$n->target] = true;
             $this->aliases[] = [$n->target, $n->source];
+            $this->mainAliased[$n->target] = true;
+            $this->mainAliased[$n->source] = true;
         } elseif ($n instanceof RefBind_) {
             $fds = $n->call instanceof Call ? (isset($this->callees[$n->call->function]) ? [$this->callees[$n->call->function]] : [])
                 : ($this->targets)($n->call);
@@ -159,7 +164,13 @@ final class RefPlan
             $this->owning[$n->target] = true;
             $this->binding[$n->target] ??= $n->call->type;
         } elseif ($n instanceof RefAddr_) {
-            $this->refuse('$' . $n->target . ' = &' . $n->lvalue->kind . ' (element / property reference: needs REF cells, step 7 / 8)');
+            if (!($n->lvalue instanceof StaticProp_)) {
+                $this->refuse('$' . $n->target . ' = &' . $n->lvalue->kind . ' (element / property reference: needs REF cells, step 7 / 8)');
+            }
+            $this->addressed[$n->target] = true;
+            $this->owning[$n->target] = true;
+            $this->mainAliased[$n->target] = true;
+            $this->binding[$n->target] ??= $n->lvalue->type;
         } elseif ($n instanceof RefCell_) {
             $this->refuse('ref_cell of ' . $n->refSource->kind . ' (needs REF cells, step 7)');
         } elseif ($n instanceof Closure_) {
