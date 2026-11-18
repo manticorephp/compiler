@@ -162,6 +162,11 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   in print_r, typed enum arrays boxed into cells.
 - **M5 Closures and callables (C).** Closure objects, by-value capture, callable atoms, `array_map` family through
   M2's stdlib, first-class callables. Unlocks most stdlib and the compiler's own `src/`. After M2, M4.
+  **Status (2026-11-18, `spike/native-m5`): done** — closures as pooled objects (class `Closure`, captures in words,
+  drop fn), direct calls of known closures, thunks + `__nat_call_dyn` for every other callable (cells, function names,
+  `'C::m'`, `[$o, 'm']`, `[C::class, 'm']`, `__invoke`), `is_callable`, the callback stdlib, closure exception
+  handlers, member access / ArrayAccess / foreach on cell receivers, the four M4 leftovers. As built and ceilings:
+  `closures.md`. Open: by-ref capture (M6), `register_shutdown_function`, `preg_replace_callback`, `bind` / `call`.
 - **M6 References finish (A).** Step 7, 8, 9, lazy boxes,
   by-ref method args, static props on box layout, `VecCopyOnAssign` fix. After M1 (C4 cells) and M5 (closure
   capture). The only milestone with LLVM-output impact: write the plan before starting.

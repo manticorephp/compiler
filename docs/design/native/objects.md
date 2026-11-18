@@ -635,3 +635,8 @@ Found on the way (native, fixed): an empty foreach whose body takes an arena mar
 (fixed in parallel on `spike/native-backend`, merged); typed field reads over cell buffers returned raw cell words;
 array ternaries skipped the conditional-ownership rule; a `__get`-less object element stored into a local was not
 co-owned; property-read arguments / receivers / foreach subjects freed under the call by a write to the slot.
+
+## M5 (2026-11-18)
+
+Closures are objects of the synthetic class `Closure` and member access on a cell receiver dispatches on the class id:
+see `closures.md` (as built, ceilings) and `LowerCellObjects`.
