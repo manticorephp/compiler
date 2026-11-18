@@ -889,17 +889,7 @@ trait LowerArrays
         $testB = $this->f->newBlock();
         $exit = $this->f->newBlock();
         $setup = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$len], 0, true, '', 'eq', $exit->id, $setup->id));
-        $this->start($setup);
-        $fl = $this->f->newVreg();
-        $this->emit(new LirOp('ld', $fl, [$arr], MemoryAbi::ARRAY_FLAGS_OFFSET));
-        $this->emit(new LirOp('andi', $hs, [$fl], MemoryAbi::ARRAY_FLAG_HASHED));
-        // stride = 8 + 16·hashed; first value word at +56 (packed) / +72 (hashed)
-        $sh = $this->f->newVreg();
-        $this->emit(new LirOp('lsli', $sh, [$hs], 4));
-        $this->emit(new LirOp('addi', $stride, [$sh], 8, true));
-        $this->emit(new LirOp('add', $base, [$arr, $sh]));
-        $this->emit(new LirOp('addi', $base, [$base], MemoryAbi::ARRAY_HEADER_SIZE, true));
+        // the arena mark is taken before the empty-loop branch: the exit restores it on every path
         $arena = new ArenaContext();
         $reset = $arena->canResetForeach($fe, $this->fd->body, false, $this->paramNames);
         if (!$reset && $arena->holdsArena(null, $fe->body, null)) {
@@ -911,6 +901,17 @@ trait LowerArrays
             $cur = $this->call(Runtime::ARENA_CUR, [], 'i');
             $used = $this->call(Runtime::ARENA_USED, [], 'i');
         }
+        $this->emit(new LirOp('cbr', -1, [$len], 0, true, '', 'eq', $exit->id, $setup->id));
+        $this->start($setup);
+        $fl = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $fl, [$arr], MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $this->emit(new LirOp('andi', $hs, [$fl], MemoryAbi::ARRAY_FLAG_HASHED));
+        // stride = 8 + 16·hashed; first value word at +56 (packed) / +72 (hashed)
+        $sh = $this->f->newVreg();
+        $this->emit(new LirOp('lsli', $sh, [$hs], 4));
+        $this->emit(new LirOp('addi', $stride, [$sh], 8, true));
+        $this->emit(new LirOp('add', $base, [$arr, $sh]));
+        $this->emit(new LirOp('addi', $base, [$base], MemoryAbi::ARRAY_HEADER_SIZE, true));
         $this->br($bodyB);
         $this->start($bodyB);
         $e = $this->f->newVreg();

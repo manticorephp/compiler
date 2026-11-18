@@ -160,3 +160,22 @@ implement natively), `__mir_obj_bag` 65 (objects in var_dump), `cstr_to_str` 19,
   `is_callable` (needs callables).
 - Tally on 354d9125 (merged with M11): **114 pass, 0 wrong**. Top refusals: `__mir_obj_bag` 84 (M4), `int_to_ptr` 27,
   `array_pop` 18, `array_shift` 9, `array_key_last` 8, generators 7, `array_unshift` 7.
+
+## 9. Null strings, array ends, raw memory (2026-11-18)
+
+- **A `?string` holding null is `Runtime::NULL_STR`**: an immortal empty string at its own address, made at the
+  nullable boundary and for a string local read before its first store. Every string consumer (helpers, libc, inline
+  reads) therefore reads "" — php's coercion of null to an internal string parameter (php also prints a deprecation;
+  the LLVM path coerces silently, and native matches the LLVM path). Boxing it (and a never-written 0) gives
+  CELL_NULL, and `===` / `!==` with a string operand compares boxed values, so `$s === null` is true and
+  `$s === ''` false for it; `$s ?? $default` takes the default. Test: `null_string_sinks` (16 sinks).
+- **`array_pop` / `array_shift` / `array_unshift` / `array_key_first` / `array_key_last`** (`StdRuntime::POP`,
+  `KEY_END`, `WORD_AT`, `REINDEX`): on any array lvalue (`separated` + `writeBack`). Pop removes the last element in
+  place — packed: length and next index step back; hashed: the entry is unset and the next index steps back only
+  when the popped int key was the last one handed out (php's rule). Shift / unshift rebuild the buffer like php's
+  re-index (int keys renumbered from 0, string keys kept, each moved element retained, the old buffer released).
+  The removed element's +1 moves to the result (a cell by the buffer hint, the element's class, or dropped in a
+  statement). Ceiling: popping a statically empty `[]` (element type unknown) as a value is refused.
+  Tests: `std_array_ends`, `leak_array_ends` (200k, flat).
+- **Raw memory**: `int_to_ptr`, `ptr_to_int`, `ptr_offset`, `str_bytes`, `peek_*` / `poke_*` (8/16/32/64-bit,
+  little-endian, signed and unsigned, f64) inline. Test: `ptr_peek_poke` (hand-written expected: superset).
