@@ -244,6 +244,10 @@ trait EmitLlvmVisit
 
     public function visitReturn(Return_ $n): string
     {
+        // A sink box ({@see MaterializeBoxes::sinks}): this sink boxes by its own
+        // representation, reading the typed value under it.
+        $boxed = $n->value;
+        if ($boxed !== null) { $n->value = MaterializeBoxes::unboxed($boxed); }
         $out = $this->emitReturn($n);
         // The return-sink cell guard. The slot is `$this->frame->returnType`:
         // NOT the source declaration but what the function actually returns
@@ -273,6 +277,7 @@ trait EmitLlvmVisit
                 $this->checkCellSinkUnchecked();
             }
         }
+        if ($boxed !== null && $boxed->kind === \Compile\Mir\Node::KIND_BOX) { $n->value = $boxed; }
         return $out;
     }
 
@@ -367,6 +372,8 @@ trait EmitLlvmVisit
 
     public function visitStoreStaticProp(StoreStaticProp_ $n): string
     {
+        $boxed = $n->value;
+        $n->value = MaterializeBoxes::unboxed($boxed);
         $out = $this->emitStoreStaticProp($n);
         // `$n->type` is the ASSIGNED VALUE's type here (InferNodes::
         // inferStoreStaticProp overwrites it every store) — the property's
@@ -379,6 +386,7 @@ trait EmitLlvmVisit
         } else {
             $this->checkCellSinkUnchecked();
         }
+        if ($boxed->kind === \Compile\Mir\Node::KIND_BOX) { $n->value = $boxed; }
         return $out;
     }
 
@@ -603,6 +611,8 @@ trait EmitLlvmVisit
 
     public function visitStoreProperty(StoreProperty $n): string
     {
+        $boxed = $n->value;
+        $n->value = MaterializeBoxes::unboxed($boxed);
         $out = $this->emitStoreProperty($n);
         // `$n->type` is the ASSIGNED VALUE's type (InferNodes::
         // inferStoreProperty always sets it to `$vt`) — the destination
@@ -625,6 +635,7 @@ trait EmitLlvmVisit
         } else {
             $this->checkCellSinkUnchecked();
         }
+        if ($boxed->kind === \Compile\Mir\Node::KIND_BOX) { $n->value = $boxed; }
         return $out;
     }
 

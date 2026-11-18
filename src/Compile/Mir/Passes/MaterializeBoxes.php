@@ -4,20 +4,37 @@ namespace Compile\Mir\Passes;
 
 use Compile\Mir\Add;
 use Compile\Mir\Box_;
+use Compile\Mir\ClassDef;
+use Compile\Mir\FunctionDef;
 use Compile\Mir\Module;
 use Compile\Mir\Mul;
 use Compile\Mir\Node;
+use Compile\Mir\Return_;
+use Compile\Mir\StoreProperty;
+use Compile\Mir\StoreStaticProp_;
 use Compile\Mir\Sub;
 use Compile\Mir\Type;
 use Compile\Mir\Walk;
 
 /**
- * Turn implicit boxing into explicit {@see Box_} nodes before the ownership
- * plan, so {@see OwnershipFlow} plans the box like any other producer
- * (docs/design/native/cells.md, "Implicit boxing inventory"). Materialized
- * sites: a typed int / float operand of a numeric-cell `+ - *` (the runtime
- * helper reads a cell; an int past 48 bits boxes into a counted BIGINT).
- * Every other inventory site still boxes in the emitter.
+ * Turn implicit boxing into explicit {@see Box_} nodes, so the ownership plan
+ * decides the box instead of each backend's emitter
+ * (docs/design/native/cells.md, "Implicit boxing inventory").
+ *
+ * Operand boxes ({@see run}, before InsertMemoryOps, so {@see OwnershipFlow}
+ * plans them like any other producer): a typed int / float operand of a
+ * numeric-cell `+ - *` (the runtime helper reads a cell; an int past 48 bits
+ * boxes into a counted BIGINT).
+ *
+ * Sink boxes ({@see sinks}, called by {@see OwnershipFlow} once its flow is
+ * done, which then plans {@see Box_::$retain}): a typed value kept by a cell
+ * slot — `return` from a cell function, a store into a cell property or a cell
+ * static property. They change no local's ownership, only how the sink takes
+ * the value, so they are placed after the flow: earlier, every producer test of
+ * the flow would have to look through them. A literal is left alone (it boxes
+ * to a constant word, nothing to plan). The LLVM sinks box by their own
+ * representation (a vec rebuilt into cells on return, a flat box in a slot)
+ * and read the typed value under the box.
  */
 final class MaterializeBoxes
 {
@@ -58,7 +75,63 @@ final class MaterializeBoxes
         return new Box_($v, Type::numericCell());
     }
 
+    /**
+     * Box the typed values `$fn`'s cell slots keep.
+     * @param array<string, ClassDef> $classes
+     */
+    public static function sinks(FunctionDef $fn, array $classes): void
+    {
+        $rt = $fn->returnType;
+        $retCell = $rt->kind === Type::KIND_CELL && !$fn->returnsByRef && !$fn->isGenerator && $fn->name !== '__main';
+        self::sinksIn($fn->body, $retCell ? $rt : null, $classes);
+    }
+
+    /** @param array<string, ClassDef> $classes */
+    private static function sinksIn(Node $n, ?Type $retCell, array $classes): void
+    {
+        foreach (Walk::children($n) as $c) { self::sinksIn($c, $retCell, $classes); }
+        $k = $n->kind;
+        if ($k === Node::KIND_RETURN && $retCell !== null) {
+            $r = self::asReturn($n);
+            if ($r->value !== null) { $r->value = self::sinkBox($r->value, $retCell); }
+        } elseif ($k === Node::KIND_STORE_PROPERTY) {
+            $sp = self::asStoreProperty($n);
+            $ot = $sp->object->type;
+            $cls = $ot->kind === Type::KIND_OBJ ? ($ot->class ?? '') : '';
+            $pt = ($cls !== '' && isset($classes[$cls])) ? ($classes[$cls]->propertyTypes[$sp->property] ?? null) : null;
+            if ($pt !== null && $pt->kind === Type::KIND_CELL) { $sp->value = self::sinkBox($sp->value, $pt); }
+        } elseif ($k === Node::KIND_STORE_STATIC_PROP) {
+            $ss = self::asStoreStaticProp($n);
+            $dt = $ss->declared;
+            if ($dt !== null && $dt->kind === Type::KIND_CELL) { $ss->value = self::sinkBox($ss->value, $dt); }
+        }
+    }
+
+    private static function sinkBox(Node $v, Type $sink): Node
+    {
+        $vk = $v->kind;
+        if ($vk === Node::KIND_INT_CONST || $vk === Node::KIND_FLOAT_CONST || $vk === Node::KIND_STRING_CONST
+            || $vk === Node::KIND_BOOL_CONST || $vk === Node::KIND_NULL_CONST) {
+            return $v;
+        }
+        $k = $v->type->kind;
+        if ($k !== Type::KIND_INT && $k !== Type::KIND_FLOAT && $k !== Type::KIND_BOOL && $k !== Type::KIND_STRING
+            && $k !== Type::KIND_ARRAY && $k !== Type::KIND_OBJ && $k !== Type::KIND_UNION) {
+            return $v;
+        }
+        return new Box_($v, $sink);
+    }
+
+    /** The typed value under a materialized box, else the node itself. */
+    public static function unboxed(Node $n): Node
+    {
+        return $n->kind === Node::KIND_BOX ? Walk::children($n)[0] : $n;
+    }
+
     private static function asAdd(Node $n): Add { return $n; }
     private static function asSub(Node $n): Sub { return $n; }
     private static function asMul(Node $n): Mul { return $n; }
+    private static function asReturn(Node $n): Return_ { return $n; }
+    private static function asStoreProperty(Node $n): StoreProperty { return $n; }
+    private static function asStoreStaticProp(Node $n): StoreStaticProp_ { return $n; }
 }

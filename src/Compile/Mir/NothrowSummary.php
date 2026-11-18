@@ -399,8 +399,9 @@ final class NothrowSummary
             if ($fe->ownDropValue === null && $fe->ownDropKey === null) { return null; }
             return $fe->array->type->element ?? Type::unknown();
         }
-        if ($k === Node::KIND_STORE_ELEMENT) { return self::asStoreElement($n)->value->type; }
-        if ($k === Node::KIND_STORE_PROPERTY) { return self::asStoreProperty($n)->value->type; }
+        // a sink box ({@see Passes\MaterializeBoxes::sinks}) is judged by the typed value under it
+        if ($k === Node::KIND_STORE_ELEMENT) { return Passes\MaterializeBoxes::unboxed(self::asStoreElement($n)->value)->type; }
+        if ($k === Node::KIND_STORE_PROPERTY) { return Passes\MaterializeBoxes::unboxed(self::asStoreProperty($n)->value)->type; }
         if ($k === Node::KIND_UNSET) { return Type::unknown(); }
         if ($k === Node::KIND_CALL || $k === Node::KIND_METHOD_CALL || $k === Node::KIND_STATIC_CALL
             || $k === Node::KIND_NEW_OBJ || $k === Node::KIND_INVOKE) {
