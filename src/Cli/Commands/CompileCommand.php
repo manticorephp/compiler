@@ -304,7 +304,7 @@ final class CompileCommand extends Command
         return 0;
     }
     /**
-     * `--backend=native`: MIR -> LIR -> linear scan -> arm64 -> Mach-O .o, no LLVM.
+     * `--backend=native`: MIR -> LIR -> linear scan -> arm64 / x86_64 -> Mach-O / ELF .o, no LLVM.
      * A Lower rejection is an error, never a fallback to LLVM.
      *
      * @param string[] $sources
@@ -322,6 +322,7 @@ final class CompileCommand extends Command
             foreach (\explode(',', $nbeOff) as $pass) {
                 \Compile\Native\Optimize::$off[$pass] = true;
                 \Compile\Native\Arm64\Isel::$noLeaf = $pass === 'leaf' || \Compile\Native\Arm64\Isel::$noLeaf;
+                \Compile\Native\X64\Isel::$noLeaf = \Compile\Native\Arm64\Isel::$noLeaf;
             }
         }
         $asm = \Manticore\CompileArgs::$emitAsm;
@@ -330,8 +331,16 @@ final class CompileCommand extends Command
             \Manticore\dprint('compile: --os must be linux or darwin');
             return 64;
         }
+        $hostArch = \Manticore\host_arch();
+        $arch = \Manticore\CompileArgs::$targetArch === '' ? $hostArch : \Manticore\CompileArgs::$targetArch;
+        if ($arch !== 'arm64' && $arch !== 'x86_64') {
+            \Manticore\dprint('compile: --arch must be arm64 or x86_64');
+            return 64;
+        }
         \Compile\Native\Target::linux($os === 'linux');
-        $cross = $os !== \strtolower(\Manticore\target_os_family());
+        \Compile\Native\Target::x64($arch === 'x86_64');
+        // Darwin links either arch (`cc -arch`, Rosetta runs x86_64); a foreign arch on Linux only writes the object
+        $cross = $os !== \strtolower(\Manticore\target_os_family()) || ($os === 'linux' && $arch !== $hostArch);
         $objPath = $cross ? $output : $output . ($asm ? '.native.s' : '.native.o');
         try {
             $t = \Compile\Stats::begin('native backend');
@@ -339,7 +348,7 @@ final class CompileCommand extends Command
             \Compile\Stats::step('native backend', $t, \count($prog->functions), $prog->instCount);
             $t = \Compile\Stats::begin('native emit');
             if ($asm) {
-                if (!\Manticore\write_file($objPath, \Compile\Native\Arm64\AsmText::render($prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs))) {
+                if (!\Manticore\write_file($objPath, \Compile\Native\Target::asm($prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs))) {
                     \Manticore\dprint('compile: cannot write ' . $objPath . ' (rc=73)');
                     return 73;
                 }
@@ -357,7 +366,7 @@ final class CompileCommand extends Command
             return 0;
         }
         $t = \Compile\Stats::begin('link');
-        $rc = \Manticore\system('cc ' . $objPath . ' -o ' . $output);
+        $rc = \Manticore\system('cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . ' -o ' . $output);
         \Compile\Stats::step('link', $t, -1, -1);
         if ($asm && \Manticore\CompileArgs::$keepIr) {
             \Manticore\dprint('compile: kept assembly ' . $objPath);

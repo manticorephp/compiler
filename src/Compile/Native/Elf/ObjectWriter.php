@@ -2,12 +2,11 @@
 
 namespace Compile\Native\Elf;
 
-use Compile\Native\Arm64\Encoder;
-use Compile\Native\Arm64\Inst;
-use Compile\Native\Arm64\Reloc;
+use Compile\Native\Inst;
+use Compile\Native\Target;
 
 /**
- * Writes an aarch64 ELF64 ET_REL: .text, .rodata (8-aligned blobs), .data.rel.ro (pointer-bearing
+ * Writes an aarch64 or x86_64 ({@see Target}) ELF64 ET_REL: .text, .rodata (8-aligned blobs), .data.rel.ro (pointer-bearing
  * read-only data), .data, .bss (16-aligned), .rela.text / .rela.data.rel.ro / .rela.data, .symtab,
  * .strtab, .shstrtab, .note.GNU-stack. Data symbols are local `l_<name>`, functions global, calls to
  * libc undefined global. Relocations are RELA: the addend lives in the entry, the patched word is zero.
@@ -15,10 +14,6 @@ use Compile\Native\Arm64\Reloc;
  */
 final class ObjectWriter
 {
-    private const R_ABS64 = 257;
-    private const R_ADR_PREL_PG_HI21 = 275;
-    private const R_ADD_ABS_LO12_NC = 277;
-    private const R_CALL26 = 283;
 
     private const TEXT = 1;
     private const RODATA = 2;
@@ -37,7 +32,7 @@ final class ObjectWriter
     public static function writeObject(string $path, array $functions, array $data, array $bss = [],
                                        array $ptrData = [], array $rwData = [], array $relocs = []): void
     {
-        $enc = new Encoder();
+        $enc = Target::encoder();
         $text = '';
         /** @var array<string, int> $fnOff */
         $fnOff = [];
@@ -53,11 +48,10 @@ final class ObjectWriter
             $fnOff[$name] = \strlen($text);
             $code = $enc->encode($insts);
             $fnSize[$name] = \strlen($code);
-            foreach ($enc->relocs as $rl) {
+            foreach ($enc->relocs() as $rl) {
                 $relSym[] = $rl->sym;
                 $relAddr[] = \strlen($text) + $rl->offset;
-                $relType[] = $rl->type === Reloc::BRANCH26 ? self::R_CALL26
-                    : ($rl->type === Reloc::PAGE21 ? self::R_ADR_PREL_PG_HI21 : self::R_ADD_ABS_LO12_NC);
+                $relType[] = Target::elfReloc($rl->type);
             }
             $text .= $code;
         }
@@ -143,12 +137,12 @@ final class ObjectWriter
 
         $relaText = '';
         foreach ($relSym as $i => $name) {
-            $relaText .= \pack('PPP', $relAddr[$i], ($symIdx[$name] << 32) | $relType[$i], 0);
+            $relaText .= \pack('PPP', $relAddr[$i], ($symIdx[$name] << 32) | $relType[$i], Target::elfAddend());
         }
         $relaPd = '';
         $relaRw = '';
         foreach ($drTarget as $i => $target) {
-            $e = \pack('PPP', $drOff[$i], ($symIdx[$target] << 32) | self::R_ABS64, $drAdd[$i]);
+            $e = \pack('PPP', $drOff[$i], ($symIdx[$target] << 32) | Target::elfAbs64(), $drAdd[$i]);
             if ($drSec[$i] === self::DATARELRO) {
                 $relaPd .= $e;
             } else {
@@ -169,7 +163,7 @@ final class ObjectWriter
         $body = '';
         $shdrs = \str_repeat("\0", 64);
         $pos = 64;
-        self::section($body, $shdrs, $pos, $nameOff['.text'], 1, 6, $text, \strlen($text), 0, 0, 4, 0);
+        self::section($body, $shdrs, $pos, $nameOff['.text'], 1, 6, $text, \strlen($text), 0, 0, Target::elfTextAlign(), 0);
         self::section($body, $shdrs, $pos, $nameOff['.rodata'], 1, 2, $ro, \strlen($ro), 0, 0, 8, 0);
         self::section($body, $shdrs, $pos, $nameOff['.data.rel.ro'], 1, 3, $pd, \strlen($pd), 0, 0, 8, 0);
         self::section($body, $shdrs, $pos, $nameOff['.data'], 1, 3, $rw, \strlen($rw), 0, 0, 8, 0);
@@ -184,7 +178,7 @@ final class ObjectWriter
         $shoff = ($pos + 7) & ~7;
         $body .= \str_repeat("\0", $shoff - $pos);
         $hdr = "\x7fELF\x02\x01\x01\0" . \str_repeat("\0", 8)
-            . \pack('vvVPPPVvvvvvv', 1, 183, 1, 0, 0, $shoff, 0, 64, 0, 0, 64, 13, 11);
+            . \pack('vvVPPPVvvvvvv', 1, Target::elfMachine(), 1, 0, 0, $shoff, 0, 64, 0, 0, 64, 13, 11);
         if (\file_put_contents($path, $hdr . $body . $shdrs) === false) {
             throw new \RuntimeException("cannot write $path");
         }

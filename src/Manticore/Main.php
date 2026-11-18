@@ -2636,6 +2636,8 @@ final class CompileArgs
 
     /** `--os`: native backend target OS (linux|darwin); empty = the host. */
     public static string $targetOs = '';
+    /** `--arch`: native backend target architecture (arm64|x86_64); empty = the host. */
+    public static string $targetArch = '';
 
     /**
      * `dump-mir --prelude` includes the built-in Throwable / Exception
@@ -2899,6 +2901,7 @@ function apply_compile_args(\Cli\ParsedArgs $p): bool
     CompileArgs::$backend = $p->value("backend", "");
     CompileArgs::$emitAsm = $p->flag("emit-asm");
     CompileArgs::$targetOs = $p->value("os", "");
+    CompileArgs::$targetArch = $p->value("arch", "");
     CompileArgs::$optLevel = $optLevel;
     CompileArgs::$dumpPrelude = $p->flag("prelude");
     CompileArgs::$dumpEffects = $p->flag("effects");

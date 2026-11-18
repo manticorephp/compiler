@@ -3,7 +3,9 @@
 /**
  * Zend-hosted native-backend driver: the 0.7 s edit loop for src/Compile/Native (no `bin/build`).
  *
- *   php -d error_reporting=0 tools/native_dev.php <file.php> <out> [--keep-o]
+ *   php -d error_reporting=0 tools/native_dev.php <file.php> <out> [--keep-o] [--x86_64] [--asm]
+ *
+ * --x86_64: the x86_64 backend, linked with `cc -arch x86_64` (Rosetta runs it). --asm: AsmText through `cc`.
  *
  * Runs the compiler's own sources under Zend: lower_module + Program::build + the Mach-O writer, then `cc`
  * (what `compile --backend=native` does), writing the binary `<out>`. The intermediate `<out>.native.o` is
@@ -55,6 +57,9 @@ if ($argc < 3 || !\is_file($argv[1])) {
 $file = $argv[1];
 $out = $argv[2];
 $keep = \in_array('--keep-o', $argv, true);
+$x64 = \in_array('--x86_64', $argv, true);
+$asm = \in_array('--asm', $argv, true);
+\Compile\Native\Target::x64($x64);
 
 $sig = $root . '/lib/manticore_stdlib.o.sig';
 if (\is_file($sig)) {
@@ -72,16 +77,20 @@ if ($module === null) {
     \fwrite(STDERR, "front end failed\n");
     exit(65);
 }
-$obj = $out . '.native.o';
+$obj = $out . ($asm ? '.native.s' : '.native.o');
 try {
     $prog = \Compile\Native\Program::build($module);
-    \Compile\Native\MachO\ObjectWriter::writeObject($obj, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs);
+    if ($asm) {
+        \file_put_contents($obj, \Compile\Native\Target::asm($prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs));
+    } else {
+        \Compile\Native\MachO\ObjectWriter::writeObject($obj, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs);
+    }
 } catch (\RuntimeException $e) {
     \fwrite(STDERR, 'compile: native backend: ' . $e->getMessage() . "\n");
     exit(65);
 }
 $rc = 0;
-\system('cc ' . \escapeshellarg($obj) . ' -o ' . \escapeshellarg($out), $rc);
+\system('cc ' . ($x64 ? '-arch x86_64 ' : '') . \escapeshellarg($obj) . ' -o ' . \escapeshellarg($out), $rc);
 if (!$keep) {
     @\unlink($obj);
 }

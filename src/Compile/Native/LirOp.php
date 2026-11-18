@@ -11,24 +11,24 @@ namespace Compile\Native;
  *      smod2(imm = k: signed x mod 2^k)
  *      shl sar (imm=1: amount proven 0..63, imm=2: proven ≥ 0) div mod (imm=1: divisor proven ≠ 0, and for div ≠ -1 or the dividend ≠ PHP_INT_MIN) neg not bnot cset(cond)
  *      fconst(imm = IEEE bits) fadd fsub fmul fdiv (imm=1: divisor proven ≠ 0) fneg fabs fsqrt frintm frintp
- *      i2f f2i (scvtf / fcvtzs) bitsf fbits (raw bits X → d / d → X: an array element word)
+ *      i2f f2i (int → double; double → int toward zero, saturating, NaN → 0) bitsf fbits (raw bits X → d / d → X: an array element word)
  *      ld st (srcs [value, base]) at [base + imm]; ldb stb: one byte at [base]
  *      ldf stf: a float (d vreg) at [base + imm]; ldh: ld of an IMMUTABLE header word (an object's
  *      descriptor, a descriptor's class id) — pure: CSE'd and DCE'd like arithmetic
  *      adr(sym: data symbol, imm: added offset — a string literal's data pointer is +header)
  *      fslot(imm = frame slot index < LirFunc::$frameSlots): the address of that 8-byte frame slot — pure
- *      call(sym; AAPCS: X args x0.., float args d0.., result x0 / d0; dst -1 = void;
- *           hasImm: args from index imm on are variadic, on the stack)
+ *      call(sym; integer-class args then float args in order, each Isel maps them to its ABI (AAPCS64 / SysV);
+ *           dst -1 = void; hasImm: args from index imm on are variadic — Darwin arm64 puts them on the stack, SysV sets al)
  *      calli(srcs[0] = function pointer, rest = args; sym = its possible targets, comma-separated, or empty; otherwise exactly `call`)
  * terminators: br(t1) cbr(cond, t1 taken, t2 not taken) ret(srcs 0|1) trap
- *      ovf(sym add|sub|mul; srcs [a, b]; dst = a op b wrapped; t1 taken when the signed result overflows, else t2:
- *      `adds` / `subs` + b.vs, mul by `smulh` against the sign of the low word)
+ *      ovf(sym add|sub|mul; srcs [a, b]; dst = a op b wrapped; t1 taken when the signed result overflows, else t2;
+ *      arm64: `adds` / `subs` + b.vs, mul by `smulh` against the sign of the low word; x86_64: OF of add / sub / imul)
  *      chkexc(t1 landing if the pending-exception register is nonzero, else t2)
- * exception state (the pending Throwable lives in x28, docs/design/native/exceptions.md): setexc(srcs [v]: xexc = v)
+ * exception state (the pending Throwable lives in a reserved callee-saved register: x28 / r15, docs/design/native/exceptions.md): setexc(srcs [v]: xexc = v)
  *      takeexc(dst = xexc; xexc = 0). Both side-effecting, never folded, moved or removed.
  * `hasImm` on addi/subi/cset/cbr: second operand is `imm` (a float compare: only 0.0).
- * cset/cbr over float vregs compare with fcmp; `cond` is then the arm64 name that is
- * false on NaN (mi ls gt ge eq), ne, or vs (unordered).
+ * Conditions use the arm64 names as the LIR vocabulary (X64\Isel maps them). cset/cbr over float vregs: `cond` is
+ * one that is false on NaN (mi ls gt ge eq), ne, or vs (unordered). `mod` by -1 answers 0 (x86 idiv would fault).
  */
 final class LirOp
 {

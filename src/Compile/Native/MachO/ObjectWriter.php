@@ -2,15 +2,15 @@
 
 namespace Compile\Native\MachO;
 
-use Compile\Native\Arm64\Encoder;
-use Compile\Native\Arm64\Inst;
+use Compile\Native\Inst;
+use Compile\Native\Target;
 
 /**
- * Writes an arm64 MH_OBJECT: __TEXT,__text, __TEXT,__const (8-aligned read-only
+ * Writes an arm64 or x86_64 ({@see Target}) MH_OBJECT: __TEXT,__text, __TEXT,__const (8-aligned read-only
  * blobs), __DATA,__const (pointer-bearing read-only data: class descriptors, dispatch
  * tables), __DATA,__data (initialised writable data) and __DATA,__bss (zero-filled,
  * 16-aligned). Data symbols are local `l_<name>`. A pointer word inside the two
- * __DATA sections is an ARM64_RELOC_UNSIGNED (8 bytes, extern; the word's bytes are the addend)
+ * __DATA sections is an ARM64_RELOC_UNSIGNED / X86_64_RELOC_UNSIGNED (8 bytes, extern; the word's bytes are the addend)
  * against a data or function symbol.
  */
 final class ObjectWriter
@@ -29,7 +29,7 @@ final class ObjectWriter
     public static function writeObject(string $path, array $functions, array $data, array $bss = [],
                                        array $ptrData = [], array $rwData = [], array $relocs = []): void
     {
-        $enc = new Encoder();
+        $enc = Target::encoder();
         $text = '';
         /** @var array<string, int> $fnOff */
         $fnOff = [];
@@ -42,7 +42,7 @@ final class ObjectWriter
         foreach ($functions as $name => $insts) {
             $fnOff[$name] = \strlen($text);
             $code = $enc->encode($insts);
-            foreach ($enc->relocs as $rl) {
+            foreach ($enc->relocs() as $rl) {
                 $relSym[] = $rl->sym;
                 $relAddr[] = \strlen($text) + $rl->offset;
                 $relType[] = $rl->type;
@@ -124,9 +124,7 @@ final class ObjectWriter
 
         $relocs0 = '';
         foreach ($relSym as $i => $name) {
-            $type = $relType[$i];
-            $pcrel = $type === 4 ? 0 : 1;
-            $word = $symIdx[$name] | ($pcrel << 24) | (2 << 25) | (1 << 27) | ($type << 28);
+            $word = $symIdx[$name] | (1 << 27) | Target::machoReloc($relType[$i]);
             $relocs0 .= \pack('VV', $relAddr[$i], $word);
         }
         $relocsP = self::dataRelocs($pdOff, $relocs, $symIdx);
@@ -143,10 +141,10 @@ final class ObjectWriter
         $strPad = (-\strlen($strtab)) & 7;
         $strtab .= \str_repeat("\0", $strPad);
 
-        $out = \pack('VVVVVVVV', 0xFEEDFACF, 0x0100000C, 0, 1, 4, self::CMDS, 0x2000, 0);
+        $out = \pack('VVVVVVVV', 0xFEEDFACF, Target::machoCpuType(), Target::machoCpuSubtype(), 1, 4, self::CMDS, 0x2000, 0);
         $out .= \pack('VV', 0x19, 72 + 400) . \str_repeat("\0", 16)
             . \pack('PPPPVVVV', 0, $bssAddr + $bssLen, $textOff, $rAddr + $rLen, 7, 7, 5, 0);
-        $out .= self::sect('__text', '__TEXT', 0, $tLen, $textOff, 2, $relOff, \count($relSym), 0x80000400);
+        $out .= self::sect('__text', '__TEXT', 0, $tLen, $textOff, Target::machoTextAlign(), $relOff, \count($relSym), 0x80000400);
         $out .= self::sect('__const', '__TEXT', $tLen, $cLen, $textOff + $tLen, 3, 0, 0, 0);
         $out .= self::sect('__const', '__DATA', $pAddr, $pLen, $textOff + $pAddr, 3, $nP > 0 ? $relOffP : 0, $nP, 0);
         $out .= self::sect('__data', '__DATA', $rAddr, $rLen, $textOff + $rAddr, 3, $nR > 0 ? $relOffR : 0, $nR, 0);

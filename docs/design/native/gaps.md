@@ -131,7 +131,7 @@ LocalOpt, Gcse, Licm, Sink, RangeScan, Dce. 81 `tests/native` cases green. Link 
 | gap | now | needed | depends on | size | shared-MIR |
 |---|---|---|---|---|---|
 | ELF arm64 + Linux | Mach-O only; `peak` uses Darwin `ru_maxrss`; syscall / errno / libc symbol names differ (`__errno_location`, `stdout`) | `ElfWriter` (relocatable `.o`: sections, symtab, `R_AARCH64_CALL26`, `ADR_PREL_PG_HI21` / `ADD_ABS_LO12_NC`, `ABS64` for data), cc link on Linux, `getrusage` unit fix, Linux libc names behind one table; Linux is the target that must be green (AGENTS.md principle 3) | none; Isel text fixtures | L | none |
-| x86_64 | none | Second Isel + Encoder + AsmText + calling convention (SysV), `RangeScan` register sets; LIR is already target-neutral except the `x28` pending register (map to a callee-saved GPR, `r15`) | ELF | L (largest single item) | none |
+| x86_64 | **done (M14, `amd64.md`)**: X64 Isel / Encoder / AsmText, SysV, r15, Mach-O + ELF relocs through `Target`; tests/native 136/136 on Rosetta and Linux amd64 (glibc PIE / static-pie, musl) | Second Isel + Encoder + AsmText + calling convention (SysV), `RangeScan` register sets; LIR is already target-neutral except the `x28` pending register (map to a callee-saved GPR, `r15`) | ELF | L (largest single item) | none |
 | Compile cache / `-j` | Single module, no object cache, single thread; native is already ~3x faster to compile than -O2 | Split by function group (stable partition by reachable-closure hash), per-part `.o`, cache key = part hash + compiler version, `-j` fork per part (same scheme as shared generics, `docs/design/shared-generics.md`), linker coalesces `linkonce`-style duplicates (needs weak symbols in the writer) | stdlib linkage (parts), writers | M-L | `ShareSplit` is shared; reuse only, no change |
 | Debug info / backtraces / `-g` | none | symbols, DWARF line tables + minimal `.debug_info` with inlined ranges, `.eh_frame` / compact unwind for profilers and debuggers, crash backtrace handler, `NBE_CHECK` assert mode: milestone M16 | exceptions line/trace, inliner | M-L | none |
 | Self-host through native | the compiler's own `src/` uses everything above plus `Manticore\Ds`, FFI attributes, `preg_*` (PCRE2 linked) | Final integration: build the pinned-release compiler's output through native; fixpoint gen2 == gen3 binary-identical | all | L (integration) | none; BOOTSTRAP rules unchanged |
@@ -176,7 +176,7 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   "M11"); bench sources in `tests/native/bench/`. Open: float hints (§6), string / array pooling if a row needs it.
 - **M12 Compile cache / `-j` (D).** After M2 (stdlib parts exist). Writer must support weak symbols.
 - **M13 Full corpus: all `tests/aot` + generators / async + difftest vs php natively on Linux arm64 (M8, M10).**
-- **M14 amd64 (D).** Second Isel / Encoder; starts after M10 (reuses the ELF writer, only relocs differ) and is
+- **M14 amd64 (D).** **Done 2026-11-18** (`amd64.md`). Second Isel / Encoder; starts after M10 (reuses the ELF writer, only relocs differ) and is
   mostly independent of M9+ (LIR is neutral). Can run in parallel with M11-M13 by a different agent.
 - **M15 Self-host through native.** The compiler's `src/` compiles with the native backend, gen2 == gen3 binary
   fixpoint, install smoke. Everything above. Never touches the LLVM path; the bootstrap pin stays the LLVM release

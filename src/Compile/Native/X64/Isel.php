@@ -1,0 +1,907 @@
+<?php
+
+namespace Compile\Native\X64;
+
+use Compile\Native\Alloc;
+use Compile\Native\Inst;
+use Compile\Native\LirFunc;
+use Compile\Native\LirOp;
+use Compile\Native\Lower;
+use Compile\Native\Runtime;
+
+/**
+ * LIR + allocation → x86_64 {@see Inst} list (SysV AMD64 on Darwin and Linux; docs/design/native/amd64.md).
+ * Frame, rsp-relative after the prologue: [rsp] outgoing stack args, then spill slots, then frame slots;
+ * the used callee-saved registers are pushed above them, the return address above those. A function that
+ * calls keeps rsp 16-aligned at every call; no red zone, no frame pointer (rbp is an ordinary callee-saved
+ * register). Args: rdi rsi rdx rcx r8 r9 then the stack, floats xmm0–xmm7, result rax / xmm0; a variadic
+ * call sets al to the number of vector registers used.
+ * Scratch, never allocated: rax (operand A / spilled result), r11 (operand B), rcx (shift count, divisor),
+ * rdx (idiv / imul high half, temporaries); xmm0 / xmm1 (operands), xmm2 (spilled result), xmm3 (temp).
+ * r15 is the pending-exception register (callee-saved, survives every C call).
+ */
+final class Isel
+{
+    public const RAX = 0;
+    public const RCX = 1;
+    public const RDX = 2;
+    public const RSP = 4;
+    public const R11 = 11;
+    /** The pending-exception register (docs/design/native/exceptions.md): callee-saved, never allocated. */
+    public const XEXC = 15;
+    public const ARGS = [7, 6, 2, 1, 8, 9];
+    public const CALLEE = [3, 12, 13, 14, 5];
+    /** SysV has no callee-saved xmm register: a float live across a call is spilled. */
+    public const CALLEE_F = [];
+    public const POOL = [10, 9, 8, 6, 7, 3, 12, 13, 14, 5];
+    public const POOL_F = [8, 9, 10, 11, 12, 13, 14, 15];
+
+    /** x86 condition codes */
+    public const CC = ['o' => 0, 'no' => 1, 'b' => 2, 'ae' => 3, 'e' => 4, 'ne' => 5, 'be' => 6, 'a' => 7,
+        's' => 8, 'ns' => 9, 'p' => 10, 'np' => 11, 'l' => 12, 'ge' => 13, 'le' => 14, 'g' => 15];
+    /** LIR (arm64-named) integer condition → x86 condition code */
+    private const ICOND = ['eq' => 4, 'ne' => 5, 'hs' => 3, 'lo' => 2, 'mi' => 8, 'pl' => 9, 'vs' => 0, 'vc' => 1,
+        'hi' => 7, 'ls' => 6, 'ge' => 13, 'lt' => 12, 'gt' => 15, 'le' => 14];
+    /** float `==` (ZF and not PF) / `!=` (not ZF or PF): two flags, no single code */
+    private const FEQ = -1;
+    private const FNE = -2;
+
+    /** @var Inst[] */
+    private array $out = [];
+    private Alloc $ra;
+    private LirFunc $f;
+    private int $outArea = 0;
+    private int $frame = 0;
+    private bool $hasCall = false;
+    /** Measurement switch (NBE_OFF=leaf): give every function the call frame. */
+    public static bool $noLeaf = false;
+    private int $label = 0;
+    private int $trap = -1;
+
+    /** @return Inst[] */
+    public function select(LirFunc $f, Alloc $ra): array
+    {
+        $this->out = [];
+        $this->ra = $ra;
+        $this->f = $f;
+        $this->label = $f->nextBlock;
+        $this->trap = -1;
+        $this->outArea = 0;
+        $this->hasCall = false;
+        foreach ($f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                if ($op->isCall()) {
+                    $this->outArea = \max($this->outArea, 8 * $this->stackArgs($op));
+                }
+                if ($op->isCall() || self::$noLeaf) {
+                    $this->hasCall = true;
+                }
+            }
+        }
+        $pushed = 8 * \count($ra->usedCallee);
+        $this->frame = $this->outArea + 8 * ($ra->nSlots + $f->frameSlots);
+        if ($this->hasCall) {
+            $this->frame += (16 - ((8 + $pushed + $this->frame) & 15)) & 15;
+        }
+        foreach ($ra->usedCallee as $r) {
+            $this->i('push', [$r]);
+        }
+        if ($this->frame > 0) {
+            $this->i('subi', [self::RSP], $this->frame);
+        }
+        $nb = \count($f->blocks);
+        foreach ($f->blocks as $bi => $b) {
+            $next = $bi + 1 < $nb ? $f->blocks[$bi + 1]->id : -1;
+            if (isset($f->inlined[$b->id])) {
+                $this->i('note', [], 0, 'inlined ' . $f->inlined[$b->id]);
+            }
+            $this->i('label', [], 0, self::l($b->id));
+            $ops = $b->ops;
+            $nops = \count($ops);
+            for ($k = 0; $k < $nops; $k++) {
+                if ($ops[$k]->op === 'param') {
+                    $run = [];
+                    while ($k < $nops && $ops[$k]->op === 'param') {
+                        $run[] = $ops[$k++];
+                    }
+                    $k--;
+                    $this->params($run);
+                    continue;
+                }
+                $this->op($ops[$k], $next);
+            }
+        }
+        if ($this->trap >= 0) {
+            $this->i('label', [], 0, self::l($this->trap));
+            $this->i('ud2');
+        }
+        return $this->out;
+    }
+
+    /**
+     * `main`: the PHP entry, then the stdout buffer's flush; exit 0. `$exc`: the program can raise — save the
+     * C caller's r15, run with it zeroed, and an exception left pending is uncaught. One push aligns rsp.
+     * @return Inst[]
+     */
+    public static function mainStub(bool $exc = false): array
+    {
+        if ($exc) {
+            return [
+                new Inst('push', [self::XEXC]),
+                new Inst('zero', [self::XEXC]),
+                new Inst('call', [], 0, Lower::symbol('__main')),
+                new Inst('test', [self::XEXC, self::XEXC]),
+                new Inst('jcc', [], self::CC['ne'], '.Lunc'),
+                new Inst('call', [], 0, Runtime::FLUSH),
+                new Inst('zero', [self::RAX]),
+                new Inst('pop', [self::XEXC]),
+                new Inst('ret'),
+                new Inst('label', [], 0, '.Lunc'),
+                new Inst('mov', [7, self::XEXC]),
+                new Inst('call', [], 0, Runtime::UNCAUGHT),
+                new Inst('ud2'),
+            ];
+        }
+        return [
+            new Inst('push', [self::RAX]),
+            new Inst('call', [], 0, Lower::symbol('__main')),
+            new Inst('call', [], 0, Runtime::FLUSH),
+            new Inst('zero', [self::RAX]),
+            new Inst('pop', [self::RCX]),
+            new Inst('ret'),
+        ];
+    }
+
+    private static function l(int $n): string
+    {
+        return '.L' . $n;
+    }
+
+    /** @param int[] $r */
+    private function i(string $op, array $r = [], int $imm = 0, string $sym = ''): void
+    {
+        $this->out[] = new Inst($op, $r, $imm, $sym);
+    }
+
+    private static function simm32(int $v): bool
+    {
+        return $v >= -2147483648 && $v <= 2147483647;
+    }
+
+    /** Arguments of `$op` passed on the stack: integer-class args past the sixth (floats past the eighth refuse). */
+    private function stackArgs(LirOp $op): int
+    {
+        $ng = 0;
+        $n = 0;
+        foreach ($op->srcs as $k => $v) {
+            if ($k === 0 && $op->op === 'calli') {
+                continue;
+            }
+            if (!isset($this->f->fpr[$v]) && $ng++ >= 6) {
+                $n++;
+            }
+        }
+        return $n;
+    }
+
+    private function slotOff(int $v): int
+    {
+        return $this->outArea + 8 * $this->ra->slot[$v];
+    }
+
+    private function trapLabel(): string
+    {
+        if ($this->trap < 0) {
+            $this->trap = $this->label++;
+        }
+        return self::l($this->trap);
+    }
+
+    private function isF(int $v): bool
+    {
+        return isset($this->f->fpr[$v]);
+    }
+
+    /** Register holding `$v` (its class); a spilled value is loaded into `$scratch`. */
+    private function src(int $v, int $scratch): int
+    {
+        if (isset($this->ra->reg[$v])) {
+            return $this->ra->reg[$v];
+        }
+        $this->i($this->isF($v) ? 'ldsd' : 'ld', [$scratch, self::RSP], $this->slotOff($v));
+        return $scratch;
+    }
+
+    private function dstReg(int $v): int
+    {
+        return $this->ra->reg[$v] ?? ($this->isF($v) ? 2 : self::RAX);
+    }
+
+    private function writeBack(int $v, int $r): void
+    {
+        if (!isset($this->ra->reg[$v])) {
+            $this->i($this->isF($v) ? 'stsd' : 'st', [$r, self::RSP], $this->slotOff($v));
+        }
+    }
+
+    /** `$v` := register `$r` of `$v`'s class. */
+    private function setFrom(int $v, int $r): void
+    {
+        if (!isset($this->ra->reg[$v])) {
+            $this->writeBack($v, $r);
+        } elseif ($this->ra->reg[$v] !== $r) {
+            $this->i($this->isF($v) ? 'movaps' : 'mov', [$this->ra->reg[$v], $r]);
+        }
+    }
+
+    private function mov(int $d, int $s): void
+    {
+        if ($d !== $s) {
+            $this->i('mov', [$d, $s]);
+        }
+    }
+
+    private function movaps(int $d, int $s): void
+    {
+        if ($d !== $s) {
+            $this->i('movaps', [$d, $s]);
+        }
+    }
+
+    /** `d op= imm` for a 64-bit immediate: imm32 form, else through `$tmp`. */
+    private function aluImm(string $op, int $d, int $imm, int $tmp): void
+    {
+        if (self::simm32($imm)) {
+            $this->i($op . 'i', [$d], $imm);
+            return;
+        }
+        $this->i('movi', [$tmp], $imm);
+        $this->i($op, [$d, $tmp]);
+    }
+
+    /** `d = a op b` over two-address `$x` (GPR or, `$fp`, xmm), `$comm`: commutative. */
+    private function bin(LirOp $op, string $x, bool $comm, bool $fp): void
+    {
+        $a = $this->src($op->srcs[0], $fp ? 0 : self::RAX);
+        $b = $this->src($op->srcs[1], $fp ? 1 : self::R11);
+        $d = $this->dstReg($op->dst);
+        if ($d === $b && $d !== $a) {
+            if ($comm) {
+                $this->i($x, [$d, $a]);
+            } else {
+                $t = $fp ? 3 : self::RDX;
+                $fp ? $this->movaps($t, $a) : $this->mov($t, $a);
+                $this->i($x, [$t, $b]);
+                $fp ? $this->movaps($d, $t) : $this->mov($d, $t);
+            }
+        } else {
+            $fp ? $this->movaps($d, $a) : $this->mov($d, $a);
+            $this->i($x, [$d, $b]);
+        }
+        $this->writeBack($op->dst, $d);
+    }
+
+    /** `d = op(a)` for a unary two-address GPR op (`$a` first copied into `d`). */
+    private function un(LirOp $op): int
+    {
+        $a = $this->src($op->srcs[0], self::RAX);
+        $d = $this->dstReg($op->dst);
+        $this->mov($d, $a);
+        return $d;
+    }
+
+    private function op(LirOp $op, int $next): void
+    {
+        $o = $op->op;
+        if ($o === 'const') {
+            $d = $this->dstReg($op->dst);
+            $this->i($op->imm === 0 ? 'zero' : 'movi', [$d], $op->imm);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'fconst') {
+            $d = $this->dstReg($op->dst);
+            if ($op->imm === 0) {
+                $this->i('xorpd', [$d, $d]);
+            } else {
+                $this->i('movi', [self::RAX], $op->imm);
+                $this->i('movq_xr', [$d, self::RAX]);
+            }
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'mov') {
+            $this->setFrom($op->dst, $this->src($op->srcs[0], $this->isF($op->dst) ? 0 : self::RAX));
+            return;
+        }
+        if ($o === 'add' || $o === 'mul' || $o === 'and' || $o === 'orr' || $o === 'eor') {
+            $x = ['add' => 'add', 'mul' => 'imul', 'and' => 'and', 'orr' => 'or', 'eor' => 'xor'][$o];
+            $this->bin($op, $x, true, false);
+            return;
+        }
+        if ($o === 'sub') {
+            $this->bin($op, 'sub', false, false);
+            return;
+        }
+        if ($o === 'fadd' || $o === 'fmul') {
+            $this->bin($op, $o === 'fadd' ? 'addsd' : 'mulsd', true, true);
+            return;
+        }
+        if ($o === 'fsub') {
+            $this->bin($op, 'subsd', false, true);
+            return;
+        }
+        if ($o === 'fdiv') {
+            if ($op->imm !== 1) {
+                $b = $this->src($op->srcs[1], 1);
+                $ok = self::l($this->label++);
+                $this->i('xorpd', [3, 3]);
+                $this->i('ucomisd', [$b, 3]);
+                $this->i('jcc', [], self::CC['p'], $ok);
+                $this->i('jcc', [], self::CC['e'], $this->trapLabel());
+                $this->i('label', [], 0, $ok);
+            }
+            $this->bin($op, 'divsd', false, true);
+            return;
+        }
+        if ($o === 'bitsf') {
+            $a = $this->src($op->srcs[0], self::RAX);
+            $d = $this->dstReg($op->dst);
+            $this->i('movq_xr', [$d, $a]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'fbits') {
+            $a = $this->src($op->srcs[0], 0);
+            $d = $this->dstReg($op->dst);
+            $this->i('movq_rx', [$d, $a]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'fneg' || $o === 'fabs') {
+            $a = $this->src($op->srcs[0], 0);
+            $d = $this->dstReg($op->dst);
+            $this->i('movq_rx', [self::RAX, $a]);
+            $this->i($o === 'fneg' ? 'btc' : 'btr', [self::RAX], 63);
+            $this->i('movq_xr', [$d, self::RAX]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'fsqrt' || $o === 'frintm' || $o === 'frintp' || $o === 'i2f' || $o === 'f2i') {
+            $a = $this->src($op->srcs[0], $o === 'i2f' ? self::RAX : 0);
+            $d = $this->dstReg($op->dst);
+            if ($o === 'fsqrt') {
+                $this->i('sqrtsd', [$d, $a]);
+            } elseif ($o === 'i2f') {
+                $this->i('cvtsi2sd', [$d, $a]);
+            } elseif ($o === 'f2i') {
+                // LIR f2i saturates (arm64 fcvtzs; NaN → 0); cvttsd2si answers PHP_INT_MIN for every out-of-range
+                // input, so that one value is re-decided: NaN → 0, positive → PHP_INT_MAX, else it stands
+                $done = self::l($this->label++);
+                $nan = self::l($this->label++);
+                $this->i('cvttsd2si', [$d, $a]);
+                $this->i('cmpi', [$d], 1);
+                $this->i('jcc', [], self::CC['no'], $done);
+                $this->i('xorpd', [3, 3]);
+                $this->i('ucomisd', [$a, 3]);
+                $this->i('jcc', [], self::CC['p'], $nan);
+                $this->i('jcc', [], self::CC['be'], $done);
+                $this->i('movi', [$d], \PHP_INT_MAX);
+                $this->i('jmp', [], 0, $done);
+                $this->i('label', [], 0, $nan);
+                $this->i('zero', [$d]);
+                $this->i('label', [], 0, $done);
+            } else {
+                $this->i('roundsd', [$d, $a], $o === 'frintm' ? 9 : 10);
+            }
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'addi' || $o === 'subi') {
+            $a = $this->src($op->srcs[0], self::RAX);
+            $d = $this->dstReg($op->dst);
+            $k = $o === 'addi' ? $op->imm : -$op->imm;
+            if (self::simm32($k)) {
+                if ($d === $a) {
+                    if ($k !== 0) {
+                        $this->i('addi', [$d], $k);
+                    }
+                } else {
+                    $this->i('lea', [$d, $a], $k);
+                }
+            } else {
+                $this->mov($d, $a);
+                $this->aluImm('add', $d, $k, self::R11);
+            }
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'ld' || $o === 'ldh') {
+            $a = $this->src($op->srcs[0], self::RAX);
+            $d = $this->dstReg($op->dst);
+            $this->i('ld', [$d, $a], $op->imm);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'st') {
+            $this->i('st', [$this->src($op->srcs[0], self::RAX), $this->src($op->srcs[1], self::R11)], $op->imm);
+            return;
+        }
+        if ($o === 'ldf') {
+            $a = $this->src($op->srcs[0], self::RAX);
+            $d = $this->dstReg($op->dst);
+            $this->i('ldsd', [$d, $a], $op->imm);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'stf') {
+            $this->i('stsd', [$this->src($op->srcs[0], 0), $this->src($op->srcs[1], self::R11)], $op->imm);
+            return;
+        }
+        if ($o === 'ldb') {
+            $a = $this->src($op->srcs[0], self::RAX);
+            $d = $this->dstReg($op->dst);
+            $this->i('ldb', [$d, $a], 0);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'stb') {
+            $this->i('stb', [$this->src($op->srcs[0], self::RAX), $this->src($op->srcs[1], self::R11)], 0);
+            return;
+        }
+        if ($o === 'fslot') {
+            $d = $this->dstReg($op->dst);
+            $this->i('lea', [$d, self::RSP], $this->outArea + 8 * ($this->ra->nSlots + $op->imm));
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'adr') {
+            $d = $this->dstReg($op->dst);
+            $this->i('learip', [$d], 0, $op->sym);
+            if ($op->imm > 0) {
+                $this->i('lea', [$d, $d], $op->imm);
+            }
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'lsli' || $o === 'lsri' || $o === 'asri') {
+            $d = $this->un($op);
+            $this->i(['lsli' => 'shli', 'lsri' => 'shri', 'asri' => 'sari'][$o], [$d], $op->imm);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'andi' || $o === 'orri' || $o === 'eori') {
+            $d = $this->un($op);
+            $this->aluImm(['andi' => 'and', 'orri' => 'or', 'eori' => 'xor'][$o], $d, $op->imm, self::R11);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'smod2') {
+            // a > 0 ? a & mask : -((-a) & mask); PHP_INT_MIN gives 0 either way
+            $a = $this->src($op->srcs[0], self::RAX);
+            $mask = (1 << $op->imm) - 1;
+            $this->mov(self::R11, $a);
+            $this->i('neg', [self::R11]);
+            $this->aluImm('and', self::R11, $mask, self::RCX);
+            $this->i('neg', [self::R11]);
+            $this->mov(self::RDX, $a);
+            $this->aluImm('and', self::RDX, $mask, self::RCX);
+            $this->i('test', [$a, $a]);
+            $this->i('cmov', [self::R11, self::RDX], self::CC['g']);
+            $this->setFrom($op->dst, self::R11);
+            return;
+        }
+        if ($o === 'msub') {
+            $n = $this->src($op->srcs[0], self::R11);
+            $this->mov(self::R11, $n);
+            $this->i('imul', [self::R11, $this->src($op->srcs[1], self::RCX)]);
+            $this->mov(self::RDX, $this->src($op->srcs[2], self::RAX));
+            $this->i('sub', [self::RDX, self::R11]);
+            $this->setFrom($op->dst, self::RDX);
+            return;
+        }
+        if ($o === 'smulh' || $o === 'umulh') {
+            $b = $this->src($op->srcs[1], self::RCX);
+            $this->mov(self::RAX, $this->src($op->srcs[0], self::RAX));
+            $this->i($o === 'smulh' ? 'imul1' : 'mul1', [$b]);
+            $this->setFrom($op->dst, self::RDX);
+            return;
+        }
+        if ($o === 'div' || $o === 'mod') {
+            $this->divmod($op);
+            return;
+        }
+        if ($o === 'shl' || $o === 'sar' || $o === 'shr') {
+            $this->mov(self::RCX, $this->src($op->srcs[1], self::RCX));
+            $a = $this->src($op->srcs[0], self::RAX);
+            $d = $this->dstReg($op->dst);
+            if ($o === 'shr' || $op->imm === 1) {
+                $this->mov($d, $a);
+                $this->i($o, [$d]);
+            } else {
+                $big = self::l($this->label++);
+                $done = self::l($this->label++);
+                if ($op->imm !== 2) {
+                    $this->i('test', [self::RCX, self::RCX]);
+                    $this->i('jcc', [], self::CC['l'], $this->trapLabel());
+                }
+                $this->i('cmpi', [self::RCX], 63);
+                $this->i('jcc', [], self::CC['a'], $big);
+                $this->mov($d, $a);
+                $this->i($o, [$d]);
+                $this->i('jmp', [], 0, $done);
+                $this->i('label', [], 0, $big);
+                if ($o === 'shl') {
+                    $this->i('zero', [$d]);
+                } else {
+                    $this->mov($d, $a);
+                    $this->i('sari', [$d], 63);
+                }
+                $this->i('label', [], 0, $done);
+            }
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'neg' || $o === 'bnot') {
+            $d = $this->un($op);
+            $this->i($o === 'neg' ? 'neg' : 'not', [$d]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'cset') {
+            $cc = $this->compare($op);
+            $d = $this->dstReg($op->dst);
+            if ($cc >= 0) {
+                $this->i('setcc', [$d], $cc);
+                $this->i('movzxb', [$d, $d]);
+            } else {
+                $this->i('setcc', [self::RAX], $cc === self::FEQ ? self::CC['e'] : self::CC['ne']);
+                $this->i('setcc', [self::RCX], $cc === self::FEQ ? self::CC['np'] : self::CC['p']);
+                $this->i('movzxb', [self::RAX, self::RAX]);
+                $this->i('movzxb', [self::RCX, self::RCX]);
+                $this->i($cc === self::FEQ ? 'and' : 'or', [self::RAX, self::RCX]);
+                $this->mov($d, self::RAX);
+            }
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'call' || $o === 'calli') {
+            $this->call($op);
+            return;
+        }
+        if ($o === 'ovf') {
+            $x = ['add' => 'add', 'sub' => 'sub', 'mul' => 'imul'][$op->sym];
+            $this->bin($op, $x, $op->sym !== 'sub', false);
+            $this->branch(self::CC['o'], $op->t1, $op->t2, $next);
+            return;
+        }
+        if ($o === 'chkexc') {
+            $this->i('test', [self::XEXC, self::XEXC]);
+            $this->branch(self::CC['ne'], $op->t1, $op->t2, $next);
+            return;
+        }
+        if ($o === 'setexc') {
+            $this->mov(self::XEXC, $this->src($op->srcs[0], self::RAX));
+            return;
+        }
+        if ($o === 'takeexc') {
+            $d = $this->dstReg($op->dst);
+            $this->mov($d, self::XEXC);
+            $this->i('zero', [self::XEXC]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'trap') {
+            $this->i('jmp', [], 0, $this->trapLabel());
+            return;
+        }
+        if ($o === 'br') {
+            if ($op->t1 !== $next) {
+                $this->i('jmp', [], 0, self::l($op->t1));
+            }
+            return;
+        }
+        if ($o === 'cbr') {
+            $this->branch($this->compare($op), $op->t1, $op->t2, $next);
+            return;
+        }
+        if ($o === 'ret') {
+            if (\count($op->srcs) > 0) {
+                $v = $op->srcs[0];
+                if ($this->isF($v)) {
+                    $this->movaps(0, $this->src($v, 0));
+                } else {
+                    $this->mov(self::RAX, $this->src($v, self::RAX));
+                }
+            } else {
+                $this->i('zero', [self::RAX]);
+            }
+            if ($this->frame > 0) {
+                $this->i('addi', [self::RSP], $this->frame);
+            }
+            $cs = $this->ra->usedCallee;
+            for ($j = \count($cs) - 1; $j >= 0; $j--) {
+                $this->i('pop', [$cs[$j]]);
+            }
+            $this->i('ret');
+            return;
+        }
+        throw new \LogicException('isel x64: unknown LIR op ' . $o);
+    }
+
+    /**
+     * idiv: dividend in rax, cqo, quotient rax / remainder rdx. php: a zero divisor traps, `div` traps on
+     * PHP_INT_MIN / -1 (unless imm=1 proves it away); `mod` by -1 is 0 (idiv would fault on PHP_INT_MIN).
+     */
+    private function divmod(LirOp $op): void
+    {
+        $b = $this->src($op->srcs[1], self::RCX);
+        $a = $this->src($op->srcs[0], self::RAX);
+        $this->mov(self::RAX, $a);
+        if ($op->imm !== 1) {
+            $this->i('test', [$b, $b]);
+            $this->i('jcc', [], self::CC['e'], $this->trapLabel());
+        }
+        if ($op->op === 'div') {
+            if ($op->imm !== 1) {
+                $ok = self::l($this->label++);
+                $this->i('cmpi', [$b], -1);
+                $this->i('jcc', [], self::CC['ne'], $ok);
+                $this->i('movi', [self::RDX], \PHP_INT_MIN);
+                $this->i('cmp', [self::RAX, self::RDX]);
+                $this->i('jcc', [], self::CC['e'], $this->trapLabel());
+                $this->i('label', [], 0, $ok);
+            }
+            $this->i('cqo');
+            $this->i('idiv', [$b]);
+            $this->setFrom($op->dst, self::RAX);
+            return;
+        }
+        $m1 = self::l($this->label++);
+        $done = self::l($this->label++);
+        $this->i('cmpi', [$b], -1);
+        $this->i('jcc', [], self::CC['e'], $m1);
+        $this->i('cqo');
+        $this->i('idiv', [$b]);
+        $this->i('jmp', [], 0, $done);
+        $this->i('label', [], 0, $m1);
+        $this->i('zero', [self::RDX]);
+        $this->i('label', [], 0, $done);
+        $this->setFrom($op->dst, self::RDX);
+    }
+
+    /** Jump to t1 when condition `$cc` (an x86 code, or FEQ / FNE) holds, else to t2; `$next` falls through. */
+    private function branch(int $cc, int $t1, int $t2, int $next): void
+    {
+        if ($cc === self::FEQ) {
+            if ($t1 === $next) {
+                $this->i('jcc', [], self::CC['p'], self::l($t2));
+                $this->i('jcc', [], self::CC['ne'], self::l($t2));
+                return;
+            }
+            $this->i('jcc', [], self::CC['p'], self::l($t2));
+            $this->i('jcc', [], self::CC['e'], self::l($t1));
+        } elseif ($cc === self::FNE) {
+            if ($t1 === $next) {
+                $this->i('jcc', [], self::CC['p'], self::l($t1));
+                $this->i('jcc', [], self::CC['e'], self::l($t2));
+                return;
+            }
+            $this->i('jcc', [], self::CC['p'], self::l($t1));
+            $this->i('jcc', [], self::CC['ne'], self::l($t1));
+        } else {
+            if ($t1 === $next) {
+                $this->i('jcc', [], $cc ^ 1, self::l($t2));
+                return;
+            }
+            $this->i('jcc', [], $cc, self::l($t1));
+        }
+        if ($t2 !== $next) {
+            $this->i('jmp', [], 0, self::l($t2));
+        }
+    }
+
+    /**
+     * Set flags for `$op` (cset / cbr) and answer the x86 condition to test. Floats: ucomisd, with `<` / `<=`
+     * swapped into `>` / `>=` so every ordered test is false on NaN; `==` / `!=` need PF too (FEQ / FNE).
+     */
+    private function compare(LirOp $op): int
+    {
+        $v = $op->srcs[0];
+        if ($this->isF($v)) {
+            $a = $this->src($v, 0);
+            if ($op->hasImm) {
+                $this->i('xorpd', [1, 1]);
+                $b = 1;
+            } else {
+                $b = $this->src($op->srcs[1], 1);
+            }
+            $c = $op->cond;
+            if ($c === 'mi' || $c === 'ls') {
+                $this->i('ucomisd', [$b, $a]);
+                return $c === 'mi' ? self::CC['a'] : self::CC['ae'];
+            }
+            $this->i('ucomisd', [$a, $b]);
+            if ($c === 'gt') {
+                return self::CC['a'];
+            }
+            if ($c === 'ge') {
+                return self::CC['ae'];
+            }
+            if ($c === 'eq') {
+                return self::FEQ;
+            }
+            if ($c === 'ne') {
+                return self::FNE;
+            }
+            if ($c === 'vs') {
+                return self::CC['p'];
+            }
+            if ($c === 'vc') {
+                return self::CC['np'];
+            }
+            throw new \LogicException('isel x64: float condition ' . $c);
+        }
+        $a = $this->src($v, self::RAX);
+        if ($op->hasImm) {
+            if ($op->imm === 0) {
+                $this->i('test', [$a, $a]);
+            } else {
+                $this->aluImm('cmp', $a, $op->imm, self::R11);
+            }
+        } else {
+            $this->i('cmp', [$a, $this->src($op->srcs[1], self::R11)]);
+        }
+        return self::ICOND[$op->cond];
+    }
+
+    /**
+     * SysV call: integer-class args past the sixth go to the outgoing area first (in argument order), then
+     * integer args reach rdi rsi rdx rcx r8 r9 as one parallel move, float args reach xmm0.. (allocated xmm
+     * registers never overlap xmm0–xmm7: plain moves); spilled args load last. A variadic call sets al.
+     */
+    private function call(LirOp $op): void
+    {
+        $srcs = $op->srcs;
+        if ($op->op === 'calli') {
+            $fp = \array_shift($srcs);
+            $this->mov(self::R11, $this->src($fp, self::R11));
+        }
+        $ng = 0;
+        $j = 0;
+        foreach ($srcs as $v) {
+            if (!$this->isF($v) && $ng++ >= 6) {
+                $this->i('st', [$this->src($v, self::RAX), self::RSP], 8 * $j++);
+            }
+        }
+        /** @var array<int, int> $moves */
+        $moves = [];
+        /** @var array<int, int> $loads X target register → spilled vreg */
+        $loads = [];
+        /** @var array<int, int> $floads xmm target register → spilled vreg */
+        $floads = [];
+        $ng = 0;
+        $nf = 0;
+        foreach ($srcs as $v) {
+            $f = $this->isF($v);
+            if ($f) {
+                $t = $nf++;
+                if ($t > 7) {
+                    throw new \RuntimeException('native: call ' . $op->sym . ': more than 8 float args');
+                }
+            } else {
+                if ($ng >= 6) {
+                    $ng++;
+                    continue;
+                }
+                $t = self::ARGS[$ng++];
+            }
+            if (!isset($this->ra->reg[$v])) {
+                if ($f) {
+                    $floads[$t] = $v;
+                } else {
+                    $loads[$t] = $v;
+                }
+            } elseif ($f) {
+                $this->i('movaps', [$t, $this->ra->reg[$v]]);
+            } else {
+                $moves[$t] = $this->ra->reg[$v];
+            }
+        }
+        $this->parallelMove($moves);
+        foreach ($loads as $t => $v) {
+            $this->i('ld', [$t, self::RSP], $this->slotOff($v));
+        }
+        foreach ($floads as $t => $v) {
+            $this->i('ldsd', [$t, self::RSP], $this->slotOff($v));
+        }
+        if ($op->hasImm) {
+            $this->i('movi', [self::RAX], $nf);
+        }
+        if ($op->op === 'calli') {
+            $this->i('calli', [self::R11]);
+        } else {
+            $this->i('call', [], 0, $op->sym);
+        }
+        if ($op->dst >= 0) {
+            $this->setFrom($op->dst, $this->isF($op->dst) ? 0 : self::RAX);
+        }
+    }
+
+    /**
+     * Entry `param` ops ({@see \Compile\Native\RangeScan} puts them first): register args as one parallel
+     * move to each home, then stack args (index ≥ 6) loaded from above the return address.
+     * @param LirOp[] $run
+     */
+    private function params(array $run): void
+    {
+        /** @var array<int, int> $moves */
+        $moves = [];
+        /** @var LirOp[] $stack */
+        $stack = [];
+        foreach ($run as $p) {
+            $f = $this->isF($p->dst);
+            if ($f && $p->imm > 7) {
+                throw new \RuntimeException('native: ' . $this->f->name . ': more than 8 float params');
+            }
+            if (!$f && $p->imm >= 6) {
+                $stack[] = $p;
+                continue;
+            }
+            $in = $f ? $p->imm : self::ARGS[$p->imm];
+            if (isset($this->ra->reg[$p->dst])) {
+                if ($f) {
+                    $this->i('movaps', [$this->ra->reg[$p->dst], $in]);
+                } else {
+                    $moves[$this->ra->reg[$p->dst]] = $in;
+                }
+            } elseif (isset($this->ra->slot[$p->dst])) {
+                $this->i($f ? 'stsd' : 'st', [$in, self::RSP], $this->slotOff($p->dst));
+            }
+        }
+        $this->parallelMove($moves);
+        foreach ($stack as $p) {
+            if (!isset($this->ra->reg[$p->dst]) && !isset($this->ra->slot[$p->dst])) {
+                continue;
+            }
+            $off = $this->frame + 8 * \count($this->ra->usedCallee) + 8 + 8 * ($p->imm - 6);
+            $d = $this->dstReg($p->dst);
+            $this->i('ld', [$d, self::RSP], $off);
+            $this->writeBack($p->dst, $d);
+        }
+    }
+
+    /** GPR moves dst reg → src reg, all at once; a cycle is broken through rax. @param array<int, int> $moves */
+    private function parallelMove(array $moves): void
+    {
+        /** @var array<int, int> $todo */
+        $todo = [];
+        foreach ($moves as $d => $s) {
+            if ($d !== $s) {
+                $todo[$d] = $s;
+            }
+        }
+        while (\count($todo) > 0) {
+            $ready = -1;
+            foreach ($todo as $d => $s) {
+                if (!\in_array($d, $todo, true)) {
+                    $ready = $d;
+                    break;
+                }
+            }
+            if ($ready >= 0) {
+                $this->i('mov', [$ready, $todo[$ready]]);
+                unset($todo[$ready]);
+                continue;
+            }
+            $d = \array_key_first($todo);
+            $this->i('mov', [self::RAX, $d]);
+            /** @var array<int, int> $next */
+            $next = [];
+            foreach ($todo as $d2 => $s2) {
+                $next[$d2] = $s2 === $d ? self::RAX : $s2;
+            }
+            $todo = $next;
+        }
+    }
+}
