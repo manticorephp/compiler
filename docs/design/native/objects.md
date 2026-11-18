@@ -1,6 +1,6 @@
 # Native backend: objects
 
-Status: slices 1–3 + destructors implemented (see "Implementation status" at the end). Scope: classes and objects in `src/Compile/Native`
+Status: slices 1–3 + destructors, M11 pool and M4 (objects remainder) implemented (see "Implementation status" at the end). Scope: classes and objects in `src/Compile/Native`
 (MIR -> LIR -> optimizer -> RangeScan -> Isel -> Mach-O). Companion docs:
 `backend.md` (LIR, optimizer rules), `exceptions.md` (another
 agent). Binding rule: **no LLVM, no LLVM-built objects, no fallback**. Runtime
@@ -460,7 +460,8 @@ and `__DATA,__data` with `ARM64_RELOC_UNSIGNED` (extern, addend in the word).
 | 2: inheritance, `parent::` (args already carry `$this`), LSB clones (`lsbTarget`), static props (`__DATA,__data`, constant defaults from `Module::$globalDefaults`), class constants (folded by the front end), instanceof | done | `obj_inherit`, `obj_static`, `obj_instanceof` |
 | 3: CHA direct call; ≤ 4 candidate classes → class-id compare chain with one direct-call arm per target; more → sorted `{cid, fn}` table + `__nrt_find` + `calli`; interface and all-object union receivers; abstract classes; instanceof > 4 ids → `__nrt_cid_in` | done | `obj_dispatch`, `obj_many_classes` |
 | 6: destructors (drop fn: `__destruct` once via `DTOR_CALLED_MASK`, rc held +1, resurrection → no free; then members in declaration order), registry (creation order, tombstones compacted on growth) + shutdown sweep at `__main` exit in destructor-only mode | done | `obj_dtor`, `leak_obj_dtor` |
-| clone, enums, `__toString`, `__get/__set`, closures | not started | |
+| clone, enums, `__toString`, `__get/__set`, hooks, readonly, iterators | done (M4, below) | `obj_*` |
+| closures | not started (M5) | |
 
 Deviations from the design, and why:
 - Allocation is `calloc` + per-slot defaults through the class's `____mc_defaults` function
@@ -542,3 +543,83 @@ Ceilings:
 - Strings and arrays still use `malloc` / `realloc`: both grow in place through `realloc` (`reserve`, array growth),
   and the concat row is already ahead of -O2. ponytail: pool them when a profile shows malloc on a string row.
 - Chunks are never returned to libc, and a size class's free blocks are not reused by another class.
+
+## As built, M4: objects remainder (2026-11-18, branch `spike/native-m4`)
+
+**Printers (slice 1).** var_dump / print_r / var_export take objects through the class-table arms the front end
+generates (`__mir_dump_object`, `__mir_export_object`) plus native builtins: `__mir_object_class_id`,
+`__mir_enum_name` (per-program `nrt_ename`), `__mir_prop_inited` (init bitmap), `__mir_obj_bag` (no native class has
+a bag: empty), `get_class` / `spl_object_id` of a cell, `method_exists` (class-id set of the classes that have the
+method, case-insensitive; a class-name literal folds). `(array)` of an object / enum / cell is `nrt_oview` (one arm
+per instantiated class and boxed enum): declared slots in order, initialized ones only, keys `p` / `"\0*\0p"` /
+`"\0Decl\0p"`, every value a counted cell; `nrt_carr` covers a cell (object, array +1, null → [], scalar → `[v]`).
+The arms are routed (`Lower::ROUTES`, generic: a route target from `prelude/native` is demand-loaded by the next
+front-end round) to `prelude/native/printers.php`, which adds php's recursion guard (`*RECURSION*` in var_dump,
+`Class Object\n *RECURSION*` in print_r, a static set keyed by handle) and replaces print_r's arm (the generated one
+calls `__debugInfo` on a `mixed`; a program declaring `__debugInfo` is refused for print_r). var_export of a cycle
+throws `Error("var_export does not handle circular references")` where php warns and prints NULL. An untyped / mixed
+slot starts as the null cell (it read as float 0 before). `switch` (int subjects / int cases, string locals /
+non-numeric string literals) and multi-level `break N` / `continue N` came with it (the arms switch on class ids).
+Arrays of objects: element hint `OBJ`, retained / released / copied by the array runtime, a null element boxes to
+the null cell.
+
+**Clone (slice 2).** `nrt_clone(p)`: one arm per class a `clone` site may copy (the receiver's concrete classes):
+pooled block, every slot copied with a count taken by its drop flavor (an array is shared copy-on-write, a cell's
+payload retained), init bitmap copied, destructor registration; then `__clone` by class-hierarchy analysis. `clone`
+of null raises php's Error; of an enum, "Trying to clone an uncloneable object of class E".
+
+**Enums (slice 3).** A typed enum value is its ordinal (`Lower::kind` = `i`; `Ownership` already plans enums as
+uncounted). In a cell it is an OBJ atom pointing at the case singleton in `nrt_enum_<id>` (__DATA,__data: the
+`ENUM_TAG_MAGIC` tag word, descriptor `nrt_cd_<id>`, an rc word of 2^30 that balanced retains never take to 0,
+handle, ordinal), so `instanceof`, `get_class`, `===` and the printers work unchanged. `cases()` (a vec of ordinals),
+`from` (php's `"Z" is not a valid backing value for enum E` ValueError), `tryFrom` (singleton cell or null),
+`->name` / `->value` (tables `nrt_en_<id>_*`, constants fold), `instanceof` the enum / its interfaces / `UnitEnum` /
+`BackedEnum` (folded), enum methods (`$this` is the ordinal). php hands an enum case an object handle the first time it
+is evaluated; when the program var_dumps objects, every evaluation of a case constant (and the enum defaults a `new`
+evaluates before it allocates) mints the singleton's handle, so later `#N` agree with php. `match` lowers in general
+(strict `===` per kind, a picked-arm index, the subject released before the body, rc results by the ternary rule;
+`__mc_unhandled_match_msg` is routed to a `prelude/native` copy whose float arm needs no var_export runtime).
+
+**Magic (slice 4).** `__get` / `__set` / `__isset` / `__unset` for undeclared properties, `__call` (the front end's
+rewrite, plus a native fallback for an unresolved method), `__callStatic` (rewritten to `C::__callStatic(name,
+[args])`), `__invoke` on an object value (class-hierarchy dispatch). A `__get` result is a borrow to its consumer
+(the plan treats a property read so): the site holds it in a vreg, dropping the previous value when it runs again
+and at every return. Omitted trailing arguments of method / constructor calls take their constant defaults.
+
+**Readonly, uninitialized (slice 5).** Readonly slots get an init bit (`ClassTable::grantInitMaps`). A store raises
+"Cannot modify readonly property C::$p" when the bit is set; from outside the class tree (readonly is protected(set))
+"Cannot modify protected(set) readonly property C::$p from global scope" / "… from scope S"; `__clone` may
+reinitialize. Uninitialized typed reads raise "Typed property C::$p must not be accessed before initialization"
+(the M3 path).
+
+**Hooks and the rest (slice 6).** 8.4 get / set hooks: a read / write outside the property's own hook calls the hook
+function (a get hook's result is the reader's +1, `Ownership::hookFreshRead`; native now sets `Ownership::$fnName` per
+function so a read inside the hook is the backing slot); virtual hooked slots stay out of the views. Union-typed
+(`int|string`) props, `static` returns, `static::` / `static::class`, interface and class constants, abstract classes
+compiled with no change.
+
+**Iterators (slice 7).** `foreach` over an Iterator / IteratorAggregate (`Foreach_::$iterClass`): rewind / valid /
+current / key / next by class-hierarchy dispatch (a `getIterator()` iterator is owned by the loop); loop variables take
+the front end's class (a cell for an interface iterator: an arm boxes its result when the targets disagree,
+`dispatchBoxed`). `count($countable)`, ArrayAccess `$o[$k]` (offsetGet, held per site), `isset` (offsetExists),
+`$o[$k] = v` / `$o[] = v` (offsetSet), `unset` (offsetUnset). Stringable worked already (M1).
+
+**Null receivers.** The front end types `?C` as `C`, so every member access whose receiver is not `$this` or a fresh
+object tests it: "Call to a member function m() on null", "Attempt to assign property "p" on null", and
+"Attempt to read property "p" on null" (a warning in php, an Error here). Fixed a SIGSEGV (`null_prop_read`).
+
+Tests: `obj_printers`, `obj_printers_recursion`, `obj_enums`, `obj_clone`, `obj_magic`, `obj_readonly`,
+`obj_hooks_lsb`, `obj_iterators`, `obj_null_receiver`, and the leak cases `leak_obj_printers`, `leak_enum`,
+`leak_obj_clone`, `leak_obj_magic`, `leak_obj_hooks`, `leak_obj_iterators` (flat over 200-300k iterations;
+`leak_obj_hooks` checked by mutation: without the held-value drop it fails).
+
+Ceilings (refused unless noted):
+- A typed enum array holds ordinals under an INT hint; boxing one into a cell (`var_dump(E::cases())`) is refused.
+  A receiver type that an enum and a class both implement is refused.
+- Clone-with (8.5); a clone site whose classes disagree on having `__clone`.
+- Magic and hooks redeclared differently in subclasses of the static receiver type; property reads / method calls
+  on a cell receiver (narrow with `instanceof` first); dynamic property names; `__debugInfo` in print_r.
+- A `__get` / `offsetGet` result held by a site leaks once when an exception leaves the frame; a `break N` past an
+  aggregate foreach is refused; an iterator or held result is not released by an exception unwinding the frame.
+- `switch` over other subject kinds, string cases that are numeric.
+- The recursion guard tracks objects by handle; enum cases never recurse.

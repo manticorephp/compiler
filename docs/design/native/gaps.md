@@ -155,6 +155,11 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   also what M1's "called in" needs: do it first inside M3, M1 takes it after).
 - **M4 Objects remainder (C).** Clone, enums, magic methods, `__invoke`, hooks, readonly, uninit props, union props,
   arrays of objects, iterator protocol. Needs M1 (object compare) and M3 (readonly / uninit errors). `LowerObjects`.
+  **Status (2026-11-18, `spike/native-m4`): done** — printers with `(array)` views, recursion markers and php handles;
+  clone / `__clone`; enums as ordinals + case singletons, `match`, `switch`; magic methods; readonly / uninit errors;
+  hooks; arrays of objects; Iterator / IteratorAggregate / Countable / ArrayAccess; null-receiver Errors. As built and
+  ceilings: objects.md "As built, M4". Open: cell receivers (property / method on a `mixed`), clone-with, `__debugInfo`
+  in print_r, typed enum arrays boxed into cells.
 - **M5 Closures and callables (C).** Closure objects, by-value capture, callable atoms, `array_map` family through
   M2's stdlib, first-class callables. Unlocks most stdlib and the compiler's own `src/`. After M2, M4.
 - **M6 References finish (A).** Step 7, 8, 9, lazy boxes,
