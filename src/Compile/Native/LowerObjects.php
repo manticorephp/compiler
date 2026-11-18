@@ -2416,6 +2416,20 @@ trait LowerObjects
         if ($pk === 'o' || $pk === 'c') {
             $w = $this->ldw($o, $off);
             $this->emit(new LirOp('cset', $d, [$w, $this->kInt($pk === 'o' ? 0 : MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
+        } elseif ($pk === 's') {
+            // a `?string` slot holds null as Runtime::NULL_STR (or a never-written 0)
+            $w = $this->ldw($o, $off);
+            $a = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $a, [$w, $this->nullStr()], 0, false, '', 'ne'));
+            $z = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $z, [$w], 0, true, '', 'ne'));
+            $this->emit(new LirOp('and', $d, [$a, $z]));
+            if ($bit >= 0) {
+                $iw = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
+                $ib = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $ib, [$this->aluK('andi', $iw, 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS))], 0, true, '', 'ne'));
+                $this->emit(new LirOp('and', $d, [$d, $ib]));
+            }
         } elseif ($bit >= 0) {
             $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
             $this->emit(new LirOp('cset', $d, [$this->aluK('andi', $w, 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS))], 0, true, '', 'ne'));

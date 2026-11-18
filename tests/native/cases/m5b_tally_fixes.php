@@ -38,3 +38,30 @@ echo $d < 1000000 ? "flat" : "LEAK " . $d, "\n";
 function cmpn(?string $x, int $y): bool { return $x == $y; }
 function isn(?string $x): bool { return $x === null; }
 var_dump(cmpn(null, 0), cmpn(null, 7), isn(null), cmpn("0", 0));
+// isset() of a ?string property holding null; `return $this->p[$k] = v` on an erased property (ArrayAccess exists)
+final class Box
+{
+    public ?string $name = "n";
+}
+$b = new Box();
+echo isset($b->name) ? "1" : "0";
+$b->name = null;
+echo ",", isset($b->name) ? "1" : "0", "\n";
+class AA implements ArrayAccess
+{
+    public function offsetExists($o): bool { return false; }
+    public function offsetGet($o): mixed { return null; }
+    public function offsetSet($o, $v): void {}
+    public function offsetUnset($o): void {}
+}
+class LL
+{
+    private $cache = [];
+    public function put(string $k, int $i) { return $this->cache[$k] = str_repeat('x', 8) . $i; }
+}
+$l = new LL();
+$base = memory_get_peak_usage();
+for ($i = 0; $i < 200000; $i++) {
+    $s = $l->put('b', $i);
+}
+echo $s, ' ', (memory_get_peak_usage() - $base) < 2000000 ? "flat\n" : "leak\n";

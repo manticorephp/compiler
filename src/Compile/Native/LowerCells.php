@@ -1407,7 +1407,8 @@ trait LowerCells
         }
         $this->stamp($next, MemoryAbi::ARRAY_ELEM_HINT_CELL);
         $this->cellBaseWrite($base, $this->boxPayload($next, MemoryAbi::CELL_TAG_ARRAY));
-        return $w;
+        // the assignment's value as its own class (a typed value is the element's payload, borrowed)
+        return $this->assignResult($n->value, $w);
     }
 
     /** `unset($c[$k])` on a cell base (an owned local, `$this->p`): separated, the element removed and dropped; null / empty stays. */
