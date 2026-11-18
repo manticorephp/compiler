@@ -78,7 +78,7 @@ final class StdlibSource
         if ($dir !== '') {
             self::phpFiles($dir, $paths);
         }
-        $key = 'nsi1';
+        $key = 'nsi2';
         try {
             $key .= "\0" . \Manticore\self_exe_id();
         } catch (\Throwable $e) {
@@ -227,6 +227,12 @@ final class StdlibSource
         return 'r:' . $name;
     }
 
+    /** A `yield`: the function is a generator, its objects are of the native class Generator (prelude/native/generators.php). */
+    private static function yields(\Lexer\Token $t): bool
+    {
+        return $t->kind === TokenKind::Keyword && \strtolower($t->lexeme) === 'yield';
+    }
+
     /**
      * Demand keys of a source ({@see key}): the roots.
      * @return array<string, bool>
@@ -246,6 +252,11 @@ final class StdlibSource
                 $k = self::key($toks, $i, $n);
                 if ($k !== '') {
                     $out[$k] = true;
+                }
+            } elseif (self::yields($toks[$i])) {
+                $out['r:generator'] = true;
+                if ($i + 1 < $n && \strtolower($toks[$i + 1]->lexeme) === 'from') {
+                    $out['f:__nat_yf_arr'] = true;
                 }
             }
         }
@@ -389,6 +400,8 @@ final class StdlibSource
                 if ($dk !== '') {
                     $deps[$dk] = true;
                 }
+            } elseif (self::yields($t)) {
+                $deps['r:generator'] = true;
             }
             $end = false;
             if ($k === TokenKind::OpenBrace) {
@@ -496,6 +509,16 @@ final class StdlibSource
                 return $module;
             }
             $more = false;
+            if (!isset($roots['r:generator'])) {
+                foreach ($module->functions as $fd) {
+                    if ($fd->isGenerator) {
+                        // a prelude generator (the program itself has no `yield`): its objects need class Generator
+                        $roots['r:generator'] = true;
+                        $more = true;
+                        break;
+                    }
+                }
+            }
             foreach ($externs as $name => $_) {
                 $bare = \strtolower((string)$name);
                 $at = \strrpos($bare, '\\');

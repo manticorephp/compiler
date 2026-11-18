@@ -1012,7 +1012,7 @@ trait LowerArrays
         $setup = $this->f->newBlock();
         // the arena mark is taken before the empty-loop branch: the exit restores it on every path
         $arena = new ArenaContext();
-        $reset = $arena->canResetForeach($fe, $this->fd->body, false, $this->paramNames);
+        $reset = $arena->canResetForeach($fe, $this->fd->body, $this->fd->isGenerator, $this->paramNames);
         if (!$reset && $arena->holdsArena(null, $fe->body, null)) {
             $this->reject('arena allocation in a foreach without a reset', '');
         }

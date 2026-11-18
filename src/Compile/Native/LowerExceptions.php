@@ -321,6 +321,7 @@ trait LowerExceptions
         $no = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$pf], 0, true, '', 'ne', $yes->id, $no->id));
         $this->start($yes);
+        $this->genChainSkip($pv, $no);
         $this->emit(new LirOp('call', -1, [$x, $pv], 0, false, self::symbol('__mc_finally_chain')));
         $this->goOn($this->f->newBlock());
         $this->objRelease($pv);
@@ -858,6 +859,7 @@ trait LowerExceptions
             $this->f->blocks[] = $landing;
             $this->cur = $landing;
             $this->exitPass($exc, $this->pad($n->ownCatch));
+            $this->genPass($exc, $this->pad($n->ownCatch));
             $desc = $this->f->newVreg();
             $this->emit(new LirOp('ldh', $desc, [$exc], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
             $cid = $this->f->newVreg();

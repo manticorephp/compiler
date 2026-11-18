@@ -344,6 +344,7 @@ trait LowerObjects
         /** @var string[] $out */
         $out = [];
         if ($n instanceof NewObj && $ct->has($n->class)) {
+            $out = self::lateCallees($n->class, $ct);
             $out[] = $n->class . '____mc_defaults';
             if (!$n->bare) {
                 $out[] = $ct->methodFn($n->class, '__construct');
@@ -361,9 +362,11 @@ trait LowerObjects
                 }
             }
         } elseif ($n instanceof MethodCall_ && $n->direct === '' && $n->object->type->kind === Type::KIND_CELL) {
-            // a cell receiver: every class's body of the method ({@see LowerCellObjects::cellMethodCall})
+            // a cell receiver: every instantiated class's body of the method ({@see LowerCellObjects::cellMethodCall});
+            // a class the walk finds instantiated later gets it then ({@see lateCallees})
+            self::$lateCell[$n->method] = true;
             foreach ($ct->classes as $cd) {
-                if (!$cd->isAbstract) {
+                if (!$cd->isAbstract && self::walkLive($cd->name, $ct)) {
                     $out[] = $ct->methodFn($cd->name, $n->method);
                     $out[] = $ct->methodFn($cd->name, '__call');
                 }
@@ -372,8 +375,13 @@ trait LowerObjects
             if ($n->direct !== '') {
                 $out[] = $n->direct;
             } else {
-                foreach ($ct->concreteOf($n->object->type) ?? [] as $c) {
-                    $out[] = $ct->methodFn($c, $n->method);
+                $cands = $ct->concreteOf($n->object->type) ?? [];
+                foreach ($cands as $c) {
+                    if (\count($cands) === 1 || self::walkLive($c, $ct)) {
+                        $out[] = $ct->methodFn($c, $n->method);
+                    } else {
+                        self::$lateIface[$c][$n->method] = true;
+                    }
                 }
             }
         } elseif ($n instanceof StaticCall_ && $ct->has($n->class)) {
@@ -384,6 +392,41 @@ trait LowerObjects
                 $out[] = $ct->methodFn($c, '__clone');
                 $out[] = $ct->methodFn($c, '__destruct');
             }
+        }
+        return $out;
+    }
+
+    /** @var array<string, bool> methods called on a cell receiver so far in the walk */
+    private static array $lateCell = [];
+    /** @var array<string, array<string, bool>> class → methods an interface-typed call names on it, while it is not instantiated */
+    private static array $lateIface = [];
+
+    /**
+     * A class dispatch over cells and interfaces can reach: one the program instantiates, or a Throwable (raise sites);
+     * the closed world the lowering's arms use ({@see LowerCellObjects::cellArmClass}).
+     */
+    private static function walkLive(string $c, ClassTable $ct): bool
+    {
+        return isset(self::$newClasses[$c]) || $ct->isA($c, 'Throwable');
+    }
+
+    /**
+     * Class `$c` turns out instantiated: the bodies the cell and interface calls already walked name on it.
+     * @return string[]
+     */
+    private static function lateCallees(string $c, ClassTable $ct): array
+    {
+        /** @var string[] $out */
+        $out = [];
+        if (isset(self::$newClasses[$c])) {
+            return $out;
+        }
+        foreach (self::$lateCell as $m => $_) {
+            $out[] = $ct->methodFn($c, (string)$m);
+            $out[] = $ct->methodFn($c, '__call');
+        }
+        foreach (self::$lateIface[$c] ?? [] as $m => $_) {
+            $out[] = $ct->methodFn($c, (string)$m);
         }
         return $out;
     }
@@ -479,6 +522,10 @@ trait LowerObjects
     {
         if ($fl === '') {
             return;
+        }
+        if ($fl === 'str' && self::under($at)->type->isGenerator()) {
+            // the plan's flavor of a Generator is the LLVM frame's string header; natively it is an object
+            $fl = 'obj';
         }
         if ($fl === 'str') {
             $this->call(Runtime::RETAIN, [$v], '');
@@ -1259,7 +1306,7 @@ trait LowerObjects
         }
         if (\count($byFn) === 1) {
             $one = (string)\array_key_first($byFn);
-            $d = $this->callMethod($one, $r, $n->args, $n->ownLive, $n->line);
+            $d = $this->genResult($one, $n, $this->callMethod($one, $r, $n->args, $n->ownLive, $n->line));
             if (isset($this->callees[$one]) && self::kind($n->type) === 'c') {
                 // the one target narrowed its result (`getIterator(): Iterator` behind a `Traversable` declaration)
                 $d = $this->invokeResult($n, $this->callees[$one]->returnType, $d);
@@ -1636,6 +1683,9 @@ trait LowerObjects
         foreach ($this->closureFunctions() as $cf) {
             $out[] = $cf;
         }
+        foreach ($this->genDropFunctions() as $gf) {
+            $out[] = $gf;
+        }
         return $out;
     }
     // ── object views: the printers' builtins (M4 slice 1) ─────────────
@@ -1899,6 +1949,9 @@ trait LowerObjects
         }
         if ($this->cloneClasses !== []) {
             $out[] = $this->cloneFunction();
+        }
+        foreach ($this->genResumes as $rf) {
+            $out[] = $rf;
         }
         return $out;
     }
@@ -2497,12 +2550,23 @@ trait LowerObjects
     {
         /** @var array<string, int[]> $byFn */
         $byFn = [];
-        foreach ($this->ct->concreteOf($t) ?? [] as $k) {
+        $cands = $this->ct->concreteOf($t) ?? [];
+        foreach ($cands as $k) {
+            if (\count($cands) > 1 && !isset(self::$newClasses[$k]) && !$this->ct->isA($k, 'Throwable')) {
+                // closed world, as the method-call arms: a class the program never makes has no instance here
+                continue;
+            }
             $fn = $this->ct->methodFn($k, $m);
             if ($fn === '' || self::enumNamed($k) !== null) {
                 $this->reject('method ' . $k . '::' . $m, '');
             }
             $byFn[$fn][] = $this->ct->classId($k);
+        }
+        if ($byFn === [] && $cands !== []) {
+            // no implementer is ever instantiated: the receiver cannot exist
+            $this->emit(new LirOp('trap'));
+            $this->start($this->f->newBlock());
+            return $this->kInt(0);
         }
         if ($byFn === []) {
             $this->reject('method ' . $m . ' on', $t->toString());
@@ -2604,7 +2668,7 @@ trait LowerObjects
     private function foreachIter(\Compile\Mir\Foreach_ $fe): void
     {
         if ($fe->byRef) {
-            $this->reject('by-ref foreach over an object', $fe->array->type->toString());
+            $this->reject($fe->iterClass === 'Generator' ? 'by-reference foreach over a generator (references, M6)' : 'by-ref foreach over an object', $fe->array->type->toString());
         }
         $it = Type::obj($fe->iterClass);
         $live = $fe->ownLive;
@@ -2619,7 +2683,8 @@ trait LowerObjects
             $this->pushTmp($iter, 'o');
             $this->iterObjOwned[] = $iter;
         }
-        $this->protoCall($it, $iter, 'rewind', [], $live);
+        $feh = $this->genIterHandle($fe);
+        $this->protoCall($it, $iter, self::genRewind($fe), [], $live);
         $test = $this->f->newBlock();
         $body = $this->f->newBlock();
         $step = $this->f->newBlock();
@@ -2629,11 +2694,11 @@ trait LowerObjects
         $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $body->id, $exit->id));
         $this->start($body);
         $cur = $this->iterBind($it, 'current', $this->protoCall($it, $iter, 'current', [], $live), $fe->valueVar);
-        $this->ownOp($fe->ownDropValue);
+        $this->ownOp($fe->ownDropValue ?? $this->genYfDrop($fe->valueVar));
         $this->assign($this->local($fe->valueVar), $cur);
         if ($fe->keyVar !== null) {
             $k = $this->iterBind($it, 'key', $this->protoCall($it, $iter, 'key', [], $live), $fe->keyVar);
-            $this->ownOp($fe->ownDropKey);
+            $this->ownOp($fe->ownDropKey ?? $this->genYfDrop($fe->keyVar));
             $this->assign($this->local($fe->keyVar), $k);
         }
         $this->breakTo[] = $exit->id;
@@ -2655,6 +2720,11 @@ trait LowerObjects
         }
         if ($this->freshObj($fe->array)) {
             $this->objRelease($subj);
+        }
+        $this->feSubjectFree($fe);
+        if ($feh >= 0) {
+            // php's iterator lets go of the generator, then its own handle
+            $this->objRelease($feh);
         }
     }
 
@@ -2684,6 +2754,9 @@ trait LowerObjects
         }
         if ($vk === 'c' && isset($tags[$rk])) {
             return $this->boxPayload($r, $tags[$rk]);
+        }
+        if ($rk === 'c' && $it->class === 'Generator') {
+            return $this->genUnbox($r, $vk);
         }
         $this->reject('foreach variable $' . $var, $it->toString());
     }

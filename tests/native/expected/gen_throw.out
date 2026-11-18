@@ -1,0 +1,22 @@
+caught in
+int(99)
+int(100)
+outer after
+bool(false)
+before
+fin
+c E
+bool(false)
+v=0
+v=1
+escaped: at 2
+next threw
+bool(false)
+NULL
+Cannot get return value of a generator that hasn't returned
+0: 1
+inner finally
+outer catch inner
+1: 2
+outer finally
+2: 3

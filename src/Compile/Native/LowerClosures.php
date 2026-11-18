@@ -363,7 +363,7 @@ trait LowerClosures
         self::$cloMeta[$n->id] = [$from, $n->line, $names];
         $out = [$fn];
         $cfd = $byName[$fn] ?? null;
-        if ($cfd !== null && !$cfd->isGenerator) {
+        if ($cfd !== null) {
             $t = self::makeThunk($cfd, \count($caps), Type::obj($fn), '{closure}', 'closure');
             if ($t !== null) {
                 $byName[$t->name] = $t;
@@ -407,7 +407,7 @@ trait LowerClosures
         }
         foreach ($byName as $name => $fd) {
             $name = (string)$name;
-            if (isset(self::$thunkOf[$name]) || $fd->isPrelude || $fd->isExtern || $fd->isGenerator || self::hasPrefix($name, $prefixes)
+            if (isset(self::$thunkOf[$name]) || $fd->isPrelude || $fd->isExtern || self::hasPrefix($name, $prefixes)
                 || \str_starts_with($name, '__') || \str_contains($name, '$')
                 || isset(StdlibSource::$internal['f:' . \strtolower($name)])) {
                 continue;
@@ -479,7 +479,7 @@ trait LowerClosures
                 $m = (string)$m;
                 $mfn = $ct->methodFn($c, $m);
                 $mfd = $mfn === '' ? null : ($byName[$mfn] ?? null);
-                if ($mfd === null || $mfd->isGenerator) {
+                if ($mfd === null) {
                     continue;
                 }
                 $inst = \count($mfd->params) > 0 && $mfd->params[0]->name === 'this';
@@ -544,7 +544,7 @@ trait LowerClosures
                     }
                     continue;
                 }
-                if ($fd->isExtern || $fd->isGenerator || $fd->ffiSymbol !== null || isset(self::BUILTIN_SET[$lc])) {
+                if ($fd->isExtern || $fd->ffiSymbol !== null || isset(self::BUILTIN_SET[$lc])) {
                     continue;
                 }
             }

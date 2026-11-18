@@ -1,0 +1,23 @@
+int(0)
+int(5)
+int(15)
+bool(false)
+int(15)
+start
+got 'a'
+NULL
+got array (
+  'x' => 1,
+)
+got 3.5
+got 'stop'
+bool(false)
+string(4) "done"
+NULL
+array(2) {
+  [0]=>
+  string(1) "q"
+  [1]=>
+  string(2) "qq"
+}
+A-B

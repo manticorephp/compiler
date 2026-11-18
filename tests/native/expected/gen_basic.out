@@ -1,0 +1,42 @@
+0 => 0
+1 => 10
+2 => 20
+5 => a
+6 => b
+'k' => c
+7 => d
+2 => e
+8 => f
+-7 => g
+9 => h
+bool(true)
+int(0)
+int(0)
+int(1)
+int(10)
+bool(false)
+NULL
+NULL
+0: float(1.5)
+1: string(3) "str"
+2: array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  ["x"]=>
+  int(3)
+}
+3: object(P)#4 (1) {
+  ["name"]=>
+  string(3) "obj"
+}
+4: NULL
+5: bool(true)
+1.75
+w0=AB
+w1=CD
+bool(true)
+bool(true)
+bool(true)
+Generator
