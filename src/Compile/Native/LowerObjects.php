@@ -594,12 +594,10 @@ trait LowerObjects
     private function callMethod(string $fn, int $recv, array $args, array $live = [], int $line = 0): int
     {
         $fd = $this->callee($fn);
-        if (\count($fd->params) === 0 || $fd->params[0]->name !== 'this') {
-            $this->reject('instance call of ' . $fn, '');
-        }
+        $self = self::takesThis($fd);
         $mark = \count($this->tmpV);
-        $vals = $this->argVals($fd, 1, $args, $line);
-        $d = $this->call(self::symbol($fn), \array_merge([$recv], $vals), self::retKind($fd) === 'f' ? 'f' : 'i');
+        $vals = $this->argVals($fd, $self ? 1 : 0, $args, $line);
+        $d = $this->call(self::symbol($fn), $self ? \array_merge([$recv], $vals) : $vals, self::retKind($fd) === 'f' ? 'f' : 'i');
         $this->checkExc($live);
         $this->truncTmp($mark);
         $this->releaseArgs($args, $vals);
@@ -1160,9 +1158,10 @@ trait LowerObjects
             $ncand += \count($ids);
         }
         $fd0 = $fds[0];
+        $self = self::takesThis($fd0);
         foreach ($fds as $fd) {
             if (\count($fd->params) !== \count($fd0->params) || self::retKind($fd) !== self::retKind($fd0)
-                || $fd->params[0]->name !== 'this') {
+                || self::takesThis($fd) !== $self) {
                 $this->reject('dispatch of ' . $method . ' over differing signatures', '');
             }
             foreach ($fd->params as $i => $p) {
@@ -1172,8 +1171,8 @@ trait LowerObjects
             }
         }
         $mark = \count($this->tmpV);
-        $vals = $this->argVals($fd0, 1, $args, $line);
-        $all = \array_merge([$recv], $vals);
+        $vals = $this->argVals($fd0, $self ? 1 : 0, $args, $line);
+        $all = $self ? \array_merge([$recv], $vals) : $vals;
         $rk = self::retKind($fd0);
         $d = $this->resultVreg($rk);
         $desc = $this->f->newVreg();
@@ -1220,6 +1219,12 @@ trait LowerObjects
         $this->truncTmp($mark);
         $this->releaseArgs($args, $vals);
         return $d;
+    }
+
+    /** An instance body (`$this` first); a static one called through an instance (`$o->sm()`) takes only the args. */
+    private static function takesThis(FunctionDef $fd): bool
+    {
+        return \count($fd->params) > 0 && $fd->params[0]->name === 'this';
     }
 
     /**
