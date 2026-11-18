@@ -2217,7 +2217,21 @@ final class CellRuntime
         }
         $b->at($bad);
         $tn = $b->call(self::TYPENAME, [$c, $b->k(self::K_CELL)]);
-        $m1 = $b->call(Runtime::CONCAT, [$site, $this->lit($b, ', ')]);
+        // `<site>, <type>`; a site ending in a space runs into the type ("Cannot assign string to property …")
+        $sep = $b->f->newVreg();
+        $sp = $b->block();
+        $comma = $b->block();
+        $joined = $b->block();
+        $last = $b->ldb($b->op('add', $site, $b->op('sub', $b->ld($site, MemoryAbi::STRING_LEN_OFFSET), $b->k(1))));
+        $b->cbr('eq', $last, 0x20, true, $sp, $comma);
+        $b->at($sp);
+        $b->mov($sep, $this->lit($b, ''));
+        $b->br($joined);
+        $b->at($comma);
+        $b->mov($sep, $this->lit($b, ', '));
+        $b->br($joined);
+        $b->at($joined);
+        $m1 = $b->call(Runtime::CONCAT, [$site, $sep]);
         $m2 = $b->call(Runtime::CONCAT, [$m1, $tn]);
         $b->call(Runtime::RELEASE, [$m1], false);
         $m3 = $b->call(Runtime::CONCAT, [$m2, $suffix]);

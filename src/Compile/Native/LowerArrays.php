@@ -403,7 +403,7 @@ trait LowerArrays
             return $this->offsetCall($n->array, 'offsetGet', $n->index, null, $n->type);
         }
         if (self::kind($n->array->type) === 'c') {
-            return $this->cellBaseGet($n);
+            return $this->anyClassIs('ArrayAccess') ? $this->cellOffsetGet($n) : $this->cellBaseGet($n);
         }
         if (self::freshArr($n->array)) {
             $this->reject('element read off a fresh array temp', '');
@@ -524,6 +524,8 @@ trait LowerArrays
                 $h = $this->offsetCall($t->array, 'offsetExists', $t->index, null, Type::bool_());
             } elseif ($t instanceof LoadLocal && self::kind($t->type) === 'c') {
                 $h = $this->cellSet($t);
+            } elseif ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'c' && $this->anyClassIs('ArrayAccess')) {
+                $h = $this->cellOffsetExists($t);
             } elseif ($t instanceof ArrayAccess_ && $t->type->kind === Type::KIND_CELL) {
                 $h = $this->cellElemSet($t);
             } elseif ($t instanceof ArrayAccess_) {
@@ -677,7 +679,7 @@ trait LowerArrays
             return $this->kInt(0);
         }
         if (self::kind($base->type) === 'c') {
-            return $this->cellStoreElement($n);
+            return $this->anyClassIs('ArrayAccess') ? $this->cellOffsetSet($n) : $this->cellStoreElement($n);
         }
         if ($base instanceof ArrayAccess_) {
             $this->pureKey($base->index);
@@ -1120,6 +1122,9 @@ trait LowerArrays
     {
         foreach ($this->iterOwned as $a) {
             $this->arrRelease($a);
+        }
+        for ($i = \count($this->iterObjOwned) - 1; $i >= 0; $i--) {
+            $this->objRelease($this->iterObjOwned[$i]);
         }
         $this->releaseMagic();
     }
