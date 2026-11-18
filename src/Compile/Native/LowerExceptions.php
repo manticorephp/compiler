@@ -469,6 +469,9 @@ trait LowerExceptions
         if ($n instanceof \Compile\Mir\Foreach_ && $n->array->type->kind === Type::KIND_CELL) {
             return ['TypeError'];
         }
+        if ($n instanceof \Compile\Mir\StaticCall_ && $n->method === 'from' && self::enumBuiltin($n)) {
+            return ['ValueError'];
+        }
         if ($n instanceof PropertyAccess_) {
             $c = $n->object->type->class ?? '';
             return $ct->has($c) && $ct->classes[$c]->initChecked($n->property) ? ['Error'] : [];

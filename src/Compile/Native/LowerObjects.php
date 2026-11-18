@@ -78,6 +78,7 @@ trait LowerObjects
     private function initObjects(\Compile\Mir\Module $m): void
     {
         $this->ct = new ClassTable($m);
+        $this->enumHandles = isset($this->callees['__mir_dump_object']) && $m->enums !== [];
         foreach ($this->ct->classes as $cd) {
             if (!$cd->isPreludeClass && $this->ct->resolve($cd->name, '__destruct') !== '') {
                 $this->hasDtors = true;
@@ -645,6 +646,18 @@ trait LowerObjects
             $this->dropFlavorOf($c, $prop);
         }
         $this->usedClasses[$c] = true;
+        if ($this->enumHandles && isset($this->callees[$c . '____mc_defaults'])) {
+            // php evaluates the enum cases of the defaults before it allocates the object
+            /** @var Node[] $st */
+            $st = [$this->callees[$c . '____mc_defaults']->body];
+            while ($st !== []) {
+                $x = \array_pop($st);
+                $this->enumTouch($x);
+                foreach ($x->children() as $ch) {
+                    $st[] = $ch;
+                }
+            }
+        }
         $size = $cd->instanceSize();
         $new = ObjectRuntime::newSym($size);
         $desc = $this->adrSym($this->ct->descSym($c));
@@ -652,6 +665,12 @@ trait LowerObjects
         $dtor = $this->ct->resolve($c, '__destruct') !== '';
         if ($dtor) {
             $this->call(ObjectRuntime::DTOR_REG, [$p], '');
+        }
+        foreach ($cd->propertyNames as $prop) {
+            if (self::kind($this->slotType($c, $prop)) === 'c') {
+                // an untyped / mixed slot starts as the null cell (the pool hands out zeroed words: float 0.0)
+                $this->emit(new LirOp('st', -1, [$this->cellConst(MemoryAbi::CELL_NULL), $p], $cd->propertyOffset($prop)));
+            }
         }
         $mark = \count($this->tmpV);
         $this->pushTmp($p, $dtor ? 'n' : 'o');
@@ -692,6 +711,10 @@ trait LowerObjects
     /** `$o->p` read: a BORROW of the slot's word (a fresh scalar-yielding base is released after). */
     private function propertyAccess(PropertyAccess_ $n): int
     {
+        $e = self::enumOf($n->object->type);
+        if ($e !== null) {
+            return $this->enumProp($e, $n->object, $n->property);
+        }
         $c = $this->objClass($n->object);
         $off = $this->slotOf($c, $n->property);
         $pk = self::kind($this->slotType($c, $n->property));
@@ -808,6 +831,10 @@ trait LowerObjects
         /** @var array<string, int[]> $byFn target function → class ids */
         $byFn = [];
         foreach ($cands as $k) {
+            if (self::enumNamed($k) !== null && self::enumOf($n->object->type) === null) {
+                // ponytail: an enum value is an ordinal, an object a pointer: no receiver may be either
+                $this->reject('method call on ' . $c . ' that an enum implements', '');
+            }
             $fn = $this->ct->methodFn($k, $n->method);
             if ($fn === '') {
                 $this->reject('method ' . $k . '::' . $n->method, '');
@@ -942,6 +969,9 @@ trait LowerObjects
     /** `C::m(args)` / `parent::m()` / `self::m()`: one resolved body (an instance one already has `$this` as its first arg). */
     private function staticCall(StaticCall_ $n): int
     {
+        if (self::enumBuiltin($n)) {
+            return $this->enumStatic($n);
+        }
         if ($n->lateStatic) {
             $this->reject('static:: call in a generic body', '');
         }
@@ -967,6 +997,11 @@ trait LowerObjects
     private function instanceOf(Instanceof_ $n): int
     {
         $op = $n->operand;
+        $e = self::enumOf($op->type);
+        if ($e !== null) {
+            $this->expr($op);
+            return $this->kInt($this->enumIsA($e, $n->class) ? 1 : 0);
+        }
         if ($op instanceof \Compile\Mir\LoadLocal && $op->type->kind === Type::KIND_CELL
             && ($this->localKind[$op->name] ?? '') === 'o' && isset($this->locals[$op->name])) {
             $cands = null;
@@ -1092,6 +1127,7 @@ trait LowerObjects
     {
         /** @var LirFunc[] $out */
         $out = [];
+        $this->enumData();
         foreach ($this->usedClasses as $c => $_) {
             $cd = $this->ct->classes[$c];
             $b = null;
@@ -1133,5 +1169,518 @@ trait LowerObjects
             }
         }
         return $out;
+    }
+    // ── object views: the printers' builtins (M4 slice 1) ─────────────
+
+    /** @var array<string, bool> per-program helpers {@see lateFunctions} must emit */
+    private array $late = [];
+
+    private const OVIEW = 'nrt_oview';
+    private const CARR = 'nrt_carr';
+    private const ENAME = 'nrt_ename';
+
+    /**
+     * Object builtins of the prelude printers and reflection-free helpers: `__mir_obj_bag` (no class here
+     * has a bag: empty), `__mir_object_class_id`, `__mir_enum_name`, `__mir_prop_inited`, `get_class` /
+     * `spl_object_id` of a cell; -1 when `$n` is none.
+     */
+    private function objBuiltin(\Compile\Mir\Call $n): int
+    {
+        $name = $n->function;
+        $a = $n->args;
+        if (\count($a) < 1) {
+            return -1;
+        }
+        $k = self::kind($a[0]->type);
+        if ($name === '__mir_obj_bag') {
+            $this->dropOperand($a[0], $this->objOperand($a[0]));
+            return $this->kInt(0);
+        }
+        if ($name === '__mir_enum_name') {
+            $e = self::enumOf($a[0]->type);
+            if ($e !== null) {
+                $ord = $this->expr($a[0]);
+                $tab = $this->adrSym($this->enumTable($e, 'fqn'));
+                $at = $this->f->newVreg();
+                $this->emit(new LirOp('add', $at, [$tab, $this->aluK('lsli', $ord, 3)]));
+                return $this->ldw($at, 0);
+            }
+            if ($k !== 'c') {
+                $this->dropOperand($a[0], $this->objOperand($a[0]));
+                return $this->lit('');
+            }
+            $c = $this->cellOf($a[0]);
+            $this->late[self::ENAME] = true;
+            $d = $this->call(self::ENAME, [$c], 's');
+            if ($this->cellOwned($a[0])) {
+                $this->cellDrop($c);
+            }
+            return $d;
+        }
+        $isCid = $name === '__mir_object_class_id';
+        $isId = $name === 'spl_object_id' && $k === 'c';
+        $isCls = $name === 'get_class' && $k === 'c';
+        if ($isCid || $isId || $isCls) {
+            $p = $this->objOperand($a[0]);
+            if ($isId) {
+                $d = $this->ldw($p, MemoryAbi::OBJECT_HANDLE_OFFSET);
+            } else {
+                $d = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+                if ($isCls) {
+                    $this->rt->needsCname = true;
+                    $d = $this->call(CellRuntime::CNAME, [$d], 's');
+                }
+            }
+            $this->dropOperand($a[0], $p);
+            return $d;
+        }
+        if ($name === 'method_exists' && \count($a) === 2 && $a[1] instanceof \Compile\Mir\StringConst) {
+            return $this->methodExists($a[0], $a[1]->value);
+        }
+        if ($name === '__mir_prop_inited' && \count($a) === 2 && $a[1] instanceof \Compile\Mir\StringConst && $k === 'o') {
+            $c = $this->objClass($a[0]);
+            $prop = $a[1]->value;
+            $cd = $this->ct->classes[$c];
+            $o = $this->expr($a[0]);
+            $bit = $cd->initMapBit($prop);
+            if ($bit < 0) {
+                $d = $this->kInt(1);
+            } else {
+                $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
+                $t = $this->aluK('andi', $w, 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS));
+                $d = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $d, [$t], 0, true, '', 'ne'));
+            }
+            if ($this->freshObj($a[0])) {
+                $this->objRelease($o);
+            }
+            return $d;
+        }
+        return -1;
+    }
+
+    /** Does class `$c` (or enum) have method `$m` (php: case-insensitive)? */
+    private function hasMethod(string $c, string $m): bool
+    {
+        if (!$this->ct->has($c)) {
+            return false;
+        }
+        if ($this->ct->resolve($c, $m) !== '') {
+            return true;
+        }
+        $lm = \strtolower($m);
+        for ($k = $c; $k !== '' && $this->ct->has($k); $k = $this->ct->classes[$k]->parent) {
+            foreach ($this->ct->classes[$k]->methodNames as $mn => $_) {
+                if (\strtolower((string)$mn) === $lm) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * `method_exists($x, 'm')`: a class-name literal folds; an object is tested by class id against the classes
+     * that have the method. ponytail: a cell that holds no object (a class name in a `mixed`) raises.
+     */
+    private function methodExists(Node $x, string $m): int
+    {
+        if ($x instanceof \Compile\Mir\StringConst) {
+            return $this->kInt($this->hasMethod(\ltrim($x->value, '\\'), $m) ? 1 : 0);
+        }
+        $e = self::enumOf($x->type);
+        if ($e !== null) {
+            $this->expr($x);
+            return $this->kInt($this->hasMethod($e->name, $m) || \in_array(\strtolower($m), $e->backing === '' ? ['cases'] : ['cases', 'from', 'tryfrom'], true) ? 1 : 0);
+        }
+        $k = self::kind($x->type);
+        if ($k !== 'o' && $k !== 'c') {
+            $this->reject('method_exists of', $x->type->toString());
+        }
+        /** @var int[] $ids */
+        $ids = [];
+        foreach ($this->ct->classes as $c => $cd) {
+            if ($this->hasMethod((string)$c, $m)) {
+                $ids[] = $cd->classId;
+            }
+        }
+        foreach (self::$enumDefs as $en) {
+            if (!$this->ct->has($en->name) && \in_array(\strtolower($m), $en->backing === '' ? ['cases'] : ['cases', 'from', 'tryfrom'], true)) {
+                $ids[] = $en->classId;
+            }
+        }
+        if ($k === 'c') {
+            $c = $this->cellOf($x);
+            $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+            $bad = $this->f->newBlock();
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$t, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'ne', $bad->id, $ok->id));
+            $saved = $this->enterCold($bad);
+            $this->raise('Error', $this->lit('method_exists() of a non-object mixed value is not supported natively'), false);
+            $this->cur = $saved;
+            $this->start($ok);
+            $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        } else {
+            $p = $this->expr($x);
+        }
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('const', $d, [], 0));
+        if ($ids !== []) {
+            $test = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $test->id));
+            $this->start($test);
+            $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+            \sort($ids);
+            $sym = 'nrt_isa_' . (string)$this->nTables++;
+            $bytes = '';
+            foreach ($ids as $id) {
+                $bytes .= \pack('P', $id);
+            }
+            $this->data[$sym] = $bytes;
+            $this->emit(new LirOp('mov', $d, [$this->call(ObjectRuntime::CID_IN, [$cid, $this->adrSym($sym), $this->kInt(\count($ids))], 'i')]));
+            $this->start($join);
+        }
+        $this->dropOperand($x, $p);
+        return $d;
+    }
+
+    /** The object pointer under operand `$n` (an object, or a cell the caller knows holds one; an enum's singleton). */
+    private function objOperand(Node $n): int
+    {
+        $e = self::enumOf($n->type);
+        if ($e !== null) {
+            return $this->enumCase($e, $this->expr($n));
+        }
+        $k = self::kind($n->type);
+        if ($k === 'o') {
+            return $this->expr($n);
+        }
+        if ($k !== 'c') {
+            $this->reject('object operand', $n->type->toString());
+        }
+        return $this->aluK('andi', $this->cellOf($n), MemoryAbi::CELL_PAYLOAD_MASK);
+    }
+
+    /** Give back the +1 an {@see objOperand} temp carried (a fresh object, an owned cell). */
+    private function dropOperand(Node $n, int $p): void
+    {
+        if (self::enumOf($n->type) !== null) {
+            return;
+        }
+        if (self::kind($n->type) === 'o' && $this->freshObj($n)) {
+            $this->objRelease($p);
+        } elseif (self::kind($n->type) === 'c' && $this->cellOwned($n)) {
+            $this->cellDrop($this->boxPayloadOf($p));
+        }
+    }
+
+    /** The OBJ cell of object pointer `$p` (to drop an owned cell after its payload was used). */
+    private function boxPayloadOf(int $p): int
+    {
+        return $this->boxPayload($p, MemoryAbi::CELL_TAG_OBJ);
+    }
+
+    /** `(array)` of an object, an enum value or a cell: php's property view ({@see OVIEW}), a fresh array. */
+    private function arrayView(\Compile\Mir\Cast $n): int
+    {
+        $op = $n->operand;
+        if (self::kind($op->type) === 'c') {
+            $c = $this->cellOf($op);
+            $this->late[self::CARR] = true;
+            $this->late[self::OVIEW] = true;
+            $d = $this->call(self::CARR, [$c], 'i');
+            if ($this->cellOwned($op)) {
+                $this->cellDrop($c);
+            }
+            return $d;
+        }
+        $p = $this->objOperand($op);
+        $this->late[self::OVIEW] = true;
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('const', $d, [], 0));
+        $go = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $go->id));
+        $this->start($go);
+        $this->emit(new LirOp('mov', $d, [$this->call(self::OVIEW, [$p], 'i')]));
+        $this->start($join);
+        $this->dropOperand($op, $p);
+        return $d;
+    }
+
+    /** @return LirFunc[] the per-program helpers the lowered code asked for (before {@see classFunctions}) */
+    public function lateFunctions(): array
+    {
+        /** @var LirFunc[] $out */
+        $out = [];
+        if (isset($this->late[self::CARR])) {
+            $out[] = $this->carrFunction();
+        }
+        if (isset($this->late[self::OVIEW])) {
+            $out[] = $this->oviewFunction();
+        }
+        if (isset($this->late[self::ENAME])) {
+            $out[] = $this->enameFunction();
+        }
+        return $out;
+    }
+
+    /**
+     * `nrt_carr(c)` → `(array)` of a cell, fresh: an object's view, an array (+1), null → [], a scalar → `[scalar]`.
+     */
+    private function carrFunction(): LirFunc
+    {
+        $b = new LirBuilder(self::CARR);
+        $c = $b->param();
+        $t = $b->f->newVreg();
+        $b->emit(new LirOp('asri', $t, [$c], MemoryAbi::CELL_TAG_SHIFT));
+        $p = $b->op('and', $c, $b->k(MemoryAbi::CELL_PAYLOAD_MASK));
+        $isO = $b->block();
+        $notO = $b->block();
+        $b->cbr('eq', $t, $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT), false, $isO, $notO);
+        $b->at($isO);
+        $b->ret($b->call(self::OVIEW, [$p]));
+        $b->at($notO);
+        $isA = $b->block();
+        $notA = $b->block();
+        $b->cbr('eq', $t, $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT), false, $isA, $notA);
+        $b->at($isA);
+        $b->call(ArrayRuntime::RETAIN, [$p], false);
+        $b->ret($p);
+        $b->at($notA);
+        $isN = $b->block();
+        $one = $b->block();
+        $b->cbr('eq', $c, $b->k(MemoryAbi::CELL_NULL), false, $isN, $one);
+        $b->at($isN);
+        $b->ret($b->k(0));
+        $b->at($one);
+        $b->call(CellRuntime::RETAIN, [$c], false);
+        $a = $b->call(ArrayRuntime::APPEND, [$b->k(0), $c]);
+        $this->stampB($b, $a, MemoryAbi::ARRAY_ELEM_HINT_CELL);
+        $b->ret($a);
+        return $b->f;
+    }
+
+    private function stampB(LirBuilder $b, int $a, int $hint): void
+    {
+        $fl = $b->op('and', $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(~MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $b->st($b->op('orr', $fl, $b->k($hint)), $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+    }
+
+    /**
+     * `nrt_oview(p)` → php's `(array)` of object `p`, fresh: its declared properties in order, initialized
+     * ones only, keyed `p` / `"\0*\0p"` (protected) / `"\0Class\0p"` (private), every value a counted cell;
+     * an enum case `['name' => …, 'value' => …]`. One arm per instantiated class and boxed enum.
+     */
+    private function oviewFunction(): LirFunc
+    {
+        $b = new LirBuilder(self::OVIEW);
+        $p = $b->param();
+        $cid = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        foreach ($this->usedClasses as $c => $_) {
+            $cd = $this->ct->classes[$c];
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $cid, $b->k($cd->classId), false, $y, $n);
+            $b->at($y);
+            /** @var string[] $props */
+            $props = [];
+            foreach ($cd->propertyNames as $prop) {
+                if (!isset($cd->virtualProps[$prop])) {
+                    $props[] = $prop;
+                }
+            }
+            if ($props === []) {
+                $b->ret($b->k(0));
+                $b->at($n);
+                continue;
+            }
+            $a = $b->f->newVreg();
+            $b->mov($a, $b->call(ArrayRuntime::ALLOC, [$b->k(\count($props)), $b->k(1)]));
+            foreach ($props as $prop) {
+                $skip = null;
+                $bit = $cd->initMapBit($prop);
+                if ($bit >= 0) {
+                    $w = $b->ld($p, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
+                    $t = $b->op('and', $w, $b->k(1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS)));
+                    $set = $b->block();
+                    $skip = $b->block();
+                    $b->cbr('eq', $t, 0, true, $skip, $set);
+                    $b->at($set);
+                }
+                $pt = $this->slotType($c, $prop);
+                $v = $this->slotCell($b, $b->ld($p, $this->slotOf($c, $prop)), $pt);
+                $key = $this->litB($b, $this->propKey($cd, $c, $prop));
+                $b->mov($a, $b->call(ArrayRuntime::SET_S, [$a, $key, $v]));
+                if ($skip !== null) {
+                    $b->br($skip);
+                    $b->at($skip);
+                }
+            }
+            $done = $b->block();
+            $some = $b->block();
+            $b->cbr('eq', $a, 0, true, $done, $some);
+            $b->at($some);
+            $this->stampB($b, $a, MemoryAbi::ARRAY_ELEM_HINT_CELL);
+            $b->br($done);
+            $b->at($done);
+            $b->ret($a);
+            $b->at($n);
+        }
+        foreach ($this->usedEnums as $en => $_) {
+            $e = self::$enumDefs[$en];
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $cid, $b->k($e->classId), false, $y, $n);
+            $b->at($y);
+            $ord = $b->ld($p, self::ENUM_ORD);
+            $a = $b->f->newVreg();
+            $b->mov($a, $b->call(ArrayRuntime::ALLOC, [$b->k(2), $b->k(1)]));
+            $props = $e->backing === '' ? ['name'] : ['name', 'value'];
+            foreach ($props as $prop) {
+                $tab = $b->adr($this->enumTable($e, $prop));
+                $off = $b->f->newVreg();
+                $b->emit(new LirOp('lsli', $off, [$ord], 3));
+                $w = $b->ld($b->op('add', $tab, $off), 0);
+                $v = $prop === 'value' && $e->backing === 'int' ? $this->intCellB($b, $w)
+                    : $b->op('orr', $w, $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR)));
+                $b->mov($a, $b->call(ArrayRuntime::SET_S, [$a, $this->litB($b, $prop), $v]));
+            }
+            $this->stampB($b, $a, MemoryAbi::ARRAY_ELEM_HINT_CELL);
+            $b->ret($a);
+            $b->at($n);
+        }
+        $b->ret($b->k(0));
+        return $b->f;
+    }
+
+    /** php's `(array)` key of property `$prop` of class `$c`: bare when public, `\0*\0p` protected, `\0Decl\0p` private. */
+    private function propKey(\Compile\Mir\ClassDef $cd, string $c, string $prop): string
+    {
+        $pm = $cd->propertyMeta[$prop] ?? null;
+        $name = $cd->propDisplayName($prop);
+        if ($pm === null || $pm->visibility === 'public' || $pm->visibility === '') {
+            return $name;
+        }
+        if ($pm->visibility === 'protected') {
+            return "\0*\0" . $name;
+        }
+        $decl = $pm->declaringClass !== '' ? $pm->declaringClass : $c;
+        return "\0" . \ltrim($this->ct->has($decl) ? $this->ct->classes[$decl]->display() : $decl, '\\') . "\0" . $name;
+    }
+
+    /** An immortal literal's data pointer inside a generated helper. */
+    private function litB(LirBuilder $b, string $s): int
+    {
+        if (!isset($this->strNames[$s])) {
+            $name = 's' . \count($this->strNames);
+            $this->strNames[$s] = $name;
+            $this->data[$name] = Runtime::literal($s);
+        }
+        return $b->adr($this->strNames[$s], MemoryAbi::STRING_HEADER_SIZE);
+    }
+
+    /** Int `$w` as a cell (a BIGINT box past 48 bits). */
+    private function intCellB(LirBuilder $b, int $w): int
+    {
+        $out = $b->f->newVreg();
+        $s = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $s, [$w], 16));
+        $x = $b->f->newVreg();
+        $b->emit(new LirOp('asri', $x, [$s], 16));
+        $fit = $b->block();
+        $big = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $x, $w, false, $fit, $big);
+        $b->at($fit);
+        $b->mov($out, $b->op('orr', $b->op('and', $w, $b->k(MemoryAbi::CELL_PAYLOAD_MASK)), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT))));
+        $b->br($done);
+        $b->at($big);
+        $b->mov($out, $b->call(CellRuntime::BOX_BIG, [$w]));
+        $b->at($done);
+        return $out;
+    }
+
+    /** Property word `$w` of declared type `$pt` as a counted cell (the slot keeps its own reference). */
+    private function slotCell(LirBuilder $b, int $w, Type $pt): int
+    {
+        $pk = self::kind($pt);
+        $e = self::enumOf($pt);
+        if ($e !== null) {
+            $this->usedEnums[$e->name] = true;
+            $base = $b->adr('nrt_enum_' . (string)$e->classId);
+            $off = $b->op('mul', $w, $b->k(self::ENUM_REC));
+            return $this->tagB($b, $b->addi($b->op('add', $base, $off), 8), MemoryAbi::CELL_TAG_OBJ);
+        }
+        if ($pk === 'c') {
+            $b->call(CellRuntime::RETAIN, [$w], false);
+            return $w;
+        }
+        if ($pk === 'f') {
+            $d = $b->f->newFvreg();
+            $b->emit(new LirOp('bitsf', $d, [$w]));
+            return $b->call(CellRuntime::BOX_F, [$d]);
+        }
+        if ($pk === 'i') {
+            if ($pt->kind === Type::KIND_BOOL) {
+                return $b->op('orr', $b->op('and', $w, $b->k(1)), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BOOL)));
+            }
+            return $this->intCellB($b, $w);
+        }
+        if ($pk === 's') {
+            $b->call(Runtime::RETAIN, [$w], false);
+            return $this->tagB($b, $w, MemoryAbi::CELL_TAG_PTR);
+        }
+        if ($pk === 'a') {
+            $b->call(ArrayRuntime::RETAIN, [$w], false);
+            return $this->tagB($b, $w, MemoryAbi::CELL_TAG_ARRAY);
+        }
+        // an object slot: null is the null cell
+        $out = $b->f->newVreg();
+        $b->mov($out, $b->k(MemoryAbi::CELL_NULL));
+        $yes = $b->block();
+        $done = $b->block();
+        $b->cbr('ne', $w, 0, true, $yes, $done);
+        $b->at($yes);
+        $b->call(ObjectRuntime::RETAIN, [$w], false);
+        $b->mov($out, $this->tagB($b, $w, MemoryAbi::CELL_TAG_OBJ));
+        $b->at($done);
+        return $out;
+    }
+
+    private function tagB(LirBuilder $b, int $v, int $t): int
+    {
+        return $b->op('orr', $b->op('and', $v, $b->k(MemoryAbi::CELL_PAYLOAD_MASK)), $b->k(MemoryAbi::cellHeader($t)));
+    }
+
+    /** `nrt_ename(c)` → `"Enum::Case"` for an enum case's cell, else "" (immortal literals). */
+    private function enameFunction(): LirFunc
+    {
+        $b = new LirBuilder(self::ENAME);
+        $c = $b->param();
+        $t = $b->f->newVreg();
+        $b->emit(new LirOp('asri', $t, [$c], MemoryAbi::CELL_TAG_SHIFT));
+        $none = $b->block();
+        $obj = $b->block();
+        $b->cbr('eq', $t, $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT), false, $obj, $none);
+        $b->at($obj);
+        $p = $b->op('and', $c, $b->k(MemoryAbi::CELL_PAYLOAD_MASK));
+        $cid = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        foreach ($this->usedEnums as $en => $_) {
+            $e = self::$enumDefs[$en];
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $cid, $b->k($e->classId), false, $y, $n);
+            $b->at($y);
+            $off = $b->f->newVreg();
+            $b->emit(new LirOp('lsli', $off, [$b->ld($p, self::ENUM_ORD)], 3));
+            $b->ret($b->ld($b->op('add', $b->adr($this->enumTable($e, 'fqn')), $off), 0));
+            $b->at($n);
+        }
+        $b->br($none);
+        $b->at($none);
+        $b->ret($this->litB($b, ''));
+        return $b->f;
     }
 }

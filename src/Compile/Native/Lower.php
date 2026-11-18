@@ -77,6 +77,7 @@ final class Lower
     use LowerArrays;
     use LowerBuiltins;
     use LowerCells;
+    use LowerEnums;
     use LowerExceptions;
     use LowerObjects;
     use LowerRefs;
@@ -90,7 +91,9 @@ final class Lower
         'floatval' => true, 'spl_object_id' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
-        'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true];
+        'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true,
+        '__mir_obj_bag' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
+        'method_exists' => true];
 
     /**
      * Codegen builtins with no stdlib body that native lowers as a call to the prelude function
@@ -99,7 +102,9 @@ final class Lower
      */
     public const ROUTES = ['var_dump' => '__mir_var_dump', 'print_r' => '__mir_print_r_str', 'var_export' => '__mir_var_export',
         '__mir_float_repr' => '__mc_dtoa_core', 'sprintf' => '__mc_format', 'printf' => '__mc_format',
-        'implode' => '__nat_implode', 'join' => '__nat_implode', 'explode' => '__nat_explode'];
+        'implode' => '__nat_implode', 'join' => '__nat_implode', 'explode' => '__nat_explode',
+        '__mir_dump_object' => '__nat_dump_object', '__mir_print_r_object' => '__nat_print_r_object',
+        '__mir_export_object' => '__nat_export_object'];
 
     /**
      * A stdlib function whose php signature has a form its PHP body lacks: past the body's arity the call
@@ -113,7 +118,8 @@ final class Lower
      * name, seeded into the stdlib demand so the front end runs once ({@see \Cli\Commands\CompileCommand}).
      * @var array<string, string[]>
      */
-    public const DEMAND = ['var_dump' => ['__mc_dtoa_core'], 'var_export' => ['__mc_dtoa_core', '__mc_var_export_qstr'],
+    public const DEMAND = ['var_dump' => ['__mc_dtoa_core', '__nat_dump_object'],
+        'var_export' => ['__mc_dtoa_core', '__mc_var_export_qstr', '__nat_export_object'], 'print_r' => ['__nat_print_r_object'],
         'sprintf' => ['__mc_format'], 'printf' => ['__mc_format'], 'implode' => ['__nat_implode'], 'join' => ['__nat_implode'],
         'array_keys' => ['__mc_array_keys_search'], 'explode' => ['__nat_explode']];
 
@@ -177,6 +183,7 @@ final class Lower
         }
         $this->own = new Ownership(OwnershipContext::fromModule($module));
         $this->enums = $module->enums;
+        self::$enumDefs = $module->enums;
         $this->initObjects($module);
     }
 
@@ -185,7 +192,8 @@ final class Lower
      * object can exist — no `new` and no `catch` binding a Throwable in anything else it reaches — never
      * takes them, so they are not compiled: each becomes a trapping stub ({@see $dead}).
      */
-    public const OBJECT_ARMS = ['__mir_dump_object' => true, '__mir_print_r_object' => true, '__mir_export_object' => true];
+    public const OBJECT_ARMS = ['__mir_dump_object' => true, '__mir_print_r_object' => true, '__mir_export_object' => true,
+        '__nat_dump_object' => true, '__nat_print_r_object' => true, '__nat_export_object' => true];
 
     /** @var string[] object arms {@see reachable} proved dead in the last walk: stubs, not compiled */
     public static array $dead = [];
@@ -221,6 +229,7 @@ final class Lower
     private static function walk(Module $m, bool $collect, array &$externs): array
     {
         self::$dead = [];
+        self::$enumDefs = $m->enums;
         /** @var string[] $arms */
         $arms = [];
         $objects = false;
@@ -277,6 +286,13 @@ final class Lower
             if ($fd->ffiSymbol !== null) {
                 continue;
             }
+            if ($name === '__nat_print_r_object' && !$collect) {
+                foreach ($ct->classes as $cd) {
+                    if (!$cd->isPreludeClass && isset($cd->methodNames['__debugInfo'])) {
+                        throw new \RuntimeException('native: ' . $cd->name . ': unsupported __debugInfo in print_r');
+                    }
+                }
+            }
             if ($fd->isGenerator) {
                 if ($collect) {
                     continue;
@@ -303,7 +319,8 @@ final class Lower
                 if (($n instanceof NewObj && !isset($thrown[\spl_object_id($n)])) || ($n instanceof TryCatch_ && \count($n->catches) > 0)) {
                     $objects = true;
                 }
-                if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !isset(self::ROUTES[$n->function])) {
+                $routed = $n instanceof Call && isset(self::ROUTES[$n->function]) && self::ROUTES[$n->function] !== $name;
+                if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !$routed) {
                     $callee = $n->function;
                     if (!isset($byName[$callee])) {
                         if (!$collect) {
@@ -318,7 +335,7 @@ final class Lower
                 }
                 /** @var string[] $extra */
                 $extra = self::objCallees($n, $ct);
-                if ($n instanceof Call && isset(self::ROUTES[$n->function])) {
+                if ($routed) {
                     $extra[] = self::ROUTES[$n->function];
                 }
                 if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
@@ -589,7 +606,7 @@ final class Lower
         if ($k === Type::KIND_ARRAY) {
             return 'a';
         }
-        if ($k === Type::KIND_OBJ && $t->class === 'Ffi\\Ptr') {
+        if ($k === Type::KIND_OBJ && ($t->class === 'Ffi\\Ptr' || isset(self::$enumDefs[\ltrim($t->class ?? '', '\\')]))) {
             return 'i';
         }
         if ($k === Type::KIND_OBJ || $k === Type::KIND_UNION) {
@@ -793,12 +810,23 @@ final class Lower
         if ($n instanceof Break_ || $n instanceof Continue_) {
             $isBreak = $n instanceof Break_;
             $stack = $isBreak ? $this->breakTo : $this->continueTo;
-            if ($n->level !== 1 || \count($stack) === 0) {
+            $to = \count($stack) - $n->level;
+            if ($n->level < 1 || $to < 0) {
                 $this->rejectNode($n);
             }
-            $this->leaveFinallys($this->loopFin[\count($this->loopFin) - 1], false);
-            $this->emit(new LirOp('br', -1, [], 0, false, '', '', $stack[\count($stack) - 1]));
+            for ($i = \count($stack) - 1; $i > $to; $i--) {
+                if ($this->loopArr[$i] >= 0 || $this->loopCur[$i] >= 0) {
+                    // ponytail: leaving an inner loop that owns its subject / arena mark past its own exit
+                    $this->reject('break ' . (string)$n->level . ' out of a loop holding its subject', '');
+                }
+            }
+            $this->leaveFinallys($this->loopFin[$to], false);
+            $this->emit(new LirOp('br', -1, [], 0, false, '', '', $stack[$to]));
             $this->start($this->f->newBlock());
+            return;
+        }
+        if ($n instanceof \Compile\Mir\Switch_) {
+            $this->switchStmt($n);
             return;
         }
         if ($n instanceof Return_) {
@@ -1444,6 +1472,7 @@ final class Lower
         $srcs = [$a];
         $k = 0;
         if ($imm) {
+            $this->enumTouch($right);
             $k = self::constOf($right);
         } else {
             $srcs[] = $this->expr($right);
@@ -1571,6 +1600,7 @@ final class Lower
     private function exprOf(Node $n): int
     {
         if ($n instanceof IntConst || $n instanceof BoolConst) {
+            $this->enumTouch($n);
             $d = $this->f->newVreg();
             $this->emit(new LirOp('const', $d, [], self::constOf($n)));
             return $d;
@@ -1831,7 +1861,7 @@ final class Lower
             return $d;
         }
         if ($n instanceof Call) {
-            if (isset(self::ROUTES[$n->function])) {
+            if (isset(self::ROUTES[$n->function]) && self::ROUTES[$n->function] !== $this->fn) {
                 return $this->routed($n);
             }
             if (isset(self::BUILTIN_SET[$n->function])) {
@@ -1847,6 +1877,65 @@ final class Lower
             return $this->expr($n->stmts[$last]);
         }
         $this->rejectNode($n);
+    }
+
+    /**
+     * `switch`: php's `==` of the subject against each case in order, then the bodies with fall-through; a
+     * switch is a `break` / `continue` level (both leave it). ponytail: int subjects over int cases, and a
+     * string local over non-numeric string literals (a plain byte compare is php's `==` there).
+     */
+    private function switchStmt(\Compile\Mir\Switch_ $n): void
+    {
+        $sk = self::kind($n->subject->type);
+        $str = $sk === 's';
+        if (($sk !== 'i' || $n->subject->type->kind === Type::KIND_BOOL) && !($str && $n->subject instanceof LoadLocal)) {
+            $this->reject('switch subject', $n->subject->type->toString());
+        }
+        foreach ($n->arms as $arm) {
+            $v = $arm->value;
+            if ($v !== null && ($str ? !($v instanceof StringConst) || \is_numeric($v->value) || $v->value === ''
+                : self::kind($v->type) !== 'i' || $v->type->kind === Type::KIND_BOOL)) {
+                $this->reject('switch case', $v->type->toString());
+            }
+        }
+        $s = $this->expr($n->subject);
+        $end = $this->f->newBlock();
+        /** @var LirBlock[] $bodies */
+        $bodies = [];
+        $default = $end;
+        foreach ($n->arms as $i => $arm) {
+            $bodies[$i] = $this->f->newBlock();
+            if ($arm->value === null) {
+                $default = $bodies[$i];
+            }
+        }
+        foreach ($n->arms as $i => $arm) {
+            if ($arm->value === null) {
+                continue;
+            }
+            $next = $this->f->newBlock();
+            if ($str) {
+                $eq = $this->call(ArrayRuntime::STR_EQ, [$s, $this->expr($arm->value)], 'i');
+                $this->emit(new LirOp('cbr', -1, [$eq], 0, true, '', 'ne', $bodies[$i]->id, $next->id));
+            } else {
+                $this->emit(new LirOp('cbr', -1, [$s, $this->expr($arm->value)], 0, false, '', 'eq', $bodies[$i]->id, $next->id));
+            }
+            $this->start($next);
+        }
+        $this->br($default);
+        $this->breakTo[] = $end->id;
+        $this->continueTo[] = $end->id;
+        $this->pushLoop(-1, -1, -1);
+        foreach ($n->arms as $i => $arm) {
+            $this->start($bodies[$i]);
+            foreach ($arm->body as $st) {
+                $this->stmt($st);
+            }
+        }
+        $this->popLoop();
+        \array_pop($this->breakTo);
+        \array_pop($this->continueTo);
+        $this->start($end);
     }
 
     /** A string literal, or a ternary whose every arm is one. */
@@ -2364,6 +2453,10 @@ final class Lower
         $a = $n->args;
         $argc = \count($a);
         $r = $this->stdBuiltin($n);
+        if ($r >= 0) {
+            return $r;
+        }
+        $r = $this->objBuiltin($n);
         if ($r >= 0) {
             return $r;
         }

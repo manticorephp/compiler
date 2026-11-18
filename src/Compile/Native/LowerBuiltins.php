@@ -72,6 +72,10 @@ trait LowerBuiltins
             $this->release($s);
             return $len;
         }
+        if (isset(Lower::OBJECT_ARMS[self::ROUTES[$name]])) {
+            // the recursion-guarded wrapper (prelude/native/printers.php) of a generated printer arm
+            return $this->userCall($this->synth(self::ROUTES[$name], $n->args, $n->type, $n));
+        }
         if ($name === '__mir_float_repr' && $argc === 1) {
             // var_dump's float: serialize_precision -1 (Ryu shortest) by the stdlib's own `__mc_dtoa_core`
             $k = self::kind($n->args[0]->type);
@@ -869,6 +873,9 @@ trait LowerBuiltins
             return $this->expr($op);
         }
         $cls = $op->type->class ?? '';
+        if ($to === 'a' && ($from === 'o' || $from === 'c' || ($from === 'i' && self::enumOf($op->type) !== null && !($op instanceof IntConst)))) {
+            return $this->arrayView($n);
+        }
         if ($to === 'a' && $op instanceof IntConst && $cls !== '' && isset($this->enums[\ltrim($cls, '\\')])) {
             $e = $this->enums[\ltrim($cls, '\\')];
             $case = (string)($e->caseNames[$op->value] ?? '');

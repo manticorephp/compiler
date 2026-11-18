@@ -47,15 +47,14 @@ trait LowerArrays
         if ($t === null || !$t->isArray() || $t->element === null) {
             return '';
         }
-        $k = self::kind($t->element);
-        return $k === 'o' ? '' : $k;
+        return self::kind($t->element);
     }
 
     /** MemoryAbi element hint for a value class. */
     private static function hintOf(Type $t): int
     {
         $k = $t->kind;
-        if ($k === Type::KIND_INT) {
+        if ($k === Type::KIND_INT || self::enumOf($t) !== null) {
             return MemoryAbi::ARRAY_ELEM_HINT_INT;
         }
         if ($k === Type::KIND_FLOAT) {
@@ -69,6 +68,9 @@ trait LowerArrays
         }
         if ($k === Type::KIND_CELL) {
             return MemoryAbi::ARRAY_ELEM_HINT_CELL;
+        }
+        if (($k === Type::KIND_OBJ || $k === Type::KIND_UNION) && self::kind($t) === 'o') {
+            return MemoryAbi::ARRAY_ELEM_HINT_OBJ;
         }
         return $k === Type::KIND_ARRAY ? MemoryAbi::ARRAY_ELEM_HINT_ARR : -1;
     }
@@ -229,6 +231,8 @@ trait LowerArrays
             $this->call(Runtime::RETAIN, [$r], '');
         } elseif ($k === 'a' && !self::freshArr($v)) {
             $this->call(ArrayRuntime::RETAIN, [$r], '');
+        } elseif ($k === 'o' && !$this->freshObj($v)) {
+            $this->call(ObjectRuntime::RETAIN, [$r], '');
         }
     }
 
@@ -765,6 +769,8 @@ trait LowerArrays
             $this->call(ArrayRuntime::RELEASE, [$old], '');
         } elseif ($flavor === 'cell') {
             $this->cellDrop($old);
+        } elseif ($flavor === 'obj') {
+            $this->objRelease($old);
         } else {
             $this->rejectNode($at);
         }
@@ -958,6 +964,8 @@ trait LowerArrays
                 $this->call(ArrayRuntime::RETAIN, [$val], '');
             } elseif ($vk === 'c') {
                 $this->cellRetain($val);
+            } elseif ($vk === 'o') {
+                $this->call(ObjectRuntime::RETAIN, [$val], '');
             }
         }
         $this->ownOp($fe->ownDropValue);

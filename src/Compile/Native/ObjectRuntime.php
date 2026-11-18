@@ -15,6 +15,8 @@ final class ObjectRuntime
 {
     public const NEW = '__nrt_obj_new';
     public const RETAIN = '__nrt_obj_retain';
+    /** `obj_handle(p)`: give `p` php's next object handle (an enum case singleton on first evaluation). */
+    public const HANDLE = '__nrt_obj_handle';
     public const RELEASE = '__nrt_obj_release';
     /** The release slow path (count reached 0): destructor, members, free. The fast path above is small enough to inline. */
     public const RELEASE_SLOW = '__nrt_obj_release_slow';
@@ -66,7 +68,7 @@ final class ObjectRuntime
 
     public static function owns(string $name): bool
     {
-        return $name === self::NEW || $name === self::RETAIN || $name === self::RELEASE || $name === self::RELEASE_SLOW
+        return $name === self::NEW || $name === self::RETAIN || $name === self::HANDLE || $name === self::RELEASE || $name === self::RELEASE_SLOW
             || $name === self::CID_IN || $name === self::FIND
             || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE
             || $name === self::REFILL || $name === self::QUAR || \str_starts_with($name, self::NEW_POOLED);
@@ -95,6 +97,10 @@ final class ObjectRuntime
     {
         if ($name === self::NEW) {
             $this->alloc($b);
+        } elseif ($name === self::HANDLE) {
+            $p = $b->param();
+            $this->takeHandle($b, $p);
+            $b->ret();
         } elseif ($name === self::RETAIN) {
             $p = $b->param();
             $this->nullRet($b, $p);

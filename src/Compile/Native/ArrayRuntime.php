@@ -373,6 +373,9 @@ final class ArrayRuntime
         $chkC = $b->block();
         $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_ARR, true, $yes, $chkC);
         $b->at($chkC);
+        $chkD = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_OBJ, true, $yes, $chkD);
+        $b->at($chkD);
         $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_CELL, true, $yes, $go);
         $b->at($yes);
         $b->mov($rcEl, $b->k(1));
@@ -453,6 +456,13 @@ final class ArrayRuntime
         $b->call($retain ? self::RETAIN : self::RELEASE, [$w], false);
         $b->ret();
         $b->at($nc);
+        $no = $b->block();
+        $ob = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_OBJ, true, $ob, $no);
+        $b->at($ob);
+        $b->call($retain ? ObjectRuntime::RETAIN : ObjectRuntime::RELEASE, [$w], false);
+        $b->ret();
+        $b->at($no);
         $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_CELL, true, $cl, $done);
         $b->at($cl);
         $b->call($retain ? CellRuntime::RETAIN : CellRuntime::DROP, [$w], false);
