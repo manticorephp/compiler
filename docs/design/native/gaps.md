@@ -250,3 +250,18 @@ independently; its only coupling is M5 (closures inline) and M11 (measure).
 - Counts of refusals are the roadmap driver: keep a `tests/native/refusals.sh` that compiles `tests/aot/cases/*.php`
   natively and tallies `reject` messages (frequency table), so milestones are re-ordered by measured blockage, not
   by this document's guess.
+
+## Release plan (proposed 2026-11-18, not yet decided)
+
+LLVM can be deleted only once the pinned `BOOTSTRAP_VERSION` compiles `src/` through native itself (M15);
+otherwise `bin/build` from a clean clone has no backend for the tree. Hence three releases:
+
+1. **v0.19 — native opt-in.** Epic merged to main as one PR; LLVM stays the default, `--backend=native` selects
+   ours. Gate: Linux gate + difftest (shared MIR changes M7/M6 and the LLVM fixes #752/#753/#754/#586 are the risk).
+   After M5b, M7, M9. Then raise `BOOTSTRAP_VERSION` to v0.19 and fold back the v0.18 workarounds (`RangeScan`
+   POOL literals).
+2. **v0.20 — native default.** Needs M13 (full `tests/aot` + difftest natively on Linux arm64/amd64, M8 included)
+   and M15 (self-host through native, gen2 == gen3). `--backend=llvm` kept one release as the escape hatch (two
+   backends in the compiler, one per binary). Raise the pin to v0.20; re-establish the fixpoint there.
+3. **v0.21 — LLVM removed.** Delete `EmitLlvm*`, the IR runtime in `src/Compile/Runtime`, clang-built `lib/*.o`,
+   clang from CI / Docker / Homebrew / Alpine. No pin raise needed. System `cc`/`ld` stays for linking until M17.
