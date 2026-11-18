@@ -9,6 +9,7 @@ References: steps 0, 0d, 1–6 landed (by-ref params with frame-slot copy-in/out
 Stdlib (M2): stdlib and prelude functions are compiled from their PHP bodies (a demand-pruned source unit cut from `src/Runtime` + `prelude/native`), libc `#[Ffi\Symbol]` bindings are direct calls, `var_dump` / `print_r` / `var_export` / `printf` route to their prelude / stdlib PHP; see `stdlib.md`.
 Cells: slices C1–C4 landed (NaN-boxed `c` values: numeric / string / bool / null / array / object atoms, inline two-int fast paths, php 8 comparisons and typed boundaries, TypeErrors raised from cell helpers, cell elements / keys / properties); see `cells.md`.
 ELF / Linux: M10 landed (`--os linux`: ELF64 ET_REL writer + GNU as text, linked by `cc` on Linux; per-OS table `Native\Target`); see `elf.md`.
+x86_64: M14 landed (`--arch x86_64`: `Native\X64` Isel / Encoder / Intel-syntax AsmText, SysV on Darwin and Linux, r15 pending exception, PIE-clean relocations; every tests/native case passes on Rosetta and Linux amd64, arm64 output byte-identical); see `amd64.md`.
 
 ## Scope (phase 4)
 
