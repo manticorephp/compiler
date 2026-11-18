@@ -49,7 +49,7 @@ w=\$(mktemp -d); trap 'rm -rf "\$w"' EXIT
 cp "$tmp"/*.o "$tmp"/*.s "$tmp"/*.ldflags "\$w" 2>/dev/null; cd "\$w"
 for n in ${names[*]}; do
   f=\$n.o; [ -f \$n.s ] && f=\$n.s
-  if ! $vmcc \$f -o \$n.bin \$(cat \$n.ldflags 2>/dev/null) 2> \$n.lerr; then echo 255 > \$n.rc; : > \$n.out; : > \$n.err; continue; fi
+  if ! $vmcc \$f -o \$n.bin \$(cat \$f.ldflags 2>/dev/null) 2> \$n.lerr; then echo 255 > \$n.rc; : > \$n.out; : > \$n.err; continue; fi
   timeout $vmtime $vmrun ./\$n.bin > \$n.out 2> \$n.err; echo \$? > \$n.rc
 done
 tar cf - *.out *.err *.rc *.lerr 2>/dev/null

@@ -379,7 +379,8 @@ final class CompileCommand extends Command
             return 0;
         }
         $t = \Compile\Stats::begin('link');
-        $libFlags = $prog->libs === [] ? '' : \Manticore\ffi_link_flags($prog->libs);
+        // the host's probed library paths are its own arch's: a foreign arch (Rosetta) links the SDK's by name
+        $libFlags = $prog->libs === [] ? '' : ($arch !== $hostArch ? ' -l' . \implode(' -l', $prog->libs) : \Manticore\ffi_link_flags($prog->libs));
         $rc = \Manticore\system('cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . $libFlags . ' -o ' . $output);
         \Compile\Stats::step('link', $t, -1, -1);
         if ($asm && \Manticore\CompileArgs::$keepIr) {
