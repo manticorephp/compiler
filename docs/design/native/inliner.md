@@ -242,8 +242,8 @@ The size unit is LIR ops excluding `param` and terminators, measured on the **op
 | rule | value | why |
 |---|---|---|
 | always inline | `size − saved ≤ 8` | no bigger than the call sequence plus the frame record it forces; getters, rc fast paths, `swap` |
-| site in a loop (depth ≥ 1) | `size ≤ 24 · depth`, capped at 64 | call overhead plus lost Licm / Gcse scale with trip count |
-| single call site, not referenced otherwise | `size ≤ 120` | the callee dies (§2.6), so growth is ≈ 0 |
+| site in a loop (depth ≥ 1) | `size ≤ 16 · depth`, capped at 48 (`Inline::$loopPer` / `$loopMax`; tuned down from the 24 / 64 first written) | call overhead plus lost Licm / Gcse scale with trip count |
+| single call site, not referenced otherwise | `size ≤ 120`, **only inside loops** (`Inline::$single`; see "Deviations") | the callee dies (§2.6), so growth is ≈ 0 |
 | caller cap | after inlining, `size(caller) ≤ max(2 · original, original + 300)` and `≤ 3000` | RangeScan has no splitting; Gcse bails past 6M pairs × blocks |
 | module cap | total ops `≤ 1.4 · original + 500` | backend time and binary size |
 | recursion | none (§2.3) | |
@@ -258,7 +258,7 @@ allow. A cloned body's own call sites are not reconsidered: their callees are fi
 already given their own chance to inline into the callee (the bottom-up invariant).
 
 The numbers are starting points. I1 tunes them on the §6 benchmarks and records the result here.
-`NBE_INLINE=<always>,<loop>,<single>` overrides them for measurement only.
+`NBE_INLINE=<always>,<loopMax>,<single>` overrides them for measurement only: the second field is the loop **cap** (`$loopMax`, 48); the per-depth rate (`$loopPer`, 16) has no knob.
 
 ## 5. Compile-time budget
 

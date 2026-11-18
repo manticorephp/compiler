@@ -83,10 +83,10 @@ MIR (lower_module, unchanged)
                       optimizer / regalloc / isel), only those reached
   → Native\Optimize   LIR → LIR passes (see "Optimizations")
   → Native\RangeScan  exact live ranges (Native\Ranges), per class:
-                      X x19–x28 across calls / x9–x15, x7…x0, x19–x28 otherwise,
+                      X x19–x27 across calls / x9–x15, x7…x0, x19–x27 otherwise (x28 = pending exception),
                       d8–d15 across calls / d16–d31, d8–d15 otherwise; spill to [sp, #off]
   → Native\Arm64\Isel LIR → list<Arm64\Inst> over physical regs
-  → Arm64\AsmPrinter  .s text  (debug + `cc -c` cross-check)
+  → Arm64\AsmText     .s text  (debug + `cc -c` cross-check; X64\AsmText for x86_64)
   → Arm64\Encoder     bytes + relocations
   → MachO\ObjectWriter MH_OBJECT (__text, __const, __bss)
   → cc prog.o -o prog (system linker; libc only)
@@ -95,10 +95,13 @@ MIR (lower_module, unchanged)
 Source: `src/Compile/Native/`; `Native\Program::build` runs the whole chain. Driver:
 `bin/manticore compile --backend=native prog.php -o prog`. `--emit-asm` writes text
 assembly that cc assembles instead of our object (cross-checks the encoder); `--keep-ir`
-keeps the `.s`. The Zend-hosted probe driver (`tools/native_probe.php`) is removed:
-`src/` must parse under Zend but need not run there (AGENTS.md).
+keeps the `.s` **only together with `--emit-asm`** (otherwise the native `.o` is deleted after the link). The first Zend-hosted
+probe driver (`tools/native_probe.php`) is gone; its successor `tools/native_dev.php` still works while the code it reaches runs
+under Zend (see "Dev loop"; `src/` must parse under Zend but need not run there, AGENTS.md).
 
-## Interface between Isel and Encoder: `Compile\Native\Arm64\Inst`
+## Interface between Isel and Encoder: `Compile\Native\Inst`
+
+*The complete op tables of both encoders (arm64 and x86_64), the `Inst` field contract, relocations and the object writers are in [encoding.md](encoding.md). The table below is the original phase-4 subset and is kept for history.*
 
 ```php
 final class Inst {
@@ -569,7 +572,7 @@ Rules that keep the passes correct on phase-4 LIR:
 | retarget | `Retarget` | `t = op; mov d,t` → `d = op` (ternary joins, call results into locals) |
 | LICM | `Licm` | constants of call-free loops → the loop's single outside predecessor (≤4, widest first) |
 | ranges | `Ranges` | exact live ranges with holes (replaced the hull `Liveness`) |
-| allocator | `RangeScan` | linear scan over ranges, two register files; crossing a call is a per-range-point test; X hints: param → x_i, call arg → x_k, call result / `ret` → x0; `mov` partners in both classes; non-crossing pools x9–15, x7…x0, x19–28 / d16–31, d8–15; crossing x19–28 / d8–15. Replaced `LinearScan` (deleted; no switch) |
+| allocator | `RangeScan` | linear scan over ranges, two register files; crossing a call is a per-range-point test; X hints: param → x_i, call arg → x_k, call result / `ret` → x0; `mov` partners in both classes; non-crossing pools x9–15, x7…x0, x19–27 / d16–31, d8–15; crossing x19–27 / d8–15 (x28 is the pending-exception register). Replaced `LinearScan` (deleted; no switch) |
 | isel | `Arm64\Isel` | X params and call args as parallel moves (cycle via x8), float ones as plain `fmov`; leaf functions get no frame / no x29,x30; callee-saved X saved with `stp/ldp` pairs, d8–d15 with `str/ldr` |
 
 New `Inst` ops (Encoder + AsmText + `tools/native_probe_encoder_test.php`): `lsli lsri asri
@@ -726,7 +729,7 @@ Malloc. 44/44 native cases pass in both modes.
 change under `src/Compile/Native`. It deletes `<out>.native.o` (`--keep-o` keeps it). Its binary is NOT
 byte-identical to `bin/manticore compile --backend=native` (about 1% more instructions on the compared cases,
 extra register moves, so some optimizer step orders differently under Zend); the output of every `tests/native` case
-is the same. Use it to iterate, `bin/build` + `tests/native/run.sh` for evidence and timing.
+is the same. Use it to iterate, `bin/build` + `tests/native/run.sh` for evidence and timing. Status: Mach-O only (no `--os linux`), `--x86_64` / `--asm` supported, `NBE_OFF` is not read (the other `NBE_*` are), and it works only while the code it reaches happens to run under Zend (AGENTS.md); `debugging.md` §4.1 lists the caveats.
 
 ### Measured: M2 (stdlib from source)
 

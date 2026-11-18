@@ -35,7 +35,7 @@ The prefix matters: reachability, the may-throw analysis, inlining and `EhVerify
 | `param()` / `fparam()` | `param` op; fresh gpr / fpr vreg | separate counters: the n-th `param()` is integer param n, the n-th `fparam()` is float param n (`LirBuilder.php:25-37`). Emit them first |
 | `k($v)` | `const`; fresh vreg | any 64-bit value; **a new `const` per call**, so keep the vreg if you reuse it |
 | `op($op, $a, $b, $into = -1)` | 3-address op over two gpr vregs; fresh gpr vreg, or `$into` | `add sub mul and orr eor div mod shl sar shr smulh umulh` ... **always allocates a gpr dst**: for a float result build the op yourself (below) |
-| `addi($a, $k, $into = -1)` | `addi` for `$k >= 0`, `subi` for `$k < 0` | `|k|` must be < 4096 on arm64 (the encoder throws "imm12 out of range"); x64 would accept more, so test on arm64 |
+| `addi($a, $k, $into = -1)` | `addi` for `$k >= 0`, `subi` for `$k < 0` | any `$k`: Isel materializes what one instruction cannot hold (arm64 through `x8`) |
 | `mov($into, $v)` | `mov` | the way to assign a mutable vreg |
 | `ld($base, $off)` / `st($v, $base, $off)` | `ld` / `st` | `ld` is **not** pure-marked: use `emit(new LirOp('ldh', ...))` for an immutable header word |
 | `ldb($base)` / `stb($v, $base)` | byte load (zero-extended) / store | **no offset**: add it to the base first |
@@ -45,7 +45,7 @@ The prefix matters: reachability, the may-throw analysis, inlining and `EhVerify
 | `block()` | a fresh `LirBlock` (id allocated, **not placed**) | |
 | `at($b)` | place `$b` next in layout and make it current; **if the current block is not terminated, a `br $b` is inserted** | a placed-twice or never-placed block is a bug (`lir.md` invariant 2) |
 | `br($b)` | `br` | |
-| `cbr($cond, $a, $b, $imm, $t, $f)` | `cbr` | `$imm` true: `$b` is a constant 0..4095 (checked, `LirBuilder.php:143`), else a vreg. For a larger constant use `k()` and `$imm = false` |
+| `cbr($cond, $a, $b, $imm, $t, $f)` | `cbr` | `$imm` true: `$b` is a constant; outside 0..4095 the builder puts it in a `const` vreg itself |
 | `ret($v = -1)` | `ret` | |
 | `chkexc($landing, $cont)` | `chkexc` terminator | |
 | `setexc($v)` / `takeexc()` | `setexc` / `takeexc` | |
@@ -115,10 +115,8 @@ register (`CellRuntime::isTagged`, `CellRuntime.php:188-191`); tag extraction is
   (a block after a terminator is only reachable through a branch).
 - Never branch to a block you did not place with `at()`.
 - Keep a value that must survive a loop or a join in one vreg and assign it with `mov` / `$into`; pass it **through** blocks freely (no SSA).
-- Integer immediates: `addi` +-4095, `cbr` imm 0..4095, shifts 0..63 (arm64 *checks*, x64 *masks*: a bad shift only fails on arm64),
-  `ld`/`st` offsets multiples of 8 or -256..255 (arm64), `ldf`/`stf` only non-negative multiples of 8, `ldb`/`stb` no offset.
-  The same helper must compile for **both** targets: run it through both, or stay inside the arm64 limits.
-- `andi`/`orri`/`eori` take only arm64 *logical immediates* (a run of ones): `and` with `k($mask)` is always safe (`CellRuntime::payload`).
+- Immediates and offsets: any value is accepted for `addi`/`subi`, `andi`/`orri`/`eori`, compare immediates, `adr` addends and `ld`/`st`/`ldf`/`stf` offsets (Isel materializes what the instruction cannot encode); only shift amounts (`lsli`/`lsri`/`asri`, 0..63) are refused, on both targets, as an internal compiler error. Prefer the in-range forms in hot code: the fallback costs a temporary and an extra instruction. `ldb`/`stb` take no offset (add it to the base). Run a new helper through both targets (`--arch x86_64`).
+- `andi`/`orri`/`eori` with a mask arm64 cannot encode fall back to a register; `and` with `k($mask)` is the usual form (`CellRuntime::payload`).
 - Calls: at most 8 integer-class and 8 float-class register arguments (`lir.md` 2.5).
 - A float vreg exists only from `newFvreg()` / `fparam()`; every op whose result is a double needs one as `dst` (use `emit`).
 - Unsigned compares are `hi lo hs ls`; signed `gt lt ge le`. A float compare uses the NaN-false conditions only (`lir.md` 2.6).
@@ -395,7 +393,7 @@ How each line comes out: `cbr eq v0,#0` with `t1` = next block and a zero immedi
 1. Constant + `owns()` + `gen()` branch in the right `*Runtime`; only `__nrt_` names are discovered by calls.
 2. `param()`s first, in order, integer and float counters separate.
 3. Every block terminated; no unplaced block; loops keep their vregs in place.
-4. Immediates within arm64's limits; test on both targets (the encoders and selectors disagree on out-of-range values).
+4. Shift amounts 0..63; test on both targets.
 5. Decide ownership: borrowed args, fresh `+1` result, immortal sentinels skipped on every retain / release.
 6. A raise is `nrt_new_<id>` + `setexc` + `ret 0`; a propagated call is followed by `chkexc`; do not guess may-throw, it is computed.
 7. If the fast case is small and the rest is big, split it and register the slow half in `Inline::outlined()` (and a pooled-allocator-like fast half in
