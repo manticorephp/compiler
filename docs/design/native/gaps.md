@@ -174,6 +174,9 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
 - **M6 References finish (A).** Step 7, 8, 9, lazy boxes,
   by-ref method args, static props on box layout, `VecCopyOnAssign` fix. After M1 (C4 cells) and M5 (closure
   capture). The only milestone with LLVM-output impact: plan in `references-m6-plan.md` (2026-11-18).
+  **Status (2026-11-18, `spike/native-m6`): M6.1–M6.5 done** (by-ref method / ctor / static args and by-ref method
+  returns, static props on the box layout, `refKept` on clones (LLVM IR identical), `VecCopyOnAssign` counts references
+  (LLVM IR: 109 predicted cases), boxes of cells); reference-named tally 34 → 42 pass. Open: M6.6 REF cells, then M6.7–M6.11.
 - **M7 Remaining `Box_` sites (shared MIR).** One PR per 2-3 sink classes, IR byte-identical per class. Can start any
   time after M1; do it before M6 if M6's boxes need planned ownership. Files: `Nodes.php`, `MaterializeBoxes`,
   `OwnershipFlow`, EmitLlvm. Not parallel with M6 (same ownership code).
