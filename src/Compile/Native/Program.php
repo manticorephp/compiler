@@ -151,7 +151,11 @@ final class Program
             $t0 = \hrtime(true);
             $ra = RangeScan::run($lf);
             $t1 = \hrtime(true);
-            $p->functions[$lf->symbol] = $x64 ? $xsel->select($lf, $ra) : $isel->select($lf, $ra);
+            try {
+                $p->functions[$lf->symbol] = $x64 ? $xsel->select($lf, $ra) : $isel->select($lf, $ra);
+            } catch (\LogicException $e) {
+                throw new \LogicException($e->getMessage() . ' (in function `' . $lf->symbol . '`)');
+            }
             $us['regalloc'] += \intdiv($t1 - $t0, 1000);
             $us['isel'] += \intdiv(\hrtime(true) - $t1, 1000);
         }
