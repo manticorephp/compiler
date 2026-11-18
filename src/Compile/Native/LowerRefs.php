@@ -52,7 +52,7 @@ trait LowerRefs
 
     private function resetRefs(FunctionDef $fd): void
     {
-        $this->rp = new RefPlan($fd, $this->callees);
+        $this->rp = new RefPlan($fd, $this->callees, $this->refTargets(...));
         $this->refAddr = [];
         $this->refOwn = [];
         $this->lazyBox = [];
@@ -60,6 +60,40 @@ trait LowerRefs
         $this->postName = [];
         $this->postSlot = [];
         $this->postElem = [];
+    }
+
+    /**
+     * The bodies a method / static / constructor call can reach (a superset of what {@see methodCall} arms):
+     * {@see RefPlan} checks their by-ref parameters. A cell receiver's targets are {@see cellMethodCall}'s.
+     * @return FunctionDef[]
+     */
+    private function refTargets(Node $n): array
+    {
+        /** @var string[] $fns */
+        $fns = [];
+        if ($n instanceof \Compile\Mir\NewObj) {
+            if (!$n->bare && $this->ct->has($n->class)) {
+                $fns[] = $this->ct->methodFn($n->class, '__construct');
+            }
+        } elseif ($n instanceof \Compile\Mir\MethodCall_) {
+            if ($n->direct !== '') {
+                $fns[] = $n->direct;
+            } elseif (self::kind($n->object->type) !== 'c') {
+                foreach ($this->ct->concreteOf($n->object->type) ?? [] as $c) {
+                    $fns[] = $this->ct->methodFn($c, $n->method);
+                }
+            }
+        } elseif ($n instanceof \Compile\Mir\StaticCall_ && $this->ct->has($n->class)) {
+            $fns[] = $this->ct->methodFn($n->class, $n->method, $n->staticClass);
+        }
+        /** @var FunctionDef[] $out */
+        $out = [];
+        foreach (\array_unique($fns) as $fn) {
+            if ($fn !== '' && isset($this->callees[$fn])) {
+                $out[] = $this->callees[$fn];
+            }
+        }
+        return $out;
     }
 
     /** `$x` ⇄ `$y` alias pairs agree on one value class (the box holds one representation, never converted). */
@@ -300,17 +334,40 @@ trait LowerRefs
     private function refBind(RefBind_ $n): void
     {
         $call = $n->call;
-        if (!($call instanceof Call) || self::kind($call->type) !== $this->localKind[$n->target]) {
+        if (self::kind($call->type) !== $this->localKind[$n->target]) {
             $this->rejectNode($n);
         }
-        $b = $this->userCall($call, true);
+        if ($call instanceof Call) {
+            $b = $this->userCall($call, true);
+        } elseif ($call instanceof \Compile\Mir\MethodCall_ || $call instanceof \Compile\Mir\StaticCall_) {
+            $this->refRaw = true;
+            $b = $this->exprOf($call);
+            if ($this->refRaw) {
+                $this->rejectNode($n);
+            }
+        } else {
+            $this->rejectNode($n);
+        }
         $this->call($this->boxRel($n->target), [$this->refOwn[$n->target]], '');
         $this->emit(new LirOp('mov', $this->refAddr[$n->target], [$b]));
         $this->emit(new LirOp('mov', $this->refOwn[$n->target], [$b]));
     }
 
+    /**
+     * The by-ref method call being lowered for `$r = &$o->m()` keeps its box: set by {@see refBind}, taken (and
+     * cleared) by the first method / static call lowered after it ({@see takeRefRaw}).
+     */
+    private bool $refRaw = false;
+
+    private function takeRefRaw(): bool
+    {
+        $r = $this->refRaw;
+        $this->refRaw = false;
+        return $r;
+    }
+
     /** A by-ref function's box in value context: borrow the value, take a count on it, give the box back. */
-    private function derefResult(Call $n, int $box): int
+    private function derefResult(Node $n, int $box): int
     {
         $k = self::kind($n->type);
         if ($k === 'f') {
@@ -350,6 +407,11 @@ trait LowerRefs
             }
             $this->call(RefRuntime::RETAIN, [$src], '');
             return $src;
+        }
+        $u = self::under($v);
+        if ($u instanceof \Compile\Mir\PropertyAccess_ || $u instanceof ArrayAccess_ || $u instanceof \Compile\Mir\StaticProp_) {
+            // php hands out a reference to the slot itself: a fresh box would be a silent copy
+            $this->reject('return by reference of ' . $u->kind . ' (a slot: needs its box, M6.2 / M6.6 / M6.8)', $v->type->toString());
         }
         if ($k === '' || $k === 'c' || self::kind($v->type) !== $k) {
             $this->rejectNode($v);
@@ -524,13 +586,16 @@ trait LowerRefs
      * The exception check of a call that took S addresses: every S local takes back what its slot holds on
      * BOTH edges — php keeps a write the callee made before throwing, and the pad's drops see the new value
      * (§5). The call stays directly before its `chkexc` (EhVerify, strip, Retarget rely on it): the landing
-     * edge copies back in a cold block, then enters the pad.
+     * edge copies back in a cold block, then enters the pad. `$keep`: one arm of a dispatch, whose join
+     * ends the copy-backs ({@see refCopyBack} with `$load = false`).
      * @param array<string, \Compile\Mir\MemoryOp_> $live
      */
-    private function refCheck(int $mark, int $top, array $live): void
+    private function refCheck(int $mark, int $top, array $live, bool $keep = false): void
     {
         if (\count($this->postName) === $mark) {
-            $this->slotTop = $top;
+            if (!$keep) {
+                $this->slotTop = $top;
+            }
             $this->checkExc($live);
             return;
         }
@@ -543,6 +608,10 @@ trait LowerRefs
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $pad));
         $this->cur = $saved;
         $this->start($cont);
+        if ($keep) {
+            $this->refLoadBack($mark);
+            return;
+        }
         $this->refCopyBack($mark, $top);
     }
 
@@ -556,9 +625,11 @@ trait LowerRefs
         }
     }
 
-    private function refCopyBack(int $mark, int $top): void
+    private function refCopyBack(int $mark, int $top, bool $load = true): void
     {
-        $this->refLoadBack($mark);
+        if ($load) {
+            $this->refLoadBack($mark);
+        }
         \array_splice($this->postName, $mark);
         \array_splice($this->postSlot, $mark);
         \array_splice($this->postElem, $mark);

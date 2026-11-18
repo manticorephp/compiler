@@ -9,11 +9,14 @@ use Compile\Mir\Foreach_;
 use Compile\Mir\ForeachRefScope;
 use Compile\Mir\FunctionDef;
 use Compile\Mir\LoadLocal;
+use Compile\Mir\MethodCall_;
+use Compile\Mir\NewObj;
 use Compile\Mir\Node;
 use Compile\Mir\RefAddr_;
 use Compile\Mir\RefAlias_;
 use Compile\Mir\RefBind_;
 use Compile\Mir\RefCell_;
+use Compile\Mir\StaticCall_;
 use Compile\Mir\StaticLocalDecl_;
 use Compile\Mir\StoreLocal;
 use Compile\Mir\Type;
@@ -59,8 +62,11 @@ final class RefPlan
     /** @var array<int, array<int, string>> `[target, source]` of every alias */
     public array $aliases = [];
 
-    /** @param array<string, FunctionDef> $callees */
-    public function __construct(private FunctionDef $fd, private array $callees)
+    /**
+     * @param array<string, FunctionDef> $callees
+     * @param \Closure(Node): FunctionDef[] $targets the bodies a method / static / constructor call can reach
+     */
+    public function __construct(private FunctionDef $fd, private array $callees, private \Closure $targets)
     {
         foreach ($fd->params as $p) {
             if ($p->refPack) {
@@ -140,7 +146,13 @@ final class RefPlan
             $this->owning[$n->target] = true;
             $this->aliases[] = [$n->target, $n->source];
         } elseif ($n instanceof RefBind_) {
-            if (!($n->call instanceof Call) || !isset($this->callees[$n->call->function])) {
+            $fds = $n->call instanceof Call ? (isset($this->callees[$n->call->function]) ? [$this->callees[$n->call->function]] : [])
+                : ($this->targets)($n->call);
+            $ok = $fds !== [];
+            foreach ($fds as $tfd) {
+                $ok = $ok && $tfd->returnsByRef;
+            }
+            if (!$ok) {
                 $this->refuse('$' . $n->target . ' = &' . $n->call->kind . ' (needs a by-ref function call)');
             }
             $this->addressed[$n->target] = true;
@@ -176,26 +188,39 @@ final class RefPlan
                 $this->binding[$n->name] ??= $n->type;
             }
         } elseif ($n instanceof Call && isset($this->callees[$n->function])) {
-            $params = $this->callees[$n->function]->params;
-            foreach ($n->args as $i => $a) {
-                $p = $params[$i] ?? null;
-                if ($p === null || !$p->byRef) {
-                    continue;
-                }
-                if ($p->refKept) {
-                    $this->refuse('argument ' . (string)$i . ' of ' . $n->function . ': its callee keeps the reference (needs REF cells, step 7)');
-                }
-                $root = $a;
-                while ($root instanceof ArrayAccess_) {
-                    $root = $root->array;
-                }
-                if ($root instanceof LoadLocal) {
-                    $byRefArgs[$root->name] = true;
-                }
+            $this->byRefArgs($this->callees[$n->function], 0, $n->args, $byRefArgs);
+        } elseif ($n instanceof MethodCall_ || $n instanceof StaticCall_ || $n instanceof NewObj) {
+            foreach (($this->targets)($n) as $tfd) {
+                $this->byRefArgs($tfd, \count($tfd->params) > 0 && $tfd->params[0]->name === 'this' ? 1 : 0, $n->args, $byRefArgs);
             }
         }
         foreach ($n->children() as $c) {
             $this->scan($c, $byRefArgs);
+        }
+    }
+
+    /**
+     * The locals `$fd`'s by-ref parameters take the address of (`$skip`: a leading `$this`).
+     * @param Node[] $args
+     * @param array<string, bool> $byRefArgs
+     */
+    private function byRefArgs(FunctionDef $fd, int $skip, array $args, array &$byRefArgs): void
+    {
+        foreach ($args as $i => $a) {
+            $p = $fd->params[$i + $skip] ?? null;
+            if ($p === null || !$p->byRef) {
+                continue;
+            }
+            if ($p->refKept) {
+                $this->refuse('argument ' . (string)$i . ' of ' . $fd->name . ': its callee keeps the reference (needs REF cells, step 7)');
+            }
+            $root = $a;
+            while ($root instanceof ArrayAccess_) {
+                $root = $root->array;
+            }
+            if ($root instanceof LoadLocal) {
+                $byRefArgs[$root->name] = true;
+            }
         }
     }
 }
