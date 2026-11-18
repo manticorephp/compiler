@@ -51,7 +51,7 @@ final class LirBuilder
         return $d;
     }
 
-    /** `$a ± $k` (|k| < 4096) into a fresh vreg or `$into`. */
+    /** `$a ± $k` into a fresh vreg or `$into`; Isel materializes a `k` an immediate cannot hold. */
     public function addi(int $a, int $k, int $into = -1): int
     {
         $d = $into >= 0 ? $into : $this->f->newVreg();
@@ -141,7 +141,8 @@ final class LirBuilder
     public function cbr(string $cond, int $a, int $b, bool $imm, LirBlock $t, LirBlock $f): void
     {
         if ($imm && ($b < 0 || $b > 4095)) {
-            throw new \LogicException('cbr immediate out of imm12: ' . (string)$b);
+            $b = $this->k($b);
+            $imm = false;
         }
         $this->emit(new LirOp('cbr', -1, $imm ? [$a] : [$a, $b], $imm ? $b : 0, $imm, '', $cond, $t->id, $f->id));
     }

@@ -248,6 +248,17 @@ final class Isel
         }
     }
 
+    /** `[base + off]` as an encodable (base, disp) pair: an offset past 32 bits goes through rdx. @return int[] */
+    private function addr(int $base, int $off): array
+    {
+        if (self::simm32($off)) {
+            return [$base, $off];
+        }
+        $this->i('movi', [self::RDX], $off);
+        $this->i('add', [self::RDX, $base]);
+        return [self::RDX, 0];
+    }
+
     /** `d op= imm` for a 64-bit immediate: imm32 form, else through `$tmp`. */
     private function aluImm(string $op, int $d, int $imm, int $tmp): void
     {
@@ -419,23 +430,29 @@ final class Isel
         if ($o === 'ld' || $o === 'ldh') {
             $a = $this->src($op->srcs[0], self::RAX);
             $d = $this->dstReg($op->dst);
-            $this->i('ld', [$d, $a], $op->imm);
+            [$ab, $ao] = $this->addr($a, $op->imm);
+            $this->i('ld', [$d, $ab], $ao);
             $this->writeBack($op->dst, $d);
             return;
         }
         if ($o === 'st') {
-            $this->i('st', [$this->src($op->srcs[0], self::RAX), $this->src($op->srcs[1], self::R11)], $op->imm);
+            $v = $this->src($op->srcs[0], self::RAX);
+            [$ab, $ao] = $this->addr($this->src($op->srcs[1], self::R11), $op->imm);
+            $this->i('st', [$v, $ab], $ao);
             return;
         }
         if ($o === 'ldf') {
             $a = $this->src($op->srcs[0], self::RAX);
             $d = $this->dstReg($op->dst);
-            $this->i('ldsd', [$d, $a], $op->imm);
+            [$ab, $ao] = $this->addr($a, $op->imm);
+            $this->i('ldsd', [$d, $ab], $ao);
             $this->writeBack($op->dst, $d);
             return;
         }
         if ($o === 'stf') {
-            $this->i('stsd', [$this->src($op->srcs[0], 0), $this->src($op->srcs[1], self::R11)], $op->imm);
+            $v = $this->src($op->srcs[0], 0);
+            [$ab, $ao] = $this->addr($this->src($op->srcs[1], self::R11), $op->imm);
+            $this->i('stsd', [$v, $ab], $ao);
             return;
         }
         if ($o === 'ldb') {
@@ -458,8 +475,12 @@ final class Isel
         if ($o === 'adr') {
             $d = $this->dstReg($op->dst);
             $this->i('learip', [$d], 0, $op->sym);
-            if ($op->imm > 0) {
-                $this->i('lea', [$d, $d], $op->imm);
+            if ($op->imm !== 0) {
+                if (self::simm32($op->imm)) {
+                    $this->i('lea', [$d, $d], $op->imm);
+                } else {
+                    $this->aluImm('add', $d, $op->imm, self::R11);
+                }
             }
             $this->writeBack($op->dst, $d);
             return;
