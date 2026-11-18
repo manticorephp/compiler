@@ -5,7 +5,7 @@
 // stdlib; the LLVM path never reads this directory.
 
 /**
- * php's round() (PHP_ROUND_HALF_UP), reconstructed against php 8.5 (0 differences on 900k random values and
+ * php's round() (PHP_ROUND_HALF_UP), reconstructed against php 8.5 (0 differences on two random sets, 1.9M values and
  * precisions): take the integral part at the scale; when the next integral divided back is the same double as
  * the value, the value IS that next step (php's guard against the floor landing one short); then step away from
  * zero when the value reaches the midpoint computed back in the value's own scale (so 1.955 * 100 =
@@ -22,6 +22,11 @@ function round(int|float $num, int $precision = 0, int $mode = PHP_ROUND_HALF_UP
         return $value;
     }
     $places = $precision;
+    if ($places === 0 && floor($value) == $value) {
+        // an integral value at precision 0 is its own answer (every double past 2^52 is one; the midpoint
+        // test below would see (t + 0.5) round to t there and step it)
+        return $value;
+    }
     $exp = __nat_pow10($places < 0 ? -$places : $places);
     $scaled = $places > 0 ? $value * $exp : $value / $exp;
     if (!(($scaled < 0.0 ? -$scaled : $scaled) < 1e16)) {
