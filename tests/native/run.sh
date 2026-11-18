@@ -34,7 +34,7 @@ for src in "$root"/tests/native/cases/*.php; do
   if ! "$mc" compile --backend=native $arch $asm --quiet "$src" -o "$tmp/$name" 2> "$tmp/$name.cerr"; then
     echo "FAIL $name (compile): $(tail -3 "$tmp/$name.cerr")"; fail=$((fail+1)); continue
   fi
-  "$tmp/$name" > "$tmp/$name.out" 2> "$tmp/$name.err"; echo $? > "$tmp/$name.rc"
+  { "$tmp/$name" > "$tmp/$name.out" 2> "$tmp/$name.err"; echo $? > "$tmp/$name.rc"; } 2> /dev/null
   names+=("$name")
 done
 if [ -n "$linux" ] && [ ${#names[@]} -gt 0 ]; then

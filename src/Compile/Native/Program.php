@@ -111,6 +111,15 @@ final class Program
             $lirs[] = $rf;
             $have[$rf->symbol] = true;
         }
+        /** @var array<string, string> $ctData */
+        $ctData = [];
+        /** @var array<string, int> $ctBss */
+        $ctBss = [];
+        if (CrashTrace::$on) {
+            foreach (CrashTrace::functions(isset($rt->bss[ObjectRuntime::BT]), $ctData, $ctBss) as $cf) {
+                $lirs[] = $cf;
+            }
+        }
         $leaves = EhVerify::leaves($lirs);
         /** @var array<string, bool> $tolerant */
         $tolerant = [];
@@ -185,12 +194,16 @@ final class Program
             }
             \fwrite(\STDERR, $line . "\n");
         }
-        $p->functions['main'] = $x64 ? X64\Isel::mainStub($exc) : Arm64\Isel::mainStub($exc);
+        $init = CrashTrace::$on ? CrashTrace::INIT : '';
+        $p->functions['main'] = $x64 ? X64\Isel::mainStub($exc, $init) : Arm64\Isel::mainStub($exc, $init);
         $p->data = $data + $p->assertData;
         foreach ($rt->data as $k => $v) {
             $p->data[$k] = $v;
         }
-        $p->bss = $rt->bss;
+        $p->bss = $rt->bss + $ctBss;
+        foreach ($ctData as $k => $v) {
+            $p->data[$k] = $v;
+        }
         $p->ptrData = $ptrData;
         $p->relocs = $relocs;
         $p->rwData = $rwData;
@@ -228,7 +241,7 @@ final class Program
             $by[$lf->symbol] = $lf;
         }
         /** @var string[] $work */
-        $work = [Lower::symbol('__main'), Runtime::FLUSH, Runtime::UNCAUGHT];
+        $work = [Lower::symbol('__main'), Runtime::FLUSH, Runtime::UNCAUGHT, CrashTrace::INIT];
         foreach ($relocs as $at) {
             foreach ($at as $s) {
                 $work[] = $s;

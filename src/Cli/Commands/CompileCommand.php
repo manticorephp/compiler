@@ -342,6 +342,7 @@ final class CompileCommand extends Command
         \Compile\Native\Target::linux($os === 'linux');
         \Compile\Native\Target::x64($arch === 'x86_64');
         \Compile\Native\Debug::$full = \Manticore\CompileArgs::$debugInfo;
+        \Compile\Native\CrashTrace::$on = true;
         // Darwin links either arch (`cc -arch`, Rosetta runs x86_64); a foreign arch on Linux only writes the object
         $cross = $os !== \strtolower(\Manticore\target_os_family()) || ($os === 'linux' && $arch !== $hostArch);
         $objPath = $cross ? $output : $output . ($asm ? '.native.s' : '.native.o');
@@ -351,6 +352,9 @@ final class CompileCommand extends Command
             \Compile\Stats::step('native backend', $t, \count($prog->functions), $prog->instCount);
             $t = \Compile\Stats::begin('native emit');
             $text = \Compile\Native\Text::encode($prog->functions);
+            // the crash table's line rows need code offsets: exact for our objects and arm64 text, not for x86_64
+            // text (the assembler relaxes branches), which keeps function granularity
+            \Compile\Native\CrashTrace::finish($prog, $text, !$asm || !\Compile\Native\Target::$x64);
             if ($asm) {
                 if (!\Manticore\write_file($objPath, \Compile\Native\Target::asm($prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs))) {
                     \Manticore\dprint('compile: cannot write ' . $objPath . ' (rc=73)');
