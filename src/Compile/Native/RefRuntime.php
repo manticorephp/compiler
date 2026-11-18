@@ -14,7 +14,7 @@ final class RefRuntime
 {
     public const NEW = '__nrt_ref_new';
     public const RETAIN = '__nrt_ref_retain';
-    /** Release by the box value's kind: '' scalar, s string, o object, a array, ab array of scalars (buffer only). */
+    /** Release by the box value's kind: '' scalar, s string, o object, a array, ab array of scalars (buffer only), c cell. */
     public const REL = '__nrt_ref_rel';
     /** The release slow path of {@see REL} (count reached 0): the value by kind, then the box. */
     public const FREE = '__nrt_ref_free';
@@ -36,6 +36,9 @@ final class RefRuntime
         }
         if ($fl === 'obj') {
             return self::REL . '_o';
+        }
+        if ($fl === 'cell') {
+            return self::REL . '_c';
         }
         if (\str_starts_with($fl, 'vec') || \str_starts_with($fl, 'assoc')) {
             return self::REL . (\str_contains($fl, 'buf') ? '_ab' : '_a');
@@ -102,7 +105,7 @@ final class RefRuntime
     private function free(LirBuilder $b, string $k): void
     {
         $d = $b->param();
-        $sym = ['' => '', '_s' => Runtime::RELEASE, '_o' => ObjectRuntime::RELEASE, '_a' => ArrayRuntime::RELEASE, '_ab' => ArrayRuntime::RELEASE_BUF][$k];
+        $sym = ['' => '', '_s' => Runtime::RELEASE, '_o' => ObjectRuntime::RELEASE, '_a' => ArrayRuntime::RELEASE, '_ab' => ArrayRuntime::RELEASE_BUF, '_c' => CellRuntime::DROP][$k];
         if ($sym !== '') {
             $b->call($sym, [$b->ld($d, MemoryAbi::REF_VALUE_OFFSET)], false);
         }

@@ -124,11 +124,9 @@ trait LowerRefs
                     $this->localKind[$name] = $k;
                 }
             }
-            $k = $this->localKind[$name] ?? '';
-            // a module cell (static local / global) may hold a cell: never dropped, so no box walk needs the cell arm;
-            // a frame box or a by-ref param of a cell is references step 7
-            if ($k === '' || ($k === 'c' && !isset($this->rp->cell[$name]))) {
-                $this->reject('reference $' . $name . ($k === 'c' ? ' of a cell (needs REF cells, step 7)' : ''), ($this->rp->binding[$name] ?? Type::unknown())->toString());
+            // a box of a cell is no REF cell: its value word holds a plain (non-REF) cell, dropped by `ref_rel_c`
+            if (($this->localKind[$name] ?? '') === '') {
+                $this->reject('reference $' . $name, ($this->rp->binding[$name] ?? Type::unknown())->toString());
             }
         }
     }
@@ -185,8 +183,13 @@ trait LowerRefs
     /** A fresh box holding the null of value class `$k` ('' for a string: the immortal empty literal). */
     private function newBox(string $k): int
     {
-        $z = $k === 's' ? $this->lit('') : $this->kInt(0);
-        return $this->call(RefRuntime::NEW, [$z], 'i');
+        return $this->call(RefRuntime::NEW, [$this->nullOf($k)], 'i');
+    }
+
+    /** The word a fresh slot of value class `$k` starts as: '' for a string, `CELL_NULL` for a cell, else 0. */
+    private function nullOf(string $k): int
+    {
+        return $k === 's' ? $this->lit('') : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
     }
 
     /**
@@ -291,6 +294,18 @@ trait LowerRefs
 
     private function refIncDec(IncDec $n, bool $value): int
     {
+        if ($this->localKind[$n->name] === 'c') {
+            if ($value && !$n->prefix) {
+                $this->reject('postfix ' . $n->op . $n->op . ' of reference $' . $n->name . ' in value context', 'cell');
+            }
+            // the step's result is fresh (+1 for a string / big step); the slot drops what it displaced
+            $old = $this->refLoad($n->name);
+            $this->raiseUsed['TypeError'] = true;
+            $d = $this->call(CellRuntime::INCDEC, [$old, $this->kInt($n->op === '-' ? 1 : 0)], 'c');
+            $this->refPut($n->name, $d);
+            $this->cellDrop($old);
+            return $d;
+        }
         $old = $this->refLoad($n->name);
         $d = $this->checkedInt($n->op === '+' ? 'add' : 'sub', $old, $this->kInt(1));
         $this->refPut($n->name, $d);
@@ -408,6 +423,9 @@ trait LowerRefs
                 $this->call(ArrayRuntime::RETAIN, [$d], '');
             } elseif ($k === 'o') {
                 $this->call(ObjectRuntime::RETAIN, [$d], '');
+            } elseif ($k === 'c') {
+                $d = $this->cellElemRead($d);
+                $this->call(CellRuntime::RETAIN, [$d], '');
             } elseif ($k !== 'i') {
                 $this->rejectNode($n);
             }
@@ -444,7 +462,11 @@ trait LowerRefs
             // php hands out a reference to the slot itself: a fresh box would be a silent copy
             $this->reject('return by reference of ' . $u->kind . ' (a slot: needs its box, M6.6 / M6.8)', $v->type->toString());
         }
-        if ($k === '' || $k === 'c' || self::kind($v->type) !== $k) {
+        if ($k === 'c') {
+            // php: a reference to a dying local / temporary is a copy; the box co-owns the cell
+            return $this->call(RefRuntime::NEW, [$this->cellElemWord($v)], 'i');
+        }
+        if ($k === '' || self::kind($v->type) !== $k) {
             $this->rejectNode($v);
         }
         $r = $k === 'f' ? $this->asF($v) : $this->expr($v);
@@ -609,7 +631,7 @@ trait LowerRefs
             $this->reject('by-ref element of ' . $lv->array->type->toString(), $lv->type->toString());
         }
         $key = $this->expr($lv->index);
-        $null = $ek === 's' ? $this->lit('') : $this->kInt(0);
+        $null = $this->nullOf($ek);
         $e = $this->call($this->keyed($kk, RefRuntime::SLOT, RefRuntime::SLOT . '_s', RefRuntime::SLOT . '_c'), [$slot, $key, $null], 'i');
         $this->freshKey($lv->index, $kk, $key);
         $this->stamp($this->ldw($slot, 0), $this->storeHint($lv->array->type, $lv->type));

@@ -969,6 +969,10 @@ final class Lower
             return;
         }
         if ($n instanceof IncDec) {
+            if ($this->isRef($n->name) && $this->localKind[$n->name] === 'c') {
+                $this->refIncDec($n, false);
+                return;
+            }
             if ($this->cellIncDecNode($n)) {
                 $this->cellIncDec($n);
                 return;
@@ -1988,6 +1992,9 @@ final class Lower
             return $d;
         }
         if ($n instanceof IncDec) {
+            if ($this->isRef($n->name) && $this->localKind[$n->name] === 'c') {
+                return $this->refIncDec($n, true);
+            }
             if ($this->cellIncDecNode($n)) {
                 return $this->cellIncDec($n);
             }
