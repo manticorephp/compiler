@@ -623,3 +623,15 @@ Ceilings (refused unless noted):
   aggregate foreach is refused; an iterator or held result is not released by an exception unwinding the frame.
 - `switch` over other subject kinds, string cases that are numeric.
 - The recursion guard tracks objects by handle; enum cases never recurse.
+
+Refusal tally (`tools/native_refusals.sh --run`, merged tree): stdlib sample (583 cases) 108 → **157 pass**; object
+sample (821 cases: class / obj / enum / clone / magic / iter / readonly / hook / interface / static / prop / method /
+… names) 95 → **181 pass**. `__mir_obj_bag` (65 / 137 before) is gone. Top refusals now: closures (M5), property /
+method on a cell receiver, `__mc_refl_*` (reflection), `__mc_errno`, generators (M8), `new stdClass` (bag). The
+remaining "wrong" are pre-existing (`erased_arrayaccess_element_write`, `foreach_erased_aggregate_iterator_released`,
+`static_prop_global_const`, `array_lit_adopts_param_cell_channel`) or LLVM diagnostics / compile-error cases with no
+php output (`deprecated_method`, `nodiscard_no_propagate`, `magic_get_unresolved_method`, `parent_missing_method`).
+Found on the way (native, fixed): an empty foreach whose body takes an arena mark restored uninitialized marks
+(fixed in parallel on `spike/native-backend`, merged); typed field reads over cell buffers returned raw cell words;
+array ternaries skipped the conditional-ownership rule; a `__get`-less object element stored into a local was not
+co-owned; property-read arguments / receivers / foreach subjects freed under the call by a write to the slot.
