@@ -2,6 +2,8 @@
 
 namespace Compile\Native\Arm64;
 
+use Compile\Native\AsmData;
+use Compile\Native\Inst;
 use Compile\Native\Target;
 
 /** `Inst[]` + data → arm64 assembly, Apple syntax or GNU as ({@see Target}) (debug, and the `cc -c` cross-check). */
@@ -9,8 +11,7 @@ final class AsmText
 {
     private const CONDS = ['eq', 'ne', 'hs', 'lo', 'mi', 'pl', 'vs', 'vc', 'hi', 'ls', 'ge', 'lt', 'gt', 'le'];
 
-    /** @var array<string, string> */
-    private array $data = [];
+    private AsmData $ad;
     private string $fnTag = '';
 
     /**
@@ -25,18 +26,19 @@ final class AsmText
                                   array $relocs = []): string
     {
         $p = new self();
-        $p->data = $data;
-        foreach ($bss as $name => $_) {
-            $p->data[$name] = '';
-        }
-        foreach ($ptrData as $name => $_) {
-            $p->data[$name] = '';
-        }
-        foreach ($rwData as $name => $_) {
-            $p->data[$name] = '';
-        }
+        $p->ad = new AsmData($data, $bss, $ptrData, $rwData);
         if (Target::$linux) {
-            return $p->renderElf($functions, $data, $bss, $ptrData, $rwData, $relocs);
+            $out = "\t.text\n";
+            $k = 0;
+            foreach ($functions as $name => $insts) {
+                $p->fnTag = '.L' . $k++ . '_';
+                $out .= "\t.globl " . $name . "\n\t.type " . $name . ",%function\n\t.p2align 2\n" . $name . ":\n";
+                foreach ($insts as $in) {
+                    $out .= $p->inst($in) . "\n";
+                }
+                $out .= "\t.size " . $name . ", .-" . $name . "\n";
+            }
+            return $out . $p->ad->elf($data, $bss, $ptrData, $rwData, $relocs);
         }
         $out = "\t.section __TEXT,__text,regular,pure_instructions\n";
         $k = 0;
@@ -47,112 +49,7 @@ final class AsmText
                 $out .= $p->inst($in) . "\n";
             }
         }
-        if ($data !== []) {
-            $out .= "\t.section __TEXT,__const\n";
-        }
-        foreach ($data as $name => $bytes) {
-            $out .= "\t.p2align 3\nl_" . $name . ":\n";
-            /** @var string[] $b */
-            $b = [];
-            $len = \strlen($bytes);
-            for ($i = 0; $i < $len; $i++) {
-                $b[] = (string)\ord($bytes[$i]);
-            }
-            foreach (\array_chunk($b, 16) as $row) {
-                $out .= "\t.byte " . \implode(',', $row) . "\n";
-            }
-        }
-        if ($ptrData !== []) {
-            $out .= "\t.section __DATA,__const\n" . $p->words($ptrData, $relocs);
-        }
-        if ($rwData !== []) {
-            $out .= "\t.section __DATA,__data\n" . $p->words($rwData, $relocs);
-        }
-        foreach ($bss as $name => $size) {
-            $out .= "\t.zerofill __DATA,__bss,l_" . $name . ',' . (string)$size . ",4\n";
-        }
-        return $out . ".subsections_via_symbols\n";
-    }
-
-    /**
-     * GNU as text for ELF: same sections the {@see \Compile\Native\Elf\ObjectWriter} writes.
-     * @param array<string, Inst[]> $functions
-     * @param array<string, string> $data
-     * @param array<string, int> $bss
-     * @param array<string, string> $ptrData
-     * @param array<string, string> $rwData
-     * @param array<string, array<int, string>> $relocs
-     */
-    private function renderElf(array $functions, array $data, array $bss, array $ptrData, array $rwData, array $relocs): string
-    {
-        $out = "\t.text\n";
-        $k = 0;
-        foreach ($functions as $name => $insts) {
-            $this->fnTag = '.L' . $k++ . '_';
-            $out .= "\t.globl " . $name . "\n\t.type " . $name . ",%function\n\t.p2align 2\n" . $name . ":\n";
-            foreach ($insts as $in) {
-                $out .= $this->inst($in) . "\n";
-            }
-            $out .= "\t.size " . $name . ", .-" . $name . "\n";
-        }
-        if ($data !== []) {
-            $out .= "\t.section .rodata\n";
-        }
-        foreach ($data as $name => $bytes) {
-            $out .= "\t.p2align 3\nl_" . $name . ":\n";
-            /** @var string[] $b */
-            $b = [];
-            $len = \strlen($bytes);
-            for ($i = 0; $i < $len; $i++) {
-                $b[] = (string)\ord($bytes[$i]);
-            }
-            foreach (\array_chunk($b, 16) as $row) {
-                $out .= "\t.byte " . \implode(',', $row) . "\n";
-            }
-        }
-        if ($ptrData !== []) {
-            $out .= "\t.section .data.rel.ro,\"aw\"\n" . $this->words($ptrData, $relocs);
-        }
-        if ($rwData !== []) {
-            $out .= "\t.data\n" . $this->words($rwData, $relocs);
-        }
-        if ($bss !== []) {
-            $out .= "\t.bss\n";
-        }
-        foreach ($bss as $name => $size) {
-            $out .= "\t.p2align 4\nl_" . $name . ":\n\t.zero " . (string)$size . "\n";
-        }
-        return $out . "\t.section .note.GNU-stack,\"\",@progbits\n";
-    }
-
-    /**
-     * 8-byte words (`.quad`), a relocated word as `.quad <symbol>+<addend>` (the addend is the word's own value).
-     * @param array<string, string> $blobs
-     * @param array<string, array<int, string>> $relocs
-     */
-    private function words(array $blobs, array $relocs): string
-    {
-        $out = '';
-        foreach ($blobs as $name => $bytes) {
-            $out .= "\t.p2align 3\nl_" . $name . ":\n";
-            $len = \strlen($bytes);
-            for ($i = 0; $i + 8 <= $len; $i += 8) {
-                $t = $relocs[$name][$i] ?? '';
-                $w = 0;
-                for ($k = 7; $k >= 0; $k--) {
-                    $w = ($w << 8) | \ord($bytes[$i + $k]);
-                }
-                if ($t !== '') {
-                    $out .= "\t.quad " . $this->sym($t) . ($w !== 0 ? '+' . (string)$w : '') . "\n";
-                    continue;
-                }
-                $out .= "\t.quad " . (string)$w . "\n";
-            }
-            for ($i = $len & ~7; $i < $len; $i++) {
-                $out .= "\t.byte " . (string)\ord($bytes[$i]) . "\n";
-            }
-        }
-        return $out;
+        return $out . $p->ad->darwin($data, $bss, $ptrData, $rwData, $relocs);
     }
 
     private static function x(int $r): string
@@ -172,7 +69,7 @@ final class AsmText
 
     private function sym(string $s): string
     {
-        return isset($this->data[$s]) ? 'l_' . $s : Target::sym($s);
+        return $this->ad->sym($s);
     }
 
     private function inst(Inst $in): string

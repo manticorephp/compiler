@@ -1,6 +1,6 @@
 <?php
 
-namespace Compile\Native\Arm64;
+namespace Compile\Native;
 
 /** One arm64 machine instruction over physical registers. Op table: docs/design/native/backend.md. */
 final class Inst

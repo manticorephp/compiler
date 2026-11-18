@@ -5,6 +5,8 @@ namespace Compile\Native;
 /**
  * Linear scan over exact {@see Ranges} (lifetime holes honoured, so a value dead
  * across a call does not need a callee-saved register), one register file per class.
+ * The register files are per target: the arm64 sets below, or {@see X64\Isel} (POOL / CALLEE / ARGS; no
+ * callee-saved xmm under SysV, so a float live across a call is spilled). arm64:
  * X: live across a call → x19–x27 (x28 is the pending-exception register); others → x9–x15, then x7…x0, then x19–x27.
  * Float: across a call → d8–d15 (callee-saved low 64 bits); others → d16–d31, then d8–d15.
  * d0–d7 stay out of the pool: they carry float args / results and are Isel's float scratch.
@@ -18,12 +20,23 @@ final class RangeScan
 {
     public const CALLEE = [19, 20, 21, 22, 23, 24, 25, 26, 27];
     public const CALLEE_F = [8, 9, 10, 11, 12, 13, 14, 15];
-    private const TMP = [9, 10, 11, 12, 13, 14, 15];
-    private const ARG = [7, 6, 5, 4, 3, 2, 1, 0];
-    private const TMP_F = [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31];
+    private const ARGS = [0, 1, 2, 3, 4, 5, 6, 7];
+    /** x9–x15, then x7…x0, then CALLEE */
+    private const POOL = [9, 10, 11, 12, 13, 14, 15, 7, 6, 5, 4, 3, 2, 1, 0, 19, 20, 21, 22, 23, 24, 25, 26, 27];
+    /** d16–d31, then CALLEE_F */
+    private const POOL_F = [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 8, 9, 10, 11, 12, 13, 14, 15];
 
     public static function run(LirFunc $f): Alloc
     {
+        $x64 = Target::$x64;
+        /** @var int[] $argRegs */
+        $argRegs = $x64 ? X64\Isel::ARGS : self::ARGS;
+        $nArgRegs = \count($argRegs);
+        $retReg = $x64 ? X64\Isel::RAX : 0;
+        /** @var int[] $calleeX */
+        $calleeX = $x64 ? X64\Isel::CALLEE : self::CALLEE;
+        /** @var int[] $calleeF */
+        $calleeF = $x64 ? X64\Isel::CALLEE_F : self::CALLEE_F;
         self::paramsFirst($f);
         $rg = Ranges::compute($f);
         $fpr = $f->fpr;
@@ -34,21 +47,24 @@ final class RangeScan
         $partner = [];
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
-                if ($op->op === 'param' && $op->imm < 8 && !isset($fpr[$op->dst])) {
-                    $phys[$op->dst] ??= $op->imm;
+                if ($op->op === 'param' && $op->imm < $nArgRegs && !isset($fpr[$op->dst])) {
+                    $phys[$op->dst] ??= $argRegs[$op->imm];
                 } elseif ($op->op === 'call') {
                     $fixed = $op->hasImm ? $op->imm : \count($op->srcs);
                     $ng = 0;
                     foreach ($op->srcs as $k => $v) {
                         if ($k < $fixed && !isset($fpr[$v])) {
-                            $phys[$v] ??= $ng++;
+                            if ($ng < $nArgRegs) {
+                                $phys[$v] ??= $argRegs[$ng];
+                            }
+                            $ng++;
                         }
                     }
                     if ($op->dst >= 0 && !isset($fpr[$op->dst])) {
-                        $phys[$op->dst] ??= 0;
+                        $phys[$op->dst] ??= $retReg;
                     }
                 } elseif ($op->op === 'ret' && \count($op->srcs) > 0 && !isset($fpr[$op->srcs[0]])) {
-                    $phys[$op->srcs[0]] ??= 0;
+                    $phys[$op->srcs[0]] ??= $retReg;
                 } elseif ($op->op === 'mov') {
                     $partner[$op->dst][] = $op->srcs[0];
                     $partner[$op->srcs[0]][] = $op->dst;
@@ -62,8 +78,9 @@ final class RangeScan
         $active = [];
         /** @var array<int, bool> $callee register key → handed out */
         $callee = [];
-        $poolX = \array_merge(self::TMP, self::ARG, self::CALLEE);
-        $poolF = \array_merge(self::TMP_F, self::CALLEE_F);
+        // const ? const: a ternary joining a constant with array_merge() handed back NaN-boxed elements read as raw ints
+        $poolX = $x64 ? X64\Isel::POOL : self::POOL;
+        $poolF = $x64 ? X64\Isel::POOL_F : self::POOL_F;
         foreach ($order as $v) {
             $s = $rg->start[$v];
             foreach ($active as $key => $list) {
@@ -79,9 +96,9 @@ final class RangeScan
             $isF = isset($fpr[$v]);
             $base = $isF ? 32 : 0;
             if ($isF) {
-                $pool = $rg->crosses($v) ? self::CALLEE_F : $poolF;
+                $pool = $rg->crosses($v) ? $calleeF : $poolF;
             } else {
-                $pool = $rg->crosses($v) ? self::CALLEE : $poolX;
+                $pool = $rg->crosses($v) ? $calleeX : $poolX;
             }
             /** @var array<int, bool> $free */
             $free = [];
@@ -148,16 +165,16 @@ final class RangeScan
             }
             $ra->reg[$v] = $got;
             $active[$base + $got][] = $v;
-            if ($isF ? $got >= 8 && $got <= 15 : $got >= 19) {
+            if (\in_array($got, $isF ? $calleeF : $calleeX, true)) {
                 $callee[$base + $got] = true;
             }
         }
-        foreach (self::CALLEE as $r) {
+        foreach ($calleeX as $r) {
             if (isset($callee[$r])) {
                 $ra->usedCallee[] = $r;
             }
         }
-        foreach (self::CALLEE_F as $r) {
+        foreach ($calleeF as $r) {
             if (isset($callee[32 + $r])) {
                 $ra->usedCalleeF[] = $r;
             }
