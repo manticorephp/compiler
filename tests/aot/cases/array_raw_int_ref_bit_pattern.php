@@ -1,6 +1,5 @@
 <?php
 // A raw int element whose bits look like a REF cell (0xFFF9...) is dereferenced as a pointer by array ===, ==, <=>, array_values and spread.
-// issue: #752
 $v = $argc - 1970324836974593 + 16;
 $a = [$v, 1];
 $b = [$v, 1];
