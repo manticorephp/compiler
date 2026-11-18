@@ -346,6 +346,8 @@ final class CompileCommand extends Command
         // Darwin links either arch (`cc -arch`, Rosetta runs x86_64); a foreign arch on Linux only writes the object
         $cross = $os !== \strtolower(\Manticore\target_os_family()) || ($os === 'linux' && $arch !== $hostArch);
         $objPath = $cross ? $output : $output . ($asm ? '.native.s' : '.native.o');
+        // macOS DWARF stays in the object: worth writing only when the object outlives the link
+        \Compile\Native\Debug::$machoDwarf = $cross || \Manticore\CompileArgs::$debugInfo || \Manticore\CompileArgs::$keepIr;
         try {
             $t = \Compile\Stats::begin('native backend');
             $prog = \Compile\Native\Program::build($module);

@@ -147,9 +147,9 @@ verbatim and checkouts differ). Async-signal-safe: `write`, `strlen`, `raise`, n
 formatted into a static buffer.
 
 The table is embedded data, never DWARF (`CrashTrace::finish`, after encoding, since it needs code offsets):
-`nrt_ct_fns` (count, then 32 bytes per function: address (relocated), size, name, file, first row, rows, flags with
-the frame-record bit and the setup offset), `nrt_ct_rows` (16 bytes: offset, line, scope), `nrt_ct_scopes` (16 bytes:
-name, file, call line, parent), `nrt_ct_str`. With `--emit-asm` on x86_64 the rows are left out (the assembler relaxes
+`nrt_ct_fns` (count, then 40 bytes per function: address (relocated), size, name, file, first row, rows, flags with
+the frame-record bit and the setup offset, first scope), `nrt_ct_rows` (8 bytes: offset, a 20-bit line, a 12-bit scope
+within the function), `nrt_ct_scopes` (16 bytes: name, file, call line, parent), `nrt_ct_str` (deduplicated). With `--emit-asm` on x86_64 the rows are left out (the assembler relaxes
 branches, so our offsets would be wrong) and the trace has function granularity.
 
 ## 6. `-g` policy (slice 5)
@@ -158,9 +158,11 @@ branches, so our offsets would be wrong) and the trace has function granularity.
   instruction is added for them except the crash handler's installation in `main` (one call, a getenv and six
   syscalls at startup).
 - `-g`: subprograms and inlined frames in `.debug_info`; on macOS `dsymutil <out>` after the link.
-- macOS keeps DWARF in the object; without `-g` the object is deleted after the link (as before) unless `--keep-ir`,
-  so a default macOS binary has symbols, unwind info and the crash trace, and line info only through a kept object.
-  Linux binaries carry their DWARF.
+- macOS keeps DWARF in the object and the linker records the object's path (the debug map). Without `-g` or
+  `--keep-ir` the object is deleted after the link, so the Mach-O writer leaves DWARF out (`Debug::$machoDwarf`): a
+  debug map to a missing file is only bytes in `__LINKEDIT`. A default macOS binary therefore has symbols, unwind info
+  and the crash trace; line info comes with `--keep-ir` (debug map) or `-g` (dSYM). Linux binaries always carry their
+  DWARF.
 - `--strip`: `-Wl,-S -Wl,-x`.
 
 ## 7. Measurements

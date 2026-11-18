@@ -63,7 +63,7 @@ final class ObjectWriter
         $dw = null;
         if ($dbg !== null) {
             [$cu, $cuRel] = Unwind::compact($t);
-            $dw = Dwarf::build($t, $dbg);
+            $dw = Debug::$machoDwarf ? Dwarf::build($t, $dbg) : null;
         }
         $bssLen = 0;
         foreach ($bss as $size) {

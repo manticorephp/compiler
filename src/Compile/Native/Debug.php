@@ -12,6 +12,12 @@ final class Debug
 {
     /** `-g`: `.debug_info` gets one subprogram per function and the inlined ranges (line tables and unwind are always on). */
     public static bool $full = false;
+    /**
+     * Write DWARF into a Mach-O object. The linker leaves it there and records the object's path in the binary (the
+     * debug map), so the driver turns it off when the object is deleted after the link (no `-g`, no `--keep-ir`): a
+     * debug map to a missing file is only bytes. ELF always carries it.
+     */
+    public static bool $machoDwarf = true;
 
     /** @var array<string, string> symbol → the name the symbol table, DWARF and the crash trace show */
     public array $names = [];

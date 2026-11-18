@@ -12,10 +12,11 @@ use Compile\MemoryAbi;
  * per frame whether inlined or not (the trace reads the same with the inliner off); then the shadow stack's PHP frames when the program keeps one. Then it re-raises with the default action
  * (SA_RESETHAND), so the exit status is the signal's. Async-signal-safe: write(2), strlen, raise; no allocation.
  *
- * Table (`finish`, after encoding: it needs code offsets). `nrt_ct_fns`: count, then 32 bytes per function: address,
+ * Table (`finish`, after encoding: it needs code offsets). `nrt_ct_fns`: count, then 40 bytes per function: address,
  * size | name << 32, file | first row << 32, rows | flags << 32 (bit 0 frame record, bits 8–15 the offset at which
- * the frame pointer is set). `nrt_ct_rows`: 16 bytes, offset | line << 32, scope (1-based global, 0 = the function's
- * own body). `nrt_ct_scopes`: 16 bytes, name | file << 32, call line | parent scope << 32. `nrt_ct_str`: the strings.
+ * the frame pointer is set), the global index of its first scope. `nrt_ct_rows`: 8 bytes, offset | line << 32 (20
+ * bits) | scope << 52 (12 bits, 1-based within the function, 0 = its own body). `nrt_ct_scopes`: 16 bytes, name | file
+ * << 32, call line | parent scope << 32 (global, 1-based, 0 = the function). `nrt_ct_str`: the strings.
  */
 final class CrashTrace
 {
@@ -182,7 +183,7 @@ final class CrashTrace
         $rel = $b->op('sub', $look, $b->ld($e, 0));
         $b->cbr('lo', $rel, $this->lo($w1), false, $found, $next);
         $b->at($next);
-        $b->addi($e, 32, $e);
+        $b->addi($e, 40, $e);
         $b->addi($i, 1, $i);
         $b->br($loop);
         // an unknown faulting pc prints as ??; an unknown return address is outside the program (the C start): the end
@@ -199,7 +200,8 @@ final class CrashTrace
         $str = $b->adr(self::STR);
         $w2 = $b->ld($e, 16);
         $w3 = $b->ld($e, 24);
-        $rows = $b->op('add', $b->adr(self::ROWS), $this->shl($this->hi($w2), 4));
+        $rows = $b->op('add', $b->adr(self::ROWS), $this->shl($this->hi($w2), 3));
+        $sbase = $b->ld($e, 32);
         $rc = $this->lo($w3);
         $line = $b->k(0);
         $scope = $b->k(0);
@@ -211,12 +213,25 @@ final class CrashTrace
         $b->at($rloop);
         $b->cbr('ge', $j, $rc, false, $rdone, $rtest);
         $b->at($rtest);
-        $r = $b->op('add', $rows, $this->shl($j, 4));
+        $r = $b->op('add', $rows, $this->shl($j, 3));
         $r0 = $b->ld($r, 0);
         $b->cbr('hi', $this->lo($r0), $rel, false, $rdone, $rtake);
         $b->at($rtake);
-        $b->mov($line, $this->hi($r0));
-        $b->mov($scope, $b->ld($r, 8));
+        $ln = $b->f->newVreg();
+        $b->emit(new LirOp('andi', $ln, [$this->hi($r0)], 0xFFFFF));
+        $b->mov($line, $ln);
+        $ls = $b->f->newVreg();
+        $b->emit(new LirOp('lsri', $ls, [$r0], 52));
+        $own = $b->block();
+        $inl = $b->block();
+        $next2 = $b->block();
+        $b->cbr('eq', $ls, 0, true, $own, $inl);
+        $b->at($own);
+        $b->mov($scope, $b->k(0));
+        $b->br($next2);
+        $b->at($inl);
+        $b->mov($scope, $b->op('add', $sbase, $ls));
+        $b->at($next2);
         $b->addi($j, 1, $j);
         $b->br($rloop);
         $b->at($rdone);
@@ -502,9 +517,11 @@ final class CrashTrace
                 $scb .= \pack('VVVV', $c->intern($d->names[$callee] ?? $callee), $c->intern(\basename($d->fileOf($sym, $k))), $line, $parent === 0 ? 0 : $map[$parent]);
             }
             $first = $nrow;
+            $base = $nsc - \count($map);
             if ($rows && $file !== '') {
                 foreach (Dwarf::rows($t, $sym) as [$off, $line, $scope]) {
-                    $rowb .= \pack('VVP', $off, $line, $scope === 0 ? 0 : ($map[$scope] ?? 0));
+                    // ponytail: 20-bit lines, 4095 scopes per function; past either the row loses the detail
+                    $rowb .= \pack('P', $off | (\min($line, 0xFFFFF) << 32) | (($scope <= 0xFFF ? $scope : 0) << 52));
                     $nrow++;
                 }
             }
@@ -519,11 +536,11 @@ final class CrashTrace
                 }
             }
             $rel[\strlen($fns)] = $sym;
-            $fns .= \pack('PVVVVVV', 0, $t->size[$sym], $c->intern($d->names[$sym] ?? $sym), $c->intern(\basename($file)), $first, $nrow - $first, $flags);
+            $fns .= \pack('PVVVVVVP', 0, $t->size[$sym], $c->intern($d->names[$sym] ?? $sym), $c->intern(\basename($file)), $first, $nrow - $first, $flags, $base);
         }
         $p->ptrData[self::FNS] = $fns;
         $p->relocs[self::FNS] = $rel;
-        $p->data[self::ROWS] = $rowb !== '' ? $rowb : \str_repeat("\0", 16);
+        $p->data[self::ROWS] = $rowb !== '' ? $rowb : \str_repeat("\0", 8);
         $p->data[self::SCOPES] = $scb !== '' ? $scb : \str_repeat("\0", 16);
         $p->data[self::STR] = $c->strs;
     }

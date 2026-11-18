@@ -50,6 +50,7 @@ for n in ${names[*]}; do
   f=\$n.o; [ -f \$n.s ] && f=\$n.s
   if ! $vmcc \$f -o \$n.bin 2> \$n.lerr; then echo 255 > \$n.rc; : > \$n.out; : > \$n.err; continue; fi
   timeout $vmtime $vmrun ./\$n.bin > \$n.out 2> \$n.err; echo \$? > \$n.rc
+  sed -i "/^qemu: uncaught target signal/d" \$n.err  # qemu-user reports a guest killed by a signal
 done
 tar cf - *.out *.err *.rc *.lerr 2>/dev/null
 VM
