@@ -1093,6 +1093,11 @@ trait LowerCells
         $v = $this->unboxTo($p->type, $c, $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
             . self::hintText($p->type, $nul), $suffix, $nul);
         $this->truncTmp($mark);
+        if (($p->type->kind === Type::KIND_ARRAY || $p->type->kind === Type::KIND_OBJ) && ($own || $rel !== '')) {
+            // an array / object payload borrows the cell's (or the boxed temp's) count: given back after the call
+            $this->holdArg($v, $own ? 'c' : $rel, $own ? $c : $raw);
+            return $v;
+        }
         if ($own) {
             $this->cellDrop($c);
         }
