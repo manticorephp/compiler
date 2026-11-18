@@ -956,7 +956,7 @@ trait LowerCells
             return $d;
         }
         $k = $t->kind;
-        if ($k === Type::KIND_ARRAY || ($k === Type::KIND_OBJ && self::enumOf($t) === null && $this->ct->has($t->class ?? ''))) {
+        if ($k === Type::KIND_ARRAY || ($k === Type::KIND_OBJ && self::enumOf($t) === null && ($this->ct->has($t->class ?? '') || $this->ct->isInterface($t->class ?? '')))) {
             return $this->unboxPtr($t, $c, $prefix, $suffix);
         }
         $sym = $k === Type::KIND_INT ? CellRuntime::ARG_INT : ($k === Type::KIND_FLOAT ? CellRuntime::ARG_FLOAT

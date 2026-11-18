@@ -678,11 +678,22 @@ trait LowerExceptions
      */
     private function exceptionHandler(\Compile\Mir\Call $n): int
     {
+        $cells = isset($this->callees[self::XH_DISPATCH]);
         if ($n->function === 'restore_exception_handler') {
             $this->call(Runtime::XH_RESTORE, [], '');
+            if ($cells) {
+                $this->userCall($this->synth(self::XH_STACK, [new \Compile\Mir\IntConst(2, Type::int_()), new \Compile\Mir\NullConst(Type::null_())], Type::cell(), $n));
+            }
             return $this->kInt(1);
         }
         $fn = \count($n->args) === 1 ? self::handlerName($n->args[0]) : '';
+        if ($fn === '' && \count($n->args) === 1 && $cells) {
+            // a closure / callable array: kept on the PHP stack, called by the dispatcher the native stack holds
+            $this->userCall($this->synth(self::XH_STACK, [new \Compile\Mir\IntConst(1, Type::int_()), $n->args[0]], Type::cell(), $n));
+            $fn = self::XH_DISPATCH;
+        } elseif ($cells) {
+            $this->userCall($this->synth(self::XH_STACK, [new \Compile\Mir\IntConst(1, Type::int_()), new \Compile\Mir\NullConst(Type::null_())], Type::cell(), $n));
+        }
         if ($fn === '' || !isset($this->callees[$fn])) {
             $this->reject('set_exception_handler with a callable other than a function name', '');
         }

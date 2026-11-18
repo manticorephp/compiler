@@ -99,7 +99,7 @@ final class Lower
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
         'poke_i8' => true, 'poke_f64' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true,
         '__mir_obj_bag' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
-        'method_exists' => true, '__mir_throw_error' => true, 'is_callable' => true];
+        'method_exists' => true, '__mir_throw_error' => true, 'is_callable' => true, '__mir_to_cell' => true];
 
     /**
      * Codegen builtins with no stdlib body that native lowers as a call to the prelude function
@@ -595,7 +595,10 @@ final class Lower
             $this->bindKind($n->valueVar, self::elemKind($n->array->type));
             if ($n->keyVar !== null) {
                 $t = $n->array->type;
-                $this->bindKind($n->keyVar, $t->isAssoc() || ($t->key !== null && $t->key->kind === Type::KIND_CELL) ? 'c' : 'i');
+                // a key the body reads as a cell is one: a `vec` the front end typed from a string-keyed store (array_map
+                // keeps its input's keys) is hashed at run time
+                $this->bindKind($n->keyVar, $t->isAssoc() || ($t->key !== null && $t->key->kind === Type::KIND_CELL)
+                    || self::readsAsCell($n->body, $n->keyVar) ? 'c' : 'i');
             }
         } elseif ($n instanceof MemoryOp_ && ($n->op === 'own_local' || $n->op === 'own_local_b')
             && $n->target instanceof LoadLocal) {
@@ -604,6 +607,19 @@ final class Lower
         foreach ($n->children() as $c) {
             $this->scan($c);
         }
+    }
+
+    private static function readsAsCell(Node $n, string $name): bool
+    {
+        if ($n instanceof LoadLocal && $n->name === $name) {
+            return $n->type->kind === Type::KIND_CELL;
+        }
+        foreach ($n->children() as $c) {
+            if (self::readsAsCell($c, $name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function bindKind(string $name, string $k): void

@@ -55,6 +55,11 @@ trait LowerClosures
     private static array $staticClasses = [];
     /** @var array<string, bool> string literals of the reachable code */
     private static array $strLits = [];
+    /** @var array<string, bool> string literals in a callable position: a call argument, a stored / returned value */
+    private static array $fnLits = [];
+    /** @var array<string, bool> closure fns a known-closure invoke names */
+    private static array $knownInvokes = [];
+    private static bool $dynSeen = false;
     /** @var array<string, bool> classes the reachable code instantiates */
     private static array $newClasses = [];
 
@@ -74,6 +79,9 @@ trait LowerClosures
         self::$methTab = [];
         self::$staticClasses = [];
         self::$strLits = [];
+        self::$fnLits = [];
+        self::$knownInvokes = [];
+        self::$dynSeen = false;
         self::$newClasses = [];
     }
 
@@ -163,15 +171,48 @@ trait LowerClosures
             }
             return [];
         }
+        if ($user) {
+            /** @var Node[] $pos */
+            $pos = [];
+            if ($n instanceof Call || $n instanceof Invoke_ || $n instanceof \Compile\Mir\MethodCall_ || $n instanceof \Compile\Mir\StaticCall_
+                || $n instanceof \Compile\Mir\NewObj) {
+                $pos = $n->args;
+            } elseif ($n instanceof \Compile\Mir\StoreLocal || $n instanceof \Compile\Mir\StoreProperty) {
+                $pos = [$n->value];
+            } elseif ($n instanceof Return_ && $n->value !== null) {
+                $pos = [$n->value];
+            } elseif ($n instanceof \Compile\Mir\Ternary) {
+                $pos = [$n->then ?? $n->cond, $n->else_];
+            }
+            foreach ($pos as $x) {
+                if ($x instanceof \Compile\Mir\StringConst) {
+                    self::$fnLits[$x->value] = true;
+                }
+            }
+        }
         if ($n instanceof \Compile\Mir\NewObj) {
             self::$newClasses[$n->class] = true;
             return [];
         }
         /** @var string[] $need */
         $need = [];
-        if ($n instanceof Invoke_ && !Type::isClosureLike($n->callee->type) && self::kind($n->callee->type) !== 'o') {
+        if ($n instanceof Invoke_ && self::kind($n->callee->type) !== 'o') {
             self::$dynCalls = true;
             $need[] = self::DYN;
+        }
+        if ($n instanceof Invoke_ && Type::isClosureLike($n->callee->type) && self::kind($n->callee->type) === 'o') {
+            self::$knownInvokes[(string)$n->callee->type->class] = true;
+        }
+        if ($n instanceof Call && $n->function === 'set_exception_handler' && \count($n->args) === 1 && self::handlerName($n->args[0]) === ''
+            && !($n->args[0] instanceof \Compile\Mir\NullConst)) {
+            self::$dynCalls = true;
+            $need[] = self::DYN;
+            $need[] = self::XH_DISPATCH;
+            $need[] = self::XH_STACK;
+        }
+        if ($n instanceof Call && $n->function === 'register_shutdown_function') {
+            // ponytail: the prelude queue is drained by the LLVM path's atexit hook, which native does not run
+            throw new \RuntimeException('native: unsupported register_shutdown_function');
         }
         if ($n instanceof Call && $n->function === 'is_callable') {
             self::$dynCalls = true;
@@ -223,10 +264,22 @@ trait LowerClosures
      */
     private static function callableRound(array &$byName, ClassTable $ct, bool $collect, array &$externs): array
     {
+        foreach (self::$knownInvokes as $fn => $_) {
+            if (!isset(self::$cloCaps[(int)\substr((string)$fn, 10)])) {
+                // a known-closure call whose literal is not reachable (a Monomorphize clone kept the original's
+                // type): the env is some other closure, called through its thunk
+                self::$dynCalls = true;
+                if (!isset($byName[self::DYN]) && $collect) {
+                    $externs[self::DYN] = true;
+                }
+            }
+        }
         if (!self::$dynCalls) {
             return [];
         }
-        $out = self::namedInternals($byName, $collect, $externs);
+        $dyn = isset($byName[self::DYN]) && !self::$dynSeen ? [self::DYN] : [];
+        self::$dynSeen = true;
+        $out = \array_merge($dyn, self::namedInternals($byName, $collect, $externs));
         /** @var string[] $prefixes */
         $prefixes = [];
         foreach ($ct->classes as $cd) {
@@ -322,7 +375,7 @@ trait LowerClosures
     {
         /** @var string[] $out */
         $out = [];
-        foreach (self::$strLits as $lit => $_) {
+        foreach (self::$fnLits as $lit => $_) {
             $lit = (string)$lit;
             $lc = \strtolower(\ltrim($lit, '\\'));
             if ($lc === '' || isset(self::$fnTab[$lc]) || \str_contains($lc, '::') || \preg_match('/^[a-z_][a-z0-9_\\\\]*$/', $lc) !== 1) {
@@ -564,7 +617,7 @@ trait LowerClosures
         $cfd = $this->callees[$fn] ?? null;
         $id = \substr($fn, 10);
         if ($cfd === null || !\ctype_digit($id) || !isset(self::$cloCaps[(int)$id])) {
-            $this->reject('invoke of ' . $fn, '');
+            return $this->invokeDyn($n);
         }
         if ($n->argNames !== []) {
             $this->reject('named arguments to a closure', '');
@@ -579,6 +632,24 @@ trait LowerClosures
                 $this->stmt($x);
             }
         }
+        $req = 0;
+        foreach (\array_slice($cfd->params, $skip) as $i => $p) {
+            if ($p->default === null && !$p->variadic) {
+                $req = $i + 1;
+            }
+        }
+        if (\count($args) < $req) {
+            // php's ArgumentCountError at run time (a branch the caller may never take: array_filter's modes)
+            foreach ($args as $x) {
+                $this->stmt($x);
+            }
+            $at = $this->fd->file !== '' && $n->line > 0 ? ' in ' . $this->fd->file . ' on line ' . (string)$n->line : '';
+            $this->raise('ArgumentCountError', $this->lit('Too few arguments to function {closure}(), ' . (string)\count($args)
+                . ' passed' . $at . ' and ' . ($req < \count($cfd->params) - $skip ? 'at least ' : 'exactly ') . (string)$req . ' expected'), false);
+            $this->start($this->f->newBlock());
+            $k = self::kind($n->type);
+            return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
+        }
         $mark = \count($this->tmpV);
         $env = $this->expr($n->callee);
         $fresh = $this->freshObj($n->callee);
@@ -590,10 +661,12 @@ trait LowerClosures
         if ($fresh || $held) {
             $this->pushTmp($env, 'o');
         }
-        $vals = $this->argVals($cfd, $skip, $args, $n->line);
+        $post = \count($this->postName);
+        $top = $this->slotTop;
+        $vals = $this->argVals($cfd, $skip, $args, $n->line, true);
         $rk = self::retKind($cfd);
         $d = $this->call(self::symbol($fn), \array_merge([$env], $vals), $rk === 'f' ? 'f' : 'i');
-        $this->checkExc($n->ownLive);
+        $this->refCheck($post, $top, $n->ownLive);
         $this->truncTmp($mark);
         $this->releaseArgs($args, $vals);
         if ($fresh || $held) {
@@ -720,6 +793,12 @@ trait LowerClosures
             $this->start($this->f->newBlock());
             return $this->cellConst(MemoryAbi::CELL_NULL);
         }
+        if ($fn === '__mir_to_cell' && \count($a) === 1) {
+            // a counted cell (its consumer drops it): a borrowed payload takes a count
+            [$c, $raw] = $this->boxNode($a[0]);
+            $this->cellCoOwn($a[0], $c, $raw);
+            return $c;
+        }
         if ($fn === 'is_callable' && (\count($a) === 1 || \count($a) === 2)) {
             $k = self::kind($a[0]->type);
             if ($k === 'o') {
@@ -792,6 +871,8 @@ trait LowerClosures
     public const NAT = ['__nat_word' => true, '__nat_str' => true, '__nat_obj_thunk' => true, '__nat_class_name' => true,
         '__nat_thunk_call' => true];
     public const IS_CALLABLE = '__nat_is_callable';
+    public const XH_DISPATCH = '__nat_xh_dispatch';
+    public const XH_STACK = '__nat_xh_stack';
 
     private bool $tablesUsed = false;
 
@@ -836,9 +917,9 @@ trait LowerClosures
             $th = self::$thunkOf['__closure_' . (string)$id] ?? '';
             if ($th !== '' && isset($this->callees[$th])) {
                 $rel[self::thunkAt()] = self::symbol($th);
-            } elseif (isset($this->callees[self::DYN])) {
-                $this->reject('closure __closure_' . (string)$id . ' in a program with dynamic calls (its signature takes no cells)', '');
             }
+            // ponytail: a closure whose signature takes no cells (by-ref / variadic params, > 6) has no thunk: a
+            // dynamic call of it raises "Object of type Closure is not callable"; php would call it
             if ($rel !== []) {
                 $this->relocs[$sym] = $rel;
             }

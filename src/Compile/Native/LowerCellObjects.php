@@ -38,7 +38,9 @@ trait LowerCellObjects
     private function cellArmClass(string $k): bool
     {
         $cd = $this->ct->classes[$k];
-        return !$cd->isAbstract && !$cd->isStruct && !$cd->hasBag && !$cd->isExternClass;
+        // only a class the program can make (a `new` the walk reached, a Throwable a raise makes)
+        return !$cd->isAbstract && !$cd->isStruct && !$cd->hasBag && !$cd->isExternClass
+            && (isset(self::$newClasses[$k]) || $this->ct->isA($k, 'Throwable'));
     }
 
     /**

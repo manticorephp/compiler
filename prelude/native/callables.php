@@ -151,3 +151,38 @@ function __nat_is_callable(mixed $c): bool
     }
     return false;
 }
+
+/**
+ * The exception handlers that are not a plain function name (a closure, a callable array): `$op` 1 pushes `$h`, 2
+ * pops, 0 answers the top. The native handler stack holds `__nat_xh_dispatch` for each of them (a name handler
+ * pushes null here, so the two stacks pop together).
+ */
+final class __NatXh
+{
+    /** @var mixed[] */
+    public static array $s = [];
+}
+
+function __nat_xh_stack(int $op, mixed $h): mixed
+{
+    $s = __NatXh::$s;
+    $n = count($s);
+    if ($op === 1) {
+        $s[] = $h;
+        __NatXh::$s = $s;
+        return null;
+    }
+    if ($op === 2) {
+        if ($n > 0) {
+            unset($s[$n - 1]);
+            __NatXh::$s = $s;
+        }
+        return null;
+    }
+    return $n > 0 ? $s[$n - 1] : null;
+}
+
+function __nat_xh_dispatch(Throwable $e): void
+{
+    __nat_call_dyn(__nat_xh_stack(0, null), 1, $e, null, null, null, null, null);
+}
