@@ -469,12 +469,12 @@ types differ. Grouped by sink. **Materialized** means MIR now carries a `Box_` t
 | numeric-cell `+ - *` operand (read-only helper) | `emitTaggedArith` | int → BIGINT | **materialized** |
 | other read-only helper operands | `biPowCell`, `biAbs`, `minMaxFold2/N`, `biMinMax`, `emitCmp` (10), `truthinessOf`, `emitCast`, `emitNullCoalesceBody` (5), `emitCoalesceChain`, `biGettype`, `biVarDump`, `biPrintR`, `varExportStr`, `biJsonEncode*`, `biJsonSer`, `biSerNative`, `biImplode`, `biFormatRuntime`, `biNbuf`, `biArrayKeyExists`, `biArrayKeysSearch`, `hmapProbe`, `dsIntKey`, `emitIsCallableDyn`, `biCountableModeCall`, `coerceStrOffset`, `emitErasedIndexGet`, `erasedIndexCoreIr`, `emitErasedIssetElem` (4), `emitUnionToString`, `objectWithoutToStringIr` | int → BIGINT (released by `dropOperandCell` only on the arith / pow paths) | next: same shape as arith; each needs its guard / message reads moved to the typed value |
 | local box-back | `emitStoreLocal`, `boxForViewSlot`, `foreachVarStore` | int → BIGINT, array → rebuilt cell array | O1 flag; Box_ next (the store's `selfDrop` / rebind arms read the value's own type) |
-| return / generator | `emitReturn`, `genBoxOwned`, `hookResultAs` | yes | next |
-| property / static / static local | `emitStoreProperty`, `emitStorePropertyAllowed` (4), `emitCellStoreProperty`, `emitBagStoreValue`, `emitStoreStaticProp` (2), `emitStaticLocalDecl` | yes | next |
-| element / literal entry | `emitStoreElement`, `emitStoreElemValue`, `emitArrayLitValue` (2), `hmapSet` (2), `emitArraySpreadUnified`, `rebuildEnumOrdinals` | yes (+ `retainCellPayload`) | next |
+| return / generator | `emitReturn`, `genBoxOwned`, `hookResultAs` | yes | **materialized** for a plain function's return (M7); generator / closure-ABI / hook returns stay emitter boxes |
+| property / static / static local | `emitStoreProperty`, `emitStorePropertyAllowed` (4), `emitCellStoreProperty`, `emitBagStoreValue`, `emitStoreStaticProp` (2), `emitStaticLocalDecl` | yes | **materialized** for a declared cell property of a known class and a cell static property (M7); static local, bag / union-receiver stores stay emitter boxes |
+| element / literal entry | `emitStoreElement`, `emitStoreElemValue`, `emitArrayLitValue` (2), `hmapSet` (2), `emitArraySpreadUnified`, `rebuildEnumOrdinals` | yes (+ `retainCellPayload`) | **materialized** (M7): element store into a cell base / cell-element array, cell-literal entry; spread stays an emitter box |
 | call argument into a cell param | `closureArgRepr` (2), `emitDynFnCall` (4), `dynfThunk`, `dynfSpreadThunk`, `emitDynfTablePath`, `emitDynfSpreadTablePath`, `emitDynClosureSpreadBody` (2), `emitClosureStructInvoke`, `emitErasedInvokeShared`, `emitSpreadFill` (3), `emitArgPack` (2), `emitParamDefault`, `boxOmittedDefault`, `emitNewObj`, `emitStaticCallInner`, `emitMethodCallInnerBody` (2), `emitDynMethodDispatch`, `emitDynMethodInlineFallback` (2), `emitMixedMagicCall` (3), `dynamicMethod*Helper` (2), `vdArmArgs*` (3), `vdArmPackVariadic`, `newDynChainIr`, `emitCloneOfClass`, `emitDynPropDispatch` | yes | next (several are emitter-built thunks with no MIR node: they stay emitter boxes) |
 | by-ref / reference boxes | `emitByRefCellBox` (2), `emitByRefCellBoxArg`, `emitByRefCellRebox` (2), `emitDynByRefRebox`, `emitDynByRefValueArg`, `emitRefValueSlot`, `emitRefCell`, `byRefAddrOf`, `boxRefCellParamIr` | yes | with references.md |
-| control-flow join arms | `emitTernary` (3), `emitMatch` (2), `emitSwitch` | yes | next (arm normalization `armRetainPreBox` reads the arm type) |
+| control-flow join arms | `emitTernary` (3), `emitMatch` (2), `emitSwitch` | yes | **materialized** (M7): full-ternary arms, match expression arms (`?:` keeps its condition raw; block / throw arms untouched) |
 | explicit already | `biToCell` (`__mir_to_cell($x)`, a call node; Ownership looks through it) | — | could become `Box_` |
 | boxing primitives | `boxToCell` / `boxToCellShallow` themselves, closures `f` / `g` / `m` / `mk` inside emitter helpers | — | n/a |
 
@@ -607,3 +607,40 @@ plain add step. In a destructor an overflow traps (the dtor bracket is exception
 (expected = the LLVM binary's output). Cost on scalar loops, best of 4 under load 14-25: 300M × `s += (i*3-1) % 7`
 0.23 → 0.27 s, collatz to 2M 0.53 → 0.57 s, fib(38) + sieve 20M 0.51 → 0.52 s. The `++` / `--` leak on a fresh string or
 BIGINT is the shared plan excluding stepped locals (`OwnershipFlow`), filed as #747.
+## M7 sink boxes: as built (2026-11-18, branch spike/native-m7)
+
+Seven sink classes now carry an explicit `Box_`: return from a cell function, store into a declared cell property,
+store into a cell static property, element store into a cell base / cell-element array, entry of a cell-element
+literal, arm of a cell ternary, expression arm of a cell match.
+
+- **Placement.** `MaterializeBoxes::sinks($fn, $classes)`, called by `OwnershipFlow::markBoxBack` once the flow is
+  done (the numeric operand boxes stay in `MaterializeBoxes::run`, before InsertMemoryOps). A sink box changes no
+  local's ownership, only how the sink takes the value, so it is placed after the flow: earlier, every producer
+  test of the flow would have to look through it. Not boxed: literals (they box to a constant word), cell or
+  erased values, closures, references (`ref_cell` / `ref_addr` / `ref_alias` / `ref_bind` rebind the slot).
+- **Plan.** `Box_::$retain` (appended field): the rc flavor (`Ownership::storeRetainFlavor`) with which a sink that
+  keeps the cell co-owns a borrowed payload, `''` for a fresh +1, a scalar, a local a return moves
+  (`returnRetain` != `RET_CELL_PAYLOAD`), or an arm of a conditional that is no owned temp (`condOwnedTemp`).
+  `Box_::$owned` (int → BIGINT mint) is unchanged. Dump: `box.own.retain=str %3`.
+- **Native.** `cellReturn`, `cellElemWord` (property, static, element, literal slots) and `cellArmOf` / `cellArm`
+  execute the planned retain (`retainFlavor`) instead of re-deriving it from `cellCoOwn` / `cellFresh`.
+  `assignResult`, the typed static / property store arms and the element store's float result read the typed
+  value under the box (`under`). An unboxed typed value (a callable return `eraseCallables` turns into a cell
+  after the plan, a native-synthesized literal) still takes the old path.
+- **LLVM.** Byte-identical: each sink boxes by its own representation (a `vec[int]` rebuilt into cells on return,
+  a flat box in a property / static slot), so `visitReturn` / `visitStoreProperty` / `visitStoreStaticProp` /
+  `visitStoreElement` / `visitArrayLit` / `visitTernary` / `visitMatch` unwrap the box for the emitter and restore
+  it. Predicates that read a sink's value before it is visited look under the box: `CondOwn::arms`,
+  `NothrowSummary::releasedType`, the `is_callable([$recv, 'm'])` fold. The LLVM sinks still decide their retain
+  with emitter-only inputs (`isPreEvaluated`, `erasedCond`, `refLocals` / `globalBacked` for a moved local), so
+  they do not read `$retain` yet; moving those inputs into the plan is the step that lets them.
+- **Evidence.** `dump-llvm-mir` md5 of all 2896 `tests/aot` cases, base compiler (0c470e0df) vs each commit: 0
+  differences. Test `tests/native` `leak_box_sinks` (borrowed / fresh string, array, object payloads through every
+  class, 200k iterations flat).
+
+Not done (each stays an emitter box, natively boxed by `boxNode` with the old rules): call argument into a cell
+parameter (needs the callee's signature in MIR across function / static / method / constructor / closure calls,
+and a third planned fact, the release of a fresh payload after a borrowing callee; the closure call paths are
+M5b's files), local box-back (its ownership is already planned by `StoreLocal::$boxBack`; a box there changes the
+value type both backends' local-slot scans read), by-ref / reference boxes (M6), generator / closure-ABI / hook
+returns and static locals, the read-only helper operands.
