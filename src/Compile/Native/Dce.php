@@ -4,7 +4,8 @@ namespace Compile\Native;
 
 /**
  * Removes side-effect-free ops whose result nothing reads, to a fixpoint (reverse sweep per round).
- * Loads, stores, calls (refcount, arena, output) and trapping div / mod / fdiv always stay.
+ * Loads, stores, calls (refcount, arena, output) and trapping div / mod / fdiv / shl / sar always stay: those four
+ * trap only with `imm` 0 (divisor or amount not proven safe), so with `imm` 1 (and, for shifts, 2) they go like arithmetic.
  */
 final class Dce
 {
@@ -13,7 +14,8 @@ final class Dce
         'asri' => true, 'smulh' => true, 'neg' => true, 'bnot' => true, 'cset' => true, 'msub' => true,
         'andi' => true, 'orri' => true, 'eori' => true, 'smod2' => true, 'fslot' => true, 'adr' => true,
         'fconst' => true, 'fadd' => true, 'fsub' => true, 'fmul' => true, 'fneg' => true, 'fabs' => true,
-        'fsqrt' => true, 'frintm' => true, 'frintp' => true, 'i2f' => true, 'f2i' => true, 'ldh' => true];
+        'fsqrt' => true, 'frintm' => true, 'frintp' => true, 'i2f' => true, 'f2i' => true, 'ldh' => true,
+        'shr' => true, 'umulh' => true, 'fbits' => true, 'bitsf' => true];
 
     public static function run(LirFunc $f): void
     {
@@ -34,7 +36,9 @@ final class Dce
                 for ($i = \count($b->ops) - 1; $i >= 0; $i--) {
                     $op = $b->ops[$i];
                     $dead = $op->dst >= 0 && ($uses[$op->dst] ?? 0) === 0
-                        && (isset(self::PURE[$op->op]) || (($op->op === 'div' || $op->op === 'mod' || $op->op === 'fdiv') && $op->imm === 1));
+                        && (isset(self::PURE[$op->op])
+                            || (($op->op === 'div' || $op->op === 'mod' || $op->op === 'fdiv') && $op->imm === 1)
+                            || (($op->op === 'shl' || $op->op === 'sar') && $op->imm !== 0));
                     if ($dead) {
                         foreach ($op->srcs as $s) {
                             $uses[$s]--;

@@ -46,7 +46,11 @@ final class ObjectWriter
         $relType = [];
         foreach ($functions as $name => $insts) {
             $fnOff[$name] = \strlen($text);
-            $code = $enc->encode($insts);
+            try {
+                $code = $enc->encode($insts);
+            } catch (\LogicException $e) {
+                throw new \LogicException($e->getMessage() . ' (in function `' . $name . '`)');
+            }
             $fnSize[$name] = \strlen($code);
             foreach ($enc->relocs() as $rl) {
                 $relSym[] = $rl->sym;

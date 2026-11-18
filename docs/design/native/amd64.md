@@ -118,14 +118,14 @@ with `sudo chroot` (binfmt from the host namespace), `apk add gcc musl-dev`.
 
 ## Results (2026-11-18)
 
-| Mode | Result |
+| Mode (141 cases; the 2026-11-18 first run had 136) | Result |
 |---|---|
-| `--arch x86_64` (Rosetta) | 136 / 136 |
+| `--arch x86_64` (Rosetta) | 141 / 141 |
 | `--arch x86_64 --asm` | 136 / 136 |
 | `--arch x86_64 --linux` (glibc, qemu) | 136 / 136 |
 | `--arch x86_64 --linux --asm` | 136 / 136 |
-| arm64 `run.sh`, `--asm`, `NBE_EH_ASSERT=1`, `NBE_OFF=inline`, `NBE_POOL_POISON=1`, `--linux`, `--linux --asm` | 136 / 136 each |
-| arm64 byte-identity vs base (`75f0e1fd`), 136 cases × {Mach-O .o, ELF .o, Apple .s, GNU .s} | identical |
+| arm64 `run.sh`, `--asm`, `NBE_EH_ASSERT=1`, `NBE_OFF=inline`, `NBE_POOL_POISON=1`, `--linux`, `--linux --asm` | 141 / 141 each (`NBE_EH_ASSERT=1`: 140 / 141, `cell_base_access` hits a compiler crash being fixed elsewhere) |
+| arm64 byte-identity vs base (`75f0e1fd`), 136 cases (at the time; 141 now) × {Mach-O .o, ELF .o, Apple .s, GNU .s} | identical |
 | `tools/native_*_test.php` (8, incl. the new x64 encoder test) | PASS |
 
 ### Bench (Rosetta 2)

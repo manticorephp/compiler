@@ -87,7 +87,7 @@ $cross[] = i('cqo');
 $cross[] = i('ud2');
 $cross[] = i('ret');
 
-$dir = '/private/tmp/claude-501/-Users-taras-var-projects-manticore/bdae6896-1269-438c-b6e2-c2942776d8b6/scratchpad/encx';
+$dir = \sys_get_temp_dir() . '/nbe_encx_' . \getmypid();
 @\mkdir($dir, 0777, true);
 $bad = 0;
 

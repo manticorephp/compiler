@@ -361,6 +361,10 @@ final class CompileCommand extends Command
         } catch (\RuntimeException $e) {
             \Manticore\dprint('compile: native backend: ' . $e->getMessage());
             return 65;
+        } catch (\LogicException $e) {
+            // an invariant of the backend itself broke (Isel / encoder / runtime generator), not a refusal of the program
+            \Manticore\dprint('compile: internal compiler error: ' . $e->getMessage());
+            return 70;
         }
         if ($cross) {
             return 0;

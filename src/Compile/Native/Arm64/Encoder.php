@@ -38,7 +38,12 @@ final class Encoder implements CodeEncoder
             if ($in->op === 'label' || $in->op === 'note') {
                 continue;
             }
-            $out .= \pack('V', $this->word($in, $off, $labels));
+            try {
+                $word = $this->word($in, $off, $labels);
+            } catch (\LogicException $e) {
+                throw new \LogicException($e->getMessage() . ' (arm64 op `' . $in->op . '`)');
+            }
+            $out .= \pack('V', $word);
             $off += 4;
         }
         return $out;

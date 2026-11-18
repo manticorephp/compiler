@@ -27,7 +27,7 @@ All `NBE_*` variables are read by the compiler process (`bin/manticore compile -
 
 | flag | effect on `--backend=native` |
 |---|---|
-| `--backend=native` | the native path (`CompileCommand::runNative`). A refusal or a `RuntimeException` anywhere in it prints `compile: native backend: <message>` and exits **65**; a `LogicException` (Isel "unknown LIR op", an encoder range check, "no array helper X") is **not** caught and aborts with a PHP fatal and trace |
+| `--backend=native` | the native path (`CompileCommand::runNative`). A refusal or a `RuntimeException` anywhere in it prints `compile: native backend: <message>` and exits **65**; a `LogicException` (Isel "unknown LIR op", an encoder range check, "no array helper X") prints `compile: internal compiler error: <message> (in function `f`)` (the message names the op) and exits **70** |
 | `--emit-asm` | write `Target::asm` text to `<out>.native.s` and let `cc` assemble and link it (cross-checks the encoder; `encoding.md` §8) |
 | `--keep-ir` | with `--emit-asm`: keep `<out>.native.s` and print `compile: kept assembly <path>` (`CompileCommand.php:371-374`). **Without `--emit-asm` it keeps nothing**: the native `.o` is deleted after the link. (`backend.md` says "`--keep-ir` keeps the `.s`", true only with `--emit-asm`) |
 | `--os linux|darwin` | target OS; default the host. A foreign OS writes the **object** (ELF or Mach-O) at `-o` and does not link: the way to get a native `.o` to inspect |
@@ -106,6 +106,7 @@ Run as `php -d xdebug.mode=off tools/<tool>`. None needs the compiler binary; se
 | `native_inline_test.php [seeds]` | randomised differential test of `Inline`, `SlotPromote` and `Optimize`: random multi-function programs (by-ref params through `fslot`, calls checked by `chkexc`, throws, landings with `takeexc`, an extern whose calls are the trace, one self-recursive function) interpreted before and after `EhVerify` strip / check, inline, optimize; result, final x28 and trace must match. Half the seeds force inlining of every site | php |
 | `native_eh_test.php` | exception plumbing: hand-built LIR with `setexc` / `takeexc` / `chkexc` linked through `Program::link`, assembled by both emitters (our Mach-O writer and `cc` over `AsmText`), run, compared on stdout / stderr / exit code; `EhVerify` `leaves` / `check` / assert mode on the same shapes | arm64 macOS, `cc` |
 | `native_cell_abi_test.php` | cell header constants and the numeric-cell atom sets of `MemoryAbi` / `Type` agree (`cellHeader(tag)` against the named constants) | php |
+| `native_imm_test.php [--x86_64]` | hand-written LIR with huge immediates, offsets and negative `adr` addends run through both emitters (object and `.s`) and compared with PHP arithmetic; out-of-range shifts must be refused | arm64 macOS + `cc` (x86_64: Rosetta) |
 | `native_probe_encoder_test.php` | arm64 `Encoder` + `MachO\ObjectWriter` against the system assembler (`encoding.md` §8) | arm64 macOS, `cc`, `otool` |
 | `native_x64_encoder_test.php` | x86_64 `Encoder` + writer against the system assembler, run under Rosetta (`encoding.md` §8) | macOS, `cc`, `otool`, Rosetta |
 

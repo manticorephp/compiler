@@ -45,7 +45,7 @@ interface CodeEncoder { public function encode(array $insts): string; public fun
 
 `encode` takes **one function's** `Inst[]` and returns its bytes; offsets of `Reloc`s are relative to that function's start (the writers add the function's
 text offset, `MachO\ObjectWriter.php:42-51`). It resolves every intra-function branch itself; only references to other symbols leave a `Reloc` with a **zero** field.
-Both encoders throw `LogicException` on an unknown op, an out-of-range immediate or an undefined label.
+Both encoders throw `LogicException` on an unknown op, an out-of-range immediate or an undefined label; the message ends with the op (`(arm64 op `x`)` / `(x64 op `x`)`) and the writer or Isel adds `(in function `f`)`, and `CompileCommand` reports it as an internal compiler error (exit 70). Isel materializes out-of-range immediates and offsets before they reach an encoder; what is left to throw is shifts, bit indices and displacements past 32 bits (x64).
 
 ## 2. arm64 (`Arm64\Encoder`, fixed 4 bytes per instruction)
 
@@ -120,7 +120,7 @@ Complete op table (`r` GPRs unless noted; `imm` condition codes are x86's: `o 0 
 | `add` `or` `and` `sub` `xor` `cmp` `test` | [d, s] | | `op d, s` | `REX.W 01 09 21 29 31 39 85 /r` |
 | `imul` | [d, s] | | `imul d, s` | `REX.W 0F AF /r` |
 | `addi` `ori` `andi` `subi` `xori` `cmpi` | [d] | imm32 | `op d, imm` | `83 /n ib` for imm8; `d = rax`: `REX.W (n<<3\|5) id`; else `81 /n id` (n = 0 1 4 5 6 7) |
-| `shli` `shri` `sari` | [d] | 0..63 (masked `& 63`) | `shl/shr/sar d, imm` | `REX.W C1 /4 /5 /7 ib` |
+| `shli` `shri` `sari` | [d] | 0..63 (checked, "shift out of range") | `shl/shr/sar d, imm` | `REX.W C1 /4 /5 /7 ib` |
 | `shl` `shr` `sar` | [d] | | `... d, cl` | `REX.W D3 /4 /5 /7` |
 | `not` `neg` `mul1` `imul1` `idiv` | [d] | | one-operand (`mul1` / `imul1` = `rdx:rax = rax * d`) | `REX.W F7 /2 /3 /4 /5 /7` |
 | `cqo` | | | | `48 99` |
@@ -248,6 +248,6 @@ and left behind; edit `$dir` (e.g. to `sys_get_temp_dir()`) before relying on th
    with `--os linux` (the object is written at `-o` and **not** linked, `CompileCommand.php:344,365-367`). Compare instruction by instruction.
 4. **Common causes**: an immediate the assembler widened or relaxed differently (x86 `mov r64, imm`, rel8 branches: size differs, behaviour does not); a missing REX for `spl..dil` (`$byte` flag in `e()`);
    `rsp` / `r12` base without SIB, `rbp` / `r13` base with disp 0 (the `e()` special cases); an arm64 offset that is not a multiple of 8 reaching `ldr` (use `ldur`, `mem()` does); a shift or `andi` immediate
-   outside what arm64 encodes (arm64 throws, x64 silently masks); a condition code table off by one (`Arm64\Isel::COND` vs `Arm64\AsmText::CONDS`); a label in the wrong function (`AsmText` renames per function).
+   outside what arm64 encodes (both targets throw, "shift out of range"); a condition code table off by one (`Arm64\Isel::COND` vs `Arm64\AsmText::CONDS`); a label in the wrong function (`AsmText` renames per function).
 5. **A wrong reloc type** shows up at link time as `relocation ... out of range` or as an unresolved symbol: check `Target::machoReloc` / `Target::elfReloc` and that the writer lists the symbol
    (`undefined external` for every callee not defined, `MachO/ObjectWriter.php:115-122`).

@@ -1,6 +1,8 @@
 # Native backend: exceptions
 
 Status: **steps 1-8 implemented** (steps 1-2 on `spike/native-exc`, 3-7 on `spike/native-exc2`, 8 on `spike/native-m3`; see "As built" at the end); step 9 design (2026-11-17), for `src/Compile/Native` (see `backend.md`).
+**Where this design and the code differ, the code wins** (hand-writing guide: `lir.md`, `runtime-helpers.md` §6, `abi.md` §1.3): there is no `raise` op (a raise is `call nrt_new_<id>`, `setexc`, a branch to a pad or `ret 0`); there is no `__nrt_exc` spill word and no FFI-callback / fiber trampoline (neither exists natively); a `calli` with an empty target list counts as never leaving an exception (`EhVerify::callLeaves`), not as always may-throw.
+
 Mirrors the LLVM path's error-return model (`error-return-exceptions.md`, PR #670) and
 keeps the no-LLVM rule: every helper below is `Native\Runtime` LIR or PHP compiled by
 this backend.
@@ -27,7 +29,7 @@ cannot clobber a pending exception.
   (MemoryAbi object: descriptor at `OBJECT_DESCRIPTOR_OFFSET`, class id at descriptor
   `DESCRIPTOR_CLASS_ID_OFFSET`), exactly what `@__mc_exc` holds (`ExceptionRuntime.php:13`,
   as-built item 5).
-- A bss word `__nrt_exc` is the spill home at the boundaries only: callback trampolines,
+- *(Design only, not built: no `__nrt_exc` word exists.)* A bss word `__nrt_exc` was to be the spill home at the boundaries: callback trampolines,
   fiber switch, atexit, the uncaught handler.
 - `_main` (Isel `mainStub`) saves the C caller's `x28`, zeroes it, calls `__main`, tests it
   (uncaught → §3.7), restores it. Same for every C-callable trampoline.
@@ -64,7 +66,7 @@ LIR text:
 | PHP builtin lowered inline / to a runtime helper (`strlen`, `str_repeat`, …) | the builtin's own lowering: it emits `raise` for the cases that throw (§3.8); the call after it is nothrow by construction. `NothrowSummary::builtinNothrow` (`:603`) already agrees for the subset |
 | `Native\Runtime` helper (`__nrt_*`) | **computed from its LIR**: `Runtime::mayThrow(sym)` = the helper contains a `raise`/`setexc`, or calls a helper that may (fixpoint over the reached helpers' call ops; they are already walked in `Runtime.php:87`). No hand list. Today: none throw; `str_release` becomes may-throw only when object releases can run a destructor (`NothrowSummary::releasesRaise()`, `:109`) |
 | libc | never |
-| indirect call (closures, dispatch, later) | always may-throw |
+| indirect call (closures, dispatch) | the `calli`'s target list decides (`EhVerify::callLeaves`): every target in the program is joined; an empty list (unknown target) is treated as never leaving an exception. Lower must therefore give a `calli` its full target list |
 
 Soundness net (cheap, because LIR is structured — unlike `EhLowerIr`'s text scan):
 `Native\EhVerify`, run after Lower, before Optimize. Per function: `leaves(f)` = some path
@@ -85,7 +87,7 @@ nothrow, for the cases EhVerify cannot see (C callbacks).
 | `chkexc` | terminator, `t1` = landing, `t2` = continue | branch to `t1` iff `xexc ≠ 0` | `cbnz x28, L_t1` (+ `b L_t2` unless next) |
 | `setexc` | `srcs [v]` | `xexc = v` (v owns +1) | `mov x28, v` |
 | `takeexc` | `dst` | `dst = xexc; xexc = 0` | `mov d, x28; mov x28, xzr` |
-| `raise` | `sym` (class), `srcs [msg]`, `imm` = line | `xexc = new <class>(msg)` via the class's cold raise helper; always followed by `br landing` | `bl __nrt_raise.<class>` |
+| `raise` | *(never built)* | the design's op; the code lowers a raise as `call nrt_new_<id>(msg)`, `chkexc`, `setexc e`, `br pad` (`LowerExceptions::raise`) | none: Isel has no case for it |
 
 `LirOp::isTerminator` and `LirBlock::successors` learn `chkexc` (`[t1, t2]`). `setexc`,
 `takeexc`, `raise` are side-effecting (never in a `PURE` list). A throw is `setexc v; br L`;
