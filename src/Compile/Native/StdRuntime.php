@@ -262,9 +262,9 @@ final class StdRuntime
     }
 
     /**
-     * snprintf twice: the length, then into a fresh string of exactly that length. ponytail: the value is
-     * the variadic argument, which the Apple ABI passes on the stack (Isel's outgoing area); the Linux
-     * ABI puts a variadic double in a d register — revisit with the ELF target.
+     * snprintf twice: the length, then into a fresh string of exactly that length. The value is the variadic
+     * argument (`variadicFrom` 3): Darwin arm64 passes it on the stack (Isel's outgoing area), Linux arm64 and both
+     * x86_64 targets in a register (x86_64 also sets `al`); `Isel::call` follows `Target::variadicOnStack()`.
      */
     private function fmt(LirBuilder $b, bool $float): void
     {
