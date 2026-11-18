@@ -207,6 +207,19 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   Order: after M9 (so the corpus can exercise it), `||` with M12-M14; x86_64 CFI after M14. Must land BEFORE M15: the payoff of self-hosting through native is a fast `bin/build` loop and a clang-free profile of the front end, and profiling the native-built compiler needs these symbols and unwind tables. Touches the writers,
   Isel / `Inst` (line field), Inline (inlined ranges) and Runtime (signal handler); no shared MIR.
 
+- **M17 Own linker (D, optional).** Not for speed: parallelism belongs to M12 (parts compiled by `-j`), the system
+  linkers are already parallel (ld-prime, lld, mold) and native binaries are ~90 KB. The reasons are toolchain
+  independence and cross-compiling: build a runnable Linux binary from macOS without a Linux `cc`, and run on hosts
+  with no `cc` / `ld` installed (Go's model). Scope, in order: (1) Linux ELF static (`-static`, libc as a `.a` from a
+  sysroot shipped or fetched once); (2) Linux ELF dynamic against glibc / musl (PLT / GOT, `.dynamic`, interp);
+  (3) macOS last, if ever: libSystem dyld info, `LC_DYLD_CHAINED_FIXUPS`, mandatory ad-hoc code signature on arm64.
+  Measure link time on the corpus at M9 first; revisit after M15 only if the link shows up in the profile or
+  cross-compiling is needed.
+- **Docs: hand-writing guide (any time, sonnet).** `lir.md` (every LIR op: semantics, operands, terminators, how
+  EhVerify / Inline / RangeScan see it), `runtime-helpers.md` (writing helpers with `LirBuilder`: fast / slow split,
+  `chkexc` / `setexc`, rc rules, `callInt32`, variadics), `abi.md` (registers, frame, pending-exception register,
+  calling conventions per target, object / cell / string layout via MemoryAbi), `encoding.md` (`Inst` → bytes, the
+  encoding tables, Mach-O / ELF relocations, adding an instruction, `--asm` + encoder-test cross-checks). Queued.
 Parallel tracks, summarised: {M1, M2, M3, M10, I} start together (different files: cells / driver+stdlib /
 exceptions / ELF writer / optimizer). {M4, M11, M12, M14} follow in parallel after their one dependency; M16 (debug info) after M9, || with M12-M14. M6 and M7
 serialize (shared ownership code). The inliner track I touches `Optimize` / LIR, never `Lower*`, and merges
