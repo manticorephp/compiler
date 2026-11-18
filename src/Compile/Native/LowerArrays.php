@@ -955,6 +955,21 @@ trait LowerArrays
         $e = $this->f->newVreg();
         $this->emit(new LirOp('mul', $e, [$i, $stride]));
         $this->emit(new LirOp('add', $e, [$e, $base]));
+        if (Program::$check && $this->rt !== null) {
+            // NBE_CHECK: the cached bound must still hold against the live length
+            $sym = 'nrt_chk_oob';
+            $this->rt->data[$sym] = "foreach element index past the array's live length\0";
+            $cur = $this->call(ArrayRuntime::LIVE_LEN, [$arr], 'i');
+            $bad = $this->f->newBlock();
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$i, $cur], 0, false, '', 'hs', $bad->id, $ok->id));
+            $this->start($bad);
+            $m = $this->f->newVreg();
+            $this->emit(new LirOp('adr', $m, [], 0, false, $sym));
+            $this->emit(new LirOp('call', -1, [$m], 0, false, Runtime::CHECK_FAIL));
+            $this->emit(new LirOp('trap'));
+            $this->start($ok);
+        }
         if ($byRef) {
             $this->emit(new LirOp('mov', $this->refAddr[$fe->valueVar], [$e]));
         } else {

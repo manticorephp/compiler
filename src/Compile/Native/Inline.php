@@ -135,7 +135,7 @@ final class Inline
     }
 
     /** Never inlined: the entry and the uncaught handler run once, from `main`. */
-    private const NEVER = ['php___main' => true, Runtime::UNCAUGHT => true];
+    private const NEVER = ['php___main' => true, Runtime::UNCAUGHT => true, Runtime::CHECK_FAIL => true];
     /** ponytail: fixed thresholds (inliner.md §4), tuned once; NBE_INLINE overrides for measurement only */
     public static int $always = 8;
     public static int $loopPer = 16;

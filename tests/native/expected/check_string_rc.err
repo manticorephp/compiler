@@ -1,0 +1,5 @@
+NBE CHECK: rc underflow (string)
+  #0 __nrt_str_release
+  #1 bad at check_string_rc.php:12
+  #2 {main} at check_string_rc.php:14
+  #3 main

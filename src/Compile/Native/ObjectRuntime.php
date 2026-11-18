@@ -58,6 +58,8 @@ final class ObjectRuntime
     private const QI = 'nrt_pq_i';
     private const QN = 1024;
     private const POISON = -2387225703656530210; // 0xDEDEDEDEDEDEDEDE
+    /** NBE_CHECK: the tag word of a freed object (a live one holds MemoryAbi::RC_TAG_MAGIC) */
+    private const FREED = 0x7E66F4EE00000000;
     private const CHUNK = 16384;
     /** NBE_POOL_POISON=1: freed objects are poisoned and quarantined instead of reused at once (use-after-free). */
     public static bool $poison = false;
@@ -104,6 +106,7 @@ final class ObjectRuntime
         } elseif ($name === self::RETAIN) {
             $p = $b->param();
             $this->nullRet($b, $p);
+            $this->live($b, $p, 'use of a freed object (retain)');
             $b->st($b->addi($b->ld($p, MemoryAbi::OBJECT_RC_WORD_OFFSET), 1), $p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
             $b->ret();
         } elseif ($name === self::RELEASE) {
@@ -128,6 +131,14 @@ final class ObjectRuntime
             $this->allocPooled($b, (int)\substr($name, \strlen(self::NEW_POOLED)));
         } else {
             $this->search($b, $name === self::FIND);
+        }
+    }
+
+    /** NBE_CHECK: `$p`'s tag word must be the live magic (a freed object's is FREED, or poison). */
+    private function live(LirBuilder $b, int $p, string $msg): void
+    {
+        if (Program::$check) {
+            $this->rt->checkIf($b, 'ne', $b->ld($p, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::RC_TAG_MAGIC), $msg);
         }
     }
 
@@ -198,6 +209,10 @@ final class ObjectRuntime
     {
         $p = $b->param();
         $this->nullRet($b, $p);
+        if (Program::$check) {
+            $this->live($b, $p, 'use of a freed object (release)');
+            $this->rt->checkIf($b, 'le', $this->rcOf($b, $b->ld($p, MemoryAbi::OBJECT_RC_WORD_OFFSET)), $b->k(0), 'rc underflow (object)');
+        }
         $w = $b->addi($b->ld($p, MemoryAbi::OBJECT_RC_WORD_OFFSET), -1);
         $b->st($w, $p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
         $dead = $b->block();
@@ -271,6 +286,9 @@ final class ObjectRuntime
         $b->at($empty);
         $b->mov($p, $b->call(self::REFILL, [$b->k($idx)]));
         $b->at($init);
+        if (Program::$check) {
+            $b->st($b->k(MemoryAbi::RC_TAG_MAGIC), $p, MemoryAbi::RC_TAG_OFFSET);
+        }
         $b->st($desc, $p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET);
         $b->st($b->k(1), $p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
         $zero = $b->k(0);
@@ -320,6 +338,10 @@ final class ObjectRuntime
     /** Give back object `p` of pool class `idx` (0 = libc): push it on its free list, or quarantine it (poison). */
     private function freeBlock(LirBuilder $b, int $p, int $idx): void
     {
+        if (Program::$check) {
+            $this->rt->checkIf($b, 'eq', $b->ld($p, MemoryAbi::RC_TAG_OFFSET), $b->k(self::FREED), 'double free of an object');
+            $b->st($b->k(self::FREED), $p, MemoryAbi::RC_TAG_OFFSET);
+        }
         $lib = $b->block();
         $pool = $b->block();
         $done = $b->block();

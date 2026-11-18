@@ -344,6 +344,9 @@ final class ArrayRuntime
         $free = $b->block();
         $b->cbr('eq', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_MAGIC), false, $dec, $done);
         $b->at($dec);
+        if (Program::$check) {
+            $this->rt->checkIf($b, 'le', $b->ld($a, MemoryAbi::ARRAY_RC_OFFSET), $b->k(0), 'rc underflow (array)');
+        }
         $rc = $b->addi($b->ld($a, MemoryAbi::ARRAY_RC_OFFSET), -1);
         $b->st($rc, $a, MemoryAbi::ARRAY_RC_OFFSET);
         $b->cbr('le', $rc, 0, true, $free, $done);

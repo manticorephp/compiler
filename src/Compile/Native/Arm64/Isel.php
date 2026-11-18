@@ -554,6 +554,12 @@ final class Isel
             $this->i('strb', [$this->src($op->srcs[0], 16), $this->src($op->srcs[1], 17)], 0);
             return;
         }
+        if ($o === 'fp') {
+            $d = $this->dstReg($op->dst);
+            $this->i('mov', [$d, 29]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
         if ($o === 'fslot') {
             $d = $this->dstReg($op->dst);
             $off = $this->outArea + 8 * ($this->ra->nSlots + $op->imm);

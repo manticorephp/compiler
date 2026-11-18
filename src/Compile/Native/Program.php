@@ -30,9 +30,13 @@ final class Program
         $this->debug = new Debug();
     }
 
+    /** NBE_CHECK=1: runtime asserts (rc underflow, double free, use of a freed object or string, foreach index past the live length; debugging.md) */
+    public static bool $check = false;
+
     public static function build(Module $module): self
     {
         ObjectRuntime::$poison = \getenv('NBE_POOL_POISON') === '1';
+        self::$check = \getenv('NBE_CHECK') === '1';
         ClassTable::grantInitMaps($module);
         $fns = Lower::reachable($module);
         $rt = new Runtime();
