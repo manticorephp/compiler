@@ -11,6 +11,18 @@ Cells: slices C1–C4 landed (NaN-boxed `c` values: numeric / string / bool / nu
 ELF / Linux: M10 landed (`--os linux`: ELF64 ET_REL writer + GNU as text, linked by `cc` on Linux; per-OS table `Native\Target`); see `elf.md`.
 x86_64: M14 landed (`--arch x86_64`: `Native\X64` Isel / Encoder / Intel-syntax AsmText, SysV on Darwin and Linux, r15 pending exception, PIE-clean relocations; every tests/native case passes on Rosetta and Linux amd64, arm64 output byte-identical); see `amd64.md`.
 
+## Hand-writing guide (index)
+
+Reference for writing or debugging backend code by hand (LIR, runtime helpers, encodings); read off the code, with `file:line` citations.
+
+| doc | covers |
+|---|---|
+| [lir.md](lir.md) | the LIR data model, every op (operands, semantics, terminators, traps, which passes touch it), the invariants (cold blocks, pads, `chkexc`, `ovf`) |
+| [runtime-helpers.md](runtime-helpers.md) | writing a helper with `LirBuilder`: API, fast / slow split and what the inliner relies on, raising, refcount rules, `callInt32`, variadics, registration, a worked example |
+| [abi.md](abi.md) | per target (arm64 / x86_64, Darwin / Linux): registers and pools, the pending-exception register, frames, calling convention, the memory layouts (string, array, object + descriptor + pool-class word, cell, ref box) |
+| [encoding.md](encoding.md) | `Inst` to bytes: both encoders' complete op tables, adding an instruction, relocations to Mach-O / ELF, the object writers, the `--asm` / encoder-test cross-checks |
+| [debugging.md](debugging.md) | every `NBE_*` knob, flag and tool that exists today, and recipes |
+
 ## Scope (phase 4)
 
 Functions whose every node and type is in the subset below. Anything else →

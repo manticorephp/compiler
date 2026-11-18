@@ -1,0 +1,132 @@
+# Native backend: debugging
+
+Hand-writing guide, part 5 of 5 ([backend.md](backend.md) index); the "debug build modes in one place" deliverable of `gaps.md` M16 item 6. This lists what **exists in the code today**
+(every `getenv(` and `NBE_` in `src/Compile/Native`, `src/Cli`, plus the tools); planned-but-absent knobs are named at the end. Cited `file:line` refer to `src/`.
+
+All `NBE_*` variables are read by the compiler process (`bin/manticore compile --backend=native`), not by the compiled program. The test runners pass the environment through, so
+`NBE_EH_ASSERT=1 bash tests/native/run.sh` instruments every case.
+
+## 1. Environment knobs
+
+| knob | value | read at | effect | when to use |
+|---|---|---|---|---|
+| `NBE_EH_ASSERT` | `1` | `Compile/Native/Program.php:80` | After **every** call judged *nothrow* that has no `chkexc` (a call to a program function with `EhVerify::leaves` = false; libc and target-less `calli` are exempt), test the pending-exception register; if set, write `EH ASSERT: exception set after nothrow call to <callee>` to fd 2 and trap (`brk` / `ud2`). Also forces `__nrt_uncaught` and the guarded `main` stub into the program. Helpers `EhVerify::tolerate` already made tolerant are skipped (`Program.php:120-125`, `EhVerify::assertNothrow`, `EhVerify.php:151-199`) | Code **keeps running after a `throw`** (a line printed past the throw, a catch skipped): some call was judged nothrow and threw. The message names the callee. Run it on a failing case first. The LLVM path's twin is `MANTICORE_EH_ASSERT` |
+| `NBE_POOL_POISON` | `1` | `Program.php:28` (sets `ObjectRuntime::$poison`) | Freed pooled objects are filled with `0xDE` and parked in a 1024-entry quarantine ring (`__nrt_pool_quar`) instead of going back on the free list; large (libc) objects get their 24-byte header poisoned before `free`. The block a new entry **evicts** is re-checked: any byte not `0xDE` prints `NBE POOL POISON: write to a freed object` and traps. A read through a dangling pointer meets a `0xDEDE...` descriptor or count and faults at the use | A use-after-free or a write to a freed object (a crash inside `__nrt_obj_release`, a wrong `spl_object_id`, corrupted properties). The runtime is rebuilt for this mode only (`ObjectRuntime::freeBlock`, `ObjectRuntime.php:315`); costs speed and memory, so never for timing |
+| `NBE_OFF` | comma list: `slotpromote cfg local cse strength dce gcse sink retarget licm inline leaf` | `Cli/Commands/CompileCommand.php:320` | Disables optimizer passes, for bisecting. `Optimize::$off` (`Optimize.php:13-47`) gates each pass; `cfg` and `dce` gate **both** runs of the pass; `cse` and `strength` are switches inside `local`; `inline` skips the inliner (`Program.php:128`); `leaf` gives every function the full call frame (`Isel::$noLeaf`). An unknown name is accepted silently. Not read by `tools/native_dev.php` | A wrong answer or a crash that goes away with a pass off names the pass: try `inline`, then `gcse,sink,retarget,licm`, then `local`, then `slotpromote`. `leaf` separates frame bugs from register-allocation bugs |
+| `NBE_TIME` | `1` | `Program.php:129` | One stderr line after selection: `native time (us): inline=N opt=N regalloc=N isel=N` (inliner + optimizer, summed over functions) | Compile-time regressions in the backend proper; `Compile\Stats` ("native backend" / "native emit" steps) times the whole of `Program::build` |
+| `NBE_INLINE` | `always,loopMax,single` (ints; later fields optional) | `Program.php:70-76` | Overrides `Inline::$always` (default 8), `$loopMax` (48), `$single` (120). **The second field is the loop cap `loopMax`, not the per-depth rate `loopPer` (16), which has no knob.** `inliner.md` §4 writes the knob as `<always>,<loop>,<single>` | Tuning and A/B measurement only |
+| `NBE_INLINE_TRACE` | `1` | `Program.php:69` | One stderr line per **considered hot call site** of a final callee: `inline: <caller> <- <callee> depth D size S refs R candidate` (or `no`) (`Inline.php:380-383`). `candidate` means it passed the size tiers; the caller / module caps may still refuse it | Why a helper was or was not inlined |
+| `NBE_STDLIB_DUMP` | a file path | `Compile/Native/StdlibSource.php:466` | Writes the stdlib / prelude PHP **unit** the front end is handed, once per demand round (up to 8; the file is overwritten, the last round wins) | The native stdlib is compiled from source (`stdlib.md`); read what exactly was pulled in when a stdlib function misbehaves natively |
+| `MANTICORE_STDLIB` | a directory | `StdlibSource.php:62`, `Manticore/Main.php:408` | Overrides the stdlib source directory (default `src/Runtime` beside the compiler) | Testing an edited stdlib without `bin/build` |
+| `MANTICORE_PRELUDE` | a directory | `Manticore/Main.php` (`find_prelude_path`); `tools/native_dev.php:21` defaults it to this checkout's `prelude/` | Overrides the prelude directory (the native-only PHP bodies live in `prelude/native/`) | Same, for `prelude/` |
+| `MANTICORE_STATS` / `MANTICORE_PHASE_TRACE` | `1` | `Compile/Stats.php` | `stats:` lines on stderr with elapsed ms and RSS per step (`native stdlib index`, `native stdlib round N`, `native backend`, `native emit`, `link`); `PHASE_TRACE` = the timeline only | Where compile time goes; `--timings` prints the same stages as a table |
+
+(The many other `MANTICORE_*` variables in `Manticore/Main.php` belong to the LLVM path: object cache, split jobs, PGO, ...; none of them affect the native backend.)
+
+## 2. Compiler flags
+
+| flag | effect on `--backend=native` |
+|---|---|
+| `--backend=native` | the native path (`CompileCommand::runNative`). A refusal or a `RuntimeException` anywhere in it prints `compile: native backend: <message>` and exits **65**; a `LogicException` (Isel "unknown LIR op", an encoder range check, "no array helper X") is **not** caught and aborts with a PHP fatal and trace |
+| `--emit-asm` | write `Target::asm` text to `<out>.native.s` and let `cc` assemble and link it (cross-checks the encoder; `encoding.md` §8) |
+| `--keep-ir` | with `--emit-asm`: keep `<out>.native.s` and print `compile: kept assembly <path>` (`CompileCommand.php:371-374`). **Without `--emit-asm` it keeps nothing**: the native `.o` is deleted after the link. (`backend.md` says "`--keep-ir` keeps the `.s`", true only with `--emit-asm`) |
+| `--os linux|darwin` | target OS; default the host. A foreign OS writes the **object** (ELF or Mach-O) at `-o` and does not link: the way to get a native `.o` to inspect |
+| `--arch arm64|x86_64` | target architecture; default the host. Darwin links either (`cc -arch x86_64`, runs under Rosetta); a foreign arch on Linux writes the object only |
+| `--quiet`, `--timings`, `--progress` | progress / stage-time output |
+| `--no-analyze` | skip the analyzer (what `tools/native_refusals.sh` passes) |
+| `-o <path>` | output |
+
+Inline markers: the `.s` carries `// inlined <callee>` (arm64) / `# inlined <callee>` (x86_64) at the start of each inlined body (`LirFunc::$inlined`).
+
+## 3. Reading a crash or a wrong answer
+
+1. **Reproduce small**, then try the modes of one case against php's output: default, `--asm` (text through `cc`), `--arch x86_64`, `NBE_OFF=inline`, `NBE_EH_ASSERT=1`, `NBE_POOL_POISON=1` (section 7).
+2. **A trap** (`brk #1` SIGTRAP on arm64, `ud2` SIGILL on x86_64) is a jump to the function's shared trap label (one `.L<n>` at the end of the function): a `trap` op (an internal invariant), an `imm 0` `div` / `mod` / `fdiv` / `shl` / `sar` check, a nothrow violation under `NBE_EH_ASSERT`, a missing `Lower::$dead`
+   function, `__nrt_arena_enter` past 4096 levels, `__nrt_pool_quar` poisoning. PHP-visible errors (`DivisionByZeroError`, ...) are raised **before** these checks, so a trap on user input is a Lower bug.
+3. **Code after a throw** -> `NBE_EH_ASSERT=1`. **A crash in `__nrt_obj_release*` / `__nrt_a_dtor`** or corrupted objects -> `NBE_POOL_POISON=1`. **A stale count** (a leak): the `leak_*` cases measure `memory_get_peak_usage()` (`ru_maxrss`).
+4. **Wrong register / spill / frame**: `NBE_OFF=leaf` then compare `--emit-asm` output of the function; check the frame table in [abi.md](abi.md) §2.
+5. **A pass is the culprit**: `NBE_OFF=<pass>`; then the randomised differential tools (section 6) exercise `Gcse`, `Sink`, `Licm`, `Inline`, `SlotPromote` on random LIR and print the failing seed.
+6. **Compile fails with `native: EhVerify: F calls G, which can return with an exception pending, without a chkexc`**: LIR you produced calls a function that may leave an exception without the check ([lir.md](lir.md) invariant 5).
+7. **Compile fails with `native: <fn>: unsupported <what> [ : <type>]`**: a refusal from `Lower::reject` (`Lower.php:613`); it names the node kind and type. `tools/native_refusals.sh` tallies them over the corpus.
+
+## 4. Tools
+
+### 4.1 `tools/native_dev.php`: the Zend-hosted fast loop
+
+`php -d error_reporting=0 tools/native_dev.php <file.php> <out> [--keep-o] [--x86_64] [--asm]`. Runs the compiler's own sources under Zend (`lower_module` + `Program::build` + the Mach-O writer, then `cc`):
+about 0.7 s per edit with no `bin/build`. It keeps `<out>.native.o` only with `--keep-o`, and `--asm` goes through `AsmText` and `cc`.
+
+Not a substitute for the real compiler:
+
+- **Not byte-identical** to `bin/manticore compile --backend=native` (about 1% more instructions, extra register moves, on the cases compared; the doc comment says so); equivalent code, same case output. Build with `bin/build` before any gate or timing.
+- Mach-O only: **no `--os linux` / ELF**; `--x86_64` / `--asm` only. It does not read `NBE_OFF` (the variable is applied in `CompileCommand`); `NBE_EH_ASSERT`, `NBE_POOL_POISON`, `NBE_INLINE*`, `NBE_TIME` work (they are read in `Program`).
+- The stdlib `.sig` (`lib/manticore_stdlib.o.sig`) is read only when built; `MANTICORE_PRELUDE` defaults to this checkout's `prelude/`.
+- `AGENTS.md`: `src/` must parse under Zend but need not *run* under it; the tool works only while the code it reaches happens to run under Zend.
+
+### 4.2 `tests/native/run.sh`: the case suite
+
+`[MC=<compiler>] bash tests/native/run.sh [--asm] [--linux] [--arch arm64|x86_64] [-k substr]`. Compiles every `tests/native/cases/*.php` (141 today) with `--backend=native`, runs it, and diffs **stdout alone** against
+`expected/<name>.out` (php's output). Optional sidecars: `expected/<name>.rc` (exit code, default 0, 11 cases) and `expected/<name>.err` (the binary's stderr, verbatim, 11 cases).
+
+| mode | what it exercises |
+|---|---|
+| default | our encoder + Mach-O writer, natively linked and run |
+| `--asm` | `Target::asm` text assembled by `cc`: cross-checks the encoder |
+| `--arch x86_64` | the x86_64 backend; macOS links with `cc -arch x86_64` and runs under Rosetta 2 |
+| `--linux` | cross-compile every case to a Linux **arm64** object (ELF writer, or GNU as text with `--asm`), then link and run the batch in the lima VM (`$LIMA_VM`, default `docker`; needs `limactl`, `cc` in the VM, and the repo mounted at the same path) in one `limactl shell` call |
+| `--arch x86_64 --linux` | the VM links with `$X64_CC` (default `x86_64-linux-gnu-gcc`) and runs each binary through `$X64_RUN` (default `qemu-x86_64 -L /usr/x86_64-linux-gnu`), 180 s timeout per binary |
+| `-k <substr>` | filter by case name |
+| env | `NBE_*` pass through; `MC` picks the compiler |
+
+The four modes a change to codegen should pass: default, `--asm`, `NBE_EH_ASSERT=1`, `NBE_OFF=inline` (plus `NBE_POOL_POISON=1` for anything touching objects, `--arch x86_64` / `--linux` for Isel, ABI or writers).
+**Never run the whole suite without asking** (project rule); use `-k`.
+
+Case conventions: names prefixed `leak_*` allocate in a loop and check peak RSS; `exc_*` exercise exceptions (`.err` sidecars carry the uncaught-exception line); `ref_*`, `cell_*`, `obj_*`, `arr_*`, `inl_*` (inlining), `opt_*` (optimizer).
+
+### 4.3 `tests/native/bench/`
+
+`bash tests/native/bench/run.sh [-n 5] [--o2 <llvm compiler>] [--arch x86_64] [-k substr]`. For each of `acc concat dispatch fib list mandel vec` (`bench/*.php`): native compile, output compared with `php`, best-of-N wall time, binary size; with
+`--o2` also built with that compiler's `compile -O2`. The rows of the tables in `inliner.md` and `objects.md`; quote the machine's load average with any number (`bench/README.md`). x86_64 under Rosetta measures Rosetta's translation, not x86 hardware.
+
+### 4.4 `tools/native_refusals.sh`: why does a case not compile natively?
+
+`bash tools/native_refusals.sh [-k substr]... [-n max] [--run] [-v]` (env `MC`, `TOP`). Compiles `tests/aot/cases/*.php` with `--backend=native --quiet --no-analyze` (60 s timeout each) and tallies the refusal reason with the function name dropped
+(`front-end` for a front-end failure, `compiled` for success; with `--run`, `pass` / `wrong` against `tests/aot/expected/`). `-v` prints `case: key` lines. It is the driver of the roadmap order (`gaps.md` §9): fix the most frequent key first. It runs a
+(large) part of the AOT corpus: **ask before running it unfiltered**.
+
+### 4.5 `tools/native_*_test.php`: Zend-hosted unit tools
+
+Run as `php -d xdebug.mode=off tools/<tool>`. None needs the compiler binary; several need arm64 macOS and `cc`.
+
+| tool | checks | needs |
+|---|---|---|
+| `native_lir_test.php` | `LocalOpt` on hand-built LIR through a tiny LIR interpreter: div / mod / mul by constants (powers of two, +-, magic, `INT_MIN` neighbourhood) against `intdiv` / `%` / GMP wrap | php (gmp) |
+| `native_magic_test.php` | `MagicDiv`: `smulh` against GMP, magic constants against `intdiv` | php gmp |
+| `native_gcse_test.php [seeds]` | randomised differential test of `Gcse`, `Sink`, the `Optimize` pipeline minus `LocalOpt`, and `Licm` hoisting out of a loop headed by the entry block: random multi-block int LIR with multi-def locals, loops and the exception ops over a model x28, interpreted before and after; results, final x28 and step counts must match | php |
+| `native_inline_test.php [seeds]` | randomised differential test of `Inline`, `SlotPromote` and `Optimize`: random multi-function programs (by-ref params through `fslot`, calls checked by `chkexc`, throws, landings with `takeexc`, an extern whose calls are the trace, one self-recursive function) interpreted before and after `EhVerify` strip / check, inline, optimize; result, final x28 and trace must match. Half the seeds force inlining of every site | php |
+| `native_eh_test.php` | exception plumbing: hand-built LIR with `setexc` / `takeexc` / `chkexc` linked through `Program::link`, assembled by both emitters (our Mach-O writer and `cc` over `AsmText`), run, compared on stdout / stderr / exit code; `EhVerify` `leaves` / `check` / assert mode on the same shapes | arm64 macOS, `cc` |
+| `native_cell_abi_test.php` | cell header constants and the numeric-cell atom sets of `MemoryAbi` / `Type` agree (`cellHeader(tag)` against the named constants) | php |
+| `native_probe_encoder_test.php` | arm64 `Encoder` + `MachO\ObjectWriter` against the system assembler (`encoding.md` §8) | arm64 macOS, `cc`, `otool` |
+| `native_x64_encoder_test.php` | x86_64 `Encoder` + writer against the system assembler, run under Rosetta (`encoding.md` §8) | macOS, `cc`, `otool`, Rosetta |
+
+A mutation of a pass (the inliner's ret target, the param rename, `SlotPromote`'s store, the multi-site split) turns the inline test red; that is how it was validated (`inliner.md`). The two encoder tools write to a hard-coded
+scratch directory (`encoding.md` §8).
+
+## 5. Recipes
+
+| symptom | first move |
+|---|---|
+| "wrong output only with optimization" | `NBE_OFF=inline`, then `gcse,sink,retarget,licm`, then `local`; confirm with the differential tools |
+| "line printed after a throw" / "catch skipped" | `NBE_EH_ASSERT=1` (the message names the callee judged nothrow) |
+| "object corrupted / crash in release / odd `spl_object_id`" | `NBE_POOL_POISON=1` |
+| "leak" | a `leak_*` case compares `memory_get_peak_usage()`; `NBE_POOL_POISON=1` hides nothing about leaks (an object that is never freed is never poisoned) |
+| "stdlib function wrong natively" | `NBE_STDLIB_DUMP=/tmp/unit.php` and read the unit; `MANTICORE_STDLIB` to test an edit |
+| "why is X not inlined / why is the binary big" | `NBE_INLINE_TRACE=1`; `.s` with `--emit-asm --keep-ir` and look for `inlined` markers |
+| "encoder bytes differ from the assembler" | `--emit-asm` vs default; the encoder test tools; `encoding.md` §9 |
+| "Linux-only failure" | build the Linux object on the Mac (`--os linux`), `run.sh --linux` in the VM; the Linux gate is mandatory for runtime / syscall changes (project rule) |
+| "compile is slow" | `--timings`, `NBE_TIME=1`, `MANTICORE_STATS=1` |
+
+## 6. What does **not** exist (do not look for it)
+
+`gaps.md` M16 plans these; none is in the code: `NBE_CHECK` (runtime-assert mode for rc underflow / double free / bounds), symbol names with PHP names, DWARF line tables, `.eh_frame` / compact unwind, a crash backtrace handler
+(`MANTICORE_BACKTRACE`), `-g`, `--strip`. A native binary has plain `php_<mangled>` / `__nrt_*` symbols and no unwind info. Under `lldb`: `image lookup`, `disassemble -n <symbol>` and the shared trap label are what you have.
