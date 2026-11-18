@@ -1,0 +1,4 @@
+ce:v V V
+Call to undefined method EC::nope()
+Error: Cannot access private property EC::$x
+Error: Call to private method EC::f() from global scope

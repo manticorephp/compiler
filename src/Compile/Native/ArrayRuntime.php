@@ -1711,8 +1711,17 @@ final class ArrayRuntime
         }
         $arr = $b->block();
         $bad = $b->block();
-        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_ARR, true, $arr, $bad);
-        // an element hint with no cell form (objects): trap, never a wrong answer
+        $notArr = $b->block();
+        $obj = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_ARR, true, $arr, $notArr);
+        $b->at($notArr);
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_OBJ, true, $obj, $bad);
+        // an object element compares as its cell (the object compare behind the cell helpers)
+        $b->at($obj);
+        $b->mov($ow, $b->op('orr', self::andk($b, $w, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ))));
+        $b->mov($ok, $b->k(CellRuntime::K_CELL));
+        $b->br($done);
+        // an element hint with no cell form: trap, never a wrong answer
         $b->at($bad);
         $b->trap();
         $b->at($arr);

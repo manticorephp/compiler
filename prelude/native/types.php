@@ -139,3 +139,12 @@ function addslashes(string $string): string
     }
     return $out;
 }
+
+/** json_encode's JsonSerializable hook (a codegen builtin on the LLVM path): what jsonSerialize() returns, else the value. */
+function __mc_json_ser(mixed $v): mixed
+{
+    if ($v instanceof JsonSerializable) {
+        return $v->jsonSerialize();
+    }
+    return $v;
+}

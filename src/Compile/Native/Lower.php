@@ -76,7 +76,9 @@ final class Lower
 {
     use LowerArrays;
     use LowerBuiltins;
+    use LowerCellObjects;
     use LowerCells;
+    use LowerClosures;
     use LowerEnums;
     use LowerExceptions;
     use LowerObjects;
@@ -97,7 +99,7 @@ final class Lower
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
         'poke_i8' => true, 'poke_f64' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true,
         '__mir_obj_bag' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
-        'method_exists' => true];
+        'method_exists' => true, '__mir_throw_error' => true, 'is_callable' => true, '__mir_to_cell' => true];
 
     /**
      * Codegen builtins with no stdlib body that native lowers as a call to the prelude function
@@ -236,6 +238,7 @@ final class Lower
     private static function walk(Module $m, bool $collect, array &$externs): array
     {
         self::$dead = [];
+        self::resetClosures();
         self::$enumDefs = $m->enums;
         /** @var string[] $arms */
         $arms = [];
@@ -271,6 +274,14 @@ final class Lower
             }
         }
         while (true) {
+            if (\count($work) === 0) {
+                foreach (self::callableRound($byName, $ct, $collect, $externs) as $cn) {
+                    if (!isset($seen[$cn])) {
+                        $seen[$cn] = true;
+                        $work[] = $cn;
+                    }
+                }
+            }
             if (\count($work) === 0) {
                 if (!$objects || \count($arms) === 0) {
                     break;
@@ -324,6 +335,7 @@ final class Lower
                 throw new \RuntimeException('native: ' . $name . ': unsupported builtin ' . $name . ' (its stdlib twin defers to the LLVM builtin)');
             }
             $out[] = $fd;
+            $user = !$fd->isPrelude && !isset(StdlibSource::$internal['f:' . \strtolower($name)]);
             /** @var Node[] $stack */
             $stack = [$fd->body];
             while (\count($stack) > 0) {
@@ -336,7 +348,7 @@ final class Lower
                     $objects = true;
                 }
                 $routed = $n instanceof Call && isset(self::ROUTES[$n->function]) && self::ROUTES[$n->function] !== $name;
-                if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !$routed) {
+                if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !isset(self::NAT[$n->function]) && !$routed) {
                     $callee = $n->function;
                     if (!isset($byName[$callee])) {
                         if (!$collect) {
@@ -350,7 +362,7 @@ final class Lower
                     }
                 }
                 /** @var string[] $extra */
-                $extra = self::objCallees($n, $ct);
+                $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user));
                 if ($routed && !isset($byName[self::ROUTES[$n->function]]) && $collect) {
                     // a route target from prelude/native: the next front-end round loads it
                     $externs[self::ROUTES[$n->function]] = true;
@@ -470,6 +482,7 @@ final class Lower
         $this->resetExceptions();
         $this->resetRefs($fd);
         $this->iterOwned = [];
+        $this->iterObjOwned = [];
         $this->magicHeld = [];
         // a property read inside its own hook is the backing slot ({@see Ownership::hookFreshRead})
         $this->own->fnName = $fd->name;
@@ -487,7 +500,13 @@ final class Lower
         $this->f->blocks[] = $this->cur;
         $ng = 0;
         $nf = 0;
-        foreach ($fd->params as $p) {
+        $this->cloEnv = -1;
+        $caps = self::closureCaps($fd);
+        $first = $caps === null ? 0 : $this->closureEntry($fd, $caps, $ng);
+        foreach ($fd->params as $pi => $p) {
+            if ($pi < $first) {
+                continue;
+            }
             $k = self::kind($p->type);
             if (($p->variadic && $k !== 'a') || $k === '') {
                 // a variadic arrives packed: the call site's MIR passes one array literal
@@ -507,6 +526,9 @@ final class Lower
             $this->reject('more than 8 params of one class', '');
         }
         $this->traceEntry();
+        if (isset(self::$thunks[$fd->name])) {
+            $this->thunkEntry($fd);
+        }
         $this->scan($fd->body);
         $this->refKinds();
         $this->refEntry();
@@ -525,6 +547,9 @@ final class Lower
                 $l = $this->locals[$p->name];
                 $this->emit(new LirOp('call', $l, [$l], 0, false, ArrayRuntime::COPY));
             }
+        }
+        if ($fd->name === '__main') {
+            $this->globalRuntimeInits();
         }
         $this->stmt($fd->body);
         if (!$this->cur->terminated()) {
@@ -570,7 +595,10 @@ final class Lower
             $this->bindKind($n->valueVar, self::elemKind($n->array->type));
             if ($n->keyVar !== null) {
                 $t = $n->array->type;
-                $this->bindKind($n->keyVar, $t->isAssoc() || ($t->key !== null && $t->key->kind === Type::KIND_CELL) ? 'c' : 'i');
+                // a key the body reads as a cell is one: a `vec` the front end typed from a string-keyed store (array_map
+                // keeps its input's keys) is hashed at run time
+                $this->bindKind($n->keyVar, $t->isAssoc() || ($t->key !== null && $t->key->kind === Type::KIND_CELL)
+                    || self::readsAsCell($n->body, $n->keyVar) ? 'c' : 'i');
             }
         } elseif ($n instanceof MemoryOp_ && ($n->op === 'own_local' || $n->op === 'own_local_b')
             && $n->target instanceof LoadLocal) {
@@ -579,6 +607,19 @@ final class Lower
         foreach ($n->children() as $c) {
             $this->scan($c);
         }
+    }
+
+    private static function readsAsCell(Node $n, string $name): bool
+    {
+        if ($n instanceof LoadLocal && $n->name === $name) {
+            return $n->type->kind === Type::KIND_CELL;
+        }
+        foreach ($n->children() as $c) {
+            if (self::readsAsCell($c, $name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function bindKind(string $name, string $k): void
@@ -1039,10 +1080,10 @@ final class Lower
         if ($k === 'a' && (\str_starts_with($fl, 'vec') || \str_starts_with($fl, 'assoc') || $fl === 'erasedarr')) {
             return $retain ? ArrayRuntime::RETAIN : (\str_contains($fl, 'buf') ? ArrayRuntime::RELEASE_BUF : ArrayRuntime::RELEASE);
         }
-        if ($k === 'o' && $fl === 'obj') {
+        if ($k === 'o' && ($fl === 'obj' || $fl === 'closure')) {
             return $retain ? ObjectRuntime::RETAIN : ObjectRuntime::RELEASE;
         }
-        if ($k === 'c' && $fl === 'cell') {
+        if ($k === 'c' && ($fl === 'cell' || $fl === 'closure' || $fl === 'callable')) {
             return $retain ? ArrayRuntime::CELL_RETAIN : ArrayRuntime::CELL_DROP;
         }
         $this->reject('ownership op ' . $mo->op . ' ' . $fl, $t === null ? '' : $t->type->toString());
@@ -1132,6 +1173,10 @@ final class Lower
             $r = $this->argFor('o', $v);
             $moved = $n->ownMove && $v instanceof LoadLocal ? $v->name : '';
             $rk = $this->own->returnRetain($v, $this->fd->returnType, false, false, $moved !== '' && isset($this->ownLocals[$moved]));
+            if ($v instanceof \Compile\Mir\Closure_) {
+                // a closure literal is a fresh +1 (the shared rule reads it as a borrow)
+                $rk = Ownership::RET_NONE;
+            }
             if ($rk === Ownership::RET_TYPED || $rk === Ownership::RET_OBJ) {
                 $this->call(ObjectRuntime::RETAIN, [$r], '');
             } elseif ($rk !== Ownership::RET_NONE) {
@@ -1738,6 +1783,15 @@ final class Lower
         if ($n instanceof \Compile\Mir\Clone_) {
             return $this->cloneExpr($n);
         }
+        if ($n instanceof \Compile\Mir\Closure_) {
+            return $this->closureNew($n);
+        }
+        if ($n instanceof \Compile\Mir\Invoke_ && Type::isClosureLike($n->callee->type) && self::kind($n->callee->type) === 'o') {
+            return $this->invokeClosure($n);
+        }
+        if ($n instanceof \Compile\Mir\Invoke_ && \in_array(self::kind($n->callee->type), ['c', 's', 'a'], true)) {
+            return $this->invokeDyn($n);
+        }
         if ($n instanceof \Compile\Mir\Invoke_ && self::kind($n->callee->type) === 'o') {
             return $this->invokeObj($n);
         }
@@ -1923,7 +1977,7 @@ final class Lower
             if (isset(self::ROUTES[$n->function]) && self::ROUTES[$n->function] !== $this->fn) {
                 return $this->routed($n);
             }
-            if (isset(self::BUILTIN_SET[$n->function])) {
+            if (isset(self::BUILTIN_SET[$n->function]) || isset(self::NAT[$n->function])) {
                 return $this->builtin($n);
             }
             return $this->userCall($n);
@@ -2710,6 +2764,10 @@ final class Lower
             return $r;
         }
         $r = $this->typeTest($n);
+        if ($r >= 0) {
+            return $r;
+        }
+        $r = $this->cloBuiltin($n);
         if ($r >= 0) {
             return $r;
         }

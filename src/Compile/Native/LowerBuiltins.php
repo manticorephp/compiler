@@ -535,6 +535,9 @@ trait LowerBuiltins
             // an enum without methods has no ClassDef: its singletons carry its class id
             $ids[] = $en->classId;
         }
+        if (\strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0) {
+            $ids[] = $this->ct->closureId;
+        }
         $c = $this->cellOf($n->operand);
         $own = $this->cellOwned($n->operand);
         $d = $this->f->newVreg();
@@ -580,6 +583,7 @@ trait LowerBuiltins
             $this->reject('foreach', $fe->array->type->toString());
         }
         $owned = false;
+        $done = null;
         if (self::kind($fe->array->type) === 'a') {
             // foreachArray's subject rules: a fresh subject is owned by the loop, a body that writes it walks a copy
             $arr = $this->expr($fe->array);
@@ -596,6 +600,18 @@ trait LowerBuiltins
             if ($this->cellOwned($fe->array)) {
                 // ponytail: a fresh cell subject (a call's result) would need a drop on every exit of the loop.
                 $this->reject('foreach over a fresh cell', $fe->array->type->toString());
+            }
+            if ($this->anyClassIs('Iterator') || $this->anyClassIs('IteratorAggregate')) {
+                // an object subject walks its iterator ({@see LowerCellObjects::cellForeachObj})
+                $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+                $ob = $this->f->newBlock();
+                $nb = $this->f->newBlock();
+                $done = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $nb->id));
+                $this->start($ob);
+                $this->cellForeachObj($fe, $c);
+                $this->br($done);
+                $this->start($nb);
             }
             $arr = $this->cellArrayOr($c, 'foreach() argument must be of type array|object');
         }
@@ -680,6 +696,9 @@ trait LowerBuiltins
         if ($owned) {
             \array_pop($this->iterOwned);
             $this->arrRelease($arr);
+        }
+        if ($done !== null) {
+            $this->start($done);
         }
     }
 

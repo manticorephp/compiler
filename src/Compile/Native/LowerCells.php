@@ -99,12 +99,17 @@ trait LowerCells
             return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
         }
         $k = self::kind($n->type);
-        if ($k === 'c') {
+        if ($k === 'c' || ($n instanceof \Compile\Mir\MethodCall_ && $n->type->kind === Type::KIND_UNKNOWN)) {
+            // an untyped method result (`mixed` with no live implementor to narrow it) is a cell
             return [$this->cellMark($this->expr($n)), -1];
         }
         $en = self::enumOf($n->type);
         if ($en !== null) {
             return [$this->boxPayload($this->enumCase($en, $this->expr($n)), MemoryAbi::CELL_TAG_OBJ), -1];
+        }
+        if ($n instanceof IntConst && $n->type->kind === Type::KIND_BOOL) {
+            // a folded bool (`is_callable('f')` → `int_const 1 : bool`)
+            return [$this->cellConst(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BOOL) | ($n->value !== 0 ? 1 : 0)), -1];
         }
         if ($n instanceof IntConst && self::fits48($n->value)) {
             return [$this->cellConst(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT) | ($n->value & MemoryAbi::CELL_PAYLOAD_MASK)), -1];
@@ -904,6 +909,12 @@ trait LowerCells
     /** php's spelling of a slot type in a TypeError: `?string` for a nullable scalar. */
     private static function hintText(Type $t, bool $nullable): string
     {
+        if ($t->kind === Type::KIND_OBJ) {
+            return ($nullable ? '?' : '') . \ltrim((string)$t->class, '\\');
+        }
+        if ($t->isArray()) {
+            return ($nullable ? '?' : '') . 'array';
+        }
         return ($nullable && $t->kind === Type::KIND_STRING ? '?' : '') . $t->toString();
     }
 
@@ -919,7 +930,11 @@ trait LowerCells
         $nul = $this->fd->returnNullHinted;
         $r = $this->unboxTo($rt, $c, $this->fnDisplay($this->fd) . '(): Return value must be of type ' . self::hintText($rt, $nul), ' returned', $nul);
         $this->truncTmp($mark);
-        if ($own) {
+        $ptr = $rt->kind === Type::KIND_ARRAY || $rt->kind === Type::KIND_OBJ;
+        if ($ptr && !$own) {
+            // the caller gets a +1: the payload of a borrowed cell takes a count of its own
+            $this->call($rt->kind === Type::KIND_ARRAY ? ArrayRuntime::RETAIN : ObjectRuntime::RETAIN, [$r], '');
+        } elseif ($own && !$ptr) {
             $this->cellDrop($c);
         }
         $this->ownDrops($n, '');
@@ -948,6 +963,9 @@ trait LowerCells
             return $d;
         }
         $k = $t->kind;
+        if (($k === Type::KIND_ARRAY && self::cellElems($t)) || ($k === Type::KIND_OBJ && self::enumOf($t) === null && ($this->ct->has($t->class ?? '') || $this->ct->isInterface($t->class ?? '')))) {
+            return $this->unboxPtr($t, $c, $prefix, $suffix);
+        }
         $sym = $k === Type::KIND_INT ? CellRuntime::ARG_INT : ($k === Type::KIND_FLOAT ? CellRuntime::ARG_FLOAT
             : ($k === Type::KIND_BOOL ? CellRuntime::ARG_BOOL : ($k === Type::KIND_STRING ? CellRuntime::ARG_STR : '')));
         if ($sym === '') {
@@ -957,9 +975,52 @@ trait LowerCells
         return $this->call($sym, [$c, $this->lit($prefix), $this->lit($suffix)], $k === Type::KIND_FLOAT ? 'f' : ($k === Type::KIND_STRING ? 's' : 'i'));
     }
 
+    /**
+     * Cell `$c` into an array / object slot `$t`: its payload (a borrow of the cell's count) when the tag (and for an
+     * object the class) fits, else the boundary TypeError.
+     */
+    private function unboxPtr(Type $t, int $c, string $prefix, string $suffix): int
+    {
+        $isArr = $t->kind === Type::KIND_ARRAY;
+        $bad = $this->f->newBlock();
+        $tagOk = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $tg = $this->f->newVreg();
+        $this->emit(new LirOp('asri', $tg, [$c], MemoryAbi::CELL_TAG_SHIFT));
+        $want = MemoryAbi::cellHeader($isArr ? MemoryAbi::CELL_TAG_ARRAY : MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT;
+        $this->emit(new LirOp('cbr', -1, [$tg, $this->kInt($want)], 0, false, '', 'eq', $tagOk->id, $bad->id));
+        $this->start($tagOk);
+        $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        if ($isArr) {
+            $this->br($ok);
+        } else {
+            $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+            foreach ($this->ct->idsOf((string)$t->class) as $id) {
+                $next = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $ok->id, $next->id));
+                $this->start($next);
+            }
+            $this->br($bad);
+        }
+        $saved = $this->enterCold($bad);
+        $this->raiseUsed['TypeError'] = true;
+        $this->call(CellRuntime::ARG_FAIL, [$c, $this->lit($prefix), $this->lit($suffix)], '');
+        $this->checkExc($this->stmtLive);
+        $this->emit(new LirOp('trap'));
+        $this->cur = $saved;
+        $this->start($ok);
+        return $p;
+    }
+
     /** php's name of a function in messages: `f`, `C::m` (the method's class is the longest class name `C__` prefixes). */
     private function fnDisplay(FunctionDef $fd): string
     {
+        if (\str_starts_with($fd->name, '__closure_')) {
+            return '{closure}';
+        }
+        if (\str_starts_with($fd->name, '__nat_bi_')) {
+            return \substr($fd->name, 9);
+        }
         $best = '';
         foreach ($this->ct->classes as $c => $cd) {
             if (\strlen($c) > \strlen($best) && \str_starts_with($fd->name, $c . '__') && \strlen($fd->name) > \strlen($c) + 2) {
@@ -988,11 +1049,16 @@ trait LowerCells
             }
             return $c;
         }
-        $c = $this->cellOf($a);
+        [$c, $raw] = $this->boxNode($a);
         $own = $this->cellOwned($a);
+        // a fresh typed value boxed for the coercion (a cell receiver's argument, {@see LowerCellObjects::cellRecvArgs})
+        $rel = $own || self::kind(self::under($a)->type) === 'c' ? '' : $this->rawRel($a);
         $mark = \count($this->tmpV);
         if ($own) {
             $this->pushTmp($c, 'c');
+        }
+        if ($rel !== '') {
+            $this->pushTmp($raw, $rel);
         }
         $suffix = ' given' . ($this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
         $nul = $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
@@ -1001,6 +1067,9 @@ trait LowerCells
         $this->truncTmp($mark);
         if ($own) {
             $this->cellDrop($c);
+        }
+        if ($rel !== '') {
+            $this->releaseKind($rel, $raw);
         }
         if ($p->type->kind === Type::KIND_STRING) {
             $this->holdArg($v, 's', $v);
@@ -1128,6 +1197,9 @@ trait LowerCells
      */
     private function probeElem(\Compile\Mir\ArrayAccess_ $l, LirBlock $no): array
     {
+        if (self::kind($l->array->type) === 'c' && $this->anyClassIs('ArrayAccess') && !($l->array instanceof LoadLocal && \str_starts_with($l->array->name, "\0crecv"))) {
+            return $this->cellOffsetProbe($l, $no);
+        }
         if (self::kind($l->array->type) === 'c') {
             $r = $this->cellElemCall($l, 16);
             $ok = $this->f->newBlock();
@@ -1404,6 +1476,23 @@ trait LowerCells
         $b->emit(new LirOp('lsli', $two, [$order], 1));
         $b->ret($two);
         $b->at($cls);
+        if ($this->usedClosures !== []) {
+            // closures: the same object is equal, two others are not (php's uncomparable)
+            $clo = $b->block();
+            $notClo = $b->block();
+            $b->cbr('eq', $cx, $b->k($this->ct->closureId), false, $clo, $notClo);
+            $b->at($clo);
+            $id = $b->block();
+            $other = $b->block();
+            $b->cbr('eq', $x, $y, false, $id, $other);
+            $b->at($id);
+            $b->ret($same);
+            $b->at($other);
+            $two2 = $b->f->newVreg();
+            $b->emit(new LirOp('lsli', $two2, [$order], 1));
+            $b->ret($two2);
+            $b->at($notClo);
+        }
         foreach ($this->usedClasses as $c => $_) {
             $cd = $this->ct->classes[$c];
             $y1 = $b->block();
@@ -1509,6 +1598,15 @@ trait LowerCells
             $b->cbr('eq', $cid, $b->k($e->classId), false, $y, $n);
             $b->at($y);
             $b->ret($b->adr($sym, MemoryAbi::STRING_HEADER_SIZE));
+            $b->at($n);
+        }
+        if ($this->usedClosures !== []) {
+            $this->data['nrt_cn_closure'] = Runtime::literal('Closure');
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $cid, $b->k($this->ct->closureId), false, $y, $n);
+            $b->at($y);
+            $b->ret($b->adr('nrt_cn_closure', MemoryAbi::STRING_HEADER_SIZE));
             $b->at($n);
         }
         $this->data['nrt_cn_object'] = Runtime::literal('object');

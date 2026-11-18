@@ -26,6 +26,10 @@ function __nat_rec(mixed $v, int $op): bool
 
 function __nat_dump_object(mixed $v, int $indent): void
 {
+    if ($v instanceof Closure) {
+        // ponytail: php 8.4+ prints a closure's name / file / line; not built natively
+        throw new Error("native: printing a Closure is not supported");
+    }
     if (__nat_rec($v, 1)) {
         echo "*RECURSION*\n";
         return;
@@ -40,6 +44,10 @@ function __nat_dump_object(mixed $v, int $indent): void
  */
 function __nat_print_r_object(mixed $v, int $indent): string
 {
+    if ($v instanceof Closure) {
+        // ponytail: php 8.4+ prints a closure's name / file / line; not built natively
+        throw new Error("native: printing a Closure is not supported");
+    }
     if (__nat_rec($v, 1)) {
         return get_class($v) . " Object\n *RECURSION*";
     }
@@ -61,6 +69,10 @@ function __nat_print_r_object(mixed $v, int $indent): string
 
 function __nat_export_object(mixed $v, int $indent): string
 {
+    if ($v instanceof Closure) {
+        // ponytail: php 8.4+ prints a closure's name / file / line; not built natively
+        throw new Error("native: printing a Closure is not supported");
+    }
     if (__nat_rec($v, 1)) {
         // php warns and prints NULL; Manticore throws where php warns
         __nat_rec($v, 2);

@@ -1,0 +1,846 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\MemoryAbi;
+use Compile\Mir\ArrayAccess_;
+use Compile\Mir\Foreach_;
+use Compile\Mir\FunctionDef;
+use Compile\Mir\LoadLocal;
+use Compile\Mir\MethodCall_;
+use Compile\Mir\Node;
+use Compile\Mir\PropertyAccess_;
+use Compile\Mir\StoreElement;
+use Compile\Mir\StoreProperty;
+use Compile\Mir\Type;
+
+/**
+ * Member access on a CELL receiver (a `mixed` / untyped value): method calls, property reads / writes / isset /
+ * unset, ArrayAccess element reads / writes and foreach over a Traversable. The cell's tag decides object or not
+ * (php's Error for the rest); an object's class id picks one arm per group of classes that behave alike, and each
+ * arm lowers the access on the payload narrowed to a representative class through the typed paths
+ * ({@see LowerObjects}): the cell is bound to a synthetic local whose narrowed read is the borrowed payload.
+ */
+trait LowerCellObjects
+{
+    private int $nCellRecv = 0;
+
+    /** Bind cell vreg `$c` to a fresh synthetic cell local; its narrowed read is the payload ({@see Lower::exprOf}). */
+    private function bindCellRecv(int $c): string
+    {
+        $name = "\0crecv" . (string)$this->nCellRecv++;
+        $this->locals[$name] = $c;
+        $this->localKind[$name] = 'c';
+        return $name;
+    }
+
+    /** A class that can be an instance at run time: concrete and laid out by this backend. */
+    private function cellArmClass(string $k): bool
+    {
+        $cd = $this->ct->classes[$k];
+        // only a class the program can make (a `new` the walk reached, a Throwable a raise makes)
+        return !$cd->isAbstract && !$cd->isStruct && !$cd->hasBag && !$cd->isExternClass
+            && (isset(self::$newClasses[$k]) || $this->ct->isA($k, 'Throwable'));
+    }
+
+    /**
+     * The class id of the object payload of cell `$c` (an enum case's singleton carries its enum's descriptor).
+     */
+    private function cellCid(int $c): int
+    {
+        $o = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        $desc = $this->f->newVreg();
+        $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
+        $cid = $this->f->newVreg();
+        $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
+        return $cid;
+    }
+
+    /** A fresh vreg of value class `$rk` ('' → an unused X vreg). */
+    private function cellJoinVreg(string $rk): int
+    {
+        if ($rk === 'f') {
+            return $this->f->newFvreg();
+        }
+        $d = $this->f->newVreg();
+        return $rk === 'c' ? $this->cellMark($d) : $d;
+    }
+
+    /** A placeholder value of class `$rk` on a path that never completes (after a raise) or yields nothing. */
+    private function cellZero(string $rk): int
+    {
+        if ($rk === 'f') {
+            return $this->fconst(0.0);
+        }
+        return $rk === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0);
+    }
+
+    /**
+     * Branch on what cell `$c` holds. A non-object runs `$nonObj` (null: php's Error `$errPrefix` + its type name);
+     * an object runs one arm per group of classes `$key` puts together (by the class id in its descriptor; the
+     * largest group is the fallthrough, so a compare chain only covers the others). `$arm($class, $recv, $cid)`
+     * lowers the access on `$recv`, the payload narrowed to `$class` (any class of its group), and returns a
+     * value of class `$rk` ('' none). Returns the joined value.
+     * @param callable(string): string $key
+     * @param callable(string, Node, int): int $arm
+     * @param ?callable(): int $nonObj
+     */
+    private function cellObjSwitch(int $c, string $rk, callable $key, callable $arm, ?callable $nonObj, string $errPrefix): int
+    {
+        $d = $this->cellJoinVreg($rk);
+        $join = $this->f->newBlock();
+        $t = $this->f->newVreg();
+        $this->emit(new LirOp('asri', $t, [$c], MemoryAbi::CELL_TAG_SHIFT));
+        $bad = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
+        if ($nonObj === null) {
+            $saved = $this->enterCold($bad);
+            $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
+            $this->raise('Error', $this->call(Runtime::CONCAT, [$this->lit($errPrefix), $tn], 's'), true);
+            $this->cur = $saved;
+        } else {
+            $this->start($bad);
+            $r = $nonObj();
+            if ($rk !== '') {
+                $this->emit(new LirOp('mov', $d, [$r]));
+            }
+            $this->br($join);
+        }
+        $this->start($ok);
+        $name = $this->bindCellRecv($c);
+        /** @var array<string, string[]> $groups */
+        $groups = [];
+        foreach ($this->ct->classes as $k => $_) {
+            $k = (string)$k;
+            if ($this->cellArmClass($k)) {
+                $groups[$key($k)][] = $k;
+            }
+        }
+        if ($groups === []) {
+            $this->emit(new LirOp('trap'));
+            $this->start($join);
+            return $d;
+        }
+        \uasort($groups, static fn(array $a, array $b): int => \count($a) <=> \count($b));
+        $cid = $this->cellCid($c);
+        $last = \count($groups) - 1;
+        $j = 0;
+        foreach ($groups as $ks) {
+            $armB = $this->f->newBlock();
+            $skip = null;
+            if ($j < $last) {
+                foreach ($ks as $k) {
+                    $next = $this->f->newBlock();
+                    $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($this->ct->classId($k))], 0, false, '', 'eq', $armB->id, $next->id));
+                    $this->start($next);
+                }
+                $skip = $this->cur;
+                $this->f->blocks[] = $armB;
+                $this->cur = $armB;
+            } else {
+                $this->start($armB);
+            }
+            $r = $arm($ks[0], new LoadLocal($name, Type::obj($ks[0])), $cid);
+            if ($rk !== '') {
+                $this->emit(new LirOp('mov', $d, [$r]));
+            }
+            $this->br($join);
+            if ($skip !== null) {
+                $this->cur = $skip;
+            }
+            $j++;
+        }
+        $this->start($join);
+        return $d;
+    }
+
+    /** Raise php's Error `$head` + the receiver's class name + `$tail` (cold); lowering goes on in a dead block. */
+    private function raiseClassMsg(int $cid, string $head, string $tail): void
+    {
+        $this->rt->needsCname = true;
+        $cn = $this->call(CellRuntime::CNAME, [$cid], 's');
+        $m1 = $this->call(Runtime::CONCAT, [$this->lit($head), $cn], 's');
+        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($tail)], 's');
+        $this->release($m1);
+        $this->raise('Error', $m2, true);
+        $this->start($this->f->newBlock());
+    }
+
+    /** Raise php's Error `$msg` (a compile-time text); lowering goes on in a dead block. */
+    private function raiseText(string $msg): void
+    {
+        $this->raise('Error', $this->lit($msg), false);
+        $this->start($this->f->newBlock());
+    }
+
+    /** php's "from global scope" / "from scope S" of a visibility error raised in the function being lowered. */
+    private function scopeText(): string
+    {
+        $cur = $this->fnClass();
+        return $cur === '' ? 'global scope' : 'scope ' . \ltrim($this->ct->classes[$cur]->display(), '\\');
+    }
+
+    /**
+     * May the function being lowered see a member `$vis` declared in `$decl`? php: private only from `$decl`
+     * itself, protected from a class of the same tree.
+     */
+    private function visibleFrom(string $vis, string $decl): bool
+    {
+        if ($vis === 'public' || $vis === '' || $decl === '') {
+            return true;
+        }
+        $cur = $this->fnClass();
+        if ($cur === '') {
+            return false;
+        }
+        if ($vis === 'private') {
+            return $cur === $decl;
+        }
+        return $this->ct->isA($cur, $decl) || $this->ct->isA($decl, $cur);
+    }
+
+    /** An owned method result `$r` (class of `$t`) as the owned cell a cell-typed call site hands out. */
+    private function ownedCell(int $r, Type $t): int
+    {
+        $rk = self::kind($t);
+        if ($t->kind === Type::KIND_VOID || ($rk === '' && $t->kind !== Type::KIND_UNKNOWN)) {
+            return $this->cellConst(MemoryAbi::CELL_NULL);
+        }
+        if ($rk === 'c' || $rk === '') {
+            return $this->cellMark($r);
+        }
+        $en = self::enumOf($t);
+        if ($en !== null) {
+            return $this->boxPayload($this->enumCase($en, $r), MemoryAbi::CELL_TAG_OBJ);
+        }
+        if ($rk === 'f') {
+            return $this->boxFloat($r);
+        }
+        if ($rk === 'i') {
+            return $t->kind === Type::KIND_BOOL ? $this->boxPayload($r, MemoryAbi::CELL_TAG_BOOL) : $this->boxInt($r);
+        }
+        if ($rk === 'o') {
+            return $this->objCell($r);
+        }
+        return $this->boxPayload($r, $rk === 's' ? MemoryAbi::CELL_TAG_PTR : MemoryAbi::CELL_TAG_ARRAY);
+    }
+
+    /** An object pointer as a cell: NULL (a `?C` result) is the null cell. */
+    private function objCell(int $p): int
+    {
+        $d = $this->cellMark($this->f->newVreg());
+        $nb = $this->f->newBlock();
+        $yb = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $nb->id, $yb->id));
+        $this->start($yb);
+        $this->emit(new LirOp('mov', $d, [$this->boxPayload($p, MemoryAbi::CELL_TAG_OBJ)]));
+        $this->br($join);
+        $this->start($nb);
+        $this->emit(new LirOp('const', $d, [], MemoryAbi::CELL_NULL));
+        $this->start($join);
+        return $d;
+    }
+
+    /** Hold owned cell `$c` at this site until it runs again or the function returns (a borrow to the consumer). */
+    private function holdCellResult(int $c): void
+    {
+        $h = $this->cellMark($this->f->newVreg());
+        $this->magicHeld[] = $h;
+        $this->cellDrop($h);
+        $this->emit(new LirOp('mov', $h, [$c]));
+    }
+
+    /**
+     * Evaluate a cell receiver: [cell, owned]. A fresh cell (a call's result) is owned by the site; a borrowed one
+     * that is not a local is retained, since the callee may overwrite the slot it was read from.
+     * @return array{int, bool}
+     */
+    private function cellRecv(Node $obj): array
+    {
+        $owned = $this->cellOwned($obj);
+        $c = $this->cellOf($obj);
+        if (!$owned && !($obj instanceof LoadLocal)) {
+            $this->cellRetain($c);
+            $owned = true;
+        }
+        if ($owned) {
+            $this->pushTmp($c, 'c');
+        }
+        return [$c, $owned];
+    }
+
+    /** A receiver the front end typed as no object (int, float, bool, string, array, null). */
+    private static function scalarRecv(Node $obj): bool
+    {
+        return \in_array($obj->type->kind, [Type::KIND_INT, Type::KIND_BOOL, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_ARRAY, Type::KIND_NULL], true);
+    }
+
+    /**
+     * A member access on a receiver typed as no object: evaluated, then php's Error `$prefix` + its type name
+     * ("Call to a member function m() on int"). Yields a placeholder of the node's class on the dead path.
+     */
+    private function scalarRecvError(Node $obj, string $prefix, Type $t): int
+    {
+        [$c, $raw] = $this->boxNode($obj);
+        $rel = $obj->type->kind === Type::KIND_INT ? 'c' : $this->rawRel($obj);
+        $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
+        if ($rel !== '') {
+            $this->releaseKind($rel, $rel === 'c' ? $c : $raw);
+        }
+        $this->raise('Error', $this->call(Runtime::CONCAT, [$this->lit($prefix), $tn], 's'), true);
+        $this->start($this->f->newBlock());
+        $k = self::kind($t);
+        return $this->cellZero($k === '' ? 'i' : $k);
+    }
+
+    // ── method calls ──────────────────────────────────────────────────
+
+    /**
+     * `$c->m(args)` on a cell: per class the method's body (its result boxed), `__call`, or php's Error (undefined,
+     * private / protected from here); a non-object is "Call to a member function m() on <type>". The arguments are
+     * evaluated inside each arm (php: after the method is found). The site gets an owned cell.
+     */
+    private function cellMethodCall(MethodCall_ $n): int
+    {
+        // the site's class: a cell, or the one class every target answers (the front end typed it so); void → a dropped cell
+        $want = self::kind($n->type);
+        $rk = $want === '' ? 'c' : $want;
+        $m = $n->method;
+        $mark = \count($this->tmpV);
+        [$c, $owned] = $this->cellRecv($n->object);
+        $key = function (string $k) use ($m): string {
+            $fn = $this->ct->methodFn($k, $m);
+            if ($fn === '') {
+                $call = $this->ct->methodFn($k, '__call');
+                return $call !== '' && $m !== '__call' ? 'call:' . $call : 'undef';
+            }
+            $meta = $this->ct->classes[$k]->methodMeta[$m] ?? null;
+            if ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass)) {
+                return 'vis:' . $meta->visibility . ':' . $meta->declaringClass;
+            }
+            return 'fn:' . $fn;
+        };
+        $arm = function (string $k, Node $recv, int $cid) use ($n, $m, $key, $rk): int {
+            $g = $key($k);
+            if ($g === 'undef') {
+                $this->raiseClassMsg($cid, 'Call to undefined method ', '::' . $m . '()');
+                return $this->cellZero($rk);
+            }
+            if (\str_starts_with($g, 'vis:')) {
+                [, $vis, $decl] = \explode(':', $g, 3);
+                $this->raiseText('Call to ' . $vis . ' method ' . \ltrim($this->ct->classes[$decl]->display(), '\\') . '::' . $m . '() from ' . $this->scopeText());
+                return $this->cellZero($rk);
+            }
+            if (\str_starts_with($g, 'call:')) {
+                $fn = \substr($g, 5);
+                /** @var \Compile\Mir\ArrayElement_[] $els */
+                $els = [];
+                foreach ($n->args as $a) {
+                    $els[] = new \Compile\Mir\ArrayElement_(null, $a);
+                }
+                $args = [new \Compile\Mir\StringConst($m, Type::string_()), new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))];
+            } else {
+                $fn = \substr($g, 3);
+                $args = $this->cellRecvArgs($this->callee($fn), $n);
+                if ($args === null) {
+                    return $this->cellZero($rk);
+                }
+            }
+            $rt = $this->callee($fn)->returnType;
+            $mc = new MethodCall_($recv, $m, $args, $rt);
+            $mc->direct = $fn;
+            $mc->line = $n->line;
+            $mc->ownLive = $n->ownLive;
+            $r = $this->methodCall($mc);
+            if ($rk === 'c') {
+                return $this->ownedCell($r, $rt);
+            }
+            $tk = self::kind($rt);
+            if ($tk === 'c' && ($rk === 'i' || $rk === 'f')) {
+                return $this->typedResult($n->type, $this->cellMark($r));
+            }
+            if ($tk !== $rk) {
+                $this->reject('method ' . $k . '::' . $m . ' into', $n->type->toString());
+            }
+            return $r;
+        };
+        $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Call to a member function ' . $m . '() on ');
+        $this->truncTmp($mark);
+        if ($owned) {
+            $this->cellDrop($c);
+        }
+        if ($want === '') {
+            $this->cellDrop($d);
+            return $this->kInt(0);
+        }
+        return $d;
+    }
+
+    /**
+     * The arguments of `$n` for target `$fd` (the front end typed them against no signature): an argument of
+     * another type than its parameter goes through php's coercion as a cell ({@see LowerCells::cellArg}); too few
+     * raise php's ArgumentCountError (null: the arm ends there).
+     * @return ?Node[]
+     */
+    private function cellRecvArgs(FunctionDef $fd, MethodCall_ $n): ?array
+    {
+        $req = 0;
+        $np = \count($fd->params) - 1;
+        foreach ($fd->params as $i => $p) {
+            if ($i > 0 && $p->default === null && !$p->variadic) {
+                $req = $i;
+            }
+        }
+        if (\count($n->args) < $req) {
+            $msg = 'Too few arguments to function ' . $this->fnDisplay($fd) . '(), ' . (string)\count($n->args) . ' passed'
+                . ($this->fd->file !== '' && $n->line > 0 ? ' in ' . $this->fd->file . ' on line ' . (string)$n->line : '')
+                . ' and ' . ($req === $np ? 'exactly' : 'at least') . ' ' . (string)$req . ' expected';
+            $this->raise('ArgumentCountError', $this->lit($msg), false);
+            $this->start($this->f->newBlock());
+            return null;
+        }
+        /** @var Node[] $out */
+        $out = [];
+        $variadic = $np > 0 && $fd->params[$np]->variadic;
+        foreach ($n->args as $i => $a) {
+            $p = $fd->params[$i + 1] ?? null;
+            if ($p === null && !$variadic) {
+                // php drops the extra arguments of a user function (after evaluating them)
+                if (!($a instanceof LoadLocal || $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\StringConst
+                    || $a instanceof \Compile\Mir\FloatConst || $a instanceof \Compile\Mir\BoolConst || $a instanceof \Compile\Mir\NullConst)) {
+                    $this->reject('computed extra argument to ' . $fd->name . ' through a cell receiver', $a->kind);
+                }
+                continue;
+            }
+            $out[] = $p !== null && !$p->byRef && !$p->variadic && $this->needsCoerce($p->type, $a) ? new \Compile\Mir\Box_($a, Type::cell()) : $a;
+        }
+        return $out;
+    }
+
+    // ── properties ────────────────────────────────────────────────────
+
+    /**
+     * How class `$k` answers an access to `$prop` (`$magic` = `__get` / `__set` / `__isset` / `__unset`): 'slot:…'
+     * (a declared, visible slot; the rest of the key groups classes with one layout and hook), 'magic:<fn>',
+     * 'vis:<visibility>:<decl>', or 'none'.
+     */
+    private function propKeyOf(string $k, string $prop, string $magic): string
+    {
+        $cd = $this->ct->classes[$k];
+        $mg = $this->ct->methodFn($k, $magic);
+        if ($cd->propertyOffset($prop) < 0) {
+            return $mg !== '' ? 'magic:' . $mg : 'none';
+        }
+        $meta = $cd->propertyMeta[$prop] ?? null;
+        if ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass)) {
+            // php: an inaccessible property goes to the magic method when there is one
+            return $mg !== '' ? 'magic:' . $mg : 'vis:' . $meta->visibility . ':' . $meta->declaringClass;
+        }
+        $hk = $cd->propHooks[$prop] ?? [];
+        return 'slot:' . ($meta->declaringClass ?? $k) . ':' . (string)$cd->propertyOffset($prop) . ':' . (string)$cd->initMapOffset
+            . ':' . (string)($hk['get'] ?? '') . ':' . (string)($hk['set'] ?? '') . ':' . $k;
+    }
+
+    /** php's "Cannot access private property C::$p". */
+    private function propVisText(string $g, string $prop): string
+    {
+        [, $vis, $decl] = \explode(':', $g, 3);
+        return 'Cannot access ' . $vis . ' property ' . \ltrim($this->ct->classes[$decl]->display(), '\\') . '::$' . $prop;
+    }
+
+    /**
+     * `$c->p` on a cell: a BORROWED cell. A declared slot boxed (an owned box, a BIGINT or a get hook's result, is
+     * held by the site), `__get`, or php's Error: "Undefined property: C::$p" (a warning in php), an inaccessible
+     * slot, and for a non-object "Attempt to read property "p" on <type>" (a warning in php).
+     */
+    private function cellPropRead(PropertyAccess_ $n): int
+    {
+        if (self::kind($n->type) !== 'c') {
+            $this->rejectNode($n);
+        }
+        $p = $n->property;
+        $mark = \count($this->tmpV);
+        [$c, $owned] = $this->cellRecv($n->object);
+        $key = fn(string $k): string => $this->propKeyOf($k, $p, '__get');
+        $arm = function (string $k, Node $recv, int $cid) use ($p, $key): int {
+            $g = $key($k);
+            if ($g === 'none') {
+                $this->raiseClassMsg($cid, 'Undefined property: ', '::$' . $p);
+                return $this->cellZero('c');
+            }
+            if (\str_starts_with($g, 'vis:')) {
+                $this->raiseText($this->propVisText($g, $p));
+                return $this->cellZero('c');
+            }
+            if (\str_starts_with($g, 'magic:')) {
+                return $this->magicGet(new PropertyAccess_($recv, $p, Type::cell()), \substr($g, 6));
+            }
+            $hook = $this->hookFn(Type::obj($k), $p, 'get');
+            $pt = $hook !== '' ? $this->callee($hook)->returnType : $this->slotType($k, $p);
+            $pa = new PropertyAccess_($recv, $p, $pt);
+            [$v, $raw] = $this->boxNode($pa);
+            if ($hook !== '' && self::kind($pt) !== 'c') {
+                // a get hook's read is the reader's +1 ({@see \Compile\Mir\Ownership::hookFreshRead})
+                $this->holdCellResult($v);
+            } elseif ($hook === '' && $this->cellOwned($pa)) {
+                $this->holdCellResult($v);
+            }
+            return $v;
+        };
+        $d = $this->cellObjSwitch($c, 'c', $key, $arm, null, 'Attempt to read property "' . $p . '" on ');
+        $this->truncTmp($mark);
+        if ($owned) {
+            $this->cellDrop($c);
+        }
+        return $d;
+    }
+
+    /**
+     * `$c->p = v` on a cell: a declared slot (the typed store), `__set`, or php's Error: "Creation of dynamic
+     * property C::$p is deprecated" (php creates it), an inaccessible slot, and for a non-object "Attempt to
+     * assign property "p" on <type>". The value is evaluated in the arm.
+     */
+    private function cellPropStore(StoreProperty $n): int
+    {
+        $p = $n->property;
+        $rk = self::kind($n->type);
+        if ($rk === '') {
+            $rk = 'i';
+        }
+        $mark = \count($this->tmpV);
+        [$c, $owned] = $this->cellRecv($n->object);
+        $key = fn(string $k): string => $this->propKeyOf($k, $p, '__set');
+        $arm = function (string $k, Node $recv, int $cid) use ($n, $p, $key, $rk): int {
+            $g = $key($k);
+            if ($g === 'none') {
+                $this->raiseClassMsg($cid, 'Creation of dynamic property ', '::$' . $p . ' is deprecated');
+                return $this->cellZero($rk);
+            }
+            if (\str_starts_with($g, 'vis:')) {
+                $this->raiseText($this->propVisText($g, $p));
+                return $this->cellZero($rk);
+            }
+            if (\str_starts_with($g, 'slot:') && $this->hookFn(Type::obj($k), $p, 'set') === '' && $this->needsCoerce($this->slotType($k, $p), $n->value)) {
+                $this->coercedStore($k, $recv, $n);
+                return $this->cellZero($rk);
+            }
+            $sp = new StoreProperty($recv, $p, $n->value, $n->type, $n->bypassHook);
+            $sp->line = $n->line;
+            $r = $this->storeProperty($sp);
+            return \str_starts_with($g, 'magic:') || ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
+        };
+        $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Attempt to assign property "' . $p . '" on ');
+        $this->truncTmp($mark);
+        if ($owned) {
+            $this->cellDrop($c);
+        }
+        return $d;
+    }
+
+    /**
+     * Does a store of `$v` into a slot of type `$pt` need php's typed-property coercion (the front end typed the
+     * value against no slot: the receiver was a cell)?
+     */
+    private function needsCoerce(Type $pt, Node $v): bool
+    {
+        $sk = $pt->kind;
+        $vk = $v->type->kind;
+        if (self::kind($pt) === 'c' || $sk === $vk || ($sk === Type::KIND_FLOAT && $vk === Type::KIND_INT)) {
+            return false;
+        }
+        return !(self::kind($pt) === 'o' && $v->kind === Node::KIND_NULL_CONST);
+    }
+
+    /**
+     * `$recv->p = v` into `$k`'s typed slot of another type: the value as a cell through php's coercion
+     * ({@see LowerCells::unboxTo}: "Cannot assign string to property C::$p of type int"), an array slot takes only an
+     * array; then the typed store of the converted value.
+     */
+    private function coercedStore(string $k, Node $recv, StoreProperty $n): void
+    {
+        $p = $n->property;
+        $pt = $this->slotType($k, $p);
+        $pk = self::kind($pt);
+        $cd = $this->ct->classes[$k];
+        $meta = $cd->propertyMeta[$p] ?? null;
+        $decl = $meta !== null && $this->ct->has($meta->declaringClass) ? $this->ct->classes[$meta->declaringClass]->display() : $cd->display();
+        $hint = $meta !== null && $meta->typeHint !== '' ? $meta->typeHint : $pt->toString();
+        $suffix = ' to property ' . \ltrim($decl, '\\') . '::$' . $p . ' of type ' . $hint;
+        $val = $n->value;
+        $mark = \count($this->tmpV);
+        [$cv, $raw] = $this->boxNode($val);
+        $rel = self::kind($val->type) === 'c' || $val->type->kind === Type::KIND_INT ? ($this->cellOwned($val) ? 'c' : '') : $this->rawRel($val);
+        $relV = $rel === 'c' ? $cv : $raw;
+        if ($rel !== '') {
+            $this->pushTmp($relV, $rel);
+        }
+        if ($pk === 'i' || $pk === 'f' || $pk === 's') {
+            $v = $this->unboxTo($pt, $cv, 'Cannot assign ', $suffix, $meta !== null && $meta->allowsNull());
+        } elseif ($pk === 'a') {
+            $t = $this->aluK('asri', $cv, MemoryAbi::CELL_TAG_SHIFT);
+            $bad = $this->f->newBlock();
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
+            $saved = $this->enterCold($bad);
+            $tn = $this->call(CellRuntime::VALNAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
+            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot assign '), $tn], 's');
+            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($suffix)], 's');
+            $this->release($m1);
+            $this->raise('TypeError', $m2, true);
+            $this->cur = $saved;
+            $this->start($ok);
+            $v = $this->aluK('andi', $cv, MemoryAbi::CELL_PAYLOAD_MASK);
+        } else {
+            // ponytail: an object slot from a value of another static type (class checks of a cell value)
+            $this->reject('store of ' . $val->type->toString() . ' into ' . $k . '::$' . $p . ' through a cell receiver', '');
+        }
+        $tmp = "\0cval" . (string)$this->nCellRecv++;
+        $this->localKind[$tmp] = $pk;
+        $this->locals[$tmp] = $v;
+        $sp = new StoreProperty($recv, $p, new LoadLocal($tmp, $pt), $pt);
+        $sp->line = $n->line;
+        $this->storeProperty($sp);
+        $this->truncTmp($mark);
+        if ($pk === 's') {
+            // the coerced string is the boundary's +1; the store took its own count
+            $this->release($v);
+        }
+        if ($rel !== '') {
+            $this->releaseKind($rel, $relV);
+        }
+    }
+
+    private function isFloatVreg(int $v): bool
+    {
+        return isset($this->f->fpr[$v]);
+    }
+
+    /** `isset($c->p)` on a cell: false for a non-object, an undeclared property without `__isset` or an inaccessible one. */
+    private function cellPropIsset(PropertyAccess_ $t): int
+    {
+        $p = $t->property;
+        $mark = \count($this->tmpV);
+        [$c, $owned] = $this->cellRecv($t->object);
+        $key = fn(string $k): string => $this->propKeyOf($k, $p, '__isset');
+        $arm = function (string $k, Node $recv, int $cid) use ($p, $key): int {
+            $g = $key($k);
+            if ($g === 'none' || \str_starts_with($g, 'vis:')) {
+                return $this->kInt(0);
+            }
+            return $this->propIsset(new PropertyAccess_($recv, $p, Type::cell()));
+        };
+        $d = $this->cellObjSwitch($c, 'i', $key, $arm, fn(): int => $this->kInt(0), '');
+        $this->truncTmp($mark);
+        if ($owned) {
+            $this->cellDrop($c);
+        }
+        return $d;
+    }
+
+    /** `unset($c->p)` on a cell: `__unset` for an undeclared property; nothing for a non-object (php). */
+    private function cellPropUnset(PropertyAccess_ $t): void
+    {
+        $p = $t->property;
+        $mark = \count($this->tmpV);
+        [$c, $owned] = $this->cellRecv($t->object);
+        $key = fn(string $k): string => $this->propKeyOf($k, $p, '__unset');
+        $arm = function (string $k, Node $recv, int $cid) use ($p, $key): int {
+            $g = $key($k);
+            if ($g === 'none') {
+                return 0;
+            }
+            if (\str_starts_with($g, 'vis:')) {
+                $this->raiseText($this->propVisText($g, $p));
+                return 0;
+            }
+            $this->propUnset(new PropertyAccess_($recv, $p, Type::cell()));
+            return 0;
+        };
+        $this->cellObjSwitch($c, '', $key, $arm, fn(): int => 0, '');
+        $this->truncTmp($mark);
+        if ($owned) {
+            $this->cellDrop($c);
+        }
+    }
+
+    // ── ArrayAccess and Traversable through a cell ────────────────────
+
+    /** Does any class of the program implement `$iface`? */
+    private function anyClassIs(string $iface): bool
+    {
+        foreach ($this->ct->classes as $k => $_) {
+            if ($this->cellArmClass((string)$k) && $this->ct->isA((string)$k, $iface)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Evaluate cell base `$base` once and fork: an object goes to `$obj($c)`, anything else to `$other` with the
+     * base replaced by a synthetic local holding the same cell. Both yield class `$rk`.
+     * @param callable(int): int $obj
+     * @param callable(Node): int $other
+     */
+    private function cellObjFork(Node $base, string $rk, callable $obj, callable $other): int
+    {
+        $c = $this->cellOf($base);
+        $name = $this->bindCellRecv($c);
+        $d = $this->cellJoinVreg($rk);
+        $t = $this->f->newVreg();
+        $this->emit(new LirOp('asri', $t, [$c], MemoryAbi::CELL_TAG_SHIFT));
+        $ob = $this->f->newBlock();
+        $nb = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $nb->id));
+        $this->start($ob);
+        $r = $obj($c);
+        if ($rk !== '') {
+            $this->emit(new LirOp('mov', $d, [$r]));
+        }
+        $this->br($join);
+        $this->start($nb);
+        $r = $other(new LoadLocal($name, $base->type));
+        if ($rk !== '') {
+            $this->emit(new LirOp('mov', $d, [$r]));
+        }
+        $this->start($join);
+        return $d;
+    }
+
+    /** `$c[$k]` on a cell holding an object: offsetGet (a borrowed cell), else "Cannot use object of type C as array". */
+    private function cellOffsetGet(ArrayAccess_ $n): int
+    {
+        if ($this->cellOwned($n->array)) {
+            $this->reject('element read off a fresh cell temp', '');
+        }
+        return $this->cellObjFork($n->array, 'c', function (int $c) use ($n): int {
+            return $this->cellObjSwitch($c, 'c', fn(string $k): string => $this->ct->isA($k, 'ArrayAccess') ? 'aa:' . $k : 'no',
+                function (string $k, Node $recv, int $cid) use ($n): int {
+                    if (!$this->ct->isA($k, 'ArrayAccess')) {
+                        $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
+                        return $this->cellZero('c');
+                    }
+                    return $this->offsetCall($recv, 'offsetGet', $n->index, null, Type::cell());
+                }, null, '');
+        }, function (Node $base) use ($n): int {
+            $a = new ArrayAccess_($base, $n->index, $n->type);
+            $a->line = $n->line;
+            return $this->cellBaseGet($a);
+        });
+    }
+
+    /** One ArrayAccess protocol call `$m` on the object cell `$c` (an object of another class: php's Error). */
+    private function cellOffsetCall(int $c, string $m, ArrayAccess_ $n, string $rk): int
+    {
+        return $this->cellObjSwitch($c, $rk, fn(string $k): string => $this->ct->isA($k, 'ArrayAccess') ? 'aa:' . $k : 'no',
+            function (string $k, Node $recv, int $cid) use ($n, $m, $rk): int {
+                if (!$this->ct->isA($k, 'ArrayAccess')) {
+                    $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
+                    return $this->cellZero($rk);
+                }
+                return $this->offsetCall($recv, $m, $n->index, null, $rk === 'c' ? Type::cell() : Type::bool_());
+            }, null, '');
+    }
+
+    /** `isset($c[$k])` on a cell: offsetExists for an ArrayAccess object, else the element probe. */
+    private function cellOffsetExists(ArrayAccess_ $t): int
+    {
+        if ($this->cellOwned($t->array)) {
+            $this->reject('isset off a fresh cell temp', '');
+        }
+        return $this->cellObjFork($t->array, 'i', fn(int $c): int => $this->cellOffsetCall($c, 'offsetExists', $t, 'i'),
+            function (Node $base) use ($t): int {
+                $a = new ArrayAccess_($base, $t->index, $t->type);
+                $a->line = $t->line;
+                return $this->cellElemSet($a);
+            });
+    }
+
+    /**
+     * `$c[$k]` as a probe (`??`) on a cell holding an ArrayAccess: offsetExists, then offsetGet (php's order); control
+     * goes to `$no` when it does not exist or reads null. [borrowed element cell, -1] as {@see LowerCells::probeElem}.
+     * @return int[]
+     */
+    private function cellOffsetProbe(ArrayAccess_ $l, LirBlock $no): array
+    {
+        if ($this->cellOwned($l->array)) {
+            $this->reject('?? off a fresh cell temp', '');
+        }
+        $c = $this->cellOf($l->array);
+        $name = $this->bindCellRecv($c);
+        $d = $this->cellMark($this->f->newVreg());
+        $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+        $ob = $this->f->newBlock();
+        $nb = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $nb->id));
+        $this->start($ob);
+        $ex = $this->cellOffsetCall($c, 'offsetExists', $l, 'i');
+        $get = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$ex], 0, true, '', 'eq', $no->id, $get->id));
+        $this->start($get);
+        $g = $this->cellOffsetCall($c, 'offsetGet', $l, 'c');
+        $hit = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$g, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $hit->id));
+        $this->start($hit);
+        $this->emit(new LirOp('mov', $d, [$g]));
+        $this->br($join);
+        $this->start($nb);
+        $a = new ArrayAccess_(new LoadLocal($name, $l->array->type), $l->index, $l->type);
+        $a->line = $l->line;
+        [$r] = $this->probeElem($a, $no);
+        $this->emit(new LirOp('mov', $d, [$r]));
+        $this->start($join);
+        return [$d, -1];
+    }
+
+    /** `$c[$k] = v` / `$c[] = v` on a cell local holding an object: offsetSet, else "Cannot use object of type C as array". */
+    private function cellOffsetSet(StoreElement $n): int
+    {
+        $base = $n->array;
+        $rk = self::kind($n->type) === 'c' ? 'c' : '';
+        return $this->cellObjFork($base, $rk, function (int $c) use ($n, $rk): int {
+            $this->cellObjSwitch($c, '', fn(string $k): string => $this->ct->isA($k, 'ArrayAccess') ? 'aa:' . $k : 'no',
+                function (string $k, Node $recv, int $cid) use ($n): int {
+                    if (!$this->ct->isA($k, 'ArrayAccess')) {
+                        $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
+                        return 0;
+                    }
+                    $this->offsetCall($recv, 'offsetSet', $n->index->kind === Node::KIND_NULL_CONST ? null : $n->index, $n->value, Type::void());
+                    return 0;
+                }, null, '');
+            // ponytail: the assignment's value after an offsetSet reads as null
+            return $rk === '' ? 0 : $this->cellZero('c');
+        }, function (Node $_) use ($n): int {
+            return $this->cellStoreElement($n);
+        });
+    }
+
+    /**
+     * `foreach ($c as …)` over a cell holding an object: an Iterator walked by its protocol, an IteratorAggregate
+     * through the iterator `getIterator()` hands back (owned by the loop), else an Error (property iteration is
+     * not built). The body is lowered once per arm.
+     */
+    private function cellForeachObj(Foreach_ $fe, int $c): void
+    {
+        $key = fn(string $k): string => $this->ct->isA($k, 'Iterator') ? 'it' : ($this->ct->isA($k, 'IteratorAggregate') ? 'agg' : 'plain');
+        $arm = function (string $k, Node $recv, int $cid) use ($fe, $key): int {
+            $g = $key($k);
+            if ($g === 'plain') {
+                // ponytail: php walks the visible properties
+                $this->raiseClassMsg($cid, 'native: foreach over the properties of ', ' is not supported');
+                return 0;
+            }
+            $sub = clone $fe;
+            $sub->array = new LoadLocal($recv instanceof LoadLocal ? $recv->name : '', Type::obj($g === 'it' ? 'Iterator' : 'IteratorAggregate'));
+            $sub->iterClass = 'Iterator';
+            $sub->iterAggregate = $g === 'agg';
+            $this->foreachIter($sub);
+            return 0;
+        };
+        $this->cellObjSwitch($c, '', $key, $arm, null, '');
+    }
+}

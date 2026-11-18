@@ -27,6 +27,7 @@ final class Program
     {
         ObjectRuntime::$poison = \getenv('NBE_POOL_POISON') === '1';
         ClassTable::grantInitMaps($module);
+        Lower::eraseCallables($module);
         $fns = Lower::reachable($module);
         $rt = new Runtime();
         $lower = new Lower($fns, $module);

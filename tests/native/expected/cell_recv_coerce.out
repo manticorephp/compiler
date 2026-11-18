@@ -1,0 +1,23 @@
+int(42)
+string(2) "17"
+bool(true)
+float(1.5)
+array(1) {
+  [0]=>
+  int(9)
+}
+NULL
+int(71)
+string(3) "3.5"
+string(2) "6d"
+string(2) "33"
+string(3) "yes"
+string(2) "no"
+TypeError: Cannot assign string to property P::$i of type int
+TypeError: Cannot assign string to property P::$a of type array
+TypeError: Cannot assign array to property P::$i of type int
+TypeError: P::take(): Argument #1 ($n) must be of type int, string given
+ArgumentCountError
+int(2)
+string(2) "Q5"
+TypeError: Cannot assign int to property Q::$i of type array
