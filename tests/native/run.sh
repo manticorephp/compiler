@@ -8,6 +8,8 @@
 #   --arch x86_64: the x86_64 backend. On macOS the binaries link with `cc -arch x86_64` and run under Rosetta 2;
 #            with --linux the VM links with $X64_CC (default x86_64-linux-gnu-gcc) and runs each binary through
 #            $X64_RUN (default `qemu-x86_64 -L /usr/x86_64-linux-gnu`): apt gcc-x86-64-linux-gnu libc6-dev-amd64-cross qemu-user.
+#            A case whose FFI bindings name a library links with its <name>.ldflags (preg_*: -lpcre2-8; the VM needs
+#            libpcre2-dev, and for x86_64 libpcre2-8.so* of the amd64 package under /usr/x86_64-linux-gnu/lib).
 # stdout is compared alone against expected/<name>.out. Optional sidecars: expected/<name>.rc (exit code, default 0)
 # and expected/<name>.err (the binary's stderr, verbatim — the uncaught-exception line is the LLVM binary's, not php's).
 set -u
@@ -26,6 +28,7 @@ for src in "$root"/tests/native/cases/*.php; do
   [ -n "$filter" ] && [[ $name != *$filter* ]] && continue
   if [ -n "$linux" ]; then
     ext=o; [ -n "$asm" ] && ext=s
+    # a case whose FFI bindings name a library (preg_*: pcre2-8) gets <out>.ldflags beside the object
     if ! "$mc" compile --backend=native --os linux $arch $asm --quiet "$src" -o "$tmp/$name.$ext" 2> "$tmp/$name.cerr"; then
       echo "FAIL $name (compile): $(tail -3 "$tmp/$name.cerr")"; fail=$((fail+1)); continue
     fi
@@ -43,10 +46,10 @@ if [ -n "$linux" ] && [ ${#names[@]} -gt 0 ]; then
   if [ "$arch" = "--arch x86_64" ]; then vmcc=${X64_CC:-x86_64-linux-gnu-gcc}; vmrun=${X64_RUN:-qemu-x86_64 -L /usr/x86_64-linux-gnu}; vmtime=180; fi
   cat > "$tmp/vm.sh" <<VM
 w=\$(mktemp -d); trap 'rm -rf "\$w"' EXIT
-cp "$tmp"/*.o "$tmp"/*.s "\$w" 2>/dev/null; cd "\$w"
+cp "$tmp"/*.o "$tmp"/*.s "$tmp"/*.ldflags "\$w" 2>/dev/null; cd "\$w"
 for n in ${names[*]}; do
   f=\$n.o; [ -f \$n.s ] && f=\$n.s
-  if ! $vmcc \$f -o \$n.bin 2> \$n.lerr; then echo 255 > \$n.rc; : > \$n.out; : > \$n.err; continue; fi
+  if ! $vmcc \$f -o \$n.bin \$(cat \$n.ldflags 2>/dev/null) 2> \$n.lerr; then echo 255 > \$n.rc; : > \$n.out; : > \$n.err; continue; fi
   timeout $vmtime $vmrun ./\$n.bin > \$n.out 2> \$n.err; echo \$? > \$n.rc
 done
 tar cf - *.out *.err *.rc *.lerr 2>/dev/null

@@ -166,7 +166,11 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   drop fn), direct calls of known closures, thunks + `__nat_call_dyn` for every other callable (cells, function names,
   `'C::m'`, `[$o, 'm']`, `[C::class, 'm']`, `__invoke`), `is_callable`, the callback stdlib, closure exception
   handlers, member access / ArrayAccess / foreach on cell receivers, the four M4 leftovers. As built and ceilings:
-  `closures.md`. Open: by-ref capture (M6), `register_shutdown_function`, `preg_replace_callback`, `bind` / `call`.
+  `closures.md`. **M5b (2026-11-18, `spike/native-m5b`): done** — stack-passed arguments (any arity), argv thunks,
+  spread / named arguments to callables, `preg_*` (PCRE2 over FFI, libraries linked), `exit()` /
+  `register_shutdown_function`, `Closure::bind` / `bindTo` / `call`, variadic thunks, computed method names,
+  typed-array boundaries, `iterator_to_array`, php 8.4 closure printing and names. Open: by-ref capture and by-ref
+  params of dynamically called closures (M6), rebinding to another `$this` class, generators (M8).
 - **M6 References finish (A).** Step 7, 8, 9, lazy boxes,
   by-ref method args, static props on box layout, `VecCopyOnAssign` fix. After M1 (C4 cells) and M5 (closure
   capture). The only milestone with LLVM-output impact: write the plan before starting.

@@ -1,4 +1,4 @@
-# Native backend: closures and callables (M5, as built)
+# Native backend: closures and callables (M5 + M5b, as built)
 
 Branch `spike/native-m5`, 2026-11-18. Code: `Native\LowerClosures` (trait of `Lower`), `prelude/native/callables.php`,
 the cell-receiver half in `Native\LowerCellObjects`. No shared MIR changed; the LLVM path is untouched.
@@ -31,8 +31,8 @@ the cell-receiver half in `Native\LowerCellObjects`. No shared MIR changed; the 
   count and fills defaults past `argc`; each `__aN` cell converts at the callee's boundary (`cellArg` → `unboxTo`,
   now also into array / object / interface slots: tag + class-id check, else the boundary `TypeError`,
   `CellRuntime::ARG_FAIL`).
-- **Dynamic call** (`Invoke_` on a cell, a string or an array): the arguments are boxed (six cells, unused ones
-  null) and `__nat_call_dyn(c, argc, a0..a5)` (prelude/native) resolves the callable: an object's thunk word, a
+- **Dynamic call** (`Invoke_` on a cell, a string or an array; M5 form, M5b replaced the six cells by argv, below):
+  the arguments are boxed (six cells, unused ones null) and `__nat_call_dyn(c, argc, a0..a5)` (prelude/native) resolves the callable: an object's thunk word, a
   function name in table 0, `'C::m'` / `[C::class, 'm']` through tables 2 and 1 (static check), `[$o, 'm']` by the
   object's class id in table 1. The call itself is the native builtin `__nat_thunk_call` (one `calli` whose target
   list is every thunk; with one thunk in the program the inliner's I5 rewrite turns it into a `call` and inlines it).
@@ -60,21 +60,67 @@ the cell-receiver half in `Native\LowerCellObjects`. No shared MIR changed; the 
 `vec` the front end typed from a string-keyed store (array_map keeps keys) read raw words; cell-receiver arms over
 classes no `new` reaches called uncompiled bodies (ArrayObject::offsetGet). From the tally: object elements of an array compare trapped (`[$a] == [$b]`, now the object compare); two closures compare as php (same object equal, others not); `json_encode` ignored JsonSerializable (`__mc_json_ser` now has a prelude/native body); a typed method call over an interface takes arms only for classes the program instantiates (closed world; none → the call is dead) and boxes when the targets' narrowed returns differ; Errors name a bool by its value (`false given`, `on false`, `CellRuntime::VALNAME`); `(array)` of a Throwable dropped the runtime's backtrace columns; a private member read in a closure declared outside any class raises php's Error; `$f->__invoke()`; callable method names match in any case; a function a literal names but whose signature takes no cells is refused (it was a runtime undefined-function Error).
 
+## M5b (as built, branch `spike/native-m5b`, 2026-11-18)
+
+- **Any arity.** Isel passes arguments past x7 / d7 (arm64) and the sixth integer / eighth float (x86_64) on the
+  stack in argument order (8-byte slots: every value is 64-bit, so Apple's packing is the same) and reads such params
+  from the caller's area (above the frame record, or the frame in a leaf); the "more than 8 params" refusal is gone.
+- **Thunks take `(env, argc, argv)`.** A dynamic call stores its boxed arguments to consecutive frame slots
+  (evaluated first, so a nested dynamic call reuses the slots before they are written) and passes their address;
+  `thunkEntry` loads each `__aN` when passed, else its default. `__nat_call_dyn(c, argc, argv)` resolves through
+  `__nat_thunk_of` (+ `__nat_recv`). No arity limit; the thunk of a variadic function packs the rest of argv
+  (`__nat_argv_rest`, a counted cell its boundary converts: `int ...$n` too).
+- **Spread / named arguments** (into a callable, a known closure, a fixed-arity or variadic function, a method, a static
+  method): the argument array is built in MIR (positional prefix literal, then `__nat_spread` / `__nat_named`) and
+  `__nat_call_arr(c, args)` binds it against the thunk's parameter names (table 3 `[n, (thunk, "a,b")…]`, only in
+  programs with such calls), with php's Errors (unknown named parameter, overwrite, positional after named);
+  a skipped parameter is passed as `MemoryAbi::CELL_UNDEF_ARG`, replaced by its default or "Argument #N ($x) not
+  passed". An array literal with spreads builds the same way (converted to the literal's element class).
+- **Call-site text.** Before a dynamic call the caller points `nrt_dyn_site` at its record `{" in F on line N",
+  " given, called in F on line N"}` (the empty record for a prelude / stdlib caller); a thunk's ArgumentCountError and
+  boundary TypeErrors read it. Closures are named as php 8.4 does (`{closure:where:line}`, after `C::` in a class).
+- **Bind.** Every closure descriptor carries a rebind fn (programs that rebind): a copy co-owning the captures with
+  the new `$this` in the `$this` capture (wherever it sits; a top-level closure's late-bound `$this` is a null object
+  slot of the body's `$this` class). `Closure::bind` / `->bindTo` / `->call` go through `__nat_closure_bind`.
+- **Printing.** Each closure descriptor points at a view record (name, file, line, parameters, capture names and
+  kinds); `__nat_closure_view` builds php's debug view (`static`, `this`, `parameter`) for var_dump / print_r;
+  var_export prints `\Closure::__set_state(array(...))`.
+- **Shutdown and exit.** `exit()` / `die` raise a static exit marker (class id past `Closure`'s): frames unwind
+  dropping their locals, no catch takes it, no finally runs for it; the uncaught path runs the shutdown drain, the
+  sweep of what is left, flushes and exits with the status. `register_shutdown_function` routes to
+  prelude/native/shutdown.php; the drain runs once on each way out (script end before the globals' destructors, exit,
+  after an uncaught exception's fatal line). Routes apply to Monomorphize clones.
+- **Computed method names.** User code building `[$o, <non-literal>]` gives every method of the instantiated
+  classes a thunk and a table 1 row.
+- **Typed-element boundaries.** A cell into a parameter the front end narrowed to `int[]` / `string[]` / `float[]` /
+  `bool[]` / `C[]` / `mixed[][]` is converted by `ArrayRuntime::TYPED` (the buffer itself when it already holds that
+  class, else a converted copy, a misfit raising the boundary TypeError).
+- **preg\_\***. The stdlib PCRE bodies compile natively (FFI to libpcre2-8; `Program::$libs` linked, cross builds write
+  `<out>.ldflags`). General gaps closed on the way: `return null` from `?string`, a cell stored into an unknown-element
+  array, `C::$a[k] = v`, untyped params as cells, a cell into a native builtin's scalar / array parameter, an omitted
+  by-ref argument with a constant default, element writes / unsets through a cell property.
+- **iterator_to_array / iterator_count**: prelude/native stand-ins without the generator arm.
+
+Fixed on the way (native): `__mir_to_cell` of a borrowed value stored twice-counted (leaked per `preg_match`); a
+cell argument's array / object payload was dropped before the call (use after free); the receiver `__nat_recv`
+returns was leaked per dynamic closure call; an interface method whose single (or uniform) target narrowed its result
+was not boxed for a cell site; a route stand-in's narrower result was not boxed.
+
 ## Ceilings (refused unless noted)
 
-- By-ref capture `use (&$x)` (M6); generators (M8); named arguments to a callable; a spread into a dynamic call;
-  more than six arguments through a dynamic call.
-- A closure whose signature takes no cells (by-ref / variadic params, more than six) has no thunk: called
-  dynamically it raises "Object of type Closure is not callable" (php calls it).
-- `Closure::fromCallable` of a non-literal callable: the front end's generic wrapper has nine params (> 8).
-- Dynamic-call `ArgumentCountError` / `TypeError` omit php's `passed in F on line N` / `called in F on line N`.
-- A method named only by a computed string (`[$o, 'get' . $x]`) is not in table 1: undefined-method Error.
-- `register_shutdown_function` (its prelude queue is drained by the LLVM path's atexit hook).
-- `preg_replace_callback` (its stdlib body reaches a native null-const gap), `iterator_to_array` over the prelude
-  `ArrayIterator` (a cell-property gap in that class); `bind` / `bindTo` / `call`; `var_dump` of a closure.
-- `var_dump` / `print_r` / `var_export` of a closure raise "native: printing a Closure is not supported" (php 8.4+ prints name / file / line).
-- A cell argument into a typed-element array parameter (`int[]`) is refused: its elements would need unboxing.
-- php frees a call's argument temps inside the callee frame, native after the call: object handles reused after a throwing call can differ (`typed_property_uninit_ctor_analysis`).
+- By-ref capture `use (&$x)` (M6); generators (M8).
+- A closure / function with a **by-ref parameter** has no thunk: binding a reference at run time needs the call site
+  to pass one (M6). Called dynamically it raises "Object of type Closure is not callable" (php calls it).
+- **Rebinding to another class**: the body reads `$this` at the offsets of the class it was compiled for, so
+  `bindTo($objOfOtherClass)` raises an Error (php rebinds dynamically). The scope argument is ignored (lexical); a
+  static closure bound to an object is copied (php warns and returns null). `->call()` on a top-level closure whose
+  `$this` the front end did not type is refused (`property_access` on an unknown receiver).
+- `Closure::fromCallable` of a runtime callable: the front end's wrapper forwards at most 8 arguments (shared MIR).
+- A shutdown function that throws: the exception is dropped after the queue stops (php reports it as fatal); a
+  user exception handler is not consulted for it.
+- Named arguments collected by a variadic parameter (`f(...$args)` with string keys into `...$rest`) raise
+  "Unknown named parameter".
+- php frees a call's argument temps inside the callee frame, native after the call: object handles reused after a
+  throwing call can differ (`typed_property_uninit_ctor_analysis`).
 - No cycle collector (pre-existing): `closure_capture_cycle_collected` and the gc cases stay wrong.
-- A Monomorphize clone that keeps its original closure type (`uasort` → `usort$mono$…closure_<original>`) is
-  called through the thunk of the env actually passed (correct, slower).
+- A Monomorphize clone that keeps its original closure type is called through the thunk of the env actually passed.
