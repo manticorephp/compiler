@@ -24,6 +24,17 @@ trait LowerBuiltins
     {
         $name = $n->function;
         $argc = \count($n->args);
+        if ($name === 'var_dump' && $argc > 1 && isset($this->callees['__nat_var_dump_list'])) {
+            /** @var \Compile\Mir\ArrayElement_[] $els */
+            $els = [];
+            foreach ($n->args as $a) {
+                if ($a->kind === \Compile\Mir\Node::KIND_SPREAD) {
+                    $this->reject('builtin var_dump with a spread', '');
+                }
+                $els[] = new \Compile\Mir\ArrayElement_(null, $a);
+            }
+            return $this->userCall($this->synth('__nat_var_dump_list', [new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], Type::void(), $n));
+        }
         if ($name === 'var_dump' && $argc >= 1) {
             $r = -1;
             foreach ($n->args as $a) {
@@ -93,6 +104,10 @@ trait LowerBuiltins
             $r = $this->call(self::symbol($fd->name), [$bits, $this->kInt(1), $this->kInt(0)], 's');
             $this->checkExc($n->ownLive);
             return $r;
+        }
+        if (isset($this->callees[self::ROUTES[$name]])) {
+            // a prelude function's native-side stand-in (prelude/native: the printers' guarded arms, …)
+            return $this->userCall($this->synth(self::ROUTES[$name], $n->args, $n->type, $n));
         }
         $this->reject('builtin ' . $name, $n->type->toString());
     }
@@ -361,13 +376,19 @@ trait LowerBuiltins
             }
             return $d;
         }
-        if ($name === 'substr' && ($argc === 2 || $argc === 3) && self::kind($a[0]->type) === 's'
+        if ($name === 'substr' && ($argc === 2 || $argc === 3) && (self::kind($a[0]->type) === 's' || self::kind($a[0]->type) === 'c')
             && (self::kind($a[1]->type) === 'i' || self::kind($a[1]->type) === 'c') && ($argc === 2 || self::kind($a[2]->type) === 'i' || self::kind($a[2]->type) === 'c'
                 || $a[2] instanceof NullConst)) {
             $mark = \count($this->tmpV);
-            $s = $this->expr($a[0]);
-            $this->holdIfFresh($a[0], $s);
-            $this->nullStrArg('substr', 1, 'string', $s);
+            $cellS = self::kind($a[0]->type) === 'c';
+            // a cell subject: its php string form, a +1 this call gives back
+            $s = $cellS ? $this->strOperand($a[0]) : $this->expr($a[0]);
+            if ($cellS) {
+                $this->pushTmp($s, 's');
+            } else {
+                $this->holdIfFresh($a[0], $s);
+                $this->nullStrArg('substr', 1, 'string', $s);
+            }
             $st = self::kind($a[1]->type) === 'c' ? $this->numOf($a[1], 'i') : $this->expr($a[1]);
             $has = $argc === 3 && !($a[2] instanceof NullConst);
             $hv = $this->kInt($has ? 1 : 0);
@@ -384,7 +405,7 @@ trait LowerBuiltins
             }
             $this->truncTmp($mark);
             $d = $this->call(StdRuntime::SUBSTR, [$s, $st, $ln, $hv], 's');
-            if ($this->freshStr($a[0])) {
+            if ($cellS || $this->freshStr($a[0])) {
                 $this->release($s);
             }
             return $d;
@@ -508,6 +529,11 @@ trait LowerBuiltins
             if (isset($want[$this->ct->classId($k)])) {
                 $ids[] = $this->ct->classId($k);
             }
+        }
+        $en = self::enumNamed($n->class);
+        if ($en !== null && !$this->ct->has($en->name)) {
+            // an enum without methods has no ClassDef: its singletons carry its class id
+            $ids[] = $en->classId;
         }
         $c = $this->cellOf($n->operand);
         $own = $this->cellOwned($n->operand);
@@ -693,7 +719,24 @@ trait LowerBuiltins
     private function erasedRead(\Compile\Mir\ArrayAccess_ $n, int $a, int $w): int
     {
         $el = $n->array->type->element;
-        if (self::kind($n->type) === 'c' && ($el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL)) {
+        $erased = $el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL;
+        $want = self::kind($n->type);
+        if ($erased && $want !== 'c' && $want !== '') {
+            // a field the front end typed (a shape / literal key) over a cell buffer: the cell, then its payload
+            $c = $this->erasedRead(new \Compile\Mir\ArrayAccess_($n->array, $n->index, Type::cell()), $a, $w);
+            $e = self::enumOf($n->type);
+            if ($e !== null) {
+                return $this->enumOrdinal($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
+            }
+            if ($want === 'i') {
+                return $this->call($n->type->kind === Type::KIND_BOOL ? CellRuntime::TRUTHY : CellRuntime::TO_INT, [$c], 'i');
+            }
+            if ($want === 'f') {
+                return $this->call(CellRuntime::TO_FLOAT, [$c], 'f');
+            }
+            return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        }
+        if ($want === 'c' && $erased) {
             // a `cell` element type does not prove a CELL buffer: a typed array passed where the front end
             // erased (a bare `array` parameter typed vec[cell]) keeps its raw words; the hint decides
             $fl = $this->f->newVreg();
@@ -1274,6 +1317,9 @@ trait LowerBuiltins
             return $this->expr($op);
         }
         $cls = $op->type->class ?? '';
+        if ($to === 'a' && ($from === 'o' || $from === 'c' || ($from === 'i' && self::enumOf($op->type) !== null && !($op instanceof IntConst)))) {
+            return $this->arrayView($n);
+        }
         if ($to === 'a' && $op instanceof IntConst && $cls !== '' && isset($this->enums[\ltrim($cls, '\\')])) {
             $e = $this->enums[\ltrim($cls, '\\')];
             $case = (string)($e->caseNames[$op->value] ?? '');

@@ -21,6 +21,9 @@ $srcBase = $root . '/src';
 if (\getenv('MANTICORE_PRELUDE') === false) {
     \putenv('MANTICORE_PRELUDE=' . $root . '/prelude');
 }
+if (\getenv('MANTICORE_STDLIB') === false) {
+    \putenv('MANTICORE_STDLIB=' . $root . '/src/Runtime');
+}
 
 \spl_autoload_register(function ($class) use ($srcBase) {
     $path = $srcBase . '/' . \str_replace('\\', '/', $class) . '.php';

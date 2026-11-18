@@ -47,15 +47,14 @@ trait LowerArrays
         if ($t === null || !$t->isArray() || $t->element === null) {
             return '';
         }
-        $k = self::kind($t->element);
-        return $k === 'o' ? '' : $k;
+        return self::kind($t->element);
     }
 
     /** MemoryAbi element hint for a value class. */
     private static function hintOf(Type $t): int
     {
         $k = $t->kind;
-        if ($k === Type::KIND_INT) {
+        if ($k === Type::KIND_INT || self::enumOf($t) !== null) {
             return MemoryAbi::ARRAY_ELEM_HINT_INT;
         }
         if ($k === Type::KIND_FLOAT) {
@@ -69,6 +68,9 @@ trait LowerArrays
         }
         if ($k === Type::KIND_CELL) {
             return MemoryAbi::ARRAY_ELEM_HINT_CELL;
+        }
+        if (($k === Type::KIND_OBJ || $k === Type::KIND_UNION) && self::kind($t) === 'o') {
+            return MemoryAbi::ARRAY_ELEM_HINT_OBJ;
         }
         return $k === Type::KIND_ARRAY ? MemoryAbi::ARRAY_ELEM_HINT_ARR : -1;
     }
@@ -229,6 +231,8 @@ trait LowerArrays
             $this->call(Runtime::RETAIN, [$r], '');
         } elseif ($k === 'a' && !self::freshArr($v)) {
             $this->call(ArrayRuntime::RETAIN, [$r], '');
+        } elseif ($k === 'o' && !$this->freshObj($v)) {
+            $this->call(ObjectRuntime::RETAIN, [$r], '');
         }
     }
 
@@ -275,6 +279,12 @@ trait LowerArrays
     /** Key class of an index node: i (int / bool), s (string), c (cell); rejects the rest. */
     private function keyKind(Node $idx): string
     {
+        $e = self::enumOf($idx->type);
+        if ($e !== null) {
+            // an enum case is an object: never an array key (php's TypeError)
+            $this->raise('TypeError', $this->lit('Cannot access offset of type ' . \ltrim($e->name, '\\') . ' on array'), false);
+            $this->start($this->f->newBlock());
+        }
         $k = self::kind($idx->type);
         if ($k === 'i' || $k === 's' || $k === 'c') {
             return $k;
@@ -389,6 +399,9 @@ trait LowerArrays
      */
     private function arrayGet(ArrayAccess_ $n): int
     {
+        if (self::kind($n->array->type) === 'o') {
+            return $this->offsetCall($n->array, 'offsetGet', $n->index, null, $n->type);
+        }
         if (self::kind($n->array->type) === 'c') {
             return $this->cellBaseGet($n);
         }
@@ -507,12 +520,16 @@ trait LowerArrays
         $join = $this->f->newBlock();
         $this->emit(new LirOp('const', $d, [], 0));
         foreach ($n->targets as $t) {
-            if ($t instanceof LoadLocal && self::kind($t->type) === 'c') {
+            if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'o') {
+                $h = $this->offsetCall($t->array, 'offsetExists', $t->index, null, Type::bool_());
+            } elseif ($t instanceof LoadLocal && self::kind($t->type) === 'c') {
                 $h = $this->cellSet($t);
             } elseif ($t instanceof ArrayAccess_ && $t->type->kind === Type::KIND_CELL) {
                 $h = $this->cellElemSet($t);
             } elseif ($t instanceof ArrayAccess_) {
                 $h = $this->arrayHas($t);
+            } elseif ($t instanceof \Compile\Mir\PropertyAccess_) {
+                $h = $this->propIsset($t);
             } else {
                 $this->rejectNode($t);
             }
@@ -655,6 +672,10 @@ trait LowerArrays
     private function storeElement(StoreElement $n): int
     {
         $base = $n->array;
+        if (self::kind($base->type) === 'o') {
+            $this->offsetCall($base, 'offsetSet', $n->index->kind === Node::KIND_NULL_CONST ? null : $n->index, $n->value, Type::void());
+            return $this->kInt(0);
+        }
         if (self::kind($base->type) === 'c') {
             return $this->cellStoreElement($n);
         }
@@ -768,6 +789,8 @@ trait LowerArrays
             $this->call(ArrayRuntime::RELEASE, [$old], '');
         } elseif ($flavor === 'cell') {
             $this->cellDrop($old);
+        } elseif ($flavor === 'obj') {
+            $this->objRelease($old);
         } else {
             $this->rejectNode($at);
         }
@@ -782,6 +805,14 @@ trait LowerArrays
             }
             if ($t instanceof LoadLocal && isset($this->locals[$t->name])) {
                 $this->emit(new LirOp('const', $this->locals[$t->name], [], 0));
+                continue;
+            }
+            if ($t instanceof \Compile\Mir\PropertyAccess_) {
+                $this->propUnset($t);
+                continue;
+            }
+            if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'o') {
+                $this->offsetCall($t->array, 'offsetUnset', $t->index, null, Type::void());
                 continue;
             }
             if (!($t instanceof ArrayAccess_)) {
@@ -824,7 +855,7 @@ trait LowerArrays
             $r = $this->call(ArrayRuntime::COPY, [$r], 'i');
         } elseif ($v instanceof LoadLocal && InsertMemoryOps::arrayAliasCoOwns($v->type, $n->type, [], [])) {
             $this->call(ArrayRuntime::RETAIN, [$r], '');
-        } elseif ($v instanceof \Compile\Mir\PropertyAccess_ && isset($this->ownLocals[$n->name])) {
+        } elseif (($v instanceof \Compile\Mir\PropertyAccess_ || $v instanceof \Compile\Mir\StaticProp_) && isset($this->ownLocals[$n->name])) {
             // the local co-owns the property's buffer, so a later write separates it (php's COW)
             $this->call(ArrayRuntime::RETAIN, [$r], '');
         }
@@ -840,7 +871,7 @@ trait LowerArrays
     {
         $v = \Compile\Mir\AliasOwn::peel($v);
         if (!($v instanceof ArrayAccess_) || !isset($this->ownLocals[$dest])
-            || !InsertMemoryOps::elemReadCoOwns($v->type, [], [])) {
+            || !InsertMemoryOps::elemReadCoOwns($v->type, $this->enums, $this->ct->classes)) {
             return;
         }
         $k = self::kind($v->type);
@@ -848,6 +879,8 @@ trait LowerArrays
             $this->call(Runtime::RETAIN, [$r], '');
         } elseif ($k === 'a') {
             $this->call(ArrayRuntime::RETAIN, [$r], '');
+        } elseif ($k === 'o') {
+            $this->call(ObjectRuntime::RETAIN, [$r], '');
         }
     }
 
@@ -871,6 +904,11 @@ trait LowerArrays
         }
         $arr = $byRef ? $this->scopedSubject($fe) : $this->expr($fe->array);
         $owned = self::freshArr($fe->array);
+        if (!$byRef && !$owned && ($fe->array instanceof \Compile\Mir\PropertyAccess_ || $fe->array instanceof \Compile\Mir\StaticProp_)) {
+            // php iterates its own copy: the body may overwrite the property and free the buffer under the loop
+            $this->call(ArrayRuntime::RETAIN, [$arr], '');
+            $owned = true;
+        }
         if (!$byRef && !$owned && $this->bodyMutates($fe)) {
             $arr = $this->call(ArrayRuntime::COPY, [$arr], 'i');
             $owned = true;
@@ -962,6 +1000,8 @@ trait LowerArrays
                 $this->call(ArrayRuntime::RETAIN, [$val], '');
             } elseif ($vk === 'c') {
                 $this->cellRetain($val);
+            } elseif ($vk === 'o') {
+                $this->call(ObjectRuntime::RETAIN, [$val], '');
             }
         }
         $this->ownOp($fe->ownDropValue);
@@ -1081,6 +1121,7 @@ trait LowerArrays
         foreach ($this->iterOwned as $a) {
             $this->arrRelease($a);
         }
+        $this->releaseMagic();
     }
 
     // ── builtins ──────────────────────────────────────────────────────

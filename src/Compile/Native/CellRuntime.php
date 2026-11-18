@@ -909,6 +909,13 @@ final class CellRuntime
             $n = $b->block();
             $b->cbr('eq', $hint, $h, true, $y, $n);
             $b->at($y);
+            if ($tag === MemoryAbi::CELL_TAG_OBJ) {
+                // a null element of an object array is the null cell
+                $b->mov($out, $b->k(MemoryAbi::CELL_NULL));
+                $set = $b->block();
+                $b->cbr('eq', $w, 0, true, $done, $set);
+                $b->at($set);
+            }
             $b->mov($out, self::tagged($b, $w, $tag));
             $b->br($done);
             $b->at($n);

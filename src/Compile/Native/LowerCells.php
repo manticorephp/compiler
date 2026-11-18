@@ -102,6 +102,10 @@ trait LowerCells
         if ($k === 'c') {
             return [$this->cellMark($this->expr($n)), -1];
         }
+        $en = self::enumOf($n->type);
+        if ($en !== null) {
+            return [$this->boxPayload($this->enumCase($en, $this->expr($n)), MemoryAbi::CELL_TAG_OBJ), -1];
+        }
         if ($n instanceof IntConst && self::fits48($n->value)) {
             return [$this->cellConst(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT) | ($n->value & MemoryAbi::CELL_PAYLOAD_MASK)), -1];
         }
@@ -113,6 +117,10 @@ trait LowerCells
                 return [$this->cellConst(CellRuntime::floatWord($n->value)), -1];
             }
             return [$this->boxFloat($this->asF($n)), -1];
+        }
+        if ($n->type->kind === Type::KIND_ARRAY && self::enumElems($n->type)) {
+            // ponytail: a typed enum array holds ordinals under an INT hint; boxed, its elements would read as ints
+            $this->reject('enum array into a cell', $n->type->toString());
         }
         $v = $this->expr($n);
         $tk = $n->type->kind;
@@ -836,6 +844,9 @@ trait LowerCells
         if ($to === Type::KIND_BOOL) {
             return $this->cellTruthy($n->operand);
         }
+        if ($to === Type::KIND_ARRAY) {
+            return $this->arrayView($n);
+        }
         if ($to !== Type::KIND_INT && $to !== Type::KIND_FLOAT) {
             $this->rejectNode($n);
         }
@@ -1482,6 +1493,20 @@ trait LowerCells
             $y = $b->block();
             $n = $b->block();
             $b->cbr('eq', $cid, $b->k($this->ct->classId($c)), false, $y, $n);
+            $b->at($y);
+            $b->ret($b->adr($sym, MemoryAbi::STRING_HEADER_SIZE));
+            $b->at($n);
+        }
+        foreach ($this->usedEnums as $en => $_) {
+            $e = self::$enumDefs[$en];
+            if (isset($this->usedClasses[$e->name])) {
+                continue;
+            }
+            $sym = 'nrt_cn_' . (string)$e->classId;
+            $this->data[$sym] = Runtime::literal(\ltrim($e->name, '\\'));
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $cid, $b->k($e->classId), false, $y, $n);
             $b->at($y);
             $b->ret($b->adr($sym, MemoryAbi::STRING_HEADER_SIZE));
             $b->at($n);

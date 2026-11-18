@@ -1,0 +1,32 @@
+RedBlack
+abc
+8 Tri
+NULL
+enum(Shape::Sq)
+bool(true)
+bool(true)
+bool(false)
+ValueError: 9 is not a valid backing value for enum Shape
+3 C
+1
+bool(true)
+bool(false)
+bool(true)
+SpadesHearts
+B
+Sq=4 Tri=3 
+7S Spades
+7H
+object(Card)#9 (2) {
+  ["suit"]=>
+  enum(Suit::Hearts)
+  ["rank"]=>
+  int(7)
+}
+UnhandledMatchError: Unhandled match case Pure::B
+Unhandled match case 2.5
+Unhandled match case 'a long string v...'
+mid
+three
+BC
+zero | one two 

@@ -78,6 +78,7 @@ trait LowerObjects
     private function initObjects(\Compile\Mir\Module $m): void
     {
         $this->ct = new ClassTable($m);
+        $this->enumHandles = isset($this->callees['__mir_dump_object']) && $m->enums !== [];
         foreach ($this->ct->classes as $cd) {
             if (!$cd->isPreludeClass && $this->ct->resolve($cd->name, '__destruct') !== '') {
                 $this->hasDtors = true;
@@ -274,7 +275,7 @@ trait LowerObjects
         if ($old >= 0) {
             $this->releaseFlavor($drop, $old, $n->global);
         }
-        return $v;
+        return $k === 'c' ? $this->assignResult($n->value, $v) : $v;
     }
 
     /**
@@ -293,6 +294,16 @@ trait LowerObjects
             }
             $out[] = $ct->methodFn($n->class, '__destruct');
             $out[] = $ct->userToString($n->class);
+            foreach (['__get', '__set', '__isset', '__unset', '__invoke', '__clone', '__call', 'current', 'key', 'next', 'rewind', 'valid',
+                'getIterator', 'count', 'offsetGet', 'offsetSet', 'offsetExists', 'offsetUnset'] as $mm) {
+                $out[] = $ct->methodFn($n->class, $mm);
+            }
+            for ($k = $n->class; $k !== '' && $ct->has($k); $k = $ct->classes[$k]->parent) {
+                foreach ($ct->classes[$k]->propHooks as $hk) {
+                    $out[] = (string)($hk['get'] ?? '');
+                    $out[] = (string)($hk['set'] ?? '');
+                }
+            }
         } elseif ($n instanceof MethodCall_) {
             if ($n->direct !== '') {
                 $out[] = $n->direct;
@@ -303,6 +314,12 @@ trait LowerObjects
             }
         } elseif ($n instanceof StaticCall_ && $ct->has($n->class)) {
             $out[] = $ct->methodFn($n->class, $n->method, $n->staticClass);
+            $out[] = $ct->methodFn($n->class, '__callStatic');
+        } elseif ($n instanceof \Compile\Mir\Clone_) {
+            foreach ($ct->concreteOf($n->object->type) ?? [] as $c) {
+                $out[] = $ct->methodFn($c, '__clone');
+                $out[] = $ct->methodFn($c, '__destruct');
+            }
         }
         return $out;
     }
@@ -324,6 +341,29 @@ trait LowerObjects
         return $c;
     }
 
+    /**
+     * The value of an assignment into a cell slot, in the class of the value assigned (php: the assignment
+     * expression is the value, never the slot's boxed encoding): a borrow of the stored cell's payload.
+     */
+    private function assignResult(Node $value, int $c): int
+    {
+        $k = self::kind($value->type);
+        if ($k === 'c' || $k === '' || $value->kind === Node::KIND_NULL_CONST) {
+            return $c;
+        }
+        $e = self::enumOf($value->type);
+        if ($e !== null) {
+            return $this->enumOrdinal($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
+        }
+        if ($k === 'i') {
+            return $this->call($value->type->kind === Type::KIND_BOOL ? CellRuntime::TRUTHY : CellRuntime::TO_INT, [$c], 'i');
+        }
+        if ($k === 'f') {
+            return $this->call(CellRuntime::TO_FLOAT, [$c], 'f');
+        }
+        return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+    }
+
     /** Offset of a plain word slot `$c::$prop`, rejecting hooked, narrow and unknown ones. */
     private function slotOf(string $c, string $prop): int
     {
@@ -332,7 +372,7 @@ trait LowerObjects
         }
         $cd = $this->ct->classes[$c];
         $off = $cd->propertyOffset($prop);
-        if ($off < 0 || $cd->propertyWidth($prop) !== 8 || isset($cd->propHooks[$prop])) {
+        if ($off < 0 || $cd->propertyWidth($prop) !== 8) {
             $this->reject('property ' . $c . '::$' . $prop, '');
         }
         return $off;
@@ -424,6 +464,15 @@ trait LowerObjects
      */
     private function argVals(FunctionDef $fd, int $skip, array $args, int $line = 0, bool $refOk = false): array
     {
+        for ($i = \count($args) + $skip; $i < \count($fd->params); $i++) {
+            // an omitted trailing argument: the parameter's constant default (a method / constructor call)
+            $dv = $fd->params[$i]->default;
+            if (!($dv instanceof \Compile\Mir\IntConst || $dv instanceof \Compile\Mir\BoolConst || $dv instanceof \Compile\Mir\NullConst
+                || $dv instanceof \Compile\Mir\FloatConst || $dv instanceof \Compile\Mir\StringConst)) {
+                break;
+            }
+            $args[] = $dv;
+        }
         if (\count($args) + $skip !== \count($fd->params)) {
             $this->reject('call ' . $fd->name . ' with ' . (string)\count($args) . ' args', '');
         }
@@ -445,10 +494,47 @@ trait LowerObjects
                 continue;
             }
             $v = $this->argFor($pk, $a);
-            $this->holdIfFresh($a, $v);
+            if (!$this->holdIfFresh($a, $v)) {
+                $this->holdPropArg($a, $v);
+            }
             $vals[] = $v;
         }
         return $vals;
+    }
+
+    /** Give back a receiver {@see holdPropArg} retained. */
+    private function releaseHeldRecv(int $r): void
+    {
+        if (isset($this->propHeld[$r])) {
+            unset($this->propHeld[$r]);
+            $this->objRelease($r);
+        }
+    }
+
+    /** @var array<int, string> argument vregs {@see holdPropArg} retained, by value class */
+    private array $propHeld = [];
+
+    /**
+     * An argument read off a property / static slot is retained for the call (php's argument copy): the callee,
+     * or a later argument, may overwrite the slot while the value is in use.
+     */
+    private function holdPropArg(Node $a, int $v): void
+    {
+        $k = self::kind($a->type);
+        $root = $a;
+        while ($root instanceof \Compile\Mir\ArrayAccess_) {
+            $root = $root->array;
+        }
+        if (($k !== 's' && $k !== 'a' && $k !== 'o') || !($root instanceof PropertyAccess_ || $root instanceof \Compile\Mir\StaticProp_)
+            || self::enumOf($a->type) !== null) {
+            return;
+        }
+        if ($a instanceof PropertyAccess_ && $this->own->hookFreshRead($a)) {
+            return;
+        }
+        $this->retainFlavor($k === 's' ? 'str' : ($k === 'o' ? 'obj' : 'vec'), $v, $a);
+        $this->pushTmp($v, $k);
+        $this->propHeld[$v] = $k;
     }
 
     /**
@@ -462,7 +548,11 @@ trait LowerObjects
             if ($this->cellArgDone($vals[$i])) {
                 continue;
             }
-            if (self::kind($a->type) === 's' && $this->freshStr($a)) {
+            $held = $this->propHeld[$vals[$i]] ?? '';
+            if ($held !== '') {
+                unset($this->propHeld[$vals[$i]]);
+                $this->releaseFlavor($held === 's' ? 'str' : ($held === 'o' ? 'obj' : 'vec'), $vals[$i], '');
+            } elseif (self::kind($a->type) === 's' && $this->freshStr($a)) {
                 $this->release($vals[$i]);
             } elseif (self::freshArr($a)) {
                 $this->arrRelease($vals[$i]);
@@ -594,7 +684,10 @@ trait LowerObjects
      */
     private function separatedProp(PropertyAccess_ $base): int
     {
-        if (!($base->object instanceof \Compile\Mir\LoadLocal)) {
+        for ($ob = $base->object; $ob instanceof PropertyAccess_; $ob = $ob->object) {
+            // `$a->b->xs[] = v`: the chain is re-read for the write-back, so it must be loads only
+        }
+        if (!($ob instanceof \Compile\Mir\LoadLocal)) {
             $this->reject('array property write through a computed object', $base->object->kind);
         }
         $c = $this->objClass($base->object);
@@ -631,6 +724,15 @@ trait LowerObjects
         if (!$this->own->condOwnedTemp($n)) {
             $this->rejectNode($n);
         }
+        if ($fk === 'a') {
+            foreach ([$n->then, $n->else_] as $arm) {
+                if ($arm !== null && $arm->type->isArray() && self::cellElems($arm->type) !== self::cellElems($n->type)) {
+                    // ponytail: a cell-element arm of a typed-element conditional (or the reverse) needs the
+                    // LLVM path's de-cellify rebuild; its raw words would be read as the other shape
+                    $this->reject('array arm of another element shape', $arm->type->toString() . ' in ' . $n->type->toString());
+                }
+            }
+        }
         $fl = $this->own->condFlavor($n->type);
         $d = $this->f->newVreg();
         $join = $this->f->newBlock();
@@ -660,6 +762,13 @@ trait LowerObjects
         return $d;
     }
 
+    /** Does array type `$t` hold cell elements (erased or declared cell)? */
+    private static function cellElems(Type $t): bool
+    {
+        $el = $t->element;
+        return $el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL;
+    }
+
     private function ternArm(Node $arm, string $fk, string $fl, int $d): void
     {
         $v = $this->argFor($fk, $arm);
@@ -677,7 +786,7 @@ trait LowerObjects
         }
         $k = $arm->kind;
         if ($k === Node::KIND_STRING_CONST || $k === Node::KIND_CONCAT || $k === Node::KIND_ARRAY_LIT
-            || $k === Node::KIND_NEW_OBJ || $k === Node::KIND_METHOD_CALL || $k === Node::KIND_STATIC_CALL
+            || $k === Node::KIND_NEW_OBJ || $k === Node::KIND_CLONE || $k === Node::KIND_METHOD_CALL || $k === Node::KIND_STATIC_CALL
             || \Compile\Mir\BitOp::mintsFresh($arm)) {
             return true;
         }
@@ -708,6 +817,18 @@ trait LowerObjects
             $this->dropFlavorOf($c, $prop);
         }
         $this->usedClasses[$c] = true;
+        if ($this->enumHandles && isset($this->callees[$c . '____mc_defaults'])) {
+            // php evaluates the enum cases of the defaults before it allocates the object
+            /** @var Node[] $st */
+            $st = [$this->callees[$c . '____mc_defaults']->body];
+            while ($st !== []) {
+                $x = \array_pop($st);
+                $this->enumTouch($x);
+                foreach ($x->children() as $ch) {
+                    $st[] = $ch;
+                }
+            }
+        }
         $size = $cd->instanceSize();
         $new = ObjectRuntime::newSym($size);
         $desc = $this->adrSym($this->ct->descSym($c));
@@ -715,6 +836,12 @@ trait LowerObjects
         $dtor = $this->ct->resolve($c, '__destruct') !== '';
         if ($dtor) {
             $this->call(ObjectRuntime::DTOR_REG, [$p], '');
+        }
+        foreach ($cd->propertyNames as $prop) {
+            if (self::kind($this->slotType($c, $prop)) === 'c') {
+                // an untyped / mixed slot starts as the null cell (the pool hands out zeroed words: float 0.0)
+                $this->emit(new LirOp('st', -1, [$this->cellConst(MemoryAbi::CELL_NULL), $p], $cd->propertyOffset($prop)));
+            }
         }
         $mark = \count($this->tmpV);
         $this->pushTmp($p, $dtor ? 'n' : 'o');
@@ -752,9 +879,34 @@ trait LowerObjects
         return $fl;
     }
 
+    /**
+     * php's Error for a member access on null (a read warns in php; Manticore throws). `$this` and a fresh object
+     * are never null; the front end types `?C` as `C`, so every other receiver is tested.
+     */
+    private function nullGuard(Node $obj, int $o, string $msg): void
+    {
+        if (($obj instanceof \Compile\Mir\LoadLocal && $obj->name === 'this') || $obj instanceof NewObj || $obj instanceof \Compile\Mir\Clone_
+            || self::kind($obj->type) !== 'o') {
+            return;
+        }
+        $this->raiseIf('eq', $o, 0, true, 'Error', $msg);
+    }
+
     /** `$o->p` read: a BORROW of the slot's word (a fresh scalar-yielding base is released after). */
     private function propertyAccess(PropertyAccess_ $n): int
     {
+        $e = self::enumOf($n->object->type);
+        if ($e !== null) {
+            return $this->enumProp($e, $n->object, $n->property);
+        }
+        $mg = $this->magicFn($n->object->type, $n->property, '__get');
+        if ($mg !== '') {
+            return $this->magicGet($n, $mg);
+        }
+        $hg = $this->hookFn($n->object->type, $n->property, 'get');
+        if ($hg !== '') {
+            return $this->magicGet($n, $hg, false);
+        }
         $c = $this->objClass($n->object);
         $off = $this->slotOf($c, $n->property);
         $pk = self::kind($this->slotType($c, $n->property));
@@ -762,6 +914,7 @@ trait LowerObjects
             $this->rejectNode($n);
         }
         $o = $this->expr($n->object);
+        $this->nullGuard($n->object, $o, 'Attempt to read property "' . $n->property . '" on null');
         $fresh = $this->freshObj($n->object);
         if ($fresh && $pk !== 'i' && $pk !== 'f') {
             $this->reject('property read off a fresh object temp', '');
@@ -787,6 +940,14 @@ trait LowerObjects
      */
     private function storeProperty(StoreProperty $n): int
     {
+        $ms = $this->magicFn($n->object->type, $n->property, '__set');
+        if ($ms !== '') {
+            return $this->magicSet($n, $ms);
+        }
+        $hs = $n->bypassHook ? '' : $this->hookFn($n->object->type, $n->property, 'set');
+        if ($hs !== '') {
+            return $this->magicSet($n, $hs, false);
+        }
         $c = $this->objClass($n->object);
         $off = $this->slotOf($c, $n->property);
         $pt = $this->slotType($c, $n->property);
@@ -795,12 +956,14 @@ trait LowerObjects
             $this->reject('property store into a fresh object temp', '');
         }
         $o = $this->expr($n->object);
+        $this->nullGuard($n->object, $o, 'Attempt to assign property "' . $n->property . '" on null');
         if ($pk === 'c') {
             $v = $this->cellElemWord($n->value);
         } else {
             $v = $this->argFor($pk, $n->value);
             $this->retainFlavor($this->own->storeRetainFlavor($n->value, $this->own->propStoreRetainType($n)), $v, $n->value);
         }
+        $this->readonlyGuard($c, $n->property, $o);
         $drop = $this->own->propSlotDropFlavor($n, $pt);
         $old = $drop !== '' ? $this->ldw($o, $off) : -1;
         $this->emit(new LirOp($pk === 'f' ? 'stf' : 'st', -1, [$v, $o], $off));
@@ -808,7 +971,7 @@ trait LowerObjects
         if ($old >= 0) {
             $this->releaseFlavor($drop, $old, $c . '::$' . $n->property);
         }
-        return $v;
+        return $pk === 'c' ? $this->assignResult($n->value, $v) : $v;
     }
 
     /**
@@ -835,6 +998,60 @@ trait LowerObjects
         $this->truncTmp($mark);
     }
 
+    /**
+     * php's readonly rules for a store into `$c::$prop`: from outside the declaring class it raises ("Cannot
+     * initialize … from global scope" while unset, else "Cannot modify …"); inside it, a second write raises
+     * "Cannot modify readonly property C::$p". `__clone` may reinitialize (php 8.3).
+     */
+    private function readonlyGuard(string $c, string $prop, int $o): void
+    {
+        $decl = '';
+        for ($k = $c; $k !== '' && $this->ct->has($k); $k = $this->ct->classes[$k]->parent) {
+            if ($this->ct->classes[$k]->propertyReadonly[$prop] ?? false) {
+                $decl = $k;
+                break;
+            }
+        }
+        if ($decl === '' || \str_ends_with($this->fn, '____clone')) {
+            return;
+        }
+        $shown = \ltrim($this->ct->classes[$decl]->display(), '\\');
+        $modify = 'Cannot modify readonly property ' . $shown . '::$' . $prop;
+        $cd = $this->ct->classes[$c];
+        $bit = $cd->initMapBit($prop);
+        // readonly is protected(set): the declaring class and its subclasses may initialize
+        $cur = $this->fnClass();
+        $inScope = $cur !== '' && $this->ct->isA($cur, $decl);
+        if ($bit < 0) {
+            if (!$inScope) {
+                $this->raise('Error', $this->lit($modify), false);
+                $this->start($this->f->newBlock());
+            }
+            return;
+        }
+        $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
+        $t = $this->aluK('andi', $w, 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS));
+        $this->raiseIf('ne', $t, 0, true, 'Error', $modify);
+        if (!$inScope) {
+            $scope = $cur === '' ? 'global scope' : 'scope ' . \ltrim($this->ct->classes[$cur]->display(), '\\');
+            $this->raise('Error', $this->lit('Cannot modify protected(set) readonly property ' . $shown . '::$' . $prop . ' from ' . $scope), false);
+            $this->start($this->f->newBlock());
+        }
+    }
+
+    /** The class whose method is being lowered ('' for a function / `__main`): the longest class `C__` prefix. */
+    private function fnClass(): string
+    {
+        $best = '';
+        for ($i = \strpos($this->fn, '__', 1); $i !== false; $i = \strpos($this->fn, '__', $i + 1)) {
+            $c = \substr($this->fn, 0, $i);
+            if ($this->ct->has($c)) {
+                $best = $c;
+            }
+        }
+        return $best;
+    }
+
     /** A store into a tracked property sets its bit in the init bitmap (`emitInitMark`). */
     private function initMark(string $c, string $prop, int $o): void
     {
@@ -855,22 +1072,48 @@ trait LowerObjects
         $mark = \count($this->tmpV);
         if ($n->direct !== '') {
             $r = $this->expr($n->object);
-            $this->holdIfFresh($n->object, $r);
+            $this->nullGuard($n->object, $r, 'Call to a member function ' . $n->method . '() on null');
+            if (!$this->holdIfFresh($n->object, $r)) {
+                $this->holdPropArg($n->object, $r);
+            }
             $d = $this->callMethod($n->direct, $r, $n->args, $n->ownLive, $n->line);
             $this->truncTmp($mark);
             if ($this->freshObj($n->object)) {
                 $this->objRelease($r);
             }
+            $this->releaseHeldRecv($r);
             return $d;
         }
         $cands = $this->ct->concreteOf($n->object->type);
         if ($cands === null) {
             $this->reject('method call receiver', $n->object->type->toString());
         }
+        $viaCall = $cands !== [];
+        foreach ($cands as $k) {
+            if ($this->ct->methodFn($k, $n->method) !== '' || $this->ct->methodFn($k, '__call') === '') {
+                $viaCall = false;
+            }
+        }
+        if ($viaCall && $n->method !== '__call') {
+            // `$o->undeclared(args)` → `$o->__call('undeclared', [args])`
+            /** @var \Compile\Mir\ArrayElement_[] $els */
+            $els = [];
+            foreach ($n->args as $a) {
+                $els[] = new \Compile\Mir\ArrayElement_(null, $a);
+            }
+            $mc = new MethodCall_($n->object, '__call', [new \Compile\Mir\StringConst($n->method, Type::string_()), new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], $n->type);
+            $mc->line = $n->line;
+            $mc->ownLive = $n->ownLive;
+            return $this->methodCall($mc);
+        }
         $c = $n->object->type->toString();
         /** @var array<string, int[]> $byFn target function → class ids */
         $byFn = [];
         foreach ($cands as $k) {
+            if (self::enumNamed($k) !== null && self::enumOf($n->object->type) === null) {
+                // ponytail: an enum value is an ordinal, an object a pointer: no receiver may be either
+                $this->reject('method call on ' . $c . ' that an enum implements', '');
+            }
             $fn = $this->ct->methodFn($k, $n->method);
             if ($fn === '') {
                 $this->reject('method ' . $k . '::' . $n->method, '');
@@ -881,7 +1124,10 @@ trait LowerObjects
             $this->reject('method call on ' . $c . ' with no concrete class', '');
         }
         $r = $this->expr($n->object);
-        $this->holdIfFresh($n->object, $r);
+        $this->nullGuard($n->object, $r, 'Call to a member function ' . $n->method . '() on null');
+        if (!$this->holdIfFresh($n->object, $r)) {
+            $this->holdPropArg($n->object, $r);
+        }
         if (\count($byFn) === 1) {
             $d = $this->callMethod((string)\array_key_first($byFn), $r, $n->args, $n->ownLive, $n->line);
         } else {
@@ -891,6 +1137,7 @@ trait LowerObjects
         if ($this->freshObj($n->object)) {
             $this->objRelease($r);
         }
+        $this->releaseHeldRecv($r);
         return $d;
     }
 
@@ -1005,6 +1252,21 @@ trait LowerObjects
     /** `C::m(args)` / `parent::m()` / `self::m()`: one resolved body (an instance one already has `$this` as its first arg). */
     private function staticCall(StaticCall_ $n): int
     {
+        if (self::enumBuiltin($n)) {
+            return $this->enumStatic($n);
+        }
+        if ($this->ct->has($n->class) && $this->ct->resolve($n->class, $n->method) === '' && $this->ct->resolve($n->class, '__callStatic') !== '') {
+            // `C::undeclared(args)` → `C::__callStatic('undeclared', [args])`
+            /** @var \Compile\Mir\ArrayElement_[] $els */
+            $els = [];
+            foreach ($n->args as $a) {
+                $els[] = new \Compile\Mir\ArrayElement_(null, $a);
+            }
+            $sc = new StaticCall_($n->class, '__callStatic', [new \Compile\Mir\StringConst($n->method, Type::string_()), new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], $n->type);
+            $sc->line = $n->line;
+            $sc->ownLive = $n->ownLive;
+            return $this->staticCall($sc);
+        }
         if ($n->lateStatic) {
             $this->reject('static:: call in a generic body', '');
         }
@@ -1030,6 +1292,11 @@ trait LowerObjects
     private function instanceOf(Instanceof_ $n): int
     {
         $op = $n->operand;
+        $e = self::enumOf($op->type);
+        if ($e !== null) {
+            $this->expr($op);
+            return $this->kInt($this->enumIsA($e, $n->class) ? 1 : 0);
+        }
         if ($op instanceof \Compile\Mir\LoadLocal && $op->type->kind === Type::KIND_CELL
             && ($this->localKind[$op->name] ?? '') === 'o' && isset($this->locals[$op->name])) {
             $cands = null;
@@ -1155,6 +1422,7 @@ trait LowerObjects
     {
         /** @var LirFunc[] $out */
         $out = [];
+        $this->enumData();
         foreach ($this->usedClasses as $c => $_) {
             $cd = $this->ct->classes[$c];
             $b = null;
@@ -1196,5 +1464,1098 @@ trait LowerObjects
             }
         }
         return $out;
+    }
+    // ── object views: the printers' builtins (M4 slice 1) ─────────────
+
+    /** @var array<string, bool> per-program helpers {@see lateFunctions} must emit */
+    private array $late = [];
+
+    private const OVIEW = 'nrt_oview';
+    private const CARR = 'nrt_carr';
+    private const ENAME = 'nrt_ename';
+    private const CLONE = 'nrt_clone';
+    /** @var array<string, bool> classes a `clone` may copy ({@see cloneFunction}) */
+    private array $cloneClasses = [];
+
+    /**
+     * Object builtins of the prelude printers and reflection-free helpers: `__mir_obj_bag` (no class here
+     * has a bag: empty), `__mir_object_class_id`, `__mir_enum_name`, `__mir_prop_inited`, `get_class` /
+     * `spl_object_id` of a cell; -1 when `$n` is none.
+     */
+    private function objBuiltin(\Compile\Mir\Call $n): int
+    {
+        $name = $n->function;
+        $a = $n->args;
+        if (\count($a) < 1) {
+            return -1;
+        }
+        $k = self::kind($a[0]->type);
+        if (($name === 'count' || $name === 'sizeof') && \count($a) === 1 && $k === 'o') {
+            return $this->countObj($a[0]);
+        }
+        if ($name === '__mir_obj_bag') {
+            $this->dropOperand($a[0], $this->objOperand($a[0]));
+            return $this->kInt(0);
+        }
+        if ($name === '__mir_enum_name') {
+            $e = self::enumOf($a[0]->type);
+            if ($e !== null) {
+                $ord = $this->expr($a[0]);
+                $tab = $this->adrSym($this->enumTable($e, 'fqn'));
+                $at = $this->f->newVreg();
+                $this->emit(new LirOp('add', $at, [$tab, $this->aluK('lsli', $ord, 3)]));
+                return $this->ldw($at, 0);
+            }
+            if ($k !== 'c') {
+                $this->dropOperand($a[0], $this->objOperand($a[0]));
+                return $this->lit('');
+            }
+            $c = $this->cellOf($a[0]);
+            $this->late[self::ENAME] = true;
+            $d = $this->call(self::ENAME, [$c], 's');
+            if ($this->cellOwned($a[0])) {
+                $this->cellDrop($c);
+            }
+            return $d;
+        }
+        $isCid = $name === '__mir_object_class_id';
+        $isId = $name === 'spl_object_id' && $k === 'c';
+        $isCls = $name === 'get_class' && $k === 'c';
+        if ($isCid || $isId || $isCls) {
+            $p = $this->objOperand($a[0]);
+            if ($isId) {
+                $d = $this->ldw($p, MemoryAbi::OBJECT_HANDLE_OFFSET);
+            } else {
+                $d = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+                if ($isCls) {
+                    $this->rt->needsCname = true;
+                    $d = $this->call(CellRuntime::CNAME, [$d], 's');
+                }
+            }
+            $this->dropOperand($a[0], $p);
+            return $d;
+        }
+        if ($name === 'method_exists' && \count($a) === 2 && $a[1] instanceof \Compile\Mir\StringConst) {
+            return $this->methodExists($a[0], $a[1]->value);
+        }
+        if ($name === '__mir_prop_inited' && \count($a) === 2 && $a[1] instanceof \Compile\Mir\StringConst && $k === 'o') {
+            $c = $this->objClass($a[0]);
+            $prop = $a[1]->value;
+            $cd = $this->ct->classes[$c];
+            $o = $this->expr($a[0]);
+            $bit = $cd->initMapBit($prop);
+            if ($bit < 0) {
+                $d = $this->kInt(1);
+            } else {
+                $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
+                $t = $this->aluK('andi', $w, 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS));
+                $d = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $d, [$t], 0, true, '', 'ne'));
+            }
+            if ($this->freshObj($a[0])) {
+                $this->objRelease($o);
+            }
+            return $d;
+        }
+        return -1;
+    }
+
+    /** Does class `$c` (or enum) have method `$m` (php: case-insensitive)? */
+    private function hasMethod(string $c, string $m): bool
+    {
+        if (!$this->ct->has($c)) {
+            return false;
+        }
+        if ($this->ct->resolve($c, $m) !== '') {
+            return true;
+        }
+        $lm = \strtolower($m);
+        for ($k = $c; $k !== '' && $this->ct->has($k); $k = $this->ct->classes[$k]->parent) {
+            foreach ($this->ct->classes[$k]->methodNames as $mn => $_) {
+                if (\strtolower((string)$mn) === $lm) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * `method_exists($x, 'm')`: a class-name literal folds; an object is tested by class id against the classes
+     * that have the method. ponytail: a cell that holds no object (a class name in a `mixed`) raises.
+     */
+    private function methodExists(Node $x, string $m): int
+    {
+        if ($x instanceof \Compile\Mir\StringConst) {
+            return $this->kInt($this->hasMethod(\ltrim($x->value, '\\'), $m) ? 1 : 0);
+        }
+        $e = self::enumOf($x->type);
+        if ($e !== null) {
+            $this->expr($x);
+            return $this->kInt($this->hasMethod($e->name, $m) || \in_array(\strtolower($m), $e->backing === '' ? ['cases'] : ['cases', 'from', 'tryfrom'], true) ? 1 : 0);
+        }
+        $k = self::kind($x->type);
+        if ($k !== 'o' && $k !== 'c') {
+            $this->reject('method_exists of', $x->type->toString());
+        }
+        /** @var int[] $ids */
+        $ids = [];
+        foreach ($this->ct->classes as $c => $cd) {
+            if ($this->hasMethod((string)$c, $m)) {
+                $ids[] = $cd->classId;
+            }
+        }
+        foreach (self::$enumDefs as $en) {
+            if (!$this->ct->has($en->name) && \in_array(\strtolower($m), $en->backing === '' ? ['cases'] : ['cases', 'from', 'tryfrom'], true)) {
+                $ids[] = $en->classId;
+            }
+        }
+        if ($k === 'c') {
+            $c = $this->cellOf($x);
+            $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+            $bad = $this->f->newBlock();
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$t, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'ne', $bad->id, $ok->id));
+            $saved = $this->enterCold($bad);
+            $this->raise('Error', $this->lit('method_exists() of a non-object mixed value is not supported natively'), false);
+            $this->cur = $saved;
+            $this->start($ok);
+            $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        } else {
+            $p = $this->expr($x);
+        }
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('const', $d, [], 0));
+        if ($ids !== []) {
+            $test = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $test->id));
+            $this->start($test);
+            $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+            \sort($ids);
+            $sym = 'nrt_isa_' . (string)$this->nTables++;
+            $bytes = '';
+            foreach ($ids as $id) {
+                $bytes .= \pack('P', $id);
+            }
+            $this->data[$sym] = $bytes;
+            $this->emit(new LirOp('mov', $d, [$this->call(ObjectRuntime::CID_IN, [$cid, $this->adrSym($sym), $this->kInt(\count($ids))], 'i')]));
+            $this->start($join);
+        }
+        $this->dropOperand($x, $p);
+        return $d;
+    }
+
+    /** The object pointer under operand `$n` (an object, or a cell the caller knows holds one; an enum's singleton). */
+    private function objOperand(Node $n): int
+    {
+        $e = self::enumOf($n->type);
+        if ($e !== null) {
+            return $this->enumCase($e, $this->expr($n));
+        }
+        $k = self::kind($n->type);
+        if ($k === 'o') {
+            return $this->expr($n);
+        }
+        if ($k !== 'c') {
+            $this->reject('object operand', $n->type->toString());
+        }
+        return $this->aluK('andi', $this->cellOf($n), MemoryAbi::CELL_PAYLOAD_MASK);
+    }
+
+    /** Give back the +1 an {@see objOperand} temp carried (a fresh object, an owned cell). */
+    private function dropOperand(Node $n, int $p): void
+    {
+        if (self::enumOf($n->type) !== null) {
+            return;
+        }
+        if (self::kind($n->type) === 'o' && $this->freshObj($n)) {
+            $this->objRelease($p);
+        } elseif (self::kind($n->type) === 'c' && $this->cellOwned($n)) {
+            $this->cellDrop($this->boxPayloadOf($p));
+        }
+    }
+
+    /** The OBJ cell of object pointer `$p` (to drop an owned cell after its payload was used). */
+    private function boxPayloadOf(int $p): int
+    {
+        return $this->boxPayload($p, MemoryAbi::CELL_TAG_OBJ);
+    }
+
+    /** `(array)` of an object, an enum value or a cell: php's property view ({@see OVIEW}), a fresh array. */
+    private function arrayView(\Compile\Mir\Cast $n): int
+    {
+        $op = $n->operand;
+        if (self::kind($op->type) === 'c') {
+            $c = $this->cellOf($op);
+            $this->late[self::CARR] = true;
+            $this->late[self::OVIEW] = true;
+            $d = $this->call(self::CARR, [$c], 'i');
+            if ($this->cellOwned($op)) {
+                $this->cellDrop($c);
+            }
+            return $d;
+        }
+        $p = $this->objOperand($op);
+        $this->late[self::OVIEW] = true;
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('const', $d, [], 0));
+        $go = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $go->id));
+        $this->start($go);
+        $this->emit(new LirOp('mov', $d, [$this->call(self::OVIEW, [$p], 'i')]));
+        $this->start($join);
+        $this->dropOperand($op, $p);
+        return $d;
+    }
+
+    /** @return LirFunc[] the per-program helpers the lowered code asked for (before {@see classFunctions}) */
+    public function lateFunctions(): array
+    {
+        /** @var LirFunc[] $out */
+        $out = [];
+        if (isset($this->late[self::CARR])) {
+            $out[] = $this->carrFunction();
+        }
+        if (isset($this->late[self::OVIEW])) {
+            $out[] = $this->oviewFunction();
+        }
+        if (isset($this->late[self::ENAME])) {
+            $out[] = $this->enameFunction();
+        }
+        if ($this->cloneClasses !== []) {
+            $out[] = $this->cloneFunction();
+        }
+        return $out;
+    }
+
+    /**
+     * `nrt_carr(c)` → `(array)` of a cell, fresh: an object's view, an array (+1), null → [], a scalar → `[scalar]`.
+     */
+    private function carrFunction(): LirFunc
+    {
+        $b = new LirBuilder(self::CARR);
+        $c = $b->param();
+        $t = $b->f->newVreg();
+        $b->emit(new LirOp('asri', $t, [$c], MemoryAbi::CELL_TAG_SHIFT));
+        $p = $b->op('and', $c, $b->k(MemoryAbi::CELL_PAYLOAD_MASK));
+        $isO = $b->block();
+        $notO = $b->block();
+        $b->cbr('eq', $t, $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT), false, $isO, $notO);
+        $b->at($isO);
+        $b->ret($b->call(self::OVIEW, [$p]));
+        $b->at($notO);
+        $isA = $b->block();
+        $notA = $b->block();
+        $b->cbr('eq', $t, $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT), false, $isA, $notA);
+        $b->at($isA);
+        $b->call(ArrayRuntime::RETAIN, [$p], false);
+        $b->ret($p);
+        $b->at($notA);
+        $isN = $b->block();
+        $one = $b->block();
+        $b->cbr('eq', $c, $b->k(MemoryAbi::CELL_NULL), false, $isN, $one);
+        $b->at($isN);
+        $b->ret($b->k(0));
+        $b->at($one);
+        $b->call(CellRuntime::RETAIN, [$c], false);
+        $a = $b->call(ArrayRuntime::APPEND, [$b->k(0), $c]);
+        $this->stampB($b, $a, MemoryAbi::ARRAY_ELEM_HINT_CELL);
+        $b->ret($a);
+        return $b->f;
+    }
+
+    private function stampB(LirBuilder $b, int $a, int $hint): void
+    {
+        $fl = $b->op('and', $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(~MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $b->st($b->op('orr', $fl, $b->k($hint)), $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+    }
+
+    /**
+     * `nrt_oview(p)` → php's `(array)` of object `p`, fresh: its declared properties in order, initialized
+     * ones only, keyed `p` / `"\0*\0p"` (protected) / `"\0Class\0p"` (private), every value a counted cell;
+     * an enum case `['name' => …, 'value' => …]`. One arm per instantiated class and boxed enum.
+     */
+    private function oviewFunction(): LirFunc
+    {
+        $b = new LirBuilder(self::OVIEW);
+        $p = $b->param();
+        $cid = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        foreach ($this->usedClasses as $c => $_) {
+            $cd = $this->ct->classes[$c];
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $cid, $b->k($cd->classId), false, $y, $n);
+            $b->at($y);
+            /** @var string[] $props */
+            $props = [];
+            foreach ($cd->propertyNames as $prop) {
+                if (!isset($cd->virtualProps[$prop])) {
+                    $props[] = $prop;
+                }
+            }
+            if ($props === []) {
+                $b->ret($b->k(0));
+                $b->at($n);
+                continue;
+            }
+            $a = $b->f->newVreg();
+            $b->mov($a, $b->call(ArrayRuntime::ALLOC, [$b->k(\count($props)), $b->k(1)]));
+            foreach ($props as $prop) {
+                $skip = null;
+                $bit = $cd->initMapBit($prop);
+                if ($bit >= 0) {
+                    $w = $b->ld($p, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
+                    $t = $b->op('and', $w, $b->k(1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS)));
+                    $set = $b->block();
+                    $skip = $b->block();
+                    $b->cbr('eq', $t, 0, true, $skip, $set);
+                    $b->at($set);
+                }
+                $pt = $this->slotType($c, $prop);
+                $v = $this->slotCell($b, $b->ld($p, $this->slotOf($c, $prop)), $pt);
+                $key = $this->litB($b, $this->propKey($cd, $c, $prop));
+                $b->mov($a, $b->call(ArrayRuntime::SET_S, [$a, $key, $v]));
+                if ($skip !== null) {
+                    $b->br($skip);
+                    $b->at($skip);
+                }
+            }
+            $done = $b->block();
+            $some = $b->block();
+            $b->cbr('eq', $a, 0, true, $done, $some);
+            $b->at($some);
+            $this->stampB($b, $a, MemoryAbi::ARRAY_ELEM_HINT_CELL);
+            $b->br($done);
+            $b->at($done);
+            $b->ret($a);
+            $b->at($n);
+        }
+        foreach ($this->usedEnums as $en => $_) {
+            $e = self::$enumDefs[$en];
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $cid, $b->k($e->classId), false, $y, $n);
+            $b->at($y);
+            $ord = $b->ld($p, self::ENUM_ORD);
+            $a = $b->f->newVreg();
+            $b->mov($a, $b->call(ArrayRuntime::ALLOC, [$b->k(2), $b->k(1)]));
+            $props = $e->backing === '' ? ['name'] : ['name', 'value'];
+            foreach ($props as $prop) {
+                $tab = $b->adr($this->enumTable($e, $prop));
+                $off = $b->f->newVreg();
+                $b->emit(new LirOp('lsli', $off, [$ord], 3));
+                $w = $b->ld($b->op('add', $tab, $off), 0);
+                $v = $prop === 'value' && $e->backing === 'int' ? $this->intCellB($b, $w)
+                    : $b->op('orr', $w, $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR)));
+                $b->mov($a, $b->call(ArrayRuntime::SET_S, [$a, $this->litB($b, $prop), $v]));
+            }
+            $this->stampB($b, $a, MemoryAbi::ARRAY_ELEM_HINT_CELL);
+            $b->ret($a);
+            $b->at($n);
+        }
+        $b->ret($b->k(0));
+        return $b->f;
+    }
+
+    /** php's `(array)` key of property `$prop` of class `$c`: bare when public, `\0*\0p` protected, `\0Decl\0p` private. */
+    private function propKey(\Compile\Mir\ClassDef $cd, string $c, string $prop): string
+    {
+        $pm = $cd->propertyMeta[$prop] ?? null;
+        $name = $cd->propDisplayName($prop);
+        if ($pm === null || $pm->visibility === 'public' || $pm->visibility === '') {
+            return $name;
+        }
+        if ($pm->visibility === 'protected') {
+            return "\0*\0" . $name;
+        }
+        $decl = $pm->declaringClass !== '' ? $pm->declaringClass : $c;
+        return "\0" . \ltrim($this->ct->has($decl) ? $this->ct->classes[$decl]->display() : $decl, '\\') . "\0" . $name;
+    }
+
+    /** An immortal literal's data pointer inside a generated helper. */
+    private function litB(LirBuilder $b, string $s): int
+    {
+        if (!isset($this->strNames[$s])) {
+            $name = 's' . \count($this->strNames);
+            $this->strNames[$s] = $name;
+            $this->data[$name] = Runtime::literal($s);
+        }
+        return $b->adr($this->strNames[$s], MemoryAbi::STRING_HEADER_SIZE);
+    }
+
+    /** Int `$w` as a cell (a BIGINT box past 48 bits). */
+    private function intCellB(LirBuilder $b, int $w): int
+    {
+        $out = $b->f->newVreg();
+        $s = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $s, [$w], 16));
+        $x = $b->f->newVreg();
+        $b->emit(new LirOp('asri', $x, [$s], 16));
+        $fit = $b->block();
+        $big = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $x, $w, false, $fit, $big);
+        $b->at($fit);
+        $b->mov($out, $b->op('orr', $b->op('and', $w, $b->k(MemoryAbi::CELL_PAYLOAD_MASK)), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT))));
+        $b->br($done);
+        $b->at($big);
+        $b->mov($out, $b->call(CellRuntime::BOX_BIG, [$w]));
+        $b->at($done);
+        return $out;
+    }
+
+    /** Property word `$w` of declared type `$pt` as a counted cell (the slot keeps its own reference). */
+    private function slotCell(LirBuilder $b, int $w, Type $pt): int
+    {
+        $pk = self::kind($pt);
+        $e = self::enumOf($pt);
+        if ($e !== null) {
+            $this->usedEnums[$e->name] = true;
+            $base = $b->adr('nrt_enum_' . (string)$e->classId);
+            $off = $b->op('mul', $w, $b->k(self::ENUM_REC));
+            return $this->tagB($b, $b->addi($b->op('add', $base, $off), 8), MemoryAbi::CELL_TAG_OBJ);
+        }
+        if ($pk === 'c') {
+            $b->call(CellRuntime::RETAIN, [$w], false);
+            return $w;
+        }
+        if ($pk === 'f') {
+            $d = $b->f->newFvreg();
+            $b->emit(new LirOp('bitsf', $d, [$w]));
+            return $b->call(CellRuntime::BOX_F, [$d]);
+        }
+        if ($pk === 'i') {
+            if ($pt->kind === Type::KIND_BOOL) {
+                return $b->op('orr', $b->op('and', $w, $b->k(1)), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BOOL)));
+            }
+            return $this->intCellB($b, $w);
+        }
+        if ($pk === 's') {
+            $b->call(Runtime::RETAIN, [$w], false);
+            return $this->tagB($b, $w, MemoryAbi::CELL_TAG_PTR);
+        }
+        if ($pk === 'a') {
+            $b->call(ArrayRuntime::RETAIN, [$w], false);
+            return $this->tagB($b, $w, MemoryAbi::CELL_TAG_ARRAY);
+        }
+        // an object slot: null is the null cell
+        $out = $b->f->newVreg();
+        $b->mov($out, $b->k(MemoryAbi::CELL_NULL));
+        $yes = $b->block();
+        $done = $b->block();
+        $b->cbr('ne', $w, 0, true, $yes, $done);
+        $b->at($yes);
+        $b->call(ObjectRuntime::RETAIN, [$w], false);
+        $b->mov($out, $this->tagB($b, $w, MemoryAbi::CELL_TAG_OBJ));
+        $b->at($done);
+        return $out;
+    }
+
+    private function tagB(LirBuilder $b, int $v, int $t): int
+    {
+        return $b->op('orr', $b->op('and', $v, $b->k(MemoryAbi::CELL_PAYLOAD_MASK)), $b->k(MemoryAbi::cellHeader($t)));
+    }
+
+    /**
+     * `clone $o` (`emitCloneOfClass`): a shallow copy of the object's dynamic class ({@see CLONE}: new block, slots
+     * copied with a count taken on each counted value — an array is shared copy-on-write, a cell's payload
+     * retained), then `__clone` on the copy (class-hierarchy analysis over the receiver's classes).
+     * ponytail: clone-with (8.5) and receivers whose classes disagree on having `__clone` are refused.
+     */
+    private function cloneExpr(\Compile\Mir\Clone_ $n): int
+    {
+        $e = self::enumOf($n->object->type);
+        if ($e !== null) {
+            $this->expr($n->object);
+            $this->raise('Error', $this->lit('Trying to clone an uncloneable object of class ' . \ltrim($e->name, '\\')), false);
+            $this->start($this->f->newBlock());
+            return $this->kInt(0);
+        }
+        if ($n->withProps !== []) {
+            $this->reject('clone with', '');
+        }
+        $cands = $this->ct->concreteOf($n->object->type);
+        if ($cands === null || $cands === []) {
+            $this->reject('clone of', $n->object->type->toString());
+        }
+        $dtor = false;
+        /** @var array<string, int[]> $byFn */
+        $byFn = [];
+        $without = 0;
+        foreach ($cands as $c) {
+            if (self::enumNamed($c) !== null) {
+                $this->reject('clone of', $n->object->type->toString());
+            }
+            $cd = $this->ct->classes[$c];
+            if ($cd->isStruct || $cd->hasBag || $cd->isExternClass) {
+                $this->reject('clone of ' . $c, '');
+            }
+            foreach ($cd->propertyNames as $prop) {
+                $this->slotOf($c, $prop);
+                $this->dropFlavorOf($c, $prop);
+            }
+            $this->usedClasses[$c] = true;
+            $this->cloneClasses[$c] = true;
+            $dtor = $dtor || $this->ct->resolve($c, '__destruct') !== '';
+            $fn = $this->ct->methodFn($c, '__clone');
+            if ($fn === '') {
+                $without++;
+            } else {
+                $byFn[$fn][] = $this->ct->classId($c);
+            }
+        }
+        if ($byFn !== [] && $without > 0) {
+            $this->reject('clone over classes with and without __clone', $n->object->type->toString());
+        }
+        $mark = \count($this->tmpV);
+        $o = $this->expr($n->object);
+        $this->holdIfFresh($n->object, $o);
+        $this->raiseIf('eq', $o, 0, true, 'Error', '__clone method called on non-object');
+        $q = $this->call(self::CLONE, [$o], 'i');
+        $inner = \count($this->tmpV);
+        $this->pushTmp($q, $dtor ? 'n' : 'o');
+        if (\count($byFn) === 1) {
+            $this->callMethod((string)\array_key_first($byFn), $q, [], $this->stmtLive);
+        } elseif ($byFn !== []) {
+            $this->dispatch($byFn, $q, [], '__clone', $this->stmtLive);
+        }
+        $this->truncTmp($inner);
+        $this->truncTmp($mark);
+        if ($this->freshObj($n->object)) {
+            $this->objRelease($o);
+        }
+        return $q;
+    }
+
+    /** {@see CLONE}`(p) → q`: one arm per class a `clone` may copy: block, slots and init bitmap copied, counts taken, handle. */
+    private function cloneFunction(): LirFunc
+    {
+        $b = new LirBuilder(self::CLONE);
+        $p = $b->param();
+        $cid = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        foreach ($this->cloneClasses as $c => $_) {
+            $cd = $this->ct->classes[$c];
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $cid, $b->k($cd->classId), false, $y, $n);
+            $b->at($y);
+            $size = $cd->instanceSize();
+            $new = ObjectRuntime::newSym($size);
+            $desc = $b->adr($this->ct->descSym($c));
+            $q = $b->call($new, $new === ObjectRuntime::NEW ? [$b->k($size), $desc] : [$desc]);
+            foreach ($cd->propertyNames as $prop) {
+                $off = $this->slotOf($c, $prop);
+                $w = $b->ld($p, $off);
+                $b->st($w, $q, $off);
+                $fl = $this->dropFlavorOf($c, $prop);
+                if ($fl === 'str') {
+                    $b->call(Runtime::RETAIN, [$w], false);
+                } elseif ($fl === 'obj') {
+                    $b->call(ObjectRuntime::RETAIN, [$w], false);
+                } elseif ($fl === 'cell') {
+                    $b->call(CellRuntime::RETAIN, [$w], false);
+                } elseif ($fl !== '') {
+                    $b->call(ArrayRuntime::RETAIN, [$w], false);
+                }
+            }
+            for ($i = 0; $i < $cd->initMapWords; $i++) {
+                $b->st($b->ld($p, $cd->initMapOffset + 8 * $i), $q, $cd->initMapOffset + 8 * $i);
+            }
+            if ($this->ct->resolve($c, '__destruct') !== '') {
+                $b->call(ObjectRuntime::DTOR_REG, [$q], false);
+            }
+            $b->ret($q);
+            $b->at($n);
+        }
+        $b->trap();
+        $b->ret($b->k(0));
+        return $b->f;
+    }
+
+    // ── magic methods (M4 slice 4) ────────────────────────────────────
+
+    /** @var int[] vregs holding the last `__get` result of each site ({@see magicGet}), dropped at every exit */
+    private array $magicHeld = [];
+
+    /**
+     * The hook function (8.4 `get` / `set`) of `$prop` on a receiver of static type `$t`, '' when the property
+     * has none or this is that property's own hook (which reads / writes the backing slot).
+     */
+    private function hookFn(Type $t, string $prop, string $which): string
+    {
+        $c = $t->kind === Type::KIND_OBJ ? \ltrim($t->class ?? '', '\\') : '';
+        if ($c === '' || !$this->ct->has($c)) {
+            return '';
+        }
+        $hk = $this->ct->classes[$c]->propHooks[$prop] ?? null;
+        if ($hk === null || ($hk[$which] ?? '') === '' || $this->fn === ($hk['get'] ?? '') || $this->fn === ($hk['set'] ?? '')) {
+            return '';
+        }
+        foreach ($this->ct->concreteOf($t) ?? [] as $k) {
+            if (($this->ct->classes[$k]->propHooks[$prop][$which] ?? '') !== $hk[$which]) {
+                // ponytail: a subclass that redeclares the hook is refused
+                $this->reject('property hook over differing classes of ' . $c, '');
+            }
+        }
+        return (string)$hk[$which];
+    }
+
+    /** The class's `__get` / `__set` / … body for `$o` of static type `$t` when `$prop` is not a declared slot; '' otherwise. */
+    private function magicFn(Type $t, string $prop, string $magic): string
+    {
+        $c = $t->kind === Type::KIND_OBJ ? \ltrim($t->class ?? '', '\\') : '';
+        if ($c === '' || !$this->ct->has($c) || $this->ct->classes[$c]->propertyOffset($prop) >= 0) {
+            return '';
+        }
+        $cands = $this->ct->concreteOf($t) ?? [];
+        $fn = $this->ct->methodFn($c, $magic);
+        foreach ($cands as $k) {
+            if ($this->ct->methodFn($k, $magic) !== $fn || $this->ct->classes[$k]->propertyOffset($prop) >= 0) {
+                // ponytail: subclasses that override the magic method or declare the property are refused
+                $this->reject('magic ' . $magic . ' over differing classes of ' . $c, '');
+            }
+        }
+        return $fn;
+    }
+
+    /**
+     * `$o->undeclared` through `__get`: the method's result, held by this site until it runs again or the
+     * function returns (a property read is a borrow to its consumer). ponytail: a throw out of the frame leaves
+     * the last held value to leak.
+     */
+    private function magicGet(PropertyAccess_ $n, string $fn, bool $named = true): int
+    {
+        $mark = \count($this->tmpV);
+        $o = $this->expr($n->object);
+        $this->holdIfFresh($n->object, $o);
+        $fd = $this->callee($fn);
+        $r = $this->callMethod($fn, $o, $named ? [new \Compile\Mir\StringConst($n->property, Type::string_())] : [], $this->stmtLive);
+        $this->truncTmp($mark);
+        if ($this->freshObj($n->object)) {
+            $this->objRelease($o);
+        }
+        $rk = self::kind($fd->returnType);
+        $want = self::kind($n->type);
+        if ($rk === 'i' || $rk === 'f') {
+            if ($want === $rk) {
+                return $r;
+            }
+            if ($want !== 'c') {
+                $this->rejectNode($n);
+            }
+            return $rk === 'f' ? $this->boxFloat($r) : ($fd->returnType->kind === Type::KIND_BOOL ? $this->boxPayload($r, MemoryAbi::CELL_TAG_BOOL) : $this->boxInt($r));
+        }
+        $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
+        if (!$named) {
+            // a get hook's read is the reader's own +1 ({@see \Compile\Mir\Ownership::hookFreshRead}): nothing held
+            if ($want === $rk) {
+                return $r;
+            }
+            if ($want !== 'c' || !isset($tags[$rk])) {
+                $this->rejectNode($n);
+            }
+            return $this->boxPayload($r, $tags[$rk]);
+        }
+        if ($rk === 'c' || ($rk === '' && $fd->returnType->kind === Type::KIND_UNKNOWN)) {
+            $c = $this->cellMark($r);
+        } elseif (isset($tags[$rk])) {
+            $c = $this->boxPayload($r, $tags[$rk]);
+        } else {
+            $this->rejectNode($n);
+        }
+        if ($want !== 'c' && $want !== $rk) {
+            $this->rejectNode($n);
+        }
+        $h = $this->cellMark($this->f->newVreg());
+        $this->magicHeld[] = $h;
+        $this->cellDrop($h);
+        $this->emit(new LirOp('mov', $h, [$c]));
+        return $want === 'c' ? $c : $r;
+    }
+
+    /** Drop the held `__get` results ({@see magicGet}) on the way out of the function. */
+    private function releaseMagic(): void
+    {
+        foreach ($this->magicHeld as $h) {
+            $this->cellDrop($h);
+        }
+    }
+
+    /** Start every held `__get` slot as the null cell (prepended to the entry block once the body is lowered). */
+    private function magicEntry(): void
+    {
+        /** @var LirOp[] $ops */
+        $ops = [];
+        foreach ($this->magicHeld as $h) {
+            $ops[] = new LirOp('const', $h, [], MemoryAbi::CELL_NULL);
+        }
+        if ($ops !== []) {
+            $this->f->blocks[0]->ops = \array_merge($ops, $this->f->blocks[0]->ops);
+        }
+    }
+
+    /** `$o->undeclared = v` through `__set(name, v)`. */
+    private function magicSet(StoreProperty $n, string $fn, bool $named = true): int
+    {
+        $mark = \count($this->tmpV);
+        $o = $this->expr($n->object);
+        $this->holdIfFresh($n->object, $o);
+        $this->callMethod($fn, $o, $named ? [new \Compile\Mir\StringConst($n->property, Type::string_()), $n->value] : [$n->value], $this->stmtLive);
+        $this->truncTmp($mark);
+        if ($this->freshObj($n->object)) {
+            $this->objRelease($o);
+        }
+        return $this->kInt(0);
+    }
+
+    /** `isset($o->p)`: a declared slot by its null / init state, an undeclared one through `__isset` (false without one). */
+    private function propIsset(PropertyAccess_ $t): int
+    {
+        $fn = $this->magicFn($t->object->type, $t->property, '__isset');
+        $c = $t->object->type->kind === Type::KIND_OBJ ? \ltrim($t->object->type->class ?? '', '\\') : '';
+        if ($c !== '' && $this->ct->has($c) && $this->ct->classes[$c]->propertyOffset($t->property) < 0) {
+            if ($fn === '') {
+                return $this->kInt(0);
+            }
+            $mark = \count($this->tmpV);
+            $o = $this->expr($t->object);
+            $this->holdIfFresh($t->object, $o);
+            $r = $this->callMethod($fn, $o, [new \Compile\Mir\StringConst($t->property, Type::string_())], $this->stmtLive);
+            $this->truncTmp($mark);
+            if ($this->freshObj($t->object)) {
+                $this->objRelease($o);
+            }
+            return $r;
+        }
+        $c = $this->objClass($t->object);
+        $off = $this->slotOf($c, $t->property);
+        $pk = self::kind($this->slotType($c, $t->property));
+        if ($this->freshObj($t->object)) {
+            $this->rejectNode($t);
+        }
+        $o = $this->expr($t->object);
+        $cd = $this->ct->classes[$c];
+        $d = $this->f->newVreg();
+        $bit = $cd->initMapBit($t->property);
+        if ($pk === 'o' || $pk === 'c') {
+            $w = $this->ldw($o, $off);
+            $this->emit(new LirOp('cset', $d, [$w, $this->kInt($pk === 'o' ? 0 : MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
+        } elseif ($bit >= 0) {
+            $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
+            $this->emit(new LirOp('cset', $d, [$this->aluK('andi', $w, 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS))], 0, true, '', 'ne'));
+        } else {
+            $this->emit(new LirOp('const', $d, [], 1));
+        }
+        return $d;
+    }
+
+    /** `unset($o->undeclared)` through `__unset`. */
+    private function propUnset(PropertyAccess_ $t): void
+    {
+        $fn = $this->magicFn($t->object->type, $t->property, '__unset');
+        if ($fn === '') {
+            $this->reject('unset of property', $t->object->type->toString() . '::$' . $t->property);
+        }
+        $o = $this->expr($t->object);
+        $this->callMethod($fn, $o, [new \Compile\Mir\StringConst($t->property, Type::string_())], $this->stmtLive);
+    }
+
+    /** `$o(args)` on an object of a class with `__invoke`: a method call. */
+    private function invokeObj(\Compile\Mir\Invoke_ $n): int
+    {
+        $cands = $this->ct->concreteOf($n->callee->type);
+        if ($cands === null || $cands === []) {
+            $this->rejectNode($n);
+        }
+        /** @var array<string, int[]> $byFn */
+        $byFn = [];
+        foreach ($cands as $k) {
+            $fn = $this->ct->methodFn($k, '__invoke');
+            if ($fn === '') {
+                $this->reject('invoke of ' . $k . ' without __invoke', '');
+            }
+            $byFn[$fn][] = $this->ct->classId($k);
+        }
+        $mark = \count($this->tmpV);
+        $r = $this->expr($n->callee);
+        $this->holdIfFresh($n->callee, $r);
+        $d = \count($byFn) === 1 ? $this->callMethod((string)\array_key_first($byFn), $r, $n->args, $n->ownLive, $n->line)
+            : $this->dispatch($byFn, $r, $n->args, '__invoke', $n->ownLive, $n->line);
+        $this->truncTmp($mark);
+        if ($this->freshObj($n->callee)) {
+            $this->objRelease($r);
+        }
+        return $d;
+    }
+
+    // ── iterator protocol, Countable, ArrayAccess (M4 slice 7) ────────
+
+    /**
+     * `$recv->$m(args)` on a receiver of static type `$t` (class-hierarchy analysis: one target → direct, else the
+     * class-id dispatch).
+     * @param Node[] $args
+     * @param array<string, \Compile\Mir\MemoryOp_> $live
+     */
+    private function protoCall(Type $t, int $recv, string $m, array $args, array $live): int
+    {
+        /** @var array<string, int[]> $byFn */
+        $byFn = [];
+        foreach ($this->ct->concreteOf($t) ?? [] as $k) {
+            $fn = $this->ct->methodFn($k, $m);
+            if ($fn === '' || self::enumNamed($k) !== null) {
+                $this->reject('method ' . $k . '::' . $m, '');
+            }
+            $byFn[$fn][] = $this->ct->classId($k);
+        }
+        if ($byFn === []) {
+            $this->reject('method ' . $m . ' on', $t->toString());
+        }
+        if ($this->protoKind($t, $m) === 'c' && \count($byFn) > 1) {
+            return $this->dispatchBoxed($byFn, $recv, $args, $live);
+        }
+        return \count($byFn) === 1 ? $this->callMethod((string)\array_key_first($byFn), $recv, $args, $live)
+            : $this->dispatch($byFn, $recv, $args, $m, $live);
+    }
+
+    /** Value class a protocol method of `$t` answers: 'c' for mixed / untyped, and when its targets disagree. */
+    private function protoKind(Type $t, string $m): string
+    {
+        $out = '';
+        foreach ($this->ct->concreteOf($t) ?? [] as $k) {
+            $fd = $this->callees[$this->ct->methodFn($k, $m)] ?? null;
+            if ($fd !== null) {
+                $rk = self::kind($fd->returnType);
+                $rk = $rk === '' ? 'c' : $rk;
+                if ($out !== '' && $out !== $rk) {
+                    return 'c';
+                }
+                $out = $rk;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Dispatch over targets whose results differ in class: each arm boxes its result (the method's +1) into the
+     * cell the caller gets. The arguments must be loads or constants (each arm evaluates them).
+     * @param array<string, int[]> $byFn
+     * @param Node[] $args
+     * @param array<string, \Compile\Mir\MemoryOp_> $live
+     */
+    private function dispatchBoxed(array $byFn, int $recv, array $args, array $live): int
+    {
+        foreach ($args as $a) {
+            if (!($a instanceof \Compile\Mir\LoadLocal || $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\StringConst || $a instanceof \Compile\Mir\NullConst)) {
+                $this->reject('mixed-result dispatch with a computed argument', $a->kind);
+            }
+        }
+        $d = $this->cellMark($this->f->newVreg());
+        $cid = $this->ldw($this->ldw($recv, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        $join = $this->f->newBlock();
+        $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
+        foreach ($byFn as $fn => $ids) {
+            $arm = $this->f->newBlock();
+            foreach ($ids as $id) {
+                $next = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $arm->id, $next->id));
+                $this->start($next);
+            }
+            $skip = $this->cur;
+            $this->f->blocks[] = $arm;
+            $this->cur = $arm;
+            $fd = $this->callee((string)$fn);
+            $r = $this->callMethod((string)$fn, $recv, $args, $live);
+            $rk = self::kind($fd->returnType);
+            if ($rk === 'c' || $rk === '') {
+                $c = $this->cellMark($r);
+            } elseif ($rk === 'f') {
+                $c = $this->boxFloat($r);
+            } elseif ($rk === 'i') {
+                $c = $fd->returnType->kind === Type::KIND_BOOL ? $this->boxPayload($r, MemoryAbi::CELL_TAG_BOOL) : $this->boxInt($r);
+            } else {
+                $c = $this->boxPayload($r, $tags[$rk]);
+            }
+            $this->emit(new LirOp('mov', $d, [$c]));
+            $this->br($join);
+            $this->cur = $skip;
+        }
+        $this->emit(new LirOp('trap'));
+        $this->start($join);
+        return $d;
+    }
+
+    /**
+     * `foreach` over an Iterator (or the iterator an IteratorAggregate's `getIterator()` hands back, owned by the
+     * loop): `rewind`, then `valid` / `current` / `key` / body / `next`. `current()` and `key()` are +1 like any
+     * method result; the plan's drops of the previous binding run first.
+     */
+    private function foreachIter(\Compile\Mir\Foreach_ $fe): void
+    {
+        if ($fe->byRef) {
+            $this->reject('by-ref foreach over an object', $fe->array->type->toString());
+        }
+        $it = Type::obj($fe->iterClass);
+        $live = $fe->ownLive;
+        $mark = \count($this->tmpV);
+        $subj = $this->expr($fe->array);
+        $this->holdIfFresh($fe->array, $subj);
+        $iter = $fe->iterAggregate ? $this->protoCall($fe->array->type, $subj, 'getIterator', [], $live) : $subj;
+        if ($fe->iterAggregate) {
+            $this->pushTmp($iter, 'o');
+        }
+        $this->protoCall($it, $iter, 'rewind', [], $live);
+        $test = $this->f->newBlock();
+        $body = $this->f->newBlock();
+        $step = $this->f->newBlock();
+        $exit = $this->f->newBlock();
+        $this->start($test);
+        $v = $this->protoCall($it, $iter, 'valid', [], $live);
+        $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $body->id, $exit->id));
+        $this->start($body);
+        $cur = $this->iterBind($it, 'current', $this->protoCall($it, $iter, 'current', [], $live), $fe->valueVar);
+        $this->ownOp($fe->ownDropValue);
+        $this->assign($this->local($fe->valueVar), $cur);
+        if ($fe->keyVar !== null) {
+            $k = $this->iterBind($it, 'key', $this->protoCall($it, $iter, 'key', [], $live), $fe->keyVar);
+            $this->ownOp($fe->ownDropKey);
+            $this->assign($this->local($fe->keyVar), $k);
+        }
+        $this->breakTo[] = $exit->id;
+        $this->continueTo[] = $step->id;
+        // -2: a loop that owns an object a `break N` past it would strand
+        $this->pushLoop($fe->iterAggregate ? -2 : -1, -1, -1);
+        $this->stmt($fe->body);
+        $this->popLoop();
+        \array_pop($this->breakTo);
+        \array_pop($this->continueTo);
+        $this->start($step);
+        $this->protoCall($it, $iter, 'next', [], $live);
+        $this->br($test);
+        $this->start($exit);
+        $this->truncTmp($mark);
+        if ($fe->iterAggregate) {
+            $this->objRelease($iter);
+        }
+        if ($this->freshObj($fe->array)) {
+            $this->objRelease($subj);
+        }
+    }
+
+    /** The class a loop variable of an object foreach takes: the front end's (a cell when the iterator is an interface). */
+    private function iterVarKind(\Compile\Mir\Foreach_ $fe, string $m): string
+    {
+        if ($m === 'current' && $fe->iterValueType !== null && self::kind($fe->iterValueType) !== '') {
+            return self::kind($fe->iterValueType);
+        }
+        return $this->ct->isInterface($fe->iterClass) ? 'c' : $this->protoKind(Type::obj($fe->iterClass), $m);
+    }
+
+    /** A protocol result `$r` (the method's +1) in the class of loop variable `$var`: boxed into a cell local. */
+    private function iterBind(Type $it, string $m, int $r, string $var): int
+    {
+        $rk = $this->protoKind($it, $m);
+        $vk = $this->localKind[$var] ?? '';
+        if ($rk === $vk) {
+            return $r;
+        }
+        $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
+        if ($vk === 'c' && $rk === 'i') {
+            return $this->boxInt($r);
+        }
+        if ($vk === 'c' && $rk === 'f') {
+            return $this->boxFloat($r);
+        }
+        if ($vk === 'c' && isset($tags[$rk])) {
+            return $this->boxPayload($r, $tags[$rk]);
+        }
+        $this->reject('foreach variable $' . $var, $it->toString());
+    }
+
+    /** `count($o)` of a Countable object. */
+    private function countObj(Node $a): int
+    {
+        $mark = \count($this->tmpV);
+        $o = $this->expr($a);
+        $this->holdIfFresh($a, $o);
+        $r = $this->protoCall($a->type, $o, 'count', [], $this->stmtLive);
+        $this->truncTmp($mark);
+        if ($this->freshObj($a)) {
+            $this->objRelease($o);
+        }
+        return $r;
+    }
+
+    /**
+     * `$o[$k]` (offsetGet, its result held by the site like a `__get`: an element read is a borrow), `isset`
+     * (offsetExists), `$o[$k] = v` / `$o[] = v` (offsetSet, null key), `unset` (offsetUnset) on an ArrayAccess.
+     */
+    private function offsetCall(Node $obj, string $m, ?Node $key, ?Node $value, Type $want): int
+    {
+        $mark = \count($this->tmpV);
+        $o = $this->expr($obj);
+        $this->holdIfFresh($obj, $o);
+        /** @var Node[] $args */
+        $args = [$key ?? new \Compile\Mir\NullConst(Type::null_())];
+        if ($value !== null) {
+            $args[] = $value;
+        }
+        $r = $this->protoCall($obj->type, $o, $m, $args, $this->stmtLive);
+        $this->truncTmp($mark);
+        if ($this->freshObj($obj)) {
+            $this->objRelease($o);
+        }
+        if ($m !== 'offsetGet') {
+            return $r;
+        }
+        $rk = $this->protoKind($obj->type, 'offsetGet');
+        $wk = self::kind($want);
+        if ($rk === 'i' || $rk === 'f') {
+            if ($wk !== $rk) {
+                $this->reject('offsetGet into', $want->toString());
+            }
+            return $r;
+        }
+        $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
+        $c = $rk === 'c' ? $this->cellMark($r) : (isset($tags[$rk]) ? $this->boxPayload($r, $tags[$rk]) : -1);
+        if ($c < 0 || ($wk !== 'c' && $wk !== $rk)) {
+            $this->reject('offsetGet into', $want->toString());
+        }
+        $h = $this->cellMark($this->f->newVreg());
+        $this->magicHeld[] = $h;
+        $this->cellDrop($h);
+        $this->emit(new LirOp('mov', $h, [$c]));
+        return $wk === 'c' ? $c : $r;
+    }
+
+    /** `nrt_ename(c)` → `"Enum::Case"` for an enum case's cell, else "" (immortal literals). */
+    private function enameFunction(): LirFunc
+    {
+        $b = new LirBuilder(self::ENAME);
+        $c = $b->param();
+        $t = $b->f->newVreg();
+        $b->emit(new LirOp('asri', $t, [$c], MemoryAbi::CELL_TAG_SHIFT));
+        $none = $b->block();
+        $obj = $b->block();
+        $b->cbr('eq', $t, $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT), false, $obj, $none);
+        $b->at($obj);
+        $p = $b->op('and', $c, $b->k(MemoryAbi::CELL_PAYLOAD_MASK));
+        $cid = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        foreach ($this->usedEnums as $en => $_) {
+            $e = self::$enumDefs[$en];
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $cid, $b->k($e->classId), false, $y, $n);
+            $b->at($y);
+            $off = $b->f->newVreg();
+            $b->emit(new LirOp('lsli', $off, [$b->ld($p, self::ENUM_ORD)], 3));
+            $b->ret($b->ld($b->op('add', $b->adr($this->enumTable($e, 'fqn')), $off), 0));
+            $b->at($n);
+        }
+        $b->br($none);
+        $b->at($none);
+        $b->ret($this->litB($b, ''));
+        return $b->f;
     }
 }

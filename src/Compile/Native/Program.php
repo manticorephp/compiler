@@ -50,6 +50,9 @@ final class Program
         foreach ($lower->raiseFunctions() as $rf) {
             $lirs[] = $rf;
         }
+        foreach ($lower->lateFunctions() as $lf) {
+            $lirs[] = $lf;
+        }
         /** @var string[] $drops */
         $drops = [];
         foreach ($lower->classFunctions() as $cf) {

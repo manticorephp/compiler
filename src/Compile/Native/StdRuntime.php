@@ -463,6 +463,15 @@ final class StdRuntime
                 $b->emit(new LirOp('bitsf', $d, [$w]));
                 $b->ret($b->call(CellRuntime::BOX_F, [$d]));
             } else {
+                if ($tag === MemoryAbi::CELL_TAG_OBJ) {
+                    // a null element of an object array is the null cell
+                    $nul = $b->block();
+                    $obj = $b->block();
+                    $b->cbr('eq', $w, 0, true, $nul, $obj);
+                    $b->at($nul);
+                    $b->ret($b->k(MemoryAbi::CELL_NULL));
+                    $b->at($obj);
+                }
                 if ($tag === MemoryAbi::CELL_TAG_PTR) {
                     // a `?string` element holding null (the null pointer)
                     $nn = $b->block();

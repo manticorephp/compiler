@@ -1,0 +1,26 @@
+ab n:A 2
+bool(true)
+bool(true)
+bool(false)
+n:basea
+x7
+43
+a!
+10
+object(U)#3 (3) {
+  ["id"]=>
+  int(42)
+  ["first"]=>
+  string(1) "a"
+  ["n":"U":private]=>
+  int(10)
+}
+U Object
+(
+    [id] => 42
+    [first] => a
+    [n:U:private] => 10
+)
+
+4
+f0! f1! f2! 
