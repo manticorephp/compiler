@@ -326,7 +326,12 @@ trait LowerCells
     private function cellElemWord(Node $v): int
     {
         [$c, $raw] = $this->boxNode($v);
-        if (self::kind($v->type) === 'c') {
+        if ($v instanceof Box_) {
+            // a sink box: the plan named the payload's co-owner retain
+            if ($raw >= 0) {
+                $this->retainFlavor($v->retain, $raw, $v->value);
+            }
+        } elseif (self::kind($v->type) === 'c') {
             if (!$this->cellFresh($v)) {
                 $this->cellRetain($c);
             }
@@ -892,9 +897,16 @@ trait LowerCells
     private function cellReturn(Return_ $n, Node $v): int
     {
         [$c, $raw] = $this->boxNode($v);
-        $moved = $n->ownMove && $v instanceof LoadLocal ? $v->name : '';
-        $rk = $this->own->returnRetain($v, $this->fd->returnType, false, false, $moved !== '' && isset($this->ownLocals[$moved]));
-        if ($rk === Ownership::RET_CELL_TAG) {
+        $u = self::under($v);
+        $moved = $n->ownMove && $u instanceof LoadLocal ? $u->name : '';
+        $rk = $v instanceof Box_ ? Ownership::RET_NONE
+            : $this->own->returnRetain($v, $this->fd->returnType, false, false, $moved !== '' && isset($this->ownLocals[$moved]));
+        if ($v instanceof Box_) {
+            // a sink box: the plan named the payload's +1 for the caller
+            if ($raw >= 0) {
+                $this->retainFlavor($v->retain, $raw, $u);
+            }
+        } elseif ($rk === Ownership::RET_CELL_TAG) {
             $this->cellRetain($c);
         } elseif ($rk === Ownership::RET_CELL_PAYLOAD && $raw >= 0) {
             $this->cellCoOwn($v, $c, $raw);
@@ -1357,9 +1369,11 @@ trait LowerCells
     private function cellArmOf(Node $arm, int $c, int $raw, int $d): void
     {
         if ($arm instanceof Box_) {
-            $arm = $arm->value;
-        }
-        if (self::kind($arm->type) === 'c') {
+            // a sink box: the plan named the +1 the conditional hands out
+            if ($raw >= 0) {
+                $this->retainFlavor($arm->retain, $raw, $arm->value);
+            }
+        } elseif (self::kind($arm->type) === 'c') {
             if (!$this->cellFresh($arm)) {
                 $this->cellRetain($c);
             }
@@ -1372,14 +1386,7 @@ trait LowerCells
     private function cellArm(Node $arm, int $d): void
     {
         [$c, $raw] = $this->boxNode($arm);
-        if (self::kind($arm->type) === 'c') {
-            if (!$this->cellFresh($arm)) {
-                $this->cellRetain($c);
-            }
-        } elseif ($raw >= 0) {
-            $this->cellCoOwn($arm, $c, $raw);
-        }
-        $this->emit(new LirOp('mov', $d, [$c]));
+        $this->cellArmOf($arm, $c, $raw, $d);
     }
 
     /**

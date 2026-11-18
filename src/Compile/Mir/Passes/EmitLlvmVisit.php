@@ -244,6 +244,10 @@ trait EmitLlvmVisit
 
     public function visitReturn(Return_ $n): string
     {
+        // A sink box ({@see MaterializeBoxes::sinks}): this sink boxes by its own
+        // representation, reading the typed value under it.
+        $boxed = $n->value;
+        if ($boxed !== null) { $n->value = MaterializeBoxes::unboxed($boxed); }
         $out = $this->emitReturn($n);
         // The return-sink cell guard. The slot is `$this->frame->returnType`:
         // NOT the source declaration but what the function actually returns
@@ -273,6 +277,7 @@ trait EmitLlvmVisit
                 $this->checkCellSinkUnchecked();
             }
         }
+        if ($boxed !== null && $boxed->kind === Node::KIND_BOX) { $n->value = $boxed; }
         return $out;
     }
 
@@ -367,6 +372,8 @@ trait EmitLlvmVisit
 
     public function visitStoreStaticProp(StoreStaticProp_ $n): string
     {
+        $boxed = $n->value;
+        $n->value = MaterializeBoxes::unboxed($boxed);
         $out = $this->emitStoreStaticProp($n);
         // `$n->type` is the ASSIGNED VALUE's type here (InferNodes::
         // inferStoreStaticProp overwrites it every store) — the property's
@@ -379,6 +386,7 @@ trait EmitLlvmVisit
         } else {
             $this->checkCellSinkUnchecked();
         }
+        if ($boxed->kind === Node::KIND_BOX) { $n->value = $boxed; }
         return $out;
     }
 
@@ -476,7 +484,14 @@ trait EmitLlvmVisit
 
     public function visitTernary(Ternary $n): string
     {
-        return $this->emitTernary($n);
+        $then = $n->then;
+        $else = $n->else_;
+        if ($then !== null) { $n->then = MaterializeBoxes::unboxed($then); }
+        $n->else_ = MaterializeBoxes::unboxed($else);
+        $out = $this->emitTernary($n);
+        if ($then !== null && $then->kind === Node::KIND_BOX) { $n->then = $then; }
+        if ($else->kind === Node::KIND_BOX) { $n->else_ = $else; }
+        return $out;
     }
 
     public function visitSwitch(Switch_ $n): string
@@ -486,7 +501,17 @@ trait EmitLlvmVisit
 
     public function visitMatch(Match_ $n): string
     {
-        return $this->emitMatch($n);
+        /** @var Node[] $bodies */
+        $bodies = [];
+        foreach ($n->arms as $i => $arm) {
+            $bodies[$i] = $arm->body;
+            $arm->body = MaterializeBoxes::unboxed($arm->body);
+        }
+        $out = $this->emitMatch($n);
+        foreach ($n->arms as $i => $arm) {
+            if ($bodies[$i]->kind === Node::KIND_BOX) { $arm->body = $bodies[$i]; }
+        }
+        return $out;
     }
 
     public function visitForeach(Foreach_ $n): string
@@ -522,7 +547,17 @@ trait EmitLlvmVisit
 
     public function visitArrayLit(ArrayLit $n): string
     {
-        return $this->emitArrayLit($n);
+        /** @var Node[] $boxed */
+        $boxed = [];
+        foreach ($n->elements as $i => $el) {
+            $boxed[$i] = $el->value;
+            $el->value = MaterializeBoxes::unboxed($el->value);
+        }
+        $out = $this->emitArrayLit($n);
+        foreach ($n->elements as $i => $el) {
+            if ($boxed[$i]->kind === Node::KIND_BOX) { $el->value = $boxed[$i]; }
+        }
+        return $out;
     }
 
     public function visitArrayAccess(ArrayAccess_ $n): string
@@ -539,6 +574,8 @@ trait EmitLlvmVisit
 
     public function visitStoreElement(StoreElement $n): string
     {
+        $boxed = $n->value;
+        $n->value = MaterializeBoxes::unboxed($boxed);
         $out = $this->emitStoreElement($n);
         // `$n->type` is the STORED VALUE's type (InferNodes::inferStoreElement
         // always sets it to `$vt`) — the destination SLOT is the container's
@@ -555,6 +592,7 @@ trait EmitLlvmVisit
         } else {
             $this->checkCellSinkUnchecked();
         }
+        if ($boxed->kind === Node::KIND_BOX) { $n->value = $boxed; }
         return $out;
     }
 
@@ -603,6 +641,8 @@ trait EmitLlvmVisit
 
     public function visitStoreProperty(StoreProperty $n): string
     {
+        $boxed = $n->value;
+        $n->value = MaterializeBoxes::unboxed($boxed);
         $out = $this->emitStoreProperty($n);
         // `$n->type` is the ASSIGNED VALUE's type (InferNodes::
         // inferStoreProperty always sets it to `$vt`) — the destination
@@ -625,6 +665,7 @@ trait EmitLlvmVisit
         } else {
             $this->checkCellSinkUnchecked();
         }
+        if ($boxed->kind === Node::KIND_BOX) { $n->value = $boxed; }
         return $out;
     }
 

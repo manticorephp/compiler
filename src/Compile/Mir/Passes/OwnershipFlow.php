@@ -2041,15 +2041,17 @@ final class OwnershipFlow implements Pass
 
     // ── typed reads (a base-Node field read resolves by offset natively) ──
 
-    /** Plan the boxes: {@see \Compile\Mir\Box_::$owned} on every materialized box, and
-     *  {@see StoreLocal::$boxBack} on every store that boxes a typed value into a
-     *  cell slot, from this function's `own_local` registrations. */
+    /** Plan the boxes: place the sink boxes ({@see MaterializeBoxes::sinks}), then
+     *  {@see \Compile\Mir\Box_::$owned} on every materialized box, {@see \Compile\Mir\Box_::$retain}
+     *  on every sink box, and {@see StoreLocal::$boxBack} on every store that boxes a
+     *  typed value into a cell slot, from this function's `own_local` registrations. */
     private function markBoxBack(FunctionDef $fn): void
     {
         /** @var array<string, true> $owned */
         $owned = [];
         $this->collectOwnedNames($fn->body, $owned);
-        $this->markBoxBackIn($fn->body, $owned);
+        MaterializeBoxes::sinks($fn, $this->classes);
+        $this->markBoxBackIn($fn, $fn->body, $owned);
     }
 
     /** @param array<string, true> $owned */
@@ -2067,11 +2069,13 @@ final class OwnershipFlow implements Pass
     }
 
     /** @param array<string, true> $owned */
-    private function markBoxBackIn(Node $n, array $owned): void
+    private function markBoxBackIn(FunctionDef $fn, Node $n, array $owned): void
     {
         if ($n->kind === Node::KIND_BOX) {
+            // A sink keeps the cell: it co-owns a borrowed payload (a scalar operand box answers '').
             $b = self::asBox($n);
             $b->owned = Ownership::boxMints($b);
+            $b->retain = $this->own->storeRetainFlavor($b->value, null);
         }
         if ($n->kind === Node::KIND_STORE_LOCAL) {
             $sl = self::asStoreLocal($n);
@@ -2087,11 +2091,35 @@ final class OwnershipFlow implements Pass
                 $sl->boxBack = $f;
             }
         }
-        foreach (Walk::children($n) as $c) { $this->markBoxBackIn($c, $owned); }
+        foreach (Walk::children($n) as $c) { $this->markBoxBackIn($fn, $c, $owned); }
+        if ($n->kind === Node::KIND_RETURN) {
+            // A return hands the caller the +1 {@see Ownership::returnRetain} names: none for a moved local.
+            $r = self::asReturn($n);
+            if ($r->value !== null && $r->value->kind === Node::KIND_BOX) {
+                $b = self::asBox($r->value);
+                $v = $b->value;
+                $moved = $r->ownMove && $v->kind === Node::KIND_LOAD_LOCAL && isset($owned[self::asLoadLocal($v)->name]);
+                if ($this->own->returnRetain($v, $fn->returnType, false, false, $moved) !== Ownership::RET_CELL_PAYLOAD) { $b->retain = ''; }
+            }
+        }
+        if (($n->kind === Node::KIND_TERNARY || $n->kind === Node::KIND_MATCH) && !$this->own->condOwnedTemp($n)) {
+            // An arm of a conditional that is no owned temp hands out what it read, no +1.
+            /** @var Node[] $arms */
+            $arms = [];
+            if ($n->kind === Node::KIND_TERNARY) {
+                $arms = Walk::children($n);
+            } else {
+                foreach (self::asMatch($n)->arms as $ma) { $arms[] = $ma->body; }
+            }
+            foreach ($arms as $x) {
+                if ($x->kind === Node::KIND_BOX) { self::asBox($x)->retain = ''; }
+            }
+        }
     }
 
     private static function asStoreLocal(Node $n): StoreLocal { return $n; }
     private static function asBox(Node $n): \Compile\Mir\Box_ { return $n; }
+    private static function asMatch(Node $n): \Compile\Mir\Match_ { return $n; }
     private static function asLoadLocal(Node $n): LoadLocal { return $n; }
     private static function asForeach(Node $n): Foreach_ { return $n; }
     private static function asUnset(Node $n): Unset_ { return $n; }

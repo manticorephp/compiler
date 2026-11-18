@@ -9263,9 +9263,9 @@ trait EmitLlvmBuiltins
         // [recv, "method"] two-element array literal.
         if ($a->kind === Node::KIND_ARRAY_LIT) {
             if (\count($a->elements) === 2) {
-                $recv = $a->elements[0]->value;
+                $recv = MaterializeBoxes::unboxed($a->elements[0]->value);
                 $cls = $this->reflClassName($recv);
-                $m   = $this->reflLitStr($a->elements[1]->value);
+                $m   = $this->reflLitStr(MaterializeBoxes::unboxed($a->elements[1]->value));
                 // A method NAME known only at run time (`[$loader, $method]`,
                 // symfony's ObjectLoader) asks the runtime tables.
                 if ($m === '') { return $this->emitIsCallableDyn($a); }

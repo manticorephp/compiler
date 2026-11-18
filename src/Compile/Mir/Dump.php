@@ -433,7 +433,7 @@ final class Dump implements EmitVisitor
         $chunk = $n->value->accept($this);
         $opName = $this->lastSlot;
         $name = $this->allocSlot();
-        return $chunk . $this->indent . $name . ' = box' . ($n->owned ? '.own ' : ' ') . $opName
+        return $chunk . $this->indent . $name . ' = box' . ($n->owned ? '.own' : '') . ($n->retain !== '' ? '.retain=' . $n->retain : '') . ' ' . $opName
              . ' : ' . $n->type->toString() . "\n";
     }
 

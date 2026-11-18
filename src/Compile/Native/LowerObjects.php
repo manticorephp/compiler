@@ -311,7 +311,7 @@ trait LowerObjects
         $bt = $this->globalBinding[$n->global] ?? null;
         if ($bt !== null && self::kind($bt) !== $k) {
             // `$GLOBALS['x'] = v` into the module cell `global $x` binds: the binding's representation wins
-            if (self::kind($n->value->type) !== self::kind($bt)) {
+            if (self::kind(self::under($n->value)->type) !== self::kind($bt)) {
                 $this->reject('global ' . $n->global . ' stored as ' . $n->value->type->toString() . ', bound as ' . $bt->toString(), '');
             }
             $dt = $bt;
@@ -320,8 +320,9 @@ trait LowerObjects
         if ($k === 'c') {
             $v = $this->cellElemWord($n->value);
         } else {
-            $v = $this->argFor($k, $n->value);
-            $this->retainFlavor($this->own->storeRetainFlavor($n->value, null), $v, $n->value);
+            $val = self::under($n->value);
+            $v = $this->argFor($k, $val);
+            $this->retainFlavor($this->own->storeRetainFlavor($val, null), $v, $val);
         }
         $a = $this->staticSlot($n->global, $k);
         $drop = $this->own->releaseFlavor($dt);
@@ -410,6 +411,7 @@ trait LowerObjects
      */
     private function assignResult(Node $value, int $c): int
     {
+        $value = self::under($value);
         $k = self::kind($value->type);
         if ($k === 'c' || $k === '' || $value->kind === Node::KIND_NULL_CONST) {
             return $c;
@@ -1041,8 +1043,9 @@ trait LowerObjects
         if ($pk === 'c') {
             $v = $this->cellElemWord($n->value);
         } else {
-            $v = $this->argFor($pk, $n->value);
-            $this->retainFlavor($this->own->storeRetainFlavor($n->value, $this->own->propStoreRetainType($n)), $v, $n->value);
+            $val = self::under($n->value);
+            $v = $this->argFor($pk, $val);
+            $this->retainFlavor($this->own->storeRetainFlavor($val, $this->own->propStoreRetainType($n)), $v, $val);
         }
         $this->readonlyGuard($c, $n->property, $o);
         $drop = $this->own->propSlotDropFlavor($n, $pt);
