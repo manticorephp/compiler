@@ -1155,6 +1155,9 @@ final class InferTypes implements Pass
      *  ({@see InferScans::scanRefPinnedNode}). */
     private array $refPinnedLocals = [];
 
+    /** @var array<string,bool> locals bound by `$r = &f()` to the address of a CELL slot: every store through them boxes */
+    private array $refBoundCell = [];
+
     /** @var array<string,bool> the current function's names whose slot is a word
      *  another frame writes too: a by-ref param, a by-ref capture param, a local
      *  a closure here captures by reference ({@see collectSharedWordLocals}). */

@@ -306,6 +306,7 @@ trait InferNodes
             if ($all || isset($rl['refPinnedLocals'])) { $this->refPinnedLocals = []; }
         }
         $this->localTypes = [];
+        $this->refBoundCell = [];
         $this->narrowSlots = [];
         $this->kindAliasOf = [];
         $this->currentParamTypes = []; $this->arrayHintedParamNames = [];
@@ -1024,6 +1025,12 @@ trait InferNodes
             $node->type = Type::cell();
             return $node->type;
         }
+        // The alias of a CELL slot stays a cell: a store boxes instead of retyping the word.
+        if (isset($this->refBoundCell[$node->name])) {
+            $this->localTypes[$node->name] = Type::cell();
+            $node->type = Type::cell();
+            return $node->type;
+        }
         // The opposite pin: a slot whose representation a CALLEE owns
         // ({@see InferScans::scanRefPinnedNode} — `int &$pos` writes it back
         // raw), assigned a CELL. The slot cannot follow the value here, so the
@@ -1267,8 +1274,15 @@ trait InferNodes
         // is typed cell because the ABI usually boxes ({@see
         // InferCalls::inferInvoke}) — true for a normal closure, never for this
         // one. Erased is the honest answer: it is the repr the slot already has.
-        if ($t->kind === Type::KIND_CELL) { $t = Type::unknown(); }
+        //
+        // A named function / method / static call is the other case: a by-ref function returning its untyped
+        // by-ref parameter (`function &id(&$p) { return $p; }`) hands back the
+        // address of a slot that IS a cell, so the alias is a cell and a store
+        // through it boxes.
+        if ($t->kind === Type::KIND_CELL && $node->call->kind === Node::KIND_INVOKE) { $t = Type::unknown(); }
         $this->localTypes[$node->target] = $t;
+        unset($this->refBoundCell[$node->target]);
+        if ($t->kind === Type::KIND_CELL) { $this->refBoundCell[$node->target] = true; }
         return Type::void();
     }
 
