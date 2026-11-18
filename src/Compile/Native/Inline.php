@@ -97,7 +97,9 @@ final class Inline
         foreach ($this->bySym[$v]->blocks as $b) {
             foreach ($b->ops as $op) {
                 foreach (self::callees($op) as $w) {
-                    if (!isset($this->bySym[$w])) {
+                    // an outlined slow half is never inlined, so a cycle through it (release → slow → drop fn →
+                    // release) makes nothing recursive: the fast half above it still inlines
+                    if (!isset($this->bySym[$w]) || self::outlined($w)) {
                         continue;
                     }
                     if ($w === $v) {
@@ -166,16 +168,28 @@ final class Inline
     /** @var LirBlock[] inlined cold blocks, laid out last */
     private array $cold = [];
 
+    /**
+     * A helper written as the fast path of a split pair, inlined at every hot site whatever its size: the pooled
+     * object allocator (pop, header, zeroed props, handle; refill outlined), past the loop tier with its handle take.
+     */
+    public static function fastPath(string $sym): bool
+    {
+        return \str_starts_with($sym, ObjectRuntime::NEW_POOLED);
+    }
     /** A helper's slow path, split out of its inlinable fast path on purpose (inliner.md §3.3): kept a call. */
     public static function outlined(string $sym): bool
     {
-        return $sym === ObjectRuntime::RELEASE_SLOW || \str_starts_with($sym, RefRuntime::FREE);
+        return $sym === ObjectRuntime::RELEASE_SLOW || $sym === ArrayRuntime::DTOR || $sym === ObjectRuntime::REFILL || $sym === ObjectRuntime::QUAR
+            || \str_starts_with($sym, RefRuntime::FREE);
     }
 
     /**
-     * Functions reachable from `__main` through calls in hot blocks (or named by a data relocation: drop fns,
-     * method tables). The rest (a raise site's constructor, its class defaults) runs only on a cold path and
-     * takes no inlining: compile time for nothing. Empty when `__main` is not in the program (the unit test).
+     * Functions reachable from `__main` through calls in hot blocks, or through a data symbol a hot block takes
+     * the address of (a descriptor's drop fn, a method table). The rest (a raise site's constructor, its class
+     * defaults, the drop fn of a class only a raise site instantiates) runs only on a cold path and takes no
+     * inlining: compile time and size for nothing. A drop-fn `calli` (every drop fn, from the release slow
+     * path) does not make them hot: the `new` that takes the class's descriptor does.
+     * Empty when `__main` is not in the program (the unit test).
      * @param array<string, array<int, string>> $relocs
      */
     private function hotFns(array $relocs): void
@@ -185,11 +199,6 @@ final class Inline
         }
         /** @var string[] $work */
         $work = ['php___main'];
-        foreach ($relocs as $at) {
-            foreach ($at as $sym) {
-                $work[] = $sym;
-            }
-        }
         while (\count($work) > 0) {
             $sym = \array_pop($work);
             if (isset($this->hotFn[$sym]) || !isset($this->bySym[$sym])) {
@@ -203,8 +212,18 @@ final class Inline
                     continue;
                 }
                 foreach ($b->ops as $op) {
-                    foreach ($op->op === 'adr' ? [$op->sym] : self::callees($op) as $c) {
-                        $work[] = $c;
+                    if ($op->op === 'adr') {
+                        $work[] = $op->sym;
+                        foreach ($relocs[$op->sym] ?? [] as $c) {
+                            $work[] = $c;
+                        }
+                        continue;
+                    }
+                    $list = $op->op === 'calli' && \str_contains($op->sym, ',');
+                    foreach (self::callees($op) as $c) {
+                        if (!$list || !\str_starts_with($c, 'nrt_drop_')) {
+                            $work[] = $c;
+                        }
                     }
                 }
             }
@@ -355,7 +374,7 @@ final class Inline
                 }
                 $sz = $this->size[$op->sym];
                 $dp = $depth[$b->id];
-                $ok = $sz - (2 + \count($op->srcs)) <= self::$always
+                $ok = self::fastPath($op->sym) || $sz - (2 + \count($op->srcs)) <= self::$always
                     || ($dp >= 1 && $sz <= \min(self::$loopPer * $dp, self::$loopMax))
                     || ($dp >= 1 && ($this->refs[$op->sym] ?? 0) === 1 && $sz <= self::$single);
                 if (self::$trace) {

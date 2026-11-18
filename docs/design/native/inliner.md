@@ -456,3 +456,34 @@ Gates on `fd04a0c9`: `tests/native` 120/120 in `run.sh`, `--asm`, `NBE_EH_ASSERT
 Backend time (best of 7, inline off → on): `opt_modmul_const` post-Lower 31.2 → 36.8 ms (+18%), whole 43 → 49 ms
 (+14%); mandel 2.5 → 3.1 ms (+24%), whole 4 → 4 ms; vec 3.9 → 4.2 ms (+7%); acc 4.3 → 4.6 ms (+7%). Static size
 339,848 → 379,049 instructions (+11.5%).
+
+### M11: inline rc, pool allocator (2026-11-18, branch `spike/native-m11`)
+
+- **The release fast paths now inline.** I4 split `__nrt_obj_release`, but in any program whose classes have rc
+  members `release → release_slow → drop fn → release` formed an SCC, and `isRecursive` kept every release a call
+  (the vector row above was paying a call per release). The SCC walk skips edges into `Inline::outlined` slow
+  halves, which never inline; `__nrt_a_dtor` joined that list, so `__nrt_a_release` inlines too.
+- **Drop fns are hot only through a hot `new`.** `hotFns` no longer seeds every data relocation, nor follows a
+  drop-fn `calli` list: a hot block's `adr` of a descriptor (or method table) makes the functions that data names
+  hot. Without this, the first change inlined releases into every Throwable drop fn (`acc` +16 KB).
+- **Allocation** is the pool of objects.md (M11), its alloc fast path inlined at each `new`, refill outlined.
+
+Measured (2026-11-18, best of 5, load 8–25; `bash tests/native/bench/run.sh --o2 <main bin/manticore>`; sources in
+`tests/native/bench/`). Before = 91774d76 built through `tools/native_dev.php` (no compiler binary of that commit
+was kept; the dev loop is within ~1% of it), sizes are of those binaries.
+
+| bench | before | **after** | -O2 | target |
+|---|---|---|---|---|
+| vector class 5e6 × (`new`, `add`, `scale`, `dot`) | 0.19 | **0.07** | 0.10 | ≤ 0.11 ✓ |
+| linked list 50 × 1e5 nodes | 0.17 | **0.10** | 0.11 | ≤ 0.12 ✓ |
+| int\|float accumulator 3e7 + int twin | 0.13 | 0.13 | 0.27 | no regression ✓ |
+| fib(38) | 0.17 | 0.17 | 0.16 | ✓ |
+| 3-class dispatch × 3e7 | 0.08 | 0.08 | 0.16 | ✓ |
+| mandel 800×600, 1000 iterations | 0.43 | 0.43 | 0.42 | ✓ |
+| concat 50 × 200k | 0.12 | 0.12 | 0.25 | ✓ |
+
+Binary size (bytes, before → after): vec 34,224 → 34,912, list 34,824 → 35,144, acc 36,272 → 36,528, fib 34,800 →
+35,104 (the pool helpers and bss heads; -O2 binaries are ~109 KB). All `tests/native` cases: 5,943,280 → 6,032,224 bytes (+1.5%).
+Backend time, Zend-hosted dev loop (inline + opt + regalloc + isel, best of 7, µs; relative only):
+`opt_modmul_const` 141,026 → 135,049 (noise), `leak_obj` 26,436 → 30,070 (+14%: releases inline into drop fns and
+user code), vec 18,081 → 18,691 (+3%), mandel 13,971 → 16,400 (+17%).

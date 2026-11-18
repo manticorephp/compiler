@@ -120,7 +120,7 @@ LocalOpt, Gcse, Licm, Sink, RangeScan, Dce. 81 `tests/native` cases green. Link 
 
 | gap | now | needed | depends on | size | shared-MIR |
 |---|---|---|---|---|---|
-| Object allocation | `calloc` + defaults function + `free`; allocation-heavy code ~2x behind -O2 | Pool allocator in LIR (MemoryAbi size classes), instance template memcpy, inline rc retain / release fast path (`ldr; add; str`; slow path call), `cell_retain` inline tag test | objects (done) | M | none (MemoryAbi pool constants only read; no layout change) |
+| Object allocation | **done (M11)**: size-class pool in LIR, inline alloc / release fast paths, `NBE_POOL_POISON=1`; vector / list rows ahead of -O2 (objects.md M11). Instance template measured not worth it; strings / arrays stay on malloc / realloc | Pool allocator in LIR (MemoryAbi size classes), instance template memcpy, inline rc retain / release fast path (`ldr; add; str`; slow path call), `cell_retain` inline tag test | objects (done) | M | none (MemoryAbi pool constants only read; no layout change) |
 | Inliner | `inliner.md` (other agent) | one track; unlocks `LocalOpt` across calls, removes the `fib` call-bound gap | - | M-L | none expected (works on LIR or on shared MIR copy; decided in `inliner.md`) |
 | Tail-call-to-loop, `csel` if-conversion, divisibility trick, loop alignment, value ranges, reassociation | not done (backend.md ceilings) | Per measured need | inliner | M each | none |
 | Float params in `d0-d7` pay `fmov`; no float hints | open | Hints in `RangeScan` | - | S | none |
@@ -172,6 +172,8 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   at once (`||` with everything): it only needs a stable LIR. The Linux gate is the one that counts for `src/Runtime`.
   Finish before M9's gate is called green on Linux.
 - **M11 Performance (E).** Pool allocator, inline rc, instance template; inliner results; float hints. `||` after M4.
+  **Status (2026-11-18):** pool allocator, inline obj / arr release, poison mode done (objects.md and inliner.md
+  "M11"); bench sources in `tests/native/bench/`. Open: float hints (§6), string / array pooling if a row needs it.
 - **M12 Compile cache / `-j` (D).** After M2 (stdlib parts exist). Writer must support weak symbols.
 - **M13 Full corpus: all `tests/aot` + generators / async + difftest vs php natively on Linux arm64 (M8, M10).**
 - **M14 amd64 (D).** Second Isel / Encoder; starts after M10 (reuses the ELF writer, only relocs differ) and is

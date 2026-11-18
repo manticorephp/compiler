@@ -708,7 +708,10 @@ trait LowerObjects
             $this->dropFlavorOf($c, $prop);
         }
         $this->usedClasses[$c] = true;
-        $p = $this->call(ObjectRuntime::NEW, [$this->kInt($cd->instanceSize()), $this->adrSym($this->ct->descSym($c))], 'i');
+        $size = $cd->instanceSize();
+        $new = ObjectRuntime::newSym($size);
+        $desc = $this->adrSym($this->ct->descSym($c));
+        $p = $this->call($new, $new === ObjectRuntime::NEW ? [$this->kInt($size), $desc] : [$desc], 'i');
         $dtor = $this->ct->resolve($c, '__destruct') !== '';
         if ($dtor) {
             $this->call(ObjectRuntime::DTOR_REG, [$p], '');
@@ -1182,7 +1185,8 @@ trait LowerObjects
                     $b->call(\str_contains($fl, 'buf') ? ArrayRuntime::RELEASE_BUF : ArrayRuntime::RELEASE, [$v], false);
                 }
             }
-            $desc = \pack('P', $cd->classId) . \str_repeat("\0", ClassTable::descriptorSize() - 8);
+            $desc = \pack('P', $cd->classId) . \str_repeat("\0", ClassTable::descriptorSize() - 8)
+                . \pack('P', ObjectRuntime::poolClass($cd->instanceSize()));
             $sym = $this->ct->descSym($c);
             $this->ptrData[$sym] = $desc;
             if ($b !== null) {

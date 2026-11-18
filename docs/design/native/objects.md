@@ -483,6 +483,62 @@ Ceilings (`ponytail:` in code where it applies):
   typed-property reads (read 0 instead of throwing), dynamic props / bag, `#[Struct]` /
   narrow slots, arrays of objects, union-typed parameters (the front end types them `cell`),
   `static::` in generic bodies, `match` producing objects, `$o?->`.
-- Retain / release are calls (not inlined); objects come from `calloc` — allocation-heavy code
-  is ~2× behind -O2 (see backend.md).
+- ~~Retain / release are calls; objects come from `calloc`~~: pool and inline release, M11 below.
 - The registry unregisters by a linear scan from the newest entry.
+
+## As built, M11: pool allocator, inline release (2026-11-18, branch `spike/native-m11`)
+
+**Size-class pool** (`ObjectRuntime`, LIR helpers, generated on demand):
+- An instance of `size` bytes plus its tag word goes to pool class `(size + 8 + 15) / 16` when that is at most
+  `MemoryAbi::POOL_MAX_SMALL` (512 B): one free-list head per class in bss `nrt_opool` (`POOL_CLASSES` words). A
+  bigger instance keeps `calloc` / `free` (`__nrt_obj_new`).
+- `new C` calls `__nrt_onew<w>(desc)` (`w` = instance words; `ObjectRuntime::newSym`), also from the raise helpers'
+  `nrt_new_*`. Fast path, inlined at the site: load the head, `cbz` to the refill, unlink (load the next, store the
+  head), then desc, rc 1, handle 0 and a zero store per property word. Empty list → `__nrt_pool_refill(idx)`
+  (outlined): one 16 KB `malloc` chunk carved into blocks, each tagged `RC_TAG_MAGIC`, the first returned.
+- A free block is linked through its descriptor word (`p + 0`), so the tag word keeps `RC_TAG_MAGIC` and `new`
+  stores nothing below `p`.
+- Free (`__nrt_obj_release_slow`, after the drop fn and the resurrection test) needs the class: one word appended
+  to the native descriptor at `ClassTable::descriptorSize()` (append-only, lead decision 1; computed from the end of
+  the shared record, so no `MemoryAbi` constant moves and the LLVM path is untouched). 0 = libc block.
+- Every allocator of a pooled class allocates `16 · idx` bytes, so a block freed by one class of a size class is big
+  enough for every other class of it.
+- **Instance template: not built.** The fresh block needs a zero per word (a slot store releases the old value) and
+  the defaults function is inlined already; a template copy is a load and a store per word where the zero is one
+  store. Measured: dropping the zero stores altogether (unsound) moves vec 0.07 → 0.06 s, list not at all, so a
+  template cannot win more than that.
+- Handles (M2's `spl_object_id`, merged): the pooled fast path takes php's handle too (`takeHandle`: pop the
+  free-handle stack, else mint the next), and the release slow path pushes it back before the block goes to its free
+  list, so reuse stays LIFO across all classes as in php, independent of which block is reused. With the handle
+  take the allocator is ~24 ops, past the loop tier: `Inline::fastPath` inlines `__nrt_onew*` at every hot site
+  whatever its size.
+
+**`NBE_POOL_POISON=1`** (compile-time switch): a freed block is filled with 0xDE (all but its tag word) and goes into
+a 1024-entry quarantine ring (`__nrt_pool_quar`) instead of its free list. The block a new entry evicts is checked
+word by word: any word that is no longer 0xDE… means a write through a dangling pointer, and the program writes
+`NBE POOL POISON: write to a freed object` to fd 2 and traps. A read through a dangling pointer meets a 0xDE…
+descriptor or count and faults. libc blocks get their header poisoned before `free`. The ring bounds the memory
+held back (at most 512 KB), so the leak cases stay meaningful in this mode too. Checked by a mutation (a store
+into the block after the free makes `leak_obj` print the message and trap).
+
+**Leak cases with a pool.** `memory_get_peak_usage` is still `ru_maxrss`. A freed object goes back on its list and is
+reused by the next `new` of its size class; a leaked object is never freed, so the pool refills and RSS grows exactly
+as with libc. What a pool can hide is churn across size classes (memory held by one class is not reused by another,
+and chunks are never returned): bounded by the peak live bytes per class. `leak_obj_pool` covers shared size
+classes, a calloc-sized class, exceptions and objects freed while others of the class live.
+
+**Inline release.** The obj (I4) and arr fast paths were written inlinable but never inlined in programs whose classes
+have rc members: `release → release_slow → drop fn → release` is a cycle, and the inliner never inlines a recursive
+function. `Inline::strong` now skips edges into outlined slow halves (`__nrt_obj_release_slow`, `__nrt_a_dtor`,
+the pool refill / quarantine, `__nrt_ref_free*`): they are never inlined, so a cycle through them makes nothing
+recursive. String retain / release have no slow half (`free` is libc) and already inlined whole. Immortal / static
+encodings are untouched: the inlined bodies are the helpers' own (string `rc < 0` skip, array `ARRAY_TAG_MAGIC`
+test, ref `REF_RC_STATIC`), and the throwing-destructor bracket stays in the slow half.
+To keep cold code small, drop fns are hot only when a hot block takes their class's descriptor (`Inline::hotFns`):
+before, every data relocation and the release slow path's drop-fn `calli` made all of them hot, and inlining the
+releases into the Throwable drop fns grew `acc` by 16 KB.
+
+Ceilings:
+- Strings and arrays still use `malloc` / `realloc`: both grow in place through `realloc` (`reserve`, array growth),
+  and the concat row is already ahead of -O2. ponytail: pool them when a profile shows malloc on a string row.
+- Chunks are never returned to libc, and a size class's free blocks are not reused by another class.

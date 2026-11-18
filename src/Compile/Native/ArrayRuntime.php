@@ -73,7 +73,8 @@ final class ArrayRuntime
     public const CMP_ORDER = 2;
 
     private const REALLOC = '__nrt_a_realloc';
-    private const DTOR = '__nrt_a_dtor';
+    /** The release slow path (count reached 0): keys, elements, free. Kept a call ({@see Inline::outlined}). */
+    public const DTOR = '__nrt_a_dtor';
     private const PROMOTE = '__nrt_a_promote';
     private const HINSERT = '__nrt_a_hinsert';
     private const PUSH = '__nrt_a_push';

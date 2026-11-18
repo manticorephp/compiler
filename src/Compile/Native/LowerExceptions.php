@@ -498,8 +498,9 @@ trait LowerExceptions
             $cd = $this->ct->classes[$c];
             $b = new LirBuilder($this->raiseSym($c));
             $msg = $b->param();
-            $size = $b->k($cd->instanceSize());
-            $p = $b->call(ObjectRuntime::NEW, [$size, $b->adr($this->ct->descSym($c))]);
+            $new = ObjectRuntime::newSym($cd->instanceSize());
+            $desc = $b->adr($this->ct->descSym($c));
+            $p = $b->call($new, $new === ObjectRuntime::NEW ? [$b->k($cd->instanceSize()), $desc] : [$desc]);
             if (isset($this->callees[$c . '____mc_defaults'])) {
                 $b->call(self::symbol($c . '____mc_defaults'), [$p], false);
             }
