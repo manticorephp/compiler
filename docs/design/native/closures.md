@@ -89,7 +89,8 @@ classes no `new` reaches called uncompiled bodies (ArrayObject::offsetGet). From
   dropping their locals, no catch takes it, no finally runs for it; the uncaught path runs the shutdown drain, the
   sweep of what is left, flushes and exits with the status. `register_shutdown_function` routes to
   prelude/native/shutdown.php; the drain runs once on each way out (script end before the globals' destructors, exit,
-  after an uncaught exception's fatal line). Routes apply to Monomorphize clones.
+  after an uncaught exception's fatal line); a callback's throw goes to the exception handler (`__nrt_xh_call`)
+  and the queue carries on; exit inside the shutdown sweep ends it. Routes apply to Monomorphize clones.
 - **Computed method names.** User code building `[$o, <non-literal>]` gives every method of the instantiated
   classes a thunk and a table 1 row.
 - **Typed-element boundaries.** A cell into a parameter the front end narrowed to `int[]` / `string[]` / `float[]` /
@@ -116,8 +117,8 @@ was not boxed for a cell site; a route stand-in's narrower result was not boxed.
   static closure bound to an object is copied (php warns and returns null). `->call()` on a top-level closure whose
   `$this` the front end did not type is refused (`property_access` on an unknown receiver).
 - `Closure::fromCallable` of a runtime callable: the front end's wrapper forwards at most 8 arguments (shared MIR).
-- A shutdown function that throws: the exception is dropped after the queue stops (php reports it as fatal); a
-  user exception handler is not consulted for it.
+- A shutdown function that throws with no exception handler set: the queue stops and the exception is dropped
+  (php prints it as fatal).
 - Named arguments collected by a variadic parameter (`f(...$args)` with string keys into `...$rest`) raise
   "Unknown named parameter".
 - php frees a call's argument temps inside the callee frame, native after the call: object handles reused after a
