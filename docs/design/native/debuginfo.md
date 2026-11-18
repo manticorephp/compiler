@@ -165,6 +165,13 @@ branches, so our offsets would be wrong) and the trace has function granularity.
   DWARF.
 - `--strip`: `-Wl,-S -Wl,-x`.
 
+**Production builds: use `--strip`.** It removes the local symbols and every debug section (`.debug_*`, the macOS
+debug map), so `nm`, debuggers and `perf` see only `main` and addresses. Two things stay, by design:
+- the unwind tables (`.eh_frame` / `__compact_unwind`): needed by any unwinder, a few bytes per function;
+- the crash table (function names, file paths, line rows) is program data, not a debug section, so a crash in a
+  stripped binary still prints `Class::method (file.php:N)`. Set `MANTICORE_BACKTRACE=0` at run time to silence it;
+  a build without the table has no flag yet (add one if file paths in the binary become a concern).
+
 ## 7. Measurements
 
 Base = `e9d5d4a0e` (before M16), built and measured side by side on the same machine (macOS arm64; load average 9–37
