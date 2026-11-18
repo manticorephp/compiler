@@ -535,6 +535,9 @@ trait LowerBuiltins
             // an enum without methods has no ClassDef: its singletons carry its class id
             $ids[] = $en->classId;
         }
+        if (\strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0) {
+            $ids[] = $this->ct->closureId;
+        }
         $c = $this->cellOf($n->operand);
         $own = $this->cellOwned($n->operand);
         $d = $this->f->newVreg();

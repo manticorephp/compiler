@@ -1,0 +1,23 @@
+0: 14 16 18
+1: 17 18 19
+2: 21 24 27
+3: 21 24 27
+4: 6 7 8
+<x> <y>
+hi bob | hello ann
+2 101 3 4 4 6
+bool(true)
+bool(true)
+yyyyyynnnnn
+Error: Call to undefined function nope()
+Error: Call to undefined method Calc::nope()
+Error: Class "Nope" not found
+Error: Non-static method Calc::add() cannot be called statically
+Error: Call to undefined method Calc::nope()
+Error: Array callback must have exactly two elements
+Error: First array member is not a valid class name or object
+Error: Second array member is not a valid method
+Error: Value of type int is not callable
+Error: Object of type Plain is not callable
+ArgumentCountError: Too few arguments to function dbl()
+TypeError: dbl(): Argument #1 ($x) must be of type int

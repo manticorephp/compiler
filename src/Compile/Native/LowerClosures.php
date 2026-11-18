@@ -1,0 +1,930 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\MemoryAbi;
+use Compile\Mir\Block;
+use Compile\Mir\Call;
+use Compile\Mir\Closure_;
+use Compile\Mir\FunctionDef;
+use Compile\Mir\Invoke_;
+use Compile\Mir\LoadLocal;
+use Compile\Mir\Module;
+use Compile\Mir\Node;
+use Compile\Mir\NullConst;
+use Compile\Mir\Param;
+use Compile\Mir\Return_;
+use Compile\Mir\Type;
+
+/**
+ * Closures and callables (M5, docs/design/native/closures.md).
+ *
+ * A closure is a native object: the object header, then one word per by-value capture (in the literal's order),
+ * described by `nrt_cd_clo_<id>` whose class id is {@see ClassTable::$closureId} (`Closure`), whose drop fn
+ * releases the captures, and whose thunk word ({@see thunkAt}) points at the closure's dynamic entry. A known
+ * closure (`obj<__closure_N>`) is called directly: `__closure_N(env, args...)`, the body loading its captures
+ * from `env`. Every other callable value is a cell (`callable` / `Closure` types are erased to cell before
+ * lowering, {@see eraseCallables}) and is called through {@see DYN}: the thunk of the target takes
+ * `(env, argc, a0..a5)` as cells, checks the count, converts each argument to its parameter's type and boxes
+ * the result.
+ */
+trait LowerClosures
+{
+    /** @var array<int, Type[]> closure id → capture types of its literal */
+    private static array $cloCaps = [];
+    /** @var array<string, array{0: int, 1: int, 2: array<int, Node>, 3: string}> thunk → [required, params, defaults, display name] */
+    private static array $thunks = [];
+    /** @var array<string, string> function → its thunk */
+    private static array $thunkOf = [];
+    /** Some reachable code calls a callable value it does not know statically. */
+    private static bool $dynCalls = false;
+    /** @var array<int, bool> closure ids whose objects this program makes */
+    private array $usedClosures = [];
+    /** The `env` param of the closure being lowered, -1 elsewhere. */
+    private int $cloEnv = -1;
+
+    /** Most arguments a dynamic call passes (the thunk's eight integer params: env, argc, six cells). */
+    public const THUNK_MAX = 6;
+    /** The dispatcher of a dynamic call (prelude/native/callables.php): `(callee, argc, a0..a5)` → cell (+1). */
+    public const DYN = '__nat_call_dyn';
+    /** @var array<string, string> lowercased function name → its thunk (string callables) */
+    private static array $fnTab = [];
+    /** @var array<int, array{0: string, 1: string, 2: string}> [class, method, thunk] rows (callable arrays, `C::m`) */
+    private static array $methTab = [];
+    /** @var array<string, bool> classes named by a static callable (`'C::m'`, `[C::class, 'm']`) */
+    private static array $staticClasses = [];
+    /** @var array<string, bool> string literals of the reachable code */
+    private static array $strLits = [];
+    /** @var array<string, bool> classes the reachable code instantiates */
+    private static array $newClasses = [];
+
+    /** Byte offset of the thunk word in a native descriptor (after the pool class). */
+    public static function thunkAt(): int
+    {
+        return ClassTable::descriptorSize() + 8;
+    }
+
+    private static function resetClosures(): void
+    {
+        self::$cloCaps = [];
+        self::$thunks = [];
+        self::$thunkOf = [];
+        self::$dynCalls = false;
+        self::$fnTab = [];
+        self::$methTab = [];
+        self::$staticClasses = [];
+        self::$strLits = [];
+        self::$newClasses = [];
+    }
+
+    // ── callable types are cells ──────────────────────────────────────
+
+    /**
+     * Rewrite every `callable` / `Closure` type (KIND_CLOSURE: a value that may be a closure, a function-name string
+     * or a callable array) to a cell, in nodes, params, returns and property slots: natively such a value is a
+     * cell. A closure literal's own type `obj<__closure_N>` stays an object. Runs on the final module only.
+     */
+    public static function eraseCallables(Module $m): void
+    {
+        foreach ($m->functions as $fd) {
+            foreach ($fd->params as $p) {
+                $p->type = self::eraseType($p->type) ?? $p->type;
+            }
+            $fd->returnType = self::eraseType($fd->returnType) ?? $fd->returnType;
+            /** @var Node[] $stack */
+            $stack = [$fd->body];
+            while ($stack !== []) {
+                $n = \array_pop($stack);
+                $e = self::eraseType($n->type);
+                if ($e !== null) {
+                    $n->type = $e;
+                }
+                foreach ($n->children() as $c) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        foreach ($m->classes as $cd) {
+            foreach ($cd->propertyTypes as $p => $t) {
+                $e = self::eraseType($t);
+                if ($e !== null) {
+                    $cd->propertyTypes[$p] = $e;
+                }
+            }
+            foreach ($cd->staticPropTypes as $p => $t) {
+                $e = self::eraseType($t);
+                if ($e !== null) {
+                    $cd->staticPropTypes[$p] = $e;
+                }
+            }
+        }
+    }
+
+    /** `$t` with every callable erased to cell; null when it has none. */
+    private static function eraseType(?Type $t): ?Type
+    {
+        if ($t === null) {
+            return null;
+        }
+        if ($t->kind === Type::KIND_CLOSURE) {
+            return Type::cell();
+        }
+        if ($t->kind === Type::KIND_UNION) {
+            foreach ($t->atoms as $a) {
+                if ($a->kind === Type::KIND_CLOSURE || Type::isClosureLike($a)) {
+                    return Type::cell();
+                }
+            }
+            return null;
+        }
+        if ($t->kind !== Type::KIND_ARRAY || $t->element === null) {
+            return null;
+        }
+        $el = self::eraseType($t->element);
+        $key = self::eraseType($t->key);
+        if ($el === null && $key === null) {
+            return null;
+        }
+        return $t->key === null ? Type::vec($el ?? $t->element) : Type::assoc($key ?? $t->key, $el ?? $t->element);
+    }
+
+    // ── reachability ──────────────────────────────────────────────────
+
+    /**
+     * Callees the walk must add for `$n`: a closure literal's body and its thunk; notes a dynamic call.
+     * @param array<string, FunctionDef> $byName gains the synthesized thunks
+     * @return string[]
+     */
+    private static function closureCallees(Node $n, array &$byName, bool $collect, array &$externs, bool $user): array
+    {
+        if ($n instanceof \Compile\Mir\StringConst) {
+            if ($user) {
+                self::$strLits[$n->value] = true;
+            }
+            return [];
+        }
+        if ($n instanceof \Compile\Mir\NewObj) {
+            self::$newClasses[$n->class] = true;
+            return [];
+        }
+        /** @var string[] $need */
+        $need = [];
+        if ($n instanceof Invoke_ && !Type::isClosureLike($n->callee->type) && self::kind($n->callee->type) !== 'o') {
+            self::$dynCalls = true;
+            $need[] = self::DYN;
+        }
+        if ($n instanceof Call && $n->function === 'is_callable') {
+            self::$dynCalls = true;
+            $need[] = self::IS_CALLABLE;
+        }
+        foreach ($need as $x) {
+            if (!isset($byName[$x]) && $collect) {
+                $externs[$x] = true;
+            }
+        }
+        if (!($n instanceof Closure_)) {
+            return $need;
+        }
+        $fn = '__closure_' . (string)$n->id;
+        /** @var Type[] $caps */
+        $caps = [];
+        foreach ($n->captures as $c) {
+            $caps[] = $c->type;
+        }
+        $old = self::$cloCaps[$n->id] ?? null;
+        if ($old !== null) {
+            foreach ($old as $i => $t) {
+                if (self::kind($t) !== self::kind($caps[$i])) {
+                    throw new \RuntimeException('native: ' . $fn . ': unsupported closure literals with differing capture types');
+                }
+            }
+            return [];
+        }
+        self::$cloCaps[$n->id] = $caps;
+        $out = [$fn];
+        $cfd = $byName[$fn] ?? null;
+        if ($cfd !== null && !$cfd->isGenerator) {
+            $t = self::makeThunk($cfd, \count($caps), Type::obj($fn), '{closure}', 'closure');
+            if ($t !== null) {
+                $byName[$t->name] = $t;
+                $out[] = $t->name;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Once the walk has run dry in a program with dynamic calls: thunks for every function a string may name (the
+     * program's own), for the methods string literals name on instantiated classes (callable arrays) and on
+     * classes `'C::m'` literals name, and for `__invoke`. Returns the new names to walk (bodies and thunks).
+     * ponytail: a method named only by a computed string is not callable dynamically (php's undefined-method Error).
+     * @param array<string, FunctionDef> $byName
+     * @return string[]
+     */
+    private static function callableRound(array &$byName, ClassTable $ct, bool $collect, array &$externs): array
+    {
+        if (!self::$dynCalls) {
+            return [];
+        }
+        $out = self::namedInternals($byName, $collect, $externs);
+        /** @var string[] $prefixes */
+        $prefixes = [];
+        foreach ($ct->classes as $cd) {
+            $prefixes[] = $cd->name . '__';
+        }
+        foreach ($byName as $name => $fd) {
+            $name = (string)$name;
+            if (isset(self::$thunkOf[$name]) || $fd->isPrelude || $fd->isExtern || $fd->isGenerator || self::hasPrefix($name, $prefixes)
+                || \str_starts_with($name, '__') || \str_contains($name, '$')
+                || isset(StdlibSource::$internal['f:' . \strtolower($name)])) {
+                continue;
+            }
+            $t = self::makeThunk($fd, 0, null, $name, 'fn');
+            if ($t !== null) {
+                $byName[$t->name] = $t;
+                self::$fnTab[\strtolower($name)] = $t->name;
+                $out[] = $name;
+                $out[] = $t->name;
+            }
+        }
+        /** @var array<string, bool> $classes class → named by a static literal */
+        $classes = [];
+        foreach (self::$newClasses as $c => $_) {
+            $classes[(string)$c] = false;
+        }
+        /** @var array<string, string> $lcClass */
+        $lcClass = [];
+        foreach ($ct->classes as $cd) {
+            $lcClass[\strtolower(\ltrim($cd->display(), '\\'))] = $cd->name;
+        }
+        /** @var array<string, bool> $names */
+        $names = [];
+        foreach (self::$strLits as $lit => $_) {
+            $lit = (string)$lit;
+            $p = \strpos($lit, '::');
+            if ($p !== false) {
+                $c = $lcClass[\strtolower(\ltrim(\substr($lit, 0, $p), '\\'))] ?? '';
+                if ($c !== '') {
+                    $classes[$c] = true;
+                    $names[\substr($lit, $p + 2)] = true;
+                }
+            } elseif (isset($lcClass[\strtolower(\ltrim($lit, '\\'))])) {
+                $classes[$lcClass[\strtolower(\ltrim($lit, '\\'))]] = true;
+            } else {
+                $names[$lit] = true;
+            }
+        }
+        $names['__invoke'] = true;
+        foreach ($classes as $c => $static) {
+            if (!$ct->has($c) || $ct->classes[$c]->isPreludeClass) {
+                continue;
+            }
+            if ($static) {
+                self::$staticClasses[$c] = true;
+            }
+            foreach ($names as $m => $_) {
+                $m = (string)$m;
+                $mfn = $ct->methodFn($c, $m);
+                $mfd = $mfn === '' ? null : ($byName[$mfn] ?? null);
+                if ($mfd === null || $mfd->isGenerator) {
+                    continue;
+                }
+                $inst = \count($mfd->params) > 0 && $mfd->params[0]->name === 'this';
+                $th = self::$thunkOf[$mfn] ?? '';
+                if ($th === '') {
+                    $t = self::makeThunk($mfd, $inst ? 1 : 0, $inst ? $mfd->params[0]->type : null,
+                        \ltrim($ct->classes[$c]->display(), '\\') . '::' . $m, $inst ? 'method' : 'fn');
+                    if ($t === null) {
+                        continue;
+                    }
+                    $byName[$t->name] = $t;
+                    $th = $t->name;
+                    $out[] = $mfn;
+                    $out[] = $th;
+                }
+                $row = [$c, $m, $th];
+                if (!\in_array($row, self::$methTab, true)) {
+                    self::$methTab[] = $row;
+                }
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Internal functions a string literal of the program names: a stdlib / prelude body gets a thunk (one not loaded
+     * yet is a demand of the next front-end round), a native builtin a typed wrapper ({@see BI_SIGS}) first.
+     * @param array<string, FunctionDef> $byName
+     * @param array<string, bool> $externs
+     * @return string[]
+     */
+    private static function namedInternals(array &$byName, bool $collect, array &$externs): array
+    {
+        /** @var string[] $out */
+        $out = [];
+        foreach (self::$strLits as $lit => $_) {
+            $lit = (string)$lit;
+            $lc = \strtolower(\ltrim($lit, '\\'));
+            if ($lc === '' || isset(self::$fnTab[$lc]) || \str_contains($lc, '::') || \preg_match('/^[a-z_][a-z0-9_\\\\]*$/', $lc) !== 1) {
+                continue;
+            }
+            $sig = self::BI_SIGS[$lc] ?? null;
+            if ($sig !== null) {
+                $w = '__nat_bi_' . $lc;
+                if (!isset($byName[$w])) {
+                    $params = [];
+                    $args = [];
+                    foreach ($sig[0] as $i => $k) {
+                        $t = self::sigType($k);
+                        $params[] = new Param('v' . (string)$i, $t);
+                        $args[] = new LoadLocal('v' . (string)$i, $t);
+                    }
+                    $rt = self::sigType($sig[1]);
+                    $byName[$w] = new FunctionDef($w, $params, $rt, new Block([new Return_(new Call($lc, $args, $rt), Type::void())], Type::void()));
+                }
+                $fd = $byName[$w];
+            } else {
+                $fd = $byName[$lc] ?? null;
+                if ($fd === null || ($fd->isExtern && $fd->ffiSymbol === null)) {
+                    if ($collect) {
+                        $externs[$lc] = true;
+                    }
+                    continue;
+                }
+                if ($fd->isExtern || $fd->isGenerator || $fd->ffiSymbol !== null || isset(self::BUILTIN_SET[$lc])) {
+                    continue;
+                }
+            }
+            $t = self::makeThunk($fd, 0, null, $lc, 'fn');
+            if ($t !== null) {
+                $byName[$t->name] = $t;
+                self::$fnTab[$lc] = $t->name;
+                $out[] = $fd->name;
+                $out[] = $t->name;
+            }
+        }
+        return $out;
+    }
+
+    /** Builtins a string may name: parameter classes and result class (s string, i int, f float, b bool, c mixed). */
+    private const BI_SIGS = ['strlen' => [['s'], 'i'], 'strtoupper' => [['s'], 's'], 'strtolower' => [['s'], 's'],
+        'ord' => [['s'], 'i'], 'chr' => [['i'], 's'], 'intval' => [['c'], 'i'], 'floatval' => [['c'], 'f'],
+        'is_int' => [['c'], 'b'], 'is_float' => [['c'], 'b'], 'is_string' => [['c'], 'b'], 'is_bool' => [['c'], 'b'],
+        'is_null' => [['c'], 'b'], 'is_array' => [['c'], 'b'], 'is_object' => [['c'], 'b'], 'sqrt' => [['f'], 'f'],
+        'floor' => [['f'], 'f'], 'ceil' => [['f'], 'f']];
+
+    private static function sigType(string $k): Type
+    {
+        return $k === 's' ? Type::string_() : ($k === 'i' ? Type::int_() : ($k === 'f' ? Type::float_() : ($k === 'b' ? Type::bool_() : Type::cell())));
+    }
+
+    /** @param string[] $prefixes */
+    private static function hasPrefix(string $s, array $prefixes): bool
+    {
+        foreach ($prefixes as $p) {
+            if (\str_starts_with($s, $p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The dynamic entry of `$fd` (`$skip` leading params are not the caller's: captures, `$this`): params
+     * `(__env, __argc, __a0..)`, body `return box(call)`; null when its signature cannot take cells (by-ref /
+     * variadic params, more than {@see THUNK_MAX}, a default that is not a constant).
+     */
+    private static function makeThunk(FunctionDef $fd, int $skip, ?Type $env, string $display, string $how): ?FunctionDef
+    {
+        $user = \array_slice($fd->params, $skip);
+        if (\count($user) > self::THUNK_MAX || $fd->returnsByRef) {
+            return null;
+        }
+        $req = 0;
+        /** @var array<int, Node> $defaults */
+        $defaults = [];
+        $rk = $fd->returnType->kind;
+        if (self::kind($fd->returnType) === '' && $rk !== Type::KIND_VOID && $rk !== Type::KIND_NULL) {
+            return null;
+        }
+        foreach ($user as $i => $p) {
+            if ($p->byRef || $p->variadic || self::kind($p->type) === '') {
+                return null;
+            }
+            $d = $p->default;
+            if ($d === null) {
+                if ($defaults !== []) {
+                    return null;
+                }
+                $req = $i + 1;
+                continue;
+            }
+            if (!($d instanceof \Compile\Mir\IntConst || $d instanceof \Compile\Mir\FloatConst || $d instanceof \Compile\Mir\StringConst
+                || $d instanceof \Compile\Mir\BoolConst || $d instanceof NullConst)) {
+                return null;
+            }
+            $defaults[$i] = $d;
+        }
+        /** @var Param[] $params */
+        $params = [new Param('__env', $env ?? Type::int_()), new Param('__argc', Type::int_())];
+        /** @var Node[] $args */
+        $args = [];
+        foreach ($user as $i => $_) {
+            $params[] = new Param('__a' . (string)$i, Type::cell());
+            $args[] = new LoadLocal('__a' . (string)$i, Type::cell());
+        }
+        $rt = $fd->returnType;
+        if ($how === 'closure') {
+            $call = new Invoke_(new LoadLocal('__env', $env ?? Type::int_()), $args, $rt);
+        } elseif ($how === 'method') {
+            $call = new Call($fd->name, \array_merge([new LoadLocal('__env', $env ?? Type::int_())], $args), $rt);
+        } else {
+            $call = new Call($fd->name, $args, $rt);
+        }
+        $void = $rt->kind === Type::KIND_VOID || $rt->kind === Type::KIND_NULL;
+        $body = $void ? new Block([$call, new Return_(new NullConst(Type::null_()), Type::void())], Type::void())
+            : new Block([new Return_($call, Type::void())], Type::void());
+        $name = $fd->name . '$t';
+        $t = new FunctionDef($name, $params, Type::cell(), $body);
+        self::$thunks[$name] = [$req, \count($user), $defaults, $display];
+        self::$thunkOf[$fd->name] = $name;
+        return $t;
+    }
+
+    // ── closure bodies and thunks: prologues ──────────────────────────
+
+    /** Capture types when `$fd` is a closure body this program makes, else null. */
+    private static function closureCaps(FunctionDef $fd): ?array
+    {
+        if (!\str_starts_with($fd->name, '__closure_')) {
+            return null;
+        }
+        $id = \substr($fd->name, 10);
+        if (!\ctype_digit($id)) {
+            return null;
+        }
+        return self::$cloCaps[(int)$id] ?? null;
+    }
+
+    /**
+     * A closure body's leading params: `env`, then each capture loaded from its word (a borrow the env owns).
+     * Returns how many MIR params it took.
+     * @param Type[] $caps
+     */
+    private function closureEntry(FunctionDef $fd, array $caps, int &$ng): int
+    {
+        $env = $this->f->newVreg();
+        $this->emit(new LirOp('param', $env, [], $ng++));
+        $this->cloEnv = $env;
+        foreach ($caps as $i => $t) {
+            $p = $fd->params[$i] ?? null;
+            $k = self::kind($t);
+            if ($p === null || $k === '' || ($p->type->kind !== Type::KIND_UNKNOWN && self::kind($p->type) !== $k)) {
+                $this->reject('closure capture ' . (string)$i, $t->toString());
+            }
+            $this->localKind[$p->name] = $k;
+            $this->paramNames[$p->name] = true;
+            $l = $this->local($p->name);
+            $this->emit(new LirOp($k === 'f' ? 'ldf' : 'ld', $l, [$env], MemoryAbi::OBJECT_HEADER_SIZE + 8 * $i));
+        }
+        return \count($caps);
+    }
+
+    /** A thunk's argument checks: php's ArgumentCountError below the required count, defaults past the given ones. */
+    private function thunkEntry(FunctionDef $fd): void
+    {
+        [$req, $m, $defaults, $display] = self::$thunks[$fd->name];
+        $argc = $this->locals['__argc'];
+        for ($n = 0; $n < $req; $n++) {
+            $this->raiseIf('eq', $argc, $n, true, 'ArgumentCountError', 'Too few arguments to function ' . $display . '(), '
+                . (string)$n . ' passed and ' . ($m > $req ? 'at least ' : 'exactly ') . (string)$req . ' expected');
+        }
+        foreach ($defaults as $i => $d) {
+            $set = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$argc], $i, true, '', 'le', $set->id, $join->id));
+            $this->start($set);
+            $this->emit(new LirOp('mov', $this->locals['__a' . (string)$i], [$this->boxNode($d)[0]]));
+            $this->start($join);
+        }
+    }
+
+    // ── closure values ────────────────────────────────────────────────
+
+    private function cloDescSym(int $id): string
+    {
+        return 'nrt_cd_clo_' . (string)$id;
+    }
+
+    /** A closure literal: a pooled object of the closure's class, each capture co-owned into its word. */
+    private function closureNew(Closure_ $n): int
+    {
+        foreach ($n->captureByRef as $r) {
+            if ($r) {
+                $this->reject('by-ref closure capture (M6)', '');
+            }
+        }
+        /** @var int[] $vals */
+        $vals = [];
+        /** @var string[] $ks */
+        $ks = [];
+        foreach ($n->captures as $c) {
+            $k = self::kind($c->type);
+            if ($k === '') {
+                $this->rejectNode($c);
+            }
+            $v = $k === 'f' ? $this->asF($c) : $this->expr($c);
+            if ($k === 's' && !$this->freshStr($c)) {
+                $this->call(Runtime::RETAIN, [$v], '');
+            } elseif ($k === 'a' && !self::freshArr($c)) {
+                $this->call(ArrayRuntime::RETAIN, [$v], '');
+            } elseif ($k === 'o' && !$this->freshObj($c) && self::enumOf($c->type) === null) {
+                $this->call(ObjectRuntime::RETAIN, [$v], '');
+            } elseif ($k === 'c' && !$this->cellFresh($c)) {
+                $this->cellRetain($v);
+            }
+            $vals[] = $v;
+            $ks[] = $k;
+        }
+        $size = MemoryAbi::OBJECT_HEADER_SIZE + 8 * \count($vals);
+        $new = ObjectRuntime::newSym($size);
+        $desc = $this->adrSym($this->cloDescSym($n->id));
+        $p = $this->call($new, $new === ObjectRuntime::NEW ? [$this->kInt($size), $desc] : [$desc], 'i');
+        foreach ($vals as $i => $v) {
+            $this->emit(new LirOp($ks[$i] === 'f' ? 'stf' : 'st', -1, [$v, $p], MemoryAbi::OBJECT_HEADER_SIZE + 8 * $i));
+        }
+        $this->usedClosures[$n->id] = true;
+        return $p;
+    }
+
+    /** `$f(args)` on a closure of known body (`obj<__closure_N>`): a direct call, the env first. */
+    private function invokeClosure(Invoke_ $n): int
+    {
+        $fn = (string)$n->callee->type->class;
+        $cfd = $this->callees[$fn] ?? null;
+        $id = \substr($fn, 10);
+        if ($cfd === null || !\ctype_digit($id) || !isset(self::$cloCaps[(int)$id])) {
+            $this->reject('invoke of ' . $fn, '');
+        }
+        if ($n->argNames !== []) {
+            $this->reject('named arguments to a closure', '');
+        }
+        $skip = \count(self::$cloCaps[(int)$id]);
+        $args = $n->args;
+        if (\count($args) + $skip > \count($cfd->params)) {
+            // php drops the extra arguments of a user function (evaluated for their effects)
+            $extra = \array_slice($args, \count($cfd->params) - $skip);
+            $args = \array_slice($args, 0, \count($cfd->params) - $skip);
+            foreach ($extra as $x) {
+                $this->stmt($x);
+            }
+        }
+        $mark = \count($this->tmpV);
+        $env = $this->expr($n->callee);
+        $fresh = $this->freshObj($n->callee);
+        $held = !$fresh && !($n->callee instanceof LoadLocal);
+        if ($held) {
+            // the env lives in a slot the body may overwrite (an element, a property): php holds the callee
+            $this->call(ObjectRuntime::RETAIN, [$env], '');
+        }
+        if ($fresh || $held) {
+            $this->pushTmp($env, 'o');
+        }
+        $vals = $this->argVals($cfd, $skip, $args, $n->line);
+        $rk = self::retKind($cfd);
+        $d = $this->call(self::symbol($fn), \array_merge([$env], $vals), $rk === 'f' ? 'f' : 'i');
+        $this->checkExc($n->ownLive);
+        $this->truncTmp($mark);
+        $this->releaseArgs($args, $vals);
+        if ($fresh || $held) {
+            $this->objRelease($env);
+        }
+        return $this->invokeResult($n, $cfd->returnType, $d);
+    }
+
+    /** A call result of type `$have` as the invoke node's class (a typed result boxed for a cell invoke). */
+    private function invokeResult(Invoke_ $n, Type $have, int $d): int
+    {
+        $want = self::kind($n->type);
+        $hk = self::kind($have);
+        if ($have->kind === Type::KIND_VOID || $have->kind === Type::KIND_NULL) {
+            return $want === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $d;
+        }
+        if ($want === $hk || ($want === '' && $n->type->kind === Type::KIND_VOID)) {
+            return $hk === 'c' ? $this->cellMark($d) : $d;
+        }
+        if ($want === 'c') {
+            if ($hk === 'f') {
+                return $this->boxFloat($d);
+            }
+            if ($have->kind === Type::KIND_BOOL) {
+                return $this->boxPayload($d, MemoryAbi::CELL_TAG_BOOL);
+            }
+            if ($hk === 'i' && self::enumOf($have) === null) {
+                return $this->boxInt($d);
+            }
+            $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
+            if (isset($tags[$hk]) && self::enumOf($have) === null) {
+                return $this->boxPayload($d, $tags[$hk]);
+            }
+        }
+        $this->reject('invoke result ' . $have->toString() . ' as', $n->type->toString());
+    }
+
+    /**
+     * `$f(args)` on a cell or a string / array callable: the arguments boxed (six cells, the unused ones null), then
+     * `__nat_call_dyn` (prelude/native/callables.php) resolves the callable and calls its thunk. The result is a
+     * counted cell, converted to the node's class.
+     */
+    private function invokeDyn(Invoke_ $n): int
+    {
+        if ($n->argNames !== []) {
+            $this->reject('named arguments to a callable', '');
+        }
+        if (\count($n->args) > self::THUNK_MAX) {
+            $this->reject('dynamic call with more than ' . (string)self::THUNK_MAX . ' arguments', '');
+        }
+        foreach ($n->args as $a) {
+            if ($a->kind === Node::KIND_SPREAD) {
+                $this->reject('spread into a dynamic call', '');
+            }
+        }
+        if (!isset($this->callees[self::DYN])) {
+            $this->reject('dynamic call (' . self::DYN . ' not loaded)', '');
+        }
+        $mark = \count($this->tmpV);
+        [$c, $craw] = $this->boxNode($n->callee);
+        /** @var array<int, array{0: string, 1: int}> $rel */
+        $rel = [];
+        if ($this->cellOwned($n->callee)) {
+            $this->pushTmp($c, 'c');
+            $rel[] = ['c', $c];
+        } elseif ($craw >= 0 && $this->rawRel($n->callee) !== '') {
+            $this->pushTmp($craw, $this->rawRel($n->callee));
+            $rel[] = [$this->rawRel($n->callee), $craw];
+        }
+        /** @var int[] $vals */
+        $vals = [];
+        foreach ($n->args as $a) {
+            [$v, $raw] = $this->boxNode($a);
+            if ($this->cellOwned($a)) {
+                $this->pushTmp($v, 'c');
+                $rel[] = ['c', $v];
+            } elseif ($raw >= 0 && $this->rawRel($a) !== '') {
+                $this->pushTmp($raw, $this->rawRel($a));
+                $rel[] = [$this->rawRel($a), $raw];
+            }
+            $vals[] = $v;
+        }
+        $argc = \count($vals);
+        while (\count($vals) < self::THUNK_MAX) {
+            $vals[] = $this->cellConst(MemoryAbi::CELL_NULL);
+        }
+        $r = $this->cellMark($this->call(self::symbol(self::DYN), \array_merge([$c, $this->kInt($argc)], $vals), 'i'));
+        $this->checkExc($n->ownLive);
+        $this->truncTmp($mark);
+        foreach ($rel as [$k, $v]) {
+            $this->releaseKind($k, $v);
+        }
+        return $this->cellResult($n->type, $r);
+    }
+
+    /** A counted cell result `$r` as a value of type `$t` (the cell given back once converted). */
+    private function cellResult(Type $t, int $r): int
+    {
+        $want = self::kind($t);
+        if ($want === 'c' || $t->kind === Type::KIND_VOID || $want === '') {
+            return $r;
+        }
+        $m2 = \count($this->tmpV);
+        $this->pushTmp($r, 'c');
+        if ($want === 'o' || $want === 'a') {
+            // the payload keeps the cell's count: no drop
+            $this->truncTmp($m2);
+            return $this->aluK('andi', $r, MemoryAbi::CELL_PAYLOAD_MASK);
+        }
+        $v = $this->unboxTo($t, $r, 'Return value must be of type ' . $t->toString(), ' returned');
+        $this->truncTmp($m2);
+        $this->cellDrop($r);
+        return $v;
+    }
+
+    /** Builtins of the callables work; -1 when `$n` is none. */
+    private function cloBuiltin(Call $n): int
+    {
+        $a = $n->args;
+        $fn = $n->function;
+        if ($fn === '__mir_throw_error' && \count($a) === 1 && self::kind($a[0]->type) === 's') {
+            $m = $this->expr($a[0]);
+            $this->raise('Error', $m, $this->freshStr($a[0]));
+            $this->start($this->f->newBlock());
+            return $this->cellConst(MemoryAbi::CELL_NULL);
+        }
+        if ($fn === 'is_callable' && (\count($a) === 1 || \count($a) === 2)) {
+            $k = self::kind($a[0]->type);
+            if ($k === 'o') {
+                $o = $this->expr($a[0]);
+                $yes = Type::isClosureLike($a[0]->type);
+                if (!$yes) {
+                    $yes = true;
+                    foreach ($this->ct->concreteOf($a[0]->type) ?? [] as $c) {
+                        $yes = $yes && $this->ct->resolve($c, '__invoke') !== '';
+                    }
+                }
+                if ($this->freshObj($a[0])) {
+                    $this->objRelease($o);
+                }
+                return $this->kInt($yes ? 1 : 0);
+            }
+            if ($k === 'i' || $k === 'f') {
+                $this->expr($a[0]);
+                return $this->kInt(0);
+            }
+            if (!isset($this->callees[self::IS_CALLABLE])) {
+                $this->reject('builtin is_callable (' . self::IS_CALLABLE . ' not loaded)', '');
+            }
+            return $this->userCall($this->synth(self::IS_CALLABLE, [$a[0]], Type::bool_(), $n));
+        }
+        if (!isset(self::NAT[$fn])) {
+            return -1;
+        }
+        if ($fn === '__nat_word' || $fn === '__nat_str') {
+            if (!($a[0] instanceof \Compile\Mir\IntConst)) {
+                $this->rejectNode($a[0]);
+            }
+            $this->tablesUsed = true;
+            $i = $this->expr($a[1]);
+            $p = $this->alu('add', $this->adrSym('nrt_ctab' . (string)$a[0]->value), $this->aluK('lsli', $i, 3));
+            return $this->ldw($p, 0);
+        }
+        if ($fn === '__nat_obj_thunk') {
+            $c = $this->cellOf($a[0]);
+            return $this->ldw($this->ldw($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK), MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), self::thunkAt());
+        }
+        if ($fn === '__nat_class_name') {
+            if ($this->rt !== null) {
+                $this->rt->needsCname = true;
+            }
+            return $this->call(CellRuntime::CNAME, [$this->expr($a[0])], 's');
+        }
+        // __nat_thunk_call(thunk, recv, argc, a0..a5): the arguments are this function's own cells (borrowed)
+        $th = $this->expr($a[0]);
+        $env = $this->aluK('andi', $this->cellOf($a[1]), MemoryAbi::CELL_PAYLOAD_MASK);
+        /** @var int[] $args */
+        $args = [$env, $this->expr($a[2])];
+        for ($i = 3; $i < \count($a); $i++) {
+            $args[] = $this->cellOf($a[$i]);
+        }
+        /** @var string[] $targets */
+        $targets = [];
+        foreach (self::$thunks as $t => $_) {
+            if (isset($this->callees[$t])) {
+                $targets[] = self::symbol($t);
+            }
+        }
+        $r = $this->cellMark($this->f->newVreg());
+        $this->emit(new LirOp('calli', $r, \array_merge([$th], $args), 0, false, \implode(',', $targets)));
+        $this->checkExc($n->ownLive !== [] ? $n->ownLive : $this->stmtLive);
+        return $r;
+    }
+
+    /** Native builtins only the prelude/native callables runtime calls (their PHP twins give the front end types). */
+    public const NAT = ['__nat_word' => true, '__nat_str' => true, '__nat_obj_thunk' => true, '__nat_class_name' => true,
+        '__nat_thunk_call' => true];
+    public const IS_CALLABLE = '__nat_is_callable';
+
+    private bool $tablesUsed = false;
+
+    // ── per-program data and functions ────────────────────────────────
+
+    /**
+     * Descriptors and drop fns of the closures this program makes ({@see ClassTable::$closureId}, captures
+     * released in order, the thunk word), and the callables tables `__nat_word` / `__nat_str` read.
+     * @return LirFunc[]
+     */
+    private function closureFunctions(): array
+    {
+        /** @var LirFunc[] $out */
+        $out = [];
+        foreach ($this->usedClosures as $id => $_) {
+            $caps = self::$cloCaps[$id];
+            $sym = $this->cloDescSym($id);
+            $drop = 'nrt_drop_clo_' . (string)$id;
+            $b = null;
+            foreach ($caps as $i => $t) {
+                $k = self::kind($t);
+                if ($k !== 's' && $k !== 'a' && $k !== 'c' && !($k === 'o' && self::enumOf($t) === null)) {
+                    continue;
+                }
+                if ($b === null) {
+                    $b = new LirBuilder($drop);
+                    $p = $b->param();
+                }
+                $v = $b->ld($p, MemoryAbi::OBJECT_HEADER_SIZE + 8 * $i);
+                $b->call($k === 's' ? Runtime::RELEASE : ($k === 'a' ? ArrayRuntime::RELEASE : ($k === 'c' ? CellRuntime::DROP : ObjectRuntime::RELEASE)), [$v], false);
+            }
+            $size = MemoryAbi::OBJECT_HEADER_SIZE + 8 * \count($caps);
+            $this->ptrData[$sym] = \pack('P', $this->ct->closureId) . \str_repeat("\0", ClassTable::descriptorSize() - 8)
+                . \pack('P', ObjectRuntime::poolClass($size)) . \pack('P', 0);
+            /** @var array<int, string> $rel */
+            $rel = [];
+            if ($b !== null) {
+                $b->ret();
+                $out[] = $b->f;
+                $rel[MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET] = $drop;
+            }
+            $th = self::$thunkOf['__closure_' . (string)$id] ?? '';
+            if ($th !== '' && isset($this->callees[$th])) {
+                $rel[self::thunkAt()] = self::symbol($th);
+            } elseif (isset($this->callees[self::DYN])) {
+                $this->reject('closure __closure_' . (string)$id . ' in a program with dynamic calls (its signature takes no cells)', '');
+            }
+            if ($rel !== []) {
+                $this->relocs[$sym] = $rel;
+            }
+        }
+        if ($this->tablesUsed) {
+            $this->callableTables();
+        }
+        return $out;
+    }
+
+    /** The thunk word of class `$c`'s descriptor: its `__invoke` thunk ('' = not callable). */
+    private function invokeThunk(string $c): string
+    {
+        $fn = $this->ct->methodFn($c, '__invoke');
+        $th = $fn === '' ? '' : (self::$thunkOf[$fn] ?? '');
+        return $th !== '' && isset($this->callees[$th]) ? self::symbol($th) : '';
+    }
+
+    /**
+     * `nrt_ctab0` functions `[n, (lcname, thunk)…]`, `nrt_ctab1` methods `[n, (cid, lcname, name, thunk, static)…]`
+     * (one row per instantiated class that has the method), `nrt_ctab2` classes `[n, (lcname, cid)…]`.
+     */
+    private function callableTables(): void
+    {
+        /** @var array<int, array{0: string, 1: string}> $fns */
+        $fns = [];
+        foreach (self::$fnTab as $lc => $th) {
+            if (isset($this->callees[$th])) {
+                $fns[] = [(string)$lc, self::symbol($th)];
+            }
+        }
+        $bytes = \pack('P', \count($fns));
+        /** @var array<int, string> $rel */
+        $rel = [];
+        foreach ($fns as [$lc, $th]) {
+            $rel[\strlen($bytes)] = $this->tabStr($lc);
+            $bytes .= \pack('P', MemoryAbi::STRING_HEADER_SIZE);
+            $rel[\strlen($bytes)] = $th;
+            $bytes .= \pack('P', 0);
+        }
+        $this->ptrData['nrt_ctab0'] = $bytes;
+        $this->relocs['nrt_ctab0'] = $rel;
+        /** @var array<string, bool> $classes */
+        $classes = [];
+        $n = 0;
+        $bytes = '';
+        $rel = [];
+        foreach (self::$methTab as [$c, $m, $th]) {
+            if (!isset($this->callees[$th]) || !$this->ct->has($c)) {
+                continue;
+            }
+            $classes[$c] = true;
+            $fd = $this->callees[$this->ct->methodFn($c, $m)] ?? null;
+            $static = $fd === null || \count($fd->params) === 0 || $fd->params[0]->name !== 'this';
+            $off = 8 + \strlen($bytes);
+            $bytes .= \pack('P', $this->ct->classId($c));
+            $rel[$off + 8] = $this->tabStr(\strtolower($m));
+            $rel[$off + 16] = $this->tabStr($m);
+            $bytes .= \pack('P', MemoryAbi::STRING_HEADER_SIZE) . \pack('P', MemoryAbi::STRING_HEADER_SIZE);
+            $rel[$off + 24] = self::symbol($th);
+            $bytes .= \pack('P', 0) . \pack('P', $static ? 1 : 0);
+            $n++;
+        }
+        $this->ptrData['nrt_ctab1'] = \pack('P', $n) . $bytes;
+        $this->relocs['nrt_ctab1'] = $rel;
+        foreach (self::$staticClasses as $c => $_) {
+            $classes[$c] = true;
+        }
+        $bytes = \pack('P', \count($classes));
+        $rel = [];
+        foreach ($classes as $c => $_) {
+            $rel[\strlen($bytes)] = $this->tabStr(\strtolower(\ltrim($this->ct->classes[$c]->display(), '\\')));
+            $bytes .= \pack('P', MemoryAbi::STRING_HEADER_SIZE) . \pack('P', $this->ct->classId($c));
+        }
+        $this->ptrData['nrt_ctab2'] = $bytes;
+        $this->relocs['nrt_ctab2'] = $rel;
+    }
+
+    /** Data symbol of an immortal string literal `$s` (shared). */
+    private function tabStr(string $s): string
+    {
+        $sym = 'nrt_cs_' . \bin2hex($s);
+        if (\strlen($sym) > 120) {
+            $sym = 'nrt_cs_' . \sha1($s);
+        }
+        $this->data[$sym] = Runtime::literal($s);
+        return $sym;
+    }
+}

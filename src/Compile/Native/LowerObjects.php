@@ -402,7 +402,11 @@ trait LowerObjects
     /** A fresh object temp this consumer must release ({@see \Compile\Mir\Ownership::tempArgFlavor}). */
     private function freshObj(Node $n): bool
     {
-        return self::kind($n->type) === 'o' && $this->own->tempArgFlavor($n, false) === 'obj';
+        if (self::kind($n->type) !== 'o') {
+            return false;
+        }
+        $fl = $this->own->tempArgFlavor($n, false);
+        return $fl === 'obj' || $fl === 'closure';
     }
 
     /** Retain a value at the rc flavor an ownership decision named ('' = nothing). */
@@ -413,7 +417,7 @@ trait LowerObjects
         }
         if ($fl === 'str') {
             $this->call(Runtime::RETAIN, [$v], '');
-        } elseif ($fl === 'obj') {
+        } elseif ($fl === 'obj' || $fl === 'closure') {
             $this->call(ObjectRuntime::RETAIN, [$v], '');
         } elseif (\str_starts_with($fl, 'vec') || \str_starts_with($fl, 'assoc')) {
             $this->call(ArrayRuntime::RETAIN, [$v], '');
@@ -430,7 +434,7 @@ trait LowerObjects
         }
         if ($fl === 'str') {
             $this->release($v);
-        } elseif ($fl === 'obj') {
+        } elseif ($fl === 'obj' || $fl === 'closure') {
             $this->objRelease($v);
         } elseif ($fl === 'cell') {
             $this->cellDrop($v);
@@ -1297,6 +1301,13 @@ trait LowerObjects
             $this->expr($op);
             return $this->kInt($this->enumIsA($e, $n->class) ? 1 : 0);
         }
+        if (Type::isClosureLike($op->type)) {
+            $o = $this->expr($op);
+            if ($this->freshObj($op)) {
+                $this->objRelease($o);
+            }
+            return $this->kInt(\strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0 ? 1 : 0);
+        }
         if ($op instanceof \Compile\Mir\LoadLocal && $op->type->kind === Type::KIND_CELL
             && ($this->localKind[$op->name] ?? '') === 'o' && isset($this->locals[$op->name])) {
             $cands = null;
@@ -1454,7 +1465,7 @@ trait LowerObjects
                 }
             }
             $desc = \pack('P', $cd->classId) . \str_repeat("\0", ClassTable::descriptorSize() - 8)
-                . \pack('P', ObjectRuntime::poolClass($cd->instanceSize()));
+                . \pack('P', ObjectRuntime::poolClass($cd->instanceSize())) . \pack('P', 0);
             $sym = $this->ct->descSym($c);
             $this->ptrData[$sym] = $desc;
             if ($b !== null) {
@@ -1462,6 +1473,13 @@ trait LowerObjects
                 $out[] = $b->f;
                 $this->relocs[$sym] = [MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET => $this->ct->dropSym($c)];
             }
+            $inv = $this->invokeThunk($c);
+            if ($inv !== '') {
+                $this->relocs[$sym][self::thunkAt()] = $inv;
+            }
+        }
+        foreach ($this->closureFunctions() as $cf) {
+            $out[] = $cf;
         }
         return $out;
     }

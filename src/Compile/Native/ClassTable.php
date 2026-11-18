@@ -27,6 +27,8 @@ final class ClassTable
     private array $fns = [];
     /** @var array<string, array<string, string>> method → class → the class whose body it runs */
     private array $holders = [];
+    /** Class id of every native closure object (`Closure`): past every class and enum id. */
+    public int $closureId = 1;
 
     public function __construct(Module $m)
     {
@@ -35,6 +37,12 @@ final class ClassTable
         $this->ifaces = $m->interfaceNames;
         foreach ($m->functions as $fd) {
             $this->fns[$fd->name] = true;
+        }
+        foreach ($m->classes as $cd) {
+            $this->closureId = \max($this->closureId, $cd->classId + 1);
+        }
+        foreach ($m->enums as $ed) {
+            $this->closureId = \max($this->closureId, $ed->classId + 1);
         }
         foreach ($this->classes as $cd) {
             /** @var array<string, bool> $seen */
