@@ -156,6 +156,8 @@ final class Lower
     /** @var array<string, FunctionDef> native builtin → its scalar parameters ({@see BI_PARAMS}): php's names and types */
     private array $builtinSigs = [];
     private int $biTmp = 0;
+    /** {@see cellArg} for an internal function's parameter: php coerces null to a string param (""). */
+    private bool $internalArg = false;
     /** Scalar / array parameters of the native builtins no declaration reaches the module for (php's names). */
     private const BI_PARAMS = ['strlen' => [['string', 's']], 'strtoupper' => [['string', 's']], 'strtolower' => [['string', 's']],
         'str_repeat' => [['string', 's'], ['times', 'i']], 'ord' => [['character', 's']], 'chr' => [['codepoint', 'i']],
@@ -2821,7 +2823,9 @@ final class Lower
                     continue;
                 }
                 // line 0: php names no caller for an internal function
+                $this->internalArg = true;
                 $v = $this->cellArg($sig, $i, $a, 0);
+                $this->internalArg = false;
                 $held[] = $v;
                 $tmp = '__bi' . (string)$this->biTmp++;
                 $this->localKind[$tmp] = self::kind($p->type);

@@ -693,6 +693,29 @@ trait LowerArrays
      * value (the value co-owned), read the displaced element, set, drop the displaced one,
      * release a fresh key, stamp the hint, store the buffer back. Yields the value.
      */
+    /**
+     * Every element store of this function into the local `$base` names (or into a non-local base) stores a cell: a
+     * buffer one function fills with typed words and cells alike has no single element class (refused).
+     */
+    private function allCellStores(Node $base): bool
+    {
+        if (!($base instanceof LoadLocal)) {
+            return true;
+        }
+        /** @var Node[] $stack */
+        $stack = [$this->fd->body];
+        while ($stack !== []) {
+            $x = \array_pop($stack);
+            if ($x instanceof StoreElement && $x->array instanceof LoadLocal && $x->array->name === $base->name && self::kind($x->value->type) !== 'c') {
+                return false;
+            }
+            foreach ($x->children() as $c) {
+                $stack[] = $c;
+            }
+        }
+        return true;
+    }
+
     private function storeElement(StoreElement $n): int
     {
         $base = $n->array;
@@ -712,8 +735,8 @@ trait LowerArrays
         $kk = $append ? '' : $this->keyKind($n->index);
         $key = $append ? -1 : $this->expr($n->index);
         $slot = self::elemKind($base->type);
-        if ($slot === '' && self::kind($n->value->type) === 'c' && self::cellElems($base->type)) {
-            // an element type the front end left unknown holds cells
+        if ($slot === '' && self::kind($n->value->type) === 'c' && self::cellElems($base->type) && $this->allCellStores($base)) {
+            // an element type the front end left unknown, every store of it a cell: it holds cells
             $slot = 'c';
         }
         $w = $this->slotWord($n->value, $slot);

@@ -502,6 +502,11 @@ trait LowerCells
             $this->emit(new LirOp('fbits', $d, [$this->asF($n)]));
             return [$d, CellRuntime::K_FLOAT, 0, -1];
         }
+        if ($tk === Type::KIND_STRING && $this->mayNullStr($n)) {
+            // a `?string` param / result may hold null (Runtime::NULL_STR): compared as its cell, php's null
+            [$c, $raw] = $this->boxNode($n);
+            return [$this->cellMark($c), CellRuntime::K_CELL, $this->freshStr($n) ? 2 : 0, $raw];
+        }
         if ($tk === Type::KIND_STRING) {
             $v = $this->expr($n);
             return [$v, CellRuntime::K_STR, $this->freshStr($n) ? 2 : 0, $v];
@@ -1091,7 +1096,7 @@ trait LowerCells
             return $v;
         }
         $v = $this->unboxTo($p->type, $c, $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
-            . self::hintText($p->type, $nul), $suffix, $nul);
+            . self::hintText($p->type, $nul), $suffix, $nul || $this->internalArg);
         $this->truncTmp($mark);
         if (($p->type->kind === Type::KIND_ARRAY || $p->type->kind === Type::KIND_OBJ) && ($own || $rel !== '')) {
             // an array / object payload borrows the cell's (or the boxed temp's) count: given back after the call
@@ -1137,6 +1142,23 @@ trait LowerCells
             return $this->ldw($this->ldw($this->adrSym(self::DYN_SITE), 0), 8);
         }
         return $this->lit($s);
+    }
+
+    /** A string operand that may hold the `?string` null: a nullable param read, a nullable-result call. */
+    private function mayNullStr(Node $n): bool
+    {
+        if ($n instanceof LoadLocal && isset($this->paramNames[$n->name])) {
+            foreach ($this->fd->params as $p) {
+                if ($p->name === $n->name) {
+                    return $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
+                }
+            }
+        }
+        if ($n instanceof \Compile\Mir\Call) {
+            $fd = $this->callees[$n->function] ?? null;
+            return $fd !== null && $fd->returnNullHinted;
+        }
+        return false;
     }
 
     /** TypeCheck's `(string)` (keepNull) of a cell bound to a `string` param: the boundary helper does that conversion, with php's message. */

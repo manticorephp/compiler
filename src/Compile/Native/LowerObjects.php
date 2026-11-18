@@ -563,6 +563,20 @@ trait LowerObjects
                 $vals[] = $this->cellArg($fd, $i + $skip, $ca, $line);
                 continue;
             }
+            if ($pk === 'a' && self::typedElems($p->type) && self::kind($a->type) === 'a' && self::cellElems($a->type)) {
+                // a cell-element array into a typed-element parameter (`string[]`): a converted +1 copy, given back after
+                $v = $this->expr($a);
+                $pre = $this->fnDisplay($fd) . '(): Argument #' . (string)($i + 1) . ' ($' . $p->name . ') must be of type ' . self::hintText($p->type, false);
+                $this->raiseUsed['TypeError'] = true;
+                $t = $this->call(ArrayRuntime::TYPED, [$v, $this->kInt(self::hintOf($p->type->element ?? Type::cell())), $this->lit($pre), $this->sfx(' given')], 'i');
+                $this->checkExc($this->stmtLive);
+                if (self::freshArr($a)) {
+                    $this->arrRelease($v);
+                }
+                $this->holdArg($t, 'a', $t);
+                $vals[] = $t;
+                continue;
+            }
             $v = $this->argFor($pk, $a);
             if (!$this->holdIfFresh($a, $v)) {
                 $this->holdPropArg($a, $v);
