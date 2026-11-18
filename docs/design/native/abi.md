@@ -94,7 +94,12 @@ so **libc returns it unchanged** and a C call needs no check. Why a register: `c
 | epilogue (`ret`) | restore callee-saves; with a frame record `mov sp, x29; ldp x29, x30, [sp], #16`; leaf with a frame `add sp, sp, #frame`; `ret` |
 | **leaf** (no call anywhere) | no frame record, no `x29` / `x30` save; `sp` moves only for slots / saves |
 
-Limits: frame <= **4095 bytes** (`RuntimeException` "native: F: frame N > 4095 bytes", the `sub`/`add` immediate). Variadic area on
+Frame size: any. Past 4095 bytes `sp` moves by `sub sp, sp, #1, lsl #12` steps, and a frame over one page (4096, the smallest guard of
+any target) stores `xzr` at each new page (`str xzr, [sp]`; more than four pages in a loop counted in `x16`), so a big frame cannot step over
+the guard page (`Arm64\Isel::spDown`; x86_64: `X64\Isel::rspDown`, `sub rsp, 4096` + a store, `r11` as the counter). A leaf's epilogue adds
+the frame back with `add #hi, lsl #12` + `add #lo` (`addx` through `x16` past 16 MB). Slot offsets past the scaled `ldr`/`str` reach (32760)
+are built in a scratch register (`movz/movk` + `add xS, sp, xS, uxtx`: the loaded register itself for an X load, `x8` for a float load,
+`x17` for a store; `Isel::spMem`). Variadic area on
 **Darwin arm64 only**: `outArea = max over variadic calls of (8 * (nargs - variadicFrom) + 15) & ~15`. No red zone is used; no unwind info or
 `.eh_frame` is emitted (nothing unwinds: exceptions are values).
 

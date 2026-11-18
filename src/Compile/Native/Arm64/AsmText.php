@@ -110,6 +110,11 @@ final class AsmText
             case 'addi':
             case 'subi':
                 return "\t" . \substr($op, 0, 3) . ' ' . self::xs($r[0]) . ', ' . self::xs($r[1]) . ', #' . $in->imm;
+            case 'addi12':
+            case 'subi12':
+                return "\t" . \substr($op, 0, 3) . ' ' . self::xs($r[0]) . ', ' . self::xs($r[1]) . ', #' . $in->imm . ', lsl #12';
+            case 'addx':
+                return "\tadd " . self::xs($r[0]) . ', ' . self::xs($r[1]) . ', ' . $x(2) . ', uxtx';
             case 'lsli':
             case 'lsri':
             case 'asri':

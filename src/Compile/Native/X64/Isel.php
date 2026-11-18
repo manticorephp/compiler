@@ -86,9 +86,7 @@ final class Isel
         foreach ($ra->usedCallee as $r) {
             $this->i('push', [$r]);
         }
-        if ($this->frame > 0) {
-            $this->i('subi', [self::RSP], $this->frame);
-        }
+        $this->rspDown($this->frame);
         $nb = \count($f->blocks);
         foreach ($f->blocks as $bi => $b) {
             $next = $bi + 1 < $nb ? $f->blocks[$bi + 1]->id : -1;
@@ -116,6 +114,41 @@ final class Isel
             $this->i('ud2');
         }
         return $this->out;
+    }
+
+    /** One page: the smallest stack guard of any target. */
+    private const PAGE = 4096;
+
+    /**
+     * rsp -= `$n`. A frame larger than a page touches every page on the way down (a store at each new rsp), so it
+     * cannot step over the guard page; many pages go in a loop counted in r11 (scratch, free at entry).
+     */
+    private function rspDown(int $n): void
+    {
+        if ($n <= self::PAGE) {
+            if ($n > 0) {
+                $this->i('subi', [self::RSP], $n);
+            }
+            return;
+        }
+        $pages = $n >> 12;
+        if ($pages <= 4) {
+            for ($p = 0; $p < $pages; $p++) {
+                $this->i('subi', [self::RSP], self::PAGE);
+                $this->i('st', [self::RAX, self::RSP], 0);
+            }
+        } else {
+            $loop = self::l($this->label++);
+            $this->i('movi', [self::R11], $pages);
+            $this->i('label', [], 0, $loop);
+            $this->i('subi', [self::RSP], self::PAGE);
+            $this->i('st', [self::RAX, self::RSP], 0);
+            $this->i('subi', [self::R11], 1);
+            $this->i('jcc', [], self::CC['ne'], $loop);
+        }
+        if (($n & 4095) > 0) {
+            $this->i('subi', [self::RSP], $n & 4095);
+        }
     }
 
     /**

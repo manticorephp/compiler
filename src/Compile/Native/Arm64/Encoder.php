@@ -98,6 +98,12 @@ final class Encoder implements CodeEncoder
                 return 0x91000000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
             case 'subi':
                 return 0xD1000000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'addi12':
+                return 0x91400000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'subi12':
+                return 0xD1400000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 'addx':
+                return 0x8B206000 | ($this->reg($r, 2) << 16) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
             case 'lsli':
                 return 0xD3400000 | ((-$this->shift($imm) & 63) << 16) | ((63 - $imm) << 10) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
             case 'lsri':

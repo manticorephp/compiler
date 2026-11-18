@@ -57,16 +57,11 @@ final class Isel
         }
         $saved = \count($ra->usedCallee) + \count($ra->usedCalleeF);
         $this->frame = ($this->outArea + 8 * ($ra->nSlots + $f->frameSlots + $saved) + 15) & ~15;
-        if ($this->frame > 4095) {
-            throw new \RuntimeException('native: ' . $f->name . ': frame ' . $this->frame . ' > 4095 bytes');
-        }
         if ($this->hasCall) {
             $this->i('stp_pre', [29, 30, 31], -16);
             $this->i('movsp', [29, 31]);
         }
-        if ($this->frame > 0) {
-            $this->i('subi', [31, 31], $this->frame);
-        }
+        $this->spDown($this->frame);
         $this->saveRestore(true);
         $nb = \count($f->blocks);
         foreach ($f->blocks as $bi => $b) {
@@ -164,15 +159,84 @@ final class Isel
             if ($j + 1 < $n && $off <= 504) {
                 $this->i($pair, [$cs[$j], $cs[$j + 1], 31], $off);
             } else {
-                $this->i($single, [$cs[$j], 31], $off);
+                $this->spMem($single, $cs[$j], $off, 17);
                 if ($j + 1 < $n) {
-                    $this->i($single, [$cs[$j + 1], 31], $this->calleeOff($j + 1));
+                    $this->spMem($single, $cs[$j + 1], $this->calleeOff($j + 1), 17);
                 }
             }
         }
         foreach ($this->ra->usedCalleeF as $j => $r) {
-            $this->i($save ? 'strd' : 'ldrd', [$r, 31], $this->calleeOff($n + $j));
+            $this->spMem($save ? 'strd' : 'ldrd', $r, $this->calleeOff($n + $j), 17);
         }
+    }
+
+    /** One page: the smallest stack guard of any target (Linux arm64 and x86_64 thread stacks; Darwin's is 16 KB). */
+    private const PAGE = 4096;
+
+    /**
+     * sp -= `$n`. A frame larger than a page touches every page on the way down (a store of xzr at each new sp), so it
+     * cannot step over the guard page into whatever lies below; many pages go in a loop counted in x16 (free at entry).
+     */
+    private function spDown(int $n): void
+    {
+        if ($n <= 4095) {
+            if ($n > 0) {
+                $this->i('subi', [31, 31], $n);
+            }
+            return;
+        }
+        $pages = $n >> 12;
+        if ($pages <= 4) {
+            for ($p = 0; $p < $pages; $p++) {
+                $this->i('subi12', [31, 31], 1);
+                $this->i('str', [31, 31], 0);
+            }
+        } else {
+            $loop = self::l($this->label++);
+            $this->movImm(16, $pages);
+            $this->i('label', [], 0, $loop);
+            $this->i('subi12', [31, 31], 1);
+            $this->i('str', [31, 31], 0);
+            $this->i('subi', [16, 16], 1);
+            $this->i('cbnz', [16], 0, $loop);
+        }
+        if (($n & 4095) > 0) {
+            $this->i('subi', [31, 31], $n & 4095);
+        }
+    }
+
+    /** sp += `$n` (a leaf's epilogue); x16 is free once the result is in x0 / d0. */
+    private function spUp(int $n): void
+    {
+        if ($n <= 0) {
+            return;
+        }
+        if ($n > 0xFFFFFF) {
+            $this->movImm(16, $n);
+            $this->i('addx', [31, 31, 16]);
+            return;
+        }
+        if ($n >= 4096) {
+            $this->i('addi12', [31, 31], $n >> 12);
+        }
+        if (($n & 4095) > 0) {
+            $this->i('addi', [31, 31], $n & 4095);
+        }
+    }
+
+    /**
+     * `$op` (ldr / str / ldrd / strd) of register `$t` at [sp + `$off`]. Past the scaled 12-bit reach (32760) the
+     * address is built in X register `$s` first (`$t` itself for an X load).
+     */
+    private function spMem(string $op, int $t, int $off, int $s): void
+    {
+        if ($off <= 32760) {
+            $this->i($op, [$t, 31], $off);
+            return;
+        }
+        $this->movImm($s, $off);
+        $this->i('addx', [$s, 31, $s]);
+        $this->i($op, [$t, $s], 0);
     }
 
     private function slotOff(int $v): int
@@ -199,7 +263,8 @@ final class Isel
         if (isset($this->ra->reg[$v])) {
             return $this->ra->reg[$v];
         }
-        $this->i($this->isF($v) ? 'ldrd' : 'ldr', [$scratch, 31], $this->slotOff($v));
+        $f = $this->isF($v);
+        $this->spMem($f ? 'ldrd' : 'ldr', $scratch, $this->slotOff($v), $f ? 8 : $scratch);
         return $scratch;
     }
 
@@ -211,7 +276,8 @@ final class Isel
     private function writeBack(int $v, int $r): void
     {
         if (!isset($this->ra->reg[$v])) {
-            $this->i($this->isF($v) ? 'strd' : 'str', [$r, 31], $this->slotOff($v));
+            $f = $this->isF($v);
+            $this->spMem($f ? 'strd' : 'str', $r, $this->slotOff($v), !$f && $r === 17 ? 16 : 17);
         }
     }
 
@@ -406,7 +472,13 @@ final class Isel
         }
         if ($o === 'fslot') {
             $d = $this->dstReg($op->dst);
-            $this->i('addi', [$d, 31], $this->outArea + 8 * ($this->ra->nSlots + $op->imm));
+            $off = $this->outArea + 8 * ($this->ra->nSlots + $op->imm);
+            if ($off <= 4095) {
+                $this->i('addi', [$d, 31], $off);
+            } else {
+                $this->movImm($d, $off);
+                $this->i('addx', [$d, 31, $d]);
+            }
             $this->writeBack($op->dst, $d);
             return;
         }
@@ -634,8 +706,8 @@ final class Isel
             if ($this->hasCall) {
                 $this->i('movsp', [31, 29]);
                 $this->i('ldp_post', [29, 30, 31], 16);
-            } elseif ($this->frame > 0) {
-                $this->i('addi', [31, 31], $this->frame);
+            } else {
+                $this->spUp($this->frame);
             }
             $this->i('ret');
             return;
@@ -697,10 +769,10 @@ final class Isel
         }
         $this->parallelMove($moves);
         foreach ($loads as $t => $v) {
-            $this->i('ldr', [$t, 31], $this->slotOff($v));
+            $this->spMem('ldr', $t, $this->slotOff($v), $t);
         }
         foreach ($floads as $t => $v) {
-            $this->i('ldrd', [$t, 31], $this->slotOff($v));
+            $this->spMem('ldrd', $t, $this->slotOff($v), 8);
         }
         if ($op->op === 'calli') {
             $this->i('blr', [17]);
@@ -729,7 +801,7 @@ final class Isel
                     $moves[$this->ra->reg[$p->dst]] = $p->imm;
                 }
             } elseif (isset($this->ra->slot[$p->dst])) {
-                $this->i($f ? 'strd' : 'str', [$p->imm, 31], $this->slotOff($p->dst));
+                $this->spMem($f ? 'strd' : 'str', $p->imm, $this->slotOff($p->dst), 17);
             }
         }
         $this->parallelMove($moves);
