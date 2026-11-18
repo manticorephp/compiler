@@ -279,6 +279,12 @@ trait LowerArrays
     /** Key class of an index node: i (int / bool), s (string), c (cell); rejects the rest. */
     private function keyKind(Node $idx): string
     {
+        $e = self::enumOf($idx->type);
+        if ($e !== null) {
+            // an enum case is an object: never an array key (php's TypeError)
+            $this->raise('TypeError', $this->lit('Cannot access offset of type ' . \ltrim($e->name, '\\') . ' on array'), false);
+            $this->start($this->f->newBlock());
+        }
         $k = self::kind($idx->type);
         if ($k === 'i' || $k === 's' || $k === 'c') {
             return $k;
@@ -849,7 +855,7 @@ trait LowerArrays
             $r = $this->call(ArrayRuntime::COPY, [$r], 'i');
         } elseif ($v instanceof LoadLocal && InsertMemoryOps::arrayAliasCoOwns($v->type, $n->type, [], [])) {
             $this->call(ArrayRuntime::RETAIN, [$r], '');
-        } elseif ($v instanceof \Compile\Mir\PropertyAccess_ && isset($this->ownLocals[$n->name])) {
+        } elseif (($v instanceof \Compile\Mir\PropertyAccess_ || $v instanceof \Compile\Mir\StaticProp_) && isset($this->ownLocals[$n->name])) {
             // the local co-owns the property's buffer, so a later write separates it (php's COW)
             $this->call(ArrayRuntime::RETAIN, [$r], '');
         }
@@ -865,7 +871,7 @@ trait LowerArrays
     {
         $v = \Compile\Mir\AliasOwn::peel($v);
         if (!($v instanceof ArrayAccess_) || !isset($this->ownLocals[$dest])
-            || !InsertMemoryOps::elemReadCoOwns($v->type, [], [])) {
+            || !InsertMemoryOps::elemReadCoOwns($v->type, $this->enums, $this->ct->classes)) {
             return;
         }
         $k = self::kind($v->type);
@@ -873,6 +879,8 @@ trait LowerArrays
             $this->call(Runtime::RETAIN, [$r], '');
         } elseif ($k === 'a') {
             $this->call(ArrayRuntime::RETAIN, [$r], '');
+        } elseif ($k === 'o') {
+            $this->call(ObjectRuntime::RETAIN, [$r], '');
         }
     }
 
@@ -896,6 +904,11 @@ trait LowerArrays
         }
         $arr = $byRef ? $this->scopedSubject($fe) : $this->expr($fe->array);
         $owned = self::freshArr($fe->array);
+        if (!$byRef && !$owned && ($fe->array instanceof \Compile\Mir\PropertyAccess_ || $fe->array instanceof \Compile\Mir\StaticProp_)) {
+            // php iterates its own copy: the body may overwrite the property and free the buffer under the loop
+            $this->call(ArrayRuntime::RETAIN, [$arr], '');
+            $owned = true;
+        }
         if (!$byRef && !$owned && $this->bodyMutates($fe)) {
             $arr = $this->call(ArrayRuntime::COPY, [$arr], 'i');
             $owned = true;
@@ -914,7 +927,9 @@ trait LowerArrays
         $testB = $this->f->newBlock();
         $exit = $this->f->newBlock();
         $setup = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$len], 0, true, '', 'eq', $exit->id, $setup->id));
+        // an empty subject skips the loop's exit block: its arena restore reads marks taken in the setup
+        $empty = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$len], 0, true, '', 'eq', $empty->id, $setup->id));
         $this->start($setup);
         $fl = $this->f->newVreg();
         $this->emit(new LirOp('ld', $fl, [$arr], MemoryAbi::ARRAY_FLAGS_OFFSET));
@@ -967,6 +982,7 @@ trait LowerArrays
         if ($reset) {
             $this->call(Runtime::ARENA_RESTORE, [$cur, $used], '');
         }
+        $this->start($empty);
         if ($owned) {
             \array_pop($this->iterOwned);
             $this->arrRelease($arr);

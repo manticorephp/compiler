@@ -24,6 +24,17 @@ trait LowerBuiltins
     {
         $name = $n->function;
         $argc = \count($n->args);
+        if ($name === 'var_dump' && $argc > 1 && isset($this->callees['__nat_var_dump_list'])) {
+            /** @var \Compile\Mir\ArrayElement_[] $els */
+            $els = [];
+            foreach ($n->args as $a) {
+                if ($a->kind === \Compile\Mir\Node::KIND_SPREAD) {
+                    $this->reject('builtin var_dump with a spread', '');
+                }
+                $els[] = new \Compile\Mir\ArrayElement_(null, $a);
+            }
+            return $this->userCall($this->synth('__nat_var_dump_list', [new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], Type::void(), $n));
+        }
         if ($name === 'var_dump' && $argc >= 1) {
             $r = -1;
             foreach ($n->args as $a) {
@@ -516,6 +527,11 @@ trait LowerBuiltins
                 $ids[] = $this->ct->classId($k);
             }
         }
+        $en = self::enumNamed($n->class);
+        if ($en !== null && !$this->ct->has($en->name)) {
+            // an enum without methods has no ClassDef: its singletons carry its class id
+            $ids[] = $en->classId;
+        }
         $c = $this->cellOf($n->operand);
         $own = $this->cellOwned($n->operand);
         $d = $this->f->newVreg();
@@ -591,7 +607,9 @@ trait LowerBuiltins
         $stepB = $this->f->newBlock();
         $exit = $this->f->newBlock();
         $setup = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$len], 0, true, '', 'eq', $exit->id, $setup->id));
+        // an empty subject skips the loop's exit block: its arena restore reads marks taken in the setup
+        $empty = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$len], 0, true, '', 'eq', $empty->id, $setup->id));
         $this->start($setup);
         $this->emit(new LirOp('ld', $fl, [$arr], MemoryAbi::ARRAY_FLAGS_OFFSET));
         $this->emit(new LirOp('andi', $hs, [$fl], MemoryAbi::ARRAY_FLAG_HASHED));
@@ -657,6 +675,7 @@ trait LowerBuiltins
         if ($reset) {
             $this->call(Runtime::ARENA_RESTORE, [$cur, $used], '');
         }
+        $this->start($empty);
         if ($owned) {
             \array_pop($this->iterOwned);
             $this->arrRelease($arr);
@@ -699,7 +718,24 @@ trait LowerBuiltins
     private function erasedRead(\Compile\Mir\ArrayAccess_ $n, int $a, int $w): int
     {
         $el = $n->array->type->element;
-        if (self::kind($n->type) === 'c' && ($el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL)) {
+        $erased = $el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL;
+        $want = self::kind($n->type);
+        if ($erased && $want !== 'c' && $want !== '') {
+            // a field the front end typed (a shape / literal key) over a cell buffer: the cell, then its payload
+            $c = $this->erasedRead(new \Compile\Mir\ArrayAccess_($n->array, $n->index, Type::cell()), $a, $w);
+            $e = self::enumOf($n->type);
+            if ($e !== null) {
+                return $this->enumOrdinal($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
+            }
+            if ($want === 'i') {
+                return $this->call($n->type->kind === Type::KIND_BOOL ? CellRuntime::TRUTHY : CellRuntime::TO_INT, [$c], 'i');
+            }
+            if ($want === 'f') {
+                return $this->call(CellRuntime::TO_FLOAT, [$c], 'f');
+            }
+            return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        }
+        if ($want === 'c' && $erased) {
             // a `cell` element type does not prove a CELL buffer: a typed array passed where the front end
             // erased (a bare `array` parameter typed vec[cell]) keeps its raw words; the hint decides
             $fl = $this->f->newVreg();

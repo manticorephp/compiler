@@ -122,7 +122,7 @@ final class Lower
      * name, seeded into the stdlib demand so the front end runs once ({@see \Cli\Commands\CompileCommand}).
      * @var array<string, string[]>
      */
-    public const DEMAND = ['var_dump' => ['__mc_dtoa_core', '__nat_dump_object'],
+    public const DEMAND = ['var_dump' => ['__mc_dtoa_core', '__nat_dump_object', '__nat_var_dump_list'],
         'var_export' => ['__mc_dtoa_core', '__mc_var_export_qstr', '__nat_export_object'], 'print_r' => ['__nat_print_r_object'],
         'sprintf' => ['__mc_format'], 'printf' => ['__mc_format'], 'implode' => ['__nat_implode'], 'join' => ['__nat_implode'],
         'array_keys' => ['__mc_array_keys_search'], 'explode' => ['__nat_explode']];
@@ -239,7 +239,8 @@ final class Lower
         self::$enumDefs = $m->enums;
         /** @var string[] $arms */
         $arms = [];
-        $objects = false;
+        // an enum case in a cell is an object to the printers (its singleton)
+        $objects = $m->enums !== [];
         /** @var array<int, bool> $thrown */
         $thrown = [];
         /** @var array<string, FunctionDef> $byName */
@@ -292,6 +293,14 @@ final class Lower
             }
             if ($fd->ffiSymbol !== null) {
                 continue;
+            }
+            if ($name === '__mc_public_object_vars' && !$collect) {
+                foreach ($ct->classes as $cd) {
+                    if ($cd->virtualProps !== []) {
+                        // php reads a virtual hooked property through its hook; the native (array) view omits it
+                        throw new \RuntimeException('native: ' . $cd->name . ': unsupported get_object_vars of a class with virtual hooked properties');
+                    }
+                }
             }
             if ($name === '__nat_print_r_object' && !$collect) {
                 foreach ($ct->classes as $cd) {
@@ -360,6 +369,9 @@ final class Lower
                 }
                 if ($n instanceof TryCatch_ && $n->hasFinally) {
                     $extra[] = '__mc_finally_chain';
+                }
+                if ($n instanceof Call && $n->function === 'var_dump' && \count($n->args) > 1) {
+                    $extra[] = '__nat_var_dump_list';
                 }
                 if ($n instanceof Call && $n->function === 'set_exception_handler' && \count($n->args) === 1) {
                     $extra[] = self::handlerName($n->args[0]);
@@ -1863,7 +1875,7 @@ final class Lower
         }
         if ($n instanceof Ternary) {
             // A string ternary only over literals: immortal arms, nothing to own.
-            if ($fk === 'o' || ($fk === 's' && !self::literalTree($n))) {
+            if ($fk === 'o' || $fk === 'a' || ($fk === 's' && !self::literalTree($n))) {
                 return $this->rcTernary($n, $fk);
             }
             if ($fk === '' || $fk === 'c') {
@@ -2263,6 +2275,7 @@ final class Lower
         }
         if ($k === 'o') {
             $v = $this->argFor('o', $n->value);
+            $this->elemReadCoOwn($n->value, $n->name, $v);
             $this->aliasCoOwn($n, $v, ObjectRuntime::RETAIN);
             $this->ownOld($n, $v, 'o');
             $l = $this->local($n->name);

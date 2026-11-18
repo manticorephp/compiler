@@ -472,6 +472,9 @@ trait LowerExceptions
         if ($n instanceof \Compile\Mir\Clone_) {
             return ['Error'];
         }
+        if (($n instanceof ArrayAccess_ || $n instanceof \Compile\Mir\StoreElement) && self::enumOf($n->index->type) !== null) {
+            return ['TypeError'];
+        }
         if (($n instanceof PropertyAccess_ || $n instanceof \Compile\Mir\StoreProperty || $n instanceof \Compile\Mir\MethodCall_)
             && !($n->object instanceof \Compile\Mir\LoadLocal && $n->object->name === 'this')
             && self::kind($n->object->type) === 'o') {

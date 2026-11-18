@@ -102,3 +102,11 @@ function __nat_unhandled_match_msg(mixed $v): string
     }
     return 'Unhandled match case of type ' . \get_debug_type($v);
 }
+
+/** `var_dump(a, b, …)`: every argument is evaluated before the first is printed (the call packs them). */
+function __nat_var_dump_list(mixed $vs): void
+{
+    foreach ($vs as $v) {
+        __mir_var_dump($v, 0);
+    }
+}

@@ -1497,6 +1497,20 @@ trait LowerCells
             $b->ret($b->adr($sym, MemoryAbi::STRING_HEADER_SIZE));
             $b->at($n);
         }
+        foreach ($this->usedEnums as $en => $_) {
+            $e = self::$enumDefs[$en];
+            if (isset($this->usedClasses[$e->name])) {
+                continue;
+            }
+            $sym = 'nrt_cn_' . (string)$e->classId;
+            $this->data[$sym] = Runtime::literal(\ltrim($e->name, '\\'));
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $cid, $b->k($e->classId), false, $y, $n);
+            $b->at($y);
+            $b->ret($b->adr($sym, MemoryAbi::STRING_HEADER_SIZE));
+            $b->at($n);
+        }
         $this->data['nrt_cn_object'] = Runtime::literal('object');
         $b->ret($b->adr('nrt_cn_object', MemoryAbi::STRING_HEADER_SIZE));
         return $b->f;

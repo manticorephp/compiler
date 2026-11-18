@@ -275,7 +275,7 @@ trait LowerObjects
         if ($old >= 0) {
             $this->releaseFlavor($drop, $old, $n->global);
         }
-        return $v;
+        return $k === 'c' ? $this->assignResult($n->value, $v) : $v;
     }
 
     /**
@@ -339,6 +339,29 @@ trait LowerObjects
             $this->reject('class layout of ' . $c, '');
         }
         return $c;
+    }
+
+    /**
+     * The value of an assignment into a cell slot, in the class of the value assigned (php: the assignment
+     * expression is the value, never the slot's boxed encoding): a borrow of the stored cell's payload.
+     */
+    private function assignResult(Node $value, int $c): int
+    {
+        $k = self::kind($value->type);
+        if ($k === 'c' || $k === '' || $value->kind === Node::KIND_NULL_CONST) {
+            return $c;
+        }
+        $e = self::enumOf($value->type);
+        if ($e !== null) {
+            return $this->enumOrdinal($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
+        }
+        if ($k === 'i') {
+            return $this->call($value->type->kind === Type::KIND_BOOL ? CellRuntime::TRUTHY : CellRuntime::TO_INT, [$c], 'i');
+        }
+        if ($k === 'f') {
+            return $this->call(CellRuntime::TO_FLOAT, [$c], 'f');
+        }
+        return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
     }
 
     /** Offset of a plain word slot `$c::$prop`, rejecting hooked, narrow and unknown ones. */
@@ -471,10 +494,47 @@ trait LowerObjects
                 continue;
             }
             $v = $this->argFor($pk, $a);
-            $this->holdIfFresh($a, $v);
+            if (!$this->holdIfFresh($a, $v)) {
+                $this->holdPropArg($a, $v);
+            }
             $vals[] = $v;
         }
         return $vals;
+    }
+
+    /** Give back a receiver {@see holdPropArg} retained. */
+    private function releaseHeldRecv(int $r): void
+    {
+        if (isset($this->propHeld[$r])) {
+            unset($this->propHeld[$r]);
+            $this->objRelease($r);
+        }
+    }
+
+    /** @var array<int, string> argument vregs {@see holdPropArg} retained, by value class */
+    private array $propHeld = [];
+
+    /**
+     * An argument read off a property / static slot is retained for the call (php's argument copy): the callee,
+     * or a later argument, may overwrite the slot while the value is in use.
+     */
+    private function holdPropArg(Node $a, int $v): void
+    {
+        $k = self::kind($a->type);
+        $root = $a;
+        while ($root instanceof \Compile\Mir\ArrayAccess_) {
+            $root = $root->array;
+        }
+        if (($k !== 's' && $k !== 'a' && $k !== 'o') || !($root instanceof PropertyAccess_ || $root instanceof \Compile\Mir\StaticProp_)
+            || self::enumOf($a->type) !== null) {
+            return;
+        }
+        if ($a instanceof PropertyAccess_ && $this->own->hookFreshRead($a)) {
+            return;
+        }
+        $this->retainFlavor($k === 's' ? 'str' : ($k === 'o' ? 'obj' : 'vec'), $v, $a);
+        $this->pushTmp($v, $k);
+        $this->propHeld[$v] = $k;
     }
 
     /**
@@ -488,7 +548,11 @@ trait LowerObjects
             if ($this->cellArgDone($vals[$i])) {
                 continue;
             }
-            if (self::kind($a->type) === 's' && $this->freshStr($a)) {
+            $held = $this->propHeld[$vals[$i]] ?? '';
+            if ($held !== '') {
+                unset($this->propHeld[$vals[$i]]);
+                $this->releaseFlavor($held === 's' ? 'str' : ($held === 'o' ? 'obj' : 'vec'), $vals[$i], '');
+            } elseif (self::kind($a->type) === 's' && $this->freshStr($a)) {
                 $this->release($vals[$i]);
             } elseif (self::freshArr($a)) {
                 $this->arrRelease($vals[$i]);
@@ -660,6 +724,15 @@ trait LowerObjects
         if (!$this->own->condOwnedTemp($n)) {
             $this->rejectNode($n);
         }
+        if ($fk === 'a') {
+            foreach ([$n->then, $n->else_] as $arm) {
+                if ($arm !== null && $arm->type->isArray() && self::cellElems($arm->type) !== self::cellElems($n->type)) {
+                    // ponytail: a cell-element arm of a typed-element conditional (or the reverse) needs the
+                    // LLVM path's de-cellify rebuild; its raw words would be read as the other shape
+                    $this->reject('array arm of another element shape', $arm->type->toString() . ' in ' . $n->type->toString());
+                }
+            }
+        }
         $fl = $this->own->condFlavor($n->type);
         $d = $this->f->newVreg();
         $join = $this->f->newBlock();
@@ -687,6 +760,13 @@ trait LowerObjects
         $this->ternArm($n->else_, $fk, $fl, $d);
         $this->start($join);
         return $d;
+    }
+
+    /** Does array type `$t` hold cell elements (erased or declared cell)? */
+    private static function cellElems(Type $t): bool
+    {
+        $el = $t->element;
+        return $el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL;
     }
 
     private function ternArm(Node $arm, string $fk, string $fl, int $d): void
@@ -891,7 +971,7 @@ trait LowerObjects
         if ($old >= 0) {
             $this->releaseFlavor($drop, $old, $c . '::$' . $n->property);
         }
-        return $v;
+        return $pk === 'c' ? $this->assignResult($n->value, $v) : $v;
     }
 
     /**
@@ -993,12 +1073,15 @@ trait LowerObjects
         if ($n->direct !== '') {
             $r = $this->expr($n->object);
             $this->nullGuard($n->object, $r, 'Call to a member function ' . $n->method . '() on null');
-            $this->holdIfFresh($n->object, $r);
+            if (!$this->holdIfFresh($n->object, $r)) {
+                $this->holdPropArg($n->object, $r);
+            }
             $d = $this->callMethod($n->direct, $r, $n->args, $n->ownLive, $n->line);
             $this->truncTmp($mark);
             if ($this->freshObj($n->object)) {
                 $this->objRelease($r);
             }
+            $this->releaseHeldRecv($r);
             return $d;
         }
         $cands = $this->ct->concreteOf($n->object->type);
@@ -1042,7 +1125,9 @@ trait LowerObjects
         }
         $r = $this->expr($n->object);
         $this->nullGuard($n->object, $r, 'Call to a member function ' . $n->method . '() on null');
-        $this->holdIfFresh($n->object, $r);
+        if (!$this->holdIfFresh($n->object, $r)) {
+            $this->holdPropArg($n->object, $r);
+        }
         if (\count($byFn) === 1) {
             $d = $this->callMethod((string)\array_key_first($byFn), $r, $n->args, $n->ownLive, $n->line);
         } else {
@@ -1052,6 +1137,7 @@ trait LowerObjects
         if ($this->freshObj($n->object)) {
             $this->objRelease($r);
         }
+        $this->releaseHeldRecv($r);
         return $d;
     }
 
