@@ -181,8 +181,17 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   literal entry, ternary arm, match arm), LLVM IR byte-identical over all 2896 `tests/aot` cases per commit. Open:
   call args into cell params, local box-back, by-ref boxes (M6), generator / closure-ABI returns, static locals;
   the LLVM sinks still decide their retain with emitter-only inputs (cells.md "M7 sink boxes: as built").
-- **M8 Generators, fibers, async (C).** After M5 and M3 step 9. Defer until the AOT corpus without them passes;
-  the self-host does not use async.
+- **M8 Generators, fibers, async (C)** — split 2026-11-18 into two parallel tracks (different files):
+  - **M8a Fibers + async.** Stack switch as a machine-code helper (arm64 / x86_64: callee-saved + sp, zero the
+    pending-exception register per fiber, exceptions §9), mmap'd stacks with a guard page (M16 probes), unwind and
+    crash trace across fiber stacks; `prelude/fiber.php` compiled as-is. Async = compile `prelude/async.php` +
+    `io_poll.php` natively (scheduler over Fiber, kqueue / epoll via FFI) and close refusals; no new machinery.
+    After M6.
+  - **M8b Generators.** Heap frame + resume-function state machine in LIR (the LLVM path's design, `EmitLlvmGenerator`
+    / `GeneratorContext`), only values live across `yield` kept in frame words. `send` / `throw` / `getReturn`,
+    keys, `yield from` (array, generator, Traversable), try / finally across yield, destruction of an unfinished
+    generator, generator methods / closures. By-ref generators (`function &gen()`) wait for M6. Chosen over
+    generators-on-fibers: one stack per generator is too costly for corpus code that creates thousands.
 - **M9 Corpus pass #1 (milestone gate): `tests/aot` -k subsets by area pass natively** (strings, arrays, objects,
   cells, exceptions; no generators / async yet). Add `--backend=native` to the AOT runner now; refusals are the
   worklist (sorted by frequency, `reject` message as the key). After M1-M5.
