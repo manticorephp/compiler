@@ -160,3 +160,37 @@ implement natively), `__mir_obj_bag` 65 (objects in var_dump), `cstr_to_str` 19,
   `is_callable` (needs callables).
 - Tally on 354d9125 (merged with M11): **114 pass, 0 wrong**. Top refusals: `__mir_obj_bag` 84 (M4), `int_to_ptr` 27,
   `array_pop` 18, `array_shift` 9, `array_key_last` 8, generators 7, `array_unshift` 7.
+
+## 9. Null strings, array ends, raw memory (2026-11-18)
+
+- **A `?string` holding null is `Runtime::NULL_STR`**: an immortal empty string at its own address, made at the
+  nullable boundary and for a string local read before its first store. Every string consumer (helpers, libc, inline
+  reads) therefore reads "" — php's coercion of null to an internal string parameter (php also prints a deprecation;
+  the LLVM path coerces silently, and native matches the LLVM path). Boxing it (and a never-written 0) gives
+  CELL_NULL, and `===` / `!==` with a string operand compares boxed values, so `$s === null` is true and
+  `$s === ''` false for it; `$s ?? $default` takes the default. Test: `null_string_sinks` (16 sinks).
+- **`array_pop` / `array_shift` / `array_unshift` / `array_key_first` / `array_key_last`** (`StdRuntime::POP`,
+  `KEY_END`, `WORD_AT`, `REINDEX`): on any array lvalue (`separated` + `writeBack`). Pop removes the last element in
+  place — packed: length and next index step back; hashed: the entry is unset and the next index steps back only
+  when the popped int key was the last one handed out (php's rule). Shift / unshift rebuild the buffer like php's
+  re-index (int keys renumbered from 0, string keys kept, each moved element retained, the old buffer released).
+  The removed element's +1 moves to the result (a cell by the buffer hint, the element's class, or dropped in a
+  statement). Ceiling: popping a statically empty `[]` (element type unknown) as a value is refused.
+  Tests: `std_array_ends`, `leak_array_ends` (200k, flat).
+- **Raw memory**: `int_to_ptr`, `ptr_to_int`, `ptr_offset`, `str_bytes`, `peek_*` / `poke_*` (8/16/32/64-bit,
+  little-endian, signed and unsigned, f64) inline. Test: `ptr_peek_poke` (hand-written expected: superset).
+
+## 10. Null into non-nullable parameters throws (2026-11-18, user decision)
+
+php 8 deprecates (and coerces) null passed to a non-nullable scalar parameter of an internal function; the project
+throws php 9's TypeError instead, in both backends, for user and internal functions alike:
+`strtoupper(): Argument #1 ($string) must be of type string, null given` (user functions add php's
+`, called in F on line N`). Natively the check is at the call boundary (`LowerBuiltins::nullArgChecks`, every
+call to a compiled function) and in the native builtins with string parameters (`nullStrArg`): a string argument
+holding `Runtime::NULL_STR`, or a CELL_NULL into a non-nullable numeric cell parameter (`round(int|float $num)`).
+`NULL_STR` remains the representation of null inside a `?string` slot. Ceiling: a null into an erased union
+parameter (`array|string`, typed `cell`) has no php spelling here and passes. Internal = taken from the stdlib /
+prelude (`StdlibSource::$internal`, `FunctionDef::$isPrelude`). Stdlib parameter names made php-faithful where the
+message names them (trim / ltrim / rtrim / ucfirst / lcfirst / ucwords / strrev / str_pad). The LLVM path still
+coerces: repro `tests/aot/repro/wrong/null_to_internal_string_param_typeerror.php`, issue #751.
+Test: `null_string_sinks` (hand-written expected).

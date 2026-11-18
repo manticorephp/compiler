@@ -123,11 +123,14 @@ trait LowerCells
             return [$this->boxPayload($v, MemoryAbi::CELL_TAG_BOOL), $v];
         }
         if ($tk === Type::KIND_STRING) {
-            // a `?string` slot holds null as the null pointer: it boxes to CELL_NULL (cells.md §2.3)
+            // a `?string` slot holding null (Runtime::NULL_STR, or a never-written 0) boxes to CELL_NULL
             $d = $this->boxPayload($v, MemoryAbi::CELL_TAG_PTR);
             $nb = $this->f->newBlock();
             $join = $this->f->newBlock();
-            $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $nb->id, $join->id));
+            $chk = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $nb->id, $chk->id));
+            $this->start($chk);
+            $this->emit(new LirOp('cbr', -1, [$v, $this->nullStr()], 0, false, '', 'eq', $nb->id, $join->id));
             $this->start($nb);
             $this->emit(new LirOp('mov', $d, [$this->cellConst(MemoryAbi::CELL_NULL)]));
             $this->start($join);
@@ -926,7 +929,7 @@ trait LowerCells
             $join = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $isNull->id, $notNull->id));
             $this->start($isNull);
-            $this->emit(new LirOp('const', $d, [], 0));
+            $this->emit(new LirOp('mov', $d, [$this->nullStr()]));
             $this->br($join);
             $this->start($notNull);
             $this->emit(new LirOp('mov', $d, [$this->unboxTo($t, $c, $prefix, $suffix)]));
