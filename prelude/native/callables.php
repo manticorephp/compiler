@@ -4,13 +4,35 @@
 // invokable object in a cell, a function name, `'C::m'`, `[$obj, 'm']`, `[C::class, 'm']`) and php's Errors for
 // the rest. The tables are per program (LowerClosures::callableTables): table 0 functions `[n, (lcname, thunk)…]`,
 // table 1 methods `[n, (cid, lcname, name, thunk, static)…]`, table 2 classes `[n, (lcname, cid)…]`.
-// The four functions below are native builtins (Lower::NAT); their bodies only give the front end their types.
+// Table 3 (programs with named dynamic arguments) `[n, (thunk, "a,b")…]`: each thunk's parameter names.
+// The functions below up to __nat_xh_call are native builtins (Lower::NAT); their bodies only give the front end their types.
 
 function __nat_word(int $t, int $i): int { return $t + $i; }
 function __nat_str(int $t, int $i): string { return (string)($t + $i); }
 function __nat_obj_thunk(mixed $o): int { return (int)$o; }
 function __nat_class_name(int $cid): string { return (string)$cid; }
-function __nat_thunk_call(int $t, mixed $recv, int $argc, mixed $a0, mixed $a1, mixed $a2, mixed $a3, mixed $a4, mixed $a5): mixed { return $recv; }
+function __nat_thunk_call(int $t, mixed $recv, int $argc, int $argv): mixed { return $recv; }
+function __nat_argv(mixed $a): int { return (int)$a; }
+function __nat_undef(): mixed { return null; }
+function __nat_is_undef(mixed $v): bool { return $v === null; }
+function __nat_clo_word(mixed $c, int $i): int { return $i; }
+function __nat_clo_str(mixed $c, int $i): string { return (string)$i; }
+function __nat_clo_cap(mixed $c, int $i, int $k): mixed { return $c; }
+function __nat_argv_rest(int $argc, int $argv, int $from): mixed { return $argc + $argv + $from; }
+function __nat_clo_rebind(mixed $c, mixed $newThis): mixed { return $c; }
+function __nat_xh_call(Throwable $e): bool { return $e instanceof Exception; }
+
+/** The parameter names of thunk `$t`, comma-separated (table 3). */
+function __nat_thunk_names(int $t): string
+{
+    $n = __nat_word(3, 0);
+    for ($i = 0; $i < $n; $i++) {
+        if (__nat_word(3, 1 + 2 * $i) === $t) {
+            return __nat_str(3, 2 + 2 * $i);
+        }
+    }
+    return '';
+}
 
 /** Thunk of the function `$name` names, case-insensitively; 0 when none. */
 function __nat_fn_find(string $name): int
@@ -81,15 +103,26 @@ function __nat_static_row(string $cls, string $m): int
     return $r;
 }
 
-/** Call callable `$c` with the first `$argc` of `$a0..$a5`. */
-function __nat_call_dyn(mixed $c, int $argc, mixed $a0, mixed $a1, mixed $a2, mixed $a3, mixed $a4, mixed $a5): mixed
+/** The receiver {@see __nat_thunk_of} found for the callable it resolved last: 1 when the thunk takes none. */
+final class __NatDyn
 {
+    public static int $noRecv = 0;
+}
+
+/**
+ * The thunk callable `$c` calls (an object's thunk word, a function in table 0, a method row of table 1), or php's
+ * Error. Sets {@see __NatDyn::$noRecv} for {@see __nat_recv}.
+ */
+function __nat_thunk_of(mixed $c): int
+{
+    __NatDyn::$noRecv = 1;
     if (is_object($c)) {
         $t = __nat_obj_thunk($c);
         if ($t === 0) {
             throw new Error('Object of type ' . get_class($c) . ' is not callable');
         }
-        return __nat_thunk_call($t, $c, $argc, $a0, $a1, $a2, $a3, $a4, $a5);
+        __NatDyn::$noRecv = 0;
+        return $t;
     }
     if (is_string($c)) {
         $p = strpos($c, '::');
@@ -98,10 +131,9 @@ function __nat_call_dyn(mixed $c, int $argc, mixed $a0, mixed $a1, mixed $a2, mi
             if ($t === 0) {
                 throw new Error('Call to undefined function ' . $c . '()');
             }
-            return __nat_thunk_call($t, null, $argc, $a0, $a1, $a2, $a3, $a4, $a5);
+            return $t;
         }
-        $r = __nat_static_row(substr($c, 0, $p), substr($c, $p + 2));
-        return __nat_thunk_call(__nat_word(1, $r + 3), null, $argc, $a0, $a1, $a2, $a3, $a4, $a5);
+        return __nat_word(1, __nat_static_row(substr($c, 0, $p), substr($c, $p + 2)) + 3);
     }
     if (is_array($c)) {
         if (count($c) !== 2) {
@@ -117,18 +149,106 @@ function __nat_call_dyn(mixed $c, int $argc, mixed $a0, mixed $a1, mixed $a2, mi
             if ($r === 0) {
                 throw new Error('Call to undefined method ' . get_class($o) . '::' . $m . '()');
             }
-            if (__nat_word(1, $r + 4) !== 0) {
-                return __nat_thunk_call(__nat_word(1, $r + 3), null, $argc, $a0, $a1, $a2, $a3, $a4, $a5);
-            }
-            return __nat_thunk_call(__nat_word(1, $r + 3), $o, $argc, $a0, $a1, $a2, $a3, $a4, $a5);
+            __NatDyn::$noRecv = __nat_word(1, $r + 4);
+            return __nat_word(1, $r + 3);
         }
         if (is_string($o)) {
-            $r = __nat_static_row($o, $m);
-            return __nat_thunk_call(__nat_word(1, $r + 3), null, $argc, $a0, $a1, $a2, $a3, $a4, $a5);
+            return __nat_word(1, __nat_static_row($o, $m) + 3);
         }
         throw new Error('First array member is not a valid class name or object');
     }
     throw new Error('Value of type ' . get_debug_type($c) . ' is not callable');
+}
+
+/** The receiver (env) of the thunk {@see __nat_thunk_of} just resolved for `$c`: the closure / object, `$o` of `[$o, 'm']`. */
+function __nat_recv(mixed $c): mixed
+{
+    if (__NatDyn::$noRecv !== 0) {
+        return null;
+    }
+    return is_object($c) ? $c : ($c[0] ?? null);
+}
+
+/** Call callable `$c` with the `$argc` cells at address `$argv` (the caller's frame). */
+function __nat_call_dyn(mixed $c, int $argc, int $argv): mixed
+{
+    $t = __nat_thunk_of($c);
+    return __nat_thunk_call($t, __nat_recv($c), $argc, $argv);
+}
+
+/**
+ * Call callable `$c` with an argument array (a spread, named arguments): integer keys are positional, string keys
+ * name a parameter of the target (its thunk's names, table 3); a parameter skipped between them is passed as the
+ * "not passed" mark, which the thunk replaces by its default or reports.
+ * @param mixed[] $args
+ */
+function __nat_call_arr(mixed $c, array $args): mixed
+{
+    $t = __nat_thunk_of($c);
+    /** @var mixed[] $pos */
+    $pos = [];
+    $named = false;
+    foreach ($args as $k => $v) {
+        if (is_int($k)) {
+            if ($named) {
+                throw new Error('Cannot use positional argument after named argument during unpacking');
+            }
+            $pos[] = $v;
+        } else {
+            $named = true;
+        }
+    }
+    if ($named) {
+        $names = explode(',', __nat_thunk_names($t));
+        foreach ($args as $k => $v) {
+            if (is_int($k)) {
+                continue;
+            }
+            $i = array_search((string)$k, $names, true);
+            if ($i === false) {
+                throw new Error('Unknown named parameter $' . $k);
+            }
+            if ($i < count($pos) && !__nat_is_undef($pos[$i])) {
+                throw new Error('Named parameter $' . $k . ' overwrites previous argument');
+            }
+            while (count($pos) <= $i) {
+                $pos[] = __nat_undef();
+            }
+            $pos[$i] = $v;
+        }
+    }
+    return __nat_thunk_call($t, __nat_recv($c), count($pos), __nat_argv($pos));
+}
+
+/**
+ * `$acc` with `$xs` spread onto it (a call's `...$xs`): integer keys appended, string keys kept (named arguments).
+ * @param mixed[] $acc
+ * @return mixed[]
+ */
+function __nat_spread(array $acc, mixed $xs): array
+{
+    if (!is_array($xs) && !($xs instanceof Traversable)) {
+        throw new Error('Only arrays and Traversables can be unpacked');
+    }
+    foreach ($xs as $k => $v) {
+        if (is_int($k)) {
+            $acc[] = $v;
+        } else {
+            $acc[(string)$k] = $v;
+        }
+    }
+    return $acc;
+}
+
+/**
+ * `$acc` with the named argument `$name: $v`.
+ * @param mixed[] $acc
+ * @return mixed[]
+ */
+function __nat_named(array $acc, string $name, mixed $v): array
+{
+    $acc[$name] = $v;
+    return $acc;
 }
 
 /** php's is_callable, over what this program can call dynamically. */
@@ -196,5 +316,23 @@ function __nat_xh_stack(int $op, mixed $h): mixed
 
 function __nat_xh_dispatch(Throwable $e): void
 {
-    __nat_call_dyn(__nat_xh_stack(0, null), 1, $e, null, null, null, null, null);
+    $h = __nat_xh_stack(0, null);
+    $h($e);
+}
+
+/**
+ * Closure::bind / bindTo / call: a copy of closure `$c` whose `$this` is `$newThis`. The scope is lexical natively
+ * (the body was compiled against it). ponytail: binding an object of another class than the one the body reads
+ * `$this` as is an Error (php rebinds dynamically); a static closure is copied rather than refused.
+ */
+function __nat_closure_bind(mixed $c, mixed $newThis, mixed $scope = 'static'): mixed
+{
+    if ($newThis !== null && !is_object($newThis)) {
+        throw new TypeError('Closure::bind(): Argument #2 ($newThis) must be of type ?object, ' . get_debug_type($newThis) . ' given');
+    }
+    $r = __nat_clo_rebind($c, $newThis);
+    if ($r === null) {
+        throw new Error('native: cannot bind a closure to ' . get_class($newThis) . ': its body reads $this as another class');
+    }
+    return $r;
 }

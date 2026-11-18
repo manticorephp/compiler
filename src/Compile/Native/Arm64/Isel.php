@@ -12,10 +12,11 @@ use Compile\Native\Target;
 
 /**
  * LIR + allocation → arm64 {@see Inst} list. Frame, sp-relative after the
- * prologue: [sp,#0] outgoing area (variadic args, Apple ABI), then spill slots,
+ * prologue: [sp,#0] outgoing area (stack-passed args: past x7 / d7, and variadic args on Apple), then spill slots,
  * then saved callee-saved X registers, then saved d8–d15; x29/x30 above them
  * unless the function makes no call (a leaf: no frame record, sp moves only for slots).
- * Calls follow AAPCS64: X-class args in x0–x7, float args in d0–d7, result in
+ * Calls follow AAPCS64: X-class args in x0–x7, float args in d0–d7, the rest on the stack in argument order
+ * (8-byte slots: every value is 64-bit, so Apple's packing is the same), result in
  * x0 / d0. Scratch: x16/x17 and d0/d1 for spilled operands, x16 / d2 for a
  * spilled result, x8 for temporaries.
  */
@@ -53,8 +54,8 @@ final class Isel
         $this->hasCall = false;
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
-                if ($op->op === 'call' && $op->hasImm && Target::variadicOnStack()) {
-                    $this->outArea = \max($this->outArea, (8 * (\count($op->srcs) - $op->imm) + 15) & ~15);
+                if ($op->isCall()) {
+                    $this->outArea = \max($this->outArea, (8 * \count($this->stackArgs($op)) + 15) & ~15);
                 }
                 if ($op->isCall() || self::$noLeaf) {
                     $this->hasCall = true;
@@ -799,13 +800,45 @@ final class Isel
     }
 
     /**
-     * AAPCS64 call: variadic args (`hasImm`: from index `imm` on) go to the
-     * outgoing area first; then X-class args reach x0.. as one parallel move
+     * The args of call `$op` passed on the stack, in argument order (index into the call's own args, without a
+     * `calli` target): X-class past the eighth, floats past the eighth, and on Apple the variadic ones (`hasImm`:
+     * from index `imm` on), which follow the named ones.
+     * @return int[]
+     */
+    private function stackArgs(LirOp $op): array
+    {
+        $srcs = $op->srcs;
+        if ($op->op === 'calli') {
+            \array_shift($srcs);
+        }
+        $fixed = $op->hasImm && Target::variadicOnStack() ? $op->imm : \count($srcs);
+        /** @var int[] $out */
+        $out = [];
+        $ng = 0;
+        $nf = 0;
+        foreach ($srcs as $k => $v) {
+            if ($k >= $fixed) {
+                break;
+            }
+            if ($this->isF($v) ? $nf++ >= 8 : $ng++ >= 8) {
+                $out[] = $k;
+            }
+        }
+        for ($k = $fixed; $k < \count($srcs); $k++) {
+            $out[] = $k;
+        }
+        return $out;
+    }
+
+    /**
+     * AAPCS64 call: the stack-passed args ({@see stackArgs}) go to the outgoing
+     * area first; then X-class args reach x0.. as one parallel move
      * (allocated values may live in x0–x7), float args reach d0.. (allocated
      * d registers never overlap d0–d7, so plain moves); spilled args load last.
      */
     private function call(LirOp $op): void
     {
+        $onStack = $this->stackArgs($op);
         $srcs = $op->srcs;
         if ($op->op === 'calli') {
             $fp = \array_shift($srcs);
@@ -815,11 +848,10 @@ final class Isel
             }
         }
         $fixed = $op->hasImm && Target::variadicOnStack() ? $op->imm : \count($srcs);
-        foreach ($srcs as $k => $v) {
-            if ($k >= $fixed) {
-                $f = $this->isF($v);
-                $this->i($f ? 'strd' : 'str', [$this->src($v, $f ? 2 : 16), 31], 8 * ($k - $fixed));
-            }
+        foreach ($onStack as $j => $k) {
+            $v = $srcs[$k];
+            $f = $this->isF($v);
+            $this->i($f ? 'strd' : 'str', [$this->src($v, $f ? 2 : 16), 31], 8 * $j);
         }
         /** @var array<int, int> $moves */
         $moves = [];
@@ -836,7 +868,7 @@ final class Isel
             $f = $this->isF($v);
             $t = $f ? $nf++ : $ng++;
             if ($t > 7) {
-                throw new \RuntimeException('native: call ' . $op->sym . ': more than 8 register args of one class');
+                continue;
             }
             if (!isset($this->ra->reg[$v])) {
                 if ($f) {
@@ -868,15 +900,22 @@ final class Isel
     }
 
     /**
-     * Entry `param` ops ({@see RangeScan} puts them first) as one parallel move
-     * from x_i / d_i to each parameter's home. @param LirOp[] $run
+     * Entry `param` ops ({@see RangeScan} puts them first, in declaration order) as one parallel move
+     * from x_i / d_i to each parameter's home; a param past x7 / d7 loads from the caller's outgoing area
+     * (above the frame record, or above the frame in a leaf), after the moves. @param LirOp[] $run
      */
     private function params(array $run): void
     {
         /** @var array<int, int> $moves */
         $moves = [];
+        /** @var array<int, LirOp> $stack position in the caller's area → param */
+        $stack = [];
         foreach ($run as $p) {
             $f = $this->isF($p->dst);
+            if ($p->imm > 7) {
+                $stack[] = $p;
+                continue;
+            }
             if (isset($this->ra->reg[$p->dst])) {
                 if ($f) {
                     $this->i('fmovd', [$this->ra->reg[$p->dst], $p->imm]);
@@ -888,6 +927,15 @@ final class Isel
             }
         }
         $this->parallelMove($moves);
+        foreach ($stack as $j => $p) {
+            if (!isset($this->ra->reg[$p->dst]) && !isset($this->ra->slot[$p->dst])) {
+                continue;
+            }
+            $f = $this->isF($p->dst);
+            $d = $this->dstReg($p->dst);
+            $this->i($f ? 'ldrd' : 'ldr', [$d, 31], $this->frame + ($this->hasCall ? 16 : 0) + 8 * $j);
+            $this->writeBack($p->dst, $d);
+        }
     }
 
     /** X moves dst reg → src reg, all at once; a cycle is broken through x8. @param array<int, int> $moves */

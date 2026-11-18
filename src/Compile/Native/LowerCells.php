@@ -253,7 +253,7 @@ trait LowerCells
         if ($n->type->kind === Type::KIND_INT) {
             return !($n instanceof IntConst && self::fits48($n->value));
         }
-        return $n->type->kind === Type::KIND_CELL && $this->own->tempCellOwned($n, false);
+        return $n->type->kind === Type::KIND_CELL && ($this->own->tempCellOwned($n, false) || self::toCell($n));
     }
 
     private function cellDrop(int $c): void
@@ -350,10 +350,16 @@ trait LowerCells
         return $this->cellMark($w);
     }
 
+    /** `__mir_to_cell(x)` / `__nat_argv_rest(...)`: always a counted cell ({@see LowerClosures::cloBuiltin}). */
+    private static function toCell(Node $n): bool
+    {
+        return $n instanceof \Compile\Mir\Call && ($n->function === "__mir_to_cell" || $n->function === "__nat_argv_rest");
+    }
+
     /** A cell producer that hands over its own +1 (call, arithmetic, owned conditional). */
     private function cellFresh(Node $v): bool
     {
-        return $this->own->tempCellOwned($v, false) || !$this->own->cellBoxRetains($v);
+        return $this->own->tempCellOwned($v, false) || !$this->own->cellBoxRetains($v) || self::toCell($v);
     }
 
     // ── expressions ───────────────────────────────────────────────────
@@ -500,6 +506,11 @@ trait LowerCells
             $d = $this->f->newVreg();
             $this->emit(new LirOp('fbits', $d, [$this->asF($n)]));
             return [$d, CellRuntime::K_FLOAT, 0, -1];
+        }
+        if ($tk === Type::KIND_STRING && $this->mayNullStr($n)) {
+            // a `?string` param / result may hold null (Runtime::NULL_STR): compared as its cell, php's null
+            [$c, $raw] = $this->boxNode($n);
+            return [$this->cellMark($c), CellRuntime::K_CELL, $this->freshStr($n) ? 2 : 0, $raw];
         }
         if ($tk === Type::KIND_STRING) {
             $v = $this->expr($n);
@@ -984,7 +995,7 @@ trait LowerCells
             $this->reject('cell into a ' . $t->toString() . ' slot', '');
         }
         $this->raiseUsed['TypeError'] = true;
-        return $this->call($sym, [$c, $this->lit($prefix), $this->lit($suffix)], $k === Type::KIND_FLOAT ? 'f' : ($k === Type::KIND_STRING ? 's' : 'i'));
+        return $this->call($sym, [$c, $this->lit($prefix), $this->sfx($suffix)], $k === Type::KIND_FLOAT ? 'f' : ($k === Type::KIND_STRING ? 's' : 'i'));
     }
 
     /**
@@ -1016,7 +1027,7 @@ trait LowerCells
         }
         $saved = $this->enterCold($bad);
         $this->raiseUsed['TypeError'] = true;
-        $this->call(CellRuntime::ARG_FAIL, [$c, $this->lit($prefix), $this->lit($suffix)], '');
+        $this->call(CellRuntime::ARG_FAIL, [$c, $this->lit($prefix), $this->sfx($suffix)], '');
         $this->checkExc($this->stmtLive);
         $this->emit(new LirOp('trap'));
         $this->cur = $saved;
@@ -1027,6 +1038,9 @@ trait LowerCells
     /** php's name of a function in messages: `f`, `C::m` (the method's class is the longest class name `C__` prefixes). */
     private function fnDisplay(FunctionDef $fd): string
     {
+        if (\str_starts_with($fd->name, '__closure_') && \ctype_digit(\substr($fd->name, 10))) {
+            return $this->cloDisplay((int)\substr($fd->name, 10));
+        }
         if (\str_starts_with($fd->name, '__closure_')) {
             return '{closure}';
         }
@@ -1074,9 +1088,33 @@ trait LowerCells
         }
         $suffix = ' given' . ($this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
         $nul = $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
+        if (self::typedElems($p->type)) {
+            // a typed-element array parameter (`int[]`): the array's elements converted to that class, a +1
+            // copy the call gives back
+            $pre = $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
+                . self::hintText($p->type, $nul);
+            $arr = $this->unboxPtr($p->type, $c, $pre, $suffix);
+            $this->raiseUsed['TypeError'] = true;
+            $v = $this->call(ArrayRuntime::TYPED, [$arr, $this->kInt(self::hintOf($p->type->element)), $this->lit($pre), $this->sfx($suffix)], 'i');
+            $this->checkExc($this->stmtLive);
+            $this->truncTmp($mark);
+            if ($own) {
+                $this->cellDrop($c);
+            }
+            if ($rel !== '') {
+                $this->releaseKind($rel, $raw);
+            }
+            $this->holdArg($v, 'a', $v);
+            return $v;
+        }
         $v = $this->unboxTo($p->type, $c, $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
-            . self::hintText($p->type, $nul), $suffix, $nul);
+            . self::hintText($p->type, $nul), $suffix, $nul || $this->internalArg);
         $this->truncTmp($mark);
+        if (($p->type->kind === Type::KIND_ARRAY || $p->type->kind === Type::KIND_OBJ) && ($own || $rel !== '')) {
+            // an array / object payload borrows the cell's (or the boxed temp's) count: given back after the call
+            $this->holdArg($v, $own ? 'c' : $rel, $own ? $c : $raw);
+            return $v;
+        }
         if ($own) {
             $this->cellDrop($c);
         }
@@ -1087,6 +1125,52 @@ trait LowerCells
             $this->holdArg($v, 's', $v);
         }
         return $v;
+    }
+
+    /**
+     * An array type whose elements are one non-cell class {@see ArrayRuntime::TYPED} can convert cells into:
+     * int / float / bool / string, a class (not an enum), an array of cells.
+     */
+    private static function typedElems(Type $t): bool
+    {
+        if ($t->kind !== Type::KIND_ARRAY || self::cellElems($t)) {
+            return false;
+        }
+        $el = $t->element;
+        if ($el === null || self::enumOf($el) !== null) {
+            return false;
+        }
+        $k = self::kind($el);
+        return $k === 'i' || $k === 'f' || $k === 's' || ($k === 'o' && $el->kind === Type::KIND_OBJ) || ($k === 'a' && self::cellElems($el));
+    }
+
+    /**
+     * The boundary message's suffix: literal `$s`, but in a thunk the call site record's (`" given, called in F on
+     * line N"` for a user caller, `" given"` for an internal one, {@see LowerClosures::dynSiteRec}).
+     */
+    private function sfx(string $s): int
+    {
+        if (isset(self::$thunks[$this->fn]) && $s === ' given') {
+            return $this->ldw($this->ldw($this->adrSym(self::DYN_SITE), 0), 8);
+        }
+        return $this->lit($s);
+    }
+
+    /** A string operand that may hold the `?string` null: a nullable param read, a nullable-result call. */
+    private function mayNullStr(Node $n): bool
+    {
+        if ($n instanceof LoadLocal && isset($this->paramNames[$n->name])) {
+            foreach ($this->fd->params as $p) {
+                if ($p->name === $n->name) {
+                    return $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
+                }
+            }
+        }
+        if ($n instanceof \Compile\Mir\Call) {
+            $fd = $this->callees[$n->function] ?? null;
+            return $fd !== null && $fd->returnNullHinted;
+        }
+        return false;
     }
 
     /** TypeCheck's `(string)` (keepNull) of a cell bound to a `string` param: the boundary helper does that conversion, with php's message. */
@@ -1317,16 +1401,13 @@ trait LowerCells
     private function cellStoreElement(\Compile\Mir\StoreElement $n): int
     {
         $base = $n->array;
-        if (!($base instanceof LoadLocal) || $this->isRef($base->name) || !isset($this->ownLocals[$base->name])) {
-            $this->reject('element write through a cell base (not an owned local)', $base->kind);
-        }
+        $this->cellBaseCheck($base);
         $append = $n->index->kind === Node::KIND_NULL_CONST;
         $kk = $append ? '' : $this->keyKind($n->index);
         $key = $append ? -1 : $this->expr($n->index);
         $w = $this->cellElemWord($n->value);
         $this->raiseUsed['Error'] = true;
-        $l = $this->local($base->name);
-        $a = $this->call(CellRuntime::SEP, [$l], 'i');
+        $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base)], 'i');
         $old = -1;
         if ($append) {
             $next = $this->call(ArrayRuntime::APPEND, [$a, $w], 'i');
@@ -1337,8 +1418,69 @@ trait LowerCells
             $this->freshKey($n->index, $kk, $key);
         }
         $this->stamp($next, MemoryAbi::ARRAY_ELEM_HINT_CELL);
-        $this->emit(new LirOp('mov', $l, [$this->boxPayload($next, MemoryAbi::CELL_TAG_ARRAY)]));
-        return $w;
+        $this->cellBaseWrite($base, $this->boxPayload($next, MemoryAbi::CELL_TAG_ARRAY));
+        // the assignment's value as its own class (a typed value is the element's payload, borrowed)
+        return $this->assignResult($n->value, $w);
+    }
+
+    /** `unset($c[$k])` on a cell base (an owned local, `$this->p`): separated, the element removed and dropped; null / empty stays. */
+    private function cellUnsetElement(\Compile\Mir\ArrayAccess_ $t): void
+    {
+        $base = $t->array;
+        $this->cellBaseCheck($base);
+        $kk = $this->keyKind($t->index);
+        $key = $this->expr($t->index);
+        $this->raiseUsed['Error'] = true;
+        $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base)], 'i');
+        $go = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $done->id, $go->id));
+        $this->start($go);
+        $old = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i');
+        $next = $this->call($this->keyed($kk, ArrayRuntime::UNSET, ArrayRuntime::UNSET_S, ArrayRuntime::UNSET_C), [$a, $key], 'i');
+        $this->cellDrop($old);
+        $this->cellBaseWrite($base, $this->boxPayload($next, MemoryAbi::CELL_TAG_ARRAY));
+        $this->start($done);
+        $this->freshKey($t->index, $kk, $key);
+    }
+
+    /** A cell base an element write may separate in place: an owned local, or a cell property of a local's object. */
+    private function cellBaseCheck(Node $base): void
+    {
+        if ($base instanceof LoadLocal && !$this->isRef($base->name) && isset($this->ownLocals[$base->name])) {
+            return;
+        }
+        if ($base instanceof \Compile\Mir\PropertyAccess_ && $base->object instanceof LoadLocal
+            && self::kind($this->slotType($this->objClass($base->object), $base->property)) === 'c') {
+            return;
+        }
+        $this->reject('element write through a cell base (not an owned local)', $base->kind);
+    }
+
+    /** The cell {@see cellBaseCheck} accepted (its count moves to the separated array). */
+    private function cellBaseRead(Node $base): int
+    {
+        if ($base instanceof LoadLocal) {
+            return $this->local($base->name);
+        }
+        if (!($base instanceof \Compile\Mir\PropertyAccess_)) {
+            throw new \LogicException('native: cell base ' . $base->kind);
+        }
+        $p = $base;
+        return $this->ldw($this->expr($p->object), $this->slotOf($this->objClass($p->object), $p->property));
+    }
+
+    private function cellBaseWrite(Node $base, int $cell): void
+    {
+        if ($base instanceof LoadLocal) {
+            $this->emit(new LirOp('mov', $this->local($base->name), [$cell]));
+            return;
+        }
+        if (!($base instanceof \Compile\Mir\PropertyAccess_)) {
+            throw new \LogicException('native: cell base ' . $base->kind);
+        }
+        $p = $base;
+        $this->emit(new LirOp('st', -1, [$cell, $this->expr($p->object)], $this->slotOf($this->objClass($p->object), $p->property)));
     }
 
     /** `isset($cell)`: 1 unless the cell is null. */
