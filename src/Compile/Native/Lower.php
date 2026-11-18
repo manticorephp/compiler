@@ -90,7 +90,11 @@ final class Lower
         'floatval' => true, 'spl_object_id' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
-        'cstr_to_str' => true, 'str_from_buffer' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true];
+        'cstr_to_str' => true, 'str_from_buffer' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
+        'array_key_first' => true, 'array_key_last' => true, 'int_to_ptr' => true, 'ptr_to_int' => true, 'ptr_offset' => true,
+        'str_bytes' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
+        'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
+        'poke_i8' => true, 'poke_f64' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true];
 
     /**
      * Codegen builtins with no stdlib body that native lowers as a call to the prelude function

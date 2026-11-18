@@ -299,12 +299,29 @@ trait LowerBuiltins
         }
         if (($name === 'cstr_to_str' && $argc === 1) || ($name === 'str_from_buffer' && $argc === 2)) {
             // a C string / buffer copied into a fresh php string (`Ffi\Ptr` is an int-class value here)
-            $this->int($a[0]);
+            $this->intLike($a[0]);
             $p = $this->expr($a[0]);
             if ($argc === 2) {
-                $this->int($a[1]);
+                $this->intLike($a[1]);
             }
             return $this->call(StdRuntime::STR_FROM, [$p, $argc === 2 ? $this->expr($a[1]) : $this->kInt(-1)], 's');
+        }
+        if (($name === 'array_key_first' || $name === 'array_key_last') && $argc === 1 && self::kind($a[0]->type) === 'a') {
+            $arr = $this->arrBase($a[0]);
+            $k = $this->call(StdRuntime::KEY_END, [$arr, $this->kInt($name === 'array_key_last' ? 1 : 0)], 'c');
+            $this->doneWith($a[0], $arr, $k);
+            if (self::kind($n->type) !== 'c') {
+                $this->reject('builtin ' . $name, $n->type->toString());
+            }
+            return $k;
+        }
+        if (($name === 'array_pop' || $name === 'array_shift' || $name === 'array_unshift') && $argc >= 1 && self::kind($a[0]->type) === 'a'
+            && ($name === 'array_unshift' || $argc === 1)) {
+            return $this->arrayEndOp($n);
+        }
+        $r = $this->ptrBuiltin($n);
+        if ($r >= 0) {
+            return $r;
         }
         if ($name === 'is_object' && $argc === 1) {
             return $this->isObject($a[0]);
@@ -816,6 +833,199 @@ trait LowerBuiltins
         $this->emit(new LirOp('ld', $d, [$s], MemoryAbi::STRING_LEN_OFFSET));
         $this->start($join);
         return $d;
+    }
+
+    /**
+     * `array_pop` / `array_shift` / `array_unshift` on an array lvalue (separated first, written back): pop
+     * removes the last element in place (php's next-index rule), shift and unshift rebuild the array with int
+     * keys renumbered and string keys kept, as php does. The removed element's +1 moves to the result.
+     */
+    private function arrayEndOp(Call $n): int
+    {
+        $name = $n->function;
+        $base = $n->args[0];
+        if (self::rootIsRef($base, $this->rp) && !($base instanceof \Compile\Mir\LoadLocal)) {
+            $this->reject('builtin ' . $name . ' on an element of a reference', '');
+        }
+        $a = $this->separated($base);
+        if ($name === 'array_unshift') {
+            $fl = $this->f->newVreg();
+            $cnt = $this->call(ArrayRuntime::COUNT, [$a], 'i');
+            $nw = $this->call(ArrayRuntime::ALLOC, [$this->kInt(0), $this->kInt(0)], 'i');
+            $slot = self::elemKind($base->type);
+            $hint = -1;
+            for ($i = 1; $i < \count($n->args); $i++) {
+                $v = $n->args[$i];
+                $hint = $this->storeHint($base->type, $v->type);
+                $w = $this->slotWord($v, $slot);
+                $this->emit(new LirOp('call', $nw, [$nw, $w], 0, false, ArrayRuntime::APPEND));
+            }
+            $nw = $this->call(StdRuntime::REINDEX, [$a, $nw, $this->kInt(0)], 'i');
+            if ($hint >= 0) {
+                $this->stampNonNull($nw, $hint);
+            }
+            $this->arrRelease($a);
+            $this->writeBack($base, $nw);
+            unset($cnt, $fl);
+            return $this->call(ArrayRuntime::COUNT, [$nw], 'i');
+        }
+        // the result: a cell (php's mixed), the element's own class, or nothing (a statement)
+        $rk = self::kind($n->type);
+        $ek = self::elemKind($base->type);
+        if ($rk !== 'c' && $rk !== '' && $rk !== $ek) {
+            $this->reject('builtin ' . $name, $n->type->toString());
+        }
+        $d = $rk === 'c' ? $this->cellMark($this->f->newVreg()) : ($rk === 'f' ? $this->f->newFvreg() : $this->f->newVreg());
+        $cnt = $this->call(ArrayRuntime::COUNT, [$a], 'i');
+        $empty = $this->f->newBlock();
+        $some = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$cnt], 0, true, '', 'eq', $empty->id, $some->id));
+        $this->start($empty);
+        if ($rk === 'c') {
+            $this->emit(new LirOp('mov', $d, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+        } elseif ($rk === 's') {
+            $this->emit(new LirOp('mov', $d, [$this->nullStr()]));
+        } elseif ($rk === 'f') {
+            $this->emit(new LirOp('mov', $d, [$this->fconst(0.0)]));
+        } elseif ($rk !== '') {
+            // ponytail: an empty pop typed as a non-null int / array answers 0 / [] (the front end typed it so)
+            $this->emit(new LirOp('const', $d, [], 0));
+        }
+        $this->br($join);
+        $this->start($some);
+        $fl = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $fl, [$a], MemoryAbi::ARRAY_FLAGS_OFFSET));
+        if ($name === 'array_pop') {
+            $w = $this->call(StdRuntime::POP, [$a], 'i');
+        } else {
+            $w = $this->call(StdRuntime::WORD_AT, [$a, $this->kInt(0)], 'i');
+            $this->call('__nrt_a_elem_retain', [$w, $fl], '');
+            $nw = $this->call(ArrayRuntime::ALLOC, [$this->kInt(0), $this->kInt(0)], 'i');
+            $nw = $this->call(StdRuntime::REINDEX, [$a, $nw, $this->kInt(1)], 'i');
+            $this->stampFrom($nw, $fl);
+            $this->arrRelease($a);
+            $this->writeBack($base, $nw);
+        }
+        if ($rk === 'c') {
+            $this->emit(new LirOp('call', $d, [$w, $fl], 0, false, StdRuntime::ELEM_CELL));
+        } elseif ($rk === '') {
+            $this->call('__nrt_a_elem_drop', [$w, $fl], '');
+        } else {
+            $this->emit(new LirOp('mov', $d, [$this->fromWord($n->type, $w)]));
+        }
+        $this->start($join);
+        return $rk === '' ? $this->kInt(0) : $d;
+    }
+
+    /** The element hint of a buffer that may still be NULL (empty): stamped when it exists. */
+    private function stampNonNull(int $a, int $hint): void
+    {
+        $go = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'ne', $go->id, $done->id));
+        $this->start($go);
+        $this->stamp($a, $hint);
+        $this->start($done);
+    }
+
+    /** Copy the element hint of flags word `$fl` onto buffer `$a` (NULL skipped). */
+    private function stampFrom(int $a, int $fl): void
+    {
+        $go = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'ne', $go->id, $done->id));
+        $this->start($go);
+        $f = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $f, [$a], MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $keep = $this->aluK('andi', $f, ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $h = $this->aluK('andi', $fl, MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $this->emit(new LirOp('st', -1, [$this->alu('orr', $keep, $h), $a], MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $this->start($done);
+    }
+
+    /**
+     * The raw-memory builtins the libc-backed stdlib bodies use (`Ffi\Ptr` is an int-class word natively):
+     * pointer / int conversions, `ptr_offset`, `str_bytes` (a string's data address), `peek_*` / `poke_*` of
+     * 8 / 16 / 32 / 64-bit little-endian words and doubles at a byte offset. -1 when `$n` is none of them.
+     */
+    private function ptrBuiltin(Call $n): int
+    {
+        $name = $n->function;
+        $a = $n->args;
+        if (($name === 'int_to_ptr' || $name === 'ptr_to_int') && \count($a) === 1 && self::kind($a[0]->type) === 'i') {
+            return $this->expr($a[0]);
+        }
+        if ($name === 'str_bytes' && \count($a) === 1 && self::kind($a[0]->type) === 's' && !$this->freshStr($a[0])) {
+            return $this->expr($a[0]);
+        }
+        if ($name === 'ptr_offset' && \count($a) === 2) {
+            $this->intLike($a[0]);
+            $this->intLike($a[1]);
+            return $this->alu('add', $this->expr($a[0]), $this->expr($a[1]));
+        }
+        if (!\str_starts_with($name, 'peek_') && !\str_starts_with($name, 'poke_')) {
+            return -1;
+        }
+        $poke = \str_starts_with($name, 'poke_');
+        if (\count($a) !== ($poke ? 3 : 2)) {
+            return -1;
+        }
+        $ty = \substr($name, 5);
+        $this->intLike($a[0]);
+        $this->intLike($a[1]);
+        $p = $this->alu('add', $this->expr($a[0]), $this->expr($a[1]));
+        $bytes = ['i64' => 8, 'f64' => 8, 'i32' => 4, 'u32' => 4, 'i16' => 2, 'u16' => 2, 'i8' => 1, 'u8' => 1][$ty] ?? 0;
+        if ($bytes === 0) {
+            return -1;
+        }
+        if ($poke) {
+            if ($ty === 'f64') {
+                $v = $this->f->newVreg();
+                $this->emit(new LirOp('fbits', $v, [$this->asF($a[2])]));
+            } else {
+                $this->intLike($a[2]);
+                $v = $this->expr($a[2]);
+            }
+            if ($bytes === 8) {
+                $this->emit(new LirOp('st', -1, [$v, $p], 0));
+            } else {
+                for ($i = 0; $i < $bytes; $i++) {
+                    $q = $i === 0 ? $p : $this->aluK('addi', $p, $i);
+                    $this->emit(new LirOp('stb', -1, [$i === 0 ? $v : $this->aluK('lsri', $v, 8 * $i), $q]));
+                }
+            }
+            return $this->kInt(0);
+        }
+        if ($bytes === 8) {
+            $w = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $w, [$p], 0));
+            if ($ty === 'f64') {
+                $d = $this->f->newFvreg();
+                $this->emit(new LirOp('bitsf', $d, [$w]));
+                return $d;
+            }
+            return $w;
+        }
+        $w = -1;
+        for ($i = 0; $i < $bytes; $i++) {
+            $b = $this->f->newVreg();
+            $this->emit(new LirOp('ldb', $b, [$i === 0 ? $p : $this->aluK('addi', $p, $i)]));
+            $w = $w < 0 ? $b : $this->alu('orr', $w, $this->aluK('lsli', $b, 8 * $i));
+        }
+        if ($ty[0] === 'i') {
+            $sh = 64 - 8 * $bytes;
+            $w = $this->aluK('asri', $this->aluK('lsli', $w, $sh), $sh);
+        }
+        return $w;
+    }
+
+    /** An int-class operand (an int, a bool, an `Ffi\\Ptr`), else the refusal. */
+    private function intLike(\Compile\Mir\Node $x): void
+    {
+        if (self::kind($x->type) !== 'i') {
+            $this->rejectNode($x);
+        }
     }
 
     private function aluK(string $op, int $a, int $k): int
