@@ -125,3 +125,15 @@ was not boxed for a cell site; a route stand-in's narrower result was not boxed.
   throwing call can differ (`typed_property_uninit_ctor_analysis`).
 - No cycle collector (pre-existing): `closure_capture_cycle_collected` and the gc cases stay wrong.
 - A Monomorphize clone that keeps its original closure type is called through the thunk of the env actually passed.
+
+## M5b tally (`tools/native_refusals.sh --run`)
+
+Closure sample (242 cases: closure / callable / call_user / lambda / arrow / fn_ / invoke / bind /
+preg_replace_callback / shutdown / iterator_to_array) 54 → **83 pass**; stdlib sample (584) 207 → **259**; object
+sample (795) 238 → **274**. Cases that compile now but differ from php all raise an explicit Error or TypeError
+rather than print wrong data: an internal function named by a string built at run time (`'str' . 'len'`) or a
+native builtin named dynamically (`max`) is not in table 0; named arguments collected by a variadic; `count()` of
+an `ArrayObject` in a cell; `strlen(null)` raises (native policy); a missing array key throws (Manticore throws
+where php warns). Fixed from the tally: `__mir_to_cell` double count, a cell argument's payload dropped before the
+call, mixed raw / cell stores into one unknown-element array (refused now), `?string` null in loose compares and
+`isset` of a property, an element store through a cell property yielding a cell where its class is typed.
