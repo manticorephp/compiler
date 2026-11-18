@@ -23,7 +23,10 @@ function __nat_register_shutdown(mixed $callback, mixed ...$args): bool
     return true;
 }
 
-/** Run the queue in order, one registered while it runs included; a throw leaves it (php: fatal, the rest skipped). */
+/**
+ * Run the queue in order, one registered while it runs included. A throw goes to the exception handler and the queue
+ * carries on; with none set it leaves (php: fatal, the rest skipped).
+ */
 function __nat_shutdown(): void
 {
     if (__NatShutdown::$ran) {
@@ -34,7 +37,13 @@ function __nat_shutdown(): void
         $cb = __NatShutdown::$q[$i];
         /** @var mixed[] $a */
         $a = __NatShutdown::$args[$i];
-        $cb(...$a);
+        try {
+            $cb(...$a);
+        } catch (Throwable $e) {
+            if (!__nat_xh_call($e)) {
+                throw $e;
+            }
+        }
     }
 }
 

@@ -5,7 +5,7 @@
 // the rest. The tables are per program (LowerClosures::callableTables): table 0 functions `[n, (lcname, thunk)…]`,
 // table 1 methods `[n, (cid, lcname, name, thunk, static)…]`, table 2 classes `[n, (lcname, cid)…]`.
 // Table 3 (programs with named dynamic arguments) `[n, (thunk, "a,b")…]`: each thunk's parameter names.
-// The functions below up to __nat_clo_rebind are native builtins (Lower::NAT); their bodies only give the front end their types.
+// The functions below up to __nat_xh_call are native builtins (Lower::NAT); their bodies only give the front end their types.
 
 function __nat_word(int $t, int $i): int { return $t + $i; }
 function __nat_str(int $t, int $i): string { return (string)($t + $i); }
@@ -20,6 +20,7 @@ function __nat_clo_str(mixed $c, int $i): string { return (string)$i; }
 function __nat_clo_cap(mixed $c, int $i, int $k): mixed { return $c; }
 function __nat_argv_rest(int $argc, int $argv, int $from): mixed { return $argc + $argv + $from; }
 function __nat_clo_rebind(mixed $c, mixed $newThis): mixed { return $c; }
+function __nat_xh_call(Throwable $e): bool { return $e instanceof Exception; }
 
 /** The parameter names of thunk `$t`, comma-separated (table 3). */
 function __nat_thunk_names(int $t): string

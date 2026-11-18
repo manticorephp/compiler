@@ -1293,6 +1293,11 @@ trait LowerClosures
             $this->start($join);
             return $d;
         }
+        if ($fn === '__nat_xh_call') {
+            $v = $this->call(Runtime::XH_CALL, [$this->expr($a[0])], 'i');
+            $this->checkExc($n->ownLive !== [] ? $n->ownLive : $this->stmtLive);
+            return $v;
+        }
         if ($fn === '__nat_argv_rest') {
             // a counted cell: the variadic parameter's boundary converts it (`int ...$n`)
             return $this->boxPayload($this->packRest($this->expr($a[0]), $this->expr($a[1]), $this->constArg($a[2])), MemoryAbi::CELL_TAG_ARRAY);
@@ -1407,7 +1412,7 @@ trait LowerClosures
     public const NAT = ['__nat_word' => true, '__nat_str' => true, '__nat_obj_thunk' => true, '__nat_class_name' => true,
         '__nat_thunk_call' => true, '__nat_argv' => true, '__nat_undef' => true, '__nat_is_undef' => true,
         '__nat_clo_word' => true, '__nat_clo_str' => true, '__nat_clo_cap' => true,
-        '__nat_argv_rest' => true, '__nat_clo_rebind' => true];
+        '__nat_argv_rest' => true, '__nat_clo_rebind' => true, '__nat_xh_call' => true];
     public const IS_CALLABLE = '__nat_is_callable';
     public const XH_DISPATCH = '__nat_xh_dispatch';
     public const XH_STACK = '__nat_xh_stack';

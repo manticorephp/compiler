@@ -41,6 +41,8 @@ final class Runtime
     public const UNCAUGHT = '__nrt_uncaught';
     /** The set_exception_handler stack: push a function pointer, pop one. */
     public const XH_SET = '__nrt_xh_set';
+    /** `(e)`: hand `e` to the current exception handler (1), or 0 when none is set (a shutdown function's throw). */
+    public const XH_CALL = '__nrt_xh_call';
     public const XH_RESTORE = '__nrt_xh_restore';
     private const XH = 'nrt_xh';
     private const XH_N = 'nrt_xh_n';
@@ -312,6 +314,28 @@ final class Runtime
             $b->ret($r);
         } elseif ($name === self::UNCAUGHT) {
             $this->uncaught($b);
+        } elseif ($name === self::XH_CALL) {
+            $this->bss[self::XH] = 8 * self::XH_CAP;
+            $this->bss[self::XH_N] = 8;
+            $e = $b->param();
+            $n = $b->ld($b->adr(self::XH_N), 0);
+            $call = $b->block();
+            $none = $b->block();
+            $b->cbr('gt', $n, 0, true, $call, $none);
+            $b->at($none);
+            $b->ret($b->k(0));
+            $b->at($call);
+            $o = $b->f->newVreg();
+            $b->emit(new LirOp('lsli', $o, [$b->addi($n, -1)], 3));
+            $fn = $b->ld($b->op('add', $b->adr(self::XH), $o), 0);
+            $b->emit(new LirOp('calli', -1, [$fn, $e], 0, false, $this->handlers));
+            $t = $b->block();
+            $ok = $b->block();
+            $b->chkexc($t, $ok);
+            $b->at($t);
+            $b->ret($b->k(0));
+            $b->at($ok);
+            $b->ret($b->k(1));
         } elseif ($name === self::XH_SET || $name === self::XH_RESTORE) {
             $this->xh($b, $name === self::XH_SET);
         } elseif (FloatRuntime::owns($name)) {
@@ -745,11 +769,17 @@ final class Runtime
             $b->at($isExit);
             $this->shutdownCall($b);
             if ($this->dtorsThrow) {
+                // an exit inside the shutdown sweep's destructors ends it: nothing more is destroyed (php)
+                $sweep = $b->block();
+                $swept = $b->block();
+                $b->cbr('ne', $b->ld($b->adr(ObjectRuntime::DTOR_ONLY), 0), 0, true, $swept, $sweep);
+                $b->at($sweep);
                 $b->call(ObjectRuntime::DTOR_SWEEP, [], false);
                 $sw = $b->block();
                 $b->chkexc($sw, $sw);
                 $b->at($sw);
                 $b->takeexc();
+                $b->at($swept);
             }
             $b->call(self::FLUSH, [], false);
             $b->call('exit', [$b->ld($b->adr(self::EXIT_CODE), 0)], false);
