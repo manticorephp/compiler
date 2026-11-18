@@ -978,7 +978,7 @@ trait LowerCells
             $this->reject('cell into a ' . $t->toString() . ' slot', '');
         }
         $this->raiseUsed['TypeError'] = true;
-        return $this->call($sym, [$c, $this->lit($prefix), $this->lit($suffix)], $k === Type::KIND_FLOAT ? 'f' : ($k === Type::KIND_STRING ? 's' : 'i'));
+        return $this->call($sym, [$c, $this->lit($prefix), $this->sfx($suffix)], $k === Type::KIND_FLOAT ? 'f' : ($k === Type::KIND_STRING ? 's' : 'i'));
     }
 
     /**
@@ -1010,7 +1010,7 @@ trait LowerCells
         }
         $saved = $this->enterCold($bad);
         $this->raiseUsed['TypeError'] = true;
-        $this->call(CellRuntime::ARG_FAIL, [$c, $this->lit($prefix), $this->lit($suffix)], '');
+        $this->call(CellRuntime::ARG_FAIL, [$c, $this->lit($prefix), $this->sfx($suffix)], '');
         $this->checkExc($this->stmtLive);
         $this->emit(new LirOp('trap'));
         $this->cur = $saved;
@@ -1075,7 +1075,7 @@ trait LowerCells
                 . self::hintText($p->type, $nul);
             $arr = $this->unboxPtr($p->type, $c, $pre, $suffix);
             $this->raiseUsed['TypeError'] = true;
-            $v = $this->call(ArrayRuntime::TYPED, [$arr, $this->kInt(self::hintOf($p->type->element)), $this->lit($pre), $this->lit($suffix)], 'i');
+            $v = $this->call(ArrayRuntime::TYPED, [$arr, $this->kInt(self::hintOf($p->type->element)), $this->lit($pre), $this->sfx($suffix)], 'i');
             $this->checkExc($this->stmtLive);
             $this->truncTmp($mark);
             if ($own) {
@@ -1117,6 +1117,18 @@ trait LowerCells
         }
         $k = self::kind($el);
         return $k === 'i' || $k === 'f' || $k === 's' || ($k === 'o' && $el->kind === Type::KIND_OBJ) || ($k === 'a' && self::cellElems($el));
+    }
+
+    /**
+     * The boundary message's suffix: literal `$s`, but in a thunk the call site record's (`" given, called in F on
+     * line N"` for a user caller, `" given"` for an internal one, {@see LowerClosures::dynSiteRec}).
+     */
+    private function sfx(string $s): int
+    {
+        if (isset(self::$thunks[$this->fn]) && $s === ' given') {
+            return $this->ldw($this->ldw($this->adrSym(self::DYN_SITE), 0), 8);
+        }
+        return $this->lit($s);
     }
 
     /** TypeCheck's `(string)` (keepNull) of a cell bound to a `string` param: the boundary helper does that conversion, with php's message. */

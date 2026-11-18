@@ -25,14 +25,14 @@ use Compile\Mir\Type;
  * closure (`obj<__closure_N>`) is called directly: `__closure_N(env, args...)`, the body loading its captures
  * from `env`. Every other callable value is a cell (`callable` / `Closure` types are erased to cell before
  * lowering, {@see eraseCallables}) and is called through {@see DYN}: the thunk of the target takes
- * `(env, argc, a0..a5)` as cells, checks the count, converts each argument to its parameter's type and boxes
- * the result.
+ * `(env, argc, argv)` (argv: the address of `argc` cells), checks the count, converts each argument to its
+ * parameter's type and boxes the result.
  */
 trait LowerClosures
 {
     /** @var array<int, Type[]> closure id → capture types of its literal */
     private static array $cloCaps = [];
-    /** @var array<string, array{0: int, 1: int, 2: array<int, Node>, 3: string}> thunk → [required, params, defaults, display name] */
+    /** @var array<string, array{0: int, 1: int, 2: array<int, Node>, 3: string, 4: string[]}> thunk → [required, params, defaults, display name, param names] */
     private static array $thunks = [];
     /** @var array<string, string> function → its thunk */
     private static array $thunkOf = [];
@@ -67,10 +67,14 @@ trait LowerClosures
         return $rk === 'f' ? $this->fconst(0.0) : ($rk === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
     }
 
-    /** Most arguments a dynamic call passes (the thunk's eight integer params: env, argc, six cells). */
-    public const THUNK_MAX = 6;
-    /** The dispatcher of a dynamic call (prelude/native/callables.php): `(callee, argc, a0..a5)` → cell (+1). */
+    /** The dispatcher of a dynamic call (prelude/native/callables.php): `(callee, argc, argv)` → cell (+1). */
     public const DYN = '__nat_call_dyn';
+    /** A dynamic call with a spread or named arguments: `(callee, args array)` → cell (+1), and its array builders. */
+    public const DYN_ARR = '__nat_call_arr';
+    public const DYN_SPREAD = '__nat_spread';
+    public const DYN_NAMED = '__nat_named';
+    /** Some dynamic call passes a spread or named arguments: thunks check for the not-passed mark, table 3 has names. */
+    private static bool $namedDyn = false;
     /** @var array<string, string> lowercased function name → its thunk (string callables) */
     private static array $fnTab = [];
     /** @var array<int, array{0: string, 1: string, 2: string}> [class, method, thunk] rows (callable arrays, `C::m`) */
@@ -107,6 +111,7 @@ trait LowerClosures
         self::$knownInvokes = [];
         self::$dynSeen = false;
         self::$newClasses = [];
+        self::$namedDyn = false;
     }
 
     // ── callable types are cells ──────────────────────────────────────
@@ -247,6 +252,27 @@ trait LowerClosures
         if ($n instanceof Invoke_ && self::kind($n->callee->type) !== 'o') {
             self::$dynCalls = true;
             $need[] = self::DYN;
+        }
+        if ($n instanceof Call && self::hasSpread($n->args)) {
+            // a spread into a call of a fixed-arity function: bound at run time through its thunk ({@see spreadCall})
+            self::$fnLits[$n->function] = true;
+        }
+        $spreadM = ($n instanceof \Compile\Mir\MethodCall_ || $n instanceof \Compile\Mir\StaticCall_) && self::hasSpread($n->args);
+        if ($spreadM) {
+            // a spread into a method call: through the method's thunk ({@see spreadMethod}), a table 1 row
+            self::$strLits[$n->method] = true;
+            if ($n instanceof \Compile\Mir\StaticCall_) {
+                self::$strLits[$n->class . '::' . $n->method] = true;
+            }
+        }
+        if ($spreadM || ($n instanceof Invoke_ && ($n->argNames !== [] || self::hasSpread($n->args))) || ($n instanceof Call && self::hasSpread($n->args))) {
+            // through the thunk with an argument array, a known closure too
+            self::$dynCalls = true;
+            self::$namedDyn = true;
+            $need[] = self::DYN;
+            $need[] = self::DYN_ARR;
+            $need[] = self::DYN_SPREAD;
+            $need[] = self::DYN_NAMED;
         }
         if ($n instanceof Invoke_ && Type::isClosureLike($n->callee->type) && self::kind($n->callee->type) === 'o') {
             self::$knownInvokes[(string)$n->callee->type->class] = true;
@@ -491,6 +517,17 @@ trait LowerClosures
         return $out;
     }
 
+    /** @param Node[] $args */
+    private static function hasSpread(array $args): bool
+    {
+        foreach ($args as $a) {
+            if ($a->kind === Node::KIND_SPREAD) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Builtins a string may name: parameter classes and result class (s string, i int, f float, b bool, c mixed). */
     private const BI_SIGS = ['strlen' => [['s'], 'i'], 'strtoupper' => [['s'], 's'], 'strtolower' => [['s'], 's'],
         'ord' => [['s'], 'i'], 'chr' => [['i'], 's'], 'intval' => [['c'], 'i'], 'floatval' => [['c'], 'f'],
@@ -516,13 +553,13 @@ trait LowerClosures
 
     /**
      * The dynamic entry of `$fd` (`$skip` leading params are not the caller's: captures, `$this`): params
-     * `(__env, __argc, __a0..)`, body `return box(call)`; null when its signature cannot take cells (by-ref /
-     * variadic params, more than {@see THUNK_MAX}, a default that is not a constant).
+     * `(__env, __argc, __argv)`, the locals `__a0..` loaded from argv ({@see thunkEntry}), body `return box(call)`;
+     * null when its signature cannot take cells (by-ref / variadic params, a default that is not a constant).
      */
     private static function makeThunk(FunctionDef $fd, int $skip, ?Type $env, string $display, string $how): ?FunctionDef
     {
         $user = \array_slice($fd->params, $skip);
-        if (\count($user) > self::THUNK_MAX || $fd->returnsByRef) {
+        if ($fd->returnsByRef) {
             return null;
         }
         $req = 0;
@@ -551,12 +588,14 @@ trait LowerClosures
             $defaults[$i] = $d;
         }
         /** @var Param[] $params */
-        $params = [new Param('__env', $env ?? Type::int_()), new Param('__argc', Type::int_())];
+        $params = [new Param('__env', $env ?? Type::int_()), new Param('__argc', Type::int_()), new Param('__argv', Type::int_())];
         /** @var Node[] $args */
         $args = [];
-        foreach ($user as $i => $_) {
-            $params[] = new Param('__a' . (string)$i, Type::cell());
+        /** @var string[] $names */
+        $names = [];
+        foreach ($user as $i => $p) {
             $args[] = new LoadLocal('__a' . (string)$i, Type::cell());
+            $names[] = $p->name;
         }
         $rt = $fd->returnType;
         if ($how === 'closure') {
@@ -571,7 +610,7 @@ trait LowerClosures
             : new Block([new Return_($call, Type::void())], Type::void());
         $name = $fd->name . '$t';
         $t = new FunctionDef($name, $params, Type::cell(), $body);
-        self::$thunks[$name] = [$req, \count($user), $defaults, $display];
+        self::$thunks[$name] = [$req, \count($user), $defaults, $display, $names];
         self::$thunkOf[$fd->name] = $name;
         return $t;
     }
@@ -615,23 +654,89 @@ trait LowerClosures
         return \count($caps);
     }
 
-    /** A thunk's argument checks: php's ArgumentCountError below the required count, defaults past the given ones. */
+    /**
+     * A thunk's entry: php's ArgumentCountError below the required count ("passed in F on line N" from the call
+     * site record {@see dynSite}); each `__aN` is argv's cell N (borrowed from the caller) when passed, else its
+     * default; with named dynamic calls in the program, the not-passed mark ({@see MemoryAbi::CELL_UNDEF_ARG})
+     * takes the default too, or raises php's "Argument #N ($x) not passed".
+     */
     private function thunkEntry(FunctionDef $fd): void
     {
-        [$req, $m, $defaults, $display] = self::$thunks[$fd->name];
+        [$req, $m, $defaults, $display, $names] = self::$thunks[$fd->name];
         $argc = $this->locals['__argc'];
+        $argv = $this->locals['__argv'];
+        $this->dynSiteRec('');
         for ($n = 0; $n < $req; $n++) {
-            $this->raiseIf('eq', $argc, $n, true, 'ArgumentCountError', 'Too few arguments to function ' . $display . '(), '
-                . (string)$n . ' passed and ' . ($m > $req ? 'at least ' : 'exactly ') . (string)$req . ' expected');
+            $bad = $this->f->newBlock();
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$argc], $n, true, '', 'eq', $bad->id, $ok->id));
+            $saved = $this->enterCold($bad);
+            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Too few arguments to function ' . $display . '(), ' . (string)$n . ' passed'),
+                $this->ldw($this->ldw($this->adrSym(self::DYN_SITE), 0), 0)], 's');
+            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' and ' . ($m > $req ? 'at least ' : 'exactly ') . (string)$req . ' expected')], 's');
+            $this->release($m1);
+            $this->raise('ArgumentCountError', $m2, true);
+            $this->cur = $saved;
+            $this->start($ok);
         }
-        foreach ($defaults as $i => $d) {
-            $set = $this->f->newBlock();
+        for ($i = 0; $i < $m; $i++) {
+            $name = '__a' . (string)$i;
+            $this->localKind[$name] = 'c';
+            $this->paramNames[$name] = true;
+            $l = $this->local($name);
+            $d = $defaults[$i] ?? null;
+            $have = $this->f->newBlock();
+            $miss = $this->f->newBlock();
             $join = $this->f->newBlock();
-            $this->emit(new LirOp('cbr', -1, [$argc], $i, true, '', 'le', $set->id, $join->id));
-            $this->start($set);
-            $this->emit(new LirOp('mov', $this->locals['__a' . (string)$i], [$this->boxNode($d)[0]]));
+            $this->emit(new LirOp('cbr', -1, [$argc], $i, true, '', 'gt', $have->id, $miss->id));
+            $this->start($have);
+            $this->emit(new LirOp('ld', $l, [$argv], 8 * $i));
+            if (self::$namedDyn) {
+                $undef = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$l, $this->kInt(MemoryAbi::CELL_UNDEF_ARG)], 0, false, '', 'eq', $undef->id, $join->id));
+                $this->start($undef);
+                if ($d === null) {
+                    $this->raise('ArgumentCountError', $this->lit($display . '(): Argument #' . (string)($i + 1) . ' ($' . $names[$i] . ') not passed'), false);
+                    $this->start($this->f->newBlock());
+                }
+                $this->br($miss);
+            } else {
+                $this->br($join);
+            }
+            $this->start($miss);
+            // past argc: below the required count raised above, so a default or (unread) null
+            $this->emit(new LirOp('mov', $l, [$d === null ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->boxNode($d)[0]]));
             $this->start($join);
         }
+    }
+
+    /** The data word holding the current dynamic call site's record `{" in F on line N", " given, called in F on line N"}`. */
+    public const DYN_SITE = 'nrt_dyn_site';
+
+    /**
+     * Before a dynamic call: point {@see DYN_SITE} at this call site's record (a user call at line `$line`) or at
+     * the empty one (a prelude / stdlib caller: php names no location for an internal caller).
+     */
+    private function dynSite(int $line): void
+    {
+        $user = !$this->fd->isPrelude && !isset(StdlibSource::$internal['f:' . \strtolower($this->fd->name)]) && $this->fd->file !== '' && $line > 0;
+        $sym = $this->dynSiteRec($user ? ' in ' . $this->fd->file . ' on line ' . (string)$line : '');
+        $this->emit(new LirOp('st', -1, [$this->adrSym($sym), $this->adrSym(self::DYN_SITE)], 0));
+    }
+
+    /** The site record of location text `$at` ('' = an internal caller); defines {@see DYN_SITE} (initially that one). */
+    private function dynSiteRec(string $at): string
+    {
+        if (!isset($this->rwData[self::DYN_SITE])) {
+            $this->rwData[self::DYN_SITE] = \pack('P', 0);
+            $this->relocs[self::DYN_SITE] = [0 => $this->dynSiteRec('')];
+        }
+        $sym = 'nrt_dsite_' . \sha1($at);
+        if (!isset($this->ptrData[$sym])) {
+            $this->ptrData[$sym] = \pack('P', MemoryAbi::STRING_HEADER_SIZE) . \pack('P', MemoryAbi::STRING_HEADER_SIZE);
+            $this->relocs[$sym] = [0 => $this->tabStr($at), 8 => $this->tabStr(' given' . ($at === '' ? '' : ', called' . $at))];
+        }
+        return $sym;
     }
 
     // ── closure values ────────────────────────────────────────────────
@@ -691,8 +796,9 @@ trait LowerClosures
         if ($cfd === null || !\ctype_digit($id) || !isset(self::$cloCaps[(int)$id])) {
             return $this->invokeDyn($n);
         }
-        if ($n->argNames !== []) {
-            $this->reject('named arguments to a closure', '');
+        if ($n->argNames !== [] || self::hasSpread($n->args)) {
+            // named arguments / a spread: bound at run time by the closure's thunk
+            return $this->invokeArr($n);
         }
         $skip = \count(self::$cloCaps[(int)$id]);
         $args = $n->args;
@@ -777,22 +883,14 @@ trait LowerClosures
     }
 
     /**
-     * `$f(args)` on a cell or a string / array callable: the arguments boxed (six cells, the unused ones null), then
-     * `__nat_call_dyn` (prelude/native/callables.php) resolves the callable and calls its thunk. The result is a
-     * counted cell, converted to the node's class.
+     * `$f(args)` on a cell or a string / array callable: the arguments boxed and stored to consecutive frame slots,
+     * then `__nat_call_dyn(callee, argc, argv)` (prelude/native/callables.php) resolves the callable and calls its
+     * thunk. The result is a counted cell, converted to the node's class.
      */
     private function invokeDyn(Invoke_ $n): int
     {
-        if ($n->argNames !== []) {
-            $this->reject('named arguments to a callable', '');
-        }
-        if (\count($n->args) > self::THUNK_MAX) {
-            $this->reject('dynamic call with more than ' . (string)self::THUNK_MAX . ' arguments', '');
-        }
-        foreach ($n->args as $a) {
-            if ($a->kind === Node::KIND_SPREAD) {
-                $this->reject('spread into a dynamic call', '');
-            }
+        if ($n->argNames !== [] || self::hasSpread($n->args)) {
+            return $this->invokeArr($n);
         }
         if (!isset($this->callees[self::DYN])) {
             $this->reject('dynamic call (' . self::DYN . ' not loaded)', '');
@@ -822,16 +920,88 @@ trait LowerClosures
             $vals[] = $v;
         }
         $argc = \count($vals);
-        while (\count($vals) < self::THUNK_MAX) {
-            $vals[] = $this->cellConst(MemoryAbi::CELL_NULL);
+        $base = $this->slotTop;
+        $argv = $this->kInt(0);
+        if ($argc > 0) {
+            // every argument evaluated first: a nested dynamic call in one reuses these slots before they are written
+            $this->slotTop += $argc;
+            $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+            $argv = $this->fslot($base);
+            foreach ($vals as $i => $v) {
+                $this->emit(new LirOp('st', -1, [$v, $argv], 8 * $i));
+            }
         }
-        $r = $this->cellMark($this->call(self::symbol(self::DYN), \array_merge([$c, $this->kInt($argc)], $vals), 'i'));
+        $this->dynSite($n->line);
+        $r = $this->cellMark($this->call(self::symbol(self::DYN), [$c, $this->kInt($argc), $argv], 'i'));
+        $this->slotTop = $base;
         $this->checkExc($n->ownLive);
         $this->truncTmp($mark);
         foreach ($rel as [$k, $v]) {
             $this->releaseKind($k, $v);
         }
         return $this->cellResult($n->type, $r);
+    }
+
+    /**
+     * A dynamic call with a spread or named arguments: the argument array built in MIR (the positional prefix as a
+     * literal, then `__nat_spread` / `__nat_named` per spread / named argument) and `__nat_call_arr(callee, args)`.
+     */
+    private function invokeArr(Invoke_ $n): int
+    {
+        if (!isset($this->callees[self::DYN_ARR])) {
+            $this->reject('dynamic call (' . self::DYN_ARR . ' not loaded)', '');
+        }
+        $vt = Type::vec(Type::cell());
+        /** @var \Compile\Mir\ArrayElement_[] $lead */
+        $lead = [];
+        $acc = null;
+        foreach ($n->args as $i => $a) {
+            $name = $n->argNames[$i] ?? '';
+            if ($a instanceof \Compile\Mir\Spread_) {
+                $acc = new Call(self::DYN_SPREAD, [$acc ?? new \Compile\Mir\ArrayLit($lead, $vt), $a->operand], $vt);
+            } elseif ($name !== '') {
+                $acc = new Call(self::DYN_NAMED, [$acc ?? new \Compile\Mir\ArrayLit($lead, $vt), new \Compile\Mir\StringConst($name, Type::string_()), $a], $vt);
+            } elseif ($acc === null) {
+                $lead[] = new \Compile\Mir\ArrayElement_(null, $a);
+            } else {
+                // php refuses a positional argument after a spread / named one at compile time
+                $this->reject('positional argument after a spread or a named one', '');
+            }
+            if ($acc !== null) {
+                $acc->line = $n->line;
+            }
+        }
+        $call = new Call(self::DYN_ARR, [$n->callee, $acc ?? new \Compile\Mir\ArrayLit($lead, $vt)], Type::cell());
+        $call->line = $n->line;
+        $call->ownLive = $n->ownLive;
+        $this->dynSite($n->line);
+        return $this->cellResult($n->type, $this->userCall($call));
+    }
+
+    /** `f(...$xs)` of a fixed-arity function: the call by name through its thunk, the arguments bound at run time. */
+    private function spreadCall(Call $n): int
+    {
+        $inv = new Invoke_(new \Compile\Mir\StringConst($n->function, Type::string_()), $n->args, $n->type);
+        $inv->line = $n->line;
+        $inv->ownLive = $n->ownLive;
+        return $this->invokeArr($inv);
+    }
+
+    /**
+     * `$o->m(...$xs)` / `C::m(...$xs)`: the callable array `[$o, 'm']` / `['C', 'm']` called through the method's thunk,
+     * the arguments bound at run time.
+     * @param Node[] $args
+     * @param array<string, \Compile\Mir\MemoryOp_> $live
+     */
+    private function spreadMethod(Node $recv, string $method, array $args, Type $t, int $line, array $live): int
+    {
+        $vt = Type::vec(Type::cell());
+        $arr = new \Compile\Mir\ArrayLit([new \Compile\Mir\ArrayElement_(null, $recv),
+            new \Compile\Mir\ArrayElement_(null, new \Compile\Mir\StringConst($method, Type::string_()))], $vt);
+        $inv = new Invoke_($arr, $args, $t);
+        $inv->line = $line;
+        $inv->ownLive = $live;
+        return $this->invokeArr($inv);
     }
 
     /** A counted cell result `$r` as a value of type `$t` (the cell given back once converted). */
@@ -918,14 +1088,31 @@ trait LowerClosures
             }
             return $this->call(CellRuntime::CNAME, [$this->expr($a[0])], 's');
         }
-        // __nat_thunk_call(thunk, recv, argc, a0..a5): the arguments are this function's own cells (borrowed)
-        $th = $this->expr($a[0]);
-        $env = $this->aluK('andi', $this->cellOf($a[1]), MemoryAbi::CELL_PAYLOAD_MASK);
-        /** @var int[] $args */
-        $args = [$env, $this->expr($a[2])];
-        for ($i = 3; $i < \count($a); $i++) {
-            $args[] = $this->cellOf($a[$i]);
+        if ($fn === '__nat_argv') {
+            // the element words of a packed cell array (built by appends in __nat_call_arr), borrowed
+            $p = self::kind($a[0]->type) === 'a' ? $this->expr($a[0]) : $this->aluK('andi', $this->cellOf($a[0]), MemoryAbi::CELL_PAYLOAD_MASK);
+            return $this->aluK('addi', $p, MemoryAbi::ARRAY_HEADER_SIZE);
         }
+        if ($fn === '__nat_undef') {
+            return $this->cellConst(MemoryAbi::CELL_UNDEF_ARG);
+        }
+        if ($fn === '__nat_is_undef') {
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $d, [$this->cellOf($a[0]), $this->kInt(MemoryAbi::CELL_UNDEF_ARG)], 0, false, '', 'eq'));
+            return $d;
+        }
+        // __nat_thunk_call(thunk, recv, argc, argv): argv's cells belong to the caller (borrowed)
+        $th = $this->expr($a[0]);
+        $mark = \count($this->tmpV);
+        $rc = $this->cellOf($a[1]);
+        // a receiver computed by a call (__nat_recv) is a counted cell: held across the call, given back after
+        $own = $this->cellOwned($a[1]);
+        if ($own) {
+            $this->pushTmp($rc, 'c');
+        }
+        $env = $this->aluK('andi', $rc, MemoryAbi::CELL_PAYLOAD_MASK);
+        /** @var int[] $args */
+        $args = [$env, $this->expr($a[2]), $this->expr($a[3])];
         /** @var string[] $targets */
         $targets = [];
         foreach (self::$thunks as $t => $_) {
@@ -936,12 +1123,16 @@ trait LowerClosures
         $r = $this->cellMark($this->f->newVreg());
         $this->emit(new LirOp('calli', $r, \array_merge([$th], $args), 0, false, \implode(',', $targets)));
         $this->checkExc($n->ownLive !== [] ? $n->ownLive : $this->stmtLive);
+        $this->truncTmp($mark);
+        if ($own) {
+            $this->cellDrop($rc);
+        }
         return $r;
     }
 
     /** Native builtins only the prelude/native callables runtime calls (their PHP twins give the front end types). */
     public const NAT = ['__nat_word' => true, '__nat_str' => true, '__nat_obj_thunk' => true, '__nat_class_name' => true,
-        '__nat_thunk_call' => true];
+        '__nat_thunk_call' => true, '__nat_argv' => true, '__nat_undef' => true, '__nat_is_undef' => true];
     public const IS_CALLABLE = '__nat_is_callable';
     public const XH_DISPATCH = '__nat_xh_dispatch';
     public const XH_STACK = '__nat_xh_stack';
@@ -1070,6 +1261,21 @@ trait LowerClosures
         }
         $this->ptrData['nrt_ctab2'] = $bytes;
         $this->relocs['nrt_ctab2'] = $rel;
+        // 3: each thunk's parameter names `[n, (thunk, "a,b")…]` (named arguments to a callable)
+        $bytes = '';
+        $rel = [];
+        $n = 0;
+        foreach (self::$namedDyn ? self::$thunks : [] as $t => $row) {
+            if (!isset($this->callees[$t])) {
+                continue;
+            }
+            $rel[8 + \strlen($bytes)] = self::symbol((string)$t);
+            $rel[16 + \strlen($bytes)] = $this->tabStr(\implode(',', $row[4]));
+            $bytes .= \pack('P', 0) . \pack('P', MemoryAbi::STRING_HEADER_SIZE);
+            $n++;
+        }
+        $this->ptrData['nrt_ctab3'] = \pack('P', $n) . $bytes;
+        $this->relocs['nrt_ctab3'] = $rel;
     }
 
     /** Data symbol of an immortal string literal `$s` (shared). */

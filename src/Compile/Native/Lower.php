@@ -540,9 +540,6 @@ final class Lower
             }
             $this->emit(new LirOp('param', $this->local($p->name), [], $k === 'f' ? $nf++ : $ng++));
         }
-        if ($ng > 8 || $nf > 8) {
-            $this->reject('more than 8 params of one class', '');
-        }
         $this->traceEntry();
         if (isset(self::$thunks[$fd->name])) {
             $this->thunkEntry($fd);
@@ -1829,8 +1826,15 @@ final class Lower
         if ($n instanceof StoreProperty) {
             return $this->storeProperty($n);
         }
+        if ($n instanceof MethodCall_ && self::hasSpread($n->args)) {
+            return $this->spreadMethod($n->object, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
+        }
         if ($n instanceof MethodCall_) {
             return $this->methodCall($n);
+        }
+        if ($n instanceof StaticCall_ && self::hasSpread($n->args) && $this->ct->has($n->class)) {
+            $cls = new \Compile\Mir\StringConst(\ltrim($this->ct->classes[$n->class]->display(), '\\'), Type::string_());
+            return $this->spreadMethod($cls, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
         }
         if ($n instanceof StaticCall_) {
             return $this->staticCall($n);
@@ -2710,6 +2714,9 @@ final class Lower
             return $this->ffiCall($n, $this->ffi[$n->function]);
         }
         $fd = $this->callees[$n->function] ?? null;
+        if ($fd !== null && self::hasSpread($n->args) && ($fd->params === [] || !$fd->params[\count($fd->params) - 1]->variadic)) {
+            return $this->spreadCall($n);
+        }
         if ($fd !== null && \count($n->args) > \count($fd->params) && isset(self::ARITY_ROUTES[$n->function])) {
             return $this->overArity($n);
         }
