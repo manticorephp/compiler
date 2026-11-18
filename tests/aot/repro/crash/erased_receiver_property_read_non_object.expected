@@ -1,0 +1,12 @@
+a
+b
+Error: Attempt to read property "name" on null
+Error: Attempt to read property "name" on int
+Error: Attempt to read property "name" on string
+Error: Attempt to read property "name" on true
+Error: Attempt to read property "name" on false
+Error: Attempt to read property "name" on float
+Error: Attempt to read property "name" on array
+o
+Error: Attempt to read property "only" on null
+Error: Attempt to read property "only" on int
