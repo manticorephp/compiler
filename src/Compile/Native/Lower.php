@@ -90,7 +90,11 @@ final class Lower
         'floatval' => true, 'spl_object_id' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
-        'cstr_to_str' => true, 'str_from_buffer' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true];
+        'cstr_to_str' => true, 'str_from_buffer' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
+        'array_key_first' => true, 'array_key_last' => true, 'int_to_ptr' => true, 'ptr_to_int' => true, 'ptr_offset' => true,
+        'str_bytes' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
+        'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
+        'poke_i8' => true, 'poke_f64' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true];
 
     /**
      * Codegen builtins with no stdlib body that native lowers as a call to the prelude function
@@ -472,7 +476,12 @@ final class Lower
         $this->refEntry();
         foreach ($this->localKind as $name => $k) {
             if (($k === 's' || $k === 'a' || $k === 'c' || $k === 'o') && !isset($this->locals[$name]) && !$this->isRef($name)) {
-                $this->emit(new LirOp('const', $this->local($name), [], $k === 'c' ? MemoryAbi::CELL_NULL : 0));
+                if ($k === 's') {
+                    // a string local read before its first store is null: the readable null string
+                    $this->emit(new LirOp('mov', $this->local($name), [$this->nullStr()]));
+                } else {
+                    $this->emit(new LirOp('const', $this->local($name), [], $k === 'c' ? MemoryAbi::CELL_NULL : 0));
+                }
             }
         }
         foreach ($fd->params as $p) {
@@ -1396,6 +1405,9 @@ final class Lower
         $rk = self::kind($n->right->type);
         if ($lk === 'c' || $rk === 'c' || ($n->left->type->kind === Type::KIND_NULL && $n->right->type->kind === Type::KIND_NULL)) {
             return $this->cellCmp($n, $dst, $t1, $t2);
+        }
+        if (($n->op === '===' || $n->op === '!==') && (($lk === 's' && ($rk === 's' || $rk === 'i' || $rk === 'f')) || ($rk === 's' && ($lk === 'i' || $lk === 'f'))) && !self::isNull($n->left) && !self::isNull($n->right)) {
+            return $this->strictStrCmp($n, $dst, $t1, $t2);
         }
         if (($lk === 'o' && $rk === 's') || ($lk === 's' && $rk === 'o') || ($lk === 's' && $rk === 's')) {
             // an object against a string: php's `__toString` cast, in the cell helpers

@@ -14,6 +14,14 @@ final class StdRuntime
     /** `substr(s, start, len, hasLen)` → a fresh string (php 8 clamping; `hasLen` 0 = `null` length). */
     public const SUBSTR = '__nrt_x_substr';
     public const LOWER = '__nrt_x_strtolower';
+    /** `pop(a)`: remove the last element of a non-empty unshared buffer and hand back its word (its +1 moves); php's next-index rule. */
+    public const POP = '__nrt_x_pop';
+    /** `key_end(a, last)`: the first / last key as a +1 cell, CELL_NULL for an empty array. */
+    public const KEY_END = '__nrt_x_key_end';
+    /** `word_at(a, i)`: the value word at live position `i` (compacted). */
+    public const WORD_AT = '__nrt_x_word_at';
+    /** `reindex(old, new, from)`: append old's elements from live position `from` to `new` (int keys renumbered, string keys kept, each retained); → new. */
+    public const REINDEX = '__nrt_x_reindex';
     /** `str_from(p, n)`: a fresh string of the `n` bytes at C pointer `p` (`n` < 0: up to the NUL; p 0: ""). */
     public const STR_FROM = '__nrt_x_str_from';
     /** `fmt_*(cfmt, v)`: one C printf conversion of an int / double / string into a fresh string (`__mc_fmt_*`). */
@@ -69,6 +77,28 @@ final class StdRuntime
             $this->substr($b);
         } elseif ($name === self::LOWER) {
             $this->lower($b);
+        } elseif ($name === self::POP) {
+            $this->pop($b);
+        } elseif ($name === self::KEY_END) {
+            $a = $b->param();
+            $last = $b->param();
+            $n = $b->call(ArrayRuntime::LIVE_LEN, [$a]);
+            $none = $b->block();
+            $some = $b->block();
+            $b->cbr('eq', $n, 0, true, $none, $some);
+            $b->at($none);
+            $b->ret($b->k(MemoryAbi::CELL_NULL));
+            $b->at($some);
+            $i = $b->op('and', $b->addi($n, -1), $b->op('sub', $b->k(0), $last));
+            $k = $b->call(ArrayRuntime::KEY_CELL_AT, [$a, $i]);
+            $b->call(CellRuntime::RETAIN, [$k], false);
+            $b->ret($k);
+        } elseif ($name === self::WORD_AT) {
+            $a = $b->param();
+            $i = $b->param();
+            $b->ret($b->ld(self::slotAddr($b, $a, $i), 0));
+        } elseif ($name === self::REINDEX) {
+            $this->reindex($b);
         } elseif ($name === self::STR_FROM) {
             $p = $b->param();
             $n = $b->param();
@@ -249,6 +279,97 @@ final class StdRuntime
         $b->ret($d);
     }
 
+    /** The address of the value word at live position `i` (packed slot, or a hashed entry's value). */
+    private static function slotAddr(LirBuilder $b, int $a, int $i): int
+    {
+        $hs = $b->op('and', $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(MemoryAbi::ARRAY_FLAG_HASHED));
+        $sh = self::sh($b, 'lsli', $hs, 4);
+        $stride = $b->addi($sh, 8);
+        return $b->op('add', $b->addi($b->op('add', $a, $sh), MemoryAbi::ARRAY_HEADER_SIZE), $b->op('mul', $i, $stride));
+    }
+
+    private function pop(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $n = $b->call(ArrayRuntime::LIVE_LEN, [$a]);
+        $j = $b->addi($n, -1);
+        $p = self::slotAddr($b, $a, $j);
+        $w = $b->ld($p, 0);
+        $hashed = $b->block();
+        $packed = $b->block();
+        $b->cbr('ne', $b->op('and', $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(MemoryAbi::ARRAY_FLAG_HASHED)), 0, true, $hashed, $packed);
+        $b->at($packed);
+        $b->st($j, $a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $dec = $b->block();
+        $out = $b->block();
+        $b->cbr('eq', $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), $n, false, $dec, $out);
+        $b->at($dec);
+        $b->st($j, $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
+        $b->at($out);
+        $b->ret($w);
+        $b->at($hashed);
+        // the entry's key: ARRAY_ENTRY_* offsets relative to the value word
+        $kind = $b->ld($p, MemoryAbi::ARRAY_ENTRY_KIND_OFFSET - MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET);
+        $key = $b->ld($p, MemoryAbi::ARRAY_ENTRY_KEY_OFFSET - MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET);
+        $sk = $b->block();
+        $ik = $b->block();
+        $b->cbr('eq', $kind, MemoryAbi::ARRAY_KIND_STRING, true, $sk, $ik);
+        $b->at($sk);
+        $b->call(ArrayRuntime::UNSET_S, [$a, $key]);
+        $b->ret($w);
+        $b->at($ik);
+        $b->call(ArrayRuntime::UNSET, [$a, $key]);
+        // php: the next free index steps back only when the popped key was the last one handed out
+        $dec2 = $b->block();
+        $out2 = $b->block();
+        $b->cbr('eq', $b->addi($key, 1), $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), false, $dec2, $out2);
+        $b->at($dec2);
+        $b->st($key, $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
+        $b->at($out2);
+        $b->ret($w);
+    }
+
+    private function reindex(LirBuilder $b): void
+    {
+        $old = $b->param();
+        $new = $b->param();
+        $from = $b->param();
+        $go = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $old, 0, true, $done, $go);
+        $b->at($go);
+        $n = $b->call(ArrayRuntime::LIVE_LEN, [$old]);
+        $fl = $b->ld($old, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $hs = $b->op('and', $fl, $b->k(MemoryAbi::ARRAY_FLAG_HASHED));
+        $i = $b->f->newVreg();
+        $b->mov($i, $from);
+        $loop = $b->block();
+        $body = $b->block();
+        $b->at($loop);
+        $b->cbr('ge', $i, $n, false, $done, $body);
+        $b->at($body);
+        $p = self::slotAddr($b, $old, $i);
+        $w = $b->ld($p, 0);
+        $b->call('__nrt_a_elem_retain', [$w, $fl], false);
+        $byKey = $b->block();
+        $app = $b->block();
+        $next = $b->block();
+        $chk = $b->block();
+        $b->cbr('ne', $hs, 0, true, $chk, $app);
+        $b->at($chk);
+        $b->cbr('eq', $b->ld($p, MemoryAbi::ARRAY_ENTRY_KIND_OFFSET - MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET), MemoryAbi::ARRAY_KIND_STRING, true, $byKey, $app);
+        $b->at($byKey);
+        $b->mov($new, $b->call(ArrayRuntime::SET_S, [$new, $b->ld($p, MemoryAbi::ARRAY_ENTRY_KEY_OFFSET - MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET), $w]));
+        $b->br($next);
+        $b->at($app);
+        $b->mov($new, $b->call(ArrayRuntime::APPEND, [$new, $w]));
+        $b->at($next);
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+        $b->at($done);
+        $b->ret($new);
+    }
+
     private function lower(LirBuilder $b): void
     {
         $s = $b->param();
@@ -346,7 +467,11 @@ final class StdRuntime
                     // a `?string` element holding null (the null pointer)
                     $nn = $b->block();
                     $isN = $b->block();
-                    $b->cbr('eq', $w, 0, true, $isN, $nn);
+                    $chk = $b->block();
+                    $b->cbr('eq', $w, 0, true, $isN, $chk);
+                    $b->at($chk);
+                    $this->rt->data[Runtime::NULL_STR] = Runtime::literal('');
+                    $b->cbr('eq', $w, $b->adr(Runtime::NULL_STR, MemoryAbi::STRING_HEADER_SIZE), false, $isN, $nn);
                     $b->at($isN);
                     $b->ret($b->k(MemoryAbi::CELL_NULL));
                     $b->at($nn);
