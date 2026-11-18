@@ -169,7 +169,7 @@ $main = [
 
 $twice = [i('add', [0, 0, 0]), i('ret')];
 
-$dir = '/private/tmp/claude-501/-Users-taras-var-projects-manticore/bdae6896-1269-438c-b6e2-c2942776d8b6/scratchpad/enc';
+$dir = \sys_get_temp_dir() . '/nbe_enc_' . \getmypid();
 @\mkdir($dir, 0777, true);
 $fns = ['main' => $main, 'twice' => $twice];
 $cdata = ['fmt' => "%lld\n\0"];
@@ -247,3 +247,4 @@ if ($got === $expected && $bad === 0 && \implode("\n", $alines) . "\n" === $expe
 }
 @\unlink("$dir/t");
 @\unlink("$dir/t.o");
+@\rmdir($dir);

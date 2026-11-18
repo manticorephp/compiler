@@ -4635,7 +4635,19 @@ final class UnifiedArrayRuntime
         $phi = $chk->phi(Type::i64());
         $phi->addIncoming($pv, $packed);
         $phi->addIncoming($hv, $hashed);
-        $chk->ret($deref ? $chk->call('__mir_deref_cell', Type::i64(), [$phi->value()]) : $phi->value());
+        if (!$deref) {
+            $chk->ret($phi->value());
+            return;
+        }
+        // Only a CELL-hinted buffer can hold a REF cell (`__mir_elem_encode`
+        // cellifies before a promote stores one). A raw-hinted word is a raw
+        // value: a raw int with the bits 0xFFF9… is not a reference box.
+        $cellb = $fn->block('va_cell');
+        $rawb = $fn->block('va_raw');
+        $hint = $chk->and_($flags, Value::int(Type::i64(), MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $chk->brIf($chk->icmp('eq', $hint, Value::int(Type::i64(), MemoryAbi::ARRAY_ELEM_HINT_CELL)), $cellb, $rawb);
+        $cellb->ret($cellb->call('__mir_deref_cell', Type::i64(), [$phi->value()]));
+        $rawb->ret($phi->value());
     }
 
     /**
@@ -4945,6 +4957,8 @@ final class UnifiedArrayRuntime
         $nib = $body->and_($body->lshr($raw, Value::int(Type::i64(), 48)), Value::int(Type::i64(), 15));
         $isRef = $body->and_($body->icmp('ugt', $raw, Value::int(Type::i64(), -4503599627370496)),
             $body->icmp('eq', $nib, Value::int(Type::i64(), MemoryAbi::CELL_TAG_REF)));
+        $isRef = $body->and_($isRef, $body->icmp('eq', $body->and_($sfl, $hintM),
+            Value::int(Type::i64(), MemoryAbi::ARRAY_ELEM_HINT_CELL)));
         $refChk = $fn->block('sp_refchk');
         $refJoin = $fn->block('sp_refjoin');
         $body->brIf($isRef, $refChk, $refJoin);

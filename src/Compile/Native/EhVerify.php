@@ -251,7 +251,10 @@ final class EhVerify
             $b = $f->blocks[$bi];
             foreach ($b->ops as $op) {
                 if ($op->op === 'setexc') {
-                    $s = self::PENDING;
+                    // cond 'r' puts back what a takeexc saved: a function entered clear saved nothing (as in {@see exits})
+                    if ($op->cond !== 'r') {
+                        $s = self::PENDING;
+                    }
                 } elseif ($op->op === 'takeexc') {
                     $s = self::CLEAR;
                 } elseif ($op->isCall() && self::callLeaves($op, $leaves) === true) {

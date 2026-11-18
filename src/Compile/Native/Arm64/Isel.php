@@ -269,8 +269,37 @@ final class Isel
         } elseif ($off >= -256 && $off <= 255) {
             $this->i($op === 'ldr' ? 'ldur' : 'stur', [$t, $base], $off);
         } else {
-            throw new \LogicException('isel: memory offset ' . $off . ' out of range');
+            // out of both forms: the address goes through the x8 temporary
+            $this->addImm('addi', 8, $base, $off);
+            $this->i($op, [$t, 8], 0);
         }
+    }
+
+    /** ldr/str of a d register at `[base, #off]`; an offset `ldrd` cannot encode goes through x8. */
+    private function fmem(string $op, int $t, int $base, int $off): void
+    {
+        if ($off >= 0 && $off <= 32760 && ($off & 7) === 0) {
+            $this->i($op, [$t, $base], $off);
+            return;
+        }
+        $this->addImm('addi', 8, $base, $off);
+        $this->i($op, [$t, 8], 0);
+    }
+
+    /** `d = a + k` (`addi`) / `a - k` (`subi`) for any 64-bit k: imm12 forms, else the constant in x8 first. `a` is not sp. */
+    private function addImm(string $op, int $d, int $a, int $k): void
+    {
+        if ($op === 'subi') {
+            $k = -$k;
+        }
+        $neg = $k < 0;
+        $m = $neg ? -$k : $k;
+        if ($m >= 0 && $m <= 4095) {
+            $this->i($neg ? 'subi' : 'addi', [$d, $a], $m);
+            return;
+        }
+        $this->movImm(8, $k);
+        $this->i('add', [$d, $a, 8]);
     }
 
     private function op(LirOp $op, int $next): void
@@ -338,7 +367,7 @@ final class Isel
         if ($o === 'addi' || $o === 'subi') {
             $a = $this->src($op->srcs[0], 16);
             $d = $this->dstReg($op->dst);
-            $this->i($o, [$d, $a], $op->imm);
+            $this->addImm($o, $d, $a, $op->imm);
             $this->writeBack($op->dst, $d);
             return;
         }
@@ -356,12 +385,12 @@ final class Isel
         if ($o === 'ldf') {
             $a = $this->src($op->srcs[0], 16);
             $d = $this->dstReg($op->dst);
-            $this->i('ldrd', [$d, $a], $op->imm);
+            $this->fmem('ldrd', $d, $a, $op->imm);
             $this->writeBack($op->dst, $d);
             return;
         }
         if ($o === 'stf') {
-            $this->i('strd', [$this->src($op->srcs[0], 0), $this->src($op->srcs[1], 17)], $op->imm);
+            $this->fmem('strd', $this->src($op->srcs[0], 0), $this->src($op->srcs[1], 17), $op->imm);
             return;
         }
         if ($o === 'ldb') {
@@ -385,8 +414,8 @@ final class Isel
             $d = $this->dstReg($op->dst);
             $this->i('adrp', [$d], 0, $op->sym);
             $this->i('addpo', [$d, $d], 0, $op->sym);
-            if ($op->imm > 0) {
-                $this->i('addi', [$d, $d], $op->imm);
+            if ($op->imm !== 0) {
+                $this->addImm('addi', $d, $d, $op->imm);
             }
             $this->writeBack($op->dst, $d);
             return;
@@ -394,7 +423,13 @@ final class Isel
         if ($o === 'lsli' || $o === 'lsri' || $o === 'asri' || $o === 'andi' || $o === 'orri' || $o === 'eori') {
             $a = $this->src($op->srcs[0], 16);
             $d = $this->dstReg($op->dst);
-            $this->i($o, [$d, $a], $op->imm);
+            // a mask that is not an arm64 logical immediate goes through x8 and the register form
+            if (($o === 'andi' || $o === 'orri' || $o === 'eori') && Encoder::bitmask($op->imm) < 0) {
+                $this->movImm(8, $op->imm);
+                $this->i(['andi' => 'and', 'orri' => 'orr', 'eori' => 'eor'][$o], [$d, $a, 8]);
+            } else {
+                $this->i($o, [$d, $a], $op->imm);
+            }
             $this->writeBack($op->dst, $d);
             return;
         }
@@ -747,8 +782,11 @@ final class Isel
             return;
         }
         $a = $this->src($v, 16);
-        if ($op->hasImm) {
+        if ($op->hasImm && $op->imm >= -4095 && $op->imm <= 4095) {
             $this->i($op->imm < 0 ? 'cmni' : 'cmpi', [$a], $op->imm < 0 ? -$op->imm : $op->imm);
+        } elseif ($op->hasImm) {
+            $this->movImm(17, $op->imm);
+            $this->i('cmp', [$a, 17]);
         } else {
             $this->i('cmp', [$a, $this->src($op->srcs[1], 17)]);
         }

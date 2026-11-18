@@ -78,6 +78,7 @@ Exit codes:
 | `65` | front end failed (every parse / lowering / declaration / attribute / typedef error is reported, then exit), type check or empty IR failed, or `--analyze-strict` found errors |
 | `66` | no input read: source missing or the source list is empty |
 | `73` | `--emit-library`: cannot write the `.ll` file |
+| `70` | `--backend=native`: internal compiler error (a backend invariant failed in instruction selection, encoding or a runtime helper; the one-line message names the function and the op) |
 | `75` | `clang` failed (object, or library with `--emit-library`) |
 | `76` | `cc` link failed |
 

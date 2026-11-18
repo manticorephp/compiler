@@ -72,7 +72,11 @@ final class Encoder implements CodeEncoder
                 $out .= "\0\0\0\0";
                 continue;
             }
-            $out .= self::inst($in);
+            try {
+                $out .= self::inst($in);
+            } catch (\LogicException $e) {
+                throw new \LogicException($e->getMessage() . ' (x64 op `' . $op . '`)');
+            }
         }
         foreach ($fix as $at => $l) {
             if (!isset($labels[$l])) {
@@ -95,6 +99,9 @@ final class Encoder implements CodeEncoder
         $s = $pre . ($rex !== 0x40 || $force ? \chr($rex) : '') . $opc;
         if (!$mem) {
             return $s . \chr(0xC0 | (($reg & 7) << 3) | ($rm & 7));
+        }
+        if ($disp < -2147483648 || $disp > 2147483647) {
+            throw new \LogicException("displacement out of range: $disp");
         }
         $r = ($reg & 7) << 3;
         $sib = ($rm & 7) === 4 ? "\x24" : '';
@@ -125,6 +132,9 @@ final class Encoder implements CodeEncoder
             return self::e('', true, "\x81", self::ALUI[$op], $r[0]) . \pack('V', $imm & 0xFFFFFFFF);
         }
         if (isset(self::SHI[$op])) {
+            if ($imm < 0 || $imm > 63) {
+                throw new \LogicException("shift out of range: $imm");
+            }
             return self::e('', true, "\xC1", self::SHI[$op], $r[0]) . \chr($imm & 63);
         }
         if (isset(self::SHCL[$op])) {
@@ -164,6 +174,9 @@ final class Encoder implements CodeEncoder
                 return self::e('', true, "\x0F" . \chr(0x40 | $imm), $r[0], $r[1]);
             case 'btc':
             case 'btr':
+                if ($imm < 0 || $imm > 63) {
+                    throw new \LogicException("bit index out of range: $imm");
+                }
                 return self::e('', true, "\x0F\xBA", $op === 'btc' ? 7 : 6, $r[0]) . \chr($imm & 63);
             case 'calli':
                 return self::e('', false, "\xFF", 2, $r[0]);

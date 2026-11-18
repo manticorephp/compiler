@@ -75,7 +75,7 @@ new LirOp(string $op, int $dst = -1, array $srcs = [], int $imm = 0, bool $hasIm
 
 Conventions: `a`, `b`, `c` are `srcs[0..2]`; "X" = gpr vreg, "D" = fpr vreg. arm64 / x64 columns name what the selector emits
 (`Arm64/Isel.php`, `X64/Isel.php`); "trap" is `brk #1` / `ud2` at the function's shared trap label (`Isel.php:92-96`).
-Ranges that are "checked" raise a `LogicException` in the selector or encoder; "masked" means silently truncated.
+Ranges that are "checked" raise a `LogicException` in the selector or encoder; "masked" would mean silently truncated: no op does that any more.
 
 ### 2.1 Constants and moves
 
@@ -93,9 +93,9 @@ Ranges that are "checked" raise a `LogicException` in the selector or encoder; "
 |---|---|---|---|
 | `add` `sub` `mul` | dst, a, b | a op b | `add/sub/mul`; x64 `mul` is `imul`, two-address with a copy |
 | `and` `orr` `eor` | dst, a, b | bitwise | `and/orr/eor`; x64 `and/or/xor` |
-| `addi` `subi` | dst, a, `imm` (+`hasImm`) | a +/- imm | arm64 imm **0..4095** (checked in the encoder, `Encoder.php:238`); x64 any imm (`lea`, or via r11 past 32 bits) |
-| `lsli` `lsri` `asri` | dst, a, `imm` | shift left / logical right / arithmetic right by `imm` | arm64 `imm` 0..63 **checked** (`shift()`); x64 `& 63` **masked** |
-| `andi` `orri` `eori` | dst, a, `imm` | bitwise with a constant | arm64: `imm` must be a *logical immediate* (one rotated run of ones; not 0, not -1; `Arm64\Encoder::bitmask`, `Encoder.php:250`) else "not a logical immediate". x64: any imm (imm32, else through r11). `LocalOpt` only forms these for encodable constants |
+| `addi` `subi` | dst, a, `imm` (+`hasImm`) | a +/- imm | any 64-bit imm. arm64: 0..4095 as one instruction, anything else (and a negative `imm`) via `x8` (`Arm64\Isel::addImm`); x64: `lea`, or `add` through r11 past 32 bits |
+| `lsli` `lsri` `asri` | dst, a, `imm` | shift left / logical right / arithmetic right by `imm` | `imm` 0..63 on **both** targets; anything else is a `LogicException` "shift out of range" (arm64 `shift()`, x64 `Encoder`), reported as an internal compiler error |
+| `andi` `orri` `eori` | dst, a, `imm` | bitwise with a constant | any 64-bit imm. arm64: one instruction when `imm` is a *logical immediate* (one rotated run of ones; not 0, not -1; `Arm64\Encoder::bitmask`), else `x8` + the register form (`and`/`orr`/`eor`). x64: imm32, else through r11. `LocalOpt` only forms these for encodable constants |
 | `shl` `sar` | dst, a, b (b = amount) | a << b / a >> b (arithmetic), amount in a register | `imm 1`: amount proven 0..63, bare `lslv/asrv` (`shl/sar cl`). `imm 2`: proven >= 0; an amount > 63 gives 0 (`shl`) / the sign (`sar`). `imm 0`: additionally a negative amount **traps**. x64 puts the amount in `cl` (rcx is scratch) |
 | `shr` | dst, a, b | logical right by register | the caller guarantees 0..63; no check on either target |
 | `smulh` `umulh` | dst, a, b | high 64 bits of the signed / unsigned 128-bit product | arm64 one insn; x64 `mov rax,a; imul/mul b` result in rdx (rax, rdx, rcx scratch) |
@@ -125,14 +125,14 @@ Floats are never folded or reassociated by any pass (`LocalOpt.php:11`).
 
 | op | operands | semantics | notes |
 |---|---|---|---|
-| `ld` | dst X, `[base]`, `imm` = byte offset | dst = 8 bytes at `base + imm` | arm64: `imm` a multiple of 8 in 0..32760 (`ldr`) **or** -256..255 (`ldur`), else "isel: memory offset N out of range" (`mem()`, `Arm64/Isel.php:265`). x64: any disp32 |
+| `ld` | dst X, `[base]`, `imm` = byte offset | dst = 8 bytes at `base + imm` | any offset. arm64: a multiple of 8 in 0..32760 (`ldr`) or -256..255 (`ldur`), else the address is built in `x8` (`mem()`). x64: disp32, else built in rdx (`addr()`) |
 | `ldh` | same as `ld` | `ld` of an **immutable header word** (an object's descriptor, a descriptor's class id) | encoded exactly like `ld`; the optimizer treats it as pure (CSE, DCE) |
 | `st` | `[value, base]`, `imm` | 8 bytes at `base + imm` = value | same offset limits as `ld` |
-| `ldf` | dst D, `[base]`, `imm` | double at `base + imm` | arm64 `ldrd`: `imm` a multiple of 8 in 0..32760 **only** (no unscaled form; a negative offset is an encoder error). x64 any |
+| `ldf` | dst D, `[base]`, `imm` | double at `base + imm` | any offset. arm64 `ldrd` takes only a multiple of 8 in 0..32760; any other offset goes through `x8` (`fmem()`). x64: as `ld` |
 | `stf` | `[value D, base]`, `imm` | store a double | same |
 | `ldb` | dst X, `[base]` | zero-extended byte at `[base]` | **no offset** (Isel passes 0); add with `addi` / `add` |
 | `stb` | `[value, base]` | low byte of value to `[base]` | no offset |
-| `adr` | dst X, `sym`, `imm` | address of a data **or** function symbol, plus `imm` | `adrp` + `add :lo12:` (arm64), `lea [rip+sym]` (x64). `imm > 0` only: a negative `imm` is silently dropped on both targets. A string literal's data pointer is `adr sym, STRING_HEADER_SIZE` |
+| `adr` | dst X, `sym`, `imm` | address of a data **or** function symbol, plus `imm` | `adrp` + `add :lo12:` (arm64), `lea [rip+sym]` (x64). `imm` may be negative or large (an extra `sub` / `add`, through `x8` / r11 when it does not fit); `0` adds nothing. A string literal's data pointer is `adr sym, STRING_HEADER_SIZE` |
 | `fslot` | dst X, `imm` = slot index (< `LirFunc::$frameSlots`) | address of that 8-byte frame slot | `add xd, sp, #(outArea + 8*(nSlots+imm))` / `lea r, [rsp+...]`; pure |
 
 ### 2.5 Calls and returns
@@ -150,8 +150,8 @@ Calls are the **only** ops that may leave a pending exception (via the callee). 
 `cbr(cond, a, b|imm, t1, t2)`: `srcs [a, b]`, or `srcs [a]` with `imm` and `hasImm`. Jumps to `t1` when the condition holds, else `t2`.
 `cset` has the same operand forms and condition vocabulary and yields 0/1.
 
-- Integer conditions are arm64's names: `eq ne hs lo hi ls` (unsigned), `lt le gt ge` (signed), `mi pl vs vc` (rarely used on integers). x64 maps them through `ICOND` (`X64/Isel.php:44`). `hasImm`: arm64 `cmpi` imm 0..4095, or `cmni` for a negative imm (`-4095..-1`); x64 any imm (`test` for 0, else `cmp` through r11 past 32 bits). `LocalOpt` only moves constants within `+-4095` into the immediate slot.
-- `LirBuilder::cbr` rejects `imm` outside 0..4095 (`LirBuilder.php:143-145`).
+- Integer conditions are arm64's names: `eq ne hs lo hi ls` (unsigned), `lt le gt ge` (signed), `mi pl vs vc` (rarely used on integers). x64 maps them through `ICOND` (`X64/Isel.php:44`). `hasImm`: any imm. arm64 `cmpi` for 0..4095, `cmni` for `-4095..-1`, else the constant in `x17` and `cmp`; x64 `test` for 0, else `cmp` (through r11 past 32 bits). `LocalOpt` only moves constants within `+-4095` into the immediate slot.
+- `LirBuilder::cbr` with an immediate outside 0..4095 materializes it in a `const` vreg and compares registers (it used to throw).
 - Float compares (`srcs[0]` is a D vreg, so both are): `hasImm` means "against 0.0" (`imm` is 0). **Use only conditions that are false on NaN**: `<` is `mi`, `<=` is `ls`, `>` is `gt`, `>=` is `ge`, `==` is `eq`; `!=` is `ne` (true on NaN); `vs` / `vc` test unordered / ordered. x64 supports exactly `mi ls gt ge eq ne vs vc` for floats and throws "float condition" for any other (`X64/Isel.php:733-757`); arm64 would accept `lt` / `le` and answer true on NaN, which is wrong for PHP.
 - arm64 only: `cbr eq|ne` against imm 0 on an integer becomes `cbz` / `cbnz`.
 - Both selectors flip the condition and drop the jump when `t1` is the next block in layout (`br`, `cbr`, `chkexc`, `ovf` all do this); order blocks so the likely successor falls through.
@@ -176,7 +176,7 @@ Calls are the **only** ops that may leave a pending exception (via the callee). 
 
 Both are side-effecting: never folded, moved, CSE'd or removed (not in any `PURE` list). `setexc` with `cond = 'r'`
 ("restore": puts back what an earlier `takeexc` saved) exists only in `ObjectRuntime::releaseSlow` (`ObjectRuntime.php:229`)
-and is **only** understood by `EhVerify::exits` (`EhVerify.php:309-310`), not by `retStates`.
+and both `EhVerify::exits` and `EhVerify::retStates` understand it: it leaves the state as it was (a function entered clear saved nothing).
 
 ## 3. How each pass sees each op
 
@@ -196,15 +196,14 @@ when unused, numbered, or (for constants) hoisted.
 | header load | `ldh` | yes | CSE | yes | no | **no** (a rotated `while` may run zero times; hoisted above it, the load would dereference a null receiver: `inliner.md` I5) |
 | copies / params | `mov` | yes | becomes `const` when its source is a known constant | no (`Retarget` owns copies) | no | no |
 | | `param` | yes | no | no | no | no |
-| unlisted arithmetic | `shl sar shr umulh fbits bitsf` | **no** | no | no | no | no |
+| arithmetic, no result needed | `shr umulh fbits bitsf` | yes | no | no | no | no |
 | division | `div mod fdiv` | only with `imm 1` | constants folded, strength-reduced to shifts / `smulh`, then `imm` set to 1 | no | no | no |
 | memory | `ld ldf ldb st stf stb` | no (loads stay) | no | no | no | no |
 | calls | `call calli` | no | no | no | no (a movable op never crosses one) | a loop containing any call is skipped |
 | exception | `setexc takeexc chkexc` | no | no | no | no | no |
 | terminators | `br cbr ret trap ovf` | n/a | `cbr` with two known operands folds to `br`; `br`/`cbr`/`chkexc`/`ovf` targets go through `CfgClean` jump threading | n/a | n/a | n/a |
 
-`shl sar shr umulh fbits bitsf` are never reported dead by `Dce` even when their result is unused. This is a conservative
-omission in the `PURE` lists, not a semantic rule: a hand-written `shr` whose result you drop is still emitted.
+`shl` and `sar` are removed when unused only with `imm` 1 or 2 (amount proven in range): with `imm` 0 a negative amount traps, so the op stays (`Dce.php`).
 
 Commutative normalisation for CSE keys: `add mul and orr eor smulh` only (`LocalOpt.php:24`, `Gcse.php:24`).
 `Gcse` is capped at `pairs * blocks <= 6000000` and skips larger functions (`Gcse.php:26,72`).
