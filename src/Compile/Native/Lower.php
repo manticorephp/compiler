@@ -365,7 +365,8 @@ final class Lower
                     // thrown at once: observable only through a catch, which counts on its own
                     $thrown[\spl_object_id($n->value)] = true;
                 }
-                if (($n instanceof NewObj && !isset($thrown[\spl_object_id($n)])) || ($n instanceof TryCatch_ && \count($n->catches) > 0)) {
+                if (($n instanceof NewObj && !isset($thrown[\spl_object_id($n)])) || ($n instanceof TryCatch_ && \count($n->catches) > 0)
+                    || $n instanceof \Compile\Mir\Closure_) {
                     $objects = true;
                 }
                 $routed = $n instanceof Call && isset(self::ROUTES[$n->function]) && self::ROUTES[$n->function] !== $name;
@@ -383,7 +384,7 @@ final class Lower
                     }
                 }
                 /** @var string[] $extra */
-                $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user));
+                $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user, $name));
                 if ($routed && !isset($byName[self::ROUTES[$n->function]]) && $collect) {
                     // a route target from prelude/native: the next front-end round loads it
                     $externs[self::ROUTES[$n->function]] = true;

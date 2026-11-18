@@ -42,6 +42,8 @@ trait LowerClosures
     private array $usedClosures = [];
     /** The `env` param of the closure being lowered, -1 elsewhere. */
     private int $cloEnv = -1;
+    /** @var array<int, array{0: string, 1: int, 2: string[]}> closure id → [enclosing function, line, capture names] (var_dump's view) */
+    private static array $cloMeta = [];
     /** @var array<string, bool> closure fns declared outside any class (global scope) */
     private static array $unscoped = [];
 
@@ -100,6 +102,7 @@ trait LowerClosures
     private static function resetClosures(): void
     {
         self::$cloCaps = [];
+        self::$cloMeta = [];
         self::$thunks = [];
         self::$thunkOf = [];
         self::$dynCalls = false;
@@ -216,7 +219,7 @@ trait LowerClosures
      * @param array<string, FunctionDef> $byName gains the synthesized thunks
      * @return string[]
      */
-    private static function closureCallees(Node $n, array &$byName, bool $collect, array &$externs, bool $user): array
+    private static function closureCallees(Node $n, array &$byName, bool $collect, array &$externs, bool $user, string $from): array
     {
         if ($n instanceof \Compile\Mir\StringConst) {
             if ($user) {
@@ -320,6 +323,12 @@ trait LowerClosures
             return [];
         }
         self::$cloCaps[$n->id] = $caps;
+        /** @var string[] $names */
+        $names = [];
+        foreach ($n->captures as $c) {
+            $names[] = $c instanceof LoadLocal ? $c->name : 'this';
+        }
+        self::$cloMeta[$n->id] = [$from, $n->line, $names];
         $out = [$fn];
         $cfd = $byName[$fn] ?? null;
         if ($cfd !== null && !$cfd->isGenerator) {
@@ -1093,6 +1102,15 @@ trait LowerClosures
             $p = self::kind($a[0]->type) === 'a' ? $this->expr($a[0]) : $this->aluK('andi', $this->cellOf($a[0]), MemoryAbi::CELL_PAYLOAD_MASK);
             return $this->aluK('addi', $p, MemoryAbi::ARRAY_HEADER_SIZE);
         }
+        if ($fn === '__nat_clo_word' || $fn === '__nat_clo_str') {
+            // word i of a closure's view record ({@see cloView}): a string (immortal) or the line
+            $this->cloViews = true;
+            $rec = $this->ldw($this->ldw($this->aluK('andi', $this->cellOf($a[0]), MemoryAbi::CELL_PAYLOAD_MASK), MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), self::thunkAt() + 8);
+            return $this->ldw($rec, 8 * $this->constArg($a[1]));
+        }
+        if ($fn === '__nat_clo_cap') {
+            return $this->cloCap($a);
+        }
         if ($fn === '__nat_undef') {
             return $this->cellConst(MemoryAbi::CELL_UNDEF_ARG);
         }
@@ -1130,9 +1148,56 @@ trait LowerClosures
         return $r;
     }
 
+    private function constArg(Node $n): int
+    {
+        if (!($n instanceof \Compile\Mir\IntConst)) {
+            $this->rejectNode($n);
+        }
+        return $n->value;
+    }
+
+    /** `__nat_clo_cap(c, i, kind)`: capture `i` of closure `c` as a counted cell, by its kind code ({@see CAP_KINDS}). */
+    private function cloCap(array $a): int
+    {
+        $p = $this->aluK('andi', $this->cellOf($a[0]), MemoryAbi::CELL_PAYLOAD_MASK);
+        $off = $this->aluK('addi', $this->aluK('lsli', $this->expr($a[1]), 3), MemoryAbi::OBJECT_HEADER_SIZE);
+        $w = $this->ldw($this->alu('add', $p, $off), 0);
+        $k = $this->expr($a[2]);
+        $d = $this->f->newVreg();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('const', $d, [], MemoryAbi::CELL_NULL));
+        foreach ([1, 2, 3, 4, 5, 6, 7] as $code) {
+            $y = $this->f->newBlock();
+            $no = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$k], $code, true, '', 'eq', $y->id, $no->id));
+            $this->start($y);
+            if ($code === 1) {
+                $v = $this->boxInt($w);
+            } elseif ($code === 2) {
+                $v = $this->boxPayload($w, MemoryAbi::CELL_TAG_BOOL);
+            } elseif ($code === 3) {
+                $fv = $this->f->newFvreg();
+                $this->emit(new LirOp('bitsf', $fv, [$w]));
+                $v = $this->boxFloat($fv);
+            } elseif ($code === 7) {
+                $this->cellRetain($w);
+                $v = $w;
+            } else {
+                $this->call($code === 4 ? Runtime::RETAIN : ($code === 5 ? ArrayRuntime::RETAIN : ObjectRuntime::RETAIN), [$w], '');
+                $v = $this->boxPayload($w, [4 => MemoryAbi::CELL_TAG_PTR, 5 => MemoryAbi::CELL_TAG_ARRAY, 6 => MemoryAbi::CELL_TAG_OBJ][$code]);
+            }
+            $this->emit(new LirOp('mov', $d, [$this->cellMark($v)]));
+            $this->br($join);
+            $this->start($no);
+        }
+        $this->start($join);
+        return $this->cellMark($d);
+    }
+
     /** Native builtins only the prelude/native callables runtime calls (their PHP twins give the front end types). */
     public const NAT = ['__nat_word' => true, '__nat_str' => true, '__nat_obj_thunk' => true, '__nat_class_name' => true,
-        '__nat_thunk_call' => true, '__nat_argv' => true, '__nat_undef' => true, '__nat_is_undef' => true];
+        '__nat_thunk_call' => true, '__nat_argv' => true, '__nat_undef' => true, '__nat_is_undef' => true,
+        '__nat_clo_word' => true, '__nat_clo_str' => true, '__nat_clo_cap' => true];
     public const IS_CALLABLE = '__nat_is_callable';
     public const XH_DISPATCH = '__nat_xh_dispatch';
     public const XH_STACK = '__nat_xh_stack';
@@ -1169,7 +1234,7 @@ trait LowerClosures
             }
             $size = MemoryAbi::OBJECT_HEADER_SIZE + 8 * \count($caps);
             $this->ptrData[$sym] = \pack('P', $this->ct->closureId) . \str_repeat("\0", ClassTable::descriptorSize() - 8)
-                . \pack('P', ObjectRuntime::poolClass($size)) . \pack('P', 0);
+                . \pack('P', ObjectRuntime::poolClass($size)) . \pack('P', 0) . \pack('P', 0);
             /** @var array<int, string> $rel */
             $rel = [];
             if ($b !== null) {
@@ -1180,6 +1245,9 @@ trait LowerClosures
             $th = self::$thunkOf['__closure_' . (string)$id] ?? '';
             if ($th !== '' && isset($this->callees[$th])) {
                 $rel[self::thunkAt()] = self::symbol($th);
+            }
+            if ($this->cloViews) {
+                $rel[self::thunkAt() + 8] = $this->cloView($id);
             }
             // ponytail: a closure whose signature takes no cells (by-ref / variadic params, > 6) has no thunk: a
             // dynamic call of it raises "Object of type Closure is not callable"; php would call it
@@ -1192,6 +1260,55 @@ trait LowerClosures
         }
         return $out;
     }
+
+    /** Some code prints a closure ({@see cloView}): every closure descriptor points at its view record. */
+    private bool $cloViews = false;
+
+    /** php 8.4's name of closure `$id`: `{closure:<where>:<line>}`, where = the file, the enclosing `f()` / `C::m()` / closure. */
+    private function cloName(int $id): string
+    {
+        [$from, $line] = self::$cloMeta[$id] ?? ['', 0];
+        $fd = $this->callees['__closure_' . (string)$id] ?? null;
+        $where = $fd !== null ? $fd->file : '';
+        if (\str_starts_with($from, '__closure_') && \ctype_digit(\substr($from, 10))) {
+            $where = $this->cloName((int)\substr($from, 10));
+        } elseif ($from !== '__main' && $from !== '' && isset($this->callees[$from])) {
+            $where = $this->fnDisplay($this->callees[$from]) . '()';
+        }
+        return '{closure:' . $where . ':' . (string)$line . '}';
+    }
+
+    /**
+     * The view record of closure `$id` (`nrt_clv_<id>`): name, file, line, its parameters (`$a` / `&$b`, a `?`
+     * prefix when optional, comma-separated), capture names and capture kind codes ({@see CAP_KINDS}).
+     */
+    private function cloView(int $id): string
+    {
+        $sym = 'nrt_clv_' . (string)$id;
+        if (isset($this->ptrData[$sym])) {
+            return $sym;
+        }
+        [, $line, $names] = self::$cloMeta[$id] ?? ['', 0, []];
+        $fd = $this->callees['__closure_' . (string)$id] ?? null;
+        /** @var string[] $ps */
+        $ps = [];
+        $kinds = '';
+        foreach (self::$cloCaps[$id] ?? [] as $t) {
+            $kinds .= \chr(48 + (self::enumOf($t) !== null ? 0 : (self::CAP_KINDS[$t->kind] ?? 0)));
+        }
+        foreach ($fd !== null ? \array_slice($fd->params, \count($names)) : [] as $p) {
+            $ps[] = ($p->default !== null || $p->variadic ? '?' : '') . ($p->byRef ? '&' : '') . '$' . $p->name;
+        }
+        $this->ptrData[$sym] = \pack('P', MemoryAbi::STRING_HEADER_SIZE) . \pack('P', MemoryAbi::STRING_HEADER_SIZE) . \pack('P', $line)
+            . \pack('P', MemoryAbi::STRING_HEADER_SIZE) . \pack('P', MemoryAbi::STRING_HEADER_SIZE) . \pack('P', MemoryAbi::STRING_HEADER_SIZE);
+        $this->relocs[$sym] = [0 => $this->tabStr($this->cloName($id)), 8 => $this->tabStr($fd !== null ? $fd->file : ''),
+            24 => $this->tabStr(\implode(',', $ps)), 32 => $this->tabStr(\implode(',', $names)), 40 => $this->tabStr($kinds)];
+        return $sym;
+    }
+
+    /** Capture kind codes of a view record: 1 int, 2 bool, 3 float, 4 string, 5 array, 6 object, 7 cell (0: not shown). */
+    private const CAP_KINDS = [Type::KIND_INT => 1, Type::KIND_BOOL => 2, Type::KIND_FLOAT => 3, Type::KIND_STRING => 4,
+        Type::KIND_ARRAY => 5, Type::KIND_OBJ => 6, Type::KIND_UNION => 6, Type::KIND_CELL => 7];
 
     /** The thunk word of class `$c`'s descriptor: its `__invoke` thunk ('' = not callable). */
     private function invokeThunk(string $c): string
