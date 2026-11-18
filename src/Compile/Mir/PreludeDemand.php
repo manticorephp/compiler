@@ -124,6 +124,27 @@ final class PreludeDemand
         'is_callable' => true, 'defined' => true, 'constant' => true, 'method_exists' => true, 'property_exists' => true,
         'is_a' => true, 'is_subclass_of' => true, 'class_implements' => true, 'class_parents' => true, 'get_class_methods' => true];
 
+    private const CALLABLE_TAKERS = ['call_user_func' => true, 'call_user_func_array' => true, 'array_map' => true,
+        'is_callable' => true, 'function_exists' => true, 'iterator_apply' => true, 'register_shutdown_function' => true,
+        'set_error_handler' => true, 'set_exception_handler' => true, 'spl_autoload_register' => true, 'forward_static_call' => true];
+
+    /**
+     * A string literal that spells a function name in a callable position: assigned (`$f = 'sort'`), returned,
+     * a ternary arm, or the first argument of a callable-taking function. The run-time call `$f(...)` reaches the
+     * prelude body only if the gate saw the name, and a literal anywhere else (a table key, a comparison, a list
+     * of names the compiler itself carries) is data that must not pull a prelude file in.
+     * @param Token[] $toks
+     */
+    private static function literalUsedAsCallable(array $toks, int $i): bool
+    {
+        if ($i < 1 || \preg_match('/^["\']\\\\?[A-Za-z_][A-Za-z0-9_]*["\']$/', $toks[$i]->lexeme) !== 1) { return false; }
+        $p = $toks[$i - 1];
+        if ($p->kind === TokenKind::Equals || $p->kind === TokenKind::Question || $p->kind === TokenKind::Colon) { return true; }
+        if ($p->kind === TokenKind::Keyword) { return \strtolower($p->lexeme) === 'return'; }
+        return $p->kind === TokenKind::OpenParen && $i >= 2 && $toks[$i - 2]->kind === TokenKind::Identifier
+            && isset(self::CALLABLE_TAKERS[\strtolower($toks[$i - 2]->lexeme)]);
+    }
+
     /** @param Token[] $toks */
     private static function literalUsedAsName(array $toks, int $i): bool
     {
@@ -391,6 +412,9 @@ final class PreludeDemand
                     $this->mysqliLit = true;
                 }
                 $this->walkInterpolation($t->lexeme);
+                if (self::literalUsedAsCallable($toks, $i)) {
+                    $this->calls[\strtolower(\ltrim(\substr($t->lexeme, 1, -1), '\\'))] = true;
+                }
                 $i = $i + 1;
                 continue;
             }
