@@ -1,6 +1,6 @@
 # Native backend: M6 "References finish" plan
 
-Status: plan, 2026-11-18, branch `spike/native-m6` off `spike/native-backend` @ 5c7bb3854. No code yet.
+Status: plan approved 2026-11-18 (decisions in §4), branch `spike/native-m6` off `spike/native-backend` @ be0d0a190.
 Scope (gaps.md §3, §8 M6): references.md steps 7, 8, 9; lazy boxes; by-ref method args; static props on the
 box layout; the `VecCopyOnAssign` fix; `refKept` on Monomorphize clones; `use (&$x)`; the by-ref boxes M7
 left as emitter boxes. Companions: `references.md` (design, as built 0–6), `cells.md` (§2.6 R1–R5, "M1 cell
@@ -328,6 +328,14 @@ self-host build (`bin/build` twice, bit-identical), run by the user at the end.
 (ELF) exists. Until then, macOS arm64 only, stated in each slice's report.
 
 ## 4. Open questions (recommendation first)
+
+**Decisions (user, 2026-11-18): all seven recommendations approved.** (1) M6.4 is the shared `VecCopyOnAssign`
+change, with its intended LLVM IR diff. (2) The by-ref boxes M7 left as emitter boxes are converted natively
+(M6.10), no MIR `Box_`. (3) "Returned by ref" (`return $p`) is computed natively in M6.7; no `refKept` change.
+(4) Thunks for by-ref signatures take a scratch cell per by-ref param; a dynamic `$f($x)` with a variable
+argument whose targets have a by-ref param is refused at compile time, naming the call. (5) Typed-property
+references enforce php's `TypeError` natively in M6.8. (6) Raw-channel element references stay refused; a
+front-end miss is a repro + issue. (7) #669 (cycle collection) is out of M6.
 
 1. **M6.4: the shared `VecCopyOnAssign` change (intended LLVM IR diff) or a native-only answer?**
    *Recommend shared.* One predicate already decides "copied on entry ⇒ owned" for both backends. A
