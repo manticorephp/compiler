@@ -2641,6 +2641,7 @@ final class Lower
         $post = \count($this->postName);
         $top = $this->slotTop;
         $args = $this->argVals($fd, 0, $n->args, $n->line, true);
+        $this->nullArgChecks($fd, $n, $args);
         $rk = $fd->returnsByRef ? 'i' : self::kind($fd->returnType);
         $d = $this->call(self::symbol($fd->name), $args, $rk === '' ? 'i' : $rk);
         $this->refCheck($post, $top, $n->ownLive);
@@ -2745,6 +2746,7 @@ final class Lower
         }
         if ($name === 'strlen' && $argc === 1 && self::kind($a[0]->type) === 's') {
             $s = $this->expr($a[0]);
+            $this->nullStrArg('strlen', 1, 'string', $s);
             $d = $this->strLen($s);
             if ($this->freshStr($a[0])) {
                 $this->release($s);
@@ -2758,6 +2760,7 @@ final class Lower
             $mark = \count($this->tmpV);
             $s = $this->expr($a[0]);
             $this->holdIfFresh($a[0], $s);
+            $this->nullStrArg($name, 1, 'string', $s);
             /** @var int[] $args */
             $args = [$s];
             if ($argc === 2) {

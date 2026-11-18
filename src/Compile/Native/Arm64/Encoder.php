@@ -2,11 +2,21 @@
 
 namespace Compile\Native\Arm64;
 
+use Compile\Native\Inst;
+use Compile\Native\Reloc;
+use Compile\Native\CodeEncoder;
+
 /** Inst[] of one function -> little-endian code bytes plus relocations. */
-final class Encoder
+final class Encoder implements CodeEncoder
 {
     /** @var Reloc[] */
     public array $relocs = [];
+
+    /** @return Reloc[] */
+    public function relocs(): array
+    {
+        return $this->relocs;
+    }
 
     /** @param Inst[] $insts */
     public function encode(array $insts): string

@@ -2,6 +2,7 @@
 
 namespace Compile\Native\Arm64;
 
+use Compile\Native\Inst;
 use Compile\Native\Alloc;
 use Compile\Native\LirFunc;
 use Compile\Native\LirOp;

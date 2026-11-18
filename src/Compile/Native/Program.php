@@ -7,7 +7,7 @@ use Compile\Mir\Module;
 /** A whole native program: the reachable PHP functions, the runtime they call, `main`. */
 final class Program
 {
-    /** @var array<string, Arm64\Inst[]> symbol → code */
+    /** @var array<string, Inst[]> symbol → code */
     public array $functions = [];
     /** @var array<string, string> read-only data symbol → bytes */
     public array $data = [];
@@ -147,12 +147,14 @@ final class Program
         if ($inline) {
             $lirs = self::live($lirs, $relocs);
         }
+        $x64 = Target::$x64;
         $isel = new Arm64\Isel();
+        $xsel = new X64\Isel();
         foreach ($lirs as $lf) {
             $t0 = \hrtime(true);
             $ra = RangeScan::run($lf);
             $t1 = \hrtime(true);
-            $p->functions[$lf->symbol] = $isel->select($lf, $ra);
+            $p->functions[$lf->symbol] = $x64 ? $xsel->select($lf, $ra) : $isel->select($lf, $ra);
             $us['regalloc'] += \intdiv($t1 - $t0, 1000);
             $us['isel'] += \intdiv(\hrtime(true) - $t1, 1000);
         }
@@ -163,7 +165,7 @@ final class Program
             }
             \fwrite(\STDERR, $line . "\n");
         }
-        $p->functions['main'] = Arm64\Isel::mainStub($exc);
+        $p->functions['main'] = $x64 ? X64\Isel::mainStub($exc) : Arm64\Isel::mainStub($exc);
         $p->data = $data + $p->assertData;
         foreach ($rt->data as $k => $v) {
             $p->data[$k] = $v;

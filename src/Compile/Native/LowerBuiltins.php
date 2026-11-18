@@ -346,6 +346,7 @@ trait LowerBuiltins
         }
         if ($name === 'ord' && $argc === 1 && self::kind($a[0]->type) === 's') {
             $s = $this->expr($a[0]);
+            $this->nullStrArg('ord', 1, 'character', $s);
             $d = $this->f->newVreg();
             $this->emit(new LirOp('ldb', $d, [$s]));
             if ($this->freshStr($a[0])) {
@@ -367,6 +368,7 @@ trait LowerBuiltins
             $mark = \count($this->tmpV);
             $s = $this->expr($a[0]);
             $this->holdIfFresh($a[0], $s);
+            $this->nullStrArg('strtolower', 1, 'string', $s);
             $this->truncTmp($mark);
             $d = $this->call(StdRuntime::LOWER, [$s], 's');
             if ($this->freshStr($a[0])) {
@@ -385,6 +387,7 @@ trait LowerBuiltins
                 $this->pushTmp($s, 's');
             } else {
                 $this->holdIfFresh($a[0], $s);
+                $this->nullStrArg('substr', 1, 'string', $s);
             }
             $st = self::kind($a[1]->type) === 'c' ? $this->numOf($a[1], 'i') : $this->expr($a[1]);
             $has = $argc === 3 && !($a[2] instanceof NullConst);
@@ -607,17 +610,7 @@ trait LowerBuiltins
         $stepB = $this->f->newBlock();
         $exit = $this->f->newBlock();
         $setup = $this->f->newBlock();
-        // an empty subject skips the loop's exit block: its arena restore reads marks taken in the setup
-        $empty = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$len], 0, true, '', 'eq', $empty->id, $setup->id));
-        $this->start($setup);
-        $this->emit(new LirOp('ld', $fl, [$arr], MemoryAbi::ARRAY_FLAGS_OFFSET));
-        $this->emit(new LirOp('andi', $hs, [$fl], MemoryAbi::ARRAY_FLAG_HASHED));
-        $sh = $this->f->newVreg();
-        $this->emit(new LirOp('lsli', $sh, [$hs], 4));
-        $this->emit(new LirOp('addi', $stride, [$sh], 8, true));
-        $this->emit(new LirOp('add', $base, [$arr, $sh]));
-        $this->emit(new LirOp('addi', $base, [$base], MemoryAbi::ARRAY_HEADER_SIZE, true));
+        // the arena mark is taken before the empty-loop branch: the exit restores it on every path
         $arena = new ArenaContext();
         $reset = $arena->canResetForeach($fe, $this->fd->body, false, $this->paramNames);
         if (!$reset && $arena->holdsArena(null, $fe->body, null)) {
@@ -629,6 +622,15 @@ trait LowerBuiltins
             $cur = $this->call(Runtime::ARENA_CUR, [], 'i');
             $used = $this->call(Runtime::ARENA_USED, [], 'i');
         }
+        $this->emit(new LirOp('cbr', -1, [$len], 0, true, '', 'eq', $exit->id, $setup->id));
+        $this->start($setup);
+        $this->emit(new LirOp('ld', $fl, [$arr], MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $this->emit(new LirOp('andi', $hs, [$fl], MemoryAbi::ARRAY_FLAG_HASHED));
+        $sh = $this->f->newVreg();
+        $this->emit(new LirOp('lsli', $sh, [$hs], 4));
+        $this->emit(new LirOp('addi', $stride, [$sh], 8, true));
+        $this->emit(new LirOp('add', $base, [$arr, $sh]));
+        $this->emit(new LirOp('addi', $base, [$base], MemoryAbi::ARRAY_HEADER_SIZE, true));
         $this->br($bodyB);
         $this->start($bodyB);
         $e = $this->f->newVreg();
@@ -675,7 +677,6 @@ trait LowerBuiltins
         if ($reset) {
             $this->call(Runtime::ARENA_RESTORE, [$cur, $used], '');
         }
-        $this->start($empty);
         if ($owned) {
             \array_pop($this->iterOwned);
             $this->arrRelease($arr);
@@ -823,6 +824,65 @@ trait LowerBuiltins
         }
         $this->start($join);
         return $d;
+    }
+
+    /**
+     * php's TypeError for null reaching a non-nullable parameter (`f(): Argument #1 ($x) must be of type string,
+     * null given`; ` called in F on line N` for a user function). A string argument holding null is
+     * {@see Runtime::NULL_STR} (a `?string` / never-written string); a cell argument holding CELL_NULL into a typed
+     * non-nullable cell parameter (`int|float`) is the same mistake. For an INTERNAL function (stdlib, prelude) php
+     * deprecates and coerces today; the project throws the TypeError php 9 will.
+     * @param int[] $vals
+     */
+    private function nullArgChecks(\Compile\Mir\FunctionDef $fd, Call $n, array $vals): void
+    {
+        $name = $fd->name;
+        $cut = \strpos($name, '$');
+        $base = $cut === false ? $name : \substr($name, 0, $cut);
+        $internal = $fd->isPrelude || isset(StdlibSource::$internal['f:' . \strtolower($base)]);
+        $self = \count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0;
+        foreach ($fd->params as $i => $p) {
+            if ($p->byRef || $p->nullHinted || $p->default instanceof NullConst || !isset($vals[$i]) || $p->name === 'this') {
+                continue;
+            }
+            $k = self::kind($p->type);
+            $tt = $k === 's' ? 'string' : self::numericHint($p->type);
+            if ($tt === '') {
+                // ponytail: an erased union parameter (`array|string`) has no php spelling here; null passes
+                continue;
+            }
+            $disp = $this->fnDisplay($fd);
+            if (\str_starts_with($disp, '__nat_')) {
+                // a native-only body standing in for the php function (`__nat_explode` for explode)
+                $disp = \substr($disp, 6);
+            }
+            $site = $disp . '(): Argument #' . (string)($i + 1 - $self) . ' ($' . $p->name . ') must be of type '
+                . $tt . ', null given'
+                . (!$internal && $this->fd->file !== '' && $n->line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$n->line : '');
+            $null = $k === 's' ? $this->nullStr() : $this->kInt(MemoryAbi::CELL_NULL);
+            $this->raiseIf('eq', $vals[$i], $null, false, 'TypeError', $site);
+        }
+    }
+
+    /** php's spelling of a non-nullable numeric cell parameter (`int|float`, …), '' for any other cell. */
+    private static function numericHint(Type $t): string
+    {
+        if ($t->kind !== Type::KIND_CELL || !$t->numeric || ($t->numericAtoms & (Type::NUM_NULL | Type::NUM_OTHER)) !== 0) {
+            return '';
+        }
+        $parts = [];
+        foreach ([Type::NUM_INT => 'int', Type::NUM_FLOAT => 'float', Type::NUM_BOOL => 'bool'] as $bit => $name) {
+            if (($t->numericAtoms & $bit) !== 0) {
+                $parts[] = $name;
+            }
+        }
+        return \implode('|', $parts);
+    }
+
+    /** A native builtin's string argument `$v` (#$pos, php's parameter `$param`) holding null: php 9's TypeError. */
+    private function nullStrArg(string $fn, int $pos, string $param, int $v): void
+    {
+        $this->raiseIf('eq', $v, $this->nullStr(), false, 'TypeError', $fn . '(): Argument #' . (string)$pos . ' ($' . $param . ') must be of type string, null given');
     }
 
     /** The address of {@see Runtime::NULL_STR}'s data. */

@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # Native backend cases: compile each with bin/manticore --backend=native, diff vs expected/ (php's output).
-#   [MC=compiler] bash tests/native/run.sh [--asm] [--linux] [-k substr]
+#   [MC=compiler] bash tests/native/run.sh [--asm] [--linux] [--arch arm64|x86_64] [-k substr]
 #   default: our encoder + Mach-O writer;  --asm: text assembly assembled by cc (cross-checks the encoder)
 #   --linux: cross-compile every case to a Linux arm64 object (ELF writer, or GNU as text with --asm) on this host,
 #            then link and run the whole batch in the lima VM `docker` ($LIMA_VM; needs `cc` there) in one
 #            `limactl shell` call; the repo (and so the work dir under it) must be mounted at the same path.
+#   --arch x86_64: the x86_64 backend. On macOS the binaries link with `cc -arch x86_64` and run under Rosetta 2;
+#            with --linux the VM links with $X64_CC (default x86_64-linux-gnu-gcc) and runs each binary through
+#            $X64_RUN (default `qemu-x86_64 -L /usr/x86_64-linux-gnu`): apt gcc-x86-64-linux-gnu libc6-dev-amd64-cross qemu-user.
 # stdout is compared alone against expected/<name>.out. Optional sidecars: expected/<name>.rc (exit code, default 0)
 # and expected/<name>.err (the binary's stderr, verbatim — the uncaught-exception line is the LLVM binary's, not php's).
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mc=${MC:-$root/bin/manticore}
-asm=; linux=; filter=
+asm=; linux=; filter=; arch=
 while [ $# -gt 0 ]; do
-  case $1 in --asm) asm=--emit-asm ;; --linux) linux=1 ;; -k) filter=$2; shift ;; esac; shift
+  case $1 in --asm) asm=--emit-asm ;; --linux) linux=1 ;; --arch) arch="--arch $2"; shift ;; -k) filter=$2; shift ;; esac; shift
 done
 if [ -n "$linux" ]; then tmp=$(mktemp -d "$root/.nbe-linux.XXXXXX"); else tmp=$(mktemp -d); fi
 trap 'rm -rf "$tmp"' EXIT
@@ -23,12 +26,12 @@ for src in "$root"/tests/native/cases/*.php; do
   [ -n "$filter" ] && [[ $name != *$filter* ]] && continue
   if [ -n "$linux" ]; then
     ext=o; [ -n "$asm" ] && ext=s
-    if ! "$mc" compile --backend=native --os linux $asm --quiet "$src" -o "$tmp/$name.$ext" 2> "$tmp/$name.cerr"; then
+    if ! "$mc" compile --backend=native --os linux $arch $asm --quiet "$src" -o "$tmp/$name.$ext" 2> "$tmp/$name.cerr"; then
       echo "FAIL $name (compile): $(tail -3 "$tmp/$name.cerr")"; fail=$((fail+1)); continue
     fi
     names+=("$name"); continue
   fi
-  if ! "$mc" compile --backend=native $asm --quiet "$src" -o "$tmp/$name" 2> "$tmp/$name.cerr"; then
+  if ! "$mc" compile --backend=native $arch $asm --quiet "$src" -o "$tmp/$name" 2> "$tmp/$name.cerr"; then
     echo "FAIL $name (compile): $(tail -3 "$tmp/$name.cerr")"; fail=$((fail+1)); continue
   fi
   "$tmp/$name" > "$tmp/$name.out" 2> "$tmp/$name.err"; echo $? > "$tmp/$name.rc"
@@ -36,13 +39,15 @@ for src in "$root"/tests/native/cases/*.php; do
 done
 if [ -n "$linux" ] && [ ${#names[@]} -gt 0 ]; then
   # the mount is read-only: build and run in a VM-local dir, stream the results back as a tar
+  vmcc=cc; vmrun=; vmtime=20
+  if [ "$arch" = "--arch x86_64" ]; then vmcc=${X64_CC:-x86_64-linux-gnu-gcc}; vmrun=${X64_RUN:-qemu-x86_64 -L /usr/x86_64-linux-gnu}; vmtime=180; fi
   cat > "$tmp/vm.sh" <<VM
 w=\$(mktemp -d); trap 'rm -rf "\$w"' EXIT
 cp "$tmp"/*.o "$tmp"/*.s "\$w" 2>/dev/null; cd "\$w"
 for n in ${names[*]}; do
   f=\$n.o; [ -f \$n.s ] && f=\$n.s
-  if ! cc \$f -o \$n.bin 2> \$n.lerr; then echo 255 > \$n.rc; : > \$n.out; : > \$n.err; continue; fi
-  timeout 20 ./\$n.bin > \$n.out 2> \$n.err; echo \$? > \$n.rc
+  if ! $vmcc \$f -o \$n.bin 2> \$n.lerr; then echo 255 > \$n.rc; : > \$n.out; : > \$n.err; continue; fi
+  timeout $vmtime $vmrun ./\$n.bin > \$n.out 2> \$n.err; echo \$? > \$n.rc
 done
 tar cf - *.out *.err *.rc *.lerr 2>/dev/null
 VM

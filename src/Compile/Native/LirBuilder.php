@@ -98,7 +98,7 @@ final class LirBuilder
 
     /**
      * @param int[] $args
-     * `$variadicFrom` ≥ 0: args from that index on go on the stack (Apple arm64 varargs).
+     * `$variadicFrom` ≥ 0: args from that index on are variadic (Darwin arm64: on the stack; SysV: al = vector count).
      */
     public function call(string $sym, array $args, bool $result = true, int $variadicFrom = -1): int
     {
@@ -107,7 +107,7 @@ final class LirBuilder
         return $d;
     }
 
-    /** Call a C function returning `int`: AAPCS64 leaves x0's upper half unspecified, so sign-extend w0. */
+    /** Call a C function returning `int`: AAPCS64 and SysV leave the upper half unspecified, so sign-extend the low word. */
     public function callInt32(string $sym, array $args): int
     {
         $s = $this->f->newVreg();

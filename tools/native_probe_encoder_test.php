@@ -11,7 +11,7 @@
 });
 
 use Compile\Native\Arm64\Encoder;
-use Compile\Native\Arm64\Inst;
+use Compile\Native\Inst;
 use Compile\Native\MachO\ObjectWriter;
 
 const SP = 31;
