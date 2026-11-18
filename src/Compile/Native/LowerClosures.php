@@ -510,7 +510,8 @@ trait LowerClosures
             return null;
         }
         foreach ($user as $i => $p) {
-            if ($p->byRef || $p->variadic || self::kind($p->type) === '') {
+            if ($p->byRef || $p->variadic || self::kind($p->type) === '' || ($p->type->isArray() && !self::cellElems($p->type))) {
+                // ponytail: a typed-element array parameter would need its cell elements unboxed
                 return null;
             }
             $d = $p->default;

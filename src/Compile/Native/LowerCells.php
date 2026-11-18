@@ -99,7 +99,8 @@ trait LowerCells
             return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
         }
         $k = self::kind($n->type);
-        if ($k === 'c') {
+        if ($k === 'c' || ($n instanceof \Compile\Mir\MethodCall_ && $n->type->kind === Type::KIND_UNKNOWN)) {
+            // an untyped method result (`mixed` with no live implementor to narrow it) is a cell
             return [$this->cellMark($this->expr($n)), -1];
         }
         $en = self::enumOf($n->type);
@@ -908,6 +909,12 @@ trait LowerCells
     /** php's spelling of a slot type in a TypeError: `?string` for a nullable scalar. */
     private static function hintText(Type $t, bool $nullable): string
     {
+        if ($t->kind === Type::KIND_OBJ) {
+            return ($nullable ? '?' : '') . \ltrim((string)$t->class, '\\');
+        }
+        if ($t->isArray()) {
+            return ($nullable ? '?' : '') . 'array';
+        }
         return ($nullable && $t->kind === Type::KIND_STRING ? '?' : '') . $t->toString();
     }
 
@@ -956,7 +963,7 @@ trait LowerCells
             return $d;
         }
         $k = $t->kind;
-        if ($k === Type::KIND_ARRAY || ($k === Type::KIND_OBJ && self::enumOf($t) === null && ($this->ct->has($t->class ?? '') || $this->ct->isInterface($t->class ?? '')))) {
+        if (($k === Type::KIND_ARRAY && self::cellElems($t)) || ($k === Type::KIND_OBJ && self::enumOf($t) === null && ($this->ct->has($t->class ?? '') || $this->ct->isInterface($t->class ?? '')))) {
             return $this->unboxPtr($t, $c, $prefix, $suffix);
         }
         $sym = $k === Type::KIND_INT ? CellRuntime::ARG_INT : ($k === Type::KIND_FLOAT ? CellRuntime::ARG_FLOAT
@@ -1469,6 +1476,23 @@ trait LowerCells
         $b->emit(new LirOp('lsli', $two, [$order], 1));
         $b->ret($two);
         $b->at($cls);
+        if ($this->usedClosures !== []) {
+            // closures: the same object is equal, two others are not (php's uncomparable)
+            $clo = $b->block();
+            $notClo = $b->block();
+            $b->cbr('eq', $cx, $b->k($this->ct->closureId), false, $clo, $notClo);
+            $b->at($clo);
+            $id = $b->block();
+            $other = $b->block();
+            $b->cbr('eq', $x, $y, false, $id, $other);
+            $b->at($id);
+            $b->ret($same);
+            $b->at($other);
+            $two2 = $b->f->newVreg();
+            $b->emit(new LirOp('lsli', $two2, [$order], 1));
+            $b->ret($two2);
+            $b->at($notClo);
+        }
         foreach ($this->usedClasses as $c => $_) {
             $cd = $this->ct->classes[$c];
             $y1 = $b->block();

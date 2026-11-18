@@ -38,6 +38,8 @@ final class CellRuntime
     public const TYPENAME = '__nrt_cell_typename';
     /** `(c, site, suffix)`: raise the boundary TypeError for `c` (an array / object slot it does not fit). */
     public const ARG_FAIL = '__nrt_cell_arg_fail';
+    /** `(c, k)`: php's value name in an Error (`zend_zval_value_name`): `true` / `false` for a bool, else the type name. */
+    public const VALNAME = '__nrt_cell_valname';
     public const ARR_STR = '__nrt_arr_to_str';
     /** `(c, dec)` → the cell stepped by php's `++` / `--` (a fresh +1). */
     public const INCDEC = '__nrt_cell_incdec';
@@ -99,7 +101,7 @@ final class CellRuntime
     {
         return \in_array($name, [self::BOX_BIG, self::BOX_F, self::ARITH, self::ARITH_N, self::STR_NUM, self::ECHO,
             self::STR, self::RETAIN, self::DROP, self::TO_INT, self::TO_FLOAT, self::TRUTHY, self::EQ, self::SAME,
-            self::CMP, self::ARG_INT, self::ARG_FLOAT, self::ARG_BOOL, self::ARG_STR, self::ARG_FAIL, self::TYPENAME, self::ARR_STR, self::INCDEC, self::ELEM, self::SEP], true);
+            self::CMP, self::ARG_INT, self::ARG_FLOAT, self::ARG_BOOL, self::ARG_STR, self::ARG_FAIL, self::VALNAME, self::TYPENAME, self::ARR_STR, self::INCDEC, self::ELEM, self::SEP], true);
     }
 
     public function gen(LirBuilder $b, string $name): void
@@ -134,11 +136,27 @@ final class CellRuntime
             $this->sep($b);
         } elseif ($name === self::TYPENAME) {
             $this->typeName($b);
+        } elseif ($name === self::VALNAME) {
+            $c = $b->param();
+            $k = $b->param();
+            $isB = $b->block();
+            $notB = $b->block();
+            $b->cbr('eq', self::tag($b, $c), MemoryAbi::CELL_TAG_BOOL, true, $isB, $notB);
+            $b->at($isB);
+            $isT = $b->block();
+            $isF = $b->block();
+            $b->cbr('ne', $b->op('and', $c, $b->k(1)), 0, true, $isT, $isF);
+            $b->at($isT);
+            $b->ret($this->lit($b, 'true'));
+            $b->at($isF);
+            $b->ret($this->lit($b, 'false'));
+            $b->at($notB);
+            $b->ret($b->call(self::TYPENAME, [$c, $k]));
         } elseif ($name === self::ARG_FAIL) {
             $c = $b->param();
             $site = $b->param();
             $suffix = $b->param();
-            $tn = $b->call(self::TYPENAME, [$c, $b->k(self::K_CELL)]);
+            $tn = $b->call(self::VALNAME, [$c, $b->k(self::K_CELL)]);
             $m1 = $b->call(Runtime::CONCAT, [$site, $this->lit($b, ', ')]);
             $m2 = $b->call(Runtime::CONCAT, [$m1, $tn]);
             $b->call(Runtime::RELEASE, [$m1], false);

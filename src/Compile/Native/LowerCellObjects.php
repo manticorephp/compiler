@@ -96,7 +96,7 @@ trait LowerCellObjects
         $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
         if ($nonObj === null) {
             $saved = $this->enterCold($bad);
-            $tn = $this->call(CellRuntime::TYPENAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
+            $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
             $this->raise('Error', $this->call(Runtime::CONCAT, [$this->lit($errPrefix), $tn], 's'), true);
             $this->cur = $saved;
         } else {
@@ -285,7 +285,7 @@ trait LowerCellObjects
     {
         [$c, $raw] = $this->boxNode($obj);
         $rel = $obj->type->kind === Type::KIND_INT ? 'c' : $this->rawRel($obj);
-        $tn = $this->call(CellRuntime::TYPENAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
+        $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
         if ($rel !== '') {
             $this->releaseKind($rel, $rel === 'c' ? $c : $raw);
         }
@@ -584,7 +584,7 @@ trait LowerCellObjects
             $ok = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
             $saved = $this->enterCold($bad);
-            $tn = $this->call(CellRuntime::TYPENAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
+            $tn = $this->call(CellRuntime::VALNAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
             $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot assign '), $tn], 's');
             $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($suffix)], 's');
             $this->release($m1);

@@ -1190,6 +1190,10 @@ trait LowerObjects
         if ($cands === null) {
             $this->reject('method call receiver', $n->object->type->toString());
         }
+        // closed world: only classes the program can make take an arm
+        $live = \array_values(\array_filter($cands, fn(string $k): bool => isset(self::$newClasses[$k]) || $this->ct->isA($k, 'Throwable')
+            || self::enumNamed($k) !== null));
+        $cands = $live;
         $viaCall = $cands !== [];
         foreach ($cands as $k) {
             if ($this->ct->methodFn($k, $n->method) !== '' || $this->ct->methodFn($k, '__call') === '') {
@@ -1223,7 +1227,12 @@ trait LowerObjects
             $byFn[$fn][] = $this->ct->classId($k);
         }
         if (\count($byFn) === 0) {
-            $this->reject('method call on ' . $c . ' with no concrete class', '');
+            // no class of the program is one: the receiver cannot exist (closed world), the call is dead
+            $this->stmt($n->object);
+            $this->emit(new LirOp('trap'));
+            $this->start($this->f->newBlock());
+            $k = self::kind($n->type);
+            return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
         }
         $r = $this->expr($n->object);
         $this->nullGuard($n->object, $r, 'Call to a member function ' . $n->method . '() on null');
@@ -1233,7 +1242,7 @@ trait LowerObjects
         if (\count($byFn) === 1) {
             $d = $this->callMethod((string)\array_key_first($byFn), $r, $n->args, $n->ownLive, $n->line);
         } else {
-            $d = $this->dispatch($byFn, $r, $n->args, $n->method, $n->ownLive, $n->line);
+            $d = $this->dispatch($byFn, $r, $n->args, $n->method, $n->ownLive, $n->line, self::kind($n->type) === 'c');
         }
         $this->truncTmp($mark);
         if ($this->freshObj($n->object)) {
@@ -1252,7 +1261,7 @@ trait LowerObjects
      * @param Node[] $args
      * @param array<string, \Compile\Mir\MemoryOp_> $live drops if the call throws out of the frame
      */
-    private function dispatch(array $byFn, int $recv, array $args, string $method, array $live = [], int $line = 0): int
+    private function dispatch(array $byFn, int $recv, array $args, string $method, array $live = [], int $line = 0, bool $boxed = false): int
     {
         /** @var FunctionDef[] $fds */
         $fds = [];
@@ -1263,6 +1272,11 @@ trait LowerObjects
         }
         $fd0 = $fds[0];
         foreach ($fds as $fd) {
+            if (\count($fd->params) === \count($fd0->params) && $fd->params[0]->name === 'this' && self::retKind($fd) !== self::retKind($fd0)
+                && $boxed) {
+                // the targets answer different classes (a narrowed return): each arm boxes into the caller's cell
+                return $this->dispatchBoxed($byFn, $recv, $args, $live);
+            }
             if (\count($fd->params) !== \count($fd0->params) || self::retKind($fd) !== self::retKind($fd0)
                 || $fd->params[0]->name !== 'this') {
                 $this->reject('dispatch of ' . $method . ' over differing signatures', '');
@@ -1907,7 +1921,8 @@ trait LowerObjects
             /** @var string[] $props */
             $props = [];
             foreach ($cd->propertyNames as $prop) {
-                if (!isset($cd->virtualProps[$prop])) {
+                // the prelude Throwables' backtrace columns are the runtime's, not php properties
+                if (!isset($cd->virtualProps[$prop]) && !($this->ct->isA($c, 'Throwable') && \in_array($prop, ['traceNames', 'traceLines', 'traceFiles'], true))) {
                     $props[] = $prop;
                 }
             }
