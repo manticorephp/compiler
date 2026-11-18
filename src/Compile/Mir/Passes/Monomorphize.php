@@ -630,6 +630,7 @@ final class Monomorphize implements Pass
             $np->docList = $p->docList;
             $np->elemGuessed = $p->elemGuessed;
             $np->elemGuessWithdrawn = $p->elemGuessWithdrawn;
+            $np->refKept = $p->refKept;
             $newParams[] = $np;
         }
         try {
@@ -998,6 +999,7 @@ final class Monomorphize implements Pass
             $np->docList = $p->docList;
             $np->elemGuessed = $p->elemGuessed;
             $np->elemGuessWithdrawn = $p->elemGuessWithdrawn;
+            $np->refKept = $p->refKept;
             $newParams[] = $np;
         }
         $clFn = new FunctionDef($newName, $newParams, $orig->returnType, $clBody, $orig->returnsByRef, $orig->isPrelude);
