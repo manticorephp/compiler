@@ -162,6 +162,9 @@ final class MemoryAbi
      *  cell tag; anything at or below it is a raw double (or, in a raw slot, a
      *  pointer — every userspace address fits the 48 payload bits). */
     public const CELL_TAGGED_MIN = -4503599627370496;
+    /** Native backend only: the "not passed" mark of a dynamic call's argument (a NULL-tagged word with payload 1,
+     *  never a value: the thunk replaces it by the parameter's default or raises). */
+    public const CELL_UNDEF_ARG = -3659174697238527;
 
     /**
      * Sentinel at a `#[Struct]` instance's `ptr-8`. A struct is a value type

@@ -77,7 +77,7 @@ final class Isel
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
                 if ($op->isCall()) {
-                    $this->outArea = \max($this->outArea, 8 * $this->stackArgs($op));
+                    $this->outArea = \max($this->outArea, 8 * \count($this->stackArgs($op)));
                 }
                 if ($op->isCall() || self::$noLeaf) {
                     $this->hasCall = true;
@@ -294,20 +294,27 @@ final class Isel
         return $v >= -2147483648 && $v <= 2147483647;
     }
 
-    /** Arguments of `$op` passed on the stack: integer-class args past the sixth (floats past the eighth refuse). */
-    private function stackArgs(LirOp $op): int
+    /**
+     * Arguments of `$op` passed on the stack, in argument order (index into the call's own args, without a `calli`
+     * target): integer-class args past the sixth, floats past the eighth.
+     * @return int[]
+     */
+    private function stackArgs(LirOp $op): array
     {
+        $srcs = $op->srcs;
+        if ($op->op === 'calli') {
+            \array_shift($srcs);
+        }
         $ng = 0;
-        $n = 0;
-        foreach ($op->srcs as $k => $v) {
-            if ($k === 0 && $op->op === 'calli') {
-                continue;
-            }
-            if (!isset($this->f->fpr[$v]) && $ng++ >= 6) {
-                $n++;
+        $nf = 0;
+        /** @var int[] $out */
+        $out = [];
+        foreach ($srcs as $k => $v) {
+            if (isset($this->f->fpr[$v]) ? $nf++ >= 8 : $ng++ >= 6) {
+                $out[] = $k;
             }
         }
-        return $n;
+        return $out;
     }
 
     private function slotOff(int $v): int
@@ -902,7 +909,8 @@ final class Isel
     }
 
     /**
-     * SysV call: integer-class args past the sixth go to the outgoing area first (in argument order), then
+     * SysV call: integer-class args past the sixth and floats past the eighth go to the outgoing area first (in
+     * argument order), then
      * integer args reach rdi rsi rdx rcx r8 r9 as one parallel move, float args reach xmm0.. (allocated xmm
      * registers never overlap xmm0–xmm7: plain moves); spilled args load last. A variadic call sets al.
      */
@@ -913,11 +921,12 @@ final class Isel
             $fp = \array_shift($srcs);
             $this->mov(self::R11, $this->src($fp, self::R11));
         }
-        $ng = 0;
-        $j = 0;
-        foreach ($srcs as $v) {
-            if (!$this->isF($v) && $ng++ >= 6) {
-                $this->i('st', [$this->src($v, self::RAX), self::RSP], 8 * $j++);
+        foreach ($this->stackArgs($op) as $j => $k) {
+            $v = $srcs[$k];
+            if ($this->isF($v)) {
+                $this->i('stsd', [$this->src($v, 0), self::RSP], 8 * $j);
+            } else {
+                $this->i('st', [$this->src($v, self::RAX), self::RSP], 8 * $j);
             }
         }
         /** @var array<int, int> $moves */
@@ -933,7 +942,7 @@ final class Isel
             if ($f) {
                 $t = $nf++;
                 if ($t > 7) {
-                    throw new \RuntimeException('native: call ' . $op->sym . ': more than 8 float args');
+                    continue;
                 }
             } else {
                 if ($ng >= 6) {
@@ -976,7 +985,8 @@ final class Isel
 
     /**
      * Entry `param` ops ({@see \Compile\Native\RangeScan} puts them first): register args as one parallel
-     * move to each home, then stack args (index ≥ 6) loaded from above the return address.
+     * move to each home, then the stack args (integer past the sixth, float past the eighth; declaration order is
+     * argument order) loaded from above the return address.
      * @param LirOp[] $run
      */
     private function params(array $run): void
@@ -987,10 +997,7 @@ final class Isel
         $stack = [];
         foreach ($run as $p) {
             $f = $this->isF($p->dst);
-            if ($f && $p->imm > 7) {
-                throw new \RuntimeException('native: ' . $this->f->name . ': more than 8 float params');
-            }
-            if (!$f && $p->imm >= 6) {
+            if ($f ? $p->imm > 7 : $p->imm >= 6) {
                 $stack[] = $p;
                 continue;
             }
@@ -1006,13 +1013,13 @@ final class Isel
             }
         }
         $this->parallelMove($moves);
-        foreach ($stack as $p) {
+        foreach ($stack as $j => $p) {
             if (!isset($this->ra->reg[$p->dst]) && !isset($this->ra->slot[$p->dst])) {
                 continue;
             }
-            $off = $this->frame + 8 * \count($this->ra->usedCallee) + ($this->record ? 16 : 8) + 8 * ($p->imm - 6);
+            $off = $this->frame + 8 * \count($this->ra->usedCallee) + ($this->record ? 16 : 8) + 8 * $j;
             $d = $this->dstReg($p->dst);
-            $this->i('ld', [$d, self::RSP], $off);
+            $this->i($this->isF($p->dst) ? 'ldsd' : 'ld', [$d, self::RSP], $off);
             $this->writeBack($p->dst, $d);
         }
     }

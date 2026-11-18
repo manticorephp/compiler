@@ -1,0 +1,8 @@
+start
+in f
+dtor local
+shutdown 1
+shutdown 2 x 5
+g
+nested
+dtor global

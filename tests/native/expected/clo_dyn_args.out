@@ -1,0 +1,16 @@
+111 103 6
+45
+103 115 6
+16 117 14
+ArgumentCountError: add3(): Argument #1 ($a) not passed
+Error: Unknown named parameter $d
+Error: Named parameter $a overwrites previous argument
+Too few arguments to function add3(), 0 passed in CASES/clo_dyn_args.php on line 19 and at least 1 expected
+add3(): Argument #1 ($a) must be of type int, string given, called in CASES/clo_dyn_args.php on line 20
+15 8
+111,112
+111 103
+<x>
+12
+bool(true)
+<s> 21 <named>
