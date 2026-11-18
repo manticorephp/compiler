@@ -1625,6 +1625,28 @@ trait InferScans
                     $changed = true;
                 }
             }
+            // A static a closure captures by reference is one word shared with
+            // the closure's capture param, which the capture-site type does not pin
+            // (`use (&$s)` over `static $s = 5` while the body stores a string):
+            // the slot is a cell, the initialiser boxed into it.
+            if ($this->bodyHas($fn, Node::KIND_CLOSURE)) {
+                /** @var array<string, bool> $capSrc */
+                $capSrc = [];
+                $this->collectRefCapturedNames($fn->body, $active, $capSrc);
+                foreach ($capSrc as $cname => $unusedC) {
+                    $ccell = $cells[$cname] ?? '';
+                    if ($ccell === '') { continue; }
+                    $cit = $initTypes[$cname] ?? null;
+                    if ($cit === null || $cit->kind === Type::KIND_NULL) {
+                        $this->setGlobalCellDefault($module, $ccell, new IntConst(\Compile\MemoryAbi::CELL_NULL, Type::int_()));
+                    }
+                    $cprev = $this->staticLocalTypes[$ccell] ?? null;
+                    if ($cprev !== null && $cprev->kind === Type::KIND_CELL) { continue; }
+                    $this->staticLocalTypes[$ccell] = Type::cell();
+                    $this->rescanTargets[$fn->name] = true;
+                    $changed = true;
+                }
+            }
             // An array static whose element stores disagree with the element
             // its initialiser gave it (`static $seen = ['k' => 'v']; $seen['n']
             // = 1;`) holds both kinds: its element is a cell, as for a global.
@@ -1744,6 +1766,24 @@ trait InferScans
         foreach (Walk::children($n) as $c) { $this->collectPlainStaticLocals($c, $active, $cells, $initTypes); }
     }
 
+    /**
+     * The names of $active a closure literal in this body captures by reference.
+     * @param array<string,bool> $active
+     * @param array<string,bool> $out
+     */
+    private function collectRefCapturedNames(Node $n, array $active, array &$out): void
+    {
+        if ($n->kind === Node::KIND_CLOSURE) {
+            $i = -1;
+            foreach ($n->captures as $c) {
+                $i = $i + 1;
+                if (!($n->captureByRef[$i] ?? false) || $c->kind !== Node::KIND_LOAD_LOCAL) { continue; }
+                if (isset($active[$c->name])) { $out[$c->name] = true; }
+            }
+        }
+        foreach (Walk::children($n) as $ch) { $this->collectRefCapturedNames($ch, $active, $out); }
+    }
+
     private static function isSuperglobalVar(string $n): bool
     {
         return $n === '_SERVER' || $n === '_ENV' || $n === '_GET' || $n === '_POST'
@@ -1762,6 +1802,8 @@ trait InferScans
         $strKey = [];                    // var name → seen a string-keyed store
         /** @var array<string, Type> */
         $elemAll = [];                   // "name#kind" → an element store's Type
+        /** @var array<string, bool> $refCaptured */
+        $refCaptured = [];
         foreach ($module->functions as $fn) {
             $active = [];                // names that are global-backed HERE
             $this->collectGlobalBacked($fn->body, $active);
@@ -1776,8 +1818,16 @@ trait InferScans
             /** @var array<string,string> $aliasOf */
             $aliasOf = [];
             $this->collectGlobalStoreTypes($fn->body, $active, $observed, $elems, $elemBad, $strKey, $elemAll, $aliasOf);
+            // A `global $x` a closure inside a FUNCTION captures by reference: the capture
+            // param shares the module cell, and the stores `__main` makes are invisible to
+            // this frame's own disagreement test ({@see scanByRefCaptureWiden}). The cell
+            // is a CELL for every scope. `__main`'s own captures keep that test.
+            if ($fn->name !== '__main' && $this->bodyHas($fn, Node::KIND_CLOSURE)) {
+                $this->collectRefCapturedNames($fn->body, $active, $refCaptured);
+            }
         }
         $changed = false;
+        foreach ($refCaptured as $rname => $unusedR) { $observed[$rname] = Type::unknown(); unset($elems[$rname]); }
         // A global reached ONLY by appends (`$g = []` types the empty literal
         // unknown, so the join above records nothing) still has its element
         // evidence in $elems — walk both maps, not just $observed.
