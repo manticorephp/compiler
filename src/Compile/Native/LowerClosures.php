@@ -268,6 +268,14 @@ trait LowerClosures
             // a spread into a call of a fixed-arity function: bound at run time through its thunk ({@see spreadCall})
             self::$fnLits[$n->function] = true;
         }
+        if (($n instanceof \Compile\Mir\StaticCall_ && \strcasecmp($n->method, 'bind') === 0 && \strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0)
+            || ($n instanceof \Compile\Mir\MethodCall_ && (\strcasecmp($n->method, 'bindTo') === 0 || \strcasecmp($n->method, 'call') === 0))) {
+            $need[] = self::CLOSURE_BIND;
+            if ($n instanceof \Compile\Mir\MethodCall_ && \strcasecmp($n->method, 'call') === 0) {
+                self::$dynCalls = true;
+                $need[] = self::DYN;
+            }
+        }
         $spreadM = ($n instanceof \Compile\Mir\MethodCall_ || $n instanceof \Compile\Mir\StaticCall_) && self::hasSpread($n->args);
         if ($spreadM) {
             // a spread into a method call: through the method's thunk ({@see spreadMethod}), a table 1 row
@@ -318,8 +326,10 @@ trait LowerClosures
         $fn = '__closure_' . (string)$n->id;
         /** @var Type[] $caps */
         $caps = [];
-        foreach ($n->captures as $c) {
-            $caps[] = $c->type;
+        foreach ($n->captures as $i => $c) {
+            // a late-bound `$this` (a top-level closure Closure::bind fills) is a null object of the body's `$this` class
+            $bt = $c instanceof NullConst ? (($byName[$fn] ?? null)?->params[$i]->type ?? null) : null;
+            $caps[] = $bt !== null && self::kind($bt) === 'o' ? $bt : $c->type;
         }
         $old = self::$cloCaps[$n->id] ?? null;
         if ($old !== null) {
@@ -788,8 +798,14 @@ trait LowerClosures
         $vals = [];
         /** @var string[] $ks */
         $ks = [];
-        foreach ($n->captures as $c) {
+        foreach ($n->captures as $i => $c) {
             $k = self::kind($c->type);
+            if ($c instanceof NullConst && self::kind(self::$cloCaps[$n->id][$i] ?? Type::unknown()) === 'o') {
+                // the late-bound `$this` slot, empty until a bind
+                $vals[] = $this->kInt(0);
+                $ks[] = 'o';
+                continue;
+            }
             if ($k === '') {
                 $this->rejectNode($c);
             }
@@ -1033,6 +1049,60 @@ trait LowerClosures
         return $this->invokeArr($inv);
     }
 
+    public const CLOSURE_BIND = '__nat_closure_bind';
+
+    /**
+     * `Closure::bind($f, $o, ...)`, `$f->bindTo($o, ...)`, `$f->call($o, ...)` on a closure: a closure receiver, or a
+     * cell when no class of the program declares a method of that name.
+     */
+    private function isClosureBind(Node $n): bool
+    {
+        if ($n instanceof \Compile\Mir\StaticCall_) {
+            return \strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0 && \strcasecmp($n->method, 'bind') === 0;
+        }
+        if (!($n instanceof \Compile\Mir\MethodCall_) || (\strcasecmp($n->method, 'bindTo') !== 0 && \strcasecmp($n->method, 'call') !== 0)) {
+            return false;
+        }
+        if (Type::isClosureLike($n->object->type)) {
+            return true;
+        }
+        if (self::kind($n->object->type) !== 'c') {
+            return false;
+        }
+        foreach ($this->ct->classes as $cd) {
+            foreach ($cd->methodNames as $mn => $_) {
+                if (\strcasecmp((string)$mn, $n->method) === 0) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** The bind of {@see isClosureBind}: `__nat_closure_bind($f, $o[, $scope])`; `call` invokes the copy with the rest. */
+    private function closureBind(Node $n): int
+    {
+        if (!isset($this->callees[self::CLOSURE_BIND])) {
+            $this->reject('closure bind (' . self::CLOSURE_BIND . ' not loaded)', '');
+        }
+        $args = $n instanceof \Compile\Mir\MethodCall_ ? \array_merge([$n->object], $n->args) : ($n instanceof \Compile\Mir\StaticCall_ ? $n->args : []);
+        $call = $n instanceof \Compile\Mir\MethodCall_ && \strcasecmp($n->method, 'call') === 0;
+        if (\count($args) < 2 || self::hasSpread($args)) {
+            $this->reject('closure bind arguments', '');
+        }
+        $b = new Call(self::CLOSURE_BIND, $call ? \array_slice($args, 0, 2) : \array_slice($args, 0, 3), Type::cell());
+        $b->line = $n->line;
+        $live = $n instanceof \Compile\Mir\MethodCall_ || $n instanceof \Compile\Mir\StaticCall_ ? $n->ownLive : [];
+        $b->ownLive = $live;
+        if (!$call) {
+            return $this->cellResult($n->type, $this->userCall($b));
+        }
+        $inv = new Invoke_($b, \array_slice($args, 2), $n->type);
+        $inv->line = $n->line;
+        $inv->ownLive = $live;
+        return $this->invokeDyn($inv);
+    }
+
     /**
      * `$o->m(...$xs)` / `C::m(...$xs)`: the callable array `[$o, 'm']` / `['C', 'm']` called through the method's thunk,
      * the arguments bound at run time.
@@ -1190,6 +1260,23 @@ trait LowerClosures
         if ($fn === '__nat_clo_cap') {
             return $this->cloCap($a);
         }
+        if ($fn === '__nat_clo_rebind') {
+            // the closure's rebind fn ({@see cloRebindFn}); its result (a fresh closure or 0) as a counted cell
+            $this->cloRebinds = true;
+            $p = $this->aluK('andi', $this->cellOf($a[0]), MemoryAbi::CELL_PAYLOAD_MASK);
+            $fp = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), self::thunkAt() + 16);
+            $r = $this->f->newVreg();
+            $this->emit(new LirOp('calli', $r, [$fp, $p, $this->aluK('andi', $this->cellOf($a[1]), MemoryAbi::CELL_PAYLOAD_MASK)], 0, false, ''));
+            $d = $this->cellMark($this->f->newVreg());
+            $this->emit(new LirOp('const', $d, [], MemoryAbi::CELL_NULL));
+            $has = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$r], 0, true, '', 'ne', $has->id, $join->id));
+            $this->start($has);
+            $this->emit(new LirOp('mov', $d, [$this->boxPayload($r, MemoryAbi::CELL_TAG_OBJ)]));
+            $this->start($join);
+            return $d;
+        }
         if ($fn === '__nat_argv_rest') {
             // a counted cell: the variadic parameter's boundary converts it (`int ...$n`)
             return $this->boxPayload($this->packRest($this->expr($a[0]), $this->expr($a[1]), $this->constArg($a[2])), MemoryAbi::CELL_TAG_ARRAY);
@@ -1304,7 +1391,7 @@ trait LowerClosures
     public const NAT = ['__nat_word' => true, '__nat_str' => true, '__nat_obj_thunk' => true, '__nat_class_name' => true,
         '__nat_thunk_call' => true, '__nat_argv' => true, '__nat_undef' => true, '__nat_is_undef' => true,
         '__nat_clo_word' => true, '__nat_clo_str' => true, '__nat_clo_cap' => true,
-        '__nat_argv_rest' => true];
+        '__nat_argv_rest' => true, '__nat_clo_rebind' => true];
     public const IS_CALLABLE = '__nat_is_callable';
     public const XH_DISPATCH = '__nat_xh_dispatch';
     public const XH_STACK = '__nat_xh_stack';
@@ -1341,7 +1428,7 @@ trait LowerClosures
             }
             $size = MemoryAbi::OBJECT_HEADER_SIZE + 8 * \count($caps);
             $this->ptrData[$sym] = \pack('P', $this->ct->closureId) . \str_repeat("\0", ClassTable::descriptorSize() - 8)
-                . \pack('P', ObjectRuntime::poolClass($size)) . \pack('P', 0) . \pack('P', 0);
+                . \pack('P', ObjectRuntime::poolClass($size)) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0);
             /** @var array<int, string> $rel */
             $rel = [];
             if ($b !== null) {
@@ -1356,8 +1443,12 @@ trait LowerClosures
             if ($this->cloViews) {
                 $rel[self::thunkAt() + 8] = $this->cloView($id);
             }
-            // ponytail: a closure whose signature takes no cells (by-ref / variadic params, > 6) has no thunk: a
-            // dynamic call of it raises "Object of type Closure is not callable"; php would call it
+            if ($this->cloRebinds) {
+                $out[] = $this->cloRebindFn($id, $size);
+                $rel[self::thunkAt() + 16] = 'nrt_rebind_clo_' . (string)$id;
+            }
+            // ponytail: a closure whose signature takes no cells (by-ref params) has no thunk: a dynamic call of it
+            // raises "Object of type Closure is not callable"; php would call it
             if ($rel !== []) {
                 $this->relocs[$sym] = $rel;
             }
@@ -1366,6 +1457,61 @@ trait LowerClosures
             $this->callableTables();
         }
         return $out;
+    }
+
+    /** Some code rebinds a closure ({@see cloRebindFn}): every closure descriptor points at its rebind fn. */
+    private bool $cloRebinds = false;
+
+    /**
+     * `nrt_rebind_clo_<id>(old, newThis)`: a copy of closure `old` (each capture co-owned) whose `$this` capture is
+     * `newThis` (retained; 0 unbinds); 0 when `newThis` is not of the class the body was compiled for (the body
+     * reads `$this` at that class's offsets). A closure without a `$this` capture is copied as it is.
+     */
+    private function cloRebindFn(int $id, int $size): LirFunc
+    {
+        $b = new LirBuilder('nrt_rebind_clo_' . (string)$id);
+        $old = $b->param();
+        $nt = $b->param();
+        $names = self::$cloMeta[$id][2] ?? [];
+        $ti = \array_search('this', $names, true);
+        $hasThis = $ti !== false;
+        if ($hasThis) {
+            $fd = $this->callees['__closure_' . (string)$id] ?? null;
+            $cls = $fd !== null && isset($fd->params[$ti]) ? (string)$fd->params[$ti]->type->class : '';
+            $ok = $b->block();
+            $chk = $b->block();
+            $b->cbr('eq', $nt, 0, true, $ok, $chk);
+            $b->at($chk);
+            $cid = $b->ld($b->ld($nt, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+            foreach ($cls !== '' && $this->ct->has($cls) ? $this->ct->idsOf($cls) : [] as $cid0) {
+                $next = $b->block();
+                $b->cbr('eq', $cid, $cid0, true, $ok, $next);
+                $b->at($next);
+            }
+            $b->ret($b->k(0));
+            $b->at($ok);
+        }
+        $new = ObjectRuntime::newSym($size);
+        $desc = $b->adr($this->cloDescSym($id));
+        $p = $b->call($new, $new === ObjectRuntime::NEW ? [$b->k($size), $desc] : [$desc]);
+        foreach (self::$cloCaps[$id] ?? [] as $i => $t) {
+            $off = MemoryAbi::OBJECT_HEADER_SIZE + 8 * $i;
+            $k = self::kind($t);
+            $v = $hasThis && $i === $ti ? $nt : $b->ld($old, $off);
+            $sym = $k === 's' ? Runtime::RETAIN : ($k === 'a' ? ArrayRuntime::RETAIN : ($k === 'c' ? CellRuntime::RETAIN
+                : ($k === 'o' && self::enumOf($t) === null ? ObjectRuntime::RETAIN : '')));
+            if ($sym !== '') {
+                $go = $b->block();
+                $skip = $b->block();
+                $b->cbr('eq', $v, 0, true, $skip, $go);
+                $b->at($go);
+                $b->call($sym, [$v], false);
+                $b->at($skip);
+            }
+            $b->st($v, $p, $off);
+        }
+        $b->ret($p);
+        return $b->f;
     }
 
     /** Some code prints a closure ({@see cloView}): every closure descriptor points at its view record. */

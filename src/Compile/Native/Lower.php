@@ -1830,6 +1830,9 @@ final class Lower
         if ($n instanceof StoreProperty) {
             return $this->storeProperty($n);
         }
+        if (($n instanceof MethodCall_ || $n instanceof StaticCall_) && $this->isClosureBind($n)) {
+            return $this->closureBind($n);
+        }
         if ($n instanceof MethodCall_ && self::hasSpread($n->args)) {
             return $this->spreadMethod($n->object, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
         }
