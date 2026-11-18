@@ -247,4 +247,4 @@ if ($got === $expected && $bad === 0 && \implode("\n", $alines) . "\n" === $expe
 }
 @\unlink("$dir/t");
 @\unlink("$dir/t.o");
-@mdir($dir);
+@\rmdir($dir);
