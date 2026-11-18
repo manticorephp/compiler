@@ -108,7 +108,7 @@ final class Lower
         '__mir_float_repr' => '__mc_dtoa_core', 'sprintf' => '__mc_format', 'printf' => '__mc_format',
         'implode' => '__nat_implode', 'join' => '__nat_implode', 'explode' => '__nat_explode',
         '__mir_dump_object' => '__nat_dump_object', '__mir_print_r_object' => '__nat_print_r_object',
-        '__mir_export_object' => '__nat_export_object'];
+        '__mir_export_object' => '__nat_export_object', '__mc_unhandled_match_msg' => '__nat_unhandled_match_msg'];
 
     /**
      * A stdlib function whose php signature has a form its PHP body lacks: past the body's arity the call
@@ -342,6 +342,10 @@ final class Lower
                 }
                 /** @var string[] $extra */
                 $extra = self::objCallees($n, $ct);
+                if ($routed && !isset($byName[self::ROUTES[$n->function]]) && $collect) {
+                    // a route target from prelude/native: the next front-end round loads it
+                    $externs[self::ROUTES[$n->function]] = true;
+                }
                 if ($routed) {
                     $extra[] = self::ROUTES[$n->function];
                 }
@@ -459,7 +463,7 @@ final class Lower
         $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
         $rk = self::kind($fd->returnType);
         $ctor = (\str_ends_with($fd->name, '____construct') || \str_contains($fd->name, '____construct__lsb')
-                || \str_ends_with($fd->name, '____destruct'))
+                || \str_ends_with($fd->name, '____destruct') || \str_ends_with($fd->name, '____clone'))
             && $fd->returnType->kind === Type::KIND_UNKNOWN;
         if ($rk === '' && $fd->returnType->kind !== Type::KIND_VOID && !$ctor) {
             $this->reject('return type', $fd->returnType->toString());
@@ -1694,8 +1698,14 @@ final class Lower
             $this->start($this->f->newBlock());
             return $this->kInt(0);
         }
+        if ($n instanceof \Compile\Mir\Match_) {
+            return $this->matchExpr($n);
+        }
         if ($n instanceof NewObj) {
             return $this->newObj($n);
+        }
+        if ($n instanceof \Compile\Mir\Clone_) {
+            return $this->cloneExpr($n);
         }
         if ($n instanceof PropertyAccess_) {
             return $this->propertyAccess($n);
@@ -1951,6 +1961,190 @@ final class Lower
         \array_pop($this->breakTo);
         \array_pop($this->continueTo);
         $this->start($end);
+    }
+
+    /**
+     * `match`: the subject once, php's `===` against each arm's conditions in order (the first hit picks the
+     * arm: an index), the subject released, then the picked arm's body. An rc result follows the ternary rule
+     * (every arm +1 when {@see Ownership::condOwnedTemp}); a body that throws gives no value.
+     */
+    private function matchExpr(\Compile\Mir\Match_ $n): int
+    {
+        $fk = self::kind($n->type);
+        $void = $n->type->kind === Type::KIND_VOID || $n->type->kind === Type::KIND_NULL;
+        $rc = $fk === 's' || $fk === 'o' || $fk === 'a' || $fk === 'c';
+        if (!$void && $fk === '') {
+            $this->rejectNode($n);
+        }
+        if ($rc && !$this->own->condOwnedTemp($n)) {
+            $this->rejectNode($n);
+        }
+        $subj = $n->subject;
+        $sk = self::kind($subj->type);
+        if ($sk === '' || $sk === 'a') {
+            $this->reject('match subject', $subj->type->toString());
+        }
+        $mark = \count($this->tmpV);
+        $sc = -1;
+        $sOwn = false;
+        if ($sk === 'c') {
+            $sc = $this->cellOf($subj);
+            $sOwn = $this->cellOwned($subj);
+            if ($sOwn) {
+                $this->pushTmp($sc, 'c');
+            }
+        } else {
+            $sc = $sk === 'f' ? $this->asF($subj) : $this->expr($subj);
+            $this->holdIfFresh($subj, $sc);
+        }
+        $sel = $this->f->newVreg();
+        $this->emit(new LirOp('const', $sel, [], -1));
+        $picked = $this->f->newBlock();
+        foreach ($n->arms as $i => $arm) {
+            if ($arm->conds === null) {
+                continue;
+            }
+            foreach ($arm->conds as $c) {
+                $hit = $this->f->newBlock();
+                $next = $this->f->newBlock();
+                $this->matchTest($sc, $subj, $sk, $c, $hit, $next);
+                $this->start($hit);
+                $this->emit(new LirOp('const', $sel, [], (int)$i));
+                $this->br($picked);
+                $this->start($next);
+            }
+        }
+        foreach ($n->arms as $i => $arm) {
+            if ($arm->conds === null) {
+                $this->emit(new LirOp('const', $sel, [], (int)$i));
+                break;
+            }
+        }
+        $this->start($picked);
+        $this->truncTmp($mark);
+        if ($sk === 'c' && $sOwn) {
+            $this->cellDrop($sc);
+        } elseif ($sk === 's' && $this->freshStr($subj)) {
+            $this->release($sc);
+        } elseif ($sk === 'o' && $this->freshObj($subj)) {
+            $this->objRelease($sc);
+        }
+        $fl = $rc && $fk !== 'c' ? $this->own->condFlavor($n->type) : '';
+        $d = $void ? -1 : ($fk === 'c' ? $this->cellMark($this->f->newVreg()) : ($fk === 'f' ? $this->f->newFvreg() : $this->f->newVreg()));
+        $join = $this->f->newBlock();
+        foreach ($n->arms as $i => $arm) {
+            $body = $this->f->newBlock();
+            $skip = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$sel], (int)$i, true, '', 'eq', $body->id, $skip->id));
+            $this->start($body);
+            $v = $this->matchArmValue($arm->body);
+            if ($v !== null) {
+                if ($void) {
+                    if ($v->kind !== Node::KIND_NULL_CONST) {
+                        $this->stmt($v);
+                    }
+                } elseif ($fk === 'c') {
+                    $this->cellArm($v, $d);
+                } elseif ($rc) {
+                    $this->ternArm($v, $fk, $fl, $d);
+                } else {
+                    $this->emit(new LirOp('mov', $d, [$fk === 'f' ? $this->asF($v) : $this->expr($v)]));
+                }
+                $this->br($join);
+            }
+            $this->start($skip);
+        }
+        // every arm was tested: a fall-through here is unreachable (the front end adds the throwing default)
+        $this->emit(new LirOp('trap'));
+        $this->start($join);
+        return $void ? $this->kInt(0) : $d;
+    }
+
+    /** Branch to `$hit` when subject value `$s` (class `$sk`) is `===` arm condition `$c`, else to `$miss`. */
+    private function matchTest(int $s, Node $subj, string $sk, Node $c, LirBlock $hit, LirBlock $miss): void
+    {
+        $ck = self::kind($c->type);
+        if ($sk === 'c' || $ck === 'c') {
+            $mark = \count($this->tmpV);
+            $sv = $sk === 'c' ? $s : $this->cellOfVreg($subj, $s);
+            $cc = $this->cellOf($c);
+            $own = $this->cellOwned($c);
+            $r = $this->call(CellRuntime::SAME, [$sv, $cc, $this->kInt(0)], 'i');
+            if ($own) {
+                $this->cellDrop($cc);
+            }
+            $this->truncTmp($mark);
+            $this->emit(new LirOp('cbr', -1, [$r], 0, true, '', 'ne', $hit->id, $miss->id));
+            return;
+        }
+        if ($ck !== $sk || ($sk === 'i' && ($subj->type->kind === Type::KIND_BOOL) !== ($c->type->kind === Type::KIND_BOOL))
+            || ($sk === 'i' && (self::enumOf($subj->type) === null) !== (self::enumOf($c->type) === null))) {
+            // different types are never `===` (evaluated for its effects)
+            if ($ck !== '' && !($c instanceof IntConst || $c instanceof StringConst || $c instanceof BoolConst)) {
+                $this->rejectNode($c);
+            }
+            $this->br($miss);
+            return;
+        }
+        if ($sk === 's') {
+            $v = $this->expr($c);
+            $r = $this->call(ArrayRuntime::STR_EQ, [$s, $v], 'i');
+            if ($this->freshStr($c)) {
+                $this->release($v);
+            }
+            $this->emit(new LirOp('cbr', -1, [$r], 0, true, '', 'ne', $hit->id, $miss->id));
+            return;
+        }
+        if ($sk === 'o' && $this->freshObj($c)) {
+            $this->rejectNode($c);
+        }
+        $v = $sk === 'f' ? $this->asF($c) : $this->expr($c);
+        $this->emit(new LirOp('cbr', -1, [$s, $v], 0, false, '', 'eq', $hit->id, $miss->id));
+    }
+
+    /** Typed value `$v` of node `$n` as a cell for a compare (a borrow; an int past 48 bits is refused). */
+    private function cellOfVreg(Node $n, int $v): int
+    {
+        $k = self::kind($n->type);
+        $e = self::enumOf($n->type);
+        if ($e !== null) {
+            return $this->boxPayload($this->enumCase($e, $v), MemoryAbi::CELL_TAG_OBJ);
+        }
+        if ($n->type->kind === Type::KIND_BOOL) {
+            return $this->boxPayload($v, MemoryAbi::CELL_TAG_BOOL);
+        }
+        if ($k === 'i') {
+            $this->reject('match of an int subject against a mixed condition', '');
+        }
+        if ($k === 'f') {
+            return $this->boxFloat($v);
+        }
+        $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'o' => MemoryAbi::CELL_TAG_OBJ];
+        if (!isset($tags[$k])) {
+            $this->rejectNode($n);
+        }
+        return $this->boxPayload($v, $tags[$k]);
+    }
+
+    /** A match arm body: its leading statements lowered, the value node returned (null when it throws). */
+    private function matchArmValue(Node $body): ?Node
+    {
+        if ($body instanceof Throw_) {
+            $this->stmt($body);
+            return null;
+        }
+        if (!($body instanceof Block) || \count($body->stmts) === 0) {
+            return $body;
+        }
+        $last = \count($body->stmts) - 1;
+        for ($i = 0; $i < $last; $i++) {
+            $st = $body->stmts[$i];
+            $this->stmt($st);
+            if ($st instanceof Throw_) {
+                return null;
+            }
+        }
+        return $body->stmts[$last];
     }
 
     /** A string literal, or a ternary whose every arm is one. */

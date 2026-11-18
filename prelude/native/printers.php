@@ -70,3 +70,35 @@ function __nat_export_object(mixed $v, int $indent): string
     __nat_rec($v, 0);
     return $s;
 }
+
+/**
+ * The message of an UnhandledMatchError (the prelude `__mc_unhandled_match_msg`, routed here): its float arm
+ * renders like var_export without needing the var_export runtime a program may not carry.
+ */
+function __nat_unhandled_match_msg(mixed $v): string
+{
+    if (\is_string($v)) {
+        $t = \strlen($v) > 15 ? \substr($v, 0, 15) . '...' : $v;
+        return "Unhandled match case '" . \addcslashes($t, "\\") . "'";
+    }
+    if (\is_int($v)) {
+        return 'Unhandled match case ' . $v;
+    }
+    if (\is_float($v)) {
+        $r = __mir_float_repr($v);
+        return 'Unhandled match case ' . (\strspn($r, '-0123456789') === \strlen($r) ? $r . '.0' : $r);
+    }
+    if (\is_bool($v)) {
+        return 'Unhandled match case ' . ($v ? 'true' : 'false');
+    }
+    if ($v === null) {
+        return 'Unhandled match case NULL';
+    }
+    if (\is_object($v)) {
+        $en = __mir_enum_name($v);
+        if ($en !== '') {
+            return 'Unhandled match case ' . $en;
+        }
+    }
+    return 'Unhandled match case of type ' . \get_debug_type($v);
+}

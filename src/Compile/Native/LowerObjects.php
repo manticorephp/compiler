@@ -304,6 +304,11 @@ trait LowerObjects
             }
         } elseif ($n instanceof StaticCall_ && $ct->has($n->class)) {
             $out[] = $ct->methodFn($n->class, $n->method, $n->staticClass);
+        } elseif ($n instanceof \Compile\Mir\Clone_) {
+            foreach ($ct->concreteOf($n->object->type) ?? [] as $c) {
+                $out[] = $ct->methodFn($c, '__clone');
+                $out[] = $ct->methodFn($c, '__destruct');
+            }
         }
         return $out;
     }
@@ -425,6 +430,15 @@ trait LowerObjects
      */
     private function argVals(FunctionDef $fd, int $skip, array $args, int $line = 0, bool $refOk = false): array
     {
+        for ($i = \count($args) + $skip; $i < \count($fd->params); $i++) {
+            // an omitted trailing argument: the parameter's constant default (a method / constructor call)
+            $dv = $fd->params[$i]->default;
+            if (!($dv instanceof \Compile\Mir\IntConst || $dv instanceof \Compile\Mir\BoolConst || $dv instanceof \Compile\Mir\NullConst
+                || $dv instanceof \Compile\Mir\FloatConst || $dv instanceof \Compile\Mir\StringConst)) {
+                break;
+            }
+            $args[] = $dv;
+        }
         if (\count($args) + $skip !== \count($fd->params)) {
             $this->reject('call ' . $fd->name . ' with ' . (string)\count($args) . ' args', '');
         }
@@ -595,7 +609,10 @@ trait LowerObjects
      */
     private function separatedProp(PropertyAccess_ $base): int
     {
-        if (!($base->object instanceof \Compile\Mir\LoadLocal)) {
+        for ($ob = $base->object; $ob instanceof PropertyAccess_; $ob = $ob->object) {
+            // `$a->b->xs[] = v`: the chain is re-read for the write-back, so it must be loads only
+        }
+        if (!($ob instanceof \Compile\Mir\LoadLocal)) {
             $this->reject('array property write through a computed object', $base->object->kind);
         }
         $c = $this->objClass($base->object);
@@ -678,7 +695,7 @@ trait LowerObjects
         }
         $k = $arm->kind;
         if ($k === Node::KIND_STRING_CONST || $k === Node::KIND_CONCAT || $k === Node::KIND_ARRAY_LIT
-            || $k === Node::KIND_NEW_OBJ || $k === Node::KIND_METHOD_CALL || $k === Node::KIND_STATIC_CALL
+            || $k === Node::KIND_NEW_OBJ || $k === Node::KIND_CLONE || $k === Node::KIND_METHOD_CALL || $k === Node::KIND_STATIC_CALL
             || \Compile\Mir\BitOp::mintsFresh($arm)) {
             return true;
         }
@@ -1241,6 +1258,9 @@ trait LowerObjects
     private const OVIEW = 'nrt_oview';
     private const CARR = 'nrt_carr';
     private const ENAME = 'nrt_ename';
+    private const CLONE = 'nrt_clone';
+    /** @var array<string, bool> classes a `clone` may copy ({@see cloneFunction}) */
+    private array $cloneClasses = [];
 
     /**
      * Object builtins of the prelude printers and reflection-free helpers: `__mir_obj_bag` (no class here
@@ -1486,6 +1506,9 @@ trait LowerObjects
         if (isset($this->late[self::ENAME])) {
             $out[] = $this->enameFunction();
         }
+        if ($this->cloneClasses !== []) {
+            $out[] = $this->cloneFunction();
+        }
         return $out;
     }
 
@@ -1715,6 +1738,122 @@ trait LowerObjects
     private function tagB(LirBuilder $b, int $v, int $t): int
     {
         return $b->op('orr', $b->op('and', $v, $b->k(MemoryAbi::CELL_PAYLOAD_MASK)), $b->k(MemoryAbi::cellHeader($t)));
+    }
+
+    /**
+     * `clone $o` (`emitCloneOfClass`): a shallow copy of the object's dynamic class ({@see CLONE}: new block, slots
+     * copied with a count taken on each counted value — an array is shared copy-on-write, a cell's payload
+     * retained), then `__clone` on the copy (class-hierarchy analysis over the receiver's classes).
+     * ponytail: clone-with (8.5) and receivers whose classes disagree on having `__clone` are refused.
+     */
+    private function cloneExpr(\Compile\Mir\Clone_ $n): int
+    {
+        $e = self::enumOf($n->object->type);
+        if ($e !== null) {
+            $this->expr($n->object);
+            $this->raise('Error', $this->lit('Trying to clone an uncloneable object of class ' . \ltrim($e->name, '\\')), false);
+            $this->start($this->f->newBlock());
+            return $this->kInt(0);
+        }
+        if ($n->withProps !== []) {
+            $this->reject('clone with', '');
+        }
+        $cands = $this->ct->concreteOf($n->object->type);
+        if ($cands === null || $cands === []) {
+            $this->reject('clone of', $n->object->type->toString());
+        }
+        $dtor = false;
+        /** @var array<string, int[]> $byFn */
+        $byFn = [];
+        $without = 0;
+        foreach ($cands as $c) {
+            if (self::enumNamed($c) !== null) {
+                $this->reject('clone of', $n->object->type->toString());
+            }
+            $cd = $this->ct->classes[$c];
+            if ($cd->isStruct || $cd->hasBag || $cd->isExternClass) {
+                $this->reject('clone of ' . $c, '');
+            }
+            foreach ($cd->propertyNames as $prop) {
+                $this->slotOf($c, $prop);
+                $this->dropFlavorOf($c, $prop);
+            }
+            $this->usedClasses[$c] = true;
+            $this->cloneClasses[$c] = true;
+            $dtor = $dtor || $this->ct->resolve($c, '__destruct') !== '';
+            $fn = $this->ct->methodFn($c, '__clone');
+            if ($fn === '') {
+                $without++;
+            } else {
+                $byFn[$fn][] = $this->ct->classId($c);
+            }
+        }
+        if ($byFn !== [] && $without > 0) {
+            $this->reject('clone over classes with and without __clone', $n->object->type->toString());
+        }
+        $mark = \count($this->tmpV);
+        $o = $this->expr($n->object);
+        $this->holdIfFresh($n->object, $o);
+        $this->raiseIf('eq', $o, 0, true, 'Error', '__clone method called on non-object');
+        $q = $this->call(self::CLONE, [$o], 'i');
+        $inner = \count($this->tmpV);
+        $this->pushTmp($q, $dtor ? 'n' : 'o');
+        if (\count($byFn) === 1) {
+            $this->callMethod((string)\array_key_first($byFn), $q, [], $this->stmtLive);
+        } elseif ($byFn !== []) {
+            $this->dispatch($byFn, $q, [], '__clone', $this->stmtLive);
+        }
+        $this->truncTmp($inner);
+        $this->truncTmp($mark);
+        if ($this->freshObj($n->object)) {
+            $this->objRelease($o);
+        }
+        return $q;
+    }
+
+    /** {@see CLONE}`(p) → q`: one arm per class a `clone` may copy: block, slots and init bitmap copied, counts taken, handle. */
+    private function cloneFunction(): LirFunc
+    {
+        $b = new LirBuilder(self::CLONE);
+        $p = $b->param();
+        $cid = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        foreach ($this->cloneClasses as $c => $_) {
+            $cd = $this->ct->classes[$c];
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $cid, $b->k($cd->classId), false, $y, $n);
+            $b->at($y);
+            $size = $cd->instanceSize();
+            $new = ObjectRuntime::newSym($size);
+            $desc = $b->adr($this->ct->descSym($c));
+            $q = $b->call($new, $new === ObjectRuntime::NEW ? [$b->k($size), $desc] : [$desc]);
+            foreach ($cd->propertyNames as $prop) {
+                $off = $this->slotOf($c, $prop);
+                $w = $b->ld($p, $off);
+                $b->st($w, $q, $off);
+                $fl = $this->dropFlavorOf($c, $prop);
+                if ($fl === 'str') {
+                    $b->call(Runtime::RETAIN, [$w], false);
+                } elseif ($fl === 'obj') {
+                    $b->call(ObjectRuntime::RETAIN, [$w], false);
+                } elseif ($fl === 'cell') {
+                    $b->call(CellRuntime::RETAIN, [$w], false);
+                } elseif ($fl !== '') {
+                    $b->call(ArrayRuntime::RETAIN, [$w], false);
+                }
+            }
+            for ($i = 0; $i < $cd->initMapWords; $i++) {
+                $b->st($b->ld($p, $cd->initMapOffset + 8 * $i), $q, $cd->initMapOffset + 8 * $i);
+            }
+            if ($this->ct->resolve($c, '__destruct') !== '') {
+                $b->call(ObjectRuntime::DTOR_REG, [$q], false);
+            }
+            $b->ret($q);
+            $b->at($n);
+        }
+        $b->trap();
+        $b->ret($b->k(0));
+        return $b->f;
     }
 
     /** `nrt_ename(c)` → `"Enum::Case"` for an enum case's cell, else "" (immortal literals). */

@@ -72,10 +72,6 @@ trait LowerBuiltins
             $this->release($s);
             return $len;
         }
-        if (isset(Lower::OBJECT_ARMS[self::ROUTES[$name]])) {
-            // the recursion-guarded wrapper (prelude/native/printers.php) of a generated printer arm
-            return $this->userCall($this->synth(self::ROUTES[$name], $n->args, $n->type, $n));
-        }
         if ($name === '__mir_float_repr' && $argc === 1) {
             // var_dump's float: serialize_precision -1 (Ryu shortest) by the stdlib's own `__mc_dtoa_core`
             $k = self::kind($n->args[0]->type);
@@ -97,6 +93,10 @@ trait LowerBuiltins
             $r = $this->call(self::symbol($fd->name), [$bits, $this->kInt(1), $this->kInt(0)], 's');
             $this->checkExc($n->ownLive);
             return $r;
+        }
+        if (isset($this->callees[self::ROUTES[$name]])) {
+            // a prelude function's native-side stand-in (prelude/native: the printers' guarded arms, …)
+            return $this->userCall($this->synth(self::ROUTES[$name], $n->args, $n->type, $n));
         }
         $this->reject('builtin ' . $name, $n->type->toString());
     }
@@ -363,12 +363,18 @@ trait LowerBuiltins
             }
             return $d;
         }
-        if ($name === 'substr' && ($argc === 2 || $argc === 3) && self::kind($a[0]->type) === 's'
+        if ($name === 'substr' && ($argc === 2 || $argc === 3) && (self::kind($a[0]->type) === 's' || self::kind($a[0]->type) === 'c')
             && (self::kind($a[1]->type) === 'i' || self::kind($a[1]->type) === 'c') && ($argc === 2 || self::kind($a[2]->type) === 'i' || self::kind($a[2]->type) === 'c'
                 || $a[2] instanceof NullConst)) {
             $mark = \count($this->tmpV);
-            $s = $this->expr($a[0]);
-            $this->holdIfFresh($a[0], $s);
+            $cellS = self::kind($a[0]->type) === 'c';
+            // a cell subject: its php string form, a +1 this call gives back
+            $s = $cellS ? $this->strOperand($a[0]) : $this->expr($a[0]);
+            if ($cellS) {
+                $this->pushTmp($s, 's');
+            } else {
+                $this->holdIfFresh($a[0], $s);
+            }
             $st = self::kind($a[1]->type) === 'c' ? $this->numOf($a[1], 'i') : $this->expr($a[1]);
             $has = $argc === 3 && !($a[2] instanceof NullConst);
             $hv = $this->kInt($has ? 1 : 0);
@@ -385,7 +391,7 @@ trait LowerBuiltins
             }
             $this->truncTmp($mark);
             $d = $this->call(StdRuntime::SUBSTR, [$s, $st, $ln, $hv], 's');
-            if ($this->freshStr($a[0])) {
+            if ($cellS || $this->freshStr($a[0])) {
                 $this->release($s);
             }
             return $d;
