@@ -133,7 +133,7 @@ LocalOpt, Gcse, Licm, Sink, RangeScan, Dce. 81 `tests/native` cases green. Link 
 | ELF arm64 + Linux | Mach-O only; `peak` uses Darwin `ru_maxrss`; syscall / errno / libc symbol names differ (`__errno_location`, `stdout`) | `ElfWriter` (relocatable `.o`: sections, symtab, `R_AARCH64_CALL26`, `ADR_PREL_PG_HI21` / `ADD_ABS_LO12_NC`, `ABS64` for data), cc link on Linux, `getrusage` unit fix, Linux libc names behind one table; Linux is the target that must be green (AGENTS.md principle 3) | none; Isel text fixtures | L | none |
 | x86_64 | none | Second Isel + Encoder + AsmText + calling convention (SysV), `RangeScan` register sets; LIR is already target-neutral except the `x28` pending register (map to a callee-saved GPR, `r15`) | ELF | L (largest single item) | none |
 | Compile cache / `-j` | Single module, no object cache, single thread; native is already ~3x faster to compile than -O2 | Split by function group (stable partition by reachable-closure hash), per-part `.o`, cache key = part hash + compiler version, `-j` fork per part (same scheme as shared generics, `docs/design/shared-generics.md`), linker coalesces `linkonce`-style duplicates (needs weak symbols in the writer) | stdlib linkage (parts), writers | M-L | `ShareSplit` is shared; reuse only, no change |
-| Debug info / backtraces / `-g` | none | line table (`__debug_line`), needed for traces and crash triage | exceptions line/trace | M | none |
+| Debug info / backtraces / `-g` | none | symbols, DWARF line tables + minimal `.debug_info` with inlined ranges, `.eh_frame` / compact unwind for profilers and debuggers, crash backtrace handler, `NBE_CHECK` assert mode: milestone M16 | exceptions line/trace, inliner | M-L | none |
 | Self-host through native | the compiler's own `src/` uses everything above plus `Manticore\Ds`, FFI attributes, `preg_*` (PCRE2 linked) | Final integration: build the pinned-release compiler's output through native; fixpoint gen2 == gen3 binary-identical | all | L (integration) | none; BOOTSTRAP rules unchanged |
 | `tests/native` runner on Linux, difftest for native | macOS-only runner | Make `tests/native/run.sh` target-aware; add `--backend=native` to `tests/aot/run.sh` (env switch) | ELF | S | none |
 
@@ -181,9 +181,34 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
 - **M15 Self-host through native.** The compiler's `src/` compiles with the native backend, gen2 == gen3 binary
   fixpoint, install smoke. Everything above. Never touches the LLVM path; the bootstrap pin stays the LLVM release
   until native is a published release (two-step rule applies to any new syntax only).
+- **M16 Debug info and tooling (D).** Neither backend emits debug info today (the LLVM path has no `-g` either), so
+  `lldb` / `gdb` show no source lines, `perf` / Instruments cannot walk stacks, and a crash prints nothing useful.
+  Deliverables, each with a test:
+  1. **Symbols.** Function symbols carry readable PHP names (`Class::method`, `{closure}` ids) in the symtab;
+     `--strip` drops them. Test: `nm` lists them.
+  2. **Line tables.** `LirOp` carries `Node::$line` (and file) through Lower → Optimize → Inline → Isel → `Inst`;
+     both writers emit DWARF 5 `.debug_line` (ELF) / `__DWARF,__debug_line` (Mach-O) plus a minimal `.debug_info`
+     (compile unit, one `DW_TAG_subprogram` per function, `DW_TAG_inlined_subroutine` ranges from the inliner so
+     inlined frames still show). Test: an lldb batch script (`b file.php:N`, `bt`) prints PHP file:line on macOS,
+     gdb the same in the Linux VM; `dwarfdump --verify` (macOS) / `readelf --debug-dump` (Linux) clean.
+  3. **Unwind tables.** `.eh_frame` CIE/FDE on ELF and `__LD,__compact_unwind` on Mach-O (the frame is the standard
+     fp prologue: `UNWIND_ARM64_MODE_FRAME`, RBP frame on x86_64). Exceptions never unwind (error-return model); the
+     tables exist only for profilers, debuggers and the system crash reporter. Test: `perf record -g` (Linux) and
+     `sample`/Instruments (macOS) show the PHP call chain; `lldb bt` through every frame.
+  4. **Crash backtrace.** SIGSEGV / SIGBUS / SIGILL (trap) handler prints a symbolized native backtrace (fp walk +
+     embedded line table, or the shadow stack when the program has one) to stderr, then re-raises; on by default,
+     `MANTICORE_BACKTRACE=0` turns it off. Test: a deliberate trap case with a `.err` sidecar.
+  5. **`-g` policy.** Line tables + unwind always on (separate sections, no runtime cost, strippable); `-g` adds the
+     full `.debug_info`; macOS runs `dsymutil` after the link when `-g`. Measure binary size and compile time.
+  6. **Debug build modes in one place.** A `NBE_CHECK=1` runtime-assert mode (rc underflow, double free, use of a
+     freed object via a header magic, out-of-bounds element index) analogous to the LLVM path's `MANTICORE_ASAN`;
+     and `docs/design/native/debugging.md` listing every knob: `NBE_EH_ASSERT`, `NBE_POOL_POISON`, `NBE_CHECK`,
+     `NBE_OFF=<pass>`, `NBE_TIME`, `NBE_INLINE_TRACE`, `--emit-asm`, `--keep-ir`, `tools/native_dev.php`.
+  Order: after M9 (so the corpus can exercise it), `||` with M12-M14; x86_64 CFI after M14. Touches the writers,
+  Isel / `Inst` (line field), Inline (inlined ranges) and Runtime (signal handler); no shared MIR.
 
 Parallel tracks, summarised: {M1, M2, M3, M10, I} start together (different files: cells / driver+stdlib /
-exceptions / ELF writer / optimizer). {M4, M11, M12, M14} follow in parallel after their one dependency. M6 and M7
+exceptions / ELF writer / optimizer). {M4, M11, M12, M14} follow in parallel after their one dependency; M16 (debug info) after M9, || with M12-M14. M6 and M7
 serialize (shared ownership code). The inliner track I touches `Optimize` / LIR, never `Lower*`, and merges
 independently; its only coupling is M5 (closures inline) and M11 (measure).
 
