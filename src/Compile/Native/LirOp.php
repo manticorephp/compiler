@@ -46,6 +46,19 @@ final class LirOp
     ) {
     }
 
+    /** Source line this op lowered from; 0 = none of its own (the line of the op before it carries over). */
+    public int $line = 0;
+    /** Inline scope of the op ({@see LirFunc::$scopes}); 0 = the function's own body. */
+    public int $scope = 0;
+
+    /** Take `$from`'s source position (an op rewritten or copied keeps where it came from). */
+    public function at(LirOp $from): self
+    {
+        $this->line = $from->line;
+        $this->scope = $from->scope;
+        return $this;
+    }
+
     public function isTerminator(): bool
     {
         return $this->op === 'br' || $this->op === 'cbr' || $this->op === 'ret' || $this->op === 'trap'

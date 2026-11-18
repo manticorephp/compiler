@@ -10,4 +10,7 @@ interface CodeEncoder
 
     /** @return Reloc[] relocations of the last {@see encode} */
     public function relocs(): array;
+
+    /** @return array<int, array{int, Inst}> the `loc` / `cfi` marks of the last {@see encode}: byte offset, mark */
+    public function marks(): array;
 }

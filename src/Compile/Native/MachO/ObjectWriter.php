@@ -2,21 +2,28 @@
 
 namespace Compile\Native\MachO;
 
+use Compile\Native\Debug;
+use Compile\Native\Dwarf;
 use Compile\Native\Inst;
 use Compile\Native\Target;
+use Compile\Native\Text;
+use Compile\Native\Unwind;
 
 /**
  * Writes an arm64 or x86_64 ({@see Target}) MH_OBJECT: __TEXT,__text, __TEXT,__const (8-aligned read-only
  * blobs), __DATA,__const (pointer-bearing read-only data: class descriptors, dispatch
  * tables), __DATA,__data (initialised writable data) and __DATA,__bss (zero-filled,
- * 16-aligned). Data symbols are local `l_<name>`. A pointer word inside the two
+ * 16-aligned, at the highest address). Data symbols are local `l_<name>`. A pointer word inside the two
  * __DATA sections is an ARM64_RELOC_UNSIGNED / X86_64_RELOC_UNSIGNED (8 bytes, extern; the word's bytes are the addend)
  * against a data or function symbol.
+ *
+ * With a {@see Debug} (docs/design/native/debuginfo.md): function symbols carry their readable PHP names, local except
+ * `main`; `__LD,__compact_unwind` gets one entry per function and `__DWARF` the line tables and the compile unit. The
+ * DWARF stays in the object: the linker records it in the binary's debug map, `dsymutil` (`-g`) copies it out.
  */
 final class ObjectWriter
 {
     private const HEADER = 32;
-    private const CMDS = 600;
 
     /**
      * @param array<string, Inst[]> $functions
@@ -27,35 +34,12 @@ final class ObjectWriter
      * @param array<string, array<int, string>> $relocs data symbol → byte offset → target symbol
      */
     public static function writeObject(string $path, array $functions, array $data, array $bss = [],
-                                       array $ptrData = [], array $rwData = [], array $relocs = []): void
+                                       array $ptrData = [], array $rwData = [], array $relocs = [],
+                                       ?Debug $dbg = null, ?Text $t = null): void
     {
-        $enc = Target::encoder();
-        $text = '';
-        /** @var array<string, int> $fnOff */
-        $fnOff = [];
-        /** @var array<int, string> $relSym */
-        $relSym = [];
-        /** @var array<int, int> $relAddr */
-        $relAddr = [];
-        /** @var array<int, int> $relType */
-        $relType = [];
-        foreach ($functions as $name => $insts) {
-            $fnOff[$name] = \strlen($text);
-            try {
-                $code = $enc->encode($insts);
-            } catch (\LogicException $e) {
-                throw new \LogicException($e->getMessage() . ' (in function `' . $name . '`)');
-            }
-            foreach ($enc->relocs() as $rl) {
-                $relSym[] = $rl->sym;
-                $relAddr[] = \strlen($text) + $rl->offset;
-                $relType[] = $rl->type;
-            }
-            $text .= $code;
-        }
-
-        $textPad = (-\strlen($text)) & 7;
-        $text .= \str_repeat("\0", $textPad);
+        $t ??= Text::encode($functions);
+        $text = $t->bytes;
+        $text .= \str_repeat("\0", (-\strlen($text)) & 7);
         /** @var array<string, int> $csOff */
         $csOff = [];
         $cstr = self::blob($data, $csOff);
@@ -66,13 +50,62 @@ final class ObjectWriter
         $rwOff = [];
         $rdat = self::blob($rwData, $rwOff);
 
-        $tLen = \strlen($text);
-        $cLen = \strlen($cstr);
-        $pAddr = ($tLen + $cLen + 7) & ~7;
-        $pLen = \strlen($pdat);
-        $rAddr = ($pAddr + $pLen + 7) & ~7;
-        $rLen = \strlen($rdat);
-        $bssAddr = ($rAddr + $rLen + 15) & ~15;
+        // [segment, name, bytes, align (log2), flags]; __bss (zero-fill) is added last, past every other address
+        $secs = [
+            ['__TEXT', '__text', $text, Target::machoTextAlign(), 0x80000400],
+            ['__TEXT', '__const', $cstr, 3, 0],
+            ['__DATA', '__const', $pdat, 3, 0],
+            ['__DATA', '__data', $rdat, 3, 0],
+        ];
+        $cu = '';
+        /** @var array<int, array{int, string}> $cuRel */
+        $cuRel = [];
+        $dw = null;
+        if ($dbg !== null) {
+            [$cu, $cuRel] = Unwind::compact($t);
+            $dw = Dwarf::build($t, $dbg);
+        }
+        $bssLen = 0;
+        foreach ($bss as $size) {
+            $bssLen += ($size + 15) & ~15;
+        }
+        $nsect = 5 + ($cu !== '' ? 1 : 0) + ($dw !== null ? 5 : 0);
+        $cmds = 72 + 80 * $nsect + 24 + 24 + 80;
+
+        // addresses and file offsets, in section order; __bss after the rest
+        $textOff = self::HEADER + $cmds;
+        /** @var int[] $addr */
+        $addr = [];
+        $a = 0;
+        foreach ($secs as $i => [$_s, $_n, $bytes, $al, $_f]) {
+            $a = ($a + (1 << $al) - 1) & ~((1 << $al) - 1);
+            $addr[$i] = $a;
+            $a += \strlen($bytes);
+        }
+        $extra = [];
+        if ($cu !== '') {
+            $extra[] = ['__LD', '__compact_unwind', $cu, 3, 0x02000000];
+        }
+        /** @var array<string, int> $dwIdx DWARF section → section index */
+        $dwIdx = [];
+        if ($dw !== null) {
+            foreach (['line', 'info', 'abbrev', 'str', 'line_str'] as $k) {
+                $dwIdx[$k] = \count($secs) + \count($extra);
+                $extra[] = ['__DWARF', '__debug_' . $k, $dw->sections[$k], 0, 0x02000000];
+            }
+        }
+        foreach ($extra as $e) {
+            $i = \count($secs);
+            $a = ($a + (1 << $e[3]) - 1) & ~((1 << $e[3]) - 1);
+            $addr[$i] = $a;
+            $a += \strlen($e[2]);
+            $secs[] = $e;
+        }
+        $fileLen = $a;
+        $bssAddr = ($a + 15) & ~15;
+        $pAddr = $addr[2];
+        $rAddr = $addr[3];
+        $tLen = $addr[1];
 
         $strtab = "\0";
         /** @var array<int, string> $nlist */
@@ -95,72 +128,118 @@ final class ObjectWriter
             $strtab .= 'l_' . $name . "\0";
             $symIdx[$name] = $n++;
         }
-        $bssLen = 0;
+        $bo = 0;
         foreach ($bss as $name => $size) {
-            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 5, 0, $bssAddr + $bssLen);
+            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 5, 0, $bssAddr + $bo);
             $strtab .= 'l_' . $name . "\0";
             $symIdx[$name] = $n++;
-            $bssLen += ($size + 15) & ~15;
+            $bo += ($size + 15) & ~15;
+        }
+        /** @var string[] $targets */
+        $targets = [];
+        foreach ($t->relocs as $rl) {
+            $targets[] = $rl->sym;
+        }
+        foreach ($relocs as $rows) {
+            foreach ($rows as $tg) {
+                $targets[] = $tg;
+            }
+        }
+        /** @var array<string, bool> $undef */
+        $undef = [];
+        foreach ($targets as $name) {
+            if (!isset($t->off[$name]) && !isset($symIdx[$name])) {
+                $undef[$name] = true;
+            }
+        }
+        // functions: readable names, local (all but `main`) with a Debug; the mangled names, all external, without
+        $local = $dbg !== null;
+        $names = $dbg !== null ? $dbg->symbolNames(\array_keys($t->off), $undef + ['main' => true]) : [];
+        foreach ($t->off as $name => $o) {
+            if ($local && $name !== 'main') {
+                $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 1, 0, $o);
+                $strtab .= '_' . $names[$name] . "\0";
+                $symIdx[$name] = $n++;
+            }
         }
         $nLocal = $n;
-        foreach ($fnOff as $name => $o) {
-            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0F, 1, 0, $o);
-            $strtab .= '_' . $name . "\0";
-            $symIdx[$name] = $n++;
+        foreach ($t->off as $name => $o) {
+            if (!$local || $name === 'main') {
+                $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0F, 1, 0, $o);
+                $strtab .= '_' . $name . "\0";
+                $symIdx[$name] = $n++;
+            }
         }
         $nExt = $n - $nLocal;
-        /** @var string[] $targets */
-        $targets = $relSym;
-        foreach ($relocs as $rows) {
-            foreach ($rows as $t) {
-                $targets[] = $t;
-            }
-        }
-        foreach ($targets as $name) {
-            if (isset($symIdx[$name])) {
-                continue;
-            }
+        foreach ($undef as $name => $_) {
             $nlist[] = \pack('VCCvP', \strlen($strtab), 0x01, 0, 0, 0);
             $strtab .= '_' . $name . "\0";
             $symIdx[$name] = $n++;
         }
         $nUndef = $n - $nLocal - $nExt;
 
-        $relocs0 = '';
-        foreach ($relSym as $i => $name) {
-            $word = $symIdx[$name] | (1 << 27) | Target::machoReloc($relType[$i]);
-            $relocs0 .= \pack('VV', $relAddr[$i], $word);
+        /** @var array<int, string> $rel section index → relocation entries */
+        $rel = [];
+        $r0 = '';
+        foreach ($t->relocs as $rl) {
+            $r0 .= \pack('VV', $rl->offset, $symIdx[$rl->sym] | (1 << 27) | Target::machoReloc($rl->type));
         }
-        $relocsP = self::dataRelocs($pdOff, $relocs, $symIdx);
-        $relocsR = self::dataRelocs($rwOff, $relocs, $symIdx);
-        $nP = \intdiv(\strlen($relocsP), 8);
-        $nR = \intdiv(\strlen($relocsR), 8);
+        $rel[0] = $r0;
+        $rel[2] = self::dataRelocs($pdOff, $relocs, $symIdx);
+        $rel[3] = self::dataRelocs($rwOff, $relocs, $symIdx);
+        if ($cu !== '') {
+            $rc = '';
+            foreach ($cuRel as [$at, $sym]) {
+                $rc .= \pack('VV', $at, $symIdx[$sym] | (3 << 25) | (1 << 27));
+            }
+            $rel[4] = $rc;
+        }
+        // a code address in DWARF: ARM64_RELOC_UNSIGNED / X86_64_RELOC_UNSIGNED against section 1 (__text), length 3,
+        // not extern; the field already holds the address. dsymutil keeps only the DIEs and rows such a relocation names.
+        if ($dw !== null) {
+            foreach ($dw->relocs as $k => $rows) {
+                $rd = '';
+                foreach ($rows as [$at, $size, $target, $_a]) {
+                    if ($target === 'text') {
+                        $rd .= \pack('VV', $at, 1 | (3 << 25));
+                    }
+                }
+                if ($rd !== '') {
+                    $rel[$dwIdx[$k]] = $rd;
+                }
+            }
+        }
 
-        $textOff = self::HEADER + self::CMDS;
-        $relOff = ($textOff + $rAddr + $rLen + 3) & ~3;
-        $relOffP = $relOff + \strlen($relocs0);
-        $relOffR = $relOffP + \strlen($relocsP);
-        $symOff = ($relOffR + \strlen($relocsR) + 7) & ~7;
+        $relOff = ($textOff + $fileLen + 3) & ~3;
+        /** @var array<int, int> $relAt */
+        $relAt = [];
+        $p = $relOff;
+        foreach ($rel as $i => $bytes) {
+            $relAt[$i] = $p;
+            $p += \strlen($bytes);
+        }
+        $symOff = ($p + 7) & ~7;
         $strOff = $symOff + 16 * $n;
-        $strPad = (-\strlen($strtab)) & 7;
-        $strtab .= \str_repeat("\0", $strPad);
+        $strtab .= \str_repeat("\0", (-\strlen($strtab)) & 7);
 
-        $out = \pack('VVVVVVVV', 0xFEEDFACF, Target::machoCpuType(), Target::machoCpuSubtype(), 1, 4, self::CMDS, 0x2000, 0);
-        $out .= \pack('VV', 0x19, 72 + 400) . \str_repeat("\0", 16)
-            . \pack('PPPPVVVV', 0, $bssAddr + $bssLen, $textOff, $rAddr + $rLen, 7, 7, 5, 0);
-        $out .= self::sect('__text', '__TEXT', 0, $tLen, $textOff, Target::machoTextAlign(), $relOff, \count($relSym), 0x80000400);
-        $out .= self::sect('__const', '__TEXT', $tLen, $cLen, $textOff + $tLen, 3, 0, 0, 0);
-        $out .= self::sect('__const', '__DATA', $pAddr, $pLen, $textOff + $pAddr, 3, $nP > 0 ? $relOffP : 0, $nP, 0);
-        $out .= self::sect('__data', '__DATA', $rAddr, $rLen, $textOff + $rAddr, 3, $nR > 0 ? $relOffR : 0, $nR, 0);
-        $out .= self::sect('__bss', '__DATA', $bssAddr, $bssLen, 0, 4, 0, 0, 0x1);
+        $out = \pack('VVVVVVVV', 0xFEEDFACF, Target::machoCpuType(), Target::machoCpuSubtype(), 1, 4, $cmds, 0x2000, 0);
+        $out .= \pack('VV', 0x19, 72 + 80 * $nsect) . \str_repeat("\0", 16)
+            . \pack('PPPPVVVV', 0, $bssAddr + $bssLen, $textOff, $fileLen, 7, 7, $nsect, 0);
+        foreach ($secs as $i => [$seg, $name, $bytes, $al, $flags]) {
+            $nr = \intdiv(\strlen($rel[$i] ?? ''), 8);
+            $out .= self::sect($name, $seg, $addr[$i], \strlen($bytes), $textOff + $addr[$i], $al, $nr > 0 ? $relAt[$i] : 0, $nr, $flags);
+            if ($i === 3) {
+                $out .= self::sect('__bss', '__DATA', $bssAddr, $bssLen, 0, 4, 0, 0, 0x1);
+            }
+        }
         $out .= \pack('VVVVVV', 0x32, 24, 1, 0x000B0000, 0x000B0000, 0);
         $out .= \pack('VVVVVV', 0x2, 24, $symOff, $n, $strOff, \strlen($strtab));
         $out .= \pack('VVVVVVVV', 0xB, 80, 0, $nLocal, $nLocal, $nExt, $nLocal + $nExt, $nUndef)
             . \str_repeat("\0", 48);
-        $out .= $text . $cstr;
-        $out .= \str_repeat("\0", $textOff + $pAddr - \strlen($out)) . $pdat;
-        $out .= \str_repeat("\0", $textOff + $rAddr - \strlen($out)) . $rdat;
-        $out .= \str_repeat("\0", $relOff - \strlen($out)) . $relocs0 . $relocsP . $relocsR;
+        foreach ($secs as $i => [$_s, $_n, $bytes, $_a, $_f]) {
+            $out .= \str_repeat("\0", $textOff + $addr[$i] - \strlen($out)) . $bytes;
+        }
+        $out .= \str_repeat("\0", $relOff - \strlen($out)) . \implode('', $rel);
         $out .= \str_repeat("\0", $symOff - \strlen($out)) . \implode('', $nlist);
         $out .= $strtab;
         if (\file_put_contents($path, $out) === false) {

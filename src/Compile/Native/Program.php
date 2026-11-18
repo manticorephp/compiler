@@ -22,6 +22,13 @@ final class Program
     public int $instCount = 0;
     /** @var array<string, string> NBE_EH_ASSERT messages, data symbol → bytes */
     public array $assertData = [];
+    /** Names, files and inline scopes for the symbol table, DWARF and the crash trace (docs/design/native/debuginfo.md) */
+    public Debug $debug;
+
+    public function __construct()
+    {
+        $this->debug = new Debug();
+    }
 
     public static function build(Module $module): self
     {
@@ -80,7 +87,10 @@ final class Program
         $rt->throwables = $lower->throwableNames();
         $rt->handlers = \implode(',', \array_keys($lower->handlers));
         $rt->messageOffset = $lower->messageOffset();
-        return self::link($lirs, $rt, $lower->data, \getenv('NBE_EH_ASSERT') === '1', $lower->ptrData, $lower->relocs, $lower->rwData);
+        $p = self::link($lirs, $rt, $lower->data, \getenv('NBE_EH_ASSERT') === '1', $lower->ptrData, $lower->relocs, $lower->rwData);
+        $p->debug->names = $lower->debugNames();
+        $p->debug->unit = $module->sourceFile;
+        return $p;
     }
 
     /**
@@ -151,6 +161,12 @@ final class Program
         $isel = new Arm64\Isel();
         $xsel = new X64\Isel();
         foreach ($lirs as $lf) {
+            if ($lf->file !== '') {
+                $p->debug->files[$lf->symbol] = $lf->file;
+            }
+            if ($lf->scopes !== []) {
+                $p->debug->scopes[$lf->symbol] = $lf->scopes;
+            }
             $t0 = \hrtime(true);
             $ra = RangeScan::run($lf);
             $t1 = \hrtime(true);
@@ -180,7 +196,7 @@ final class Program
         $p->rwData = $rwData;
         foreach ($p->functions as $insts) {
             foreach ($insts as $in) {
-                $p->instCount += $in->op === 'label' || $in->op === 'note' ? 0 : 1;
+                $p->instCount += $in->op === 'label' || $in->op === 'note' || $in->isMark() ? 0 : 1;
             }
         }
         return $p;

@@ -34,7 +34,7 @@ final class AsmText
                 $p->fnTag = '.L' . $k++ . '_';
                 $out .= "\t.globl " . $name . "\n\t.type " . $name . ",%function\n\t.p2align 2\n" . $name . ":\n";
                 foreach ($insts as $in) {
-                    $out .= $p->inst($in) . "\n";
+                    $out .= $in->isMark() ? '' : $p->inst($in) . "\n";
                 }
                 $out .= "\t.size " . $name . ", .-" . $name . "\n";
             }
@@ -46,7 +46,7 @@ final class AsmText
             $p->fnTag = 'L' . $k++ . '_';
             $out .= "\t.globl _" . $name . "\n\t.p2align 2\n_" . $name . ":\n";
             foreach ($insts as $in) {
-                $out .= $p->inst($in) . "\n";
+                $out .= $in->isMark() ? '' : $p->inst($in) . "\n";
             }
         }
         return $out . $p->ad->darwin($data, $bss, $ptrData, $rwData, $relocs);
@@ -159,6 +159,9 @@ final class AsmText
                 return "\tstp " . $x(0) . ', ' . $x(1) . ', [' . self::xs($r[2]) . ', #' . $in->imm . ']!';
             case 'ldp_post':
                 return "\tldp " . $x(0) . ', ' . $x(1) . ', [' . self::xs($r[2]) . '], #' . $in->imm;
+            case 'stpd':
+            case 'ldpd':
+                return "\t" . \substr($op, 0, 3) . ' d' . $r[0] . ', d' . $r[1] . ', [' . self::xs($r[2]) . ', #' . $in->imm . ']';
             case 'stp':
             case 'ldp':
                 return "\t" . $op . ' ' . $x(0) . ', ' . $x(1) . ', [' . self::xs($r[2]) . ', #' . $in->imm . ']';

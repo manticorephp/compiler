@@ -3,7 +3,7 @@
 /**
  * Zend-hosted native-backend driver: the 0.7 s edit loop for src/Compile/Native (no `bin/build`).
  *
- *   php -d error_reporting=0 tools/native_dev.php <file.php> <out> [--keep-o] [--x86_64] [--asm]
+ *   php -d error_reporting=0 tools/native_dev.php <file.php> <out> [--keep-o] [--x86_64] [--asm] [-g]
  *
  * --x86_64: the x86_64 backend, linked with `cc -arch x86_64` (Rosetta runs it). --asm: AsmText through `cc`.
  *
@@ -62,6 +62,7 @@ $out = $argv[2];
 $keep = \in_array('--keep-o', $argv, true);
 $x64 = \in_array('--x86_64', $argv, true);
 $asm = \in_array('--asm', $argv, true);
+\Compile\Native\Debug::$full = \in_array("-g", $argv, true);
 \Compile\Native\Target::x64($x64);
 
 $sig = $root . '/lib/manticore_stdlib.o.sig';
@@ -83,10 +84,11 @@ if ($module === null) {
 $obj = $out . ($asm ? '.native.s' : '.native.o');
 try {
     $prog = \Compile\Native\Program::build($module);
+    $text = \Compile\Native\Text::encode($prog->functions);
     if ($asm) {
         \file_put_contents($obj, \Compile\Native\Target::asm($prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs));
     } else {
-        \Compile\Native\MachO\ObjectWriter::writeObject($obj, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs);
+        \Compile\Native\MachO\ObjectWriter::writeObject($obj, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs, $prog->debug, $text);
     }
 } catch (\RuntimeException $e) {
     \fwrite(STDERR, 'compile: native backend: ' . $e->getMessage() . "\n");

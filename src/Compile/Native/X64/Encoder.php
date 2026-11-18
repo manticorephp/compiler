@@ -16,10 +16,19 @@ final class Encoder implements CodeEncoder
     /** @var Reloc[] */
     public array $relocs = [];
 
+    /** @var array<int, array{int, Inst}> */
+    public array $marks = [];
+
     /** @return Reloc[] */
     public function relocs(): array
     {
         return $this->relocs;
+    }
+
+    /** @return array<int, array{int, Inst}> */
+    public function marks(): array
+    {
+        return $this->marks;
     }
 
     /** two-address GPR ALU: opcode of `op r/m64, r64` */
@@ -39,6 +48,7 @@ final class Encoder implements CodeEncoder
     public function encode(array $insts): string
     {
         $this->relocs = [];
+        $this->marks = [];
         /** @var array<string, int> $labels */
         $labels = [];
         /** @var array<int, string> $fix byte offset of a rel32 field → label */
@@ -51,6 +61,10 @@ final class Encoder implements CodeEncoder
                 continue;
             }
             if ($op === 'note') {
+                continue;
+            }
+            if ($in->isMark()) {
+                $this->marks[] = [\strlen($out), $in];
                 continue;
             }
             if ($op === 'jmp' || $op === 'jcc') {

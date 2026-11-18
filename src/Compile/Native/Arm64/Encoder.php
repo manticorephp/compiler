@@ -12,23 +12,33 @@ final class Encoder implements CodeEncoder
     /** @var Reloc[] */
     public array $relocs = [];
 
+    /** @var array<int, array{int, Inst}> */
+    public array $marks = [];
+
     /** @return Reloc[] */
     public function relocs(): array
     {
         return $this->relocs;
     }
 
+    /** @return array<int, array{int, Inst}> */
+    public function marks(): array
+    {
+        return $this->marks;
+    }
+
     /** @param Inst[] $insts */
     public function encode(array $insts): string
     {
         $this->relocs = [];
+        $this->marks = [];
         /** @var array<string, int> $labels */
         $labels = [];
         $off = 0;
         foreach ($insts as $in) {
             if ($in->op === 'label') {
                 $labels[$in->sym] = $off;
-            } elseif ($in->op !== 'note') {
+            } elseif ($in->op !== 'note' && !$in->isMark()) {
                 $off += 4;
             }
         }
@@ -36,6 +46,10 @@ final class Encoder implements CodeEncoder
         $off = 0;
         foreach ($insts as $in) {
             if ($in->op === 'label' || $in->op === 'note') {
+                continue;
+            }
+            if ($in->isMark()) {
+                $this->marks[] = [$off, $in];
                 continue;
             }
             try {
@@ -161,6 +175,10 @@ final class Encoder implements CodeEncoder
                 return $this->pair(0xA9000000, $r, $imm);
             case 'ldp':
                 return $this->pair(0xA9400000, $r, $imm);
+            case 'stpd':
+                return $this->pair(0x6D000000, $r, $imm);
+            case 'ldpd':
+                return $this->pair(0x6D400000, $r, $imm);
             case 'adrp':
                 $this->relocs[] = new Reloc($off, $in->sym, Reloc::PAGE21);
                 return 0x90000000 | $this->reg($r, 0);

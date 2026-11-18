@@ -345,7 +345,7 @@ final class Inline
             foreach ($b->ops as $k => $op) {
                 if ($op->op === 'calli' && $op->sym !== '' && !\str_contains($op->sym, ',') && isset($this->bySym[$op->sym])) {
                     // one possible target (inliner.md §3.4): a direct call, so it can inline
-                    $op = new LirOp('call', $op->dst, \array_slice($op->srcs, 1), 0, false, $op->sym);
+                    $op = (new LirOp('call', $op->dst, \array_slice($op->srcs, 1), 0, false, $op->sym))->at($op);
                     $b->ops[$k] = $op;
                 }
                 if ($op->op === 'call' && isset($this->final[$op->sym])) {
@@ -468,6 +468,14 @@ final class Inline
         foreach ($g->inlined as $id => $s) {
             $f->inlined[$id + $ob] = $s;
         }
+        // inline scopes (debuginfo.md): the callee's body is scope $sc under the call's, its own scopes follow. A
+        // callee without a source file (runtime helper, prelude) has no lines of its own: its ops take the call line
+        $sc = \count($f->scopes) + 1;
+        $f->scopes[$sc] = [$g->symbol, $call->scope, $call->line];
+        foreach ($g->scopes as $k => [$cs, $cp, $cl]) {
+            $f->scopes[$k + $sc] = [$cs, $cp === 0 ? $sc : $cp + $sc, $cl];
+        }
+        $fileless = $g->file === '';
         $j = $f->newBlock();
         /** @var int[] $xa */
         $xa = [];
@@ -504,7 +512,7 @@ final class Inline
                 if ($defs[$op->dst] === 1) {
                     $map[$op->dst] = $a;
                 } else {
-                    $pre[] = new LirOp('mov', $op->dst + $ov, [$a]);
+                    $pre[] = (new LirOp('mov', $op->dst + $ov, [$a]))->at($call);
                 }
             }
         }
@@ -515,7 +523,7 @@ final class Inline
             $cont = $next->t2;
         }
         $entry = $g->blocks[0]->id + $ob;
-        $pre[] = new LirOp('br', -1, [], 0, false, '', '', $entry);
+        $pre[] = (new LirOp('br', -1, [], 0, false, '', '', $entry))->at($call);
         $b->ops = $pre;
         $f->inlined[$entry] = $g->symbol;
         $rets = $this->rets[$g->symbol] ??= EhVerify::retStates($g, $this->leaves);
@@ -531,9 +539,14 @@ final class Inline
                 if ($op->op === 'param') {
                     continue;
                 }
+                $line = $fileless && $op->scope === 0 ? $call->line : $op->line;
+                $scope = $op->scope === 0 ? $sc : $op->scope + $sc;
                 if ($op->op === 'ret') {
                     if ($d >= 0 && \count($op->srcs) > 0) {
-                        $nb->ops[] = new LirOp('mov', $d, [$map[$op->srcs[0]] ?? $op->srcs[0] + $ov]);
+                        $m = new LirOp('mov', $d, [$map[$op->srcs[0]] ?? $op->srcs[0] + $ov]);
+                        $m->line = $line;
+                        $m->scope = $scope;
+                        $nb->ops[] = $m;
                     }
                     $st = $rets[$gb->id] ?? EhVerify::MAYBE;
                     $to = $land < 0 || $st === EhVerify::MAYBE ? $j->id : ($st === EhVerify::CLEAR ? $cont : $land);
@@ -545,9 +558,12 @@ final class Inline
                 foreach ($op->srcs as $s) {
                     $srcs[] = $map[$s] ?? $s + $ov;
                 }
-                $nb->ops[] = new LirOp($op->op, $op->dst >= 0 ? ($map[$op->dst] ?? $op->dst + $ov) : -1, $srcs,
+                $c = new LirOp($op->op, $op->dst >= 0 ? ($map[$op->dst] ?? $op->dst + $ov) : -1, $srcs,
                     $op->op === 'fslot' ? $op->imm + $os : $op->imm, $op->hasImm, $op->sym, $op->cond,
                     $op->t1 >= 0 ? $op->t1 + $ob : -1, $op->t2 >= 0 ? $op->t2 + $ob : -1);
+                $c->line = $line;
+                $c->scope = $scope;
+                $nb->ops[] = $c;
             }
             if (isset($ghot[$gb->id])) {
                 $hotBlocks[] = $nb;

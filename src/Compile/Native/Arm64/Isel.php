@@ -34,6 +34,12 @@ final class Isel
     public static bool $noLeaf = false;
     private int $label = 0;
     private int $trap = -1;
+    /** Frame record (x29 / x30 pushed, x29 = the frame base): every function that calls, saves registers or has a frame past 4095 bytes */
+    private bool $record = false;
+    /** @var array<int, array{int, int}> callee-saved pairs in compact-unwind order: [first, second]; d registers as 64 + n */
+    private array $pairs = [];
+    private int $lastLine = 0;
+    private int $lastScope = 0;
 
     /** @return Inst[] */
     public function select(LirFunc $f, Alloc $ra): array
@@ -55,14 +61,12 @@ final class Isel
                 }
             }
         }
-        $saved = \count($ra->usedCallee) + \count($ra->usedCalleeF);
-        $this->frame = ($this->outArea + 8 * ($ra->nSlots + $f->frameSlots + $saved) + 15) & ~15;
-        if ($this->hasCall) {
-            $this->i('stp_pre', [29, 30, 31], -16);
-            $this->i('movsp', [29, 31]);
-        }
-        $this->spDown($this->frame);
-        $this->saveRestore(true);
+        $this->pairs = self::pairs($ra->usedCallee, $ra->usedCalleeF);
+        $this->frame = (($this->outArea + 8 * ($ra->nSlots + $f->frameSlots) + 15) & ~15) + 16 * \count($this->pairs);
+        $this->record = $this->hasCall || $this->pairs !== [] || $this->frame > 4095;
+        $this->lastLine = 0;
+        $this->lastScope = 0;
+        $this->prologue();
         $nb = \count($f->blocks);
         foreach ($f->blocks as $bi => $b) {
             $next = $bi + 1 < $nb ? $f->blocks[$bi + 1]->id : -1;
@@ -82,6 +86,7 @@ final class Isel
                     $this->params($run);
                     continue;
                 }
+                $this->loc($ops[$k]);
                 $this->op($ops[$k], $next);
             }
         }
@@ -97,38 +102,50 @@ final class Isel
 
     /**
      * `main`: the PHP entry, then the stdout buffer's flush; exit 0. `$exc`: the program can raise —
-     * save the C caller's x28, run with it zeroed, and an exception left pending is uncaught.
+     * save the C caller's x28, run with it zeroed, and an exception left pending is uncaught. `$init`: a
+     * function to call first (the crash handler's installer, {@see CrashTrace}), '' for none.
      * @return Inst[]
      */
-    public static function mainStub(bool $exc = false): array
+    public static function mainStub(bool $exc = false, string $init = ''): array
     {
-        if ($exc) {
-            return [
-                new Inst('stp_pre', [29, 30, 31], -16),
-                new Inst('movsp', [29, 31]),
-                new Inst('stp_pre', [self::XEXC, 31, 31], -16),
-                new Inst('mov', [self::XEXC, 31]),
-                new Inst('bl', [], 0, Lower::symbol('__main')),
-                new Inst('cbnz', [self::XEXC], 0, '.Lunc'),
-                new Inst('bl', [], 0, Runtime::FLUSH),
-                new Inst('mov', [0, 31]),
-                new Inst('ldp_post', [self::XEXC, 31, 31], 16),
-                new Inst('ldp_post', [29, 30, 31], 16),
-                new Inst('ret'),
-                new Inst('label', [], 0, '.Lunc'),
-                new Inst('mov', [0, self::XEXC]),
-                new Inst('bl', [], 0, Runtime::UNCAUGHT),
-            ];
-        }
-        return [
+        $o = [
+            new Inst('cfi', [], 0x04000000, 'compact'),
             new Inst('stp_pre', [29, 30, 31], -16),
+            new Inst('cfi', [31], 16, 'cfa'),
+            new Inst('cfi', [29], -16, 'off'),
+            new Inst('cfi', [30], -8, 'off'),
             new Inst('movsp', [29, 31]),
-            new Inst('bl', [], 0, Lower::symbol('__main')),
-            new Inst('bl', [], 0, Runtime::FLUSH),
-            new Inst('mov', [0, 31]),
-            new Inst('ldp_post', [29, 30, 31], 16),
-            new Inst('ret'),
+            new Inst('cfi', [29], 16, 'cfa'),
         ];
+        if ($exc) {
+            $o[] = new Inst('stp_pre', [self::XEXC, 31, 31], -16);
+            $o[] = new Inst('cfi', [self::XEXC], -32, 'off');
+            $o[] = new Inst('mov', [self::XEXC, 31]);
+        }
+        if ($init !== '') {
+            $o[] = new Inst('bl', [], 0, $init);
+        }
+        $o[] = new Inst('bl', [], 0, Lower::symbol('__main'));
+        if ($exc) {
+            $o[] = new Inst('cbnz', [self::XEXC], 0, '.Lunc');
+        }
+        $o[] = new Inst('bl', [], 0, Runtime::FLUSH);
+        $o[] = new Inst('mov', [0, 31]);
+        $o[] = new Inst('cfi', [], 0, 'remember');
+        if ($exc) {
+            $o[] = new Inst('ldp_post', [self::XEXC, 31, 31], 16);
+        }
+        $o[] = new Inst('ldp_post', [29, 30, 31], 16);
+        $o[] = new Inst('cfi', [31], 0, 'cfa');
+        $o[] = new Inst('cfi', $exc ? [29, 30, self::XEXC] : [29, 30], 0, 'same');
+        $o[] = new Inst('ret');
+        $o[] = new Inst('cfi', [], 0, 'restore');
+        if ($exc) {
+            $o[] = new Inst('label', [], 0, '.Lunc');
+            $o[] = new Inst('mov', [0, self::XEXC]);
+            $o[] = new Inst('bl', [], 0, Runtime::UNCAUGHT);
+        }
+        return $o;
     }
 
     private static function l(int $n): string
@@ -142,32 +159,118 @@ final class Isel
         $this->out[] = new Inst($op, $r, $imm, $sym);
     }
 
-    private function calleeOff(int $j): int
+    /**
+     * The callee-saved registers in the pairs compact unwind names (x19/x20 … x27/x28, d8/d9 … d14/d15): a pair is
+     * saved whole when either half is used. x28 is the pending-exception register: stored with x27, never reloaded.
+     * @param int[] $x
+     * @param int[] $d
+     * @return array<int, array{int, int}>
+     */
+    private static function pairs(array $x, array $d): array
     {
-        return $this->outArea + 8 * ($this->ra->nSlots + $this->f->frameSlots + $j);
-    }
-
-    /** Callee-saved X registers as stp/ldp pairs (str/ldr for an odd last one), then d8–d15 one by one. */
-    private function saveRestore(bool $save): void
-    {
-        $pair = $save ? 'stp' : 'ldp';
-        $single = $save ? 'str' : 'ldr';
-        $cs = $this->ra->usedCallee;
-        $n = \count($cs);
-        for ($j = 0; $j < $n; $j += 2) {
-            $off = $this->calleeOff($j);
-            if ($j + 1 < $n && $off <= 504) {
-                $this->i($pair, [$cs[$j], $cs[$j + 1], 31], $off);
-            } else {
-                $this->spMem($single, $cs[$j], $off, 17);
-                if ($j + 1 < $n) {
-                    $this->spMem($single, $cs[$j + 1], $this->calleeOff($j + 1), 17);
-                }
+        $out = [];
+        foreach ([19, 21, 23, 25, 27] as $a) {
+            if (\in_array($a, $x, true) || \in_array($a + 1, $x, true)) {
+                $out[] = [$a, $a + 1];
             }
         }
-        foreach ($this->ra->usedCalleeF as $j => $r) {
-            $this->spMem($save ? 'strd' : 'ldrd', $r, $this->calleeOff($n + $j), 17);
+        foreach ([8, 10, 12, 14] as $a) {
+            if (\in_array($a, $d, true) || \in_array($a + 1, $d, true)) {
+                $out[] = [64 + $a, 64 + $a + 1];
+            }
         }
+        return $out;
+    }
+
+    /** Pair `$k` sits at [x29 - 16(k+1)], its first register above its second (x19 at x29-8, x20 at x29-16, …). */
+    private function pairOff(int $k): int
+    {
+        return -16 * ($k + 1);
+    }
+
+    /**
+     * Frame record, then the frame (probed), then the pairs below x29; a leaf without either moves sp only. The `cfi`
+     * marks describe each step for `.eh_frame`; the `compact` mark is the Mach-O compact-unwind encoding
+     * (UNWIND_ARM64_MODE_FRAME with its pair bits, or MODE_FRAMELESS with the stack size). docs/design/native/debuginfo.md.
+     */
+    private function prologue(): void
+    {
+        if (!$this->record) {
+            $this->i('cfi', [], 0x02000000 | (($this->frame >> 4) << 12), 'compact');
+            if ($this->frame > 0) {
+                $this->i('subi', [31, 31], $this->frame);
+                $this->i('cfi', [31], $this->frame, 'cfa');
+            }
+            return;
+        }
+        $bits = 0;
+        foreach ($this->pairs as [$a, $_]) {
+            $bits |= $a >= 64 ? 0x100 << (($a - 72) >> 1) : 1 << (($a - 19) >> 1);
+        }
+        $this->i('cfi', [], 0x04000000 | $bits, 'compact');
+        $this->i('stp_pre', [29, 30, 31], -16);
+        $this->i('cfi', [31], 16, 'cfa');
+        $this->i('cfi', [29], -16, 'off');
+        $this->i('cfi', [30], -8, 'off');
+        $this->i('movsp', [29, 31]);
+        $this->i('cfi', [29], 16, 'cfa');
+        $this->spDown($this->frame);
+        foreach ($this->pairs as $k => [$a, $b]) {
+            $off = $this->pairOff($k);
+            $this->i($a >= 64 ? 'stpd' : 'stp', [$b & 63, $a & 63, 29], $off);
+        }
+        foreach ($this->pairs as $k => [$a, $b]) {
+            $this->i('cfi', [$a], $this->pairOff($k) - 8, 'off');
+            $this->i('cfi', [$b], $this->pairOff($k) - 16, 'off');
+        }
+    }
+
+    /** At a `ret`, after the result is in x0 / d0: undo the prologue; `cfi` marks bracket it so the body's rules resume after. */
+    private function epilogue(): void
+    {
+        if (!$this->record) {
+            if ($this->frame > 0) {
+                $this->i('cfi', [], 0, 'remember');
+                $this->i('addi', [31, 31], $this->frame);
+                $this->i('cfi', [31], 0, 'cfa');
+                $this->i('ret');
+                $this->i('cfi', [], 0, 'restore');
+                return;
+            }
+            $this->i('ret');
+            return;
+        }
+        $this->i('cfi', [], 0, 'remember');
+        /** @var int[] $same */
+        $same = [29, 30];
+        foreach ($this->pairs as $k => [$a, $b]) {
+            $off = $this->pairOff($k);
+            if ($a === 27) {
+                $this->i('ldur', [27, 29], $off + 8);
+                $same[] = 28;
+            } else {
+                $this->i($a >= 64 ? 'ldpd' : 'ldp', [$b & 63, $a & 63, 29], $off);
+                $same[] = $b;
+            }
+            $same[] = $a;
+        }
+        $this->i('movsp', [31, 29]);
+        $this->i('ldp_post', [29, 30, 31], 16);
+        $this->i('cfi', [31], 0, 'cfa');
+        $this->i('cfi', $same, 0, 'same');
+        $this->i('ret');
+        $this->i('cfi', [], 0, 'restore');
+    }
+
+    /** A `loc` mark where the source position changes (an op with line 0 carries the last one over). */
+    private function loc(LirOp $op): void
+    {
+        if ($op->line <= 0 || ($op->line === $this->lastLine && $op->scope === $this->lastScope)) {
+            return;
+        }
+        $this->lastLine = $op->line;
+        $this->lastScope = $op->scope;
+        $this->i('loc', [$op->scope], $op->line);
     }
 
     /** One page: the smallest stack guard of any target (Linux arm64 and x86_64 thread stacks; Darwin's is 16 KB). */
@@ -202,25 +305,6 @@ final class Isel
         }
         if (($n & 4095) > 0) {
             $this->i('subi', [31, 31], $n & 4095);
-        }
-    }
-
-    /** sp += `$n` (a leaf's epilogue); x16 is free once the result is in x0 / d0. */
-    private function spUp(int $n): void
-    {
-        if ($n <= 0) {
-            return;
-        }
-        if ($n > 0xFFFFFF) {
-            $this->movImm(16, $n);
-            $this->i('addx', [31, 31, 16]);
-            return;
-        }
-        if ($n >= 4096) {
-            $this->i('addi12', [31, 31], $n >> 12);
-        }
-        if (($n & 4095) > 0) {
-            $this->i('addi', [31, 31], $n & 4095);
         }
     }
 
@@ -702,14 +786,7 @@ final class Isel
                     $this->i($this->isF($v) ? 'fmovd' : 'mov', [0, $s]);
                 }
             }
-            $this->saveRestore(false);
-            if ($this->hasCall) {
-                $this->i('movsp', [31, 29]);
-                $this->i('ldp_post', [29, 30, 31], 16);
-            } else {
-                $this->spUp($this->frame);
-            }
-            $this->i('ret');
+            $this->epilogue();
             return;
         }
         throw new \LogicException('isel: unknown LIR op ' . $o);

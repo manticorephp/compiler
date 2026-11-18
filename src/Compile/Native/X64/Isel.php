@@ -12,9 +12,10 @@ use Compile\Native\Runtime;
 /**
  * LIR + allocation → x86_64 {@see Inst} list (SysV AMD64 on Darwin and Linux; docs/design/native/amd64.md).
  * Frame, rsp-relative after the prologue: [rsp] outgoing stack args, then spill slots, then frame slots;
- * the used callee-saved registers are pushed above them, the return address above those. A function that
- * calls keeps rsp 16-aligned at every call; no red zone, no frame pointer (rbp is an ordinary callee-saved
- * register). Args: rdi rsi rdx rcx r8 r9 then the stack, floats xmm0–xmm7, result rax / xmm0; a variadic
+ * the used callee-saved registers are pushed above them, then rbp (the frame pointer: rbp = the address of the
+ * saved rbp), the return address above that. Every function but an empty leaf (no call, no push, no slot) sets up
+ * rbp, so a frame-pointer walk and Mach-O compact unwind (UNWIND_X86_64_MODE_RBP_FRAME) describe it
+ * (docs/design/native/debuginfo.md). A function that calls keeps rsp 16-aligned at every call; no red zone. Args: rdi rsi rdx rcx r8 r9 then the stack, floats xmm0–xmm7, result rax / xmm0; a variadic
  * call sets al to the number of vector registers used.
  * Scratch, never allocated: rax (operand A / spilled result), r11 (operand B), rcx (shift count, divisor),
  * rdx (idiv / imul high half, temporaries); xmm0 / xmm1 (operands), xmm2 (spilled result), xmm3 (temp).
@@ -30,10 +31,11 @@ final class Isel
     /** The pending-exception register (docs/design/native/exceptions.md): callee-saved, never allocated. */
     public const XEXC = 15;
     public const ARGS = [7, 6, 2, 1, 8, 9];
-    public const CALLEE = [3, 12, 13, 14, 5];
+    public const RBP = 5;
+    public const CALLEE = [3, 12, 13, 14];
     /** SysV has no callee-saved xmm register: a float live across a call is spilled. */
     public const CALLEE_F = [];
-    public const POOL = [10, 9, 8, 6, 7, 3, 12, 13, 14, 5];
+    public const POOL = [10, 9, 8, 6, 7, 3, 12, 13, 14];
     public const POOL_F = [8, 9, 10, 11, 12, 13, 14, 15];
 
     /** x86 condition codes */
@@ -57,6 +59,10 @@ final class Isel
     public static bool $noLeaf = false;
     private int $label = 0;
     private int $trap = -1;
+    /** rbp frame: every function but an empty leaf */
+    private bool $record = false;
+    private int $lastLine = 0;
+    private int $lastScope = 0;
 
     /** @return Inst[] */
     public function select(LirFunc $f, Alloc $ra): array
@@ -78,15 +84,15 @@ final class Isel
                 }
             }
         }
-        $pushed = 8 * \count($ra->usedCallee);
         $this->frame = $this->outArea + 8 * ($ra->nSlots + $f->frameSlots);
+        $this->record = $this->hasCall || $ra->usedCallee !== [] || $this->frame > 0;
+        $pushed = 8 * \count($ra->usedCallee) + ($this->record ? 8 : 0);
         if ($this->hasCall) {
             $this->frame += (16 - ((8 + $pushed + $this->frame) & 15)) & 15;
         }
-        foreach ($ra->usedCallee as $r) {
-            $this->i('push', [$r]);
-        }
-        $this->rspDown($this->frame);
+        $this->lastLine = 0;
+        $this->lastScope = 0;
+        $this->prologue();
         $nb = \count($f->blocks);
         foreach ($f->blocks as $bi => $b) {
             $next = $bi + 1 < $nb ? $f->blocks[$bi + 1]->id : -1;
@@ -106,6 +112,7 @@ final class Isel
                     $this->params($run);
                     continue;
                 }
+                $this->loc($ops[$k]);
                 $this->op($ops[$k], $next);
             }
         }
@@ -114,6 +121,75 @@ final class Isel
             $this->i('ud2');
         }
         return $this->out;
+    }
+
+    /** DWARF register numbers of the x86_64 GPRs (rax rdx rcx rbx rsi rdi rbp rsp r8–r15 order differs from the encoding). */
+    public const DWARF = [0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15];
+
+    /**
+     * `push rbp; mov rbp, rsp`, the callee-saved pushes, the frame (probed). The `cfi` marks feed `.eh_frame`; the
+     * `compact` mark is the Mach-O encoding: UNWIND_X86_64_MODE_RBP_FRAME with the pushed registers (the one at the
+     * lowest address first, 3 bits each: rbx 1, r12 2, r13 3, r14 4) at rbp - 8 * count, or an empty leaf's
+     * UNWIND_X86_64_MODE_STACK_IMMD of one word (the return address).
+     */
+    private function prologue(): void
+    {
+        if (!$this->record) {
+            $this->i('cfi', [], 0x02000000 | (1 << 16), 'compact');
+            return;
+        }
+        $cs = $this->ra->usedCallee;
+        $n = \count($cs);
+        $regs = 0;
+        for ($j = $n - 1, $k = 0; $j >= 0; $j--, $k++) {
+            $regs |= [3 => 1, 12 => 2, 13 => 3, 14 => 4, 15 => 5][$cs[$j]] << (3 * $k);
+        }
+        $this->i('cfi', [], 0x01000000 | ($n << 16) | $regs, 'compact');
+        $this->i('push', [self::RBP]);
+        $this->i('cfi', [self::RSP], 16, 'cfa');
+        $this->i('cfi', [self::RBP], -16, 'off');
+        $this->i('mov', [self::RBP, self::RSP]);
+        $this->i('cfi', [self::RBP], 16, 'cfa');
+        foreach ($cs as $j => $r) {
+            $this->i('push', [$r]);
+        }
+        foreach ($cs as $j => $r) {
+            $this->i('cfi', [$r], -24 - 8 * $j, 'off');
+        }
+        $this->rspDown($this->frame);
+    }
+
+    /** At a `ret`, after the result is in rax / xmm0; `cfi` marks bracket it so the body's rules resume after. */
+    private function epilogue(): void
+    {
+        if (!$this->record) {
+            $this->i('ret');
+            return;
+        }
+        $this->i('cfi', [], 0, 'remember');
+        if ($this->frame > 0) {
+            $this->i('addi', [self::RSP], $this->frame);
+        }
+        $cs = $this->ra->usedCallee;
+        for ($j = \count($cs) - 1; $j >= 0; $j--) {
+            $this->i('pop', [$cs[$j]]);
+        }
+        $this->i('pop', [self::RBP]);
+        $this->i('cfi', [self::RSP], 8, 'cfa');
+        $this->i('cfi', \array_merge([self::RBP], $cs), 0, 'same');
+        $this->i('ret');
+        $this->i('cfi', [], 0, 'restore');
+    }
+
+    /** A `loc` mark where the source position changes (an op with line 0 carries the last one over). */
+    private function loc(LirOp $op): void
+    {
+        if ($op->line <= 0 || ($op->line === $this->lastLine && $op->scope === $this->lastScope)) {
+            return;
+        }
+        $this->lastLine = $op->line;
+        $this->lastScope = $op->scope;
+        $this->i('loc', [$op->scope], $op->line);
     }
 
     /** One page: the smallest stack guard of any target. */
@@ -153,36 +229,53 @@ final class Isel
 
     /**
      * `main`: the PHP entry, then the stdout buffer's flush; exit 0. `$exc`: the program can raise — save the
-     * C caller's r15, run with it zeroed, and an exception left pending is uncaught. One push aligns rsp.
+     * C caller's r15, run with it zeroed, and an exception left pending is uncaught. An rbp frame (plus r15 and a
+     * pad word with `$exc`) keeps rsp 16-aligned. `$init`: a function to call first ({@see \Compile\Native\CrashTrace}).
      * @return Inst[]
      */
-    public static function mainStub(bool $exc = false): array
+    public static function mainStub(bool $exc = false, string $init = ''): array
     {
-        if ($exc) {
-            return [
-                new Inst('push', [self::XEXC]),
-                new Inst('zero', [self::XEXC]),
-                new Inst('call', [], 0, Lower::symbol('__main')),
-                new Inst('test', [self::XEXC, self::XEXC]),
-                new Inst('jcc', [], self::CC['ne'], '.Lunc'),
-                new Inst('call', [], 0, Runtime::FLUSH),
-                new Inst('zero', [self::RAX]),
-                new Inst('pop', [self::XEXC]),
-                new Inst('ret'),
-                new Inst('label', [], 0, '.Lunc'),
-                new Inst('mov', [7, self::XEXC]),
-                new Inst('call', [], 0, Runtime::UNCAUGHT),
-                new Inst('ud2'),
-            ];
-        }
-        return [
-            new Inst('push', [self::RAX]),
-            new Inst('call', [], 0, Lower::symbol('__main')),
-            new Inst('call', [], 0, Runtime::FLUSH),
-            new Inst('zero', [self::RAX]),
-            new Inst('pop', [self::RCX]),
-            new Inst('ret'),
+        $o = [
+            new Inst('cfi', [], 0x01000000 | ($exc ? (1 << 16) | 5 : 0), 'compact'),
+            new Inst('push', [self::RBP]),
+            new Inst('cfi', [self::RSP], 16, 'cfa'),
+            new Inst('cfi', [self::RBP], -16, 'off'),
+            new Inst('mov', [self::RBP, self::RSP]),
+            new Inst('cfi', [self::RBP], 16, 'cfa'),
         ];
+        if ($exc) {
+            $o[] = new Inst('push', [self::XEXC]);
+            $o[] = new Inst('cfi', [self::XEXC], -24, 'off');
+            $o[] = new Inst('subi', [self::RSP], 8);
+            $o[] = new Inst('zero', [self::XEXC]);
+        }
+        if ($init !== '') {
+            $o[] = new Inst('call', [], 0, $init);
+        }
+        $o[] = new Inst('call', [], 0, Lower::symbol('__main'));
+        if ($exc) {
+            $o[] = new Inst('test', [self::XEXC, self::XEXC]);
+            $o[] = new Inst('jcc', [], self::CC['ne'], '.Lunc');
+        }
+        $o[] = new Inst('call', [], 0, Runtime::FLUSH);
+        $o[] = new Inst('zero', [self::RAX]);
+        $o[] = new Inst('cfi', [], 0, 'remember');
+        if ($exc) {
+            $o[] = new Inst('addi', [self::RSP], 8);
+            $o[] = new Inst('pop', [self::XEXC]);
+        }
+        $o[] = new Inst('pop', [self::RBP]);
+        $o[] = new Inst('cfi', [self::RSP], 8, 'cfa');
+        $o[] = new Inst('cfi', $exc ? [self::RBP, self::XEXC] : [self::RBP], 0, 'same');
+        $o[] = new Inst('ret');
+        $o[] = new Inst('cfi', [], 0, 'restore');
+        if ($exc) {
+            $o[] = new Inst('label', [], 0, '.Lunc');
+            $o[] = new Inst('mov', [7, self::XEXC]);
+            $o[] = new Inst('call', [], 0, Runtime::UNCAUGHT);
+            $o[] = new Inst('ud2');
+        }
+        return $o;
     }
 
     private static function l(int $n): string
@@ -670,14 +763,7 @@ final class Isel
             } else {
                 $this->i('zero', [self::RAX]);
             }
-            if ($this->frame > 0) {
-                $this->i('addi', [self::RSP], $this->frame);
-            }
-            $cs = $this->ra->usedCallee;
-            for ($j = \count($cs) - 1; $j >= 0; $j--) {
-                $this->i('pop', [$cs[$j]]);
-            }
-            $this->i('ret');
+            $this->epilogue();
             return;
         }
         throw new \LogicException('isel x64: unknown LIR op ' . $o);
@@ -918,7 +1004,7 @@ final class Isel
             if (!isset($this->ra->reg[$p->dst]) && !isset($this->ra->slot[$p->dst])) {
                 continue;
             }
-            $off = $this->frame + 8 * \count($this->ra->usedCallee) + 8 + 8 * ($p->imm - 6);
+            $off = $this->frame + 8 * \count($this->ra->usedCallee) + ($this->record ? 16 : 8) + 8 * ($p->imm - 6);
             $d = $this->dstReg($p->dst);
             $this->i('ld', [$d, self::RSP], $off);
             $this->writeBack($p->dst, $d);

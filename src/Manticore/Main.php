@@ -2667,6 +2667,12 @@ final class CompileArgs
      * lldb can actually walk.
      */
     public static bool $keepIr = false;
+
+    /** `-g` (native backend): full DWARF — subprograms and inlined frames; macOS runs dsymutil after the link. */
+    public static bool $debugInfo = false;
+
+    /** `--strip` (native backend): the linker drops local symbols and debug sections. */
+    public static bool $strip = false;
     public static string $selfDirCache = "";
     public static bool $selfDirKnown = false;
 
@@ -2912,6 +2918,8 @@ function apply_compile_args(\Cli\ParsedArgs $p): bool
     if ($p->flag("runtime")) { CompileArgs::$runtimeLibrary = true; CompileArgs::$exportTypes = false; }
     if ($p->flag("allow-undefined-traps")) { CompileArgs::$allowUndefinedTraps = true; }
     if ($p->flag("keep-ir")) { CompileArgs::$keepIr = true; }
+    CompileArgs::$debugInfo = $p->flag("g");
+    CompileArgs::$strip = $p->flag("strip");
     if ($p->flag("check")) { CompileArgs::$checkOnly = true; }
     if ($p->flag("all")) { CompileArgs::$showAllDiagnostics = true; }
     $jobs = $p->value("j", "");
