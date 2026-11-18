@@ -77,6 +77,8 @@ trait LowerClosures
     public const DYN_NAMED = '__nat_named';
     /** Some dynamic call passes a spread or named arguments: thunks check for the not-passed mark, table 3 has names. */
     private static bool $namedDyn = false;
+    /** Some user code builds a callable array whose method name is computed (`[$o, 'get' . $x]`): table 1 takes every method. */
+    private static bool $allMethods = false;
     /** @var array<string, string> lowercased function name → its thunk (string callables) */
     private static array $fnTab = [];
     /** @var array<int, array{0: string, 1: string, 2: string}> [class, method, thunk] rows (callable arrays, `C::m`) */
@@ -115,6 +117,7 @@ trait LowerClosures
         self::$dynSeen = false;
         self::$newClasses = [];
         self::$namedDyn = false;
+        self::$allMethods = false;
     }
 
     // ── callable types are cells ──────────────────────────────────────
@@ -246,6 +249,12 @@ trait LowerClosures
                 }
             }
         }
+        if ($user && $n instanceof \Compile\Mir\ArrayLit && \count($n->elements) === 2 && $n->elements[0]->key === null
+            && !($n->elements[1]->value instanceof \Compile\Mir\StringConst)
+            && \in_array(self::kind($n->elements[1]->value->type), ['s', 'c'], true) && \in_array(self::kind($n->elements[0]->value->type), ['o', 's', 'c'], true)) {
+            // a callable array with a computed method name: any method of an instantiated class may be named
+            self::$allMethods = true;
+        }
         if ($n instanceof \Compile\Mir\NewObj) {
             self::$newClasses[$n->class] = true;
             return [];
@@ -363,7 +372,8 @@ trait LowerClosures
      * Once the walk has run dry in a program with dynamic calls: thunks for every function a string may name (the
      * program's own), for the methods string literals name on instantiated classes (callable arrays) and on
      * classes `'C::m'` literals name, and for `__invoke`. Returns the new names to walk (bodies and thunks).
-     * ponytail: a method named only by a computed string is not callable dynamically (php's undefined-method Error).
+     * A method named only by a computed string is callable when some user code builds a callable array with a
+     * computed name ({@see $allMethods}: every method of the instantiated classes gets a thunk).
      * @param array<string, FunctionDef> $byName
      * @return string[]
      */
@@ -455,7 +465,7 @@ trait LowerClosures
             $declared = [];
             for ($k = $c; $k !== '' && $ct->has($k); $k = $ct->classes[$k]->parent) {
                 foreach ($ct->classes[$k]->methodNames as $mn => $_) {
-                    if (isset($lcNames[\strtolower((string)$mn)])) {
+                    if (isset($lcNames[\strtolower((string)$mn)]) || (self::$allMethods && !$static)) {
                         $declared[(string)$mn] = true;
                     }
                 }
