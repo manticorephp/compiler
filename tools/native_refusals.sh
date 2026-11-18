@@ -25,7 +25,9 @@ for src in "$root"/tests/aot/cases/*.php; do
     key=compiled
     if [ $run = 1 ]; then
       (cd "$(dirname "$src")" && timeout 10 "$tmp/bin" > "$tmp/out" 2> /dev/null)
-      if cmp -s "$tmp/out" "$root/tests/aot/expected/$name.out"; then key=pass; else key=wrong; fi
+      # tests/aot/run.sh trims exactly one trailing newline on both sides before comparing
+      if [ "$(cat "$tmp/out"; echo x)" = "$(cat "$root/tests/aot/expected/$name.out"; echo x)" ] \
+        || [ "$(cat "$tmp/out")" = "$(cat "$root/tests/aot/expected/$name.out")" ]; then key=pass; else key=wrong; fi
     fi
   else
     msg=$(/usr/bin/grep -m1 'native backend:' "$tmp/err" | sed -E 's/.*native backend: //; s/^native: [^:]*: //')

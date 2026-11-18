@@ -79,8 +79,10 @@ defaults appended (`withDefaults`); an omitted optional by-ref scalar gets a scr
 
 ## 4. Deviations, ceilings
 
-- `round()`: matches php 8.5 on 300k random cases except 51 with |value × 10^places| in [7e15, 2^53), where
-  php's answer is 2 ulps away; only `PHP_ROUND_HALF_UP` (others throw ValueError).
+- `round()`: matches php 8.5 on two random sets (1.9M values × precisions, 0 differences); only
+  `PHP_ROUND_HALF_UP` (others throw ValueError). The reconstruction (`prelude/native/math.php`): an integral value
+  at precision 0 is returned as is; the floor at the scale is replaced by the next integral when that divides back
+  to the same double; a scaled value of 1e16 or more is returned as is; then the midpoint test.
 - `$s[$i]` past either end: php warns and answers ""; here `OutOfBoundsException("Uninitialized string offset N")`
   (project rule: throw where php warns).
 - A BIGINT element read through `ELEM_CELL` gets a fresh box that the borrow-reading caller never drops (leak of
@@ -124,3 +126,22 @@ over INT words) — the buffer is now boxed in place first (`StdRuntime::CELLIFY
 `array_cast_enum_case_segfaults`, `enum_array_cast_static`, `leak_array_cast_of_owned_call` (`(array)` of
 objects / enums), `prop_array_cow_outside_store` (property array COW), `explode_negative_limit`,
 `array_merge_nested_into_int_array_param` (a `vec[cell]` result stored into an `int[]` property).
+
+## 7. After the merge with spike/native-backend (M1, M3, M10, inliner), 2026-11-18
+
+Fixed (native bugs): php `explode()` with a negative limit (the prelude body is a bootstrap twin without it; native
+routes to `__nat_explode`); `(array)` of an enum case named at compile time; `(array)` of a fresh array and array
+results of static / method calls are owned by their consumer (they leaked); a local assigned from an array property
+co-owns its buffer (a write to the local used to modify the property, and its drop freed it). The tally now trims a
+trailing newline like `tests/aot/run.sh`.
+
+Stdlib index cache (`<cache>/native-stdlib/<sha1>.idx`, key: compiler id + path / size / mtime of every
+`src/Runtime` and `prelude/native` file): index 88 ms cold → 3-4 ms warm; `var_dump` + `printf` hello compile
+0.43 s cold → 0.28 s warm (object cache off).
+
+Tally on the merged tree (same ~585-case sample): **108 pass**, 4 wrong, the rest refused. Top refusals:
+`is_numeric` 67, `get_debug_type` 15 and `gettype` 6 (stdlib twins that only name the LLVM builtin: next to
+implement natively), `__mir_obj_bag` 65 (objects in var_dump), `cstr_to_str` 19, `array_pop` 18, `strcspn` 11,
+`str_from_buffer` 9, `array_shift` 9. The 4 wrong are outside the stdlib route: `array_identity_compare` and
+`global_int_array_typed_int` (`$GLOBALS` / `global` arrays), `array_return_nullarm_widen` and
+`stringable_cell_arg_to_string_param` (a `?string` return / parameter boundary refuses null).
