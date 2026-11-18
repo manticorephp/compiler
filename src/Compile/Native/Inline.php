@@ -45,6 +45,9 @@ final class Inline
                     if ($op->isCall() || $op->op === 'adr') {
                         foreach ($op->op === 'calli' ? self::callees($op) : [$op->sym] as $s) {
                             $this->refs[$s] = ($this->refs[$s] ?? 0) + 1;
+                            if ($op->isCall()) {
+                                $this->maxArgs[$s] = \max($this->maxArgs[$s] ?? 0, \count($op->srcs));
+                            }
                         }
                     }
                 }
@@ -320,14 +323,89 @@ final class Inline
         return $out;
     }
 
+    /** Program-wide budget the last {@see into} spent */
+    public int $grown = 0;
+    /**
+     * The starting budgets for which the last {@see into} decides every site the same way: at least `lo` (each
+     * accepted site still fits) and below `hi` (each site refused for the budget is still refused).
+     */
+    public int $lo = 0;
+    public int $hi = \PHP_INT_MAX;
+
+    /** Whether {@see into} considers `$f` at all. */
+    public function takes(LirFunc $f): bool
+    {
+        // ponytail: runtime helpers take no inlining (compile time; their callers inline them); add if a helper loop shows hot
+        return !\str_starts_with($f->symbol, '__nrt_') && ($this->hotFn === [] || isset($this->hotFn[$f->symbol]));
+    }
+
+    /**
+     * Everything outside `$f` that {@see into} reads, for the compile cache (cache.md §2): per callee, sorted, its
+     * cache key once final (else `~` in the program, `?` absent), whether it has one reference, is recursive, a leaf.
+     * The program-wide budget is not in it: an entry records what it spent ({@see $grown}) and the range of
+     * starting budgets that make the same decisions ({@see $lo}, {@see $hi}); {@see charge} replays it.
+     * A function {@see into} does not consider (`$full` false) gets the leaf bits alone: a caller that inlines it
+     * reads its ret states ({@see EhVerify::retStates}), which follow them.
+     * @param array<string, string> $keys symbol → cache key of the functions done so far
+     */
+    public function calleeState(LirFunc $f, array $keys, bool $full): string
+    {
+        /** @var array<string, bool> $seen */
+        $seen = [];
+        foreach ($f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                foreach (self::callees($op) as $c) {
+                    $seen[$c] = true;
+                }
+            }
+        }
+        \ksort($seen, \SORT_STRING);
+        $out = '';
+        foreach ($seen as $c => $_) {
+            $c = (string)$c;
+            if (!$full) {
+                $out .= $c . (($this->leaves[$c] ?? false) ? ':l' : '') . "\n";
+                continue;
+            }
+            $st = isset($this->final[$c]) ? ($keys[$c] ?? '!') : (isset($this->bySym[$c]) ? '~' : '?');
+            $out .= $c . ':' . $st . (($this->refs[$c] ?? 0) === 1 ? '1' : '') . ($this->isRecursive($c) ? 'r' : '')
+                . (($this->leaves[$c] ?? false) ? 'l' : '') . "\n";
+        }
+        return $out;
+    }
+
+    /** Spend `$n` of the program-wide budget for a cached body; false when the budget left is outside `[$lo, $hi)` (the entry cannot replay). */
+    public function charge(int $n, int $lo, int $hi): bool
+    {
+        if ($this->budget < $lo || $this->budget >= $hi) {
+            return false;
+        }
+        $this->budget -= $n;
+        return true;
+    }
+
     /**
      * Mark `$f` final once optimized: a copy carries this body. Its ret states and hot blocks are computed
      * on its first inlining.
      */
-    public function done(LirFunc $f): void
+    public function done(LirFunc $f, int $size = -1): void
     {
         $this->final[$f->symbol] = true;
-        $this->size[$f->symbol] = self::size($f);
+        $this->size[$f->symbol] = $size >= 0 ? $size : self::size($f);
+    }
+
+    /** @var array<string, int> symbol → most arguments any call site passes it (a copied site passes as many) */
+    private array $maxArgs = [];
+
+    /**
+     * Whether a call site of this program could pick `$sym` with a final body of `$size` ops: no tier of {@see into}
+     * admits a body larger than the `single` / loop caps or than the `always` tier at the widest site. The compile
+     * cache keeps only a stub of a body that cannot be inlined, and reuses a stub only where this still holds
+     * (cache.md §2).
+     */
+    public function inlinable(string $sym, int $size): bool
+    {
+        return self::fastPath($sym) || $size <= \max(self::$single, self::$loopMax, self::$always + 2 + ($this->maxArgs[$sym] ?? 0));
     }
 
     /**
@@ -336,8 +414,10 @@ final class Inline
      */
     public function into(LirFunc $f): bool
     {
-        // ponytail: runtime helpers take no inlining (compile time; their callers inline them); add if a helper loop shows hot
-        if (\str_starts_with($f->symbol, '__nrt_') || ($this->hotFn !== [] && !isset($this->hotFn[$f->symbol]))) {
+        $this->grown = 0;
+        $this->lo = 0;
+        $this->hi = \PHP_INT_MAX;
+        if (!$this->takes($f)) {
             return false;
         }
         $any = false;
@@ -394,11 +474,20 @@ final class Inline
             $sym = $f->blocks[$bi]->ops[$k]->sym;
             $grow = $sz - 1;
             $fs = $this->bySym[$sym]->frameSlots;
+            if ($cur + $grow <= $cap && $grow > 0) {
+                // the budget test's outcome holds for a starting budget at least / below this much
+                if ($grow > $this->budget) {
+                    $this->hi = \min($this->hi, $this->grown + $grow);
+                } elseif ($slots + $fs <= self::$maxFrameSlots) {
+                    $this->lo = \max($this->lo, $this->grown + $grow);
+                }
+            }
             if ($cur + $grow > $cap || $grow > $this->budget || $slots + $fs > self::$maxFrameSlots) {
                 continue;
             }
             $cur += $grow;
             $this->budget -= \max(0, $grow);
+            $this->grown += \max(0, $grow);
             $slots += $fs;
             $chosen[$bi][] = $k;
         }

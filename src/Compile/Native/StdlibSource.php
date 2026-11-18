@@ -23,6 +23,8 @@ final class StdlibSource
 {
     /** @var array<string, bool> `f:name` (namespace-qualified, lowercased) of every function the last front end took from the stdlib / prelude/native: php's INTERNAL functions */
     public static array $internal = [];
+    /** The index cache's key: the compiler and every indexed file's path, size and mtime */
+    private static string $indexKey = '';
 
     /** @var array<int, string> unit → namespace */
     private array $ns = [];
@@ -88,6 +90,7 @@ final class StdlibSource
             $key .= "\0" . $p . "\0" . (string)\filesize($p) . "\0" . (string)\filemtime($p);
         }
         $cache = '';
+        self::$indexKey = $key;
         try {
             $cache = \dirname(\Manticore\obj_cache_dir()) . '/native-stdlib/' . \sha1($key) . '.idx';
             if (\is_file($cache)) {
@@ -455,6 +458,19 @@ final class StdlibSource
             }
         }
         \Compile\Stats::step('native stdlib index', $t, -1, -1);
+        /** @var array<string, bool> $first the roots the program itself names */
+        $first = $roots;
+        $hint = self::roundsHint($sources, $paths);
+        $had = '';
+        if ($hint !== '') {
+            $c = @\file_get_contents($hint);
+            $had = \is_string($c) ? $c : '';
+            foreach (\explode("\n", $had) as $id) {
+                if ($id !== '') {
+                    $roots[$id] = true;
+                }
+            }
+        }
         $module = null;
         $allExterns = \Manticore\CompileArgs::$externDecls;
         for ($round = 0; $round < 8; $round++) {
@@ -510,13 +526,65 @@ final class StdlibSource
                 if (!isset($roots['f:' . $bare]) && $lib->has($bare)) {
                     $roots['f:' . $bare] = true;
                     $more = true;
+                    \Compile\Stats::line('native stdlib round ' . (string)$round . ' found: ' . $bare . ' (from ' . (string)$name . ')');
                 }
             }
             if (!$more) {
+                $txt = '';
+                foreach ($roots as $id => $_) {
+                    $txt .= isset($first[$id]) ? '' : (string)$id . "\n";
+                }
+                if ($hint !== '' && $txt !== $had) {
+                    self::writeHint($hint, $txt);
+                }
                 return $module;
             }
         }
         return $module;
+    }
+
+    /**
+     * Where the rounds hint for this exact input lives (cache.md §3): the roots the extern rounds added the last
+     * time the same sources compiled with the same compiler, stdlib, prelude and `.sig`. Starting from them, the
+     * front end runs once instead of once per round. A stale hint is harmless for correctness (the rounds still
+     * run until nothing is missing); '' when the compile cache is off.
+     * @param string[] $sources
+     * @param string[] $paths
+     */
+    private static function roundsHint(array $sources, array $paths): string
+    {
+        if (!PartCache::$on || self::$indexKey === '') {
+            return '';
+        }
+        $k = 'nsr1' . "\0" . self::$indexKey . "\0" . (string)\getenv('MANTICORE_MEMORY');
+        $probe = \Manticore\find_prelude_path('native/math.php');
+        if ($probe !== '') {
+            $files = \glob(\dirname($probe, 2) . '/*.php');
+            foreach (\is_array($files) ? $files : [] as $p) {
+                $k .= "\0" . $p . "\0" . (string)\filesize($p) . "\0" . (string)\filemtime($p);
+            }
+        }
+        foreach (\Manticore\CompileArgs::$externDecls as $xd) {
+            $k .= "\0" . $xd->name;
+        }
+        foreach ($sources as $i => $src) {
+            $k .= "\0" . ($paths[$i] ?? '') . "\0" . \sha1($src);
+        }
+        try {
+            return \dirname(\Manticore\obj_cache_dir()) . '/native-stdlib/' . \sha1($k) . '.txt';
+        } catch (\Throwable $e) {
+            return '';
+        }
+    }
+
+    private static function writeHint(string $path, string $txt): void
+    {
+        $tmp = $path . '.tmp' . (string)\getmypid();
+        if (@\file_put_contents($tmp, $txt) === \strlen($txt)) {
+            @\rename($tmp, $path);
+        } else {
+            @\unlink($tmp);
+        }
     }
 
     /**

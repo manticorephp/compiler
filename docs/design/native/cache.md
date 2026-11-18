@@ -1,0 +1,192 @@
+# Native backend: compile cache and `-j` (M12)
+
+Status: as built, 2026-11-18, branch `spike/native-m12`. Plan row: `gaps.md` §8, M12.
+
+The native backend keeps no LLVM and no object parts: every function's **optimized LIR and machine code** are
+cached by content, one entry per function, and reused by any later compile (same or other program) whose function
+has the same inputs. `-j N` selects the functions without a hit in N forked processes. The output is byte-identical
+with the cache off, cold or warm, and for any `-j`. Code: `Native\PartCache`, `Program::link`, `Inline::calleeState`
+/ `charge`, `StdlibSource::roundsHint`; test: `tools/native_cache_test.php [--e2e]`.
+
+## 1. Where compile time goes (measured first)
+
+`NBE_TIME=1` now prints `lower inline opt regalloc isel cache` and the same total split by function kind (`user`:
+the program's own functions, `lib`: stdlib / prelude / other compiled PHP, `rt`: generated `__nrt_*` / `nrt_*`
+helpers); `MANTICORE_PHASE_TRACE=1` the front-end steps and `native cache: H hits, M misses, …`.
+
+macOS arm64 (M-series, 10 cores, shared with other jobs: load 8–20), the stdlib index and analyzer caches warm,
+before any of this work (`--no-cache` is that pipeline: same machine code, `tools/native_cache_test.php`):
+
+| case | compile | front end | rounds | backend | lower / inline / opt / regalloc / isel (ms) | user / lib / rt (ms) | peak RSS |
+|---|---|---|---|---|---|---|---|
+| hello (`echo`) | 160 ms | ~100 ms | 1 | 7 ms | — | — | 66 MB |
+| `json_array` (aot) | 230 ms | ~190 ms | 1 | 50 ms | | | 98 MB |
+| `loop_carried_cell_local` (aot) | 400 ms | ~170 ms | 1 | 137 ms | | | 173 MB |
+| `obj_enums` (mid) | 1040 ms | ~700 ms | 3 | 175 ms | 10 / 9 / 75 / 52 / 10 | 92 / 16 / 37 | 216 MB |
+| `preg_callback` | 1440 ms | ~1070 ms | 2 | 275 ms | 19 / 13 / 119 / 86 / 15 | 181 / 15 / 37 | 314 MB |
+| `clo_stdlib` (largest case) | 1470 ms | ~800 ms | 2 | 456 ms | 27 / 22 / 196 / 142 / 23 | 116 / 229 / 38 | 420 MB |
+| `frame_large` (one 8400-line function) | 27 s | | 1 | 26 s | 0.1 / 0.1 / **18.7 s** / 6.9 s / 0.1 | | |
+
+The rest of a compile is the link (`cc`, 50–120 ms) and the object writer (2–10 ms).
+
+Findings, in order of weight:
+
+1. **The front end dominates and ran 2–3 times.** The stdlib unit is cut from source by demand; the names native
+   lowering itself routes to (`explode` → `__nat_explode`, `match` → `__nat_unhandled_match_msg`, `printf` →
+   `__mc_format`, the sort helpers, `__nat_call_dyn`) are found only after a whole `lower_module`, which then runs
+   again with them (`stdlib.md` §1 step 4). Each round costs the full front end (≈ 200–400 ms on the cases).
+2. **The backend is 15–35 % of a compile**; of it, the stdlib / prelude bodies and the runtime helpers are the larger
+   half for any program that touches arrays, strings or closures (`clo_stdlib`: lib 233 ms, rt 40 ms, user 120 ms).
+   `opt` is the biggest phase, then `regalloc` (RangeScan), `isel` small; `inline` and `lower` ≈ 5 % each.
+3. Peak RSS grows in the backend (90 → 420 MB on `clo_stdlib`): LIR of every function stays live until selection.
+4. One pathological case: `frame_large` (one 8400-line function) spent **18.7 s in Licm**: every overflow branch's
+   cold block, laid out last and branching back, is a layout "loop" spanning most of the function, and each was
+   scanned against every block. Now: a call-free span is an O(1) prefix-count test, and the entry scan stops at the
+   second entry (same decisions; 18.7 s → 0.86 s). RangeScan still takes ~7 s there (ceiling, §8).
+5. Link (`cc`) 50–120 ms, emit 2–10 ms: not worth caching.
+
+## 2. The cached unit: one function
+
+Decided by measurement: across the native cases 60–90 % of a program's functions (by count) are shared with an
+earlier, different program (stdlib bodies, runtime helpers, class functions of the same shape); a per-closure or
+per-chunk unit would hit only for the same program. Entry = file `<cache>/native-parts/<id>/<sha1>`:
+
+    npc4 \x1d spent \x1d lo \x1d hi \x1d size \x1d optimized LIR \x1d machine code (Inst list, or \x00: never selected)
+
+**Key** = sha1 of: the target and every knob that changes optimization or selection (arch, os, `NBE_OFF`,
+`Isel::$noLeaf`, `NBE_CHECK`, `NBE_POOL_POISON`, crash trace, `-g`, the `Inline` thresholds incl. `NBE_INLINE`);
+the function's LIR as the inliner receives it (after Lower, runtime-root expansion, `EhVerify::strip` /
+`assertNothrow` — so `NBE_EH_ASSERT` is in the text); and **what `Inline::into` reads outside the function**
+(`Inline::calleeState`): for every callee, sorted, its own cache key once final (Merkle: a callee's key determines
+its optimized body), `~` when it is in the program but not final yet (same SCC), `?` when absent, whether it has
+exactly one reference (`single` tier), is recursive, leaves an exception (`EhVerify::retStates`). A function the
+inliner does not consider (runtime helpers, cold functions: `Inline::takes`) gets only its callees' leaf bits.
+The compiler identity selects the directory (§5), so it is in every key too.
+
+**The program-wide inline budget** (`Inline::$budget`, 40 % of the program's size, spent in call-graph order) is the
+one input that depends on everything before the function. It is not in the key: `into` records the budget it
+spent and the range of *starting* budgets that make every decision the same — at least `lo` (each accepted site
+still fits), below `hi` (each site refused for the budget alone is still refused). A hit replays only when the
+budget left is in `[lo, hi)`, and spends the same amount (`Inline::charge`); otherwise it is a miss.
+
+**What crosses a function boundary.** The inliner copies a callee's *optimized LIR* into its callers, so an entry
+keeps that LIR, not only machine code: a hit refills the `LirFunc` in place and marks it final, and later callers
+inline it exactly as on a miss. A function inlined everywhere (dropped by `live()`) gets an entry with the LIR alone
+(`\x00` as machine code); if a later program keeps it, it is selected then and the entry gains its code. A body no
+call site can inline (`Inline::inlinable`: larger than the `single` / loop caps and than the `always` tier at the
+widest call site of the program) keeps only a **stub** — header, debug scopes and one `call` / `adr` per symbol it
+references, for `live()` — with its real size (stored negative); a stub is reused only where the current program
+has no call site that could inline it, else it is a miss. Stubs cut the entries' LIR by ~90 % (`clo_stdlib`: 1.5 MB
+of LIR, 1.37 MB of it in bodies over 140 ops) and its decode time. Nothing
+else crosses: data symbols, descriptors, class tables, the crash table, DWARF, unwind info and the symbol table are
+built per program from the `Inst` stream and `Program` data exactly as without a cache (the `loc` / `cfi` marks are
+part of the cached code), so they are correct by construction.
+
+**What misses across programs.** String literal symbols are numbered in first-use order (`s0`, `s1`, …), but the
+stdlib unit is lowered before the program, so a stdlib body's numbers rarely move: content-named literals were tried
+and changed no hit on the sample (§7), and were dropped. The misses are genuine program facts in the LIR: the drop-fn
+lists of `__nrt_obj_release_slow` / `__nrt_dtor_sweep`, class defaults and constructors whose shape follows the
+program's classes, `__main`.
+
+**No object parts, no weak symbols.** The alternative — compile parts to separate `.o` files and let the linker
+coalesce duplicate bodies (`weak_definition` / `STB_WEAK`) — was not built: reuse at the machine-code level needs no
+second object, no cross-part relocations, no per-part DWARF / unwind / crash table, and keeps one `cc` input per
+program (the link is already 50–120 ms). The writers are unchanged; one object per program means no duplicate
+definitions to coalesce. If object parts ever pay (a much bigger program, a parallel link), they start here.
+
+## 3. The rounds hint (front end)
+
+With the cache on, the extra stdlib roots the rounds found are stored under
+`<cache>/native-stdlib/<sha1>.txt`, keyed by the exact input: the index key (compiler, every stdlib / prelude-native
+file's path, size, mtime), every `prelude/*.php` file's path / size / mtime, the `.sig` extern names,
+`MANTICORE_MEMORY`, and each source's path and sha1. The next compile of the same input starts from them: one round.
+The rounds still run until nothing is missing, so a stale hint cannot drop a function; the stdlib unit is sorted by
+unit, not by root order, so the hinted round is byte-identical to the last cold round. An edited program misses
+(the hint is per exact input); a static fix (indexing prelude bodies and the routing tables so round 0 is complete)
+is open (§8).
+
+## 4. `-j N`
+
+`-j N` (N ≥ 2; `0` = cores − 1, capped at 8, as the LLVM path) forks N workers after optimization; each range-scans
+and selects its share of the functions without a hit (largest first to the least-loaded worker), writes their code
+and their cache entries, and exits with `_exit`; the parent reads the code back in function order. Selection
+depends on the function alone, so the bytes do not depend on the worker. A worker that fails leaves its functions
+to the parent, which selects them in process and reports the error itself. Below 20000 LIR ops of selection work no
+fork is made (a fork of a 100–400 MB compiler costs 10–30 ms).
+
+Not parallel: inlining + optimization. `into(f)` needs every callee optimized, and the budget makes each decision
+depend on all earlier functions in call-graph order; a parallel optimizer would need a different inliner (per-SCC
+budgets) and so a different output — not worth it while the cache removes that work for every function seen before.
+
+Measured (ms, best of 3, same machine and load as §1; cache off, then cold):
+
+| case (machine insts) | `--no-cache` | `--no-cache -j 4` | cold | cold `-j 4` |
+|---|---|---|---|---|
+| `json_array` (10k) | 230 | 230 | 240 | 260 |
+| `obj_enums` (37k) | 1040 | 1010 | 1080 | 1060 |
+| `preg_callback` (63k) | 1440 | 1380 | 1450 | 1460 |
+| `clo_stdlib` (96k) | 1470 | 1360 | 1540 | 1450 |
+
+Selection is ~40 % of the backend and the backend ~30 % of a compile, so `-j` buys ≤ 8 % on today's programs; it
+is there for the large ones (M15: the compiler itself), where the backend grows linearly and the front end is cached.
+
+## 5. Location, invalidation, escape
+
+- Directory: `dirname(obj_cache_dir())/native-parts/<id>/`, beside the stdlib index (`native-stdlib/`) and the LLVM
+  object cache (`obj/`); `MANTICORE_OBJ_CACHE_DIR` / `MANTICORE_HOME` move all of them. `<id>` = sha1 of the format
+  tag, `COMPILER_VERSION` and the compiler binary's size + mtime (`self_exe_id`, the identity every side cache uses).
+- **Never trusted across compilers**: a rebuilt compiler opens a new `<id>` directory; directories of other
+  identities that nothing wrote for a day are removed (detached `rm -rf`) when a new one is made. Under Zend (no
+  binary identity) and for tools that call `Program` directly (`native_dev.php`, the unit tests) the cache is off.
+- Entries are written through a temp name + rename; a short or foreign-format file is a miss. Concurrent compiles
+  may write the same key: same bytes.
+- `--no-cache` or `NBE_CACHE=0`: neither read nor write (front-end hint included).
+
+## 6. Determinism
+
+Every native case (203) compiled six ways — `--no-cache`, cold, warm, `-j 4` cold, `-j 4` warm, and `-j 4` into one
+cache shared by all earlier cases (cross-program hits) — gives byte-identical objects: Mach-O arm64 (`--keep-ir`
+objects; the linked Mach-O differs run to run anyway, ld's debug map stamps the object's mtime) and ELF x86_64,
+203 / 203 each; `tools/native_cache_test.php --e2e` checks the same on four cases for Mach-O, ELF arm64 and ELF x86_64.
+Against the compiler before this work, `__text` of every native case and every bench is identical (203 / 203,
+7 / 7): the cache, the budget bookkeeping and the Licm change alter no decision, so bench parity holds by
+construction. The compiler itself: two `bin/build` generations bit-identical.
+
+## 7. Measurements
+
+Best of 3, ms / MB, same machine and load as §1. `cold` = empty function cache (index caches warm), `warm` = the same
+program again (one front-end round, every function a hit). Cache = the entries this one program wrote.
+
+| case | `--no-cache` (before) | cold | warm | backend: before → warm | peak RSS: before → warm | cache |
+|---|---|---|---|---|---|---|
+| hello | 160 | 170 | 170 | 7 → 8 | 66 → 61 | 40 KB |
+| `json_array` | 230 | 240 | 200 | 50 → 23 | 98 → 65 | 287 KB |
+| `date_civil` (aot) | 220 | 240 | 200 | 38 → 15 | 91 → 67 | 190 KB |
+| `buffer_bytebuffer` (aot) | 290 | 320 | 240 | 82 → 33 | 124 → 70 | 482 KB |
+| `loop_carried_cell_local` (aot) | 400 | 430 | 330 | 137 → 57 | 173 → 78 | 727 KB |
+| `obj_enums` | 1040 | 1080 | **450** | 179 → 52 | 216 → 86 | 802 KB |
+| `preg_callback` | 1440 | 1450 | **770** | 275 → 86 | 314 → 115 | 1.3 MB |
+| `clo_stdlib` | 1470 | 1540 | **780** | 456 → 129 | 420 → 122 | 1.9 MB |
+| `frame_large` | 27 s | | | Licm 18.7 s → 0.86 s (fix, any mode) | | |
+
+- Warm: 1.9–2.3× on the programs that ran 2–3 front-end rounds (the rounds hint) plus the backend's 70 %; peak RSS
+  falls 2.5–3.5× (no LIR of the whole program is optimized and selected). A warm backend is now mostly decoding
+  (`cache=` ≈ 60 ms of the 129 on `clo_stdlib`) and Lower.
+- Cold costs 0–7 %: keys (≈ 25 ms on `clo_stdlib`: every function's LIR encoded and hashed) and the fork of the
+  writer (the entries are encoded and written by a forked process while the object is written and linked).
+- Across programs (20 native cases, one cache, in order): 66 % of functions hit an entry another program wrote;
+  the 20 programs wrote 4.7 MB (6.3 MB on disk). The whole native suite (203 programs) fills 43 MB.
+
+## 8. Ceilings and next steps
+
+- The front end is now the cost of a warm compile (≈ 80 % of it). An edited program still runs the rounds; making
+  round 0 complete statically (index `prelude/*.php` bodies' mentions and close over `Lower::ROUTES` / builtin
+  routes) would remove them for every compile, cache or not.
+- A warm hit still decodes every function's LIR (needed when a later function inlines it, and by `live()`):
+  ≈ 0.3 ms per function; lazy decoding of big non-inlinable bodies would cut it.
+- Entries are verbose text (≈ 13 KB per function on average, ~1–4 MB per program); no compression (zlib in the
+  compiler is pure PHP, slower than the work it would save). Pruning is by compiler identity only.
+- RangeScan is superlinear on huge functions (`frame_large`: ~7 s).
+- `-j` covers selection only (≈ 40 % of a cold backend).
+- `-j` workers' cache writes are not counted in the parent's `native cache:` line.
+- `NBE_INLINE_TRACE=1` turns the function cache off (a hit skips the inliner, so it would print nothing).

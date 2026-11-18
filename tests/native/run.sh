@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Native backend cases: compile each with bin/manticore --backend=native, diff vs expected/ (php's output).
-#   [MC=compiler] bash tests/native/run.sh [--asm] [--linux] [--arch arm64|x86_64] [-k substr]
+#   [MC=compiler] bash tests/native/run.sh [--asm] [--linux] [--arch arm64|x86_64] [-j N] [-k substr]
+#   -j N: compile each case with -j N (parallel selection, cache.md); the compile cache follows MANTICORE_OBJ_CACHE_DIR / NBE_CACHE=0
 #   default: our encoder + Mach-O writer;  --asm: text assembly assembled by cc (cross-checks the encoder)
 #   --linux: cross-compile every case to a Linux arm64 object (ELF writer, or GNU as text with --asm) on this host,
 #            then link and run the whole batch in the lima VM `docker` ($LIMA_VM; needs `cc` there) in one
@@ -17,9 +18,9 @@
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mc=${MC:-$root/bin/manticore}
-asm=; linux=; filter=; arch=
+asm=; linux=; filter=; arch=; jobs=
 while [ $# -gt 0 ]; do
-  case $1 in --asm) asm=--emit-asm ;; --linux) linux=1 ;; --arch) arch="--arch $2"; shift ;; -k) filter=$2; shift ;; esac; shift
+  case $1 in --asm) asm=--emit-asm ;; --linux) linux=1 ;; --arch) arch="--arch $2"; shift ;; -j) jobs="-j $2"; shift ;; -k) filter=$2; shift ;; esac; shift
 done
 if [ -n "$linux" ]; then tmp=$(mktemp -d "$root/.nbe-linux.XXXXXX"); else tmp=$(mktemp -d); fi
 trap 'rm -rf "$tmp"' EXIT
@@ -32,12 +33,12 @@ for src in "$root"/tests/native/cases/*.php; do
   if [ -n "$linux" ]; then
     ext=o; [ -n "$asm" ] && ext=s
     # a case whose FFI bindings name a library (preg_*: pcre2-8) gets <out>.ldflags beside the object
-    if ! NBE_CHECK=$chk "$mc" compile --backend=native --os linux $arch $asm --quiet "$src" -o "$tmp/$name.$ext" 2> "$tmp/$name.cerr"; then
+    if ! NBE_CHECK=$chk "$mc" compile --backend=native --os linux $arch $jobs $asm --quiet "$src" -o "$tmp/$name.$ext" 2> "$tmp/$name.cerr"; then
       echo "FAIL $name (compile): $(tail -3 "$tmp/$name.cerr")"; fail=$((fail+1)); continue
     fi
     names+=("$name"); continue
   fi
-  if ! NBE_CHECK=$chk "$mc" compile --backend=native $arch $asm --quiet "$src" -o "$tmp/$name" 2> "$tmp/$name.cerr"; then
+  if ! NBE_CHECK=$chk "$mc" compile --backend=native $arch $jobs $asm --quiet "$src" -o "$tmp/$name" 2> "$tmp/$name.cerr"; then
     echo "FAIL $name (compile): $(tail -3 "$tmp/$name.cerr")"; fail=$((fail+1)); continue
   fi
   { "$tmp/$name" > "$tmp/$name.out" 2> "$tmp/$name.err"; echo $? > "$tmp/$name.rc"; } 2> /dev/null

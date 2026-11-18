@@ -193,6 +193,16 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   **Status (2026-11-18):** pool allocator, inline obj / arr release, poison mode done (objects.md and inliner.md
   "M11"); bench sources in `tests/native/bench/`. Open: float hints (§6), string / array pooling if a row needs it.
 - **M12 Compile cache / `-j` (D).** After M2 (stdlib parts exist). Writer must support weak symbols.
+  **Status (2026-11-18, `spike/native-m12`): done** — as built: `cache.md`. Measured first: the front end dominates and
+  ran once per stdlib demand round (2–3×); the backend is 15–35 % of a compile, its larger half stdlib / prelude bodies and
+  runtime helpers; `frame_large` spent 18.7 s in Licm (fixed, 0.86 s). Built: a per-function cache of the optimized LIR
+  (what callers inline; a stub for bodies no site can inline) and the machine code, keyed by the function's LIR, its
+  callees' keys (Merkle) and every knob, with the program-wide inline budget replayed by range; a per-input stdlib
+  rounds hint (one front-end round on a warm compile); `-j N` selects
+  the misses in forked workers. Output byte-identical with the cache off / cold / warm and for any `-j` (all native
+  cases, ELF arm64 + x86_64 and Mach-O objects). No object parts, so no weak symbols needed (one object per program;
+  `cache.md` §2). `--no-cache` / `NBE_CACHE=0`; entries never cross compiler identities. Numbers and ceilings: `cache.md`
+  §7–8. Next: a statically complete stdlib round 0 (edited programs still pay the rounds).
 - **M13 Full corpus: all `tests/aot` + generators / async + difftest vs php natively on Linux arm64 (M8, M10).**
 - **M14 amd64 (D).** **Done 2026-11-18** (`amd64.md`). Second Isel / Encoder; starts after M10 (reuses the ELF writer, only relocs differ) and is
   mostly independent of M9+ (LIR is neutral). Can run in parallel with M11-M13 by a different agent.

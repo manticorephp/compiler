@@ -22,12 +22,19 @@ final class Licm
         }
         /** @var array<int, int> $defs */
         $defs = [];
-        foreach ($f->blocks as $b) {
+        /** @var int[] $calls position → calls in the blocks before it: a call-free span in O(1) */
+        $calls = [0];
+        foreach ($f->blocks as $i => $b) {
+            $n = 0;
             foreach ($b->ops as $op) {
                 if ($op->dst >= 0) {
                     $defs[$op->dst] = ($defs[$op->dst] ?? 0) + 1;
                 }
+                if ($op->isCall()) {
+                    $n++;
+                }
             }
+            $calls[$i + 1] = $calls[$i] + $n;
         }
         /** @var array<int, array{int, int}> $loops */
         $loops = [];
@@ -40,11 +47,14 @@ final class Licm
         }
         \usort($loops, static fn(array $a, array $b): int => ($a[1] - $a[0]) <=> ($b[1] - $b[0]));
         foreach ($loops as [$lo, $hi]) {
-            self::hoist($f, $index, $defs, $lo, $hi);
+            if ($calls[$hi + 1] === $calls[$lo]) {
+                self::hoist($f, $index, $defs, $lo, $hi);
+            }
         }
     }
 
     /**
+     * The span `[$lo, $hi]` holds no call (checked by the caller).
      * @param array<int, int> $index
      * @param array<int, int> $defs
      */
@@ -55,20 +65,19 @@ final class Licm
         }
         $pre = -1;
         $entries = 0;
+        // a second entry ends the scan: a cold block laid out last that branches back is a layout "loop" spanning most of
+        // the function, entered by every overflow branch above it (frame_large: 18 s of Licm when scanned in full)
         foreach ($f->blocks as $i => $b) {
-            $inside = $i >= $lo && $i <= $hi;
-            if ($inside) {
-                foreach ($b->ops as $op) {
-                    if ($op->isCall()) {
-                        return;
-                    }
-                }
+            if ($i >= $lo && $i <= $hi) {
                 continue;
             }
             foreach ($b->successors() as $s) {
                 if ($index[$s] >= $lo && $index[$s] <= $hi) {
                     $entries++;
                     $pre = $i;
+                    if ($entries > 1) {
+                        return;
+                    }
                 }
             }
         }
