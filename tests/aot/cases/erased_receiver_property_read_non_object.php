@@ -1,6 +1,5 @@
 <?php
 // Reading a property off an erased (mixed) receiver that holds null or a scalar SIGSEGVs instead of throwing Error.
-// issue: #754
 final class A { public string $name = 'a'; public string $only = 'o'; }
 final class B { public string $name = 'b'; }
 function rd(mixed $o, string $which): string

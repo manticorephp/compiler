@@ -1562,7 +1562,7 @@ trait EmitLlvmObjects
         // `$cell->prop` — a tagged object cell (array_first over an obj array,
         // a `mixed` field, a json_decode stdClass): resolve the holder's slot.
         if ($pa->object->type->kind === Type::KIND_CELL) {
-            $cr = $this->emitCellPropertyRead($pa);
+            $cr = $this->erasedRecvJoin($this->emitCellPropertyRead($pa));
             return $this->unboxNarrowedObjRead($pa, $cr);
         }
         if ($pa->object->type->kind === Type::KIND_UNION) {
@@ -1627,7 +1627,7 @@ trait EmitLlvmObjects
         // the real holder lays $prop elsewhere. Recover the class at runtime from
         // the object's class_id and read $prop's REAL per-holder offset.
         if ($pa->object->type->kind === Type::KIND_UNKNOWN) {
-            $rr = $this->emitRawPropByClassId($pa);
+            $rr = $this->erasedRecvJoin($this->emitRawPropByClassId($pa));
             return $this->unboxNarrowedObjRead($pa, $rr);
         }
         // The class is KNOWN but does not put `$prop` anywhere — neither on
@@ -1644,7 +1644,7 @@ trait EmitLlvmObjects
         // does exactly that — `fn &() => $this->instanceof` sits in the app
         // Kernel and is bound to a PhpFileLoader.
         if (!$this->propHasTypedSlot($pa->object, $pa->property)) {
-            $rr = $this->emitRawPropByClassId($pa);
+            $rr = $this->erasedRecvJoin($this->emitRawPropByClassId($pa));
             return $this->unboxNarrowedObjRead($pa, $rr);
         }
         $out = $this->emitNode($pa->object);
@@ -1916,6 +1916,7 @@ trait EmitLlvmObjects
         $hasBag = $this->bagClassNames() !== [];
         /** @var string[] $outChunks */
         $outChunks = [$this->emitNode($pa->object)];
+        $outChunks[] = $this->erasedRecvGuard($pa);
         $outChunks[] = $this->cellToPtr();
         $objPtr = $this->lastValue;
         // An ENUM case reaching here through an erased carrier — `$e->name` where
@@ -2290,6 +2291,106 @@ trait EmitLlvmObjects
     }
 
     /**
+     * The receiver word of an erased property read (lastValue) must be an object: php reads a
+     * property of null / a scalar / an array as a warning and null; here a plain read throws
+     * `Error: Attempt to read property "p" on <type>` and an isset / `??` operand
+     * ({@see $propQuietRead}) reads null. Masking the word to a pointer and dispatching on its
+     * class id dereferenced 0 or a payload. A raw untagged non-zero word below 2^48 is an object
+     * pointer (an UNKNOWN receiver rides raw); an untagged word above it is a float. Opens a frame
+     * {@see erasedRecvJoin} closes. Leaves lastValue the receiver word.
+     */
+    private function erasedRecvGuard(PropertyAccess_ $pa): string
+    {
+        $out = $this->coerceToI64();
+        $w = $this->lastValue;
+        $quiet = $this->propQuietRead === $pa;
+        if ($quiet) { $this->propQuietRead = null; }
+        $istag = $this->ssa->allocReg();
+        $sh = $this->ssa->allocReg();
+        $nib = $this->ssa->allocReg();
+        $zero = $this->ssa->allocReg();
+        $out .= '  ' . $istag . ' = icmp ugt i64 ' . $w . ", -4503599627370496\n";
+        $out .= '  ' . $sh . ' = lshr i64 ' . $w . ", 48\n";
+        $out .= '  ' . $nib . ' = and i64 ' . $sh . ", 15\n";
+        $out .= '  ' . $zero . ' = icmp eq i64 ' . $w . ", 0\n";
+        $isNull = $this->erOr($this->erTag($istag, $nib, \Compile\MemoryAbi::CELL_TAG_NULL, $out), $zero, $out);
+        $isInt = $this->erOr($this->erTag($istag, $nib, \Compile\MemoryAbi::CELL_TAG_INT, $out),
+            $this->erTag($istag, $nib, \Compile\MemoryAbi::CELL_TAG_BIGINT, $out), $out);
+        $isStr = $this->erTag($istag, $nib, \Compile\MemoryAbi::CELL_TAG_PTR, $out);
+        $isBool = $this->erTag($istag, $nib, \Compile\MemoryAbi::CELL_TAG_BOOL, $out);
+        $bit = $this->ssa->allocReg();
+        $one = $this->ssa->allocReg();
+        $isT = $this->ssa->allocReg();
+        $isF = $this->ssa->allocReg();
+        $big = $this->ssa->allocReg();
+        $rawF = $this->ssa->allocReg();
+        $out .= '  ' . $bit . ' = and i64 ' . $w . ", 1\n";
+        $out .= '  ' . $one . ' = icmp eq i64 ' . $bit . ", 1\n";
+        $out .= '  ' . $isT . ' = and i1 ' . $isBool . ', ' . $one . "\n";
+        $out .= '  ' . $isF . ' = xor i1 ' . $isT . ', ' . $isBool . "\n";
+        // untagged and past the 48-bit pointer range: a raw double
+        $out .= '  ' . $big . ' = icmp uge i64 ' . $w . ", 281474976710656\n";
+        $out .= '  ' . $rawF . ' = select i1 ' . $istag . ', i1 false, i1 ' . $big . "\n";
+        $isFloat = $this->erOr($rawF, $this->erTag($istag, $nib, \Compile\MemoryAbi::CELL_TAG_FLOAT, $out), $out);
+        $isArr = $this->erTag($istag, $nib, \Compile\MemoryAbi::CELL_TAG_ARRAY, $out);
+        $head = 'Attempt to read property "' . $pa->property . '" on ';
+        $arms = [[$isNull, $head . 'null'], [$isInt, $head . 'int'], [$isStr, $head . 'string'],
+            [$isT, $head . 'true'], [$isF, $head . 'false'], [$isFloat, $head . 'float'], [$isArr, $head . 'array']];
+        if (!$quiet) {
+            $out .= $this->emitColdRaise($arms, 'Error');
+            $this->erRecvNul[] = '';
+            $this->erRecvSlot[] = '';
+        } else {
+            $any = $arms[0][0];
+            for ($i = 1; $i < \count($arms); $i++) { $any = $this->erOr($any, $arms[$i][0], $out); }
+            $slot = $this->ssa->allocReg();
+            $nul = $this->ssa->allocLabel('erq.null');
+            $go = $this->ssa->allocLabel('erq.read');
+            $out .= '  ' . $slot . " = alloca i64\n";
+            $out .= '  br i1 ' . $any . ', label %' . $nul . ', label %' . $go . "\n" . $go . ":\n";
+            $this->erRecvNul[] = $nul;
+            $this->erRecvSlot[] = $slot;
+        }
+        $this->lastValue = $w;
+        $this->lastValueType = 'i64';
+        return $out;
+    }
+
+    /** i1: the word is tagged `$tag` ({@see erasedRecvGuard}). */
+    private function erTag(string $istag, string $nib, int $tag, string &$out): string
+    {
+        $c = $this->ssa->allocReg();
+        $a = $this->ssa->allocReg();
+        $out .= '  ' . $c . ' = icmp eq i64 ' . $nib . ', ' . (string)$tag . "\n";
+        $out .= '  ' . $a . ' = and i1 ' . $istag . ', ' . $c . "\n";
+        return $a;
+    }
+
+    private function erOr(string $a, string $b, string &$out): string
+    {
+        $o = $this->ssa->allocReg();
+        $out .= '  ' . $o . ' = or i1 ' . $a . ', ' . $b . "\n";
+        return $o;
+    }
+
+    /** Close the frame {@see erasedRecvGuard} opened: a quiet read joins its null arm here. */
+    private function erasedRecvJoin(string $out): string
+    {
+        $nul = \array_pop($this->erRecvNul) ?? '';
+        $slot = \array_pop($this->erRecvSlot) ?? '';
+        if ($nul === '') { return $out; }
+        $out .= $this->coerceToI64();
+        $end = $this->ssa->allocLabel('erq.end');
+        $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $slot . "\n  br label %" . $end . "\n";
+        $out .= $nul . ":\n  store i64 " . (string)\Compile\MemoryAbi::CELL_NULL . ', ptr ' . $slot . "\n  br label %" . $end . "\n";
+        $v = $this->ssa->allocReg();
+        $out .= $end . ":\n  " . $v . ' = load i64, ptr ' . $slot . "\n";
+        $this->lastValue = $v;
+        $this->lastValueType = 'i64';
+        return $out;
+    }
+
+    /**
      * `$x->prop` where `$x` is KIND_UNKNOWN. Recover the runtime class from the
      * object's class_id and read `$prop` at its REAL per-holder offset, BOXED by
      * that slot's declared type so the result is a self-describing tagged cell
@@ -2311,6 +2412,7 @@ trait EmitLlvmObjects
         // a hook arm hands back a +1: then the read is fresh and the slot arms take one too
         $fresh = $this->own->hookFreshRead($pa);
         $out = $this->emitNode($pa->object);
+        $out .= $this->erasedRecvGuard($pa);
         $out .= $this->cellToPtr();
         $objPtr = $this->lastValue;
         // No class declares `$prop`: only a bag object can hold it; anything else
@@ -7519,6 +7621,7 @@ trait EmitLlvmObjects
     private function emitIssetTarget(Node $t): string
     {
         if ($t->kind === Node::KIND_DYN_PROP) { $this->dynQuietRead = $t; }
+        if ($t->kind === Node::KIND_PROPERTY_ACCESS) { $this->propQuietRead = $t; }
         // `isset($map[$k]->p[$x])`: nothing behind a missing element is set. The element once
         // into a hidden local, its property's own isset guards the index below it.
         if ($t->kind === Node::KIND_ARRAY_ACCESS) {
