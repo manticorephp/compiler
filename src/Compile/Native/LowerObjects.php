@@ -67,7 +67,7 @@ trait LowerObjects
                 $w = $f->newVreg();
                 $ops[] = new LirOp('orr', $w, [$q, $h]);
                 $a = $f->newVreg();
-                $ops[] = new LirOp('adr', $a, [], 0, false, $slot);
+                $ops[] = new LirOp('adr', $a, [], -MemoryAbi::REF_MAGIC_OFFSET, false, $slot);
                 $ops[] = new LirOp('st', -1, [$w, $a], 0);
             }
             $f->blocks[0]->ops = \array_merge($ops, $f->blocks[0]->ops);
@@ -93,9 +93,10 @@ trait LowerObjects
     }
 
     /**
-     * The data word of a module global cell (a static property), emitted on first use in
-     * __DATA,__data with its constant default (int / bool / float bits / a literal's data
-     * pointer, else 0 — `globalInit`).
+     * The static box of a static property, emitted on first use in __DATA,__data: `[REF_TAG_MAGIC, default,
+     * REF_RC_STATIC]` (the {@see cellSym} layout), so `&C::$p` and a by-ref return of it hand out a box. The
+     * default is its constant (int / bool / float bits / a literal's data pointer, else 0 — `globalInit`); the
+     * value word is at symbol − {@see MemoryAbi::REF_MAGIC_OFFSET}.
      */
     private function globalSym(string $g, bool $cell = false): string
     {
@@ -121,10 +122,10 @@ trait LowerObjects
             $w = \__float_bits($def->value);
         } elseif ($def instanceof \Compile\Mir\StringConst) {
             $this->lit($def->value);
-            $this->relocs[$sym] = [0 => $this->strNames[$def->value]];
+            $this->relocs[$sym] = [-MemoryAbi::REF_MAGIC_OFFSET => $this->strNames[$def->value]];
             $w = MemoryAbi::STRING_HEADER_SIZE;
         }
-        $this->rwData[$sym] = \pack('P', $w);
+        $this->rwData[$sym] = \pack('P', MemoryAbi::REF_TAG_MAGIC) . \pack('P', $w) . \pack('P', MemoryAbi::REF_RC_STATIC);
         return $sym;
     }
 
@@ -264,7 +265,8 @@ trait LowerObjects
 
     /**
      * The address of a static slot's value word. A global variable (`@g_x`, what `$GLOBALS['x']` names) is a
-     * module cell, the static box `global $x` binds ({@see cellSym}: value at +8); a static property is a plain word.
+     * module cell, the static box `global $x` binds ({@see cellSym}); a static property its own static box
+     * ({@see globalSym}). Either way the value word is at symbol + 8.
      */
     private function staticSlot(string $g, string $k): int
     {
@@ -278,7 +280,9 @@ trait LowerObjects
             }
             $this->globalInitKind[$g] = $k;
         }
-        return $this->adrSym($this->globalSym($g, $k === 'c'));
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('adr', $d, [], -MemoryAbi::REF_MAGIC_OFFSET, false, $this->globalSym($g, $k === 'c')));
+        return $d;
     }
 
     private function staticProp(\Compile\Mir\StaticProp_ $n): int
@@ -554,7 +558,7 @@ trait LowerObjects
             $p = $fd->params[$i + $skip];
             if ($p->byRef) {
                 if (!$refOk) {
-                    $this->reject('by-ref argument to ' . $fd->name . ' (method / constructor calls)', '');
+                    $this->reject('by-ref argument to ' . $fd->name . ' (a call that does not copy back)', '');
                 }
                 $vals[] = $this->refArg($p, $a);
                 continue;
@@ -667,6 +671,12 @@ trait LowerObjects
         return $k === 'c' ? '' : $k;
     }
 
+    /** {@see retKind} of a method / static call, which takes a by-ref body's box ({@see refResult}). */
+    private static function methodRetKind(FunctionDef $fd): string
+    {
+        return $fd->returnsByRef ? 'i' : self::retKind($fd);
+    }
+
     private function resultVreg(string $rk): int
     {
         return $rk === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
@@ -677,17 +687,31 @@ trait LowerObjects
      * @param Node[] $args
      * @param array<string, \Compile\Mir\MemoryOp_> $live drops if the call throws out of the frame
      */
-    private function callMethod(string $fn, int $recv, array $args, array $live = [], int $line = 0): int
+    private function callMethod(string $fn, int $recv, array $args, array $live = [], int $line = 0, bool $raw = false): int
     {
         $fd = $this->callee($fn);
         $self = self::takesThis($fd);
         $mark = \count($this->tmpV);
-        $vals = $this->argVals($fd, $self ? 1 : 0, $args, $line);
-        $d = $this->call(self::symbol($fn), $self ? \array_merge([$recv], $vals) : $vals, self::retKind($fd) === 'f' ? 'f' : 'i');
-        $this->checkExc($live);
+        $post = \count($this->postName);
+        $top = $this->slotTop;
+        $vals = $this->argVals($fd, $self ? 1 : 0, $args, $line, true);
+        $d = $this->call(self::symbol($fn), $self ? \array_merge([$recv], $vals) : $vals, self::methodRetKind($fd) === 'f' ? 'f' : 'i');
+        $this->refCheck($post, $top, $live);
         $this->truncTmp($mark);
         $this->releaseArgs($args, $vals);
-        return $d;
+        return $this->refResult($fd, $d, $raw);
+    }
+
+    /**
+     * A by-ref method's box (`$raw`: `$r = &$o->m()` keeps it). In value context its value is taken; the
+     * call node's type is the declared return type.
+     */
+    private function refResult(FunctionDef $fd, int $d, bool $raw): int
+    {
+        if (!$fd->returnsByRef || $raw) {
+            return $d;
+        }
+        return $this->derefResult(new \Compile\Mir\NullConst($fd->returnType), $d);
     }
 
     /**
@@ -1170,6 +1194,7 @@ trait LowerObjects
 
     private function methodCall(MethodCall_ $n): int
     {
+        $raw = $this->takeRefRaw();
         if ($n->object->type->kind === Type::KIND_OBJ) {
             $vg = $this->closureVisGuard($n->object, (string)$n->object->type->class, $n->method, true, self::kind($n->type));
             if ($vg >= 0) {
@@ -1190,7 +1215,7 @@ trait LowerObjects
             if (!$this->holdIfFresh($n->object, $r)) {
                 $this->holdPropArg($n->object, $r);
             }
-            $d = $this->callMethod($n->direct, $r, $n->args, $n->ownLive, $n->line);
+            $d = $this->callMethod($n->direct, $r, $n->args, $n->ownLive, $n->line, $raw);
             $this->truncTmp($mark);
             if ($this->freshObj($n->object)) {
                 $this->objRelease($r);
@@ -1259,17 +1284,17 @@ trait LowerObjects
         }
         if (\count($byFn) === 1) {
             $one = (string)\array_key_first($byFn);
-            $d = $this->callMethod($one, $r, $n->args, $n->ownLive, $n->line);
-            if (isset($this->callees[$one]) && self::kind($n->type) === 'c') {
+            $d = $this->callMethod($one, $r, $n->args, $n->ownLive, $n->line, $raw);
+            if (!$raw && isset($this->callees[$one]) && self::kind($n->type) === 'c') {
                 // the one target narrowed its result (`getIterator(): Iterator` behind a `Traversable` declaration)
                 $d = $this->invokeResult($n, $this->callees[$one]->returnType, $d);
             }
         } else {
-            $d = $this->dispatch($byFn, $r, $n->args, $n->method, $n->ownLive, $n->line, self::kind($n->type) === 'c');
+            $d = $this->dispatch($byFn, $r, $n->args, $n->method, $n->ownLive, $n->line, self::kind($n->type) === 'c', $raw);
             $fd0 = $this->callees[(string)\array_key_first($byFn)] ?? null;
-            $same = $fd0 !== null;
+            $same = $fd0 !== null && !$raw;
             foreach ($byFn as $fn => $_) {
-                $same = $same && isset($this->callees[$fn]) && self::retKind($this->callees[$fn]) === self::retKind($fd0);
+                $same = $same && isset($this->callees[$fn]) && self::methodRetKind($this->callees[$fn]) === self::methodRetKind($fd0);
             }
             if ($same && $fd0 !== null && self::kind($n->type) === 'c') {
                 // every target narrowed its result alike: boxed for the cell site
@@ -1293,7 +1318,7 @@ trait LowerObjects
      * @param Node[] $args
      * @param array<string, \Compile\Mir\MemoryOp_> $live drops if the call throws out of the frame
      */
-    private function dispatch(array $byFn, int $recv, array $args, string $method, array $live = [], int $line = 0, bool $boxed = false): int
+    private function dispatch(array $byFn, int $recv, array $args, string $method, array $live = [], int $line = 0, bool $boxed = false, bool $raw = false): int
     {
         /** @var FunctionDef[] $fds */
         $fds = [];
@@ -1305,25 +1330,27 @@ trait LowerObjects
         $fd0 = $fds[0];
         $self = self::takesThis($fd0);
         foreach ($fds as $fd) {
-            if (\count($fd->params) === \count($fd0->params) && $fd->params[0]->name === 'this' && self::retKind($fd) !== self::retKind($fd0)
-                && $boxed) {
+            if (\count($fd->params) === \count($fd0->params) && $fd->params[0]->name === 'this' && self::methodRetKind($fd) !== self::methodRetKind($fd0)
+                && $boxed && !$fd->returnsByRef && !$fd0->returnsByRef) {
                 // the targets answer different classes (a narrowed return): each arm boxes into the caller's cell
                 return $this->dispatchBoxed($byFn, $recv, $args, $live);
             }
-            if (\count($fd->params) !== \count($fd0->params) || self::retKind($fd) !== self::retKind($fd0)
-                || self::takesThis($fd) !== $self) {
+            if (\count($fd->params) !== \count($fd0->params) || self::methodRetKind($fd) !== self::methodRetKind($fd0)
+                || self::takesThis($fd) !== $self || $fd->returnsByRef !== $fd0->returnsByRef) {
                 $this->reject('dispatch of ' . $method . ' over differing signatures', '');
             }
             foreach ($fd->params as $i => $p) {
-                if (self::kind($p->type) !== self::kind($fd0->params[$i]->type)) {
+                if (self::kind($p->type) !== self::kind($fd0->params[$i]->type) || $p->byRef !== $fd0->params[$i]->byRef) {
                     $this->reject('dispatch of ' . $method . ' over differing signatures', '');
                 }
             }
         }
         $mark = \count($this->tmpV);
-        $vals = $this->argVals($fd0, $self ? 1 : 0, $args, $line);
+        $post = \count($this->postName);
+        $top = $this->slotTop;
+        $vals = $this->argVals($fd0, $self ? 1 : 0, $args, $line, true);
         $all = $self ? \array_merge([$recv], $vals) : $vals;
-        $rk = self::retKind($fd0);
+        $rk = self::methodRetKind($fd0);
         $d = $this->resultVreg($rk);
         $desc = $this->f->newVreg();
         $this->emit(new LirOp('ldh', $desc, [$recv], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
@@ -1349,7 +1376,7 @@ trait LowerObjects
                     $this->start($arm);
                 }
                 $this->emit(new LirOp('call', $d, $all, 0, false, self::symbol((string)$fn)));
-                $this->checkExc($live);
+                $this->refCheck($post, $top, $live, true);
                 $this->br($join);
                 if ($skip !== null) {
                     $this->cur = $skip;
@@ -1364,11 +1391,12 @@ trait LowerObjects
                 $targets[] = self::symbol((string)$fn);
             }
             $this->emit(new LirOp('calli', $d, \array_merge([$fp], $all), 0, false, \implode(',', $targets)));
-            $this->checkExc($live);
+            $this->refCheck($post, $top, $live, true);
         }
+        $this->refCopyBack($post, $top, false);
         $this->truncTmp($mark);
         $this->releaseArgs($args, $vals);
-        return $d;
+        return $this->refResult($fd0, $d, $raw);
     }
 
     /** An instance body (`$this` first); a static one called through an instance (`$o->sm()`) takes only the args. */
@@ -1430,13 +1458,16 @@ trait LowerObjects
         }
         $fn = $this->ct->methodFn($n->class, $n->method, $n->staticClass);
         $fd = $this->callee($fn);
+        $raw = $this->takeRefRaw();
         $mark = \count($this->tmpV);
-        $vals = $this->argVals($fd, 0, $n->args, $n->line);
-        $d = $this->call(self::symbol($fn), $vals, self::retKind($fd) === 'f' ? 'f' : 'i');
-        $this->checkExc($n->ownLive);
+        $post = \count($this->postName);
+        $top = $this->slotTop;
+        $vals = $this->argVals($fd, 0, $n->args, $n->line, true);
+        $d = $this->call(self::symbol($fn), $vals, self::methodRetKind($fd) === 'f' ? 'f' : 'i');
+        $this->refCheck($post, $top, $n->ownLive);
         $this->truncTmp($mark);
         $this->releaseArgs($n->args, $vals);
-        return $d;
+        return $this->refResult($fd, $d, $raw);
     }
 
     /**

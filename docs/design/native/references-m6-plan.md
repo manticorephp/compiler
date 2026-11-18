@@ -1,6 +1,6 @@
 # Native backend: M6 "References finish" plan
 
-Status: plan, 2026-11-18, branch `spike/native-m6` off `spike/native-backend` @ 5c7bb3854. No code yet.
+Status: plan approved 2026-11-18 (decisions in §4), branch `spike/native-m6` off `spike/native-backend` @ be0d0a190.
 Scope (gaps.md §3, §8 M6): references.md steps 7, 8, 9; lazy boxes; by-ref method args; static props on the
 box layout; the `VecCopyOnAssign` fix; `refKept` on Monomorphize clones; `use (&$x)`; the by-ref boxes M7
 left as emitter boxes. Companions: `references.md` (design, as built 0–6), `cells.md` (§2.6 R1–R5, "M1 cell
@@ -329,6 +329,14 @@ self-host build (`bin/build` twice, bit-identical), run by the user at the end.
 
 ## 4. Open questions (recommendation first)
 
+**Decisions (user, 2026-11-18): all seven recommendations approved.** (1) M6.4 is the shared `VecCopyOnAssign`
+change, with its intended LLVM IR diff. (2) The by-ref boxes M7 left as emitter boxes are converted natively
+(M6.10), no MIR `Box_`. (3) "Returned by ref" (`return $p`) is computed natively in M6.7; no `refKept` change.
+(4) Thunks for by-ref signatures take a scratch cell per by-ref param; a dynamic `$f($x)` with a variable
+argument whose targets have a by-ref param is refused at compile time, naming the call. (5) Typed-property
+references enforce php's `TypeError` natively in M6.8. (6) Raw-channel element references stay refused; a
+front-end miss is a repro + issue. (7) #669 (cycle collection) is out of M6.
+
 1. **M6.4: the shared `VecCopyOnAssign` change (intended LLVM IR diff) or a native-only answer?**
    *Recommend shared.* One predicate already decides "copied on entry ⇒ owned" for both backends. A
    native-only path would need a second ownership fact for the separated copy, which OwnershipFlow would
@@ -362,3 +370,31 @@ self-host build (`bin/build` twice, bit-identical), run by the user at the end.
    `vec[cell]`). A miss is a front-end bug, filed with a repro, not converted natively.
 7. **Cycle collection (#669: a closure capturing itself by ref).** *Recommend:* out of M6 for both backends.
    It stays a known leak until a collector exists.
+
+## 5. As built: M6.1–M6.5 (2026-11-18, branch `spike/native-m6`)
+
+| slice | commit | what landed |
+|---|---|---|
+| decisions | ae2ed3965 | §4 decisions recorded |
+| M6.1 | 11a288c8f | `RefPlan` scans `MethodCall_` / `StaticCall_` / `NewObj` by-ref args through `LowerRefs::refTargets` (kept-param refusal); `callMethod`, `staticCall`, `dispatch` pass addresses and copy S slots back on both edges (`refCheck(..., $keep)` per dispatch arm, one `refCopyBack` at the join); dispatch arms must agree on by-ref and kind. `$r = &$o->m()` / `&C::m()`: `refBind` sets `refRaw`, the method call keeps the callee's box (`methodRetKind`, `refResult`); value context derefs it. `refReturnBox` refuses property / element sources (r32 was a silent copy) |
+| M6.2 | f7dabed0f | `LowerObjects::globalSym` emits `[REF_TAG_MAGIC, default, REF_RC_STATIC]`; every static-prop access (`staticSlot`, `staticInits`, `refArg`) uses the value word at +8. `RefAddr_` of a `StaticProp_` binds the static box (`refAddr`, `staticBox`), `refReturnBox` hands it out. `unset` of a module cell in `__main` drops the value (a later `global $x` sees null), refused when main aliases the name (`RefPlan::$mainAliased`) |
+| M6.3 | b76064fc0 | `refKept` copied by `Monomorphize::cloneWith` / `freshenClosures` and the three `ResolveMethodFcc` forwarders (any candidate keeps) |
+| M6.4 | 925cf4d4f | `paramCopiedOnEntry` also counts `refTaken`: a by-ref foreach over the param, `$r = &$p[…]`, the param or an element path rooted at it passed to a free function's by-ref param |
+| M6.5 | c6f841bf1 | `RefRuntime::relFor('cell')` = `__nrt_ref_rel_c` (`cell_drop` at count 0); `refKinds` accepts a cell binding; `nullOf` (`CELL_NULL` for a fresh box / a vivified cell element); `derefResult` / `refReturnBox` of a cell; `++` / `--` through a cell reference (`CellRuntime::INCDEC`, old value dropped; postfix in value context refused) |
+
+**LLVM IR evidence** (`dump-llvm-mir` md5 over all 2896 `tests/aot/cases`, base = `be0d0a190`'s compiler):
+- M6.3: **0 differences**.
+- M6.4: **109 cases differ**, all inside the predicted set. Prediction: a Zend-hosted scan of the final MIR (native front end) listing every function whose array-hinted by-value param is copied on entry only because of `refTaken`: 116 cases, of which 7 fail the front end (no IR either side: `call_undefined_function`, `keyword_backslash_name_*` ×2, `new_undeclared_class`, `qualified_call_falls_back_to_bare_function`, `static_call_absent_class`, `undefined_constant_throws`). The other 109 equal the differing set exactly. Most come from two prelude functions: `__mc_call_shutdown_array$args` (81 cases: shutdown / error-handler / session / pdo programs) and `__McPdo__callArgs$args` (38); then `mysqli_stmt_bind_{param,result}$vars`, user functions in `byref_variadic_*`, `byref_location*`, `ref_elem_nested_write`, `superglobal_ref_alias*`.
+
+**Native tally** (`native_refusals.sh` §1.2 filters, `--run`, 274 cases): pass 34 → 42 after M6.5 (`byref_abstract_method_arg`, `byref_closure_literal_retype`, `byref_params`, `closure_in_referenced_local_released`, `global_ref_alias_join`, `ref_alias_conditional_branch`, `ref_assign`, `w4_byref_write_changes_type`); wrong 3 → 3 (the same three non-reference cases). On the final tree (merged with M5b + #756–#760): 44 pass, 3 wrong.
+
+**Tests.** `tests/native`: `ref_method_args`, `ref_method_return`, `ref_static_prop`, `ref_cell_box`, `ref_byval_param`, each with a 200k-iteration flat-memory check; every one fails (refused) on the base compiler.
+
+**Found on the way.** #761 (`tests/aot/repro/leak/static_prop_bare_array_overwrite.php`): overwriting a static property typed bare `array` never releases the old array, both backends (the declared type has no release flavor). `ref_static_prop` uses a `@var string[]` slot. Not fixed here (shared ownership code, outside M6).
+
+**Deviations.**
+- M6.2 `unset` of a main-scope global: dropping the value in place instead of rebinding to a frame box (a frame box would leave later `global $x` readers on the old value).
+- `RefBind_` of a function returning a cell whose target the front end types `unknown` at its loads (`$r = &f(); $r .= …`) stays refused at the load: a front-end typing gap, not a reference form.
+- A by-value param retyped `cell` because it is passed to a typed by-ref param (`byref_param_retype`'s `inner`) and the omitted `null` by-ref default are M6.10.
+
+**Stopped before M6.6.** M6.6 (REF cells) needs every raw cell-element read outside `cellElemRead` audited — `ArrayRuntime` copy / cow / release / compare / search helpers, by-value foreach over cell arrays, list destructuring — plus the store-through arm on every element / property store and an `NBE_CHECK=1` run of the whole suite. That is the plan's L / high-risk slice; it is left for its own session rather than half-landed. M6.7–M6.11 depend on it (M6.10 only on M6.5).

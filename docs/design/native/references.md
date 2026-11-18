@@ -1,6 +1,6 @@
 # Native backend: references
 
-Status: steps 0, 0d and 1–6 built (branch `spike/native-refs`, 2026-11-17; see "As built" at the end); 7–10 open. Scope: every PHP `&` in `src/Compile/Native`
+Status: steps 0, 0d and 1–6 built (branch `spike/native-refs`, 2026-11-17; see "As built" at the end); M6.1–M6.5 of `references-m6-plan.md` built (2026-11-18: by-ref method / constructor args and returns, static props as static boxes, boxes of cells); 7–10 open (M6.6 onward). Scope: every PHP `&` in `src/Compile/Native`
 (MIR → LIR → optimizer → RangeScan → Isel → Mach-O). Companions: `backend.md` (LIR, optimizer
 rules, shared ownership), `objects.md`, `exceptions.md`, `cells.md` (reconciled in §8: its
 §2.6 reserves nibble 9 for this doc, its C4 / C7 steps are this doc's step 7). The rule this doc applies is the LLVM path's
@@ -439,9 +439,9 @@ heavy gates.
 **Deviations.**
 - `box_new` / `box_drop` are not MemoryOp_s: the two backends box different sets (LLVM shares an alloca for a plain alias and boxes ref-cell targets; native boxes every non-param, non-cell A name), so a shared op would be wrong for one of them. `RefPlan` is the per-function fact; the flavor is the shared `Ownership::boxValueFlavor`.
 - `refSlotStoreFlavor` became `refSlotDropFlavor` (drop half only); native's retain is its existing fresh-producer `coOwn` (shallow arrays), as for element stores.
-- An alias between two plain locals is typed `cell` by the front end (`LocalSlots::aliasBoxNames`), so it is refused until a box can hold a cell (`ref_rel_c`, step 7). Concrete aliases exist where one end is a by-ref param, a module cell, or in a by-ref-returning function.
+- An alias between two plain locals is typed `cell` by the front end (`LocalSlots::aliasBoxNames`), so it is refused until a box can hold a cell (`ref_rel_c`, step 7). **Done in M6.5** (`ref_rel_c`; no REF cell needed). Concrete aliases exist where one end is a by-ref param, a module cell, or in a by-ref-returning function.
 - `return $p` (a by-ref param) from a by-ref function is refused (design: needs `$p` kept); `$refKept` does not count it.
-- Static props keep their plain 8-byte word (not moved onto the box layout): nothing hands out a counted reference to one before step 8.
+- Static props keep their plain 8-byte word (not moved onto the box layout): nothing hands out a counted reference to one before step 8. **Superseded by M6.2:** static props are static boxes, `&C::$p` binds one.
 - The static-local guard is a box-shaped word in `__DATA,__data`, not `__bss`.
 - S copy-back runs on both edges of the call's `chkexc` (a cold landing block copies back, then enters the pad), so the call stays directly before its check for EhVerify / strip / Retarget.
 - A reference-rooted element store evaluates key and value before fetching the base (php's order; a call there may rebind it).
