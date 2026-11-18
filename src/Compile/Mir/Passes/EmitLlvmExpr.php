@@ -7059,6 +7059,8 @@ trait EmitLlvmExpr
      * inttoptr's the tagged bits → fault).
      */
     private bool $intGuardOff = false;
+    /** `f(): Argument #N ($p) ` while a by-ref scratch unboxes the INPUT of a user function's typed parameter, else ''. */
+    private string $unboxArgCtx = '';
     /** "Class::$prop" while a typed-property store unboxes, else ''. */
     private string $unboxPropCtx = '';
 
@@ -7110,7 +7112,9 @@ trait EmitLlvmExpr
                     $out .= '  ' . $cnd . ' = icmp eq i32 ' . $bad . ', ' . (string)$bw[0] . "\n";
                     $arms[] = [$cnd, $this->unboxPropCtx !== ''
                         ? 'Cannot assign ' . $bw[1] . ' to property ' . $this->unboxPropCtx . ' of type int'
-                        : 'Argument must be of type int, ' . $bw[1] . ' given'];
+                        : ($this->unboxArgCtx !== ''
+                            ? $this->unboxArgCtx . 'must be of type int, ' . $bw[1] . ' given'
+                            : 'Argument must be of type int, ' . $bw[1] . ' given')];
                 }
                 $out .= $this->emitColdRaise($arms, 'TypeError');
             }

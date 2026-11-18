@@ -1469,6 +1469,20 @@ trait EmitLlvmCalls
         return $out;
     }
 
+    /**
+     * `f(): Argument #N ($p) ` for argument index $pi of a USER function's by-ref parameter, '' for a
+     * prelude / stdlib callee (its by-ref parameters are out-parameters).
+     */
+    private function byRefArgErrCtx(string $fname, int $pi): string
+    {
+        if (!isset($this->userFnNames[$fname])) { return ''; }
+        $cut = \strpos($fname, '__');
+        $display = $cut === false || $cut <= 0 ? $fname : \substr($fname, 0, $cut) . '::' . \substr($fname, $cut + 2);
+        $names = $this->sigs->paramNames[$fname] ?? [];
+        $argNo = $pi + 1 - (($names[0] ?? '') === 'this' ? 1 : 0);
+        return $display . '(): Argument #' . (string)$argNo . ' ($' . (string)($names[$pi] ?? '') . ') ';
+    }
+
     /** The first by-reference parameter of $fname among its first $argc, or -1: php only complains about one it passes. */
     private function firstRefParamBelow(string $fname, int $argc): int
     {
@@ -4382,9 +4396,28 @@ trait EmitLlvmCalls
      * Leaves the scratch address in `lastValue` and the caller-slot / scratch
      * pair in {@see $refBoxSlot} / {@see $refBoxTmp} for the post-call rebox.
      */
-    private function emitByRefCellUnboxArg(Node $a, ?Type $pt = null): string
+    private function emitByRefCellUnboxArg(Node $a, ?Type $pt = null, string $errCtx = ''): string
     {
-        $out = $this->byRefAddrOf($a);
+        $out = '';
+        // A user function's non-nullable scalar parameter refuses php's null, and a key the
+        // address-taking below would VIVIFY is one: the test runs first, on a pure element read,
+        // and raises once the key exists, as php does.
+        $unset = '';
+        if ($errCtx !== '' && $pt !== null && ($this->isByRefScalarParam($pt) || $pt->kind === Type::KIND_STRING)
+            && $this->isPureElementRead($a)) {
+            $out .= $this->emitNode(new \Compile\Mir\Isset_([$a], Type::bool_()));
+            $unset = $this->ssa->allocReg();
+            $out .= '  ' . $unset . ' = icmp eq i64 ' . $this->lastValue . ", 0\n";
+        }
+        $out .= $this->byRefAddrOf($a);
+        if ($unset !== '') {
+            $addr = $this->lastValue;
+            $eb = $this->refElemBase;
+            $out .= $this->emitThrowIf($unset, 'TypeError', $errCtx . 'must be of type ' . $pt->toString() . ', null given');
+            $this->refElemBase = $eb;
+            $this->lastValue = $addr;
+            $this->lastValueType = 'i64';
+        }
         $slotAddr = $this->lastValue;
         $sp = $this->ssa->allocReg();
         $out .= '  ' . $sp . ' = inttoptr i64 ' . $slotAddr . " to ptr\n";
@@ -4412,8 +4445,13 @@ trait EmitLlvmCalls
             // the scratch holds the decoded value, re-boxed by type after.
             $this->lastValue = $cv;
             $this->lastValueType = 'i64';
-            $this->intGuardOff = true;
+            // The cell's current value is a user function's INPUT when it names its own
+            // parameter (`inc($m[2])` over `int &$n`: null is php's TypeError). Any other
+            // callee's by-ref parameter is an out-parameter, and a null there is no argument.
+            $this->intGuardOff = $errCtx === '';
+            $this->unboxArgCtx = $errCtx;
             $out .= $this->unboxCellToType($pt);
+            $this->unboxArgCtx = '';
             $this->intGuardOff = false;
             if ($this->lastValueType === 'double') {
                 $bits = $this->ssa->allocReg();
@@ -5189,6 +5227,14 @@ trait EmitLlvmCalls
         $pk = $pt->kind;
         return $pk === Type::KIND_UNKNOWN || $pk === Type::KIND_ARRAY
             || $this->isByRefPtrParam($pt) || $this->isByRefScalarParam($pt);
+    }
+
+    /** `$local[<const or local>]`: reading it twice has no side effect. */
+    private function isPureElementRead(Node $a): bool
+    {
+        if ($a->kind !== Node::KIND_ARRAY_ACCESS || $a->array->kind !== Node::KIND_LOAD_LOCAL) { return false; }
+        $k = $a->index->kind;
+        return $k === Node::KIND_INT_CONST || $k === Node::KIND_STRING_CONST || $k === Node::KIND_LOAD_LOCAL;
     }
 
     /** A raw string / object-pointer by-ref param: re-boxed by its own kind. */
@@ -6733,7 +6779,7 @@ trait EmitLlvmCalls
                 // scratch slot holding the decoded payload, then re-box what it
                 // left back into the caller's slot. Passing the cell slot
                 // directly makes the callee deref the tag bits.
-                $out .= $this->emitByRefCellUnboxArg($a, $ptypes[$ai] ?? null);
+                $out .= $this->emitByRefCellUnboxArg($a, $ptypes[$ai] ?? null, $this->byRefArgErrCtx($c->function, $ai));
                 $argList .= 'i64 ' . $this->lastValue;
                 $reboxSlots[] = $this->refBoxSlot;
                 $reboxTmps[] = $this->refBoxTmp;
