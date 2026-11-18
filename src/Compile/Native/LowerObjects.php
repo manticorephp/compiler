@@ -108,7 +108,10 @@ trait LowerObjects
         }
         $def = $this->globalDefault[$g];
         $w = 0;
-        if ($cell) {
+        if (!self::constDefault($def)) {
+            // stored by `__main` first ({@see globalRuntimeInits})
+            $w = $cell ? MemoryAbi::CELL_NULL : 0;
+        } elseif ($cell) {
             $w = $this->cellDefault($def, $sym, $g);
         } elseif ($def instanceof \Compile\Mir\IntConst) {
             $w = $def->value;
@@ -181,12 +184,57 @@ trait LowerObjects
 
     private function scanGlobalBindings(Node $n): void
     {
+        if ($n instanceof \Compile\Mir\StaticProp_) {
+            $this->globalUsed[$n->global] ??= $n->type;
+        } elseif ($n instanceof \Compile\Mir\StoreStaticProp_ && $n->declared !== null) {
+            $this->globalUsed[$n->global] ??= $n->declared;
+        }
         if ($n instanceof \Compile\Mir\StaticLocalDecl_ && \str_starts_with($n->cell, '@g_')) {
             $old = $this->globalBinding[$n->cell] ?? false;
             $this->globalBinding[$n->cell] = $old === false || ($old !== null && self::kind($old) === self::kind($n->type)) ? $n->type : null;
         }
         foreach ($n->children() as $c) {
             $this->scanGlobalBindings($c);
+        }
+    }
+
+    /** @var array<string, Type> module cells some compiled body reads or writes → the slot type of the first use */
+    private array $globalUsed = [];
+    /** @var array<string, string> runtime-initialised static slot → its value class */
+    private array $globalInitKind = [];
+
+    /** A default {@see globalSym} / {@see cellDefault} renders as a data word. */
+    private static function constDefault(Node $def): bool
+    {
+        if ($def instanceof \Compile\Mir\Call && $def->function === '__mir_to_cell' && \count($def->args) === 1) {
+            $def = $def->args[0];
+        }
+        return $def instanceof \Compile\Mir\IntConst || $def instanceof \Compile\Mir\BoolConst || $def instanceof \Compile\Mir\FloatConst
+            || $def instanceof \Compile\Mir\StringConst || $def instanceof \Compile\Mir\NullConst
+            || ($def instanceof \Compile\Mir\ArrayLit && \count($def->elements) === 0);
+    }
+
+    /**
+     * `__main` starts by storing every used static property default that is no link-time constant (`emitGlobalRuntimeInits`:
+     * a literal array, `X + 1` over folded constants): evaluated, the slot owning the value.
+     */
+    private function globalRuntimeInits(): void
+    {
+        foreach ($this->globalDefault as $g => $def) {
+            if (!isset($this->globalUsed[$g]) || isset($this->globalExtern[$g]) || self::constDefault($def)) {
+                continue;
+            }
+            $v0 = $def instanceof \Compile\Mir\Call && $def->function === '__mir_to_cell' && \count($def->args) === 1 ? $def->args[0] : $def;
+            $k = $this->staticKind($this->globalUsed[$g], $g);
+            if ($k === 'c') {
+                $v = $this->cellElemWord($v0);
+            } elseif ($k === 'o') {
+                $this->reject('static property default of ' . $g, $def->type->toString());
+            } else {
+                $v = $this->argFor($k, $v0);
+                $this->retainFlavor($this->own->storeRetainFlavor($v0, null), $v, $v0);
+            }
+            $this->emit(new LirOp($k === 'f' ? 'stf' : 'st', -1, [$v, $this->staticSlot($g, $k)], 0));
         }
     }
 
@@ -222,6 +270,13 @@ trait LowerObjects
     {
         if (\str_starts_with($g, '@g_')) {
             return $this->aluK('addi', $this->adrSym($this->cellSym($g, $k === 'c')), -MemoryAbi::REF_MAGIC_OFFSET);
+        }
+        if (isset($this->globalDefault[$g]) && !self::constDefault($this->globalDefault[$g])) {
+            // one representation for a runtime-initialised slot, whichever of its init and its uses comes first
+            if (($this->globalInitKind[$g] ?? $k) !== $k) {
+                $this->reject('static property ' . $g . ' as ' . $k . ', initialised as', $this->globalInitKind[$g]);
+            }
+            $this->globalInitKind[$g] = $k;
         }
         return $this->adrSym($this->globalSym($g, $k === 'c'));
     }
@@ -302,6 +357,14 @@ trait LowerObjects
                 foreach ($ct->classes[$k]->propHooks as $hk) {
                     $out[] = (string)($hk['get'] ?? '');
                     $out[] = (string)($hk['set'] ?? '');
+                }
+            }
+        } elseif ($n instanceof MethodCall_ && $n->direct === '' && $n->object->type->kind === Type::KIND_CELL) {
+            // a cell receiver: every class's body of the method ({@see LowerCellObjects::cellMethodCall})
+            foreach ($ct->classes as $cd) {
+                if (!$cd->isAbstract) {
+                    $out[] = $ct->methodFn($cd->name, $n->method);
+                    $out[] = $ct->methodFn($cd->name, '__call');
                 }
             }
         } elseif ($n instanceof MethodCall_) {
@@ -895,6 +958,12 @@ trait LowerObjects
     /** `$o->p` read: a BORROW of the slot's word (a fresh scalar-yielding base is released after). */
     private function propertyAccess(PropertyAccess_ $n): int
     {
+        if (self::kind($n->object->type) === 'c') {
+            return $this->cellPropRead($n);
+        }
+        if (self::scalarRecv($n->object)) {
+            return $this->scalarRecvError($n->object, 'Attempt to read property "' . $n->property . '" on ', $n->type);
+        }
         $e = self::enumOf($n->object->type);
         if ($e !== null) {
             return $this->enumProp($e, $n->object, $n->property);
@@ -940,6 +1009,12 @@ trait LowerObjects
      */
     private function storeProperty(StoreProperty $n): int
     {
+        if (self::kind($n->object->type) === 'c') {
+            return $this->cellPropStore($n);
+        }
+        if (self::scalarRecv($n->object)) {
+            return $this->scalarRecvError($n->object, 'Attempt to assign property "' . $n->property . '" on ', $n->type);
+        }
         $ms = $this->magicFn($n->object->type, $n->property, '__set');
         if ($ms !== '') {
             return $this->magicSet($n, $ms);
@@ -1083,6 +1158,12 @@ trait LowerObjects
             }
             $this->releaseHeldRecv($r);
             return $d;
+        }
+        if (self::kind($n->object->type) === 'c') {
+            return $this->cellMethodCall($n);
+        }
+        if (self::scalarRecv($n->object)) {
+            return $this->scalarRecvError($n->object, 'Call to a member function ' . $n->method . '() on ', $n->type);
         }
         $cands = $this->ct->concreteOf($n->object->type);
         if ($cands === null) {
@@ -2213,6 +2294,9 @@ trait LowerObjects
     /** `isset($o->p)`: a declared slot by its null / init state, an undeclared one through `__isset` (false without one). */
     private function propIsset(PropertyAccess_ $t): int
     {
+        if (self::kind($t->object->type) === 'c') {
+            return $this->cellPropIsset($t);
+        }
         $fn = $this->magicFn($t->object->type, $t->property, '__isset');
         $c = $t->object->type->kind === Type::KIND_OBJ ? \ltrim($t->object->type->class ?? '', '\\') : '';
         if ($c !== '' && $this->ct->has($c) && $this->ct->classes[$c]->propertyOffset($t->property) < 0) {
@@ -2254,6 +2338,10 @@ trait LowerObjects
     /** `unset($o->undeclared)` through `__unset`. */
     private function propUnset(PropertyAccess_ $t): void
     {
+        if (self::kind($t->object->type) === 'c') {
+            $this->cellPropUnset($t);
+            return;
+        }
         $fn = $this->magicFn($t->object->type, $t->property, '__unset');
         if ($fn === '') {
             $this->reject('unset of property', $t->object->type->toString() . '::$' . $t->property);
@@ -2317,6 +2405,18 @@ trait LowerObjects
         }
         return \count($byFn) === 1 ? $this->callMethod((string)\array_key_first($byFn), $recv, $args, $live)
             : $this->dispatch($byFn, $recv, $args, $m, $live);
+    }
+
+    /** The declared return type of protocol method `$m` on its first target for `$t` (the targets agree on its class). */
+    private function protoRetType(Type $t, string $m): Type
+    {
+        foreach ($this->ct->concreteOf($t) ?? [] as $k) {
+            $fd = $this->callees[$this->ct->methodFn($k, $m)] ?? null;
+            if ($fd !== null) {
+                return $fd->returnType;
+            }
+        }
+        return Type::cell();
     }
 
     /** Value class a protocol method of `$t` answers: 'c' for mixed / untyped, and when its targets disagree. */
@@ -2391,6 +2491,9 @@ trait LowerObjects
      * loop): `rewind`, then `valid` / `current` / `key` / body / `next`. `current()` and `key()` are +1 like any
      * method result; the plan's drops of the previous binding run first.
      */
+    /** @var int[] objects the enclosing object foreach loops own (a fresh subject, a `getIterator()` result), released by a `return` out of them */
+    private array $iterObjOwned = [];
+
     private function foreachIter(\Compile\Mir\Foreach_ $fe): void
     {
         if ($fe->byRef) {
@@ -2400,10 +2503,14 @@ trait LowerObjects
         $live = $fe->ownLive;
         $mark = \count($this->tmpV);
         $subj = $this->expr($fe->array);
-        $this->holdIfFresh($fe->array, $subj);
+        $owns = \count($this->iterObjOwned);
+        if ($this->holdIfFresh($fe->array, $subj)) {
+            $this->iterObjOwned[] = $subj;
+        }
         $iter = $fe->iterAggregate ? $this->protoCall($fe->array->type, $subj, 'getIterator', [], $live) : $subj;
         if ($fe->iterAggregate) {
             $this->pushTmp($iter, 'o');
+            $this->iterObjOwned[] = $iter;
         }
         $this->protoCall($it, $iter, 'rewind', [], $live);
         $test = $this->f->newBlock();
@@ -2435,6 +2542,7 @@ trait LowerObjects
         $this->br($test);
         $this->start($exit);
         $this->truncTmp($mark);
+        $this->iterObjOwned = \array_slice($this->iterObjOwned, 0, $owns);
         if ($fe->iterAggregate) {
             $this->objRelease($iter);
         }
@@ -2458,7 +2566,7 @@ trait LowerObjects
         $rk = $this->protoKind($it, $m);
         $vk = $this->localKind[$var] ?? '';
         if ($rk === $vk) {
-            return $r;
+            return $rk === 'c' ? $this->cellMark($r) : $r;
         }
         $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
         if ($vk === 'c' && $rk === 'i') {
@@ -2511,6 +2619,12 @@ trait LowerObjects
         }
         $rk = $this->protoKind($obj->type, 'offsetGet');
         $wk = self::kind($want);
+        if (($rk === 'i' || $rk === 'f') && $wk === 'c') {
+            // a scalar offsetGet (the front end narrowed its return) read as a cell: boxed, held (a BIGINT box is owned)
+            $c = $this->ownedCell($r, $this->protoRetType($obj->type, 'offsetGet'));
+            $this->holdCellResult($c);
+            return $c;
+        }
         if ($rk === 'i' || $rk === 'f') {
             if ($wk !== $rk) {
                 $this->reject('offsetGet into', $want->toString());

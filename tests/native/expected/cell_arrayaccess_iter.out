@@ -1,0 +1,21 @@
+one 2 none none
+exists(1) exists(5) bool(true)
+bool(false)
+
+exists(1) one exists(zz) d2
+12
+~Nums direct
+k0=0 k1=10 
+~Nums agg
+k0=0 k1=10 k2=20 
+0=5 1=6 
+~Nums agg
+int(0)
+after first
+~Nums agg
+int(10)
+after upTo
+Error: Cannot use object of type Plain as array
+Error: Cannot use object of type Plain as array
+foreach() argument must be of type array|object, int given
+end

@@ -988,11 +988,16 @@ trait LowerCells
             }
             return $c;
         }
-        $c = $this->cellOf($a);
+        [$c, $raw] = $this->boxNode($a);
         $own = $this->cellOwned($a);
+        // a fresh typed value boxed for the coercion (a cell receiver's argument, {@see LowerCellObjects::cellRecvArgs})
+        $rel = $own || self::kind(self::under($a)->type) === 'c' ? '' : $this->rawRel($a);
         $mark = \count($this->tmpV);
         if ($own) {
             $this->pushTmp($c, 'c');
+        }
+        if ($rel !== '') {
+            $this->pushTmp($raw, $rel);
         }
         $suffix = ' given' . ($this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
         $nul = $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
@@ -1001,6 +1006,9 @@ trait LowerCells
         $this->truncTmp($mark);
         if ($own) {
             $this->cellDrop($c);
+        }
+        if ($rel !== '') {
+            $this->releaseKind($rel, $raw);
         }
         if ($p->type->kind === Type::KIND_STRING) {
             $this->holdArg($v, 's', $v);
@@ -1128,6 +1136,9 @@ trait LowerCells
      */
     private function probeElem(\Compile\Mir\ArrayAccess_ $l, LirBlock $no): array
     {
+        if (self::kind($l->array->type) === 'c' && $this->anyClassIs('ArrayAccess') && !($l->array instanceof LoadLocal && \str_starts_with($l->array->name, "\0crecv"))) {
+            return $this->cellOffsetProbe($l, $no);
+        }
         if (self::kind($l->array->type) === 'c') {
             $r = $this->cellElemCall($l, 16);
             $ok = $this->f->newBlock();

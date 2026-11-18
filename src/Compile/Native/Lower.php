@@ -76,6 +76,7 @@ final class Lower
 {
     use LowerArrays;
     use LowerBuiltins;
+    use LowerCellObjects;
     use LowerCells;
     use LowerEnums;
     use LowerExceptions;
@@ -470,6 +471,7 @@ final class Lower
         $this->resetExceptions();
         $this->resetRefs($fd);
         $this->iterOwned = [];
+        $this->iterObjOwned = [];
         $this->magicHeld = [];
         // a property read inside its own hook is the backing slot ({@see Ownership::hookFreshRead})
         $this->own->fnName = $fd->name;
@@ -525,6 +527,9 @@ final class Lower
                 $l = $this->locals[$p->name];
                 $this->emit(new LirOp('call', $l, [$l], 0, false, ArrayRuntime::COPY));
             }
+        }
+        if ($fd->name === '__main') {
+            $this->globalRuntimeInits();
         }
         $this->stmt($fd->body);
         if (!$this->cur->terminated()) {
