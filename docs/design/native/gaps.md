@@ -204,7 +204,7 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
      freed object via a header magic, out-of-bounds element index) analogous to the LLVM path's `MANTICORE_ASAN`;
      and `docs/design/native/debugging.md` listing every knob: `NBE_EH_ASSERT`, `NBE_POOL_POISON`, `NBE_CHECK`,
      `NBE_OFF=<pass>`, `NBE_TIME`, `NBE_INLINE_TRACE`, `--emit-asm`, `--keep-ir`, `tools/native_dev.php`.
-  Order: after M9 (so the corpus can exercise it), `||` with M12-M14; x86_64 CFI after M14. Touches the writers,
+  Order: after M9 (so the corpus can exercise it), `||` with M12-M14; x86_64 CFI after M14. Must land BEFORE M15: the payoff of self-hosting through native is a fast `bin/build` loop and a clang-free profile of the front end, and profiling the native-built compiler needs these symbols and unwind tables. Touches the writers,
   Isel / `Inst` (line field), Inline (inlined ranges) and Runtime (signal handler); no shared MIR.
 
 Parallel tracks, summarised: {M1, M2, M3, M10, I} start together (different files: cells / driver+stdlib /
