@@ -58,7 +58,7 @@ the cell-receiver half in `Native\LowerCellObjects`. No shared MIR changed; the 
 
 `int_const 1 : bool` (a folded `is_callable('f')`) boxed as an int; a foreach key the body reads as a cell over a
 `vec` the front end typed from a string-keyed store (array_map keeps keys) read raw words; cell-receiver arms over
-classes no `new` reaches called uncompiled bodies (ArrayObject::offsetGet).
+classes no `new` reaches called uncompiled bodies (ArrayObject::offsetGet). From the tally: object elements of an array compare trapped (`[$a] == [$b]`, now the object compare); two closures compare as php (same object equal, others not); `json_encode` ignored JsonSerializable (`__mc_json_ser` now has a prelude/native body); a typed method call over an interface takes arms only for classes the program instantiates (closed world; none → the call is dead) and boxes when the targets' narrowed returns differ; Errors name a bool by its value (`false given`, `on false`, `CellRuntime::VALNAME`); `(array)` of a Throwable dropped the runtime's backtrace columns; a private member read in a closure declared outside any class raises php's Error; `$f->__invoke()`; callable method names match in any case; a function a literal names but whose signature takes no cells is refused (it was a runtime undefined-function Error).
 
 ## Ceilings (refused unless noted)
 
@@ -72,5 +72,9 @@ classes no `new` reaches called uncompiled bodies (ArrayObject::offsetGet).
 - `register_shutdown_function` (its prelude queue is drained by the LLVM path's atexit hook).
 - `preg_replace_callback` (its stdlib body reaches a native null-const gap), `iterator_to_array` over the prelude
   `ArrayIterator` (a cell-property gap in that class); `bind` / `bindTo` / `call`; `var_dump` of a closure.
+- `var_dump` / `print_r` / `var_export` of a closure raise "native: printing a Closure is not supported" (php 8.4+ prints name / file / line).
+- A cell argument into a typed-element array parameter (`int[]`) is refused: its elements would need unboxing.
+- php frees a call's argument temps inside the callee frame, native after the call: object handles reused after a throwing call can differ (`typed_property_uninit_ctor_analysis`).
+- No cycle collector (pre-existing): `closure_capture_cycle_collected` and the gc cases stay wrong.
 - A Monomorphize clone that keeps its original closure type (`uasort` → `usort$mono$…closure_<original>`) is
   called through the thunk of the env actually passed (correct, slower).
