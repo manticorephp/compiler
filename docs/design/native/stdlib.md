@@ -179,3 +179,18 @@ implement natively), `__mir_obj_bag` 65 (objects in var_dump), `cstr_to_str` 19,
   Tests: `std_array_ends`, `leak_array_ends` (200k, flat).
 - **Raw memory**: `int_to_ptr`, `ptr_to_int`, `ptr_offset`, `str_bytes`, `peek_*` / `poke_*` (8/16/32/64-bit,
   little-endian, signed and unsigned, f64) inline. Test: `ptr_peek_poke` (hand-written expected: superset).
+
+## 10. Null into non-nullable parameters throws (2026-11-18, user decision)
+
+php 8 deprecates (and coerces) null passed to a non-nullable scalar parameter of an internal function; the project
+throws php 9's TypeError instead, in both backends, for user and internal functions alike:
+`strtoupper(): Argument #1 ($string) must be of type string, null given` (user functions add php's
+`, called in F on line N`). Natively the check is at the call boundary (`LowerBuiltins::nullArgChecks`, every
+call to a compiled function) and in the native builtins with string parameters (`nullStrArg`): a string argument
+holding `Runtime::NULL_STR`, or a CELL_NULL into a non-nullable numeric cell parameter (`round(int|float $num)`).
+`NULL_STR` remains the representation of null inside a `?string` slot. Ceiling: a null into an erased union
+parameter (`array|string`, typed `cell`) has no php spelling here and passes. Internal = taken from the stdlib /
+prelude (`StdlibSource::$internal`, `FunctionDef::$isPrelude`). Stdlib parameter names made php-faithful where the
+message names them (trim / ltrim / rtrim / ucfirst / lcfirst / ucwords / strrev / str_pad). The LLVM path still
+coerces: repro `tests/aot/repro/wrong/null_to_internal_string_param_typeerror.php`, issue #751.
+Test: `null_string_sinks` (hand-written expected).
