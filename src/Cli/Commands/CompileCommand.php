@@ -30,6 +30,8 @@ final class CompileCommand extends Command
             new Option('check', \Cli\ArgParse::FLAG, 'Report every front-end error (parse, lowering, declarations) and stop before type inference and codegen'),
             new Option('all', \Cli\ArgParse::FLAG, 'List unreachable undeclared names too'),
             new Option('analyze-strict', \Cli\ArgParse::FLAG, 'Fail with rc 65 on analyzer errors'),
+            new Option('g', \Cli\ArgParse::FLAG, 'With --backend=native: full DWARF (subprograms, inlined frames; line tables and unwind are always on); macOS runs dsymutil'),
+            new Option('strip', \Cli\ArgParse::FLAG, 'With --backend=native: the linker drops local symbols and debug sections'),
         ], ProgressOptions::all());
     }
 
@@ -339,23 +341,33 @@ final class CompileCommand extends Command
         }
         \Compile\Native\Target::linux($os === 'linux');
         \Compile\Native\Target::x64($arch === 'x86_64');
+        \Compile\Native\Debug::$full = \Manticore\CompileArgs::$debugInfo;
+        \Compile\Native\CrashTrace::$on = true;
         // Darwin links either arch (`cc -arch`, Rosetta runs x86_64); a foreign arch on Linux only writes the object
         $cross = $os !== \strtolower(\Manticore\target_os_family()) || ($os === 'linux' && $arch !== $hostArch);
         $objPath = $cross ? $output : $output . ($asm ? '.native.s' : '.native.o');
+        // macOS DWARF stays in the object: worth writing only when the object outlives the link
+        \Compile\Native\Debug::$machoDwarf = $cross || \Manticore\CompileArgs::$debugInfo || \Manticore\CompileArgs::$keepIr;
         try {
             $t = \Compile\Stats::begin('native backend');
             $prog = \Compile\Native\Program::build($module);
             \Compile\Stats::step('native backend', $t, \count($prog->functions), $prog->instCount);
             $t = \Compile\Stats::begin('native emit');
+            $text = \Compile\Native\Text::encode($prog->functions);
+            // the crash table's line rows need code offsets: exact for our objects and arm64 text, not for x86_64
+            // text (the assembler relaxes branches), which keeps function granularity
+            \Compile\Native\CrashTrace::finish($prog, $text, !$asm || !\Compile\Native\Target::$x64);
             if ($asm) {
                 if (!\Manticore\write_file($objPath, \Compile\Native\Target::asm($prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs))) {
                     \Manticore\dprint('compile: cannot write ' . $objPath . ' (rc=73)');
                     return 73;
                 }
-            } elseif (\Compile\Native\Target::$linux) {
-                \Compile\Native\Elf\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs);
             } else {
-                \Compile\Native\MachO\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs);
+                if (\Compile\Native\Target::$linux) {
+                    \Compile\Native\Elf\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs, $prog->debug, $text);
+                } else {
+                    \Compile\Native\MachO\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs, $prog->debug, $text);
+                }
             }
             \Compile\Stats::step('native emit', $t, -1, -1);
         } catch (\RuntimeException $e) {
@@ -370,10 +382,17 @@ final class CompileCommand extends Command
             return 0;
         }
         $t = \Compile\Stats::begin('link');
-        $rc = \Manticore\system('cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . ' -o ' . $output);
+        $strip = \Manticore\CompileArgs::$strip ? ' -Wl,-S -Wl,-x' : '';
+        $rc = \Manticore\system('cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . ' -o ' . $output . $strip);
         \Compile\Stats::step('link', $t, -1, -1);
-        if ($asm && \Manticore\CompileArgs::$keepIr) {
-            \Manticore\dprint('compile: kept assembly ' . $objPath);
+        // macOS keeps DWARF in the object (the binary's debug map points at it): -g copies it into <out>.dSYM
+        if ($rc === 0 && $os === 'darwin' && \Manticore\CompileArgs::$debugInfo && !\Manticore\CompileArgs::$strip && !$asm) {
+            $t = \Compile\Stats::begin('dsymutil');
+            \Manticore\system('dsymutil ' . $output);
+            \Compile\Stats::step('dsymutil', $t, -1, -1);
+        }
+        if (\Manticore\CompileArgs::$keepIr) {
+            \Manticore\dprint('compile: kept ' . ($asm ? 'assembly ' : 'object ') . $objPath);
         } else {
             \Manticore\system('rm -f ' . $objPath);
         }

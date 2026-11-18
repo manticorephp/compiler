@@ -133,7 +133,7 @@ LocalOpt, Gcse, Licm, Sink, RangeScan, Dce. 81 `tests/native` cases green. Link 
 | ELF arm64 + Linux | Mach-O only; `peak` uses Darwin `ru_maxrss`; syscall / errno / libc symbol names differ (`__errno_location`, `stdout`) | `ElfWriter` (relocatable `.o`: sections, symtab, `R_AARCH64_CALL26`, `ADR_PREL_PG_HI21` / `ADD_ABS_LO12_NC`, `ABS64` for data), cc link on Linux, `getrusage` unit fix, Linux libc names behind one table; Linux is the target that must be green (AGENTS.md principle 3) | none; Isel text fixtures | L | none |
 | x86_64 | **done (M14, `amd64.md`)**: X64 Isel / Encoder / AsmText, SysV, r15, Mach-O + ELF relocs through `Target`; tests/native 136/136 on Rosetta and Linux amd64 (glibc PIE / static-pie, musl) | Second Isel + Encoder + AsmText + calling convention (SysV), `RangeScan` register sets; LIR is already target-neutral except the `x28` pending register (map to a callee-saved GPR, `r15`) | ELF | L (largest single item) | none |
 | Compile cache / `-j` | Single module, no object cache, single thread; native is already ~3x faster to compile than -O2 | Split by function group (stable partition by reachable-closure hash), per-part `.o`, cache key = part hash + compiler version, `-j` fork per part (same scheme as shared generics, `docs/design/shared-generics.md`), linker coalesces `linkonce`-style duplicates (needs weak symbols in the writer) | stdlib linkage (parts), writers | M-L | `ShareSplit` is shared; reuse only, no change |
-| Debug info / backtraces / `-g` | none | symbols, DWARF line tables + minimal `.debug_info` with inlined ranges, `.eh_frame` / compact unwind for profilers and debuggers, crash backtrace handler, `NBE_CHECK` assert mode: milestone M16 | exceptions line/trace, inliner | M-L | none |
+| Debug info / backtraces / `-g` | **done (M16, `debuginfo.md`)**: PHP symbol names, DWARF 5 line tables + `.debug_info` (subprograms, inlined ranges with `-g`), `.eh_frame` / compact unwind, crash backtrace, `NBE_CHECK`, frames of any size | variables / types in DWARF | exceptions line/trace, inliner | — | none |
 | Self-host through native | the compiler's own `src/` uses everything above plus `Manticore\Ds`, FFI attributes, `preg_*` (PCRE2 linked) | Final integration: build the pinned-release compiler's output through native; fixpoint gen2 == gen3 binary-identical | all | L (integration) | none; BOOTSTRAP rules unchanged |
 | `tests/native` runner on Linux, difftest for native | macOS-only runner | Make `tests/native/run.sh` target-aware; add `--backend=native` to `tests/aot/run.sh` (env switch) | ELF | S | none |
 
@@ -216,6 +216,11 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
      `NBE_OFF=<pass>`, `NBE_TIME`, `NBE_INLINE_TRACE`, `--emit-asm`, `--keep-ir`, `tools/native_dev.php`.
   Order: after M9 (so the corpus can exercise it), `||` with M12-M14; x86_64 CFI after M14. Must land BEFORE M15: the payoff of self-hosting through native is a fast `bin/build` loop and a clang-free profile of the front end, and profiling the native-built compiler needs these symbols and unwind tables. Touches the writers,
   Isel / `Inst` (line field), Inline (inlined ranges) and Runtime (signal handler); no shared MIR.
+  **Status (2026-11-18, `spike/native-m16`): done** — all six items plus large frames (slice 0: any frame size, probed
+  page by page). x86_64 now keeps rbp frames (the decision and its cost: `debuginfo.md` §4, §7); the arm64 callee-saved
+  registers moved to compact-unwind pairs below x29. Verified by `tools/native_debuginfo_test.php [--linux]` (nm, lldb
+  through the debug map and the dSYM, gdb, `dwarfdump --verify`, `readelf`), `perf record -g` (fp and dwarf) and `sample`
+  showing the PHP chain, and the `crash_*` / `check_*` / `frame_*` cases. As built, formats, ceilings: `debuginfo.md`.
 
 - **M17 Own linker (D, optional).** Not for speed: parallelism belongs to M12 (parts compiled by `-j`), the system
   linkers are already parallel (ld-prime, lld, mold) and native binaries are ~90 KB. The reasons are toolchain
@@ -229,7 +234,7 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   EhVerify / Inline / RangeScan see it), `runtime-helpers.md` (writing helpers with `LirBuilder`: fast / slow split,
   `chkexc` / `setexc`, rc rules, `callInt32`, variadics), `abi.md` (registers, frame, pending-exception register,
   calling conventions per target, object / cell / string layout via MemoryAbi), `encoding.md` (`Inst` → bytes, the
-  encoding tables, Mach-O / ELF relocations, adding an instruction, `--asm` + encoder-test cross-checks), and `debugging.md` (every `NBE_*` knob, flag and tool; M16 item 6): all five written, indexed from `backend.md`. `NBE_CHECK` (M16 item 6) is not implemented.
+  encoding tables, Mach-O / ELF relocations, adding an instruction, `--asm` + encoder-test cross-checks), and `debugging.md` (every `NBE_*` knob, flag and tool; M16 item 6): all five written, indexed from `backend.md`. `NBE_CHECK` (M16 item 6): implemented (`debuginfo.md` §8).
 Parallel tracks, summarised: {M1, M2, M3, M10, I} start together (different files: cells / driver+stdlib /
 exceptions / ELF writer / optimizer). {M4, M11, M12, M14} follow in parallel after their one dependency; M16 (debug info) after M9, || with M12-M14. M6 and M7
 serialize (shared ownership code). The inliner track I touches `Optimize` / LIR, never `Lower*`, and merges

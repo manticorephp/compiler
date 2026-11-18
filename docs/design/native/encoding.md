@@ -66,6 +66,8 @@ Complete op table (`r`: x registers unless noted; `s` = `xs` prints `sp` for 31,
 | `lslv` `asrv` `lsrv` | [d, n, m] | | `lsl/asr/lsr xd, xn, xm` | `9AC02000` `9AC02800` `9AC02400` |
 | `msub` | [d, n, m, a] | | `msub xd, xn, xm, xa` (a - n*m) | `9B008000` |
 | `addi` `subi` | [d, n] | imm12 0..4095 | `add/sub d, n, #imm` (sp allowed) | `91000000` `D1000000` |
+| `addi12` `subi12` | [d, n] | imm12 0..4095 | `add/sub d, n, #imm, lsl #12` (sp allowed; large frames) | `91400000` `D1400000` |
+| `addx` | [d, n, m] | | `add d, n, xm, uxtx` (d, n may be sp: an sp-relative address past the `ldr` reach) | `8B206000` |
 | `lsli` `lsri` `asri` | [d, n] | 0..63 | `lsl/lsr/asr xd, xn, #imm` (as `ubfm` / `sbfm`) | `D3400000` `D3400000` `93400000` |
 | `andi` `orri` `eori` | [d, n] | logical immediate | `and/orr/eor xd, xn, #0x<imm>` | `92000000` `B2000000` `D2000000` |
 | `negs` | [d, m] | | `negs xd, xm` | `EB0003E0` |

@@ -50,7 +50,7 @@ final class AsmText
             $g = Target::sym($name);
             $out .= "\t.globl " . $g . "\n" . ($elf ? "\t.type " . $g . ",@function\n" : '') . $g . ":\n";
             foreach ($insts as $in) {
-                $out .= $p->inst($in) . "\n";
+                $out .= $in->isMark() ? '' : $p->inst($in) . "\n";
             }
             if ($elf) {
                 $out .= "\t.size " . $g . ", .-" . $g . "\n";

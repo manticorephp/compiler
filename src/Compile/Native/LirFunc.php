@@ -17,6 +17,13 @@ final class LirFunc
     public array $cellVregs = [];
     /** @var array<int, string> block id → symbol of the callee whose inlined body starts there (an asm note) */
     public array $inlined = [];
+    /** Source file of the function ('' = generated code: runtime helpers, drop fns) */
+    public string $file = '';
+    /**
+     * @var array<int, array{string, int, int}> inline scope id (1-based) → [callee symbol, parent scope, call line]: the
+     * bodies {@see Inline} copied in, for DWARF inlined frames and the crash trace (docs/design/native/debuginfo.md)
+     */
+    public array $scopes = [];
 
     public function __construct(public readonly string $name, public readonly string $symbol)
     {

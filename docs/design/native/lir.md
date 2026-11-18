@@ -253,7 +253,7 @@ predecessor that ends in `br`, and never when the loop header is the entry block
    recomputes in double and ignores it).
 9. **The pending-exception register is not yours.** `x28` / `r15` is never allocated, never used as scratch, never saved by
    Isel; read and write it only through `chkexc` / `setexc` / `takeexc` ([abi.md](abi.md) §1).
-10. **Limits the selectors enforce**: arm64 frame <= 4095 bytes ("frame N > 4095 bytes"), conditional branches reach
+10. **Limits the selectors enforce**: frames of any size (probed past one page, abi.md §2), conditional branches reach
     +-1 MiB (`bcond`, `cbz`, `cbnz`: 19-bit word offsets, `Arm64\Encoder::branch`), `b` +-128 MiB; x64 branches are all rel32.
 11. **Helpers are optimized like user code** (`Optimize::run`) except that nothing is inlined *into* a `__nrt_*` function
     and `CellVerify` does not run on them.

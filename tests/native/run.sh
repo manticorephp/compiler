@@ -10,6 +10,7 @@
 #            $X64_RUN (default `qemu-x86_64 -L /usr/x86_64-linux-gnu`): apt gcc-x86-64-linux-gnu libc6-dev-amd64-cross qemu-user.
 # stdout is compared alone against expected/<name>.out. Optional sidecars: expected/<name>.rc (exit code, default 0)
 # and expected/<name>.err (the binary's stderr, verbatim — the uncaught-exception line is the LLVM binary's, not php's).
+# A case with a `// @nbe-check` line compiles with NBE_CHECK=1 (the runtime asserts it exercises) in every mode.
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mc=${MC:-$root/bin/manticore}
@@ -24,17 +25,18 @@ names=()
 for src in "$root"/tests/native/cases/*.php; do
   name=$(basename "$src" .php)
   [ -n "$filter" ] && [[ $name != *$filter* ]] && continue
+  chk=${NBE_CHECK:-}; grep -q '^// @nbe-check' "$src" && chk=1
   if [ -n "$linux" ]; then
     ext=o; [ -n "$asm" ] && ext=s
-    if ! "$mc" compile --backend=native --os linux $arch $asm --quiet "$src" -o "$tmp/$name.$ext" 2> "$tmp/$name.cerr"; then
+    if ! NBE_CHECK=$chk "$mc" compile --backend=native --os linux $arch $asm --quiet "$src" -o "$tmp/$name.$ext" 2> "$tmp/$name.cerr"; then
       echo "FAIL $name (compile): $(tail -3 "$tmp/$name.cerr")"; fail=$((fail+1)); continue
     fi
     names+=("$name"); continue
   fi
-  if ! "$mc" compile --backend=native $arch $asm --quiet "$src" -o "$tmp/$name" 2> "$tmp/$name.cerr"; then
+  if ! NBE_CHECK=$chk "$mc" compile --backend=native $arch $asm --quiet "$src" -o "$tmp/$name" 2> "$tmp/$name.cerr"; then
     echo "FAIL $name (compile): $(tail -3 "$tmp/$name.cerr")"; fail=$((fail+1)); continue
   fi
-  "$tmp/$name" > "$tmp/$name.out" 2> "$tmp/$name.err"; echo $? > "$tmp/$name.rc"
+  { "$tmp/$name" > "$tmp/$name.out" 2> "$tmp/$name.err"; echo $? > "$tmp/$name.rc"; } 2> /dev/null
   names+=("$name")
 done
 if [ -n "$linux" ] && [ ${#names[@]} -gt 0 ]; then
@@ -48,6 +50,7 @@ for n in ${names[*]}; do
   f=\$n.o; [ -f \$n.s ] && f=\$n.s
   if ! $vmcc \$f -o \$n.bin 2> \$n.lerr; then echo 255 > \$n.rc; : > \$n.out; : > \$n.err; continue; fi
   timeout $vmtime $vmrun ./\$n.bin > \$n.out 2> \$n.err; echo \$? > \$n.rc
+  sed -i "/^qemu: uncaught target signal/d" \$n.err  # qemu-user reports a guest killed by a signal
 done
 tar cf - *.out *.err *.rc *.lerr 2>/dev/null
 VM

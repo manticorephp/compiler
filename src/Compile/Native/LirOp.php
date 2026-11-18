@@ -17,6 +17,8 @@ namespace Compile\Native;
  *      descriptor, a descriptor's class id) — pure: CSE'd and DCE'd like arithmetic
  *      adr(sym: data symbol, imm: added offset — a string literal's data pointer is +header)
  *      fslot(imm = frame slot index < LirFunc::$frameSlots): the address of that 8-byte frame slot — pure
+ *      fp: dst = the frame pointer (x29 / rbp: [fp] the caller's fp, [fp + 8] the return address; only in a
+ *          function that calls, which always has the frame record) — for the NBE_CHECK trace, never moved
  *      call(sym; integer-class args then float args in order, each Isel maps them to its ABI (AAPCS64 / SysV);
  *           dst -1 = void; hasImm: args from index imm on are variadic — Darwin arm64 puts them on the stack, SysV sets al)
  *      calli(srcs[0] = function pointer, rest = args; sym = its possible targets, comma-separated, or empty; otherwise exactly `call`)
@@ -44,6 +46,19 @@ final class LirOp
         public readonly int $t1 = -1,
         public readonly int $t2 = -1,
     ) {
+    }
+
+    /** Source line this op lowered from; 0 = none of its own (the line of the op before it carries over). */
+    public int $line = 0;
+    /** Inline scope of the op ({@see LirFunc::$scopes}); 0 = the function's own body. */
+    public int $scope = 0;
+
+    /** Take `$from`'s source position (an op rewritten or copied keeps where it came from). */
+    public function at(LirOp $from): self
+    {
+        $this->line = $from->line;
+        $this->scope = $from->scope;
+        return $this;
     }
 
     public function isTerminator(): bool

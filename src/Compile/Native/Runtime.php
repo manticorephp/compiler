@@ -39,6 +39,13 @@ final class Runtime
     public const REPEAT = '__nrt_str_repeat';
     public const PEAK = '__nrt_peak';
     public const UNCAUGHT = '__nrt_uncaught';
+    /** NBE_CHECK: `(msg)` prints `NBE CHECK: <msg>`, the frames above it ({@see CrashTrace::WALK}), and aborts ({@see Program::$check}). */
+    public const CHECK_FAIL = '__nrt_check_fail';
+    /** NBE_CHECK: a freed string's rc word while it sits in the quarantine ring (positive: never an immortal's) */
+    private const STR_FREED = 0x5EEDDEAD0BADF00D;
+    private const STR_QUAR = 'nrt_chk_sq';
+    private const STR_QI = 'nrt_chk_si';
+    private const STR_QN = 4096;
     /** The set_exception_handler stack: push a function pointer, pop one. */
     public const XH_SET = '__nrt_xh_set';
     public const XH_RESTORE = '__nrt_xh_restore';
@@ -223,6 +230,24 @@ final class Runtime
             $this->alloc($b, $name === self::ALLOC_A);
         } elseif ($name === self::RETAIN || $name === self::RELEASE) {
             $this->rc($b, $name === self::RETAIN);
+        } elseif ($name === self::CHECK_FAIL) {
+            $this->data['nrt_chk_head'] = "NBE CHECK: \0";
+            $this->data['nrt_chk_nl'] = "\n\0";
+            $m = $b->param();
+            $b->call(self::FLUSH, [], false);
+            $h = $b->adr('nrt_chk_head');
+            $b->call('write', [$b->k(2), $h, $b->call('strlen', [$h])], false);
+            $b->call('write', [$b->k(2), $m, $b->call('strlen', [$m])], false);
+            $b->call('write', [$b->k(2), $b->adr('nrt_chk_nl'), $b->k(1)], false);
+            if (CrashTrace::$on) {
+                // the trace from this frame up (the caller first), as the crash handler prints it; then SIGABRT
+                $fp = $b->f->newVreg();
+                $b->emit(new LirOp('fp', $fp));
+                $b->call(CrashTrace::WALK, [$fp], false);
+            }
+            $b->call('abort', [], false);
+            $b->trap();
+            $b->ret();
         } elseif ($name === self::CONCAT || $name === self::CONCAT_A) {
             $this->concat($b, $name === self::CONCAT ? self::ALLOC : self::ALLOC_A);
         } elseif ($name === self::RESERVE) {
@@ -467,6 +492,12 @@ final class Runtime
         $rc = $b->ld($s, MemoryAbi::STRING_RC_OFFSET);
         $b->cbr('lt', $rc, 0, true, $done, $live);
         $b->at($live);
+        if (Program::$check) {
+            $this->checkIf($b, 'eq', $rc, $b->k(self::STR_FREED), $retain ? 'use of a freed string (retain)' : 'double free of a string');
+            if (!$retain) {
+                $this->checkIf($b, 'eq', $rc, $b->k(0), 'rc underflow (string)');
+            }
+        }
         if ($retain) {
             $b->st($b->addi($rc, 1), $s, MemoryAbi::STRING_RC_OFFSET);
         } else {
@@ -478,10 +509,55 @@ final class Runtime
             $b->st($n, $s, MemoryAbi::STRING_RC_OFFSET);
             $b->br($done);
             $b->at($free);
-            $b->call('free', [$b->addi($s, -self::HDR)], false);
+            if (Program::$check) {
+                $this->quarantineStr($b, $s);
+            } else {
+                $b->call('free', [$b->addi($s, -self::HDR)], false);
+            }
         }
         $b->at($done);
         $b->ret();
+    }
+
+    /** NBE_CHECK: if (`$a` cond `$c`) print `$msg` and trap. */
+    public function checkIf(LirBuilder $b, string $cond, int $a, int $c, string $msg): void
+    {
+        $sym = 'nrt_chk_' . \substr(\md5($msg), 0, 10);
+        $this->data[$sym] = $msg . "\0";
+        $bad = $b->block();
+        $ok = $b->block();
+        $b->cbr($cond, $a, $c, false, $bad, $ok);
+        $b->at($bad);
+        $b->call(self::CHECK_FAIL, [$b->adr($sym)], false);
+        $b->trap();
+        $b->at($ok);
+    }
+
+    /**
+     * NBE_CHECK: a dead string keeps its block, rc word = STR_FREED, in a ring of STR_QN; the block it evicts goes to
+     * libc. A retain or release of a string in the ring is caught; one older than the ring is not (the ceiling).
+     */
+    private function quarantineStr(LirBuilder $b, int $s): void
+    {
+        $this->bss[self::STR_QUAR] = 8 * self::STR_QN;
+        $this->bss[self::STR_QI] = 8;
+        $b->st($b->k(self::STR_FREED), $s, MemoryAbi::STRING_RC_OFFSET);
+        $qi = $b->adr(self::STR_QI);
+        $i = $b->ld($qi, 0);
+        $b->st($b->addi($i, 1), $qi, 0);
+        $m = $b->f->newVreg();
+        $b->emit(new LirOp('andi', $m, [$i], self::STR_QN - 1));
+        $o = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $o, [$m], 3));
+        $slot = $b->op('add', $b->adr(self::STR_QUAR), $o);
+        $old = $b->ld($slot, 0);
+        $b->st($s, $slot, 0);
+        $evict = $b->block();
+        $done = $b->block();
+        $b->cbr('ne', $old, 0, true, $evict, $done);
+        $b->at($evict);
+        $b->call('free', [$b->addi($old, -self::HDR)], false);
+        $b->at($done);
     }
 
     /** A string's length, 0 for the null pointer (`?string` holding null). */

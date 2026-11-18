@@ -12,6 +12,7 @@ All `NBE_*` variables are read by the compiler process (`bin/manticore compile -
 |---|---|---|---|---|
 | `NBE_EH_ASSERT` | `1` | `Compile/Native/Program.php:80` | After **every** call judged *nothrow* that has no `chkexc` (a call to a program function with `EhVerify::leaves` = false; libc and target-less `calli` are exempt), test the pending-exception register; if set, write `EH ASSERT: exception set after nothrow call to <callee>` to fd 2 and trap (`brk` / `ud2`). Also forces `__nrt_uncaught` and the guarded `main` stub into the program. Helpers `EhVerify::tolerate` already made tolerant are skipped (`Program.php:120-125`, `EhVerify::assertNothrow`, `EhVerify.php:151-199`) | Code **keeps running after a `throw`** (a line printed past the throw, a catch skipped): some call was judged nothrow and threw. The message names the callee. Run it on a failing case first. The LLVM path's twin is `MANTICORE_EH_ASSERT` |
 | `NBE_POOL_POISON` | `1` | `Program.php:28` (sets `ObjectRuntime::$poison`) | Freed pooled objects are filled with `0xDE` and parked in a 1024-entry quarantine ring (`__nrt_pool_quar`) instead of going back on the free list; large (libc) objects get their 24-byte header poisoned before `free`. The block a new entry **evicts** is re-checked: any byte not `0xDE` prints `NBE POOL POISON: write to a freed object` and traps. A read through a dangling pointer meets a `0xDEDE...` descriptor or count and faults at the use | A use-after-free or a write to a freed object (a crash inside `__nrt_obj_release`, a wrong `spl_object_id`, corrupted properties). The runtime is rebuilt for this mode only (`ObjectRuntime::freeBlock`, `ObjectRuntime.php:315`); costs speed and memory, so never for timing |
+| `NBE_CHECK` | `1` | `Program.php` (`Program::$check`) | Runtime asserts compiled into the helpers: **rc underflow** (object / string / array release), **double free** (an object block freed twice: its tag word holds `FREED`; a string released while in the 4096-entry quarantine ring), **use of a freed object** (retain / release of an object whose tag word is not the live magic — `FREED`, or `0xDE…` under `NBE_POOL_POISON`; a string retained while in the ring), **out-of-bounds element index** (`foreach` re-checks the index against the array's live length before every element load). A failure prints `NBE CHECK: <check>`, the frames above it (the crash trace's walker) and aborts (SIGABRT, exit 134). A case with a `// @nbe-check` line is compiled with it by `run.sh` | A crash or a corruption that `NBE_POOL_POISON` does not name; a count gone wrong. The LLVM path's twin is `MANTICORE_ASAN` (it instruments every access; this checks the runtime's own invariants). Costs a little speed, never for timing. Details and ceilings: [debuginfo.md](debuginfo.md) §8 |
 | `NBE_OFF` | comma list: `slotpromote cfg local cse strength dce gcse sink retarget licm inline leaf` | `Cli/Commands/CompileCommand.php:320` | Disables optimizer passes, for bisecting. `Optimize::$off` (`Optimize.php:13-47`) gates each pass; `cfg` and `dce` gate **both** runs of the pass; `cse` and `strength` are switches inside `local`; `inline` skips the inliner (`Program.php:128`); `leaf` gives every function the full call frame (`Isel::$noLeaf`). An unknown name is accepted silently. Not read by `tools/native_dev.php` | A wrong answer or a crash that goes away with a pass off names the pass: try `inline`, then `gcse,sink,retarget,licm`, then `local`, then `slotpromote`. `leaf` separates frame bugs from register-allocation bugs |
 | `NBE_TIME` | `1` | `Program.php:129` | One stderr line after selection: `native time (us): inline=N opt=N regalloc=N isel=N` (inliner + optimizer, summed over functions) | Compile-time regressions in the backend proper; `Compile\Stats` ("native backend" / "native emit" steps) times the whole of `Program::build` |
 | `NBE_INLINE` | `always,loopMax,single` (ints; later fields optional) | `Program.php:70-76` | Overrides `Inline::$always` (default 8), `$loopMax` (48), `$single` (120). **The second field is the loop cap `loopMax`, not the per-depth rate `loopPer` (16), which has no knob.** `inliner.md` §4 writes the knob as `<always>,<loop>,<single>` | Tuning and A/B measurement only |
@@ -21,6 +22,8 @@ All `NBE_*` variables are read by the compiler process (`bin/manticore compile -
 | `MANTICORE_PRELUDE` | a directory | `Manticore/Main.php` (`find_prelude_path`); `tools/native_dev.php:21` defaults it to this checkout's `prelude/` | Overrides the prelude directory (the native-only PHP bodies live in `prelude/native/`) | Same, for `prelude/` |
 | `MANTICORE_STATS` / `MANTICORE_PHASE_TRACE` | `1` | `Compile/Stats.php` | `stats:` lines on stderr with elapsed ms and RSS per step (`native stdlib index`, `native stdlib round N`, `native backend`, `native emit`, `link`); `PHASE_TRACE` = the timeline only | Where compile time goes; `--timings` prints the same stages as a table |
 
+Read by the **compiled program**, not the compiler: `MANTICORE_BACKTRACE=0` turns the crash trace off (the handler is not installed; [debuginfo.md](debuginfo.md) §5).
+
 (The many other `MANTICORE_*` variables in `Manticore/Main.php` belong to the LLVM path: object cache, split jobs, PGO, ...; none of them affect the native backend.)
 
 ## 2. Compiler flags
@@ -29,25 +32,30 @@ All `NBE_*` variables are read by the compiler process (`bin/manticore compile -
 |---|---|
 | `--backend=native` | the native path (`CompileCommand::runNative`). A refusal or a `RuntimeException` anywhere in it prints `compile: native backend: <message>` and exits **65**; a `LogicException` (Isel "unknown LIR op", an encoder range check, "no array helper X") prints `compile: internal compiler error: <message> (in function `f`)` (the message names the op) and exits **70** |
 | `--emit-asm` | write `Target::asm` text to `<out>.native.s` and let `cc` assemble and link it (cross-checks the encoder; `encoding.md` §8) |
-| `--keep-ir` | with `--emit-asm`: keep `<out>.native.s` and print `compile: kept assembly <path>` (`CompileCommand.php:371-374`). **Without `--emit-asm` it keeps nothing**: the native `.o` is deleted after the link. (`backend.md` says "`--keep-ir` keeps the `.s`", true only with `--emit-asm`) |
+| `--keep-ir` | keep `<out>.native.s` (with `--emit-asm`) or `<out>.native.o` and print `compile: kept assembly|object <path>`. On macOS the kept object is where lldb finds the DWARF through the binary's debug map |
+| `-g` | full DWARF: one `DW_TAG_subprogram` per function and the inlined frames; macOS runs `dsymutil <out>` after the link (`<out>.dSYM`). Symbols, unwind tables and the crash trace are on without it, line tables too (on macOS they live in the object: kept by `--keep-ir`, copied by `-g`; [debuginfo.md](debuginfo.md) §6) |
+| `--strip` | link with `-Wl,-S -Wl,-x`: no local symbols (every function but `main`), no debug sections; unwind tables and the crash trace stay |
 | `--os linux|darwin` | target OS; default the host. A foreign OS writes the **object** (ELF or Mach-O) at `-o` and does not link: the way to get a native `.o` to inspect |
 | `--arch arm64|x86_64` | target architecture; default the host. Darwin links either (`cc -arch x86_64`, runs under Rosetta); a foreign arch on Linux writes the object only |
 | `--quiet`, `--timings`, `--progress` | progress / stage-time output |
 | `--no-analyze` | skip the analyzer (what `tools/native_refusals.sh` passes) |
 | `-o <path>` | output |
 
+Symbols: functions are named by their PHP names (`foo`, `Class::method`, `{closure}#N`, `{main}`; helpers `__nrt_*`), local except `main`; `nm` shows them with Mach-O's `_` prefix. `--emit-asm` text keeps the mangled `php_<name>` globals.
+
 Inline markers: the `.s` carries `// inlined <callee>` (arm64) / `# inlined <callee>` (x86_64) at the start of each inlined body (`LirFunc::$inlined`).
 
 ## 3. Reading a crash or a wrong answer
 
 1. **Reproduce small**, then try the modes of one case against php's output: default, `--asm` (text through `cc`), `--arch x86_64`, `NBE_OFF=inline`, `NBE_EH_ASSERT=1`, `NBE_POOL_POISON=1` (section 7).
-2. **A trap** (`brk #1` SIGTRAP on arm64, `ud2` SIGILL on x86_64) is a jump to the function's shared trap label (one `.L<n>` at the end of the function): a `trap` op (an internal invariant), an `imm 0` `div` / `mod` / `fdiv` / `shl` / `sar` check, a nothrow violation under `NBE_EH_ASSERT`, a missing `Lower::$dead`
+2. **Read the crash trace first.** A SIGSEGV / SIGBUS / SIGILL / SIGTRAP / SIGFPE prints `PHP native crash: <signal>` and one `#n name at file:line` per frame (inlined frames included) on stderr before the process dies by the signal. Under a debugger: `lldb` reads the line tables through the debug map when the object is kept (`--keep-ir`) or from the dSYM (`-g`); `bt` shows PHP names, file:line and (with `-g`) inlined frames; `gdb` the same on Linux.
+3. **A trap** (`brk #1` SIGTRAP on arm64, `ud2` SIGILL on x86_64) is a jump to the function's shared trap label (one `.L<n>` at the end of the function): a `trap` op (an internal invariant), an `imm 0` `div` / `mod` / `fdiv` / `shl` / `sar` check, a nothrow violation under `NBE_EH_ASSERT`, a missing `Lower::$dead`
    function, `__nrt_arena_enter` past 4096 levels, `__nrt_pool_quar` poisoning. PHP-visible errors (`DivisionByZeroError`, ...) are raised **before** these checks, so a trap on user input is a Lower bug.
-3. **Code after a throw** -> `NBE_EH_ASSERT=1`. **A crash in `__nrt_obj_release*` / `__nrt_a_dtor`** or corrupted objects -> `NBE_POOL_POISON=1`. **A stale count** (a leak): the `leak_*` cases measure `memory_get_peak_usage()` (`ru_maxrss`).
-4. **Wrong register / spill / frame**: `NBE_OFF=leaf` then compare `--emit-asm` output of the function; check the frame table in [abi.md](abi.md) §2.
-5. **A pass is the culprit**: `NBE_OFF=<pass>`; then the randomised differential tools (section 6) exercise `Gcse`, `Sink`, `Licm`, `Inline`, `SlotPromote` on random LIR and print the failing seed.
-6. **Compile fails with `native: EhVerify: F calls G, which can return with an exception pending, without a chkexc`**: LIR you produced calls a function that may leave an exception without the check ([lir.md](lir.md) invariant 5).
-7. **Compile fails with `native: <fn>: unsupported <what> [ : <type>]`**: a refusal from `Lower::reject` (`Lower.php:613`); it names the node kind and type. `tools/native_refusals.sh` tallies them over the corpus.
+4. **Code after a throw** -> `NBE_EH_ASSERT=1`. **A crash in `__nrt_obj_release*` / `__nrt_a_dtor`** or corrupted objects -> `NBE_POOL_POISON=1`. **A stale count** (a leak): the `leak_*` cases measure `memory_get_peak_usage()` (`ru_maxrss`).
+5. **Wrong register / spill / frame**: `NBE_OFF=leaf` then compare `--emit-asm` output of the function; check the frame table in [abi.md](abi.md) §2.
+6. **A pass is the culprit**: `NBE_OFF=<pass>`; then the randomised differential tools (section 6) exercise `Gcse`, `Sink`, `Licm`, `Inline`, `SlotPromote` on random LIR and print the failing seed.
+7. **Compile fails with `native: EhVerify: F calls G, which can return with an exception pending, without a chkexc`**: LIR you produced calls a function that may leave an exception without the check ([lir.md](lir.md) invariant 5).
+8. **Compile fails with `native: <fn>: unsupported <what> [ : <type>]`**: a refusal from `Lower::reject` (`Lower.php:613`); it names the node kind and type. `tools/native_refusals.sh` tallies them over the corpus.
 
 ## 4. Tools
 
@@ -108,6 +116,7 @@ Run as `php -d xdebug.mode=off tools/<tool>`. None needs the compiler binary; se
 | `native_cell_abi_test.php` | cell header constants and the numeric-cell atom sets of `MemoryAbi` / `Type` agree (`cellHeader(tag)` against the named constants) | php |
 | `native_imm_test.php [--x86_64]` | hand-written LIR with huge immediates, offsets and negative `adr` addends run through both emitters (object and `.s`) and compared with PHP arithmetic; out-of-range shifts must be refused | arm64 macOS + `cc` (x86_64: Rosetta) |
 | `native_probe_encoder_test.php` | arm64 `Encoder` + `MachO\ObjectWriter` against the system assembler (`encoding.md` §8) | arm64 macOS, `cc`, `otool` |
+| `native_debuginfo_test.php [--linux]` | M16 end to end through `bin/manticore` (`MC`): `nm` names and `--strip`, lldb `bt` through the debug map (object kept) and through the dSYM (`-g`), `dwarfdump --verify`, compact unwind plans, on arm64 and x86_64; with `--linux` the ELF objects linked in the lima VM: `readelf --debug-dump=line,info,frames` clean, gdb `bt` with inlined frames, the x86_64 binary under qemu | macOS, `cc`, lldb, dwarfdump, dsymutil (`--linux`: limactl, gdb in the VM) |
 | `native_x64_encoder_test.php` | x86_64 `Encoder` + writer against the system assembler, run under Rosetta (`encoding.md` §8) | macOS, `cc`, `otool`, Rosetta |
 
 A mutation of a pass (the inliner's ret target, the param rename, `SlotPromote`'s store, the multi-site split) turns the inline test red; that is how it was validated (`inliner.md`). The two encoder tools write to a hard-coded
@@ -127,7 +136,6 @@ scratch directory (`encoding.md` §8).
 | "Linux-only failure" | build the Linux object on the Mac (`--os linux`), `run.sh --linux` in the VM; the Linux gate is mandatory for runtime / syscall changes (project rule) |
 | "compile is slow" | `--timings`, `NBE_TIME=1`, `MANTICORE_STATS=1` |
 
-## 6. What does **not** exist (do not look for it)
+## 6. Debug info, unwind, crash trace
 
-`gaps.md` M16 plans these; none is in the code: `NBE_CHECK` (runtime-assert mode for rc underflow / double free / bounds), symbol names with PHP names, DWARF line tables, `.eh_frame` / compact unwind, a crash backtrace handler
-(`MANTICORE_BACKTRACE`), `-g`, `--strip`. A native binary has plain `php_<mangled>` / `__nrt_*` symbols and no unwind info. Under `lldb`: `image lookup`, `disassemble -n <symbol>` and the shared trap label are what you have.
+All of M16 exists ([debuginfo.md](debuginfo.md)): PHP symbol names, DWARF 5 line tables (always) and subprograms / inlined frames (`-g`), `.eh_frame` (ELF) and compact unwind (Mach-O) for every function, the crash backtrace handler (`MANTICORE_BACKTRACE=0` turns it off), `--strip`, `NBE_CHECK`, frames of any size. `tools/native_debuginfo_test.php [--linux]` checks names, lldb / gdb backtraces, `dwarfdump --verify`, `readelf`, unwind plans and `--strip` end to end. Not there: variables and types in DWARF, a native `addr2line`-style tool.

@@ -22,10 +22,21 @@ final class Program
     public int $instCount = 0;
     /** @var array<string, string> NBE_EH_ASSERT messages, data symbol → bytes */
     public array $assertData = [];
+    /** Names, files and inline scopes for the symbol table, DWARF and the crash trace (docs/design/native/debuginfo.md) */
+    public Debug $debug;
+
+    public function __construct()
+    {
+        $this->debug = new Debug();
+    }
+
+    /** NBE_CHECK=1: runtime asserts (rc underflow, double free, use of a freed object or string, foreach index past the live length; debugging.md) */
+    public static bool $check = false;
 
     public static function build(Module $module): self
     {
         ObjectRuntime::$poison = \getenv('NBE_POOL_POISON') === '1';
+        self::$check = \getenv('NBE_CHECK') === '1';
         ClassTable::grantInitMaps($module);
         Lower::eraseCallables($module);
         $fns = Lower::reachable($module);
@@ -81,7 +92,10 @@ final class Program
         $rt->throwables = $lower->throwableNames();
         $rt->handlers = \implode(',', \array_keys($lower->handlers));
         $rt->messageOffset = $lower->messageOffset();
-        return self::link($lirs, $rt, $lower->data, \getenv('NBE_EH_ASSERT') === '1', $lower->ptrData, $lower->relocs, $lower->rwData);
+        $p = self::link($lirs, $rt, $lower->data, \getenv('NBE_EH_ASSERT') === '1', $lower->ptrData, $lower->relocs, $lower->rwData);
+        $p->debug->names = $lower->debugNames();
+        $p->debug->unit = $module->sourceFile;
+        return $p;
     }
 
     /**
@@ -101,6 +115,15 @@ final class Program
         foreach ($rt->functions(Lower::runtimeRoots($lirs)) as $rf) {
             $lirs[] = $rf;
             $have[$rf->symbol] = true;
+        }
+        /** @var array<string, string> $ctData */
+        $ctData = [];
+        /** @var array<string, int> $ctBss */
+        $ctBss = [];
+        if (CrashTrace::$on) {
+            foreach (CrashTrace::functions(isset($rt->bss[ObjectRuntime::BT]), $ctData, $ctBss) as $cf) {
+                $lirs[] = $cf;
+            }
         }
         $leaves = EhVerify::leaves($lirs);
         /** @var array<string, bool> $tolerant */
@@ -152,6 +175,12 @@ final class Program
         $isel = new Arm64\Isel();
         $xsel = new X64\Isel();
         foreach ($lirs as $lf) {
+            if ($lf->file !== '') {
+                $p->debug->files[$lf->symbol] = $lf->file;
+            }
+            if ($lf->scopes !== []) {
+                $p->debug->scopes[$lf->symbol] = $lf->scopes;
+            }
             $t0 = \hrtime(true);
             $ra = RangeScan::run($lf);
             $t1 = \hrtime(true);
@@ -170,18 +199,22 @@ final class Program
             }
             \fwrite(\STDERR, $line . "\n");
         }
-        $p->functions['main'] = $x64 ? X64\Isel::mainStub($exc) : Arm64\Isel::mainStub($exc);
+        $init = CrashTrace::$on ? CrashTrace::INIT : '';
+        $p->functions['main'] = $x64 ? X64\Isel::mainStub($exc, $init) : Arm64\Isel::mainStub($exc, $init);
         $p->data = $data + $p->assertData;
         foreach ($rt->data as $k => $v) {
             $p->data[$k] = $v;
         }
-        $p->bss = $rt->bss;
+        $p->bss = $rt->bss + $ctBss;
+        foreach ($ctData as $k => $v) {
+            $p->data[$k] = $v;
+        }
         $p->ptrData = $ptrData;
         $p->relocs = $relocs;
         $p->rwData = $rwData;
         foreach ($p->functions as $insts) {
             foreach ($insts as $in) {
-                $p->instCount += $in->op === 'label' || $in->op === 'note' ? 0 : 1;
+                $p->instCount += $in->op === 'label' || $in->op === 'note' || $in->isMark() ? 0 : 1;
             }
         }
         return $p;
@@ -213,7 +246,7 @@ final class Program
             $by[$lf->symbol] = $lf;
         }
         /** @var string[] $work */
-        $work = [Lower::symbol('__main'), Runtime::FLUSH, Runtime::UNCAUGHT];
+        $work = [Lower::symbol('__main'), Runtime::FLUSH, Runtime::UNCAUGHT, CrashTrace::INIT];
         foreach ($relocs as $at) {
             foreach ($at as $s) {
                 $work[] = $s;

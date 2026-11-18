@@ -48,8 +48,9 @@ Pools, in the order `RangeScan` tries them (`RangeScan.php:21-27`):
 | `r11` | Isel scratch: operand B, `calli` target, wide-immediate temporary. Never allocated |
 | `rcx` | shift count (`cl`), divisor / second operand scratch, `setcc` helper. Never allocated, so integer argument 4 is moved in at the call |
 | `rdx` | `idiv` / `mul` high half, temporaries. Never allocated (so integer argument 3 is moved in at the call) |
-| `r10 r9 r8 rsi rdi` | caller-saved allocation pool (`POOL = [10,9,8,6,7,3,12,13,14,5]`, `X64/Isel.php:36`), first five, for values not live across a call |
-| `rbx r12 r13 r14 rbp` | callee-saved pool (`CALLEE = [3,12,13,14,5]`): values live across a call; `rbp` is an ordinary register (no frame pointer) |
+| `r10 r9 r8 rsi rdi` | caller-saved allocation pool (`POOL = [10,9,8,6,7,3,12,13,14]`), first five, for values not live across a call |
+| `rbx r12 r13 r14` | callee-saved pool (`CALLEE = [3,12,13,14]`): values live across a call |
+| `rbp` | the frame pointer (M16): never allocated |
 | `r15` | **the pending-exception register** `XEXC` (`X64/Isel.php:31`): callee-saved, never allocated, never scratch |
 | `rsp` | stack pointer |
 | `xmm0-xmm7` | float arguments / result (`xmm0`); `xmm0`, `xmm1` operand scratch, `xmm2` spilled result, `xmm3` temporary. Never allocated |
@@ -73,7 +74,7 @@ so **libc returns it unchanged** and a C call needs no check. Why a register: `c
 
 ## 2. Frames
 
-### 2.1 arm64 (`Arm64/Isel.php:39-99`, `150-176`)
+### 2.1 arm64 (`Arm64\Isel::select`, `prologue`, `epilogue`)
 
 `sp`-relative, after the prologue, lowest address first:
 
@@ -81,44 +82,52 @@ so **libc returns it unchanged** and a C call needs no check. Why a register: `c
 [sp + 0 ..................... outArea)          outgoing variadic args (Darwin only), 16-aligned
 [sp + outArea ..... 8*nSlots)                   spill slots: slotOff(v) = outArea + 8*slot[v]
 [........ 8*frameSlots)                         frame slots (fslot i = outArea + 8*(nSlots + i))
-[........ 8*saved)                              saved callee-saved X (stp pairs, str for an odd one), then d8-d15 (strd)
------------- frame size: (outArea + 8*(nSlots+frameSlots+saved) + 15) & ~15
-[x29 -> frame record: x29, x30]                 only when the function makes a call
+[padding to 16]
+[x29 - 16*pairs .. x29)                         callee-saved pairs, compact-unwind order: x19 at x29-8, x20 at x29-16, x21 at x29-24, … then d8/d9 …
+------------ frame size: ((outArea + 8*(nSlots+frameSlots) + 15) & ~15) + 16*pairs
+[x29 -> frame record: x29, x30]                 every function that calls, saves a register, or has a frame > 4095 bytes
 ```
 
 | step | code |
 |---|---|
-| a function that makes a call (`call` or `calli`, or `NBE_OFF=leaf`) | `stp x29, x30, [sp, #-16]!`; `mov x29, sp` |
-| frame > 0 | `sub sp, sp, #frame` |
-| callee-saves | `stp` pairs of the used callee-saved X registers at `outArea + 8*(nSlots + frameSlots + j)` (offset <= 504, else single `str`), then `strd d8..` |
-| epilogue (`ret`) | restore callee-saves; with a frame record `mov sp, x29; ldp x29, x30, [sp], #16`; leaf with a frame `add sp, sp, #frame`; `ret` |
-| **leaf** (no call anywhere) | no frame record, no `x29` / `x30` save; `sp` moves only for slots / saves |
+| frame record (a call — or `NBE_OFF=leaf` —, a saved pair, or a frame > 4095) | `stp x29, x30, [sp, #-16]!`; `mov x29, sp`; the frame (below); `stp x20, x19, [x29, #-16]`, `stp x22, x21, [x29, #-32]`, …, `stpd d9, d8, …` — a pair whenever either half is used; x28 (the pending-exception register) is stored with x27 and never reloaded |
+| epilogue (`ret`) with a record | `ldp` the pairs back (`ldur x27` alone), `mov sp, x29; ldp x29, x30, [sp], #16; ret` |
+| **leaf** without a record | `sub sp, sp, #frame` (≤ 4095) if any, `add sp, sp, #frame; ret` |
 
-Limits: frame <= **4095 bytes** (`RuntimeException` "native: F: frame N > 4095 bytes", the `sub`/`add` immediate). Variadic area on
-**Darwin arm64 only**: `outArea = max over variadic calls of (8 * (nargs - variadicFrom) + 15) & ~15`. No red zone is used; no unwind info or
-`.eh_frame` is emitted (nothing unwinds: exceptions are values).
+The pairs and the leaf rule make every frame expressible as Mach-O compact unwind (`UNWIND_ARM64_MODE_FRAME` with pair bits, or
+`MODE_FRAMELESS` with the stack size) and as `.eh_frame` CFI; Isel describes each step with `cfi` marks ([debuginfo.md](debuginfo.md) §4).
+
+Frame size: any. Past 4095 bytes `sp` moves by `sub sp, sp, #1, lsl #12` steps, and a frame over one page (4096, the smallest guard of
+any target) stores `xzr` at each new page (`str xzr, [sp]`; more than four pages in a loop counted in `x16`), so a big frame cannot step over
+the guard page (`Arm64\Isel::spDown`; x86_64: `X64\Isel::rspDown`, `sub rsp, 4096` + a store, `r11` as the counter). Slot offsets past the
+scaled `ldr`/`str` reach (32760) are built in a scratch register (`movz/movk` + `add xS, sp, xS, uxtx`: the loaded register itself for an X
+load, `x8` for a float load, `x17` for a store; `Isel::spMem`). Variadic area on
+**Darwin arm64 only**: `outArea = max over variadic calls of (8 * (nargs - variadicFrom) + 15) & ~15`. No red zone is used. Unwind tables
+exist for debuggers and profilers only (nothing unwinds: exceptions are values).
 
 A spilled value is loaded into a scratch register for each use and stored back after each def (`src()` / `dstReg()` / `writeBack()`):
 `x16` / `x17` for operands, `x16` for a result, `d0` / `d1` / `d2` for floats.
 
-### 2.2 x86_64 (`X64/Isel.php:62-122`)
+### 2.2 x86_64 (`X64\Isel::select`, `prologue`, `epilogue`)
 
-`rsp`-relative; the return address sits above the pushed registers:
+`rsp`-relative for slots; `rbp` is the frame pointer:
 
 ```
 [rsp + 0 ................ outArea)              outgoing stack args (integer args past the sixth), 8 bytes each
 [rsp + outArea ......... 8*nSlots)              spill slots
 [........ 8*frameSlots)                         frame slots
 [padding to 16 when the function calls]
-[pushed callee-saved registers]                 push in usedCallee order, pop in reverse
+[pushed callee-saved registers]                 push in usedCallee order (the first at rbp-8), pop in reverse
+[saved rbp]  <- rbp
 [return address]
-[caller's stack args]  (param index >= 6 is at rsp + frame + 8*pushed + 8 + 8*(index-6))
+[caller's stack args]  (param index >= 6 is at rsp + frame + 8*pushed + 16 + 8*(index-6))
 ```
 
-`frame = outArea + 8*(nSlots + frameSlots)` plus padding so that **`rsp` is 16-aligned at every call**:
-`frame += (16 - ((8 + 8*pushed + frame) & 15)) & 15` when the function calls (the `8` is the return address). A leaf is not padded. No red zone:
-every frame is allocated with `sub rsp`. No frame pointer. Prologue: `push` each used callee-saved register, `sub rsp, frame` (if > 0); epilogue:
-`add rsp, frame`, `pop` in reverse, `ret`. No frame-size limit, no stack probing.
+Every function except an **empty leaf** (no call, no callee-saved register, no slot) has the rbp frame: `push rbp; mov rbp, rsp`, the pushes,
+`sub rsp, frame` (probed past a page); epilogue `add rsp, frame`, the pops, `pop rbp`, `ret`. `frame = outArea + 8*(nSlots + frameSlots)`
+plus padding so that **`rsp` is 16-aligned at every call**: `frame += (16 - ((8 + 8*pushed + frame) & 15)) & 15` (pushed counts rbp) when the
+function calls. No red zone. rbp is not allocatable (`CALLEE = [rbx, r12, r13, r14]`). Mach-O compact unwind: `UNWIND_X86_64_MODE_RBP_FRAME`
+(the empty leaf: `MODE_STACK_IMMD` of one word); the decision and its cost: [debuginfo.md](debuginfo.md) §4, §7.
 
 ## 3. Calling convention as the backend uses it
 

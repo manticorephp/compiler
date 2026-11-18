@@ -429,6 +429,33 @@ final class Lower
     }
 
     /** PHP function name → linker-safe symbol (no Mach-O `_` prefix). */
+    /**
+     * Symbol → the name debuggers, profilers and the crash trace show (docs/design/native/debuginfo.md): a function's
+     * PHP name, `Class::method` (late-static-binding copies too), `{closure}#N`.
+     * @return array<string, string>
+     */
+    public function debugNames(): array
+    {
+        /** @var array<string, string> $methods function name → display */
+        $methods = [];
+        foreach ($this->ct->classes as $c => $cd) {
+            foreach ($cd->methodMeta as $mn => $_) {
+                $h = $this->ct->resolve($c, $mn);
+                if ($h !== '' && $this->ct->has($h)) {
+                    $methods[$h . '__' . $mn] = \ltrim($this->ct->classes[$h]->display(), '\\') . '::' . $mn;
+                }
+            }
+        }
+        $out = [];
+        foreach ($this->callees as $name => $_) {
+            $p = \strpos($name, '__lsb');
+            $base = $p !== false ? \substr($name, 0, $p) : $name;
+            $out[self::symbol($name)] = $methods[$base]
+                ?? (\str_starts_with($name, '__closure_') ? '{closure}#' . \substr($name, 10) : ($name === '__main' ? '{main}' : \ltrim($name, '\\')));
+        }
+        return $out;
+    }
+
     public static function symbol(string $name): string
     {
         $out = 'php_';
@@ -471,6 +498,7 @@ final class Lower
         $this->fd = $fd;
         $this->fn = $fd->name;
         $this->f = new LirFunc($fd->name, self::symbol($fd->name));
+        $this->f->file = $fd->isPrelude ? '' : ($fd->file !== '' ? $fd->file : $this->srcFile);
         $this->locals = [];
         $this->localKind = [];
         $this->isLocal = [];
@@ -736,6 +764,7 @@ final class Lower
 
     private function emit(LirOp $op): void
     {
+        $op->line = $this->curLine;
         if ($this->bt && $op->isCall()) {
             $this->traceCall($op);
         }
