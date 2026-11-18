@@ -65,16 +65,17 @@ scratch register for a wider one) — a missed fold on x86, no correctness effec
 |---|---|
 | rdi rsi rdx rcx r8 r9 / xmm0–xmm7 | args (SysV); integer args past the sixth on the stack in argument order (call and param sides); more than 8 float args refuse, like arm64 |
 | rax / xmm0 | result |
-| rbx r12 r13 r14 rbp | callee-saved pool (values live across a call); rbp is not a frame pointer |
+| rbx r12 r13 r14 | callee-saved pool (values live across a call) |
+| rbp | frame pointer (M16, debuginfo.md §4): never allocated |
 | r10 r9 r8 rsi rdi | caller-saved pool, then the callee-saved ones |
 | **r15** | pending exception (never allocated, never scratch) |
 | rax r11 rcx rdx | Isel scratch, never allocated: operand A / spilled result, operand B, shift count / divisor, idiv / mul-high / temps |
 | xmm8–xmm15 | float pool; xmm0–xmm3 scratch, xmm4–xmm7 unused |
 
-Frame: push the used callee-saved registers, `sub rsp, F`; `[rsp]` outgoing stack args, then spill slots, then frame
-slots. A function that calls pads F so rsp is 16-aligned at every call; a leaf does not pad. No frame pointer, no
-unwind tables (the backend has none on arm64 either). `main` pushes r15 (which also aligns), zeroes it, calls `__main`,
-tests it.
+Frame: `push rbp; mov rbp, rsp`, push the used callee-saved registers, `sub rsp, F` (every function but an empty leaf;
+M16, debuginfo.md §4); `[rsp]` outgoing stack args, then spill slots, then frame slots. A function that calls pads F so
+rsp is 16-aligned at every call; a leaf does not pad. Unwind: `.eh_frame` (ELF), compact unwind (Mach-O). `main` sets up
+rbp, pushes r15 and a pad word, zeroes r15, calls `__main`, tests it.
 
 ### Decisions
 
