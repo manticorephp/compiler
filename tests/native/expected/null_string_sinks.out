@@ -1,0 +1,7 @@
+[|||||0|***|||0|1|<>|!|y||0]
++ true false true
+NULL
+[AB,C|ab,c|ab|ab,cab,c|ab,c|4|ab,c|Ab,c|bb,c|4|2|<ab,c>|ab,c!|y|c,ba|97]
+ab,c+ false false false
+string(4) "ab,c"
+SET..

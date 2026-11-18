@@ -346,7 +346,11 @@ final class StdRuntime
                     // a `?string` element holding null (the null pointer)
                     $nn = $b->block();
                     $isN = $b->block();
-                    $b->cbr('eq', $w, 0, true, $isN, $nn);
+                    $chk = $b->block();
+                    $b->cbr('eq', $w, 0, true, $isN, $chk);
+                    $b->at($chk);
+                    $this->rt->data[Runtime::NULL_STR] = Runtime::literal('');
+                    $b->cbr('eq', $w, $b->adr(Runtime::NULL_STR, MemoryAbi::STRING_HEADER_SIZE), false, $isN, $nn);
                     $b->at($isN);
                     $b->ret($b->k(MemoryAbi::CELL_NULL));
                     $b->at($nn);

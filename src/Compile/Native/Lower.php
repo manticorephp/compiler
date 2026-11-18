@@ -472,7 +472,12 @@ final class Lower
         $this->refEntry();
         foreach ($this->localKind as $name => $k) {
             if (($k === 's' || $k === 'a' || $k === 'c' || $k === 'o') && !isset($this->locals[$name]) && !$this->isRef($name)) {
-                $this->emit(new LirOp('const', $this->local($name), [], $k === 'c' ? MemoryAbi::CELL_NULL : 0));
+                if ($k === 's') {
+                    // a string local read before its first store is null: the readable null string
+                    $this->emit(new LirOp('mov', $this->local($name), [$this->nullStr()]));
+                } else {
+                    $this->emit(new LirOp('const', $this->local($name), [], $k === 'c' ? MemoryAbi::CELL_NULL : 0));
+                }
             }
         }
         foreach ($fd->params as $p) {
@@ -1396,6 +1401,9 @@ final class Lower
         $rk = self::kind($n->right->type);
         if ($lk === 'c' || $rk === 'c' || ($n->left->type->kind === Type::KIND_NULL && $n->right->type->kind === Type::KIND_NULL)) {
             return $this->cellCmp($n, $dst, $t1, $t2);
+        }
+        if (($n->op === '===' || $n->op === '!==') && (($lk === 's' && ($rk === 's' || $rk === 'i' || $rk === 'f')) || ($rk === 's' && ($lk === 'i' || $lk === 'f'))) && !self::isNull($n->left) && !self::isNull($n->right)) {
+            return $this->strictStrCmp($n, $dst, $t1, $t2);
         }
         if (($lk === 'o' && $rk === 's') || ($lk === 's' && $rk === 'o') || ($lk === 's' && $rk === 's')) {
             // an object against a string: php's `__toString` cast, in the cell helpers

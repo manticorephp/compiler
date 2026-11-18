@@ -725,6 +725,85 @@ trait LowerBuiltins
         return $d;
     }
 
+    /**
+     * `$s ?? $default` over a string value: the default when `$s` holds null (the null string or 0). Ownership
+     * as {@see coalesceStr}: each arm +1 when the plan owns the result.
+     */
+    private function coalesceStrValue(\Compile\Mir\NullCoalesce_ $n): int
+    {
+        $owned = $this->own->tempStrOwned($n);
+        $freshL = $this->freshStr($n->left);
+        $freshR = $this->freshStr($n->right);
+        if (!$owned && ($freshL || $freshR)) {
+            $this->reject('?? with a fresh operand under a borrowed result', $n->type->toString());
+        }
+        $d = $this->f->newVreg();
+        $v = $this->expr($n->left);
+        $this->emit(new LirOp('mov', $d, [$v]));
+        $useR = $this->f->newBlock();
+        $chk = $this->f->newBlock();
+        $keep = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $useR->id, $chk->id));
+        $this->start($chk);
+        $this->emit(new LirOp('cbr', -1, [$v, $this->nullStr()], 0, false, '', 'eq', $useR->id, $keep->id));
+        $this->start($keep);
+        if ($owned && !$freshL) {
+            $this->call(Runtime::RETAIN, [$d], '');
+        }
+        $this->br($join);
+        $this->start($useR);
+        $r = $this->expr($n->right);
+        $this->emit(new LirOp('mov', $d, [$r]));
+        if ($owned && !$freshR) {
+            $this->call(Runtime::RETAIN, [$d], '');
+        }
+        $this->start($join);
+        return $d;
+    }
+
+    /** The address of {@see Runtime::NULL_STR}'s data. */
+    private function nullStr(): int
+    {
+        $this->data[Runtime::NULL_STR] = Runtime::literal('');
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('adr', $d, [], MemoryAbi::STRING_HEADER_SIZE, false, Runtime::NULL_STR));
+        return $d;
+    }
+
+    /**
+     * `===` / `!==` with a string operand: both sides boxed (a `?string` holding null boxes to null, so
+     * `$s === ''` stays false for it), compared by the cell SAME helper.
+     */
+    private function strictStrCmp(\Compile\Mir\Cmp $n, string $dst, int $t1, int $t2): int
+    {
+        $mark = \count($this->tmpV);
+        [$a, $ra] = $this->boxNode($n->left);
+        $fa = self::kind($n->left->type) === 's' && $this->freshStr($n->left) ? $ra : -1;
+        if ($fa >= 0) {
+            $this->pushTmp($fa, 's');
+        }
+        $ca = $this->cellOwned($n->left) ? $a : -1;
+        [$b, $rb] = $this->boxNode($n->right);
+        $fb = self::kind($n->right->type) === 's' && $this->freshStr($n->right) ? $rb : -1;
+        $cb = $this->cellOwned($n->right) ? $b : -1;
+        $this->truncTmp($mark);
+        $s = $this->call(CellRuntime::SAME, [$a, $b, $this->kInt(0)], 'i');
+        foreach ([$fa, $fb] as $f) {
+            if ($f >= 0) {
+                $this->release($f);
+            }
+        }
+        foreach ([$ca, $cb] as $c) {
+            if ($c >= 0) {
+                $this->cellDrop($c);
+            }
+        }
+        $res = $this->f->newVreg();
+        $this->emit(new LirOp('cset', $res, [$s], 0, true, '', $n->op === '===' ? 'ne' : 'eq'));
+        return $this->branchOn($res, $dst, $t1, $t2);
+    }
+
     /** The length of string `$s`, 0 for the null pointer a `?string` slot holds for null. */
     private function strLen(int $s): int
     {

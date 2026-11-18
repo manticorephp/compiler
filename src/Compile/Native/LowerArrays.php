@@ -533,6 +533,9 @@ trait LowerArrays
         if ($fk === 'c') {
             return $this->cellCoalesce($n);
         }
+        if ($fk === 's' && !($l instanceof ArrayAccess_) && self::kind($l->type) === 's' && self::kind($n->right->type) === 's') {
+            return $this->coalesceStrValue($n);
+        }
         $str = $fk === 's' && self::kind($l->type) === 's' && $this->own->condOwnedTemp($n);
         if (!$str && $l instanceof ArrayAccess_ && $fk === 's' && self::kind($l->type) === 's' && self::kind($n->right->type) === 's') {
             return $this->coalesceStr($n, $l);

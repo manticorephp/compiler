@@ -15,6 +15,12 @@ use Compile\MemoryAbi;
 final class Runtime
 {
     public const ALLOC = '__nrt_str_alloc';
+    /**
+     * The string a `?string` slot holds for null: an immortal empty string at its own address, so every string
+     * consumer reads "" (php's coercion of null to an internal string parameter, the LLVM path's answer) while
+     * a box or a strict comparison can still tell it from a real "" by address.
+     */
+    public const NULL_STR = 'nrt_nullstr';
     public const RETAIN = '__nrt_str_retain';
     public const RELEASE = '__nrt_str_release';
     public const CONCAT = '__nrt_concat';
