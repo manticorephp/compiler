@@ -1,7 +1,7 @@
 Closure Object
 (
     [name] => {closure:N\f():8}
-    [file] => /Users/taras/var/projects/manticore-nbe-m5b/tests/native/cases/clo_print.php
+    [file] => CASES/clo_print.php
     [line] => 8
     [parameter] => Array
         (
@@ -15,7 +15,7 @@ object(Closure)#2 (4) {
   ["name"]=>
   string(21) "{closure:N\C::s():15}"
   ["file"]=>
-  string(76) "/Users/taras/var/projects/manticore-nbe-m5b/tests/native/cases/clo_print.php"
+  string(N) "CASES/clo_print.php"
   ["line"]=>
   int(15)
   ["parameter"]=>
@@ -28,15 +28,15 @@ object(Closure)#3 (3) {
   ["name"]=>
   string(34) "{closure:{closure:N\C::s():15}:16}"
   ["file"]=>
-  string(76) "/Users/taras/var/projects/manticore-nbe-m5b/tests/native/cases/clo_print.php"
+  string(N) "CASES/clo_print.php"
   ["line"]=>
   int(16)
 }
 object(Closure)#3 (4) {
   ["name"]=>
-  string(89) "{closure:/Users/taras/var/projects/manticore-nbe-m5b/tests/native/cases/clo_print.php:34}"
+  string(N) "{closure:CASES/clo_print.php:34}"
   ["file"]=>
-  string(76) "/Users/taras/var/projects/manticore-nbe-m5b/tests/native/cases/clo_print.php"
+  string(N) "CASES/clo_print.php"
   ["line"]=>
   int(34)
   ["static"]=>
@@ -51,7 +51,7 @@ object(Closure)#4 (6) {
   ["name"]=>
   string(21) "{closure:N\C::m():22}"
   ["file"]=>
-  string(76) "/Users/taras/var/projects/manticore-nbe-m5b/tests/native/cases/clo_print.php"
+  string(N) "CASES/clo_print.php"
   ["line"]=>
   int(22)
   ["static"]=>
@@ -84,7 +84,7 @@ Array
     [0] => Closure Object
         (
             [name] => {closure:N\C::m():22}
-            [file] => /Users/taras/var/projects/manticore-nbe-m5b/tests/native/cases/clo_print.php
+            [file] => CASES/clo_print.php
             [line] => 22
             [static] => Array
                 (

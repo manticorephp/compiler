@@ -11,6 +11,7 @@
 #            A case whose FFI bindings name a library links with its <name>.ldflags (preg_*: -lpcre2-8; the VM needs
 #            libpcre2-dev, and for x86_64 libpcre2-8.so* of the amd64 package under /usr/x86_64-linux-gnu/lib).
 # stdout is compared alone against expected/<name>.out. Optional sidecars: expected/<name>.rc (exit code, default 0)
+# Paths: the case directory is rewritten to CASES/ in the output (a var_dump string length before it to N); store expected/ that way.
 # and expected/<name>.err (the binary's stderr, verbatim — the uncaught-exception line is the LLVM binary's, not php's).
 # A case with a `// @nbe-check` line compiles with NBE_CHECK=1 (the runtime asserts it exercises) in every mode.
 set -u
@@ -60,6 +61,8 @@ VM
   limactl shell "${LIMA_VM:-docker}" -- bash "$tmp/vm.sh" | tar xf - -C "$tmp" || { echo "FAIL: lima VM run"; exit 1; }
 fi
 for name in ${names[@]+"${names[@]}"}; do
+  # checkout-independent: the case directory prints as CASES/ (and a var_dump'd path's length as N); expected/ is stored so
+  sed -i '' -e "s#$root/tests/native/cases/#CASES/#g" -e 's#string([0-9]*) "\([^"]*\)CASES/#string(N) "\1CASES/#g' "$tmp/$name.out" "$tmp/$name.err" 2>/dev/null
   rc=$(cat "$tmp/$name.rc")
   want_rc=0; [ -f "$root/tests/native/expected/$name.rc" ] && want_rc=$(tr -d '[:space:]' < "$root/tests/native/expected/$name.rc")
   ok=1
