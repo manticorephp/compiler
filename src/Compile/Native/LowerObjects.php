@@ -981,6 +981,10 @@ trait LowerObjects
             return $this->magicGet($n, $hg, false);
         }
         $c = $this->objClass($n->object);
+        $vg = $this->closureVisGuard($n->object, $c, $n->property, false, self::kind($n->type));
+        if ($vg >= 0) {
+            return $vg;
+        }
         $off = $this->slotOf($c, $n->property);
         $pk = self::kind($this->slotType($c, $n->property));
         if (self::kind($n->type) !== $pk) {
@@ -1148,6 +1152,19 @@ trait LowerObjects
 
     private function methodCall(MethodCall_ $n): int
     {
+        if ($n->object->type->kind === Type::KIND_OBJ) {
+            $vg = $this->closureVisGuard($n->object, (string)$n->object->type->class, $n->method, true, self::kind($n->type));
+            if ($vg >= 0) {
+                return $vg;
+            }
+        }
+        if (\strcasecmp($n->method, '__invoke') === 0 && (self::kind($n->object->type) === 'c' || Type::isClosureLike($n->object->type))) {
+            // `$f->__invoke(args)` on a closure value: the call itself
+            $iv = new \Compile\Mir\Invoke_($n->object, $n->args, $n->type);
+            $iv->line = $n->line;
+            $iv->ownLive = $n->ownLive;
+            return $this->exprOf($iv);
+        }
         $mark = \count($this->tmpV);
         if ($n->direct !== '') {
             $r = $this->expr($n->object);

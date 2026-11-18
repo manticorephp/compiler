@@ -31,8 +31,8 @@ function __nat_class_find(string $name): int
     $l = strtolower(ltrim($name, '\\'));
     $n = __nat_word(2, 0);
     for ($i = 0; $i < $n; $i++) {
-        if (__nat_str(2, 1 + 2 * $i) === $l) {
-            return __nat_word(2, 2 + 2 * $i);
+        if (__nat_str(2, 1 + 3 * $i) === $l) {
+            return __nat_word(2, 2 + 3 * $i);
         }
     }
     return 0;
@@ -52,6 +52,18 @@ function __nat_meth_find(int $cid, string $m): int
     return 0;
 }
 
+/** Display name of class id `$cid` (table 2, else the class-name table). */
+function __nat_class_disp(int $cid): string
+{
+    $n = __nat_word(2, 0);
+    for ($i = 0; $i < $n; $i++) {
+        if (__nat_word(2, 2 + 3 * $i) === $cid) {
+            return __nat_str(2, 3 + 3 * $i);
+        }
+    }
+    return __nat_class_name($cid);
+}
+
 /** The method row a static callable `$cls::$m` names, or php's Error. */
 function __nat_static_row(string $cls, string $m): int
 {
@@ -61,10 +73,10 @@ function __nat_static_row(string $cls, string $m): int
     }
     $r = __nat_meth_find($cid, $m);
     if ($r === 0) {
-        throw new Error('Call to undefined method ' . __nat_class_name($cid) . '::' . $m . '()');
+        throw new Error('Call to undefined method ' . __nat_class_disp($cid) . '::' . $m . '()');
     }
     if (__nat_word(1, $r + 4) === 0) {
-        throw new Error('Non-static method ' . __nat_class_name($cid) . '::' . __nat_str(1, $r + 2) . '() cannot be called statically');
+        throw new Error('Non-static method ' . __nat_class_disp($cid) . '::' . __nat_str(1, $r + 2) . '() cannot be called statically');
     }
     return $r;
 }

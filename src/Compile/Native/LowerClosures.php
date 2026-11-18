@@ -42,6 +42,30 @@ trait LowerClosures
     private array $usedClosures = [];
     /** The `env` param of the closure being lowered, -1 elsewhere. */
     private int $cloEnv = -1;
+    /** @var array<string, bool> closure fns declared outside any class (global scope) */
+    private static array $unscoped = [];
+
+    /**
+     * In a closure declared outside any class, a private / protected member of a typed receiver raises php's Error
+     * (the closure's scope is global); -1 when the access is allowed, else the dead value of class `$rk`.
+     */
+    private function closureVisGuard(Node $obj, string $c, string $member, bool $method, string $rk): int
+    {
+        if (!isset(self::$unscoped[$this->fn]) || !$this->ct->has($c)) {
+            return -1;
+        }
+        $cd = $this->ct->classes[$c];
+        $meta = $method ? ($cd->methodMeta[$member] ?? null) : ($cd->propertyMeta[$member] ?? null);
+        if ($meta === null || $meta->visibility === 'public' || $meta->visibility === '') {
+            return -1;
+        }
+        $this->stmt($obj);
+        $decl = $meta->declaringClass !== '' && $this->ct->has($meta->declaringClass) ? $meta->declaringClass : $c;
+        $dn = \ltrim($this->ct->classes[$decl]->display(), '\\');
+        $this->raiseText($method ? 'Call to ' . $meta->visibility . ' method ' . $dn . '::' . $member . '() from global scope'
+            : 'Cannot access ' . $meta->visibility . ' property ' . $dn . '::$' . $member);
+        return $rk === 'f' ? $this->fconst(0.0) : ($rk === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
+    }
 
     /** Most arguments a dynamic call passes (the thunk's eight integer params: env, argc, six cells). */
     public const THUNK_MAX = 6;
@@ -94,6 +118,7 @@ trait LowerClosures
      */
     public static function eraseCallables(Module $m): void
     {
+        self::$unscoped = $m->unscopedClosures;
         foreach ($m->functions as $fd) {
             foreach ($fd->params as $p) {
                 $p->type = self::eraseType($p->type) ?? $p->type;
@@ -214,6 +239,10 @@ trait LowerClosures
             // ponytail: the prelude queue is drained by the LLVM path's atexit hook, which native does not run
             throw new \RuntimeException('native: unsupported register_shutdown_function');
         }
+        if ($n instanceof \Compile\Mir\MethodCall_ && \strcasecmp($n->method, '__invoke') === 0 && self::kind($n->object->type) !== 'o') {
+            self::$dynCalls = true;
+            $need[] = self::DYN;
+        }
         if ($n instanceof Call && $n->function === 'is_callable') {
             self::$dynCalls = true;
             $need[] = self::IS_CALLABLE;
@@ -298,6 +327,12 @@ trait LowerClosures
                 self::$fnTab[\strtolower($name)] = $t->name;
                 $out[] = $name;
                 $out[] = $t->name;
+            } else {
+                foreach (self::$strLits as $lit => $_) {
+                    if (\strcasecmp(\ltrim((string)$lit, '\\'), $name) === 0) {
+                        throw new \RuntimeException('native: ' . $name . ': unsupported dynamic call target (its signature takes no cells)');
+                    }
+                }
             }
         }
         /** @var array<string, bool> $classes class → named by a static literal */
@@ -328,6 +363,11 @@ trait LowerClosures
             }
         }
         $names['__invoke'] = true;
+        /** @var array<string, bool> $lcNames */
+        $lcNames = [];
+        foreach ($names as $nm => $_) {
+            $lcNames[\strtolower((string)$nm)] = true;
+        }
         foreach ($classes as $c => $static) {
             if (!$ct->has($c) || $ct->classes[$c]->isPreludeClass) {
                 continue;
@@ -335,7 +375,16 @@ trait LowerClosures
             if ($static) {
                 self::$staticClasses[$c] = true;
             }
-            foreach ($names as $m => $_) {
+            /** @var array<string, bool> $declared method names of $c and its parents that a literal names (php: any case) */
+            $declared = [];
+            for ($k = $c; $k !== '' && $ct->has($k); $k = $ct->classes[$k]->parent) {
+                foreach ($ct->classes[$k]->methodNames as $mn => $_) {
+                    if (isset($lcNames[\strtolower((string)$mn)])) {
+                        $declared[(string)$mn] = true;
+                    }
+                }
+            }
+            foreach ($declared as $m => $_) {
                 $m = (string)$m;
                 $mfn = $ct->methodFn($c, $m);
                 $mfd = $mfn === '' ? null : ($byName[$mfn] ?? null);
@@ -940,7 +989,7 @@ trait LowerClosures
 
     /**
      * `nrt_ctab0` functions `[n, (lcname, thunk)…]`, `nrt_ctab1` methods `[n, (cid, lcname, name, thunk, static)…]`
-     * (one row per instantiated class that has the method), `nrt_ctab2` classes `[n, (lcname, cid)…]`.
+     * (one row per instantiated class that has the method), `nrt_ctab2` classes `[n, (lcname, cid, name)…]`.
      */
     private function callableTables(): void
     {
@@ -993,6 +1042,8 @@ trait LowerClosures
         foreach ($classes as $c => $_) {
             $rel[\strlen($bytes)] = $this->tabStr(\strtolower(\ltrim($this->ct->classes[$c]->display(), '\\')));
             $bytes .= \pack('P', MemoryAbi::STRING_HEADER_SIZE) . \pack('P', $this->ct->classId($c));
+            $rel[\strlen($bytes)] = $this->tabStr(\ltrim($this->ct->classes[$c]->display(), '\\'));
+            $bytes .= \pack('P', MemoryAbi::STRING_HEADER_SIZE);
         }
         $this->ptrData['nrt_ctab2'] = $bytes;
         $this->relocs['nrt_ctab2'] = $rel;
