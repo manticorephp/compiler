@@ -452,14 +452,14 @@ trait LowerGenerators
             $b->cbr('ne', $busy, 0, true, $done, $run);
             $b->at($run);
             $b->st($b->op('orr', $fl, $b->k(self::F_RUNNING)), $p, self::gw(self::G_FLAGS));
-            $b->st($b->adr(self::KILL), $p, self::gw(self::G_EXC));
+            $b->st($b->adr(self::KILL, 8), $p, self::gw(self::G_EXC));
             $b->call($resume, [$p], false);
             $land = $b->block();
             $b->chkexc($land, $done);
             $b->at($land);
             $x = $b->takeexc();
             $real = $b->block();
-            $b->cbr('eq', $x, $b->adr(self::KILL), false, $done, $real);
+            $b->cbr('eq', $x, $b->adr(self::KILL, 8), false, $done, $real);
             $b->at($real);
             // ponytail: an exception a finally body throws while the generator is destroyed is dropped (php raises it
             // where the last reference went); the release paths are nothrow
@@ -475,7 +475,7 @@ trait LowerGenerators
             $skip = $b->block();
             $b->cbr('eq', $e, 0, true, $end, $skip);
             $b->at($skip);
-            $b->cbr('eq', $e, $b->adr(self::KILL), false, $end, $rel);
+            $b->cbr('eq', $e, $b->adr(self::KILL, 8), false, $end, $rel);
             $b->at($rel);
             $b->call(ObjectRuntime::RELEASE, [$e], false);
             $b->br($end);
@@ -501,8 +501,18 @@ trait LowerGenerators
             return;
         }
         $this->ptrData['nrt_gen_kill_desc'] = \pack('P', $this->ct->closureId + 2) . \str_repeat("\0", ClassTable::descriptorSize() - 8 + 32);
-        $this->rwData[self::KILL] = \pack('P', 0) . \pack('P', 1 << 30) . \pack('P', 0);
-        $this->relocs[self::KILL] = [MemoryAbi::OBJECT_DESCRIPTOR_OFFSET => 'nrt_gen_kill_desc'];
+        // the live tag word first (NBE_CHECK reads it before every release), the object at +8
+        $this->rwData[self::KILL] = \pack('P', MemoryAbi::RC_TAG_MAGIC) . \pack('P', 0) . \pack('P', 1 << 30) . \pack('P', 0);
+        $this->relocs[self::KILL] = [8 + MemoryAbi::OBJECT_DESCRIPTOR_OFFSET => 'nrt_gen_kill_desc'];
+    }
+
+    /** The destroy marker object's address. */
+    private function genKillAdr(): int
+    {
+        $this->genKillData();
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('adr', $d, [], 8, false, self::KILL));
+        return $d;
     }
 
     // ── the body ──────────────────────────────────────────────────────
@@ -516,7 +526,7 @@ trait LowerGenerators
         $this->genKillData();
         $out = $this->f->newBlock();
         $go = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$exc, $this->adrSym(self::KILL)], 0, false, '', 'eq', $out->id, $go->id));
+        $this->emit(new LirOp('cbr', -1, [$exc, $this->genKillAdr()], 0, false, '', 'eq', $out->id, $go->id));
         $this->start($out);
         $this->emit(new LirOp('setexc', -1, [$exc]));
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $pad));
@@ -531,7 +541,7 @@ trait LowerGenerators
         }
         $this->genKillData();
         $go = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$pv, $this->adrSym(self::KILL)], 0, false, '', 'eq', $no->id, $go->id));
+        $this->emit(new LirOp('cbr', -1, [$pv, $this->genKillAdr()], 0, false, '', 'eq', $no->id, $go->id));
         $this->start($go);
     }
 
