@@ -21,9 +21,11 @@ final class RangeScan
     public const CALLEE = [19, 20, 21, 22, 23, 24, 25, 26, 27];
     public const CALLEE_F = [8, 9, 10, 11, 12, 13, 14, 15];
     private const ARGS = [0, 1, 2, 3, 4, 5, 6, 7];
-    private const TMP = [9, 10, 11, 12, 13, 14, 15];
-    private const ARG = [7, 6, 5, 4, 3, 2, 1, 0];
-    private const TMP_F = [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31];
+    /** x9–x15, then x7…x0, then CALLEE. A literal, not array_merge() under a ternary: compilers before the #753 fix
+     *  (BOOTSTRAP_VERSION ≤ v0.18) read that join as int[] and spill every value. Two-step rule: fold back after the pin rises. */
+    private const POOL = [9, 10, 11, 12, 13, 14, 15, 7, 6, 5, 4, 3, 2, 1, 0, 19, 20, 21, 22, 23, 24, 25, 26, 27];
+    /** d16–d31, then CALLEE_F */
+    private const POOL_F = [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 8, 9, 10, 11, 12, 13, 14, 15];
 
     public static function run(LirFunc $f): Alloc
     {
@@ -77,8 +79,8 @@ final class RangeScan
         $active = [];
         /** @var array<int, bool> $callee register key → handed out */
         $callee = [];
-        $poolX = $x64 ? X64\Isel::POOL : \array_merge(self::TMP, self::ARG, self::CALLEE);
-        $poolF = $x64 ? X64\Isel::POOL_F : \array_merge(self::TMP_F, self::CALLEE_F);
+        $poolX = $x64 ? X64\Isel::POOL : self::POOL;
+        $poolF = $x64 ? X64\Isel::POOL_F : self::POOL_F;
         foreach ($order as $v) {
             $s = $rg->start[$v];
             foreach ($active as $key => $list) {
