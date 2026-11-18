@@ -267,6 +267,45 @@ trait LowerBuiltins
             $this->release($s);
             return $d;
         }
+        if ($name === 'get_class' && $argc === 1 && self::kind($a[0]->type) === 'c') {
+            // the class of an OBJ cell, php's TypeError for anything else
+            $c = $this->cellOf($a[0]);
+            $t = $this->f->newVreg();
+            $this->emit(new LirOp('asri', $t, [$c], MemoryAbi::CELL_TAG_SHIFT));
+            $bad = $this->f->newBlock();
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
+            $saved = $this->enterCold($bad);
+            $tn = $this->call(CellRuntime::TYPENAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
+            $m1 = $this->call(Runtime::CONCAT, [$this->lit('get_class(): Argument #1 ($object) must be of type object, '), $tn], 's');
+            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' given')], 's');
+            $this->release($m1);
+            $this->raise('TypeError', $m2, true);
+            $this->cur = $saved;
+            $this->start($ok);
+            $o = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+            $desc = $this->f->newVreg();
+            $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
+            $cid = $this->f->newVreg();
+            $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
+            if ($this->rt !== null) {
+                $this->rt->needsCname = true;
+            }
+            $s = $this->call(CellRuntime::CNAME, [$cid], 's');
+            if ($this->cellOwned($a[0])) {
+                $this->cellDrop($c);
+            }
+            return $s;
+        }
+        if (($name === 'cstr_to_str' && $argc === 1) || ($name === 'str_from_buffer' && $argc === 2)) {
+            // a C string / buffer copied into a fresh php string (`Ffi\Ptr` is an int-class value here)
+            $this->int($a[0]);
+            $p = $this->expr($a[0]);
+            if ($argc === 2) {
+                $this->int($a[1]);
+            }
+            return $this->call(StdRuntime::STR_FROM, [$p, $argc === 2 ? $this->expr($a[1]) : $this->kInt(-1)], 's');
+        }
         if ($name === 'is_object' && $argc === 1) {
             return $this->isObject($a[0]);
         }
@@ -683,6 +722,20 @@ trait LowerBuiltins
             $this->emit(new LirOp('mov', $d, [$c]));
             $this->start($keep);
         }
+        return $d;
+    }
+
+    /** The length of string `$s`, 0 for the null pointer a `?string` slot holds for null. */
+    private function strLen(int $s): int
+    {
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('const', $d, [], 0));
+        $has = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$s], 0, true, '', 'ne', $has->id, $join->id));
+        $this->start($has);
+        $this->emit(new LirOp('ld', $d, [$s], MemoryAbi::STRING_LEN_OFFSET));
+        $this->start($join);
         return $d;
     }
 

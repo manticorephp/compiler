@@ -451,6 +451,17 @@ trait LowerTypes
         return true;
     }
 
+    /** Whether `$hint` admits null: none, `?T`, a union naming `null` or `mixed`. */
+    private function isNullableHint(?string $hint): bool
+    {
+        if ($hint === null || $hint === '' || \str_starts_with($hint, '?')) { return true; }
+        foreach (\explode('|', \strtolower(\str_replace(' ', '', $hint))) as $part) {
+            $p = \ltrim($part, '\\');
+            if ($p === 'null' || $p === 'mixed') { return true; }
+        }
+        return false;
+    }
+
     /** Whether `$hint` denotes a bare `array` with no element type. */
     private function isBareArrayHint(?string $hint): bool
     {

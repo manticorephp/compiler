@@ -14,6 +14,8 @@ final class StdRuntime
     /** `substr(s, start, len, hasLen)` → a fresh string (php 8 clamping; `hasLen` 0 = `null` length). */
     public const SUBSTR = '__nrt_x_substr';
     public const LOWER = '__nrt_x_strtolower';
+    /** `str_from(p, n)`: a fresh string of the `n` bytes at C pointer `p` (`n` < 0: up to the NUL; p 0: ""). */
+    public const STR_FROM = '__nrt_x_str_from';
     /** `fmt_*(cfmt, v)`: one C printf conversion of an int / double / string into a fresh string (`__mc_fmt_*`). */
     public const FMT_I = '__nrt_x_fmt_i';
     public const FMT_F = '__nrt_x_fmt_f';
@@ -67,6 +69,24 @@ final class StdRuntime
             $this->substr($b);
         } elseif ($name === self::LOWER) {
             $this->lower($b);
+        } elseif ($name === self::STR_FROM) {
+            $p = $b->param();
+            $n = $b->param();
+            $null = $b->block();
+            $some = $b->block();
+            $b->cbr('eq', $p, 0, true, $null, $some);
+            $b->at($null);
+            $b->ret($b->call(Runtime::ALLOC, [$b->k(0)]));
+            $b->at($some);
+            $cnt = $b->block();
+            $go = $b->block();
+            $b->cbr('lt', $n, 0, true, $cnt, $go);
+            $b->at($cnt);
+            $b->mov($n, $b->call('strlen', [$p]));
+            $b->at($go);
+            $d = $b->call(Runtime::ALLOC, [$n]);
+            $b->call('memcpy', [$d, $p, $n], false);
+            $b->ret($d);
         } elseif ($name === self::FMT_I || $name === self::FMT_F || $name === self::FMT_S) {
             $this->fmt($b, $name === self::FMT_F);
         } elseif ($name === self::STR_AT) {
@@ -322,6 +342,15 @@ final class StdRuntime
                 $b->emit(new LirOp('bitsf', $d, [$w]));
                 $b->ret($b->call(CellRuntime::BOX_F, [$d]));
             } else {
+                if ($tag === MemoryAbi::CELL_TAG_PTR) {
+                    // a `?string` element holding null (the null pointer)
+                    $nn = $b->block();
+                    $isN = $b->block();
+                    $b->cbr('eq', $w, 0, true, $isN, $nn);
+                    $b->at($isN);
+                    $b->ret($b->k(MemoryAbi::CELL_NULL));
+                    $b->at($nn);
+                }
                 $p = $tag === MemoryAbi::CELL_TAG_BOOL ? $w : $b->op('and', $w, $b->k(self::PM));
                 $b->ret($b->op('orr', $p, $b->k(MemoryAbi::cellHeader($tag))));
             }

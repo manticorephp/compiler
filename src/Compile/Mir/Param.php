@@ -103,4 +103,9 @@ final class Param
      *  kept reference, captures it, forwards it to a keeper): {@see Passes\VivifyRefArgs::computeRefStoring},
      *  a fixpoint over the module, conservative for dispatch. The caller's slot must then be a counted box. */
     public bool $refKept = false;
+
+    /** The declared hint admits null (`?T`, `T|null`, `mixed`, none): a null argument is not a TypeError even when
+     *  the slot's type is a non-null scalar (`?string` lowers to `string`, null being the null pointer). Read by the
+     *  native backend's typed boundaries; appended, never reordered. */
+    public bool $nullHinted = false;
 }

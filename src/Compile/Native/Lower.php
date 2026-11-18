@@ -90,7 +90,7 @@ final class Lower
         'floatval' => true, 'spl_object_id' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
-        'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true];
+        'cstr_to_str' => true, 'str_from_buffer' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true];
 
     /**
      * Codegen builtins with no stdlib body that native lowers as a call to the prelude function
@@ -177,6 +177,9 @@ final class Lower
         }
         $this->own = new Ownership(OwnershipContext::fromModule($module));
         $this->enums = $module->enums;
+        foreach ($fns as $fd) {
+            $this->scanGlobalBindings($fd->body);
+        }
         $this->initObjects($module);
     }
 
@@ -2161,7 +2164,7 @@ final class Lower
                 $lit[$i] = $op->value;
             } elseif ($k === 's') {
                 $val[$i] = $this->expr($op);
-                $len[$i] = $this->ldw($val[$i], MemoryAbi::STRING_LEN_OFFSET);
+                $len[$i] = $this->strLen($val[$i]);
                 $fresh[$i] = $this->freshStr($op);
             } elseif ($k === 'f' && $nf < FloatRuntime::SLOTS) {
                 $kind[$i] = 2;
@@ -2174,7 +2177,7 @@ final class Lower
                 $len[$i] = $this->call(Runtime::INT_LEN, [$val[$i]], 'i');
             } else {
                 $val[$i] = $this->strOperand($op, $arena);
-                $len[$i] = $this->ldw($val[$i], MemoryAbi::STRING_LEN_OFFSET);
+                $len[$i] = $this->strLen($val[$i]);
                 $fresh[$i] = $this->freshStr($op);
             }
         }
@@ -2408,8 +2411,7 @@ final class Lower
         }
         if ($name === 'strlen' && $argc === 1 && self::kind($a[0]->type) === 's') {
             $s = $this->expr($a[0]);
-            $d = $this->f->newVreg();
-            $this->emit(new LirOp('ld', $d, [$s], MemoryAbi::STRING_LEN_OFFSET));
+            $d = $this->strLen($s);
             if ($this->freshStr($a[0])) {
                 $this->release($s);
             }

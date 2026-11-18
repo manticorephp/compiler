@@ -1,0 +1,11 @@
+integer int num
+double float num
+string string num
+string string num
+string string -
+boolean bool -
+NULL null -
+array array -
+object Foo -
+ff ffffffffffffffff O\'Re\"il\\ly
+4 3 2
