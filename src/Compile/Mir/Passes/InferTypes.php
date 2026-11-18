@@ -1158,6 +1158,12 @@ final class InferTypes implements Pass
     /** @var array<string,bool> locals bound by `$r = &f()` to the address of a CELL slot: every store through them boxes */
     private array $refBoundCell = [];
 
+    /** @var array<string,Type> locals bound by `$r = &$o->p` to a typed scalar property → the declared type: a store through the reference is coerced to it */
+    private array $refHeldType = [];
+
+    /** @var array<string,string> the same locals → php's TypeError text for a string that does not fit */
+    private array $refHeldMsg = [];
+
     /** @var array<string,bool> the current function's names whose slot is a word
      *  another frame writes too: a by-ref param, a by-ref capture param, a local
      *  a closure here captures by reference ({@see collectSharedWordLocals}). */

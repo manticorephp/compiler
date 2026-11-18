@@ -1,6 +1,5 @@
 <?php
 // A string written through a reference bound to a typed `int` property (`$r = &$o->v; $r = "x";`) is stored as a pointer instead of raising php's TypeError.
-// issue: #760
 class P
 {
     public int $v = 1;

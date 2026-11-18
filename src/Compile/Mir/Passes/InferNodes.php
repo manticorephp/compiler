@@ -306,6 +306,8 @@ trait InferNodes
             if ($all || isset($rl['refPinnedLocals'])) { $this->refPinnedLocals = []; }
         }
         $this->localTypes = [];
+        $this->refHeldType = [];
+        $this->refHeldMsg = [];
         $this->refBoundCell = [];
         $this->narrowSlots = [];
         $this->kindAliasOf = [];
@@ -1031,6 +1033,18 @@ trait InferNodes
             $node->type = Type::cell();
             return $node->type;
         }
+        // A store through a reference to a typed scalar property lands in that property: it
+        // takes the property's coercion and TypeError, and the slot keeps the property's type.
+        if (isset($this->refHeldType[$node->name])) {
+            $slotT = $this->refHeldType[$node->name];
+            $node->value = \Compile\Mir\Passes\TypeCheck::coerceScalar($node->value, $slotT, $this->refHeldMsg[$node->name]);
+            if ($slotT->kind === Type::KIND_FLOAT && $node->value->type->kind === Type::KIND_INT) {
+                $node->value = new \Compile\Mir\Cast('float', $node->value, Type::float_());
+            }
+            $this->localTypes[$node->name] = $slotT;
+            $node->type = $slotT;
+            return $slotT;
+        }
         // The opposite pin: a slot whose representation a CALLEE owns
         // ({@see InferScans::scanRefPinnedNode} — `int &$pos` writes it back
         // raw), assigned a CELL. The slot cannot follow the value here, so the
@@ -1281,7 +1295,7 @@ trait InferNodes
         // through it boxes.
         if ($t->kind === Type::KIND_CELL && $node->call->kind === Node::KIND_INVOKE) { $t = Type::unknown(); }
         $this->localTypes[$node->target] = $t;
-        unset($this->refBoundCell[$node->target]);
+        unset($this->refHeldType[$node->target], $this->refHeldMsg[$node->target], $this->refBoundCell[$node->target]);
         if ($t->kind === Type::KIND_CELL) { $this->refBoundCell[$node->target] = true; }
         return Type::void();
     }
@@ -1290,6 +1304,23 @@ trait InferNodes
     {
         $t = $this->inferNode($node->lvalue);
         $this->localTypes[$node->target] = $node->erased ? Type::unknown() : $t;
+        unset($this->refHeldType[$node->target], $this->refHeldMsg[$node->target]);
+        // A reference to a typed scalar property keeps the property's type: php coerces (or
+        // throws) what is stored through it, and the slot is the property's raw word.
+        $pa = $node->lvalue;
+        if (!$node->erased && $pa instanceof PropertyAccess_ && $this->isScalarReprKind($t) && $t->kind !== Type::KIND_BOOL) {
+            $cls = $pa->object->type->class ?? '';
+            while ($cls !== '' && isset($this->classes[$cls])) {
+                $cd = $this->classes[$cls];
+                if (isset($cd->propertyTypes[$pa->property])) {
+                    $this->refHeldType[$node->target] = $t;
+                    $this->refHeldMsg[$node->target] = 'Cannot assign string to reference held by property '
+                        . $cls . '::$' . $pa->property . ' of type ' . $t->toString();
+                    break;
+                }
+                $cls = $cd->parent;
+            }
+        }
         return Type::void();
     }
 
@@ -1314,6 +1345,7 @@ trait InferNodes
         if (isset($this->localTypes[$n->source])) {
             $this->localTypes[$n->target] = $this->localTypes[$n->source];
         }
+        unset($this->refHeldType[$n->target], $this->refHeldMsg[$n->target]);
         return Type::void();
     }
 
