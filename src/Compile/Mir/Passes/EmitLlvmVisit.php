@@ -484,7 +484,14 @@ trait EmitLlvmVisit
 
     public function visitTernary(Ternary $n): string
     {
-        return $this->emitTernary($n);
+        $then = $n->then;
+        $else = $n->else_;
+        if ($then !== null) { $n->then = MaterializeBoxes::unboxed($then); }
+        $n->else_ = MaterializeBoxes::unboxed($else);
+        $out = $this->emitTernary($n);
+        if ($then !== null && $then->kind === Node::KIND_BOX) { $n->then = $then; }
+        if ($else->kind === Node::KIND_BOX) { $n->else_ = $else; }
+        return $out;
     }
 
     public function visitSwitch(Switch_ $n): string
@@ -494,7 +501,17 @@ trait EmitLlvmVisit
 
     public function visitMatch(Match_ $n): string
     {
-        return $this->emitMatch($n);
+        /** @var Node[] $bodies */
+        $bodies = [];
+        foreach ($n->arms as $i => $arm) {
+            $bodies[$i] = $arm->body;
+            $arm->body = MaterializeBoxes::unboxed($arm->body);
+        }
+        $out = $this->emitMatch($n);
+        foreach ($n->arms as $i => $arm) {
+            if ($bodies[$i]->kind === Node::KIND_BOX) { $arm->body = $bodies[$i]; }
+        }
+        return $out;
     }
 
     public function visitForeach(Foreach_ $n): string

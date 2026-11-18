@@ -1,6 +1,7 @@
 <?php
-// Typed values boxed into cell sinks (return, property, static property, element, literal entry) take the
-// planned co-owner retain: borrowed strings / arrays / objects survive their source, fresh ones do not leak.
+// Typed values boxed into cell sinks (return, property, static property, element, literal entry, ternary /
+// match arm) take the planned co-owner retain: borrowed strings / arrays / objects survive their source, fresh
+// ones do not leak.
 class Node2 { public int $id; public function __construct(int $id) { $this->id = $id; } }
 class Holder { public mixed $v = null; public static mixed $s = null; }
 function ret(string $x): mixed { return $x; }
@@ -28,6 +29,9 @@ function run(int $n): int
         $m[] = $s;
         $m[1] = $o;
         $m[5] = [$i, $i];
+        $z = $i % 2 === 1 ? $s : $i;
+        $w = match ($i % 3) { 0 => $s, 1 => $a, default => $o };
+        $t = $t + (is_string($z) ? 1 : 0) + (is_array($w) ? 2 : 0);
         unset($s, $a, $o);
         $t = $t + strlen($r1) + count($r2) + $r3->id % 2 + strlen($r4) + count($m) + count(Holder::$s);
     }

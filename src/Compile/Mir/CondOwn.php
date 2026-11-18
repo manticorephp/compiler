@@ -49,7 +49,7 @@ final class CondOwn
             $t = self::asTernary($n);
             $then = $t->then;
             if ($then === null) { $then = $t->cond; }
-            return [$then, $t->else_];
+            return [self::unboxed($then), self::unboxed($t->else_)];
         }
         if ($k === Node::KIND_NULLCOALESCE) {
             $nc = self::asNullCoalesce($n);
@@ -57,7 +57,7 @@ final class CondOwn
         }
         if ($k === Node::KIND_MATCH) {
             $out = [];
-            foreach (self::asMatch($n)->arms as $arm) { $out[] = $arm->body; }
+            foreach (self::asMatch($n)->arms as $arm) { $out[] = self::unboxed($arm->body); }
             return $out;
         }
         return [];
@@ -68,6 +68,12 @@ final class CondOwn
      * `throw` arm never reaches the join, so its type (void, or the exception)
      * must not disqualify the value arms.
      */
+    /** An arm as the conditional produced it: under a sink box ({@see Passes\MaterializeBoxes::sinks}). */
+    private static function unboxed(Node $n): Node
+    {
+        return Passes\MaterializeBoxes::unboxed($n);
+    }
+
     public static function armsCoverable(Node $n): bool
     {
         $arms = self::arms($n);

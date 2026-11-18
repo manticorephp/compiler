@@ -7,6 +7,7 @@ use Compile\Mir\ArrayLit;
 use Compile\Mir\Box_;
 use Compile\Mir\ClassDef;
 use Compile\Mir\FunctionDef;
+use Compile\Mir\Match_;
 use Compile\Mir\Module;
 use Compile\Mir\Mul;
 use Compile\Mir\Node;
@@ -15,6 +16,7 @@ use Compile\Mir\StoreElement;
 use Compile\Mir\StoreProperty;
 use Compile\Mir\StoreStaticProp_;
 use Compile\Mir\Sub;
+use Compile\Mir\Ternary;
 use Compile\Mir\Type;
 use Compile\Mir\Walk;
 
@@ -31,7 +33,8 @@ use Compile\Mir\Walk;
  * Sink boxes ({@see sinks}, called by {@see OwnershipFlow} once its flow is
  * done, which then plans {@see Box_::$retain}): a typed value kept by a cell
  * slot — `return` from a cell function, a store into a cell property, a cell
- * static property or a cell element, an entry of a cell-element literal. They change no local's ownership, only how the sink takes
+ * static property or a cell element, an entry of a cell-element literal, an arm
+ * of a cell ternary / match. They change no local's ownership, only how the sink takes
  * the value, so they are placed after the flow: earlier, every producer test of
  * the flow would have to look through them. A literal is left alone (it boxes
  * to a constant word, nothing to plan). The LLVM sinks box by their own
@@ -117,6 +120,18 @@ final class MaterializeBoxes
             if ($et !== null && $et->kind === Type::KIND_CELL) {
                 foreach ($al->elements as $el) { $el->value = self::sinkBox($el->value, $et); }
             }
+        } elseif ($k === Node::KIND_TERNARY && $n->type->kind === Type::KIND_CELL) {
+            // `?:` keeps its condition raw for the truth test: only a full ternary's arms box
+            $t = self::asTernary($n);
+            if ($t->then !== null) {
+                $t->then = self::sinkBox($t->then, $n->type);
+                $t->else_ = self::sinkBox($t->else_, $n->type);
+            }
+        } elseif ($k === Node::KIND_MATCH && $n->type->kind === Type::KIND_CELL) {
+            foreach (self::asMatch($n)->arms as $arm) {
+                $bk = $arm->body->kind;
+                if ($bk !== Node::KIND_BLOCK && $bk !== Node::KIND_THROW) { $arm->body = self::sinkBox($arm->body, $n->type); }
+            }
         }
     }
 
@@ -151,4 +166,6 @@ final class MaterializeBoxes
     private static function asStoreStaticProp(Node $n): StoreStaticProp_ { return $n; }
     private static function asStoreElement(Node $n): StoreElement { return $n; }
     private static function asArrayLit(Node $n): ArrayLit { return $n; }
+    private static function asTernary(Node $n): Ternary { return $n; }
+    private static function asMatch(Node $n): Match_ { return $n; }
 }

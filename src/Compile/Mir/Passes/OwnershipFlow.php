@@ -2102,10 +2102,24 @@ final class OwnershipFlow implements Pass
                 if ($this->own->returnRetain($v, $fn->returnType, false, false, $moved) !== Ownership::RET_CELL_PAYLOAD) { $b->retain = ''; }
             }
         }
+        if (($n->kind === Node::KIND_TERNARY || $n->kind === Node::KIND_MATCH) && !$this->own->condOwnedTemp($n)) {
+            // An arm of a conditional that is no owned temp hands out what it read, no +1.
+            /** @var Node[] $arms */
+            $arms = [];
+            if ($n->kind === Node::KIND_TERNARY) {
+                $arms = Walk::children($n);
+            } else {
+                foreach (self::asMatch($n)->arms as $ma) { $arms[] = $ma->body; }
+            }
+            foreach ($arms as $x) {
+                if ($x->kind === Node::KIND_BOX) { self::asBox($x)->retain = ''; }
+            }
+        }
     }
 
     private static function asStoreLocal(Node $n): StoreLocal { return $n; }
     private static function asBox(Node $n): \Compile\Mir\Box_ { return $n; }
+    private static function asMatch(Node $n): \Compile\Mir\Match_ { return $n; }
     private static function asLoadLocal(Node $n): LoadLocal { return $n; }
     private static function asForeach(Node $n): Foreach_ { return $n; }
     private static function asUnset(Node $n): Unset_ { return $n; }

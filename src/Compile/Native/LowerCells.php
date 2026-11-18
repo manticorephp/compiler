@@ -1369,9 +1369,11 @@ trait LowerCells
     private function cellArmOf(Node $arm, int $c, int $raw, int $d): void
     {
         if ($arm instanceof Box_) {
-            $arm = $arm->value;
-        }
-        if (self::kind($arm->type) === 'c') {
+            // a sink box: the plan named the +1 the conditional hands out
+            if ($raw >= 0) {
+                $this->retainFlavor($arm->retain, $raw, $arm->value);
+            }
+        } elseif (self::kind($arm->type) === 'c') {
             if (!$this->cellFresh($arm)) {
                 $this->cellRetain($c);
             }
@@ -1384,14 +1386,7 @@ trait LowerCells
     private function cellArm(Node $arm, int $d): void
     {
         [$c, $raw] = $this->boxNode($arm);
-        if (self::kind($arm->type) === 'c') {
-            if (!$this->cellFresh($arm)) {
-                $this->cellRetain($c);
-            }
-        } elseif ($raw >= 0) {
-            $this->cellCoOwn($arm, $c, $raw);
-        }
-        $this->emit(new LirOp('mov', $d, [$c]));
+        $this->cellArmOf($arm, $c, $raw, $d);
     }
 
     /**
