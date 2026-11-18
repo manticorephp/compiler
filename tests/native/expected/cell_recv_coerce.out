@@ -16,7 +16,7 @@ string(2) "no"
 TypeError: Cannot assign string to property P::$i of type int
 TypeError: Cannot assign string to property P::$a of type array
 TypeError: Cannot assign array to property P::$i of type int
-TypeError: P::take(): Argument #1 ($n) must be of type int, string given, called in /Users/taras/var/projects/manticore-nbe-m5-cell/tests/native/cases/cell_recv_coerce.php on line 40
+TypeError: P::take(): Argument #1 ($n) must be of type int, string given
 ArgumentCountError
 int(2)
 string(2) "Q5"

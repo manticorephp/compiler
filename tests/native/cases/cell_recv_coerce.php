@@ -37,7 +37,7 @@ var_dump($p->take("5"), $p->take(2, 3), $p->flag(1), $p->flag(0));
 try { $p->i = "abc"; } catch (\TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
 try { $p->a = "abc"; } catch (\TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
 try { $p->i = [1]; } catch (\TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
-try { $p->take("x" . $x); } catch (\TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { $p->take("x" . $x); } catch (\TypeError $e) { echo get_class($e), ": ", explode(", called in", $e->getMessage())[0], "\n"; }
 try { $p->take(); } catch (\ArgumentCountError $e) { echo get_class($e), "\n"; }
 $q = pick(1);
 $q->i = [1, 2];
