@@ -458,12 +458,15 @@ final class Lower
         $this->resetExceptions();
         $this->resetRefs($fd);
         $this->iterOwned = [];
+        $this->magicHeld = [];
+        // a property read inside its own hook is the backing slot ({@see Ownership::hookFreshRead})
+        $this->own->fnName = $fd->name;
         $this->cellArgRel = [];
         $this->cellArgRaw = [];
         $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
         $rk = self::kind($fd->returnType);
         $ctor = (\str_ends_with($fd->name, '____construct') || \str_contains($fd->name, '____construct__lsb')
-                || \str_ends_with($fd->name, '____destruct') || \str_ends_with($fd->name, '____clone'))
+                || \str_ends_with($fd->name, '____destruct') || \str_ends_with($fd->name, '____clone') || \str_contains($fd->name, '____hook_'))
             && $fd->returnType->kind === Type::KIND_UNKNOWN;
         if ($rk === '' && $fd->returnType->kind !== Type::KIND_VOID && !$ctor) {
             $this->reject('return type', $fd->returnType->toString());
@@ -513,10 +516,12 @@ final class Lower
         }
         $this->stmt($fd->body);
         if (!$this->cur->terminated()) {
+            $this->releaseMagic();
             $this->refExit();
             $this->mainExit();
             $this->emit(new LirOp('ret'));
         }
+        $this->magicEntry();
         $this->emitPads();
         $this->prune();
         return $this->f;
@@ -539,6 +544,11 @@ final class Lower
                 $this->reject('local $' . $n->name, $n->type->toString());
             }
             $this->localKind[$n->name] = $k;
+        } elseif ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o') {
+            $this->bindKind($n->valueVar, $this->iterVarKind($n, 'current'));
+            if ($n->keyVar !== null) {
+                $this->bindKind($n->keyVar, $this->iterVarKind($n, 'key'));
+            }
         } elseif ($n instanceof Foreach_ && self::dynForeach($n)) {
             $this->bindKind($n->valueVar, 'c');
             if ($n->keyVar !== null) {
@@ -831,7 +841,7 @@ final class Lower
                 $this->rejectNode($n);
             }
             for ($i = \count($stack) - 1; $i > $to; $i--) {
-                if ($this->loopArr[$i] >= 0 || $this->loopCur[$i] >= 0) {
+                if ($this->loopArr[$i] >= 0 || $this->loopCur[$i] !== -1) {
                     // ponytail: leaving an inner loop that owns its subject / arena mark past its own exit
                     $this->reject('break ' . (string)$n->level . ' out of a loop holding its subject', '');
                 }
@@ -858,6 +868,10 @@ final class Lower
             foreach ($n->exprs as $e) {
                 $this->echo($e);
             }
+            return;
+        }
+        if ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o') {
+            $this->foreachIter($n);
             return;
         }
         if ($n instanceof Foreach_ && self::dynForeach($n)) {
@@ -1637,6 +1651,11 @@ final class Lower
             return $this->refLoad($n->name);
         }
         if ($n instanceof LoadLocal && isset($this->locals[$n->name]) && ($this->localKind[$n->name] ?? '') === 'c'
+            && self::enumOf($n->type) !== null) {
+            // a cell local narrowed to an enum: the ordinal of the case singleton it points at
+            return $this->enumOrdinal($this->aluK('andi', $this->locals[$n->name], MemoryAbi::CELL_PAYLOAD_MASK));
+        }
+        if ($n instanceof LoadLocal && isset($this->locals[$n->name]) && ($this->localKind[$n->name] ?? '') === 'c'
             && \in_array(self::kind($n->type), ['o', 'a', 's'], true) && $n->type->class !== 'Ffi\\Ptr') {
             // a cell local the front end narrowed (`instanceof`, `is_array`, `is_string`) at this read: its
             // pointer payload, borrowed
@@ -1706,6 +1725,9 @@ final class Lower
         }
         if ($n instanceof \Compile\Mir\Clone_) {
             return $this->cloneExpr($n);
+        }
+        if ($n instanceof \Compile\Mir\Invoke_ && self::kind($n->callee->type) === 'o') {
+            return $this->invokeObj($n);
         }
         if ($n instanceof PropertyAccess_) {
             return $this->propertyAccess($n);

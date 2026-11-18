@@ -58,7 +58,7 @@ final class ClassTable
      * Give every class tree that has typed properties a constructor may leave unset its init bitmap
      * (`ClassDef::$initMapOffset` / `$initMapWords` / `$initMapProps`), as `EmitLlvm::grantInitMaps`
      * does: past the largest instance of the tree, one bit per word slot. Once per module.
-     * ponytail: no `unset($o->p)`, lazy ghosts or readonly tracking (the native backend refuses those).
+     * Readonly slots get a bit as well (their reinit guard). ponytail: no `unset($o->p)` or lazy ghosts.
      */
     public static function grantInitMaps(Module $m): void
     {
@@ -92,7 +92,8 @@ final class ClassTable
             if ($cd->isStruct || $cd->isExternClass || $cd->typeDefRepr !== '') {
                 continue;
             }
-            foreach ($cd->propertyMaybeUninit as $pn => $_) {
+            // a readonly slot takes a bit too: its second write is php's "Cannot modify readonly property"
+            foreach ($cd->propertyMaybeUninit + $cd->propertyReadonly as $pn => $_) {
                 $p = (string)$pn;
                 $pm = $cd->propertyMeta[$p] ?? null;
                 if ($cd->propertyOffset($p) < 0 || $cd->propertyWidth($p) !== 8 || \str_starts_with($p, '__')

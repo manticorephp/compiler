@@ -393,6 +393,9 @@ trait LowerArrays
      */
     private function arrayGet(ArrayAccess_ $n): int
     {
+        if (self::kind($n->array->type) === 'o') {
+            return $this->offsetCall($n->array, 'offsetGet', $n->index, null, $n->type);
+        }
         if (self::kind($n->array->type) === 'c') {
             return $this->cellBaseGet($n);
         }
@@ -511,12 +514,16 @@ trait LowerArrays
         $join = $this->f->newBlock();
         $this->emit(new LirOp('const', $d, [], 0));
         foreach ($n->targets as $t) {
-            if ($t instanceof LoadLocal && self::kind($t->type) === 'c') {
+            if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'o') {
+                $h = $this->offsetCall($t->array, 'offsetExists', $t->index, null, Type::bool_());
+            } elseif ($t instanceof LoadLocal && self::kind($t->type) === 'c') {
                 $h = $this->cellSet($t);
             } elseif ($t instanceof ArrayAccess_ && $t->type->kind === Type::KIND_CELL) {
                 $h = $this->cellElemSet($t);
             } elseif ($t instanceof ArrayAccess_) {
                 $h = $this->arrayHas($t);
+            } elseif ($t instanceof \Compile\Mir\PropertyAccess_) {
+                $h = $this->propIsset($t);
             } else {
                 $this->rejectNode($t);
             }
@@ -659,6 +666,10 @@ trait LowerArrays
     private function storeElement(StoreElement $n): int
     {
         $base = $n->array;
+        if (self::kind($base->type) === 'o') {
+            $this->offsetCall($base, 'offsetSet', $n->index->kind === Node::KIND_NULL_CONST ? null : $n->index, $n->value, Type::void());
+            return $this->kInt(0);
+        }
         if (self::kind($base->type) === 'c') {
             return $this->cellStoreElement($n);
         }
@@ -788,6 +799,14 @@ trait LowerArrays
             }
             if ($t instanceof LoadLocal && isset($this->locals[$t->name])) {
                 $this->emit(new LirOp('const', $this->locals[$t->name], [], 0));
+                continue;
+            }
+            if ($t instanceof \Compile\Mir\PropertyAccess_) {
+                $this->propUnset($t);
+                continue;
+            }
+            if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'o') {
+                $this->offsetCall($t->array, 'offsetUnset', $t->index, null, Type::void());
                 continue;
             }
             if (!($t instanceof ArrayAccess_)) {
@@ -1088,6 +1107,7 @@ trait LowerArrays
         foreach ($this->iterOwned as $a) {
             $this->arrRelease($a);
         }
+        $this->releaseMagic();
     }
 
     // ── builtins ──────────────────────────────────────────────────────

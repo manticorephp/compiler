@@ -472,6 +472,19 @@ trait LowerExceptions
         if ($n instanceof \Compile\Mir\Clone_) {
             return ['Error'];
         }
+        if (($n instanceof PropertyAccess_ || $n instanceof \Compile\Mir\StoreProperty || $n instanceof \Compile\Mir\MethodCall_)
+            && !($n->object instanceof \Compile\Mir\LoadLocal && $n->object->name === 'this')
+            && self::kind($n->object->type) === 'o') {
+            // the receiver's null test ({@see LowerObjects::nullGuard})
+            return ['Error'];
+        }
+        if ($n instanceof \Compile\Mir\StoreProperty) {
+            for ($k = $n->object->type->class ?? ''; $k !== '' && $ct->has($k); $k = $ct->classes[$k]->parent) {
+                if ($ct->classes[$k]->propertyReadonly[$n->property] ?? false) {
+                    return ['Error'];
+                }
+            }
+        }
         if ($n instanceof \Compile\Mir\StaticCall_ && $n->method === 'from' && self::enumBuiltin($n)) {
             return ['ValueError'];
         }
