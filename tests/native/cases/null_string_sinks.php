@@ -1,19 +1,32 @@
 <?php
-// A ?string holding null reaching string builtins / stdlib bodies: php coerces null to "" (with a deprecation),
-// as the LLVM path does; it must never reach a helper as an unreadable pointer.
-function sinks(?string $s): void
+// null reaching a non-nullable scalar parameter: a TypeError in php 9's (and php's user-function) wording, for
+// internal functions too, where php 8 only deprecates (project rule; superset: expected written by hand).
+// A ?string still reads as null where null is allowed. (No var_dump: a catch makes objects possible, and the
+// printers' object arms are M4.)
+function probe(?string $s): void
 {
-    echo "[", strtoupper($s), "|", strtolower($s), "|", substr($s, 0, 2), "|", str_repeat($s, 2), "|", trim($s), "|",
-        strlen($s), "|", str_pad($s, 3, "*"), "|", ucfirst($s), "|", str_replace("a", "b", $s), "|",
-        var_export(strpos($s . "x", "x"), true), "|", count(explode(",", $s)), "|", sprintf("<%s>", $s), "|",
-        $s . "!", "|", str_contains($s, "") ? "y" : "n", "|", strrev($s), "|", ord($s), "]\n";
-    $t = $s;
-    $t .= "+";
-    echo $t, " ", var_export($s === null, true), " ", var_export($s === "", true), " ", var_export($s == "", true), "\n";
-    var_dump($s);
+    try { echo strtoupper($s), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { echo strtolower($s), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { echo substr($s, 0, 1), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { echo str_repeat($s, 2), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { echo strlen($s), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { echo ord($s), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { echo trim($s), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { echo str_pad($s, 3, "*"), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { echo ucfirst($s), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { echo strrev($s), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { echo count(explode(",", $s)), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { echo str_contains($s, "a") ? "true" : "false", "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { echo round(\intval($s)), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    echo sprintf("<%s>", $s), "[" . $s . "]", $s === null ? "true" : "false", $s === "" ? "true" : "false", $s ?? "dflt", "\n";
+    echo $s === null ? "NULL" : "string(" . strlen($s) . ") \"" . $s . "\"", "\n";
 }
-function via(mixed $m): void { sinks($m); }
+function via(mixed $m): void { probe($m); }
 via(null);
-via("ab,c");
-function late(bool $set): string { if ($set) { $v = "set"; } return strtoupper($v ?? "") . "."; }
-echo late(true), late(false), "\n";
+via("ab");
+function num(mixed $m): void
+{
+    try { echo round($m), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+num(null);
+num(2.5);

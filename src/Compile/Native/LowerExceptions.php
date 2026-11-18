@@ -458,10 +458,19 @@ trait LowerExceptions
             return ['ArithmeticError'];
         }
         if ($n instanceof Call && $n->function === 'str_repeat') {
-            return ['ValueError'];
+            return ['ValueError', 'TypeError'];
         }
         if ($n instanceof ArrayAccess_) {
             return ['OutOfBoundsException'];
+        }
+        if ($n instanceof Call) {
+            // a null string / cell argument into a non-nullable parameter (LowerBuiltins::nullArgChecks)
+            foreach ($n->args as $x) {
+                $xk = $x->type->kind;
+                if ($xk === Type::KIND_STRING || $xk === Type::KIND_CELL) {
+                    return ['TypeError'];
+                }
+            }
         }
         if ($n instanceof \Compile\Mir\StoreElement && $n->array->type->kind === Type::KIND_STRING) {
             return ['OutOfBoundsException', 'Error'];

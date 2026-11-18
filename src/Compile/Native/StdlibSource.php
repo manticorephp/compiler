@@ -21,6 +21,9 @@ use Lexer\TokenKind;
  */
 final class StdlibSource
 {
+    /** @var array<string, bool> `f:name` (namespace-qualified, lowercased) of every function the last front end took from the stdlib / prelude/native: php's INTERNAL functions */
+    public static array $internal = [];
+
     /** @var array<int, string> unit → namespace */
     private array $ns = [];
     /** @var array<int, string> unit → bare lowercased name */
@@ -459,6 +462,7 @@ final class StdlibSource
             /** @var array<string, bool> $taken */
             $taken = [];
             $unit = $lib->source($roots, $own, $taken);
+            self::$internal = $taken;
             $dump = (string)\getenv('NBE_STDLIB_DUMP');
             if ($dump !== '') {
                 // debug: the stdlib unit this round hands the front end
