@@ -167,7 +167,40 @@ branches, so our offsets would be wrong) and the trace has function granularity.
 
 ## 7. Measurements
 
-See §7 tables below (filled from `tests/native/bench/run.sh` and the case suite).
+Base = `e9d5d4a0e` (before M16), built and measured side by side on the same machine (macOS arm64; load average 9–37
+from other work, so wall times carry ±10% noise; x86_64 runs under Rosetta).
+
+**Binary size, 169 `tests/native` cases (all but `frame_large`), summed:**
+
+| | base | M16 default | M16 `-g` |
+|---|---|---|---|
+| arm64 Mach-O | 11.27 MB (66.7 KB avg) | 12.60 MB (+11.7%, +7.8 KB avg) | 13.44 MB binary (+19.2%) + 2.10 MB dSYM |
+| x86_64 Mach-O | 8.39 MB (49.7 KB avg) | 10.21 MB (+21.7%, +10.8 KB avg) | — |
+
+The default growth is the crash table (names, 8-byte rows, scopes), the handler (~2 KB of code), `__unwind_info`
+and the longer local symbol names; x86_64 adds the rbp prologues. Mach-O arm64 binaries grow in 16 KB pages, so a small
+program moves by 0 or 16 KB (`acc` 36.6 → 52.5 KB, the others unchanged). With `-g` the binary also gets the debug
+map (stabs). Halving the rows from 16 to 8 bytes and leaving Mach-O DWARF out when the object is deleted took the
+default arm64 growth from +20.8% to +11.7%.
+
+**Compile time, same 169 cases, summed wall:** base 42.3 s, default 43.3 s (+2.3%: encoding once more for the table,
+DWARF, unwind), `-g` 49.6 s (+17%: `dsymutil` per binary).
+
+**Run time, `tests/native/bench/run.sh -n 7`** (best of 7, seconds):
+
+| case | arm64 base | arm64 M16 | x86_64 base | x86_64 M16 |
+|---|---|---|---|---|
+| acc | 0.13 | 0.13–0.15 | 0.14 | 0.15 |
+| concat | 0.13 | 0.13 | 0.18 | 0.20 |
+| dispatch | 0.09 | 0.09 | 0.10 | 0.10 |
+| fib | 0.18 | 0.19 | 0.22 | 0.20 |
+| list | 0.11 | 0.12 | 0.10 | 0.11 |
+| mandel | 0.47 | 0.44 | 0.48 | 0.48 |
+| vec | 0.08 | 0.07 | 0.11 | 0.09 |
+
+No regression beyond the noise on either architecture. The x86_64 frame pointer (one register fewer, three
+instructions per non-empty function) does not show in these benches under Rosetta; native x86 hardware may differ by
+a few percent on register-bound code.
 
 ## 8. `NBE_CHECK=1` (slice 6)
 
