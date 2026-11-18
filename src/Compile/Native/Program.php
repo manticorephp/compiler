@@ -25,6 +25,7 @@ final class Program
 
     public static function build(Module $module): self
     {
+        ObjectRuntime::$poison = \getenv('NBE_POOL_POISON') === '1';
         ClassTable::grantInitMaps($module);
         $fns = Lower::reachable($module);
         $rt = new Runtime();

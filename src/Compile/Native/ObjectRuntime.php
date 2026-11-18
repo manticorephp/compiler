@@ -38,6 +38,25 @@ final class ObjectRuntime
     public const DTOR_N = 'nrt_dtor_n';
     public const DTOR_CAP = 'nrt_dtor_cap';
     public const DTOR_ONLY = 'nrt_dtor_only';
+    /**
+     * Size-class pool: `__nrt_onew<w>(desc)` allocates an object of `w` words from free list
+     * `(8w + 8 + 15) / 16` of {@see POOL} (one head per {@see MemoryAbi::POOL_GRAIN} class up to
+     * {@see MemoryAbi::POOL_MAX_SMALL} bytes with the tag word). A free block is linked through its descriptor
+     * word; its tag word keeps `RC_TAG_MAGIC`. Free reads the class from the descriptor ({@see poolClassAt}).
+     */
+    public const NEW_POOLED = '__nrt_onew';
+    public const POOL = 'nrt_opool';
+    /** `pool_refill(idx) → p`: a fresh chunk of class `idx`, its first block returned, the rest pushed. */
+    public const REFILL = '__nrt_pool_refill';
+    /** `pool_quar(p, idx)` (NBE_POOL_POISON=1): fill with 0xDE, quarantine; the block evicted is checked and freed. */
+    public const QUAR = '__nrt_pool_quar';
+    private const QRING = 'nrt_pq';
+    private const QI = 'nrt_pq_i';
+    private const QN = 1024;
+    private const POISON = -2387225703656530210; // 0xDEDEDEDEDEDEDEDE
+    private const CHUNK = 16384;
+    /** NBE_POOL_POISON=1: freed objects are poisoned and quarantined instead of reused at once (use-after-free). */
+    public static bool $poison = false;
 
     public function __construct(private Runtime $rt)
     {
@@ -47,7 +66,27 @@ final class ObjectRuntime
     {
         return $name === self::NEW || $name === self::RETAIN || $name === self::RELEASE || $name === self::RELEASE_SLOW
             || $name === self::CID_IN || $name === self::FIND
-            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE;
+            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE
+            || $name === self::REFILL || $name === self::QUAR || \str_starts_with($name, self::NEW_POOLED);
+    }
+
+    /** Pool class of an instance of `$size` bytes (plus its tag word); 0 = too big: calloc / free. */
+    public static function poolClass(int $size): int
+    {
+        $n = $size + 8;
+        return $n <= MemoryAbi::POOL_MAX_SMALL ? \intdiv($n + MemoryAbi::POOL_GRAIN - 1, MemoryAbi::POOL_GRAIN) : 0;
+    }
+
+    /** The allocator a `new` of an instance of `$size` bytes calls: `(desc)` for a pooled one, `(size, desc)` for {@see NEW}. */
+    public static function newSym(int $size): string
+    {
+        return self::poolClass($size) > 0 ? self::NEW_POOLED . (string)\intdiv($size + 7, 8) : self::NEW;
+    }
+
+    /** Byte offset of the pool class in a native descriptor: one word appended after the {@see MemoryAbi} record. */
+    public static function poolClassAt(): int
+    {
+        return ClassTable::descriptorSize();
     }
 
     public function gen(LirBuilder $b, string $name): void
@@ -73,6 +112,12 @@ final class ObjectRuntime
             $this->merge($b);
         } elseif ($name === self::BT_CAPTURE) {
             $this->btCapture($b);
+        } elseif ($name === self::REFILL) {
+            $this->refill($b);
+        } elseif ($name === self::QUAR) {
+            $this->quarantine($b);
+        } elseif (\str_starts_with($name, self::NEW_POOLED)) {
+            $this->allocPooled($b, (int)\substr($name, \strlen(self::NEW_POOLED)));
         } else {
             $this->search($b, $name === self::FIND);
         }
@@ -135,7 +180,8 @@ final class ObjectRuntime
     private function releaseSlow(LirBuilder $b): void
     {
         $p = $b->param();
-        $fn = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET);
+        $desc = $b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET);
+        $fn = $b->ld($desc, MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET);
         $drop = $b->block();
         $free = $b->block();
         $b->cbr('eq', $fn, 0, true, $free, $drop);
@@ -163,7 +209,165 @@ final class ObjectRuntime
         $b->at($back);
         $b->ret();
         $b->at($free);
+        $this->freeBlock($b, $p, $b->ld($desc, self::poolClassAt()));
+        $b->ret();
+    }
+
+    /**
+     * `onew<w>(desc)`: pop the class's free list (empty → {@see REFILL}), then the header (desc, rc 1, handle 0)
+     * and zeroed properties. Small enough to inline: one load, one store to unlink, the header and the zeros.
+     */
+    private function allocPooled(LirBuilder $b, int $words): void
+    {
+        $this->rt->bss[self::POOL] = 8 * MemoryAbi::POOL_CLASSES;
+        $desc = $b->param();
+        $idx = self::poolClass(8 * $words);
+        $pool = $b->adr(self::POOL);
+        $p = $b->f->newVreg();
+        $b->mov($p, $b->ld($pool, 8 * $idx));
+        $empty = $b->block();
+        $pop = $b->block();
+        $init = $b->block();
+        $b->cbr('eq', $p, 0, true, $empty, $pop);
+        $b->at($pop);
+        $b->st($b->ld($p, 0), $pool, 8 * $idx);
+        $b->br($init);
+        $b->at($empty);
+        $b->mov($p, $b->call(self::REFILL, [$b->k($idx)]));
+        $b->at($init);
+        $b->st($desc, $p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET);
+        $b->st($b->k(1), $p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
+        $zero = $b->k(0);
+        for ($off = MemoryAbi::OBJECT_HANDLE_OFFSET; $off < 8 * $words; $off += 8) {
+            $b->st($zero, $p, $off);
+        }
+        $b->ret($p);
+    }
+
+    /**
+     * {@see REFILL}: one malloc'd chunk of `CHUNK` bytes carved into blocks of `16·idx` bytes, each tagged
+     * `RC_TAG_MAGIC`; the first is returned, the others pushed on the free list.
+     * ponytail: chunks are never returned to libc; peak RSS is the peak of live objects per class.
+     */
+    private function refill(LirBuilder $b): void
+    {
+        $this->rt->bss[self::POOL] = 8 * MemoryAbi::POOL_CLASSES;
+        $idx = $b->param();
+        $bs = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $bs, [$idx], 4));
+        $base = $b->call('malloc', [$b->k(self::CHUNK)]);
+        $last = $b->op('sub', $b->op('add', $base, $b->k(self::CHUNK)), $bs);
+        $magic = $b->k(MemoryAbi::RC_TAG_MAGIC);
+        $io = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $io, [$idx], 3));
+        $head = $b->op('add', $b->adr(self::POOL), $io);
+        // blocks 1 … n-1 pushed in address order (a block of 512 bytes fits 32 times)
+        $blk = $b->f->newVreg();
+        $b->mov($blk, $b->op('add', $base, $bs));
+        $test = $b->block();
+        $body = $b->block();
+        $done = $b->block();
+        $b->at($test);
+        $b->cbr('ls', $blk, $last, false, $body, $done);
+        $b->at($body);
+        $b->st($magic, $blk, 0);
+        $b->st($b->ld($head, 0), $blk, 8);
+        $b->st($b->addi($blk, 8), $head, 0);
+        $b->op('add', $blk, $bs, $blk);
+        $b->br($test);
+        $b->at($done);
+        $b->st($magic, $base, 0);
+        $b->ret($b->addi($base, 8));
+    }
+
+    /** Give back object `p` of pool class `idx` (0 = libc): push it on its free list, or quarantine it (poison). */
+    private function freeBlock(LirBuilder $b, int $p, int $idx): void
+    {
+        $lib = $b->block();
+        $pool = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $idx, 0, true, $lib, $pool);
+        $b->at($lib);
+        if (self::$poison) {
+            $b->call('memset', [$p, $b->k(0xDE), $b->k(MemoryAbi::OBJECT_HEADER_SIZE)], false);
+        }
         $b->call('free', [$b->addi($p, MemoryAbi::RC_TAG_OFFSET)], false);
+        $b->br($done);
+        $b->at($pool);
+        if (self::$poison) {
+            $b->call(self::QUAR, [$p, $idx], false);
+        } else {
+            $this->rt->bss[self::POOL] = 8 * MemoryAbi::POOL_CLASSES;
+            $io = $b->f->newVreg();
+            $b->emit(new LirOp('lsli', $io, [$idx], 3));
+            $head = $b->op('add', $b->adr(self::POOL), $io);
+            $b->st($b->ld($head, 0), $p, 0);
+            $b->st($p, $head, 0);
+        }
+        $b->at($done);
+    }
+
+    /**
+     * {@see QUAR}: `p`'s words become 0xDE…, and it takes the next slot of a {@see QN}-entry ring. The block it
+     * evicts must still be all 0xDE (else something wrote through a dangling pointer: message, trap); it goes back
+     * on its free list. A read through a dangling pointer meets a 0xDE… descriptor or count and faults.
+     */
+    private function quarantine(LirBuilder $b): void
+    {
+        $this->rt->bss[self::POOL] = 8 * MemoryAbi::POOL_CLASSES;
+        $this->rt->bss[self::QRING] = 16 * self::QN;
+        $this->rt->bss[self::QI] = 8;
+        $msg = "NBE POOL POISON: write to a freed object\n";
+        $this->rt->data['nrt_pq_msg'] = $msg;
+        $p = $b->param();
+        $idx = $b->param();
+        $bytes = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $bytes, [$idx], 4));
+        $b->call('memset', [$p, $b->k(0xDE), $b->addi($bytes, -8)], false);
+        $ia = $b->adr(self::QI);
+        $i = $b->ld($ia, 0);
+        $eo = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $eo, [$i], 4));
+        $ent = $b->op('add', $b->adr(self::QRING), $eo);
+        $old = $b->ld($ent, 0);
+        $oidx = $b->ld($ent, 8);
+        $b->st($p, $ent, 0);
+        $b->st($idx, $ent, 8);
+        $ni = $b->f->newVreg();
+        $b->emit(new LirOp('andi', $ni, [$b->addi($i, 1)], self::QN - 1));
+        $b->st($ni, $ia, 0);
+        $chk = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $old, 0, true, $done, $chk);
+        $b->at($chk);
+        $ob = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $ob, [$oidx], 4));
+        $end = $b->op('add', $old, $b->addi($ob, -8));
+        $w = $b->f->newVreg();
+        $b->mov($w, $old);
+        $poison = $b->k(self::POISON);
+        $test = $b->block();
+        $body = $b->block();
+        $next = $b->block();
+        $bad = $b->block();
+        $push = $b->block();
+        $b->at($test);
+        $b->cbr('lo', $w, $end, false, $body, $push);
+        $b->at($body);
+        $b->cbr('eq', $b->ld($w, 0), $poison, false, $next, $bad);
+        $b->at($next);
+        $b->addi($w, 8, $w);
+        $b->br($test);
+        $b->at($bad);
+        $b->call('write', [$b->k(2), $b->adr('nrt_pq_msg'), $b->k(\strlen($msg))], false);
+        $b->trap();
+        $b->at($push);
+        $po = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $po, [$oidx], 3));
+        $head = $b->op('add', $b->adr(self::POOL), $po);
+        $b->st($b->ld($head, 0), $old, 0);
+        $b->st($old, $head, 0);
+        $b->at($done);
         $b->ret();
     }
 
