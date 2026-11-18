@@ -123,4 +123,5 @@ raises, as php does.
 - foreach over a closed generator through an `Iterator`-typed (or cell) value raises the rewind message, not "Cannot
   traverse an already closed generator", and takes no iterator handle.
 - Front end (shared MIR, both backends; filed): a generator whose every yield is unreachable (`return 5; yield;`,
-  `if (false) { yield; }`) is typed by its return value; `$r = yield from [..]` over a literal array stores void.
+  `if (false) { yield; }`) is typed by its return value (#764); `$r = yield from [..]` over a literal array stores void. Natively worked around,
+  open on LLVM: a foreach subject freed at the end of the scope (#765), the `$r = yield from` loop leak (#766).
