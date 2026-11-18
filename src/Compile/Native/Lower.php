@@ -111,7 +111,8 @@ final class Lower
         '__mir_float_repr' => '__mc_dtoa_core', 'sprintf' => '__mc_format', 'printf' => '__mc_format',
         'implode' => '__nat_implode', 'join' => '__nat_implode', 'explode' => '__nat_explode',
         '__mir_dump_object' => '__nat_dump_object', '__mir_print_r_object' => '__nat_print_r_object',
-        '__mir_export_object' => '__nat_export_object', '__mc_unhandled_match_msg' => '__nat_unhandled_match_msg'];
+        '__mir_export_object' => '__nat_export_object', '__mc_unhandled_match_msg' => '__nat_unhandled_match_msg',
+        'iterator_to_array' => '__nat_iterator_to_array', 'iterator_count' => '__nat_iterator_count'];
 
     /**
      * A stdlib function whose php signature has a form its PHP body lacks: past the body's arity the call
@@ -147,10 +148,12 @@ final class Lower
     /** @var array<string, FunctionDef> native builtin → its scalar parameters ({@see BI_PARAMS}): php's names and types */
     private array $builtinSigs = [];
     private int $biTmp = 0;
-    /** Scalar parameters of the native builtins no declaration reaches the module for (php's names). */
+    /** Scalar / array parameters of the native builtins no declaration reaches the module for (php's names). */
     private const BI_PARAMS = ['strlen' => [['string', 's']], 'strtoupper' => [['string', 's']], 'strtolower' => [['string', 's']],
         'str_repeat' => [['string', 's'], ['times', 'i']], 'ord' => [['character', 's']], 'chr' => [['codepoint', 'i']],
-        'substr' => [['string', 's'], ['offset', 'i']], 'intdiv' => [['num1', 'i'], ['num2', 'i']], 'sqrt' => [['num', 'f']]];
+        'substr' => [['string', 's'], ['offset', 'i']], 'intdiv' => [['num1', 'i'], ['num2', 'i']], 'sqrt' => [['num', 'f']],
+        'array_key_first' => [['array', 'a']], 'array_key_last' => [['array', 'a']],
+        'array_key_exists' => [['key', 'c'], ['array', 'a']], 'in_array' => [['needle', 'c'], ['haystack', 'a']]];
     private Ownership $own;
 
     private LirFunc $f;
@@ -201,7 +204,7 @@ final class Lower
             /** @var Param[] $params */
             $params = [];
             foreach ($ps as [$pn, $pk]) {
-                $params[] = new Param($pn, $pk === 's' ? Type::string_() : ($pk === 'i' ? Type::int_() : Type::float_()));
+                $params[] = new Param($pn, $pk === 's' ? Type::string_() : ($pk === 'i' ? Type::int_() : ($pk === 'a' ? Type::vec(Type::cell()) : ($pk === 'c' ? Type::cell() : Type::float_()))));
             }
             $this->builtinSigs[$bn] = new FunctionDef($bn, $params, Type::void(), new Block([], Type::void()));
         }
@@ -2785,7 +2788,7 @@ final class Lower
             $args = $n->args;
             foreach ($args as $i => $a) {
                 $p = $sig->params[$i] ?? null;
-                if ($p === null || $p->variadic || $p->byRef || self::kind($a->type) !== 'c' || !\in_array($p->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_BOOL], true)) {
+                if ($p === null || $p->variadic || $p->byRef || self::kind($a->type) !== 'c' || !\in_array($p->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_BOOL, Type::KIND_ARRAY], true)) {
                     continue;
                 }
                 // line 0: php names no caller for an internal function

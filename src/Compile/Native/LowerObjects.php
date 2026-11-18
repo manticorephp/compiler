@@ -1241,9 +1241,23 @@ trait LowerObjects
             $this->holdPropArg($n->object, $r);
         }
         if (\count($byFn) === 1) {
-            $d = $this->callMethod((string)\array_key_first($byFn), $r, $n->args, $n->ownLive, $n->line);
+            $one = (string)\array_key_first($byFn);
+            $d = $this->callMethod($one, $r, $n->args, $n->ownLive, $n->line);
+            if (isset($this->callees[$one]) && self::kind($n->type) === 'c') {
+                // the one target narrowed its result (`getIterator(): Iterator` behind a `Traversable` declaration)
+                $d = $this->invokeResult($n, $this->callees[$one]->returnType, $d);
+            }
         } else {
             $d = $this->dispatch($byFn, $r, $n->args, $n->method, $n->ownLive, $n->line, self::kind($n->type) === 'c');
+            $fd0 = $this->callees[(string)\array_key_first($byFn)] ?? null;
+            $same = $fd0 !== null;
+            foreach ($byFn as $fn => $_) {
+                $same = $same && isset($this->callees[$fn]) && self::retKind($this->callees[$fn]) === self::retKind($fd0);
+            }
+            if ($same && $fd0 !== null && self::kind($n->type) === 'c') {
+                // every target narrowed its result alike: boxed for the cell site
+                $d = $this->invokeResult($n, $fd0->returnType, $d);
+            }
         }
         $this->truncTmp($mark);
         if ($this->freshObj($n->object)) {

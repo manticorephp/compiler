@@ -838,6 +838,10 @@ trait LowerArrays
                 $this->offsetCall($t->array, 'offsetUnset', $t->index, null, Type::void());
                 continue;
             }
+            if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'c') {
+                $this->cellUnsetElement($t);
+                continue;
+            }
             if (!($t instanceof ArrayAccess_)) {
                 $this->rejectNode($t);
             }

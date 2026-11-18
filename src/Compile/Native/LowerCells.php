@@ -1359,16 +1359,13 @@ trait LowerCells
     private function cellStoreElement(\Compile\Mir\StoreElement $n): int
     {
         $base = $n->array;
-        if (!($base instanceof LoadLocal) || $this->isRef($base->name) || !isset($this->ownLocals[$base->name])) {
-            $this->reject('element write through a cell base (not an owned local)', $base->kind);
-        }
+        $this->cellBaseCheck($base);
         $append = $n->index->kind === Node::KIND_NULL_CONST;
         $kk = $append ? '' : $this->keyKind($n->index);
         $key = $append ? -1 : $this->expr($n->index);
         $w = $this->cellElemWord($n->value);
         $this->raiseUsed['Error'] = true;
-        $l = $this->local($base->name);
-        $a = $this->call(CellRuntime::SEP, [$l], 'i');
+        $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base)], 'i');
         $old = -1;
         if ($append) {
             $next = $this->call(ArrayRuntime::APPEND, [$a, $w], 'i');
@@ -1379,8 +1376,68 @@ trait LowerCells
             $this->freshKey($n->index, $kk, $key);
         }
         $this->stamp($next, MemoryAbi::ARRAY_ELEM_HINT_CELL);
-        $this->emit(new LirOp('mov', $l, [$this->boxPayload($next, MemoryAbi::CELL_TAG_ARRAY)]));
+        $this->cellBaseWrite($base, $this->boxPayload($next, MemoryAbi::CELL_TAG_ARRAY));
         return $w;
+    }
+
+    /** `unset($c[$k])` on a cell base (an owned local, `$this->p`): separated, the element removed and dropped; null / empty stays. */
+    private function cellUnsetElement(\Compile\Mir\ArrayAccess_ $t): void
+    {
+        $base = $t->array;
+        $this->cellBaseCheck($base);
+        $kk = $this->keyKind($t->index);
+        $key = $this->expr($t->index);
+        $this->raiseUsed['Error'] = true;
+        $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base)], 'i');
+        $go = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $done->id, $go->id));
+        $this->start($go);
+        $old = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i');
+        $next = $this->call($this->keyed($kk, ArrayRuntime::UNSET, ArrayRuntime::UNSET_S, ArrayRuntime::UNSET_C), [$a, $key], 'i');
+        $this->cellDrop($old);
+        $this->cellBaseWrite($base, $this->boxPayload($next, MemoryAbi::CELL_TAG_ARRAY));
+        $this->start($done);
+        $this->freshKey($t->index, $kk, $key);
+    }
+
+    /** A cell base an element write may separate in place: an owned local, or a cell property of a local's object. */
+    private function cellBaseCheck(Node $base): void
+    {
+        if ($base instanceof LoadLocal && !$this->isRef($base->name) && isset($this->ownLocals[$base->name])) {
+            return;
+        }
+        if ($base instanceof \Compile\Mir\PropertyAccess_ && $base->object instanceof LoadLocal
+            && self::kind($this->slotType($this->objClass($base->object), $base->property)) === 'c') {
+            return;
+        }
+        $this->reject('element write through a cell base (not an owned local)', $base->kind);
+    }
+
+    /** The cell {@see cellBaseCheck} accepted (its count moves to the separated array). */
+    private function cellBaseRead(Node $base): int
+    {
+        if ($base instanceof LoadLocal) {
+            return $this->local($base->name);
+        }
+        if (!($base instanceof \Compile\Mir\PropertyAccess_)) {
+            throw new \LogicException('native: cell base ' . $base->kind);
+        }
+        $p = $base;
+        return $this->ldw($this->expr($p->object), $this->slotOf($this->objClass($p->object), $p->property));
+    }
+
+    private function cellBaseWrite(Node $base, int $cell): void
+    {
+        if ($base instanceof LoadLocal) {
+            $this->emit(new LirOp('mov', $this->local($base->name), [$cell]));
+            return;
+        }
+        if (!($base instanceof \Compile\Mir\PropertyAccess_)) {
+            throw new \LogicException('native: cell base ' . $base->kind);
+        }
+        $p = $base;
+        $this->emit(new LirOp('st', -1, [$cell, $this->expr($p->object)], $this->slotOf($this->objClass($p->object), $p->property)));
     }
 
     /** `isset($cell)`: 1 unless the cell is null. */

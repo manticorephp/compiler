@@ -853,8 +853,8 @@ trait LowerClosures
         return $this->invokeResult($n, $cfd->returnType, $d);
     }
 
-    /** A call result of type `$have` as the invoke node's class (a typed result boxed for a cell invoke). */
-    private function invokeResult(Invoke_ $n, Type $have, int $d): int
+    /** A call result of type `$have` as node `$n`'s class (a typed result boxed for a cell site). */
+    private function invokeResult(Node $n, Type $have, int $d): int
     {
         $want = self::kind($n->type);
         $hk = self::kind($have);

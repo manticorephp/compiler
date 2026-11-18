@@ -107,7 +107,10 @@ trait LowerBuiltins
         }
         if (isset($this->callees[self::ROUTES[$name]])) {
             // a prelude function's native-side stand-in (prelude/native: the printers' guarded arms, …)
-            return $this->userCall($this->synth(self::ROUTES[$name], $n->args, $n->type, $n));
+            $rt = $this->callees[self::ROUTES[$name]]->returnType;
+            $d = $this->userCall($this->synth(self::ROUTES[$name], $n->args, $rt, $n));
+            // the stand-in may declare a narrower result than the call site (a cell): boxed to the site's class
+            return $this->invokeResult($n, $rt, $d);
         }
         $this->reject('builtin ' . $name, $n->type->toString());
     }
