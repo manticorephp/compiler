@@ -169,7 +169,7 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   `closures.md`. Open: by-ref capture (M6), `register_shutdown_function`, `preg_replace_callback`, `bind` / `call`.
 - **M6 References finish (A).** Step 7, 8, 9, lazy boxes,
   by-ref method args, static props on box layout, `VecCopyOnAssign` fix. After M1 (C4 cells) and M5 (closure
-  capture). The only milestone with LLVM-output impact: write the plan before starting.
+  capture). The only milestone with LLVM-output impact: plan in `references-m6-plan.md` (2026-11-18).
 - **M7 Remaining `Box_` sites (shared MIR).** One PR per 2-3 sink classes, IR byte-identical per class. Can start any
   time after M1; do it before M6 if M6's boxes need planned ownership. Files: `Nodes.php`, `MaterializeBoxes`,
   `OwnershipFlow`, EmitLlvm. Not parallel with M6 (same ownership code).

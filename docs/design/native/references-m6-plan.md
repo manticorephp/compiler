@@ -1,0 +1,364 @@
+# Native backend: M6 "References finish" plan
+
+Status: plan, 2026-11-18, branch `spike/native-m6` off `spike/native-backend` @ 5c7bb3854. No code yet.
+Scope (gaps.md §3, §8 M6): references.md steps 7, 8, 9; lazy boxes; by-ref method args; static props on the
+box layout; the `VecCopyOnAssign` fix; `refKept` on Monomorphize clones; `use (&$x)`; the by-ref boxes M7
+left as emitter boxes. Companions: `references.md` (design, as built 0–6), `cells.md` (§2.6 R1–R5, "M1 cell
+closure: as built", "M7 sink boxes: as built"), `closures.md`, `objects.md`.
+
+M6 is the only milestone with LLVM-output impact. **This plan keeps that impact to two small shared-MIR
+slices (M6.3, M6.4)**. Everything else is `src/Compile/Native/**` only, and the LLVM IR stays byte-identical.
+
+## 1. Inventory
+
+### 1.1 Status per form (probes, 2026-11-18)
+
+Each probe is a 3–10 line program, compiled with `bin/manticore compile` (LLVM, -O2) and
+`compile --backend=native` from this worktree, and compared byte for byte with `php -d xdebug.mode=off`
+(PHP 8.5.12). Probe sources are in §1.4. **ok** = matches php, **refuse** = compile error naming the node
+(the message is quoted), **WRONG** = runs but disagrees with php.
+
+| # | form | LLVM | native |
+|---|---|---|---|
+| r01 | `$y = &$x` between plain locals (int, string, array; main + function) | ok | refuse `reference $h of a cell (needs REF cells, step 7)`: the front end types plain–plain aliases `cell` (`LocalSlots::aliasBoxNames`) |
+| r02 | by-ref param, function, int / array | ok | ok |
+| r03 | by-ref arg to a constructor / method / static method | ok | refuse `by-ref argument to C____construct (method / constructor calls)` (`LowerObjects.php:554`) |
+| r26 | by-ref arg to an instance method only | ok | refuse (same) |
+| r04 | by-ref param of a closure called directly | ok | ok |
+| r05 | dynamic call by string of a user fn with a by-ref param | ok | ok (the front end resolves it statically) |
+| r05b | dynamic call by string of a by-ref **builtin** (`$s = "sort"; $s($a)`) | **WRONG** (`Call to undefined function sort()`) — new repro | refuse `call to non-user function sort` |
+| r06 | `&f()` with a static; `&$obj->get()` returning an element | ok | refuse `$v = &method_call (needs a by-ref function call)` |
+| r27 | by-ref method return of a property | ok | refuse (same) |
+| r30 | `function &id(int &$p) { return $p; }` | ok | refuse `return by reference of $p (… needs REF cells, step 7)` (`LowerRefs.php:349`) |
+| r35 | the same with untyped `&$p` | **WRONG** (prints `3.4584595208887E-323`) — new repro | refuse `ref_bind : void` |
+| r07 | scoped by-ref foreach | ok | ok |
+| r08 | foreach puzzles (`1,2,2`, `2,4,99`) | ok (0d) | refuse `by-ref foreach over load_local whose elements stay references after the loop` |
+| r36 | by-ref foreach over a by-value `array` param | ok | refuse (non-scoped: `return $a` after the loop) |
+| r37 | element of a by-value `array` param passed by ref | ok | refuse `by-ref argument of borrowed $a` (`VecCopyOnAssign` does not count it, `LowerRefs::ownsBuffer`) |
+| r09 | `use (&$x)` int / string | ok | refuse `by-ref closure capture (closures, step 9)` |
+| r31 | `use (&$g)` where `$g` is a `global` in the enclosing function | **crash** (SIGSEGV) — new repro | refuse (same) |
+| r10 | `global $g` | ok | ok |
+| r11 | `static $n`, static array | ok | ok |
+| r17 | `$GLOBALS['g']` read / write | ok | ok |
+| r12 | by-ref arg of a property; `$r = &$o->v`; `$q = &$o->a` | ok | refuse `$r = &property_access (element / property reference: needs REF cells, step 7 / 8)` |
+| r25 | by-ref arg of a property only | ok | refuse `by-ref argument property_access (property / temporary: objects step 8)` |
+| r40 | write a string through `$r = &$o->intProp` | **WRONG** (stores a pointer; php: `Cannot assign string to reference held by property P::$v of type int`) — new repro | refuse |
+| r23 | by-ref foreach over a property | ok | refuse (non-scoped) |
+| r13 | `inc(S::$n)`; `$r = &S::$n`; `$l = &S::$l` | ok | refuse `$r = &static_prop` |
+| r32 | `function &sp() { return S::$n; }` then write through it | ok | **WRONG** (prints `0`, php `4`): `refReturnBox` puts any other value in a fresh box (`LowerRefs.php:343`), so the reference is a copy |
+| r33 | `$x = &S::$l` in a function | ok | refuse `$x = &static_prop` |
+| r14 | `$r = &$a[1]; $b = $a; $b[1] = 9;` (element ref, shared on copy) | ok | refuse `$r = &array_access` |
+| r34 | rc-1 unwrap: `$r = &$a[0]; unset($r); $b = $a;` | ok | refuse (same) |
+| r16 | `[&$x]`, `$a[] = &$x`, copy of an array that holds a ref | ok | refuse `ref_cell of load_local (needs REF cells, step 7)` |
+| r19 | `[$a, [&$b, $c]] = $arr` | ok | refuse `$b = &array_access` |
+| r15 | `function f(int &...$xs)` | ok | refuse `ref_cell of load_local` |
+| r18 | `sort($a)`, `array_walk($b, fn(&$v))`, `array_push/pop`, `preg_match(…, $m)` | ok | refuse `reference $v of a cell` in the `array_walk` closure (a by-ref param of kind `c`) |
+| r20 | `unset($y)` of an alias | ok | refuse `reference $y of a cell` |
+| r22 | callee keeps the ref (`$this->refs[] = &$x`) | ok (first line) | refuse `ref_cell of load_local` |
+| r24 | element passed to an untyped `&$n` | ok | refuse `by-ref element of vec[int] : int` (param kind `c`, element `i`: native never converts) |
+| r24b | missing element passed to `int &$n` | **WRONG** (vivifies 0; php `TypeError`) — new repro | refuse `by-ref element of vec[unknown] : cell` |
+
+Five LLVM bugs the probes found had no repro. They are now XFAIL repros, committed with this plan;
+`tools/file_bug.sh` files each one (not run: filing is the user's call):
+`tests/aot/repro/crash/byref_capture_of_global_in_function.php` (r31),
+`wrong/return_byref_untyped_byref_param.php` (r35), `wrong/byref_typed_param_vivified_null_no_typeerror.php`
+(r24b), `wrong/dynamic_call_builtin_byref_by_name.php` (r05b),
+`wrong/typed_prop_ref_store_wrong_type.php` (r40). `xfail.sh -k <name>` says XFAIL for each.
+
+### 1.2 Corpus tally (native)
+
+`tools/native_refusals.sh -k byref -k ref_ -k refbox -k foreach_by -k global -k static_local -k unset_ref -k
+unset_local -k closure_by -k _ref -v --run` (274 `tests/aot` cases):
+
+| count | key | slice |
+|---|---|---|
+| 34 | pass | — |
+| 32 | `ref_cell of load_local` | M6.6 / M6.7 |
+| 23 | `by-ref argument to X (method / constructor calls)` (sum of per-method keys) | M6.1 |
+| 19 | `$r = &array_access` / `&property_access` / `ref_cell of array_access / property_access` | M6.6, M6.8 |
+| 15 | `reference $x of a cell` | M6.5 |
+| 15 | non-scoped by-ref foreach | M6.7 |
+| 13 | by-ref closure capture | M6.9 |
+| 6 | `by-ref argument … (property / temporary: objects step 8)` | M6.8, M6.10 |
+| 4 | `&method_call` / `&invoke` / `return by reference of $n` | M6.1, M6.7 |
+| ~110 | not reference work (`__mir_argc` 15, `__mc_errno` 10, generator 9, reflection, `stdClass`, …) | other milestones |
+| 3 | wrong: `self_ref_accumulator`, `reflection_reference_plain_elements` (SIGSEGV in `__mir_var_dump`), `typedef_refine` — none contains `&`; picked up by the name filter only | not M6 |
+
+Case names per key: the `-v` output (regenerate; the list is long and goes stale as other milestones land).
+
+### 1.3 Existing repros and issues that belong to M6
+
+| repro / issue | LLVM | native today | M6 slice that must answer it |
+|---|---|---|---|
+| #746 `crash/byref_static_return_compound_assign_loop` | crash | **pass** | — (LLVM-only bug; native's `&f()` is right) |
+| #749 `wrong/byref_param_null_default_omitted` | wrong | refuse (method by-ref arg) | M6.1 (then the omitted-null default of kind `a`, M6.10) |
+| #720 `wrong/foreach_byref_elements_not_references` | fixed by 0d on the spike branches (not on main yet) | refuse | M6.7 |
+| #72 `foreach_byref_object_ids` (promoted by 0d) | ok | refuse (non-scoped) | M6.7 |
+| #642 `wrong/local_read_before_later_ref_bind` | wrong | refuse `$x = &array_access` | M6.6 |
+| #551 `wrong/unset_reused_ref_name_keeps_value` | leak | refuse `ref_cell of array_access` | M6.6 |
+| #41 `wrong/foreach_byref_array_shift` | wrong | refuse (non-scoped) | M6.7 (references.md §3.5: position + bindRef scan) |
+| #549 `wrong/foreach_byref_store_keeps_old_object` | wrong | refuse `$v of a cell` | M6.5 / M6.7 |
+| #597 `wrong/erased_invoke_literal_to_byref_corrupts` | wrong | refuse `$x of a cell` | M6.5, then M6.9 (dynamic calls) |
+| #353 `wrong/ref_store_property_arg_dynamic` | wrong | refuse `dyn_prop` | M6.8 (a dynamic property stays refused) |
+| #613 `crash/ref_prop_nested_append_elem` | refused at emit | refuse `ref_cell of property_access` | M6.8 |
+| #630 `wrong/global_unassigned_reads_zero` | wrong | **wrong** (same: the front end types the global `int`) | not M6: front end (type an unassigned global nullable); M6.2 must not hide it |
+| #671 #672 element ref rebind / unset drops the value | wrong | refuse | M6.6 (store into a REF slot stores through; `unset($a[k])` drops the REF, not the value) |
+| #669 self-capture by ref never freed | leak | refuse | M6.9 (needs a cycle collector: ceiling, both backends) |
+| #667 by-ref captured array in a generator closure | leak | refuse (generators) | M8 |
+| #687 `unset($GLOBALS['h'])` never releases | leak | not probed | M6.2 (module cell unset) |
+| #752 raw int element whose bits look like a REF cell is dereferenced | wrong | n/a (native never derefs outside the element read path, R4) | — (native safe by construction; the LLVM fix is separate) |
+
+### 1.4 Probe sources
+
+The probes were deleted after the run (scratch). The ones that found bugs are now the repros above. The
+rest are one-liners that M6's native tests reproduce (§3 lists them per slice).
+
+## 2. Design
+
+### 2.1 What stays from references.md
+
+The representation is unchanged. A name is V, S or A (`RefPlan`). An A name is `addr` plus `own`. A box
+uses the `MemoryAbi` REF layout, and `data` is a value-slot address. Module cells are static boxes with
+`REF_RC_STATIC = -1`. Native never converts a representation at a binding: it verifies the kinds agree, or
+refuses. A REF cell exists only inside a cell-channel element or a cell property slot. An A name never holds
+a REF word in a vreg (R4). Lazy boxing is already built (fd0a91650): a frame box is allocated at the first
+access before any binding, so `$r = &f()` never mallocs.
+
+### 2.2 New pieces, per gap
+
+**Boxes that hold a cell (M6.5).** `RefRuntime::NEW` already stores any word. Add `ref_rel_c`: at count 0 it
+runs `cell_drop(value)`. `RefRuntime::relFor` maps the `cell` flavor to it (today it answers null, so
+`boxRel` refuses). Remove `refKinds`' `k === 'c'` refusal (`LowerRefs.php:96`). `refLoad` of a `c` name
+already goes through `cellElemRead` (the R3 door). `refStore` of `c` already takes `cellElemWord`. The drop
+side is `refSlotDropFlavor('cell')`. `CellVerify` gains R5: a `ld` through an A name's `addr` whose kind is
+`c` is a producer. This is the largest single unlock (r01, r18, r20, 15 corpus cases). It needs no REF
+cell, because a box of a cell is not a REF cell.
+
+**REF cells (M6.6).** As references.md §3.4 and cells.md §2.6. In detail:
+
+- `__nrt_cell_retain` / `__nrt_cell_drop` get the tag-9 arm (`ref_retain` / `ref_rel_c`).
+- `cellElemRead` (`LowerCells.php:348`, a `ponytail:` stub today) gets the deref arm: tag 9 →
+  `ld [payload]`. The cell property read gets the same arm.
+- The cell element store and the property store test the old word. If it is a REF, they store through the
+  box: the old value is dropped by `c` and the slot stays unchanged.
+- `ArrayRuntime::copy` / `cow` / the release walk handle a REF: if `!ref_shared(box)`, the copy gets the
+  box's value (`cell_retain`); if shared, the copy retains the box. `__nrt_ref_shared` is new.
+- `__nrt_a_ref_box{,_s,_c}`: a `ref_slot`, then promote the element in place to `cell(REF, box)`.
+- `RefAddr_($r, $a[k])` → `ref_retain(a_ref_box)`, rebind `$r`.
+- `RefCell_(local)` → the source is A + boxed (RefPlan already boxes `RefCell_` sources on the LLVM path,
+  and native must add it), and the cell is `CELL_REF_TAG_BITS | box`.
+- `RefCell_(element)` → `a_ref_box`.
+- `unset($a[k])` of a REF element drops the REF (`ref_rel_c`), never the value (#671).
+
+The MIR already types every array whose element is referenced as cell-elemented: `dump-mir` of r14 shows
+`vec[cell]` for `$a` (`collectRefCellLocals` / `hasRefStoredElems`). So native needs no promotion. A
+raw-channel element `RefAddr_` stays refused, naming the node.
+
+**Kept by-ref params (M6.7).** The callee side: a `refKept` param is A with `own = 0`, and its `addr` is
+a box (the caller's obligation). The caller side, per the argument:
+- a local becomes A + boxed (RefPlan adds it, as for a `RefCell_` source);
+- an element → `a_ref_box`;
+- a static prop → its static box (M6.2);
+- a property → the slot promotion of M6.8;
+- anything else is refused.
+
+`return $p` by ref from a by-ref function: today it is refused (`$refKept` does not count it). Native
+computes **"returned by ref"** itself, in `RefPlan`: the function is `returnsByRef` and has a `return $p` of a
+by-ref param. Callers treat such a param exactly as a kept one. No MIR change: see open question 3.
+
+**Non-scoped by-ref foreach (M6.7).** 0d already rewrites it into `$v = &$a[$k]` per step
+(`LowerFromAst::bindRefTakenForeachVars`). Once `RefAddr_` on an element works, RefPlan accepts
+`Foreach_::$bindRef` and the loop falls out. Iteration goes by position over the live buffer, with the
+re-find after the body (#41 shape). Over a property subject (r23) it waits for M6.8.
+
+**Static props on the box layout (M6.2).** `LowerObjects::globalSym` emits `[REF_TAG_MAGIC, value,
+REF_RC_STATIC]`, the same as `LowerRefs::cellSym`. Every static-prop access adds the `+8` value offset: one
+helper, `staticAddr($g)`, and the `ld` / `st` sites call it. `staticInits` for string / cell defaults
+writes at +8.
+
+New forms then come with no REF cell: `RefAddr_($r, C::$p)` binds `addr = own = static box`, and a by-ref
+return of `C::$p` hands out the static box. `refReturnBox` must stop boxing a copy for every non-A source.
+It refuses property / element sources until M6.6 / M6.8. **This closes r32, a silent wrong answer
+today.** That refusal lands in M6.1, before anything else.
+
+A static prop rebound by reference (`C::$p = &$x`) needs an indirection slot, so it stays refused, naming
+the node. `unset` of a module cell in main scope (#687 family): rebinding the cell name to a fresh frame
+box in `__main` is the same as in a function. The refusal at `LowerRefs.php:374` goes away.
+
+**By-ref method / constructor / static-method args (M6.1).**
+- `callMethod` already routes a by-ref arg through `refArg` when `$refOk` is set. What is missing:
+  - `RefPlan::scan` must see `MethodCall` / `StaticCall` / `New_` args. Today it scans only `Call`, so their
+    S names never get slots.
+  - `refCheck` must run after the method call.
+  - For a multi-target dispatch, every arm's param must agree on by-ref and kind. Refuse otherwise.
+- By-ref method returns: `RefBind_` over a method call through `userCall($call, true)`'s method twin.
+
+**Properties (M6.8).**
+- By-ref arg of a property (transient): pass the slot address `obj + propertyOffset`. Conditions:
+  - the receiver is a local, or a temp held for the call;
+  - the declared kind equals the param kind;
+  - the callee is not kept.
+
+  Kept, or `$r = &$o->p` / `RefCell_($o->p)`, needs a cell-typed slot. The MIR already retypes
+  ref-bound props (`Module::$refStoredProps`, `findRefBoundProps`). The slot then holds
+  `cell(REF, box)` (promote on first bind), and `clone` retains the box.
+- php's typed-reference rule (r40): a store through a REF that came from a typed property checks the
+  declared type, with php's `TypeError` text. Native records the type source per box: the slot's class
+  and prop for a property promotion, checked in the store-through path when the box was promoted from a
+  typed slot. See open question 5.
+- A dynamic property (`$o->$name`) stays refused.
+
+**Closures (M6.9; touches files M5b owns, so it lands after M5b merges).**
+- `LowerClosures::closureNew` (`:627` refusal): a by-ref capture stores the source's box (`ref_retain`).
+  The source local is A + boxed (`RefPlan` adds by-ref-captured names). A `global` / static source hands
+  out its static box: the r31 shape, which crashes on LLVM.
+- `closureEntry`: the capture param is already `Param::$byRef` in MIR (`LowerFns.php:560`). It becomes A
+  with `addr` = the env word and `own = 0`, plus `nonBox` = false (it is a box).
+- `closureFunctions` drop fn: a by-ref capture word releases by `ref_rel_<k>` of the capture's binding.
+- `&...$vars` / ref spread (r15): the pack is an array of REF cells (`RefCell_` per arg, M6.6 machinery).
+  The callee's `foreach ($xs as &$x)` is the non-scoped form over a cell array.
+- By-ref params through thunks: today a closure with by-ref params has no thunk, so a dynamic call raises
+  "Object of type Closure is not callable" where php calls it. See open question 4.
+- `LowerCellObjects.php:417` skips by-ref args in cell-receiver calls. They become `refArg` like typed
+  receivers.
+- `prelude/native/callables.php` (`__nat_call_dyn`) is unchanged, unless open question 4 picks "thunks take
+  addresses".
+
+**Representation conversion at a by-ref argument (M6.10, the M7 leftover).** The LLVM path converts with a
+scratch slot and a write-back (`emitByRefCellBox` and its family, cells.md implicit-boxing table, "by-ref /
+reference boxes"). Native refuses (r24). Proposal, native-only:
+- The callee does not keep, the arg is a V/S local or element of kind `k`, and the param is `c`. Then the
+  `fslot` holds `box_k(local)`, with the payload moved, not retained (the S slot owns what it holds).
+- After the call, on both edges: if the cell's tag is exactly `k`, it is unboxed back. Otherwise the
+  boundary `TypeError` (`CellRuntime::ARG_FAIL` text) is raised, because the local cannot hold another
+  kind: that would mean the front end's typing of the local was wrong.
+- The reverse direction (param `k`, arg a cell) unboxes in, checking with the param's boundary message
+  (r24b's `TypeError` falls out), and boxes back.
+
+This is representation, not ownership. The ownership is the S slot's move, which the shared plan already
+models (`refArgIn`), so no MIR `Box_` is needed. See open question 2.
+
+**Lazy boxes, the rest (M6.11).** Allocation is lazy already. The remaining cost is the `boxAt` null test
+on every access of a lazily boxed name. Plan: a dominance fold. After the first `boxAt` on a path, later
+tests in blocks it dominates are dead. This is local to `LowerRefs` (remember the block that boxed), with no
+optimizer change. Measure first with `swap` / `&cell()` / foreach benches from references.md "Measured". If
+it is under 5 %, drop it.
+
+### 2.3 Ownership (shared plan) and M7's `Box_::$retain`
+
+- Every REF-cell store into an element / property slot is a `RefCell_` / `RefAddr_` / `ref_bind`. M7
+  deliberately left these unboxed ("references rebind the slot"). Their counts are fixed rules (retain the
+  new box, release the old binding), not data-dependent decisions. So M6 adds **no** `Box_` and no new
+  OwnershipFlow fact for them. The one shared flavor stays `Ownership::boxValueFlavor`. A box holding a
+  cell gives `'cell'`, which native maps to `ref_rel_c`.
+- A store through `addr` keeps `Ownership::refSlotDropFlavor` (built in step 0b). The retain half is
+  native's `coOwn` / `cellElemWord`, which for a cell sink already executes the M7 planned
+  `Box_::$retain` (`cellElemWord` reads it). So a typed value stored through a `c` A name reuses M7's
+  model unchanged.
+- The borrowed-name rule (references.md §4) stays. A by-ref foreach / element by-ref arg over a by-value
+  param is legal only when the param is copied on entry. M6.4 makes the shared `VecCopyOnAssign` answer
+  that.
+
+### 2.4 Shared-MIR changes and their LLVM effect
+
+| slice | change | files | expected LLVM IR effect | proof |
+|---|---|---|---|---|
+| M6.3 | copy `Param::$refKept` onto the clones: `Monomorphize::cloneWith` (`:626`), `freshenClosures` (`:991`), `ResolveMethodFcc` (`:300`, `:406`, `:458`) | 2 files, ~6 lines | **byte-identical expected.** The only LLVM reader is `InferScans` (`:3357`, `:3362`: retype a kept by-ref param to cell). A clone made from an already retyped param carries `cell` anyway. If a case differs, it is a by-ref *dim* clone (`$at` replaces the retyped type), which means a latent LLVM bug. Each such diff is explained, with a repro, before landing | md5 diff below; the expectation is 0 lines; every non-zero line is named in the commit |
+| M6.4 | `VecCopyOnAssign::paramCopiedOnEntry` also counts (a) a by-ref `Foreach_` whose subject is the param, (b) the param as the root of an element passed to a by-ref parameter (`passedByRef` extended to `ArrayAccess_` roots), and (c) the param as a whole passed by ref (a `mutatesArg0` superset) | `VecCopyOnAssign.php` | **intended diff, output identical.** LLVM already gets r36 / r37 right, by separating at the loop / call. After the change those functions copy on entry and enter OWNED (`OwnershipFlow` keys ownership off the same predicate), so the IR moves the copy to the prologue and adds the exit drop. Expected diff set = exactly the cases whose functions contain those shapes over a by-value `array` param | md5 diff, plus a grep that predicts the differing set (§2.5); AOT `-k foreach -k byref -k ref` green on LLVM; `leak_*` among them flat |
+
+Nothing else in M6 touches `Nodes.php`, `Ownership.php`, `OwnershipFlow`, passes or `MemoryAbi`. A later
+slice that finds it must is out of plan: it stops and the plan is revised.
+
+### 2.5 Proof method (as M7)
+
+```
+cp bin/manticore /tmp/mc.base        # before the slice (rm first: cp over a signed binary is SIGKILL on macOS)
+# after bin/build:
+for f in tests/aot/cases/*.php; do
+  printf '%s %s\n' "$(basename $f)" "$(/tmp/mc.base dump-llvm-mir "$f" 2>/dev/null | md5)" ; done > /tmp/base.md5
+for f in tests/aot/cases/*.php; do
+  printf '%s %s\n' "$(basename $f)" "$(bin/manticore  dump-llvm-mir "$f" 2>/dev/null | md5)" ; done > /tmp/new.md5
+diff /tmp/base.md5 /tmp/new.md5 | head -200
+```
+
+All 2896 cases, base vs the slice's commit. Both lists are deleted after reading. For M6.4 the predicted
+set is the cases where a function has an `array`-hinted by-value param that is the subject of `as &` or
+the root of a by-ref element arg. A small `php` scan over `dump-mir` gives that set. The two sets must be
+equal. A case outside the prediction blocks the slice.
+
+## 3. Slices
+
+Each slice can land and be gated on its own. It is one commit or one small PR on the spike branch. Gate:
+- its `tests/native` cases (php's output, a 200k-iteration `memory_get_peak_usage` flat check where it
+  allocates), run with `run.sh`, `--asm`, and `NBE_EH_ASSERT=1`;
+- the refusal tally delta (`native_refusals.sh` with the §1.2 filters, `--run`): no new `wrong`;
+- the named AOT cases added to `tests/native/aot_ok.txt`;
+- `xfail.sh` for the named repros.
+
+The user runs the heavy gates. **LLVM** column: does the slice change LLVM IR?
+
+| # | slice | LLVM | depends | tests | risk | size |
+|---|---|---|---|---|---|---|
+| M6.0 | Five new XFAIL repros (§1.1), this plan. File the issues with `tools/file_bug.sh` (user) | none | — | xfail.sh: 5 XFAIL | — | done here |
+| M6.1 | Hardening + methods: `refReturnBox` refuses property / element / static-prop sources (**r32 silent wrong → refusal**); `RefPlan` scans `MethodCall` / `StaticCall` / `New_` by-ref args (S slots, `refKept` refusal); `refCheck` after method calls; dispatch arms must agree on by-ref + kind; `RefBind_` over a method call (by-ref method returns of static / frame box / fresh value) | none | — | native `ref_method_args` (r03, r26, ctor, static, abstract dispatch, out-param of a defined local), `ref_method_return`, `leak_refs` part 2; AOT `byref_params`, `byref_abstract_method_arg`, `byref_default_omitted_static`, `byref_retype_call_kinds`, `ctor_byref_array_param`, `byref_method_return` (+ the other method-key cases that then pass); #749 moves to its own key | low; `callMethod` already has `$refOk` | S–M, ~250 |
+| M6.2 | Static props on the box layout (`globalSym` = `cellSym` layout, `staticAddr`), `RefAddr_` / by-ref return / alias of `C::$p`, `unset` of a module cell in main, `C::$p = &$x` refused by name | none | M6.1 | native `ref_static_prop` (r13, r32, r33, cell + string defaults, inheritance-shared static), `leak_refs` part 3; AOT `ref_to_static_prop`, `static_prop_global_const`, `static_local_*` stay green; #630 stays XFAIL (front end) | low–medium: every static-prop access site moves by 8 (one helper; `--asm` cross-check) | S, ~150 |
+| M6.3 | **Shared:** `refKept` on Monomorphize / freshenClosures / ResolveMethodFcc clones | **yes, expected identical** | — | md5 over all cases (expect 0); AOT `-k byref -k ref` on LLVM; native: a kept by-ref dim param refused by name (no longer silently treated as not kept) | low, unless a diff shows a latent LLVM bug | S, ~10 + evidence |
+| M6.4 | **Shared:** `VecCopyOnAssign` counts by-ref foreach / by-ref element / whole by-ref arg of a by-value array param | **yes, intended diff** (output identical) | — | md5 set = predicted set; AOT `-k foreach -k byref -k ref -k leak` on LLVM; native r36, r37 compile (scoped / element path), `ref_byval_param` | medium: a param copied on entry also changes ownership (enters owned) on LLVM; leak cases are the check | S, ~40 + evidence |
+| M6.5 | Boxes of cells: `ref_rel_c`, `relFor('cell')`, `c` A names (frame boxes, aliases, by-ref params of kind `c`, `&f()` of a cell), `CellVerify` R5 | none | M6.1 | native `ref_cell_box` (r01, r20, untyped `&$n` params, `array_walk` closure `&$v` r18, alias + unset, `&f()` returning a cell), `leak_ref_cell_box`; AOT `ref_assign`, `ref_alias_conditional_branch`, `unset_ref_alias_keeps_source`, `global_ref_alias_join`, `byref_param_retype` | low (no new atom) | M, ~250 |
+| M6.6 | REF cells: tag-9 arms (`cell_retain` / `cell_drop`, `cellElemRead`, property read), store-through on element / property stores, `ref_shared` + copy / cow / release unwrap, `a_ref_box{,_s,_c}`, `RefAddr_` / `RefCell_` on locals and elements, `$a[] = &$x`, list refs, `unset($a[k])` of a REF | none | M6.5 | native `ref_elem` (r14, r34, r16, r19, #642 / #551 / #671 / #672 shapes), `ref_cell_literal`, `leak_ref_elem`; AOT `ref_element_rc1_shared_on_copy`, `ref_elem_relocation`, `ref_cell_literal_local`, `ref_cell_walkers`, `byref_destructure`, `refbox_sources`, `ref_element_string_write`, `ref_element_write_through_ownership`; repros #642, #551 checked natively (green there, XFAIL on LLVM until fixed) | **high**: touches every cell element read / store and the array copy walk; `NBE_CHECK=1` run of the whole native suite required | L, ~550 |
+| M6.7 | Non-scoped by-ref foreach (accept `bindRef`, position + re-find), kept by-ref params (caller boxes / `a_ref_box`), "returned by ref" params (`return $p`) | none | M6.6, M6.3 | native `ref_foreach_puzzles` (r08, append in body, `$b = $a` in body), `ref_kept_param` (r22, r30, r35), `leak_ref_foreach`; AOT the 15 non-scoped foreach cases (§1.2), `ref_store_*` (12), `byref_variadic_*` waits for M6.9; repros #41, #549, #720 natively | medium–high: iteration identity under mutation (#41) | M, ~350 |
+| M6.8 | Properties: by-ref arg of a property (slot address), `&$o->p` / `RefCell_($o->p)` with slot promotion, clone shares, typed-reference store check (r40), by-ref foreach over a property (r23) | none | M6.6 | native `ref_prop` (r12, r25, r23, r40, clone), `leak_ref_prop`; AOT `byref_property`, `prop_ref_assign`, `prop_ref_rebind`, `ref_cell_property`, `byref_array_property`, `ref_store_prop_arg`, `byref_typed_prop_type_error`; #613 natively | medium | M, ~350 |
+| M6.9 | Closures: `use (&$x)` (incl. a global / static source, r31), capture drop, `&...$vars` / ref spread, by-ref args through cell receivers (`LowerCellObjects:417`); **after M5b merges** (its files) | none | M6.6, M5b | native `ref_closure` (r09, r31, r15, capture outlives frame, overwrite releases old), `leak_ref_closure`; AOT the 13 capture cases, `byref_variadic_*` (7), `spread_into_byref`, `spread_byref_*` | medium; file conflict with M5b if started early | M, ~300 |
+| M6.10 | By-ref representation conversion (typed ⇄ cell, strict write-back), omitted by-ref defaults of every kind (`null_const` arg) | none | M6.5 | native `ref_convert` (r24, r24b, int / string / array locals into untyped `&$x`, a callee storing another kind → `TypeError`), `leak_ref_convert`; AOT `byref_mixed_param_repr`, `byref_cell_scalar_out`, `byref_mixed_default_null_omitted`, `omitted_byref_array_default_released`, #749 | low–medium | S–M, ~180 |
+| M6.11 | Lazy boxes: the dominated `boxAt` test fold; measure first, drop if < 5 % | none | M6.5 | bench numbers in references.md "Measured"; native suite unchanged | low | S, ~60 |
+
+Order: M6.1 → M6.2 → M6.3 → M6.4 → M6.5 → M6.6 → M6.7 → M6.8 → M6.10 → M6.9 → M6.11. M6.3 and M6.4 are
+independent of the native slices and may land first, as their own small PRs, to keep the LLVM diffs
+separate from native work. M6.9 waits for M5b.
+
+**Bootstrap two-step rule.** No slice adds syntax, a builtin, a stdlib / prelude name or a `MemoryAbi`
+layout change (`REF_RC_STATIC` already exists). Nothing in `src/` uses any of it. So every slice builds
+with the pinned v0.18 and the tree needs no follow-up generation. Native runtime helpers are LIR
+(`RefRuntime`, `ArrayRuntime`), not PHP. If M6.9 picks the thunk option (open question 4) and adds a body
+to `prelude/native/callables.php`, that file is compiled only by the native backend, so the pin never sees
+it. M6.3 and M6.4 change compiler passes only. Their effect on the compiler's own build is the md5 /
+self-host build (`bin/build` twice, bit-identical), run by the user at the end.
+
+**Linux.** Nothing in M6 touches `src/Runtime/`, syscalls or errno. The native tests run on Linux once M10
+(ELF) exists. Until then, macOS arm64 only, stated in each slice's report.
+
+## 4. Open questions (recommendation first)
+
+1. **M6.4: the shared `VecCopyOnAssign` change (intended LLVM IR diff) or a native-only answer?**
+   *Recommend shared.* One predicate already decides "copied on entry ⇒ owned" for both backends. A
+   native-only path would need a second ownership fact for the separated copy, which OwnershipFlow would
+   have to plan anyway: also shared, and bigger. The LLVM cost is a prologue copy in place of a separate
+   at the loop / call: the same work when the loop runs, an extra copy when a by-ref element arg sits on a
+   cold branch. If that cost matters, restrict (b) and (c) to arguments not under a condition.
+2. **The by-ref boxes M7 left as emitter boxes: materialize as MIR `Box_` (LLVM byte-identical, as M7) or
+   convert natively (M6.10)?** *Recommend native.* These sites convert a representation around one call,
+   with a write-back. Their only ownership is the S slot's move, already planned (`refArgIn`). A MIR node
+   would add a third planned fact (unbox-back kind) and touch eight LLVM emitter sites for no LLVM
+   benefit. The LLVM sites die with LLVM.
+3. **`return $p` from a by-ref function: extend `Param::$refKept` (an LLVM IR diff through `InferScans`,
+   which may fix the new r35 repro) or keep it native-only (M6.7)?** *Recommend native-only in M6.7.* Then
+   try the `refKept` extension as a separate LLVM fix slice against r35's repro, with its own md5 diff, only
+   if that repro turns out to be this cause.
+4. **Dynamic calls of functions / closures with by-ref params (no thunk today: "Object of type Closure is
+   not callable", where php calls it).** *Recommend:* thunks for by-ref signatures take a scratch cell per
+   by-ref param. That gives php's `call_user_func` semantics (by value, with php's warning text as an
+   exception per the project's warnings rule). A direct dynamic `$f($x)` whose target set has a by-ref
+   param and whose argument is an lvalue is refused at compile time, naming the call. That is narrow and
+   correct, and the full runtime by-ref decision (`ZEND_SEND_VAR_EX`) waits until the corpus needs it.
+5. **Typed-property references (php checks every write through a reference to a typed property; LLVM
+   stores garbage, r40).** *Recommend:* native enforces it in M6.8. A promoted box from a typed non-cell
+   property records its type source: one extra word after `REF_RC_OFFSET` in a native-only box variant,
+   or a side table keyed by box. Store-through checks it with php's text. This is a superset of LLVM, and
+   the repro records it. Alternative: refuse `&$o->typedProp` when the reference is stored or bound, and
+   allow only transient by-ref args, where the callee's param type already guarantees the kind. The
+   cheaper option, if the corpus does not need it.
+6. **`$a[] = &$x` / element refs over a raw-channel array the front end did not promote.** *Recommend:*
+   refuse by name, as today. The MIR promotes every array whose element is referenced (r14 shows
+   `vec[cell]`). A miss is a front-end bug, filed with a repro, not converted natively.
+7. **Cycle collection (#669: a closure capturing itself by ref).** *Recommend:* out of M6 for both backends.
+   It stays a known leak until a collector exists.
