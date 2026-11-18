@@ -624,6 +624,19 @@ trait LowerArrays
         if ($base instanceof \Compile\Mir\PropertyAccess_) {
             return $this->separatedProp($base);
         }
+        if ($base instanceof \Compile\Mir\StaticProp_ && $this->staticKind($base->type, $base->global) === 'a') {
+            // `C::$a[k] = v`: COW the slot's buffer when shared and store it back; NULL stays NULL
+            $sa = $this->staticSlot($base->global, 'a');
+            $cur = $this->ldw($sa, 0);
+            $do = $this->f->newBlock();
+            $end = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$cur], 0, true, '', 'eq', $end->id, $do->id));
+            $this->start($do);
+            $this->emit(new LirOp('call', $cur, [$cur], 0, false, ArrayRuntime::COW));
+            $this->emit(new LirOp('st', -1, [$cur, $sa], 0));
+            $this->start($end);
+            return $cur;
+        }
         if (!($base instanceof ArrayAccess_) || self::kind($base->type) !== 'a') {
             $this->rejectNode($base);
         }
@@ -654,6 +667,10 @@ trait LowerArrays
         }
         if ($base instanceof \Compile\Mir\PropertyAccess_) {
             $this->propWriteBack($base, $a);
+            return;
+        }
+        if ($base instanceof \Compile\Mir\StaticProp_ && $this->staticKind($base->type, $base->global) === 'a') {
+            $this->emit(new LirOp('st', -1, [$a, $this->staticSlot($base->global, 'a')], 0));
             return;
         }
         if (!($base instanceof ArrayAccess_)) {
@@ -690,6 +707,10 @@ trait LowerArrays
         $kk = $append ? '' : $this->keyKind($n->index);
         $key = $append ? -1 : $this->expr($n->index);
         $slot = self::elemKind($base->type);
+        if ($slot === '' && self::kind($n->value->type) === 'c' && self::cellElems($base->type)) {
+            // an element type the front end left unknown holds cells
+            $slot = 'c';
+        }
         $w = $this->slotWord($n->value, $slot);
         if ($late) {
             $a = $this->separated($base);

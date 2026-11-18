@@ -1169,6 +1169,9 @@ trait LowerBuiltins
     private function ffiCall(Call $n, \Compile\Mir\FunctionDef $fd): int
     {
         $sym = (string)$fd->ffiSymbol;
+        if ($fd->ffiLibrary !== '') {
+            $this->ffiLibs[$fd->ffiLibrary] = true;
+        }
         if ($fd->ffiVariadicFixed >= 0 || \count($n->args) !== \count($fd->params)) {
             $this->reject('ffi call ' . $sym, '');
         }

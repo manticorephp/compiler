@@ -517,6 +517,9 @@ trait LowerObjects
         if ($pk === 'o' && $a->kind === Node::KIND_NULL_CONST) {
             return $this->kInt(0);
         }
+        if ($pk === 's' && $a->kind === Node::KIND_NULL_CONST) {
+            return $this->nullStr();
+        }
         if (self::kind($a->type) !== $pk) {
             $this->rejectNode($a);
         }

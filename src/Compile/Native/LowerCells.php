@@ -253,7 +253,7 @@ trait LowerCells
         if ($n->type->kind === Type::KIND_INT) {
             return !($n instanceof IntConst && self::fits48($n->value));
         }
-        return $n->type->kind === Type::KIND_CELL && $this->own->tempCellOwned($n, false);
+        return $n->type->kind === Type::KIND_CELL && ($this->own->tempCellOwned($n, false) || self::toCell($n));
     }
 
     private function cellDrop(int $c): void
@@ -345,10 +345,16 @@ trait LowerCells
         return $this->cellMark($w);
     }
 
+    /** `__mir_to_cell(x)`: always a counted cell ({@see LowerClosures::cloBuiltin} co-owns a borrowed payload). */
+    private static function toCell(Node $n): bool
+    {
+        return $n instanceof \Compile\Mir\Call && $n->function === "__mir_to_cell";
+    }
+
     /** A cell producer that hands over its own +1 (call, arithmetic, owned conditional). */
     private function cellFresh(Node $v): bool
     {
-        return $this->own->tempCellOwned($v, false) || !$this->own->cellBoxRetains($v);
+        return $this->own->tempCellOwned($v, false) || !$this->own->cellBoxRetains($v) || self::toCell($v);
     }
 
     // ── expressions ───────────────────────────────────────────────────
@@ -1062,6 +1068,25 @@ trait LowerCells
         }
         $suffix = ' given' . ($this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
         $nul = $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
+        if (self::typedElems($p->type)) {
+            // a typed-element array parameter (`int[]`): the array's elements converted to that class, a +1
+            // copy the call gives back
+            $pre = $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
+                . self::hintText($p->type, $nul);
+            $arr = $this->unboxPtr($p->type, $c, $pre, $suffix);
+            $this->raiseUsed['TypeError'] = true;
+            $v = $this->call(ArrayRuntime::TYPED, [$arr, $this->kInt(self::hintOf($p->type->element)), $this->lit($pre), $this->lit($suffix)], 'i');
+            $this->checkExc($this->stmtLive);
+            $this->truncTmp($mark);
+            if ($own) {
+                $this->cellDrop($c);
+            }
+            if ($rel !== '') {
+                $this->releaseKind($rel, $raw);
+            }
+            $this->holdArg($v, 'a', $v);
+            return $v;
+        }
         $v = $this->unboxTo($p->type, $c, $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
             . self::hintText($p->type, $nul), $suffix, $nul);
         $this->truncTmp($mark);
@@ -1075,6 +1100,23 @@ trait LowerCells
             $this->holdArg($v, 's', $v);
         }
         return $v;
+    }
+
+    /**
+     * An array type whose elements are one non-cell class {@see ArrayRuntime::TYPED} can convert cells into:
+     * int / float / bool / string, a class (not an enum), an array of cells.
+     */
+    private static function typedElems(Type $t): bool
+    {
+        if ($t->kind !== Type::KIND_ARRAY || self::cellElems($t)) {
+            return false;
+        }
+        $el = $t->element;
+        if ($el === null || self::enumOf($el) !== null) {
+            return false;
+        }
+        $k = self::kind($el);
+        return $k === 'i' || $k === 'f' || $k === 's' || ($k === 'o' && $el->kind === Type::KIND_OBJ) || ($k === 'a' && self::cellElems($el));
     }
 
     /** TypeCheck's `(string)` (keepNull) of a cell bound to a `string` param: the boundary helper does that conversion, with php's message. */

@@ -26,6 +26,7 @@ use Compile\Mir\FloatConst;
 use Compile\Mir\For_;
 use Compile\Mir\Foreach_;
 use Compile\Mir\FunctionDef;
+use Compile\Mir\Param;
 use Compile\Mir\If_;
 use Compile\Mir\IncDec;
 use Compile\Mir\Instanceof_;
@@ -141,6 +142,15 @@ final class Lower
     private int $retWord = -1;
     /** @var array<string, FunctionDef> PHP name → `#[Symbol]` binding, called straight into the C symbol */
     private array $ffi = [];
+    /** @var array<string, bool> the `#[Ffi\Library]` names of the bindings this program calls (linked as `-l<name>`) */
+    public array $ffiLibs = [];
+    /** @var array<string, FunctionDef> native builtin → its scalar parameters ({@see BI_PARAMS}): php's names and types */
+    private array $builtinSigs = [];
+    private int $biTmp = 0;
+    /** Scalar parameters of the native builtins no declaration reaches the module for (php's names). */
+    private const BI_PARAMS = ['strlen' => [['string', 's']], 'strtoupper' => [['string', 's']], 'strtolower' => [['string', 's']],
+        'str_repeat' => [['string', 's'], ['times', 'i']], 'ord' => [['character', 's']], 'chr' => [['codepoint', 'i']],
+        'substr' => [['string', 's'], ['offset', 'i']], 'intdiv' => [['num1', 'i'], ['num2', 'i']], 'sqrt' => [['num', 'f']]];
     private Ownership $own;
 
     private LirFunc $f;
@@ -186,6 +196,14 @@ final class Lower
             if (\in_array($fd->name, self::$dead, true)) {
                 $this->callees[$fd->name] = $fd;
             }
+        }
+        foreach (self::BI_PARAMS as $bn => $ps) {
+            /** @var Param[] $params */
+            $params = [];
+            foreach ($ps as [$pn, $pk]) {
+                $params[] = new Param($pn, $pk === 's' ? Type::string_() : ($pk === 'i' ? Type::int_() : Type::float_()));
+            }
+            $this->builtinSigs[$bn] = new FunctionDef($bn, $params, Type::void(), new Block([], Type::void()));
         }
         $this->own = new Ownership(OwnershipContext::fromModule($module));
         $this->enums = $module->enums;
@@ -696,6 +714,10 @@ final class Lower
 
     private function reject(string $what, string $type): never
     {
+        if (\getenv('NBE_REJECT_TRACE') === '1') {
+            // debug: which lowering refused (debugging.md)
+            \fwrite(\STDERR, (new \Exception())->getTraceAsString() . "\n");
+        }
         throw new \RuntimeException('native: ' . $this->fn . ': unsupported ' . $what . ($type !== '' ? ' : ' . $type : ''));
     }
 
@@ -1185,6 +1207,12 @@ final class Lower
             $this->holdForDrops($r, 'o');
             $this->retWord = $r;
             $this->ownDrops($n, $moved);
+        } elseif ($k === 's' && $v->kind === Node::KIND_NULL_CONST) {
+            // `return null` from a `?string` function: the readable null string
+            $r = $this->nullStr();
+            $this->holdForDrops($r, 's');
+            $this->retWord = $r;
+            $this->ownDrops($n, '');
         } elseif ($k === 's') {
             if (self::kind($v->type) !== 's') {
                 $this->rejectNode($v);
@@ -2736,12 +2764,43 @@ final class Lower
      */
     private function builtin(Call $n): int
     {
-        if ($n->ownLive === []) {
-            return $this->builtinOf($n);
-        }
         $saved = $this->stmtLive;
-        $this->stmtLive = $n->ownLive;
+        if ($n->ownLive !== []) {
+            $this->stmtLive = $n->ownLive;
+        }
+        /** @var int[] $held */
+        $held = [];
+        $mark = \count($this->tmpV);
+        $sig = $this->builtinSigs[$n->function] ?? null;
+        if ($sig !== null) {
+            // a cell argument into a scalar-typed parameter: php's coercion at the boundary (TypeError named after
+            // the declaration), then the builtin takes the typed value
+            $args = $n->args;
+            foreach ($args as $i => $a) {
+                $p = $sig->params[$i] ?? null;
+                if ($p === null || $p->variadic || $p->byRef || self::kind($a->type) !== 'c' || !\in_array($p->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_BOOL], true)) {
+                    continue;
+                }
+                // line 0: php names no caller for an internal function
+                $v = $this->cellArg($sig, $i, $a, 0);
+                $held[] = $v;
+                $tmp = '__bi' . (string)$this->biTmp++;
+                $this->localKind[$tmp] = self::kind($p->type);
+                $this->locals[$tmp] = $v;
+                $args[$i] = new LoadLocal($tmp, $p->type);
+            }
+            if ($held !== []) {
+                $line = $n->line;
+                $n = new Call($n->function, $args, $n->type);
+                $n->line = $line;
+                $n->ownLive = $this->stmtLive;
+            }
+        }
         $r = $this->builtinOf($n);
+        $this->truncTmp($mark);
+        foreach ($held as $v) {
+            $this->cellArgDone($v);
+        }
         $this->stmtLive = $saved;
         return $r;
     }

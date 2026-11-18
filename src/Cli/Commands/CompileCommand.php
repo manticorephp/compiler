@@ -367,10 +367,20 @@ final class CompileCommand extends Command
             return 70;
         }
         if ($cross) {
+            // the link happens elsewhere: the libraries it needs ride beside the object
+            $ld = '';
+            foreach ($prog->libs as $l) {
+                $ld .= '-l' . $l . "\n";
+            }
+            if ($ld !== '' && !\Manticore\write_file($output . '.ldflags', $ld)) {
+                \Manticore\dprint('compile: cannot write ' . $output . '.ldflags (rc=73)');
+                return 73;
+            }
             return 0;
         }
         $t = \Compile\Stats::begin('link');
-        $rc = \Manticore\system('cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . ' -o ' . $output);
+        $libFlags = $prog->libs === [] ? '' : \Manticore\ffi_link_flags($prog->libs);
+        $rc = \Manticore\system('cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . $libFlags . ' -o ' . $output);
         \Compile\Stats::step('link', $t, -1, -1);
         if ($asm && \Manticore\CompileArgs::$keepIr) {
             \Manticore\dprint('compile: kept assembly ' . $objPath);

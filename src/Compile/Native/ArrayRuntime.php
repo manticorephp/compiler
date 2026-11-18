@@ -65,6 +65,8 @@ final class ArrayRuntime
     /** `(l, r)` → a fresh array: php's `l + r` over arrays of one element hint (keys of `l` win). */
     /** `(a)` → a fresh cell-hinted array with `a`'s keys and every element boxed; consumes the caller's reference to `a`. */
     public const CELLIFY = '__nrt_a_cellify';
+    /** `(a, hint, site, suffix)`: `a` (borrowed) as a buffer of element class `hint` (+1), or 0 and php's TypeError. */
+    public const TYPED = '__nrt_a_typed';
     public const UNION = '__nrt_a_union';
     /** `(l, r, mode)`: mode 0 `==` (0/1), 1 `===` (0/1), 2 `<=>` (-1 / 0 / 1, 2 uncomparable) between two arrays. */
     public const CMP = '__nrt_a_cmp';
@@ -199,6 +201,8 @@ final class ArrayRuntime
             $this->union($b);
         } elseif ($name === self::CELLIFY) {
             $this->cellify($b);
+        } elseif ($name === self::TYPED) {
+            $this->typed($b);
         } elseif ($name === self::CMP) {
             $this->cmp($b);
         } else {
@@ -1609,6 +1613,148 @@ final class ArrayRuntime
         $keep = self::andk($b, $flags, ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
         $b->st($b->op('orr', $keep, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)), $c, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $b->call(self::RELEASE, [$a], false);
+        $b->ret($c);
+    }
+
+    /**
+     * An array value crossing into a parameter the front end typed `T[]` (a dynamic call, a cell argument): the
+     * buffer itself when it already holds class `hint`, else a cell copy ({@see CELLIFY}) converted in place.
+     * Pass 1 checks each element's tag (string: no array / object; array / object: that tag), a misfit raising
+     * the boundary TypeError for it; pass 2 converts (int / float / bool by php's casts, string by its
+     * conversion, array / object by payload, retained) and drops the cell.
+     * ponytail: an object element's class is not checked (the narrowing the callee was compiled under)
+     */
+    private function typed(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $hint = $b->param();
+        $site = $b->param();
+        $suffix = $b->param();
+        $same = $b->block();
+        $conv = $b->block();
+        $b->cbr('eq', self::andk($b, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK), $hint, false, $same, $conv);
+        $b->at($same);
+        $b->call(self::RETAIN, [$a], false);
+        $b->ret($a);
+        $b->at($conv);
+        $b->call(self::RETAIN, [$a], false);
+        $c = $b->call(self::CELLIFY, [$a]);
+        $flags = $b->ld($c, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $len = $b->call(self::LIVE_LEN, [$c]);
+        $h = self::hashed($b, $c);
+        $pm = MemoryAbi::CELL_PAYLOAD_MASK;
+        foreach ([1, 2] as $pass) {
+            $i = $b->k(0);
+            $loop = $b->block();
+            $body = $b->block();
+            $fin = $b->block();
+            $b->br($loop);
+            $b->at($loop);
+            $b->cbr('ge', $i, $len, false, $fin, $body);
+            $b->at($body);
+            $addr = $b->f->newVreg();
+            $hs = $b->block();
+            $pk = $b->block();
+            $go = $b->block();
+            $b->cbr('ne', $h, 0, true, $hs, $pk);
+            $b->at($pk);
+            $b->mov($addr, $b->op('add', self::slot($b, $c, $i), $b->k(self::H)));
+            $b->br($go);
+            $b->at($hs);
+            $b->mov($addr, $b->op('add', self::entry($b, $c, $i), $b->k(self::H + self::V_OFF)));
+            $b->at($go);
+            $w = $b->ld($addr, 0);
+            $tg = self::andk($b, self::lsr($b, $w, MemoryAbi::CELL_TAG_SHIFT), MemoryAbi::CELL_TAG_MASK);
+            $tagged = $b->block();
+            $next = $b->block();
+            $untag = $b->block();
+            $b->cbr('hi', $w, $b->k(MemoryAbi::CELL_TAGGED_MIN), false, $tagged, $pass === 1 ? $untag : $next);
+            if ($pass === 2) {
+                $b->at($tagged);
+            }
+            if ($pass === 1) {
+                // a misfit: string wants no array / object, array / object want their own tag (a float is untagged)
+                $bad = $b->block();
+                $b->at($untag);
+                $ptr = $b->block();
+                $b->cbr('ge', $hint, MemoryAbi::ARRAY_ELEM_HINT_OBJ, true, $ptr, $next);
+                $b->at($ptr);
+                $b->cbr('le', $hint, MemoryAbi::ARRAY_ELEM_HINT_ARR, true, $bad, $next);
+                $b->at($tagged);
+                $chkS = $b->block();
+                $chkP = $b->block();
+                $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_STR, true, $chkS, $chkP);
+                $b->at($chkS);
+                $b->cbr('ge', $tg, MemoryAbi::CELL_TAG_ARRAY, true, $bad, $next);
+                $b->at($chkP);
+                $isA = $b->block();
+                $notA = $b->block();
+                $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_ARR, true, $isA, $notA);
+                $b->at($isA);
+                $b->cbr('eq', $tg, MemoryAbi::CELL_TAG_ARRAY, true, $next, $bad);
+                $b->at($notA);
+                $isO = $b->block();
+                $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_OBJ, true, $isO, $next);
+                $b->at($isO);
+                $b->cbr('eq', $tg, MemoryAbi::CELL_TAG_OBJ, true, $next, $bad);
+                $b->at($bad);
+                $b->call(CellRuntime::ARG_FAIL, [$w, $site, $suffix], false);
+                $b->call(self::RELEASE, [$c], false);
+                $b->ret($b->k(0));
+                $b->at($next);
+            } else {
+                $b->br($next);
+                $b->at($next);
+                $v = $b->f->newVreg();
+                $done = $b->block();
+                foreach ([MemoryAbi::ARRAY_ELEM_HINT_INT, MemoryAbi::ARRAY_ELEM_HINT_FLOAT, MemoryAbi::ARRAY_ELEM_HINT_BOOL, MemoryAbi::ARRAY_ELEM_HINT_STR] as $hk) {
+                    $y = $b->block();
+                    $n = $b->block();
+                    $b->cbr('eq', $hint, $hk, true, $y, $n);
+                    $b->at($y);
+                    if ($hk === MemoryAbi::ARRAY_ELEM_HINT_INT) {
+                        $b->mov($v, $b->call(CellRuntime::TO_INT, [$w]));
+                    } elseif ($hk === MemoryAbi::ARRAY_ELEM_HINT_BOOL) {
+                        $b->mov($v, $b->call(CellRuntime::TRUTHY, [$w]));
+                    } elseif ($hk === MemoryAbi::ARRAY_ELEM_HINT_FLOAT) {
+                        $fv = $b->f->newFvreg();
+                        $b->emit(new LirOp('call', $fv, [$w], 0, false, CellRuntime::TO_FLOAT));
+                        $b->emit(new LirOp('fbits', $v, [$fv]));
+                    } else {
+                        $b->mov($v, $b->call(CellRuntime::STR, [$w]));
+                        $land = $b->block();
+                        $ok = $b->block();
+                        // pass 1 refused arrays and objects: STR does not raise here
+                        $b->chkexc($land, $ok);
+                        $b->at($land);
+                        $b->trap();
+                        $b->at($ok);
+                    }
+                    $b->br($done);
+                    $b->at($n);
+                }
+                // array / object: the payload, retained (the cell's count is dropped below)
+                $p = self::andk($b, $w, $pm);
+                $b->mov($v, $p);
+                $isA = $b->block();
+                $isO = $b->block();
+                $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_ARR, true, $isA, $isO);
+                $b->at($isA);
+                $b->call(self::RETAIN, [$p], false);
+                $b->br($done);
+                $b->at($isO);
+                $b->call(ObjectRuntime::RETAIN, [$p], false);
+                $b->br($done);
+                $b->at($done);
+                $b->st($v, $addr, 0);
+                $b->call(CellRuntime::DROP, [$w], false);
+            }
+            $b->addi($i, 1, $i);
+            $b->br($loop);
+            $b->at($fin);
+        }
+        $keep = self::andk($b, $flags, ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $b->st($b->op('orr', $keep, $hint), $c, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $b->ret($c);
     }
 

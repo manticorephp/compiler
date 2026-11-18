@@ -119,9 +119,30 @@ trait LowerClosures
     public static function eraseCallables(Module $m): void
     {
         self::$unscoped = $m->unscopedClosures;
+        /** @var array<string, int> $capN closure fn → its capture count (leading params the literal types) */
+        $capN = [];
         foreach ($m->functions as $fd) {
-            foreach ($fd->params as $p) {
+            /** @var Node[] $stack */
+            $stack = [$fd->body];
+            while ($stack !== []) {
+                $n = \array_pop($stack);
+                if ($n instanceof Closure_) {
+                    $capN['__closure_' . (string)$n->id] = \count($n->captures);
+                }
+                foreach ($n->children() as $c) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        foreach ($m->functions as $fd) {
+            /** @var array<string, bool> $cellParams params the front end left untyped (php: mixed): cells */
+            $cellParams = [];
+            foreach ($fd->params as $i => $p) {
                 $p->type = self::eraseType($p->type) ?? $p->type;
+                if ($p->type->kind === Type::KIND_UNKNOWN && !$p->byRef && !$p->variadic && $i >= ($capN[$fd->name] ?? 0)) {
+                    $p->type = Type::cell();
+                    $cellParams[$p->name] = true;
+                }
             }
             $fd->returnType = self::eraseType($fd->returnType) ?? $fd->returnType;
             /** @var Node[] $stack */
@@ -131,6 +152,8 @@ trait LowerClosures
                 $e = self::eraseType($n->type);
                 if ($e !== null) {
                     $n->type = $e;
+                } elseif ($n instanceof LoadLocal && $n->type->kind === Type::KIND_UNKNOWN && isset($cellParams[$n->name])) {
+                    $n->type = Type::cell();
                 }
                 foreach ($n->children() as $c) {
                     $stack[] = $c;
@@ -510,8 +533,7 @@ trait LowerClosures
             return null;
         }
         foreach ($user as $i => $p) {
-            if ($p->byRef || $p->variadic || self::kind($p->type) === '' || ($p->type->isArray() && !self::cellElems($p->type))) {
-                // ponytail: a typed-element array parameter would need its cell elements unboxed
+            if ($p->byRef || $p->variadic || self::kind($p->type) === '' || ($p->type->isArray() && !self::cellElems($p->type) && !self::typedElems($p->type))) {
                 return null;
             }
             $d = $p->default;

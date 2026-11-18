@@ -20,6 +20,8 @@ final class Program
     /** @var array<string, array<int, string>> data symbol → byte offset → symbol whose address is stored there */
     public array $relocs = [];
     public int $instCount = 0;
+    /** @var string[] the system libraries the program's FFI bindings name (`-l<name>` at the link) */
+    public array $libs = [];
     /** @var array<string, string> NBE_EH_ASSERT messages, data symbol → bytes */
     public array $assertData = [];
 
@@ -29,6 +31,15 @@ final class Program
         ClassTable::grantInitMaps($module);
         Lower::eraseCallables($module);
         $fns = Lower::reachable($module);
+        $dump = (string)\getenv('NBE_MIR');
+        if ($dump !== '') {
+            // debug: the final MIR of every reachable function whose name contains $dump (debugging.md)
+            foreach ($fns as $fd) {
+                if (\str_contains($fd->name, $dump)) {
+                    \fwrite(\STDERR, \Compile\Mir\Dump::fn($fd) . "\n");
+                }
+            }
+        }
         $rt = new Runtime();
         $lower = new Lower($fns, $module);
         $lower->useExceptions($rt);
@@ -81,7 +92,11 @@ final class Program
         $rt->throwables = $lower->throwableNames();
         $rt->handlers = \implode(',', \array_keys($lower->handlers));
         $rt->messageOffset = $lower->messageOffset();
-        return self::link($lirs, $rt, $lower->data, \getenv('NBE_EH_ASSERT') === '1', $lower->ptrData, $lower->relocs, $lower->rwData);
+        $p = self::link($lirs, $rt, $lower->data, \getenv('NBE_EH_ASSERT') === '1', $lower->ptrData, $lower->relocs, $lower->rwData);
+        foreach ($lower->ffiLibs as $l => $_) {
+            $p->libs[] = (string)$l;
+        }
+        return $p;
     }
 
     /**
