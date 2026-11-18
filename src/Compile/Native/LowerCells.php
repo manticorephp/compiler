@@ -345,10 +345,10 @@ trait LowerCells
         return $this->cellMark($w);
     }
 
-    /** `__mir_to_cell(x)`: always a counted cell ({@see LowerClosures::cloBuiltin} co-owns a borrowed payload). */
+    /** `__mir_to_cell(x)` / `__nat_argv_rest(...)`: always a counted cell ({@see LowerClosures::cloBuiltin}). */
     private static function toCell(Node $n): bool
     {
-        return $n instanceof \Compile\Mir\Call && $n->function === "__mir_to_cell";
+        return $n instanceof \Compile\Mir\Call && ($n->function === "__mir_to_cell" || $n->function === "__nat_argv_rest");
     }
 
     /** A cell producer that hands over its own +1 (call, arithmetic, owned conditional). */
@@ -1021,6 +1021,9 @@ trait LowerCells
     /** php's name of a function in messages: `f`, `C::m` (the method's class is the longest class name `C__` prefixes). */
     private function fnDisplay(FunctionDef $fd): string
     {
+        if (\str_starts_with($fd->name, '__closure_') && \ctype_digit(\substr($fd->name, 10))) {
+            return $this->cloDisplay((int)\substr($fd->name, 10));
+        }
         if (\str_starts_with($fd->name, '__closure_')) {
             return '{closure}';
         }

@@ -2718,7 +2718,7 @@ final class Lower
             return $this->ffiCall($n, $this->ffi[$n->function]);
         }
         $fd = $this->callees[$n->function] ?? null;
-        if ($fd !== null && self::hasSpread($n->args) && ($fd->params === [] || !$fd->params[\count($fd->params) - 1]->variadic)) {
+        if ($fd !== null && self::hasSpread($n->args)) {
             return $this->spreadCall($n);
         }
         if ($fd !== null && \count($n->args) > \count($fd->params) && isset(self::ARITY_ROUTES[$n->function])) {

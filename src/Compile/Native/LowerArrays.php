@@ -317,6 +317,11 @@ trait LowerArrays
 
     private function arrayLit(ArrayLit $n): int
     {
+        foreach ($n->elements as $el) {
+            if ($el->value instanceof \Compile\Mir\Spread_) {
+                return $this->spreadLit($n);
+            }
+        }
         $arena = $n->allocKind === AllocationKind::ARENA;
         $cnt = \count($n->elements);
         if ($cnt === 0) {
