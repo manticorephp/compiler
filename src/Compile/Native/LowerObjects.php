@@ -1514,6 +1514,10 @@ trait LowerObjects
     /** php's shutdown destructors for objects still alive when `__main` returns. */
     private function mainExit(): void
     {
+        if ($this->fn === '__main' && isset($this->callees[self::SHUTDOWN])) {
+            // php runs the shutdown functions before it destroys what is left
+            $this->userCall(new \Compile\Mir\Call(self::SHUTDOWN, [], Type::void()));
+        }
         if ($this->fn === '__main' && $this->hasDtors) {
             // a destructor that throws here is uncaught: nothing else is destroyed (php bails out)
             $this->stmtLive = [];

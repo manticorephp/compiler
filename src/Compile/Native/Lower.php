@@ -94,7 +94,7 @@ final class Lower
         'floatval' => true, 'spl_object_id' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
-        'cstr_to_str' => true, 'str_from_buffer' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
+        'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
         'array_key_first' => true, 'array_key_last' => true, 'int_to_ptr' => true, 'ptr_to_int' => true, 'ptr_offset' => true,
         'str_bytes' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
@@ -112,13 +112,21 @@ final class Lower
         'implode' => '__nat_implode', 'join' => '__nat_implode', 'explode' => '__nat_explode',
         '__mir_dump_object' => '__nat_dump_object', '__mir_print_r_object' => '__nat_print_r_object',
         '__mir_export_object' => '__nat_export_object', '__mc_unhandled_match_msg' => '__nat_unhandled_match_msg',
-        'iterator_to_array' => '__nat_iterator_to_array', 'iterator_count' => '__nat_iterator_count'];
+        'iterator_to_array' => '__nat_iterator_to_array', 'iterator_count' => '__nat_iterator_count',
+        'register_shutdown_function' => '__nat_register_shutdown'];
 
     /**
      * A stdlib function whose php signature has a form its PHP body lacks: past the body's arity the call
      * goes to the worker the LLVM builtin calls for that form ({@see LowerBuiltins::overArity}).
      * @var array<string, string>
      */
+    /** The route of call target `$fn` (a Monomorphize clone `f$mono$...` routes as `f`); '' when none. */
+    private static function routeOf(string $fn): string
+    {
+        $at = \strpos($fn, '$mono$');
+        return self::ROUTES[$fn] ?? ($at === false ? '' : (self::ROUTES[\substr($fn, 0, $at)] ?? ''));
+    }
+
     public const ARITY_ROUTES = ['array_keys' => '__mc_array_keys_search'];
 
     /**
@@ -227,6 +235,8 @@ final class Lower
 
     /** @var string[] object arms {@see reachable} proved dead in the last walk: stubs, not compiled */
     public static array $dead = [];
+    /** Some reachable code calls exit(): catches and finally bodies let its unwind pass ({@see LowerExceptions::exitPass}). */
+    public static bool $exitUsed = false;
 
     /**
      * Functions reachable from `__main` over Call edges, `__main` first.
@@ -259,6 +269,7 @@ final class Lower
     private static function walk(Module $m, bool $collect, array &$externs): array
     {
         self::$dead = [];
+        self::$exitUsed = false;
         self::resetClosures();
         self::$enumDefs = $m->enums;
         /** @var string[] $arms */
@@ -369,7 +380,11 @@ final class Lower
                     || $n instanceof \Compile\Mir\Closure_) {
                     $objects = true;
                 }
-                $routed = $n instanceof Call && isset(self::ROUTES[$n->function]) && self::ROUTES[$n->function] !== $name;
+                if ($n instanceof Call && ($n->function === 'exit' || $n->function === 'die')) {
+                    self::$exitUsed = true;
+                }
+                $route = $n instanceof Call ? self::routeOf($n->function) : '';
+                $routed = $route !== '' && $route !== $name;
                 if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !isset(self::NAT[$n->function]) && !$routed) {
                     $callee = $n->function;
                     if (!isset($byName[$callee])) {
@@ -385,12 +400,12 @@ final class Lower
                 }
                 /** @var string[] $extra */
                 $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user, $name));
-                if ($routed && !isset($byName[self::ROUTES[$n->function]]) && $collect) {
+                if ($routed && !isset($byName[$route]) && $collect) {
                     // a route target from prelude/native: the next front-end round loads it
-                    $externs[self::ROUTES[$n->function]] = true;
+                    $externs[$route] = true;
                 }
                 if ($routed) {
-                    $extra[] = self::ROUTES[$n->function];
+                    $extra[] = $route;
                 }
                 if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
                     $extra[] = self::ARITY_ROUTES[$n->function];
@@ -864,7 +879,17 @@ final class Lower
             return;
         }
         if ($n instanceof Block) {
+            // the main script's closing drops (the globals) wait for the shutdown functions: the sweep after them
+            // destroys what has a destructor (php's order); the rest goes with the process
+            $keep = PHP_INT_MAX;
+            if ($this->fn === '__main' && $n === $this->fd->body && $this->hasDtors && isset($this->callees[self::SHUTDOWN])) {
+                for ($keep = \count($n->stmts); $keep > 0 && $n->stmts[$keep - 1] instanceof MemoryOp_; $keep--) {
+                }
+            }
             foreach ($n->stmts as $i => $s) {
+                if ($i >= $keep && $s instanceof MemoryOp_ && $s->op === 'drop') {
+                    continue;
+                }
                 if ($s instanceof MemoryOp_ && $s->op === 'drop' && $this->rt !== null && $this->rt->dtorsThrow) {
                     $this->dropStmt($n->stmts, $i);
                     continue;
@@ -2013,7 +2038,7 @@ final class Lower
             return $d;
         }
         if ($n instanceof Call) {
-            if (isset(self::ROUTES[$n->function]) && self::ROUTES[$n->function] !== $this->fn) {
+            if (self::routeOf($n->function) !== '' && self::routeOf($n->function) !== $this->fn) {
                 return $this->routed($n);
             }
             if (isset(self::BUILTIN_SET[$n->function]) || isset(self::NAT[$n->function])) {
@@ -2845,8 +2870,11 @@ final class Lower
             return $r;
         }
         if ($name === '__mc_run_shutdown') {
-            // the shutdown queue's drain (errors.php): register_shutdown_function is not lowered, so it is empty
+            // the LLVM path's drain (errors.php): natively the queue is prelude/native's ({@see SHUTDOWN})
             return $this->kInt(0);
+        }
+        if ($name === 'exit' || $name === 'die') {
+            return $this->exitCall($n);
         }
         if ($name === 'set_exception_handler' || $name === 'restore_exception_handler') {
             return $this->exceptionHandler($n);

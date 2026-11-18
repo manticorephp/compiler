@@ -313,8 +313,13 @@ trait LowerClosures
             $need[] = self::XH_STACK;
         }
         if ($n instanceof Call && $n->function === 'register_shutdown_function') {
-            // ponytail: the prelude queue is drained by the LLVM path's atexit hook, which native does not run
-            throw new \RuntimeException('native: unsupported register_shutdown_function');
+            // its queue (prelude/native/shutdown.php) calls each callback dynamically, with a spread of its arguments
+            self::$dynCalls = true;
+            self::$namedDyn = true;
+            \array_push($need, self::DYN, self::DYN_ARR, self::DYN_SPREAD, self::DYN_NAMED, self::SHUTDOWN, self::IS_CALLABLE);
+        }
+        if ($n instanceof Call && ($n->function === 'exit' || $n->function === 'die')) {
+            $need[] = self::EXIT_ARG;
         }
         if ($n instanceof \Compile\Mir\MethodCall_ && \strcasecmp($n->method, '__invoke') === 0 && self::kind($n->object->type) !== 'o') {
             self::$dynCalls = true;
@@ -609,7 +614,7 @@ trait LowerClosures
         /** @var array<int, Node> $defaults */
         $defaults = [];
         $rk = $fd->returnType->kind;
-        if (self::kind($fd->returnType) === '' && $rk !== Type::KIND_VOID && $rk !== Type::KIND_NULL) {
+        if (self::kind($fd->returnType) === '' && $rk !== Type::KIND_VOID && $rk !== Type::KIND_NULL && $rk !== Type::KIND_UNKNOWN) {
             return null;
         }
         foreach ($user as $i => $p) {
@@ -652,7 +657,8 @@ trait LowerClosures
         } else {
             $call = new Call($fd->name, $args, $rt);
         }
-        $void = $rt->kind === Type::KIND_VOID || $rt->kind === Type::KIND_NULL;
+        // an unknown result: a body that returns no value (Lower refuses a value of unknown class)
+        $void = $rt->kind === Type::KIND_VOID || $rt->kind === Type::KIND_NULL || $rt->kind === Type::KIND_UNKNOWN;
         $body = $void ? new Block([$call, new Return_(new NullConst(Type::null_()), Type::void())], Type::void())
             : new Block([new Return_($call, Type::void())], Type::void());
         $name = $fd->name . '$t';

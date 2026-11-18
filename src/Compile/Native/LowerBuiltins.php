@@ -105,10 +105,11 @@ trait LowerBuiltins
             $this->checkExc($n->ownLive);
             return $r;
         }
-        if (isset($this->callees[self::ROUTES[$name]])) {
+        $route = self::routeOf($name);
+        if ($route !== '' && isset($this->callees[$route])) {
             // a prelude function's native-side stand-in (prelude/native: the printers' guarded arms, …)
-            $rt = $this->callees[self::ROUTES[$name]]->returnType;
-            $d = $this->userCall($this->synth(self::ROUTES[$name], $n->args, $rt, $n));
+            $rt = $this->callees[$route]->returnType;
+            $d = $this->userCall($this->synth($route, $n->args, $rt, $n));
             // the stand-in may declare a narrower result than the call site (a cell): boxed to the site's class
             return $this->invokeResult($n, $rt, $d);
         }

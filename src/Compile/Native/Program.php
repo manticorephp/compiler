@@ -43,6 +43,8 @@ final class Program
         $rt = new Runtime();
         $lower = new Lower($fns, $module);
         $lower->useExceptions($rt);
+        $rt->shutdown = $lower->shutdownSym();
+        $rt->exitUsed = Lower::$exitUsed;
         $lower->useTrace($module);
         /** @var LirFunc[] $lirs */
         $lirs = [];
