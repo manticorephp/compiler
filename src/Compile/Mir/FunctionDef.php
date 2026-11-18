@@ -188,4 +188,7 @@ final class FunctionDef
     public int $tplClassArg = -1;
     /** `@return ?T`: null passes the guard. */
     public bool $tplNullable = false;
+
+    /** The declared return hint admits null ({@see Param::$nullHinted}). Appended, never reordered. */
+    public bool $returnNullHinted = false;
 }

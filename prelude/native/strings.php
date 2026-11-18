@@ -52,3 +52,23 @@ function __nat_explode(string $separator, string $string, int $limit = PHP_INT_M
     }
     return $out;
 }
+
+/** php's strcspn(): the length of the leading run of bytes NOT in `$characters` (the stdlib has strspn only). */
+function strcspn(string $string, string $characters, int $offset = 0, ?int $length = null): int
+{
+    $n = \strlen($string);
+    if ($offset < 0) { $offset = $n + $offset; }
+    if ($offset < 0) { $offset = 0; }
+    if ($offset > $n) { $offset = $n; }
+    if ($length !== null) {
+        $end = $length < 0 ? $n + $length : $offset + $length;
+        if ($end < $offset) { $end = $offset; }
+        if ($end < $n) { $n = $end; }
+    }
+    $i = $offset;
+    while ($i < $n) {
+        if (__mask_has_byte($characters, \ord($string[$i]))) { break; }
+        $i = $i + 1;
+    }
+    return $i - $offset;
+}

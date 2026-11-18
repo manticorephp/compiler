@@ -66,12 +66,14 @@ final class StdlibSource
                 }
             }
         }
-        if ($dir !== '') {
-            self::phpFiles($dir, $paths);
-        }
+        // prelude/native first: the first file to declare a name wins, and a native body there replaces a
+        // stdlib twin that only names the LLVM builtin (`is_numeric`, `gettype`, …)
         $probe = \Manticore\find_prelude_path('native/math.php');
         if ($probe !== '') {
             self::phpFiles(\dirname($probe), $paths);
+        }
+        if ($dir !== '') {
+            self::phpFiles($dir, $paths);
         }
         $key = 'nsi1';
         try {

@@ -131,7 +131,18 @@ trait LowerCells
             return [$this->boxPayload($v, MemoryAbi::CELL_TAG_BOOL), $v];
         }
         if ($tk === Type::KIND_STRING) {
-            return [$this->boxPayload($v, MemoryAbi::CELL_TAG_PTR), $v];
+            // a `?string` slot holding null (Runtime::NULL_STR, or a never-written 0) boxes to CELL_NULL
+            $d = $this->boxPayload($v, MemoryAbi::CELL_TAG_PTR);
+            $nb = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $chk = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $nb->id, $chk->id));
+            $this->start($chk);
+            $this->emit(new LirOp('cbr', -1, [$v, $this->nullStr()], 0, false, '', 'eq', $nb->id, $join->id));
+            $this->start($nb);
+            $this->emit(new LirOp('mov', $d, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+            $this->start($join);
+            return [$d, $v];
         }
         if ($tk === Type::KIND_ARRAY) {
             // native `[]` is NULL: an ARRAY cell with payload 0 is the empty array (cells.md lead decision 2)
@@ -890,6 +901,12 @@ trait LowerCells
         return $c;
     }
 
+    /** php's spelling of a slot type in a TypeError: `?string` for a nullable scalar. */
+    private static function hintText(Type $t, bool $nullable): string
+    {
+        return ($nullable && $t->kind === Type::KIND_STRING ? '?' : '') . $t->toString();
+    }
+
     /** `return <cell>` from a function with a typed return: php's coercion, else TypeError `f(): Return value must be of type T, X returned`. */
     private function cellReturnTyped(Return_ $n, Node $v, Type $rt): int
     {
@@ -899,7 +916,8 @@ trait LowerCells
         if ($own) {
             $this->pushTmp($c, 'c');
         }
-        $r = $this->unboxTo($rt, $c, $this->fnDisplay($this->fd) . '(): Return value must be of type ' . $rt->toString(), ' returned');
+        $nul = $this->fd->returnNullHinted;
+        $r = $this->unboxTo($rt, $c, $this->fnDisplay($this->fd) . '(): Return value must be of type ' . self::hintText($rt, $nul), ' returned', $nul);
         $this->truncTmp($mark);
         if ($own) {
             $this->cellDrop($c);
@@ -912,8 +930,23 @@ trait LowerCells
      * Cell `$c` into a typed slot `$t` (param / return): the `ARG_*` helper (php's coercive mode; TypeError
      * `<prefix>, <type><suffix>` otherwise). A string result is a fresh +1.
      */
-    private function unboxTo(Type $t, int $c, string $prefix, string $suffix): int
+    private function unboxTo(Type $t, int $c, string $prefix, string $suffix, bool $nullable = false): int
     {
+        if ($nullable && $t->kind === Type::KIND_STRING) {
+            // `?string` lowers to string with null as the null pointer: a null cell passes as 0
+            $d = $this->f->newVreg();
+            $isNull = $this->f->newBlock();
+            $notNull = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $isNull->id, $notNull->id));
+            $this->start($isNull);
+            $this->emit(new LirOp('mov', $d, [$this->nullStr()]));
+            $this->br($join);
+            $this->start($notNull);
+            $this->emit(new LirOp('mov', $d, [$this->unboxTo($t, $c, $prefix, $suffix)]));
+            $this->start($join);
+            return $d;
+        }
         $k = $t->kind;
         $sym = $k === Type::KIND_INT ? CellRuntime::ARG_INT : ($k === Type::KIND_FLOAT ? CellRuntime::ARG_FLOAT
             : ($k === Type::KIND_BOOL ? CellRuntime::ARG_BOOL : ($k === Type::KIND_STRING ? CellRuntime::ARG_STR : '')));
@@ -962,8 +995,9 @@ trait LowerCells
             $this->pushTmp($c, 'c');
         }
         $suffix = ' given' . ($this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
+        $nul = $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
         $v = $this->unboxTo($p->type, $c, $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
-            . $p->type->toString(), $suffix);
+            . self::hintText($p->type, $nul), $suffix, $nul);
         $this->truncTmp($mark);
         if ($own) {
             $this->cellDrop($c);

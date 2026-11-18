@@ -133,6 +133,7 @@ trait LowerFns
                 default: $p->default !== null ? $this->lowerExpr($p->default) : null,
             );
             $fp->arrayHinted = $this->isBareArrayHint($p->typeHint) || $this->isBareArrayHint($effHint) || $pt->isArray();
+            $fp->nullHinted = $this->isNullableHint($p->typeHint);
             $fp->docOnly = ($p->typeHint === null || $p->typeHint === '') && !($p->variadic ?? false) && $pt->isArray();
             $fp->refPack = $this->paramIsRefPack($p);
             // A VARIADIC pack is genuinely 0..n — its vec is the compiler's own
@@ -235,6 +236,7 @@ trait LowerFns
         $fn->isGenerator = $isGen;
         $fn->usesFuncArgs = $usesFuncArgs;
         $fn->returnArrayHinted = $this->isBareArrayReturnHint($decl->returnType);
+        $fn->returnNullHinted = $this->isNullableHint($decl->returnType);
         $this->recordClassTemplate($fn, $decl->docComment, $decl->params);
         if ($fn->isGenerator) {
             // A generator CALL returns a Generator (its frame ptr); type it so
@@ -587,6 +589,7 @@ trait LowerFns
             // argument (`$f(mk())` with `mk(): mixed`) otherwise reached the
             // COW as a tagged word.
             $cp->arrayHinted = $this->isBareArrayHint($p->typeHint) || $cp->type->isArray();
+            $cp->nullHinted = $this->isNullableHint($p->typeHint);
             $cp->refPack = $this->paramIsRefPack($p);
             $params[] = $cp;
         }

@@ -145,3 +145,18 @@ implement natively), `__mir_obj_bag` 65 (objects in var_dump), `cstr_to_str` 19,
 `str_from_buffer` 9, `array_shift` 9. The 4 wrong are outside the stdlib route: `array_identity_compare` and
 `global_int_array_typed_int` (`$GLOBALS` / `global` arrays), `array_return_nullarm_widen` and
 `stringable_cell_arg_to_string_param` (a `?string` return / parameter boundary refuses null).
+## 8. Nullable boundaries, globals, builtin-only twins (2026-11-18)
+
+- `?string` lowers to `string` in MIR; null is the null pointer. A null cell now passes a `?string` parameter / return
+  (MIR appends `Param::$nullHinted` and `FunctionDef::$returnNullHinted`, read only by native; LLVM IR unchanged),
+  the TypeError spells `?string`. The common consumers take the null pointer as "": concat parts, the concat
+  helper, echo, `strlen`, `.=` (`reserve`); boxing it gives CELL_NULL (cell compares, `=== null`, var_dump). Other
+  string helpers (`strtoupper`, `substr`, …) still assume a real string. `?int` / `?float` / `?bool` are cells already.
+- `$GLOBALS['x']` and `global $x` share the module cell `@g_x` as the static box (value at +8), and a store / read
+  through `$GLOBALS` uses the representation the reachable `global` bindings agree on (refused when they disagree).
+- `prelude/native` is indexed before `src/Runtime`, so its php-exact bodies replace stdlib twins that only call the
+  LLVM builtin: `is_numeric`, `gettype`, `get_debug_type`, `dechex`, `addslashes` (verified against php); plus
+  `strcspn`. Native builtins: `cstr_to_str`, `str_from_buffer`, `get_class` of a cell. Still a builtin-only twin:
+  `is_callable` (needs callables).
+- Tally on 354d9125 (merged with M11): **114 pass, 0 wrong**. Top refusals: `__mir_obj_bag` 84 (M4), `int_to_ptr` 27,
+  `array_pop` 18, `array_shift` 9, `array_key_last` 8, generators 7, `array_unshift` 7.

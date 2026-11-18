@@ -15,6 +15,12 @@ use Compile\MemoryAbi;
 final class Runtime
 {
     public const ALLOC = '__nrt_str_alloc';
+    /**
+     * The string a `?string` slot holds for null: an immortal empty string at its own address, so every string
+     * consumer reads "" (php's coercion of null to an internal string parameter, the LLVM path's answer) while
+     * a box or a strict comparison can still tell it from a real "" by address.
+     */
+    public const NULL_STR = 'nrt_nullstr';
     public const RETAIN = '__nrt_str_retain';
     public const RELEASE = '__nrt_str_release';
     public const CONCAT = '__nrt_concat';
@@ -263,7 +269,7 @@ final class Runtime
             $this->out($b);
         } elseif ($name === self::OUT_STR) {
             $s = $b->param();
-            $b->call(self::OUT, [$s, $b->ld($s, MemoryAbi::STRING_LEN_OFFSET)], false);
+            $b->call(self::OUT, [$s, self::lenOrZero($b, $s)], false);
             $b->ret();
         } elseif ($name === self::OUT_INT) {
             $s = $b->call(self::ITOA, [$b->param()]);
@@ -478,12 +484,25 @@ final class Runtime
         $b->ret();
     }
 
+    /** A string's length, 0 for the null pointer (`?string` holding null). */
+    public static function lenOrZero(LirBuilder $b, int $s): int
+    {
+        $d = $b->k(0);
+        $has = $b->block();
+        $join = $b->block();
+        $b->cbr('ne', $s, 0, true, $has, $join);
+        $b->at($has);
+        $b->mov($d, $b->ld($s, MemoryAbi::STRING_LEN_OFFSET));
+        $b->at($join);
+        return $d;
+    }
+
     private function concat(LirBuilder $b, string $alloc): void
     {
         $x = $b->param();
         $y = $b->param();
-        $lx = $b->ld($x, MemoryAbi::STRING_LEN_OFFSET);
-        $ly = $b->ld($y, MemoryAbi::STRING_LEN_OFFSET);
+        $lx = self::lenOrZero($b, $x);
+        $ly = self::lenOrZero($b, $y);
         $d = $b->call($alloc, [$b->op('add', $lx, $ly)]);
         $b->call('memcpy', [$d, $x, $lx], false);
         $b->call('memcpy', [$b->op('add', $d, $lx), $y, $ly], false);
@@ -506,6 +525,15 @@ final class Runtime
         $realloc = $b->block();
         $done = $b->block();
         $slow = $b->block();
+        // a `?string` holding null (the null pointer) appends to a fresh empty buffer
+        $nul = $b->block();
+        $some = $b->block();
+        $b->cbr('eq', $s, 0, true, $nul, $some);
+        $b->at($nul);
+        $e = $b->call(self::ALLOC, [$extra]);
+        $b->st($b->k(0), $e, MemoryAbi::STRING_LEN_OFFSET);
+        $b->ret($e);
+        $b->at($some);
         $b->cbr('eq', $b->ld($s, MemoryAbi::STRING_RC_OFFSET), 1, true, $fast, $slow);
         $b->at($fast);
         $ls = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);

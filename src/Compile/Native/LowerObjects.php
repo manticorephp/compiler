@@ -176,10 +176,64 @@ trait LowerObjects
         return $k;
     }
 
+    /** @var array<string, ?Type> module cell (`@g_x`) → the type every `global $x` binds it as (null: they disagree) */
+    private array $globalBinding = [];
+
+    private function scanGlobalBindings(Node $n): void
+    {
+        if ($n instanceof \Compile\Mir\StaticLocalDecl_ && \str_starts_with($n->cell, '@g_')) {
+            $old = $this->globalBinding[$n->cell] ?? false;
+            $this->globalBinding[$n->cell] = $old === false || ($old !== null && self::kind($old) === self::kind($n->type)) ? $n->type : null;
+        }
+        foreach ($n->children() as $c) {
+            $this->scanGlobalBindings($c);
+        }
+    }
+
+    /** `$GLOBALS['x']` read as class `$k` from a module cell the bindings hold as `$bt`. */
+    private function globalReadAs(\Compile\Mir\StaticProp_ $n, Type $bt, string $k): int
+    {
+        $bk = self::kind($bt);
+        $a = $this->staticSlot($n->global, $bk);
+        if ($k !== 'c') {
+            $this->reject('global ' . $n->global . ' read as ' . $n->type->toString() . ', bound as ' . $bt->toString(), '');
+        }
+        if ($bk === 'f') {
+            $d = $this->f->newFvreg();
+            $this->emit(new LirOp('ldf', $d, [$a], 0));
+            return $this->call(CellRuntime::BOX_F, [$d], 'c');
+        }
+        $w = $this->ldw($a, 0);
+        if ($bk === 'i') {
+            return $bt->kind === Type::KIND_BOOL ? $this->boxPayload($w, MemoryAbi::CELL_TAG_BOOL) : $this->boxInt($w);
+        }
+        $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
+        if (!isset($tags[$bk])) {
+            $this->reject('global ' . $n->global . ' read as a cell', $bt->toString());
+        }
+        return $this->boxPayload($w, $tags[$bk]);
+    }
+
+    /**
+     * The address of a static slot's value word. A global variable (`@g_x`, what `$GLOBALS['x']` names) is a
+     * module cell, the static box `global $x` binds ({@see cellSym}: value at +8); a static property is a plain word.
+     */
+    private function staticSlot(string $g, string $k): int
+    {
+        if (\str_starts_with($g, '@g_')) {
+            return $this->aluK('addi', $this->adrSym($this->cellSym($g, $k === 'c')), -MemoryAbi::REF_MAGIC_OFFSET);
+        }
+        return $this->adrSym($this->globalSym($g, $k === 'c'));
+    }
+
     private function staticProp(\Compile\Mir\StaticProp_ $n): int
     {
         $k = $this->staticKind($n->type, $n->global);
-        $a = $this->adrSym($this->globalSym($n->global, $k === 'c'));
+        $bt = $this->globalBinding[$n->global] ?? null;
+        if ($bt !== null && self::kind($bt) !== $k) {
+            return $this->globalReadAs($n, $bt, $k);
+        }
+        $a = $this->staticSlot($n->global, $k);
         if ($k === 'c') {
             return $this->cellElemRead($this->ldw($a, 0));
         }
@@ -199,13 +253,22 @@ trait LowerObjects
             $this->rejectNode($n);
         }
         $k = $this->staticKind($dt, $n->global);
+        $bt = $this->globalBinding[$n->global] ?? null;
+        if ($bt !== null && self::kind($bt) !== $k) {
+            // `$GLOBALS['x'] = v` into the module cell `global $x` binds: the binding's representation wins
+            if (self::kind($n->value->type) !== self::kind($bt)) {
+                $this->reject('global ' . $n->global . ' stored as ' . $n->value->type->toString() . ', bound as ' . $bt->toString(), '');
+            }
+            $dt = $bt;
+            $k = self::kind($bt);
+        }
         if ($k === 'c') {
             $v = $this->cellElemWord($n->value);
         } else {
             $v = $this->argFor($k, $n->value);
             $this->retainFlavor($this->own->storeRetainFlavor($n->value, null), $v, $n->value);
         }
-        $a = $this->adrSym($this->globalSym($n->global, $k === 'c'));
+        $a = $this->staticSlot($n->global, $k);
         $drop = $this->own->releaseFlavor($dt);
         $old = $drop !== '' ? $this->ldw($a, 0) : -1;
         $this->emit(new LirOp($k === 'f' ? 'stf' : 'st', -1, [$v, $a], 0));

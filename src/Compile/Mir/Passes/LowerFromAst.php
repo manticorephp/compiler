@@ -3364,6 +3364,7 @@ final class LowerFromAst implements Pass
                 default: $p->default !== null ? $this->lowerExpr($p->default) : null,
             );
             $mp->arrayHinted = $this->isBareArrayHint($p->typeHint) || $this->isBareArrayHint($effHint) || $pt->isArray();
+            $mp->nullHinted = $this->isNullableHint($p->typeHint);
             $mp->docOnly = ($p->typeHint === null || $p->typeHint === '') && !$isVar && $pt->isArray();
             $mp->refPack = $this->paramIsRefPack($p);
             // Variadic excluded for the same reason as the free-function path:
@@ -3460,6 +3461,7 @@ final class LowerFromAst implements Pass
         $mfn->isGenerator = $isGen;
         $mfn->usesFuncArgs = $usesFuncArgs;
         $mfn->returnArrayHinted = $this->isBareArrayReturnHint($m->returnType);
+        $mfn->returnNullHinted = $this->isNullableHint($m->returnType);
         $this->recordClassTemplate($mfn, $m->docComment, $m->params);
         $this->currentFnSym = $prevFnSym;
         $this->guardLocals = $prevGuardLocals;
@@ -4417,6 +4419,7 @@ final class LowerFromAst implements Pass
                 $fp = new Param(name: $p->name, type: $t, byRef: $this->paramBindsByRef($p), variadic: (bool)($p->variadic ?? false),
                     default: $this->lowerParamDefault($p, $defaultScope));
                 $fp->arrayHinted = $this->isBareArrayHint($p->typeHint) || $t->isArray();
+                $fp->nullHinted = $this->isNullableHint($p->typeHint);
                 $fp->refPack = $this->paramIsRefPack($p);
                 $mir[] = $fp;
                 $loads[] = new LoadLocal($p->name, $t);
