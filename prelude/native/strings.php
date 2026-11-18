@@ -16,3 +16,39 @@ function __nat_implode(string $separator, mixed $array): string
     }
     return $out;
 }
+
+/**
+ * php's explode(), all three limit forms. The prelude body is the bootstrap twin of an LLVM builtin and has
+ * no negative limit (it answers [subject]); a native compile routes `explode` here instead.
+ */
+function __nat_explode(string $separator, string $string, int $limit = PHP_INT_MAX): array
+{
+    if ($separator === '') {
+        throw new \ValueError('explode(): Argument #1 ($separator) cannot be empty');
+    }
+    /** @var string[] $parts */
+    $parts = [];
+    $sl = \strlen($separator);
+    $pos = 0;
+    $max = $limit > 0 ? $limit : ($limit === 0 ? 1 : PHP_INT_MAX);
+    while (\count($parts) < $max - 1) {
+        $hit = \strpos($string, $separator, $pos);
+        if ($hit === false) {
+            break;
+        }
+        $h = (int)$hit;
+        $parts[] = \substr($string, $pos, $h - $pos);
+        $pos = $h + $sl;
+    }
+    $parts[] = \substr($string, $pos);
+    if ($limit >= 0) {
+        return $parts;
+    }
+    /** @var string[] $out */
+    $out = [];
+    $keep = \count($parts) + $limit;
+    for ($i = 0; $i < $keep; $i++) {
+        $out[] = $parts[$i];
+    }
+    return $out;
+}

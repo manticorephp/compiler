@@ -99,7 +99,7 @@ final class Lower
      */
     public const ROUTES = ['var_dump' => '__mir_var_dump', 'print_r' => '__mir_print_r_str', 'var_export' => '__mir_var_export',
         '__mir_float_repr' => '__mc_dtoa_core', 'sprintf' => '__mc_format', 'printf' => '__mc_format',
-        'implode' => '__nat_implode', 'join' => '__nat_implode'];
+        'implode' => '__nat_implode', 'join' => '__nat_implode', 'explode' => '__nat_explode'];
 
     /**
      * A stdlib function whose php signature has a form its PHP body lacks: past the body's arity the call
@@ -115,7 +115,7 @@ final class Lower
      */
     public const DEMAND = ['var_dump' => ['__mc_dtoa_core'], 'var_export' => ['__mc_dtoa_core', '__mc_var_export_qstr'],
         'sprintf' => ['__mc_format'], 'printf' => ['__mc_format'], 'implode' => ['__nat_implode'], 'join' => ['__nat_implode'],
-        'array_keys' => ['__mc_array_keys_search']];
+        'array_keys' => ['__mc_array_keys_search'], 'explode' => ['__nat_explode']];
 
     /** @var array<string, string> data symbol → bytes, shared by every function */
     public array $data = [];
@@ -123,6 +123,8 @@ final class Lower
     private array $strNames = [];
     /** @var array<string, FunctionDef> PHP name → callee, the compiled set */
     private array $callees = [];
+    /** @var array<string, \Compile\Mir\EnumDef> */
+    private array $enums = [];
     /** The word a `return` hands back, for its conditional arms ({@see ownDrops}); -1 when not one. */
     private int $retWord = -1;
     /** @var array<string, FunctionDef> PHP name → `#[Symbol]` binding, called straight into the C symbol */
@@ -174,6 +176,7 @@ final class Lower
             }
         }
         $this->own = new Ownership(OwnershipContext::fromModule($module));
+        $this->enums = $module->enums;
         $this->initObjects($module);
     }
 
@@ -1043,6 +1046,10 @@ final class Lower
             $r = $this->expr($v);
             $moved = $n->ownMove && $v instanceof LoadLocal ? $v->name : '';
             $rk = $this->own->returnRetain($v, $this->fd->returnType, false, Ownership::erasedArrayReturn($this->fd), $moved !== '' && isset($this->ownLocals[$moved]));
+            if ($v instanceof Cast && self::freshArr($v)) {
+                // `(array) f()`: the call's +1 passes through the cast to the caller
+                $rk = Ownership::RET_NONE;
+            }
             if ($rk === Ownership::RET_TYPED || $rk === Ownership::RET_OBJ || $rk === Ownership::RET_ERASED) {
                 $this->call(ArrayRuntime::RETAIN, [$r], '');
             } elseif ($rk !== Ownership::RET_NONE) {
@@ -1866,6 +1873,9 @@ final class Lower
         $from = self::kind($n->operand->type);
         if ($to === '' || $from === '') {
             $this->rejectNode($n);
+        }
+        if ($to === 'a' || $to === 'o' || $to === 'c') {
+            return $this->containerCast($n);
         }
         if ($to === 's') {
             return $this->strOperand($n->operand, $n->allocKind === AllocationKind::ARENA);

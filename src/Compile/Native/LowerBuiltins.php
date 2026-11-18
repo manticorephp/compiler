@@ -45,6 +45,12 @@ trait LowerBuiltins
             }
             return $this->userCall($this->synth('__nat_implode', $n->args, Type::string_(), $n));
         }
+        if ($name === 'explode' && ($argc === 2 || $argc === 3)) {
+            // the prelude body is a bootstrap twin without php's negative limit
+            $c = $this->synth('__nat_explode', $n->args, $n->type, $n);
+            $fd = $this->callees['__nat_explode'] ?? null;
+            return $this->userCall($fd === null ? $c : $this->withDefaults($c, $fd));
+        }
         if (($name === 'sprintf' || $name === 'printf') && $argc >= 1) {
             // the stdlib's runtime format engine over the arguments packed as a list of cells
             /** @var \Compile\Mir\ArrayElement_[] $els */
@@ -847,5 +853,34 @@ trait LowerBuiltins
         }
         $this->start($join);
         return $d;
+    }
+
+    /**
+     * A cast to array / object / cell. `(array)` of an array is the array; of an enum case named at compile
+     * time it is php's `['name' => …(, 'value' => …)]`. Anything else is refused (it used to fall through as
+     * the operand's raw word).
+     */
+    private function containerCast(\Compile\Mir\Cast $n): int
+    {
+        $to = self::kind($n->type);
+        $op = $n->operand;
+        $from = self::kind($op->type);
+        if ($to === $from && $to !== 'o') {
+            return $this->expr($op);
+        }
+        $cls = $op->type->class ?? '';
+        if ($to === 'a' && $op instanceof IntConst && $cls !== '' && isset($this->enums[\ltrim($cls, '\\')])) {
+            $e = $this->enums[\ltrim($cls, '\\')];
+            $case = (string)($e->caseNames[$op->value] ?? '');
+            /** @var \Compile\Mir\ArrayElement_[] $els */
+            $els = [new \Compile\Mir\ArrayElement_(new \Compile\Mir\StringConst('name', Type::string_()), new \Compile\Mir\StringConst($case, Type::string_()))];
+            if ($e->backing === 'int') {
+                $els[] = new \Compile\Mir\ArrayElement_(new \Compile\Mir\StringConst('value', Type::string_()), new IntConst((int)($e->intValues[$op->value] ?? 0), Type::int_()));
+            } elseif ($e->backing === 'string') {
+                $els[] = new \Compile\Mir\ArrayElement_(new \Compile\Mir\StringConst('value', Type::string_()), new \Compile\Mir\StringConst((string)($e->strValues[$op->value] ?? ''), Type::string_()));
+            }
+            return $this->arrayLit(new \Compile\Mir\ArrayLit($els, Type::assoc(Type::string_(), Type::cell())));
+        }
+        $this->reject('cast ' . $from . ' to ' . $to, $n->type->toString());
     }
 }

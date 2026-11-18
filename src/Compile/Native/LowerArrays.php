@@ -103,7 +103,12 @@ trait LowerArrays
     /** A fresh array temp this consumer owns: a literal, or a call (every return hands back +1). */
     private static function freshArr(Node $n): bool
     {
-        return $n->type->isArray() && ($n instanceof ArrayLit || $n instanceof Call || $n instanceof \Compile\Mir\Add);
+        if ($n instanceof \Compile\Mir\Cast && $n->type->isArray()) {
+            // `(array)` passes an array through with its ownership, and builds a fresh one from anything else
+            return $n->operand->type->isArray() ? self::freshArr($n->operand) : true;
+        }
+        return $n->type->isArray() && ($n instanceof ArrayLit || $n instanceof Call || $n instanceof \Compile\Mir\Add
+            || $n instanceof \Compile\Mir\StaticCall_ || $n instanceof \Compile\Mir\MethodCall_);
     }
 
     /** The element type of a union / compare operand as text; null for an empty literal (it fits any shape). */
@@ -815,6 +820,9 @@ trait LowerArrays
         if (VecCopyOnAssign::copies($v, $n->name, $this->mutatedArrays)) {
             $r = $this->call(ArrayRuntime::COPY, [$r], 'i');
         } elseif ($v instanceof LoadLocal && InsertMemoryOps::arrayAliasCoOwns($v->type, $n->type, [], [])) {
+            $this->call(ArrayRuntime::RETAIN, [$r], '');
+        } elseif ($v instanceof \Compile\Mir\PropertyAccess_ && isset($this->ownLocals[$n->name])) {
+            // the local co-owns the property's buffer, so a later write separates it (php's COW)
             $this->call(ArrayRuntime::RETAIN, [$r], '');
         }
         $this->ownOp($n->ownOld);
