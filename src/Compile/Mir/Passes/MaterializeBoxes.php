@@ -3,6 +3,7 @@
 namespace Compile\Mir\Passes;
 
 use Compile\Mir\Add;
+use Compile\Mir\ArrayLit;
 use Compile\Mir\Box_;
 use Compile\Mir\ClassDef;
 use Compile\Mir\FunctionDef;
@@ -10,6 +11,7 @@ use Compile\Mir\Module;
 use Compile\Mir\Mul;
 use Compile\Mir\Node;
 use Compile\Mir\Return_;
+use Compile\Mir\StoreElement;
 use Compile\Mir\StoreProperty;
 use Compile\Mir\StoreStaticProp_;
 use Compile\Mir\Sub;
@@ -28,8 +30,8 @@ use Compile\Mir\Walk;
  *
  * Sink boxes ({@see sinks}, called by {@see OwnershipFlow} once its flow is
  * done, which then plans {@see Box_::$retain}): a typed value kept by a cell
- * slot — `return` from a cell function, a store into a cell property or a cell
- * static property. They change no local's ownership, only how the sink takes
+ * slot — `return` from a cell function, a store into a cell property, a cell
+ * static property or a cell element, an entry of a cell-element literal. They change no local's ownership, only how the sink takes
  * the value, so they are placed after the flow: earlier, every producer test of
  * the flow would have to look through them. A literal is left alone (it boxes
  * to a constant word, nothing to plan). The LLVM sinks box by their own
@@ -104,6 +106,17 @@ final class MaterializeBoxes
             $ss = self::asStoreStaticProp($n);
             $dt = $ss->declared;
             if ($dt !== null && $dt->kind === Type::KIND_CELL) { $ss->value = self::sinkBox($ss->value, $dt); }
+        } elseif ($k === Node::KIND_STORE_ELEMENT) {
+            $se = self::asStoreElement($n);
+            $at = $se->array->type;
+            $et = $at->kind === Type::KIND_CELL ? $at : $at->element;
+            if ($et !== null && $et->kind === Type::KIND_CELL) { $se->value = self::sinkBox($se->value, $et); }
+        } elseif ($k === Node::KIND_ARRAY_LIT) {
+            $al = self::asArrayLit($n);
+            $et = $al->type->element;
+            if ($et !== null && $et->kind === Type::KIND_CELL) {
+                foreach ($al->elements as $el) { $el->value = self::sinkBox($el->value, $et); }
+            }
         }
     }
 
@@ -111,7 +124,9 @@ final class MaterializeBoxes
     {
         $vk = $v->kind;
         if ($vk === Node::KIND_INT_CONST || $vk === Node::KIND_FLOAT_CONST || $vk === Node::KIND_STRING_CONST
-            || $vk === Node::KIND_BOOL_CONST || $vk === Node::KIND_NULL_CONST) {
+            || $vk === Node::KIND_BOOL_CONST || $vk === Node::KIND_NULL_CONST
+            || $vk === Node::KIND_REF_CELL || $vk === Node::KIND_REF_ADDR || $vk === Node::KIND_REF_ALIAS || $vk === Node::KIND_REF_BIND) {
+            // a reference rebinds the slot (references.md), it is not a value to box
             return $v;
         }
         $k = $v->type->kind;
@@ -134,4 +149,6 @@ final class MaterializeBoxes
     private static function asReturn(Node $n): Return_ { return $n; }
     private static function asStoreProperty(Node $n): StoreProperty { return $n; }
     private static function asStoreStaticProp(Node $n): StoreStaticProp_ { return $n; }
+    private static function asStoreElement(Node $n): StoreElement { return $n; }
+    private static function asArrayLit(Node $n): ArrayLit { return $n; }
 }

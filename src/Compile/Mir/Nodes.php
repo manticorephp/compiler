@@ -2152,10 +2152,11 @@ final class Box_ extends Node
      *  a fresh +1 its consumer releases. Field order is layout: append after the last. */
     public bool $owned = false;
 
-    /** Set by {@see Passes\OwnershipFlow} on a sink box (a cell slot that keeps the
-     *  value: return, property, static property): the rc flavor
-     *  ({@see Ownership::storeRetainFlavor}) the slot co-owns a BORROWED payload
-     *  with; '' when the payload is a fresh +1 the slot takes, or a scalar. */
+    /** Set by {@see Passes\OwnershipFlow}: the rc flavor
+     *  ({@see Ownership::storeRetainFlavor}) a sink that keeps the cell (return,
+     *  property, static property, element, literal entry) co-owns a BORROWED
+     *  payload with; '' when the payload is a fresh +1 the sink takes, a scalar,
+     *  or a local a return moves. */
     public string $retain = '';
 
     public function accept(EmitVisitor $v): string

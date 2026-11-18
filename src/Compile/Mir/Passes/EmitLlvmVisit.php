@@ -277,7 +277,7 @@ trait EmitLlvmVisit
                 $this->checkCellSinkUnchecked();
             }
         }
-        if ($boxed !== null && $boxed->kind === \Compile\Mir\Node::KIND_BOX) { $n->value = $boxed; }
+        if ($boxed !== null && $boxed->kind === Node::KIND_BOX) { $n->value = $boxed; }
         return $out;
     }
 
@@ -386,7 +386,7 @@ trait EmitLlvmVisit
         } else {
             $this->checkCellSinkUnchecked();
         }
-        if ($boxed->kind === \Compile\Mir\Node::KIND_BOX) { $n->value = $boxed; }
+        if ($boxed->kind === Node::KIND_BOX) { $n->value = $boxed; }
         return $out;
     }
 
@@ -530,7 +530,17 @@ trait EmitLlvmVisit
 
     public function visitArrayLit(ArrayLit $n): string
     {
-        return $this->emitArrayLit($n);
+        /** @var Node[] $boxed */
+        $boxed = [];
+        foreach ($n->elements as $i => $el) {
+            $boxed[$i] = $el->value;
+            $el->value = MaterializeBoxes::unboxed($el->value);
+        }
+        $out = $this->emitArrayLit($n);
+        foreach ($n->elements as $i => $el) {
+            if ($boxed[$i]->kind === Node::KIND_BOX) { $el->value = $boxed[$i]; }
+        }
+        return $out;
     }
 
     public function visitArrayAccess(ArrayAccess_ $n): string
@@ -547,6 +557,8 @@ trait EmitLlvmVisit
 
     public function visitStoreElement(StoreElement $n): string
     {
+        $boxed = $n->value;
+        $n->value = MaterializeBoxes::unboxed($boxed);
         $out = $this->emitStoreElement($n);
         // `$n->type` is the STORED VALUE's type (InferNodes::inferStoreElement
         // always sets it to `$vt`) — the destination SLOT is the container's
@@ -563,6 +575,7 @@ trait EmitLlvmVisit
         } else {
             $this->checkCellSinkUnchecked();
         }
+        if ($boxed->kind === Node::KIND_BOX) { $n->value = $boxed; }
         return $out;
     }
 
@@ -635,7 +648,7 @@ trait EmitLlvmVisit
         } else {
             $this->checkCellSinkUnchecked();
         }
-        if ($boxed->kind === \Compile\Mir\Node::KIND_BOX) { $n->value = $boxed; }
+        if ($boxed->kind === Node::KIND_BOX) { $n->value = $boxed; }
         return $out;
     }
 

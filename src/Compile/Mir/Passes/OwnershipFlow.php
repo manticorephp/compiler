@@ -2072,25 +2072,10 @@ final class OwnershipFlow implements Pass
     private function markBoxBackIn(FunctionDef $fn, Node $n, array $owned): void
     {
         if ($n->kind === Node::KIND_BOX) {
+            // A sink keeps the cell: it co-owns a borrowed payload (a scalar operand box answers '').
             $b = self::asBox($n);
             $b->owned = Ownership::boxMints($b);
-        }
-        if ($n->kind === Node::KIND_RETURN) {
-            $r = self::asReturn($n);
-            if ($r->value !== null && $r->value->kind === Node::KIND_BOX) {
-                $b = self::asBox($r->value);
-                $v = $b->value;
-                $moved = $r->ownMove && $v->kind === Node::KIND_LOAD_LOCAL && isset($owned[self::asLoadLocal($v)->name]);
-                $b->retain = $this->own->returnRetain($v, $fn->returnType, false, false, $moved) === Ownership::RET_CELL_PAYLOAD
-                    ? $this->own->storeRetainFlavor($v, null) : '';
-            }
-        }
-        if ($n->kind === Node::KIND_STORE_PROPERTY || $n->kind === Node::KIND_STORE_STATIC_PROP) {
-            $sv = $n->kind === Node::KIND_STORE_PROPERTY ? self::asStoreProperty($n)->value : self::asStoreStaticProp($n)->value;
-            if ($sv->kind === Node::KIND_BOX) {
-                $b = self::asBox($sv);
-                $b->retain = $this->own->storeRetainFlavor($b->value, null);
-            }
+            $b->retain = $this->own->storeRetainFlavor($b->value, null);
         }
         if ($n->kind === Node::KIND_STORE_LOCAL) {
             $sl = self::asStoreLocal($n);
@@ -2107,12 +2092,20 @@ final class OwnershipFlow implements Pass
             }
         }
         foreach (Walk::children($n) as $c) { $this->markBoxBackIn($fn, $c, $owned); }
+        if ($n->kind === Node::KIND_RETURN) {
+            // A return hands the caller the +1 {@see Ownership::returnRetain} names: none for a moved local.
+            $r = self::asReturn($n);
+            if ($r->value !== null && $r->value->kind === Node::KIND_BOX) {
+                $b = self::asBox($r->value);
+                $v = $b->value;
+                $moved = $r->ownMove && $v->kind === Node::KIND_LOAD_LOCAL && isset($owned[self::asLoadLocal($v)->name]);
+                if ($this->own->returnRetain($v, $fn->returnType, false, false, $moved) !== Ownership::RET_CELL_PAYLOAD) { $b->retain = ''; }
+            }
+        }
     }
 
     private static function asStoreLocal(Node $n): StoreLocal { return $n; }
     private static function asBox(Node $n): \Compile\Mir\Box_ { return $n; }
-    private static function asStoreProperty(Node $n): \Compile\Mir\StoreProperty { return $n; }
-    private static function asStoreStaticProp(Node $n): \Compile\Mir\StoreStaticProp_ { return $n; }
     private static function asLoadLocal(Node $n): LoadLocal { return $n; }
     private static function asForeach(Node $n): Foreach_ { return $n; }
     private static function asUnset(Node $n): Unset_ { return $n; }

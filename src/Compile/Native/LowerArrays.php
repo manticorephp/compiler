@@ -736,7 +736,7 @@ trait LowerArrays
         }
         $this->stamp($next, $this->storeHint($base->type, $n->value->type));
         $this->writeBack($base, $next);
-        return self::kind($n->value->type) === 'f' || $slot === 'f' ? $this->fromWord(Type::float_(), $w) : $w;
+        return self::kind(self::under($n->value)->type) === 'f' || $slot === 'f' ? $this->fromWord(Type::float_(), $w) : $w;
     }
 
     /** `$a[] = w` with the room-left packed arm inline (`set_int` at len without a grow). */
