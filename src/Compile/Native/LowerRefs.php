@@ -554,6 +554,14 @@ trait LowerRefs
             $this->emit(new LirOp($pk === 'f' ? 'stf' : 'st', -1, [$pk === 'f' ? $this->asF($a) : $this->expr($a), $fs], 0));
             return $fs;
         }
+        if ($levels === [] && $pk !== 'i' && $pk !== 'f' && $pk !== '' && self::constDefault($a)) {
+            // an omitted optional by-ref (a constant default: `&$m = []`): a temp the call writes and drops after it
+            $tmp = '__bd' . (string)$this->biTmp++;
+            $this->localKind[$tmp] = $pk;
+            $v = $pk === 'c' ? $this->cellElemWord($a) : ($pk === 's' ? $this->argFor('s', $a) : $this->kInt(0));
+            $this->emit(new LirOp('mov', $this->local($tmp), [$v]));
+            $root = new LoadLocal($tmp, $p->type);
+        }
         if (!($root instanceof LoadLocal)) {
             $this->reject('by-ref argument ' . $a->kind . ' (property / temporary: objects step 8)', $a->type->toString());
         }
@@ -678,6 +686,10 @@ trait LowerRefs
             $name = $this->postName[$i];
             $fs = $this->fslot($this->postSlot[$i]);
             $this->emit(new LirOp($this->localKind[$name] === 'f' ? 'ldf' : 'ld', $this->locals[$name], [$fs], 0));
+            if (\str_starts_with($name, '__bd')) {
+                // the omitted by-ref's temp ({@see refArg}): what the callee left in it is dropped
+                $this->releaseKind($this->localKind[$name], $this->locals[$name]);
+            }
         }
     }
 

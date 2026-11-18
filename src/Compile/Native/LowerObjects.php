@@ -523,6 +523,9 @@ trait LowerObjects
         if ($pk === 'o' && $a->kind === Node::KIND_NULL_CONST) {
             return $this->kInt(0);
         }
+        if ($pk === 's' && $a->kind === Node::KIND_NULL_CONST) {
+            return $this->nullStr();
+        }
         if (self::kind($a->type) !== $pk) {
             $this->rejectNode($a);
         }
@@ -564,6 +567,20 @@ trait LowerObjects
             $ca = $this->peelArgCast($a, $pk);
             if ($pk === 'c' || (self::kind($ca->type) === 'c' && $ca->kind !== Node::KIND_NULL_CONST)) {
                 $vals[] = $this->cellArg($fd, $i + $skip, $ca, $line);
+                continue;
+            }
+            if ($pk === 'a' && self::typedElems($p->type) && self::kind($a->type) === 'a' && self::cellElems($a->type)) {
+                // a cell-element array into a typed-element parameter (`string[]`): a converted +1 copy, given back after
+                $v = $this->expr($a);
+                $pre = $this->fnDisplay($fd) . '(): Argument #' . (string)($i + 1) . ' ($' . $p->name . ') must be of type ' . self::hintText($p->type, false);
+                $this->raiseUsed['TypeError'] = true;
+                $t = $this->call(ArrayRuntime::TYPED, [$v, $this->kInt(self::hintOf($p->type->element ?? Type::cell())), $this->lit($pre), $this->sfx(' given')], 'i');
+                $this->checkExc($this->stmtLive);
+                if (self::freshArr($a)) {
+                    $this->arrRelease($v);
+                }
+                $this->holdArg($t, 'a', $t);
+                $vals[] = $t;
                 continue;
             }
             $v = $this->argFor($pk, $a);
@@ -1266,9 +1283,23 @@ trait LowerObjects
             $this->holdPropArg($n->object, $r);
         }
         if (\count($byFn) === 1) {
-            $d = $this->callMethod((string)\array_key_first($byFn), $r, $n->args, $n->ownLive, $n->line, $raw);
+            $one = (string)\array_key_first($byFn);
+            $d = $this->callMethod($one, $r, $n->args, $n->ownLive, $n->line, $raw);
+            if (!$raw && isset($this->callees[$one]) && self::kind($n->type) === 'c') {
+                // the one target narrowed its result (`getIterator(): Iterator` behind a `Traversable` declaration)
+                $d = $this->invokeResult($n, $this->callees[$one]->returnType, $d);
+            }
         } else {
             $d = $this->dispatch($byFn, $r, $n->args, $n->method, $n->ownLive, $n->line, self::kind($n->type) === 'c', $raw);
+            $fd0 = $this->callees[(string)\array_key_first($byFn)] ?? null;
+            $same = $fd0 !== null && !$raw;
+            foreach ($byFn as $fn => $_) {
+                $same = $same && isset($this->callees[$fn]) && self::methodRetKind($this->callees[$fn]) === self::methodRetKind($fd0);
+            }
+            if ($same && $fd0 !== null && self::kind($n->type) === 'c') {
+                // every target narrowed its result alike: boxed for the cell site
+                $d = $this->invokeResult($n, $fd0->returnType, $d);
+            }
         }
         $this->truncTmp($mark);
         if ($this->freshObj($n->object)) {
@@ -1531,6 +1562,10 @@ trait LowerObjects
     /** php's shutdown destructors for objects still alive when `__main` returns. */
     private function mainExit(): void
     {
+        if ($this->fn === '__main' && isset($this->callees[self::SHUTDOWN])) {
+            // php runs the shutdown functions before it destroys what is left
+            $this->userCall(new \Compile\Mir\Call(self::SHUTDOWN, [], Type::void()));
+        }
         if ($this->fn === '__main' && $this->hasDtors) {
             // a destructor that throws here is uncaught: nothing else is destroyed (php bails out)
             $this->stmtLive = [];
@@ -2415,6 +2450,20 @@ trait LowerObjects
         if ($pk === 'o' || $pk === 'c') {
             $w = $this->ldw($o, $off);
             $this->emit(new LirOp('cset', $d, [$w, $this->kInt($pk === 'o' ? 0 : MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
+        } elseif ($pk === 's') {
+            // a `?string` slot holds null as Runtime::NULL_STR (or a never-written 0)
+            $w = $this->ldw($o, $off);
+            $a = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $a, [$w, $this->nullStr()], 0, false, '', 'ne'));
+            $z = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $z, [$w], 0, true, '', 'ne'));
+            $this->emit(new LirOp('and', $d, [$a, $z]));
+            if ($bit >= 0) {
+                $iw = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
+                $ib = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $ib, [$this->aluK('andi', $iw, 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS))], 0, true, '', 'ne'));
+                $this->emit(new LirOp('and', $d, [$d, $ib]));
+            }
         } elseif ($bit >= 0) {
             $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
             $this->emit(new LirOp('cset', $d, [$this->aluK('andi', $w, 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS))], 0, true, '', 'ne'));

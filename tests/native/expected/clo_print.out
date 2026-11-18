@@ -1,0 +1,121 @@
+Closure Object
+(
+    [name] => {closure:N\f():8}
+    [file] => CASES/clo_print.php
+    [line] => 8
+    [parameter] => Array
+        (
+            [$a] => <optional>
+            [$r] => <optional>
+        )
+
+)
+
+object(Closure)#2 (4) {
+  ["name"]=>
+  string(21) "{closure:N\C::s():15}"
+  ["file"]=>
+  string(N) "CASES/clo_print.php"
+  ["line"]=>
+  int(15)
+  ["parameter"]=>
+  array(1) {
+    ["&$x"]=>
+    string(10) "<required>"
+  }
+}
+object(Closure)#3 (3) {
+  ["name"]=>
+  string(34) "{closure:{closure:N\C::s():15}:16}"
+  ["file"]=>
+  string(N) "CASES/clo_print.php"
+  ["line"]=>
+  int(16)
+}
+object(Closure)#3 (4) {
+  ["name"]=>
+  string(N) "{closure:CASES/clo_print.php:34}"
+  ["file"]=>
+  string(N) "CASES/clo_print.php"
+  ["line"]=>
+  int(34)
+  ["static"]=>
+  array(2) {
+    ["k"]=>
+    int(3)
+    ["s"]=>
+    string(1) "x"
+  }
+}
+object(Closure)#4 (6) {
+  ["name"]=>
+  string(21) "{closure:N\C::m():22}"
+  ["file"]=>
+  string(N) "CASES/clo_print.php"
+  ["line"]=>
+  int(22)
+  ["static"]=>
+  array(3) {
+    ["b"]=>
+    bool(true)
+    ["x"]=>
+    float(1.5)
+    ["arr"]=>
+    array(2) {
+      [0]=>
+      int(1)
+      [1]=>
+      string(3) "two"
+    }
+  }
+  ["this"]=>
+  object(N\C)#3 (1) {
+    ["v"]=>
+    int(7)
+  }
+  ["parameter"]=>
+  array(1) {
+    ["$s"]=>
+    string(10) "<required>"
+  }
+}
+Array
+(
+    [0] => Closure Object
+        (
+            [name] => {closure:N\C::m():22}
+            [file] => CASES/clo_print.php
+            [line] => 22
+            [static] => Array
+                (
+                    [b] => 
+                    [x] => 0.25
+                    [arr] => Array
+                        (
+                            [0] => 1
+                            [1] => two
+                        )
+
+                )
+
+            [this] => N\C Object
+                (
+                    [v] => 7
+                )
+
+            [parameter] => Array
+                (
+                    [$s] => <required>
+                )
+
+        )
+
+)
+
+\Closure::__set_state(array(
+))
+array (
+  0 => 
+  \Closure::__set_state(array(
+  )),
+)

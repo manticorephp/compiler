@@ -48,6 +48,8 @@ final class Runtime
     private const STR_QN = 4096;
     /** The set_exception_handler stack: push a function pointer, pop one. */
     public const XH_SET = '__nrt_xh_set';
+    /** `(e)`: hand `e` to the current exception handler (1), or 0 when none is set (a shutdown function's throw). */
+    public const XH_CALL = '__nrt_xh_call';
     public const XH_RESTORE = '__nrt_xh_restore';
     private const XH = 'nrt_xh';
     private const XH_N = 'nrt_xh_n';
@@ -105,6 +107,13 @@ final class Runtime
     public bool $needsOcmp = false;
     /** A user class has `__destruct`: a release may run user code that throws ({@see ObjectRuntime::MERGE}). */
     public bool $dtorsThrow = false;
+    /** Some code calls exit(): the uncaught path knows its marker. */
+    public bool $exitUsed = false;
+    /** The shutdown drain's symbol ('' = no register_shutdown_function): run on every exit path. */
+    public string $shutdown = '';
+    /** The exit marker object (a static, never released) and the status exit() stored. */
+    public const EXIT_OBJ = 'nrt_exit_obj';
+    public const EXIT_CODE = 'nrt_exit_code';
     /** Every drop fn, comma-separated: the targets of a drop-fn `calli` ({@see setDropTargets}). */
     public string $dropTargets = '';
     /** Every function installed by set_exception_handler, comma-separated ('' = none: no handler path) */
@@ -330,6 +339,28 @@ final class Runtime
             $b->ret($r);
         } elseif ($name === self::UNCAUGHT) {
             $this->uncaught($b);
+        } elseif ($name === self::XH_CALL) {
+            $this->bss[self::XH] = 8 * self::XH_CAP;
+            $this->bss[self::XH_N] = 8;
+            $e = $b->param();
+            $n = $b->ld($b->adr(self::XH_N), 0);
+            $call = $b->block();
+            $none = $b->block();
+            $b->cbr('gt', $n, 0, true, $call, $none);
+            $b->at($none);
+            $b->ret($b->k(0));
+            $b->at($call);
+            $o = $b->f->newVreg();
+            $b->emit(new LirOp('lsli', $o, [$b->addi($n, -1)], 3));
+            $fn = $b->ld($b->op('add', $b->adr(self::XH), $o), 0);
+            $b->emit(new LirOp('calli', -1, [$fn, $e], 0, false, $this->handlers));
+            $t = $b->block();
+            $ok = $b->block();
+            $b->chkexc($t, $ok);
+            $b->at($t);
+            $b->ret($b->k(0));
+            $b->at($ok);
+            $b->ret($b->k(1));
         } elseif ($name === self::XH_SET || $name === self::XH_RESTORE) {
             $this->xh($b, $name === self::XH_SET);
         } elseif (FloatRuntime::owns($name)) {
@@ -806,6 +837,31 @@ final class Runtime
         $this->data['nrt_ucname'] = "Exception\0";
         $e = $b->param();
         $b->takeexc();
+        if ($this->exitUsed) {
+            // exit(): the frames are unwound; the shutdown functions, the destructors of what is left, the status
+            $isExit = $b->block();
+            $real = $b->block();
+            $b->cbr('eq', $e, $b->adr(self::EXIT_OBJ), false, $isExit, $real);
+            $b->at($isExit);
+            $this->shutdownCall($b);
+            if ($this->dtorsThrow) {
+                // an exit inside the shutdown sweep's destructors ends it: nothing more is destroyed (php)
+                $sweep = $b->block();
+                $swept = $b->block();
+                $b->cbr('ne', $b->ld($b->adr(ObjectRuntime::DTOR_ONLY), 0), 0, true, $swept, $sweep);
+                $b->at($sweep);
+                $b->call(ObjectRuntime::DTOR_SWEEP, [], false);
+                $sw = $b->block();
+                $b->chkexc($sw, $sw);
+                $b->at($sw);
+                $b->takeexc();
+                $b->at($swept);
+            }
+            $b->call(self::FLUSH, [], false);
+            $b->call('exit', [$b->ld($b->adr(self::EXIT_CODE), 0)], false);
+            $b->trap();
+            $b->at($real);
+        }
         if ($this->handlers !== '') {
             $this->handled($b, $e);
         }
@@ -839,6 +895,18 @@ final class Runtime
             $b->at($done);
         }
         $b->call('dprintf', [$b->k(2), $b->adr('nrt_ucfmt'), $name, $len, $msg], false, 2);
+        if ($this->shutdown !== '') {
+            // php runs the shutdown functions after the fatal line (one that throws is fatal too; the queue ran)
+            $b->call(self::FLUSH, [], false);
+            $b->call($this->shutdown, [], false);
+            $sdT = $b->block();
+            $sdOk = $b->block();
+            $b->chkexc($sdT, $sdOk);
+            $b->at($sdT);
+            $b->mov($e, $b->takeexc());
+            $b->br($fatal);
+            $b->at($sdOk);
+        }
         if ($this->dtorsThrow) {
             // php still destroys what is alive after the fatal line (the globals); a throw there is fatal too
             $sweep = $b->block();
@@ -857,6 +925,19 @@ final class Runtime
         }
         $b->call('exit', [$b->k(255)], false);
         $b->trap();
+    }
+
+    /** The shutdown drain, when the program has one; an exception it leaves is dropped (ponytail: php reports it as fatal). */
+    private function shutdownCall(LirBuilder $b): void
+    {
+        if ($this->shutdown === '') {
+            return;
+        }
+        $b->call($this->shutdown, [], false);
+        $t = $b->block();
+        $b->chkexc($t, $t);
+        $b->at($t);
+        $b->takeexc();
     }
 
     /** `xh_set(fn)` / `xh_restore()`. ponytail: XH_CAP nested handlers; a deeper push is dropped. */
@@ -913,6 +994,7 @@ final class Runtime
         $b->mov($e, $b->takeexc());
         $b->br($none);
         $b->at($ok);
+        $this->shutdownCall($b);
         if ($this->dtorsThrow) {
             $b->call(ObjectRuntime::DTOR_SWEEP, [], false);
             $swept = $b->block();

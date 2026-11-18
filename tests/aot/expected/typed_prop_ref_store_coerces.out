@@ -1,0 +1,8 @@
+int(5)
+int(7)
+int(2)
+Cannot assign string to reference held by property P::$v of type int
+int(2)
+string(2) "12"
+float(3)
+Cannot assign string to reference held by property P::$f of type float

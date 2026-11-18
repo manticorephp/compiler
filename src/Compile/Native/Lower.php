@@ -26,6 +26,7 @@ use Compile\Mir\FloatConst;
 use Compile\Mir\For_;
 use Compile\Mir\Foreach_;
 use Compile\Mir\FunctionDef;
+use Compile\Mir\Param;
 use Compile\Mir\If_;
 use Compile\Mir\IncDec;
 use Compile\Mir\Instanceof_;
@@ -93,7 +94,7 @@ final class Lower
         'floatval' => true, 'spl_object_id' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
-        'cstr_to_str' => true, 'str_from_buffer' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
+        'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
         'array_key_first' => true, 'array_key_last' => true, 'int_to_ptr' => true, 'ptr_to_int' => true, 'ptr_offset' => true,
         'str_bytes' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
@@ -110,13 +111,22 @@ final class Lower
         '__mir_float_repr' => '__mc_dtoa_core', 'sprintf' => '__mc_format', 'printf' => '__mc_format',
         'implode' => '__nat_implode', 'join' => '__nat_implode', 'explode' => '__nat_explode',
         '__mir_dump_object' => '__nat_dump_object', '__mir_print_r_object' => '__nat_print_r_object',
-        '__mir_export_object' => '__nat_export_object', '__mc_unhandled_match_msg' => '__nat_unhandled_match_msg'];
+        '__mir_export_object' => '__nat_export_object', '__mc_unhandled_match_msg' => '__nat_unhandled_match_msg',
+        'iterator_to_array' => '__nat_iterator_to_array', 'iterator_count' => '__nat_iterator_count',
+        'register_shutdown_function' => '__nat_register_shutdown'];
 
     /**
      * A stdlib function whose php signature has a form its PHP body lacks: past the body's arity the call
      * goes to the worker the LLVM builtin calls for that form ({@see LowerBuiltins::overArity}).
      * @var array<string, string>
      */
+    /** The route of call target `$fn` (a Monomorphize clone `f$mono$...` routes as `f`); '' when none. */
+    private static function routeOf(string $fn): string
+    {
+        $at = \strpos($fn, '$mono$');
+        return self::ROUTES[$fn] ?? ($at === false ? '' : (self::ROUTES[\substr($fn, 0, $at)] ?? ''));
+    }
+
     public const ARITY_ROUTES = ['array_keys' => '__mc_array_keys_search'];
 
     /**
@@ -141,6 +151,19 @@ final class Lower
     private int $retWord = -1;
     /** @var array<string, FunctionDef> PHP name → `#[Symbol]` binding, called straight into the C symbol */
     private array $ffi = [];
+    /** @var array<string, bool> the `#[Ffi\Library]` names of the bindings this program calls (linked as `-l<name>`) */
+    public array $ffiLibs = [];
+    /** @var array<string, FunctionDef> native builtin → its scalar parameters ({@see BI_PARAMS}): php's names and types */
+    private array $builtinSigs = [];
+    private int $biTmp = 0;
+    /** {@see cellArg} for an internal function's parameter: php coerces null to a string param (""). */
+    private bool $internalArg = false;
+    /** Scalar / array parameters of the native builtins no declaration reaches the module for (php's names). */
+    private const BI_PARAMS = ['strlen' => [['string', 's']], 'strtoupper' => [['string', 's']], 'strtolower' => [['string', 's']],
+        'str_repeat' => [['string', 's'], ['times', 'i']], 'ord' => [['character', 's']], 'chr' => [['codepoint', 'i']],
+        'substr' => [['string', 's'], ['offset', 'i']], 'intdiv' => [['num1', 'i'], ['num2', 'i']], 'sqrt' => [['num', 'f']],
+        'array_key_first' => [['array', 'a']], 'array_key_last' => [['array', 'a']],
+        'array_key_exists' => [['key', 'c'], ['array', 'a']], 'in_array' => [['needle', 'c'], ['haystack', 'a']]];
     private Ownership $own;
 
     private LirFunc $f;
@@ -187,6 +210,14 @@ final class Lower
                 $this->callees[$fd->name] = $fd;
             }
         }
+        foreach (self::BI_PARAMS as $bn => $ps) {
+            /** @var Param[] $params */
+            $params = [];
+            foreach ($ps as [$pn, $pk]) {
+                $params[] = new Param($pn, $pk === 's' ? Type::string_() : ($pk === 'i' ? Type::int_() : ($pk === 'a' ? Type::vec(Type::cell()) : ($pk === 'c' ? Type::cell() : Type::float_()))));
+            }
+            $this->builtinSigs[$bn] = new FunctionDef($bn, $params, Type::void(), new Block([], Type::void()));
+        }
         $this->own = new Ownership(OwnershipContext::fromModule($module));
         $this->enums = $module->enums;
         self::$enumDefs = $module->enums;
@@ -206,6 +237,8 @@ final class Lower
 
     /** @var string[] object arms {@see reachable} proved dead in the last walk: stubs, not compiled */
     public static array $dead = [];
+    /** Some reachable code calls exit(): catches and finally bodies let its unwind pass ({@see LowerExceptions::exitPass}). */
+    public static bool $exitUsed = false;
 
     /**
      * Functions reachable from `__main` over Call edges, `__main` first.
@@ -238,6 +271,7 @@ final class Lower
     private static function walk(Module $m, bool $collect, array &$externs): array
     {
         self::$dead = [];
+        self::$exitUsed = false;
         self::resetClosures();
         self::$enumDefs = $m->enums;
         /** @var string[] $arms */
@@ -344,10 +378,15 @@ final class Lower
                     // thrown at once: observable only through a catch, which counts on its own
                     $thrown[\spl_object_id($n->value)] = true;
                 }
-                if (($n instanceof NewObj && !isset($thrown[\spl_object_id($n)])) || ($n instanceof TryCatch_ && \count($n->catches) > 0)) {
+                if (($n instanceof NewObj && !isset($thrown[\spl_object_id($n)])) || ($n instanceof TryCatch_ && \count($n->catches) > 0)
+                    || $n instanceof \Compile\Mir\Closure_) {
                     $objects = true;
                 }
-                $routed = $n instanceof Call && isset(self::ROUTES[$n->function]) && self::ROUTES[$n->function] !== $name;
+                if ($n instanceof Call && ($n->function === 'exit' || $n->function === 'die')) {
+                    self::$exitUsed = true;
+                }
+                $route = $n instanceof Call ? self::routeOf($n->function) : '';
+                $routed = $route !== '' && $route !== $name;
                 if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !isset(self::NAT[$n->function]) && !$routed) {
                     $callee = $n->function;
                     if (!isset($byName[$callee])) {
@@ -362,13 +401,13 @@ final class Lower
                     }
                 }
                 /** @var string[] $extra */
-                $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user));
-                if ($routed && !isset($byName[self::ROUTES[$n->function]]) && $collect) {
+                $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user, $name));
+                if ($routed && !isset($byName[$route]) && $collect) {
                     // a route target from prelude/native: the next front-end round loads it
-                    $externs[self::ROUTES[$n->function]] = true;
+                    $externs[$route] = true;
                 }
                 if ($routed) {
-                    $extra[] = self::ROUTES[$n->function];
+                    $extra[] = $route;
                 }
                 if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
                     $extra[] = self::ARITY_ROUTES[$n->function];
@@ -550,9 +589,6 @@ final class Lower
             }
             $this->emit(new LirOp('param', $this->local($p->name), [], $k === 'f' ? $nf++ : $ng++));
         }
-        if ($ng > 8 || $nf > 8) {
-            $this->reject('more than 8 params of one class', '');
-        }
         $this->traceEntry();
         if (isset(self::$thunks[$fd->name])) {
             $this->thunkEntry($fd);
@@ -724,6 +760,10 @@ final class Lower
 
     private function reject(string $what, string $type): never
     {
+        if (\getenv('NBE_REJECT_TRACE') === '1') {
+            // debug: which lowering refused (debugging.md)
+            \fwrite(\STDERR, (new \Exception())->getTraceAsString() . "\n");
+        }
         throw new \RuntimeException('native: ' . $this->fn . ': unsupported ' . $what . ($type !== '' ? ' : ' . $type : ''));
     }
 
@@ -870,7 +910,17 @@ final class Lower
             return;
         }
         if ($n instanceof Block) {
+            // the main script's closing drops (the globals) wait for the shutdown functions: the sweep after them
+            // destroys what has a destructor (php's order); the rest goes with the process
+            $keep = PHP_INT_MAX;
+            if ($this->fn === '__main' && $n === $this->fd->body && $this->hasDtors && isset($this->callees[self::SHUTDOWN])) {
+                for ($keep = \count($n->stmts); $keep > 0 && $n->stmts[$keep - 1] instanceof MemoryOp_; $keep--) {
+                }
+            }
             foreach ($n->stmts as $i => $s) {
+                if ($i >= $keep && $s instanceof MemoryOp_ && $s->op === 'drop') {
+                    continue;
+                }
                 if ($s instanceof MemoryOp_ && $s->op === 'drop' && $this->rt !== null && $this->rt->dtorsThrow) {
                     $this->dropStmt($n->stmts, $i);
                     continue;
@@ -1222,6 +1272,12 @@ final class Lower
             $this->holdForDrops($r, 'o');
             $this->retWord = $r;
             $this->ownDrops($n, $moved);
+        } elseif ($k === 's' && $v->kind === Node::KIND_NULL_CONST) {
+            // `return null` from a `?string` function: the readable null string
+            $r = $this->nullStr();
+            $this->holdForDrops($r, 's');
+            $this->retWord = $r;
+            $this->ownDrops($n, '');
         } elseif ($k === 's') {
             if (self::kind($v->type) !== 's') {
                 $this->rejectNode($v);
@@ -1838,8 +1894,18 @@ final class Lower
         if ($n instanceof StoreProperty) {
             return $this->storeProperty($n);
         }
+        if (($n instanceof MethodCall_ || $n instanceof StaticCall_) && $this->isClosureBind($n)) {
+            return $this->closureBind($n);
+        }
+        if ($n instanceof MethodCall_ && self::hasSpread($n->args)) {
+            return $this->spreadMethod($n->object, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
+        }
         if ($n instanceof MethodCall_) {
             return $this->methodCall($n);
+        }
+        if ($n instanceof StaticCall_ && self::hasSpread($n->args) && $this->ct->has($n->class)) {
+            $cls = new \Compile\Mir\StringConst(\ltrim($this->ct->classes[$n->class]->display(), '\\'), Type::string_());
+            return $this->spreadMethod($cls, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
         }
         if ($n instanceof StaticCall_) {
             return $this->staticCall($n);
@@ -2014,7 +2080,7 @@ final class Lower
             return $d;
         }
         if ($n instanceof Call) {
-            if (isset(self::ROUTES[$n->function]) && self::ROUTES[$n->function] !== $this->fn) {
+            if (self::routeOf($n->function) !== '' && self::routeOf($n->function) !== $this->fn) {
                 return $this->routed($n);
             }
             if (isset(self::BUILTIN_SET[$n->function]) || isset(self::NAT[$n->function])) {
@@ -2722,6 +2788,9 @@ final class Lower
             return $this->ffiCall($n, $this->ffi[$n->function]);
         }
         $fd = $this->callees[$n->function] ?? null;
+        if ($fd !== null && self::hasSpread($n->args)) {
+            return $this->spreadCall($n);
+        }
         if ($fd !== null && \count($n->args) > \count($fd->params) && isset(self::ARITY_ROUTES[$n->function])) {
             return $this->overArity($n);
         }
@@ -2776,12 +2845,45 @@ final class Lower
      */
     private function builtin(Call $n): int
     {
-        if ($n->ownLive === []) {
-            return $this->builtinOf($n);
-        }
         $saved = $this->stmtLive;
-        $this->stmtLive = $n->ownLive;
+        if ($n->ownLive !== []) {
+            $this->stmtLive = $n->ownLive;
+        }
+        /** @var int[] $held */
+        $held = [];
+        $mark = \count($this->tmpV);
+        $sig = $this->builtinSigs[$n->function] ?? null;
+        if ($sig !== null) {
+            // a cell argument into a scalar-typed parameter: php's coercion at the boundary (TypeError named after
+            // the declaration), then the builtin takes the typed value
+            $args = $n->args;
+            foreach ($args as $i => $a) {
+                $p = $sig->params[$i] ?? null;
+                if ($p === null || $p->variadic || $p->byRef || self::kind($a->type) !== 'c' || !\in_array($p->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_BOOL, Type::KIND_ARRAY], true)) {
+                    continue;
+                }
+                // line 0: php names no caller for an internal function
+                $this->internalArg = true;
+                $v = $this->cellArg($sig, $i, $a, 0);
+                $this->internalArg = false;
+                $held[] = $v;
+                $tmp = '__bi' . (string)$this->biTmp++;
+                $this->localKind[$tmp] = self::kind($p->type);
+                $this->locals[$tmp] = $v;
+                $args[$i] = new LoadLocal($tmp, $p->type);
+            }
+            if ($held !== []) {
+                $line = $n->line;
+                $n = new Call($n->function, $args, $n->type);
+                $n->line = $line;
+                $n->ownLive = $this->stmtLive;
+            }
+        }
         $r = $this->builtinOf($n);
+        $this->truncTmp($mark);
+        foreach ($held as $v) {
+            $this->cellArgDone($v);
+        }
         $this->stmtLive = $saved;
         return $r;
     }
@@ -2812,8 +2914,11 @@ final class Lower
             return $r;
         }
         if ($name === '__mc_run_shutdown') {
-            // the shutdown queue's drain (errors.php): register_shutdown_function is not lowered, so it is empty
+            // the LLVM path's drain (errors.php): natively the queue is prelude/native's ({@see SHUTDOWN})
             return $this->kInt(0);
+        }
+        if ($name === 'exit' || $name === 'die') {
+            return $this->exitCall($n);
         }
         if ($name === 'set_exception_handler' || $name === 'restore_exception_handler') {
             return $this->exceptionHandler($n);

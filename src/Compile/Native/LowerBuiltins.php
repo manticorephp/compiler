@@ -105,9 +105,13 @@ trait LowerBuiltins
             $this->checkExc($n->ownLive);
             return $r;
         }
-        if (isset($this->callees[self::ROUTES[$name]])) {
+        $route = self::routeOf($name);
+        if ($route !== '' && isset($this->callees[$route])) {
             // a prelude function's native-side stand-in (prelude/native: the printers' guarded arms, …)
-            return $this->userCall($this->synth(self::ROUTES[$name], $n->args, $n->type, $n));
+            $rt = $this->callees[$route]->returnType;
+            $d = $this->userCall($this->synth($route, $n->args, $rt, $n));
+            // the stand-in may declare a narrower result than the call site (a cell): boxed to the site's class
+            return $this->invokeResult($n, $rt, $d);
         }
         $this->reject('builtin ' . $name, $n->type->toString());
     }
@@ -1169,6 +1173,9 @@ trait LowerBuiltins
     private function ffiCall(Call $n, \Compile\Mir\FunctionDef $fd): int
     {
         $sym = (string)$fd->ffiSymbol;
+        if ($fd->ffiLibrary !== '') {
+            $this->ffiLibs[$fd->ffiLibrary] = true;
+        }
         if ($fd->ffiVariadicFixed >= 0 || \count($n->args) !== \count($fd->params)) {
             $this->reject('ffi call ' . $sym, '');
         }

@@ -726,6 +726,79 @@ trait LowerExceptions
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $this->pad($n->ownLive)));
     }
 
+    /** The exit marker ({@see Runtime::EXIT_OBJ}): a pending "exception" no catch takes and no finally runs for. */
+    private function exitPass(int $exc, int $pad): void
+    {
+        if (!self::$exitUsed || $this->rt === null) {
+            return;
+        }
+        $this->rt->exitUsed = true;
+        $this->exitData();
+        $out = $this->f->newBlock();
+        $go = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$exc, $this->adrSym(Runtime::EXIT_OBJ)], 0, false, '', 'eq', $out->id, $go->id));
+        $this->start($out);
+        $this->emit(new LirOp('setexc', -1, [$exc]));
+        $this->emit(new LirOp('br', -1, [], 0, false, '', '', $pad));
+        $this->start($go);
+    }
+
+    /**
+     * `exit($status)` / `die`: a string is printed (status 0), an int is the status; the exit marker is raised, so the
+     * frames unwind dropping their locals (php 8's unwind_exit: no catch, no finally), and the uncaught path runs
+     * the shutdown functions, the destructors of what is left and exits ({@see Runtime::uncaught}).
+     */
+    private function exitCall(Call $n): int
+    {
+        if ($this->rt === null) {
+            $this->reject('exit without the exception runtime', '');
+        }
+        $this->rt->exitUsed = true;
+        $this->exitData();
+        $code = $this->kInt(0);
+        if (\count($n->args) === 1) {
+            $a = $n->args[0];
+            $k = self::kind($a->type);
+            if ($k === 's') {
+                $this->echo($a);
+            } elseif ($k === 'i' && $a->type->kind === Type::KIND_INT) {
+                $code = $this->expr($a);
+            } elseif (isset($this->callees[self::EXIT_ARG])) {
+                $code = $this->userCall($this->synth(self::EXIT_ARG, [$a], Type::int_(), $n));
+            } else {
+                $this->rejectNode($a);
+            }
+        }
+        $this->emit(new LirOp('st', -1, [$code, $this->adrSym(Runtime::EXIT_CODE)], 0));
+        $this->emit(new LirOp('setexc', -1, [$this->adrSym(Runtime::EXIT_OBJ)]));
+        $this->emit(new LirOp('br', -1, [], 0, false, '', '', $this->pad($n->ownLive !== [] ? $n->ownLive : $this->stmtLive)));
+        $this->start($this->f->newBlock());
+        return $this->kInt(0);
+    }
+
+    /** The exit marker: a static object of a class id no class has (past `Closure`'s), never released; the status word. */
+    private function exitData(): void
+    {
+        if (isset($this->rwData[Runtime::EXIT_OBJ])) {
+            return;
+        }
+        $this->rwData[Runtime::EXIT_CODE] = \pack('P', 0);
+        $this->ptrData['nrt_exit_desc'] = \pack('P', $this->ct->closureId + 1) . \str_repeat("\0", ClassTable::descriptorSize() - 8 + 32);
+        $this->rwData[Runtime::EXIT_OBJ] = \pack('P', 0) . \pack('P', 1 << 40) . \pack('P', 0);
+        $this->relocs[Runtime::EXIT_OBJ] = [MemoryAbi::OBJECT_DESCRIPTOR_OFFSET => 'nrt_exit_desc'];
+    }
+
+    /** The shutdown drain's symbol, '' when the program registers no shutdown function. */
+    public function shutdownSym(): string
+    {
+        return isset($this->callees[self::SHUTDOWN]) ? self::symbol(self::SHUTDOWN) : '';
+    }
+
+    /** exit()'s argument of another class than string / int (prelude/native): printed when a string, the status. */
+    public const EXIT_ARG = '__nat_exit_arg';
+    /** The shutdown queue's drain (prelude/native/shutdown.php). */
+    public const SHUTDOWN = '__nat_shutdown';
+
     private function pushHandler(int $landing, int $exc): void
     {
         $this->hLanding[] = $landing;
@@ -784,6 +857,7 @@ trait LowerExceptions
             $this->popHandler();
             $this->f->blocks[] = $landing;
             $this->cur = $landing;
+            $this->exitPass($exc, $this->pad($n->ownCatch));
             $desc = $this->f->newVreg();
             $this->emit(new LirOp('ldh', $desc, [$exc], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
             $cid = $this->f->newVreg();
@@ -816,6 +890,7 @@ trait LowerExceptions
             \array_pop($this->finH);
             $this->f->blocks[] = $finLanding;
             $this->cur = $finLanding;
+            $this->exitPass($finExc, $this->pad($n->ownFinally));
             $this->emit(new LirOp('mov', $pv, [$finExc]));
             $this->emit(new LirOp('const', $pf, [], 1));
             $this->start($finB);
