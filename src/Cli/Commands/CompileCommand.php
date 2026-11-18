@@ -312,7 +312,7 @@ final class CompileCommand extends Command
      */
     private function runNative(array $sources, array $paths, string $output): int
     {
-        $module = \Manticore\lower_module($sources, null, $paths);
+        $module = \Compile\Native\StdlibSource::frontEnd($sources, $paths);
         if ($module === null) {
             \Manticore\dprint("compile: front-end (parse/typeck/IR) returned null (rc=65)");
             return 65;

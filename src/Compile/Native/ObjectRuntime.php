@@ -38,6 +38,8 @@ final class ObjectRuntime
     public const DTOR_N = 'nrt_dtor_n';
     public const DTOR_CAP = 'nrt_dtor_cap';
     public const DTOR_ONLY = 'nrt_dtor_only';
+    /** Object handles (`spl_object_id`, var_dump's `#N`): [0] last handle minted, [8] free-handle stack, [16] its depth, [24] its capacity. */
+    public const HANDLES = 'nrt_oh';
     /**
      * Size-class pool: `__nrt_onew<w>(desc)` allocates an object of `w` words from free list
      * `(8w + 8 + 15) / 16` of {@see POOL} (one head per {@see MemoryAbi::POOL_GRAIN} class up to
@@ -133,7 +135,7 @@ final class ObjectRuntime
         $b->at($go);
     }
 
-    /** `obj_new(size, desc)`: zeroed block + tag word; desc, rc 1, handle 0. */
+    /** `obj_new(size, desc)`: zeroed block + tag word; desc, rc 1, and php's handle: the most recently freed one, else the next. */
     private function alloc(LirBuilder $b): void
     {
         $size = $b->param();
@@ -143,7 +145,33 @@ final class ObjectRuntime
         $p = $b->addi($base, -MemoryAbi::RC_TAG_OFFSET);
         $b->st($desc, $p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET);
         $b->st($b->k(1), $p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
+        $this->takeHandle($b, $p);
         $b->ret($p);
+    }
+
+    /** php's handle into `$p`: the most recently freed one (LIFO), else the next never used. */
+    private function takeHandle(LirBuilder $b, int $p): void
+    {
+        $this->rt->bss[self::HANDLES] = 32;
+        $hs = $b->adr(self::HANDLES);
+        $n = $b->ld($hs, 16);
+        $h = $b->f->newVreg();
+        $reuse = $b->block();
+        $mint = $b->block();
+        $done = $b->block();
+        $b->cbr('gt', $n, 0, true, $reuse, $mint);
+        $b->at($reuse);
+        $n1 = $b->addi($n, -1);
+        $b->st($n1, $hs, 16);
+        $off = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $off, [$n1], 3));
+        $b->mov($h, $b->ld($b->op('add', $b->ld($hs, 8), $off), 0));
+        $b->br($done);
+        $b->at($mint);
+        $b->mov($h, $b->addi($b->ld($hs, 0), 1));
+        $b->st($h, $hs, 0);
+        $b->at($done);
+        $b->st($h, $p, MemoryAbi::OBJECT_HANDLE_OFFSET);
     }
 
     /** The low field of an rc word, sign-extended (`RC_SIGN_SHIFT`). */
@@ -209,13 +237,15 @@ final class ObjectRuntime
         $b->at($back);
         $b->ret();
         $b->at($free);
+        $this->freeHandle($b, $b->ld($p, MemoryAbi::OBJECT_HANDLE_OFFSET));
         $this->freeBlock($b, $p, $b->ld($desc, self::poolClassAt()));
         $b->ret();
     }
 
     /**
-     * `onew<w>(desc)`: pop the class's free list (empty → {@see REFILL}), then the header (desc, rc 1, handle 0)
-     * and zeroed properties. Small enough to inline: one load, one store to unlink, the header and the zeros.
+     * `onew<w>(desc)`: pop the class's free list (empty → {@see REFILL}), then the header (desc, rc 1), zeroed
+     * properties and php's handle ({@see takeHandle}). A fast path by construction: {@see Inline::fastPath} inlines it
+     * at every hot `new` whatever its size.
      */
     private function allocPooled(LirBuilder $b, int $words): void
     {
@@ -238,9 +268,10 @@ final class ObjectRuntime
         $b->st($desc, $p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET);
         $b->st($b->k(1), $p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
         $zero = $b->k(0);
-        for ($off = MemoryAbi::OBJECT_HANDLE_OFFSET; $off < 8 * $words; $off += 8) {
+        for ($off = MemoryAbi::OBJECT_HEADER_SIZE; $off < 8 * $words; $off += 8) {
             $b->st($zero, $p, $off);
         }
+        $this->takeHandle($b, $p);
         $b->ret($p);
     }
 
@@ -369,6 +400,29 @@ final class ObjectRuntime
         $b->st($old, $head, 0);
         $b->at($done);
         $b->ret();
+    }
+
+    /** Push handle `$h` on the free-handle stack (doubling it through realloc). */
+    private function freeHandle(LirBuilder $b, int $h): void
+    {
+        $this->rt->bss[self::HANDLES] = 32;
+        $hs = $b->adr(self::HANDLES);
+        $n = $b->ld($hs, 16);
+        $cap = $b->ld($hs, 24);
+        $grow = $b->block();
+        $push = $b->block();
+        $b->cbr('ge', $n, $cap, false, $grow, $push);
+        $b->at($grow);
+        $nc = $b->addi($b->op('add', $cap, $cap), 16);
+        $b->st($nc, $hs, 24);
+        $sz = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $sz, [$nc], 3));
+        $b->st($b->call('realloc', [$b->ld($hs, 8), $sz]), $hs, 8);
+        $b->at($push);
+        $off = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $off, [$n], 3));
+        $b->st($h, $b->op('add', $b->ld($hs, 8), $off), 0);
+        $b->st($b->addi($n, 1), $hs, 16);
     }
 
     private function registry(): void

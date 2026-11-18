@@ -168,6 +168,14 @@ final class Inline
     /** @var LirBlock[] inlined cold blocks, laid out last */
     private array $cold = [];
 
+    /**
+     * A helper written as the fast path of a split pair, inlined at every hot site whatever its size: the pooled
+     * object allocator (pop, header, zeroed props, handle; refill outlined), past the loop tier with its handle take.
+     */
+    public static function fastPath(string $sym): bool
+    {
+        return \str_starts_with($sym, ObjectRuntime::NEW_POOLED);
+    }
     /** A helper's slow path, split out of its inlinable fast path on purpose (inliner.md §3.3): kept a call. */
     public static function outlined(string $sym): bool
     {
@@ -366,7 +374,7 @@ final class Inline
                 }
                 $sz = $this->size[$op->sym];
                 $dp = $depth[$b->id];
-                $ok = $sz - (2 + \count($op->srcs)) <= self::$always
+                $ok = self::fastPath($op->sym) || $sz - (2 + \count($op->srcs)) <= self::$always
                     || ($dp >= 1 && $sz <= \min(self::$loopPer * $dp, self::$loopMax))
                     || ($dp >= 1 && ($this->refs[$op->sym] ?? 0) === 1 && $sz <= self::$single);
                 if (self::$trace) {

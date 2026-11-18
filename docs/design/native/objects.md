@@ -507,8 +507,11 @@ Ceilings (`ponytail:` in code where it applies):
   the defaults function is inlined already; a template copy is a load and a store per word where the zero is one
   store. Measured: dropping the zero stores altogether (unsound) moves vec 0.07 → 0.06 s, list not at all, so a
   template cannot win more than that.
-- Handles: the handle word is still stored 0 by the allocator; the handle id stays separate from the address (M2
-  assigns it in the same fast path, with its own LIFO reuse).
+- Handles (M2's `spl_object_id`, merged): the pooled fast path takes php's handle too (`takeHandle`: pop the
+  free-handle stack, else mint the next), and the release slow path pushes it back before the block goes to its free
+  list, so reuse stays LIFO across all classes as in php, independent of which block is reused. With the handle
+  take the allocator is ~24 ops, past the loop tier: `Inline::fastPath` inlines `__nrt_onew*` at every hot site
+  whatever its size.
 
 **`NBE_POOL_POISON=1`** (compile-time switch): a freed block is filled with 0xDE (all but its tag word) and goes into
 a 1024-entry quarantine ring (`__nrt_pool_quar`) instead of its free list. The block a new entry evicts is checked

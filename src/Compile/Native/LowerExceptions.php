@@ -463,6 +463,12 @@ trait LowerExceptions
         if ($n instanceof ArrayAccess_) {
             return ['OutOfBoundsException'];
         }
+        if ($n instanceof \Compile\Mir\StoreElement && $n->array->type->kind === Type::KIND_STRING) {
+            return ['OutOfBoundsException', 'Error'];
+        }
+        if ($n instanceof \Compile\Mir\Foreach_ && $n->array->type->kind === Type::KIND_CELL) {
+            return ['TypeError'];
+        }
         if ($n instanceof PropertyAccess_) {
             $c = $n->object->type->class ?? '';
             return $ct->has($c) && $ct->classes[$c]->initChecked($n->property) ? ['Error'] : [];

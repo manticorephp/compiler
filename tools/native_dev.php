@@ -67,7 +67,7 @@ if (\is_file($sig)) {
 \Manticore\CompileArgs::$files = [$file];
 $src = [\file_get_contents($file)];
 $paths = [$file];
-$module = \Manticore\lower_module($src, null, $paths);
+$module = \Compile\Native\StdlibSource::frontEnd($src, $paths);
 if ($module === null) {
     \fwrite(STDERR, "front end failed\n");
     exit(65);

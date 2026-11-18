@@ -874,6 +874,7 @@ trait LowerCells
         } elseif ($rk !== Ownership::RET_NONE && $rk !== Ownership::RET_CELL_PAYLOAD) {
             $this->reject('cell return retain kind ' . (string)$rk, '');
         }
+        $this->retWord = $c;
         $this->ownDrops($n, $moved);
         return $c;
     }

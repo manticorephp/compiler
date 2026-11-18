@@ -103,7 +103,12 @@ trait LowerArrays
     /** A fresh array temp this consumer owns: a literal, or a call (every return hands back +1). */
     private static function freshArr(Node $n): bool
     {
-        return $n->type->isArray() && ($n instanceof ArrayLit || $n instanceof Call || $n instanceof \Compile\Mir\Add);
+        if ($n instanceof \Compile\Mir\Cast && $n->type->isArray()) {
+            // `(array)` passes an array through with its ownership, and builds a fresh one from anything else
+            return $n->operand->type->isArray() ? self::freshArr($n->operand) : true;
+        }
+        return $n->type->isArray() && ($n instanceof ArrayLit || $n instanceof Call || $n instanceof \Compile\Mir\Add
+            || $n instanceof \Compile\Mir\StaticCall_ || $n instanceof \Compile\Mir\MethodCall_);
     }
 
     /** The element type of a union / compare operand as text; null for an empty literal (it fits any shape). */
@@ -394,7 +399,7 @@ trait LowerArrays
         $kk = $this->keyKind($n->index);
         $key = $this->expr($n->index);
         if ($kk === 'i') {
-            return $this->fromWord($n->type, $this->getInt($a, $key));
+            return $this->erasedRead($n, $a, $this->getInt($a, $key));
         }
         $mark = \count($this->tmpV);
         if ($kk === 's' && $this->freshStr($n->index)) {
@@ -405,7 +410,7 @@ trait LowerArrays
         $this->truncTmp($mark);
         $w = $this->ldw($p, 0);
         $this->freshKey($n->index, $kk, $key);
-        return $this->fromWord($n->type, $w);
+        return $this->erasedRead($n, $a, $w);
     }
 
     /** `$p` (an element address from `lookup*`) is 0: raise the missing-key exception in a cold block. */
@@ -529,6 +534,9 @@ trait LowerArrays
             return $this->cellCoalesce($n);
         }
         $str = $fk === 's' && self::kind($l->type) === 's' && $this->own->condOwnedTemp($n);
+        if (!$str && $l instanceof ArrayAccess_ && $fk === 's' && self::kind($l->type) === 's' && self::kind($n->right->type) === 's') {
+            return $this->coalesceStr($n, $l);
+        }
         if (!($l instanceof ArrayAccess_) || ($fk !== 'i' && $fk !== 'f' && !$str)) {
             $this->rejectNode($n);
         }
@@ -659,6 +667,11 @@ trait LowerArrays
         $w = $this->slotWord($n->value, $slot);
         if ($late) {
             $a = $this->separated($base);
+        }
+        if ($slot === 'c') {
+            // a cell store into a buffer that may still hold raw words (a typed array passed where the
+            // front end erased): box them in place first, so the CELL hint the store stamps is true
+            $this->call(StdRuntime::CELLIFY, [$a], '');
         }
         $dropF = $append ? '' : $this->own->elemSlotDropFlavor($base->type);
         $drop = $dropF !== '';
@@ -807,6 +820,9 @@ trait LowerArrays
         if (VecCopyOnAssign::copies($v, $n->name, $this->mutatedArrays)) {
             $r = $this->call(ArrayRuntime::COPY, [$r], 'i');
         } elseif ($v instanceof LoadLocal && InsertMemoryOps::arrayAliasCoOwns($v->type, $n->type, [], [])) {
+            $this->call(ArrayRuntime::RETAIN, [$r], '');
+        } elseif ($v instanceof \Compile\Mir\PropertyAccess_ && isset($this->ownLocals[$n->name])) {
+            // the local co-owns the property's buffer, so a later write separates it (php's COW)
             $this->call(ArrayRuntime::RETAIN, [$r], '');
         }
         $this->ownOp($n->ownOld);

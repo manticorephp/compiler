@@ -218,6 +218,7 @@ $cross = [
     i('fcmp', [1, 2]), i('fcmpz', [3]),
     i('ldrd', [8, SP], 16), i('strd', [15, 29], 32760), i('ldrb', [1, 2], 5), i('strb', [3, 4], 4095),
     i('ldur', [1, 2], -16), i('stur', [3, 4], -8), i('cset', [5], 4), i('cset', [6], 6), i('blr', [17]),
+    i('umulh', [1, 2, 3]), i('lsrv', [4, 5, 6]), i('umulh', [30, 0, 17]), i('lsrv', [9, 31, 10]),
 ];
 $enc = (new Encoder())->encode($cross);
 $want = '';

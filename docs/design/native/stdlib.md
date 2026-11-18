@@ -1,0 +1,147 @@
+# Native backend: the stdlib from source (M2)
+
+Status: as built, 2026-11-17, branch `spike/native-m2`. Plan row: `gaps.md` §1 "Stdlib / prelude linkage", M2.
+
+A native binary never links `lib/manticore_stdlib.o` (LLVM-built). Every stdlib or prelude function a native
+program reaches is compiled from its PHP body by this backend, through the same MIR → LIR pipeline as the
+program. Builtins that the LLVM path implements in its emitter are either lowered natively (inline LIR or a
+generated helper) or routed to the prelude function the LLVM builtin itself ends in. Only libc is linked.
+
+## 1. How the front end gets the bodies
+
+`CompileCommand::nativeModule` (native compiles only; the LLVM path is untouched):
+
+1. `Native\StdlibSource::load()` lexes every stdlib file (`src/Runtime/**.php`, as `discover_stdlib_files`
+   reads them) plus the native-only PHP runtime `prelude/native/*.php` into **units**: one per top-level
+   function, class or const, each with its namespace, its file's `use` lines, its source lines and its
+   demand keys. A key is `f:name` for a call / `new` / static access (answered by a function or class unit)
+   and `r:name` for any other mention (answered by a class or const unit), so a type name or a constant never
+   pulls a function. The first file to declare a name wins (stdlib before `prelude/native`).
+2. Roots = the program's own demand keys, plus `Lower::DEMAND` (stdlib functions a builtin's native lowering
+   reaches through prelude code the program does not name: `var_dump` → `__mc_dtoa_core`, …). The closure over
+   unit keys is cut out of the files and handed to `lower_module` as one extra source, braced per namespace
+   (`namespace Runtime\Libc { use …; function … }`). Excluded: global functions / classes the program declares
+   itself, and global functions in `Lower::BUILTIN_SET` (lowered inline; their stdlib twins are not compiled).
+3. The `.sig` externs stay imported (they type everything the unit does not define); a unit definition
+   shadows its extern (`fnDecls` wins). Two `.sig` artefacts are removed for the unit's names: imported class
+   metadata (the front end refuses a class declared twice) and the stdlib build's own Monomorphize clones
+   (`f$mono$p0_vec_int`, which this module mints again from the body — kept, the clone would stay a body-less
+   extern).
+4. After `lower_module`, `Lower::externCallees` walks the reachable set without refusing; a body-less callee
+   the index has (a prelude function's stdlib callee, a clone's base name) joins the roots and the front end runs
+   again — at most 8 rounds; typically 1, 2 for prelude → stdlib chains.
+
+Debug: `NBE_STDLIB_DUMP=path` writes the unit of the last round; `MANTICORE_PHASE_TRACE=1` prints
+`native stdlib index` and one `native stdlib round N: R roots` line per round.
+
+**Alternatives rejected.** Linking stdlib.o or the `.sig`'s LLVM parts: ruled out (no LLVM pairing). Merging
+the whole stdlib source into every program: 37.8k lines through every MIR pass — the front end would cost
+seconds for a hello world. Lazily producing MIR per reachable function inside `lower_module`: the passes
+(InferTypes fixpoints, Monomorphize, OwnershipFlow) are whole-module; doing it per function would mean
+re-entering them, a shared-MIR change. The source-level cut keeps the front-end cost proportional to the
+closure, with no shared-code change.
+
+## 2. Which names stay builtins
+
+Rule: a PHP body when one exists (stdlib twin, prelude), a native builtin for hot primitives and for the
+LLVM emitter builtins nothing in PHP can express.
+
+| kind | names | how |
+|---|---|---|
+| inline LIR (pre-M2) | `strlen strtoupper str_repeat abs sqrt floor ceil count sizeof in_array array_key_exists implode array_sum intdiv is_* get_class memory_get_peak_usage` | unchanged |
+| inline LIR / `StdRuntime` helper (new) | `ord chr` (chr = an address in a 256-entry immortal one-byte string table, no allocation), `strtolower`, `substr` (php 8 clamping, `?int` length), `strlen` of a cell, `is_object`, `count` of a cell (TypeError otherwise), `intval floatval` and `(int)/(float)/(bool)` of a string or cell (the cell cast helpers), `spl_object_id` (objects now carry php's handle, LIFO reuse of freed handles), `__str_byte_at`, `__float_bits`, `__ryu_msp` (Ryu mulShift64 over the small pow5 tables, new LIR ops `umulh` / `shr`), `max min` (int / float chains, a cell form through `CMP`), `__mc_fmt_int/float/str` (one C conversion via libc `snprintf`, variadic on the stack per the Apple ABI), `__mc_fast_list / __mc_fast_cat` (answer false: the generic walk runs) | `LowerBuiltins::stdBuiltin`, `StdRuntime` |
+| routed to PHP (`Lower::ROUTES`) | `var_dump` → `__mir_var_dump`, `print_r` → `__mir_print_r_str`, `var_export` → `__mir_var_export`, `sprintf / printf` → `__mc_format` (args packed as a `vec[cell]` literal), `__mir_float_repr` → `__mc_dtoa_core`, `implode / join` of non-string elements → `__nat_implode` | `LowerBuiltins::routed`: a synthetic MIR `Call` through the ordinary call path, so boxing into the `mixed` parameter and ownership are the call path's |
+| over-arity forms (`Lower::ARITY_ROUTES`) | `array_keys($a, $search[, $strict])` → `__mc_array_keys_search` | the stdlib body has the one-arg form only |
+| native-only PHP (`prelude/native/`) | `round` (php's HALF_UP algorithm), `__nat_implode` | compiled like the stdlib; never read by the LLVM path |
+| libc | every `#[Ffi\Symbol]` binding (`Runtime\Libc\*`) | `LowerBuiltins::ffiCall`: `bl _sym`, ints / `Ffi\Ptr` in X regs (Ptr is an int-class value natively), strings as data pointers, doubles in d regs, narrow C returns sign- / zero-extended per `#[CType]`; C variadics and f32 refused |
+
+A codegen-builtin call the front end left unpadded (it took the name for a builtin) gets the body's constant
+defaults appended (`withDefaults`); an omitted optional by-ref scalar gets a scratch frame slot.
+
+## 3. Language work the bodies needed (all native-side)
+
+- `foreach` over a cell, and over an array whose element type is erased (`array<unknown>`, or `vec[cell]` — a
+  bare `array` parameter): the value is a cell made from the element word by the buffer's hint
+  (`StdRuntime::ELEM_CELL`), the key a cell (or an int when every read is typed int). Same for element reads:
+  a `cell`-typed read of an erased array consults the hint first (inline CELL test, helper otherwise). This
+  closed a latent miscompile: a typed array passed where the front end erased (a `vec[cell]` parameter) was
+  read with its raw words reinterpreted as cells.
+- `$x instanceof C` on a cell; narrowed reads of a cell local (`instanceof` / `is_array` / `is_string` →
+  payload; int / float → the cast helpers); a local stored as int, float and cell becomes a cell local.
+- String `== === < <=> …` with string operands (the cell compare helpers' php 8 rules); string offsets
+  `$s[$i]` (immortal one-byte strings) and `$s[$i] = $c` (copy-on-write, space padding).
+- `??` over a string element (conditional ownership: each arm +1 when the plan owns the result).
+- Conditional return arms (`Return_::$ownArms`): the arm that is the returned word moves, the others drop.
+- Packed variadic parameters (the call site's MIR already passes one array literal).
+- Object arms of the printers (`__mir_dump_object`, `__mir_print_r_object`, `__mir_export_object`, generated
+  from the class table) are compiled only when an object can exist: a `new` that is not thrown at once, or a
+  `catch`. Otherwise they are trapping stubs — they cannot run, since `is_object` of every value is false.
+
+## 4. Deviations, ceilings
+
+- `round()`: matches php 8.5 on two random sets (1.9M values × precisions, 0 differences); only
+  `PHP_ROUND_HALF_UP` (others throw ValueError). The reconstruction (`prelude/native/math.php`): an integral value
+  at precision 0 is returned as is; the floor at the scale is replaced by the next integral when that divides back
+  to the same double; a scaled value of 1e16 or more is returned as is; then the midpoint test.
+- `$s[$i]` past either end: php warns and answers ""; here `OutOfBoundsException("Uninitialized string offset N")`
+  (project rule: throw where php warns).
+- A BIGINT element read through `ELEM_CELL` gets a fresh box that the borrow-reading caller never drops (leak of
+  one box per read of an int past 48 bits from an erased array).
+- `foreach` over a fresh cell (a call's result) is refused.
+- `snprintf`'s variadic argument follows the Apple ABI (stack); Linux needs the d-register rule (M10).
+- Still refused, found while writing the cases: `sort` family and every callback function (closures, M5);
+  `array_count_values` (`+` on a cell element under `??`), `array_pad`, `array_fill_keys` (a cell read the
+  prelude body's specialisation leaves typed `cell` without a slot); objects in `var_dump` (needs `(array)$obj`,
+  `__mir_obj_bag`, `__mir_enum_name` natively: M4).
+- Installed layout: the index reads `src/Runtime` next to the compiler; a release tarball without sources has
+  no stdlib for native (same as `discover_stdlib_files`).
+
+## 5. LLVM-path bugs found (filed, not fixed)
+
+- #748 `sprintf("%G", 1e20)` drops php's `.0` (`1E+20`, php `1.0E+20`) — shared stdlib `__mc_format` / `__mc_fix_exp`.
+- #749 an omitted by-reference parameter with default `null` reads non-null in the callee. Hit by this very
+  backend (`Lower::reachable(Module, ?array &$externs = null)` silently ran in collect mode); the native code no
+  longer uses that shape.
+
+## 6. Refusal tally (`tools/native_refusals.sh`)
+
+Sample: `tests/aot/cases` names matching printf, var_dump, print_r, round, json, number_format, implode,
+explode, str_, count, string_, array_ (≈585 cases). Key = the first refusal, function name dropped.
+
+| | before M2 (fb8e908d) | after M2 |
+|---|---|---|
+| compiled | 29 (not run) | 101: **89 pass** (byte-identical to php's expected), 12 wrong (see below) |
+| top blockers | `call to non-user function var_dump` 184, `extern/generator/ffi function` 110, `print_r` 29, `substr` 19, `var_export` 12, `get_debug_type` 12, `round` 10, `printf` 10, `array_shift` 7, `sprintf` 6, `chr` 6 … | `__mir_obj_bag` 76 (objects in var_dump: M4), closures 24 (M5), `(array)` cast of a cell 22, `cstr_to_str` 19, `array_pop` 18, cell `load_local` 15, `strcspn` 15, `str_from_buffer` 11, `array_shift` 9, cell `array_access` 10, `invoke` 8 (closures), `array_key_last` 8, generators 7 … |
+
+The next unlocks by count: objects in the printers (M4: `(array)$obj`, `__mir_obj_bag`, `__mir_enum_name`),
+closures (M5), the `array_pop / shift / unshift / key_last` builtins (by-ref array, no stdlib body), the
+Ptr / C-string builtins (`cstr_to_str`, `str_from_buffer`, `peek_*`) the libc-backed stdlib bodies use.
+
+**The 12 "wrong".** Three (`printf_basic`, `string_concat`, `string_var`) differ only by the expected file's
+missing final newline (the tally compares bytes; the AOT runner does not). Fixed after the tally: two
+SIGSEGVs were stdlib twins that only name the LLVM builtin (`function is_numeric($v) { return \is_numeric($v); }`
+calls itself natively) — such a twin is now refused (`is_numeric`, `gettype`, …); one was a cell store into a
+buffer that still held raw words (a typed array passed to a bare `array` parameter, then `$a[] = …` stamped CELL
+over INT words) — the buffer is now boxed in place first (`StdRuntime::CELLIFY`). Open (native, not stdlib):
+`array_cast_enum_case_segfaults`, `enum_array_cast_static`, `leak_array_cast_of_owned_call` (`(array)` of
+objects / enums), `prop_array_cow_outside_store` (property array COW), `explode_negative_limit`,
+`array_merge_nested_into_int_array_param` (a `vec[cell]` result stored into an `int[]` property).
+
+## 7. After the merge with spike/native-backend (M1, M3, M10, inliner), 2026-11-18
+
+Fixed (native bugs): php `explode()` with a negative limit (the prelude body is a bootstrap twin without it; native
+routes to `__nat_explode`); `(array)` of an enum case named at compile time; `(array)` of a fresh array and array
+results of static / method calls are owned by their consumer (they leaked); a local assigned from an array property
+co-owns its buffer (a write to the local used to modify the property, and its drop freed it). The tally now trims a
+trailing newline like `tests/aot/run.sh`.
+
+Stdlib index cache (`<cache>/native-stdlib/<sha1>.idx`, key: compiler id + path / size / mtime of every
+`src/Runtime` and `prelude/native` file): index 88 ms cold → 3-4 ms warm; `var_dump` + `printf` hello compile
+0.43 s cold → 0.28 s warm (object cache off).
+
+Tally on the merged tree (same ~585-case sample): **108 pass**, 4 wrong, the rest refused. Top refusals:
+`is_numeric` 67, `get_debug_type` 15 and `gettype` 6 (stdlib twins that only name the LLVM builtin: next to
+implement natively), `__mir_obj_bag` 65 (objects in var_dump), `cstr_to_str` 19, `array_pop` 18, `strcspn` 11,
+`str_from_buffer` 9, `array_shift` 9. The 4 wrong are outside the stdlib route: `array_identity_compare` and
+`global_int_array_typed_int` (`$GLOBALS` / `global` arrays), `array_return_nullarm_widen` and
+`stringable_cell_arg_to_string_param` (a `?string` return / parameter boundary refuses null).

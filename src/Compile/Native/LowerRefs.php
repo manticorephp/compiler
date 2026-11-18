@@ -427,6 +427,15 @@ trait LowerRefs
             $this->emit(new LirOp('adr', $adr, [], 0, false, $this->globalSym($root->global)));
             return $adr;
         }
+        if (($pk === 'i' || $pk === 'f') && $levels === []
+            && ($a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\BoolConst || $a instanceof \Compile\Mir\FloatConst)) {
+            // an omitted optional by-ref scalar (a constant default): a scratch slot nobody reads back
+            $slot = $this->slotTop++;
+            $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+            $fs = $this->fslot($slot);
+            $this->emit(new LirOp($pk === 'f' ? 'stf' : 'st', -1, [$pk === 'f' ? $this->asF($a) : $this->expr($a), $fs], 0));
+            return $fs;
+        }
         if (!($root instanceof LoadLocal)) {
             $this->reject('by-ref argument ' . $a->kind . ' (property / temporary: objects step 8)', $a->type->toString());
         }
