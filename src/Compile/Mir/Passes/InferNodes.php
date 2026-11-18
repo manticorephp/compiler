@@ -1962,6 +1962,13 @@ trait InferNodes
      * keys over a buffer that may hold int ones, and left the arms two different
      * shapes, so the conditional stayed a borrow and its stored value dangled.
      */
+    /** Two concrete element types that are not the same representation. */
+    private function armElemsDisagree(?Type $a, ?Type $b): bool
+    {
+        if ($a === null || $b === null || $a->kind === Type::KIND_UNKNOWN || $b->kind === Type::KIND_UNKNOWN) { return false; }
+        return $a->kind !== $b->kind || ($a->class ?? '') !== ($b->class ?? '');
+    }
+
     private function armArrayJoin(Type $a, Type $b): ?Type
     {
         if (!$a->isArray() || !$b->isArray()) { return null; }
@@ -2064,11 +2071,18 @@ trait InferNodes
         // for both. A vec's absent key is INT keys, so `$c ? ["x" => "1"] :
         // ["2"]` typed the int arm's key as a string and its foreach printed
         // `=2` for key 0. Join them — {@see Type::unionWith} lifts the channel
-        // to a self-describing CELL key. Only this shape: taking the then-arm
-        // is right for two arrays that agree, and joining their ELEMENTS as
-        // well would erase a `vec[int]` / `vec[string]` pair to unknown.
+        // to a self-describing CELL key. Two concrete elements that disagree
+        // (`vec[int]` beside an int-keyed `vec[cell]` from an erased call) are a
+        // CELL element, as {@see armArrayJoin} answers: the element union is
+        // `unknown`, which a later join with `vec[int]` defers to, reading the
+        // cell buffer as raw ints. armCoerce cellifies the concrete arm.
         elseif ($t->isArray() && $e->isArray()
-            && ($t->key !== null) !== ($e->key !== null)) { $node->type = $t->unionWith($e); }
+            && ($t->key !== null) !== ($e->key !== null)) {
+            $u = $t->unionWith($e);
+            $node->type = $u->key !== null && $u->element !== null && $u->element->kind === Type::KIND_UNKNOWN
+                && $this->armElemsDisagree($t->element, $e->element)
+                ? Type::assoc($u->key, Type::cell()) : $u;
+        }
         elseif ($this->armArrayJoin($t, $e) !== null) { $node->type = $this->armArrayJoin($t, $e); }
         elseif ($t->kind === $e->kind)        { $node->type = $t; }
         elseif (($t->kind === Type::KIND_OBJ || $t->kind === Type::KIND_UNION)

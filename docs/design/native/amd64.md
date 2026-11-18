@@ -159,6 +159,3 @@ x86 CPU: they are not comparable to native x86, only between each other. The LLV
 - No register splitting, no float callee-saved, scratch rax/rcx/rdx/r11 never allocated (see Decisions).
 - `xmm4`–`xmm7` stay out of the float pool (mirrors arm64's d0–d7 rule); adding them is a one-line change.
 - Large frames are not probed (Linux and Darwin grow the main stack on touch; a thread with a guard page would need probes).
-- A self-hosted-compiler wrong answer met on the way: `$pool = $x64 ? X64\Isel::POOL : \array_merge(...)` handed back
-  NaN-boxed elements read as raw ints inside the full compiler build (fine in a standalone program and under Zend, so no
-  red repro yet, not filed). RangeScan uses `const ? const` instead.
