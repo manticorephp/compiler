@@ -65,3 +65,5 @@ for ($i = 0; $i < 200000; $i++) {
     $s = $l->put('b', $i);
 }
 echo $s, ' ', (memory_get_peak_usage() - $base) < 2000000 ? "flat\n" : "leak\n";
+// one buffer of unknown element class filled with raw ints and cells: typed stores box once it holds cells
+print_r(array_count_values(["a", "b", "a", "c", "b", "a"]));

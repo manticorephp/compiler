@@ -135,5 +135,5 @@ rather than print wrong data: an internal function named by a string built at ru
 native builtin named dynamically (`max`) is not in table 0; named arguments collected by a variadic; `count()` of
 an `ArrayObject` in a cell; `strlen(null)` raises (native policy); a missing array key throws (Manticore throws
 where php warns). Fixed from the tally: `__mir_to_cell` double count, a cell argument's payload dropped before the
-call, mixed raw / cell stores into one unknown-element array (refused now), `?string` null in loose compares and
+call, mixed raw / cell stores into one unknown-element array (a typed store boxes once the buffer holds cells), `?string` null in loose compares and
 `isset` of a property, an element store through a cell property yielding a cell where its class is typed.

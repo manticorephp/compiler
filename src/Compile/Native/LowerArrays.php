@@ -693,27 +693,24 @@ trait LowerArrays
      * value (the value co-owned), read the displaced element, set, drop the displaced one,
      * release a fresh key, stamp the hint, store the buffer back. Yields the value.
      */
-    /**
-     * Every element store of this function into the local `$base` names (or into a non-local base) stores a cell: a
-     * buffer one function fills with typed words and cells alike has no single element class (refused).
-     */
-    private function allCellStores(Node $base): bool
+    /** Some element store of this function into the local `$base` names stores a cell. */
+    private function hasCellStore(Node $base): bool
     {
         if (!($base instanceof LoadLocal)) {
-            return true;
+            return false;
         }
         /** @var Node[] $stack */
         $stack = [$this->fd->body];
         while ($stack !== []) {
             $x = \array_pop($stack);
-            if ($x instanceof StoreElement && $x->array instanceof LoadLocal && $x->array->name === $base->name && self::kind($x->value->type) !== 'c') {
-                return false;
+            if ($x instanceof StoreElement && $x->array instanceof LoadLocal && $x->array->name === $base->name && self::kind($x->value->type) === 'c') {
+                return true;
             }
             foreach ($x->children() as $c) {
                 $stack[] = $c;
             }
         }
-        return true;
+        return false;
     }
 
     private function storeElement(StoreElement $n): int
@@ -735,13 +732,39 @@ trait LowerArrays
         $kk = $append ? '' : $this->keyKind($n->index);
         $key = $append ? -1 : $this->expr($n->index);
         $slot = self::elemKind($base->type);
-        if ($slot === '' && self::kind($n->value->type) === 'c' && self::cellElems($base->type) && $this->allCellStores($base)) {
-            // an element type the front end left unknown, every store of it a cell: it holds cells
+        if ($slot === '' && self::kind($n->value->type) === 'c' && self::cellElems($base->type)) {
+            // an element type the front end left unknown holds cells (a typed store into it boxes, below)
             $slot = 'c';
         }
         $w = $this->slotWord($n->value, $slot);
         if ($late) {
             $a = $this->separated($base);
+        }
+        $w0 = $w;
+        $hintV = -1;
+        $vk = self::kind($n->value->type);
+        if ($slot === '' && $base->type->isArray() && $base->type->element !== null && $base->type->element->kind === Type::KIND_UNKNOWN
+            && $vk !== 'c' && $vk !== '' && self::enumOf($n->value->type) === null && $this->hasCellStore($base)) {
+            // a typed store into a buffer of unknown element class that a store of this function fills with cells
+            // (array_count_values): once the buffer holds cells (CELL hint) the word is boxed too: one class per buffer
+            $hintV = $this->f->newVreg();
+            $this->emit(new LirOp('const', $hintV, [], $this->storeHint($base->type, $n->value->type)));
+            $w = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $w, [$w0]));
+            $isCell = $this->f->newBlock();
+            $chk = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $go->id, $chk->id));
+            $this->start($chk);
+            $h = $this->aluK('andi', $this->ldw($a, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+            $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $isCell->id, $go->id));
+            $this->start($isCell);
+            $tk = $n->value->type->kind;
+            $boxed = $tk === Type::KIND_INT ? $this->boxInt($w0) : ($tk === Type::KIND_BOOL ? $this->boxPayload($w0, MemoryAbi::CELL_TAG_BOOL)
+                : ($vk === 'f' ? $w0 : $this->boxPayload($w0, $vk === 's' ? MemoryAbi::CELL_TAG_PTR : ($vk === 'a' ? MemoryAbi::CELL_TAG_ARRAY : MemoryAbi::CELL_TAG_OBJ))));
+            $this->emit(new LirOp('mov', $w, [$boxed]));
+            $this->emit(new LirOp('const', $hintV, [], MemoryAbi::ARRAY_ELEM_HINT_CELL));
+            $this->start($go);
         }
         if ($slot === 'c') {
             // a cell store into a buffer that may still hold raw words (a typed array passed where the
@@ -783,9 +806,14 @@ trait LowerArrays
         if (!$append) {
             $this->freshKey($n->index, $kk, $key);
         }
-        $this->stamp($next, $this->storeHint($base->type, $n->value->type));
+        if ($hintV >= 0) {
+            $fl = $this->ldw($next, MemoryAbi::ARRAY_FLAGS_OFFSET);
+            $this->emit(new LirOp('st', -1, [$this->alu('orr', $this->aluK('andi', $fl, ~MemoryAbi::ARRAY_ELEM_HINT_MASK), $hintV), $next], MemoryAbi::ARRAY_FLAGS_OFFSET));
+        } else {
+            $this->stamp($next, $this->storeHint($base->type, $n->value->type));
+        }
         $this->writeBack($base, $next);
-        return self::kind($n->value->type) === 'f' || $slot === 'f' ? $this->fromWord(Type::float_(), $w) : $w;
+        return self::kind($n->value->type) === 'f' || $slot === 'f' ? $this->fromWord(Type::float_(), $w0) : $w0;
     }
 
     /** `$a[] = w` with the room-left packed arm inline (`set_int` at len without a grow). */

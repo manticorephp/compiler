@@ -1632,6 +1632,13 @@ final class ArrayRuntime
         $suffix = $b->param();
         $same = $b->block();
         $conv = $b->block();
+        $some = $b->block();
+        $empty = $b->block();
+        // the empty array (a null buffer) is every class's
+        $b->cbr('eq', $a, 0, true, $empty, $some);
+        $b->at($empty);
+        $b->ret($b->k(0));
+        $b->at($some);
         $b->cbr('eq', self::andk($b, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK), $hint, false, $same, $conv);
         $b->at($same);
         $b->call(self::RETAIN, [$a], false);

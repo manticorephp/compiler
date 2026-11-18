@@ -7,3 +7,9 @@ bool(true)
 bool(true)
 1,0
 xxxxxxxx199999 flat
+Array
+(
+    [a] => 3
+    [b] => 2
+    [c] => 1
+)
