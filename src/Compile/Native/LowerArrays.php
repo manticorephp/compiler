@@ -989,6 +989,23 @@ trait LowerArrays
             $this->rejectNode($n);
         }
         $r = $this->expr($v);
+        if (self::cellElems($v->type) && self::typedElems($n->type) && isset($this->ownLocals[$n->name])) {
+            // a cell-element array into a typed-element local (`/** @var string[] $t */ $t = mixed_array()`): the
+            // elements converted into a fresh buffer of the local's class (php's values are typeless; LLVM rebuilds too)
+            $t = $this->call(ArrayRuntime::TYPED, [$r, $this->kInt(self::hintOf($n->type->element ?? Type::cell())), $this->lit(''), $this->lit('')], 'i');
+            $this->checkExc($this->stmtLive);
+            if (self::freshArr($v)) {
+                $this->arrRelease($r);
+            }
+            $this->ownOp($n->ownOld);
+            $l = $this->local($n->name);
+            $this->emit(new LirOp('mov', $l, [$t]));
+            $this->ownOp($n->ownNew);
+            return $l;
+        }
+        if (self::cellElems($v->type) && self::typedElems($n->type)) {
+            $this->reject('store of ' . $v->type->toString() . ' into the borrowed typed-element local $' . $n->name, $n->type->toString());
+        }
         $this->elemReadCoOwn($v, $n->name, $r);
         if (VecCopyOnAssign::copies($v, $n->name, $this->mutatedArrays)) {
             $r = $this->call(ArrayRuntime::COPY, [$r], 'i');
