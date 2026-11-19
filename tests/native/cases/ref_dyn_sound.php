@@ -10,6 +10,10 @@ function run(array $fs, int $w): void
     $i = 3;
     try { $f($i); } catch (RuntimeException $e) { echo $e->getMessage(), "\n"; }
     var_dump($i);
+    foreach ([4] as $v) {
+        try { $f($v); } catch (RuntimeException $e) { echo $e->getMessage(), "\n"; }
+        var_dump($v);
+    }
     $h = $fs[$w + 1];
     $n = 10;
     $inc = $h($n);

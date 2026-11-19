@@ -362,7 +362,8 @@ trait LowerRefs
      * A store of owned cell `$v` through box `$bx` (a value-word address: a REF cell's box, or an A name's `addr`,
      * which may be a frame / element slot instead) in a program with typed references: a box carrying type sources
      * (magic word {@see RefRuntime::TYPED_MAGIC}) sends `$v` through php's check (`__nat_tref_assign`: the coerced
-     * value or the TypeError); `$v` is replaced by what to store. ponytail: a non-box slot whose preceding word
+     * value or the TypeError); `$v` is replaced in place by what to store, so it must be the caller's own vreg, never a
+     * local's register (a borrowed cell read: {@see trefCopy} first). ponytail: a non-box slot whose preceding word
      * equals the magic would be checked too; the magic is a value no cell, header or pointer word takes.
      */
     private function trefCheck(int $bx, int $v, string $fn = self::TREF_ASSIGN): void
@@ -376,6 +377,17 @@ trait LowerRefs
         $this->start($slow);
         $this->trefCall($fn, $v, $bx);
         $this->start($go);
+    }
+
+    /** `$v` in a fresh vreg (with typed references in the program), for {@see trefCheck} / {@see trefCall} to replace. */
+    private function trefCopy(int $v): int
+    {
+        if (Program::$tref === []) {
+            return $v;
+        }
+        $w = $this->cellMark($this->f->newVreg());
+        $this->emit(new LirOp('mov', $w, [$v]));
+        return $w;
     }
 
     /** `$v = <fn>($v, $arg)` for owned cell `$v` (prelude/native/refs.php: the value to store, +1, or a TypeError). */
@@ -744,6 +756,7 @@ trait LowerRefs
         if ($k !== 'c') {
             $this->refCoOwn($val, $v, $k);
         } else {
+            $v = $this->trefCopy($v);
             $this->trefCheck($this->boxAt($name), $v);
         }
         $drop = $this->own->refSlotDropFlavor($this->rp->binding[$name] ?? $n->type, isset($this->rp->cell[$name]));

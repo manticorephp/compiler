@@ -1293,6 +1293,7 @@ trait LowerObjects
             // a typed slot the front end retyped to a cell: php's check of its own type (the front end coerces only int / float / string)
             $retyped = isset(Program::$tref[$c . '::' . $n->property]) && ($this->ct->classes[$c]->propertyTypes[$n->property] ?? null)?->kind === Type::KIND_CELL;
             $plain = $retyped ? $this->f->newBlock() : $go;
+            $v = $this->trefCopy($v);
             $this->refTest($w0, $ref, $plain);
             if ($retyped) {
                 $this->start($plain);

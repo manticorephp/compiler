@@ -847,3 +847,50 @@ the same size as the base compiler's, timings equal within noise at load average
 0.09–0.10, fib 0.18–0.19, list 0.11–0.13, mandel 0.44, vec 0.08–0.09 s, base the same. New native cases (each fails on
 the base): `ref_union_enum`, `ref_nested_unset`, `ref_dyn_slots`, `ref_dyn_retype`, `typed_prop_frac_float`,
 `cow_mono_refine`, `typedef_refine`.
+
+## 14. As built: §13 "still open" closed (2026-11-19, branch `spike/native-m6x`)
+
+| item | status | what landed |
+|---|---|---|
+| 1. dynamic by-ref temp box | done | Two holes, two roots. (a) A target that keeps the reference: the front end already holds such a variable in a ref cell (VivifyRefArgs' storing holds), but natively the thunk handed the kept callee a FRESH box: `refEntry` re-bound a thunk's by-ref `__aN` (addressed through the kept call) to a lazy box after `thunkEntry` had bound it to the caller's. `refEntry` skips `kept` names now, so `$inc = $h($n)` with `function (&$x) { return fn() => $x++; }` aliases `$n`. (b) A write the target makes before it throws: the temp box (typed local, box-less slot, raw element) is written back on the exception edge as well (`dynWriteBack(…, silent: true)`: class-checked by tag, a value of another class leaves the variable as it was, since a second exception cannot be raised over the pending one). A native "box for the rest of the frame" promotion was built and dropped: with (a) and item 4 the front end hands every such local over as a cell, so it had no reachable case |
+| 2. typed int sinks | done (shared) | `TypeCheck::intSink`: a float or string into an int parameter (`checkArgs`), property or return goes through `__mir_float_int_sink` / `__mir_string_int_sink` (prelude/exceptions.php, both backends; native demand: the `int` keyword, `Routes::constructHelpers`). NaN, INF, a value out of the int range and a non-numeric string raise the sink's own TypeError text (`Cannot assign float to property A::$p of type int`, `f(): Argument #1 ($x) must be of type int, float given, called in … on line N`, `f(): Return value must be of type int, string returned`); a fractional float / float-string raises php's deprecation text (`Implicit conversion from float-string "2.5" to int loses precision`; our rule). Natively the cell boundary (`CellRuntime::floatArg`, every `ARG_INT`) does the same for a cell. A direct store into a typed slot that holds a reference checks the property's own type first (`__nat_tref_prop`: php's "property" message, not "reference held by") |
+| 3. union arms | done | `trefArms` takes `false` / `true` (codes 8 / 9: the exact value only; weak mode coerces to them only through a whole `bool`), `iterable` (arms array + Traversable, displayed `Traversable\|array`), interfaces, intersection arms of a DNF type (code 11: word 16 lists code-6 records, every one must match; displayed `(I&J)\|null`) and `false` alone (the front end now types a `false` / `true` hint bool, `LowerTypes::lowerSourceName`; `trefDeclType` routes it to the arm record). `mixed` takes every value: no source. php's coercion order is unchanged (int, float, string, bool) |
+| 4. typed local retyped by a dynamic by-ref target | done (shared, narrow) | The front end has the fact after all: `FunctionSignatures::closureRefUnion` (the slots some closure takes by reference). `VivifyRefArgs::holdRefSlots`: a defined local at such a slot of an erased callee holds a ref cell for its frame, so a target writing another type retypes it (php) on both backends. Not in prelude / stdlib code (internal callers pass values), not foreach key / value variables (bound per element: they keep the temp box and the TypeError). Cost: zero for a program with no by-ref closure (the compiler's own `src/` has none: self-host IR unchanged) |
+
+**Fixed on the way.**
+- A known-closure call whose body returns a cell the front end typed (`return $x++` over a by-ref capture) refused
+  ("invoke result cell as : int"): unboxed with php's check now (`invokeResult`).
+- NBE_CHECK double free in typed references (pre-existing): a store through a reference to a string-armed slot (`?string`, `string|true|null`) of a value read from a local (`$r = $v`, the foreach variable) coerced in place: `trefCall` wrote the coerced string into the LOCAL's register, which later dropped it a second time. The three sinks that hand over a value they do not own copy it into a fresh vreg first (`trefCopy`: `refStore`, the property store, `cellSlotSet`).
+- Expectations changed by the int-sink rule: native `cell_params` (2.9 into `int`), `cell_union_overflow` (1.5 into an
+  int return), AOT `float_arg_to_int_param_forms` (2.7 into `int`) now expect the TypeError.
+
+**Still open (M6-related).**
+- A foreach key / value variable retyped through a dynamic by-ref target still raises TypeError (item 4 excludes it).
+- A named function called through a string (`$f = 'name'; $f($i)`) that writes another type into a typed local: the
+  string-callee branch holds only storing callees (php retypes; TypeError here).
+- On the exception edge a temp box whose value changed class (or a BIGINT / boxed denormal) is not written back.
+- LLVM: a cell carrying a float into an int parameter reads it as 0 (`f($v)` with `$v` untyped 2.0): the cell
+  channel is not self-describing there; native is right. Not reference work.
+- `unset($c[f()]['b'])` (computed outer key) and nested unset with ArrayAccess classes; cycle collection (#669).
+
+**Tally** (the §1.2 filters plus `spread`, `var_dump`, `print_r`, native `--run`; the set is now 416 cases: other
+branches added cases since §13's 388): 235 pass, 10 wrong. The wrong list is §13's nine (spike/native-stdx's
+dynamic-builtin spreads, `spread_hash_outer_not_from_zero`, `array_merge_spread_assoc_keeps_source`,
+`var_dump_closure_nested`) plus `byref_erased_array_param_overwrite`, a peak-memory leak check that passes run alone
+(load-sensitive under the parallel tally). The corpus has no case for items 1, 3; the native cases below carry them.
+
+**LLVM.** `dump-llvm-mir` over all 2911 AOT cases against the base compiler, function bodies compared with the two new
+prelude helpers left out (they are linked into every module): 15 differ (the int-sink calls and the ref-cell holds:
+`byref_untyped_dynamic_callable`, `closure_bindto_erased_receiver`, `closure_byref_cell_local`,
+`closure_return_type_not_coerced`, `dyn_closure_byref_het_array_local`, `erased_invoke_shared_helper`,
+`float_arg_to_int_param[_forms]`, `invoke_erased_nested_call_arg`, `numeric_string_to_int_param_not_converted`,
+`ref_store_typed_property_arg`, `return_float_to_int`, `scalar_sink_coercion`, `superglobal_byref_invoke`,
+`typed_int_property_rejects_non_numeric_string`); all pass on LLVM. New AOT case `dyn_byref_closure_retype`.
+New native cases (each fails on the base): `typed_int_sink`, `ref_union_arms`, `ref_dyn_sound` (its foreach variable
+exercises the exception-edge write-back); `ref_dyn_retype` now expects php's output.
+
+**Gates** (tree = this branch merged with `spike/native-backend` 4d6a50b1b): `bin/build` clean; `tests/native` 279 / 279
+plain, `--linux`, `NBE_EH_ASSERT=1`, `NBE_CHECK=1`; `--arch x86_64` 272 / 274 + 5 OpenSSL skips: the two failures are
+`obj_arrayobject_cell` / `obj_reflection` from spike/native-objx (they link OpenSSL, which has no x86_64 slice on this
+Mac, and lack the `// @nbe-openssl` mark); `xfail.sh` 83 XFAIL, 0 XPASS. Bench (best of 5, base compiler the same):
+acc 0.13, concat 0.12 (0.13), dispatch 0.09 (0.08), fib 0.17, list 0.11, mandel 0.44, vec 0.07 s; sizes equal.

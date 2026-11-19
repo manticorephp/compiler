@@ -516,3 +516,14 @@ temp box written back through the slot's address); a fractional float into a typ
 (shared); `#[TypeDef]` values natively. A typed local a dynamic by-ref target retypes keeps raising TypeError (now
 naming the variable): php retypes, the front end typed it statically, and the target set is known only at run time.
 Details, ceilings and the tally: `references-m6-plan.md` §13.
+
+## As built, §13 "still open" (2026-11-19, branch `spike/native-m6x`)
+
+A dynamic call's by-ref target that keeps the reference aliases the caller's variable (a thunk no longer re-binds its
+by-ref argument to a fresh box before a kept call); a write made before the target throws reaches a temp-boxed
+variable on the exception edge too. Typed int sinks follow php: NaN / INF / out of range / non-numeric raise the sink's
+TypeError, a fractional float or float-string raises php's deprecation text (shared `TypeCheck::intSink`, prelude
+helpers; the native cell boundary likewise). Typed-property references take `false` / `true` / `iterable` /
+interface / DNF intersection arms and `false` alone. A local at a closure's by-ref slot of an erased call holds a ref
+cell (shared `VivifyRefArgs::holdRefSlots`), so a by-ref target that writes another type retypes it, as php does.
+Details, ceilings and the tally: `references-m6-plan.md` §14.
