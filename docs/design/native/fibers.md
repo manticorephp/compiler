@@ -78,13 +78,15 @@ the model (same fields and switch bracketing); the native one differs where php 
   crashed; it boxes to the null cell (`LowerCells::cellOf`, as `?string` already did).
 - `nrt_ocmp` (property-wise `==` / `<=>`) dropped an exception a property compare raised (EhVerify refused any
   program with a class whose untyped property met a loose compare); it leaves with it pending.
+- An untyped function with no `return <value>` that the front end leaves `unknown` (one whose body calls
+  `Fiber::suspend`) was refused ("unsupported return type : unknown"); it is lowered as void.
 - `tools/native_dev.php` sets the native backend in `CompileArgs` (the driver's own choices, e.g. this fiber prelude,
   key on it).
 
 ## Tests
 
 `tests/native/cases`: `fiber_basic`, `fiber_errors`, `fiber_exceptions`, `fiber_destroy`, `fiber_nested`,
-`fiber_generators`, `fiber_trace`, `fiber_stack` (big frames on a fiber stack), `leak_fiber` (200k iterations, flat),
+`fiber_generators`, `fiber_trace`, `fiber_untyped`, `fiber_stack` (big frames on a fiber stack), `leak_fiber` (200k iterations, flat),
 `crash_fiber` (`.err`, `.rc` by hand), `fiber_superset` (by hand), `void_null_results`.
 
 ## Ceilings

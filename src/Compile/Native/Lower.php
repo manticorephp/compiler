@@ -594,6 +594,8 @@ final class Lower
         $ctor = (\str_ends_with($fd->name, '____construct') || \str_contains($fd->name, '____construct__lsb')
                 || \str_ends_with($fd->name, '____destruct') || \str_ends_with($fd->name, '____clone') || \str_contains($fd->name, '____hook_'))
             && $fd->returnType->kind === Type::KIND_UNKNOWN;
+        // an untyped body with no `return <value>` that the front end left unknown (one calling Fiber::suspend) is void
+        $ctor = $ctor || ($fd->returnType->kind === Type::KIND_UNKNOWN && !self::returnsValue($fd->body));
         if ($rk === '' && $fd->returnType->kind !== Type::KIND_VOID && !$ctor) {
             $this->reject('return type', $fd->returnType->toString());
         }
@@ -681,6 +683,23 @@ final class Lower
         }
         $this->prune();
         return $this->f;
+    }
+
+    /** Does `$n` hold a `return <value>` (closures inside are their own functions)? */
+    private static function returnsValue(Node $n): bool
+    {
+        if ($n instanceof Return_) {
+            return $n->value !== null;
+        }
+        if ($n instanceof \Compile\Mir\Closure_) {
+            return false;
+        }
+        foreach (\Compile\Mir\Walk::children($n) as $c) {
+            if ($c !== null && self::returnsValue($c)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Local classes from every store, and the ownership registrations. */
