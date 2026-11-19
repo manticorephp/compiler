@@ -863,6 +863,10 @@ trait LowerArrays
             $this->br($end);
             $this->start($end);
         }
+        if ($slot === 'c') {
+            // the assignment's value in its own class (the slot word is its box)
+            return $this->assignResult($n->value, $w0);
+        }
         return self::kind(self::under($n->value)->type) === 'f' || $slot === 'f' ? $this->fromWord(Type::float_(), $w0) : $w0;
     }
 

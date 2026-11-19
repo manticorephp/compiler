@@ -64,6 +64,7 @@ trait LowerRefs
 
     private function resetRefs(FunctionDef $fd): void
     {
+        RefPlan::$dynRef = self::dynRefPos($fd);
         $this->rp = new RefPlan($fd, $this->callees, $this->refTargets(...), \count(self::closureCaps($fd) ?? []));
         $this->refAddr = [];
         $this->refOwn = [];
@@ -139,10 +140,49 @@ trait LowerRefs
     private function trefScan(array $fns): void
     {
         Program::$tref = [];
+        Program::$cellRet = [];
         /** @var Node[] $st */
         $st = [];
         foreach ($fns as $fd) {
             $st[] = $fd->body;
+            $dyn = self::dynRefPos($fd);
+            if ($dyn !== []) {
+                // a dynamic call's property argument some target takes by reference: a reference to the slot
+                /** @var Node[] $ds */
+                $ds = [$fd->body];
+                while ($ds !== []) {
+                    $n = \array_pop($ds);
+                    if ($n instanceof \Compile\Mir\Invoke_) {
+                        foreach ($n->args as $i => $a) {
+                            if (isset($dyn[$i]) && $a instanceof \Compile\Mir\PropertyAccess_) {
+                                $this->trefMark($a);
+                            }
+                        }
+                    }
+                    foreach ($n->children() as $c) {
+                        $ds[] = $c;
+                    }
+                }
+            }
+            if (!RefPlan::retBox($fd)) {
+                continue;
+            }
+            // `return $o->p` / `return $a[k]` by reference hands out the slot's box (a cell slot)
+            /** @var Node[] $rs */
+            $rs = [$fd->body];
+            while ($rs !== []) {
+                $n = \array_pop($rs);
+                if ($n instanceof \Compile\Mir\Return_ && $n->value !== null) {
+                    $u = self::under($n->value);
+                    if ($u instanceof \Compile\Mir\PropertyAccess_ || $u instanceof ArrayAccess_) {
+                        Program::$cellRet[$fd->name] = true;
+                        $this->trefMark($u);
+                    }
+                }
+                foreach ($n->children() as $c) {
+                    $rs[] = $c;
+                }
+            }
         }
         while ($st !== []) {
             $n = \array_pop($st);
@@ -209,7 +249,8 @@ trait LowerRefs
         if ($meta === null || $t === null) {
             return null;
         }
-        if ($t->kind === Type::KIND_CELL) {
+        if ($t->kind === Type::KIND_CELL || ($t->kind === Type::KIND_UNKNOWN && \strtolower(\ltrim($meta->typeHint, '?')) === 'array')) {
+            // (a bare `array` slot is an erased vec: its hint still declares the type)
             $h = \ltrim($meta->typeHint, '?');
             $t = match (\strtolower($h)) {
                 'int' => Type::int_(), 'float' => Type::float_(), 'string' => Type::string_(), 'bool' => Type::bool_(),
@@ -225,6 +266,8 @@ trait LowerRefs
     }
 
     public const TREF_ASSIGN = '__nat_tref_assign';
+    /** `++` / `--` through a typed box: {@see TREF_ASSIGN} with php's message for an int stepped past its range */
+    public const TREF_STEP = '__nat_tref_step';
     public const TREF_BIND = '__nat_tref_bind';
     public const TREF_PROP = '__nat_tref_prop';
 
@@ -235,7 +278,7 @@ trait LowerRefs
      * value or the TypeError); `$v` is replaced by what to store. ponytail: a non-box slot whose preceding word
      * equals the magic would be checked too; the magic is a value no cell, header or pointer word takes.
      */
-    private function trefCheck(int $bx, int $v): void
+    private function trefCheck(int $bx, int $v, string $fn = self::TREF_ASSIGN): void
     {
         if (Program::$tref === []) {
             return;
@@ -244,7 +287,7 @@ trait LowerRefs
         $go = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$this->ldw($bx, MemoryAbi::REF_MAGIC_OFFSET), $this->kInt(RefRuntime::TYPED_MAGIC)], 0, false, '', 'eq', $slow->id, $go->id));
         $this->start($slow);
-        $this->trefCall(self::TREF_ASSIGN, $v, $bx);
+        $this->trefCall($fn, $v, $bx);
         $this->start($go);
     }
 
@@ -470,7 +513,9 @@ trait LowerRefs
     private function cellSym(string $cell, bool $cellKind = false): string
     {
         $sym = 'nrt_g_' . \substr(self::symbol(\ltrim($cell, '@')), 4);
-        $this->rwData[$sym] ??= \pack('P', MemoryAbi::REF_TAG_MAGIC) . \pack('P', $cellKind ? MemoryAbi::CELL_NULL : 0) . \pack('P', MemoryAbi::REF_RC_STATIC);
+        $this->rwData[$sym] ??= \pack('P', MemoryAbi::REF_TAG_MAGIC) . \pack('P', $cellKind ? MemoryAbi::CELL_NULL : 0) . \pack('P', MemoryAbi::REF_RC_STATIC)
+            // a program with typed references: the source-list word (RefRuntime::T_SRC_OFFSET) a global bound to a typed property fills
+            . (Program::$tref !== [] ? \pack('P', 0) : '');
         return $sym;
     }
 
@@ -682,7 +727,7 @@ trait LowerRefs
             $old = $this->refLoad($n->name);
             $this->raiseUsed['TypeError'] = true;
             $d = $this->call(CellRuntime::INCDEC, [$old, $this->kInt($n->op === '-' ? 1 : 0)], 'c');
-            $this->trefCheck($this->boxAt($n->name), $d);
+            $this->trefCheck($this->boxAt($n->name), $d, self::TREF_STEP);
             $this->refPut($n->name, $d);
             $this->cellDrop($old);
             return $d;
@@ -774,8 +819,10 @@ trait LowerRefs
      * A level whose array is itself a cell element (`[[1, 2]]`: `$m[1][0]`) is separated out of its cell into a frame
      * slot ({@see CellRuntime::SEP}: cell-hinted, a null vivified) and boxed back into the cell after the last level.
      * The box is borrowed from the slot. A raw-channel array cannot hold a REF: refused (plan decision 6).
+     * `$open`: walk `$lv` as an outer level too and answer its element slot's address (vivified, a REF deref'd), the
+     * walk left open for a write through it; {@see elemChainClose} writes the levels back.
      */
-    private function elemBox(ArrayAccess_ $lv, Node $at): int
+    private function elemBox(ArrayAccess_ $lv, Node $at, bool $open = false): int
     {
         $root = $lv;
         /** @var ArrayAccess_[] $levels */
@@ -832,7 +879,7 @@ trait LowerRefs
                 $backs[] = [$e, $s2];
                 $e = $f2;
             }
-            if ($l !== $lv) {
+            if ($l !== $lv || $open) {
                 $e = $this->refElemAny($e, $l);
                 continue;
             }
@@ -843,6 +890,25 @@ trait LowerRefs
             $this->freshKey($l->index, $kk, $key);
             $this->stamp($this->ldw($e, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
         }
+        if ($open) {
+            $this->chainOpen = [$backs, $fs, $name, $top];
+            return $e;
+        }
+        $this->elemChainClose([$backs, $fs, $name, $top]);
+        return $box;
+    }
+
+    /** @var array{0: int[][], 1: int, 2: string, 3: int}|null the walk {@see elemBox} left open for a write through its slot */
+    private ?array $chainOpen = null;
+
+    /**
+     * Close an {@see elemBox} walk: every level separated out of a cell is boxed back into it (innermost first), a
+     * V / S root local takes back its frame slot.
+     * @param array{0: int[][], 1: int, 2: string, 3: int} $st
+     */
+    private function elemChainClose(array $st): void
+    {
+        [$backs, $fs, $name, $top] = $st;
         for ($i = \count($backs) - 1; $i >= 0; $i--) {
             [$cs, $s2] = $backs[$i];
             $this->emit(new LirOp('st', -1, [$this->boxPayload($this->ldw($this->fslot($s2), 0), MemoryAbi::CELL_TAG_ARRAY), $cs], 0));
@@ -851,7 +917,6 @@ trait LowerRefs
             $this->emit(new LirOp('ld', $this->locals[$name], [$fs], 0));
         }
         $this->slotTop = $top;
-        return $box;
     }
 
     /**
@@ -965,7 +1030,7 @@ trait LowerRefs
     private function refBind(RefBind_ $n): void
     {
         $call = $n->call;
-        if (self::kind($call->type) !== $this->localKind[$n->target]) {
+        if (self::kind($call->type) !== $this->localKind[$n->target] && !isset($this->rp->cellRetBound[$n->target])) {
             $this->rejectNode($n);
         }
         if ($call instanceof Call) {
@@ -997,9 +1062,22 @@ trait LowerRefs
         return $r;
     }
 
-    /** A by-ref function's box in value context: borrow the value, take a count on it, give the box back. */
-    private function derefResult(Node $n, int $box): int
+    /** The value class of the box by-ref function `$fd` hands out: a cell for a slot's box ({@see Program::$cellRet}). */
+    private static function retBoxKind(FunctionDef $fd): string
     {
+        return isset(Program::$cellRet[$fd->name]) ? 'c' : self::kind($fd->returnType);
+    }
+
+    /** A by-ref function's box in value context: borrow the value, take a count on it, give the box back. */
+    private function derefResult(Node $n, int $box, ?FunctionDef $fd = null): int
+    {
+        if ($fd !== null && isset(Program::$cellRet[$fd->name])) {
+            // a slot's box holds a cell: the value converted to the call's class
+            $c = $this->cellElemRead($this->ldw($box, 0));
+            $this->cellRetain($c);
+            $this->call(RefRuntime::REL . '_c', [$box], '');
+            return $this->cellResult($n->type, $c);
+        }
         $k = self::kind($n->type);
         if ($k === 'f') {
             $d = $this->f->newFvreg();
@@ -1033,11 +1111,15 @@ trait LowerRefs
      */
     private function refReturnBox(Node $v): int
     {
-        $k = self::kind($this->fd->returnType);
+        $k = self::retBoxKind($this->fd);
         if ($v instanceof LoadLocal && $this->isRef($v->name)) {
             $src = isset($this->rp->nonBox[$v->name]) ? -1 : $this->ownExpr($v->name);
             if ($src < 0) {
                 $this->reject('return by reference of $' . $v->name . ' (a by-ref param / element binding: needs REF cells, step 7)', '');
+            }
+            if ($k === 'c' && $this->localKind[$v->name] !== 'c') {
+                // the function also returns a slot's box (a cell): every box it hands out must hold one
+                $this->reject('return by reference of $' . $v->name . ' beside a property / element slot', $v->type->toString());
             }
             $this->call(RefRuntime::RETAIN, [$src], '');
             return $src;
@@ -1048,8 +1130,10 @@ trait LowerRefs
             return $this->staticBox($u, $k, $v);
         }
         if ($u instanceof \Compile\Mir\PropertyAccess_ || $u instanceof ArrayAccess_) {
-            // php hands out a reference to the slot itself: a fresh box would be a silent copy
-            $this->reject('return by reference of ' . $u->kind . ' (a slot: needs its box, M6.6 / M6.8)', $v->type->toString());
+            // php hands out a reference to the slot itself: its box (borrowed from the slot), with a count
+            $box = $u instanceof ArrayAccess_ ? $this->elemBox($u, $v) : $this->propBox($u, $v);
+            $this->call(RefRuntime::RETAIN, [$box], '');
+            return $box;
         }
         if ($k === 'c') {
             // php: a reference to a dying local / temporary is a copy; the box co-owns the cell
@@ -1134,6 +1218,29 @@ trait LowerRefs
         if ($root instanceof \Compile\Mir\StaticProp_ && $levels === []) {
             return $this->staticBox($root, $pk, $a);
         }
+        if ($root instanceof \Compile\Mir\PropertyAccess_ && !($root->object instanceof LoadLocal) && self::kind($root->object->type) === 'o') {
+            // a property of a property (`$l->a->x`): the receiver object rides a temp that holds a count on it until
+            // the call returns (a callee replacing `$l->a` must not free the slot it writes through)
+            $obj = $root->object;
+            $fresh = $this->freshObj($obj);
+            $o = $this->expr($obj);
+            if (!$fresh) {
+                $this->call(ObjectRuntime::RETAIN, [$o], '');
+            }
+            $tmp = '__bd' . (string)$this->biTmp++;
+            $this->localKind[$tmp] = 'o';
+            $this->emit(new LirOp('mov', $this->local($tmp), [$o]));
+            $slot = $this->slotTop++;
+            $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+            $this->emit(new LirOp('st', -1, [$o, $this->fslot($slot)], 0));
+            $this->postPush($tmp, $slot, false);
+            $root = new \Compile\Mir\PropertyAccess_(new LoadLocal($tmp, $obj->type), $root->property, $root->type);
+            $a = $root;
+            foreach ($levels as $i => $l) {
+                $a = new ArrayAccess_($a, $l->index, $l->type);
+                $levels[$i] = $a;
+            }
+        }
         $scalar = $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\BoolConst || $a instanceof \Compile\Mir\FloatConst;
         if ($levels === [] && $pk !== '' && $ctx !== null && RefPlan::keeps($ctx, $p) && ($scalar || self::constDefault($a))) {
             // an omitted optional by-ref the callee keeps (a generator, a capture): a fresh box of the default, the
@@ -1200,6 +1307,12 @@ trait LowerRefs
                 return $pk === 'c' ? $bx : $this->refConvert($bx, $p, $ctx, $pi, $line);
             }
             return $this->propSlotAddr($root, $a, $pk);
+        }
+        if (($root instanceof \Compile\Mir\PropertyAccess_ || $root instanceof \Compile\Mir\StaticProp_) && $a instanceof ArrayAccess_) {
+            // an element of a property / static array (cell elements: Module::$refElemProps): its box, so the callee
+            // writes through it whatever happens to the buffer meanwhile; a typed param converts through a scratch
+            $bx = $this->elemBox($a, $a);
+            return $pk === 'c' ? $bx : $this->refConvert($bx, $p, $ctx, $pi, $line);
         }
         if (!($root instanceof LoadLocal)) {
             $this->reject('by-ref argument ' . $a->kind . ' (temporary)', $a->type->toString());

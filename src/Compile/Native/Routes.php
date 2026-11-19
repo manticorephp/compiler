@@ -19,7 +19,7 @@ final class Routes
      * EmitLlvm's builtin also ends in ({@see LowerBuiltins::routed}).
      * @var array<string, string>
      */
-    public const ROUTES = ['var_dump' => '__mir_var_dump', 'print_r' => '__mir_print_r_str', 'var_export' => '__mir_var_export',
+    public const ROUTES = ['var_dump' => '__nat_var_dump', 'print_r' => '__mir_print_r_str', 'var_export' => '__mir_var_export',
         '__mir_float_repr' => '__mc_dtoa_core', 'sprintf' => '__mc_format', 'printf' => '__mc_format',
         'implode' => '__nat_implode', 'join' => '__nat_implode', 'explode' => '__nat_explode',
         '__mir_dump_object' => '__nat_dump_object', '__mir_print_r_object' => '__nat_print_r_object',
@@ -47,7 +47,7 @@ final class Routes
      * @var array<string, string[]>
      */
     public const REACH = [
-        'var_dump' => ['__mc_dtoa_core', '__nat_dump_object', self::VAR_DUMP_LIST],
+        'var_dump' => ['__mc_dtoa_core', '__nat_dump_object', self::VAR_DUMP_LIST, '__mir_var_dump'],
         'var_export' => ['__mc_dtoa_core', '__mc_var_export_qstr', '__nat_export_object'],
         'print_r' => ['__nat_print_r_object'],
         'set_exception_handler' => ['__nat_call_dyn', '__nat_xh_dispatch', '__nat_xh_stack'],
@@ -106,9 +106,10 @@ final class Routes
             }
             return $nk === TokenKind::OpenParen ? self::DYN : [];
         }
-        if ($t->kind === TokenKind::Ampersand && $nk === TokenKind::Variable) {
+        if ($t->kind === TokenKind::Ampersand && ($nk === TokenKind::Variable || ($nk === TokenKind::Identifier && $i > 0 && $toks[$i - 1]->kind === TokenKind::Keyword && \strtolower($toks[$i - 1]->lexeme) === 'function'))) {
+            // `function &f()`: a by-ref return of a property slot hands out a typed property's box too
             // a reference (`&$o->p`, `= &$x`, a by-ref param): typed-property references' checks (prelude/native/refs.php)
-            return ['__nat_tref_assign', '__nat_tref_bind', '__nat_tref_prop'];
+            return ['__nat_tref_assign', '__nat_tref_bind', '__nat_tref_prop', '__nat_tref_step'];
         }
         if ($t->kind === TokenKind::Ellipsis) {
             $pk = $i > 0 ? $toks[$i - 1]->kind : '';

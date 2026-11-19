@@ -58,7 +58,10 @@ function __nat_tref_coerce(mixed $v, int $code): mixed
         if (!\is_finite($f) || $f < -9.2233720368547758E18 || $f >= 9.2233720368547758E18) {
             return __nat_undef();
         }
-        // ponytail: a fractional value truncates silently (php: a deprecation, then the truncated int)
+        if ($f !== \floor($f)) {
+            // php deprecates the lossy conversion and truncates; a deprecation is an exception here
+            throw new TypeError('Implicit conversion from ' . (\is_string($v) ? 'float-string "' . $v . '"' : 'float ' . $v) . ' to int loses precision');
+        }
         return (int)$v;
     }
     if ($code === 2) {
@@ -117,6 +120,25 @@ function __nat_tref_assign(mixed $v, int $box): mixed
             . ', as this would result in an inconsistent type conversion');
     }
     return $co ? $cv : $v;
+}
+
+/** `++` / `--` through typed box `$box`: an int source stepped past its range raises php's message, else {@see __nat_tref_assign}. */
+function __nat_tref_step(mixed $v, int $box): mixed
+{
+    if (\is_float($v)) {
+        // a float result of a step through a box an int source guards: the int overflowed
+        $l = __nat_tref_w($box, 16);
+        $n = __nat_tref_w($l, 0);
+        for ($i = 0; $i < $n; $i++) {
+            $r = __nat_tref_w($l, 8 + 8 * $i);
+            if (__nat_tref_w($r, 0) === 1) {
+                $up = $v > 0;
+                throw new TypeError('Cannot ' . ($up ? 'increment' : 'decrement') . ' a reference held by property ' . __nat_tref_s($r, 24)
+                    . ' of type ' . __nat_tref_s($r, 32) . ' past its ' . ($up ? 'maximal' : 'minimal') . ' value');
+            }
+        }
+    }
+    return __nat_tref_assign($v, $box);
 }
 
 /** A store into typed slot of record `$r` the front end retyped to a cell (it coerces int / float / string only): `$v` or its coercion, +1. */

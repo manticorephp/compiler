@@ -500,6 +500,12 @@ final class Module
     /** @var array<string, bool> names the emitter answers inline that read their arguments by count:
      *  their stdlib declarations list fewer parameters than php on purpose (LowerFns::emitterInlineNames) */
     public array $countReadInlineNames = [];
+    /** `Class::prop` keys of array properties an element of which is handed to a by-ref parameter
+     *  ({@see Passes\VivifyRefArgs}): their elements become cells ({@see Passes\InferTypes::scanCellElemProps}), so the
+     *  element can be a reference box the callee writes through: an address into a buffer the callee can reach (and
+     *  grow) through the object would dangle. Declared LAST.
+     *  @var array<string, bool> */
+    public array $refElemProps = [];
 
 
     public function markPassApplied(string $name): void

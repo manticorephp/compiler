@@ -21,6 +21,10 @@ function __nat_clo_cap(mixed $c, int $i, int $k): mixed { return $c; }
 function __nat_argv_rest(int $argc, int $argv, int $from): mixed { return $argc + $argv + $from; }
 function __nat_clo_rebind(mixed $c, mixed $newThis): mixed { return $c; }
 function __nat_xh_call(Throwable $e): bool { return $e instanceof Exception; }
+function __nat_a_refs(mixed $xs): bool { return $xs === []; }
+function __nat_elem_ref(mixed $a, mixed $k): bool { return $a === $k; }
+/** @return mixed[] */
+function __nat_spread_c(mixed $acc, mixed $xs): array { return [$acc, $xs]; }
 
 /** The parameter names of thunk `$t`, comma-separated (table 3). */
 function __nat_thunk_names(int $t): string
@@ -229,6 +233,9 @@ function __nat_spread(array $acc, mixed $xs): array
 {
     if (!is_array($xs) && !($xs instanceof Traversable)) {
         throw new Error('Only arrays and Traversables can be unpacked');
+    }
+    if (is_array($xs) && __nat_a_refs($xs)) {
+        return __nat_spread_c($acc, $xs);
     }
     foreach ($xs as $k => $v) {
         if (is_int($k)) {

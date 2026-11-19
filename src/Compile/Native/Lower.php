@@ -250,6 +250,17 @@ final class Lower
         return $t !== null && (($t->kind !== Type::KIND_CELL && $t->kind !== Type::KIND_UNKNOWN) || ($h !== '' && $h !== 'mixed'));
     }
 
+    /** Does dynamic call `$n` pass a typed property (a target may take it by reference: LowerClosures::dynRefArg)? */
+    private static function dynArgProp(\Compile\Mir\Invoke_ $n, ClassTable $ct): bool
+    {
+        foreach ($n->args as $a) {
+            if (self::typedProp($a, $ct)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Does call `$n` pass a typed property to a by-ref parameter of `$fd`? */
     private static function propByRef(Call $n, FunctionDef $fd, ClassTable $ct): bool
     {
@@ -444,9 +455,11 @@ final class Lower
                 }
                 if (($n instanceof \Compile\Mir\RefAddr_ && self::typedProp($n->lvalue, $ct)) || ($n instanceof \Compile\Mir\RefCell_ && self::typedProp($n->refSource, $ct))
                     || ($n instanceof \Compile\Mir\StoreProperty && $n->value instanceof \Compile\Mir\RefCell_ && self::typedProp(new \Compile\Mir\PropertyAccess_($n->object, $n->property, $n->type), $ct))
-                    || ($n instanceof Call && isset($byName[$n->function]) && self::propByRef($n, $byName[$n->function], $ct))) {
+                    || ($n instanceof Call && isset($byName[$n->function]) && self::propByRef($n, $byName[$n->function], $ct))
+                    || ($n instanceof \Compile\Mir\Return_ && $n->value !== null && isset($byName[$name]) && $byName[$name]->returnsByRef && self::typedProp(self::under($n->value), $ct))
+                    || ($n instanceof \Compile\Mir\Invoke_ && self::dynArgProp($n, $ct))) {
                     // a reference to a typed property ({@see Program::$tref}): the checks of prelude/native/refs.php
-                    foreach ([self::TREF_ASSIGN, self::TREF_BIND, self::TREF_PROP] as $h) {
+                    foreach ([self::TREF_ASSIGN, self::TREF_BIND, self::TREF_PROP, self::TREF_STEP] as $h) {
                         if (isset($byName[$h])) {
                             $extra[] = $h;
                         } elseif ($collect) {
@@ -3091,7 +3104,7 @@ final class Lower
         $this->refCheck($post, $top, $n->ownLive);
         $this->truncTmp($mark);
         $this->releaseArgs($n->args, $args);
-        return RefPlan::retBox($fd) && !$raw ? $this->derefResult($n, $d) : $d;
+        return RefPlan::retBox($fd) && !$raw ? $this->derefResult($n, $d, $fd) : $d;
     }
 
     /**

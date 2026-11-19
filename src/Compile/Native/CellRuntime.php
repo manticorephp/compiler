@@ -810,7 +810,7 @@ final class CellRuntime
         }
         $b->at($err);
         if (!$lean) {
-            // ponytail: `array + array` (the union) is not implemented; it traps rather than answer a TypeError.
+            // `array + array`: php's union (keys of the left win), a fresh array cell
             $chkU = $b->block();
             $chkU2 = $b->block();
             $union = $b->block();
@@ -821,12 +821,48 @@ final class CellRuntime
             $b->at($chkU2);
             $b->cbr('eq', self::un($b, 'asri', $bb, MemoryAbi::CELL_TAG_SHIFT), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT), false, $union, $notU);
             $b->at($union);
-            $b->trap();
+            $this->arrayUnion($b, $a, $bb);
             $b->at($notU);
             $this->arithError($b, $a, $ka, $bb, $kb, $op, $kA, $kB);
         } else {
             $b->trap();
         }
+    }
+
+    /**
+     * Return `$a + $bb` for two array cells: {@see ArrayRuntime::UNION} over buffers of one element hint, else over
+     * cell-hinted copies of both ({@see ArrayRuntime::CELLIFY}); an empty side answers the other, retained.
+     */
+    private function arrayUnion(LirBuilder $b, int $a, int $bb): void
+    {
+        $l = self::payload($b, $a);
+        $r = self::payload($b, $bb);
+        $tag = $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY));
+        foreach ([[$l, $r], [$r, $l]] as [$x, $y]) {
+            $empty = $b->block();
+            $go = $b->block();
+            $b->cbr('eq', $x, 0, true, $empty, $go);
+            $b->at($empty);
+            $b->call(ArrayRuntime::RETAIN, [$y], false);
+            $b->ret($b->op('orr', $y, $tag));
+            $b->at($go);
+        }
+        $same = $b->block();
+        $mixed = $b->block();
+        $hl = $b->op('and', $b->ld($l, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $hr = $b->op('and', $b->ld($r, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $b->cbr('eq', $hl, $hr, false, $same, $mixed);
+        $b->at($same);
+        $b->ret($b->op('orr', $b->call(ArrayRuntime::UNION, [$l, $r]), $tag));
+        $b->at($mixed);
+        $b->call(ArrayRuntime::RETAIN, [$l], false);
+        $b->call(ArrayRuntime::RETAIN, [$r], false);
+        $l2 = $b->call(ArrayRuntime::CELLIFY, [$l]);
+        $r2 = $b->call(ArrayRuntime::CELLIFY, [$r]);
+        $u = $b->call(ArrayRuntime::UNION, [$l2, $r2]);
+        $b->call(ArrayRuntime::RELEASE, [$l2], false);
+        $b->call(ArrayRuntime::RELEASE, [$r2], false);
+        $b->ret($b->op('orr', $u, $tag));
     }
 
     private function toF(LirBuilder $b, int $kind, int $v): int

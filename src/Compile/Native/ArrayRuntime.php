@@ -68,6 +68,7 @@ final class ArrayRuntime
     /** `(a, hint, site, suffix)`: `a` (borrowed) as a buffer of element class `hint` (+1), or 0 and php's TypeError. */
     public const TYPED = '__nrt_a_typed';
     public const UNION = '__nrt_a_union';
+    public const SPREAD_C = '__nrt_a_spread_c';
     /** `(l, r, mode)`: mode 0 `==` (0/1), 1 `===` (0/1), 2 `<=>` (-1 / 0 / 1, 2 uncomparable) between two arrays. */
     public const CMP = '__nrt_a_cmp';
     public const CMP_EQ = 0;
@@ -213,6 +214,8 @@ final class ArrayRuntime
             $this->keyMsg($b, $name);
         } elseif ($name === self::UNION) {
             $this->union($b);
+        } elseif ($name === self::SPREAD_C) {
+            $this->spreadC($b);
         } elseif ($name === self::CELLIFY) {
             $this->cellify($b);
         } elseif ($name === self::TYPED) {
@@ -1965,6 +1968,53 @@ final class ArrayRuntime
         $f0 = $b->ld($res, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $keep = self::andk($b, $f0, ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
         $b->st($b->op('orr', $keep, self::andk($b, $rflags, MemoryAbi::ARRAY_ELEM_HINT_MASK)), $res, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->at($out);
+        $b->ret($res);
+    }
+
+    /**
+     * `spread_c(acc, xs) → acc'`: a copy of `acc` (borrowed) with cell-hinted `xs` (borrowed) spread onto it, php's
+     * ZEND_ADD_ARRAY_UNPACK: integer keys appended, string keys kept; a REF element stays a shared reference unless
+     * `xs` holds its only count ({@see ELEM_DUP}).
+     */
+    private function spreadC(LirBuilder $b): void
+    {
+        $acc = $b->param();
+        $xs = $b->param();
+        $res = $b->f->newVreg();
+        $b->mov($res, $b->call(self::COPY, [$acc]));
+        $len = $b->call(self::LIVE_LEN, [$xs]);
+        $xflags = $b->ld($xs, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $xh = self::hashed($b, $xs);
+        $i = $b->k(0);
+        $loop = $b->block();
+        $body = $b->block();
+        $fin = $b->block();
+        $b->at($loop);
+        $b->cbr('ge', $i, $len, false, $fin, $body);
+        $b->at($body);
+        $k = $b->call(self::KEY_CELL_AT, [$xs, $i]);
+        $w = $b->call(self::ELEM_DUP, [self::elemAt($b, $xs, $i, $xh), $xflags]);
+        $str = $b->block();
+        $int = $b->block();
+        $next = $b->block();
+        $b->cbr('eq', self::lsr($b, $k, MemoryAbi::CELL_TAG_SHIFT), $b->k((MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT) & 0xFFFF), false, $str, $int);
+        $b->at($str);
+        $b->mov($res, $b->call(self::SET_C, [$res, $k, $w]));
+        $b->br($next);
+        $b->at($int);
+        $b->mov($res, $b->call(self::APPEND, [$res, $w]));
+        $b->at($next);
+        $this->dropKey($b, $k);
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+        $b->at($fin);
+        $out = $b->block();
+        $stamp = $b->block();
+        $b->cbr('eq', $res, 0, true, $out, $stamp);
+        $b->at($stamp);
+        $f0 = $b->ld($res, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->st($b->op('orr', self::andk($b, $f0, ~MemoryAbi::ARRAY_ELEM_HINT_MASK), $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)), $res, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $b->at($out);
         $b->ret($res);
     }
