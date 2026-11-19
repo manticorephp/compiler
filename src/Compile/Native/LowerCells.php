@@ -1058,6 +1058,13 @@ trait LowerCells
         } elseif ($own && !$ptr) {
             $this->cellDrop($c);
         }
+        if ($rt->kind === Type::KIND_ARRAY && $rt->element !== null && $rt->element->kind === Type::KIND_CELL) {
+            // a declared cell-element array reads its words as cells: a typed buffer (a reflection factory's) is
+            // boxed per element first ({@see LowerBags::TOBAG}, which takes the +1)
+            $this->late[self::TOBAG] = true;
+            $this->emit(new LirOp('call', $r, [$r], 0, false, self::TOBAG));
+            $this->checkExc($this->stmtLive);
+        }
         $this->ownDrops($n, '');
         return $r;
     }
@@ -1302,7 +1309,7 @@ trait LowerCells
     private function cellTernary(Ternary $n): int
     {
         if (!$this->own->condOwnedTemp($n)) {
-            $this->rejectNode($n);
+            return $this->cellTernaryBorrowed($n);
         }
         if ($n->then === null) {
             return $this->cellElvis($n);
@@ -1317,6 +1324,31 @@ trait LowerCells
         $this->br($join);
         $this->start($elseB);
         $this->cellArm($n->else_, $d);
+        $this->start($join);
+        return $d;
+    }
+
+    /**
+     * A conditional the plan leaves borrowed (`$x = $c ? throw_error(...) : $x`, the prelude's synthesized
+     * coercions): every arm a borrow or a raise that never completes.
+     */
+    private function cellTernaryBorrowed(Ternary $n): int
+    {
+        foreach ([$n->then, $n->else_] as $arm) {
+            if ($arm === null || ($this->cellOwned($arm) && !($arm instanceof \Compile\Mir\Call && \str_starts_with($arm->function, '__mir_throw')))) {
+                $this->rejectNode($n);
+            }
+        }
+        $d = $this->cellMark($this->f->newVreg());
+        $thenB = $this->f->newBlock();
+        $elseB = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->cond($n->cond, $thenB, $elseB);
+        $this->start($thenB);
+        $this->emit(new LirOp('mov', $d, [$this->cellOf($n->then)]));
+        $this->br($join);
+        $this->start($elseB);
+        $this->emit(new LirOp('mov', $d, [$this->cellOf($n->else_)]));
         $this->start($join);
         return $d;
     }
@@ -1371,7 +1403,11 @@ trait LowerCells
             [$c, $raw] = $this->probeElem($l, $no);
             $this->cellArmOf($l, $c, $raw, $d);
         } else {
+            // `$o->p ?? d` is php's isset: an undefined property reads as null, no Error
+            $quiet = $this->quietProp;
+            $this->quietProp = $quiet || $l instanceof \Compile\Mir\PropertyAccess_ || $l instanceof \Compile\Mir\DynProp_;
             [$c, $raw] = $this->boxNode($l);
+            $this->quietProp = $quiet;
             $k = $this->kInt(MemoryAbi::CELL_NULL);
             $this->emit(new LirOp('cbr', -1, [$c, $k], 0, false, '', 'eq', $no->id, $yes->id));
             $this->start($yes);
@@ -1418,6 +1454,15 @@ trait LowerCells
         $w = $this->f->newVreg();
         $this->emit(new LirOp('ld', $w, [$p], 0));
         $t = $l->type;
+        $el = $l->array->type->element;
+        if ($t->kind === Type::KIND_CELL && ($el === null || $el->kind === Type::KIND_UNKNOWN)) {
+            // an erased array's element: a cell made by the buffer's hint (a typed buffer holds raw words)
+            $c = $this->call(StdRuntime::ELEM_CELL, [$w, $this->ldw($a, MemoryAbi::ARRAY_FLAGS_OFFSET)], 'c');
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $ok->id));
+            $this->start($ok);
+            return [$c, -1];
+        }
         if ($t->kind === Type::KIND_CELL) {
             $c = $this->cellElemRead($w);
             $ok = $this->f->newBlock();

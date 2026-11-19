@@ -371,3 +371,8 @@ function __nat_closure_bind(mixed $c, mixed $newThis, mixed $scope = 'static'): 
     }
     return $r;
 }
+/** `__mir_fn_exists($name)` (function_exists, ReflectionFunction): a function the program can call by that name. */
+function __nat_fn_exists(string $name): bool
+{
+    return __nat_fn_find($name) !== 0;
+}

@@ -1,0 +1,542 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\MemoryAbi;
+use Compile\Mir\Node;
+use Compile\Mir\PropertyAccess_;
+use Compile\Mir\StoreProperty;
+use Compile\Mir\Type;
+
+/**
+ * Dynamic properties: the property bag of `stdClass` and of `#[AllowDynamicProperties]` classes (`ClassDef::$hasBag`).
+ * The bag is the LLVM path's: one word at `ClassDef::bagOffset()` holding a cell-hinted, string-keyed array (NULL
+ * until the first dynamic store), shared copy-on-write by `clone`, released by the class's drop. Its offset differs
+ * between a bag class and its subclasses, so every access goes through {@see BAGSLOT} (class id → the word's address).
+ * php warns on an undefined dynamic read and deprecates a dynamic store on a class without a bag; both raise an Error
+ * here (Manticore throws where php warns).
+ */
+trait LowerBags
+{
+    private const BAGSLOT = 'nrt_bagslot';
+    private const BAG_GET = 'nrt_bag_get';
+    private const BAG_SET = 'nrt_bag_set';
+    private const BAG_UNSET = 'nrt_bag_unset';
+    private const TOBAG = 'nrt_tobag';
+    /** Lowering the left of `??`: an undefined property reads as null ({@see LowerCells::cellCoalesce}). */
+    private bool $quietProp = false;
+
+    /** Is `$o->$prop` a dynamic property of a bag class (static class `$c`, no declared slot of that name)? */
+    private function bagProp(Type $t, string $prop): bool
+    {
+        $c = $t->kind === Type::KIND_OBJ ? \ltrim($t->class ?? '', '\\') : '';
+        return $c !== '' && $this->ct->has($c) && $this->ct->classes[$c]->hasBag && $this->ct->classes[$c]->propertyOffset($prop) < 0;
+    }
+
+    /** The display name of the receiver's static class (php's messages name the runtime class; a bag class's subclasses are rare). */
+    private function bagClassName(Type $t): string
+    {
+        return \ltrim($this->ct->classes[\ltrim($t->class ?? '', '\\')]->display(), '\\');
+    }
+
+    /** The receiver of a bag access, null-guarded; a fresh receiver is refused (its bag would die under the borrow). */
+    private function bagRecv(Node $obj, string $what): int
+    {
+        if ($this->freshObj($obj)) {
+            $this->reject('dynamic property ' . $what . ' on a fresh object temp', '');
+        }
+        $o = $this->expr($obj);
+        $this->nullGuard($obj, $o, 'Attempt to ' . ($what === 'store' ? 'assign' : 'read') . ' property on null');
+        $this->late[self::BAGSLOT] = true;
+        return $o;
+    }
+
+    /** `$o->p` of a bag class: the bag's cell, BORROWED; absent → php's "Undefined property" (a warning in php). */
+    private function bagRead(PropertyAccess_ $n): int
+    {
+        if (self::kind($n->type) !== 'c') {
+            $this->rejectNode($n);
+        }
+        $o = $this->bagRecv($n->object, 'read');
+        $this->late[self::BAG_GET] = true;
+        $w = $this->call(self::BAG_GET, [$o, $this->lit($n->property)], 'i');
+        if ($this->quietProp) {
+            return $this->cellElemRead($this->orNull($w));
+        }
+        $this->raiseIf('eq', $w, 0, true, 'Error', 'Undefined property: ' . $this->bagClassName($n->object->type) . '::$' . $n->property);
+        return $this->cellElemRead($w);
+    }
+
+    /** Bag word `$w`, or the null cell when absent (0). */
+    private function orNull(int $w): int
+    {
+        $this->cellMark($w);
+        $d = $this->cellMark($this->f->newVreg());
+        $this->emit(new LirOp('mov', $d, [$w]));
+        $has = $this->f->newBlock();
+        $none = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'eq', $none->id, $has->id));
+        $this->start($none);
+        $this->emit(new LirOp('const', $d, [], MemoryAbi::CELL_NULL));
+        $this->start($has);
+        return $d;
+    }
+
+    /** `$o->p = v` of a bag class: the value's owned cell moves into the bag (the old one dropped after). */
+    private function bagStore(StoreProperty $n): int
+    {
+        $o = $this->bagRecv($n->object, 'store');
+        $v = $this->cellElemWord($n->value);
+        $this->late[self::BAG_SET] = true;
+        $this->call(self::BAG_SET, [$o, $this->lit($n->property), $v], '');
+        return $this->assignResult($n->value, $v);
+    }
+
+    /** `isset($o->p)` of a bag class: present and not null. */
+    private function bagIsset(PropertyAccess_ $t): int
+    {
+        $o = $this->bagRecv($t->object, 'read');
+        $this->late[self::BAG_GET] = true;
+        $w = $this->call(self::BAG_GET, [$o, $this->lit($t->property)], 'i');
+        $a = $this->f->newVreg();
+        $this->emit(new LirOp('cset', $a, [$w], 0, true, '', 'ne'));
+        $b = $this->f->newVreg();
+        $this->emit(new LirOp('cset', $b, [$w, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('and', $d, [$a, $b]));
+        return $d;
+    }
+
+    /** `unset($o->p)` of a bag class. */
+    private function bagUnset(PropertyAccess_ $t): void
+    {
+        $o = $this->bagRecv($t->object, 'read');
+        $this->late[self::BAG_UNSET] = true;
+        $this->call(self::BAG_UNSET, [$o, $this->lit($t->property)], '');
+    }
+
+    /** Does `$c` or a class below it declare `$prop` (a store through an imprecise static type is not dynamic)? */
+    private function subDeclares(string $c, string $prop): bool
+    {
+        foreach ($this->ct->classes as $k => $cd) {
+            if ($cd->propertyOffset($prop) >= 0 && $this->ct->isA((string)$k, $c)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** php's deprecation of a dynamic store on a class without a bag, raised as an Error. */
+    private function dynStoreError(StoreProperty $n, string $c): int
+    {
+        $this->expr($n->object);
+        $this->raiseText('Creation of dynamic property ' . \ltrim($this->ct->classes[$c]->display(), '\\') . '::$' . $n->property . ' is deprecated');
+        $k = self::kind($n->type);
+        return $this->cellZero($k === '' ? 'i' : $k);
+    }
+
+    /** `(object)$array`: a fresh stdClass whose bag is the array (shared copy-on-write, boxed to cells when typed). */
+    private function arrayToObject(Node $op): int
+    {
+        if (!$this->ct->has('stdClass')) {
+            $this->reject('cast to object', '');
+        }
+        $a = $this->expr($op);
+        if (!self::freshArr($op)) {
+            $this->call(ArrayRuntime::RETAIN, [$a], '');
+        }
+        $this->late[self::TOBAG] = true;
+        $bag = $this->call(self::TOBAG, [$a], 'i');
+        $this->checkExc($this->stmtLive);
+        $p = $this->newBare('stdClass');
+        $this->emit(new LirOp('st', -1, [$bag, $p], $this->ct->classes['stdClass']->bagOffset()));
+        return $p;
+    }
+
+    /** A fresh object of class `$c` with no constructor and no declared defaults to run (stdClass). */
+    private function newBare(string $c): int
+    {
+        $this->usedClasses[$c] = true;
+        $size = $this->ct->instanceSize($c);
+        $new = ObjectRuntime::newSym($size);
+        $desc = $this->adrSym($this->ct->descSym($c));
+        return $this->call($new, $new === ObjectRuntime::NEW ? [$this->kInt($size), $desc] : [$desc], 'i');
+    }
+
+    // ── dynamic property names: `$o->$name` ─────────────────────────
+
+    /**
+     * The receiver of a dynamic-name access as a cell: [cell, owned]. An object operand is boxed borrowed (a fresh one
+     * is refused); the cell paths ({@see LowerCellObjects}) then pick the class arm.
+     * @return array{int, bool}
+     */
+    private function dynRecv(Node $obj, string $msg): array
+    {
+        if (self::kind($obj->type) === 'c') {
+            return $this->cellRecv($obj);
+        }
+        if (self::kind($obj->type) !== 'o' || $this->freshObj($obj)) {
+            $this->reject('dynamic property name on', $obj->type->toString());
+        }
+        $o = $this->expr($obj);
+        $this->nullGuard($obj, $o, $msg . 'null');
+        return [$this->boxPayload($o, MemoryAbi::CELL_TAG_OBJ), false];
+    }
+
+    /** The name operand of a dynamic access as a string vreg: [vreg, fresh] (a fresh one is held as a temp; the caller releases it). @return array{int, bool} */
+    private function dynName(Node $name): array
+    {
+        $s = $this->strOperand($name);
+        $fresh = $this->freshStr($name);
+        if ($fresh) {
+            $this->pushTmp($s, 's');
+        }
+        return [$s, $fresh];
+    }
+
+    /**
+     * Branch on runtime property name `$nm` over class `$k`'s declared properties: `$arm($prop)` per match, `$miss()`
+     * otherwise; each returns a value of class `$rk` ('' none), joined.
+     * @param callable(string): int $arm
+     * @param callable(): int $miss
+     */
+    private function nameSwitch(string $k, int $nm, string $rk, callable $arm, callable $miss): int
+    {
+        $d = $this->cellJoinVreg($rk);
+        $join = $this->f->newBlock();
+        foreach ($this->ct->classes[$k]->propertyNames as $prop) {
+            if (isset($this->ct->classes[$k]->virtualProps[$prop]) && ($this->ct->classes[$k]->propHooks[$prop] ?? []) === []) {
+                continue;
+            }
+            $hit = $this->f->newBlock();
+            $next = $this->f->newBlock();
+            $eq = $this->call(ArrayRuntime::STR_EQ, [$nm, $this->lit($this->ct->classes[$k]->propDisplayName($prop))], 'i');
+            $this->emit(new LirOp('cbr', -1, [$eq], 0, true, '', 'ne', $hit->id, $next->id));
+            $this->start($hit);
+            $r = $arm($prop);
+            if ($rk !== '') {
+                $this->emit(new LirOp('mov', $d, [$r]));
+            }
+            $this->br($join);
+            $this->start($next);
+        }
+        $r = $miss();
+        if ($rk !== '') {
+            $this->emit(new LirOp('mov', $d, [$r]));
+        }
+        $this->br($join);
+        $this->start($join);
+        return $d;
+    }
+
+    /** `$o->$name` read: a BORROWED cell — a declared property's class arm, the bag, or php's "Undefined property". */
+    private function dynPropRead(\Compile\Mir\DynProp_ $n): int
+    {
+        if (self::kind($n->type) !== 'c') {
+            $this->rejectNode($n);
+        }
+        $mark = \count($this->tmpV);
+        [$c, $owned] = $this->dynRecv($n->object, 'Attempt to read property on ');
+        [$nm, $nmFresh] = $this->dynName($n->name);
+        $arm = function (string $k, Node $recv, int $cid) use ($nm): int {
+            $cd = $this->ct->classes[$k];
+            if ($this->ct->methodFn($k, '__get') !== '') {
+                $this->reject('dynamic property name on a class with __get', $k);
+            }
+            return $this->nameSwitch($k, $nm, 'c', fn(string $p): int => $this->cellReadArm($k, $recv, $cid, $p), function () use ($cd, $recv, $nm, $cid): int {
+                if (!$cd->hasBag) {
+                    if (!$this->quietProp) {
+                        $this->raiseUndefined($cid, $nm);
+                    }
+                    return $this->cellConst(MemoryAbi::CELL_NULL);
+                }
+                $this->late[self::BAGSLOT] = true;
+                $this->late[self::BAG_GET] = true;
+                $w = $this->call(self::BAG_GET, [$this->expr($recv), $nm], 'i');
+                if ($this->quietProp) {
+                    return $this->cellElemRead($this->orNull($w));
+                }
+                $ok = $this->f->newBlock();
+                $bad = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'eq', $bad->id, $ok->id));
+                $saved = $this->enterCold($bad);
+                $this->raiseUndefined($cid, $nm);
+                $this->cur = $saved;
+                $this->start($ok);
+                return $this->cellElemRead($w);
+            });
+        };
+        $quiet = $this->quietProp ? fn(): int => $this->cellConst(MemoryAbi::CELL_NULL) : null;
+        $d = $this->cellObjSwitch($c, 'c', fn(string $k): string => $k, $arm, $quiet, 'Attempt to read property on ');
+        $this->truncTmp($mark);
+        if ($nmFresh) {
+            $this->release($nm);
+        }
+        if ($owned) {
+            $this->cellDrop($c);
+        }
+        return $d;
+    }
+
+    /** php's "Undefined property: C::$name" for a runtime name (a warning in php), cold. */
+    private function raiseUndefined(int $cid, int $nm): void
+    {
+        $this->rt->needsCname = true;
+        $cn = $this->call(CellRuntime::CNAME, [$cid], 's');
+        $m1 = $this->call(Runtime::CONCAT, [$this->lit('Undefined property: '), $cn], 's');
+        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::$')], 's');
+        $m3 = $this->call(Runtime::CONCAT, [$m2, $nm], 's');
+        $this->release($m1);
+        $this->release($m2);
+        $this->raise('Error', $m3, true);
+        $this->start($this->f->newBlock());
+    }
+
+    /** `$o->$name = v`: a declared property's class arm (the typed store), else the bag (deprecated in php, created). */
+    private function dynPropStore(\Compile\Mir\StoreDynProp_ $n): int
+    {
+        $rk = self::kind($n->type);
+        if ($rk === '') {
+            $rk = 'i';
+        }
+        $mark = \count($this->tmpV);
+        [$c, $owned] = $this->dynRecv($n->object, 'Attempt to assign property on ');
+        [$nm, $nmFresh] = $this->dynName($n->name);
+        $arm = function (string $k, Node $recv, int $cid) use ($n, $nm, $rk): int {
+            $cd = $this->ct->classes[$k];
+            if ($this->ct->methodFn($k, '__set') !== '') {
+                $this->reject('dynamic property name on a class with __set', $k);
+            }
+            $one = function (string $p) use ($n, $k, $recv, $cid, $rk): int {
+                $sp = new StoreProperty($n->object, $p, $n->value, $n->type);
+                $sp->line = $n->line;
+                return $this->cellStoreArm($k, $recv, $cid, $sp, $p, $rk);
+            };
+            return $this->nameSwitch($k, $nm, $rk, $one, function () use ($cd, $recv, $nm, $cid, $n, $rk): int {
+                if (!$cd->hasBag) {
+                    $this->rt->needsCname = true;
+                    $cn = $this->call(CellRuntime::CNAME, [$cid], 's');
+                    $m1 = $this->call(Runtime::CONCAT, [$this->lit('Creation of dynamic property '), $cn], 's');
+                    $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::$')], 's');
+                    $m3 = $this->call(Runtime::CONCAT, [$m2, $nm], 's');
+                    $m4 = $this->call(Runtime::CONCAT, [$m3, $this->lit(' is deprecated')], 's');
+                    $this->release($m1);
+                    $this->release($m2);
+                    $this->release($m3);
+                    $this->raise('Error', $m4, true);
+                    $this->start($this->f->newBlock());
+                    return $this->cellZero($rk);
+                }
+                $v = $this->cellElemWord($n->value);
+                $this->late[self::BAGSLOT] = true;
+                $this->late[self::BAG_SET] = true;
+                $this->call(self::BAG_SET, [$this->expr($recv), $nm, $v], '');
+                $r = $this->assignResult($n->value, $v);
+                return ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
+            });
+        };
+        $d = $this->cellObjSwitch($c, $rk, fn(string $k): string => $k, $arm, null, 'Attempt to assign property on ');
+        $this->truncTmp($mark);
+        if ($nmFresh) {
+            $this->release($nm);
+        }
+        if ($owned) {
+            $this->cellDrop($c);
+        }
+        return $d;
+    }
+
+    /** `__mir_obj_bag($o)`: the object's bag, +1 (0 = none / empty). */
+    private function objBag(Node $a): int
+    {
+        $p = $this->objOperand($a);
+        $this->late[self::BAGSLOT] = true;
+        $s = $this->call(self::BAGSLOT, [$p], 'i');
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('const', $d, [], 0));
+        $go = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$s], 0, true, '', 'eq', $join->id, $go->id));
+        $this->start($go);
+        $this->emit(new LirOp('ld', $d, [$s], 0));
+        $this->call(ArrayRuntime::RETAIN, [$d], '');
+        $this->start($join);
+        $this->dropOperand($a, $p);
+        return $d;
+    }
+
+    /**
+     * The properties `foreach` walks over plain object `$obj` (not Traversable): its `(array)` view, fresh.
+     * ponytail: refused when a candidate class has a non-public or hooked property (the view's keys are mangled
+     * and php's walk depends on the scope); add a scope-filtered view when a program needs one.
+     */
+    private function objPropsView(Node $obj): int
+    {
+        $cands = $this->ct->concreteOf($obj->type) ?? [];
+        if ($cands === []) {
+            $this->reject('foreach over object', $obj->type->toString());
+        }
+        foreach ($cands as $c) {
+            $cd = $this->ct->classes[$c] ?? null;
+            if ($cd === null || $cd->propHooks !== []) {
+                $this->reject('foreach over object', $obj->type->toString());
+            }
+            foreach ($cd->propertyNames as $prop) {
+                $vis = $cd->propertyMeta[$prop]->visibility ?? '';
+                if ($vis !== '' && $vis !== 'public') {
+                    $this->reject('foreach over an object with non-public properties', $obj->type->toString());
+                }
+            }
+        }
+        return $this->arrayView(new \Compile\Mir\Cast('array', $obj, Type::assoc(Type::string_(), Type::cell())));
+    }
+
+    /** @return LirFunc[] the bag helpers the lowered code asked for */
+    private function bagFunctions(): array
+    {
+        $out = [];
+        if (isset($this->late[self::BAGSLOT])) {
+            $out[] = $this->bagSlotFunction();
+        }
+        if (isset($this->late[self::BAG_GET])) {
+            $out[] = $this->bagGetFunction();
+        }
+        if (isset($this->late[self::BAG_SET])) {
+            $out[] = $this->bagSetFunction();
+        }
+        if (isset($this->late[self::BAG_UNSET])) {
+            $out[] = $this->bagUnsetFunction();
+        }
+        if (isset($this->late[self::TOBAG])) {
+            $b = new LirBuilder(self::TOBAG);
+            $a = $b->param();
+            $keep = $b->block();
+            $chk = $b->block();
+            $box = $b->block();
+            $b->cbr('eq', $a, 0, true, $keep, $chk);
+            $b->at($chk);
+            $h = $b->op('and', $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(MemoryAbi::ARRAY_ELEM_HINT_MASK));
+            $b->cbr('eq', $h, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL), false, $keep, $box);
+            $b->at($keep);
+            $b->ret($a);
+            $b->at($box);
+            $r = $b->call(ArrayRuntime::CELLIFY, [$a]);
+            $exc = $b->block();
+            $ok = $b->block();
+            $b->chkexc($exc, $ok);
+            $b->at($exc);
+            $b->ret($b->k(0));
+            $b->at($ok);
+            $b->ret($r);
+            $out[] = $b->f;
+        }
+        return $out;
+    }
+
+    /** {@see BAGSLOT}`(p)` → the address of `p`'s bag word, 0 when its class has none. */
+    private function bagSlotFunction(): LirFunc
+    {
+        $b = new LirBuilder(self::BAGSLOT);
+        $p = $b->param();
+        $cid = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        foreach ($this->usedClasses as $c => $_) {
+            $cd = $this->ct->classes[$c];
+            if (!$cd->hasBag) {
+                continue;
+            }
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $cid, $b->k($cd->classId), false, $y, $n);
+            $b->at($y);
+            $b->ret($b->addi($p, $cd->bagOffset()));
+            $b->at($n);
+        }
+        $b->ret($b->k(0));
+        return $b->f;
+    }
+
+    /** {@see BAG_GET}`(p, k)` → the cell under key `k` of `p`'s bag (borrowed), 0 when absent. */
+    private function bagGetFunction(): LirFunc
+    {
+        $b = new LirBuilder(self::BAG_GET);
+        $p = $b->param();
+        $k = $b->param();
+        $s = $b->call(self::BAGSLOT, [$p]);
+        $miss = $b->block();
+        $has = $b->block();
+        $b->cbr('eq', $s, 0, true, $miss, $has);
+        $b->at($has);
+        $e = $b->call(ArrayRuntime::LOOKUP_S, [$b->ld($s, 0), $k]);
+        $hit = $b->block();
+        $b->cbr('eq', $e, 0, true, $miss, $hit);
+        $b->at($hit);
+        $b->ret($b->ld($e, 0));
+        $b->at($miss);
+        $b->ret($b->k(0));
+        return $b->f;
+    }
+
+    /** {@see BAG_SET}`(p, k, v)`: owned cell `v` under key `k` (the bag separated first; a replaced cell dropped after). */
+    private function bagSetFunction(): LirFunc
+    {
+        $b = new LirBuilder(self::BAG_SET);
+        $p = $b->param();
+        $k = $b->param();
+        $v = $b->param();
+        $s = $b->call(self::BAGSLOT, [$p]);
+        $none = $b->block();
+        $has = $b->block();
+        $b->cbr('eq', $s, 0, true, $none, $has);
+        $b->at($none);
+        $b->call(CellRuntime::DROP, [$v], false);
+        $b->ret();
+        $b->at($has);
+        $a = $b->call(ArrayRuntime::COW, [$b->ld($s, 0)]);
+        $b->st($a, $s, 0);
+        $e = $b->call(ArrayRuntime::LOOKUP_S, [$a, $k]);
+        $repl = $b->block();
+        $add = $b->block();
+        $b->cbr('eq', $e, 0, true, $add, $repl);
+        $b->at($repl);
+        $old = $b->ld($e, 0);
+        $b->st($v, $e, 0);
+        $b->call(CellRuntime::DROP, [$old], false);
+        $b->ret();
+        $b->at($add);
+        $a2 = $b->call(ArrayRuntime::SET_S, [$a, $k, $v]);
+        $this->stampB($b, $a2, MemoryAbi::ARRAY_ELEM_HINT_CELL);
+        $b->st($a2, $s, 0);
+        $b->ret();
+        return $b->f;
+    }
+
+    /** {@see BAG_UNSET}`(p, k)`: key `k` removed from `p`'s bag, its cell dropped. */
+    private function bagUnsetFunction(): LirFunc
+    {
+        $b = new LirBuilder(self::BAG_UNSET);
+        $p = $b->param();
+        $k = $b->param();
+        $s = $b->call(self::BAGSLOT, [$p]);
+        $done = $b->block();
+        $has = $b->block();
+        $b->cbr('eq', $s, 0, true, $done, $has);
+        $b->at($has);
+        $a0 = $b->ld($s, 0);
+        $some = $b->block();
+        $b->cbr('eq', $a0, 0, true, $done, $some);
+        $b->at($some);
+        $a = $b->call(ArrayRuntime::COW, [$a0]);
+        $b->st($a, $s, 0);
+        $e = $b->call(ArrayRuntime::LOOKUP_S, [$a, $k]);
+        $hit = $b->block();
+        $b->cbr('eq', $e, 0, true, $done, $hit);
+        $b->at($hit);
+        $old = $b->ld($e, 0);
+        $b->st($b->call(ArrayRuntime::UNSET_S, [$a, $k]), $s, 0);
+        $b->call(CellRuntime::DROP, [$old], false);
+        $b->br($done);
+        $b->at($done);
+        $b->ret();
+        return $b->f;
+    }
+}

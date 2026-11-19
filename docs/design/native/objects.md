@@ -640,3 +640,57 @@ co-owned; property-read arguments / receivers / foreach subjects freed under the
 
 Closures are objects of the synthetic class `Closure` and member access on a cell receiver dispatches on the class id:
 see `closures.md` (as built, ceilings) and `LowerCellObjects`.
+
+## As built: dynamic properties, reflection, cell ArrayAccess (2026-11-19, branch `spike/native-objx`)
+
+**Dynamic properties (`LowerBags`).** The LLVM bag layout as is: one word at `ClassDef::bagOffset()` holding a
+cell-hinted, string-keyed array (NULL until the first dynamic store). `stdClass`, `#[AllowDynamicProperties]` classes
+(and their subclasses) and every class a typed `store_property` writes an undeclared, non-magic name into (php 8.2
+deprecates it but creates it; the grant is now shared: `Compile\Mir\DynPropBags::grant`, called by EmitLlvm and by
+`Program::build`, LLVM IR unchanged) carry it. The offset differs between a bag class and its subclasses, so every
+access goes through `nrt_bagslot(p)` (class id → the word's address, one arm per instantiated bag class);
+`nrt_bag_get` (borrowed cell or 0), `nrt_bag_set` (COW, owned cell in, replaced cell dropped after the store),
+`nrt_bag_unset`. A class drop releases the bag; `clone` shares it (retain, copy-on-write on the next store); the
+`(array)` view (`nrt_oview`) is the declared slots then the bag (`ArrayRuntime::UNION`), so `get_object_vars`,
+`json_encode`, `foreach`, `var_dump` / `print_r` / `var_export` (`__mir_obj_bag`) see it. `(object)$array` is a fresh
+stdClass whose bag is the array (`nrt_tobag`: shared when cell-hinted, `CELLIFY` otherwise), which is what
+`json_decode` builds. `$o->$name` reads / writes (`DynProp_` / `StoreDynProp_`) branch on the runtime class (the cell
+receiver arms) and then on the name over the class's declared properties (each the typed path: coercion, hooks,
+readonly), else the bag. Cell receivers take bag classes as arms. php's warnings are Errors: reading an undefined
+property ("Undefined property: C::$p"), a dynamic store through a cell receiver on a class without a bag. Under `??`
+(the left of a coalesce) a property read is php's isset: undefined / null receiver / non-object read as null.
+`foreach` over a plain (non-Traversable) object walks the `(array)` view; refused statically when a candidate class has
+non-public or hooked properties (the view's keys are mangled, php's walk is scope-filtered); through a cell the view
+is walked as is.
+
+**Reflection (`ReflData`, `LowerRefl`).** The LLVM records (`MemoryAbi::RMETA_*`: class record, method / property /
+constant rows, parameter and attribute tables, property extras) with the same bytes, written as pointer data with
+relocations; the descriptor's `DESCRIPTOR_RMETA_OFFSET` points at the class record. Demand-gated: nothing is emitted
+unless a reachable function calls a `__mc_refl_*` builtin (or `class_exists` & co. / `is_a` of a runtime name); then
+the functions the records name (trampolines, property accessors, attribute / default / constant / interface / file /
+doc factories) become roots of the walk, for the program's classes (`ReflectAnalysis`'s set) and for internal ones only
+when the program names them. Differences, all behind the builtins: the registry is a static table `nrt_refl_tab` of
+`{record, lower-cased name}` (no startup constructors; `__mc_refl_find` & co. are routed to
+prelude/native/reflection.php, linear scans); free functions sit in `nrt_refl_fns`. A record names a function whose
+native result is not a cell through a boxing wrapper `nrt_rbox_*` (the builtins call through an i64-returning pointer
+expecting the LLVM ABI's cell). An untyped function returning a value no inference reached returns a cell natively.
+`class_exists` / `enum_exists` / `interface_exists` / `trait_exists` fold for a literal name, else ask the registry;
+`__mir_fn_exists` asks the callable tables. Fixed on the way (native): prelude `__toString` (only the Throwables' stay
+uncompiled), a cell stored into an object / array / string slot or a typed static (the reflection setters), borrowed
+cell conditionals, `?int` operands of bitwise operators, `new` of an abstract class raising php's Error, a
+declared cell-element array returned from a typed buffer (boxed per element), `__mir_throw_type_error`.
+
+**Cells holding ArrayAccess / Countable objects.** `count($cell)` calls `count()` of a Countable object; `unset($c[$k])`
+calls `offsetUnset` (reads, writes and isset were already there).
+
+Ceilings:
+- Closure reflection (`__mc_refl_clo_*`): no closure rows natively (a closure is a native object with its own view,
+  closures.md); `ReflectionFunction` of a closure finds none.
+- A prelude / stdlib class reached only through a computed name has records without trampolines or accessors
+  (invoke / newInstance / getValue answer "not invokable"); a constructor-less allocation of a class only the stdlib
+  `.sig` declares traps (`__mc_uninit_*`).
+- By-ref parameters through a trampoline (`invokeArgs($o, [&$x])`) are refused (the trampoline's by-ref argument of
+  a borrowed array element).
+- Dynamic property names (`$o->$name`) on classes with `__get` / `__set` are refused; `isset` / `unset` of a dynamic
+  name and a dynamic name as an element-write base (`$o->$n[] = v`) are refused.
+- `Closure::bind` / `bindTo` to an object of a different class: still an Error (design in gaps.md M4b).

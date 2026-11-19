@@ -1,0 +1,463 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\BuiltinAttributes;
+use Compile\MemoryAbi;
+use Compile\Mir\ClassDef;
+use Compile\Mir\MethodMeta;
+use Compile\Mir\Module;
+use Compile\Mir\Passes\ReflectSynth;
+use Compile\Mir\Passes\TrampolineSynth;
+
+/**
+ * Reflection metadata for a native program: the LLVM path's records (`MemoryAbi::RMETA_*`, built by
+ * `EmitLlvmRuntime`'s rmeta*Table / attrTableFor / fnMetaRuntime), same bytes and field meaning, written as
+ * pointer data with relocations. Two differences, both behind the `__mc_refl_*` builtins: the registry is one
+ * static table `nrt_refl_tab` of `{rmeta, lower-cased name}` pairs (no startup constructors), and the free-function
+ * rows sit in `nrt_refl_fns` the same way. Emitted only when a reachable function calls a `__mc_refl_*` builtin.
+ */
+final class ReflData
+{
+    public const TAB = 'nrt_refl_tab';
+    public const TAB_N = 'nrt_refl_n';
+    public const FNS = 'nrt_refl_fns';
+    public const FNS_N = 'nrt_refl_fn_n';
+
+    /** @var array<string, string> symbol → bytes */
+    public array $data = [];
+    /** @var array<string, array<int, string>> symbol → offset → target symbol (the addend sits in the bytes) */
+    public array $relocs = [];
+    /** @var array<string, string> class name → its rmeta symbol (descriptor field) */
+    public array $rmetaOf = [];
+
+    /** @var callable(string): string */
+    private $fnSym;
+    private int $n = 0;
+    /** @var callable(string): string */
+    private $strSym;
+
+    /**
+     * The functions the records point at (trampolines, accessors, attribute / default / constant factories), as
+     * module function names: the walk adds them to the reachable set.
+     * @return string[]
+     */
+    public static function roots(Module $m): array
+    {
+        $out = [];
+        $has = [];
+        foreach ($m->functions as $fd) {
+            $has[$fd->name] = true;
+        }
+        $add = function (string $f) use (&$out, $has): void {
+            if (isset($has[$f])) {
+                $out[] = $f;
+            }
+        };
+        foreach ($m->classes as $cls) {
+            if ($cls->isStruct || !self::rooted($m, $cls)) {
+                continue;
+            }
+            foreach ($cls->methodMeta as $mn => $mm) {
+                $decl = $mm->declaringClass !== '' ? $mm->declaringClass : $cls->name;
+                if (TrampolineSynth::reflectable($mm)) {
+                    $add(TrampolineSynth::symBase($decl, $mn === '__construct' ? TrampolineSynth::CTOR_CALL : (string)$mn));
+                }
+                foreach ($mm->params as $pi => $_) {
+                    $add(ReflectSynth::paramDefaultFn($decl, $mm->name, (int)$pi));
+                }
+                self::attrRoots($mm->attributes, $decl, 'm', (string)$mn, $add);
+                foreach ($mm->params as $pi => $pm) {
+                    self::attrRoots($pm->attributes, $decl, 'a', $mm->name . '_' . (string)$pi, $add);
+                }
+            }
+            foreach ($cls->propertyMeta as $pn => $pm) {
+                $decl = $pm->declaringClass !== '' ? $pm->declaringClass : $cls->name;
+                $add(ReflectSynth::propAccessor($decl, $pm->name, false));
+                $add(ReflectSynth::propAccessor($decl, $pm->name, true));
+                $add(ReflectSynth::propRawSetter($decl, $pm->name));
+                self::attrRoots($pm->attributes, $decl, 'p', $pm->name, $add);
+            }
+            foreach ($cls->constAttributes as $cn => $names) {
+                self::attrRoots($names, $cls->name, 'k', (string)$cn, $add);
+            }
+            self::attrRoots($cls->attributes, $cls->name, 'c', '', $add);
+            $add(TrampolineSynth::symBase($cls->name, '__construct'));
+            $add(ReflectSynth::constsFn($cls->name));
+            $add(ReflectSynth::ifacesFn($cls->name));
+            $add(ReflectSynth::fileFn($cls->name));
+            $add(ReflectSynth::docFn($cls->name));
+        }
+        foreach ($m->interfaceNames as $iname => $_) {
+            if (self::wants($m, (string)$iname)) {
+                $add(ReflectSynth::ifacesFn((string)$iname));
+            }
+        }
+        $body = [];
+        foreach ($m->functions as $fd) {
+            if (!$fd->isExtern) {
+                $body[$fd->name] = true;
+            }
+        }
+        foreach ($m->reflFnMeta as $fn => $mm) {
+            if (!isset($body[(string)$fn])) {
+                // a function only the stdlib `.sig` declares: its trampoline would reach no body (the row stays)
+                continue;
+            }
+            $add(TrampolineSynth::fnTrampBase((string)$fn));
+            foreach ($mm->params as $pi => $_) {
+                $add(ReflectSynth::paramDefaultFn('', $mm->name, (int)$pi));
+            }
+        }
+        return $out;
+    }
+
+    /** @param string[] $names @param callable(string): void $add */
+    private static function attrRoots(array $names, string $decl, string $kind, string $member, callable $add): void
+    {
+        foreach ($names as $k => $_) {
+            $add(ReflectSynth::attrFn($decl, $kind, $member, (int)$k, false));
+            $add(ReflectSynth::attrFn($decl, $kind, $member, (int)$k, true));
+        }
+    }
+
+    /**
+     * Are `$cls`'s functions compiled for reflection? A program class it wants, and a prelude class only when the
+     * program names it (ReflectAnalysis), not through "reflect everything": that would compile every prelude class's
+     * trampolines. ponytail: a prelude class reached only by a computed name has records without trampolines or
+     * accessors (invoke / newInstance / getValue answer "not invokable"); root it when a program needs that.
+     */
+    private static function rooted(Module $m, ClassDef $cls): bool
+    {
+        $internal = $cls->isPreludeClass || $cls->isInternal || $cls->isExternClass || isset(StdlibSource::$internal['c:' . \strtolower($cls->name)]);
+        return $internal ? isset($m->reflectNames[$cls->name]) : self::wants($m, $cls->name);
+    }
+
+    /** {@see \Compile\Mir\Passes\EmitLlvmRuntime::reflectWants} */
+    public static function wants(Module $m, string $name): bool
+    {
+        return $m->reflectAll || isset($m->reflectNames[$name]);
+    }
+
+    /**
+     * @param callable(string): string $fnSym the code symbol a record names for module function `f` ('' = not compiled:
+     *        the field stays 0); a function whose result is not a cell gets a boxing wrapper there
+     * @param callable(string): string $strSym an immortal string literal's data symbol
+     */
+    public function __construct(private Module $m, callable $fnSym, callable $strSym)
+    {
+        $this->fnSym = $fnSym;
+        $this->strSym = $strSym;
+    }
+
+    /** The function pointer word of module function `$f` ('' = absent: the field stays 0). */
+    private function fn(string $f): string
+    {
+        return ($this->fnSym)($f);
+    }
+
+    /** A record under a fresh symbol: `$words` are ints, `['s', text]` (string bytes) or `['f', symbol]` / `['d', symbol]`. */
+    private function rec(string $prefix, array $words): string
+    {
+        $sym = 'nrt_rm' . $prefix . '_' . (string)$this->n++;
+        $bytes = '';
+        $rel = [];
+        foreach ($words as $i => $w) {
+            if (\is_int($w)) {
+                $bytes .= \pack('P', $w);
+                continue;
+            }
+            [$kind, $v] = $w;
+            if ($kind === 's') {
+                $bytes .= \pack('P', MemoryAbi::STRING_HEADER_SIZE);
+                $rel[8 * $i] = ($this->strSym)($v);
+            } elseif ($v === '') {
+                $bytes .= \pack('P', 0);
+            } else {
+                $bytes .= \pack('P', 0);
+                $rel[8 * $i] = $v;
+            }
+        }
+        $this->data[$sym] = $bytes;
+        if ($rel !== []) {
+            $this->relocs[$sym] = $rel;
+        }
+        return $sym;
+    }
+
+    /** Several records of equal size laid end to end (a table): rows of word lists. @param array<int, array<int, mixed>> $rows */
+    private function table(string $prefix, array $rows): string
+    {
+        if ($rows === []) {
+            return '';
+        }
+        $flat = [];
+        foreach ($rows as $r) {
+            foreach ($r as $w) {
+                $flat[] = $w;
+            }
+        }
+        return $this->rec($prefix, $flat);
+    }
+
+    private static function d(string $sym): array
+    {
+        return ['d', $sym];
+    }
+
+    /** Emit every record; the registry lists the classes (and name-only entries) in module order. */
+    public function emit(): void
+    {
+        /** @var array<int, array<int, mixed>> $tab */
+        $tab = [];
+        $seen = [];
+        foreach ($this->m->classes as $cls) {
+            if ($cls->isStruct || !self::wants($this->m, $cls->name)) {
+                continue;
+            }
+            $sym = $this->classRecord($cls);
+            $this->rmetaOf[$cls->name] = $sym;
+            $tab[] = [self::d($sym), ['s', \strtolower($cls->display())]];
+            $seen[$cls->name] = true;
+        }
+        foreach ($this->m->enums as $ename => $_) {
+            if (!isset($this->m->classes[$ename])) {
+                $this->nameOnly((string)$ename, MemoryAbi::RMETA_FLAG_ENUM, $tab, $seen);
+            }
+        }
+        foreach ($this->m->interfaceNames as $iname => $_) {
+            $this->nameOnly((string)$iname, MemoryAbi::RMETA_FLAG_INTERFACE
+                | (isset($this->m->internalInterfaceNames[$iname]) ? MemoryAbi::RMETA_FLAG_INTERNAL : 0), $tab, $seen);
+        }
+        foreach ($this->m->traitNames as $tname => $_) {
+            $this->nameOnly((string)$tname, MemoryAbi::RMETA_FLAG_TRAIT, $tab, $seen);
+        }
+        $this->data[self::TAB_N] = \pack('P', \count($tab));
+        $this->publish(self::TAB, $tab);
+        $fns = [];
+        foreach ($this->m->reflFnMeta as $fn => $mm) {
+            $pp = $this->paramTable($mm, '');
+            $tramp = $this->fn(TrampolineSynth::fnTrampBase((string)$fn));
+            $row = $this->rec('f', $this->row((string)$fn, self::deprecated($mm), $tramp, self::arity($mm), \count($mm->params), $pp,
+                0, '', $mm->returnType, null));
+            $fns[] = [self::d($row), ['s', \strtolower((string)$fn)]];
+        }
+        $this->data[self::FNS_N] = \pack('P', \count($fns));
+        $this->publish(self::FNS, $fns);
+    }
+
+    /** @param array<int, array<int, mixed>> $rows */
+    private function publish(string $sym, array $rows): void
+    {
+        if ($rows === []) {
+            $this->data[$sym] = \pack('P', 0);
+            return;
+        }
+        $t = $this->table('t', $rows);
+        $this->data[$sym] = $this->data[$t];
+        $this->relocs[$sym] = $this->relocs[$t] ?? [];
+        unset($this->data[$t], $this->relocs[$t]);
+    }
+
+    /** @param array<int, array<int, mixed>> $tab @param array<string, bool> $seen */
+    private function nameOnly(string $name, int $flags, array &$tab, array &$seen): void
+    {
+        if (isset($seen[$name]) || !self::wants($this->m, $name)) {
+            return;
+        }
+        $seen[$name] = true;
+        [$nm, $mt] = isset($this->m->interfaceMethods[$name]) ? $this->methodRows($this->m->interfaceMethods[$name], $name, null) : [0, ''];
+        $sym = $this->rec('c', $this->rmetaWords($name, $flags, 0, null, $nm, $mt, 0, '', '', 0, '', '',
+            $this->fn(ReflectSynth::ifacesFn($name)), '', '', 0, ''));
+        $tab[] = [self::d($sym), ['s', \strtolower($name)]];
+    }
+
+    /** The RMETA record's words in {@see MemoryAbi} order. @return array<int, mixed> */
+    private function rmetaWords(string $name, int $flags, int $parentId, ?string $parentName, int $nm, string $mt, int $np, string $pt,
+        string $ctor, int $na, string $at, string $consts, string $ifaces, string $file, string $doc, int $nk, string $kt): array
+    {
+        $w = \array_fill(0, \intdiv(MemoryAbi::RMETA_SIZE, 8), 0);
+        $w[MemoryAbi::RMETA_NAME_OFFSET >> 3] = ['s', $name];
+        $w[MemoryAbi::RMETA_FLAGS_OFFSET >> 3] = $flags;
+        $w[MemoryAbi::RMETA_PARENT_ID_OFFSET >> 3] = $parentId;
+        $w[MemoryAbi::RMETA_PARENT_NAME_OFFSET >> 3] = $parentName === null ? 0 : ['s', $parentName];
+        $w[MemoryAbi::RMETA_NMETHODS_OFFSET >> 3] = $nm;
+        $w[MemoryAbi::RMETA_METHODS_OFFSET >> 3] = self::d($mt);
+        $w[MemoryAbi::RMETA_NPROPS_OFFSET >> 3] = $np;
+        $w[MemoryAbi::RMETA_PROPS_OFFSET >> 3] = self::d($pt);
+        $w[MemoryAbi::RMETA_CTOR_TRAMP_OFFSET >> 3] = self::d($ctor);
+        $w[MemoryAbi::RMETA_NATTRS_OFFSET >> 3] = $na;
+        $w[MemoryAbi::RMETA_ATTRS_OFFSET >> 3] = self::d($at);
+        $w[MemoryAbi::RMETA_CONSTS_FN_OFFSET >> 3] = self::d($consts);
+        $w[MemoryAbi::RMETA_IFACES_FN_OFFSET >> 3] = self::d($ifaces);
+        $w[MemoryAbi::RMETA_FILE_FN_OFFSET >> 3] = self::d($file);
+        $w[MemoryAbi::RMETA_DOC_FN_OFFSET >> 3] = self::d($doc);
+        $w[MemoryAbi::RMETA_NCONSTS_OFFSET >> 3] = $nk;
+        $w[MemoryAbi::RMETA_CONSTS_OFFSET >> 3] = self::d($kt);
+        return $w;
+    }
+
+    /** One class's RMETA record ({@see \Compile\Mir\Passes\EmitLlvmRuntime}'s descriptor loop). */
+    private function classRecord(ClassDef $cls): string
+    {
+        $flags = 0;
+        if ($cls->isFinal) { $flags |= MemoryAbi::RMETA_FLAG_FINAL; }
+        if ($cls->isAbstract) { $flags |= MemoryAbi::RMETA_FLAG_ABSTRACT; }
+        if ($cls->isInternal) { $flags |= MemoryAbi::RMETA_FLAG_INTERNAL; }
+        if (isset($this->m->enums[$cls->name])) { $flags |= MemoryAbi::RMETA_FLAG_ENUM; }
+        $classes = $this->m->classes;
+        $pcd = ($cls->parent !== '' && isset($classes[$cls->parent])) ? $classes[$cls->parent] : null;
+        $hops = 0;
+        while ($pcd !== null && $pcd->display() === $cls->display() && $hops < 8) {
+            $pcd = ($pcd->parent !== '' && isset($classes[$pcd->parent])) ? $classes[$pcd->parent] : null;
+            $hops++;
+        }
+        $parentId = 0;
+        $parentName = null;
+        if ($pcd !== null && $pcd->display() !== $cls->display()) {
+            $parentId = $pcd->classId;
+            $parentName = $pcd->display();
+        }
+        [$nm, $mt] = $this->methodRows($cls->methodMeta, $cls->name, $cls);
+        [$np, $pt] = $this->propRows($cls);
+        [$na, $at] = $this->attrTable($cls->attributes, $cls->name, 'c', '');
+        [$nk, $kt] = $this->constRows($cls);
+        return $this->rec('c', $this->rmetaWords($cls->display(), $flags, $parentId, $parentName, $nm, $mt, $np, $pt,
+            $this->fn(TrampolineSynth::symBase($cls->name, '__construct')), $na, $at,
+            $this->fn(ReflectSynth::constsFn($cls->name)), $this->fn(ReflectSynth::ifacesFn($cls->name)),
+            $this->fn(ReflectSynth::fileFn($cls->name)), $this->fn(ReflectSynth::docFn($cls->name)), $nk, $kt));
+    }
+
+    /** A row's words (`RMETA_ROW_*`). @return array<int, mixed> */
+    private function row(string $name, int $flags, string $tramp, int $arity, int $nparams, string $params, int $nattrs, string $attrs,
+        ?string $ret, ?string $decl, string $caps = ''): array
+    {
+        return [['s', $name], $flags, self::d($tramp), $arity, $nparams, self::d($params), $nattrs, self::d($attrs),
+            $ret === null ? 0 : ['s', $ret], $decl === null ? 0 : ['s', $decl], self::d($caps)];
+    }
+
+    /** @param array<string, MethodMeta> $methodMeta @return array{int, string} */
+    private function methodRows(array $methodMeta, string $clsName, ?ClassDef $cls): array
+    {
+        $rows = [];
+        foreach ($methodMeta as $mn => $mm) {
+            $mdecl = $mm->declaringClass !== '' ? $mm->declaringClass : $clsName;
+            $pp = $this->paramTable($mm, $clsName);
+            [$na, $at] = $this->attrTable($mm->attributes, $mdecl, 'm', (string)$mn);
+            $tramp = '';
+            if ($cls !== null && TrampolineSynth::reflectable($mm)) {
+                $tramp = $this->fn(TrampolineSynth::symBase($mdecl, $mn === '__construct' ? TrampolineSynth::CTOR_CALL : (string)$mn));
+            }
+            $rows[] = $this->row((string)$mn, self::memberFlags($mm->visibility, $mm->isStatic, $mm->isAbstract, $mm->isFinal, false)
+                | self::deprecated($mm), $tramp, self::arity($mm), \count($mm->params), $pp, $na, $at, $mm->returnType, $mdecl);
+        }
+        return [\count($rows), $this->table('m', $rows)];
+    }
+
+    /** A method's parameter table ({@see MemoryAbi::RMETA_PARAM_SIZE} entries); '' when it has none. */
+    private function paramTable(MethodMeta $mm, string $ownerClass): string
+    {
+        $rows = [];
+        foreach ($mm->params as $pi => $pm) {
+            $hint = $pm->typeHint;
+            if ($hint !== '' && $hint[0] === '?') { $hint = \substr($hint, 1); }
+            $f = 0;
+            if ($pm->hasDefault) { $f |= MemoryAbi::RMETA_PARAM_HAS_DEFAULT; }
+            if ($pm->allowsNull()) { $f |= MemoryAbi::RMETA_PARAM_ALLOWS_NULL; }
+            if ($pm->variadic) { $f |= MemoryAbi::RMETA_PARAM_VARIADIC; }
+            if ($pm->promoted !== '') { $f |= MemoryAbi::RMETA_PARAM_PROMOTED; }
+            if ($pm->byRef) { $f |= MemoryAbi::RMETA_PARAM_BYREF; }
+            if ($pm->typeHint !== '') { $f |= MemoryAbi::RMETA_PARAM_HAS_TYPE; }
+            $pdecl = $mm->declaringClass !== '' ? $mm->declaringClass : $ownerClass;
+            [$na, $at] = $this->attrTable($pm->attributes, $pdecl, 'a', $mm->name . '_' . (string)$pi);
+            $rows[] = [['s', $pm->name], $pm->typeHint !== '' ? ['s', $hint] : 0, $f, self::d($at), $na,
+                self::d($this->fn(ReflectSynth::paramDefaultFn($pdecl, $mm->name, (int)$pi)))];
+        }
+        return $this->table('p', $rows);
+    }
+
+    /** @return array{int, string} */
+    private function propRows(ClassDef $cls): array
+    {
+        $rows = [];
+        foreach ($cls->propertyMeta as $pn => $pm) {
+            if ($pn !== $pm->name) { continue; }
+            if (($pn === 'traceNames' || $pn === 'traceLines' || $pn === 'traceFiles')
+                && \in_array($pm->declaringClass !== '' ? $pm->declaringClass : $cls->name, ['Exception', 'Error'], true)) {
+                continue;
+            }
+            $decl = $pm->declaringClass !== '' ? $pm->declaringClass : $cls->name;
+            $get = $this->fn(ReflectSynth::propAccessor($decl, $pm->name, false));
+            $set = $this->fn(ReflectSynth::propAccessor($decl, $pm->name, true));
+            $raw = $this->fn(ReflectSynth::propRawSetter($decl, $pm->name));
+            $extra = $this->rec('x', [['s', $pm->typeHint], self::d($get), self::d($set), self::d($raw !== '' ? $raw : $set)]);
+            [$na, $at] = $this->attrTable($pm->attributes, $decl, 'p', $pm->name);
+            $rows[] = $this->row((string)$pn, self::memberFlags($pm->visibility, $pm->isStatic, false, false, $pm->isReadonly)
+                | ($pm->hasDefault ? MemoryAbi::RMETA_MEM_HAS_DEFAULT : 0)
+                | ($pm->declaringClass === '' || $pm->declaringClass === $cls->name ? MemoryAbi::RMETA_MEM_DECLARED_HERE : 0),
+                '', 0, 0, $extra, $na, $at, null, null);
+        }
+        return [\count($rows), $this->table('q', $rows)];
+    }
+
+    /** @return array{int, string} */
+    private function constRows(ClassDef $cls): array
+    {
+        $rows = [];
+        foreach ($cls->constAttributes as $cn => $names) {
+            [$na, $at] = $this->attrTable($names, $cls->name, 'k', (string)$cn);
+            $rows[] = $this->row((string)$cn, 0, '', 0, 0, '', $na, $at, null, null);
+        }
+        return [\count($rows), $this->table('k', $rows)];
+    }
+
+    /** The attribute rows of one member ({@see \Compile\Mir\Passes\EmitLlvmRuntime::attrTableFor}). @param string[] $names @return array{int, string} */
+    private function attrTable(array $names, string $declClass, string $kind, string $member): array
+    {
+        $target = BuiltinAttributes::TARGET_CLASS;
+        if ($kind === 'm') { $target = BuiltinAttributes::TARGET_METHOD; }
+        elseif ($kind === 'p') { $target = BuiltinAttributes::TARGET_PROPERTY; }
+        elseif ($kind === 'a') { $target = BuiltinAttributes::TARGET_PARAMETER; }
+        elseif ($kind === 'k') { $target = BuiltinAttributes::TARGET_CLASS_CONSTANT; }
+        $counts = [];
+        foreach ($names as $an) { $counts[$an] = ($counts[$an] ?? 0) + 1; }
+        $rows = [];
+        foreach ($names as $k => $an) {
+            $args = $this->fn(ReflectSynth::attrFn($declClass, $kind, $member, (int)$k, false));
+            if ($args === '') { continue; }
+            $new = $this->fn(ReflectSynth::attrFn($declClass, $kind, $member, (int)$k, true));
+            $err = $this->m->attrSiteErrors[$declClass . '|' . $kind . '|' . $member . '|' . (string)$k] ?? '';
+            $rows[] = [['s', $an], self::d($args), self::d($new), $target, ($counts[$an] ?? 1) > 1 ? 1 : 0, ['s', $err]];
+        }
+        return [\count($rows), $this->table('a', $rows)];
+    }
+
+    private static function arity(MethodMeta $mm): int
+    {
+        $variadic = 0;
+        foreach ($mm->params as $p) {
+            if ($p->variadic) { $variadic = 1; }
+        }
+        return $mm->requiredParams() | (\count($mm->params) << 8) | ($variadic << 16);
+    }
+
+    private static function deprecated(MethodMeta $mm): int
+    {
+        foreach ($mm->attributes as $an) {
+            if (\ltrim($an, '\\') === 'Deprecated') { return MemoryAbi::RMETA_MEM_DEPRECATED; }
+        }
+        return 0;
+    }
+
+    private static function memberFlags(string $vis, bool $static, bool $abstract, bool $final, bool $readonly): int
+    {
+        $f = MemoryAbi::RMETA_MEM_PUBLIC;
+        if ($vis === 'protected') { $f = MemoryAbi::RMETA_MEM_PROTECTED; }
+        if ($vis === 'private') { $f = MemoryAbi::RMETA_MEM_PRIVATE; }
+        if ($static) { $f |= MemoryAbi::RMETA_MEM_STATIC; }
+        if ($abstract) { $f |= MemoryAbi::RMETA_MEM_ABSTRACT; }
+        if ($final) { $f |= MemoryAbi::RMETA_MEM_FINAL; }
+        if ($readonly) { $f |= MemoryAbi::RMETA_MEM_READONLY; }
+        return $f;
+    }
+}

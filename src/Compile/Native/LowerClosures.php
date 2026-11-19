@@ -261,6 +261,9 @@ trait LowerClosures
             self::$newClasses[$n->class] = true;
             return [];
         }
+        if ($n instanceof \Compile\Mir\Cast && ($n->type->class ?? '') === 'stdClass') {
+            self::$newClasses['stdClass'] = true;
+        }
         /** @var string[] $need */
         $need = [];
         if ($n instanceof Invoke_ && self::kind($n->callee->type) !== 'o') {
@@ -1402,9 +1405,9 @@ trait LowerClosures
     {
         $a = $n->args;
         $fn = $n->function;
-        if ($fn === '__mir_throw_error' && \count($a) === 1 && self::kind($a[0]->type) === 's') {
+        if (($fn === '__mir_throw_error' || $fn === '__mir_throw_type_error') && \count($a) === 1 && self::kind($a[0]->type) === 's') {
             $m = $this->expr($a[0]);
-            $this->raise('Error', $m, $this->freshStr($a[0]));
+            $this->raise($fn === '__mir_throw_error' ? 'Error' : 'TypeError', $m, $this->freshStr($a[0]));
             $this->start($this->f->newBlock());
             return $this->cellConst(MemoryAbi::CELL_NULL);
         }
