@@ -631,6 +631,7 @@ final class Monomorphize implements Pass
             $np->elemGuessed = $p->elemGuessed;
             $np->elemGuessWithdrawn = $p->elemGuessWithdrawn;
             $np->refKept = $p->refKept;
+            $np->monoDim = isset($isDim[$idx]);
             $newParams[] = $np;
         }
         try {
@@ -1000,6 +1001,7 @@ final class Monomorphize implements Pass
             $np->elemGuessed = $p->elemGuessed;
             $np->elemGuessWithdrawn = $p->elemGuessWithdrawn;
             $np->refKept = $p->refKept;
+            $np->monoDim = $p->monoDim;
             $newParams[] = $np;
         }
         $clFn = new FunctionDef($newName, $newParams, $orig->returnType, $clBody, $orig->returnsByRef, $orig->isPrelude);

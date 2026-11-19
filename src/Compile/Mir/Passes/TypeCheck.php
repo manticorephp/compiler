@@ -342,7 +342,36 @@ final class TypeCheck
     private function scalarCast(Node $v, Type $want, string $inFn, string $strErr = ''): Node
     {
         if ($v->kind === Node::KIND_LOAD_LOCAL && isset($this->staticLocals[$inFn . '::' . $v->name])) { return $v; }
+        if ($want->kind === Type::KIND_INT && $v->type->kind === Type::KIND_FLOAT) { return self::fracCheckedInt($v); }
         return self::coerceScalar($v, $want, $strErr);
+    }
+
+    /**
+     * A float into an int sink: php deprecates a fractional value ("Implicit conversion from float 1.5 to int
+     * loses precision") and truncates; a deprecation throws here. `floor($t = v) != $t ? throw : (int)$t`,
+     * through a temp (the {@see intToFloatValue} shape).
+     */
+    private static function fracCheckedInt(Node $v): Node
+    {
+        $name = '__f2i';
+        $load = static fn (): Node => new \Compile\Mir\LoadLocal($name, Type::float_());
+        $msg = new \Compile\Mir\Concat(
+            new \Compile\Mir\StringConst('Implicit conversion from float ', Type::string_()),
+            new \Compile\Mir\Concat(
+                new \Compile\Mir\Cast('string', $load(), Type::string_()),
+                new \Compile\Mir\StringConst(' to int loses precision', Type::string_()),
+            ),
+        );
+        $int = new \Compile\Mir\Cast('int', $load(), Type::int_());
+        $int->line = $v->line;
+        $t = new \Compile\Mir\Ternary(
+            new \Compile\Mir\Cmp(new Call('floor', [new \Compile\Mir\StoreLocal($name, $v, Type::float_())], Type::float_()), $load(), '!='),
+            new Call('__mir_throw_type_error', [$msg], Type::int_()),
+            $int,
+            Type::int_(),
+        );
+        $t->line = $v->line;
+        return $t;
     }
 
     /**

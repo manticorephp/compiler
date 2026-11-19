@@ -1,0 +1,22 @@
+float(2)
+float(2.5)
+float(2.23606797749979)
+float(5)
+bool(true)
+float(6)
+array(1) {
+  [0]=>
+  float(0.625)
+}
+float(0.625)
+float(3)
+float(3)
+float(2.449489742783178)
+float(6)
+bool(false)
+float(7)
+array(1) {
+  [0]=>
+  float(0.75)
+}
+float(0.75)

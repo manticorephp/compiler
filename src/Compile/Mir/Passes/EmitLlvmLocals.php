@@ -1309,6 +1309,9 @@ trait EmitLlvmLocals
             $out .= $this->unboxCellToType($sl->type);
         }
         $val = $this->lastValue;
+        // The assignment's own value, for a consumer of `($y = <float>)`: the double, not the slot's bits (read as an
+        // int, `floor($y = 2.5)` converted the bit pattern)
+        $dbl = $this->lastValueType === 'double' && $sl->type->kind === Type::KIND_FLOAT ? $val : '';
         // Coerce float values back into the slot's i64 cell with a
         // bitcast. Pointers (strings) ptrtoint similarly so the
         // i64 slot stays the universal carrier.
@@ -1359,8 +1362,8 @@ trait EmitLlvmLocals
             $out .= '  store i64 ' . $val . ', ptr ' . $this->locals->slots[$sl->name] . "\n";
             $out .= $this->ownNewIr($sl);
         }
-        $this->lastValue = $val;
-        $this->lastValueType = 'i64';
+        $this->lastValue = $dbl !== '' ? $dbl : $val;
+        $this->lastValueType = $dbl !== '' ? 'double' : 'i64';
         return $out;
     }
 
