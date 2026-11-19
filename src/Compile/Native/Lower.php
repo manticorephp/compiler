@@ -160,6 +160,8 @@ final class Lower
     private array $ownLocals = [];
     /** @var array<string, bool> */
     private array $paramNames = [];
+    /** @var array<string, array{0: string, 1: Type}> by-value params boxed at entry ({@see LowerRefs::refEntry}): the temp they arrive in, their type */
+    private array $paramBoxes = [];
     private bool $hasArena = false;
     /** @var int[] concat parts being emitted: kind (0 string, 1 int, 2 float), value, length vregs, fresh flag, literal text */
     private array $cpKind = [];
@@ -604,6 +606,17 @@ final class Lower
                 $this->emit(new LirOp('param', $a, [], $ng++));
                 continue;
             }
+            if ($this->isRef($p->name)) {
+                // a by-value param a reference is taken to (`[&$x]`, `$y = &$x`): it arrives in a temp, boxed at entry
+                if ($this->genPhase !== 0) {
+                    $this->reject('reference to param $' . $p->name . ' of a generator', $p->type->toString());
+                }
+                $tmp = '__pa' . (string)$this->biTmp++;
+                $this->localKind[$tmp] = $k;
+                $this->paramBoxes[$p->name] = [$tmp, $p->type];
+                $this->emit(new LirOp('param', $this->local($tmp), [], $k === 'f' ? $nf++ : $ng++));
+                continue;
+            }
             $this->emit(new LirOp('param', $this->local($p->name), [], $k === 'f' ? $nf++ : $ng++));
         }
         if ($this->genPhase === 2) {
@@ -632,7 +645,7 @@ final class Lower
             }
         }
         foreach ($fd->params as $p) {
-            if (!$p->byRef && $this->localKind[$p->name] === 'a' && VecCopyOnAssign::paramCopiedOnEntry($fd, $p, false)) {
+            if (!$p->byRef && $this->localKind[$p->name] === 'a' && isset($this->locals[$p->name]) && VecCopyOnAssign::paramCopiedOnEntry($fd, $p, false)) {
                 $l = $this->locals[$p->name];
                 $this->emit(new LirOp('call', $l, [$l], 0, false, ArrayRuntime::COPY));
             }
@@ -692,7 +705,10 @@ final class Lower
         } elseif ($n instanceof StoreLocal) {
             $k = self::kind($n->type);
             $old = $this->localKind[$n->name] ?? '';
-            if (($k === 'c' && ($old === 'i' || $old === 'f')) || ($old === 'c' && ($k === 'i' || $k === 'f'))
+            if ($this->isRef($n->name) && isset($this->rp->cellBound[$n->name])) {
+                // bound to a cell slot (`$r = &$o->p`): a cell whatever the front end types this store; boxed by refStore
+                $k = 'c';
+            } elseif (($k === 'c' && ($old === 'i' || $old === 'f')) || ($old === 'c' && ($k === 'i' || $k === 'f'))
                 || ($k === 'i' && $old === 'f') || ($k === 'f' && $old === 'i')) {
                 // a local the front end types int / float at some stores and cell at others: a cell local,
                 // its scalar stores boxed ({@see storeCell}) and its scalar reads unboxed
@@ -704,6 +720,10 @@ final class Lower
                 $this->reject('local $' . $n->name, $n->type->toString());
             }
             $this->localKind[$n->name] = $k;
+        } elseif ($n instanceof Foreach_ && $n->bindRef) {
+            if ($n->keyVar !== null) {
+                $this->bindKind($n->keyVar, 'c');
+            }
         } elseif ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o') {
             $this->bindKind($n->valueVar, $this->iterVarKind($n, 'current'));
             if ($n->keyVar !== null) {
@@ -741,7 +761,7 @@ final class Lower
     {
         foreach ($fd->params as $pi => $p) {
             $pk = self::kind($p->type);
-            if ($pi < $first || $p->byRef || $this->localKind[$p->name] !== 'c' || $pk === 'c') {
+            if ($pi < $first || $p->byRef || $this->localKind[$p->name] !== 'c' || $pk === 'c' || $this->isRef($p->name)) {
                 continue;
             }
             if ($this->genPhase !== 0) {
@@ -1084,6 +1104,10 @@ final class Lower
             }
             return;
         }
+        if ($n instanceof Foreach_ && $n->bindRef) {
+            $this->foreachBindRef($n);
+            return;
+        }
         if ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o') {
             $this->foreachIter($n);
             return;
@@ -1132,6 +1156,10 @@ final class Lower
         }
         if ($n instanceof \Compile\Mir\RefAddr_) {
             $this->refAddr($n);
+            return;
+        }
+        if ($n instanceof \Compile\Mir\RefCell_ && $n->refSource instanceof LoadLocal) {
+            // a `holds` statement (VivifyRefArgs): RefPlan boxed the local; nothing to evaluate
             return;
         }
         if ($n instanceof \Compile\Mir\StaticLocalDecl_) {
@@ -1883,6 +1911,12 @@ final class Lower
         if ($n instanceof \Compile\Mir\Yield_) {
             return $this->genYield($n);
         }
+        if ($n instanceof LoadLocal && $this->isRef($n->name) && $this->localKind[$n->name] === 'c'
+            && (self::kind($n->type) === 'i' || self::kind($n->type) === 'f') && $n->type->kind !== Type::KIND_BOOL) {
+            // a scalar read of a cell reference: php's int / float of what the slot holds now
+            $f = self::kind($n->type) === 'f';
+            return $this->call($f ? CellRuntime::TO_FLOAT : CellRuntime::TO_INT, [$this->refLoad($n->name)], $f ? 'f' : 'i');
+        }
         if ($n instanceof LoadLocal && $this->isRef($n->name)) {
             if (self::kind($n->type) !== $this->localKind[$n->name]) {
                 $this->reject('read of $' . $n->name, $n->type->toString());
@@ -1985,6 +2019,9 @@ final class Lower
         }
         if (($n instanceof MethodCall_ || $n instanceof StaticCall_) && $this->isClosureBind($n)) {
             return $this->closureBind($n);
+        }
+        if (($n instanceof MethodCall_ || $n instanceof StaticCall_) && self::hasSpread($n->args)) {
+            $this->spreadByRef($this->refTargets($n), $n);
         }
         if ($n instanceof MethodCall_ && self::hasSpread($n->args)) {
             return $this->spreadMethod($n->object, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
@@ -2871,6 +2908,22 @@ final class Lower
      * are addresses ({@see refArg}), copied back on both edges of the exception check. A by-ref function answers a
      * box: `$raw` keeps it (`$r = &f()`), else its value is taken ({@see derefResult}).
      */
+    /**
+     * A spread into a callee with a by-ref parameter binds each spread element by reference (php): not built (M6.9);
+     * the dynamic route would call without the binding (a silent copy, or no thunk at all).
+     * @param FunctionDef[] $fds
+     */
+    private function spreadByRef(array $fds, Node $at): void
+    {
+        foreach ($fds as $fd) {
+            foreach ($fd->params as $p) {
+                if ($p->byRef) {
+                    $this->reject('spread into by-ref parameter $' . $p->name . ' of ' . $fd->name . ' (M6.9)', $at->kind);
+                }
+            }
+        }
+    }
+
     private function userCall(Call $n, bool $raw = false): int
     {
         if (isset($this->ffi[$n->function])) {
@@ -2878,6 +2931,7 @@ final class Lower
         }
         $fd = $this->callees[$n->function] ?? null;
         if ($fd !== null && self::hasSpread($n->args)) {
+            $this->spreadByRef([$fd], $n);
             return $this->spreadCall($n);
         }
         if ($fd !== null && \count($n->args) > \count($fd->params) && isset(self::ARITY_ROUTES[$n->function])) {

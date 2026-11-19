@@ -659,11 +659,15 @@ trait LowerBuiltins
         $w = $this->f->newVreg();
         $this->emit(new LirOp('ld', $w, [$e], 0));
         $val = $this->call(StdRuntime::ELEM_CELL, [$w, $fl], 'c');
-        if ($fe->ownCoOwn && isset($this->ownLocals[$fe->valueVar])) {
-            $this->call(CellRuntime::RETAIN, [$val], '');
+        if ($this->isRef($fe->valueVar)) {
+            $this->refAssign($fe->valueVar, $val);
+        } else {
+            if ($fe->ownCoOwn && isset($this->ownLocals[$fe->valueVar])) {
+                $this->call(CellRuntime::RETAIN, [$val], '');
+            }
+            $this->ownOp($fe->ownDropValue);
+            $this->assign($this->local($fe->valueVar), $val);
         }
-        $this->ownOp($fe->ownDropValue);
-        $this->assign($this->local($fe->valueVar), $val);
         if ($fe->keyVar !== null) {
             $this->ownOp($fe->ownDropKey);
             $kl = $this->local((string)$fe->keyVar);
@@ -777,7 +781,8 @@ trait LowerBuiltins
             $this->br($done);
             $this->cur = $saved;
             $this->start($done);
-            return $d;
+            // a CELL buffer's word goes through the one element read (a REF cell derefs; a boxed raw word never is one)
+            return $this->cellElemRead($d);
         }
         return $this->fromWord($n->type, $w);
     }
@@ -1037,6 +1042,21 @@ trait LowerBuiltins
             $this->writeBack($base, $nw);
         }
         if ($rk === 'c') {
+            if (Program::$refCells) {
+                // a REF cell taken off the array: its box's value (retained), the box's count given back
+                $cell = $this->f->newBlock();
+                $ref = $this->f->newBlock();
+                $go = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $fl, MemoryAbi::ARRAY_ELEM_HINT_MASK)], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $cell->id, $go->id));
+                $this->start($cell);
+                $this->refTest($w, $ref, $go);
+                $this->start($ref);
+                $v = $this->cellMark($this->ldw($this->refBoxOf($w), 0));
+                $this->cellRetain($v);
+                $this->call(RefRuntime::REL . '_c', [$this->refBoxOf($w)], '');
+                $this->emit(new LirOp('mov', $w, [$v]));
+                $this->start($go);
+            }
             $this->emit(new LirOp('call', $d, [$w, $fl], 0, false, StdRuntime::ELEM_CELL));
         } elseif ($rk === '') {
             $this->call('__nrt_a_elem_drop', [$w, $fl], '');

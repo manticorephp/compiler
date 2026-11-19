@@ -1025,7 +1025,19 @@ final class CellRuntime
         $b->at($miss);
         $b->ret($b->k(self::MISSING));
         $b->at($hit);
-        $b->ret(self::boxElem($b, $b->ld($p, 0), $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET)));
+        $ew = $b->ld($p, 0);
+        if (Program::$refCells) {
+            $ref = $b->block();
+            $plain = $b->block();
+            $cell = $b->block();
+            $b->cbr('eq', $b->op('and', $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(MemoryAbi::ARRAY_ELEM_HINT_MASK)), MemoryAbi::ARRAY_ELEM_HINT_CELL, true, $cell, $plain);
+            $b->at($cell);
+            RefRuntime::isRef($b, $ew, $ref, $plain);
+            $b->at($ref);
+            $b->ret($b->ld(RefRuntime::boxOf($b, $ew), 0));
+            $b->at($plain);
+        }
+        $b->ret(self::boxElem($b, $ew, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET)));
         // not an array: a string base with an int key reads its byte; a probe answers MISSING; the rest is php's warning as a TypeError
         $b->at($notArr);
         $tg2 = $b->block();
@@ -1476,6 +1488,14 @@ final class CellRuntime
         $isO = $b->block();
         self::dispatch($b, $t, [MemoryAbi::CELL_TAG_PTR, MemoryAbi::CELL_TAG_BIGINT, MemoryAbi::CELL_TAG_ARRAY,
             MemoryAbi::CELL_TAG_OBJ], [$isS, $isBig, $isA, $isO]);
+        if (Program::$refCells) {
+            // a REF cell (a slot's reference): the box's count; its value is a plain cell, dropped with the box
+            $isR = $b->block();
+            self::dispatch($b, $t, [MemoryAbi::CELL_TAG_REF], [$isR]);
+            $b->br($done);
+            $b->at($isR);
+            $b->call($retain ? RefRuntime::RETAIN : RefRuntime::REL . '_c', [$p], false);
+        }
         $b->br($done);
         $b->at($isS);
         $b->call($retain ? Runtime::RETAIN : Runtime::RELEASE, [$p], false);

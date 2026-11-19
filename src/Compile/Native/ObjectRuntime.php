@@ -61,6 +61,11 @@ final class ObjectRuntime
     /** NBE_CHECK: the tag word of a freed object (a live one holds MemoryAbi::RC_TAG_MAGIC) */
     private const FREED = 0x7E66F4EE00000000;
     private const CHUNK = 16384;
+    /**
+     * The rc word of an enum case singleton (`nrt_enum_<id>`, tag word {@see MemoryAbi::ENUM_TAG_MAGIC}): immortal. A cell
+     * boxing a case takes no count but dropping it releases one, so {@see releaseSlow} puts this back at 0.
+     */
+    public const ENUM_RC = 1 << 30;
     /** NBE_POOL_POISON=1: freed objects are poisoned and quarantined instead of reused at once (use-after-free). */
     public static bool $poison = false;
 
@@ -134,11 +139,18 @@ final class ObjectRuntime
         }
     }
 
-    /** NBE_CHECK: `$p`'s tag word must be the live magic (a freed object's is FREED, or poison). */
+    /** NBE_CHECK: `$p`'s tag word must be the live magic or an enum singleton's (a freed object's is FREED, or poison). */
     private function live(LirBuilder $b, int $p, string $msg): void
     {
         if (Program::$check) {
-            $this->rt->checkIf($b, 'ne', $b->ld($p, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::RC_TAG_MAGIC), $msg);
+            $tag = $b->ld($p, MemoryAbi::RC_TAG_OFFSET);
+            $chk = $b->block();
+            $ok = $b->block();
+            $b->cbr('eq', $tag, $b->k(MemoryAbi::ENUM_TAG_MAGIC), false, $ok, $chk);
+            $b->at($chk);
+            $this->rt->checkIf($b, 'ne', $tag, $b->k(MemoryAbi::RC_TAG_MAGIC), $msg);
+            $b->br($ok);
+            $b->at($ok);
         }
     }
 
@@ -229,6 +241,13 @@ final class ObjectRuntime
     private function releaseSlow(LirBuilder $b): void
     {
         $p = $b->param();
+        $obj = $b->block();
+        $enum = $b->block();
+        $b->cbr('eq', $b->ld($p, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ENUM_TAG_MAGIC), false, $enum, $obj);
+        $b->at($enum);
+        $b->st($b->k(self::ENUM_RC), $p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
+        $b->ret();
+        $b->at($obj);
         $desc = $b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET);
         $fn = $b->ld($desc, MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET);
         $drop = $b->block();

@@ -464,3 +464,16 @@ heavy gates.
 | `$r = &cell(); $r += $k` × 1e7 | 0.182 s | 0.015 s |
 
 Reading: the by-ref call itself is tight (`swap` is 4 instructions; the caller pays `add / str` before and `ldr` after per slot), but native has no inliner and -O2 folds these loops. The `&cell()` case pays a `malloc` + `free` per call for `$r`'s entry box, released at the rebinding: lead decision 4's lazy allocation is worth doing (allocate at the first store before any binding). Upgrade paths: Licm of `fslot`, lazy boxes, inline `ref_retain` / `ref_rel` fast paths.
+
+## As built, step 7 / 8 (M6.6–M6.8, 2026-11-19, branch `spike/native-m66`)
+
+REF cells exist natively: `cell(REF, box)` in a cell-element array slot or an untyped property slot, the box holding a
+plain cell. A per-program switch (`Program::$refCells`) turns on the readers' deref arm (`cellElemRead` and the runtime
+element readers), the store-through arm of cell element / property stores, the tag-9 arm of `cell_retain` / `cell_drop`
+and the copy walk's rc-1 unwrap (`elem_dup`); a program without references pays nothing. Element boxes come from
+`a_ref_box`, property boxes from `ref_slot_box`; `$r = &$a[k]…`, `$r = &$o->p`, `[&$x]` / `$a[] = &$x` / `$a[k] = &$x`,
+by-value params a reference is taken to, bound-per-element by-ref foreach (position + `ref_next` re-find, §3.5), kept by-ref
+params (callers hand boxes; `return $p` by reference counts as keeping) and property by-ref arguments are built.
+Details, deviations and the tally: `references-m6-plan.md` §7–§8. Still refused: references to typed properties (beyond a
+transient by-ref argument), raw-channel element references, non-scoped by-ref foreach over a non-local subject, by-ref
+closure captures and `&...$xs` (M6.9), string / array / object-narrowed reads of a name bound to a cell slot.
