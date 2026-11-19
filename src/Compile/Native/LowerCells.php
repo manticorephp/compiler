@@ -996,6 +996,11 @@ trait LowerCells
         $moved = $n->ownMove && $u instanceof LoadLocal ? $u->name : '';
         $rk = $v instanceof Box_ ? Ownership::RET_NONE
             : $this->own->returnRetain($v, $this->fd->returnType, false, false, $moved !== '' && isset($this->ownLocals[$moved]));
+        if ($moved !== '' && $this->isRef($moved) && !($v instanceof Box_)) {
+            // an addressed name's value lives in its box, which the exit gives back: the caller's count is a retain
+            $moved = '';
+            $rk = Ownership::RET_CELL_TAG;
+        }
         if ($v instanceof Box_) {
             // a sink box: the plan named the payload's +1 for the caller
             if ($raw >= 0) {

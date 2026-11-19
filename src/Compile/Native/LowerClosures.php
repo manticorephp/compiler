@@ -1527,6 +1527,18 @@ trait LowerClosures
             $acc = new Call(self::DYN_SPREAD, [$acc, new \Compile\Mir\ArrayLit($cur, $vt)], $vt);
         }
         $a = $this->userCall($acc ?? new \Compile\Mir\ArrayLit($cur, $vt));
+        foreach ($n->elements as $el) {
+            // a spread into a by-ref pack (LowerFns::lowerRefSpread): its temp of references (`__rsp_N`) is done once the
+            // pack shares them; left alive to the end of the scope it kept every element a shared reference after the call
+            $op = $el->value instanceof \Compile\Mir\Spread_ ? $el->value->operand : null;
+            $last = $op instanceof Block && $op->stmts !== [] ? $op->stmts[\count($op->stmts) - 1] : null;
+            if ($last instanceof LoadLocal && \str_starts_with($last->name, '__rsp_') && isset($this->locals[$last->name]) && !$this->isRef($last->name)) {
+                if (($this->localKind[$last->name] ?? '') === 'a') {
+                    $this->arrRelease($this->local($last->name));
+                    $this->emit(new LirOp('const', $this->local($last->name), [], 0));
+                }
+            }
+        }
         if (!self::typedElems($n->type)) {
             return $a;
         }

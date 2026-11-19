@@ -16,7 +16,7 @@ var_dump($x[0]);
 function put(&...$p) { foreach ($p as $i => &$v) { $v = "p$i"; } }
 $b = 1; $rest = [2, 3];
 put($b, ...$rest);
-echo json_encode([$b, $rest]), "\n";
+var_dump($b, $rest);
 $m0 = memory_get_peak_usage();
 for ($i = 0; $i < 200000; $i++) {
     $q = $i;
