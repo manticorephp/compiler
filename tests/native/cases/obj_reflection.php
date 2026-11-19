@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // Reflection over the native records: classes, parents, flags, methods (invoke, parameters, return types),
 // properties (getValue / setValue, types, defaults), constructors (newInstance / newInstanceArgs), attributes,
 // interfaces, constants, free functions.
