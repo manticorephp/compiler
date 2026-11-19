@@ -1,0 +1,111 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\Mir\ArrayLit;
+use Compile\Mir\Box_;
+use Compile\Mir\Foreach_;
+use Compile\Mir\LoadLocal;
+use Compile\Mir\StoreLocal;
+use Compile\Mir\IntConst;
+use Compile\Mir\Module;
+use Compile\Mir\Node;
+use Compile\Mir\Return_;
+use Compile\Mir\Spread_;
+use Compile\Mir\StoreStaticProp_;
+use Compile\Mir\Type;
+
+/**
+ * Native-only normalisations of the front end's MIR, run once before {@see Lower} sees it ({@see Program::build}).
+ * Each one rewrites a shape the front end emits into an equivalent one the lowering already takes.
+ */
+final class MirFixups
+{
+    public static function run(Module $m): void
+    {
+        $fe = 0;
+        foreach ($m->functions as $fd) {
+            $cellStores = self::cellStores($fd->body);
+            $ptrRet = $fd->returnType->class === 'Ffi\\Ptr';
+            /** @var Node[] $stack */
+            $stack = [$fd->body];
+            while ($stack !== []) {
+                $n = \array_pop($stack);
+                if ($ptrRet && $n instanceof Return_ && $n->value !== null && $n->value->kind === Node::KIND_NULL_CONST) {
+                    // `return null` from a `?Ffi\Ptr` function: an address natively, null is 0
+                    $n->value = new IntConst(0, $fd->returnType);
+                }
+                if ($n instanceof StoreStaticProp_ && $n->declared !== null && self::closureLike($n->declared)) {
+                    // the class's slot type is erased to a cell ({@see Lower::eraseCallables}); the store's copy of it too
+                    $n->declared = Type::cell();
+                }
+                if ($n instanceof Foreach_ && !$n->byRef && $n->iterClass === '' && isset($cellStores[$n->valueVar])
+                    && $n->array->type->isArray() && ($n->array->type->element?->kind ?? Type::KIND_CELL) !== Type::KIND_CELL) {
+                    // a typed loop value the body also stores as a cell (the front end re-boxes it at a join): the
+                    // loop binds a fresh local of the element type and the body's first statement stores it into
+                    // the cell local, which takes over the binding's ownership (its drop of the old value, the co-own)
+                    $var = $n->valueVar;
+                    $tmp = '__nfe' . (string)$fe++;
+                    $st = new StoreLocal($var, new LoadLocal($tmp, $n->array->type->element), $n->array->type->element);
+                    $st->line = $n->body->line;
+                    $st->ownOld = $n->ownDropValue;
+                    $n->ownDropValue = null;
+                    $n->ownCoOwn = false;
+                    $n->ownBind = null;
+                    $n->valueVar = $tmp;
+                    \array_unshift($n->body->stmts, $st);
+                }
+                if ($n instanceof ArrayLit) {
+                    foreach ($n->elements as $el) {
+                        // `f(...$args)` forwarded to a variadic packs `[box(spread $args)]`: the box is the list's
+                        // element repr, which the spread's own lowering already produces
+                        if ($el->value instanceof Box_ && $el->value->value instanceof Spread_) {
+                            $el->value = $el->value->value;
+                        }
+                    }
+                }
+                foreach ($n->children() as $c) {
+                    if ($c !== null) {
+                        $stack[] = $c;
+                    }
+                }
+            }
+        }
+    }
+
+    /** @return array<string, bool> locals some store in `$n` types as a cell (closures are their own functions) */
+    private static function cellStores(Node $n): array
+    {
+        /** @var array<string, bool> $out */
+        $out = [];
+        /** @var Node[] $stack */
+        $stack = [$n];
+        while ($stack !== []) {
+            $x = \array_pop($stack);
+            if ($x instanceof StoreLocal && $x->type->kind === Type::KIND_CELL) {
+                $out[$x->name] = true;
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        return $out;
+    }
+
+    private static function closureLike(Type $t): bool
+    {
+        if ($t->kind === Type::KIND_CLOSURE) {
+            return true;
+        }
+        if ($t->kind === Type::KIND_UNION) {
+            foreach ($t->atoms as $a) {
+                if ($a->kind === Type::KIND_CLOSURE || Type::isClosureLike($a)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+}

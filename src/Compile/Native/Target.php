@@ -34,6 +34,33 @@ final class Target
         return !self::$linux && !self::$x64;
     }
 
+    /** libc's per-thread errno accessor (`int *`): glibc / musl `__errno_location`, Darwin `__error`. */
+    public static function errnoFn(): string
+    {
+        return self::$linux ? '__errno_location' : '__error';
+    }
+
+    /** libc's `FILE *` globals stdin, stdout, stderr: glibc / musl name them so, Darwin `__stdinp` …. @return string[] */
+    public static function stdioSyms(): array
+    {
+        return self::$linux ? ['stdin', 'stdout', 'stderr'] : ['__stdinp', '__stdoutp', '__stderrp'];
+    }
+
+    /** CLOCK_MONOTONIC: 1 on Linux, 6 on Darwin. */
+    public static function clockMonotonic(): int
+    {
+        return self::$linux ? 1 : 6;
+    }
+
+    /**
+     * Does the target's libc lack C symbol `$sym`? Only the OS-specific ones `#[Ffi\\Weak]` bindings name: their callers
+     * test the OS first (io_poll's backends, the signal watch), so a call the target cannot link is never reached.
+     */
+    public static function lacks(string $sym): bool
+    {
+        return \in_array($sym, self::$linux ? ['kqueue', 'kevent', '__error'] : ['epoll_create1', 'epoll_ctl', 'epoll_wait', 'signalfd', 'sendfile64', '__errno_location'], true);
+    }
+
     /** getrusage ru_maxrss unit: bytes on Darwin, KiB on Linux. */
     public static function maxrssScale(): int
     {

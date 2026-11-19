@@ -245,10 +245,67 @@ trait LowerBuiltins
             $this->emit(new LirOp('trap'));
             return $this->kInt(0);
         }
+        if ($name === '__mc_errno' && $argc === 0) {
+            // errno of this thread (fibers share it: no switch sits between a failing call and its read)
+            $p = $this->call(Target::errnoFn(), [], 'i');
+            return $this->peekNarrow($p, 4, true);
+        }
+        if (($name === '__mir_stdin' || $name === '__mir_stdout' || $name === '__mir_stderr') && $argc === 0) {
+            if (!isset($this->ptrData[StdRuntime::STDIO_PTRS])) {
+                $this->ptrData[StdRuntime::STDIO_PTRS] = \str_repeat("\0", 24);
+                $this->relocs[StdRuntime::STDIO_PTRS] = \array_combine([0, 8, 16], Target::stdioSyms());
+            }
+            return $this->call(StdRuntime::STDIO, [$this->kInt(['__mir_stdin' => 0, '__mir_stdout' => 1, '__mir_stderr' => 2][$name])], 'i');
+        }
+        if (($name === 'print' || $name === '__mir_out_write_str') && $argc === 1) {
+            $this->echo($a[0]);
+            return $this->kInt($name === 'print' ? 1 : 0);
+        }
+        if ($name === 'flush' && $argc === 0) {
+            $this->call(Runtime::FLUSH, [], '');
+            return $this->kInt(0);
+        }
+        if ($name === '__mir_clock_ns' && $argc === 1) {
+            $this->int($a[0]);
+            return $this->call(StdRuntime::CLOCK_NS, [$this->expr($a[0])], 'i');
+        }
+        if ($name === 'pow' && $argc === 2) {
+            // `**` too (the front end desugars it): a float result is libm pow; int ** int and the numeric-cell forms
+            // are prelude/native's php rules
+            $rk = self::kind($n->type);
+            if ($rk === 'f') {
+                /** @var int[] $fv */
+                $fv = [];
+                foreach ($a as $x) {
+                    $fv[] = self::kind($x->type) === 'c' ? $this->numOf($x, 'f') : $this->asF($x);
+                }
+                return $this->call('pow', $fv, 'f');
+            }
+            $fn = $rk === 'i' && $n->type->kind === Type::KIND_INT && $a[0]->type->kind === Type::KIND_INT && $a[1]->type->kind === Type::KIND_INT ? Routes::IPOW : Routes::POW;
+            $fd = $this->callees[$fn] ?? null;
+            if ($fd === null) {
+                $this->reject('builtin pow (no ' . $fn . ')', '');
+            }
+            return $this->invokeResult($n, $fd->returnType, $this->userCall($this->synth($fn, $a, $fd->returnType, $n)));
+        }
+        if ($name === 'is_a' && ($argc === 2 || ($argc === 3 && $a[2] instanceof BoolConst && !$a[2]->value)) && $a[1] instanceof \Compile\Mir\StringConst) {
+            // a literal class and no class-string subject: `instanceof`
+            return $this->expr(new Instanceof_($a[0], \ltrim($a[1]->value, '\\')));
+        }
         if ($name === '__float_bits' && $argc === 1) {
             $d = $this->f->newVreg();
             $this->emit(new LirOp('fbits', $d, [$this->asF($a[0])]));
             return $d;
+        }
+        if ($name === 'intval' && $argc === 2) {
+            if ($a[1] instanceof IntConst && $a[1]->value === 10) {
+                return $this->numOf($a[0], 'i');
+            }
+            $fd = $this->callees[Routes::INTVAL_BASE] ?? null;
+            if ($fd === null) {
+                $this->reject('builtin intval (no ' . Routes::INTVAL_BASE . ')', '');
+            }
+            return $this->userCall($this->synth(Routes::INTVAL_BASE, $a, Type::int_(), $n));
         }
         if (($name === 'intval' || $name === 'floatval') && $argc === 1) {
             return $this->numOf($a[0], $name === 'floatval' ? 'f' : 'i');
@@ -1082,16 +1139,14 @@ trait LowerBuiltins
     {
         $name = $n->function;
         $a = $n->args;
-        if (($name === 'int_to_ptr' || $name === 'ptr_to_int') && \count($a) === 1 && self::kind($a[0]->type) === 'i') {
-            return $this->expr($a[0]);
+        if (($name === 'int_to_ptr' || $name === 'ptr_to_int') && \count($a) === 1 && (self::kind($a[0]->type) === 'i' || self::kind($a[0]->type) === 'c')) {
+            return $this->intVal($a[0]);
         }
         if ($name === 'str_bytes' && \count($a) === 1 && self::kind($a[0]->type) === 's' && !$this->freshStr($a[0])) {
             return $this->expr($a[0]);
         }
         if ($name === 'ptr_offset' && \count($a) === 2) {
-            $this->intLike($a[0]);
-            $this->intLike($a[1]);
-            return $this->alu('add', $this->expr($a[0]), $this->expr($a[1]));
+            return $this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]));
         }
         if (!\str_starts_with($name, 'peek_') && !\str_starts_with($name, 'poke_')) {
             return -1;
@@ -1101,9 +1156,7 @@ trait LowerBuiltins
             return -1;
         }
         $ty = \substr($name, 5);
-        $this->intLike($a[0]);
-        $this->intLike($a[1]);
-        $p = $this->alu('add', $this->expr($a[0]), $this->expr($a[1]));
+        $p = $this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]));
         $bytes = ['i64' => 8, 'f64' => 8, 'i32' => 4, 'u32' => 4, 'i16' => 2, 'u16' => 2, 'i8' => 1, 'u8' => 1][$ty] ?? 0;
         if ($bytes === 0) {
             return -1;
@@ -1113,8 +1166,7 @@ trait LowerBuiltins
                 $v = $this->f->newVreg();
                 $this->emit(new LirOp('fbits', $v, [$this->asF($a[2])]));
             } else {
-                $this->intLike($a[2]);
-                $v = $this->expr($a[2]);
+                $v = $this->intVal($a[2]);
             }
             if ($bytes === 8) {
                 $this->emit(new LirOp('st', -1, [$v, $p], 0));
@@ -1136,17 +1188,33 @@ trait LowerBuiltins
             }
             return $w;
         }
+        return $this->peekNarrow($p, $bytes, $ty[0] === 'i');
+    }
+
+    /** A 1..4-byte little-endian integer at `$p`, read bytewise (LIR has no narrow load but `ldb`), sign- or zero-extended. */
+    private function peekNarrow(int $p, int $bytes, bool $signed): int
+    {
         $w = -1;
         for ($i = 0; $i < $bytes; $i++) {
             $b = $this->f->newVreg();
             $this->emit(new LirOp('ldb', $b, [$i === 0 ? $p : $this->aluK('addi', $p, $i)]));
             $w = $w < 0 ? $b : $this->alu('orr', $w, $this->aluK('lsli', $b, 8 * $i));
         }
-        if ($ty[0] === 'i') {
+        if ($signed) {
             $sh = 64 - 8 * $bytes;
             $w = $this->aluK('asri', $this->aluK('lsli', $w, $sh), $sh);
         }
         return $w;
+    }
+
+    /** An int-class operand's word; a cell (an `Ffi\\Ptr` or int the front end left untyped: a mixed local, an erased element) by its int value. */
+    private function intVal(\Compile\Mir\Node $x): int
+    {
+        if (self::kind($x->type) === 'c') {
+            return $this->numOf($x, 'i');
+        }
+        $this->intLike($x);
+        return $this->expr($x);
     }
 
     /** An int-class operand (an int, a bool, an `Ffi\\Ptr`), else the refusal. */
@@ -1168,7 +1236,8 @@ trait LowerBuiltins
      * A call to a `#[Ffi\Symbol]` binding: straight into the C symbol (AAPCS64; the system linker resolves
      * it in libc / libSystem). An int / bool / `Ffi\Ptr` argument goes in an X register, a string as its
      * data pointer (NUL-terminated by the MemoryAbi layout), a float in a d register. A narrow C return is
-     * sign- or zero-extended as `#[CType]` says. ponytail: C variadics and `float` (f32) are refused.
+     * sign- or zero-extended as `#[CType]` says. A C variadic (`#[Variadic(n)]`) passes its trailing ints as the platform
+     * passes variadics. ponytail: a variadic double and `float` (f32) are refused.
      */
     private function ffiCall(Call $n, \Compile\Mir\FunctionDef $fd): int
     {
@@ -1176,7 +1245,13 @@ trait LowerBuiltins
         if ($fd->ffiLibrary !== '') {
             $this->ffiLibs[$fd->ffiLibrary] = true;
         }
-        if ($fd->ffiVariadicFixed >= 0 || \count($n->args) !== \count($fd->params)) {
+        if ($fd->ffiWeak && Target::lacks($sym)) {
+            // a weak binding the target's libc has not (the LLVM path's null extern_weak): its OS test keeps it unreached
+            $this->emit(new LirOp('trap'));
+            return $this->kInt(-1);
+        }
+        $vfix = $fd->ffiVariadicFixed;
+        if (\count($n->args) !== \count($fd->params)) {
             $this->reject('ffi call ' . $sym, '');
         }
         $mark = \count($this->tmpV);
@@ -1184,13 +1259,29 @@ trait LowerBuiltins
         $vals = [];
         /** @var int[] $rel */
         $rel = [];
+        /** @var int[] $held */
+        $held = [];
         foreach ($n->args as $i => $a) {
             $ct = $fd->ffiParamCTypes[$i] ?? 'i64';
             $k = self::kind($a->type);
+            $pk = $fd->params[$i]->type->kind;
+            if ($k === 'c' && $ct !== 'double' && $ct !== 'float' && ($pk === Type::KIND_STRING || $pk === Type::KIND_INT || $pk === Type::KIND_BOOL)) {
+                // a cell into a scalar parameter of the binding: php's coercion at the boundary, then the typed word
+                $this->internalArg = true;
+                $v = $this->cellArg($fd, $i, $a, 0);
+                $this->internalArg = false;
+                $held[] = $v;
+                $vals[] = $v;
+                continue;
+            }
             if ($ct === 'float' || ($k !== 'i' && $k !== 's' && $k !== 'f')) {
                 $this->reject('ffi argument ' . $sym . ' #' . (string)$i, $a->type->toString());
             }
             if ($ct === 'double') {
+                if ($vfix >= 0 && $i >= $vfix) {
+                    // a variadic double: x86_64 SysV counts vector registers in al, not modelled
+                    $this->reject('ffi variadic double ' . $sym, '');
+                }
                 $vals[] = $this->asF($a);
                 continue;
             }
@@ -1205,9 +1296,18 @@ trait LowerBuiltins
         }
         $this->truncTmp($mark);
         $rt = $fd->ffiRetCType;
-        $d = $this->call($sym, $vals, $rt === 'void' ? '' : ($rt === 'double' ? 'f' : 'i'));
+        if ($vfix >= 0) {
+            // a C variadic: the trailing arguments as the platform passes them (Darwin arm64: stack slots)
+            $d = $rt === 'void' ? -1 : ($rt === 'double' ? $this->f->newFvreg() : $this->f->newVreg());
+            $this->emit(new LirOp('call', $d, $vals, $vfix, true, $sym));
+        } else {
+            $d = $this->call($sym, $vals, $rt === 'void' ? '' : ($rt === 'double' ? 'f' : 'i'));
+        }
         foreach ($rel as $v) {
             $this->release($v);
+        }
+        foreach ($held as $v) {
+            $this->cellArgDone($v);
         }
         $w = ['i1' => 63, 'i8' => 56, 'i16' => 48, 'i32' => 32][$rt] ?? 0;
         if ($w > 0) {
@@ -1222,11 +1322,15 @@ trait LowerBuiltins
      */
     private function strAt(\Compile\Mir\ArrayAccess_ $n): int
     {
-        $this->int($n->index);
+        $cellIdx = self::kind($n->index->type) === 'c';
+        if (!$cellIdx) {
+            $this->int($n->index);
+        }
         $mark = \count($this->tmpV);
         $s = $this->expr($n->array);
         $this->holdIfFresh($n->array, $s);
-        $i = $this->expr($n->index);
+        // a cell offset (an int the front end could not prove, `$p = strpos(…) + 1`): its int value
+        $i = $cellIdx ? $this->numOf($n->index, 'i') : $this->expr($n->index);
         $this->truncTmp($mark);
         $r = $this->call(StdRuntime::STR_AT, [$s, $i], 's');
         $this->offsetRaise($r, 'eq', $i, 'Uninitialized string offset ');

@@ -561,6 +561,27 @@ trait LowerObjects
         }
     }
 
+    /** Cell `$val` converted for class `$c`'s scalar slot `$p` of type `$pt` ({@see LowerCells::unboxTo}); the cell dropped when owned. */
+    private function cellToSlot(string $c, string $p, Type $pt, Node $val): int
+    {
+        $cd = $this->ct->classes[$c];
+        $meta = $cd->propertyMeta[$p] ?? null;
+        $decl = $meta !== null && $this->ct->has($meta->declaringClass) ? $this->ct->classes[$meta->declaringClass]->display() : $cd->display();
+        $hint = $meta !== null && $meta->typeHint !== '' ? $meta->typeHint : $pt->toString();
+        $mark = \count($this->tmpV);
+        $cv = $this->cellOf($val);
+        $own = $this->cellOwned($val);
+        if ($own) {
+            $this->pushTmp($cv, 'c');
+        }
+        $v = $this->unboxTo($pt, $cv, 'Cannot assign ', ' to property ' . \ltrim($decl, '\\') . '::$' . $p . ' of type ' . $hint);
+        $this->truncTmp($mark);
+        if ($own) {
+            $this->cellDrop($cv);
+        }
+        return $v;
+    }
+
     /** `$a` evaluated for a parameter of value class `$pk` (an int converts to a float slot, null to an object one). */
     private function argFor(string $pk, Node $a): int
     {
@@ -572,6 +593,10 @@ trait LowerObjects
         }
         if ($pk === 's' && $a->kind === Node::KIND_NULL_CONST) {
             return $this->nullStr();
+        }
+        if ($pk === 'i' && $a->kind === Node::KIND_NULL_CONST) {
+            // only a `?Ffi\Ptr` slot is int-class and nullable (`?int` / `?bool` are cells): null is address 0
+            return $this->kInt(0);
         }
         if (self::kind($a->type) !== $pk) {
             $this->rejectNode($a);
@@ -1130,6 +1155,10 @@ trait LowerObjects
         $this->nullGuard($n->object, $o, 'Attempt to assign property "' . $n->property . '" on null');
         if ($pk === 'c') {
             $v = $this->cellElemWord($n->value);
+        } elseif (($pk === 'i' || $pk === 'f') && $pt->class !== 'Ffi\\Ptr' && self::kind(self::under($n->value)->type) === 'c') {
+            // a cell into a typed int / float slot (`$s->rpos = $end`, `$end` from strpos): php's coercion, else
+            // TypeError "Cannot assign string to property C::$p of type int"
+            $v = $this->cellToSlot($c, $n->property, $pt, self::under($n->value));
         } else {
             $val = self::under($n->value);
             $v = $this->argFor($pk, $val);

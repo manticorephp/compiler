@@ -42,6 +42,7 @@ final class Program
         ObjectRuntime::$poison = \getenv('NBE_POOL_POISON') === '1';
         self::$check = \getenv('NBE_CHECK') === '1';
         ClassTable::grantInitMaps($module);
+        MirFixups::run($module);
         Lower::eraseCallables($module);
         $fns = Lower::reachable($module);
         $dump = (string)\getenv('NBE_MIR');

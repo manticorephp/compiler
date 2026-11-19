@@ -43,6 +43,19 @@ final class StdRuntime
     /** `ryu_msp(m, idx, j, inv)`: Ryu's mulShift64 of `m` by the (inverse) pow5 entry `idx`, shifted by `j` ({@see \Compile\Mir\RuntimeLibrary::ryuMsp}). */
     public const RYU_MSP = '__nrt_x_ryu_msp';
 
+    /**
+     * `stdio(which)` → libc's own `FILE *` stdin / stdout / stderr (0 / 1 / 2: `STDIN` …), read through the pointer words of
+     * {@see STDIO_PTRS} (the lowering defines them, relocated to the libc globals). For stdout / stderr the echo buffer is
+     * flushed first and the stream made unbuffered once, so `fwrite(STDOUT, …)` lands in program order with `echo`
+     * (php writes both straight to fd 1). ponytail: a handle kept in a variable across an `echo` reorders; a FILE-backed
+     * echo removes that.
+     */
+    public const STDIO = '__nrt_x_stdio';
+    public const STDIO_PTRS = 'nrt_stdio_p';
+
+    /** `clock_ns(logical)` → nanoseconds of the wall clock (0) or the monotonic one (else: {@see Target::clockMonotonic}). */
+    public const CLOCK_NS = '__nrt_x_clock_ns';
+
     private const PM = MemoryAbi::CELL_PAYLOAD_MASK;
 
     // Ryu's small tables (RuntimeLibrary::ryuMsp), as signed 64-bit words.
@@ -129,9 +142,49 @@ final class StdRuntime
             $this->cellify($b);
         } elseif ($name === self::RYU_MSP) {
             $this->ryuMsp($b);
+        } elseif ($name === self::CLOCK_NS) {
+            // a 16-byte timespec in bss: single-threaded callers only (the offload workers never read the clock)
+            $this->rt->bss['nrt_ts'] = 16;
+            $wall = $b->block();
+            $mono = $b->block();
+            $read = $b->block();
+            $l = $b->param();
+            $b->cbr('eq', $l, 0, true, $wall, $mono);
+            $b->at($wall);
+            $b->call('clock_gettime', [$b->k(0), $b->adr('nrt_ts')], false);
+            $b->br($read);
+            $b->at($mono);
+            $b->call('clock_gettime', [$b->k(Target::clockMonotonic()), $b->adr('nrt_ts')], false);
+            $b->at($read);
+            $ts = $b->adr('nrt_ts');
+            $b->ret($b->op('add', $b->op('mul', $b->ld($ts, 0), $b->k(1000000000)), $b->ld($ts, 8)));
+        } elseif ($name === self::STDIO) {
+            $this->stdio($b);
         } else {
             throw new \RuntimeException('native: unknown helper ' . $name);
         }
+    }
+
+    private function stdio(LirBuilder $b): void
+    {
+        $w = $b->param();
+        $this->rt->bss['nrt_stdio_nb'] = 24;
+        $at = $b->op('shl', $w, $b->k(3));
+        $f = $b->ld($b->ld($b->op('add', $b->adr(self::STDIO_PTRS), $at), 0), 0);
+        $out = $b->block();
+        $once = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $w, 0, true, $done, $out);
+        $b->at($out);
+        $b->call(Runtime::FLUSH, [], false);
+        $flag = $b->op('add', $b->adr('nrt_stdio_nb'), $at);
+        $b->cbr('ne', $b->ld($flag, 0), 0, true, $done, $once);
+        $b->at($once);
+        $b->st($b->k(1), $flag, 0);
+        // _IONBF is 2 on Darwin and glibc
+        $b->call('setvbuf', [$f, $b->k(0), $b->k(2), $b->k(0)], false);
+        $b->at($done);
+        $b->ret($f);
     }
 
     private function substr(LirBuilder $b): void
