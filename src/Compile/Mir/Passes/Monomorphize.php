@@ -601,6 +601,10 @@ final class Monomorphize implements Pass
     {
         $isDim = [];
         foreach ($dims as $di) { $isDim[$di] = true; }
+        $spread = false;
+        foreach ($repCall->args as $ra) {
+            if ($ra->kind === Node::KIND_SPREAD) { $spread = true; }
+        }
         $newParams = [];
         foreach ($fn->params as $idx => $p) {
             $t = $p->type;
@@ -631,7 +635,8 @@ final class Monomorphize implements Pass
             $np->elemGuessed = $p->elemGuessed;
             $np->elemGuessWithdrawn = $p->elemGuessWithdrawn;
             $np->refKept = $p->refKept;
-            $np->monoDim = isset($isDim[$idx]);
+            // (a dimension keyed off a spread is a run-time split, not the site's repr: the scan may still withdraw it)
+            $np->monoDim = isset($isDim[$idx]) && !$spread;
             $newParams[] = $np;
         }
         try {
