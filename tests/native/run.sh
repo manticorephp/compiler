@@ -16,6 +16,8 @@
 # and expected/<name>.err (the binary's stderr, verbatim — the uncaught-exception line is the LLVM binary's, not php's).
 # A case with a `// @nbe-check` line compiles with NBE_CHECK=1 (the runtime asserts it exercises) in every mode.
 set -u
+# one front-end round: a helper the static stdlib demand (Compile\Native\Routes) misses fails the compile (stdlib.md §1)
+export NBE_ROUNDS=${NBE_ROUNDS:-1}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mc=${MC:-$root/bin/manticore}
 asm=; linux=; filter=; arch=; jobs=

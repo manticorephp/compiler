@@ -42,12 +42,21 @@ final class StdlibSource
     private array $uses = [];
     /** @var array<string, int[]> bare lowercased name → units */
     private array $byName = [];
+    /** @var array<string, int[]> like byName, for the prelude's units (kind `p`: dependencies only, no text) */
+    private array $pByName = [];
 
-    /** @param string[] $files stdlib sources */
-    public function __construct(array $files)
+    /**
+     * @param string[] $files stdlib sources
+     * @param string[] $depFiles `prelude/*.php` sources: their functions and classes are never emitted from here (the
+     *        front end loads the prelude itself), but their mentions are the demand of what a routed helper reaches
+     */
+    public function __construct(array $files, array $depFiles = [])
     {
         foreach ($files as $src) {
-            $this->index($src);
+            $this->index($src, false);
+        }
+        foreach ($depFiles as $src) {
+            $this->index($src, true);
         }
     }
 
@@ -80,13 +89,15 @@ final class StdlibSource
         if ($dir !== '') {
             self::phpFiles($dir, $paths);
         }
-        $key = 'nsi2';
+        /** @var string[] $depPaths */
+        $depPaths = $probe === '' ? [] : self::preludeFiles();
+        $key = 'nsi3';
         try {
             $key .= "\0" . \Manticore\self_exe_id();
         } catch (\Throwable $e) {
             $key .= "\0zend";
         }
-        foreach ($paths as $p) {
+        foreach (\array_merge($paths, $depPaths) as $p) {
             $key .= "\0" . $p . "\0" . (string)\filesize($p) . "\0" . (string)\filemtime($p);
         }
         $cache = '';
@@ -113,7 +124,15 @@ final class StdlibSource
                 $files[] = $src;
             }
         }
-        $lib = new self($files);
+        /** @var string[] $deps */
+        $deps = [];
+        foreach ($depPaths as $p) {
+            $src = \file_get_contents($p);
+            if (\is_string($src)) {
+                $deps[] = $src;
+            }
+        }
+        $lib = new self($files, $deps);
         if ($cache !== '') {
             try {
                 $d = \dirname($cache);
@@ -131,6 +150,18 @@ final class StdlibSource
             }
         }
         return $lib;
+    }
+
+    /** @return string[] `prelude/*.php` (not `native/`: those are indexed as text) */
+    public static function preludeFiles(): array
+    {
+        $probe = \Manticore\find_prelude_path('native/math.php');
+        $files = $probe === '' ? [] : \glob(\dirname($probe, 2) . '/*.php');
+        if (!\is_array($files)) {
+            return [];
+        }
+        \sort($files);
+        return $files;
     }
 
     /**
@@ -190,6 +221,11 @@ final class StdlibSource
             $this->file[] = (int)$f[3];
             $this->deps[] = $f[4] === '' ? [] : \explode(' ', $f[4]);
             $this->text[] = $f[5];
+            if ($f[2] === 'p') {
+                $this->pByName['f:' . $f[1]][] = $u;
+                $this->pByName['r:' . $f[1]][] = $u;
+                continue;
+            }
             if ($f[2] !== 'k') {
                 $this->byName['f:' . $f[1]][] = $u;
             }
@@ -230,6 +266,20 @@ final class StdlibSource
         return 'r:' . $name;
     }
 
+    /**
+     * A string literal in the positions LowerClosures::closureCallees thunks (`fnLits`): a call argument, a stored or
+     * returned value, a ternary arm. Not an array element, an array key or an operand.
+     * @param \Lexer\Token[] $toks
+     */
+    private static function argPosition(array $toks, int $i, int $n): bool
+    {
+        $pk = $i > 0 ? $toks[$i - 1]->kind : '';
+        $nk = $i + 1 < $n ? $toks[$i + 1]->kind : '';
+        $before = $pk === TokenKind::OpenParen || $pk === TokenKind::Comma || $pk === TokenKind::Equals || $pk === TokenKind::Question
+            || $pk === TokenKind::Colon || ($pk === TokenKind::Keyword && \strtolower($toks[$i - 1]->lexeme) === 'return');
+        return $before && ($nk === TokenKind::Comma || $nk === TokenKind::CloseParen || $nk === TokenKind::Semicolon || $nk === TokenKind::Colon);
+    }
+
     /** A `yield`: the function is a generator, its objects are of the native class Generator (prelude/native/generators.php). */
     private static function yields(\Lexer\Token $t): bool
     {
@@ -250,8 +300,15 @@ final class StdlibSource
             return $out;
         }
         $n = \count($toks);
+        /** @var array<string, bool> $lits string literals that spell a function name */
+        $lits = [];
         for ($i = 0; $i < $n; $i++) {
-            if ($toks[$i]->kind === TokenKind::Identifier) {
+            if ($toks[$i]->kind === TokenKind::StringLiteral && self::argPosition($toks, $i, $n)) {
+                $lit = \strtolower(\ltrim(\substr($toks[$i]->lexeme, 1, -1), '\\'));
+                if (\preg_match('/^[a-z_][a-z0-9_]*$/', $lit) === 1) {
+                    $lits[$lit] = true;
+                }
+            } elseif ($toks[$i]->kind === TokenKind::Identifier) {
                 $k = self::key($toks, $i, $n);
                 if ($k !== '') {
                     $out[$k] = true;
@@ -262,6 +319,13 @@ final class StdlibSource
                     $out['f:__nat_yf_arr'] = true;
                 }
             }
+            foreach (Routes::constructHelpers($toks, $i, $n) as $h) {
+                $out['f:' . $h] = true;
+            }
+        }
+        foreach ($lits as $lit => $_) {
+            // `l:` keys answer nothing by themselves: {@see source} turns them into `f:` once a dynamic call is demanded
+            $out['l:' . $lit] = true;
         }
         return $out;
     }
@@ -278,21 +342,41 @@ final class StdlibSource
     {
         /** @var array<int, bool> $in */
         $in = [];
+        /** @var array<int, bool> $vis */
+        $vis = [];
         /** @var string[] $work */
         $work = \array_keys($roots);
         /** @var array<string, bool> $seen */
         $seen = $roots;
         while (\count($work) > 0) {
             $n = (string)\array_pop($work);
-            if (!isset($this->byName[$n])) {
-                continue;
+            if ($n === 'f:' . Routes::DYN_CALL) {
+                // a dynamic call can name any function by a string: each literal that spells one is thunked ({@see LowerClosures::namedInternals})
+                foreach ($roots as $rk => $_) {
+                    if (\str_starts_with((string)$rk, 'l:') && !isset($seen['f:' . \substr((string)$rk, 2)])) {
+                        $seen['f:' . \substr((string)$rk, 2)] = true;
+                        $work[] = 'f:' . \substr((string)$rk, 2);
+                    }
+                }
             }
-            foreach ($this->byName[$n] as $u) {
-                if (isset($in[$u]) || ($this->ns[$u] === '' && (isset($own[$this->name[$u]])
+            if (\str_starts_with($n, 'f:')) {
+                // what the native lowering of this name reaches ({@see Routes})
+                foreach (Routes::helpers(\substr($n, 2)) as $h) {
+                    if (!isset($seen['f:' . $h])) {
+                        $seen['f:' . $h] = true;
+                        $work[] = 'f:' . $h;
+                    }
+                }
+            }
+            foreach (\array_merge($this->byName[$n] ?? [], $this->pByName[$n] ?? []) as $u) {
+                if (isset($vis[$u]) || ($this->kind[$u] !== 'p' && $this->ns[$u] === '' && (isset($own[$this->name[$u]])
                     || ($this->kind[$u] === 'f' && isset(Lower::BUILTIN_SET[$this->name[$u]]))))) {
                     continue;
                 }
-                $in[$u] = true;
+                $vis[$u] = true;
+                if ($this->kind[$u] !== 'p') {
+                    $in[$u] = true;
+                }
                 foreach ($this->deps[$u] as $d) {
                     if (!isset($seen[$d])) {
                         $seen[$d] = true;
@@ -336,7 +420,7 @@ final class StdlibSource
         return true;
     }
 
-    private function index(string $src): void
+    private function index(string $src, bool $depsOnly): void
     {
         try {
             $toks = (new Lexer())->scan($src);
@@ -406,6 +490,9 @@ final class StdlibSource
             } elseif (self::yields($t)) {
                 $deps['r:generator'] = true;
             }
+            foreach (Routes::constructHelpers($toks, $i, $n) as $h) {
+                $deps['f:' . $h] = true;
+            }
             $end = false;
             if ($k === TokenKind::OpenBrace) {
                 $depth++;
@@ -419,6 +506,22 @@ final class StdlibSource
                 continue;
             }
             $endLine = $t->line;
+            if ($depsOnly) {
+                if (($kind === 'f' || $kind === 'c') && $this->fresh($ns, $name, 'p')) {
+                    $u = \count($this->name);
+                    $this->ns[] = $ns;
+                    $this->name[] = $name;
+                    $this->kind[] = 'p';
+                    $this->text[] = '';
+                    $this->deps[] = \array_keys($deps);
+                    $this->file[] = $fileId;
+                    $this->pByName['f:' . $name][] = $u;
+                    $this->pByName['r:' . $name][] = $u;
+                }
+                $prevEnd = $endLine;
+                $start = -1;
+                continue;
+            }
             $text = \implode("\n", \array_slice($lines, $startLine - 1, $endLine - $startLine + 1));
             if ($kind === 'u') {
                 $this->uses[$fileId] .= $text . "\n";
@@ -461,10 +564,6 @@ final class StdlibSource
         foreach ($sources as $s) {
             foreach (self::mentions($s) as $id => $_) {
                 $roots[$id] = true;
-                $bi = \substr((string)$id, 2);
-                foreach (Lower::DEMAND[$bi] ?? [] as $dn) {
-                    $roots['f:' . $dn] = true;
-                }
             }
             foreach (\Compile\Mir\PreludeDemand::definedFunctions($s) as $fn) {
                 $own[$fn] = true;
@@ -473,7 +572,9 @@ final class StdlibSource
         \Compile\Stats::step('native stdlib index', $t, -1, -1);
         /** @var array<string, bool> $first the roots the program itself names */
         $first = $roots;
-        $hint = self::roundsHint($sources, $paths);
+        // NBE_ROUNDS=1: the static demand must be complete, so no hint may paper over a miss (the native test runner sets it)
+        $assert = \getenv('NBE_ROUNDS') === '1';
+        $hint = $assert ? '' : self::roundsHint($sources, $paths);
         $had = '';
         if ($hint !== '') {
             $c = @\file_get_contents($hint);
@@ -525,15 +626,13 @@ final class StdlibSource
                 return $module;
             }
             $more = false;
-            if (!isset($roots['r:generator'])) {
-                foreach ($module->functions as $fd) {
-                    if ($fd->isGenerator) {
-                        // a prelude generator (the program itself has no `yield`): its objects need class Generator
-                        $roots['r:generator'] = true;
-                        $more = true;
-                        break;
-                    }
-                }
+            /** @var string[] $missed */
+            $missed = [];
+            if (!isset($roots['r:generator']) && Lower::$generatorsReached) {
+                // a prelude generator the program reaches without a `yield` of its own: its objects need class Generator
+                $roots['r:generator'] = true;
+                $more = true;
+                $missed[] = 'class Generator';
             }
             foreach ($externs as $name => $_) {
                 $bare = \strtolower((string)$name);
@@ -549,10 +648,15 @@ final class StdlibSource
                 if (!isset($roots['f:' . $bare]) && $lib->has($bare)) {
                     $roots['f:' . $bare] = true;
                     $more = true;
+                    $missed[] = $bare;
                     \Compile\Stats::line('native stdlib round ' . (string)$round . ' found: ' . $bare . ' (from ' . (string)$name . ')');
                 }
             }
+            if ($more && $assert) {
+                throw new \RuntimeException('native: stdlib demand missed before the first front-end round (Compile\\Native\\Routes): ' . \implode(', ', $missed));
+            }
             if (!$more) {
+                \Compile\Stats::line('native stdlib rounds: ' . (string)($round + 1) . ($hint !== '' && $had !== '' ? ' (hinted)' : ''));
                 $txt = '';
                 foreach ($roots as $id => $_) {
                     $txt .= isset($first[$id]) ? '' : (string)$id . "\n";

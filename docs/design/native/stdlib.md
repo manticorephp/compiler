@@ -17,9 +17,17 @@ generated helper) or routed to the prelude function the LLVM builtin itself ends
    demand keys. A key is `f:name` for a call / `new` / static access (answered by a function or class unit)
    and `r:name` for any other mention (answered by a class or const unit), so a type name or a constant never
    pulls a function. The first file to declare a name wins (stdlib before `prelude/native`).
-2. Roots = the program's own demand keys, plus `Lower::DEMAND` (stdlib functions a builtin's native lowering
-   reaches through prelude code the program does not name: `var_dump` → `__mc_dtoa_core`, …). The closure over
-   unit keys is cut out of the files and handed to `lower_module` as one extra source, braced per namespace
+2. Roots = the program's own demand keys. The closure over unit keys also follows the **routing registry**
+   (`Compile\Native\Routes`, one table the lowering reads too: `Lower::ROUTES` / `ARITY_ROUTES` are aliases of it):
+   a mention of a routed builtin demands its helper (`explode` → `__nat_explode`, `sprintf` → `__mc_format`), `REACH`
+   adds what a name's lowering reaches that no body names (`var_dump` → `__mc_dtoa_core`, `set_exception_handler` →
+   `__nat_xh_*`), and `Routes::constructHelpers` maps SYNTAX to helpers the front end emits without the source
+   naming them (`match` → `__mc_unhandled_match_msg`, `finally` → `__mc_finally_chain`, `$f(…)` / `__invoke` /
+   spread / `bindTo` → the `__nat_call_*` family; with the dynamic-call family demanded, a program's string literals
+   that spell a function name are demanded too: they get thunks). The same scan runs over every indexed unit, so a
+   helper reached through a stdlib / prelude/native body is found by the closure. `prelude/*.php` is indexed for
+   dependencies only (kind `p`, no text: the front end loads the prelude itself), so a prelude function a route
+   lands on (`__mir_var_dump`) carries its stdlib callees into the demand. The closure over unit keys is cut out of the files and handed to `lower_module` as one extra source, braced per namespace
    (`namespace Runtime\Libc { use …; function … }`). Excluded: global functions / classes the program declares
    itself, and global functions in `Lower::BUILTIN_SET` (lowered inline; their stdlib twins are not compiled).
 3. The `.sig` externs stay imported (they type everything the unit does not define); a unit definition
@@ -28,8 +36,12 @@ generated helper) or routed to the prelude function the LLVM builtin itself ends
    (`f$mono$p0_vec_int`, which this module mints again from the body — kept, the clone would stay a body-less
    extern).
 4. After `lower_module`, `Lower::externCallees` walks the reachable set without refusing; a body-less callee
-   the index has (a prelude function's stdlib callee, a clone's base name) joins the roots and the front end runs
-   again — at most 8 rounds; typically 1, 2 for prelude → stdlib chains.
+   the index has (a name the registry missed, a clone's base name) joins the roots and the front end runs
+   again — at most 8 rounds. This is the FALLBACK: the common case is **one round** (`MANTICORE_PHASE_TRACE=1`
+   prints `native stdlib rounds: N`). `NBE_ROUNDS=1` turns a second round into a compile error naming the
+   missed helpers (and ignores the rounds hint, which would hide them); `tests/native/run.sh` sets it, so a
+   lowering that starts reaching a helper `Routes` does not demand fails the suite, not a timing.
+   `tools/native_routes_test.php` checks every helper the registry names is defined in the prelude or stdlib.
 
 Debug: `NBE_STDLIB_DUMP=path` writes the unit of the last round; `MANTICORE_PHASE_TRACE=1` prints
 `native stdlib index` and one `native stdlib round N: R roots` line per round.

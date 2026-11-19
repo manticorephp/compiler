@@ -211,7 +211,7 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   **Status (2026-11-18):** pool allocator, inline obj / arr release, poison mode done (objects.md and inliner.md
   "M11"); bench sources in `tests/native/bench/`. Open: float hints (§6), string / array pooling if a row needs it.
 - **M12 Compile cache / `-j` (D).** After M2 (stdlib parts exist). Writer must support weak symbols.
-  **Status (2026-11-18, `spike/native-m12`): done** — as built: `cache.md`. Measured first: the front end dominates and
+  **Status (2026-11-18, `spike/native-m12`): done** — as built: `cache.md`. **M12b (2026-11-19, `spike/native-m12b`): one front-end round** for every `tests/native` case, cold (routing registry `Compile\Native\Routes`, `NBE_ROUNDS=1` assertion, `cache.md` §9). Measured first: the front end dominates and
   ran once per stdlib demand round (2–3×); the backend is 15–35 % of a compile, its larger half stdlib / prelude bodies and
   runtime helpers; `frame_large` spent 18.7 s in Licm (fixed, 0.86 s). Built: a per-function cache of the optimized LIR
   (what callers inline; a stub for bodies no site can inline) and the machine code, keyed by the function's LIR, its

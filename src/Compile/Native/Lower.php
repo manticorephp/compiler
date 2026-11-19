@@ -103,24 +103,9 @@ final class Lower
         '__mir_obj_bag' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
         'method_exists' => true, '__mir_throw_error' => true, 'is_callable' => true, '__mir_to_cell' => true];
 
-    /**
-     * Codegen builtins with no stdlib body that native lowers as a call to the prelude function
-     * EmitLlvm's builtin also ends in ({@see LowerBuiltins::routed}).
-     * @var array<string, string>
-     */
-    public const ROUTES = ['var_dump' => '__mir_var_dump', 'print_r' => '__mir_print_r_str', 'var_export' => '__mir_var_export',
-        '__mir_float_repr' => '__mc_dtoa_core', 'sprintf' => '__mc_format', 'printf' => '__mc_format',
-        'implode' => '__nat_implode', 'join' => '__nat_implode', 'explode' => '__nat_explode',
-        '__mir_dump_object' => '__nat_dump_object', '__mir_print_r_object' => '__nat_print_r_object',
-        '__mir_export_object' => '__nat_export_object', '__mc_unhandled_match_msg' => '__nat_unhandled_match_msg',
-        'iterator_to_array' => '__nat_iterator_to_array', 'iterator_count' => '__nat_iterator_count',
-        'register_shutdown_function' => '__nat_register_shutdown'];
+    /** The routing registry ({@see Routes}): builtin → the prelude helper native lowers it to. */
+    public const ROUTES = Routes::ROUTES;
 
-    /**
-     * A stdlib function whose php signature has a form its PHP body lacks: past the body's arity the call
-     * goes to the worker the LLVM builtin calls for that form ({@see LowerBuiltins::overArity}).
-     * @var array<string, string>
-     */
     /** The route of call target `$fn` (a Monomorphize clone `f$mono$...` routes as `f`); '' when none. */
     private static function routeOf(string $fn): string
     {
@@ -128,17 +113,10 @@ final class Lower
         return self::ROUTES[$fn] ?? ($at === false ? '' : (self::ROUTES[\substr($fn, 0, $at)] ?? ''));
     }
 
-    public const ARITY_ROUTES = ['array_keys' => '__mc_array_keys_search'];
+    public const ARITY_ROUTES = Routes::ARITY_ROUTES;
 
-    /**
-     * Stdlib functions a builtin's native lowering reaches through prelude code the program does not
-     * name, seeded into the stdlib demand so the front end runs once ({@see \Cli\Commands\CompileCommand}).
-     * @var array<string, string[]>
-     */
-    public const DEMAND = ['var_dump' => ['__mc_dtoa_core', '__nat_dump_object', '__nat_var_dump_list'],
-        'var_export' => ['__mc_dtoa_core', '__mc_var_export_qstr', '__nat_export_object'], 'print_r' => ['__nat_print_r_object'],
-        'sprintf' => ['__mc_format'], 'printf' => ['__mc_format'], 'implode' => ['__nat_implode'], 'join' => ['__nat_implode'],
-        'array_keys' => ['__mc_array_keys_search'], 'explode' => ['__nat_explode']];
+    /** The last {@see walk} reached a generator function (its objects need class Generator: the stdlib demand). */
+    public static bool $generatorsReached = false;
 
     /** @var array<string, string> data symbol → bytes, shared by every function */
     public array $data = [];
@@ -274,6 +252,7 @@ final class Lower
     {
         self::$dead = [];
         self::$exitUsed = false;
+        self::$generatorsReached = false;
         self::resetClosures();
         self::$lateCell = [];
         self::$lateIface = [];
@@ -362,6 +341,7 @@ final class Lower
             $genExtra = $fd->isGenerator ? self::genWalk($fd, $ct, $collect) : [];
             if ($fd->isGenerator) {
                 $objects = true;
+                self::$generatorsReached = true;
             }
             if (self::defersToBuiltin($fd)) {
                 // `function is_numeric(mixed $v): bool { return \is_numeric($v); }`: a stdlib twin that is
@@ -445,7 +425,7 @@ final class Lower
                     $extra[] = '__mc_finally_chain';
                 }
                 if ($n instanceof Call && $n->function === 'var_dump' && \count($n->args) > 1) {
-                    $extra[] = '__nat_var_dump_list';
+                    $extra[] = Routes::VAR_DUMP_LIST;
                 }
                 if ($n instanceof Call && $n->function === 'set_exception_handler' && \count($n->args) === 1) {
                     $extra[] = self::handlerName($n->args[0]);
