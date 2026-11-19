@@ -671,6 +671,14 @@ final class TypeCheck
                     . ' incompatible with declared ' . $rt->toString();
             }
         }
+        if ($n instanceof \Compile\Mir\If_) {
+            // an arm the guard's static truth rules out (a Monomorphize clone's `is_string($d)` with `$d` an array)
+            // never runs: its return is not a mismatch, as {@see checkGuarded} skips it for the body checks
+            $truth = $this->staticTruth($n->cond);
+            if ($truth !== 0) { $this->checkReturnNodes($n->then, $rt, $fnName); }
+            if ($n->else !== null && $truth !== 1) { $this->checkReturnNodes($n->else, $rt, $fnName); }
+            return;
+        }
         foreach (Walk::children($n) as $c) { $this->checkReturnNodes($c, $rt, $fnName); }
     }
 

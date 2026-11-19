@@ -906,7 +906,9 @@ trait LowerObjects
         }
         if ($fk === 'a') {
             foreach ([$n->then, $n->else_] as $arm) {
-                if ($arm !== null && $arm->type->isArray() && self::cellElems($arm->type) !== self::cellElems($n->type)) {
+                // an empty literal arm is the null buffer, whatever its element shape
+                if ($arm !== null && $arm->type->isArray() && self::cellElems($arm->type) !== self::cellElems($n->type)
+                    && !($arm instanceof \Compile\Mir\ArrayLit && $arm->elements === [])) {
                     // ponytail: a cell-element arm of a typed-element conditional (or the reverse) needs the
                     // LLVM path's de-cellify rebuild; its raw words would be read as the other shape
                     $this->reject('array arm of another element shape', $arm->type->toString() . ' in ' . $n->type->toString());

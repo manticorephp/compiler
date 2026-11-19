@@ -1451,9 +1451,11 @@ trait LowerBuiltins
         $c = $this->f->newVreg();
         $this->emit(new LirOp('ldb', $c, [$v]));
         $l = $this->locals[$base->name];
-        $r = $this->call(StdRuntime::STR_SET, [$l, $i, $c], 's');
+        // a cell local the front end narrowed to a string here: its payload, re-boxed after the write
+        $cellLocal = ($this->localKind[$base->name] ?? '') === 'c';
+        $r = $this->call(StdRuntime::STR_SET, [$cellLocal ? $this->aluK('andi', $l, MemoryAbi::CELL_PAYLOAD_MASK) : $l, $i, $c], 's');
         $this->offsetRaise($r, 'eq', $i, 'Illegal string offset ');
-        $this->emit(new LirOp('mov', $l, [$r]));
+        $this->emit(new LirOp('mov', $l, [$cellLocal ? $this->boxPayload($r, MemoryAbi::CELL_TAG_PTR) : $r]));
         $res = $this->f->newVreg();
         $this->emit(new LirOp('mov', $res, [$v]));
         if ($this->freshStr($n->value)) {

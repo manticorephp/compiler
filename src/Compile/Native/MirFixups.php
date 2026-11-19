@@ -57,6 +57,22 @@ final class MirFixups
                     // the class's slot type is erased to a cell ({@see Lower::eraseCallables}); the store's copy of it too
                     $n->declared = Type::cell();
                 }
+                if ($n instanceof \Compile\Mir\If_) {
+                    // a type test the front end's own narrowing already answers (a Monomorphize clone keeps the
+                    // impossible arm, typed against the clone: `return $d` of an int from a string function): drop it
+                    $known = self::knownTest($n->cond);
+                    if ($known === false) {
+                        $n->then = new \Compile\Mir\Block([], Type::void());
+                    } elseif ($known === true) {
+                        $n->else = null;
+                    }
+                }
+                if ($n instanceof Foreach_ && $n->array instanceof LoadLocal && \in_array($n->array->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL, Type::KIND_NULL, Type::KIND_STRING], true)) {
+                    // a loop over a local the front end narrowed to a scalar (a Monomorphize clone's dead `is_array`
+                    // branch): php iterates nothing
+                    $n->array = new ArrayLit([], Type::vec(Type::cell()));
+                    $n->body = new \Compile\Mir\Block([], Type::void());
+                }
                 if ($n instanceof Foreach_ && !$n->byRef && $n->iterClass === '' && isset($cellStores[$n->valueVar])
                     && $n->array->type->isArray() && ($n->array->type->element?->kind ?? Type::KIND_CELL) !== Type::KIND_CELL) {
                     // a typed loop value the body also stores as a cell (the front end re-boxes it at a join): the
@@ -149,6 +165,25 @@ final class MirFixups
             }
         }
         return $out;
+    }
+
+    /** `is_string($x)` / `is_array` / `is_int` / `is_float` / `is_bool` (or its negation) of a local typed as another scalar or array: false (true negated); null otherwise. */
+    private static function knownTest(Node $c): ?bool
+    {
+        if ($c instanceof \Compile\Mir\Not_) {
+            $r = self::knownTest($c->operand);
+            return $r === null ? null : !$r;
+        }
+        if (!($c instanceof \Compile\Mir\Call) || \count($c->args) !== 1 || !($c->args[0] instanceof LoadLocal)) {
+            return null;
+        }
+        $have = [Type::KIND_INT => 'is_int', Type::KIND_FLOAT => 'is_float', Type::KIND_STRING => 'is_string', Type::KIND_BOOL => 'is_bool', Type::KIND_ARRAY => 'is_array'];
+        $k = $c->args[0]->type->kind;
+        if (!isset($have[$k]) || !\in_array($c->function, $have, true)) {
+            return null;
+        }
+        // only the impossible answer: a `string` / `array` local may still hold null (`?string`, `?array` lower so)
+        return $have[$k] === $c->function ? null : false;
     }
 
     private static function closureLike(Type $t): bool

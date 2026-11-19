@@ -705,9 +705,10 @@ final class Lower
                 // a local the front end types int / float at some stores and cell at others: a cell local,
                 // its scalar stores boxed ({@see storeCell}) and its scalar reads unboxed
                 $k = 'c';
-            } elseif ((($k === 'c' && ($old === 's' || $old === 'o')) || ($old === 'c' && ($k === 's' || $k === 'o'))) && !isset($this->paramNames[$n->name])) {
-                // a local the front end types string / object at some stores and cell at others (a join re-boxes it,
-                // two loops bind it to differently typed elements): a cell local, its typed stores boxed and its typed
+            } elseif ($old !== $k && \in_array($old, ['i', 'f', 's', 'o', 'c'], true) && \in_array($k, ['i', 'f', 's', 'o', 'c'], true)
+                && ($old === 's' || $old === 'o' || $k === 's' || $k === 'o') && !isset($this->paramNames[$n->name])) {
+                // a local the front end types string / object at some stores and cell or another scalar at others (a join
+                // re-boxes it, two loops bind it to differently typed elements, `$r = false` then a string): a cell local, its typed stores boxed and its typed
                 // reads the payload (a foreach value: {@see MirFixups})
                 $k = 'c';
             } elseif ($k === 'c' && ($old === 's' || $old === 'a' || $old === 'o') && isset($this->paramNames[$n->name])) {
@@ -1255,6 +1256,11 @@ final class Lower
         $name = $t instanceof LoadLocal ? $t->name : '';
         $k = $this->localKind[$name] ?? '';
         $fl = $mo->flavor;
+        if (\str_starts_with($fl, 'mix')) {
+            // a local the plan saw raw at some points and boxed at others (OwnershipFlow::intern): a cell local's word is
+            // a cell, else the raw flavor
+            $fl = $k === 'c' ? 'cell' : \substr($fl, 3);
+        }
         $retain = $mo->op === 'own_retain' || $mo->op === 'own_share';
         if ($k === 's' && $fl === 'str') {
             return $retain ? Runtime::RETAIN : Runtime::RELEASE;
