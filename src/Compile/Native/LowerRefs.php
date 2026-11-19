@@ -62,7 +62,7 @@ trait LowerRefs
 
     private function resetRefs(FunctionDef $fd): void
     {
-        $this->rp = new RefPlan($fd, $this->callees, $this->refTargets(...));
+        $this->rp = new RefPlan($fd, $this->callees, $this->refTargets(...), \count(self::closureCaps($fd) ?? []));
         $this->refAddr = [];
         $this->refOwn = [];
         $this->lazyBox = [];
@@ -106,6 +106,13 @@ trait LowerRefs
             } elseif (self::kind($n->object->type) !== 'c') {
                 foreach ($this->ct->concreteOf($n->object->type) ?? [] as $c) {
                     $fns[] = $this->ct->methodFn($c, $n->method);
+                }
+            } else {
+                // a cell receiver: the instantiated classes' methods {@see cellMethodCall} arms
+                foreach (self::$newClasses as $c => $_) {
+                    if ($this->ct->has((string)$c)) {
+                        $fns[] = $this->ct->methodFn((string)$c, $n->method);
+                    }
                 }
             }
         } elseif ($n instanceof \Compile\Mir\StaticCall_ && $this->ct->has($n->class)) {
@@ -277,11 +284,21 @@ trait LowerRefs
     private function boxRel(string $name): string
     {
         $t = $this->rp->binding[$name] ?? Type::unknown();
-        $sym = RefRuntime::relFor($this->own->boxValueFlavor($t));
+        $sym = $this->boxRelFor($t, $this->localKind[$name] ?? '');
         if ($sym === null) {
             $this->reject('reference box of $' . $name, $t->toString());
         }
         return $sym;
+    }
+
+    /** The release of a box holding a value of type `$t`, value class `$k` (a closure: an object or a cell). */
+    private function boxRelFor(Type $t, string $k): ?string
+    {
+        $fl = $this->own->boxValueFlavor($t);
+        if ($fl === 'closure') {
+            $fl = $k === 'o' ? 'obj' : ($k === 'c' ? 'cell' : $fl);
+        }
+        return RefRuntime::relFor($fl);
     }
 
     /** Every exit: give back the boxes this frame holds. */

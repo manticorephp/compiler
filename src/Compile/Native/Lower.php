@@ -1112,7 +1112,8 @@ final class Lower
             $this->foreachIter($n);
             return;
         }
-        if ($n instanceof Foreach_ && self::dynForeach($n)) {
+        if ($n instanceof Foreach_ && self::dynForeach($n) && !isset($this->rp->scoped[\spl_object_id($n)])) {
+            // (a scoped by-ref foreach over a cell-element array, `&...$xs`'s pack: the element walk below)
             $this->foreachCell($n);
             return;
         }
@@ -2021,7 +2022,7 @@ final class Lower
             return $this->closureBind($n);
         }
         if (($n instanceof MethodCall_ || $n instanceof StaticCall_) && self::hasSpread($n->args)) {
-            $this->spreadByRef($this->refTargets($n), $n);
+            $this->spreadByRef($this->refTargets($n));
         }
         if ($n instanceof MethodCall_ && self::hasSpread($n->args)) {
             return $this->spreadMethod($n->object, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
@@ -2909,20 +2910,24 @@ final class Lower
      * box: `$raw` keeps it (`$r = &f()`), else its value is taken ({@see derefResult}).
      */
     /**
-     * A spread into a callee with a by-ref parameter binds each spread element by reference (php): not built (M6.9);
-     * the dynamic route would call without the binding (a silent copy, or no thunk at all).
+     * A spread into a callee with a by-ref parameter binds each spread element by reference (php): the next
+     * {@see invokeArr} spreads a local's elements as references and keeps them in the argument vector, where the
+     * target's thunk binds the by-ref parameter to the element's box ({@see thunkRefArg}).
      * @param FunctionDef[] $fds
      */
-    private function spreadByRef(array $fds, Node $at): void
+    private function spreadByRef(array $fds): void
     {
         foreach ($fds as $fd) {
             foreach ($fd->params as $p) {
                 if ($p->byRef) {
-                    $this->reject('spread into by-ref parameter $' . $p->name . ' of ' . $fd->name . ' (M6.9)', $at->kind);
+                    $this->spreadRef = true;
                 }
             }
         }
     }
+
+    /** The next {@see invokeArr} reaches a by-ref parameter ({@see spreadByRef}). */
+    private bool $spreadRef = false;
 
     private function userCall(Call $n, bool $raw = false): int
     {
@@ -2931,7 +2936,7 @@ final class Lower
         }
         $fd = $this->callees[$n->function] ?? null;
         if ($fd !== null && self::hasSpread($n->args)) {
-            $this->spreadByRef([$fd], $n);
+            $this->spreadByRef([$fd]);
             return $this->spreadCall($n);
         }
         if ($fd !== null && \count($n->args) > \count($fd->params) && isset(self::ARITY_ROUTES[$n->function])) {

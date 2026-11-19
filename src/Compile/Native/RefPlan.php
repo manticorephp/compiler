@@ -75,17 +75,14 @@ final class RefPlan
      * @param array<string, FunctionDef> $callees
      * @param \Closure(Node): FunctionDef[] $targets the bodies a method / static / constructor call can reach
      */
-    public function __construct(private FunctionDef $fd, private array $callees, private \Closure $targets)
+    public function __construct(private FunctionDef $fd, private array $callees, private \Closure $targets, int $capN = 0)
     {
-        foreach ($fd->params as $p) {
-            if ($p->refPack) {
-                $this->refuse('by-ref variadic $' . $p->name . ' (needs REF cells, step 9)');
-            }
+        foreach ($fd->params as $i => $p) {
             if ($p->byRef) {
                 $this->addressed[$p->name] = true;
                 $this->byRefParam[$p->name] = true;
-                if (self::keeps($fd, $p)) {
-                    // every caller hands a box (references.md §2.3): the body may keep it (a REF cell, `return $p` by ref)
+                if ($i < $capN || self::keeps($fd, $p)) {
+                    // every caller hands a box (references.md §2.3; a by-ref closure capture: the literal's box): the body may keep it
                     $this->kept[$p->name] = true;
                 } else {
                     $this->nonBox[$p->name] = true;
@@ -232,10 +229,18 @@ final class RefPlan
                 }
             }
         } elseif ($n instanceof Closure_) {
-            foreach ($n->captureByRef as $br) {
-                if ($br) {
-                    $this->refuse('by-ref closure capture (closures, step 9)');
+            foreach ($n->captureByRef as $i => $br) {
+                $c = $n->captures[$i] ?? null;
+                if (!$br) {
+                    continue;
                 }
+                if (!($c instanceof LoadLocal)) {
+                    $this->refuse('by-ref closure capture of ' . ($c === null ? '?' : $c->kind));
+                }
+                // the literal stores the box the local lives in (a frame box, its module cell)
+                $this->addressed[$c->name] = true;
+                $this->mainAliased[$c->name] = true;
+                $this->refCellSrc[$c->name] = true;
             }
         } elseif ($n instanceof Foreach_ && $n->byRef && $n->bindRef) {
             // bound per element: the body's `$v = &$a[$k]` (LowerFromAst::bindRefTakenForeachVars) does the binding
