@@ -659,11 +659,15 @@ trait LowerBuiltins
         $w = $this->f->newVreg();
         $this->emit(new LirOp('ld', $w, [$e], 0));
         $val = $this->call(StdRuntime::ELEM_CELL, [$w, $fl], 'c');
-        if ($fe->ownCoOwn && isset($this->ownLocals[$fe->valueVar])) {
-            $this->call(CellRuntime::RETAIN, [$val], '');
+        if ($this->isRef($fe->valueVar)) {
+            $this->refAssign($fe->valueVar, $val);
+        } else {
+            if ($fe->ownCoOwn && isset($this->ownLocals[$fe->valueVar])) {
+                $this->call(CellRuntime::RETAIN, [$val], '');
+            }
+            $this->ownOp($fe->ownDropValue);
+            $this->assign($this->local($fe->valueVar), $val);
         }
-        $this->ownOp($fe->ownDropValue);
-        $this->assign($this->local($fe->valueVar), $val);
         if ($fe->keyVar !== null) {
             $this->ownOp($fe->ownDropKey);
             $kl = $this->local((string)$fe->keyVar);

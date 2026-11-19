@@ -1123,6 +1123,10 @@ trait LowerArrays
         $w = $this->f->newVreg();
         $this->emit(new LirOp('ld', $w, [$e], 0));
         $val = $this->fromWord($fe->array->type->element ?? Type::int_(), $w);
+        if ($this->isRef($fe->valueVar)) {
+            $this->refAssign($fe->valueVar, $val);
+            return;
+        }
         if ($fe->ownCoOwn && isset($this->ownLocals[$fe->valueVar])) {
             if ($vk === 's') {
                 $this->call(Runtime::RETAIN, [$val], '');

@@ -353,6 +353,76 @@ trait LowerRefs
         return $v;
     }
 
+    /** `$name = $v` through `addr` for a borrowed value `$v` of the name's class (a by-value foreach into a reference): co-owned, the old value released. */
+    private function refAssign(string $name, int $v): void
+    {
+        $k = $this->localKind[$name];
+        if ($k === 'c') {
+            $this->cellRetain($v);
+        } elseif ($k === 's') {
+            $this->call(Runtime::RETAIN, [$v], '');
+        } elseif ($k === 'a') {
+            $this->call(ArrayRuntime::RETAIN, [$v], '');
+        } elseif ($k === 'o') {
+            $this->call(ObjectRuntime::RETAIN, [$v], '');
+        }
+        $old = $k === 'i' || $k === 'f' ? -1 : $this->ldw($this->boxAt($name), 0);
+        if ($k === 'c') {
+            $this->cellMark($old);
+        }
+        $this->refPut($name, $v);
+        if ($old >= 0) {
+            $this->releaseKind($k === 'o' ? 'o' : $k, $old);
+        }
+    }
+
+    /**
+     * A by-ref foreach bound per element (references.md §3.5 non-scoped; the front end's `$v = &$a[$k]` heads the
+     * body): by position over the live buffer of the local, its length re-read every step (php sees appended
+     * elements); after the body the position follows the element `$v` is bound to ({@see ArrayRuntime::REF_NEXT}),
+     * so an unset of the current element or a shift does not skip one. `$v` keeps the last binding after the loop.
+     */
+    private function foreachBindRef(\Compile\Mir\Foreach_ $fe): void
+    {
+        $s = $fe->array;
+        $first = $fe->body instanceof \Compile\Mir\Block ? ($fe->body->stmts[0] ?? null) : null;
+        if (!($s instanceof LoadLocal) || ($this->localKind[$s->name] ?? '') !== 'a' || $fe->keyVar === null
+            || !($first instanceof \Compile\Mir\RefAddr_) || $fe->iterClass !== '') {
+            $this->reject('by-ref foreach bound per element over ' . $s->kind, $s->type->toString());
+        }
+        $name = $s->name;
+        if (!$this->isRef($name) && (!isset($this->locals[$name]) || !$this->ownsBuffer($name, false))) {
+            $this->reject('by-ref foreach over borrowed $' . $name, $s->type->toString());
+        }
+        $v = $first->target;
+        $pos = $this->f->newVreg();
+        $this->emit(new LirOp('const', $pos, [], 0));
+        $test = $this->f->newBlock();
+        $body = $this->f->newBlock();
+        $step = $this->f->newBlock();
+        $exit = $this->f->newBlock();
+        $this->br($test);
+        $this->start($test);
+        $a = $this->isRef($name) ? $this->ldw($this->boxAt($name), 0) : $this->locals[$name];
+        $len = $this->call(ArrayRuntime::LIVE_LEN, [$a], 'i');
+        $this->emit(new LirOp('cbr', -1, [$pos, $len], 0, false, '', 'ge', $exit->id, $body->id));
+        $this->start($body);
+        $this->ownOp($fe->ownDropKey);
+        $this->assign($this->local((string)$fe->keyVar), $this->call(ArrayRuntime::KEY_CELL_AT, [$a, $pos], 'c'));
+        $this->breakTo[] = $exit->id;
+        $this->continueTo[] = $step->id;
+        $this->pushLoop(-1, -1, -1);
+        $this->stmt($fe->body);
+        $this->popLoop();
+        \array_pop($this->breakTo);
+        \array_pop($this->continueTo);
+        $this->start($step);
+        $a2 = $this->isRef($name) ? $this->ldw($this->boxAt($name), 0) : $this->locals[$name];
+        $this->emit(new LirOp('call', $pos, [$a2, $pos, $this->ownExpr($v), $len], 0, false, ArrayRuntime::REF_NEXT));
+        $this->br($test);
+        $this->start($exit);
+    }
+
     /** The co-owner retain of a value a reference slot now holds: a fresh string / array / object moves in. */
     private function refCoOwn(Node $v, int $r, string $k): void
     {
@@ -392,7 +462,8 @@ trait LowerRefs
             $this->boxAt($name);
             return $this->refOwn[$name];
         }
-        return isset($this->rp->cell[$name]) ? $this->refAddr[$name] : -1;
+        // a module cell's static box, or the box a kept by-ref param's caller handed in (this frame holds no count)
+        return isset($this->rp->cell[$name]) || isset($this->rp->kept[$name]) ? $this->refAddr[$name] : -1;
     }
 
     /** `$y = &$x` (§3.3): retain the source's box, release the target's, share the address. */
@@ -437,11 +508,11 @@ trait LowerRefs
     {
         $lv = $n->lvalue;
         $t = $n->target;
-        if ($lv instanceof ArrayAccess_) {
+        if ($lv instanceof ArrayAccess_ || $lv instanceof \Compile\Mir\PropertyAccess_) {
             if ($this->localKind[$t] !== 'c') {
                 $this->rejectNode($n);
             }
-            $a = $this->elemBox($lv, $n);
+            $a = $lv instanceof ArrayAccess_ ? $this->elemBox($lv, $n) : $this->propBox($lv, $n);
             $this->call(RefRuntime::RETAIN, [$a], '');
         } elseif ($lv instanceof \Compile\Mir\StaticProp_) {
             $a = $this->staticBox($lv, $this->localKind[$t], $n);
@@ -531,6 +602,69 @@ trait LowerRefs
     }
 
     /**
+     * The address of property slot `$p` of a declared class (no hook, no magic, not readonly) on a local's object, read
+     * as class `$k` ('' = the slot's own); a cell slot holding a REF answers its box's value word. Null receivers
+     * raise php's Error.
+     */
+    private function propSlotAddr(\Compile\Mir\PropertyAccess_ $p, Node $at, string $k = ''): int
+    {
+        $obj = $p->object;
+        if (!($obj instanceof LoadLocal) || self::kind($obj->type) !== 'o' || $this->freshObj($obj)
+            || $this->magicFn($obj->type, $p->property, '__get') !== '' || $this->hookFn($obj->type, $p->property, 'get') !== ''
+            || $this->hookFn($obj->type, $p->property, 'set') !== '') {
+            $this->reject('reference to property ' . $p->property . ' of ' . $obj->kind, $at->kind);
+        }
+        $c = $this->objClass($obj);
+        $pk = self::kind($this->slotType($c, $p->property));
+        for ($x = $c; $x !== '' && $this->ct->has($x); $x = $this->ct->classes[$x]->parent) {
+            if ($this->ct->classes[$x]->propertyReadonly[$p->property] ?? false) {
+                $this->reject('reference to readonly property ' . $p->property, $at->kind);
+            }
+        }
+        if ($k !== '' && $pk !== $k) {
+            $this->reject('reference to property ' . $c . '::$' . $p->property . ' of another value class', $pk . '/' . $k);
+        }
+        $o = $this->expr($obj);
+        $this->nullGuard($obj, $o, 'Attempt to modify property "' . $p->property . '" on null');
+        $this->initCheck($c, $p->property, $o, false);
+        $a = $this->f->newVreg();
+        $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($c, $p->property), true));
+        if ($pk === 'c' && Program::$refCells) {
+            $w = $this->ldw($a, 0);
+            $ref = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->refTest($w, $ref, $go);
+            $this->start($ref);
+            $this->emit(new LirOp('mov', $a, [$this->refBoxOf($w)]));
+            $this->start($go);
+        }
+        return $a;
+    }
+
+    /**
+     * The box of cell property `$p` (references.md §3.4): the slot promoted in place to `cell(REF, box)`. A typed
+     * property holds no REF cell: refused (plan decision 5's narrow option: php's typed-reference checks would apply).
+     */
+    private function propBox(\Compile\Mir\PropertyAccess_ $p, Node $at): int
+    {
+        $obj = $p->object;
+        if (!($obj instanceof LoadLocal) || self::kind($obj->type) !== 'o' || $this->freshObj($obj)
+            || $this->magicFn($obj->type, $p->property, '__get') !== '' || $this->hookFn($obj->type, $p->property, 'get') !== ''
+            || $this->hookFn($obj->type, $p->property, 'set') !== '') {
+            $this->reject('reference to property ' . $p->property . ' of ' . $obj->kind, $at->kind);
+        }
+        $c = $this->objClass($obj);
+        if (self::kind($this->slotType($c, $p->property)) !== 'c') {
+            $this->reject('reference to typed property ' . $c . '::$' . $p->property, $this->slotType($c, $p->property)->toString());
+        }
+        $o = $this->expr($obj);
+        $this->nullGuard($obj, $o, 'Attempt to modify property "' . $p->property . '" on null');
+        $a = $this->f->newVreg();
+        $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($c, $p->property), true));
+        return $this->call(RefRuntime::SLOT_BOX, [$a], 'i');
+    }
+
+    /**
      * A REF cell (`RefCell_`: `[&$x]`, `$a[] = &$x`, `$a[k] = &$x`), fresh (+1 on its box): a local's frame box or
      * module cell, an element promoted by {@see elemBox}, a static property's static box.
      */
@@ -545,6 +679,8 @@ trait LowerRefs
             }
         } elseif ($src instanceof ArrayAccess_) {
             $box = $this->elemBox($src, $n);
+        } elseif ($src instanceof \Compile\Mir\PropertyAccess_) {
+            $box = $this->propBox($src, $n);
         } elseif ($src instanceof \Compile\Mir\StaticProp_) {
             $box = $this->staticBox($src, 'c', $n);
         } else {
@@ -744,10 +880,34 @@ trait LowerRefs
             $this->emit(new LirOp('mov', $this->local($tmp), [$v]));
             $root = new LoadLocal($tmp, $p->type);
         }
+        if ($root instanceof \Compile\Mir\PropertyAccess_ && $levels === []) {
+            // a property: its slot's address (the callee keeps it: the cell slot's box)
+            if ($ctx !== null && RefPlan::keeps($ctx, $p)) {
+                if ($pk !== 'c') {
+                    $this->reject('by-ref argument ' . $root->property . ' to kept $' . $p->name, $p->type->toString());
+                }
+                return $this->propBox($root, $a);
+            }
+            return $this->propSlotAddr($root, $a, $pk);
+        }
         if (!($root instanceof LoadLocal)) {
-            $this->reject('by-ref argument ' . $a->kind . ' (property / temporary: objects step 8)', $a->type->toString());
+            $this->reject('by-ref argument ' . $a->kind . ' (temporary)', $a->type->toString());
         }
         $name = $root->name;
+        if ($ctx !== null && RefPlan::keeps($ctx, $p)) {
+            // the callee keeps the address: it must be a box of the param's class
+            if ($levels !== []) {
+                if ($pk !== 'c') {
+                    $this->reject('element by-ref argument to kept $' . $p->name, $p->type->toString());
+                }
+                return $this->elemBox($a, $a);
+            }
+            $box = $this->isRef($name) && $this->localKind[$name] === $pk ? $this->ownExpr($name) : -1;
+            if ($box < 0) {
+                $this->reject('by-ref argument $' . $name . ' to kept $' . $p->name . ' (no box of its class)', $a->type->toString());
+            }
+            return $box;
+        }
         if ($levels === [] && $this->isRef($name)) {
             $sk = $this->localKind[$name];
             if ($sk === 'c' && $pk !== 'c') {

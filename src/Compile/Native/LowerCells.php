@@ -1538,8 +1538,24 @@ trait LowerCells
         if (!($base instanceof \Compile\Mir\PropertyAccess_)) {
             throw new \LogicException('native: cell base ' . $base->kind);
         }
-        $p = $base;
-        return $this->ldw($this->expr($p->object), $this->slotOf($this->objClass($p->object), $p->property));
+        return $this->ldw($this->cellPropSlot($base), 0);
+    }
+
+    /** The cell property slot an element write through `$p` reads and writes back (a REF slot: its box's value word). */
+    private function cellPropSlot(\Compile\Mir\PropertyAccess_ $p): int
+    {
+        $a = $this->f->newVreg();
+        $this->emit(new LirOp('addi', $a, [$this->expr($p->object)], $this->slotOf($this->objClass($p->object), $p->property), true));
+        if (Program::$refCells) {
+            $w = $this->ldw($a, 0);
+            $ref = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->refTest($w, $ref, $go);
+            $this->start($ref);
+            $this->emit(new LirOp('mov', $a, [$this->refBoxOf($w)]));
+            $this->start($go);
+        }
+        return $a;
     }
 
     private function cellBaseWrite(Node $base, int $cell): void
@@ -1551,8 +1567,7 @@ trait LowerCells
         if (!($base instanceof \Compile\Mir\PropertyAccess_)) {
             throw new \LogicException('native: cell base ' . $base->kind);
         }
-        $p = $base;
-        $this->emit(new LirOp('st', -1, [$cell, $this->expr($p->object)], $this->slotOf($this->objClass($p->object), $p->property)));
+        $this->emit(new LirOp('st', -1, [$cell, $this->cellPropSlot($base)], 0));
     }
 
     /** `isset($cell)`: 1 unless the cell is null. */

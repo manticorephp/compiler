@@ -91,6 +91,14 @@ final class ArrayRuntime
     private const ELEM_RETAIN = '__nrt_a_elem_retain';
     /** `elem_dup(w, flags) → w'`: the word a copy's slot holds, co-owned (REF cells: rc 1 unwraps, else shared). */
     private const ELEM_DUP = '__nrt_a_elem_dup';
+    /**
+     * `ref_next(a, pos, box, len0) → pos'` for a by-ref foreach bound per element: the position after the element that
+     * is `cell(REF, box)` (at `pos`, else found by a scan: a shift moved it); not found (the body unset it) → `pos` when
+     * the array shrank below `len0`, else `pos + 1`.
+     * ponytail: O(n) scan only when the element moved; a freed box's address reused by a new REF in the same array
+     * would match it.
+     */
+    public const REF_NEXT = '__nrt_a_ref_next';
     private const HASH_STR = '__nrt_hash_str';
     private const CANON = '__nrt_canon_int';
     private const CANON_V = 'nrt_canon_v';
@@ -129,6 +137,8 @@ final class ArrayRuntime
             $this->elemOp($b, true);
         } elseif ($name === self::ELEM_DUP) {
             $this->elemDup($b);
+        } elseif ($name === self::REF_NEXT) {
+            $this->refNext($b);
         } elseif ($name === self::COPY) {
             $this->copy($b);
         } elseif ($name === self::COW) {
@@ -596,6 +606,57 @@ final class ArrayRuntime
         $b->at($keep);
         $b->call(CellRuntime::RETAIN, [$w], false);
         $b->ret($w);
+    }
+
+    private function refNext(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $pos = $b->param();
+        $box = $b->param();
+        $len0 = $b->param();
+        $next = $b->addi($pos, 1);
+        $none = $b->block();
+        $go = $b->block();
+        $b->cbr('eq', $a, 0, true, $none, $go);
+        $b->at($none);
+        $b->ret($next);
+        $b->at($go);
+        $len = $b->call(self::LIVE_LEN, [$a]);
+        $want = $b->op('orr', $box, $b->k(MemoryAbi::CELL_REF_TAG_BITS));
+        $h = self::hashed($b, $a);
+        $chk = $b->block();
+        $scan = $b->block();
+        $hit = $b->block();
+        $b->cbr('ge', $pos, $len, false, $scan, $chk);
+        $b->at($chk);
+        $b->cbr('eq', self::elemAt($b, $a, $pos, $h), $want, false, $hit, $scan);
+        $b->at($hit);
+        $b->ret($next);
+        $b->at($scan);
+        $j = $b->k(0);
+        $loop = $b->block();
+        $body = $b->block();
+        $found = $b->block();
+        $step = $b->block();
+        $miss = $b->block();
+        $b->br($loop);
+        $b->at($loop);
+        $b->cbr('ge', $j, $len, false, $miss, $body);
+        $b->at($body);
+        $b->cbr('eq', self::elemAt($b, $a, $j, $h), $want, false, $found, $step);
+        $b->at($found);
+        $b->ret($b->addi($j, 1));
+        $b->at($step);
+        $b->addi($j, 1, $j);
+        $b->br($loop);
+        $b->at($miss);
+        $stay = $b->block();
+        $adv = $b->block();
+        $b->cbr('lt', $len, $len0, false, $stay, $adv);
+        $b->at($stay);
+        $b->ret($pos);
+        $b->at($adv);
+        $b->ret($next);
     }
 
     /** Separate a shared buffer before a write: rc > 1 → copy and give the source one count back. */

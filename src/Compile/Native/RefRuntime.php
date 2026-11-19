@@ -21,6 +21,8 @@ final class RefRuntime
     public const SLOT = '__nrt_a_ref_slot';
     /** `a_ref_box{,_s,_c}(slot, key) → box`: the element promoted in place to a REF cell (references.md §3.4); borrowed. */
     public const BOX = '__nrt_a_ref_box';
+    /** `ref_slot_box(p) → box`: the cell slot at `p` (a cell property) promoted in place to `cell(REF, box)`; borrowed. */
+    public const SLOT_BOX = '__nrt_ref_slot_box';
 
     public static function owns(string $name): bool
     {
@@ -63,6 +65,8 @@ final class RefRuntime
             $rc = $this->counted($b, $d);
             $b->st($b->addi($rc, 1), $d, MemoryAbi::REF_RC_OFFSET);
             $b->ret();
+        } elseif ($name === self::SLOT_BOX) {
+            $this->promote($b, $b->param());
         } elseif (\str_starts_with($name, self::FREE)) {
             $this->free($b, \substr($name, \strlen(self::FREE)));
         } elseif (\str_starts_with($name, self::REL)) {
@@ -159,7 +163,12 @@ final class RefRuntime
         $a = $b->call(ArrayRuntime::COW, [$b->ld($slot, 0)]);
         $b->st($a, $slot, 0);
         $b->call(StdRuntime::CELLIFY, [$a], false);
-        $p = $this->elemSlot($b, $k, $slot, $key, $b->k(MemoryAbi::CELL_NULL));
+        $this->promote($b, $this->elemSlot($b, $k, $slot, $key, $b->k(MemoryAbi::CELL_NULL)));
+    }
+
+    /** The cell slot at `$p`: a REF cell answers its box; any other word moves into a fresh box (rc 1, the slot's) and the slot becomes `cell(REF, box)`. */
+    private function promote(LirBuilder $b, int $p): void
+    {
         $w = $b->ld($p, 0);
         $ref = $b->block();
         $mk = $b->block();

@@ -695,7 +695,10 @@ final class Lower
         } elseif ($n instanceof StoreLocal) {
             $k = self::kind($n->type);
             $old = $this->localKind[$n->name] ?? '';
-            if (($k === 'c' && ($old === 'i' || $old === 'f')) || ($old === 'c' && ($k === 'i' || $k === 'f'))
+            if ($this->isRef($n->name) && isset($this->rp->cellBound[$n->name])) {
+                // bound to a cell slot (`$r = &$o->p`): a cell whatever the front end types this store; boxed by refStore
+                $k = 'c';
+            } elseif (($k === 'c' && ($old === 'i' || $old === 'f')) || ($old === 'c' && ($k === 'i' || $k === 'f'))
                 || ($k === 'i' && $old === 'f') || ($k === 'f' && $old === 'i')) {
                 // a local the front end types int / float at some stores and cell at others: a cell local,
                 // its scalar stores boxed ({@see storeCell}) and its scalar reads unboxed
@@ -707,6 +710,10 @@ final class Lower
                 $this->reject('local $' . $n->name, $n->type->toString());
             }
             $this->localKind[$n->name] = $k;
+        } elseif ($n instanceof Foreach_ && $n->bindRef) {
+            if ($n->keyVar !== null) {
+                $this->bindKind($n->keyVar, 'c');
+            }
         } elseif ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o') {
             $this->bindKind($n->valueVar, $this->iterVarKind($n, 'current'));
             if ($n->keyVar !== null) {
@@ -1087,6 +1094,10 @@ final class Lower
             }
             return;
         }
+        if ($n instanceof Foreach_ && $n->bindRef) {
+            $this->foreachBindRef($n);
+            return;
+        }
         if ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o') {
             $this->foreachIter($n);
             return;
@@ -1135,6 +1146,10 @@ final class Lower
         }
         if ($n instanceof \Compile\Mir\RefAddr_) {
             $this->refAddr($n);
+            return;
+        }
+        if ($n instanceof \Compile\Mir\RefCell_ && $n->refSource instanceof LoadLocal) {
+            // a `holds` statement (VivifyRefArgs): RefPlan boxed the local; nothing to evaluate
             return;
         }
         if ($n instanceof \Compile\Mir\StaticLocalDecl_) {
@@ -1885,6 +1900,12 @@ final class Lower
         }
         if ($n instanceof \Compile\Mir\Yield_) {
             return $this->genYield($n);
+        }
+        if ($n instanceof LoadLocal && $this->isRef($n->name) && $this->localKind[$n->name] === 'c'
+            && (self::kind($n->type) === 'i' || self::kind($n->type) === 'f') && $n->type->kind !== Type::KIND_BOOL) {
+            // a scalar read of a cell reference: php's int / float of what the slot holds now
+            $f = self::kind($n->type) === 'f';
+            return $this->call($f ? CellRuntime::TO_FLOAT : CellRuntime::TO_INT, [$this->refLoad($n->name)], $f ? 'f' : 'i');
         }
         if ($n instanceof LoadLocal && $this->isRef($n->name)) {
             if (self::kind($n->type) !== $this->localKind[$n->name]) {
