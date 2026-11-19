@@ -3114,6 +3114,18 @@ function host_arch(): string
  * sysname). The single source emitters branch on instead of re-deriving it
  * from host_os() at each site. Same host==target assumption as host_os().
  */
+/**
+ * The OS family a compile-time constant resolves for: the `--os` target of a cross compile (the native backend's
+ * `--os linux` on macOS), else the build host. PHP_OS / PHP_OS_FAMILY and the host-divergent constants (FNM_*,
+ * signals, sockets, errno) fold through it, so a cross-compiled binary carries its target's values.
+ */
+function compile_os_family(): string
+{
+    // the native backend's cross compile only: the LLVM path keeps the build host
+    $t = CompileArgs::$backend === 'native' ? CompileArgs::$targetOs : '';
+    return $t === 'linux' ? 'Linux' : ($t === 'darwin' ? 'Darwin' : target_os_family());
+}
+
 function target_os_family(): string
 {
     $os = host_os();

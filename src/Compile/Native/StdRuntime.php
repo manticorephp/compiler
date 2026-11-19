@@ -43,6 +43,31 @@ final class StdRuntime
     /** `ryu_msp(m, idx, j, inv)`: Ryu's mulShift64 of `m` by the (inverse) pow5 entry `idx`, shifted by `j` ({@see \Compile\Mir\RuntimeLibrary::ryuMsp}). */
     public const RYU_MSP = '__nrt_x_ryu_msp';
 
+    /**
+     * `stdio(which)` → libc's own `FILE *` stdin / stdout / stderr (0 / 1 / 2: `STDIN` …), read through the pointer words of
+     * {@see STDIO_PTRS} (the lowering defines them, relocated to the libc globals). For stdout / stderr the echo buffer is
+     * flushed first and the stream made unbuffered once, so `fwrite(STDOUT, …)` lands in program order with `echo`
+     * (php writes both straight to fd 1); every libc stdio write flushes the echo buffer too ({@see LowerBuiltins::ffiCall}),
+     * so a handle kept in a variable keeps the order as well.
+     */
+    public const STDIO = '__nrt_x_stdio';
+    public const STDIO_PTRS = 'nrt_stdio_p';
+
+    /**
+     * `start(argc, argv)`: what `main` runs before the script: the arguments saved, — php's CLI ignores SIGPIPE (sapi/cli `signal(SIGPIPE, SIG_IGN)`: a
+     * write to a closed peer is an error return, not a kill; 13 and SIG_IGN 1 on Darwin and Linux), then the crash
+     * handler ({@see CrashTrace::INIT}) when it is on.
+     */
+    public const START = '__nrt_x_start';
+    /** `environ()` → libc's `char **environ` (Darwin `*_NSGetEnviron()`, Linux through the relocated word {@see ENVIRON_PTR}) */
+    public const ENVIRON = '__nrt_x_environ';
+    public const ENVIRON_PTR = 'nrt_environ_p';
+    /** the process argc / argv words {@see START} saves */
+    public const ARGC = 'nrt_argc';
+    public const ARGV = 'nrt_argv';
+    /** `clock_ns(logical)` → nanoseconds of the wall clock (0) or the monotonic one (else: {@see Target::clockMonotonic}). */
+    public const CLOCK_NS = '__nrt_x_clock_ns';
+
     private const PM = MemoryAbi::CELL_PAYLOAD_MASK;
 
     // Ryu's small tables (RuntimeLibrary::ryuMsp), as signed 64-bit words.
@@ -73,6 +98,10 @@ final class StdRuntime
 
     public function gen(LirBuilder $b, string $name): void
     {
+        if (OffloadRuntime::owns($name)) {
+            (new OffloadRuntime())->gen($b, $name);
+            return;
+        }
         if ($name === self::SUBSTR) {
             $this->substr($b);
         } elseif ($name === self::LOWER) {
@@ -129,9 +158,63 @@ final class StdRuntime
             $this->cellify($b);
         } elseif ($name === self::RYU_MSP) {
             $this->ryuMsp($b);
+        } elseif ($name === self::CLOCK_NS) {
+            // a 16-byte timespec in bss: single-threaded callers only (the offload workers never read the clock)
+            $this->rt->bss['nrt_ts'] = 16;
+            $wall = $b->block();
+            $mono = $b->block();
+            $read = $b->block();
+            $l = $b->param();
+            $b->cbr('eq', $l, 0, true, $wall, $mono);
+            $b->at($wall);
+            $b->call('clock_gettime', [$b->k(0), $b->adr('nrt_ts')], false);
+            $b->br($read);
+            $b->at($mono);
+            $b->call('clock_gettime', [$b->k(Target::clockMonotonic()), $b->adr('nrt_ts')], false);
+            $b->at($read);
+            $ts = $b->adr('nrt_ts');
+            $b->ret($b->op('add', $b->op('mul', $b->ld($ts, 0), $b->k(1000000000)), $b->ld($ts, 8)));
+        } elseif ($name === self::ENVIRON) {
+            $p = Target::$linux ? $b->ld($b->adr(self::ENVIRON_PTR), 0) : $b->call('_NSGetEnviron', []);
+            $b->ret($b->ld($p, 0));
+        } elseif ($name === self::START) {
+            // main's (argc, argv), untouched by its prologue: `$argc` / `$argv` read them (__mir_argc / __mir_argv_at)
+            $this->rt->bss[self::ARGC] = 8;
+            $this->rt->bss[self::ARGV] = 8;
+            $b->st($b->param(), $b->adr(self::ARGC), 0);
+            $b->st($b->param(), $b->adr(self::ARGV), 0);
+            $b->call('signal', [$b->k(13), $b->k(1)], false);
+            if (CrashTrace::$on) {
+                $b->call(CrashTrace::INIT, [], false);
+            }
+            $b->ret();
+        } elseif ($name === self::STDIO) {
+            $this->stdio($b);
         } else {
             throw new \RuntimeException('native: unknown helper ' . $name);
         }
+    }
+
+    private function stdio(LirBuilder $b): void
+    {
+        $w = $b->param();
+        $this->rt->bss['nrt_stdio_nb'] = 24;
+        $at = $b->op('shl', $w, $b->k(3));
+        $f = $b->ld($b->ld($b->op('add', $b->adr(self::STDIO_PTRS), $at), 0), 0);
+        $out = $b->block();
+        $once = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $w, 0, true, $done, $out);
+        $b->at($out);
+        $b->call(Runtime::FLUSH, [], false);
+        $flag = $b->op('add', $b->adr('nrt_stdio_nb'), $at);
+        $b->cbr('ne', $b->ld($flag, 0), 0, true, $done, $once);
+        $b->at($once);
+        $b->st($b->k(1), $flag, 0);
+        // _IONBF is 2 on Darwin and glibc
+        $b->call('setvbuf', [$f, $b->k(0), $b->k(2), $b->k(0)], false);
+        $b->at($done);
+        $b->ret($f);
     }
 
     private function substr(LirBuilder $b): void

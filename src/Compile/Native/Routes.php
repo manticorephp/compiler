@@ -25,7 +25,7 @@ final class Routes
         '__mir_dump_object' => '__nat_dump_object', '__mir_print_r_object' => '__nat_print_r_object',
         '__mir_export_object' => '__nat_export_object', '__mc_unhandled_match_msg' => '__nat_unhandled_match_msg',
         'iterator_to_array' => '__nat_iterator_to_array', 'iterator_count' => '__nat_iterator_count',
-        'register_shutdown_function' => '__nat_register_shutdown'];
+        'register_shutdown_function' => '__nat_register_shutdown', 'getenv' => '__nat_getenv', 'putenv' => '__nat_putenv'];
 
     /**
      * A stdlib function whose php signature has a form its PHP body lacks: past the body's arity the call
@@ -35,6 +35,11 @@ final class Routes
     public const ARITY_ROUTES = ['array_keys' => '__mc_array_keys_search'];
 
     public const VAR_DUMP_LIST = '__nat_var_dump_list';
+    /** `pow` / `**` over ints and over numeric cells ({@see LowerBuiltins::stdBuiltin}) */
+    public const IPOW = '__nat_ipow';
+    public const POW = '__nat_pow';
+    /** `intval($v, $base)` with a base other than 10 */
+    public const INTVAL_BASE = '__nat_intval_base';
     public const DYN_CALL = '__nat_call_dyn';
 
     /**
@@ -53,6 +58,11 @@ final class Routes
         'min' => ['__nat_min'],
         'array_search' => ['__mc_search'],
         'explode' => ['__mir_str_replace_one'],
+        'pow' => [self::IPOW, self::POW],
+        'intval' => [self::INTVAL_BASE],
+        // InlineClosures: `microtime(true)` / `hrtime(true)` → the concretely typed helper
+        'microtime' => ['__mc_microtime_f'],
+        'hrtime' => ['__mc_hrtime_i'],
         'exit' => ['__nat_exit_arg'],
         'die' => ['__nat_exit_arg'],
     ];
@@ -85,7 +95,15 @@ final class Routes
     {
         $t = $toks[$i];
         $nk = $i + 1 < $n ? $toks[$i + 1]->kind : '';
+        if ($t->kind === TokenKind::StarStar || $t->kind === TokenKind::StarStarEquals) {
+            // `**` is `pow` to the front end
+            return [self::IPOW, self::POW];
+        }
         if ($t->kind === TokenKind::Variable) {
+            if ($t->lexeme === '$argv') {
+                // LowerPrelude: the script's `$argv` is `__mc_argv()`
+                return ['__mc_argv'];
+            }
             return $nk === TokenKind::OpenParen ? self::DYN : [];
         }
         if ($t->kind === TokenKind::Ampersand && $nk === TokenKind::Variable) {
@@ -99,6 +117,10 @@ final class Routes
         }
         if ($t->kind === TokenKind::Identifier) {
             $lw = \strtolower($t->lexeme);
+            if ($lw === 'stdin' || $lw === 'stdout' || $lw === 'stderr') {
+                // LowerPrelude: the constant is `__mc_std_res(n, __mir_stdX())`
+                return ['__mc_std_res'];
+            }
             if ($lw === '__invoke') {
                 return self::DYN;
             }

@@ -1,0 +1,40 @@
+bool(false)
+bool(true)
+string(11) "hello world"
+bool(false)
+one
+two
+three
+xy
+z
+string(8) "resource"
+string(8) "resource"
+four
+int(1)
+int(26)
+int(31)
+int(26)
+int(10)
+int(5)
+int(-255)
+int(35)
+int(12)
+int(5)
+int(42)
+int(1024)
+float(1.8446744073709552E+19)
+int(1)
+float(0.5)
+float(0.25)
+int(8)
+int(9)
+float(2.25)
+float(1.4142135623730951)
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+bool(false)

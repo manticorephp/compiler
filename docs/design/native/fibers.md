@@ -97,8 +97,7 @@ the model (same fields and switch bracketing); the native one differs where php 
   frames between the resumer's depth and its base (no wrap past `NBE_BT_CAP` either).
 - An exception a finally body throws while its fiber is destroyed propagates out of `__destruct`; `Fiber::suspend` in
   such a finally raises FiberError ("Cannot suspend in a force-closed fiber") inside the fiber.
-- No `MANTICORE_FIBER_GUARD=0` (every fiber costs two mappings: Linux `vm.max_map_count` 65530 caps ~32 000 live
-  fibers), no named "fiber stack overflow" message (the crash trace reports the SIGSEGV), no FiberError hint text on a
+- `MANTICORE_FIBER_GUARD=0` skips the guard page (M8a part 2, `async.md`: one mapping per stack instead of two); no named "fiber stack overflow" message (the crash trace reports the SIGSEGV), no FiberError hint text on a
   failed mapping.
 - Single-threaded (as the LLVM path): one current fiber, one pool.
 - By-reference captures in fiber closures wait for M6 (refused).

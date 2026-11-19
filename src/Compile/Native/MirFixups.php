@@ -1,0 +1,235 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\Mir\ArrayLit;
+use Compile\Mir\Box_;
+use Compile\Mir\Foreach_;
+use Compile\Mir\LoadLocal;
+use Compile\Mir\StoreLocal;
+use Compile\Mir\IntConst;
+use Compile\Mir\Module;
+use Compile\Mir\Node;
+use Compile\Mir\Return_;
+use Compile\Mir\Spread_;
+use Compile\Mir\StoreStaticProp_;
+use Compile\Mir\Type;
+
+/**
+ * Native-only normalisations of the front end's MIR, run once before {@see Lower} sees it ({@see Program::build}).
+ * Each one rewrites a shape the front end emits into an equivalent one the lowering already takes.
+ */
+final class MirFixups
+{
+    public static function run(Module $m): void
+    {
+        $fe = 0;
+        foreach ($m->functions as $fd) {
+            $cellStores = self::cellStores($fd->body);
+            $arrayLocals = self::arrayLocals($fd->body);
+            foreach ($fd->params as $p) {
+                if ($p->byRef && $p->arrayHinted && $p->type->kind === Type::KIND_UNKNOWN) {
+                    // a by-ref `array` parameter with no element type (`#[RefOut] array &$resource_usage = []`): an
+                    // array of cells, the bare `array` it is, so caller and callee agree on the box
+                    $p->type = Type::vec(Type::cell());
+                }
+            }
+            if ($fd->returnType->kind === Type::KIND_NULL && \str_starts_with($fd->name, '__closure_')) {
+                // a closure the front end typed `null` (its only return is `return null;`): called through the closure
+                // ABI, which answers a cell ({@see Lower::eraseCallables} types untyped closures so)
+                $fd->returnType = Type::cell();
+            }
+            $ptrRet = $fd->returnType->class === 'Ffi\\Ptr';
+            /** @var Node[] $stack */
+            $stack = [$fd->body];
+            while ($stack !== []) {
+                $n = \array_pop($stack);
+                if ($ptrRet && $n instanceof Return_ && $n->value !== null) {
+                    // `return null` (or a null arm of `return $c ? $p : null`) from a `?Ffi\Ptr` function: an address
+                    // natively, null is 0
+                    if ($n->value->kind === Node::KIND_NULL_CONST) {
+                        $n->value = new IntConst(0, $fd->returnType);
+                    } elseif ($n->value instanceof \Compile\Mir\Ternary) {
+                        $t = $n->value;
+                        if ($t->then !== null && $t->then->kind === Node::KIND_NULL_CONST) {
+                            $t->then = new IntConst(0, $fd->returnType);
+                        }
+                        if ($t->else_->kind === Node::KIND_NULL_CONST) {
+                            $t->else_ = new IntConst(0, $fd->returnType);
+                        }
+                        $t->type = $fd->returnType;
+                    }
+                }
+                if ($n instanceof StoreStaticProp_ && $n->declared !== null && self::closureLike($n->declared)) {
+                    // the class's slot type is erased to a cell ({@see Lower::eraseCallables}); the store's copy of it too
+                    $n->declared = Type::cell();
+                }
+                if ($n instanceof \Compile\Mir\Ternary && $n->then !== null && $n->type->kind === Type::KIND_BOOL && self::undeclaredIsA($m, $n->cond)) {
+                    // `is_a($e, 'PDOException') && $e->sqlstate …` with no such class in the program: the test is false
+                    // and the arm, typed against a class that is not there, never runs
+                    $n->then = new \Compile\Mir\BoolConst(false, Type::bool_());
+                }
+                if ($n instanceof \Compile\Mir\If_) {
+                    // a type test the front end's own narrowing already answers (a Monomorphize clone keeps the
+                    // impossible arm, typed against the clone: `return $d` of an int from a string function): drop it
+                    $known = self::knownTest($n->cond);
+                    if ($known === false) {
+                        $n->then = new \Compile\Mir\Block([], Type::void());
+                    } elseif ($known === true) {
+                        $n->else = null;
+                    }
+                }
+                if ($n instanceof Foreach_ && $n->array instanceof LoadLocal && \in_array($n->array->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL, Type::KIND_NULL, Type::KIND_STRING], true)) {
+                    // a loop over a local the front end narrowed to a scalar (a Monomorphize clone's dead `is_array`
+                    // branch): php iterates nothing
+                    $n->array = new ArrayLit([], Type::vec(Type::cell()));
+                    $n->body = new \Compile\Mir\Block([], Type::void());
+                }
+                if ($n instanceof Foreach_ && !$n->byRef && $n->iterClass === '' && isset($cellStores[$n->valueVar])
+                    && $n->array->type->isArray() && ($n->array->type->element?->kind ?? Type::KIND_CELL) !== Type::KIND_CELL) {
+                    // a typed loop value the body also stores as a cell (the front end re-boxes it at a join): the
+                    // loop binds a fresh local of the element type and the body's first statement stores it into
+                    // the cell local, which takes over the binding's ownership (its drop of the old value, the co-own)
+                    $var = $n->valueVar;
+                    $tmp = '__nfe' . (string)$fe++;
+                    $st = new StoreLocal($var, new LoadLocal($tmp, $n->array->type->element), $n->array->type->element);
+                    $st->line = $n->body->line;
+                    $st->ownOld = $n->ownDropValue;
+                    $n->ownDropValue = null;
+                    $n->ownCoOwn = false;
+                    $n->ownBind = null;
+                    $n->valueVar = $tmp;
+                    \array_unshift($n->body->stmts, $st);
+                }
+                if ($n instanceof StoreLocal && $n->value->kind === Node::KIND_NULL_CONST && ($n->type->kind === Type::KIND_NULL || $n->type->kind === Type::KIND_UNKNOWN)
+                    && isset($arrayLocals[$n->name])) {
+                    // `$r = null` (typed null / unknown) into a local the other stores type as an array: that array type
+                    $n->type = $arrayLocals[$n->name];
+                }
+                if ($n instanceof StoreLocal && $n->type->isArray() && $n->value->kind === Node::KIND_NULL_CONST) {
+                    // null into a local the front end typed as an array (`$w = null` for stream_select's by-ref sets):
+                    // native `[]` is the null buffer, so the empty literal is the same word (cells.md lead decision 2)
+                    $n->value = new ArrayLit([], $n->type);
+                }
+                if ($n instanceof \Compile\Mir\Invoke_ && $n->type->kind === Type::KIND_NULL) {
+                    // calling such a closure: its cell (a statement drops it)
+                    $n->type = Type::cell();
+                }
+                if ($n instanceof ArrayLit) {
+                    foreach ($n->elements as $el) {
+                        // `f(...$args)` forwarded to a variadic packs `[box(spread $args)]`: the box is the list's
+                        // element repr, which the spread's own lowering already produces
+                        if ($el->value instanceof Box_ && $el->value->value instanceof Spread_) {
+                            $el->value = $el->value->value;
+                        }
+                    }
+                }
+                foreach ($n->children() as $c) {
+                    if ($c !== null) {
+                        $stack[] = $c;
+                    }
+                }
+            }
+        }
+    }
+
+    /** @return array<string, bool> locals some store or loop binding in `$n` types as a cell (closures are their own functions) */
+    private static function cellStores(Node $n): array
+    {
+        /** @var array<string, bool> $out */
+        $out = [];
+        /** @var Node[] $stack */
+        $stack = [$n];
+        while ($stack !== []) {
+            $x = \array_pop($stack);
+            if ($x instanceof StoreLocal && $x->type->kind === Type::KIND_CELL) {
+                $out[$x->name] = true;
+            }
+            if ($x instanceof Foreach_ && !$x->byRef && $x->iterClass === '' && $x->array->type->isArray() && ($x->array->type->element?->kind ?? Type::KIND_CELL) === Type::KIND_CELL) {
+                // a loop elsewhere in the function binds the same name to cells
+                $out[$x->valueVar] = true;
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        return $out;
+    }
+
+    /** @return array<string, Type> locals some store in `$n` types as an array: the first such type (closures are their own functions) */
+    private static function arrayLocals(Node $n): array
+    {
+        /** @var array<string, Type> $out */
+        $out = [];
+        /** @var Node[] $stack */
+        $stack = [$n];
+        while ($stack !== []) {
+            $x = \array_pop($stack);
+            if ($x instanceof StoreLocal && $x->type->isArray() && !isset($out[$x->name])) {
+                $out[$x->name] = $x->type;
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        return $out;
+    }
+
+    /** `is_string($x)` / `is_array` / `is_int` / `is_float` / `is_bool` (or its negation) of a local typed as another scalar or array: false (true negated); null otherwise. */
+    private static function knownTest(Node $c): ?bool
+    {
+        if ($c instanceof \Compile\Mir\Not_) {
+            $r = self::knownTest($c->operand);
+            return $r === null ? null : !$r;
+        }
+        if (!($c instanceof \Compile\Mir\Call) || \count($c->args) !== 1 || !($c->args[0] instanceof LoadLocal)) {
+            return null;
+        }
+        $have = [Type::KIND_INT => 'is_int', Type::KIND_FLOAT => 'is_float', Type::KIND_STRING => 'is_string', Type::KIND_BOOL => 'is_bool', Type::KIND_ARRAY => 'is_array'];
+        $k = $c->args[0]->type->kind;
+        if (!isset($have[$k]) || !\in_array($c->function, $have, true)) {
+            return null;
+        }
+        // only the impossible answer: a `string` / `array` local may still hold null (`?string`, `?array` lower so)
+        return $have[$k] === $c->function ? null : false;
+    }
+
+    /** `is_a($x, 'C')` (no class-string subject) naming a class or interface the program does not declare. */
+    private static function undeclaredIsA(Module $m, Node $c): bool
+    {
+        if (!($c instanceof \Compile\Mir\Call) || $c->function !== 'is_a' || \count($c->args) !== 2 || !($c->args[1] instanceof \Compile\Mir\StringConst)) {
+            return false;
+        }
+        $cls = \ltrim($c->args[1]->value, '\\');
+        foreach ($m->classes as $name => $_) {
+            if (\strcasecmp((string)$name, $cls) === 0) {
+                return false;
+            }
+        }
+        foreach ($m->interfaceNames as $k => $v) {
+            if (\strcasecmp(\is_string($v) ? $v : (string)$k, $cls) === 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static function closureLike(Type $t): bool
+    {
+        if ($t->kind === Type::KIND_CLOSURE) {
+            return true;
+        }
+        if ($t->kind === Type::KIND_UNION) {
+            foreach ($t->atoms as $a) {
+                if ($a->kind === Type::KIND_CLOSURE || Type::isClosureLike($a)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+}

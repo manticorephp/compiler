@@ -16,6 +16,7 @@
 # and expected/<name>.err (the binary's stderr, verbatim — the uncaught-exception line is the LLVM binary's, not php's).
 # Paths: the case directory is rewritten to CASES/ in the output (a var_dump string length before it to N); store expected/ that way.
 # A case with a `// @nbe-check` line compiles with NBE_CHECK=1 (the runtime asserts it exercises) in every mode.
+# A case with a `// @nbe-openssl` line (its reach links OpenSSL: fwrite, sockets) is skipped by `--arch x86_64` on macOS.
 set -u
 # one front-end round: a helper the static stdlib demand (Compile\Native\Routes) misses fails the compile (stdlib.md §1)
 export NBE_ROUNDS=${NBE_ROUNDS:-1}
@@ -49,6 +50,8 @@ all=()
 for src in "$root"/tests/native/cases/*.php; do
   name=$(basename "$src" .php)
   [ -n "$filter" ] && [[ $name != *$filter* ]] && continue
+  # a case whose reach links OpenSSL (any stream / socket write) cannot link for x86_64 on an arm64 Mac: no x86_64 libssl
+  if [ -z "$linux" ] && [ "$arch" = "--arch x86_64" ] && grep -q '^// @nbe-openssl' "$src"; then echo "skip $name (OpenSSL, Rosetta)"; continue; fi
   all+=("$name")
 done
 pass=0; fail=0

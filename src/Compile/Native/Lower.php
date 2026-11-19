@@ -102,7 +102,9 @@ final class Lower
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
         'poke_i8' => true, 'poke_f64' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true,
         '__mir_obj_bag' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
-        'method_exists' => true, '__mir_throw_error' => true, 'is_callable' => true, '__mir_to_cell' => true];
+        'method_exists' => true, '__mir_throw_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
+        '__mc_errno' => true, '__mir_stdin' => true, '__mir_stdout' => true, '__mir_stderr' => true,
+        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'is_a' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true];
 
     /** The routing registry ({@see Routes}): builtin → the prelude helper native lowers it to. */
     public const ROUTES = Routes::ROUTES;
@@ -476,6 +478,12 @@ final class Lower
                 if ($n instanceof Call && $n->function === 'var_dump' && \count($n->args) > 1) {
                     $extra[] = Routes::VAR_DUMP_LIST;
                 }
+                if ($n instanceof Call && isset(self::BUILTIN_SET[$n->function])) {
+                    // the prelude/native workers a builtin's lowering may call (`pow` → __nat_ipow, …)
+                    foreach (Routes::REACH[$n->function] ?? [] as $h) {
+                        $extra[] = $h;
+                    }
+                }
                 if ($n instanceof Call && $n->function === 'set_exception_handler' && \count($n->args) === 1) {
                     $extra[] = self::handlerName($n->args[0]);
                 }
@@ -759,6 +767,12 @@ final class Lower
                 // a local the front end types int / float at some stores and cell at others: a cell local,
                 // its scalar stores boxed ({@see storeCell}) and its scalar reads unboxed
                 $k = 'c';
+            } elseif ($old !== $k && \in_array($old, ['i', 'f', 's', 'o', 'c'], true) && \in_array($k, ['i', 'f', 's', 'o', 'c'], true)
+                && ($old === 's' || $old === 'o' || $k === 's' || $k === 'o') && !isset($this->paramNames[$n->name])) {
+                // a local the front end types string / object at some stores and cell or another scalar at others (a join
+                // re-boxes it, two loops bind it to differently typed elements, `$r = false` then a string): a cell local, its typed stores boxed and its typed
+                // reads the payload (a foreach value: {@see MirFixups})
+                $k = 'c';
             } elseif ($k === 'c' && ($old === 's' || $old === 'a' || $old === 'o') && isset($this->paramNames[$n->name])) {
                 // a by-value param the front end widens to a cell (`$p = $p : cell`, passed to a retyped by-ref param):
                 // boxed once at entry ({@see boxWidenedParams})
@@ -840,7 +854,8 @@ final class Lower
         if ($k === 'i' && $old === 'c') {
             return;
         }
-        if ($k === 'c' && $old === 'i') {
+        if ($k === 'c' && ($old === 'i' || $old === 'f' || $old === 's' || $old === 'o')) {
+            // a loop binding cells to a local typed scalar / string / object elsewhere: a cell local (its typed stores box)
             $this->localKind[$name] = 'c';
             return;
         }
@@ -1317,6 +1332,11 @@ final class Lower
         $name = $t instanceof LoadLocal ? $t->name : '';
         $k = $this->localKind[$name] ?? '';
         $fl = $mo->flavor;
+        if (\str_starts_with($fl, 'mix')) {
+            // a local the plan saw raw at some points and boxed at others (OwnershipFlow::intern): a cell local's word is
+            // a cell, else the raw flavor
+            $fl = $k === 'c' ? 'cell' : \substr($fl, 3);
+        }
         $retain = $mo->op === 'own_retain' || $mo->op === 'own_share';
         if ($k === 's' && $fl === 'str') {
             return $retain ? Runtime::RETAIN : Runtime::RELEASE;
@@ -1327,7 +1347,7 @@ final class Lower
         if ($k === 'o' && ($fl === 'obj' || $fl === 'closure' || ($fl === 'str' && $t !== null && $t->type->isGenerator()))) {
             return $retain ? ObjectRuntime::RETAIN : ObjectRuntime::RELEASE;
         }
-        if ($k === 'c' && ($fl === 'cell' || $fl === 'closure' || $fl === 'callable' || $fl === 'erasedarr')) {
+        if ($k === 'c' && ($fl === 'cell' || $fl === 'str' || $fl === 'obj' || $fl === 'closure' || $fl === 'callable' || $fl === 'erasedarr')) {
             return $retain ? ArrayRuntime::CELL_RETAIN : ArrayRuntime::CELL_DROP;
         }
         $this->reject('ownership op ' . $mo->op . ' ' . $fl, $t === null ? '' : $t->type->toString());
@@ -1760,6 +1780,30 @@ final class Lower
     {
         $lk = self::kind($n->left->type);
         $rk = self::kind($n->right->type);
+        if ((self::isNull($n->right) && $lk === 'i' && $n->left->type->class === 'Ffi\\Ptr') || (self::isNull($n->left) && $rk === 'i' && $n->right->type->class === 'Ffi\\Ptr')) {
+            // an `Ffi\Ptr` is an address natively: null is address 0 (the LLVM path's `icmp eq ptr, null`)
+            $p = self::isNull($n->right) ? $n->left : $n->right;
+            $n = new Cmp($p, new IntConst(0, $p->type), $n->op);
+            $lk = $rk = 'i';
+        }
+        if (($n->op === '===' || $n->op === '!==') && (($lk === 'a' && self::isNull($n->right)) || ($rk === 'a' && self::isNull($n->left)))) {
+            // an array-typed value against null (a `?array` parameter, `stream_select`'s sets): null reaches an array
+            // slot as the null buffer, the empty array's word. ponytail: `[] === null` is true here; a nullable array
+            // representation distinct from `[]` lifts it
+            $p = self::isNull($n->right) ? $n->left : $n->right;
+            if (self::freshArr($p)) {
+                $this->reject('array temp compared with null', '');
+            }
+            $a = $this->expr($p);
+            $cond = $n->op === '===' ? 'eq' : 'ne';
+            if ($dst === '') {
+                $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', $cond, $t1, $t2));
+                return -1;
+            }
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $d, [$a], 0, true, '', $cond));
+            return $d;
+        }
         if ($lk === 'c' || $rk === 'c' || ($n->left->type->kind === Type::KIND_NULL && $n->right->type->kind === Type::KIND_NULL)) {
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
@@ -1969,6 +2013,20 @@ final class Lower
             && ($n->type->kind === Type::KIND_BOOL) === ($this->rp->trefType[$n->name]->kind === Type::KIND_BOOL)) {
             // bound only to typed properties of this class: their type sources keep the value of it (§10)
             return $this->trefRead($n->type, $this->refLoad($n->name));
+        }
+        if ($n instanceof LoadLocal && $this->isRef($n->name) && self::kind($n->type) === 'c'
+            && ($this->localKind[$n->name] === 'i' || $this->localKind[$n->name] === 'f')) {
+            // a scalar reference read as a cell (an argument of a dynamic call that may bind it by reference): boxed
+            $v = $this->refLoad($n->name);
+            if ($this->localKind[$n->name] === 'f') {
+                return $this->boxFloat($v);
+            }
+            foreach ($this->fd->params as $p) {
+                if ($p->name === $n->name && $p->type->kind === Type::KIND_BOOL) {
+                    return $this->boxPayload($v, MemoryAbi::CELL_TAG_BOOL);
+                }
+            }
+            return $this->boxInt($v);
         }
         if ($n instanceof LoadLocal && $this->isRef($n->name)) {
             if (self::kind($n->type) !== $this->localKind[$n->name]) {
@@ -2600,14 +2658,15 @@ final class Lower
         $k = self::kind($n->type);
         if ($n->type->kind === Type::KIND_NULL) {
             $k = $this->localKind[$n->name] ?? '';
-            if ($k !== 'o' && $k !== 'c') {
+            // an int-class local (a `?Ffi\Ptr`: `$buf = null` before its calloc) takes 0 below
+            if ($k !== 'o' && $k !== 'c' && $k !== 'i') {
                 $this->rejectNode($n);
             }
         }
         if ($k === 'a') {
             return $this->storeArray($n);
         }
-        if ($k === 'c' || (($k === 'i' || $k === 'f') && ($this->localKind[$n->name] ?? '') === 'c')) {
+        if ($k === 'c' || (($k === 'i' || $k === 'f' || $k === 's' || $k === 'o') && ($this->localKind[$n->name] ?? '') === 'c')) {
             return $this->storeCell($n);
         }
         if ($k === 's') {
@@ -2615,10 +2674,12 @@ final class Lower
             if ($app >= 0) {
                 return $app;
             }
-            if (self::kind($n->value->type) !== 's') {
+            $null = $n->value->kind === Node::KIND_NULL_CONST;
+            if (self::kind($n->value->type) !== 's' && !$null) {
                 $this->rejectNode($n);
             }
-            $v = $this->expr($n->value);
+            // null into a string local (a by-ref out argument's reset, `?string`): the null string
+            $v = $null ? $this->nullStr() : $this->expr($n->value);
             $this->elemReadCoOwn($n->value, $n->name, $v);
             $this->aliasCoOwn($n, $v, Runtime::RETAIN);
             $this->ownOp($n->ownOld);
@@ -2640,9 +2701,14 @@ final class Lower
         if ($n->ownOld !== null || $n->ownNew !== null) {
             $this->rejectNode($n);
         }
-        $v = $k === 'f' ? $this->asF($n->value) : $this->expr($n->value);
-        if ($k === 'i') {
-            $this->scalar($n->value);
+        if ($k === 'i' && $n->value->kind === Node::KIND_NULL_CONST) {
+            // null into a local the front end typed int (a by-ref out argument's reset, `?Ffi\Ptr`): 0
+            $v = $this->kInt(0);
+        } else {
+            $v = $k === 'f' ? $this->asF($n->value) : $this->expr($n->value);
+            if ($k === 'i') {
+                $this->scalar($n->value);
+            }
         }
         $l = $this->local($n->name);
         $this->assign($l, $v);

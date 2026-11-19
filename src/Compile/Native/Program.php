@@ -55,6 +55,7 @@ final class Program
         ObjectRuntime::$poison = \getenv('NBE_POOL_POISON') === '1';
         self::$check = \getenv('NBE_CHECK') === '1';
         ClassTable::grantInitMaps($module);
+        MirFixups::run($module);
         Lower::eraseCallables($module);
         $fns = Lower::reachable($module);
         self::$refCells = $module->hasRefCells || self::refForms($fns);
@@ -176,7 +177,7 @@ final class Program
         $p = new self();
         /** @var array<string, bool> $have */
         $have = [];
-        foreach ($rt->functions(Lower::runtimeRoots($lirs)) as $rf) {
+        foreach ($rt->functions(\array_merge(Lower::runtimeRoots($lirs), [StdRuntime::START])) as $rf) {
             $lirs[] = $rf;
             $have[$rf->symbol] = true;
         }
@@ -345,7 +346,7 @@ final class Program
             }
             \fwrite(\STDERR, $line . "\n");
         }
-        $init = CrashTrace::$on ? CrashTrace::INIT : '';
+        $init = StdRuntime::START;
         $p->functions['main'] = Target::$x64 ? X64\Isel::mainStub($exc, $init) : Arm64\Isel::mainStub($exc, $init);
         if ($rt->fibers) {
             foreach (FiberRuntime::code() as $sym => $code) {
@@ -578,7 +579,7 @@ final class Program
             $by[$lf->symbol] = $lf;
         }
         /** @var string[] $work */
-        $work = [Lower::symbol('__main'), Runtime::FLUSH, Runtime::UNCAUGHT, CrashTrace::INIT];
+        $work = [Lower::symbol('__main'), Runtime::FLUSH, Runtime::UNCAUGHT, CrashTrace::INIT, StdRuntime::START];
         foreach ($relocs as $at) {
             foreach ($at as $s) {
                 $work[] = $s;

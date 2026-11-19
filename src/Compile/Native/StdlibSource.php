@@ -91,7 +91,7 @@ final class StdlibSource
         }
         /** @var string[] $depPaths */
         $depPaths = $probe === '' ? [] : self::preludeFiles();
-        $key = 'nsi3';
+        $key = 'nsi4';
         try {
             $key .= "\0" . \Manticore\self_exe_id();
         } catch (\Throwable $e) {
@@ -433,6 +433,8 @@ final class StdlibSource
         $ns = '';
         $n = \count($toks);
         $depth = 0;
+        // the depth units sit at: 1 inside a braced `namespace X { … }` (the prelude's style), else 0
+        $base = 0;
         $start = -1;
         $startLine = 0;
         $kind = '';
@@ -450,7 +452,13 @@ final class StdlibSource
             if ($k === TokenKind::Eof || $k === TokenKind::InlineHtml || $k === TokenKind::CloseTag) {
                 continue;
             }
-            if ($depth === 0 && $start < 0) {
+            if ($k === TokenKind::CloseBrace && $depth === 1 && $base === 1 && $start < 0) {
+                $depth = 0;
+                $base = 0;
+                $ns = '';
+                continue;
+            }
+            if ($depth === $base && $start < 0) {
                 if ($k === TokenKind::DocComment) {
                     continue;
                 }
@@ -460,7 +468,7 @@ final class StdlibSource
                 $name = '';
                 $deps = [];
             }
-            if ($kind === '' && $depth === 0) {
+            if ($kind === '' && $depth === $base) {
                 $lw = $k === TokenKind::Keyword ? \strtolower($t->lexeme) : '';
                 if ($lw === 'function' && $i + 1 < $n && $toks[$i + 1]->kind === TokenKind::Identifier) {
                     $kind = 'f';
@@ -494,12 +502,19 @@ final class StdlibSource
                 $deps['f:' . $h] = true;
             }
             $end = false;
+            if ($k === TokenKind::OpenBrace && $kind === 'n' && $depth === 0) {
+                $depth = 1;
+                $base = 1;
+                $prevEnd = $t->line;
+                $start = -1;
+                continue;
+            }
             if ($k === TokenKind::OpenBrace) {
                 $depth++;
             } elseif ($k === TokenKind::CloseBrace) {
                 $depth--;
-                $end = $depth === 0 && $kind !== 'u' && $kind !== 'k';
-            } elseif ($k === TokenKind::Semicolon && $depth === 0) {
+                $end = $depth === $base && $kind !== 'u' && $kind !== 'k';
+            } elseif ($k === TokenKind::Semicolon && $depth === $base) {
                 $end = true;
             }
             if (!$end) {

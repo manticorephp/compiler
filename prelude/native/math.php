@@ -55,3 +55,61 @@ function __nat_pow10(int $p): float
     }
     return $r;
 }
+
+/** `int ** int` where the front end typed the result int (`**` in a native program, Routes::IPOW): a non-negative exponent. */
+function __nat_ipow(int $base, int $exp): int
+{
+    $r = 1;
+    while ($exp > 0) {
+        if (($exp & 1) === 1) {
+            $r = $r * $base;
+        }
+        $exp = $exp >> 1;
+        if ($exp > 0) {
+            $base = $base * $base;
+        }
+    }
+    return $r;
+}
+
+/** `**` over numbers or numeric cells (Routes::POW): int ** non-negative int stays exact while it fits, else a float. */
+function __nat_pow(mixed $base, mixed $exp): int|float
+{
+    $b = $base + 0;
+    $e = $exp + 0;
+    $f = __nat_fpow((float)$b, (float)$e);
+    if (is_int($b) && is_int($e) && $e >= 0 && $f > -9.2e18 && $f < 9.2e18) {
+        return __nat_ipow($b, $e);
+    }
+    return $f;
+}
+
+#[\Ffi\Library('m'), \Ffi\Symbol('pow'), \Ffi\CType('double')]
+function __nat_fpow(#[\Ffi\CType('double')] float $b, #[\Ffi\CType('double')] float $e): float {}
+
+/**
+ * `intval($value, $base)`, base ≠ 10 (Routes::INTVAL_BASE): a non-string by (int); a string as php reads it — leading
+ * blanks and a sign, a 0x / 0b prefix where the base allows it (base 0: by the prefix, a leading 0 octal), the
+ * digits by libc strtol (which saturates out of range, as php does).
+ */
+function __nat_intval_base(mixed $value, int $base): int
+{
+    if (!is_string($value)) {
+        return (int)$value;
+    }
+    $s = ltrim($value, " \t\n\r\v\f");
+    $sign = '';
+    if ($s !== '' && ($s[0] === '-' || $s[0] === '+')) {
+        $sign = $s[0];
+        $s = substr($s, 1);
+    }
+    $p = strtolower(substr($s, 0, 2));
+    if (($base === 0 || $base === 2) && $p === '0b') {
+        $base = 2;
+        $s = substr($s, 2);
+    }
+    return __nat_c_strtol($sign . $s, int_to_ptr(0), $base);
+}
+
+#[\Ffi\Library('c'), \Ffi\Symbol('strtol')]
+function __nat_c_strtol(string $s, \Ffi\Ptr $end, #[\Ffi\CType('int')] int $base): int {}
