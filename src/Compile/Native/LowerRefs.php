@@ -44,6 +44,16 @@ trait LowerRefs
     private array $postSlot = [];
     /** @var bool[] an element of it was handed out (its buffer is pinned for the call) */
     private array $postElem = [];
+    /**
+     * A conversion owed after the call (`postName` = ''): the cell slot's address vreg and the param's type; the
+     * scratch is `postSlot`. {@see refConvert}
+     * @var int[]
+     */
+    private array $postSrc = [];
+    /** @var Type[] */
+    private array $postPt = [];
+    /** @var int[] a nullable `?array` conversion: vreg of the fresh buffer a null cell went in as (0 when not null; -1 none) */
+    private array $postNull = [];
 
     private function isRef(string $name): bool
     {
@@ -60,6 +70,20 @@ trait LowerRefs
         $this->postName = [];
         $this->postSlot = [];
         $this->postElem = [];
+        $this->postSrc = [];
+        $this->postPt = [];
+        $this->postNull = [];
+    }
+
+    /** One owed copy-back: an S local (`$name`) or a conversion (`$name` = '', {@see refConvert}). */
+    private function postPush(string $name, int $slot, bool $elem, int $src = -1, ?Type $pt = null, int $null = -1): void
+    {
+        $this->postName[] = $name;
+        $this->postSlot[] = $slot;
+        $this->postElem[] = $elem;
+        $this->postSrc[] = $src;
+        $this->postPt[] = $pt ?? Type::unknown();
+        $this->postNull[] = $null;
     }
 
     /**
@@ -532,7 +556,7 @@ trait LowerRefs
      * `a_ref_slot` chained per level, the base in a frame slot (pinned-base rule: nothing the callee can
      * reach relocates that buffer during the call).
      */
-    private function refArg(Param $p, Node $a): int
+    private function refArg(Param $p, Node $a, ?FunctionDef $ctx = null, int $pi = 0, int $line = 0): int
     {
         $pk = self::kind($p->type);
         $root = $a;
@@ -567,7 +591,11 @@ trait LowerRefs
         }
         $name = $root->name;
         if ($levels === [] && $this->isRef($name)) {
-            if ($this->localKind[$name] !== $pk) {
+            $sk = $this->localKind[$name];
+            if ($sk === 'c' && $pk !== 'c') {
+                return $this->refConvert($this->boxAt($name), $p, $ctx, $pi, $line);
+            }
+            if ($sk !== $pk) {
                 $this->reject('by-ref argument $' . $name . ' of another value class than $' . $p->name, $a->type->toString());
             }
             return $this->boxAt($name);
@@ -575,8 +603,11 @@ trait LowerRefs
         if ($this->isRef($name)) {
             $this->reject('by-ref element of reference $' . $name . ' (pinned-base rule: needs an element box, step 7)', '');
         }
-        $bk = $levels === [] ? $pk : 'a';
-        if (($this->localKind[$name] ?? '') !== $bk || !isset($this->locals[$name])) {
+        $lk = $this->localKind[$name] ?? '';
+        // a whole cell local into a typed param: S-copied as the cell, converted ({@see refConvert})
+        $conv = $levels === [] && $lk === 'c' && $pk !== 'c' && $pk !== '';
+        $bk = $levels === [] && !$conv ? $pk : ($conv ? 'c' : 'a');
+        if ($lk !== $bk || !isset($this->locals[$name])) {
             $this->reject('by-ref argument $' . $name . ' for $' . $p->name, $root->type->toString());
         }
         if ($bk !== 'i' && $bk !== 'f' && !$this->ownsBuffer($name, $levels === [])) {
@@ -584,27 +615,138 @@ trait LowerRefs
         }
         foreach ($this->postName as $i => $pn) {
             if ($pn === $name) {
-                if ($levels !== [] || $this->postElem[$i]) {
-                    $this->reject('array $' . $name . ' and its element by reference in one call', '');
+                if ($levels !== [] || $this->postElem[$i] || $conv) {
+                    $this->reject('array $' . $name . ' and its element (or a conversion of it) by reference in one call', '');
                 }
                 return $this->fslot($this->postSlot[$i]);
             }
         }
         $slot = $this->slotTop++;
         $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
-        $this->postName[] = $name;
-        $this->postSlot[] = $slot;
-        $this->postElem[] = $levels !== [];
+        $this->postPush($name, $slot, $levels !== [] || $conv);
         $fs = $this->fslot($slot);
         $this->emit(new LirOp($bk === 'f' ? 'stf' : 'st', -1, [$this->locals[$name], $fs], 0));
         if ($levels === []) {
-            return $fs;
+            return $conv ? $this->refConvert($fs, $p, $ctx, $pi, $line) : $fs;
         }
         $e = $this->fslot($slot);
+        $last = $levels[\count($levels) - 1];
+        // a cell element into a typed param is converted
+        $ek = self::elemKind($last->array->type) === 'c' && $pk !== 'c' && $pk !== '' ? 'c' : $pk;
         foreach ($levels as $lv) {
-            $e = $this->refElem($e, $lv, $lv === $levels[\count($levels) - 1] ? $pk : 'a');
+            $e = $this->refElem($e, $lv, $lv === $last ? $ek : 'a', $lv === $last && $ek === $pk ? $this->missingElemText($p, $ctx, $pi, $line) : '');
+            // `a_ref_slot` may have separated / grown the buffer: the local follows its slot, so a throw before the
+            // call (a later argument, a boundary check) drops the live buffer and keeps the vivified key (php)
+            $this->emit(new LirOp('ld', $this->locals[$name], [$this->fslot($slot)], 0));
         }
-        return $e;
+        return $ek !== $pk ? $this->refConvert($e, $p, $ctx, $pi, $line) : $e;
+    }
+
+    /**
+     * A cell slot `$src` (a cell local, a cell reference, a cell element) handed to a typed by-ref param
+     * (references-m6-plan M6.10; LLVM's `emitByRefCellUnboxArg`): the callee gets a scratch frame slot in its
+     * param's class, written back into `$src` on both edges of the call's check ({@see refConvertBack}). In:
+     * php's boundary coercion with its `TypeError` (an `#[RefOut]` param starts at its class's null; a nullable
+     * param takes a null cell as that null), the scratch owning what it holds (+1). The other direction (a typed
+     * slot into a cell param) does not arise: the front end widens such a slot to a cell.
+     */
+    private function refConvert(int $src, Param $p, ?FunctionDef $fd, int $pi, int $line): int
+    {
+        $pk = self::kind($p->type);
+        $slot = $this->slotTop++;
+        $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+        $fs = $this->fslot($slot);
+        $null = -1;
+        $c = $this->cellElemRead($this->ldw($src, 0));
+        $nul = $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
+        if ($p->refOut) {
+            if ($pk === 'a' && !self::cellElems($p->type)) {
+                $this->reject('by-ref conversion into a typed-element array ($' . $p->name . ')', $p->type->toString());
+            }
+            $v = $this->nullOf($pk);
+        } else {
+            $pre = ($fd === null ? '' : $this->fnDisplay($fd)) . '(): Argument #' . (string)($pi + 1) . ' ($' . $p->name . ') must be of type ' . self::hintText($p->type, $nul);
+            $sfx = ' given' . ($fd !== null && !$fd->isPrelude && $this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
+            if ($nul && $pk !== 's') {
+                $v = $pk === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
+                if ($pk === 'a') {
+                    $null = $this->f->newVreg();
+                    $this->emit(new LirOp('const', $null, [], 0));
+                }
+                $isNull = $this->f->newBlock();
+                $notNull = $this->f->newBlock();
+                $join = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $isNull->id, $notNull->id));
+                $this->start($isNull);
+                if ($pk === 'a') {
+                    // native's `[]` is the null buffer, and so would be a null `?array`: a fresh empty buffer instead,
+                    // which the write-back recognises untouched (the cell stays null)
+                    $z = $this->call(ArrayRuntime::ALLOC, [$this->kInt(0), $this->kInt(0)], 'i');
+                    $this->emit(new LirOp('mov', $null, [$z]));
+                    $this->emit(new LirOp('mov', $v, [$z]));
+                } else {
+                    $this->emit(new LirOp('mov', $v, [$pk === 'f' ? $this->asF(new \Compile\Mir\FloatConst(0.0, Type::float_())) : $this->kInt(0)]));
+                }
+                $this->br($join);
+                $this->start($notNull);
+                $this->emit(new LirOp('mov', $v, [$this->refUnboxIn($p->type, $c, $pre, $sfx)]));
+                $this->start($join);
+            } else {
+                $v = $this->refUnboxIn($p->type, $c, $pre, $sfx, $nul);
+            }
+        }
+        $this->emit(new LirOp($pk === 'f' ? 'stf' : 'st', -1, [$v, $fs], 0));
+        $this->postPush('', $slot, false, $src, $p->type, $null);
+        return $fs;
+    }
+
+    /** A cell into typed param `$t` on the way in: coerced (php's boundary rule), owned by the scratch (+1). */
+    private function refUnboxIn(Type $t, int $c, string $pre, string $sfx, bool $nullable = false): int
+    {
+        $v = $this->unboxTo($t, $c, $pre, $sfx, $nullable);
+        if ($t->kind === Type::KIND_ARRAY) {
+            $this->call(ArrayRuntime::RETAIN, [$v], '');
+        } elseif ($t->kind === Type::KIND_OBJ || $t->kind === Type::KIND_UNION) {
+            $this->call(ObjectRuntime::RETAIN, [$v], '');
+        }
+        return $v;
+    }
+
+    /** Write conversion `$i`'s scratch back into its cell slot ({@see refConvert}): boxed (the scratch's count moves in), the old cell dropped. */
+    private function refConvertBack(int $i): void
+    {
+        $src = $this->postSrc[$i];
+        $pt = $this->postPt[$i];
+        $pk = self::kind($pt);
+        $tmp = '__rb' . (string)$this->biTmp++;
+        $this->localKind[$tmp] = $pk;
+        $this->locals[$tmp] = $pk === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
+        $w = $this->locals[$tmp];
+        $this->emit(new LirOp($pk === 'f' ? 'ldf' : 'ld', $w, [$this->fslot($this->postSlot[$i])], 0));
+        $done = $this->f->newBlock();
+        $nv = $this->postNull[$i];
+        if ($nv >= 0) {
+            // the null-in buffer, still the scratch's and still empty: the callee never wrote, the cell stays null
+            $put = $this->f->newBlock();
+            $chk = $this->f->newBlock();
+            $chk2 = $this->f->newBlock();
+            $keep = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$nv], 0, true, '', 'eq', $put->id, $chk->id));
+            $this->start($chk);
+            $this->emit(new LirOp('cbr', -1, [$w, $nv], 0, false, '', 'eq', $chk2->id, $put->id));
+            $this->start($chk2);
+            $this->emit(new LirOp('cbr', -1, [$this->ldw($w, MemoryAbi::ARRAY_LENGTH_OFFSET)], 0, true, '', 'eq', $keep->id, $put->id));
+            $this->start($keep);
+            $this->arrRelease($w);
+            $this->br($done);
+            $this->start($put);
+        }
+        $c = $this->cellOf(new LoadLocal($tmp, $pt));
+        $old = $this->ldw($src, 0);
+        $this->emit(new LirOp('st', -1, [$c, $src], 0));
+        $this->cellDrop($old);
+        $this->br($done);
+        $this->start($done);
     }
 
     /**
@@ -631,7 +773,28 @@ trait LowerRefs
     }
 
     /** One level of an element by-ref argument: separate the array at `*$slot`, vivify, the element's address; stamp the element hint. */
-    private function refElem(int $slot, ArrayAccess_ $lv, string $ek): int
+    /**
+     * The `TypeError` php raises when a missing element (vivified null) reaches a user function's non-nullable
+     * int / float / bool / string by-ref param; '' when none applies. A typed-element array cannot hold that null:
+     * native raises without vivifying (the front end's typing of such an array is the r24b repro).
+     */
+    private function missingElemText(Param $p, ?FunctionDef $fd, int $pi, int $line): string
+    {
+        $pk = self::kind($p->type);
+        if ($fd === null || $p->refOut || $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst
+            || ($pk !== 'i' && $pk !== 'f' && $pk !== 's') || self::enumOf($p->type) !== null) {
+            return '';
+        }
+        $cut = \strpos($fd->name, '__');
+        if ($fd->isPrelude || isset(StdlibSource::$internal['f:' . \strtolower($fd->name)])
+            || ($cut > 0 && isset(StdlibSource::$internal['c:' . \strtolower(\substr($fd->name, 0, $cut))]))) {
+            return '';
+        }
+        return $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1) . ' ($' . $p->name . ') must be of type ' . self::hintText($p->type, false)
+            . ', null given' . ($this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
+    }
+
+    private function refElem(int $slot, ArrayAccess_ $lv, string $ek, string $missing = ''): int
     {
         $this->pureKey($lv->index);
         $kk = $this->keyKind($lv->index);
@@ -639,6 +802,17 @@ trait LowerRefs
             $this->reject('by-ref element of ' . $lv->array->type->toString(), $lv->type->toString());
         }
         $key = $this->expr($lv->index);
+        if ($missing !== '') {
+            $has = $this->call($this->keyed($kk, ArrayRuntime::HAS, ArrayRuntime::HAS_S, ArrayRuntime::HAS_C), [$this->ldw($slot, 0), $key], 'i');
+            $bad = $this->f->newBlock();
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$has], 0, true, '', 'eq', $bad->id, $ok->id));
+            $saved = $this->enterCold($bad);
+            $this->freshKey($lv->index, $kk, $key);
+            $this->raise('TypeError', $this->lit($missing), false);
+            $this->cur = $saved;
+            $this->start($ok);
+        }
         $null = $this->nullOf($ek);
         $e = $this->call($this->keyed($kk, RefRuntime::SLOT, RefRuntime::SLOT . '_s', RefRuntime::SLOT . '_c'), [$slot, $key, $null], 'i');
         $this->freshKey($lv->index, $kk, $key);
@@ -682,8 +856,17 @@ trait LowerRefs
     private function refLoadBack(int $mark): void
     {
         $n = \count($this->postName);
+        // conversions first: they write into an S local's slot, which the copy-backs below then read
+        for ($i = $n - 1; $i >= $mark; $i--) {
+            if ($this->postName[$i] === '') {
+                $this->refConvertBack($i);
+            }
+        }
         for ($i = $mark; $i < $n; $i++) {
             $name = $this->postName[$i];
+            if ($name === '') {
+                continue;
+            }
             $fs = $this->fslot($this->postSlot[$i]);
             $this->emit(new LirOp($this->localKind[$name] === 'f' ? 'ldf' : 'ld', $this->locals[$name], [$fs], 0));
             if (\str_starts_with($name, '__bd')) {
@@ -701,6 +884,9 @@ trait LowerRefs
         \array_splice($this->postName, $mark);
         \array_splice($this->postSlot, $mark);
         \array_splice($this->postElem, $mark);
+        \array_splice($this->postSrc, $mark);
+        \array_splice($this->postPt, $mark);
+        \array_splice($this->postNull, $mark);
         $this->slotTop = $top;
     }
 }

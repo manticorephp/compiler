@@ -607,7 +607,7 @@ trait LowerObjects
                 if (!$refOk) {
                     $this->reject('by-ref argument to ' . $fd->name . ' (a call that does not copy back)', '');
                 }
-                $vals[] = $this->refArg($p, $a);
+                $vals[] = $this->refArg($p, $a, $fd, $i, $line);
                 continue;
             }
             $pk = self::kind($p->type);

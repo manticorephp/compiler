@@ -883,7 +883,13 @@ trait LowerArrays
                 continue;
             }
             if ($t instanceof LoadLocal && isset($this->locals[$t->name])) {
-                $this->emit(new LirOp('const', $this->locals[$t->name], [], 0));
+                // the name reads as null again: CELL_NULL for a cell (a raw 0 is the float 0.0), the null string
+                $k = $this->localKind[$t->name] ?? '';
+                if ($k === 's') {
+                    $this->emit(new LirOp('mov', $this->locals[$t->name], [$this->nullStr()]));
+                } else {
+                    $this->emit(new LirOp('const', $this->locals[$t->name], [], $k === 'c' ? MemoryAbi::CELL_NULL : 0));
+                }
                 continue;
             }
             if ($t instanceof \Compile\Mir\PropertyAccess_) {

@@ -1,6 +1,6 @@
 # Native backend: references
 
-Status: steps 0, 0d and 1–6 built (branch `spike/native-refs`, 2026-11-17; see "As built" at the end); M6.1–M6.5 of `references-m6-plan.md` built (2026-11-18: by-ref method / constructor args and returns, static props as static boxes, boxes of cells); 7–10 open (M6.6 onward). Scope: every PHP `&` in `src/Compile/Native`
+Status: steps 0, 0d and 1–6 built (branch `spike/native-refs`, 2026-11-17; see "As built" at the end); M6.1–M6.5 and M6.10 of `references-m6-plan.md` built (2026-11-18/19: by-ref method / constructor args and returns, static props as static boxes, boxes of cells, cell-to-typed by-ref argument conversion); 7–10 open (M6.6 onward). Scope: every PHP `&` in `src/Compile/Native`
 (MIR → LIR → optimizer → RangeScan → Isel → Mach-O). Companions: `backend.md` (LIR, optimizer
 rules, shared ownership), `objects.md`, `exceptions.md`, `cells.md` (reconciled in §8: its
 §2.6 reserves nibble 9 for this doc, its C4 / C7 steps are this doc's step 7). The rule this doc applies is the LLVM path's
@@ -114,7 +114,9 @@ per name, native rule). MIR already makes all holders of one box agree (`InferNo
 collectRefCellLocals` retypes ref-cell names to `cell`; `Monomorphize` specialises by-ref params to
 the caller's slot type). Native **verifies, never converts**: at each binding (by-ref arg, alias,
 capture, `RefCell_`) source kind ≠ target kind → refuse. There is no native scratch-slot
-conversion (`emitByRefCellBox`, LLVM cause A in reference-cells.md).
+conversion (`emitByRefCellBox`, LLVM cause A in reference-cells.md) at a *binding*; **M6.10** added it at a by-ref
+*argument* only: a cell slot (cell local, cell reference, cell element) handed to a typed by-ref param goes through a
+scratch frame slot in the param's class, written back boxed on both edges of the call (`LowerRefs::refConvert`).
 
 No magic test at run time: native never hands a non-box address to a holder that counts (§3.3),
 so retain/release are unconditional on a box (debug: `NBE_REF_CHECK=1` traps when `[p +

@@ -398,3 +398,51 @@ front-end miss is a repro + issue. (7) #669 (cycle collection) is out of M6.
 - A by-value param retyped `cell` because it is passed to a typed by-ref param (`byref_param_retype`'s `inner`) and the omitted `null` by-ref default are M6.10.
 
 **Stopped before M6.6.** M6.6 (REF cells) needs every raw cell-element read outside `cellElemRead` audited — `ArrayRuntime` copy / cow / release / compare / search helpers, by-value foreach over cell arrays, list destructuring — plus the store-through arm on every element / property store and an `NBE_CHECK=1` run of the whole suite. That is the plan's L / high-risk slice; it is left for its own session rather than half-landed. M6.7–M6.11 depend on it (M6.10 only on M6.5).
+
+## 6. As built: M6.10 (2026-11-19, branch `spike/native-m6b`)
+
+| slice | commit | what landed |
+|---|---|---|
+| M6.10 | (this commit) | `LowerRefs::refConvert`: a cell slot (a cell local through its S slot, a cell A name, a cell element through `a_ref_slot`) handed to a typed by-ref param gets a scratch frame slot in the param's class. In: php's boundary coercion (`unboxTo`, the param's `TypeError` text), an `#[RefOut]` param starts at its class's null, a nullable param takes a null cell as that null; the scratch owns a +1. Back, on both edges of the call's `chkexc` (before the S copy-backs, which then read the slot): boxed (the count moves into the cell), stored over the source, the old cell dropped. A null cell into an erased `?array` param goes in as a fresh empty buffer, and the write-back recognises it untouched (the cell stays null; php keeps the variable null when the callee skips the write, `byref_out_undefined_unwritten`). A by-value param the front end widens to a cell (`$p = $p : cell`, `byref_param_retype`'s `inner`) is boxed once at entry (`Lower::boxWidenedParams`; an int / float param retyped this way was a silent wrong answer: the raw word read as a cell). |
+
+**Deviations from §2.2.**
+- Only the cell → typed direction: a typed slot into a cell param does not arise (the front end widens such a local / array to a cell before native sees it, probed for function / method / element / param sources), so that half is not built; `refArg` refuses it by name.
+- The "unknown"-typed omitted by-ref default (`Wrap::fill(…, ?array &$out = null)` typed `unknown` by the front end: `byref_default_omitted_static`, `byref_array_retype_method_callees`, `omitted_byref_array_default_released`) stays refused: the callee itself has an `unknown` param, a front-end typing gap, not a conversion.
+
+**Fixed on the way (native).**
+- `unset($x)` of a cell local wrote a raw 0 (the float 0.0) and of a string local a 0 pointer; now `CELL_NULL` / the null string.
+- A missing element passed to a user function's non-nullable int / float / bool / string by-ref param vivified the class's zero and called (php: `TypeError`). Now the `TypeError` with php's text, without vivifying: a typed-element array cannot hold the null php leaves there (the front end's typing, LLVM repro `byref_typed_param_vivified_null_no_typeerror`).
+- After each `a_ref_slot` level the base local reloads from its S slot: a throw between the slot call and the call (a later argument, a boundary check) dropped a stale (possibly grown-away) buffer.
+- An untyped function that never returns a value (`function inc(&$n) { $n++; }`, typed `unknown`) is lowered as void (refused before: "return type : unknown").
+
+**Native tally** (`native_refusals.sh` §1.2 filters, `--run`; the filter now matches 283 cases): pass 44 → 58
+(`byref_arg_union_receiver`, `byref_cell_scalar_out`, `byref_mixed_default_null_omitted`, `byref_out_undefined_in_loop`,
+`byref_out_undefined_receivers`, `byref_out_undefined_unwritten`, `byref_param_cell_widen_entry`, `byref_param_retype`,
+`byref_typed_param_input_type_check`, `byref_untyped_params`, `fcc_interface_receiver_byref_named`, `global_keyword`,
+`global_typed`, `superglobal_byref_out`); wrong 3 → 3 (the same three non-reference cases).
+
+**Tests.** `tests/native/ref_convert` (cell locals / elements / `$_GET`-style cells into typed by-ref params, `#[RefOut]`
+stdlib out-params from a null cell, nullable `?array` out-params unwritten / written / emptied, missing elements →
+`TypeError`, a write before a throw lands, widened int / float / string params, a 200k-iteration flat-memory loop);
+refused on the base compiler.
+
+**Not done in M6.10** (still refused, by name): an `unknown`-typed callee param (front end), an element of a cell
+*base* (`$m['a']` where `$m` is a cell, `byref_erased_array_element`), arrays whose element type is `unknown`
+(`vec[unknown]`), by-ref args through a cell receiver (M6.9).
+
+**M6.6 not started (2026-11-19).** Notes for whoever lands it:
+- Native compiles the stdlib from source per program (`StdlibSource`), with the same `Lower`, so a per-program gate
+  for the deref / store-through arms (references.md R4: "program contains `RefCell_`, a non-scoped element /
+  property reference, or a ref pack") covers stdlib bodies too; the part cache keys on the lowered LIR text, so the
+  gate needs no key change.
+- Raw cell-word readers outside `cellElemRead` to audit: `ArrayRuntime` `elemOp` (retain = share the box: right for a
+  shared REF, wrong for the rc-1 unwrap the copy needs), `copy` / `cow`, `IN_ARRAY*`, `SUM*`, `IMPLODE`, `CMP`,
+  `KEY_CELL_AT`, `CELLIFY`, `TYPED`, `UNION`; `CellRuntime` `ELEM`, `SEP`, `EQ` / `SAME` / `CMP` over arrays;
+  `LowerCells::probeElem` (already `cellElemRead`), `LowerArrays::fromWord` (foreach / element reads: already
+  `cellElemRead`).
+- Element-store sites that need the store-through arm (old word REF → store into the box): `LowerCells::cellStoreElement`,
+  `LowerArrays::storeElement` (4 `SET*` sites), `LowerObjects` (2), `StdRuntime` (1), `RefRuntime::refSlot` (vivify);
+  `CellRuntime` `rc` needs the tag-9 arm (`ref_retain` / `ref_rel_c`).
+- NBE_CHECK baseline before it: 6 cases abort on the base compiler too (`arr_unset_leak`, `leak_obj_printers`,
+  `m4_enum_in_cell`, `m4_enum_narrowed_from_mixed`, `obj_enums`, `obj_printers_recursion`: "use of a freed object
+  (release)", enum objects), so "whole suite under NBE_CHECK=1" starts from 212/218.
