@@ -1053,6 +1053,10 @@ trait InferNodes
             if ($slotT->kind === Type::KIND_FLOAT && $node->value->type->kind === Type::KIND_INT) {
                 $node->value = new \Compile\Mir\Cast('float', $node->value, Type::float_());
             }
+            // a bool slot takes any scalar as its truth value (php's weak mode)
+            if ($slotT->kind === Type::KIND_BOOL && \in_array($node->value->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING], true)) {
+                $node->value = new \Compile\Mir\Cast('bool', $node->value, Type::bool_());
+            }
             $this->localTypes[$node->name] = $slotT;
             $node->type = $slotT;
             return $slotT;
@@ -1316,11 +1320,14 @@ trait InferNodes
     {
         $t = $this->inferNode($node->lvalue);
         $this->localTypes[$node->target] = $node->erased ? Type::unknown() : $t;
-        unset($this->refHeldType[$node->target], $this->refHeldMsg[$node->target]);
+        unset($this->refHeldType[$node->target], $this->refHeldMsg[$node->target], $this->refBoundCell[$node->target]);
+        // The alias of a CELL slot (an untyped property, a cell element) stays a cell: what other holders store
+        // there is not this name's flow, so a store boxes and a read is the cell, never the last value stored here.
+        if (!$node->erased && $t->kind === Type::KIND_CELL) { $this->refBoundCell[$node->target] = true; }
         // A reference to a typed scalar property keeps the property's type: php coerces (or
         // throws) what is stored through it, and the slot is the property's raw word.
         $pa = $node->lvalue;
-        if (!$node->erased && $pa instanceof PropertyAccess_ && $this->isScalarReprKind($t) && $t->kind !== Type::KIND_BOOL) {
+        if (!$node->erased && $pa instanceof PropertyAccess_ && $this->isScalarReprKind($t)) {
             $cls = $pa->object->type->class ?? '';
             while ($cls !== '' && isset($this->classes[$cls])) {
                 $cd = $this->classes[$cls];
@@ -1357,7 +1364,7 @@ trait InferNodes
         if (isset($this->localTypes[$n->source])) {
             $this->localTypes[$n->target] = $this->localTypes[$n->source];
         }
-        unset($this->refHeldType[$n->target], $this->refHeldMsg[$n->target]);
+        unset($this->refHeldType[$n->target], $this->refHeldMsg[$n->target], $this->refBoundCell[$n->target]);
         return Type::void();
     }
 

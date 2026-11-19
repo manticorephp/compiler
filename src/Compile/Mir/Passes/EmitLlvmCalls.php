@@ -3332,6 +3332,32 @@ trait EmitLlvmCalls
                         $out .= '  ' . $sel . ' = select i1 ' . $has . ', i64 ' . $ev . ', i64 ' . $dv . "\n";
                         $ev = $sel;
                     }
+                    if ($calleeRefs[$capCnt + $pi] ?? false) {
+                        // A by-ref param dereferences what it is handed: a REF element binds its box
+                        // (a cell param), anything else a scratch slot holding the value (php's
+                        // temporary) — the same binding {@see emitSpreadFill} gives a named callee.
+                        $rs = $this->ssa->allocReg();
+                        $out .= '  ' . $rs . " = alloca i64\n";
+                        $out .= '  store i64 ' . $ev . ', ptr ' . $rs . "\n";
+                        $ra = $this->ssa->allocReg();
+                        $out .= '  ' . $ra . ' = ptrtoint ptr ' . $rs . " to i64\n";
+                        $ev = $ra;
+                        $rpt = $calleeParams[$capCnt + $pi] ?? null;
+                        if ($rpt === null || $rpt->kind === Type::KIND_CELL || $rpt->kind === Type::KIND_UNKNOWN) {
+                            $rw = $this->ssa->allocReg();
+                            $out .= '  ' . $rw . ' = call i64 @__mir_array_raw_value_at(ptr ' . $arr
+                                  . ', i64 ' . (string)($pi - $base) . ")\n";
+                            $tg = $this->ssa->allocReg();
+                            $out .= '  ' . $tg . ' = and i64 ' . $rw . ', ' . (string)(~\Compile\MemoryAbi::CELL_PAYLOAD_MASK) . "\n";
+                            $isr = $this->ssa->allocReg();
+                            $out .= '  ' . $isr . ' = icmp eq i64 ' . $tg . ', ' . (string)\Compile\MemoryAbi::CELL_REF_TAG_BITS . "\n";
+                            $bx = $this->ssa->allocReg();
+                            $out .= '  ' . $bx . ' = and i64 ' . $rw . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
+                            $sel = $this->ssa->allocReg();
+                            $out .= '  ' . $sel . ' = select i1 ' . $isr . ', i64 ' . $bx . ', i64 ' . $ra . "\n";
+                            $ev = $sel;
+                        }
+                    }
                     $argList .= ', i64 ' . $ev;
                     $argTypes .= ', i64';
                     $pi = $pi + 1;

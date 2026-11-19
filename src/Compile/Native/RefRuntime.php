@@ -23,6 +23,22 @@ final class RefRuntime
     public const BOX = '__nrt_a_ref_box';
     /** `ref_slot_box(p) → box`: the cell slot at `p` (a cell property) promoted in place to `cell(REF, box)`; borrowed. */
     public const SLOT_BOX = '__nrt_ref_slot_box';
+    /**
+     * Typed references (references-m6-plan §10): in a program with typed-property references ({@see Program::$tref})
+     * a box is 32 bytes, word 16 the type-source list `[n, rec…]` (malloc'd) while the magic word says
+     * {@see TYPED_MAGIC}; a record is a typed slot's static `[code, nullable, class, "C::$p", type]`.
+     * `ref_t_add(box, rec)` / `ref_t_del(box, rec)` add / remove one source (a static box takes none: ponytail, a
+     * global or static bound to a typed property is not checked); `ref_t_slot(p, rec)` promotes typed slot `p` as
+     * {@see SLOT_BOX} and adds the slot's source to a new box; `ref_t_drop(w, rec)` / `ref_t_clone(w, rec)` are an
+     * object drop / clone of such a slot word (source off / on, the cell's count by the caller for a clone).
+     */
+    public const TYPED_MAGIC = 0x7E66000000000009;
+    public const T_ADD = '__nrt_ref_t_add';
+    public const T_DEL = '__nrt_ref_t_del';
+    public const T_SLOT = '__nrt_ref_t_slot';
+    public const T_DROP = '__nrt_ref_t_drop';
+    public const T_CLONE = '__nrt_ref_t_clone';
+    public const T_SRC_OFFSET = 16;
 
     public static function owns(string $name): bool
     {
@@ -52,9 +68,41 @@ final class RefRuntime
 
     public function gen(LirBuilder $b, string $name): void
     {
-        if ($name === self::NEW) {
+        if ($name === self::T_ADD) {
+            $this->typedAdd($b);
+        } elseif ($name === self::T_DEL) {
+            $this->typedDel($b);
+        } elseif ($name === self::T_SLOT) {
+            $p = $b->param();
+            $rec = $b->param();
+            $w = $b->ld($p, 0);
+            $ref = $b->block();
+            $mk = $b->block();
+            self::isRef($b, $w, $ref, $mk);
+            $b->at($ref);
+            $b->ret(self::boxOf($b, $w));
+            $b->at($mk);
+            $bx = $b->call(self::NEW, [$w]);
+            $b->st($b->op('orr', $bx, $b->k(MemoryAbi::CELL_REF_TAG_BITS)), $p, 0);
+            $b->call(self::T_ADD, [$bx, $rec], false);
+            $b->ret($bx);
+        } elseif ($name === self::T_DROP || $name === self::T_CLONE) {
+            $w = $b->param();
+            $rec = $b->param();
+            $ref = $b->block();
+            $done = $b->block();
+            self::isRef($b, $w, $ref, $done);
+            $b->at($ref);
+            $b->call($name === self::T_DROP ? self::T_DEL : self::T_ADD, [self::boxOf($b, $w), $rec], false);
+            $b->br($done);
+            $b->at($done);
+            if ($name === self::T_DROP) {
+                $b->call(CellRuntime::DROP, [$w], false);
+            }
+            $b->ret();
+        } elseif ($name === self::NEW) {
             $v = $b->param();
-            $base = $b->call('malloc', [$b->k(MemoryAbi::REF_BOX_BYTES)]);
+            $base = $b->call('malloc', [$b->k(Program::$tref !== [] ? MemoryAbi::REF_BOX_BYTES + 8 : MemoryAbi::REF_BOX_BYTES)]);
             $b->st($b->k(MemoryAbi::REF_TAG_MAGIC), $base, 0);
             $d = $b->addi($base, -MemoryAbi::REF_MAGIC_OFFSET);
             $b->st($v, $d, MemoryAbi::REF_VALUE_OFFSET);
@@ -117,7 +165,95 @@ final class RefRuntime
         if ($sym !== '') {
             $b->call($sym, [$b->ld($d, MemoryAbi::REF_VALUE_OFFSET)], false);
         }
+        if (Program::$tref !== []) {
+            $typed = $b->block();
+            $go = $b->block();
+            $b->cbr('eq', $b->ld($d, MemoryAbi::REF_MAGIC_OFFSET), $b->k(self::TYPED_MAGIC), false, $typed, $go);
+            $b->at($typed);
+            $b->call('free', [$b->ld($d, self::T_SRC_OFFSET)], false);
+            $b->br($go);
+            $b->at($go);
+        }
         $b->call('free', [$b->addi($d, MemoryAbi::REF_MAGIC_OFFSET)], false);
+        $b->ret();
+    }
+
+    /** {@see T_ADD}: append `rec` to the box's source list (grown by realloc), the magic word says typed. */
+    private function typedAdd(LirBuilder $b): void
+    {
+        $d = $b->param();
+        $rec = $b->param();
+        $out = $b->block();
+        $go = $b->block();
+        $b->cbr('lt', $b->ld($d, MemoryAbi::REF_RC_OFFSET), 0, true, $out, $go);
+        $b->at($out);
+        $b->ret();
+        $b->at($go);
+        $l = $b->f->newVreg();
+        $n = $b->f->newVreg();
+        $b->emit(new LirOp('const', $l, [], 0));
+        $b->emit(new LirOp('const', $n, [], 0));
+        $has = $b->block();
+        $grow = $b->block();
+        $b->cbr('eq', $b->ld($d, MemoryAbi::REF_MAGIC_OFFSET), $b->k(self::TYPED_MAGIC), false, $has, $grow);
+        $b->at($has);
+        $b->mov($l, $b->ld($d, self::T_SRC_OFFSET));
+        $b->mov($n, $b->ld($l, 0));
+        $b->br($grow);
+        $b->at($grow);
+        $sz = self::shl3($b, $n);
+        $l2 = $b->call('realloc', [$l, $b->addi($sz, 16)]);
+        $b->st($rec, $b->op('add', $l2, $sz), 8);
+        $b->st($b->addi($n, 1), $l2, 0);
+        $b->st($l2, $d, self::T_SRC_OFFSET);
+        $b->st($b->k(self::TYPED_MAGIC), $d, MemoryAbi::REF_MAGIC_OFFSET);
+        $b->ret();
+    }
+
+    private static function shl3(LirBuilder $b, int $v): int
+    {
+        $d = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $d, [$v], 3));
+        return $d;
+    }
+
+    /** {@see T_DEL}: remove one `rec` from the box's source list (the last one moves into its place); none left: untyped. */
+    private function typedDel(LirBuilder $b): void
+    {
+        $d = $b->param();
+        $rec = $b->param();
+        $out = $b->block();
+        $go = $b->block();
+        $b->cbr('ne', $b->ld($d, MemoryAbi::REF_MAGIC_OFFSET), $b->k(self::TYPED_MAGIC), false, $out, $go);
+        $b->at($out);
+        $b->ret();
+        $b->at($go);
+        $l = $b->ld($d, self::T_SRC_OFFSET);
+        $n = $b->ld($l, 0);
+        $i = $b->f->newVreg();
+        $b->emit(new LirOp('const', $i, [], 0));
+        $test = $b->block();
+        $body = $b->block();
+        $next = $b->block();
+        $found = $b->block();
+        $b->br($test);
+        $b->at($test);
+        $b->cbr('ge', $i, $n, false, $out, $body);
+        $b->at($body);
+        $p = $b->op('add', $l, self::shl3($b, $i));
+        $b->cbr('eq', $b->ld($p, 8), $rec, false, $found, $next);
+        $b->at($next);
+        $b->addi($i, 1, $i);
+        $b->br($test);
+        $b->at($found);
+        $n1 = $b->addi($n, -1);
+        $b->st($b->ld($b->op('add', $l, self::shl3($b, $n1)), 8), $p, 8);
+        $b->st($n1, $l, 0);
+        $empty = $b->block();
+        $b->cbr('ne', $n1, 0, true, $out, $empty);
+        $b->at($empty);
+        $b->call('free', [$l], false);
+        $b->st($b->k(MemoryAbi::REF_TAG_MAGIC), $d, MemoryAbi::REF_MAGIC_OFFSET);
         $b->ret();
     }
 

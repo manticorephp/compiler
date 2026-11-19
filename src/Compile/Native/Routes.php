@@ -60,7 +60,9 @@ final class Routes
         'call_user_func' => self::DYN,
         'call_user_func_array' => self::DYN_ALL,
         'is_callable' => ['__nat_is_callable', '__nat_call_dyn'],
-        'in_array' => ['__mc_search'],
+        'in_array' => ['__mc_search', '__nat_in_array', 'array_search'],
+        'max' => ['__nat_max'],
+        'min' => ['__nat_min'],
         'array_search' => ['__mc_search'],
         'explode' => ['__mir_str_replace_one'],
         'pow' => [self::IPOW, self::POW],
@@ -137,6 +139,10 @@ final class Routes
                 return ['__mc_env_mixed'];
             }
             return $nk === TokenKind::OpenParen ? self::DYN : [];
+        }
+        if ($t->kind === TokenKind::Ampersand && $nk === TokenKind::Variable) {
+            // a reference (`&$o->p`, `= &$x`, a by-ref param): typed-property references' checks (prelude/native/refs.php)
+            return ['__nat_tref_assign', '__nat_tref_bind', '__nat_tref_prop'];
         }
         if ($t->kind === TokenKind::Ellipsis) {
             $pk = $i > 0 ? $toks[$i - 1]->kind : '';

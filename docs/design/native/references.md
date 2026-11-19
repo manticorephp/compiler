@@ -485,3 +485,12 @@ body's capture param is a kept by-ref param addressed by that word; the env drop
 `&...$xs` packs (the front end's `RefCell_` literal) are walked by the scoped by-ref foreach. Spreads into by-ref params
 keep the REF cells in the thunk's argv; a thunk's by-ref param binds a REF cell argument's box. Details, ceilings and the
 tally: `references-m6-plan.md` §9, `closures.md` "M6.9".
+
+## As built, M6 finish (2026-11-19, branch `spike/native-m6r`)
+
+Typed-property references enforce php's TypeError: a typed slot a reference is taken to is stored as a cell, every
+box of such a program can carry type sources (magic `RefRuntime::TYPED_MAGIC`, source list at word 16), and every store
+through a box checks them in `prelude/native/refs.php` (coercion agreed by all sources, php's messages). By-ref
+generators (`generators.md`); element writes through a cell reference; by-ref foreach over property / cell subjects;
+element references through property / static / cell / pack roots; aliases of cell slots stay cells in the front end.
+M6.11 measured and dropped (< 5 %). Details, ceilings and the tally: `references-m6-plan.md` §10, §11.

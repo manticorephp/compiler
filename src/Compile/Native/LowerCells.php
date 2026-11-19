@@ -414,6 +414,7 @@ trait LowerCells
         $this->refTest($old, $ref, $plain);
         $this->start($ref);
         $bx = $this->refBoxOf($old);
+        $this->trefCheck($bx, $w);
         $ov = $this->cellMark($this->ldw($bx, 0));
         $this->emit(new LirOp('st', -1, [$w, $bx], 0));
         $this->cellDrop($ov);
@@ -1577,6 +1578,10 @@ trait LowerCells
             return;
         }
         if ($base instanceof LoadLocal && !$this->isRef($base->name) && isset($this->ownLocals[$base->name])) {
+            return;
+        }
+        if ($base instanceof LoadLocal && $this->isRef($base->name) && ($this->localKind[$base->name] ?? '') === 'c') {
+            // a cell reference: its value word (a box, a module cell, a by-ref param's slot) owns the cell
             return;
         }
         if ($base instanceof \Compile\Mir\PropertyAccess_ && $base->object instanceof LoadLocal

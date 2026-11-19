@@ -504,6 +504,8 @@ final class InferTypes implements Pass
     private array $retypedProps = [];
     /** @var array<string, string[]> "fn#idx" → caller candidate params its erased sites forward */
     private array $callArgForward = [];
+    /** @var array<string, bool> "fn#idx" → a by-ref param some site omits (its default null) */
+    private array $omittedRefSites = [];
     private string $callArgScanFn = '';
     /** @var array<string, int> */
     private array $callArgScanParams = [];
@@ -2233,6 +2235,16 @@ final class InferTypes implements Pass
 
     /** `Owner__method` for the class in `$class`'s parent chain that declares
      *  `$method`; `$class__method` when none does — a name no candidate has. */
+    /** `fn#idx` names a by-ref param. */
+    private function byRefParamKey(string $key): bool
+    {
+        $cut = \strrpos($key, '#');
+        if ($cut === false) { return false; }
+        $fn = $this->fnByName[\substr($key, 0, $cut)] ?? null;
+        $p = $fn === null ? null : ($fn->params[(int)\substr($key, $cut + 1)] ?? null);
+        return $p !== null && $p->byRef;
+    }
+
     private function declaringFn(string $class, string $method): string
     {
         $owner = $this->resolveMethodClass($class, $method);
@@ -2335,6 +2347,11 @@ final class InferTypes implements Pass
                 if ($lsbFn !== '' && isset($cand[$lsbFn . '#' . (string)($base + $i)])) { $key = $lsbFn . '#' . (string)($base + $i); }
                 $i = $i + 1;
                 if (!isset($cand[$key]) || isset($conflict[$key])) { continue; }
+                // A NULL at a by-ref param is its omitted default (php passes no
+                // literal by reference): no argument, nothing to observe. Read as
+                // one, it conflicted and masked every later site — a cell-floor
+                // `$m` included, so `?array &$m = null` stayed `unknown`.
+                if ($a->kind === Node::KIND_NULL_CONST && $this->byRefParamKey($key)) { $this->omittedRefSites[$key] = true; continue; }
                 // A self-recursive / forwarded arg whose OWN element type is
                 // still unknown (a recursive `f($a,...)` passing its own bare
                 // `array` param, or a vec[unknown]) carries NO element info — it

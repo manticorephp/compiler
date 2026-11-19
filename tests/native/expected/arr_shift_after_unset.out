@@ -1,0 +1,12 @@
+string(1) "b"
+int(2)
+array(1) {
+  [0]=>
+  int(3)
+}
+int(2)
+array(1) {
+  [0]=>
+  int(1)
+}
+int(2)

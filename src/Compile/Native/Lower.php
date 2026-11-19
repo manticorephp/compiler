@@ -212,6 +212,7 @@ final class Lower
             $this->scanGlobalBindings($fd->body);
         }
         $this->initObjects($module);
+        $this->trefScan($fns);
     }
 
     /**
@@ -236,6 +237,30 @@ final class Lower
         /** @var array<string, bool> $none */
         $none = [];
         return self::walk($m, false, $none);
+    }
+
+    /** Is `$n` a property access of a typed (non-cell) declared property? */
+    private static function typedProp(Node $n, ClassTable $ct): bool
+    {
+        if (!($n instanceof \Compile\Mir\PropertyAccess_) || $n->object->type->kind !== Type::KIND_OBJ || !$ct->has($n->object->type->class ?? '')) {
+            return false;
+        }
+        $cd = $ct->classes[$n->object->type->class];
+        $t = $cd->propertyTypes[$n->property] ?? null;
+        $h = \strtolower($cd->propertyMeta[$n->property]->typeHint ?? '');
+        // a typed slot the front end retyped to a cell (the target of `= &`) still declares its hint
+        return $t !== null && (($t->kind !== Type::KIND_CELL && $t->kind !== Type::KIND_UNKNOWN) || ($h !== '' && $h !== 'mixed'));
+    }
+
+    /** Does call `$n` pass a typed property to a by-ref parameter of `$fd`? */
+    private static function propByRef(Call $n, FunctionDef $fd, ClassTable $ct): bool
+    {
+        foreach ($n->args as $i => $a) {
+            if (($fd->params[$i]->byRef ?? false) && self::typedProp($a, $ct)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -389,7 +414,7 @@ final class Lower
                 if ($n instanceof Block) {
                     self::genYieldFromStores($n);
                 }
-                if ($n instanceof Foreach_ && $n->array->type->isGenerator()) {
+                if ($n instanceof Foreach_ && ($n->array->type->isGenerator() || $n->iterClass === 'Generator')) {
                     foreach (self::genForeach($n, $ct) as $callee) {
                         if (isset($byName[$callee]) && !isset($seen[$callee])) {
                             $seen[$callee] = true;
@@ -418,6 +443,27 @@ final class Lower
                 }
                 if ($routed) {
                     $extra[] = $route;
+                }
+                if (($n instanceof \Compile\Mir\RefAddr_ && self::typedProp($n->lvalue, $ct)) || ($n instanceof \Compile\Mir\RefCell_ && self::typedProp($n->refSource, $ct))
+                    || ($n instanceof \Compile\Mir\StoreProperty && $n->value instanceof \Compile\Mir\RefCell_ && self::typedProp(new \Compile\Mir\PropertyAccess_($n->object, $n->property, $n->type), $ct))
+                    || ($n instanceof Call && isset($byName[$n->function]) && self::propByRef($n, $byName[$n->function], $ct))) {
+                    // a reference to a typed property ({@see Program::$tref}): the checks of prelude/native/refs.php
+                    foreach ([self::TREF_ASSIGN, self::TREF_BIND, self::TREF_PROP] as $h) {
+                        if (isset($byName[$h])) {
+                            $extra[] = $h;
+                        } elseif ($collect) {
+                            $externs[$h] = true;
+                        }
+                    }
+                }
+                if ($n instanceof Call && ($n->function === 'in_array' || (($n->function === 'max' || $n->function === 'min') && \count($n->args) === 1))) {
+                    // forms the inline lowering does not take go to PHP's loops (prelude/native/arrays.php)
+                    $h = $n->function === 'in_array' ? self::IN_ARRAY_FN : '__nat_' . $n->function;
+                    if (isset($byName[$h])) {
+                        $extra[] = $h;
+                    } elseif ($collect) {
+                        $externs[$h] = true;
+                    }
                 }
                 if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
                     $extra[] = self::ARITY_ROUTES[$n->function];
@@ -741,7 +787,7 @@ final class Lower
                 $this->bindKind($n->keyVar, 'c');
             }
         } elseif ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o') {
-            $this->bindKind($n->valueVar, $this->iterVarKind($n, 'current'));
+            $this->bindKind($n->valueVar, $n->byRef || isset($this->rp->cellBound[$n->valueVar]) ? 'c' : $this->iterVarKind($n, 'current'));
             if ($n->keyVar !== null) {
                 $this->bindKind($n->keyVar, $this->iterVarKind($n, 'key'));
             }
@@ -1121,7 +1167,7 @@ final class Lower
             }
             return;
         }
-        if ($n instanceof Foreach_ && $n->bindRef) {
+        if ($n instanceof Foreach_ && $n->bindRef && $n->iterClass === '') {
             $this->foreachBindRef($n);
             return;
         }
@@ -1362,7 +1408,7 @@ final class Lower
         }
         $this->retWord = -1;
         $dropped = false;
-        if ($this->fd->returnsByRef) {
+        if (RefPlan::retBox($this->fd)) {
             $r = $this->refReturnBox($v);
             $this->ownDrops($n, '');
             $dropped = true;
@@ -1964,6 +2010,12 @@ final class Lower
             $f = self::kind($n->type) === 'f';
             return $this->call($f ? CellRuntime::TO_FLOAT : CellRuntime::TO_INT, [$this->refLoad($n->name)], $f ? 'f' : 'i');
         }
+        if ($n instanceof LoadLocal && $this->isRef($n->name) && $this->localKind[$n->name] === 'c' && !isset($this->rp->byRefParam[$n->name])
+            && ($this->rp->trefType[$n->name] ?? null) !== null && self::kind($n->type) !== 'c' && self::kind($n->type) === self::kind($this->rp->trefType[$n->name])
+            && ($n->type->kind === Type::KIND_BOOL) === ($this->rp->trefType[$n->name]->kind === Type::KIND_BOOL)) {
+            // bound only to typed properties of this class: their type sources keep the value of it (§10)
+            return $this->trefRead($n->type, $this->refLoad($n->name));
+        }
         if ($n instanceof LoadLocal && $this->isRef($n->name) && self::kind($n->type) === 'c'
             && ($this->localKind[$n->name] === 'i' || $this->localKind[$n->name] === 'f')) {
             // a scalar reference read as a cell (an argument of a dynamic call that may bind it by reference): boxed
@@ -2559,6 +2611,21 @@ final class Lower
         if ($to === 's') {
             return $this->strOperand($n->operand, $n->allocKind === AllocationKind::ARENA);
         }
+        if ($from === 's' && ($to === 'i' || $to === 'f') && $n->type->kind !== Type::KIND_BOOL && \str_starts_with($n->typeErr, 'Cannot assign string')) {
+            // a typed sink's coercion (TypeCheck::coerceScalar): a non-numeric string raises its TypeError, not 0
+            $mark = \count($this->tmpV);
+            [$cv, $raw] = $this->boxNode($n->operand);
+            $fresh = $raw >= 0 && $this->freshStr($n->operand);
+            if ($fresh) {
+                $this->pushTmp($raw, 's');
+            }
+            $d = $this->unboxTo($n->type, $cv, 'Cannot assign ', \substr($n->typeErr, \strlen('Cannot assign string')));
+            $this->truncTmp($mark);
+            if ($fresh) {
+                $this->release($raw);
+            }
+            return $d;
+        }
         if ($from === 's') {
             return $this->numOf($n->operand, $n->type->kind === Type::KIND_BOOL ? 'b' : $to);
         }
@@ -3021,12 +3088,12 @@ final class Lower
         $top = $this->slotTop;
         $args = $this->argVals($fd, 0, $n->args, $n->line, true);
         $this->nullArgChecks($fd, $n, $args);
-        $rk = $fd->returnsByRef ? 'i' : self::kind($fd->returnType);
+        $rk = RefPlan::retBox($fd) ? 'i' : self::kind($fd->returnType);
         $d = $this->call(self::symbol($fd->name), $args, $rk === '' ? 'i' : $rk);
         $this->refCheck($post, $top, $n->ownLive);
         $this->truncTmp($mark);
         $this->releaseArgs($n->args, $args);
-        return $fd->returnsByRef && !$raw ? $this->derefResult($n, $d) : $d;
+        return RefPlan::retBox($fd) && !$raw ? $this->derefResult($n, $d) : $d;
     }
 
     /**
