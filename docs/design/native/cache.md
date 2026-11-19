@@ -31,10 +31,12 @@ The rest of a compile is the link (`cc`, 50–120 ms) and the object writer (2�
 
 Findings, in order of weight:
 
-1. **The front end dominates and ran 2–3 times.** The stdlib unit is cut from source by demand; the names native
-   lowering itself routes to (`explode` → `__nat_explode`, `match` → `__nat_unhandled_match_msg`, `printf` →
-   `__mc_format`, the sort helpers, `__nat_call_dyn`) are found only after a whole `lower_module`, which then runs
-   again with them (`stdlib.md` §1 step 4). Each round costs the full front end (≈ 200–400 ms on the cases).
+1. **The front end dominates and ran 2–3 times.** (Fixed by M12b, below: one round.) The stdlib unit is cut from
+   source by demand; the names native lowering itself routes to (`explode` → `__nat_explode`, `match` →
+   `__nat_unhandled_match_msg`, `printf` → `__mc_format`, the sort helpers, `__nat_call_dyn`) were found only after a
+   whole `lower_module`, which then ran again with them (`stdlib.md` §1 step 4). Each round costs the full front end
+   (≈ 200–400 ms on the cases). Before M12b, cold: 204 of the 217 `tests/native` cases ran 2 rounds, 10 ran 3 (every
+   program: a prelude generator in `core_interfaces.php` made `Generator` a demand of round 2).
 2. **The backend is 15–35 % of a compile**; of it, the stdlib / prelude bodies and the runtime helpers are the larger
    half for any program that touches arrays, strings or closures (`clo_stdlib`: lib 233 ms, rt 40 ms, user 120 ms).
    `opt` is the biggest phase, then `regalloc` (RangeScan), `isel` small; `inline` and `lower` ≈ 5 % each.
@@ -102,8 +104,9 @@ file's path, size, mtime), every `prelude/*.php` file's path / size / mtime, the
 `MANTICORE_MEMORY`, and each source's path and sha1. The next compile of the same input starts from them: one round.
 The rounds still run until nothing is missing, so a stale hint cannot drop a function; the stdlib unit is sorted by
 unit, not by root order, so the hinted round is byte-identical to the last cold round. An edited program misses
-(the hint is per exact input); a static fix (indexing prelude bodies and the routing tables so round 0 is complete)
-is open (§8).
+(the hint is per exact input). **M12b made round 0 complete** (`stdlib.md` §1: the routing registry
+`Compile\Native\Routes`, construct triggers, `prelude/*.php` indexed for dependencies), so the hint is now only a
+fallback for what the registry still misses; `NBE_ROUNDS=1` ignores it and fails a compile that needs a second round.
 
 ## 4. `-j N`
 
@@ -179,9 +182,8 @@ program again (one front-end round, every function a hit). Cache = the entries t
 
 ## 8. Ceilings and next steps
 
-- The front end is now the cost of a warm compile (≈ 80 % of it). An edited program still runs the rounds; making
-  round 0 complete statically (index `prelude/*.php` bodies' mentions and close over `Lower::ROUTES` / builtin
-  routes) would remove them for every compile, cache or not.
+- The front end is now the cost of a warm compile (≈ 80 % of it). Done in M12b: round 0 is complete statically, so
+  an edited program runs ONE round, cache or not (§9).
 - A warm hit still decodes every function's LIR (needed when a later function inlines it, and by `live()`):
   ≈ 0.3 ms per function; lazy decoding of big non-inlinable bodies would cut it.
 - Entries are verbose text (≈ 13 KB per function on average, ~1–4 MB per program); no compression (zlib in the
@@ -190,3 +192,35 @@ program again (one front-end round, every function a hit). Cache = the entries t
 - `-j` covers selection only (≈ 40 % of a cold backend).
 - `-j` workers' cache writes are not counted in the parent's `native cache:` line.
 - `NBE_INLINE_TRACE=1` turns the function cache off (a hit skips the inliner, so it would print nothing).
+
+## 9. One front-end round (M12b)
+
+Status 2026-11-19 (`spike/native-m12b`): every `tests/native` case (217) compiles in ONE front-end round, cold, with
+`NBE_ROUNDS=1` (before: 204 cases 2 rounds, 10 cases 3, 3 cases 1). How: `stdlib.md` §1 step 2 / 4 (`Compile\Native\Routes`
+registry + construct triggers + `prelude/*.php` indexed for dependencies; `Generator` demanded only when a generator
+function is REACHED, not when the module merely contains one). `MANTICORE_PHASE_TRACE=1` prints
+`native stdlib rounds: N` (`(hinted)` when the rounds hint supplied roots).
+
+An over-approximating demand costs front-end time (a unit the walk then prunes), so the triggers are narrow: string
+literals count only in `fnLits` positions (call argument, stored / returned value, ternary arm) and only once a dynamic
+call is demanded; a first version took every literal and pulled `date` / http / dns units into `clo_stdlib` (unit
+7600 lines vs 1340 now, compile 1620 ms vs 1190).
+
+Wall ms / peak RSS MB, macOS arm64, shared machine (load 8-20, ±10 %), compile only (`--quiet`). cold = `NBE_CACHE=0`;
+warm = second compile with the part cache and rounds hint populated (the old compiler's hint made its warm compile one round).
+
+| case | before cold | after cold | before warm | after warm | rounds before → after (cold) | RSS cold before → after |
+|---|---|---|---|---|---|---|
+| hello | 430 | 200 | 210 | 190 | 2 → 1 | 71 → 68 |
+| `json_array` | 440 | 260 | 220 | 220 | 2 → 1 | 100 → 99 |
+| `loop_carried_cell_local` | 580 | 510 | 330 | 390 | 2 → 1 | 181 → 175 |
+| `obj_enums` | 1870 | 650 | 500 | 510 | 3 → 1 | 219 → 201 |
+| `preg_callback` | 1710 | 1130 | 890 | 900 | 2 → 1 | 314 → 295 |
+| `clo_stdlib` | 1520 | 1190 | 860 | 840 | 2 → 1 | 420 → 404 |
+
+Cold gains 10-65 %; warm is unchanged (the hint already made it one round), and an edited program no longer needs a
+cold first round. The static demand is slightly looser than a hint (it cannot know what is not reached), which is
+why `loop_carried_cell_local` warm is ~60 ms slower; the index grew 1.68 → 1.91 MB (prelude dependency units),
+thaw cost sits inside the `native stdlib index` step (not measured apart).
+Left open: a program whose front-end rewrite introduces a helper nothing names falls back to the extra round
+(`NBE_ROUNDS=1` names it); the hint still covers that for repeat compiles.

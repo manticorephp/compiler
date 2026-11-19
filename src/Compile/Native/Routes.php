@@ -1,0 +1,123 @@
+<?php
+
+namespace Compile\Native;
+
+use Lexer\TokenKind;
+
+/**
+ * The native lowering's routing knowledge, in ONE place: which builtin / construct is lowered to which
+ * prelude or stdlib helper. Lowering reads its helper names from here ({@see Lower::ROUTES}, ARITY_ROUTES,
+ * {@see Routes::REACH}); the stdlib demand ({@see StdlibSource::source}) closes the program's mentions over
+ * the same tables BEFORE the first front-end round, so a native compile normally needs one round
+ * (`docs/design/native/stdlib.md` §1). A helper the lowering reaches that this table misses costs one more round
+ * (the fallback loop) and fails under `NBE_ROUNDS=1` (the native test runner sets it).
+ */
+final class Routes
+{
+    /**
+     * Codegen builtins with no stdlib body that native lowers as a call to the prelude function
+     * EmitLlvm's builtin also ends in ({@see LowerBuiltins::routed}).
+     * @var array<string, string>
+     */
+    public const ROUTES = ['var_dump' => '__mir_var_dump', 'print_r' => '__mir_print_r_str', 'var_export' => '__mir_var_export',
+        '__mir_float_repr' => '__mc_dtoa_core', 'sprintf' => '__mc_format', 'printf' => '__mc_format',
+        'implode' => '__nat_implode', 'join' => '__nat_implode', 'explode' => '__nat_explode',
+        '__mir_dump_object' => '__nat_dump_object', '__mir_print_r_object' => '__nat_print_r_object',
+        '__mir_export_object' => '__nat_export_object', '__mc_unhandled_match_msg' => '__nat_unhandled_match_msg',
+        'iterator_to_array' => '__nat_iterator_to_array', 'iterator_count' => '__nat_iterator_count',
+        'register_shutdown_function' => '__nat_register_shutdown'];
+
+    /**
+     * A stdlib function whose php signature has a form its PHP body lacks: past the body's arity the call
+     * goes to the worker the LLVM builtin calls for that form ({@see LowerBuiltins::overArity}).
+     * @var array<string, string>
+     */
+    public const ARITY_ROUTES = ['array_keys' => '__mc_array_keys_search'];
+
+    public const VAR_DUMP_LIST = '__nat_var_dump_list';
+    public const DYN_CALL = '__nat_call_dyn';
+
+    /**
+     * Helpers a name's native lowering reaches that no body names: trigger (a builtin, or a helper) → helpers.
+     * @var array<string, string[]>
+     */
+    public const REACH = [
+        'var_dump' => ['__mc_dtoa_core', '__nat_dump_object', self::VAR_DUMP_LIST],
+        'var_export' => ['__mc_dtoa_core', '__mc_var_export_qstr', '__nat_export_object'],
+        'print_r' => ['__nat_print_r_object'],
+        'set_exception_handler' => ['__nat_call_dyn', '__nat_xh_dispatch', '__nat_xh_stack'],
+        'register_shutdown_function' => ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_shutdown', '__nat_is_callable'],
+        'is_callable' => ['__nat_is_callable', '__nat_call_dyn'],
+        'in_array' => ['__mc_search'],
+        'array_search' => ['__mc_search'],
+        'explode' => ['__mir_str_replace_one'],
+        'exit' => ['__nat_exit_arg'],
+        'die' => ['__nat_exit_arg'],
+    ];
+
+    /** The dynamic-call family ({@see LowerClosures::callableRound}). */
+    private const DYN = ['__nat_call_dyn'];
+    private const DYN_ALL = ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named'];
+
+    /** Helpers demanded by name `$name` (lowercase, bare): its route, its over-arity worker, what it reaches. @return string[] */
+    public static function helpers(string $name): array
+    {
+        $out = self::REACH[$name] ?? [];
+        if (isset(self::ROUTES[$name])) {
+            $out[] = self::ROUTES[$name];
+        }
+        if (isset(self::ARITY_ROUTES[$name])) {
+            $out[] = self::ARITY_ROUTES[$name];
+        }
+        return $out;
+    }
+
+    /**
+     * Helpers a SYNTAX construct at token `$i` needs: the front end / lowering emit calls to them without the
+     * source naming any (`match` → the unhandled-match message, `$f(...)` → the dynamic-call family, …).
+     * An over-approximation is cheap (the reachable walk prunes), a miss costs a front-end round.
+     * @param \Lexer\Token[] $toks
+     * @return string[]
+     */
+    public static function constructHelpers(array $toks, int $i, int $n): array
+    {
+        $t = $toks[$i];
+        $nk = $i + 1 < $n ? $toks[$i + 1]->kind : '';
+        if ($t->kind === TokenKind::Variable) {
+            return $nk === TokenKind::OpenParen ? self::DYN : [];
+        }
+        if ($t->kind === TokenKind::Ellipsis) {
+            $pk = $i > 0 ? $toks[$i - 1]->kind : '';
+            return ($pk === TokenKind::OpenParen || $pk === TokenKind::Comma) && ($nk === TokenKind::Variable || $nk === TokenKind::OpenBracket)
+                ? self::DYN_ALL : [];
+        }
+        if ($t->kind === TokenKind::Identifier) {
+            $lw = \strtolower($t->lexeme);
+            if ($lw === '__invoke') {
+                return self::DYN;
+            }
+            if ($lw === 'bindto' || $lw === 'bind' || $lw === 'call') {
+                $pk = $i > 0 ? $toks[$i - 1]->kind : '';
+                if ($nk === TokenKind::OpenParen && ($pk === TokenKind::Arrow || $pk === TokenKind::DoubleColon)) {
+                    return ['__nat_closure_bind', '__nat_call_dyn'];
+                }
+            }
+            return [];
+        }
+        if ($t->kind !== TokenKind::Keyword) {
+            return [];
+        }
+        $lw = \strtolower($t->lexeme);
+        if ($lw === 'match') {
+            return ['__mc_unhandled_match_msg'];
+        }
+        if ($lw === 'foreach') {
+            // over a plain object: EmitLlvmControl rewrites the base to the public-properties array
+            return ['__mc_public_object_vars', 'array_keys'];
+        }
+        if ($lw === 'finally') {
+            return ['__mc_finally_chain'];
+        }
+        return [];
+    }
+}

@@ -24,7 +24,7 @@ trait LowerBuiltins
     {
         $name = $n->function;
         $argc = \count($n->args);
-        if ($name === 'var_dump' && $argc > 1 && isset($this->callees['__nat_var_dump_list'])) {
+        if ($name === 'var_dump' && $argc > 1 && isset($this->callees[Routes::VAR_DUMP_LIST])) {
             /** @var \Compile\Mir\ArrayElement_[] $els */
             $els = [];
             foreach ($n->args as $a) {
@@ -33,17 +33,17 @@ trait LowerBuiltins
                 }
                 $els[] = new \Compile\Mir\ArrayElement_(null, $a);
             }
-            return $this->userCall($this->synth('__nat_var_dump_list', [new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], Type::void(), $n));
+            return $this->userCall($this->synth(Routes::VAR_DUMP_LIST, [new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], Type::void(), $n));
         }
         if ($name === 'var_dump' && $argc >= 1) {
             $r = -1;
             foreach ($n->args as $a) {
-                $r = $this->userCall($this->synth('__mir_var_dump', [$a, new IntConst(0, Type::int_())], Type::void(), $n));
+                $r = $this->userCall($this->synth(self::ROUTES['var_dump'], [$a, new IntConst(0, Type::int_())], Type::void(), $n));
             }
             return $r;
         }
         if (($name === 'print_r' || $name === 'var_export') && ($argc === 1 || ($argc === 2 && $n->args[1] instanceof BoolConst))) {
-            $c = $this->synth($name === 'print_r' ? '__mir_print_r_str' : '__mir_var_export', [$n->args[0], new IntConst(0, Type::int_())], Type::string_(), $n);
+            $c = $this->synth($name === 'print_r' ? self::ROUTES['print_r'] : self::ROUTES['var_export'], [$n->args[0], new IntConst(0, Type::int_())], Type::string_(), $n);
             if ($argc === 2 && $n->args[1] instanceof BoolConst && $n->args[1]->value) {
                 return $this->userCall($c);
             }
@@ -54,12 +54,12 @@ trait LowerBuiltins
             if (self::elemKind($n->args[1]->type) === 's' || self::emptyLit($n->args[1])) {
                 return $this->arrayBuiltin(new Call('implode', $n->args, $n->type));
             }
-            return $this->userCall($this->synth('__nat_implode', $n->args, Type::string_(), $n));
+            return $this->userCall($this->synth(self::ROUTES['implode'], $n->args, Type::string_(), $n));
         }
         if ($name === 'explode' && ($argc === 2 || $argc === 3)) {
             // the prelude body is a bootstrap twin without php's negative limit
-            $c = $this->synth('__nat_explode', $n->args, $n->type, $n);
-            $fd = $this->callees['__nat_explode'] ?? null;
+            $c = $this->synth(self::ROUTES['explode'], $n->args, $n->type, $n);
+            $fd = $this->callees[self::ROUTES['explode']] ?? null;
             return $this->userCall($fd === null ? $c : $this->withDefaults($c, $fd));
         }
         if (($name === 'sprintf' || $name === 'printf') && $argc >= 1) {
@@ -72,7 +72,7 @@ trait LowerBuiltins
                 }
                 $els[] = new \Compile\Mir\ArrayElement_(null, $n->args[$i]);
             }
-            $c = $this->synth('__mc_format', [$n->args[0], new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], Type::string_(), $n);
+            $c = $this->synth(self::ROUTES['sprintf'], [$n->args[0], new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], Type::string_(), $n);
             if ($name === 'sprintf') {
                 return $this->userCall($c);
             }
@@ -97,7 +97,7 @@ trait LowerBuiltins
             }
             $bits = $this->f->newVreg();
             $this->emit(new LirOp('fbits', $bits, [$f]));
-            $fd = $this->callees['__mc_dtoa_core'] ?? null;
+            $fd = $this->callees[self::ROUTES['__mir_float_repr']] ?? null;
             if ($fd === null) {
                 $this->reject('builtin ' . $name . ' (no __mc_dtoa_core)', '');
             }
