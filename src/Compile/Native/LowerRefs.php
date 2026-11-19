@@ -980,7 +980,7 @@ trait LowerRefs
     private function propBox(\Compile\Mir\PropertyAccess_ $p, Node $at): int
     {
         $obj = $p->object;
-        if (!($obj instanceof LoadLocal) || self::kind($obj->type) !== 'o' || $this->freshObj($obj)
+        if (!($obj instanceof LoadLocal || $obj instanceof \Compile\Mir\PropertyAccess_) || self::kind($obj->type) !== 'o' || $this->freshObj($obj)
             || $this->magicFn($obj->type, $p->property, '__get') !== '' || $this->hookFn($obj->type, $p->property, 'get') !== ''
             || $this->hookFn($obj->type, $p->property, 'set') !== '') {
             $this->reject('reference to property ' . $p->property . ' of ' . $obj->kind, $at->kind);
