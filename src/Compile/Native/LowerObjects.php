@@ -733,7 +733,7 @@ trait LowerObjects
     /** Result class of a call to `$fd`: '' for void / a constructor's unknown. */
     private static function retKind(FunctionDef $fd): string
     {
-        if ($fd->returnsByRef) {
+        if (RefPlan::retBox($fd)) {
             throw new \RuntimeException('native: ' . $fd->name . ': unsupported by-ref method return');
         }
         $k = self::kind($fd->returnType);
@@ -743,7 +743,7 @@ trait LowerObjects
     /** {@see retKind} of a method / static call, which takes a by-ref body's box ({@see refResult}). */
     private static function methodRetKind(FunctionDef $fd): string
     {
-        return $fd->returnsByRef ? 'i' : self::retKind($fd);
+        return RefPlan::retBox($fd) ? 'i' : self::retKind($fd);
     }
 
     private function resultVreg(string $rk): int
@@ -777,7 +777,7 @@ trait LowerObjects
      */
     private function refResult(FunctionDef $fd, int $d, bool $raw): int
     {
-        if (!$fd->returnsByRef || $raw) {
+        if (!RefPlan::retBox($fd) || $raw) {
             return $d;
         }
         return $this->derefResult(new \Compile\Mir\NullConst($fd->returnType), $d);
@@ -1439,12 +1439,12 @@ trait LowerObjects
         $self = self::takesThis($fd0);
         foreach ($fds as $fd) {
             if (\count($fd->params) === \count($fd0->params) && $fd->params[0]->name === 'this' && self::methodRetKind($fd) !== self::methodRetKind($fd0)
-                && $boxed && !$fd->returnsByRef && !$fd0->returnsByRef) {
+                && $boxed && !RefPlan::retBox($fd) && !RefPlan::retBox($fd0)) {
                 // the targets answer different classes (a narrowed return): each arm boxes into the caller's cell
                 return $this->dispatchBoxed($byFn, $recv, $args, $live);
             }
             if (\count($fd->params) !== \count($fd0->params) || self::methodRetKind($fd) !== self::methodRetKind($fd0)
-                || self::takesThis($fd) !== $self || $fd->returnsByRef !== $fd0->returnsByRef) {
+                || self::takesThis($fd) !== $self || RefPlan::retBox($fd) !== RefPlan::retBox($fd0)) {
                 $this->reject('dispatch of ' . $method . ' over differing signatures', '');
             }
             foreach ($fd->params as $i => $p) {
@@ -2765,8 +2765,8 @@ trait LowerObjects
 
     private function foreachIter(\Compile\Mir\Foreach_ $fe): void
     {
-        if ($fe->byRef) {
-            $this->reject($fe->iterClass === 'Generator' ? 'by-reference foreach over a generator (references, M6)' : 'by-ref foreach over an object', $fe->array->type->toString());
+        if ($fe->byRef && $fe->iterClass !== 'Generator') {
+            $this->reject('by-ref foreach over an object', $fe->array->type->toString());
         }
         $it = Type::obj($fe->iterClass);
         $live = $fe->ownLive;
@@ -2791,19 +2791,27 @@ trait LowerObjects
         $v = $this->protoCall($it, $iter, 'valid', [], $live);
         $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $body->id, $exit->id));
         $this->start($body);
-        $cur = $this->iterBind($it, 'current', $this->protoCall($it, $iter, 'current', [], $live), $fe->valueVar);
-        $this->ownOp($fe->ownDropValue ?? $this->genYfDrop($fe->valueVar));
-        $this->assign($this->local($fe->valueVar), $cur);
+        if (!$fe->byRef) {
+            $cur = $this->iterBind($it, 'current', $this->protoCall($it, $iter, 'current', [], $live), $fe->valueVar);
+            $this->iterStore($fe->valueVar, $cur, $fe->ownDropValue);
+        } elseif (!$fe->bindRef) {
+            $this->genBindRef($fe->valueVar, $iter);
+        }
         if ($fe->keyVar !== null) {
             $k = $this->iterBind($it, 'key', $this->protoCall($it, $iter, 'key', [], $live), $fe->keyVar);
-            $this->ownOp($fe->ownDropKey ?? $this->genYfDrop($fe->keyVar));
-            $this->assign($this->local($fe->keyVar), $k);
+            $this->iterStore($fe->keyVar, $k, $fe->ownDropKey);
         }
         $this->breakTo[] = $exit->id;
         $this->continueTo[] = $step->id;
         // -2: a loop that owns an object a `break N` past it would strand
         $this->pushLoop($fe->iterAggregate ? -2 : -1, -1, -1);
+        if ($fe->bindRef) {
+            $this->genRefIter[] = $iter;
+        }
         $this->stmt($fe->body);
+        if ($fe->bindRef) {
+            \array_pop($this->genRefIter);
+        }
         $this->popLoop();
         \array_pop($this->breakTo);
         \array_pop($this->continueTo);
@@ -2824,6 +2832,24 @@ trait LowerObjects
             // php's iterator lets go of the generator, then its own handle
             $this->objRelease($feh);
         }
+    }
+
+    /**
+     * A protocol result `$v` (+1, the variable's class) into loop variable `$var`: the plan's drop of the previous
+     * binding, then the store; a reference (`$v` bound by an earlier `&`) stores through its box.
+     */
+    private function iterStore(string $var, int $v, ?\Compile\Mir\MemoryOp_ $drop): void
+    {
+        if ($this->isRef($var)) {
+            $this->refAssign($var, $v);
+            $k = $this->localKind[$var];
+            if ($k !== 'i' && $k !== 'f') {
+                $this->releaseKind($k, $v);
+            }
+            return;
+        }
+        $this->ownOp($drop ?? $this->genYfDrop($var));
+        $this->assign($this->local($var), $v);
     }
 
     /** The class a loop variable of an object foreach takes: the front end's (a cell when the iterator is an interface). */
