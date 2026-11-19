@@ -436,6 +436,18 @@ trait LowerBags
         return $out;
     }
 
+    /** Drop cell `$c` in a bag helper: a destructor may throw, the exception is left pending for the caller. */
+    private function dropB(LirBuilder $b, int $c): void
+    {
+        $b->call(CellRuntime::DROP, [$c], false);
+        $exc = $b->block();
+        $ok = $b->block();
+        $b->chkexc($exc, $ok);
+        $b->at($exc);
+        $b->ret();
+        $b->at($ok);
+    }
+
     /** {@see BAGSLOT}`(p)` → the address of `p`'s bag word, 0 when its class has none. */
     private function bagSlotFunction(): LirFunc
     {
@@ -491,7 +503,7 @@ trait LowerBags
         $has = $b->block();
         $b->cbr('eq', $s, 0, true, $none, $has);
         $b->at($none);
-        $b->call(CellRuntime::DROP, [$v], false);
+        $this->dropB($b, $v);
         $b->ret();
         $b->at($has);
         $a = $b->call(ArrayRuntime::COW, [$b->ld($s, 0)]);
@@ -503,7 +515,7 @@ trait LowerBags
         $b->at($repl);
         $old = $b->ld($e, 0);
         $b->st($v, $e, 0);
-        $b->call(CellRuntime::DROP, [$old], false);
+        $this->dropB($b, $old);
         $b->ret();
         $b->at($add);
         $a2 = $b->call(ArrayRuntime::SET_S, [$a, $k, $v]);
@@ -536,7 +548,7 @@ trait LowerBags
         $b->at($hit);
         $old = $b->ld($e, 0);
         $b->st($b->call(ArrayRuntime::UNSET_S, [$a, $k]), $s, 0);
-        $b->call(CellRuntime::DROP, [$old], false);
+        $this->dropB($b, $old);
         $b->br($done);
         $b->at($done);
         $b->ret();
