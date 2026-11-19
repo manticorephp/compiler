@@ -337,6 +337,20 @@ final class Lower
                 break;
             }
         }
+        foreach ($m->globalDefaults as $def) {
+            // a string in a static property default may name a class a static callable array calls (`['C', 'm']`)
+            /** @var Node[] $st */
+            $st = $def instanceof Node ? [$def] : [];
+            while ($st !== []) {
+                $x = \array_pop($st);
+                if ($x instanceof \Compile\Mir\StringConst) {
+                    self::$strLits[$x->value] = true;
+                }
+                foreach ($x->children() as $ch) {
+                    $st[] = $ch;
+                }
+            }
+        }
         /** @var string[] $uninitDead */
         $uninitDead = [];
         while (true) {
@@ -692,9 +706,10 @@ final class Lower
         $this->cellArgRel = [];
         $this->cellArgRaw = [];
         $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
-        if ($fd->returnType->kind === Type::KIND_UNKNOWN && !$fd->isGenerator && self::returnsValue($fd->body) && !\str_contains($fd->name, '____')) {
-            // an untyped function returning a value no inference reached (a reflection factory, called only
-            // indirectly): the LLVM ABI's boxed cell
+        if ($fd->returnType->kind === Type::KIND_UNKNOWN && !$fd->isGenerator && !$fd->returnsByRef && \str_starts_with($fd->name, '__mc_')
+            && self::returnsValue($fd->body)) {
+            // a synthesized function returning a value no inference reached (a reflection factory, called only
+            // indirectly through a record): the LLVM ABI's boxed cell
             $fd->returnType = Type::cell();
         }
         $rk = self::kind($fd->returnType);

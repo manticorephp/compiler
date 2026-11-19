@@ -1183,17 +1183,17 @@ trait LowerObjects
             $qj = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'eq', $qj->id, $nz->id));
             $this->start($nz);
-            $d = $this->propertyRead($n, $c, $off, $pk, $o);
+            $d = $this->propertyRead($n, $c, $off, $pk, $o, $tref);
             $this->emit(new LirOp('mov', $dq, [$d]));
             $this->start($qj);
             return $dq;
         }
         $this->nullGuard($n->object, $o, 'Attempt to read property "' . $n->property . '" on null');
-        return $this->propertyRead($n, $c, $off, $pk, $o);
+        return $this->propertyRead($n, $c, $off, $pk, $o, $tref);
     }
 
     /** The slot read of {@see propertyAccess} on non-null receiver `$o`. */
-    private function propertyRead(PropertyAccess_ $n, string $c, int $off, string $pk, int $o): int
+    private function propertyRead(PropertyAccess_ $n, string $c, int $off, string $pk, int $o, bool $tref = false): int
     {
         $fresh = $this->freshObj($n->object);
         if ($fresh && $pk !== 'i' && $pk !== 'f') {
@@ -1246,7 +1246,7 @@ trait LowerObjects
         $off = $this->slotOf($c, $n->property);
         $pt = $this->slotType($c, $n->property);
         $pk = self::kind($pt);
-        if (($pk === 'o' || $pk === 'a' || ($pk === 's' && $pt->class !== 'Ffi\\Ptr')) && self::kind(self::under($n->value)->type) === 'c'
+        if (($pk === 'o' || ($pk === 's' && $pt->class !== 'Ffi\\Ptr')) && self::kind(self::under($n->value)->type) === 'c'
             && !$n->bypassHook && self::enumOf($pt) === null && !($n->value instanceof \Compile\Mir\RefCell_)) {
             // a cell into an object / array / string slot: the checks and coercions of the cell path
             $this->coercedStore($c, $n->object, $n);
