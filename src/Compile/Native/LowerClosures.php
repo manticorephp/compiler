@@ -599,7 +599,7 @@ trait LowerClosures
         foreach ($names as $lit => $_) {
             $lit = (string)$lit;
             $lc = \strtolower(\ltrim($lit, '\\'));
-            if ($lc === '' || isset(self::$fnTab[$lc]) || \str_contains($lc, '::') || \preg_match('/^[a-z_][a-z0-9_\\\\]*$/', $lc) !== 1) {
+            if ($lc === '' || isset(self::$fnTab[$lc]) || \str_contains($lc, '::') || \preg_match('/^[a-z_][a-z0-9_\\\\$]*$/', $lc) !== 1) {
                 continue;
             }
             $sig = self::BI_SIGS[$lc] ?? null;
