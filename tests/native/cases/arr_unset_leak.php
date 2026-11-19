@@ -26,7 +26,7 @@ function run(int $m, int $n): void
     elseif ($m === 3) { nested($n); } else { inForeach($n); }
 }
 foreach (['strKey', 'intKey', 'packed', 'nested', 'foreach'] as $m => $name) {
-    run($m, 1000);
+    run($m, 5000); // past NBE_CHECK's 4096-string quarantine ring, so a check build measures flat too
     $m0 = memory_get_peak_usage();
     run($m, 200000);
     echo $name, ' ', (memory_get_peak_usage() - $m0) < 1000000 ? "flat" : "grows", "\n";
