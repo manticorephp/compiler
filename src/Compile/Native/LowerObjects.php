@@ -125,7 +125,8 @@ trait LowerObjects
             $this->relocs[$sym] = [-MemoryAbi::REF_MAGIC_OFFSET => $this->strNames[$def->value]];
             $w = MemoryAbi::STRING_HEADER_SIZE;
         }
-        $this->rwData[$sym] = \pack('P', MemoryAbi::REF_TAG_MAGIC) . \pack('P', $w) . \pack('P', MemoryAbi::REF_RC_STATIC);
+        $this->rwData[$sym] = \pack('P', MemoryAbi::REF_TAG_MAGIC) . \pack('P', $w) . \pack('P', MemoryAbi::REF_RC_STATIC)
+            . (Program::$tref !== [] ? \pack('P', 0) : '');
         return $sym;
     }
 
@@ -677,6 +678,12 @@ trait LowerObjects
                 $vals[] = $t;
                 continue;
             }
+            if ($pk === 'a' && self::kind($a->type) === 'a' && self::cellElems($a->type) && $p->type->isArray() && $p->type->element !== null
+                && !self::cellElems($p->type) && $p->type->element->kind !== Type::KIND_UNKNOWN) {
+                // a cell-element array into a parameter the front end narrowed to raw elements of a class TYPED cannot
+                // convert into (`vec[vec[int]]`): reading cells as raw words would be garbage
+                $this->reject('cell-element array ' . $a->type->toString() . ' into ' . $fd->name . '($' . $p->name . ': ' . $p->type->toString() . ')', $a->kind);
+            }
             $v = $this->argFor($pk, $a);
             if (!$this->holdIfFresh($a, $v)) {
                 $this->holdPropArg($a, $v);
@@ -805,7 +812,7 @@ trait LowerObjects
         if (!RefPlan::retBox($fd) || $raw) {
             return $d;
         }
-        return $this->derefResult(new \Compile\Mir\NullConst($fd->returnType), $d);
+        return $this->derefResult(new \Compile\Mir\NullConst($fd->returnType), $d, $fd);
     }
 
     /**
@@ -1475,7 +1482,8 @@ trait LowerObjects
                 return $this->dispatchBoxed($byFn, $recv, $args, $live);
             }
             if (\count($fd->params) !== \count($fd0->params) || self::methodRetKind($fd) !== self::methodRetKind($fd0)
-                || self::takesThis($fd) !== $self || RefPlan::retBox($fd) !== RefPlan::retBox($fd0)) {
+                || self::takesThis($fd) !== $self || RefPlan::retBox($fd) !== RefPlan::retBox($fd0)
+                || isset(Program::$cellRet[$fd->name]) !== isset(Program::$cellRet[$fd0->name])) {
                 $this->reject('dispatch of ' . $method . ' over differing signatures', '');
             }
             foreach ($fd->params as $i => $p) {

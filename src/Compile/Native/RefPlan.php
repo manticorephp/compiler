@@ -80,6 +80,12 @@ final class RefPlan
      * @param array<string, FunctionDef> $callees
      * @param \Closure(Node): FunctionDef[] $targets the bodies a method / static / constructor call can reach
      */
+    /** @var array<int, bool> argument positions a dynamic call of this function hands by reference (LowerClosures::dynRefPos) */
+    public static array $dynRef = [];
+
+    /** @var array<string, bool> `$r = &f()` targets bound to a slot's box (Program::$cellRet): a cell whatever the call's type */
+    public array $cellRetBound = [];
+
     public function __construct(private FunctionDef $fd, private array $callees, private \Closure $targets, int $capN = 0)
     {
         foreach ($fd->params as $i => $p) {
@@ -192,6 +198,16 @@ final class RefPlan
     /** @param array<string, bool> $byRefArgs */
     private function scan(Node $n, array &$byRefArgs): void
     {
+        if ($n instanceof \Compile\Mir\Invoke_ && self::$dynRef !== []) {
+            // a dynamic call hands a variable some target takes by reference as a REF cell of its box (LowerClosures::dynRefArg)
+            foreach ($n->args as $i => $a) {
+                if (isset(self::$dynRef[$i]) && $a instanceof LoadLocal && $a->type->kind === Type::KIND_CELL && $a->name !== 'this') {
+                    $this->addressed[$a->name] = true;
+                    $this->mainAliased[$a->name] = true;
+                    $this->refCellSrc[$a->name] = true;
+                }
+            }
+        }
         if ($n instanceof Foreach_ && $n->byRef) {
             $this->trefType[$n->valueVar] = null;
         }
@@ -224,8 +240,21 @@ final class RefPlan
             }
             $this->addressed[$n->target] = true;
             $this->owning[$n->target] = true;
-            $this->trefType[$n->target] = null;
-            $this->binding[$n->target] ??= $n->call->type;
+            $cellRet = false;
+            foreach ($fds as $tfd) {
+                $cellRet = $cellRet || isset(Program::$cellRet[$tfd->name]);
+            }
+            if ($cellRet) {
+                // a slot's box (Program::$cellRet): a cell, read as the call's class while every binding agrees
+                $this->cellRetBound[$n->target] = true;
+                $this->cellBound[$n->target] = true;
+                $this->binding[$n->target] = Type::cell();
+                $prev = \array_key_exists($n->target, $this->trefType) ? $this->trefType[$n->target] : $n->call->type;
+                $this->trefType[$n->target] = $prev !== null && $prev->kind === $n->call->type->kind && $n->call->type->kind !== Type::KIND_CELL ? $n->call->type : null;
+            } else {
+                $this->trefType[$n->target] = null;
+                $this->binding[$n->target] ??= $n->call->type;
+            }
         } elseif ($n instanceof RefAddr_ && $n->lvalue instanceof ArrayAccess_ && $n->lvalue->array->type->isGenerator()) {
             // `foreach (gen() as $k => &$v)` bound per element: `$v` binds the box the by-ref generator yielded (a cell)
             $this->genBound($n->target);

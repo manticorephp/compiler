@@ -529,11 +529,15 @@ trait InferScans
      * {@see InferNodes::collectRefElemBases}. `$r = &$o->a[$k]` is not one: it
      * binds the local to the slot's address in the slot's own representation.
      */
-    private function findRefElemProps(Node $n): void
+    private function findRefElemProps(Node $n, bool $byRefRet = false): void
     {
         $src = null;
         if ($n instanceof \Compile\Mir\RefCell_ && $n->refSource->kind === Node::KIND_ARRAY_ACCESS) { $src = $n->refSource; }
         elseif ($n instanceof \Compile\Mir\ArrayAccess_ && $n->refStored) { $src = $n; }
+        // `$r = &$o->a[$k]` too: the reference must outlive any growth of the buffer the object can reach
+        elseif ($n instanceof \Compile\Mir\RefAddr_ && $n->lvalue->kind === Node::KIND_ARRAY_ACCESS) { $src = $n->lvalue; }
+        // `return $this->a[$k]` from a by-ref function hands the caller a reference to the element
+        elseif ($byRefRet && $n instanceof \Compile\Mir\Return_ && $n->value !== null && $n->value->kind === Node::KIND_ARRAY_ACCESS) { $src = $n->value; }
         if ($src !== null) {
             $b = $src;
             $guard = 0;
@@ -545,7 +549,7 @@ trait InferScans
                 }
             }
         }
-        foreach (Walk::children($n) as $c) { $this->findRefElemProps($c); }
+        foreach (Walk::children($n) as $c) { $this->findRefElemProps($c, $byRefRet); }
     }
 
     private function scanCellElemProps(Module $module): void
@@ -566,8 +570,11 @@ trait InferScans
         }
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
-            if (!$module->hasRefStoredElems && !$this->bodyHas($fn, Node::KIND_REF_CELL)) { continue; }
-            $this->findRefElemProps($fn->body);
+            if (!$module->hasRefStoredElems && !$fn->returnsByRef && !$this->bodyHas($fn, Node::KIND_REF_CELL) && !$this->bodyHas($fn, Node::KIND_REF_ADDR)) { continue; }
+            $this->findRefElemProps($fn->body, $fn->returnsByRef && !$fn->isGenerator);
+        }
+        foreach ($module->refElemProps as $key => $unused) {
+            $this->cellElemPropsFound[$key] ??= true;
         }
         foreach ($this->cellElemPropsFound as $key => $seen) {
             $cut = \strpos($key, '::');

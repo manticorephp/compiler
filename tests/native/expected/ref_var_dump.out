@@ -1,0 +1,49 @@
+array(3) {
+  [0]=>
+  &int(1)
+  [1]=>
+  string(1) "s"
+  [2]=>
+  &array(1) {
+    [0]=>
+    int(2)
+  }
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(1) "s"
+  [2]=>
+  &array(1) {
+    [0]=>
+    int(2)
+  }
+}
+object(Closure)#1 (4) {
+  ["name"]=>
+  string(N) "{closure:CASES/ref_var_dump.php:12}"
+  ["file"]=>
+  string(N) "CASES/ref_var_dump.php"
+  ["line"]=>
+  int(12)
+  ["static"]=>
+  array(2) {
+    ["x"]=>
+    &int(5)
+    ["y"]=>
+    string(1) "v"
+  }
+}
+array(2) {
+  ["k"]=>
+  &int(5)
+  ["j"]=>
+  int(5)
+}
+Array
+(
+    [k] => 5
+    [j] => 5
+)
+

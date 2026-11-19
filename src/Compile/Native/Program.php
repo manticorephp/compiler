@@ -47,6 +47,13 @@ final class Program
      * @var array<string, string>
      */
     public static array $tref = [];
+
+    /**
+     * By-ref functions that return a property or element slot by reference: the box they hand out is the slot's, which
+     * holds a cell, so every caller reads it as one. Set by {@see Lower} (`trefScan`).
+     * @var array<string, bool>
+     */
+    public static array $cellRet = [];
     /** NBE_TIME: microseconds spent in Lower (MIR → LIR, runtime roots, class functions) */
     private static int $lowerUs = 0;
 
@@ -58,7 +65,7 @@ final class Program
         MirFixups::run($module);
         Lower::eraseCallables($module);
         $fns = Lower::reachable($module);
-        self::$refCells = $module->hasRefCells || self::refForms($fns);
+        self::$refCells = $module->hasRefCells || self::refForms($fns) || Lower::dynRefUsed($fns);
         $dump = (string)\getenv('NBE_MIR');
         if ($dump !== '') {
             // debug: the final MIR of every reachable function whose name contains $dump (debugging.md)

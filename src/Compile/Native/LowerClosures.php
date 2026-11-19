@@ -893,30 +893,152 @@ trait LowerClosures
     }
 
     /**
-     * A user-code dynamic call `$f($x)` passing a variable where some callable of the program has a by-ref parameter:
-     * php binds the variable by reference when the target's parameter is (ZEND_SEND_VAR_EX), which needs the call site
-     * to hand a reference: refused at compile time (plan decision 4). An internal caller (prelude / stdlib) passes values.
-     * @param Node[] $args
+     * The argument positions at which a user-code dynamic call `$f($x)` in `$fd` hands a variable by reference: some
+     * thunk of the program takes that parameter by reference (php's ZEND_SEND_VAR_EX decides per target at run time).
+     * An internal caller (prelude / stdlib, a thunk) passes values: none.
+     * @return array<int, bool>
      */
-    private function dynRefCheck(array $args): void
+    public static function dynRefPos(FunctionDef $fd): array
     {
-        if ($this->fd->isPrelude || isset(StdlibSource::$internal['f:' . \strtolower($this->fd->name)]) || isset(self::$thunks[$this->fn])) {
-            return;
+        $base = \strtolower(\explode('$', $fd->name)[0]);
+        if ($base === 'array_walk' || $base === 'array_walk_recursive') {
+            // php's array_walk hands its callback the element by reference (the key and the extra by value)
+            return [0 => true];
         }
-        foreach ($args as $i => $a) {
-            $root = $a;
-            while ($root instanceof \Compile\Mir\ArrayAccess_) {
-                $root = $root->array;
+        if (self::internalFn($fd) || \str_ends_with($fd->name, '$t')) {
+            // other internal callers pass values
+            return [];
+        }
+        /** @var array<int, bool> $out */
+        $out = [];
+        foreach (self::$thunks as $t) {
+            foreach ($t[6] as $i => $_) {
+                $out[$i] = true;
             }
-            if (!($root instanceof LoadLocal || $root instanceof \Compile\Mir\PropertyAccess_ || $root instanceof \Compile\Mir\StaticProp_)) {
+        }
+        return $out;
+    }
+
+    /** @var array<string, bool> closures (`__closure_N`) a prelude / stdlib function creates: internal code too */
+    private static array $internalClo = [];
+
+    /** Prelude / stdlib code (a Monomorphize clone, a method of an internal class, a closure one of them creates). */
+    private static function internalFn(FunctionDef $fd): bool
+    {
+        $base = \strtolower(\explode('$', $fd->name)[0]);
+        $cut = \strpos($base, '__');
+        return $fd->isPrelude || isset(StdlibSource::$internal['f:' . $base]) || isset(self::$internalClo[$base])
+            || ($cut !== false && $cut > 0 && isset(StdlibSource::$internal['c:' . \substr($base, 0, $cut)]));
+    }
+
+    /** Does a dynamic call of `$fns` hand a variable by reference ({@see dynRefPos})? Then the program has REF cells. @param FunctionDef[] $fns */
+    public static function dynRefUsed(array $fns): bool
+    {
+        self::$internalClo = [];
+        do {
+            $grew = false;
+            foreach ($fns as $fd) {
+                if (!self::internalFn($fd)) {
+                    continue;
+                }
+                /** @var Node[] $st */
+                $st = [$fd->body];
+                while ($st !== []) {
+                    $n = \array_pop($st);
+                    if ($n instanceof Closure_ && !isset(self::$internalClo['__closure_' . (string)$n->id])) {
+                        self::$internalClo['__closure_' . (string)$n->id] = true;
+                        $grew = true;
+                    }
+                    foreach ($n->children() as $c) {
+                        $st[] = $c;
+                    }
+                }
+            }
+        } while ($grew);
+        foreach ($fns as $fd) {
+            $pos = self::dynRefPos($fd);
+            if ($pos === []) {
                 continue;
             }
-            foreach (self::$thunks as $th => $t) {
-                if (isset($t[6][$i]) && isset($this->callees[$th])) {
-                    $this->reject('dynamic call with variable argument #' . (string)($i + 1) . ' where ' . \substr($th, 0, -2) . ' takes it by reference', $a->kind);
+            /** @var Node[] $st */
+            $st = [$fd->body];
+            while ($st !== []) {
+                $n = \array_pop($st);
+                if ($n instanceof Invoke_ && $n->argNames === [] && !self::hasSpread($n->args)) {
+                    foreach ($n->args as $i => $a) {
+                        if (isset($pos[$i]) && self::dynVar($a)) {
+                            return true;
+                        }
+                    }
+                }
+                foreach ($n->children() as $c) {
+                    $st[] = $c;
                 }
             }
         }
+        return false;
+    }
+
+    /** @var array<int, array{0: Node, 1: int, 2: int}> plain locals / raw elements (at address [2], -1 for a local) of the dynamic call being lowered, read back from their temp box */
+    private array $dynBack = [];
+
+    /** A variable argument (a local, or an element / property / static property path) php may bind by reference. */
+    public static function dynVar(Node $a): bool
+    {
+        $root = $a;
+        while ($root instanceof \Compile\Mir\ArrayAccess_) {
+            $root = $root->array;
+        }
+        return $root instanceof LoadLocal || $root instanceof \Compile\Mir\PropertyAccess_ || $root instanceof \Compile\Mir\StaticProp_;
+    }
+
+    /**
+     * Argument `$a` (#`$i`) of a dynamic call where some target takes that parameter by reference ({@see dynRefPos}): a
+     * fresh REF cell of the variable's box (a by-value target's thunk reads the value through it, a by-ref one binds the
+     * box); -1 for a value (not a variable). A local must live in a box of a cell (RefPlan boxes it).
+     */
+    private function dynRefArg(int $i, Node $a): int
+    {
+        if (!self::dynVar($a)) {
+            return -1;
+        }
+        $lk = $a instanceof LoadLocal ? ($this->localKind[$a->name] ?? '') : '';
+        if ($a instanceof LoadLocal && !$this->isRef($a->name) && isset($this->locals[$a->name]) && $a->name !== 'this' && \in_array($lk, ['i', 'f', 's', 'a', 'o', 'c'], true)) {
+            // a plain local: a temp box of its value, read back after the call in the local's class (a by-ref target
+            // that wrote another type raises php's TypeError for the class: the front end typed the name)
+            [$c, $raw] = $this->boxNode($a);
+            $this->cellCoOwn($a, $c, $raw);
+            $box = $this->call(RefRuntime::NEW, [$c], 'i');
+            $this->dynBack[] = [$a, $box, -1];
+            return $this->boxPayload($box, MemoryAbi::CELL_TAG_REF);
+        }
+        $ek = $a instanceof \Compile\Mir\ArrayAccess_ ? self::kind($a->type) : '';
+        if ($a instanceof \Compile\Mir\ArrayAccess_ && self::kind($a->array->type) === 'a' && self::elemKind($a->array->type) !== 'c'
+            && \in_array($ek, ['i', 'f', 's', 'a', 'o'], true) && $a->type->kind !== Type::KIND_BOOL && self::enumOf($a->type) === null) {
+            // an element of a raw-channel array (pinned: a local's buffer, LowerRefs::refArg): a temp box of its value,
+            // written back into the element after the call
+            $addr = $this->refArg(new \Compile\Mir\Param('__dyn' . (string)$i, $a->type, true), $a);
+            if ($ek === 'f') {
+                $fv = $this->f->newFvreg();
+                $this->emit(new LirOp('ldf', $fv, [$addr], 0));
+                $c = $this->boxFloat($fv);
+            } else {
+                $w = $this->ldw($addr, 0);
+                if ($ek === 'i') {
+                    $c = $this->boxInt($w);
+                } else {
+                    $this->call($ek === 's' ? Runtime::RETAIN : ($ek === 'a' ? ArrayRuntime::RETAIN : ObjectRuntime::RETAIN), [$w], '');
+                    $c = $this->boxPayload($w, $ek === 's' ? MemoryAbi::CELL_TAG_PTR : ($ek === 'a' ? MemoryAbi::CELL_TAG_ARRAY : MemoryAbi::CELL_TAG_OBJ));
+                }
+            }
+            $box = $this->call(RefRuntime::NEW, [$c], 'i');
+            $this->dynBack[] = [$a, $box, $addr];
+            return $this->boxPayload($box, MemoryAbi::CELL_TAG_REF);
+        }
+        if ($a instanceof LoadLocal && (!$this->isRef($a->name) || isset($this->rp->nonBox[$a->name]) || $lk !== 'c')) {
+            $this->reject('dynamic call with variable argument #' . (string)($i + 1) . ' ($' . $a->name . ', not a box of a cell) where a target takes it by reference', $a->type->toString());
+        }
+        return $this->refCellExpr(new \Compile\Mir\RefCell_($a, Type::cell()));
     }
 
     /**
@@ -1181,7 +1303,10 @@ trait LowerClosures
         if (!isset($this->callees[self::DYN])) {
             $this->reject('dynamic call (' . self::DYN . ' not loaded)', '');
         }
-        $this->dynRefCheck($n->args);
+        $refPos = self::dynRefPos($this->fd);
+        $this->dynBack = [];
+        $post = \count($this->postName);
+        $top = $this->slotTop;
         $mark = \count($this->tmpV);
         [$c, $craw] = $this->boxNode($n->callee);
         /** @var array<int, array{0: string, 1: int}> $rel */
@@ -1195,7 +1320,15 @@ trait LowerClosures
         }
         /** @var int[] $vals */
         $vals = [];
-        foreach ($n->args as $a) {
+        foreach ($n->args as $i => $a) {
+            $ref = isset($refPos[$i]) ? $this->dynRefArg($i, $a) : -1;
+            if ($ref >= 0) {
+                // php's run-time by-ref send: the REF cell's count is given back after the call
+                $this->pushTmp($ref, 'c');
+                $rel[] = ['c', $ref];
+                $vals[] = $ref;
+                continue;
+            }
             [$v, $raw] = $this->boxNode($a);
             if ($this->cellOwned($a)) {
                 $this->pushTmp($v, 'c');
@@ -1221,7 +1354,33 @@ trait LowerClosures
         $this->dynSite($n->line);
         $r = $this->cellMark($this->call(self::symbol(self::DYN), [$c, $this->kInt($argc), $argv], 'i'));
         $this->slotTop = $base;
-        $this->checkExc($n->ownLive);
+        $back = $this->dynBack;
+        $this->dynBack = [];
+        // an element's root local went through a frame slot (LowerRefs::refArg): taken back on both edges; the
+        // element's address stays good (nothing the callee reaches moves that buffer)
+        $this->refCheck($post, $top, $n->ownLive);
+        foreach ($back as [$ll, $box, $addr]) {
+            // ponytail: a write the target made before throwing is not read back
+            $v = $this->cellElemRead($this->ldw($box, 0));
+            $this->cellRetain($v);
+            $k = $addr >= 0 ? self::kind($ll->type) : $this->localKind[$ll->name];
+            $nv = $this->cellResult($ll->type, $v);
+            if ($addr >= 0) {
+                if ($k !== 'f') {
+                    if ($k !== 'i') {
+                        $this->releaseKind($k, $this->ldw($addr, 0));
+                    }
+                    $this->emit(new LirOp('st', -1, [$nv, $addr], 0));
+                } else {
+                    $this->emit(new LirOp('stf', -1, [$nv, $addr], 0));
+                }
+                continue;
+            }
+            if ($k !== 'i' && $k !== 'f') {
+                $this->releaseKind($k, $this->local($ll->name));
+            }
+            $this->emit(new LirOp('mov', $this->local($ll->name), [$nv]));
+        }
         $this->truncTmp($mark);
         foreach ($rel as [$k, $v]) {
             $this->releaseKind($k, $v);
@@ -1392,6 +1551,18 @@ trait LowerClosures
             $acc = new Call(self::DYN_SPREAD, [$acc, new \Compile\Mir\ArrayLit($cur, $vt)], $vt);
         }
         $a = $this->userCall($acc ?? new \Compile\Mir\ArrayLit($cur, $vt));
+        foreach ($n->elements as $el) {
+            // a spread into a by-ref pack (LowerFns::lowerRefSpread): its temp of references (`__rsp_N`) is done once the
+            // pack shares them; left alive to the end of the scope it kept every element a shared reference after the call
+            $op = $el->value instanceof \Compile\Mir\Spread_ ? $el->value->operand : null;
+            $last = $op instanceof Block && $op->stmts !== [] ? $op->stmts[\count($op->stmts) - 1] : null;
+            if ($last instanceof LoadLocal && \str_starts_with($last->name, '__rsp_') && isset($this->locals[$last->name]) && !$this->isRef($last->name)) {
+                if (($this->localKind[$last->name] ?? '') === 'a') {
+                    $this->arrRelease($this->local($last->name));
+                    $this->emit(new LirOp('const', $this->local($last->name), [], 0));
+                }
+            }
+        }
         if (!self::typedElems($n->type)) {
             return $a;
         }
@@ -1399,6 +1570,12 @@ trait LowerClosures
         $this->checkExc($this->stmtLive);
         $this->arrRelease($a);
         return $t;
+    }
+
+    /** The buffer (borrowed) of an array argument of a native builtin: an array value, or a cell holding one. */
+    private function natArr(Node $a): int
+    {
+        return self::kind($a->type) === 'a' ? $this->expr($a) : $this->aluK('andi', $this->cellOf($a), MemoryAbi::CELL_PAYLOAD_MASK);
     }
 
     /** A counted cell result `$r` as a value of type `$t` (the cell given back once converted). */
@@ -1502,6 +1679,59 @@ trait LowerClosures
             $this->emit(new LirOp('st', -1, [$v, $bx], 0));
             $this->cellDrop($old);
             return $this->kInt(0);
+        }
+        if ($fn === '__nat_a_refs' || $fn === '__nat_spread_c') {
+            // a spread that keeps reference elements (prelude/native/callables.php __nat_spread): only a cell buffer of a
+            // program with REF cells holds one
+            $xs = $this->natArr($a[\count($a) - 1]);
+            if ($fn === '__nat_spread_c') {
+                return $this->call(ArrayRuntime::SPREAD_C, [$this->natArr($a[0]), $xs], 'a');
+            }
+            $r = $this->f->newVreg();
+            $this->emit(new LirOp('const', $r, [], 0));
+            if (!Program::$refCells) {
+                return $r;
+            }
+            $go = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$xs], 0, true, '', 'eq', $join->id, $go->id));
+            $this->start($go);
+            $h = $this->aluK('andi', $this->ldw($xs, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+            $this->emit(new LirOp('cset', $r, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq'));
+            $this->br($join);
+            $this->start($join);
+            return $r;
+        }
+        if ($fn === '__nat_elem_ref') {
+            // element `$a[1]` of array `$a[0]` is a REF cell another holder shares (var_dump's `&`): a static box counts as shared
+            $r = $this->f->newVreg();
+            $this->emit(new LirOp('const', $r, [], 0));
+            if (!Program::$refCells) {
+                return $r;
+            }
+            $arr = $this->natArr($a[0]);
+            $key = $this->cellOf($a[1]);
+            $join = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$arr], 0, true, '', 'eq', $join->id, $go->id));
+            $this->start($go);
+            $go = $this->f->newBlock();
+            $h = $this->aluK('andi', $this->ldw($arr, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+            $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'ne', $join->id, $go->id));
+            $this->start($go);
+            $go = $this->f->newBlock();
+            $p = $this->call(ArrayRuntime::LOOKUP_C, [$arr, $key], 'i');
+            $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $go->id));
+            $this->start($go);
+            $ref = $this->f->newBlock();
+            $w = $this->ldw($p, 0);
+            $this->refTest($w, $ref, $join);
+            $this->start($ref);
+            $rc = $this->ldw($this->refBoxOf($w), MemoryAbi::REF_RC_OFFSET);
+            $this->emit(new LirOp('cset', $r, [$rc], 1, true, '', 'ne'));
+            $this->br($join);
+            $this->start($join);
+            return $r;
         }
         if ($fn === '__nat_obj_thunk') {
             $c = $this->cellOf($a[0]);
@@ -1673,7 +1903,8 @@ trait LowerClosures
         '__nat_thunk_call' => true, '__nat_argv' => true, '__nat_undef' => true, '__nat_is_undef' => true,
         '__nat_clo_word' => true, '__nat_clo_str' => true, '__nat_clo_cap' => true,
         '__nat_argv_rest' => true, '__nat_clo_rebind' => true, '__nat_xh_call' => true,
-        '__nat_tref_w' => true, '__nat_tref_s' => true, '__nat_tref_val' => true, '__nat_tref_put' => true, '__nat_tref_isa' => true];
+        '__nat_tref_w' => true, '__nat_tref_s' => true, '__nat_tref_val' => true, '__nat_tref_put' => true, '__nat_tref_isa' => true,
+        '__nat_a_refs' => true, '__nat_spread_c' => true, '__nat_elem_ref' => true];
     public const IS_CALLABLE = '__nat_is_callable';
     public const XH_DISPATCH = '__nat_xh_dispatch';
     public const XH_STACK = '__nat_xh_stack';

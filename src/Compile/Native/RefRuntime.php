@@ -27,8 +27,8 @@ final class RefRuntime
      * Typed references (references-m6-plan §10): in a program with typed-property references ({@see Program::$tref})
      * a box is 32 bytes, word 16 the type-source list `[n, rec…]` (malloc'd) while the magic word says
      * {@see TYPED_MAGIC}; a record is a typed slot's static `[code, nullable, class, "C::$p", type]`.
-     * `ref_t_add(box, rec)` / `ref_t_del(box, rec)` add / remove one source (a static box takes none: ponytail, a
-     * global or static bound to a typed property is not checked); `ref_t_slot(p, rec)` promotes typed slot `p` as
+     * `ref_t_add(box, rec)` / `ref_t_del(box, rec)` add / remove one source (a static box too: its
+     * source word is the fourth word of the module cell); `ref_t_slot(p, rec)` promotes typed slot `p` as
      * {@see SLOT_BOX} and adds the slot's source to a new box; `ref_t_drop(w, rec)` / `ref_t_clone(w, rec)` are an
      * object drop / clone of such a slot word (source off / on, the cell's count by the caller for a clone).
      */
@@ -183,12 +183,7 @@ final class RefRuntime
     {
         $d = $b->param();
         $rec = $b->param();
-        $out = $b->block();
-        $go = $b->block();
-        $b->cbr('lt', $b->ld($d, MemoryAbi::REF_RC_OFFSET), 0, true, $out, $go);
-        $b->at($out);
-        $b->ret();
-        $b->at($go);
+        // a static box (a global / static bound to a typed property) has the source word too (LowerRefs::cellSym)
         $l = $b->f->newVreg();
         $n = $b->f->newVreg();
         $b->emit(new LirOp('const', $l, [], 0));

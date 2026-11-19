@@ -29,10 +29,22 @@ function __nat_dump_object(mixed $v, int $indent): void
     if ($v instanceof Closure) {
         $pad = str_repeat('  ', $indent);
         $d = __nat_closure_view($v);
+        // by-ref captures (kind code past 8) print php's `&` ponytail: also when the closure holds the box's only count
+        /** @var array<string, bool> $refs */
+        $refs = [];
+        $names = __nat_clo_str($v, 4);
+        $kinds = __nat_clo_str($v, 5);
+        if ($names !== '') {
+            foreach (explode(',', $names) as $i => $nm) {
+                if (ord($kinds[$i]) - 48 > 8) {
+                    $refs[$nm] = true;
+                }
+            }
+        }
         echo 'object(Closure)#', spl_object_id($v), ' (', count($d), ") {\n";
         foreach ($d as $k => $e) {
             echo $pad, '  ["', $k, "\"]=>\n", $pad, '  ';
-            __mir_var_dump($e, $indent + 1);
+            __nat_var_dump_r($e, $indent + 1, $k === 'static' ? $refs : []);
         }
         echo $pad, "}\n";
         return;
@@ -126,8 +138,40 @@ function __nat_unhandled_match_msg(mixed $v): string
 function __nat_var_dump_list(mixed $vs): void
 {
     foreach ($vs as $v) {
-        __mir_var_dump($v, 0);
+        __nat_var_dump($v, 0);
     }
+}
+
+/**
+ * var_dump's walk (`__mir_var_dump`) with php's `&` before an array element that is a reference another holder shares
+ * (a REF cell whose box has a count besides the slot's; `$refs`: keys that print it anyway, a closure's by-ref captures).
+ * @param array<string, bool> $refs
+ */
+function __nat_var_dump_r(mixed $v, int $indent, array $refs): void
+{
+    if (!is_array($v)) {
+        __mir_var_dump($v, $indent);
+        return;
+    }
+    $pad = str_repeat('  ', $indent);
+    echo 'array(', count($v), ") {\n";
+    foreach ($v as $k => $e) {
+        if (is_int($k)) {
+            echo $pad, '  [', $k, "]=>\n", $pad, '  ';
+        } else {
+            echo $pad, '  ["', $k, "\"]=>\n", $pad, '  ';
+        }
+        if (isset($refs[$k]) || __nat_elem_ref($v, $k)) {
+            echo '&';
+        }
+        __nat_var_dump_r($e, $indent + 1, []);
+    }
+    echo $pad, "}\n";
+}
+
+function __nat_var_dump(mixed $v, int $indent): void
+{
+    __nat_var_dump_r($v, $indent, []);
 }
 
 /**
