@@ -269,6 +269,31 @@ trait LowerBuiltins
             $this->int($a[0]);
             return $this->call(StdRuntime::CLOCK_NS, [$this->expr($a[0])], 'i');
         }
+        if ($name === '__mir_argc' && $argc === 0) {
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $d, [$this->symAdr(StdRuntime::ARGC)], 0));
+            return $d;
+        }
+        if ($name === '__mir_argv_at' && $argc === 1) {
+            // the i-th raw C string, 0 past the end (prelude/cli.php copies it)
+            $this->int($a[0]);
+            $i = $this->expr($a[0]);
+            $n = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $n, [$this->symAdr(StdRuntime::ARGC)], 0));
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('const', $d, [], 0));
+            $in = $this->f->newBlock();
+            $out = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$i, $n], 0, false, '', 'lo', $in->id, $out->id));
+            $this->start($in);
+            $v = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $v, [$this->symAdr(StdRuntime::ARGV)], 0));
+            $w = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $w, [$this->alu('add', $v, $this->aluK('lsli', $i, 3))], 0));
+            $this->emit(new LirOp('mov', $d, [$w]));
+            $this->start($out);
+            return $d;
+        }
         if ($name === '__mc_pool_start' && $argc === 2) {
             // the async engine's blocking-offload thread ({@see OffloadRuntime}); the stdlib twin answers -1 (run inline)
             $this->int($a[0]);
@@ -1195,6 +1220,14 @@ trait LowerBuiltins
             return $w;
         }
         return $this->peekNarrow($p, $bytes, $ty[0] === 'i');
+    }
+
+    /** The address of data or function symbol `$sym`. */
+    private function symAdr(string $sym): int
+    {
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('adr', $d, [], 0, false, $sym));
+        return $d;
     }
 
     /** A 1..4-byte little-endian integer at `$p`, read bytewise (LIR has no narrow load but `ldb`), sign- or zero-extended. */

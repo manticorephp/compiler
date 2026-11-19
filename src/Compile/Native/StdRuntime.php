@@ -54,11 +54,14 @@ final class StdRuntime
     public const STDIO_PTRS = 'nrt_stdio_p';
 
     /**
-     * `start()`: what `main` runs before the script — php's CLI ignores SIGPIPE (sapi/cli `signal(SIGPIPE, SIG_IGN)`: a
+     * `start(argc, argv)`: what `main` runs before the script: the arguments saved, — php's CLI ignores SIGPIPE (sapi/cli `signal(SIGPIPE, SIG_IGN)`: a
      * write to a closed peer is an error return, not a kill; 13 and SIG_IGN 1 on Darwin and Linux), then the crash
      * handler ({@see CrashTrace::INIT}) when it is on.
      */
     public const START = '__nrt_x_start';
+    /** the process argc / argv words {@see START} saves */
+    public const ARGC = 'nrt_argc';
+    public const ARGV = 'nrt_argv';
     /** `clock_ns(logical)` → nanoseconds of the wall clock (0) or the monotonic one (else: {@see Target::clockMonotonic}). */
     public const CLOCK_NS = '__nrt_x_clock_ns';
 
@@ -169,6 +172,11 @@ final class StdRuntime
             $ts = $b->adr('nrt_ts');
             $b->ret($b->op('add', $b->op('mul', $b->ld($ts, 0), $b->k(1000000000)), $b->ld($ts, 8)));
         } elseif ($name === self::START) {
+            // main's (argc, argv), untouched by its prologue: `$argc` / `$argv` read them (__mir_argc / __mir_argv_at)
+            $this->rt->bss[self::ARGC] = 8;
+            $this->rt->bss[self::ARGV] = 8;
+            $b->st($b->param(), $b->adr(self::ARGC), 0);
+            $b->st($b->param(), $b->adr(self::ARGV), 0);
             $b->call('signal', [$b->k(13), $b->k(1)], false);
             if (CrashTrace::$on) {
                 $b->call(CrashTrace::INIT, [], false);

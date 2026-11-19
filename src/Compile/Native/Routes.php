@@ -98,6 +98,10 @@ final class Routes
             return [self::IPOW, self::POW];
         }
         if ($t->kind === TokenKind::Variable) {
+            if ($t->lexeme === '$argv') {
+                // LowerPrelude: the script's `$argv` is `__mc_argv()`
+                return ['__mc_argv'];
+            }
             return $nk === TokenKind::OpenParen ? self::DYN : [];
         }
         if ($t->kind === TokenKind::Ellipsis) {
