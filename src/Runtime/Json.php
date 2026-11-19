@@ -254,7 +254,7 @@ function json_decode(string $json, ?bool $associative = null, int $depth = 512,
         || ($associative === null && ($flags & 1) !== 0);
     \__mc_json_err(-2);
     \__mc_json_err(0);
-    $parser = new \Runtime\Json\Parser($json, $assoc, $depth);
+    $parser = new \Runtime\Json\Parser($json, $assoc, $depth, $flags);
     $v = $parser->parse();
     $e = \__mc_json_err(-1);
     \__mc_json_throw($flags);
@@ -276,7 +276,7 @@ function json_validate(string $json, int $depth = 512, int $flags = 0): bool {
     if ($depth <= 0) { throw new \ValueError('json_validate(): Argument #2 ($depth) must be greater than 0'); }
     if ($depth >= 2147483647) { throw new \ValueError('json_validate(): Argument #2 ($depth) must be less than 2147483647'); }
     \__mc_json_err(0);
-    $parser = new \Runtime\Json\Parser($json, true, $depth);
+    $parser = new \Runtime\Json\Parser($json, true, $depth, $flags);
     $parser->parse();
     return \__mc_json_err(-1) === 0;
 }
