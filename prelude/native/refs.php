@@ -3,7 +3,8 @@
 // Native-backend runtime in PHP: php's typed-reference rules (zend_verify_ref_assignable_zval,
 // zend_verify_prop_assignable_by_ref) for a reference box that carries type sources (references-m6-plan §10).
 // A source is a typed slot's static record [code, nullable, class ids, "C::$p", type] (code 1 int, 2 float, 3 string,
-// 4 bool, 5 array, 6 object of class or enum, 7 union: word 16 is its arms [n, record…], each arm a record of code 1–6);
+// 4 bool, 5 array, 6 object of class or enum, 7 union: word 16 is its arms [n, record…], each arm a record of code 1–6,
+// 8 false, 9 true or 11; 11 intersection: word 16 is its classes [n, record…], each a code-6 record);
 // a typed box's word 16 is its source list [n, record…] (RefRuntime::T_ADD).
 // The functions below up to __nat_tref_isa are native builtins (LowerClosures::NAT); their bodies only give
 // the front end their types.
@@ -39,6 +40,18 @@ function __nat_tref_ok(mixed $v, int $r): int
     if ($code === 6) {
         return \is_object($v) && __nat_tref_isa($v, $r) ? 1 : 0;
     }
+    if ($code === 11) {
+        if (!\is_object($v)) {
+            return 0;
+        }
+        $l = __nat_tref_w($r, 16);
+        for ($i = __nat_tref_w($l, 0); $i > 0; $i--) {
+            if (!__nat_tref_isa($v, __nat_tref_w($l, 8 * $i))) {
+                return 0;
+            }
+        }
+        return 1;
+    }
     if ($code === 7) {
         // a union: of one arm's type, else coercible to a scalar arm
         $l = __nat_tref_w($r, 16);
@@ -54,7 +67,8 @@ function __nat_tref_ok(mixed $v, int $r): int
         }
         return $weak;
     }
-    if (($code === 1 && \is_int($v)) || ($code === 2 && \is_float($v)) || ($code === 3 && \is_string($v)) || ($code === 4 && \is_bool($v))) {
+    if (($code === 1 && \is_int($v)) || ($code === 2 && \is_float($v)) || ($code === 3 && \is_string($v)) || ($code === 4 && \is_bool($v))
+        || ($code === 8 && $v === false) || ($code === 9 && $v === true)) {
         return 1;
     }
     return \is_int($v) || \is_float($v) || \is_string($v) || \is_bool($v) ? -1 : 0;
@@ -89,7 +103,8 @@ function __nat_tref_coerce(mixed $v, int $code): mixed
     if ($code === 3) {
         return (string)$v;
     }
-    return (bool)$v;
+    // `false` / `true` alone take no weak coercion (php coerces to bool only for the whole `bool`)
+    return $code === 4 ? (bool)$v : __nat_undef();
 }
 
 /** {@see __nat_tref_coerce} to record `$r`'s type; a union by php's preference int, float, string, bool (zend_verify_weak_scalar_type_hint). */

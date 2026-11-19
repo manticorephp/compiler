@@ -133,6 +133,12 @@ final class VivifyRefArgs implements Pass
     /** @var array<string, true> locals handed to such a param in the current function */
     private array $holds = [];
 
+    /** @var array<string, true> {@see holdRefSlots}' locals of the current function */
+    private array $slotHolds = [];
+
+    /** The function being walked is prelude / stdlib code. */
+    private bool $internalFn = false;
+
     /** @var array<string, string> placeholder `$o->m(...)` closure → method name ({@see FunctionDef::$fccMethod}) */
     private array $fccShim = [];
 
@@ -440,11 +446,19 @@ final class VivifyRefArgs implements Pass
     private function vivifyFunction(FunctionDef $fn, Module $module): void
     {
         $this->defined = DefinedLocals::collect($fn);
+        $this->internalFn = $fn->isPrelude || \str_contains($fn->file, 'Runtime/Stdlib/');
         $this->candidates = [];
         $this->autoviv = [];
         $this->holds = [];
+        $this->slotHolds = [];
         $this->reads = [];
         $this->walk($fn->body);
+        if ($this->slotHolds !== []) {
+            // ponytail: a foreach key / value variable keeps its type (its binding is per element; natively a temp box
+            // written back after the call, a retype raising TypeError)
+            foreach ($this->foreachVars($fn->body) as $fv => $unusedF) { unset($this->slotHolds[$fv]); }
+            foreach ($this->slotHolds as $sh => $unusedS) { $this->holds[$sh] = true; }
+        }
         /** @var array<string, bool> $undef */
         $undef = [];
         foreach ($this->reads as $rname => $unusedR) {
@@ -669,6 +683,7 @@ final class VivifyRefArgs implements Pass
                 // unreachable: dynElemProps only records (an element of an array property a run-time target may bind)
             } elseif ($this->closureRefUnion !== 0 && $this->isErasedCallee($iv->callee)) {
                 $this->scanErasedArgs($iv->args);
+                $this->holdRefSlots($iv->args);
                 $this->holdAnyStoring($iv->args);
             } elseif ($iv->callee->type->kind === Type::KIND_STRING) {
                 // A callee that is a function NAME in a variable —
@@ -764,6 +779,46 @@ final class VivifyRefArgs implements Pass
         $k = $callee->type->kind;
         if ($k === Type::KIND_STRING) { return false; }
         return $k === Type::KIND_CELL || $k === Type::KIND_UNKNOWN || $k === Type::KIND_CLOSURE;
+    }
+
+    /** @return array<string, true> the key / value variables of every foreach in `$n` */
+    private function foreachVars(Node $n): array
+    {
+        /** @var array<string, true> $out */
+        $out = [];
+        /** @var Node[] $st */
+        $st = [$n];
+        while ($st !== []) {
+            $x = \array_pop($st);
+            if ($x instanceof \Compile\Mir\Foreach_) {
+                $out[$x->valueVar] = true;
+                if ($x->keyVar !== null) { $out[$x->keyVar] = true; }
+            }
+            foreach (Walk::children($x) as $c) { if ($c !== null) { $st[] = $c; } }
+        }
+        return $out;
+    }
+
+    /**
+     * A defined local at a slot some closure takes by reference, handed to an erased callee: php may bind it by
+     * reference and the target may write another type into it (php retypes the variable), keep it (a capture, a
+     * static) or throw after writing. It lives in a ref cell for its whole frame ({@see vivifyFunction}'s holds), so
+     * every one of those is the variable's. Only closures' by-ref slots ({@see closureRefUnion}), and not in prelude
+     * code (internal callers pass values).
+     *
+     * @param Node[] $args
+     */
+    private function holdRefSlots(array $args): void
+    {
+        if ($this->internalFn) { return; }
+        $ai = 0;
+        foreach ($args as $a) {
+            $slot = $ai;
+            $ai = $ai + 1;
+            if ($slot > 62 || ($this->closureRefUnion & (1 << $slot)) === 0) { continue; }
+            if ($a->kind !== Node::KIND_LOAD_LOCAL || $this->asLoadLocal($a)->name === 'this') { continue; }
+            if (isset($this->defined[$this->asLoadLocal($a)->name])) { $this->slotHolds[$this->asLoadLocal($a)->name] = true; }
+        }
     }
 
     /**

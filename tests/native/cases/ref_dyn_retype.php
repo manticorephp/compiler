@@ -1,6 +1,6 @@
 <?php
-// A typed local handed to a dynamic call's by-ref target that writes another type: php retypes the variable; the front
-// end typed it, so Manticore raises a TypeError naming the variable (an array / object local is tag-checked too).
+// A typed local handed to a dynamic call's by-ref target that writes another type: php retypes the variable (a local at a
+// closure's by-ref slot of an erased call lives in a ref cell, VivifyRefArgs::holdRefSlots).
 $fs = [function (&$x) { $x = "s" . $x; }, function (&$x) { $x = $x * 2; }, function (&$x) { $x = 7; }];
 function run(array $fs, int $w) {
     $f = $fs[$w];

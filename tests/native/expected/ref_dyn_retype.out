@@ -2,7 +2,5 @@ int(10)
 Unsupported operand types: array * int
 bool(true)
 int(7)
-Cannot retype $a of type array through a by-reference argument of a dynamic call, int written
-bool(true)
-Cannot retype $k of type int through a by-reference argument of a dynamic call, string written
-int(3)
+bool(false)
+string(2) "s3"

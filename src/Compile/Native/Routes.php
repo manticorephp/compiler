@@ -147,6 +147,10 @@ final class Routes
         if ($lw === 'finally') {
             return ['__mc_finally_chain'];
         }
+        if ($lw === 'int') {
+            // an int sink (parameter, property, return) a float / string reaches (TypeCheck::intSink)
+            return ['__mir_float_int_sink', '__mir_string_int_sink'];
+        }
         return [];
     }
 }

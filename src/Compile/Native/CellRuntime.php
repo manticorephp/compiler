@@ -2344,16 +2344,17 @@ final class CellRuntime
         $b->at($sI);
         $this->retNum($b, $toF, 1, $v);
         $b->at($sF);
-        $this->floatArg($b, $v, $toF, $bad);
+        $this->floatArg($b, $v, $toF, $bad, $c, true);
         $b->at($raw);
-        $this->floatArg($b, self::floatBits($b, $c), $toF, $bad);
+        $this->floatArg($b, self::floatBits($b, $c), $toF, $bad, $c, false);
     }
 
     /**
-     * A float into an int slot truncates (php 8.1 only deprecates a fractional part) but must lie in
-     * [-2^63, 2^63) and not be NaN; else TypeError.
+     * A float into an int slot must lie in [-2^63, 2^63) and not be NaN; else the boundary's TypeError. A fractional
+     * one php only deprecates raises the deprecation's text (a deprecation throws): "Implicit conversion from float
+     * 2.5 to int loses precision", for a float-string (`$str`, cell `$c` a string) `from float-string "2.5"`.
      */
-    private function floatArg(LirBuilder $b, int $bits, bool $toF, LirBlock $bad): void
+    private function floatArg(LirBuilder $b, int $bits, bool $toF, LirBlock $bad, int $c, bool $str): void
     {
         $d = self::bitsF($b, $bits);
         if ($toF) {
@@ -2373,6 +2374,29 @@ final class CellRuntime
         $b->at($ok2);
         $i = $b->f->newVreg();
         $b->emit(new LirOp('f2i', $i, [$d]));
+        $whole = $b->block();
+        $frac = $b->block();
+        $b->cbr('eq', self::i2f($b, $i), $d, false, $whole, $frac);
+        $b->at($whole);
         $b->ret($i);
+        $b->at($frac);
+        if ($str) {
+            $m1 = $b->call(Runtime::CONCAT, [$this->lit($b, 'Implicit conversion from float-string "'), self::payload($b, $c)]);
+            $tail = '" to int loses precision';
+        } else {
+            $fs = $b->call(self::STR, [$c]);
+            $prop = $b->block();
+            $cont = $b->block();
+            $b->chkexc($prop, $cont);
+            $b->at($prop);
+            $b->ret($b->k(0));
+            $b->at($cont);
+            $m1 = $b->call(Runtime::CONCAT, [$this->lit($b, 'Implicit conversion from float '), $fs]);
+            $b->call(Runtime::RELEASE, [$fs], false);
+            $tail = ' to int loses precision';
+        }
+        $m2 = $b->call(Runtime::CONCAT, [$m1, $this->lit($b, $tail)]);
+        $b->call(Runtime::RELEASE, [$m1], false);
+        $this->raise($b, 'TypeError', $m2, true);
     }
 }

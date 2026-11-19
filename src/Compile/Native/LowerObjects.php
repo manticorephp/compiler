@@ -1230,6 +1230,11 @@ trait LowerObjects
                 $this->br($go);
             }
             $this->start($ref);
+            if ($retyped) {
+                // php checks a direct store against the property's own type first ("Cannot assign float to property …"),
+                // then the reference's other sources (zend_assign_to_typed_prop)
+                $this->trefCall(self::TREF_PROP, $v, $this->adrSym($this->trefSym($c, $n->property)));
+            }
             $this->emit(new LirOp('mov', $sa, [$this->refBoxOf($w0)]));
             $this->trefCheck($sa, $v);
             $this->start($go);
