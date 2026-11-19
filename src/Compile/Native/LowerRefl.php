@@ -16,51 +16,51 @@ trait LowerRefl
     /** The program reaches a `__mc_refl_*` builtin: {@see ReflData} is emitted and its functions are roots. */
     public static bool $reflUsed = false;
 
-    /** builtin → [offset, string result, row stride (0: a handle field, null-guarded)] */
+    /** builtin → [offset, string result (1), row stride (0: a handle field, null-guarded)] */
     private const REFL_FIELDS = [
-        '__mc_refl_flags' => [MemoryAbi::RMETA_FLAGS_OFFSET, false, 0],
-        '__mc_refl_ctor' => [MemoryAbi::RMETA_CTOR_TRAMP_OFFSET, false, 0],
-        '__mc_refl_row_nparams' => [MemoryAbi::RMETA_ROW_NPARAMS_OFFSET, false, 0],
-        '__mc_refl_row_params' => [MemoryAbi::RMETA_ROW_PARAMS_OFFSET, false, 0],
-        '__mc_refl_row_arity' => [MemoryAbi::RMETA_ROW_ARITY_OFFSET, false, 0],
-        '__mc_refl_param_name' => [MemoryAbi::RMETA_PARAM_NAME_OFFSET, true, MemoryAbi::RMETA_PARAM_SIZE],
-        '__mc_refl_param_type' => [MemoryAbi::RMETA_PARAM_TYPE_OFFSET, true, MemoryAbi::RMETA_PARAM_SIZE],
-        '__mc_refl_param_flags' => [MemoryAbi::RMETA_PARAM_FLAGS_OFFSET, false, MemoryAbi::RMETA_PARAM_SIZE],
-        '__mc_refl_param_nattrs' => [MemoryAbi::RMETA_PARAM_NATTRS_OFFSET, false, MemoryAbi::RMETA_PARAM_SIZE],
-        '__mc_refl_param_attrs' => [MemoryAbi::RMETA_PARAM_ATTRS_OFFSET, false, MemoryAbi::RMETA_PARAM_SIZE],
-        '__mc_refl_param_deffn' => [MemoryAbi::RMETA_PARAM_DEFFN_OFFSET, false, MemoryAbi::RMETA_PARAM_SIZE],
-        '__mc_refl_prow_type' => [0, false, 0],
-        '__mc_refl_prop_getter' => [8, false, 0],
-        '__mc_refl_prop_setter' => [16, false, 0],
-        '__mc_refl_nconsts' => [MemoryAbi::RMETA_NCONSTS_OFFSET, false, 0],
-        '__mc_refl_consts_base' => [MemoryAbi::RMETA_CONSTS_OFFSET, false, 0],
-        '__mc_refl_nprops' => [MemoryAbi::RMETA_NPROPS_OFFSET, false, 0],
-        '__mc_refl_props_base' => [MemoryAbi::RMETA_PROPS_OFFSET, false, 0],
-        '__mc_refl_nmethods' => [MemoryAbi::RMETA_NMETHODS_OFFSET, false, 0],
-        '__mc_refl_methods_base' => [MemoryAbi::RMETA_METHODS_OFFSET, false, 0],
-        '__mc_refl_row_name' => [MemoryAbi::RMETA_ROW_NAME_OFFSET, true, MemoryAbi::RMETA_ROW_SIZE],
-        '__mc_refl_class_nattrs' => [MemoryAbi::RMETA_NATTRS_OFFSET, false, 0],
-        '__mc_refl_class_attrs' => [MemoryAbi::RMETA_ATTRS_OFFSET, false, 0],
-        '__mc_refl_row_flags' => [MemoryAbi::RMETA_ROW_FLAGS_OFFSET, false, 0],
-        '__mc_refl_row_nattrs' => [MemoryAbi::RMETA_ROW_NATTRS_OFFSET, false, 0],
-        '__mc_refl_row_attrs' => [MemoryAbi::RMETA_ROW_ATTRS_OFFSET, false, 0],
-        '__mc_refl_attr_name' => [MemoryAbi::RMETA_ATTR_NAME_OFFSET, true, MemoryAbi::RMETA_ATTR_SIZE],
-        '__mc_refl_attr_args' => [MemoryAbi::RMETA_ATTR_ARGS_OFFSET, false, MemoryAbi::RMETA_ATTR_SIZE],
-        '__mc_refl_attr_new' => [MemoryAbi::RMETA_ATTR_NEW_OFFSET, false, MemoryAbi::RMETA_ATTR_SIZE],
-        '__mc_refl_attr_target' => [MemoryAbi::RMETA_ATTR_TARGET_OFFSET, false, MemoryAbi::RMETA_ATTR_SIZE],
-        '__mc_refl_attr_repeated' => [MemoryAbi::RMETA_ATTR_REPEATED_OFFSET, false, MemoryAbi::RMETA_ATTR_SIZE],
-        '__mc_refl_attr_err' => [MemoryAbi::RMETA_ATTR_ERR_OFFSET, true, MemoryAbi::RMETA_ATTR_SIZE],
-        '__mc_refl_doc_fn' => [MemoryAbi::RMETA_DOC_FN_OFFSET, false, 0],
-        '__mc_refl_file_fn' => [MemoryAbi::RMETA_FILE_FN_OFFSET, false, 0],
-        '__mc_refl_consts_fn' => [MemoryAbi::RMETA_CONSTS_FN_OFFSET, false, 0],
-        '__mc_refl_ifaces_fn' => [MemoryAbi::RMETA_IFACES_FN_OFFSET, false, 0],
-        '__mc_refl_row_rettype' => [MemoryAbi::RMETA_ROW_RETTYPE_OFFSET, true, 0],
-        '__mc_refl_row_declclass' => [MemoryAbi::RMETA_ROW_DECLCLASS_OFFSET, true, 0],
-        '__mc_refl_row_tramp' => [MemoryAbi::RMETA_ROW_TRAMP_OFFSET, false, 0],
-        '__mc_refl_row_caps' => [MemoryAbi::RMETA_ROW_CAPS_OFFSET, false, 0],
-        '__mc_refl_caps_count' => [0, false, 0],
-        '__mc_refl_caps_name' => [0, true, MemoryAbi::RMETA_CAP_ENTRY_SIZE],
-        '__mc_refl_caps_kind' => [8, false, MemoryAbi::RMETA_CAP_ENTRY_SIZE],
+        '__mc_refl_flags' => [MemoryAbi::RMETA_FLAGS_OFFSET, 0, 0],
+        '__mc_refl_ctor' => [MemoryAbi::RMETA_CTOR_TRAMP_OFFSET, 0, 0],
+        '__mc_refl_row_nparams' => [MemoryAbi::RMETA_ROW_NPARAMS_OFFSET, 0, 0],
+        '__mc_refl_row_params' => [MemoryAbi::RMETA_ROW_PARAMS_OFFSET, 0, 0],
+        '__mc_refl_row_arity' => [MemoryAbi::RMETA_ROW_ARITY_OFFSET, 0, 0],
+        '__mc_refl_param_name' => [MemoryAbi::RMETA_PARAM_NAME_OFFSET, 1, MemoryAbi::RMETA_PARAM_SIZE],
+        '__mc_refl_param_type' => [MemoryAbi::RMETA_PARAM_TYPE_OFFSET, 1, MemoryAbi::RMETA_PARAM_SIZE],
+        '__mc_refl_param_flags' => [MemoryAbi::RMETA_PARAM_FLAGS_OFFSET, 0, MemoryAbi::RMETA_PARAM_SIZE],
+        '__mc_refl_param_nattrs' => [MemoryAbi::RMETA_PARAM_NATTRS_OFFSET, 0, MemoryAbi::RMETA_PARAM_SIZE],
+        '__mc_refl_param_attrs' => [MemoryAbi::RMETA_PARAM_ATTRS_OFFSET, 0, MemoryAbi::RMETA_PARAM_SIZE],
+        '__mc_refl_param_deffn' => [MemoryAbi::RMETA_PARAM_DEFFN_OFFSET, 0, MemoryAbi::RMETA_PARAM_SIZE],
+        '__mc_refl_prow_type' => [0, 0, 0],
+        '__mc_refl_prop_getter' => [8, 0, 0],
+        '__mc_refl_prop_setter' => [16, 0, 0],
+        '__mc_refl_nconsts' => [MemoryAbi::RMETA_NCONSTS_OFFSET, 0, 0],
+        '__mc_refl_consts_base' => [MemoryAbi::RMETA_CONSTS_OFFSET, 0, 0],
+        '__mc_refl_nprops' => [MemoryAbi::RMETA_NPROPS_OFFSET, 0, 0],
+        '__mc_refl_props_base' => [MemoryAbi::RMETA_PROPS_OFFSET, 0, 0],
+        '__mc_refl_nmethods' => [MemoryAbi::RMETA_NMETHODS_OFFSET, 0, 0],
+        '__mc_refl_methods_base' => [MemoryAbi::RMETA_METHODS_OFFSET, 0, 0],
+        '__mc_refl_row_name' => [MemoryAbi::RMETA_ROW_NAME_OFFSET, 1, MemoryAbi::RMETA_ROW_SIZE],
+        '__mc_refl_class_nattrs' => [MemoryAbi::RMETA_NATTRS_OFFSET, 0, 0],
+        '__mc_refl_class_attrs' => [MemoryAbi::RMETA_ATTRS_OFFSET, 0, 0],
+        '__mc_refl_row_flags' => [MemoryAbi::RMETA_ROW_FLAGS_OFFSET, 0, 0],
+        '__mc_refl_row_nattrs' => [MemoryAbi::RMETA_ROW_NATTRS_OFFSET, 0, 0],
+        '__mc_refl_row_attrs' => [MemoryAbi::RMETA_ROW_ATTRS_OFFSET, 0, 0],
+        '__mc_refl_attr_name' => [MemoryAbi::RMETA_ATTR_NAME_OFFSET, 1, MemoryAbi::RMETA_ATTR_SIZE],
+        '__mc_refl_attr_args' => [MemoryAbi::RMETA_ATTR_ARGS_OFFSET, 0, MemoryAbi::RMETA_ATTR_SIZE],
+        '__mc_refl_attr_new' => [MemoryAbi::RMETA_ATTR_NEW_OFFSET, 0, MemoryAbi::RMETA_ATTR_SIZE],
+        '__mc_refl_attr_target' => [MemoryAbi::RMETA_ATTR_TARGET_OFFSET, 0, MemoryAbi::RMETA_ATTR_SIZE],
+        '__mc_refl_attr_repeated' => [MemoryAbi::RMETA_ATTR_REPEATED_OFFSET, 0, MemoryAbi::RMETA_ATTR_SIZE],
+        '__mc_refl_attr_err' => [MemoryAbi::RMETA_ATTR_ERR_OFFSET, 1, MemoryAbi::RMETA_ATTR_SIZE],
+        '__mc_refl_doc_fn' => [MemoryAbi::RMETA_DOC_FN_OFFSET, 0, 0],
+        '__mc_refl_file_fn' => [MemoryAbi::RMETA_FILE_FN_OFFSET, 0, 0],
+        '__mc_refl_consts_fn' => [MemoryAbi::RMETA_CONSTS_FN_OFFSET, 0, 0],
+        '__mc_refl_ifaces_fn' => [MemoryAbi::RMETA_IFACES_FN_OFFSET, 0, 0],
+        '__mc_refl_row_rettype' => [MemoryAbi::RMETA_ROW_RETTYPE_OFFSET, 1, 0],
+        '__mc_refl_row_declclass' => [MemoryAbi::RMETA_ROW_DECLCLASS_OFFSET, 1, 0],
+        '__mc_refl_row_tramp' => [MemoryAbi::RMETA_ROW_TRAMP_OFFSET, 0, 0],
+        '__mc_refl_row_caps' => [MemoryAbi::RMETA_ROW_CAPS_OFFSET, 0, 0],
+        '__mc_refl_caps_count' => [0, 0, 0],
+        '__mc_refl_caps_name' => [0, 1, MemoryAbi::RMETA_CAP_ENTRY_SIZE],
+        '__mc_refl_caps_kind' => [8, 0, MemoryAbi::RMETA_CAP_ENTRY_SIZE],
     ];
 
     /** Every `__mc_refl_*` builtin native lowers itself (the routed ones are in {@see Routes::ROUTES}). */
@@ -69,7 +69,13 @@ trait LowerRefl
         '__mc_refl_row_at' => true, '__nat_refl_fn_n' => true, '__nat_refl_fn_slot' => true, '__nat_refl_str' => true, '__nat_refl_lcname' => true,
         '__nat_refl_fn_lcname' => true, '__nat_refl_word' => true, '__mc_refl_clo_find' => true, '__mc_refl_clo_this' => true,
         '__mc_refl_clo_cap' => true, 'class_exists' => true, '__mir_fn_exists' => true, 'enum_exists' => true, 'interface_exists' => true,
-        'trait_exists' => true] + self::REFL_FIELDS;
+        'trait_exists' => true];
+
+    /** Is `$name` a builtin {@see reflBuiltin} lowers? */
+    public static function reflNat(string $name): bool
+    {
+        return isset(self::REFL_NAT[$name]) || isset(self::REFL_FIELDS[$name]);
+    }
 
     /** class_exists & co.: `$kind` codes of {@see EXISTS} (the registry helper's). */
     public const EXISTS = ['class_exists' => 0, 'enum_exists' => 1, 'interface_exists' => 2, 'trait_exists' => 3];
@@ -127,7 +133,7 @@ trait LowerRefl
             }
             return $this->userCall($this->synth($fn, $n->args, \Compile\Mir\Type::bool_(), $n));
         }
-        if (!isset(self::REFL_NAT[$name])) {
+        if (!self::reflNat($name)) {
             return -1;
         }
         $a = $n->args;
@@ -148,7 +154,7 @@ trait LowerRefl
                 $this->emit(new LirOp('mul', $at, [$this->expr($a[1]), $this->kInt($stride)]));
                 return $this->ldw($this->alu('add', $h, $at), $off);
             }
-            return $str ? $this->ldw($h, $off) : $this->guardedLd($h, $off);
+            return $str === 1 ? $this->ldw($h, $off) : $this->guardedLd($h, $off);
         }
         if ($name === '__mc_refl_of') {
             $p = $this->objOperand($a[0]);

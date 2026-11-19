@@ -471,7 +471,7 @@ final class Lower
                         }
                     }
                 }
-                if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !isset(self::REFL_NAT[$n->function]) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
+                if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
                     $callee = $n->function;
                     if (!isset($byName[$callee])) {
                         if (!$collect) {
@@ -2427,7 +2427,7 @@ final class Lower
             if (self::routeOf($n->function) !== '' && self::routeOf($n->function) !== $this->fn) {
                 return $this->routed($n);
             }
-            if (isset(self::BUILTIN_SET[$n->function]) || isset(self::REFL_NAT[$n->function]) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function]) || isset(self::FIB_NAT[$n->function])) {
+            if (isset(self::BUILTIN_SET[$n->function]) || self::reflNat($n->function) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function]) || isset(self::FIB_NAT[$n->function])) {
                 return $this->builtin($n);
             }
             return $this->userCall($n);
