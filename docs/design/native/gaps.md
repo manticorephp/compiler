@@ -36,7 +36,7 @@ LocalOpt, Gcse, Licm, Sink, RangeScan, Dce. 81 `tests/native` cases green. Link 
 | Closures | `isGenerator` refused; `Closure_` / `Invoke_` unsupported node; by-ref capture refused | Closures as objects (objects step 8): env struct, `calli` through a function-pointer slot, `static fn`, `$this` binding, `Closure::fromCallable`, first-class callable syntax, by-value capture with retain | objects slices 1-4 (done), cells | L | none; `InlineClosures` already runs in shared MIR (must stay) |
 | Callable strings / arrays, `call_user_func`, `array_map` family | refuse (no callable value) | Callable cell atom + `__nrt_call_dyn` trampoline (arity-checked), `array_map` etc. via stdlib bodies | closures, cells | M | none |
 | Generators | **done (M8b, `generators.md`)**; was: whole function refused | No MIR lowering: generators are lowered inside EmitLlvm (`EmitLlvmGenerator`, `GeneratorContext`); native needs its own frame-in-heap state machine + resume op; `yield from`, `->send`, `->throw`, `finally` in a generator (exceptions step 9) | closures, objects, exceptions step 9 | L | none if native lowers it itself; a shared MIR state-machine pass would change LLVM IR |
-| Fibers / async engine | **fibers done (M8a part 1, `fibers.md`)**; async engine absent | Stack switch (arm64 context swap in LIR asm helper), `x28` zeroing per fiber (exceptions §9), scheduler, `src/Runtime/Async` compiled by native, epoll/kqueue FFI | generators or independent, FFI, ELF | L | none |
+| Fibers / async engine | **fibers done (M8a part 1, `fibers.md`)**; **async engine compiles and runs (M8a part 2, `async.md`)** | Stack switch (arm64 context swap in LIR asm helper), `x28` zeroing per fiber (exceptions §9), scheduler, `src/Runtime/Async` compiled by native, epoll/kqueue FFI | generators or independent, FFI, ELF | L | none |
 | Static locals, `static` props, class constants | static props: constant defaults only, plain word, cell-typed refused; static locals with cell type refused | Static-prop init function for non-constant defaults, cell static props (own gap in section 2), static prop refs (section 3) | cells, refs step 4 | M | none |
 | Objects: remaining | clone, enums, `__toString`, `__get/__set/__call/__invoke`, hooks, readonly guards, union / `array` / cell / mixed props, uninitialized typed-prop read (reads 0), dynamic props / bag, `#[Struct]`, arrays of objects, `$o?->`, `match` producing objects, `static::` in generic bodies, `extends Exception` user classes (check against as-built), reflection: all refused | Objects slices 7-8 (clone, `__clone`, enums as erased singletons, magic methods through `calli`), property-slot kind `c` (cell props done in C4; union props follow), `ArrayObject`-style bag later, uninit-prop `Error`, readonly `Error` | cells (done), exceptions (done) | L | `ReflectAnalysis` gate untouched; none otherwise |
 | Interfaces: Countable / ArrayAccess / IteratorAggregate / Stringable, `foreach` over objects | refuse (foreach over non-array) | Iterator protocol lowering (CHA call of `current/next/valid/key`), `Traversable` generator path | generators, objects slice 7 | M | none |
@@ -195,7 +195,13 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
     address at the stack base), mmap'd stacks with a 16 KB guard (pooled, 1 MiB / `MANTICORE_FIBER_STACK`), per-fiber
     arena and shadow-stack state; `\Fiber` / FiberError per php 8.5 in prelude/native/fiber.php (messages, exceptions
     both ways, destruction of a suspended fiber unwinding finally bodies past every catch, nested fibers, generators
-    either side, crash trace to the stack base). As built and ceilings: `fibers.md`. Part 2 (async) open.
+    either side, crash trace to the stack base). As built and ceilings: `fibers.md`.
+    **Part 2 (async), 2026-11-19, `spike/native-async`:** prelude/async.php, io_poll.php (kqueue on Darwin, epoll on
+    Linux), pcntl and the stdlib stream / socket / offload code compile natively; builtins getenv / putenv / environ,
+    errno per OS, libc stdio handles in program order, clock, argv, pow, intval base, is_a; FFI variadics, cell
+    arguments, weak bindings per target; the blocking-offload pthread worker as LIR; SIGPIPE ignored at start;
+    braced-namespace prelude demand; OS constants of a cross compile; cell receivers / mixed-kind locals.
+    Refusal tallies and residue: `async.md` §8.
   - **M8b Generators.** Heap frame + resume-function state machine in LIR (the LLVM path's design, `EmitLlvmGenerator`
     / `GeneratorContext`), only values live across `yield` kept in frame words. `send` / `throw` / `getReturn`,
     keys, `yield from` (array, generator, Traversable), try / finally across yield, destruction of an unfinished

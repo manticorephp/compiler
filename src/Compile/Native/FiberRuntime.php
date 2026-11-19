@@ -153,7 +153,36 @@ final class FiberRuntime
         $b->at($bad);
         $b->ret($b->k(0));
         $b->at($ok);
+        // MANTICORE_FIBER_GUARD=0 (read once: 1 guard, 2 none) skips the PROT_NONE page: one mapping per stack, not
+        // two (Linux vm.max_map_count), at the price of the overflow fault landing below the stack
+        $this->rt->bss['nrt_fib_guard'] = 8;
+        $this->rt->data['nrt_fib_guard_s'] = "MANTICORE_FIBER_GUARD\0";
+        $gA = $b->adr('nrt_fib_guard');
+        $g = $b->f->newVreg();
+        $b->mov($g, $b->ld($gA, 0));
+        $probe = $b->block();
+        $decided = $b->block();
+        $b->cbr('ne', $g, 0, true, $decided, $probe);
+        $b->at($probe);
+        $b->mov($g, $b->k(1));
+        $env = $b->call('getenv', [$b->adr('nrt_fib_guard_s')]);
+        $set = $b->block();
+        $store = $b->block();
+        $b->cbr('eq', $env, 0, true, $store, $set);
+        $b->at($set);
+        $zero = $b->block();
+        $b->cbr('eq', $b->ldb($env), 0x30, true, $zero, $store);
+        $b->at($zero);
+        $b->mov($g, $b->k(2));
+        $b->at($store);
+        $b->st($g, $gA, 0);
+        $b->at($decided);
+        $prot = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $g, 1, true, $prot, $done);
+        $b->at($prot);
         $b->call('mprotect', [$p, $b->k(self::GUARD), $b->k(0)], false);
+        $b->at($done);
         $b->ret($b->addi($p, self::GUARD));
     }
 

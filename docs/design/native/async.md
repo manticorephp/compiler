@@ -33,6 +33,7 @@ prelude/native worker: `pow` → `__nat_ipow` / `__nat_pow`, `intval` → `__nat
 | `is_a($x, 'Lit')` | `instanceof` (a literal class, no class-string subject) |
 | `__mir_argc` / `__mir_argv_at` | `main` calls `StdRuntime::START(argc, argv)` before `__main` (its registers are untouched by the stub's prologue): the two words go to bss `nrt_argc` / `nrt_argv` |
 | `__mc_pool_start($sub, $done)` | `OffloadRuntime::START` (§4) |
+| `__mir_env_count` / `__mir_env_at` | libc `environ` (`getenv()` with no argument, `$_ENV`): Darwin `*_NSGetEnviron()`, Linux the relocated `environ` word (`StdRuntime::ENVIRON`) |
 
 `StdRuntime::START` also runs `signal(SIGPIPE, SIG_IGN)` as php's CLI does (a write to a closed peer is an error
 return, not a kill) and then the crash handler when it is on.
@@ -77,11 +78,27 @@ a slow `stat` blocked the whole loop (`async_offload_fifo`, `async_offload_cance
   typed reads the payload, `str` / `obj` ownership flavors as cell ops) — the int / float rule extended.
 - A cell into a typed int / float property (php's coercion, "Cannot assign … to property C::$p of type int"); a cell
   string offset; null into string / int locals; `gettype` of a Resource (`resource`, `resource (closed)`).
-- `array === null`: the buffer word against 0 (null reaches an array slot as the null buffer).
+- `array === null`: the buffer word against 0 (null reaches an array slot as the null buffer); `$r = null` into a local
+  other stores type as an array takes that type (the empty literal); null into an int-class local is 0.
+- **Cell receivers**: `$s->p[$k] = v` with `$s` a cell (an object read from an erased `T|null` list — Async\Channel's
+  queues) dispatches on the class id, one arm per class with the property, each the typed element write on the
+  narrowed payload (`LowerCellObjects::cellRecvStoreElement`); a cell stored into a typed object / array / string slot
+  is its payload (an owned cell hands its count over, a borrowed one is co-owned).
+- A scalar element of a call's array result (`Async\stats()['fires']`) is copied out and the temp released.
+- A scalar reference read as a cell (an argument of a dynamic call that may bind it by reference) is boxed.
+- `is_a($x, 'C')` narrows like `instanceof` when the program declares C (`InferNarrow`, shared: `Async\Pool::with`
+  reads `$e->sqlstate` behind it); of an undeclared class its `&&` arm is left out (`MirFixups`).
+- A Monomorphize clone's impossible `is_*` arm: TypeCheck no longer reports its return (shared — the LLVM path refused
+  the same program with "return vec[string] incompatible with declared string"); natively the arm is dropped
+  (`MirFixups`), and a foreach over a local typed as a scalar iterates nothing.
+- A string offset write on a cell local: through the payload when it holds a string at run time (`STR_SET`, re-boxed),
+  else the array write.
+- `MANTICORE_FIBER_GUARD=0` skips the stack's PROT_NONE page (fibers.md listed it as a ceiling).
 
 ## 6. Tests
 
-`tests/native/cases`: `env_stdio_builtins` (php oracle, plus five hand-written `Ffi\Ptr` lines), `argv_basic`,
+`tests/native/cases`: `env_stdio_builtins` (php oracle, plus five hand-written `Ffi\Ptr` lines), `env_array`,
+`argv_basic`, `mixed_locals`, `cell_recv_writes` (php oracle),
 `async_timer_order`, `async_loopback` (TCP server and client tasks on the reactor), `async_offload_fifo`, `leak_async`
 (200k spawn / await with values, exceptions and timers, then 2k `async()` runs: flat; the LLVM path grows ~27 MB on
 the same program — issue #769). The async cases are superset (no php oracle): their expected output is written by hand

@@ -1034,6 +1034,21 @@ trait LowerCells
             $this->pushTmp($c, 'c');
         }
         $nul = $this->fd->returnNullHinted;
+        if (self::typedElems($rt)) {
+            // a typed-element array return (`Settled[]` the front end inferred) of a cell: its elements converted to that
+            // class, a +1 typed copy for the caller (as a typed-element parameter, {@see cellArg})
+            $pre = $this->fnDisplay($this->fd) . '(): Return value must be of type ' . self::hintText($rt, $nul);
+            $arr = $this->unboxPtr($rt, $c, $pre, ' returned');
+            $this->raiseUsed['TypeError'] = true;
+            $r = $this->call(ArrayRuntime::TYPED, [$arr, $this->kInt(self::hintOf($rt->element ?? Type::cell())), $this->lit($pre), $this->sfx(' returned')], 'i');
+            $this->checkExc($this->stmtLive);
+            $this->truncTmp($mark);
+            if ($own) {
+                $this->cellDrop($c);
+            }
+            $this->ownDrops($n, '');
+            return $r;
+        }
         $r = $this->unboxTo($rt, $c, $this->fnDisplay($this->fd) . '(): Return value must be of type ' . self::hintText($rt, $nul), ' returned', $nul);
         $this->truncTmp($mark);
         $ptr = $rt->kind === Type::KIND_ARRAY || $rt->kind === Type::KIND_OBJ;
@@ -1493,6 +1508,29 @@ trait LowerCells
         $key = $append ? -1 : $this->expr($n->index);
         $w = $this->cellElemWord($n->value);
         $this->raiseUsed['Error'] = true;
+        $join = null;
+        if (!$append && $kk === 'i' && $base instanceof LoadLocal && self::kind(self::under($n->value)->type) === 's') {
+            // `$b[$i] = $c` on a cell local holding a string at run time: php's string offset write (StdRuntime::STR_SET
+            // on the payload, re-boxed), else the array write below
+            $cur = $this->cellBaseRead($base);
+            $strB = $this->f->newBlock();
+            $arrB = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $cur, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $strB->id, $arrB->id));
+            $this->start($strB);
+            $v = $this->aluK('andi', $w, MemoryAbi::CELL_PAYLOAD_MASK);
+            $vl = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $vl, [$v], MemoryAbi::STRING_LEN_OFFSET));
+            $this->raiseIf('eq', $vl, 0, true, 'Error', 'Cannot assign an empty string to a string offset');
+            $ch = $this->f->newVreg();
+            $this->emit(new LirOp('ldb', $ch, [$v]));
+            $r = $this->call(StdRuntime::STR_SET, [$this->aluK('andi', $cur, MemoryAbi::CELL_PAYLOAD_MASK), $key, $ch], 's');
+            $this->offsetRaise($r, 'eq', $key, 'Illegal string offset ');
+            $this->emit(new LirOp('mov', $this->local($base->name), [$this->boxPayload($r, MemoryAbi::CELL_TAG_PTR)]));
+            $this->cellDrop($w);
+            $this->br($join);
+            $this->start($arrB);
+        }
         $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base)], 'i');
         if ($append) {
             $next = $this->call(ArrayRuntime::APPEND, [$a, $w], 'i');
@@ -1502,6 +1540,10 @@ trait LowerCells
         }
         $this->stamp($next, MemoryAbi::ARRAY_ELEM_HINT_CELL);
         $this->cellBaseWrite($base, $this->boxPayload($next, MemoryAbi::CELL_TAG_ARRAY));
+        if ($join !== null) {
+            $this->br($join);
+            $this->start($join);
+        }
         // the assignment's value as its own class (a typed value is the element's payload, borrowed)
         return $this->assignResult($n->value, $w);
     }

@@ -10,6 +10,10 @@ $g = $g . 'd';
 $b = $g;
 $b[1] = 'x';
 echo $b, ' ', $g, "\n";
+$z = enc('hello');
+$c2 = $z;
+$c2[strlen($c2) - 1] = chr(ord($c2[strlen($c2) - 1]) ^ 1);
+echo $c2, ' ', $z, "\n";
 function opt(array $options): string
 {
     if (!array_key_exists('d', $options)) { return ''; }
