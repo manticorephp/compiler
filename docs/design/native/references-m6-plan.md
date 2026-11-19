@@ -430,7 +430,7 @@ refused on the base compiler.
 *base* (`$m['a']` where `$m` is a cell, `byref_erased_array_element`), arrays whose element type is `unknown`
 (`vec[unknown]`), by-ref args through a cell receiver (M6.9).
 
-**M6.6 not started (2026-11-19).** Notes for whoever lands it:
+**M6.6 entry notes (2026-11-19; landed in §7):**
 - Native compiles the stdlib from source per program (`StdlibSource`), with the same `Lower`, so a per-program gate
   for the deref / store-through arms (references.md R4: "program contains `RefCell_`, a non-scoped element /
   property reference, or a ref pack") covers stdlib bodies too; the part cache keys on the lowered LIR text, so the
@@ -446,3 +446,101 @@ refused on the base compiler.
 - NBE_CHECK baseline before it: 6 cases abort on the base compiler too (`arr_unset_leak`, `leak_obj_printers`,
   `m4_enum_in_cell`, `m4_enum_narrowed_from_mixed`, `obj_enums`, `obj_printers_recursion`: "use of a freed object
   (release)", enum objects), so "whole suite under NBE_CHECK=1" starts from 212/218.
+
+## 7. As built: M6.6 (2026-11-19, branch `spike/native-m66`)
+
+**Step 0 (before M6.6): enum singletons.** The six NBE_CHECK aborts ("use of a freed object (release)") were a real
+over-release, not only a checker miss: boxing a typed enum into a cell takes no count (`LowerCells::boxNode`), dropping
+the cell releases one, so the singleton's rc word (`1 << 30`, `nrt_enum_<id>`) drifted down by one per box / drop and
+would reach 0 after 2^30 cycles (then `__nrt_obj_release_slow` would free static data; proven with the rc set to 3:
+SIGABRT after three cycles). `ObjectRuntime::releaseSlow` now restores `ObjectRuntime::ENUM_RC` on a block whose tag
+word is `ENUM_TAG_MAGIC` (the singleton is immortal, MemoryAbi), and NBE_CHECK's live test accepts that tag. Zero cost
+on the hot path (the slow path only). `arr_unset_leak` warms up past NBE_CHECK's 4096-string quarantine ring. Case
+`check_enum_singleton` (`@nbe-check`).
+
+| piece | where |
+|---|---|
+| per-program switch `Program::$refCells` = `Module::$hasRefCells` or any `RefCell_` / element `RefAddr_` / bound-per-element foreach in the reachable functions (the stdlib is lowered with the program, so its bodies follow; the part cache keys on the LIR text) | `Program::refForms` |
+| deref on read: `cellElemRead` (tag 9 → `ld [payload]`), `StdRuntime::ELEM_CELL` (dynamic foreach, erased reads), `CellRuntime::ELEM` (cell bases), `ArrayRuntime::operandOf` (array compares), `TYPED` (converts the value, drops the REF word), `LowerBuiltins::erasedRead` (now through `cellElemRead`) | |
+| store through: `LowerCells::cellSlotSet` (`lookup`; a REF slot stores into its box and drops the box's old value; `$a[k] = &$x` rebinds); used by `cellStoreElement`, `storeElement`'s cell slot (also the `dropF = ''` erased buffer), and a typed store into an erased buffer that is CELL at run time | `LowerCells`, `LowerArrays` |
+| element addresses: `a_ref_slot` answers the box's value word for a REF element of a CELL buffer; a scoped by-ref foreach's `$v` likewise | `RefRuntime::refSlot`, `foreachArray` |
+| rc: `cell_retain` / `cell_drop` tag-9 arm (`ref_retain` / `ref_rel_c`) | `CellRuntime::rc` |
+| copy: `ArrayRuntime::copy` / `union` per element through `elem_dup` (`zend_array_dup`: a REF whose box has rc 1 copies as its value, else shared) | `ArrayRuntime::elemDup` |
+| `a_ref_box{,_s,_c}`: separate, cellify a typed buffer the front end retyped (`$a = $a : vec[cell]` of an `int[]` param, #642's shape), vivify `CELL_NULL`, promote the element in place to `cell(REF, box)` | `RefRuntime::refBox` |
+| `$r = &$a[k]…` (`RefAddr_` of an element, any depth; a level whose array is a cell element is separated out of it with `CellRuntime::SEP` into a frame slot and boxed back), `RefCell_` of a local (frame box / module cell), of an element, of a static prop | `LowerRefs::elemBox`, `refCellExpr` |
+| by-value params a reference is taken to arrive in a temp and are boxed at entry (the box co-owns) | `LowerRefs::paramBox` |
+| `array_pop` / `array_shift` of a REF element hand out its value (retained) and give the box count back | `LowerBuiltins` |
+| `unset($a[k])` of a REF element drops the REF (`ref_rel_c`), never the value (#671) | (falls out of the rc arm) |
+
+**Deviations (M6.6).**
+- Property store-through and property REF promotion moved to M6.8 (no REF can reach a property slot before it).
+- `var_dump`'s `&` marker for a shared reference element is not printed (the LLVM path does not either; the native
+  cases avoid dumping arrays that hold shared references).
+- `in_array` / `array_search` over a cell array stay refused (a builtin gap, not a reference one: `ref_cell_walkers`).
+
+## 8. As built: M6.7 + M6.8 (2026-11-19, branch `spike/native-m66`)
+
+One commit (the two slices touch the same `LowerRefs` / `RefPlan` code; gated together).
+
+**M6.7.**
+- Bound-per-element by-ref foreach (`Foreach_::$bindRef`, the front end's `$v = &$a[$k]` heading the body) over a local:
+  `LowerRefs::foreachBindRef` walks by position over the live buffer (length re-read each step: appended elements are
+  seen); after the body `ArrayRuntime::REF_NEXT` follows the element `$v` is bound to (a shift moved it: found by scan;
+  the body unset it: the position stays when the array shrank). `$v` keeps the last binding (the classic puzzles).
+- A by-value foreach whose value variable is a reference stores through it (`refAssign`: co-owned, old value released).
+- Kept by-ref params: `RefPlan::keeps` = `Param::$refKept` or a by-ref function's `return $p` (computed natively, plan
+  decision 3). The callee's param is a box (`RefPlan::$kept`, not `nonBox`): `ownExpr` hands it out, so `RefCell_` / alias
+  / `return $p` by reference take counts on it. Callers pass a box: a local becomes a frame-boxed A name, an element goes
+  through `a_ref_box`, a module cell / static prop passes its static box, a cell property its promoted box
+  (`RefRuntime::SLOT_BOX`); anything else is refused by name. VivifyRefArgs' `holds` statement (`RefCell_` of a local at
+  entry) only boxes the local.
+- Not done: non-scoped by-ref foreach over a property / non-local subject (refused), `&...$xs` (M6.9).
+
+**M6.8.**
+- By-ref argument of a property: the slot's address (`propSlotAddr`: receiver a non-fresh local, no hook / magic, not
+  readonly, the declared class equal to the param's; a cell slot holding a REF answers its box); to a kept param the cell
+  slot's box.
+- `$r = &$o->p` / `[&$o->p]` on an untyped (cell) property: the slot promoted in place to `cell(REF, box)`; a store into
+  the property stores through (`storeProperty`); an element write through a cell property addresses the box
+  (`cellPropSlot`); clone shares the reference (its cell retain is the box's); unset of the holders keeps the property.
+- A name bound by `$r = &<cell slot>` is a cell local whatever the front end types its stores (`RefPlan::$cellBound`); its
+  int / float reads convert (`TO_INT` / `TO_FLOAT`), a string / array / object-narrowed read stays refused (the front end's
+  flow typing of a reference is not trustworthy).
+- Typed properties: no REF cell (plan decision 5, the narrow option): `&$o->typedProp` stored or bound is refused, a
+  transient by-ref arg passes the slot (the param's declared class guarantees the kind). r40 stays refused natively.
+
+**Found on the way (native).**
+- A spread into a callee with a by-ref parameter (`inc(...$args)`) compiled to a dynamic call that found no thunk
+  ("Call to undefined function inc()", exit 255): now refused by name (`Lower::spreadByRef`, M6.9 builds the binding).
+  It surfaced once `ref_element_rc1_shared_on_copy` got past its earlier refusals.
+- A typed store into an erased (`vec[unknown]`) buffer that is CELL at run time overwrote a REF slot with a raw word
+  and restamped the buffer's hint (`ref_element_string_write` leaked): in a program with REF cells the store boxes and
+  goes through `cellSlotSet`.
+
+**Named AOT cases (native, after M6.8):** pass `byref_destructure`, `ref_cell_literal_local`, `ref_element_string_write`,
+`ref_return`, `prop_ref_assign`, `ref_cell_property`, `foreach_byref_elements_not_references` (#720's shape),
+`foreach_byref_grow_then_read`, `foreach_byref_break`; repros #642 (`local_read_before_later_ref_bind`) and #551
+(`unset_reused_ref_name_keeps_value`) give php's output natively (XFAIL on LLVM). Still refused: `ref_cell_walkers`
+(`in_array` over a cell array), `refbox_sources` / `ref_element_write_through_ownership` (`new stdClass`, typed props),
+`byref_property` (a property of a property), `byref_array_property` (element of a property by ref),
+`prop_ref_rebind` (element write through a cell reference), `foreach_byref_live_unset` (a cell subject),
+`ref_element_rc1_shared_on_copy` (spread into by-ref, M6.9).
+
+**Stopped.** M6.9 (closures: by-ref captures, `&...$xs`, spreads into by-ref params) touches the closure env drop fn,
+`Closure::bind`'s capture copy, the closure views and the thunks, more than its plan estimate; left for its own
+session rather than half-landed. M6.11 (lazy-box test fold) not attempted (needs a base-compiler bench comparison).
+- `$o->p = &$v` over a property slot that already held a REF stored the new REF cell *into the old box* (store-through
+  applied to a rebinding, `property_ref_assign_copies` SIGSEGV): `storeProperty` rebinds on a `RefCell_` value.
+
+**Native tally** (`native_refusals.sh` §1.2 filters, `--run`, 283 cases): pass 58 → 90; wrong 3 → 3 (the same three
+non-reference cases; `property_ref_assign_copies` was the fourth until the rebind fix above). Biggest remaining keys:
+by-ref closure capture (19, M6.9), `__mir_argc` (15), `__mc_errno` (11), element write through a cell base (13),
+`new stdClass` (7).
+
+**Gates** (tree at `133688765`, the spread refusal; the rebind fix after it re-ran plain + `NBE_CHECK=1 -k ref`):
+`bin/build` twice, gen1 == gen2 bit-identical; `tests/native` 224/224 with `run.sh`, `--asm`, `--arch x86_64`, `--linux`,
+`--linux --arch x86_64`, `NBE_EH_ASSERT=1`, `NBE_OFF=inline`, `NBE_POOL_POISON=1`, `NBE_CHECK=1`, `NBE_CACHE=0`; every
+`tools/native_*_test.php` passes, `native_cache_test.php --e2e` PASS; `xfail.sh` 80 XFAIL, 0 XPASS. No shared (non-Native)
+code changed, so no LLVM IR proof or AOT LLVM subsets were needed. Bench (`tests/native/bench`, best of 3, load ~25):
+acc 0.14, concat 0.12, dispatch 0.09, fib 0.19, list 0.11, mandel 0.43, vec 0.07 s — the bench programs hold no
+references, so `Program::$refCells` is off and their code is unchanged apart from the enum release slow path.
