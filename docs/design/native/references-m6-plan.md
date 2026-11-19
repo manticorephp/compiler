@@ -593,3 +593,24 @@ No case that passed before regressed.
 `--linux`, `--arch x86_64`, `NBE_EH_ASSERT=1`, `NBE_CHECK=1` (encoder, x86_64 isel, inliner, pool and cache untouched);
 `xfail.sh` 82 XFAIL, 0 XPASS. Bench (`tests/native/bench`, best of 3): acc 0.13, concat 0.12, dispatch 0.08, fib 0.17,
 list 0.11, mandel 0.43, vec 0.07 s, sizes unchanged vs the base compiler (no regression).
+
+## 10. Front-end typing gaps (2026-11-19, branch `spike/native-m6r-fe`)
+
+Two shared-front-end roots behind `unknown`-typed by-ref params (`InferScans::scanCallSiteArrayElems`):
+- An omitted by-ref default (`?array &$out = null` called without it) reached the call-site scan as a `null_const`
+  argument and conflicted, masking every later site (a cell-floor `$m` included): methods / static / ctor callees kept
+  `unknown`. A null at a by-ref param is now no argument (`InferTypes::callArgElemsAt`).
+- A by-ref `array` param nothing refines (every site omits it, or a closure: invokes, spreads and callbacks are no
+  sites this scan reads) stayed `unknown`. It now rides a cell slot (`byRefArrayFloor`), the slot an untyped `&$p` has:
+  it holds the caller's array, the `?array` null and a spread's REF box; callers' locals widen to it (`refArgSlotSink`).
+- LLVM: a spread into a known closure handed by-ref params the element VALUE (SIGSEGV, AOT
+  `closure_spread_byref_param`); it now binds a REF element's box, else a scratch slot (`emitSpreadFill`'s binding).
+
+LLVM IR changed in 11 AOT cases, each a param `unknown` → `cell` / `vec[cell]` by the rules above; they and the
+`ref` / `closure` / `spread` families pass. Native: `byref_default_omitted_static`, `omitted_byref_array_default_released`,
+`byref_erased_param_foreign_write` pass; `tests/native/ref_frontend_gaps`.
+
+**Still refused.** `byref_array_retype_method_callees`: `$out !== null` on a `?array &$out` the call sites refine to
+`vec[cell]` (native has no null array: M6.10 hands a null cell in as an empty buffer). A spread of a plain array (no REF
+elements) into an invoked closure's by-ref param binds a scratch (php makes the elements references: the front end
+promotes only for `$o->$m(...$xs)`).

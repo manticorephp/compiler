@@ -954,6 +954,7 @@ trait InferScans
     private function scanCallSiteArrayElems(Module $module): bool
     {
         $this->rescanTouched = [];
+        $this->omittedRefSites = [];
         $cand = [];                      // "fn#idx" → true
         $refined = [];                   // "fn#idx" → true (heuristic vec[scalar])
         foreach ($module->functions as $fn) {
@@ -1198,7 +1199,13 @@ trait InferScans
                     }
                     continue;
                 }
-                if (!isset($observed[$key])) { continue; }
+                if (!isset($observed[$key])) {
+                    // Every site omits this by-ref `?array &$p = null`: nothing to
+                    // refine from: the declared array rides a cell slot, which
+                    // also holds the default null.
+                    if (isset($this->omittedRefSites[$key])) { $changed = $this->byRefArrayFloor($fn, $idx - 1) || $changed; }
+                    continue;
+                }
                 // An already-refined param is only overridden by a NESTED-array
                 // or a CELL observation — never fight a legitimate vec[string]
                 // whose call sites pass scalar-element arrays. A call site that
@@ -1235,7 +1242,29 @@ trait InferScans
                 $changed = true;
             }
         }
+        // A closure's by-ref `array &$p`: no site this scan reads (invokes, spreads, callbacks), so the declared
+        // array rides a cell slot; its known invokes widen their locals ({@see refCellArgAt}).
+        foreach ($module->functions as $fn) {
+            if ($fn->isPrelude || !\str_starts_with($fn->name, '__closure_')) { continue; }
+            foreach ($fn->params as $i => $p) {
+                if ($p->byRef && $p->arrayHinted && !$p->variadic) { $changed = $this->byRefArrayFloor($fn, $i) || $changed; }
+            }
+        }
         return $changed;
+    }
+
+    /**
+     * A by-ref array param inference left `unknown` (an erased `array &$p` nothing refines) → a cell: the
+     * slot an untyped `&$p` has, which holds the caller's array, the `?array` null and a spread's REF box
+     * alike; its callers' slots widen to it ({@see refArgSlotSink}).
+     */
+    private function byRefArrayFloor(FunctionDef $fn, int $idx): bool
+    {
+        $p = $fn->params[$idx];
+        if (!$p->byRef || $p->type->kind !== Type::KIND_UNKNOWN) { return false; }
+        $p->type = Type::cell();
+        $this->rescanTouched[$fn->name] = true;
+        return true;
     }
 
     /**
