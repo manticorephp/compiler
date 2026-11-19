@@ -64,6 +64,8 @@ final class RefPlan
     public array $aliases = [];
     /** @var array<string, bool> names an alias / `=&` binds or shares (an `unset` of a main-scope global must not drop their value) */
     public array $mainAliased = [];
+    /** @var array<string, bool> locals a `RefCell_` takes a reference to (`[&$x]`, `$a[] = &$x`): their binding must be a box */
+    public array $refCellSrc = [];
 
     /**
      * @param array<string, FunctionDef> $callees
@@ -164,15 +166,29 @@ final class RefPlan
             $this->owning[$n->target] = true;
             $this->binding[$n->target] ??= $n->call->type;
         } elseif ($n instanceof RefAddr_) {
-            if (!($n->lvalue instanceof StaticProp_)) {
-                $this->refuse('$' . $n->target . ' = &' . $n->lvalue->kind . ' (element / property reference: needs REF cells, step 7 / 8)');
+            if (!($n->lvalue instanceof StaticProp_) && !($n->lvalue instanceof ArrayAccess_)) {
+                $this->refuse('$' . $n->target . ' = &' . $n->lvalue->kind . ' (property reference: M6.8)');
             }
             $this->addressed[$n->target] = true;
             $this->owning[$n->target] = true;
             $this->mainAliased[$n->target] = true;
             $this->binding[$n->target] ??= $n->lvalue->type;
         } elseif ($n instanceof RefCell_) {
-            $this->refuse('ref_cell of ' . $n->refSource->kind . ' (needs REF cells, step 7)');
+            $src = $n->refSource;
+            if ($src instanceof LoadLocal) {
+                // the REF cell shares the local's box: the local lives in one (a frame box, or its module cell)
+                $this->addressed[$src->name] = true;
+                $this->mainAliased[$src->name] = true;
+                $this->refCellSrc[$src->name] = true;
+            } elseif (!($src instanceof ArrayAccess_) && !($src instanceof StaticProp_)) {
+                $this->refuse('ref_cell of ' . $src->kind . ' (property reference: M6.8)');
+            }
+        } elseif ($n instanceof \Compile\Mir\Block) {
+            foreach ($n->stmts as $s) {
+                if ($s instanceof RefCell_) {
+                    $this->refuse('ref_cell statement of ' . $s->refSource->kind . ' (a local a callee keeps: M6.7)');
+                }
+            }
         } elseif ($n instanceof Closure_) {
             foreach ($n->captureByRef as $br) {
                 if ($br) {

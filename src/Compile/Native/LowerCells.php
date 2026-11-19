@@ -325,6 +325,10 @@ trait LowerCells
     /** A cell slot (array element) takes `$v`: boxed, the slot co-owning what it holds. */
     private function cellElemWord(Node $v): int
     {
+        if ($v instanceof \Compile\Mir\RefCell_) {
+            // a fresh REF cell: it carries the count it took on its box
+            return $this->refCellExpr($v);
+        }
         [$c, $raw] = $this->boxNode($v);
         if ($v instanceof Box_) {
             // a sink box: the plan named the payload's co-owner retain
@@ -342,12 +346,80 @@ trait LowerCells
     }
 
     /**
-     * THE cell-element / cell-slot read (references.md R3 / R4): the word is a BORROW of the slot.
-     * ponytail: no REF cells yet (references step 7 adds the deref arm here); a store of one is refused.
+     * THE cell-element / cell-slot read (references.md R3 / R4): the word is a BORROW of the slot. In a program with
+     * REF cells ({@see Program::$refCells}) a REF word reads its box's value (a plain cell): consumers never see a REF.
      */
     private function cellElemRead(int $w): int
     {
-        return $this->cellMark($w);
+        $this->cellMark($w);
+        if (!Program::$refCells) {
+            return $w;
+        }
+        $d = $this->cellMark($this->f->newVreg());
+        $this->emit(new LirOp('mov', $d, [$w]));
+        $ref = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->refTest($w, $ref, $done);
+        $this->start($ref);
+        $this->emit(new LirOp('ld', $d, [$this->refBoxOf($w)], 0));
+        $this->start($done);
+        return $d;
+    }
+
+    /** Branch on "`$w` is a REF cell" (its top 16 bits are `CELL_REF_TAG_BITS`'). */
+    private function refTest(int $w, LirBlock $yes, LirBlock $no): void
+    {
+        $t = $this->f->newVreg();
+        $this->emit(new LirOp('lsri', $t, [$w], 48));
+        $this->emit(new LirOp('cbr', -1, [$t, $this->kInt((MemoryAbi::CELL_REF_TAG_BITS >> 48) & 0xFFFF)], 0, false, '', 'eq', $yes->id, $no->id));
+    }
+
+    /** The box `data` a REF cell word points at. */
+    private function refBoxOf(int $w): int
+    {
+        return $this->alu('and', $w, $this->kInt(MemoryAbi::CELL_PAYLOAD_MASK));
+    }
+
+    /**
+     * Store cell `$w` (co-owned) at key `$key` of the separated cell-element buffer `$a`; the (possibly moved) buffer.
+     * The displaced word is dropped. With REF cells in the program an existing REF slot stores through its box (the
+     * box's old value dropped, the slot keeps the REF); `$rebind` (`$a[k] = &$x`) replaces the slot instead.
+     */
+    private function cellSlotSet(int $a, string $kk, int $key, int $w, bool $rebind = false): int
+    {
+        if (!Program::$refCells || $rebind) {
+            $old = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i');
+            $next = $this->call($this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C), [$a, $key, $w], 'i');
+            $this->cellDrop($this->cellMark($old));
+            return $next;
+        }
+        $next = $this->f->newVreg();
+        $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
+        $hit = $this->f->newBlock();
+        $miss = $this->f->newBlock();
+        $ref = $this->f->newBlock();
+        $plain = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $miss->id, $hit->id));
+        $this->start($hit);
+        $old = $this->cellMark($this->ldw($p, 0));
+        $this->refTest($old, $ref, $plain);
+        $this->start($ref);
+        $bx = $this->refBoxOf($old);
+        $ov = $this->cellMark($this->ldw($bx, 0));
+        $this->emit(new LirOp('st', -1, [$w, $bx], 0));
+        $this->cellDrop($ov);
+        $this->emit(new LirOp('mov', $next, [$a]));
+        $this->br($join);
+        $this->start($plain);
+        $this->emit(new LirOp('st', -1, [$w, $p], 0));
+        $this->cellDrop($old);
+        $this->emit(new LirOp('mov', $next, [$a]));
+        $this->br($join);
+        $this->start($miss);
+        $this->emit(new LirOp('call', $next, [$a, $key, $w], 0, false, $this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C)));
+        $this->start($join);
+        return $next;
     }
 
     /** `__mir_to_cell(x)` / `__nat_argv_rest(...)`: always a counted cell ({@see LowerClosures::cloBuiltin}). */
@@ -369,6 +441,9 @@ trait LowerCells
     {
         if ($n instanceof Box_) {
             return $this->cellOf($n->value);
+        }
+        if ($n instanceof \Compile\Mir\RefCell_) {
+            return $this->refCellExpr($n);
         }
         $t = $n->type;
         if ($n instanceof Add || $n instanceof Sub || $n instanceof Mul) {
@@ -1408,13 +1483,10 @@ trait LowerCells
         $w = $this->cellElemWord($n->value);
         $this->raiseUsed['Error'] = true;
         $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base)], 'i');
-        $old = -1;
         if ($append) {
             $next = $this->call(ArrayRuntime::APPEND, [$a, $w], 'i');
         } else {
-            $old = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i');
-            $next = $this->call($this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C), [$a, $key, $w], 'i');
-            $this->cellDrop($old);
+            $next = $this->cellSlotSet($a, $kk, $key, $w, $n->value instanceof \Compile\Mir\RefCell_);
             $this->freshKey($n->index, $kk, $key);
         }
         $this->stamp($next, MemoryAbi::ARRAY_ELEM_HINT_CELL);

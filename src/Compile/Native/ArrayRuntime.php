@@ -89,6 +89,8 @@ final class ArrayRuntime
     private const COMPACT = '__nrt_a_compact';
     private const ELEM_DROP = '__nrt_a_elem_drop';
     private const ELEM_RETAIN = '__nrt_a_elem_retain';
+    /** `elem_dup(w, flags) → w'`: the word a copy's slot holds, co-owned (REF cells: rc 1 unwraps, else shared). */
+    private const ELEM_DUP = '__nrt_a_elem_dup';
     private const HASH_STR = '__nrt_hash_str';
     private const CANON = '__nrt_canon_int';
     private const CANON_V = 'nrt_canon_v';
@@ -125,6 +127,8 @@ final class ArrayRuntime
             $this->elemOp($b, false);
         } elseif ($name === self::ELEM_RETAIN) {
             $this->elemOp($b, true);
+        } elseif ($name === self::ELEM_DUP) {
+            $this->elemDup($b);
         } elseif ($name === self::COPY) {
             $this->copy($b);
         } elseif ($name === self::COW) {
@@ -524,7 +528,7 @@ final class ArrayRuntime
         $b->at($pl);
         $b->cbr('ge', $i, $len, false, $fin, $pb);
         $b->at($pb);
-        $b->call(self::ELEM_RETAIN, [$b->ld(self::slot($b, $c, $i), self::H), $flags], false);
+        $this->copyElem($b, $b->addi(self::slot($b, $c, $i), self::H), $flags);
         $b->addi($i, 1, $i);
         $b->br($pl);
         $b->at($hs);
@@ -545,12 +549,53 @@ final class ArrayRuntime
         $b->at($hkey);
         $b->call(Runtime::RETAIN, [$b->ld($e, self::H + self::K_OFF)], false);
         $b->at($hval);
-        $b->call(self::ELEM_RETAIN, [$b->ld($e, self::H + self::V_OFF), $flags], false);
+        $this->copyElem($b, $b->addi($e, self::H + self::V_OFF), $flags);
         $b->at($hnext);
         $b->addi($i, 1, $i);
         $b->br($hl);
         $b->at($fin);
         $b->ret($c);
+    }
+
+    /** The copy's element at `$p` (a memcpy of the source's word) takes its count; with REF cells, {@see elemDup}'s word. */
+    private function copyElem(LirBuilder $b, int $p, int $flags): void
+    {
+        if (Program::$refCells) {
+            $b->st($b->call(self::ELEM_DUP, [$b->ld($p, 0), $flags]), $p, 0);
+        } else {
+            $b->call(self::ELEM_RETAIN, [$b->ld($p, 0), $flags], false);
+        }
+    }
+
+    /**
+     * php's `zend_array_dup` per element: a REF cell only this array holds (box rc 1) is copied as its value, a shared
+     * one stays shared (the copy retains the box); every other word as {@see elemOp} retains it.
+     */
+    private function elemDup(LirBuilder $b): void
+    {
+        $w = $b->param();
+        $flags = $b->param();
+        $cell = $b->block();
+        $other = $b->block();
+        $ref = $b->block();
+        $solo = $b->block();
+        $keep = $b->block();
+        $b->cbr('eq', self::andk($b, $flags, MemoryAbi::ARRAY_ELEM_HINT_MASK), MemoryAbi::ARRAY_ELEM_HINT_CELL, true, $cell, $other);
+        $b->at($other);
+        $b->call(self::ELEM_RETAIN, [$w, $flags], false);
+        $b->ret($w);
+        $b->at($cell);
+        RefRuntime::isRef($b, $w, $ref, $keep);
+        $b->at($ref);
+        $bx = RefRuntime::boxOf($b, $w);
+        $b->cbr('eq', $b->ld($bx, MemoryAbi::REF_RC_OFFSET), 1, true, $solo, $keep);
+        $b->at($solo);
+        $v = $b->ld($bx, MemoryAbi::REF_VALUE_OFFSET);
+        $b->call(CellRuntime::RETAIN, [$v], false);
+        $b->ret($v);
+        $b->at($keep);
+        $b->call(CellRuntime::RETAIN, [$w], false);
+        $b->ret($w);
     }
 
     /** Separate a shared buffer before a write: rc > 1 → copy and give the source one count back. */
@@ -1673,7 +1718,19 @@ final class ArrayRuntime
             $b->at($hs);
             $b->mov($addr, $b->op('add', self::entry($b, $c, $i), $b->k(self::H + self::V_OFF)));
             $b->at($go);
-            $w = $b->ld($addr, 0);
+            $w0 = $b->ld($addr, 0);
+            $w = $w0;
+            if (Program::$refCells) {
+                // a REF cell converts as its box's value; the slot's own word (the REF) is what the drop gives back
+                $w = $b->f->newVreg();
+                $b->mov($w, $w0);
+                $ref = $b->block();
+                $plain = $b->block();
+                RefRuntime::isRef($b, $w0, $ref, $plain);
+                $b->at($ref);
+                $b->mov($w, $b->ld(RefRuntime::boxOf($b, $w0), 0));
+                $b->at($plain);
+            }
             $tg = self::andk($b, self::lsr($b, $w, MemoryAbi::CELL_TAG_SHIFT), MemoryAbi::CELL_TAG_MASK);
             $tagged = $b->block();
             $next = $b->block();
@@ -1757,7 +1814,7 @@ final class ArrayRuntime
                 $b->br($done);
                 $b->at($done);
                 $b->st($v, $addr, 0);
-                $b->call(CellRuntime::DROP, [$w], false);
+                $b->call(CellRuntime::DROP, [$w0], false);
             }
             $b->addi($i, 1, $i);
             $b->br($loop);
@@ -1829,7 +1886,11 @@ final class ArrayRuntime
         $b->cbr('ne', $has, 0, true, $next, $add);
         $b->at($add);
         $w = self::elemAt($b, $r, $i, $rh);
-        $b->call(self::ELEM_RETAIN, [$w, $rflags], false);
+        if (Program::$refCells) {
+            $w = $b->call(self::ELEM_DUP, [$w, $rflags]);
+        } else {
+            $b->call(self::ELEM_RETAIN, [$w, $rflags], false);
+        }
         $b->mov($res, $b->call(self::SET_C, [$res, $k, $w]));
         $b->at($next);
         $this->dropKey($b, $k);
@@ -1853,6 +1914,17 @@ final class ArrayRuntime
         $hint = self::andk($b, $flags, MemoryAbi::ARRAY_ELEM_HINT_MASK);
         $b->mov($ow, $w);
         $done = $b->block();
+        if (Program::$refCells) {
+            $chk = $b->block();
+            $ref = $b->block();
+            $go = $b->block();
+            $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_CELL, true, $chk, $go);
+            $b->at($chk);
+            RefRuntime::isRef($b, $w, $ref, $go);
+            $b->at($ref);
+            $b->mov($ow, $b->ld(RefRuntime::boxOf($b, $w), 0));
+            $b->at($go);
+        }
         $map = [MemoryAbi::ARRAY_ELEM_HINT_INT => CellRuntime::K_INT, MemoryAbi::ARRAY_ELEM_HINT_FLOAT => CellRuntime::K_FLOAT,
             MemoryAbi::ARRAY_ELEM_HINT_BOOL => CellRuntime::K_BOOL, MemoryAbi::ARRAY_ELEM_HINT_STR => CellRuntime::K_STR,
             MemoryAbi::ARRAY_ELEM_HINT_CELL => CellRuntime::K_CELL];

@@ -159,6 +159,8 @@ final class Lower
     private array $ownLocals = [];
     /** @var array<string, bool> */
     private array $paramNames = [];
+    /** @var array<string, array{0: string, 1: Type}> by-value params boxed at entry ({@see LowerRefs::refEntry}): the temp they arrive in, their type */
+    private array $paramBoxes = [];
     private bool $hasArena = false;
     /** @var int[] concat parts being emitted: kind (0 string, 1 int, 2 float), value, length vregs, fresh flag, literal text */
     private array $cpKind = [];
@@ -603,6 +605,17 @@ final class Lower
                 $this->emit(new LirOp('param', $a, [], $ng++));
                 continue;
             }
+            if ($this->isRef($p->name)) {
+                // a by-value param a reference is taken to (`[&$x]`, `$y = &$x`): it arrives in a temp, boxed at entry
+                if ($this->genPhase !== 0) {
+                    $this->reject('reference to param $' . $p->name . ' of a generator', $p->type->toString());
+                }
+                $tmp = '__pa' . (string)$this->biTmp++;
+                $this->localKind[$tmp] = $k;
+                $this->paramBoxes[$p->name] = [$tmp, $p->type];
+                $this->emit(new LirOp('param', $this->local($tmp), [], $k === 'f' ? $nf++ : $ng++));
+                continue;
+            }
             $this->emit(new LirOp('param', $this->local($p->name), [], $k === 'f' ? $nf++ : $ng++));
         }
         if ($this->genPhase === 2) {
@@ -631,7 +644,7 @@ final class Lower
             }
         }
         foreach ($fd->params as $p) {
-            if (!$p->byRef && $this->localKind[$p->name] === 'a' && VecCopyOnAssign::paramCopiedOnEntry($fd, $p, false)) {
+            if (!$p->byRef && $this->localKind[$p->name] === 'a' && isset($this->locals[$p->name]) && VecCopyOnAssign::paramCopiedOnEntry($fd, $p, false)) {
                 $l = $this->locals[$p->name];
                 $this->emit(new LirOp('call', $l, [$l], 0, false, ArrayRuntime::COPY));
             }
@@ -731,7 +744,7 @@ final class Lower
     {
         foreach ($fd->params as $pi => $p) {
             $pk = self::kind($p->type);
-            if ($pi < $first || $p->byRef || $this->localKind[$p->name] !== 'c' || $pk === 'c') {
+            if ($pi < $first || $p->byRef || $this->localKind[$p->name] !== 'c' || $pk === 'c' || $this->isRef($p->name)) {
                 continue;
             }
             if ($this->genPhase !== 0) {

@@ -742,9 +742,10 @@ trait LowerArrays
         }
         $w0 = $w;
         $hintV = -1;
+        $end = null;
         $vk = self::kind($n->value->type);
         if ($slot === '' && $base->type->isArray() && $base->type->element !== null && $base->type->element->kind === Type::KIND_UNKNOWN
-            && $vk !== 'c' && $vk !== '' && self::enumOf($n->value->type) === null && $this->hasCellStore($base)) {
+            && $vk !== 'c' && $vk !== '' && self::enumOf($n->value->type) === null && (Program::$refCells || $this->hasCellStore($base))) {
             // a typed store into a buffer of unknown element class that a store of this function fills with cells
             // (array_count_values): once the buffer holds cells (CELL hint) the word is boxed too: one class per buffer
             $hintV = $this->f->newVreg();
@@ -764,6 +765,13 @@ trait LowerArrays
                 : ($vk === 'f' ? $w0 : $this->boxPayload($w0, $vk === 's' ? MemoryAbi::CELL_TAG_PTR : ($vk === 'a' ? MemoryAbi::CELL_TAG_ARRAY : MemoryAbi::CELL_TAG_OBJ))));
             $this->emit(new LirOp('mov', $w, [$boxed]));
             $this->emit(new LirOp('const', $hintV, [], MemoryAbi::ARRAY_ELEM_HINT_CELL));
+            if (Program::$refCells && !$append) {
+                // a CELL buffer (it may hold REF cells): the cell store, storing through a REF slot
+                $this->writeBack($base, $this->cellSlotSet($a, $kk, $key, $boxed));
+                $this->freshKey($n->index, $kk, $key);
+                $end = $this->f->newBlock();
+                $this->br($end);
+            }
             $this->start($go);
         }
         if ($slot === 'c') {
@@ -774,7 +782,11 @@ trait LowerArrays
         $dropF = $append ? '' : $this->own->elemSlotDropFlavor($base->type);
         $drop = $dropF !== '';
         $old = -1;
-        if ($append) {
+        if (!$append && $slot === 'c' && ($dropF === 'cell' || $dropF === '') && Program::$refCells) {
+            // a REF slot stores through its box; `$a[k] = &$x` rebinds the slot
+            $next = $this->cellSlotSet($a, $kk, $key, $w, $n->value instanceof \Compile\Mir\RefCell_);
+            $drop = false;
+        } elseif ($append) {
             $next = $this->appendInline($a, $w);
         } elseif ($kk === 'i') {
             $next = $this->f->newVreg();
@@ -813,6 +825,10 @@ trait LowerArrays
             $this->stamp($next, $this->storeHint($base->type, $n->value->type));
         }
         $this->writeBack($base, $next);
+        if ($end !== null) {
+            $this->br($end);
+            $this->start($end);
+        }
         return self::kind(self::under($n->value)->type) === 'f' || $slot === 'f' ? $this->fromWord(Type::float_(), $w0) : $w0;
     }
 
@@ -1061,6 +1077,16 @@ trait LowerArrays
         }
         if ($byRef) {
             $this->emit(new LirOp('mov', $this->refAddr[$fe->valueVar], [$e]));
+            if ($vk === 'c' && Program::$refCells) {
+                // an element that is a REF cell: `$v` addresses its box's value word
+                $w = $this->ldw($e, 0);
+                $ref = $this->f->newBlock();
+                $go = $this->f->newBlock();
+                $this->refTest($w, $ref, $go);
+                $this->start($ref);
+                $this->emit(new LirOp('mov', $this->refAddr[$fe->valueVar], [$this->refBoxOf($w)]));
+                $this->start($go);
+            }
         } else {
             $this->foreachValue($fe, $e, $vk);
         }

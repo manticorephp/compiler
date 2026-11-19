@@ -73,6 +73,7 @@ trait LowerRefs
         $this->postSrc = [];
         $this->postPt = [];
         $this->postNull = [];
+        $this->paramBoxes = [];
     }
 
     /** One owed copy-back: an S local (`$name`) or a conversion (`$name` = '', {@see refConvert}). */
@@ -144,6 +145,10 @@ trait LowerRefs
             if (!isset($this->localKind[$name])) {
                 $t = $this->rp->binding[$name] ?? null;
                 $k = $t === null ? '' : self::kind($t);
+                if ($k === '' && isset($this->rp->refCellSrc[$name])) {
+                    // `[&$never]` of an undefined local: its box holds a cell (the REF cell's value), null until written
+                    $k = 'c';
+                }
                 if ($k !== '') {
                     $this->localKind[$name] = $k;
                 }
@@ -169,6 +174,14 @@ trait LowerRefs
                     $this->emit(new LirOp('mov', $o, [$a]));
                     $this->refOwn[$name] = $o;
                 }
+            } elseif (isset($this->paramBoxes[$name])) {
+                $b = $this->paramBox($name);
+                $a = $this->f->newVreg();
+                $o = $this->f->newVreg();
+                $this->emit(new LirOp('mov', $a, [$b]));
+                $this->emit(new LirOp('mov', $o, [$b]));
+                $this->refAddr[$name] = $a;
+                $this->refOwn[$name] = $o;
             } elseif (isset($this->rp->boxed[$name])) {
                 // lazy (references.md lead decision 4): a name bound by `=&` / `&f()` before any access never allocates
                 $this->refAddr[$name] = $this->kInt(0);
@@ -181,6 +194,40 @@ trait LowerRefs
                 $this->refAddr[$name] = $this->kInt(0);
             }
         }
+    }
+
+    /** The box a by-value param `$name` lives in: its value as the name's class, co-owned by the box (the caller keeps its own count). */
+    private function paramBox(string $name): int
+    {
+        [$tmp, $pt] = $this->paramBoxes[$name];
+        $k = $this->localKind[$name];
+        $tk = $this->localKind[$tmp];
+        if ($k === 'c') {
+            $v = $this->cellOf(new LoadLocal($tmp, $pt));
+            $this->cellRetain($v);
+        } elseif ($k === $tk) {
+            $v = $this->locals[$tmp];
+            if ($k === 's') {
+                $this->call(Runtime::RETAIN, [$v], '');
+            } elseif ($k === 'a') {
+                $v = VecCopyOnAssign::paramCopiedOnEntry($this->fd, $this->paramOf($name), false)
+                    ? $this->call(ArrayRuntime::COPY, [$v], 'i') : $v;
+                if ($v === $this->locals[$tmp]) {
+                    $this->call(ArrayRuntime::RETAIN, [$v], '');
+                }
+            } elseif ($k === 'o') {
+                $this->call(ObjectRuntime::RETAIN, [$v], '');
+            } elseif ($k === 'f') {
+                $w = $this->f->newVreg();
+                $this->emit(new LirOp('fbits', $w, [$v]));
+                $v = $w;
+            } elseif ($k !== 'i') {
+                $this->reject('reference to param $' . $name, $pt->toString());
+            }
+        } else {
+            $this->reject('reference to param $' . $name . ' of another value class', $pt->toString());
+        }
+        return $this->call(RefRuntime::NEW, [$v], 'i');
     }
 
     /**
@@ -382,18 +429,129 @@ trait LowerRefs
         return $this->staticSlot($sp->global, $k);
     }
 
-    /** `$r = &C::$p` (`$r = &$GLOBALS['x']`): `$r` binds the static box (no count to take), releasing its old binding. */
+    /**
+     * `$r = &C::$p` (`$r = &$GLOBALS['x']`): `$r` binds the static box (no count to take). `$r = &$a[k]`: the element
+     * becomes a REF cell ({@see elemBox}) and `$r` takes a count on its box. Either way the old binding is released.
+     */
     private function refAddr(\Compile\Mir\RefAddr_ $n): void
     {
         $lv = $n->lvalue;
-        if (!($lv instanceof \Compile\Mir\StaticProp_)) {
+        $t = $n->target;
+        if ($lv instanceof ArrayAccess_) {
+            if ($this->localKind[$t] !== 'c') {
+                $this->rejectNode($n);
+            }
+            $a = $this->elemBox($lv, $n);
+            $this->call(RefRuntime::RETAIN, [$a], '');
+        } elseif ($lv instanceof \Compile\Mir\StaticProp_) {
+            $a = $this->staticBox($lv, $this->localKind[$t], $n);
+        } else {
             $this->rejectNode($n);
         }
-        $t = $n->target;
-        $a = $this->staticBox($lv, $this->localKind[$t], $n);
         $this->call($this->boxRel($t), [$this->refOwn[$t]], '');
         $this->emit(new LirOp('mov', $this->refAddr[$t], [$a]));
         $this->emit(new LirOp('mov', $this->refOwn[$t], [$a]));
+    }
+
+    /**
+     * The box of element `$lv` of a cell-element array (references.md §3.4): `a_ref_slot` per outer level, then
+     * `a_ref_box` promotes the element in place to `cell(REF, box)` (an existing REF answers its box). The root is a
+     * local that owns its buffer (a V / S local through a frame slot, reloaded after; an A name through its `addr`).
+     * A level whose array is itself a cell element (`[[1, 2]]`: `$m[1][0]`) is separated out of its cell into a frame
+     * slot ({@see CellRuntime::SEP}: cell-hinted, a null vivified) and boxed back into the cell after the last level.
+     * The box is borrowed from the slot. A raw-channel array cannot hold a REF: refused (plan decision 6).
+     */
+    private function elemBox(ArrayAccess_ $lv, Node $at): int
+    {
+        $root = $lv;
+        /** @var ArrayAccess_[] $levels */
+        $levels = [];
+        while ($root instanceof ArrayAccess_) {
+            \array_unshift($levels, $root);
+            $root = $root->array;
+        }
+        if (self::elemKind($lv->array->type) !== 'c' && self::kind($lv->array->type) !== 'c') {
+            $this->reject('reference to an element of ' . $lv->array->type->toString() . ' (a raw-channel array holds no REF cell)', $at->kind);
+        }
+        if (!($root instanceof LoadLocal)) {
+            $this->reject('reference to an element of ' . $root->kind, $at->kind);
+        }
+        $name = $root->name;
+        $top = $this->slotTop;
+        $fs = -1;
+        if ($this->isRef($name)) {
+            if (isset($this->rp->scopedVar[$name]) || $this->localKind[$name] !== 'a') {
+                $this->reject('reference to an element of reference $' . $name, $at->kind);
+            }
+            $e = $this->boxAt($name);
+        } else {
+            if (($this->localKind[$name] ?? '') !== 'a' || !isset($this->locals[$name]) || !$this->ownsBuffer($name, false)) {
+                $this->reject('reference to an element of $' . $name, $root->type->toString());
+            }
+            $slot = $this->slotTop++;
+            $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+            $fs = $this->fslot($slot);
+            $this->emit(new LirOp('st', -1, [$this->locals[$name], $fs], 0));
+            $e = $fs;
+        }
+        /** @var int[][] $backs cell slot address, frame slot of the array separated out of it */
+        $backs = [];
+        foreach ($levels as $l) {
+            if (self::kind($l->array->type) === 'c') {
+                // the slot holds a cell: its array, separated and cell-hinted, rides in a frame slot until written back
+                $this->raiseUsed['Error'] = true;
+                $sa = $this->call(CellRuntime::SEP, [$this->cellMark($this->ldw($e, 0))], 'i');
+                $s2 = $this->slotTop++;
+                $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+                $f2 = $this->fslot($s2);
+                $this->emit(new LirOp('st', -1, [$sa, $f2], 0));
+                $backs[] = [$e, $s2];
+                $e = $f2;
+            }
+            if ($l !== $lv) {
+                $e = $this->refElemAny($e, $l);
+                continue;
+            }
+            $this->pureKey($l->index);
+            $kk = $this->keyKind($l->index);
+            $key = $this->expr($l->index);
+            $box = $this->call($this->keyed($kk, RefRuntime::BOX, RefRuntime::BOX . '_s', RefRuntime::BOX . '_c'), [$e, $key], 'i');
+            $this->freshKey($l->index, $kk, $key);
+            $this->stamp($this->ldw($e, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
+        }
+        for ($i = \count($backs) - 1; $i >= 0; $i--) {
+            [$cs, $s2] = $backs[$i];
+            $this->emit(new LirOp('st', -1, [$this->boxPayload($this->ldw($this->fslot($s2), 0), MemoryAbi::CELL_TAG_ARRAY), $cs], 0));
+        }
+        if ($fs >= 0) {
+            $this->emit(new LirOp('ld', $this->locals[$name], [$fs], 0));
+        }
+        $this->slotTop = $top;
+        return $box;
+    }
+
+    /**
+     * A REF cell (`RefCell_`: `[&$x]`, `$a[] = &$x`, `$a[k] = &$x`), fresh (+1 on its box): a local's frame box or
+     * module cell, an element promoted by {@see elemBox}, a static property's static box.
+     */
+    private function refCellExpr(\Compile\Mir\RefCell_ $n): int
+    {
+        $src = $n->refSource;
+        if ($src instanceof LoadLocal) {
+            $name = $src->name;
+            $box = !$this->isRef($name) || isset($this->rp->nonBox[$name]) ? -1 : $this->ownExpr($name);
+            if ($box < 0 || $this->localKind[$name] !== 'c') {
+                $this->reject('ref_cell of $' . $name . ' (a by-ref param / element binding, or not a cell)', $src->type->toString());
+            }
+        } elseif ($src instanceof ArrayAccess_) {
+            $box = $this->elemBox($src, $n);
+        } elseif ($src instanceof \Compile\Mir\StaticProp_) {
+            $box = $this->staticBox($src, 'c', $n);
+        } else {
+            $this->rejectNode($n);
+        }
+        $this->call(RefRuntime::RETAIN, [$box], '');
+        return $this->boxPayload($box, MemoryAbi::CELL_TAG_REF);
     }
 
     /** `$r = &f()`: the callee hands back an owned box (+1), which becomes `$r`'s binding. */
@@ -792,6 +950,31 @@ trait LowerRefs
         }
         return $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1) . ' ($' . $p->name . ') must be of type ' . self::hintText($p->type, false)
             . ', null given' . ($this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
+    }
+
+    /** An outer level of {@see elemBox}: its element is an array ('a') or a cell holding one ('c', REF-deref'd by the slot helper). */
+    private function refElemAny(int $slot, ArrayAccess_ $lv): int
+    {
+        $this->pureKey($lv->index);
+        if (self::kind($lv->array->type) === 'c') {
+            return $this->refElemRaw($slot, $lv, 'c', MemoryAbi::ARRAY_ELEM_HINT_CELL);
+        }
+        $ek = self::elemKind($lv->array->type);
+        if ($ek !== 'a' && $ek !== 'c') {
+            $this->reject('reference through an element of ' . $lv->array->type->toString(), $lv->type->toString());
+        }
+        return $this->refElemRaw($slot, $lv, $ek, $this->storeHint($lv->array->type, $lv->type));
+    }
+
+    /** `a_ref_slot` of one level with the element's null word `$ek`, the buffer stamped `$hint`. */
+    private function refElemRaw(int $slot, ArrayAccess_ $lv, string $ek, int $hint): int
+    {
+        $kk = $this->keyKind($lv->index);
+        $key = $this->expr($lv->index);
+        $e = $this->call($this->keyed($kk, RefRuntime::SLOT, RefRuntime::SLOT . '_s', RefRuntime::SLOT . '_c'), [$slot, $key, $this->nullOf($ek)], 'i');
+        $this->freshKey($lv->index, $kk, $key);
+        $this->stamp($this->ldw($slot, 0), $hint);
+        return $e;
     }
 
     private function refElem(int $slot, ArrayAccess_ $lv, string $ek, string $missing = ''): int
