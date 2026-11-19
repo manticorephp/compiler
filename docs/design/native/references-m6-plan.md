@@ -429,3 +429,20 @@ refused on the base compiler.
 **Not done in M6.10** (still refused, by name): an `unknown`-typed callee param (front end), an element of a cell
 *base* (`$m['a']` where `$m` is a cell, `byref_erased_array_element`), arrays whose element type is `unknown`
 (`vec[unknown]`), by-ref args through a cell receiver (M6.9).
+
+**M6.6 not started (2026-11-19).** Notes for whoever lands it:
+- Native compiles the stdlib from source per program (`StdlibSource`), with the same `Lower`, so a per-program gate
+  for the deref / store-through arms (references.md R4: "program contains `RefCell_`, a non-scoped element /
+  property reference, or a ref pack") covers stdlib bodies too; the part cache keys on the lowered LIR text, so the
+  gate needs no key change.
+- Raw cell-word readers outside `cellElemRead` to audit: `ArrayRuntime` `elemOp` (retain = share the box: right for a
+  shared REF, wrong for the rc-1 unwrap the copy needs), `copy` / `cow`, `IN_ARRAY*`, `SUM*`, `IMPLODE`, `CMP`,
+  `KEY_CELL_AT`, `CELLIFY`, `TYPED`, `UNION`; `CellRuntime` `ELEM`, `SEP`, `EQ` / `SAME` / `CMP` over arrays;
+  `LowerCells::probeElem` (already `cellElemRead`), `LowerArrays::fromWord` (foreach / element reads: already
+  `cellElemRead`).
+- Element-store sites that need the store-through arm (old word REF → store into the box): `LowerCells::cellStoreElement`,
+  `LowerArrays::storeElement` (4 `SET*` sites), `LowerObjects` (2), `StdRuntime` (1), `RefRuntime::refSlot` (vivify);
+  `CellRuntime` `rc` needs the tag-9 arm (`ref_retain` / `ref_rel_c`).
+- NBE_CHECK baseline before it: 6 cases abort on the base compiler too (`arr_unset_leak`, `leak_obj_printers`,
+  `m4_enum_in_cell`, `m4_enum_narrowed_from_mixed`, `obj_enums`, `obj_printers_recursion`: "use of a freed object
+  (release)", enum objects), so "whole suite under NBE_CHECK=1" starts from 212/218.
