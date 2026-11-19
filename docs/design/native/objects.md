@@ -373,7 +373,7 @@ threshold). Cyclic object graphs are excluded until a cycle collector exists.
 |---|---|
 | construct/props | `obj_basic` (final class, int/float/string props, ctor, getters), `obj_defaults` (property defaults, promoted ctor params), `obj_float_props` (float slots, NaN/-0.0 round trip), `obj_str_props` (string prop overwrite releases old: leak variant `leak_obj_str_prop`) |
 | ownership | `obj_args_ret` (pass/return objects, temp objects `(new C)->m()`), `leak_obj_loop` (alloc/free 1M objects flat), `obj_in_prop` (object stored in an object prop, release chain), `leak_obj_chain` (linked list built then dropped) |
-| dispatch | `obj_final_direct`, `obj_inherit_override` (CHA 2 targets, compare chain), `obj_many_classes` (>4 targets: `__nrt_find`), `obj_abstract_iface` (interface method call, union `A|B` receiver), `obj_parent_call` (`parent::m()`), `obj_static_lsb` (`static::`/`new static`, one case per LSB clone) |
+| dispatch | `obj_final_direct`, `obj_inherit_override` (CHA 2 targets, compare chain), `obj_many_classes` (>4 targets: `__nrt_find`), `obj_abstract_iface` (interface method call, union `A\|B` receiver), `obj_parent_call` (`parent::m()`), `obj_static_lsb` (`static::`/`new static`, one case per LSB clone) |
 | static | `obj_static_props` (const initialisers, int/float/string), `obj_static_methods`, `obj_class_consts` |
 | instanceof | `obj_instanceof` (class, parent, interface, final fold, null, > 4 ids), `obj_stringable` |
 | magic | `obj_tostring` (echo `$o`, concat), `obj_invoke` |

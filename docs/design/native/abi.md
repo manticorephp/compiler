@@ -276,7 +276,7 @@ One 64-bit word. Everything from `MemoryAbi.php:144-330`; the full discussion is
 
 | word (unsigned compare) | meaning |
 |---|---|
-| `<= CELL_TAGGED_MIN` (`0xFFF0...0`) | a raw **double** (its own bits; the canonical NaN is `0x7FF8...`); a double whose bits are `0x7FF0 << 48 | low48` with `low48 > FLOAT_DENORM_MIN_BITS` is the boxed risky denormal (`FLOAT_DENORM_TAG`), value = low 48 bits |
+| `<= CELL_TAGGED_MIN` (`0xFFF0...0`) | a raw **double** (its own bits; the canonical NaN is `0x7FF8...`); a double whose bits are `0x7FF0 << 48 \| low48` with `low48 > FLOAT_DENORM_MIN_BITS` is the boxed risky denormal (`FLOAT_DENORM_TAG`), value = low 48 bits |
 | `> CELL_TAGGED_MIN` | tagged: tag = `(w >> CELL_TAG_SHIFT) & CELL_TAG_MASK` (shift 48, mask 15), payload = `w & CELL_PAYLOAD_MASK` (48 bits) |
 
 Tags: `1` INT (signed 48-bit payload; wider ints are BIGINT), `2` BOOL (payload 0/1), `3` NULL (the single word `CELL_NULL`), `4` PTR (headered string data pointer), `5` BIGINT

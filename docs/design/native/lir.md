@@ -164,7 +164,7 @@ Calls are the **only** ops that may leave a pending exception (via the callee). 
 | `cbr` | see 2.6 | conditional |
 | `ret` | see 2.5 | return |
 | `trap` | none | `brk #1` / `ud2`; ends the block, no successors. Internal-invariant failures only (a user-visible error is a raise) |
-| `ovf` | `dst`, `srcs [a, b]`, `sym` in `add|sub|mul`, `t1`, `t2` | `dst = a op b` (wrapped); `t1` when the **signed** result overflows, else `t2`. `dst` is valid on both edges. arm64: `adds` / `subs` + `b.vs`; `mul` via `smulh` against the sign of the low word (scratch x8, x17). x64: `add` / `sub` / `imul` + `jo`. `sym` must be one of the three: arm64 treats anything other than `add` / `mul` as `sub`, x64 has no default. Producers: `Lower::checkedInt` (`Lower.php:1549`, raise block cold) and the float-sink (`Lower.php:1530`) |
+| `ovf` | `dst`, `srcs [a, b]`, `sym` in `add\|sub\|mul`, `t1`, `t2` | `dst = a op b` (wrapped); `t1` when the **signed** result overflows, else `t2`. `dst` is valid on both edges. arm64: `adds` / `subs` + `b.vs`; `mul` via `smulh` against the sign of the low word (scratch x8, x17). x64: `add` / `sub` / `imul` + `jo`. `sym` must be one of the three: arm64 treats anything other than `add` / `mul` as `sub`, x64 has no default. Producers: `Lower::checkedInt` (`Lower.php:1549`, raise block cold) and the float-sink (`Lower.php:1530`) |
 | `chkexc` | `t1` = landing, `t2` = continue | `t1` when the pending-exception register is nonzero, else `t2`. See 3.2 |
 
 ### 2.8 Exception state

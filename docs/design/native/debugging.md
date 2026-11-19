@@ -35,13 +35,13 @@ Read by the **compiled program**, not the compiler: `MANTICORE_BACKTRACE=0` turn
 |---|---|
 | `--backend=native` | the native path (`CompileCommand::runNative`). A refusal or a `RuntimeException` anywhere in it prints `compile: native backend: <message>` and exits **65**; a `LogicException` (Isel "unknown LIR op", an encoder range check, "no array helper X") prints `compile: internal compiler error: <message> (in function `f`)` (the message names the op) and exits **70** |
 | `--emit-asm` | write `Target::asm` text to `<out>.native.s` and let `cc` assemble and link it (cross-checks the encoder; `encoding.md` §8) |
-| `--keep-ir` | keep `<out>.native.s` (with `--emit-asm`) or `<out>.native.o` and print `compile: kept assembly|object <path>`. On macOS the kept object is where lldb finds the DWARF through the binary's debug map |
+| `--keep-ir` | keep `<out>.native.s` (with `--emit-asm`) or `<out>.native.o` and print `compile: kept assembly\|object <path>`. On macOS the kept object is where lldb finds the DWARF through the binary's debug map |
 | `-g` | full DWARF: one `DW_TAG_subprogram` per function and the inlined frames; macOS runs `dsymutil <out>` after the link (`<out>.dSYM`). Symbols, unwind tables and the crash trace are on without it, line tables too (on macOS they live in the object: kept by `--keep-ir`, copied by `-g`; [debuginfo.md](debuginfo.md) §6) |
 | `--strip` | link with `-Wl,-S -Wl,-x`: no local symbols (every function but `main`), no debug sections; unwind tables and the crash trace stay |
 | `--no-cache` | no compile cache ([cache.md](cache.md)): every function optimized and selected again; nothing written |
 | `-j N` | select the functions without a cache hit in N forked processes (`0` = cores − 1, max 8); byte-identical output for any N ([cache.md](cache.md) §4) |
-| `--os linux|darwin` | target OS; default the host. A foreign OS writes the **object** (ELF or Mach-O) at `-o` and does not link: the way to get a native `.o` to inspect |
-| `--arch arm64|x86_64` | target architecture; default the host. Darwin links either (`cc -arch x86_64`, runs under Rosetta); a foreign arch on Linux writes the object only |
+| `--os linux\|darwin` | target OS; default the host. A foreign OS writes the **object** (ELF or Mach-O) at `-o` and does not link: the way to get a native `.o` to inspect |
+| `--arch arm64\|x86_64` | target architecture; default the host. Darwin links either (`cc -arch x86_64`, runs under Rosetta); a foreign arch on Linux writes the object only |
 | `--quiet`, `--timings`, `--progress` | progress / stage-time output |
 | `--no-analyze` | skip the analyzer (what `tools/native_refusals.sh` passes) |
 | `-o <path>` | output |

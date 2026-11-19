@@ -31,7 +31,7 @@ new Inst(string $op, array $r = [], int $imm = 0, string $sym = '')
 |---|---|
 | `op` | the machine op; the tables below. Two pseudo-ops are zero-size and shared by both targets: `label` (`sym` = `.L<n>`) and `note` (`sym` = text; printed as a comment by `AsmText`, skipped by the encoders: `// inlined <callee>`) |
 | `r` | physical registers. arm64: `x0..x30`, `31` = `sp` **or** `xzr` as the op's encoding dictates; float ops use the **d register number** in the same slot. x86_64: GPR numbers in hardware order (`rax 0 rcx 1 rdx 2 rbx 3 rsp 4 rbp 5 rsi 6 rdi 7 r8..r15 = 8..15`) and `xmm` numbers 0..15 |
-| `imm` | immediate, memory offset, condition code, shift amount, or `imm16 | (halfword << 16)` for `movz`/`movk`/`movn` |
+| `imm` | immediate, memory offset, condition code, shift amount, or `imm16 \| (halfword << 16)` for `movz`/`movk`/`movn` |
 | `sym` | a label (function-local, `.L<n>`) or a symbol name **without** the Mach-O `_` (`Target::sym` / the writer adds it) |
 
 Labels are function-local. Block `b` is `.L<b->id>`; Isel mints extra ones counting up from `LirFunc::$nextBlock` (`div` / `shl` skip labels, the shared trap label,
@@ -57,7 +57,7 @@ Complete op table (`r`: x registers unless noted; `s` = `xs` prints `sp` for 31,
 
 | op | `r` | imm / sym | assembles as | base word |
 |---|---|---|---|---|
-| `movz` `movk` `movn` | [d] | `imm16 | hw << 16` (0..0x3FFFF) | `movz/movk/movn xd, #imm16, lsl #16*hw` | `D2800000` `F2800000` `92800000` |
+| `movz` `movk` `movn` | [d] | `imm16 \| hw << 16` (0..0x3FFFF) | `movz/movk/movn xd, #imm16, lsl #16*hw` | `D2800000` `F2800000` `92800000` |
 | `mov` | [d, m] | | `mov xd, xm` (`orr xd, xzr, xm`) | `AA0003E0` |
 | `movsp` | [d, n] | | `mov d, n` through sp (`add d, n, #0`) | `91000000` |
 | `add` `sub` `adds` `subs` | [d, n, m] | | 3-register, shifted-register form, no shift | `8B000000` `CB000000` `AB000000` `EB000000` |

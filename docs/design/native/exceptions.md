@@ -302,7 +302,7 @@ binary's stderr (the LLVM binary's fatal line, not php's — php adds `in file:l
 | `exc_div_zero_caught` | `%`/`intdiv`/`/` by zero raised and caught by class, message printed; `% -1` = 0 |
 | `exc_throw_catch_basic` | `throw new Exception("m")` same frame, catch var, `getMessage()` |
 | `exc_propagate_frames` | throw 5 frames down, caught at top; frames with no try; return values not read |
-| `exc_catch_class_match` | subclass / sibling / multi-catch `A|B` / `Throwable` / skip to next arm / unmatched re-raise to outer try |
+| `exc_catch_class_match` | subclass / sibling / multi-catch `A\|B` / `Throwable` / skip to next arm / unmatched re-raise to outer try |
 | `exc_nested_try` | inner unmatched → outer; throw inside a catch body → outer |
 | `exc_finally_paths` | finally on success, on throw (catchless), with catch, return in try (value evaluated before finally), return in finally overriding, break/continue through finally in loops |
 | `exc_finally_pending_rethrow` | exception pending across finally, re-raised after it |
