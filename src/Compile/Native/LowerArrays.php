@@ -1263,6 +1263,8 @@ trait LowerArrays
 
     // ── builtins ──────────────────────────────────────────────────────
 
+    public const IN_ARRAY_FN = '__nat_in_array';
+
     /** count / in_array / array_key_exists / implode / array_sum; -1 when `$n` is none of them. */
     private function arrayBuiltin(Call $n): int
     {
@@ -1296,8 +1298,11 @@ trait LowerArrays
                 }
                 return $this->doneWith($a[1], $arr, $r);
             }
-            // ponytail: loose string in_array ("1" == "01") and float needles are not lowered.
-            $this->reject('in_array', $a[1]->type->toString());
+            // any other haystack / needle: php's compare loop in PHP (prelude/native/arrays.php)
+            if (!isset($this->callees[self::IN_ARRAY_FN])) {
+                $this->reject('in_array (' . self::IN_ARRAY_FN . ' not loaded)', $a[1]->type->toString());
+            }
+            return $this->userCall($this->synth(self::IN_ARRAY_FN, $a, Type::bool_(), $n));
         }
         if ($name === 'implode' && $argc === 2 && self::kind($a[0]->type) === 's'
             && (self::elemKind($a[1]->type) === 's' || self::emptyLit($a[1]))) {

@@ -604,13 +604,14 @@ trait LowerRefs
     {
         $s = $fe->array;
         $first = $fe->body instanceof \Compile\Mir\Block ? ($fe->body->stmts[0] ?? null) : null;
-        if (!($s instanceof LoadLocal) || ($this->localKind[$s->name] ?? '') !== 'a' || $fe->keyVar === null
-            || !($first instanceof \Compile\Mir\RefAddr_) || $fe->iterClass !== '') {
+        if ($fe->keyVar === null || !($first instanceof \Compile\Mir\RefAddr_) || $fe->iterClass !== ''
+            || !($s instanceof LoadLocal || $s instanceof \Compile\Mir\PropertyAccess_ || $s instanceof \Compile\Mir\StaticProp_)
+            || ($s instanceof LoadLocal && !\in_array($this->localKind[$s->name] ?? '', ['a', 'c'], true))) {
             $this->reject('by-ref foreach bound per element over ' . $s->kind, $s->type->toString());
         }
-        $name = $s->name;
-        if (!$this->isRef($name) && (!isset($this->locals[$name]) || !$this->ownsBuffer($name, false))) {
-            $this->reject('by-ref foreach over borrowed $' . $name, $s->type->toString());
+        if ($s instanceof LoadLocal && !$this->isRef($s->name) && (!isset($this->locals[$s->name])
+            || ($this->localKind[$s->name] === 'a' ? !$this->ownsBuffer($s->name, false) : !isset($this->ownLocals[$s->name])))) {
+            $this->reject('by-ref foreach over borrowed $' . $s->name, $s->type->toString());
         }
         $v = $first->target;
         $pos = $this->f->newVreg();
@@ -621,7 +622,7 @@ trait LowerRefs
         $exit = $this->f->newBlock();
         $this->br($test);
         $this->start($test);
-        $a = $this->isRef($name) ? $this->ldw($this->boxAt($name), 0) : $this->locals[$name];
+        $a = $this->bindRefSubject($s, $fe);
         $len = $this->call(ArrayRuntime::LIVE_LEN, [$a], 'i');
         $this->emit(new LirOp('cbr', -1, [$pos, $len], 0, false, '', 'ge', $exit->id, $body->id));
         $this->start($body);
@@ -635,10 +636,30 @@ trait LowerRefs
         \array_pop($this->breakTo);
         \array_pop($this->continueTo);
         $this->start($step);
-        $a2 = $this->isRef($name) ? $this->ldw($this->boxAt($name), 0) : $this->locals[$name];
+        $a2 = $this->bindRefSubject($s, $fe);
         $this->emit(new LirOp('call', $pos, [$a2, $pos, $this->ownExpr($v), $len], 0, false, ArrayRuntime::REF_NEXT));
         $this->br($test);
         $this->start($exit);
+    }
+
+    /**
+     * The live buffer (borrowed) of a bound-per-element by-ref foreach's subject: an array local / reference, a cell
+     * local / reference, a property or static slot (a cell one's array; a null cell answers the empty buffer).
+     */
+    private function bindRefSubject(Node $s, Node $at): int
+    {
+        if ($s instanceof LoadLocal) {
+            $w = $this->isRef($s->name) ? $this->ldw($this->boxAt($s->name), 0) : $this->locals[$s->name];
+            $cell = $this->localKind[$s->name] === 'c';
+        } elseif ($s instanceof \Compile\Mir\PropertyAccess_) {
+            $w = $this->ldw($this->propSlotAddr($s, $at), 0);
+            $cell = self::kind($this->slotType($this->objClass($s->object), $s->property)) === 'c';
+        } else {
+            $k = self::kind($s->type);
+            $w = $this->ldw($this->staticBox($s, $k, $at), 0);
+            $cell = $k === 'c';
+        }
+        return $cell ? $this->aluK('andi', $this->cellElemRead($w), MemoryAbi::CELL_PAYLOAD_MASK) : $w;
     }
 
     /** The co-owner retain of a value a reference slot now holds: a fresh string / array / object moves in. */
@@ -766,19 +787,27 @@ trait LowerRefs
         if (self::elemKind($lv->array->type) !== 'c' && self::kind($lv->array->type) !== 'c') {
             $this->reject('reference to an element of ' . $lv->array->type->toString() . ' (a raw-channel array holds no REF cell)', $at->kind);
         }
-        if (!($root instanceof LoadLocal)) {
-            $this->reject('reference to an element of ' . $root->kind, $at->kind);
-        }
-        $name = $root->name;
         $top = $this->slotTop;
         $fs = -1;
-        if ($this->isRef($name)) {
-            if (isset($this->rp->scopedVar[$name]) || $this->localKind[$name] !== 'a') {
+        $name = '';
+        if ($root instanceof \Compile\Mir\PropertyAccess_) {
+            // a property: its slot (a cell slot holding a REF: the box's value word); a cell slot's array is separated below
+            $e = $this->propSlotAddr($root, $at);
+        } elseif ($root instanceof \Compile\Mir\StaticProp_) {
+            $e = $this->staticBox($root, self::kind($root->type), $at);
+        } elseif (!($root instanceof LoadLocal)) {
+            $this->reject('reference to an element of ' . $root->kind, $at->kind);
+        } elseif ($this->isRef($root->name)) {
+            $name = $root->name;
+            if (isset($this->rp->scopedVar[$name]) || ($this->localKind[$name] !== 'a' && $this->localKind[$name] !== 'c')) {
                 $this->reject('reference to an element of reference $' . $name, $at->kind);
             }
             $e = $this->boxAt($name);
         } else {
-            if (($this->localKind[$name] ?? '') !== 'a' || !isset($this->locals[$name]) || !$this->ownsBuffer($name, false)) {
+            $name = $root->name;
+            $lk = $this->localKind[$name] ?? '';
+            // an array local that owns its buffer, or a cell local that owns its cell (separated below)
+            if (!isset($this->locals[$name]) || !(($lk === 'a' && ($this->ownsBuffer($name, false) || $this->refPack($name))) || ($lk === 'c' && isset($this->ownLocals[$name])))) {
                 $this->reject('reference to an element of $' . $name, $root->type->toString());
             }
             $slot = $this->slotTop++;
@@ -789,8 +818,10 @@ trait LowerRefs
         }
         /** @var int[][] $backs cell slot address, frame slot of the array separated out of it */
         $backs = [];
+        // a typed property stored as a cell (Program::$tref) holds a cell whatever the front end types it
+        $cellRoot = $root instanceof \Compile\Mir\PropertyAccess_ && isset(Program::$tref[($root->object->type->class ?? '') . '::' . $root->property]);
         foreach ($levels as $l) {
-            if (self::kind($l->array->type) === 'c') {
+            if (self::kind($l->array->type) === 'c' || ($cellRoot && $l === $levels[0])) {
                 // the slot holds a cell: its array, separated and cell-hinted, rides in a frame slot until written back
                 $this->raiseUsed['Error'] = true;
                 $sa = $this->call(CellRuntime::SEP, [$this->cellMark($this->ldw($e, 0))], 'i');
@@ -821,6 +852,20 @@ trait LowerRefs
         }
         $this->slotTop = $top;
         return $box;
+    }
+
+    /**
+     * Is `$name` a by-ref pack (`&...$xs`)? Its buffer is the call's temp of REF cells, one per argument: an element
+     * reference shares the argument's box and writes nothing the caller sees.
+     */
+    private function refPack(string $name): bool
+    {
+        foreach ($this->fd->params as $p) {
+            if ($p->name === $name) {
+                return $p->refPack || ($p->variadic && $p->byRef);
+            }
+        }
+        return false;
     }
 
     /**

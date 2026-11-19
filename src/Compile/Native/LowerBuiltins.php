@@ -9,6 +9,7 @@ use Compile\Mir\Call;
 use Compile\Mir\Foreach_;
 use Compile\Mir\Instanceof_;
 use Compile\Mir\IntConst;
+use Compile\Mir\Node;
 use Compile\Mir\NullConst;
 use Compile\Mir\Type;
 
@@ -202,6 +203,14 @@ trait LowerBuiltins
                 $this->release($cf);
             }
             return $d;
+        }
+        if (($name === 'max' || $name === 'min') && $argc === 1 && \in_array(self::kind($a[0]->type), ['a', 'c'], true) && self::kind($n->type) === 'c') {
+            // the one-array form: php's compare loop in PHP (prelude/native/arrays.php)
+            $fn = '__nat_' . $name;
+            if (!isset($this->callees[$fn])) {
+                $this->reject('builtin ' . $name . ' (' . $fn . ' not loaded)', $a[0]->type->toString());
+            }
+            return $this->userCall($this->synth($fn, $a, Type::cell(), $n));
         }
         if (($name === 'max' || $name === 'min') && $argc >= 2) {
             // ponytail: two or more int or float scalars (the result's class); the one-array form and mixed
@@ -1242,11 +1251,14 @@ trait LowerBuiltins
      */
     private function strAt(\Compile\Mir\ArrayAccess_ $n): int
     {
-        $this->int($n->index);
+        $cellKey = $n->index->type->kind === Type::KIND_CELL;
+        if (!$cellKey) {
+            $this->int($n->index);
+        }
         $mark = \count($this->tmpV);
         $s = $this->expr($n->array);
         $this->holdIfFresh($n->array, $s);
-        $i = $this->expr($n->index);
+        $i = $cellKey ? $this->cellStrOffset($n->index) : $this->expr($n->index);
         $this->truncTmp($mark);
         $r = $this->call(StdRuntime::STR_AT, [$s, $i], 's');
         $this->offsetRaise($r, 'eq', $i, 'Uninitialized string offset ');
@@ -1254,6 +1266,28 @@ trait LowerBuiltins
             $this->release($s);
         }
         return $r;
+    }
+
+    /**
+     * A cell string offset (a foreach key the front end typed a cell): an int cell's value; any other raises php's
+     * TypeError (ponytail: php also takes an integer numeric string, and casts a float / bool / null with a warning).
+     */
+    private function cellStrOffset(Node $k): int
+    {
+        $c = $this->cellOf($k);
+        $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+        $bad = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
+        $saved = $this->enterCold($bad);
+        $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
+        $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot access offset of type '), $tn], 's');
+        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' on string')], 's');
+        $this->release($m1);
+        $this->raise('TypeError', $m2, true);
+        $this->cur = $saved;
+        $this->start($ok);
+        return $this->call(CellRuntime::TO_INT, [$c], 'i');
     }
 
     /** OutOfBoundsException `$prefix<i>` when `r cond 0`. */

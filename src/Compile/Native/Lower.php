@@ -452,6 +452,15 @@ final class Lower
                         }
                     }
                 }
+                if ($n instanceof Call && ($n->function === 'in_array' || (($n->function === 'max' || $n->function === 'min') && \count($n->args) === 1))) {
+                    // forms the inline lowering does not take go to PHP's loops (prelude/native/arrays.php)
+                    $h = $n->function === 'in_array' ? self::IN_ARRAY_FN : '__nat_' . $n->function;
+                    if (isset($byName[$h])) {
+                        $extra[] = $h;
+                    } elseif ($collect) {
+                        $externs[$h] = true;
+                    }
+                }
                 if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
                     $extra[] = self::ARITY_ROUTES[$n->function];
                 }
