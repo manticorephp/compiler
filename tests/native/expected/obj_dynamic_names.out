@@ -1,0 +1,27 @@
+int(5)
+string(4) "init"
+float(1.5)
+NULL
+object(Box)#1 (4) {
+  ["n"]=>
+  int(42)
+  ["label"]=>
+  string(5) "set42"
+  ["f"]=>
+  float(3)
+  ["any"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    string(3) "two"
+  }
+}
+p0=0
+p1=replaced
+p2=20
+Box 5
+stdClass null
+stdClass "json"
+Error: Undefined property: Box::$missing
+Error: Undefined property: stdClass::$nope

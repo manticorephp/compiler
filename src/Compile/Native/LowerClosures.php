@@ -261,6 +261,9 @@ trait LowerClosures
             self::$newClasses[$n->class] = true;
             return [];
         }
+        if ($n instanceof \Compile\Mir\Cast && ($n->type->class ?? '') === 'stdClass') {
+            self::$newClasses['stdClass'] = true;
+        }
         /** @var string[] $need */
         $need = [];
         if ($n instanceof Invoke_ && self::kind($n->callee->type) !== 'o') {
