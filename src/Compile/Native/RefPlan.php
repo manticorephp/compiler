@@ -64,24 +64,29 @@ final class RefPlan
     public array $aliases = [];
     /** @var array<string, bool> names an alias / `=&` binds or shares (an `unset` of a main-scope global must not drop their value) */
     public array $mainAliased = [];
+    /** @var array<string, bool> names bound to a cell slot by `$r = &…` (a cell local whatever the front end types its stores) */
+    public array $cellBound = [];
+    /** @var array<string, bool> by-ref params whose callers hand a box ({@see keeps}) */
+    public array $kept = [];
+    /** @var array<string, bool> locals a `RefCell_` takes a reference to (`[&$x]`, `$a[] = &$x`): their binding must be a box */
+    public array $refCellSrc = [];
 
     /**
      * @param array<string, FunctionDef> $callees
      * @param \Closure(Node): FunctionDef[] $targets the bodies a method / static / constructor call can reach
      */
-    public function __construct(private FunctionDef $fd, private array $callees, private \Closure $targets)
+    public function __construct(private FunctionDef $fd, private array $callees, private \Closure $targets, int $capN = 0)
     {
-        foreach ($fd->params as $p) {
-            if ($p->refPack) {
-                $this->refuse('by-ref variadic $' . $p->name . ' (needs REF cells, step 9)');
-            }
+        foreach ($fd->params as $i => $p) {
             if ($p->byRef) {
-                if ($p->refKept) {
-                    $this->refuse('by-ref param $' . $p->name . ' its body keeps (needs REF cells, step 7)');
-                }
                 $this->addressed[$p->name] = true;
                 $this->byRefParam[$p->name] = true;
-                $this->nonBox[$p->name] = true;
+                if ($i < $capN || self::keeps($fd, $p)) {
+                    // every caller hands a box (references.md §2.3; a by-ref closure capture: the literal's box): the body may keep it
+                    $this->kept[$p->name] = true;
+                } else {
+                    $this->nonBox[$p->name] = true;
+                }
                 $this->binding[$p->name] = $p->type;
             }
         }
@@ -121,6 +126,36 @@ final class RefPlan
                 }
             }
         }
+    }
+
+    /**
+     * Does `$fd` keep by-ref param `$p` beyond the call, so its callers must hand a box? The front end's `refKept`
+     * (stored as a REF cell, captured, …), or a by-ref function returning it by reference (`return $p;`, plan M6.7:
+     * computed here, no MIR change).
+     */
+    public static function keeps(FunctionDef $fd, \Compile\Mir\Param $p): bool
+    {
+        if ($p->refKept) {
+            return true;
+        }
+        if (!$p->byRef || !$fd->returnsByRef) {
+            return false;
+        }
+        /** @var Node[] $stack */
+        $stack = [$fd->body];
+        while ($stack !== []) {
+            $n = \array_pop($stack);
+            if ($n instanceof \Compile\Mir\Return_ && $n->value instanceof LoadLocal && $n->value->name === $p->name) {
+                return true;
+            }
+            if ($n instanceof Closure_) {
+                continue;
+            }
+            foreach ($n->children() as $c) {
+                $stack[] = $c;
+            }
+        }
+        return false;
     }
 
     public function isA(string $name): bool
@@ -164,23 +199,53 @@ final class RefPlan
             $this->owning[$n->target] = true;
             $this->binding[$n->target] ??= $n->call->type;
         } elseif ($n instanceof RefAddr_) {
-            if (!($n->lvalue instanceof StaticProp_)) {
-                $this->refuse('$' . $n->target . ' = &' . $n->lvalue->kind . ' (element / property reference: needs REF cells, step 7 / 8)');
+            if (!($n->lvalue instanceof StaticProp_) && !($n->lvalue instanceof ArrayAccess_) && !($n->lvalue instanceof \Compile\Mir\PropertyAccess_)) {
+                $this->refuse('$' . $n->target . ' = &' . $n->lvalue->kind);
             }
             $this->addressed[$n->target] = true;
             $this->owning[$n->target] = true;
             $this->mainAliased[$n->target] = true;
             $this->binding[$n->target] ??= $n->lvalue->type;
+            if ($n->lvalue->type->kind === Type::KIND_CELL) {
+                $this->cellBound[$n->target] = true;
+                $this->binding[$n->target] = $n->lvalue->type;
+            }
         } elseif ($n instanceof RefCell_) {
-            $this->refuse('ref_cell of ' . $n->refSource->kind . ' (needs REF cells, step 7)');
-        } elseif ($n instanceof Closure_) {
-            foreach ($n->captureByRef as $br) {
-                if ($br) {
-                    $this->refuse('by-ref closure capture (closures, step 9)');
+            $src = $n->refSource;
+            if ($src instanceof LoadLocal) {
+                // the REF cell shares the local's box: the local lives in one (a frame box, or its module cell)
+                $this->addressed[$src->name] = true;
+                $this->mainAliased[$src->name] = true;
+                $this->refCellSrc[$src->name] = true;
+            } elseif (!($src instanceof ArrayAccess_) && !($src instanceof StaticProp_) && !($src instanceof \Compile\Mir\PropertyAccess_)) {
+                $this->refuse('ref_cell of ' . $src->kind);
+            }
+        } elseif ($n instanceof \Compile\Mir\Block) {
+            foreach ($n->stmts as $s) {
+                // VivifyRefArgs' `holds`: a local a callee keeps lives in a box for the whole frame (the statement is
+                // otherwise a no-op natively)
+                if ($s instanceof RefCell_ && !($s->refSource instanceof LoadLocal)) {
+                    $this->refuse('ref_cell statement of ' . $s->refSource->kind);
                 }
             }
+        } elseif ($n instanceof Closure_) {
+            foreach ($n->captureByRef as $i => $br) {
+                $c = $n->captures[$i] ?? null;
+                if (!$br) {
+                    continue;
+                }
+                if (!($c instanceof LoadLocal)) {
+                    $this->refuse('by-ref closure capture of ' . ($c === null ? '?' : $c->kind));
+                }
+                // the literal stores the box the local lives in (a frame box, its module cell)
+                $this->addressed[$c->name] = true;
+                $this->mainAliased[$c->name] = true;
+                $this->refCellSrc[$c->name] = true;
+            }
+        } elseif ($n instanceof Foreach_ && $n->byRef && $n->bindRef) {
+            // bound per element: the body's `$v = &$a[$k]` (LowerFromAst::bindRefTakenForeachVars) does the binding
         } elseif ($n instanceof Foreach_ && $n->byRef) {
-            if ($n->bindRef || !ForeachRefScope::scoped($n, $this->fd)) {
+            if (!ForeachRefScope::scoped($n, $this->fd)) {
                 $this->refuse('by-ref foreach over ' . $n->array->kind . ' whose elements stay references after the loop (bound per element: needs REF cells, step 7)');
             }
             $this->scoped[\spl_object_id($n)] = true;
@@ -222,12 +287,17 @@ final class RefPlan
             if ($p === null || !$p->byRef) {
                 continue;
             }
-            if ($p->refKept) {
-                $this->refuse('argument ' . (string)$i . ' of ' . $fd->name . ': its callee keeps the reference (needs REF cells, step 7)');
-            }
             $root = $a;
             while ($root instanceof ArrayAccess_) {
                 $root = $root->array;
+            }
+            if (self::keeps($fd, $p)) {
+                // the callee keeps the address: a local goes into a box for its whole frame (an element: `a_ref_box`)
+                if ($root instanceof LoadLocal && $root === $a) {
+                    $this->addressed[$root->name] = true;
+                    $this->mainAliased[$root->name] = true;
+                }
+                continue;
             }
             if ($root instanceof LoadLocal) {
                 $byRefArgs[$root->name] = true;

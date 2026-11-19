@@ -518,7 +518,7 @@ final class StdRuntime
     }
 
     /**
-     * By the element hint: CELL as is, STR / ARR / OBJ boxed by pointer, BOOL by its bit, FLOAT through
+     * By the element hint: CELL as is (a REF cell deref'd), STR / ARR / OBJ boxed by pointer, BOOL by its bit, FLOAT through
      * the float box, INT (and an unstamped buffer) inline when it fits 48 bits.
      */
     private function elemCell(LirBuilder $b): void
@@ -540,6 +540,15 @@ final class StdRuntime
             $b->cbr('eq', $h, $hint, true, $y, $n);
             $b->at($y);
             if ($tag === -1) {
+                if (Program::$refCells) {
+                    // a REF cell reads its box's value (a borrow, as the element is)
+                    $ref = $b->block();
+                    $plain = $b->block();
+                    RefRuntime::isRef($b, $w, $ref, $plain);
+                    $b->at($ref);
+                    $b->ret($b->ld(RefRuntime::boxOf($b, $w), 0));
+                    $b->at($plain);
+                }
                 $b->ret($w);
             } elseif ($tag === -2) {
                 $d = $b->f->newFvreg();

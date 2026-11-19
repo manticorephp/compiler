@@ -27,7 +27,6 @@ trait LowerEnums
 
     private const ENUM_REC = 40;
     private const ENUM_ORD = 24;
-    private const ENUM_RC = 1 << 30;
 
     private static function enumOf(Type $t): ?EnumDef
     {
@@ -262,7 +261,7 @@ trait LowerEnums
             $rel = [];
             foreach ($e->caseNames as $i => $_) {
                 $rel[\strlen($bytes) + 8] = $desc;
-                $bytes .= \pack('P', MemoryAbi::ENUM_TAG_MAGIC) . \pack('P', 0) . \pack('P', self::ENUM_RC) . \pack('P', 0) . \pack('P', (int)$i);
+                $bytes .= \pack('P', MemoryAbi::ENUM_TAG_MAGIC) . \pack('P', 0) . \pack('P', ObjectRuntime::ENUM_RC) . \pack('P', 0) . \pack('P', (int)$i);
             }
             $this->rwData[$sym] = $bytes;
             $this->relocs[$sym] = $rel;

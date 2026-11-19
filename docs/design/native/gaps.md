@@ -169,14 +169,14 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   `closures.md`. **M5b (2026-11-18, `spike/native-m5b`): done** — stack-passed arguments (any arity), argv thunks,
   spread / named arguments to callables, `preg_*` (PCRE2 over FFI, libraries linked), `exit()` /
   `register_shutdown_function`, `Closure::bind` / `bindTo` / `call`, variadic thunks, computed method names,
-  typed-array boundaries, `iterator_to_array`, php 8.4 closure printing and names. Open: by-ref capture and by-ref
-  params of dynamically called closures (M6), rebinding to another `$this` class, generators (M8).
+  typed-array boundaries, `iterator_to_array`, php 8.4 closure printing and names (by-ref captures and by-ref thunks: M6.9). Open:
+  rebinding to another `$this` class, generators (M8).
 - **M6 References finish (A).** Step 7, 8, 9, lazy boxes,
   by-ref method args, static props on box layout, `VecCopyOnAssign` fix. After M1 (C4 cells) and M5 (closure
   capture). The only milestone with LLVM-output impact: plan in `references-m6-plan.md` (2026-11-18).
   **Status (2026-11-18, `spike/native-m6`): M6.1–M6.5 done** (by-ref method / ctor / static args and by-ref method
   returns, static props on the box layout, `refKept` on clones (LLVM IR identical), `VecCopyOnAssign` counts references
-  (LLVM IR: 109 predicted cases), boxes of cells); reference-named tally 34 → 42 pass. **M6.10 done (2026-11-19, `spike/native-m6b`)**: cell → typed by-ref argument conversion, widened by-value params; tally 44 → 58 pass. Open: M6.6 REF cells, then M6.7–M6.9, M6.11.
+  (LLVM IR: 109 predicted cases), boxes of cells); reference-named tally 34 → 42 pass. **M6.10 done (2026-11-19, `spike/native-m6b`)**: cell → typed by-ref argument conversion, widened by-value params; tally 44 → 58 pass. **M6.6, M6.7, M6.8 done (2026-11-19, `spike/native-m66`)**: REF cells (element / property references, `[&$x]`, deref on read, store-through, copy unwrap), bound-per-element by-ref foreach, kept by-ref params, property by-ref args and references to untyped properties; the enum-singleton over-release fixed first (NBE_CHECK suite green). **M6.9 done (2026-11-19, `spike/native-m69`)**: `use (&$x)` (locals, globals, statics, by-ref params; outliving the frame; bind), thunks of by-ref signatures (REF cell arguments bind, a value raises php's warning as an Error), spreads into by-ref params, `&...$xs`, by-ref args through cell receivers; reference-named tally 93 → 112 pass, closure-named 72 → 91. Open: M6.11; typed-property references stay refused; by-ref generators (M8 refuses them).
 - **M7 Remaining `Box_` sites (shared MIR).** One PR per 2-3 sink classes, IR byte-identical per class. Can start any
   time after M1; do it before M6 if M6's boxes need planned ownership. Files: `Nodes.php`, `MaterializeBoxes`,
   `OwnershipFlow`, EmitLlvm. Not parallel with M6 (same ownership code).

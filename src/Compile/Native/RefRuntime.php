@@ -19,10 +19,14 @@ final class RefRuntime
     /** The release slow path of {@see REL} (count reached 0): the value by kind, then the box. */
     public const FREE = '__nrt_ref_free';
     public const SLOT = '__nrt_a_ref_slot';
+    /** `a_ref_box{,_s,_c}(slot, key) → box`: the element promoted in place to a REF cell (references.md §3.4); borrowed. */
+    public const BOX = '__nrt_a_ref_box';
+    /** `ref_slot_box(p) → box`: the cell slot at `p` (a cell property) promoted in place to `cell(REF, box)`; borrowed. */
+    public const SLOT_BOX = '__nrt_ref_slot_box';
 
     public static function owns(string $name): bool
     {
-        return \str_starts_with($name, '__nrt_ref_') || \str_starts_with($name, self::SLOT);
+        return \str_starts_with($name, '__nrt_ref_') || \str_starts_with($name, self::SLOT) || \str_starts_with($name, self::BOX);
     }
 
     /** The release helper for a box value of rc flavor `$fl` ({@see \Compile\Mir\Ownership::boxValueFlavor}); null = no native helper. */
@@ -61,10 +65,14 @@ final class RefRuntime
             $rc = $this->counted($b, $d);
             $b->st($b->addi($rc, 1), $d, MemoryAbi::REF_RC_OFFSET);
             $b->ret();
+        } elseif ($name === self::SLOT_BOX) {
+            $this->promote($b, $b->param());
         } elseif (\str_starts_with($name, self::FREE)) {
             $this->free($b, \substr($name, \strlen(self::FREE)));
         } elseif (\str_starts_with($name, self::REL)) {
             $this->release($b, \substr($name, \strlen(self::REL)));
+        } elseif (\str_starts_with($name, self::BOX)) {
+            $this->refBox($b, \substr($name, \strlen(self::BOX)));
         } else {
             $this->refSlot($b, \substr($name, \strlen(self::SLOT)));
         }
@@ -124,6 +132,72 @@ final class RefRuntime
         $slot = $b->param();
         $key = $b->param();
         $null = $b->param();
+        $p = $this->elemSlot($b, $k, $slot, $key, $null);
+        if (Program::$refCells) {
+            // an element of a cell buffer that is a REF cell: the address of its box's value word
+            $cell = $b->block();
+            $ref = $b->block();
+            $done = $b->block();
+            $hint = $b->op('and', $b->ld($b->ld($slot, 0), MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(MemoryAbi::ARRAY_ELEM_HINT_MASK));
+            $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_CELL, true, $cell, $done);
+            $b->at($cell);
+            $w = $b->ld($p, 0);
+            self::isRef($b, $w, $ref, $done);
+            $b->at($ref);
+            $b->ret(self::boxOf($b, $w));
+            $b->at($done);
+        }
+        $b->ret($p);
+    }
+
+    /**
+     * {@see BOX}: the element's slot as {@see refSlot} finds it (separated, vivified with `CELL_NULL`); a REF cell
+     * answers its box (the buffer cellified first), any other word moves into a fresh box (rc 1, the slot's count) and the slot becomes `cell(REF, box)`.
+     */
+    private function refBox(LirBuilder $b, string $k): void
+    {
+        $slot = $b->param();
+        $key = $b->param();
+        // a typed buffer the front end retyped to cell elements (`$a = $a : vec[cell]` of an `int[]` param) gets its
+        // words boxed first: the element moving into the box must be a truthful cell
+        $a = $b->call(ArrayRuntime::COW, [$b->ld($slot, 0)]);
+        $b->st($a, $slot, 0);
+        $b->call(StdRuntime::CELLIFY, [$a], false);
+        $this->promote($b, $this->elemSlot($b, $k, $slot, $key, $b->k(MemoryAbi::CELL_NULL)));
+    }
+
+    /** The cell slot at `$p`: a REF cell answers its box; any other word moves into a fresh box (rc 1, the slot's) and the slot becomes `cell(REF, box)`. */
+    private function promote(LirBuilder $b, int $p): void
+    {
+        $w = $b->ld($p, 0);
+        $ref = $b->block();
+        $mk = $b->block();
+        self::isRef($b, $w, $ref, $mk);
+        $b->at($ref);
+        $b->ret(self::boxOf($b, $w));
+        $b->at($mk);
+        $bx = $b->call(self::NEW, [$w]);
+        $b->st($b->op('orr', $bx, $b->k(MemoryAbi::CELL_REF_TAG_BITS)), $p, 0);
+        $b->ret($bx);
+    }
+
+    /** Branch on "`$w` is a REF cell" (top 16 bits). */
+    public static function isRef(LirBuilder $b, int $w, LirBlock $yes, LirBlock $no): void
+    {
+        $t = $b->f->newVreg();
+        $b->emit(new LirOp('lsri', $t, [$w], 48));
+        $b->cbr('eq', $t, $b->k((MemoryAbi::CELL_REF_TAG_BITS >> 48) & 0xFFFF), false, $yes, $no);
+    }
+
+    /** The box `data` of REF cell `$w`. */
+    public static function boxOf(LirBuilder $b, int $w): int
+    {
+        return $b->op('and', $w, $b->k(MemoryAbi::CELL_PAYLOAD_MASK));
+    }
+
+    /** Separate the array at `*slot` in place, vivify a missing `key` with `$null`, write the header back: the element's address. */
+    private function elemSlot(LirBuilder $b, string $k, int $slot, int $key, int $null): int
+    {
         $a = $b->call(ArrayRuntime::COW, [$b->ld($slot, 0)]);
         $lookup = ['' => ArrayRuntime::LOOKUP, '_s' => ArrayRuntime::LOOKUP_S, '_c' => ArrayRuntime::LOOKUP_C][$k];
         $set = ['' => ArrayRuntime::SET, '_s' => ArrayRuntime::SET_S, '_c' => ArrayRuntime::SET_C][$k];
@@ -136,6 +210,6 @@ final class RefRuntime
         $b->emit(new LirOp('call', $p, [$a, $key], 0, false, $lookup));
         $b->at($done);
         $b->st($a, $slot, 0);
-        $b->ret($p);
+        return $p;
     }
 }

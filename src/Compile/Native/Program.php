@@ -34,6 +34,12 @@ final class Program
 
     /** NBE_CHECK=1: runtime asserts (rc underflow, double free, use of a freed object or string, foreach index past the live length; debugging.md) */
     public static bool $check = false;
+    /**
+     * The program holds REF cells (references-m6-plan M6.6: `[&$x]`, `$a[k] = &$x`, `$r = &$a[k]`, a non-scoped by-ref
+     * foreach): cell element reads deref, cell element stores store through, the copy walk unwraps an rc-1 reference.
+     * Per program, so a program without them pays nothing; the stdlib is lowered with the program, so its bodies follow.
+     */
+    public static bool $refCells = false;
     /** NBE_TIME: microseconds spent in Lower (MIR → LIR, runtime roots, class functions) */
     private static int $lowerUs = 0;
 
@@ -45,6 +51,7 @@ final class Program
         MirFixups::run($module);
         Lower::eraseCallables($module);
         $fns = Lower::reachable($module);
+        self::$refCells = $module->hasRefCells || self::refForms($fns);
         $dump = (string)\getenv('NBE_MIR');
         if ($dump !== '') {
             // debug: the final MIR of every reachable function whose name contains $dump (debugging.md)
@@ -117,6 +124,30 @@ final class Program
             $p->libs[] = (string)$l;
         }
         return $p;
+    }
+
+    /**
+     * Does any of `$fns` store a reference into an element ({@see $refCells}) beyond what `Module::$hasRefCells` says?
+     * @param \Compile\Mir\FunctionDef[] $fns
+     */
+    private static function refForms(array $fns): bool
+    {
+        /** @var \Compile\Mir\Node[] $stack */
+        $stack = [];
+        foreach ($fns as $fd) {
+            $stack[] = $fd->body;
+        }
+        while ($stack !== []) {
+            $n = \array_pop($stack);
+            if ($n instanceof \Compile\Mir\RefCell_ || ($n instanceof \Compile\Mir\Foreach_ && $n->bindRef)
+                || ($n instanceof \Compile\Mir\RefAddr_ && !($n->lvalue instanceof \Compile\Mir\StaticProp_))) {
+                return true;
+            }
+            foreach ($n->children() as $c) {
+                $stack[] = $c;
+            }
+        }
+        return false;
     }
 
     /**

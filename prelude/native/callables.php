@@ -241,6 +241,41 @@ function __nat_spread(array $acc, mixed $xs): array
 }
 
 /**
+ * `$acc` with `$xs` spread onto it by reference (a call's `...$xs` into a target with a by-ref parameter: php binds
+ * each parameter to the element): every element of `$xs` becomes a reference `$acc` shares.
+ * @param mixed[] $acc
+ * @param mixed[] $xs
+ * @return mixed[]
+ */
+function __nat_spread_ref(array $acc, array &$xs): array
+{
+    foreach ($xs as $k => $_) {
+        if (is_int($k)) {
+            $acc[] = &$xs[$k];
+        } else {
+            $acc[(string)$k] = &$xs[$k];
+        }
+    }
+    return $acc;
+}
+
+/**
+ * {@see __nat_call_arr} keeping the references {@see __nat_spread_ref} made: positional arguments only (built by
+ * appends: a packed buffer), handed to the thunk as they are, so a by-ref parameter binds the element's box.
+ * @param mixed[] $args
+ */
+function __nat_call_arr_ref(mixed $c, array $args): mixed
+{
+    foreach ($args as $k => $_) {
+        if (!is_int($k)) {
+            return __nat_call_arr($c, $args);
+        }
+    }
+    $t = __nat_thunk_of($c);
+    return __nat_thunk_call($t, __nat_recv($c), count($args), __nat_argv($args));
+}
+
+/**
  * `$acc` with the named argument `$name: $v`.
  * @param mixed[] $acc
  * @return mixed[]

@@ -32,7 +32,7 @@ trait LowerClosures
 {
     /** @var array<int, Type[]> closure id → capture types of its literal */
     private static array $cloCaps = [];
-    /** @var array<string, array{0: int, 1: int, 2: array<int, Node>, 3: string, 4: string[], 5: bool}> thunk → [required, fixed params, defaults, display name, param names, variadic] */
+    /** @var array<string, array{0: int, 1: int, 2: array<int, Node>, 3: string, 4: string[], 5: bool, 6: array<int, bool>}> thunk → [required, fixed params, defaults, display name, param names, variadic, by-ref params] */
     private static array $thunks = [];
     /** @var array<string, string> function → its thunk */
     private static array $thunkOf = [];
@@ -74,6 +74,8 @@ trait LowerClosures
     /** A dynamic call with a spread or named arguments: `(callee, args array)` → cell (+1), and its array builders. */
     public const DYN_ARR = '__nat_call_arr';
     public const DYN_SPREAD = '__nat_spread';
+    public const DYN_SPREAD_REF = '__nat_spread_ref';
+    public const DYN_ARR_REF = '__nat_call_arr_ref';
     public const DYN_NAMED = '__nat_named';
     /** Some dynamic call passes a spread or named arguments: thunks check for the not-passed mark, table 3 has names. */
     private static bool $namedDyn = false;
@@ -301,6 +303,11 @@ trait LowerClosures
             $need[] = self::DYN_ARR;
             $need[] = self::DYN_SPREAD;
             $need[] = self::DYN_NAMED;
+            if (self::spreadMayRef($n, $byName)) {
+                // a spread into a by-ref parameter ({@see spreadByRef})
+                $need[] = self::DYN_SPREAD_REF;
+                $need[] = self::DYN_ARR_REF;
+            }
         }
         if ($n instanceof Invoke_ && Type::isClosureLike($n->callee->type) && self::kind($n->callee->type) === 'o') {
             self::$knownInvokes[(string)$n->callee->type->class] = true;
@@ -343,6 +350,12 @@ trait LowerClosures
         foreach ($n->captures as $i => $c) {
             // a late-bound `$this` (a top-level closure Closure::bind fills) is a null object of the body's `$this` class
             $bt = $c instanceof NullConst ? (($byName[$fn] ?? null)?->params[$i]->type ?? null) : null;
+            if (($n->captureByRef[$i] ?? false) && $c instanceof LoadLocal && self::kind($c->type) === '' && isset($byName[$from])) {
+                // a by-ref capture of a name not yet assigned (`$f = function () use (&$f)`): the box holds what its stores put there
+                $bt = self::storedType($byName[$from]->body, $c->name);
+                $caps[] = $bt ?? $c->type;
+                continue;
+            }
             $caps[] = $bt !== null && self::kind($bt) === 'o' ? $bt : $c->type;
         }
         $old = self::$cloCaps[$n->id] ?? null;
@@ -371,6 +384,53 @@ trait LowerClosures
             }
         }
         return $out;
+    }
+
+    /**
+     * Can spread call `$n` reach a by-ref parameter? A function call: its callee's; a method call, or a closure whose
+     * body the walk has not met yet: any user function with one (an over-approximation: only ever a demand).
+     * @param array<string, FunctionDef> $byName
+     */
+    private static function spreadMayRef(Node $n, array $byName): bool
+    {
+        $fds = $n instanceof Call && isset($byName[$n->function]) ? [$byName[$n->function]] : $byName;
+        foreach ($fds as $fd) {
+            foreach ($fd->params as $p) {
+                if ($p->byRef && !$fd->isPrelude && !isset(StdlibSource::$internal['f:' . \strtolower($fd->name)])) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Give every `unknown` read of local `$name` in `$n` type `$t` (a nested literal's captures included). */
+    private static function retypeLoads(Node $n, string $name, Type $t): void
+    {
+        if ($n instanceof LoadLocal && $n->name === $name && $n->type->kind === Type::KIND_UNKNOWN) {
+            $n->type = $t;
+        }
+        foreach ($n->children() as $c) {
+            self::retypeLoads($c, $name, $t);
+        }
+    }
+
+    /** The type of the first non-null store into local `$name` in `$n` (closures inside are their own functions). */
+    private static function storedType(Node $n, string $name): ?Type
+    {
+        if ($n instanceof \Compile\Mir\StoreLocal && $n->name === $name && self::kind($n->type) !== '' && $n->type->kind !== Type::KIND_NULL) {
+            return $n->type;
+        }
+        foreach ($n->children() as $c) {
+            if ($c instanceof Closure_) {
+                continue;
+            }
+            $t = self::storedType($c, $name);
+            if ($t !== null) {
+                return $t;
+            }
+        }
+        return null;
     }
 
     /**
@@ -596,7 +656,8 @@ trait LowerClosures
     /**
      * The dynamic entry of `$fd` (`$skip` leading params are not the caller's: captures, `$this`): params
      * `(__env, __argc, __argv)`, the locals `__a0..` loaded from argv ({@see thunkEntry}), body `return box(call)`;
-     * null when its signature cannot take cells (by-ref / variadic params, a default that is not a constant).
+     * null when its signature cannot take cells (a by-ref variadic, a default that is not a constant). A by-ref
+     * parameter binds the box of a REF cell argument ({@see thunkEntry}).
      */
     private static function makeThunk(FunctionDef $fd, int $skip, ?Type $env, string $display, string $how): ?FunctionDef
     {
@@ -617,9 +678,19 @@ trait LowerClosures
         if (self::kind($fd->returnType) === '' && $rk !== Type::KIND_VOID && $rk !== Type::KIND_NULL && $rk !== Type::KIND_UNKNOWN) {
             return null;
         }
+        /** @var array<int, bool> $refs */
+        $refs = [];
         foreach ($user as $i => $p) {
-            if ($p->byRef || $p->variadic || self::kind($p->type) === '' || ($p->type->isArray() && !self::cellElems($p->type) && !self::typedElems($p->type))) {
+            if ($p->variadic || self::kind($p->type) === '' || (!$p->byRef && $p->type->isArray() && !self::cellElems($p->type) && !self::typedElems($p->type))) {
                 return null;
+            }
+            if ($p->byRef) {
+                // the box holds a cell: a cell param binds it, a typed one converts through a scratch (LowerRefs::refConvert)
+                $pk = self::kind($p->type);
+                if (!($pk === 'c' || (!RefPlan::keeps($fd, $p) && ($pk === 'i' || $pk === 'f' || $pk === 's' || ($pk === 'a' && self::cellElems($p->type)))))) {
+                    return null;
+                }
+                $refs[$i] = true;
             }
             $d = $p->default;
             if ($d === null) {
@@ -663,7 +734,7 @@ trait LowerClosures
             : new Block([new Return_($call, Type::void())], Type::void());
         $name = $fd->name . '$t';
         $t = new FunctionDef($name, $params, Type::cell(), $body);
-        self::$thunks[$name] = [$req, \count($user), $defaults, $display, $names, $rest !== null];
+        self::$thunks[$name] = [$req, \count($user), $defaults, $display, $names, $rest !== null, $refs];
         self::$thunkOf[$fd->name] = $name;
         return $t;
     }
@@ -701,6 +772,16 @@ trait LowerClosures
             }
             $this->localKind[$p->name] = $k;
             $this->paramNames[$p->name] = true;
+            if ($p->byRef) {
+                // a by-ref capture: the word is the box the literal took a count on (the env owns it); {@see RefPlan} keeps it
+                $a = $this->f->newVreg();
+                $this->emit(new LirOp('ld', $a, [$env], MemoryAbi::OBJECT_HEADER_SIZE + 8 * $i));
+                $this->refAddr[$p->name] = $a;
+                $this->rp->binding[$p->name] = $t;
+                // the front end leaves the body's reads of a name captured before its first store untyped (`use (&$f)`)
+                self::retypeLoads($fd->body, $p->name, $t);
+                continue;
+            }
             $l = $this->local($p->name);
             $this->emit(new LirOp($k === 'f' ? 'ldf' : 'ld', $l, [$env], MemoryAbi::OBJECT_HEADER_SIZE + 8 * $i));
         }
@@ -716,6 +797,19 @@ trait LowerClosures
     private function thunkEntry(FunctionDef $fd): void
     {
         [$req, $m, $defaults, $display, $names] = self::$thunks[$fd->name];
+        $refs = self::$thunks[$fd->name][6];
+        foreach ($refs as $i => $_) {
+            // every exit (a raise below included) gives back the box of each by-ref param: none yet
+            $name = '__a' . (string)$i;
+            $a = $this->f->newVreg();
+            $this->emit(new LirOp('const', $a, [], 0));
+            $this->refAddr[$name] = $a;
+            $this->refOwn[$name] = $a;
+            $this->rp->addressed[$name] = true;
+            $this->rp->kept[$name] = true;
+            $this->rp->binding[$name] = Type::cell();
+            unset($this->rp->spilled[$name]);
+        }
         if ($display === '{closure}' && \preg_match('/^__closure_(\d+)\$t$/', $fd->name, $mm) === 1) {
             $display = $this->cloDisplay((int)$mm[1]);
         }
@@ -739,6 +833,10 @@ trait LowerClosures
             $name = '__a' . (string)$i;
             $this->localKind[$name] = 'c';
             $this->paramNames[$name] = true;
+            if (isset($refs[$i])) {
+                $this->thunkRefArg($i, $name, $defaults[$i] ?? null, $display . '(): Argument #' . (string)($i + 1) . ' ($' . $names[$i] . ')');
+                continue;
+            }
             $l = $this->local($name);
             $d = $defaults[$i] ?? null;
             $have = $this->f->newBlock();
@@ -747,6 +845,10 @@ trait LowerClosures
             $this->emit(new LirOp('cbr', -1, [$argc], $i, true, '', 'gt', $have->id, $miss->id));
             $this->start($have);
             $this->emit(new LirOp('ld', $l, [$argv], 8 * $i));
+            if (Program::$refCells) {
+                // a by-value parameter of a spread that made references ({@see DYN_ARR_REF}): the reference's value
+                $this->emit(new LirOp('mov', $l, [$this->cellElemRead($l)]));
+            }
             if (self::$namedDyn) {
                 $undef = $this->f->newBlock();
                 $this->emit(new LirOp('cbr', -1, [$l, $this->kInt(MemoryAbi::CELL_UNDEF_ARG)], 0, false, '', 'eq', $undef->id, $join->id));
@@ -764,6 +866,77 @@ trait LowerClosures
             $this->emit(new LirOp('mov', $l, [$d === null ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->boxNode($d)[0]]));
             $this->start($join);
         }
+    }
+
+    /**
+     * A user-code dynamic call `$f($x)` passing a variable where some callable of the program has a by-ref parameter:
+     * php binds the variable by reference when the target's parameter is (ZEND_SEND_VAR_EX), which needs the call site
+     * to hand a reference: refused at compile time (plan decision 4). An internal caller (prelude / stdlib) passes values.
+     * @param Node[] $args
+     */
+    private function dynRefCheck(array $args): void
+    {
+        if ($this->fd->isPrelude || isset(StdlibSource::$internal['f:' . \strtolower($this->fd->name)]) || isset(self::$thunks[$this->fn])) {
+            return;
+        }
+        foreach ($args as $i => $a) {
+            $root = $a;
+            while ($root instanceof \Compile\Mir\ArrayAccess_) {
+                $root = $root->array;
+            }
+            if (!($root instanceof LoadLocal || $root instanceof \Compile\Mir\PropertyAccess_ || $root instanceof \Compile\Mir\StaticProp_)) {
+                continue;
+            }
+            foreach (self::$thunks as $th => $t) {
+                if (isset($t[6][$i]) && isset($this->callees[$th])) {
+                    $this->reject('dynamic call with variable argument #' . (string)($i + 1) . ' where ' . \substr($th, 0, -2) . ' takes it by reference', $a->kind);
+                }
+            }
+        }
+    }
+
+    /**
+     * By-ref parameter `$i` of a thunk (`$name`, an A name the callee is handed as a box, plan decision 4): a REF cell
+     * argument binds its box (php's reference, from a spread of references); a value raises php's warning as an Error
+     * ("must be passed by reference, value given"); not passed (or the named-call mark), a fresh box of the default.
+     * The thunk holds a count on the box (`own`), given back on every exit.
+     */
+    private function thunkRefArg(int $i, string $name, ?Node $d, string $what): void
+    {
+        $argc = $this->locals['__argc'];
+        $argv = $this->locals['__argv'];
+        $a = $this->refAddr[$name];
+        $have = $this->f->newBlock();
+        $miss = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$argc], $i, true, '', 'gt', $have->id, $miss->id));
+        $this->start($have);
+        $w = $this->ldw($argv, 8 * $i);
+        if (self::$namedDyn) {
+            $go = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$w, $this->kInt(MemoryAbi::CELL_UNDEF_ARG)], 0, false, '', 'eq', $miss->id, $go->id));
+            $this->start($go);
+        }
+        $val = $this->f->newBlock();
+        if (Program::$refCells) {
+            $ref = $this->f->newBlock();
+            $this->refTest($w, $ref, $val);
+            $this->start($ref);
+            $this->emit(new LirOp('mov', $a, [$this->refBoxOf($w)]));
+            $this->call(RefRuntime::RETAIN, [$a], '');
+            $this->br($join);
+        } else {
+            $this->br($val);
+        }
+        $this->start($val);
+        $this->raise('Error', $this->lit($what . ' must be passed by reference, value given'), false);
+        $this->start($miss);
+        if ($d === null && self::$namedDyn) {
+            $this->raise('ArgumentCountError', $this->lit($what . ' not passed'), false);
+            $this->start($this->f->newBlock());
+        }
+        $this->emit(new LirOp('mov', $a, [$this->call(RefRuntime::NEW, [$d === null ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->boxNode($d)[0]], 'i')]));
+        $this->start($join);
     }
 
     /** The data word holding the current dynamic call site's record `{" in F on line N", " given, called in F on line N"}`. */
@@ -802,19 +975,29 @@ trait LowerClosures
         return 'nrt_cd_clo_' . (string)$id;
     }
 
-    /** A closure literal: a pooled object of the closure's class, each capture co-owned into its word. */
+    /**
+     * A closure literal: a pooled object of the closure's class, each capture co-owned into its word. A by-ref
+     * capture (`use (&$x)`) stores the box `$x` lives in (a frame box or a module cell's static box, {@see RefPlan}),
+     * with a count the drop fn gives back.
+     */
     private function closureNew(Closure_ $n): int
     {
-        foreach ($n->captureByRef as $r) {
-            if ($r) {
-                $this->reject('by-ref closure capture (M6)', '');
-            }
-        }
         /** @var int[] $vals */
         $vals = [];
         /** @var string[] $ks */
         $ks = [];
         foreach ($n->captures as $i => $c) {
+            if ($n->captureByRef[$i] ?? false) {
+                $name = $c instanceof LoadLocal ? $c->name : '';
+                $box = $name !== '' && $this->isRef($name) && !isset($this->rp->nonBox[$name]) ? $this->ownExpr($name) : -1;
+                if ($box < 0 || $this->localKind[$name] !== self::kind(self::$cloCaps[$n->id][$i] ?? Type::unknown())) {
+                    $this->reject('by-ref capture of ' . ($name !== '' ? '$' . $name . ' (no box of its class)' : $c->kind), $c->type->toString());
+                }
+                $this->call(RefRuntime::RETAIN, [$box], '');
+                $vals[] = $box;
+                $ks[] = 'r';
+                continue;
+            }
             $k = self::kind($c->type);
             if ($c instanceof NullConst && self::kind(self::$cloCaps[$n->id][$i] ?? Type::unknown()) === 'o') {
                 // the late-bound `$this` slot, empty until a bind
@@ -860,6 +1043,7 @@ trait LowerClosures
         }
         if ($n->argNames !== [] || self::hasSpread($n->args)) {
             // named arguments / a spread: bound at run time by the closure's thunk
+            $this->spreadByRef([$cfd]);
             return $this->invokeArr($n);
         }
         $skip = \count(self::$cloCaps[(int)$id]);
@@ -973,6 +1157,7 @@ trait LowerClosures
         if (!isset($this->callees[self::DYN])) {
             $this->reject('dynamic call (' . self::DYN . ' not loaded)', '');
         }
+        $this->dynRefCheck($n->args);
         $mark = \count($this->tmpV);
         [$c, $craw] = $this->boxNode($n->callee);
         /** @var array<int, array{0: string, 1: int}> $rel */
@@ -1030,13 +1215,27 @@ trait LowerClosures
             $this->reject('dynamic call (' . self::DYN_ARR . ' not loaded)', '');
         }
         $vt = Type::vec(Type::cell());
+        $byRef = $this->spreadRef;
+        $this->spreadRef = false;
         /** @var \Compile\Mir\ArrayElement_[] $lead */
         $lead = [];
         $acc = null;
         foreach ($n->args as $i => $a) {
             $name = $n->argNames[$i] ?? '';
             if ($a instanceof \Compile\Mir\Spread_) {
-                $acc = new Call(self::DYN_SPREAD, [$acc ?? new \Compile\Mir\ArrayLit($lead, $vt), $a->operand], $vt);
+                // into a by-ref parameter, a local's elements go as references (php unpacks only a variable by reference;
+                // the front end made each a reference first: a block ending in the local, LowerFns::lowerRefSpread)
+                $op = $a->operand;
+                $last = $op instanceof Block && $op->stmts !== [] ? $op->stmts[\count($op->stmts) - 1] : $op;
+                if ($byRef && $last instanceof LoadLocal && self::kind($last->type) === 'a' && self::cellElems($last->type) && isset($this->callees[self::DYN_SPREAD_REF])) {
+                    // the block's statements (the promotion loop) run first: the argument array stays a fresh call result
+                    foreach ($op instanceof Block ? \array_slice($op->stmts, 0, -1) : [] as $st) {
+                        $this->stmt($st);
+                    }
+                    $acc = new Call(self::DYN_SPREAD_REF, [$acc ?? new \Compile\Mir\ArrayLit($lead, $vt), $last], $vt);
+                } else {
+                    $acc = new Call(self::DYN_SPREAD, [$acc ?? new \Compile\Mir\ArrayLit($lead, $vt), $op], $vt);
+                }
             } elseif ($name !== '') {
                 $acc = new Call(self::DYN_NAMED, [$acc ?? new \Compile\Mir\ArrayLit($lead, $vt), new \Compile\Mir\StringConst($name, Type::string_()), $a], $vt);
             } elseif ($acc === null) {
@@ -1049,7 +1248,7 @@ trait LowerClosures
                 $acc->line = $n->line;
             }
         }
-        $call = new Call(self::DYN_ARR, [$n->callee, $acc ?? new \Compile\Mir\ArrayLit($lead, $vt)], Type::cell());
+        $call = new Call($byRef && isset($this->callees[self::DYN_ARR_REF]) ? self::DYN_ARR_REF : self::DYN_ARR, [$n->callee, $acc ?? new \Compile\Mir\ArrayLit($lead, $vt)], Type::cell());
         $call->line = $n->line;
         $call->ownLive = $n->ownLive;
         $this->dynSite($n->line);
@@ -1376,7 +1575,16 @@ trait LowerClosures
         $p = $this->aluK('andi', $this->cellOf($a[0]), MemoryAbi::CELL_PAYLOAD_MASK);
         $off = $this->aluK('addi', $this->aluK('lsli', $this->expr($a[1]), 3), MemoryAbi::OBJECT_HEADER_SIZE);
         $w = $this->ldw($this->alu('add', $p, $off), 0);
-        $k = $this->expr($a[2]);
+        $k = $this->f->newVreg();
+        $this->emit(new LirOp('mov', $k, [$this->expr($a[2])]));
+        // a by-ref capture (code + 8): the value word of its box
+        $ref = $this->f->newBlock();
+        $go = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$k], 8, true, '', 'gt', $ref->id, $go->id));
+        $this->start($ref);
+        $this->emit(new LirOp('ld', $w, [$w], 0));
+        $this->emit(new LirOp('mov', $k, [$this->aluK('subi', $k, 8)]));
+        $this->start($go);
         $d = $this->f->newVreg();
         $join = $this->f->newBlock();
         $this->emit(new LirOp('const', $d, [], MemoryAbi::CELL_NULL));
@@ -1437,7 +1645,8 @@ trait LowerClosures
             $b = null;
             foreach ($caps as $i => $t) {
                 $k = self::kind($t);
-                if ($k !== 's' && $k !== 'a' && $k !== 'c' && !($k === 'o' && self::enumOf($t) === null)) {
+                $ref = $this->cloRef($id, $i);
+                if (!$ref && $k !== 's' && $k !== 'a' && $k !== 'c' && !($k === 'o' && self::enumOf($t) === null)) {
                     continue;
                 }
                 if ($b === null) {
@@ -1445,7 +1654,7 @@ trait LowerClosures
                     $p = $b->param();
                 }
                 $v = $b->ld($p, MemoryAbi::OBJECT_HEADER_SIZE + 8 * $i);
-                $b->call($k === 's' ? Runtime::RELEASE : ($k === 'a' ? ArrayRuntime::RELEASE : ($k === 'c' ? CellRuntime::DROP : ObjectRuntime::RELEASE)), [$v], false);
+                $b->call($ref ? $this->capRel($t) : ($k === 's' ? Runtime::RELEASE : ($k === 'a' ? ArrayRuntime::RELEASE : ($k === 'c' ? CellRuntime::DROP : ObjectRuntime::RELEASE))), [$v], false);
             }
             $size = MemoryAbi::OBJECT_HEADER_SIZE + 8 * \count($caps);
             $this->ptrData[$sym] = \pack('P', $this->ct->closureId) . \str_repeat("\0", ClassTable::descriptorSize() - 8)
@@ -1468,8 +1677,6 @@ trait LowerClosures
                 $out[] = $this->cloRebindFn($id, $size);
                 $rel[self::thunkAt() + 16] = 'nrt_rebind_clo_' . (string)$id;
             }
-            // ponytail: a closure whose signature takes no cells (by-ref params) has no thunk: a dynamic call of it
-            // raises "Object of type Closure is not callable"; php would call it
             if ($rel !== []) {
                 $this->relocs[$sym] = $rel;
             }
@@ -1478,6 +1685,22 @@ trait LowerClosures
             $this->callableTables();
         }
         return $out;
+    }
+
+    /** Is capture `$i` of closure `$id` by reference (its env word a box)? */
+    private function cloRef(int $id, int $i): bool
+    {
+        return ($this->callees['__closure_' . (string)$id] ?? null)?->params[$i]->byRef ?? false;
+    }
+
+    /** The release of a by-ref capture's box, holding a value of the literal's capture type `$t`. */
+    private function capRel(Type $t): string
+    {
+        $sym = $this->boxRelFor($t, self::kind($t));
+        if ($sym === null) {
+            $this->reject('by-ref capture box', $t->toString());
+        }
+        return $sym;
     }
 
     /** Some code rebinds a closure ({@see cloRebindFn}): every closure descriptor points at its rebind fn. */
@@ -1519,8 +1742,8 @@ trait LowerClosures
             $off = MemoryAbi::OBJECT_HEADER_SIZE + 8 * $i;
             $k = self::kind($t);
             $v = $hasThis && $i === $ti ? $nt : $b->ld($old, $off);
-            $sym = $k === 's' ? Runtime::RETAIN : ($k === 'a' ? ArrayRuntime::RETAIN : ($k === 'c' ? CellRuntime::RETAIN
-                : ($k === 'o' && self::enumOf($t) === null ? ObjectRuntime::RETAIN : '')));
+            $sym = $this->cloRef($id, $i) ? RefRuntime::RETAIN : ($k === 's' ? Runtime::RETAIN : ($k === 'a' ? ArrayRuntime::RETAIN : ($k === 'c' ? CellRuntime::RETAIN
+                : ($k === 'o' && self::enumOf($t) === null ? ObjectRuntime::RETAIN : ''))));
             if ($sym !== '') {
                 $go = $b->block();
                 $skip = $b->block();
@@ -1577,8 +1800,10 @@ trait LowerClosures
         /** @var string[] $ps */
         $ps = [];
         $kinds = '';
-        foreach (self::$cloCaps[$id] ?? [] as $t) {
-            $kinds .= \chr(48 + (self::enumOf($t) !== null ? 0 : (self::CAP_KINDS[$t->kind] ?? 0)));
+        foreach (self::$cloCaps[$id] ?? [] as $i => $t) {
+            $code = self::enumOf($t) !== null ? 0 : (self::CAP_KINDS[$t->kind] ?? 0);
+            // a by-ref capture's word is its box: +8 reads through it
+            $kinds .= \chr(48 + ($code !== 0 && $this->cloRef($id, $i) ? $code + 8 : $code));
         }
         foreach ($fd !== null ? \array_slice($fd->params, \count($names)) : [] as $p) {
             $ps[] = ($p->default !== null || $p->variadic ? '?' : '') . ($p->byRef ? '&' : '') . '$' . $p->name;

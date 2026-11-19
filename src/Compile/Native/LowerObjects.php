@@ -1168,6 +1168,25 @@ trait LowerObjects
         }
         $this->readonlyGuard($c, $n->property, $o);
         $drop = $this->own->propSlotDropFlavor($n, $pt);
+        if ($pk === 'c' && Program::$refCells && !($n->value instanceof \Compile\Mir\RefCell_)) {
+            // a slot holding a REF cell (`$r = &$o->p`) stores through its box; `$o->p = &$v` rebinds the slot (below)
+            $sa = $this->f->newVreg();
+            $this->emit(new LirOp('addi', $sa, [$o], $off, true));
+            $w0 = $this->ldw($sa, 0);
+            $ref = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->refTest($w0, $ref, $go);
+            $this->start($ref);
+            $this->emit(new LirOp('mov', $sa, [$this->refBoxOf($w0)]));
+            $this->start($go);
+            $old = $drop !== '' ? $this->cellMark($this->ldw($sa, 0)) : -1;
+            $this->emit(new LirOp('st', -1, [$v, $sa], 0));
+            $this->initMark($c, $n->property, $o);
+            if ($old >= 0) {
+                $this->releaseFlavor($drop, $old, $c . '::$' . $n->property);
+            }
+            return $this->assignResult($n->value, $v);
+        }
         $old = $drop !== '' ? $this->ldw($o, $off) : -1;
         $this->emit(new LirOp($pk === 'f' ? 'stf' : 'st', -1, [$v, $o], $off));
         $this->initMark($c, $n->property, $o);

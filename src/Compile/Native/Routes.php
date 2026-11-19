@@ -67,7 +67,7 @@ final class Routes
 
     /** The dynamic-call family ({@see LowerClosures::callableRound}). */
     private const DYN = ['__nat_call_dyn'];
-    private const DYN_ALL = ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named'];
+    private const DYN_ALL = ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_spread_ref', '__nat_call_arr_ref'];
 
     /** Helpers demanded by name `$name` (lowercase, bare): its route, its over-arity worker, what it reaches. @return string[] */
     public static function helpers(string $name): array
