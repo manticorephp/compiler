@@ -32,6 +32,7 @@ final class CompileCommand extends Command
             new Option('analyze-strict', \Cli\ArgParse::FLAG, 'Fail with rc 65 on analyzer errors'),
             new Option('g', \Cli\ArgParse::FLAG, 'With --backend=native: full DWARF (subprograms, inlined frames; line tables and unwind are always on); macOS runs dsymutil'),
             new Option('strip', \Cli\ArgParse::FLAG, 'With --backend=native: the linker drops local symbols and debug sections'),
+            new Option('no-cache', \Cli\ArgParse::FLAG, 'With --backend=native: neither read nor write the compile cache (also NBE_CACHE=0)'),
         ], ProgressOptions::all());
     }
 
@@ -48,6 +49,8 @@ final class CompileCommand extends Command
         return $rc;
     }
 
+    private bool $noCache = false;
+
     private function execute(ParsedArgs $args): int
     {
         if (!\Manticore\apply_compile_args($args)) {
@@ -55,6 +58,7 @@ final class CompileCommand extends Command
             return 64;
         }
         $analyze = !$args->flag("no-analyze") && !\Manticore\CompileArgs::$checkOnly;
+        $this->noCache = $args->flag('no-cache');
         $strict = \Manticore\CompileArgs::$strictAnalyze;
         $output = \Manticore\CompileArgs::$output;
 
@@ -314,6 +318,7 @@ final class CompileCommand extends Command
      */
     private function runNative(array $sources, array $paths, string $output): int
     {
+        \Compile\Native\PartCache::$on = !$this->noCache && \getenv('NBE_CACHE') !== '0';
         $module = \Compile\Native\StdlibSource::frontEnd($sources, $paths);
         if ($module === null) {
             \Manticore\dprint("compile: front-end (parse/typeck/IR) returned null (rc=65)");
@@ -343,6 +348,7 @@ final class CompileCommand extends Command
         \Compile\Native\Target::x64($arch === 'x86_64');
         \Compile\Native\Debug::$full = \Manticore\CompileArgs::$debugInfo;
         \Compile\Native\CrashTrace::$on = true;
+        \Compile\Native\Program::$jobs = \Manticore\CompileArgs::$jobs === 0 ? \Manticore\host_jobs() : \Manticore\CompileArgs::$jobs;
         // Darwin links either arch (`cc -arch`, Rosetta runs x86_64); a foreign arch on Linux only writes the object
         $cross = $os !== \strtolower(\Manticore\target_os_family()) || ($os === 'linux' && $arch !== $hostArch);
         $objPath = $cross ? $output : $output . ($asm ? '.native.s' : '.native.o');
@@ -379,6 +385,7 @@ final class CompileCommand extends Command
             return 70;
         }
         if ($cross) {
+            \Compile\Native\Program::finish();
             // the link happens elsewhere: the libraries it needs ride beside the object
             $ld = '';
             foreach ($prog->libs as $l) {
@@ -396,6 +403,7 @@ final class CompileCommand extends Command
         $libFlags = $prog->libs === [] ? '' : ($arch !== $hostArch ? ' -l' . \implode(' -l', $prog->libs) : \Manticore\ffi_link_flags($prog->libs));
         $rc = \Manticore\system('cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . $libFlags . ' -o ' . $output . $strip);
         \Compile\Stats::step('link', $t, -1, -1);
+        \Compile\Native\Program::finish();
         // macOS keeps DWARF in the object (the binary's debug map points at it): -g copies it into <out>.dSYM
         if ($rc === 0 && $os === 'darwin' && \Manticore\CompileArgs::$debugInfo && !\Manticore\CompileArgs::$strip && !$asm) {
             $t = \Compile\Stats::begin('dsymutil');
