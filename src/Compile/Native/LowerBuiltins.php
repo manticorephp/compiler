@@ -269,6 +269,12 @@ trait LowerBuiltins
             $this->int($a[0]);
             return $this->call(StdRuntime::CLOCK_NS, [$this->expr($a[0])], 'i');
         }
+        if ($name === '__mc_pool_start' && $argc === 2) {
+            // the async engine's blocking-offload thread ({@see OffloadRuntime}); the stdlib twin answers -1 (run inline)
+            $this->int($a[0]);
+            $this->int($a[1]);
+            return $this->call(OffloadRuntime::START, [$this->expr($a[0]), $this->expr($a[1])], 'i');
+        }
         if ($name === 'pow' && $argc === 2) {
             // `**` too (the front end desugars it): a float result is libm pow; int ** int and the numeric-cell forms
             // are prelude/native's php rules
@@ -1296,6 +1302,10 @@ trait LowerBuiltins
         }
         $this->truncTmp($mark);
         $rt = $fd->ffiRetCType;
+        if ($sym === 'fwrite' || $sym === 'fputs' || $sym === 'fflush') {
+            // a stdio write (STDOUT, php://stdout, a file): the echo buffer goes out first, so stdout keeps program order
+            $this->call(Runtime::FLUSH, [], '');
+        }
         if ($vfix >= 0) {
             // a C variadic: the trailing arguments as the platform passes them (Darwin arm64: stack slots)
             $d = $rt === 'void' ? -1 : ($rt === 'double' ? $this->f->newFvreg() : $this->f->newVreg());

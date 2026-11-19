@@ -23,6 +23,10 @@ function gettype(mixed $value): string
     if (\is_array($value)) {
         return 'array';
     }
+    if ($value instanceof \Resource) {
+        // a stream / socket handle is an object natively, a resource to php (prelude/resource.php)
+        return $value->closed ? 'resource (closed)' : 'resource';
+    }
     return 'object';
 }
 

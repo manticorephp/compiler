@@ -5,6 +5,10 @@ bool(false)
 one
 two
 three
+xy
+z
+string(8) "resource"
+string(8) "resource"
 four
 int(1)
 int(26)

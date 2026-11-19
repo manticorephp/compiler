@@ -1,6 +1,7 @@
 <?php
 // @nbe-openssl
-// getenv / putenv straight to libc's environ, STDOUT / STDERR (libc's FILE*) in program order with echo, print and
+// getenv / putenv straight to libc's environ, STDOUT / STDERR / a php://stdout handle (libc's FILE*) in program order
+// with echo, gettype of a stream, print and
 // flush, intval with a base, pow / `**` (int, float, numeric strings, overflow to float), is_a with a literal class,
 // a `?Ffi\Ptr` slot and return holding null (superset: no php oracle, the last three
 // bools of the expected output are written by hand).
@@ -12,6 +13,11 @@ echo "one\n";
 fwrite(STDOUT, "two\n");
 echo "three\n";
 fwrite(STDERR, "to stderr\n");
+$so = fopen('php://' . 'stdout', 'w');
+echo "x";
+fwrite($so, "y\n");
+echo "z\n";
+var_dump(gettype(STDOUT), gettype($so));
 $r = print "four\n";
 var_dump($r);
 flush();

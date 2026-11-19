@@ -47,12 +47,18 @@ final class StdRuntime
      * `stdio(which)` → libc's own `FILE *` stdin / stdout / stderr (0 / 1 / 2: `STDIN` …), read through the pointer words of
      * {@see STDIO_PTRS} (the lowering defines them, relocated to the libc globals). For stdout / stderr the echo buffer is
      * flushed first and the stream made unbuffered once, so `fwrite(STDOUT, …)` lands in program order with `echo`
-     * (php writes both straight to fd 1). ponytail: a handle kept in a variable across an `echo` reorders; a FILE-backed
-     * echo removes that.
+     * (php writes both straight to fd 1); every libc stdio write flushes the echo buffer too ({@see LowerBuiltins::ffiCall}),
+     * so a handle kept in a variable keeps the order as well.
      */
     public const STDIO = '__nrt_x_stdio';
     public const STDIO_PTRS = 'nrt_stdio_p';
 
+    /**
+     * `start()`: what `main` runs before the script — php's CLI ignores SIGPIPE (sapi/cli `signal(SIGPIPE, SIG_IGN)`: a
+     * write to a closed peer is an error return, not a kill; 13 and SIG_IGN 1 on Darwin and Linux), then the crash
+     * handler ({@see CrashTrace::INIT}) when it is on.
+     */
+    public const START = '__nrt_x_start';
     /** `clock_ns(logical)` → nanoseconds of the wall clock (0) or the monotonic one (else: {@see Target::clockMonotonic}). */
     public const CLOCK_NS = '__nrt_x_clock_ns';
 
@@ -86,6 +92,10 @@ final class StdRuntime
 
     public function gen(LirBuilder $b, string $name): void
     {
+        if (OffloadRuntime::owns($name)) {
+            (new OffloadRuntime())->gen($b, $name);
+            return;
+        }
         if ($name === self::SUBSTR) {
             $this->substr($b);
         } elseif ($name === self::LOWER) {
@@ -158,6 +168,12 @@ final class StdRuntime
             $b->at($read);
             $ts = $b->adr('nrt_ts');
             $b->ret($b->op('add', $b->op('mul', $b->ld($ts, 0), $b->k(1000000000)), $b->ld($ts, 8)));
+        } elseif ($name === self::START) {
+            $b->call('signal', [$b->k(13), $b->k(1)], false);
+            if (CrashTrace::$on) {
+                $b->call(CrashTrace::INIT, [], false);
+            }
+            $b->ret();
         } elseif ($name === self::STDIO) {
             $this->stdio($b);
         } else {

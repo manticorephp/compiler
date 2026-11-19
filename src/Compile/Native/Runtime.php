@@ -144,7 +144,8 @@ final class Runtime
             $out[] = $f;
             foreach ($f->blocks as $b) {
                 foreach ($b->ops as $op) {
-                    if ($op->op === 'call' && \str_starts_with($op->sym, '__nrt_') && !isset($seen[$op->sym])) {
+                    // a helper's address handed to libc (the offload worker to pthread_create) is a use too
+                    if (($op->op === 'call' || $op->op === 'adr') && \str_starts_with($op->sym, '__nrt_') && !isset($seen[$op->sym])) {
                         $work[] = $op->sym;
                     }
                 }

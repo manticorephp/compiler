@@ -104,7 +104,7 @@ final class Lower
         '__mir_obj_bag' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
         'method_exists' => true, '__mir_throw_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
         '__mc_errno' => true, '__mir_stdin' => true, '__mir_stdout' => true, '__mir_stderr' => true,
-        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'is_a' => true];
+        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'is_a' => true, '__mc_pool_start' => true];
 
     /** The routing registry ({@see Routes}): builtin → the prelude helper native lowers it to. */
     public const ROUTES = Routes::ROUTES;
@@ -705,9 +705,10 @@ final class Lower
                 // a local the front end types int / float at some stores and cell at others: a cell local,
                 // its scalar stores boxed ({@see storeCell}) and its scalar reads unboxed
                 $k = 'c';
-            } elseif ((($k === 'c' && $old === 's') || ($old === 'c' && $k === 's')) && !isset($this->paramNames[$n->name])) {
-                // a local the front end types string at some stores and cell at others (a join re-boxes it): a cell
-                // local, its string stores boxed and its string reads the payload (a foreach value: {@see MirFixups})
+            } elseif ((($k === 'c' && ($old === 's' || $old === 'o')) || ($old === 'c' && ($k === 's' || $k === 'o'))) && !isset($this->paramNames[$n->name])) {
+                // a local the front end types string / object at some stores and cell at others (a join re-boxes it,
+                // two loops bind it to differently typed elements): a cell local, its typed stores boxed and its typed
+                // reads the payload (a foreach value: {@see MirFixups})
                 $k = 'c';
             } elseif ($k === 'c' && ($old === 's' || $old === 'a' || $old === 'o') && isset($this->paramNames[$n->name])) {
                 // a by-value param the front end widens to a cell (`$p = $p : cell`, passed to a retyped by-ref param):
@@ -1264,7 +1265,7 @@ final class Lower
         if ($k === 'o' && ($fl === 'obj' || $fl === 'closure' || ($fl === 'str' && $t !== null && $t->type->isGenerator()))) {
             return $retain ? ObjectRuntime::RETAIN : ObjectRuntime::RELEASE;
         }
-        if ($k === 'c' && ($fl === 'cell' || $fl === 'str' || $fl === 'closure' || $fl === 'callable' || $fl === 'erasedarr')) {
+        if ($k === 'c' && ($fl === 'cell' || $fl === 'str' || $fl === 'obj' || $fl === 'closure' || $fl === 'callable' || $fl === 'erasedarr')) {
             return $retain ? ArrayRuntime::CELL_RETAIN : ArrayRuntime::CELL_DROP;
         }
         $this->reject('ownership op ' . $mo->op . ' ' . $fl, $t === null ? '' : $t->type->toString());
@@ -1702,6 +1703,24 @@ final class Lower
             $p = self::isNull($n->right) ? $n->left : $n->right;
             $n = new Cmp($p, new IntConst(0, $p->type), $n->op);
             $lk = $rk = 'i';
+        }
+        if (($n->op === '===' || $n->op === '!==') && (($lk === 'a' && self::isNull($n->right)) || ($rk === 'a' && self::isNull($n->left)))) {
+            // an array-typed value against null (a `?array` parameter, `stream_select`'s sets): null reaches an array
+            // slot as the null buffer, the empty array's word. ponytail: `[] === null` is true here; a nullable array
+            // representation distinct from `[]` lifts it
+            $p = self::isNull($n->right) ? $n->left : $n->right;
+            if (self::freshArr($p)) {
+                $this->reject('array temp compared with null', '');
+            }
+            $a = $this->expr($p);
+            $cond = $n->op === '===' ? 'eq' : 'ne';
+            if ($dst === '') {
+                $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', $cond, $t1, $t2));
+                return -1;
+            }
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $d, [$a], 0, true, '', $cond));
+            return $d;
         }
         if ($lk === 'c' || $rk === 'c' || ($n->left->type->kind === Type::KIND_NULL && $n->right->type->kind === Type::KIND_NULL)) {
             return $this->cellCmp($n, $dst, $t1, $t2);
@@ -2520,7 +2539,7 @@ final class Lower
         if ($k === 'a') {
             return $this->storeArray($n);
         }
-        if ($k === 'c' || (($k === 'i' || $k === 'f' || $k === 's') && ($this->localKind[$n->name] ?? '') === 'c')) {
+        if ($k === 'c' || (($k === 'i' || $k === 'f' || $k === 's' || $k === 'o') && ($this->localKind[$n->name] ?? '') === 'c')) {
             return $this->storeCell($n);
         }
         if ($k === 's') {

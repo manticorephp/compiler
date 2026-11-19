@@ -26,6 +26,11 @@ final class MirFixups
         $fe = 0;
         foreach ($m->functions as $fd) {
             $cellStores = self::cellStores($fd->body);
+            if ($fd->returnType->kind === Type::KIND_NULL && \str_starts_with($fd->name, '__closure_')) {
+                // a closure the front end typed `null` (its only return is `return null;`): called through the closure
+                // ABI, which answers a cell ({@see Lower::eraseCallables} types untyped closures so)
+                $fd->returnType = Type::cell();
+            }
             $ptrRet = $fd->returnType->class === 'Ffi\\Ptr';
             /** @var Node[] $stack */
             $stack = [$fd->body];
@@ -55,6 +60,15 @@ final class MirFixups
                     $n->valueVar = $tmp;
                     \array_unshift($n->body->stmts, $st);
                 }
+                if ($n instanceof StoreLocal && $n->type->isArray() && $n->value->kind === Node::KIND_NULL_CONST) {
+                    // null into a local the front end typed as an array (`$w = null` for stream_select's by-ref sets):
+                    // native `[]` is the null buffer, so the empty literal is the same word (cells.md lead decision 2)
+                    $n->value = new ArrayLit([], $n->type);
+                }
+                if ($n instanceof \Compile\Mir\Invoke_ && $n->type->kind === Type::KIND_NULL) {
+                    // calling such a closure: its cell (a statement drops it)
+                    $n->type = Type::cell();
+                }
                 if ($n instanceof ArrayLit) {
                     foreach ($n->elements as $el) {
                         // `f(...$args)` forwarded to a variadic packs `[box(spread $args)]`: the box is the list's
@@ -73,7 +87,7 @@ final class MirFixups
         }
     }
 
-    /** @return array<string, bool> locals some store in `$n` types as a cell (closures are their own functions) */
+    /** @return array<string, bool> locals some store or loop binding in `$n` types as a cell (closures are their own functions) */
     private static function cellStores(Node $n): array
     {
         /** @var array<string, bool> $out */
@@ -84,6 +98,10 @@ final class MirFixups
             $x = \array_pop($stack);
             if ($x instanceof StoreLocal && $x->type->kind === Type::KIND_CELL) {
                 $out[$x->name] = true;
+            }
+            if ($x instanceof Foreach_ && !$x->byRef && $x->iterClass === '' && $x->array->type->isArray() && ($x->array->type->element?->kind ?? Type::KIND_CELL) === Type::KIND_CELL) {
+                // a loop elsewhere in the function binds the same name to cells
+                $out[$x->valueVar] = true;
             }
             foreach ($x->children() as $c) {
                 if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
