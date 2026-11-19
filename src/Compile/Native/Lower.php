@@ -104,7 +104,9 @@ final class Lower
         '__mir_obj_bag' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
         'method_exists' => true, '__mir_throw_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
         '__mc_errno' => true, '__mir_stdin' => true, '__mir_stdout' => true, '__mir_stderr' => true,
-        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'is_a' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true];
+        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'is_a' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
+        '__mir_ob_push' => true, '__mir_ob_pop' => true, '__mir_ob_level' => true, '__mir_ob_len' => true, '__mir_ob_peek' => true, '__mir_ob_take' => true,
+        '__mir_ob_clean' => true, '__mir_ob_inuse' => true, '__mir_ob_incb' => true, '__mir_ob_implicit' => true];
 
     /** The routing registry ({@see Routes}): builtin → the prelude helper native lowers it to. */
     public const ROUTES = Routes::ROUTES;

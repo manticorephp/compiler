@@ -66,6 +66,23 @@ final class Runtime
     public const ARENA_USED = '__nrt_arena_used';
     public const ARENA_RESTORE = '__nrt_arena_restore';
 
+    /** The output-buffer stack (ob_start): `__mir_ob_*` ({@see ob}); OB_WRITE is the echo funnel's slow path. */
+    public const OB_LEVEL = '__nrt_ob_level';
+    public const OB_PUSH = '__nrt_ob_push';
+    public const OB_POP = '__nrt_ob_pop';
+    public const OB_LEN = '__nrt_ob_len';
+    public const OB_PEEK = '__nrt_ob_peek';
+    public const OB_TAKE = '__nrt_ob_take';
+    public const OB_CLEAN = '__nrt_ob_clean';
+    public const OB_INUSE = '__nrt_ob_inuse';
+    public const OB_INCB = '__nrt_ob_incb';
+    public const OB_WRITE = '__nrt_ob_write';
+    private const OB_DEPTH = 'nrt_ob_depth';
+    private const OB_PTR = 'nrt_ob_ptr';
+    private const OB_LEN_A = 'nrt_ob_len';
+    private const OB_CAP = 'nrt_ob_cap';
+    private const OB_INUSE_A = 'nrt_ob_inuse';
+    private const OB_INCB_A = 'nrt_ob_incb';
     private const OBUF = 'nrt_obuf';
     private const OLEN = 'nrt_olen';
     private const OBUF_SIZE = 65536;
@@ -304,6 +321,8 @@ final class Runtime
             $b->ret();
         } elseif ($name === self::OUT) {
             $this->out($b);
+        } elseif (\str_starts_with($name, '__nrt_ob_')) {
+            $this->ob($b, $name);
         } elseif ($name === self::OUT_STR) {
             $s = $b->param();
             $b->call(self::OUT, [$s, self::lenOrZero($b, $s)], false);
@@ -758,12 +777,188 @@ final class Runtime
         $b->ret($d);
     }
 
+    /** Address of word `$idx` of the level array `$sym`. */
+    private function obSlot(LirBuilder $b, string $sym, int $idx): int
+    {
+        $o = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $o, [$idx], 3));
+        return $b->op('add', $b->adr($sym), $o);
+    }
+
+    private function obState(): void
+    {
+        $this->bss[self::OB_DEPTH] = 8;
+        $this->bss[self::OB_INCB_A] = 8;
+        foreach ([self::OB_PTR, self::OB_LEN_A, self::OB_CAP, self::OB_INUSE_A] as $s) {
+            $this->bss[$s] = 8 * MemoryAbi::OB_MAX_LEVELS;
+        }
+    }
+
+    /** Branch to `$bad` unless `$l` is an open level (1-based); falls on, returning idx = `$l` - 1. */
+    private function obLevelIdx(LirBuilder $b, int $l, LirBlock $bad): int
+    {
+        $ok = $b->block();
+        $b->cbr('lt', $l, 1, true, $bad, $ok);
+        $b->at($ok);
+        $ok2 = $b->block();
+        $b->cbr('gt', $l, $b->ld($b->adr(self::OB_DEPTH), 0), false, $bad, $ok2);
+        $b->at($ok2);
+        return $b->addi($l, -1);
+    }
+
+    /**
+     * The output-buffer stack (`__mir_ob_*`, prelude/ob.php owns the handlers): per level a malloc'd byte buffer
+     * (ptr, len, cap) and an in-use flag; `ob_write` is the echo funnel's slow path (`out`).
+     */
+    private function ob(LirBuilder $b, string $name): void
+    {
+        $this->obState();
+        $depthA = $b->adr(self::OB_DEPTH);
+        if ($name === self::OB_LEVEL) {
+            $b->ret($b->ld($depthA, 0));
+        } elseif ($name === self::OB_PUSH) {
+            $d = $b->ld($depthA, 0);
+            $no = $b->block();
+            $ok = $b->block();
+            $b->cbr('ge', $d, MemoryAbi::OB_MAX_LEVELS, true, $no, $ok);
+            $b->at($no);
+            $b->ret($b->k(0));
+            $b->at($ok);
+            $z = $b->k(0);
+            foreach ([self::OB_PTR, self::OB_LEN_A, self::OB_CAP, self::OB_INUSE_A] as $s) {
+                $b->st($z, $this->obSlot($b, $s, $d), 0);
+            }
+            $d1 = $b->addi($d, 1);
+            $b->st($d1, $depthA, 0);
+            $b->ret($d1);
+        } elseif ($name === self::OB_POP) {
+            $d = $b->ld($depthA, 0);
+            $no = $b->block();
+            $ok = $b->block();
+            $b->cbr('le', $d, 0, true, $no, $ok);
+            $b->at($no);
+            $b->ret($b->k(0));
+            $b->at($ok);
+            $idx = $b->addi($d, -1);
+            $pa = $this->obSlot($b, self::OB_PTR, $idx);
+            $b->call('free', [$b->ld($pa, 0)], false);
+            $z = $b->k(0);
+            foreach ([self::OB_PTR, self::OB_LEN_A, self::OB_CAP, self::OB_INUSE_A] as $s) {
+                $b->st($z, $this->obSlot($b, $s, $idx), 0);
+            }
+            $b->st($idx, $depthA, 0);
+            $b->ret($idx);
+        } elseif ($name === self::OB_LEN || $name === self::OB_CLEAN) {
+            $l = $b->param();
+            $bad = $b->block();
+            $idx = $this->obLevelIdx($b, $l, $bad);
+            $la = $this->obSlot($b, self::OB_LEN_A, $idx);
+            if ($name === self::OB_LEN) {
+                $b->ret($b->ld($la, 0));
+            } else {
+                $b->st($b->k(0), $la, 0);
+                $b->ret();
+            }
+            $b->at($bad);
+            if ($name === self::OB_LEN) {
+                $b->ret($b->k(0));
+            } else {
+                $b->ret();
+            }
+        } elseif ($name === self::OB_PEEK || $name === self::OB_TAKE) {
+            // a fresh owned copy of the level's bytes; a take empties the level
+            $l = $b->param();
+            $bad = $b->block();
+            $idx = $this->obLevelIdx($b, $l, $bad);
+            $la = $this->obSlot($b, self::OB_LEN_A, $idx);
+            $n = $b->ld($la, 0);
+            $s = $b->call(self::ALLOC, [$n]);
+            $b->call('memcpy', [$s, $b->ld($this->obSlot($b, self::OB_PTR, $idx), 0), $n], false);
+            if ($name === self::OB_TAKE) {
+                $b->st($b->k(0), $la, 0);
+            }
+            $b->ret($s);
+            $b->at($bad);
+            $b->ret($b->call(self::ALLOC, [$b->k(0)]));
+        } elseif ($name === self::OB_INUSE) {
+            $l = $b->param();
+            $f = $b->param();
+            $bad = $b->block();
+            $idx = $this->obLevelIdx($b, $l, $bad);
+            $b->st($f, $this->obSlot($b, self::OB_INUSE_A, $idx), 0);
+            $b->ret();
+            $b->at($bad);
+            $b->ret();
+        } elseif ($name === self::OB_INCB) {
+            $b->st($b->param(), $b->adr(self::OB_INCB_A), 0);
+            $b->ret();
+        } else {
+            // OB_WRITE(p, n): 1 = taken (appended to the innermost level not being drained, or dropped inside a
+            // handler: php discards what a handler echoes), 0 = no buffer takes it: the stdout path
+            $p = $b->param();
+            $n = $b->param();
+            $drop = $b->block();
+            $walk = $b->block();
+            $b->cbr('ne', $b->ld($b->adr(self::OB_INCB_A), 0), 0, true, $drop, $walk);
+            $b->at($drop);
+            $b->ret($b->k(1));
+            $b->at($walk);
+            $i = $b->f->newVreg();
+            $b->mov($i, $b->ld($depthA, 0));
+            $loop = $b->block();
+            $none = $b->block();
+            $chk = $b->block();
+            $next = $b->block();
+            $found = $b->block();
+            $b->at($loop);
+            $b->cbr('le', $i, 0, true, $none, $chk);
+            $b->at($none);
+            $b->ret($b->k(0));
+            $b->at($chk);
+            $idx = $b->addi($i, -1);
+            $b->cbr('ne', $b->ld($this->obSlot($b, self::OB_INUSE_A, $idx), 0), 0, true, $next, $found);
+            $b->at($next);
+            $b->addi($i, -1, $i);
+            $b->br($loop);
+            $b->at($found);
+            $la = $this->obSlot($b, self::OB_LEN_A, $idx);
+            $ca = $this->obSlot($b, self::OB_CAP, $idx);
+            $pa = $this->obSlot($b, self::OB_PTR, $idx);
+            $len = $b->ld($la, 0);
+            $need = $b->op('add', $len, $n);
+            $grow = $b->block();
+            $put = $b->block();
+            $b->cbr('gt', $need, $b->ld($ca, 0), false, $grow, $put);
+            $b->at($grow);
+            $ncap = $b->f->newVreg();
+            $b->emit(new LirOp('lsli', $ncap, [$b->addi($need, 32)], 1));
+            $b->st($b->call('realloc', [$b->ld($pa, 0), $ncap]), $pa, 0);
+            $b->st($ncap, $ca, 0);
+            $b->at($put);
+            $b->call('memcpy', [$b->op('add', $b->ld($pa, 0), $len), $p, $n], false);
+            $b->st($need, $la, 0);
+            $b->ret($b->k(1));
+        }
+    }
+
     /** `out(p, n)`: append to the stdout buffer; flush when full, write a too-big chunk directly. */
     private function out(LirBuilder $b): void
     {
         $this->buffers();
+        $this->obState();
         $p = $b->param();
         $n = $b->param();
+        // an open ob_start() level (or a running handler) takes the bytes first
+        $busy = $b->op('orr', $b->ld($b->adr(self::OB_DEPTH), 0), $b->ld($b->adr(self::OB_INCB_A), 0));
+        $slow = $b->block();
+        $fast = $b->block();
+        $b->cbr('ne', $busy, 0, true, $slow, $fast);
+        $b->at($slow);
+        $taken = $b->block();
+        $b->cbr('ne', $b->call(self::OB_WRITE, [$p, $n]), 0, true, $taken, $fast);
+        $b->at($taken);
+        $b->ret();
+        $b->at($fast);
         $lenA = $b->adr(self::OLEN);
         $cap = $b->k(self::OBUF_SIZE);
         $full = $b->block();

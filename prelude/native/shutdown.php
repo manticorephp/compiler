@@ -47,6 +47,29 @@ function __nat_shutdown(): void
     }
 }
 
+/** The drain a program that calls ob_start() runs: the queue, then every open buffer (php: shutdown functions first). */
+function __nat_shutdown_ob(): void
+{
+    __nat_shutdown();
+    __mc_ob_shutdown();
+}
+
+/** prelude/ob.php `__mc_ob_call`, through the dynamic-call family (an `[$obj, 'm']` handler is a callable there). */
+function __nat_ob_call(mixed $cb, string $buf, int $phase): string
+{
+    $r = false;
+    __mir_ob_incb(1);
+    try {
+        $r = $cb($buf, $phase);
+    } finally {
+        __mir_ob_incb(0);
+    }
+    if ($r === false) {
+        return $buf;
+    }
+    return (string)$r;
+}
+
 function __nat_exit_arg(mixed $status): int
 {
     if (is_string($status)) {

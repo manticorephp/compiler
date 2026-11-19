@@ -1509,7 +1509,7 @@ trait LowerCells
         $w = $this->cellElemWord($n->value);
         $this->raiseUsed['Error'] = true;
         $join = null;
-        if (!$append && $kk === 'i' && $base instanceof LoadLocal && self::kind(self::under($n->value)->type) === 's') {
+        if (!$append && $kk === 'i' && $base instanceof LoadLocal && !$this->isRef($base->name) && self::kind(self::under($n->value)->type) === 's') {
             // `$b[$i] = $c` on a cell local holding a string at run time: php's string offset write (StdRuntime::STR_SET
             // on the payload, re-boxed), else the array write below
             $cur = $this->cellBaseRead($base);
@@ -1572,6 +1572,10 @@ trait LowerCells
     /** A cell base an element write may separate in place: an owned local, or a cell property of a local's object. */
     private function cellBaseCheck(Node $base): void
     {
+        if ($base instanceof LoadLocal && $this->isRef($base->name) && ($this->localKind[$base->name] ?? '') === 'c') {
+            // a name bound to a box (a `global`, a superglobal): the box's value word is the cell, as a property slot is
+            return;
+        }
         if ($base instanceof LoadLocal && !$this->isRef($base->name) && isset($this->ownLocals[$base->name])) {
             return;
         }
@@ -1585,6 +1589,9 @@ trait LowerCells
     /** The cell {@see cellBaseCheck} accepted (its count moves to the separated array). */
     private function cellBaseRead(Node $base): int
     {
+        if ($base instanceof LoadLocal && $this->isRef($base->name)) {
+            return $this->ldw($this->boxAt($base->name), 0);
+        }
         if ($base instanceof LoadLocal) {
             return $this->local($base->name);
         }
@@ -1613,6 +1620,10 @@ trait LowerCells
 
     private function cellBaseWrite(Node $base, int $cell): void
     {
+        if ($base instanceof LoadLocal && $this->isRef($base->name)) {
+            $this->emit(new LirOp('st', -1, [$cell, $this->boxAt($base->name)], 0));
+            return;
+        }
         if ($base instanceof LoadLocal) {
             $this->emit(new LirOp('mov', $this->local($base->name), [$cell]));
             return;

@@ -206,3 +206,42 @@ prelude (`StdlibSource::$internal`, `FunctionDef::$isPrelude`). Stdlib parameter
 message names them (trim / ltrim / rtrim / ucfirst / lcfirst / ucwords / strrev / str_pad). The LLVM path still
 coerces: repro `tests/aot/repro/wrong/null_to_internal_string_param_typeerror.php`, issue #751.
 Test: `null_string_sinks` (hand-written expected).
+
+## 11. Output buffering, runtime-built builtin names, one-round demand (2026-11-19, `spike/native-stdx`)
+
+- **`ob_*`** run the LLVM path's own `prelude/ob.php` bodies (handlers, phases, `ob_get_status`, async context switch)
+  over the same ten primitives (`__mir_ob_push/pop/level/len/peek/take/clean/inuse/incb/implicit`, same
+  `MemoryAbi::OB_MAX_LEVELS`). `Runtime::ob` implements them: per level a malloc'd byte buffer (ptr, len, cap) and the
+  in-use flag, plus the handler-running flag. Unlike the LLVM funnel (a headered string per level) a level holds raw
+  bytes, because the native echo path is its own 64 KiB buffer: `peek` / `take` return a fresh owned string copy.
+  `__nrt_out` (the funnel every echo, `print`, `printf`, `__mir_out_write_str` reaches) checks `depth | incb` first and
+  hands the bytes to `__nrt_ob_write` when non-zero: a handler's own output is dropped, a level being drained is skipped
+  (the LLVM `@__mir_ob_target` rules). `fwrite(STDOUT)` / `php://stdout` still bypass the buffers, as in php.
+  `ob_implicit_flush` is a no-op (the echo buffer drains by size, not by a clock). Exit: a program that reaches
+  `ob_start` gets `__nat_shutdown_ob` (prelude/native/shutdown.php) as its shutdown drain: the register_shutdown_function
+  queue, then `__mc_ob_shutdown` (every open level flushed through its handler), on every way out. `__mc_ob_call` is
+  routed to `__nat_ob_call` (the handler through the dynamic-call family: an `[$obj, 'm']` handler needs no dynamic
+  method call). Tests: `nat_ob_*` (10, php oracle; the aot `ob_*` cases).
+- **Builtins by a runtime-built name** (`$f = 'str' . 'len'; $f(…)`): when the program has a dynamic call whose callee is
+  not a literal, every inline builtin that has a typed wrapper (`LowerClosures::BI_SIGS`: `strlen strtoupper
+  strtolower ord chr intval floatval is_* sqrt floor ceil intdiv str_repeat count max min`; `max` / `min` take exactly two
+  arguments) is thunked, not just the names a literal spells. Ceiling: a stdlib function built from pieces
+  (`'str' . 'rev'`) is found only if a literal spells it somewhere (the LLVM path's table holds every builtin; native's
+  stdlib is demand-compiled), and `abs` (no cell form natively). Test: `nat_dyn_builtin_runtime_name`.
+- **`strlen(null)`**: a literal null into a builtin's string parameter raises the project's TypeError at run time
+  (§10) instead of being refused. Test: `nat_strlen_null_literal` (hand-written).
+- **Named arguments collected by a variadic parameter** through a thunk (`$closure(1, n: 2)`, `g(...$assoc)`): a name the
+  thunk's parameter list lacks goes to the variadic one (the names string of table 3 ends in `...`), carried in
+  `__NatDyn::$extra` and merged, string-keyed, behind the positional rest by `__nat_rest_extra` (called by every
+  variadic thunk). Test: `nat_named_into_variadic`.
+- **Element writes into superglobals from a function** (`$_SERVER[$k] = $v` in `requestBegin`): the name is a box-bound
+  cell (`global` / superglobal source), so `cellStoreElement` reads and writes the box's value word as it does a cell
+  property slot. Test: `nat_superglobal_elem_write`.
+- **One front-end round** (`NBE_ROUNDS=1`, cache.md §9): `Routes` now demands what the front end rewrites a call into
+  or a construct needs — `count($x, $mode)` (two top-level arguments) → `__mc_count_mode` / `__mc_count_recursive`,
+  `extract` → `__mc_extract_plan` / `__mc_extract_count`, `call_user_func` / `call_user_func_array`, `(expr)(…)`, `f(...)`
+  → the dynamic-call family, `$_SERVER` → `__mc_server`, `$_ENV` → `__mc_env_mixed`, `ob_start` → its shutdown drain and
+  handler call. Two checks in `StdlibSource::frontEnd` were wrong and demanded a second round for nothing: an
+  extern spelled without a namespace names a GLOBAL function (`"free"` / `"read"` no longer match `Runtime\Libc\free`),
+  and a class a bare mention (`catch (\FiberError)`) or a unit's dependency (`class Generator` through `yield` in a
+  prelude method) already pulled counts as demanded. Test: `nat_rounds_one_names`.

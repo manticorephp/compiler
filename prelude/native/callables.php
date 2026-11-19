@@ -107,6 +107,22 @@ function __nat_static_row(string $cls, string $m): int
 final class __NatDyn
 {
     public static int $noRecv = 0;
+    /** @var array<string, mixed> named arguments the next variadic thunk collects ({@see __nat_call_arr}) */
+    public static array $extra = [];
+}
+
+/** A variadic thunk's rest array, with the named extras {@see __nat_call_arr} left for it (string keys, after the positional ones). */
+function __nat_rest_extra(mixed $rest): mixed
+{
+    if (__NatDyn::$extra === []) {
+        return $rest;
+    }
+    $x = __NatDyn::$extra;
+    __NatDyn::$extra = [];
+    foreach ($x as $k => $v) {
+        $rest[$k] = $v;
+    }
+    return $rest;
 }
 
 /**
@@ -198,6 +214,8 @@ function __nat_call_arr(mixed $c, array $args): mixed
             $named = true;
         }
     }
+    /** @var array<string, mixed> $extra */
+    $extra = [];
     if ($named) {
         $names = explode(',', __nat_thunk_names($t));
         foreach ($args as $k => $v) {
@@ -206,6 +224,11 @@ function __nat_call_arr(mixed $c, array $args): mixed
             }
             $i = array_search((string)$k, $names, true);
             if ($i === false) {
+                if ($names[count($names) - 1] === '...') {
+                    // the variadic parameter collects it, keyed
+                    $extra[(string)$k] = $v;
+                    continue;
+                }
                 throw new Error('Unknown named parameter $' . $k);
             }
             if ($i < count($pos) && !__nat_is_undef($pos[$i])) {
@@ -217,6 +240,7 @@ function __nat_call_arr(mixed $c, array $args): mixed
             $pos[$i] = $v;
         }
     }
+    __NatDyn::$extra = $extra;
     return __nat_thunk_call($t, __nat_recv($c), count($pos), __nat_argv($pos));
 }
 

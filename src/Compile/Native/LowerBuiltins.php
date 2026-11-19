@@ -158,6 +158,40 @@ trait LowerBuiltins
         return $c;
     }
 
+    /** Builtins whose first parameter is a non-nullable string: name → its php parameter name. */
+    private const NULL_STR_FNS = ['strlen' => 'string', 'strtoupper' => 'string', 'strtolower' => 'string', 'substr' => 'string', 'str_repeat' => 'string', 'ord' => 'character'];
+
+    /** The output-buffer primitives (prelude/ob.php): builtin → [runtime helper, argument count, result class]. */
+    private const OB_CALLS = [
+        '__mir_ob_push' => [Runtime::OB_PUSH, 0, 'i'], '__mir_ob_pop' => [Runtime::OB_POP, 0, 'i'],
+        '__mir_ob_level' => [Runtime::OB_LEVEL, 0, 'i'], '__mir_ob_len' => [Runtime::OB_LEN, 1, 'i'],
+        '__mir_ob_peek' => [Runtime::OB_PEEK, 1, 'i'], '__mir_ob_take' => [Runtime::OB_TAKE, 1, 'i'],
+        '__mir_ob_clean' => [Runtime::OB_CLEAN, 1, ''], '__mir_ob_inuse' => [Runtime::OB_INUSE, 2, ''],
+        '__mir_ob_incb' => [Runtime::OB_INCB, 1, ''],
+        // the echo buffer drains by size, not by a clock: nothing to switch
+        '__mir_ob_implicit' => ['', 1, ''],
+    ];
+
+    /** @param Node[] $a */
+    private function obBuiltin(string $name, array $a): int
+    {
+        [$sym, $argc, $res] = self::OB_CALLS[$name];
+        if (\count($a) !== $argc) {
+            $this->reject('builtin ' . $name . ' with ' . \count($a) . ' args', '');
+        }
+        /** @var int[] $v */
+        $v = [];
+        foreach ($a as $x) {
+            $this->int($x);
+            $v[] = $this->expr($x);
+        }
+        if ($sym === '') {
+            return $this->kInt(0);
+        }
+        $r = $this->call($sym, $v, $res);
+        return $res === '' ? $this->kInt(0) : $r;
+    }
+
     /**
      * Primitive builtins lowered inline or to a {@see StdRuntime} helper; -1 when `$n` is none of them
      * (or not in a lowered form: the caller goes on to the older builtins and finally refuses).
@@ -167,6 +201,11 @@ trait LowerBuiltins
         $name = $n->function;
         $a = $n->args;
         $argc = \count($a);
+        if ($argc >= 1 && $a[0]->type->kind === Type::KIND_NULL && isset(self::NULL_STR_FNS[$name])) {
+            // a literal null into the string parameter: the project rule's TypeError ({@see nullStrArg}), raised at run time
+            $this->raiseIf('eq', $this->kInt(0), 0, true, 'TypeError', $name . '(): Argument #1 ($' . self::NULL_STR_FNS[$name] . ') must be of type string, null given');
+            return $name === 'strlen' || $name === 'ord' ? $this->kInt(0) : $this->nullStr();
+        }
         if ($name === '__ryu_msp' && $argc === 4) {
             /** @var int[] $v */
             $v = [];
@@ -260,6 +299,9 @@ trait LowerBuiltins
         if (($name === 'print' || $name === '__mir_out_write_str') && $argc === 1) {
             $this->echo($a[0]);
             return $this->kInt($name === 'print' ? 1 : 0);
+        }
+        if (\str_starts_with($name, '__mir_ob_') && isset(self::OB_CALLS[$name])) {
+            return $this->obBuiltin($name, $a);
         }
         if ($name === 'flush' && $argc === 0) {
             $this->call(Runtime::FLUSH, [], '');

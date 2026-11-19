@@ -77,6 +77,8 @@ trait LowerClosures
     public const DYN_SPREAD_REF = '__nat_spread_ref';
     public const DYN_ARR_REF = '__nat_call_arr_ref';
     public const DYN_NAMED = '__nat_named';
+    /** A variadic thunk's named extras ({@see makeThunk}). */
+    public const REST_EXTRA = '__nat_rest_extra';
     /** Some dynamic call passes a spread or named arguments: thunks check for the not-passed mark, table 3 has names. */
     private static bool $namedDyn = false;
     /** Some user code builds a callable array whose method name is computed (`[$o, 'get' . $x]`): table 1 takes every method. */
@@ -91,6 +93,8 @@ trait LowerClosures
     private static array $strLits = [];
     /** @var array<string, bool> string literals in a callable position: a call argument, a stored / returned value */
     private static array $fnLits = [];
+    /** A dynamic call whose callee is a computed string / cell: any inline builtin may be the name ({@see namedInternals}). */
+    private static bool $strCallee = false;
     /** @var array<string, bool> closure fns a known-closure invoke names */
     private static array $knownInvokes = [];
     private static bool $dynSeen = false;
@@ -115,6 +119,7 @@ trait LowerClosures
         self::$staticClasses = [];
         self::$strLits = [];
         self::$fnLits = [];
+        self::$strCallee = false;
         self::$knownInvokes = [];
         self::$dynSeen = false;
         self::$newClasses = [];
@@ -264,6 +269,9 @@ trait LowerClosures
         /** @var string[] $need */
         $need = [];
         if ($n instanceof Invoke_ && self::kind($n->callee->type) !== 'o') {
+            if (!($n->callee instanceof \Compile\Mir\StringConst)) {
+                self::$strCallee = true;
+            }
             self::$dynCalls = true;
             $need[] = self::DYN;
         }
@@ -303,6 +311,7 @@ trait LowerClosures
             $need[] = self::DYN_ARR;
             $need[] = self::DYN_SPREAD;
             $need[] = self::DYN_NAMED;
+            $need[] = self::REST_EXTRA;
             if (self::spreadMayRef($n, $byName)) {
                 // a spread into a by-ref parameter ({@see spreadByRef})
                 $need[] = self::DYN_SPREAD_REF;
@@ -323,7 +332,13 @@ trait LowerClosures
             // its queue (prelude/native/shutdown.php) calls each callback dynamically, with a spread of its arguments
             self::$dynCalls = true;
             self::$namedDyn = true;
-            \array_push($need, self::DYN, self::DYN_ARR, self::DYN_SPREAD, self::DYN_NAMED, self::SHUTDOWN, self::IS_CALLABLE);
+            \array_push($need, self::DYN, self::DYN_ARR, self::DYN_SPREAD, self::DYN_NAMED, self::REST_EXTRA, self::SHUTDOWN, self::IS_CALLABLE);
+        }
+        if ($n instanceof Call && $n->function === 'ob_start') {
+            // the buffers drain after the shutdown queue, on every way out ({@see SHUTDOWN_OB}); a handler is a callable
+            self::$dynCalls = true;
+            self::$namedDyn = true;
+            \array_push($need, self::DYN, self::DYN_ARR, self::DYN_SPREAD, self::DYN_NAMED, self::REST_EXTRA, self::SHUTDOWN, self::SHUTDOWN_OB, self::OB_SHUTDOWN, self::IS_CALLABLE);
         }
         if ($n instanceof Call && ($n->function === 'exit' || $n->function === 'die')) {
             $need[] = self::EXIT_ARG;
@@ -575,7 +590,13 @@ trait LowerClosures
     {
         /** @var string[] $out */
         $out = [];
-        foreach (self::$fnLits as $lit => $_) {
+        $names = self::$fnLits;
+        if (self::$strCallee) {
+            foreach (self::BI_SIGS as $bn => $_) {
+                $names[$bn] = true;
+            }
+        }
+        foreach ($names as $lit => $_) {
             $lit = (string)$lit;
             $lc = \strtolower(\ltrim($lit, '\\'));
             if ($lc === '' || isset(self::$fnTab[$lc]) || \str_contains($lc, '::') || \preg_match('/^[a-z_][a-z0-9_\\\\]*$/', $lc) !== 1) {
@@ -635,7 +656,9 @@ trait LowerClosures
         'ord' => [['s'], 'i'], 'chr' => [['i'], 's'], 'intval' => [['c'], 'i'], 'floatval' => [['c'], 'f'],
         'is_int' => [['c'], 'b'], 'is_float' => [['c'], 'b'], 'is_string' => [['c'], 'b'], 'is_bool' => [['c'], 'b'],
         'is_null' => [['c'], 'b'], 'is_array' => [['c'], 'b'], 'is_object' => [['c'], 'b'], 'sqrt' => [['f'], 'f'],
-        'floor' => [['f'], 'f'], 'ceil' => [['f'], 'f']];
+        'floor' => [['f'], 'f'], 'ceil' => [['f'], 'f'],
+        'intdiv' => [['i', 'i'], 'i'], 'count' => [['c'], 'i'],
+        'max' => [['c', 'c'], 'c'], 'min' => [['c', 'c'], 'c'], 'str_repeat' => [['s', 'i'], 's']];
 
     private static function sigType(string $k): Type
     {
@@ -717,8 +740,9 @@ trait LowerClosures
             $names[] = $p->name;
         }
         if ($rest !== null) {
-            $args[] = new Call('__nat_argv_rest', [new LoadLocal('__argc', Type::int_()), new LoadLocal('__argv', Type::int_()),
-                new \Compile\Mir\IntConst(\count($user), Type::int_())], Type::cell());
+            // named arguments no parameter names ride in beside the positional rest ({@see __nat_call_arr})
+            $args[] = new Call(self::REST_EXTRA, [new Call('__nat_argv_rest', [new LoadLocal('__argc', Type::int_()), new LoadLocal('__argv', Type::int_()),
+                new \Compile\Mir\IntConst(\count($user), Type::int_())], Type::cell())], Type::cell());
         }
         $rt = $fd->returnType;
         if ($how === 'closure') {
@@ -1050,7 +1074,7 @@ trait LowerClosures
         $args = $n->args;
         $last = $cfd->params[\count($cfd->params) - 1] ?? null;
         if ($last !== null && $last->variadic && \count($cfd->params) > $skip && \count($args) >= \count($cfd->params) - $skip - 1
-            && !($args !== [] && $args[\count($args) - 1] instanceof Call && $args[\count($args) - 1]->function === '__nat_argv_rest')) {
+            && !($args !== [] && $args[\count($args) - 1] instanceof Call && ($args[\count($args) - 1]->function === '__nat_argv_rest' || $args[\count($args) - 1]->function === self::REST_EXTRA))) {
             // the arguments past the fixed ones packed for the variadic parameter (the invoke passes them unpacked)
             $fixed = \count($cfd->params) - $skip - 1;
             /** @var \Compile\Mir\ArrayElement_[] $els */
@@ -1896,7 +1920,7 @@ trait LowerClosures
                 continue;
             }
             $rel[8 + \strlen($bytes)] = self::symbol((string)$t);
-            $rel[16 + \strlen($bytes)] = $this->tabStr(\implode(',', $row[4]));
+            $rel[16 + \strlen($bytes)] = $this->tabStr(\implode(',', $row[4]) . ($row[5] ? ($row[4] === [] ? '...' : ',...') : ''));
             $bytes .= \pack('P', 0) . \pack('P', MemoryAbi::STRING_HEADER_SIZE);
             $n++;
         }

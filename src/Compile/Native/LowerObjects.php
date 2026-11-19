@@ -1664,7 +1664,7 @@ trait LowerObjects
     {
         if ($this->fn === '__main' && isset($this->callees[self::SHUTDOWN])) {
             // php runs the shutdown functions before it destroys what is left
-            $this->userCall(new \Compile\Mir\Call(self::SHUTDOWN, [], Type::void()));
+            $this->userCall(new \Compile\Mir\Call(isset($this->callees[self::SHUTDOWN_OB]) ? self::SHUTDOWN_OB : self::SHUTDOWN, [], Type::void()));
         }
         if ($this->fn === '__main' && $this->hasDtors) {
             // a destructor that throws here is uncaught: nothing else is destroyed (php bails out)
