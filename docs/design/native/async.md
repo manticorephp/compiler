@@ -107,12 +107,31 @@ and equals the LLVM path's. `// @nbe-openssl` marks a case whose reach links Ope
 
 ## 7. Ceilings
 
-- **By-reference captures** (`use (&$x)`) and by-reference arguments of temporaries wait for M6 (refused by name).
-- A **cell object base** of a property-element store (`$s->selectSlots[$k] = …` with `$s` from an erased `Task|null`
-  list) is refused in `LowerCells::cellBaseCheck` (channels, select); **element reads off a fresh array temp**
-  (`Async\stats()['k']`) in `LowerArrays::arrayGet` — both in the M6 track's files.
-- `new stdClass` (dynamic property bag) is the objects track.
+- `new stdClass` (a dynamic property bag) is the objects track (`async_offload_close_race`, `async_signal_reactor`).
+- Output buffering (`ob_start` …, `__mir_ob_*`): the native echo buffer has no capture stack yet (the HTTP stream
+  cases).
+- An element write through `$_SERVER`-style module cells (`Manticore\Sapi\requestBegin`, `php_input_stream`).
+- A function whose only value return is its own recursive call keeps the front end's `unknown` return type
+  (`fiber_backtrace_depth`).
+- By-reference arguments the front end left `unknown` (`socket_create_pair(…, $pair)`, `sort($got)` on an erased list).
+- `HashContext` reached without its class unit (`async_fork_pull_queue`, "extern function").
+- `NBE_ROUNDS=1` (tests/native) still misses a stdlib name that a string literal spells when the dynamic-call family
+  is demanded (`"free"`, `"read"`, `FiberError` in a few aot cases): those compile in two front-end rounds.
 - `[] === null` is true natively (one word for both); a nullable array representation distinct from `[]` lifts it.
-- `--arch x86_64` on macOS cannot link a program that reaches OpenSSL.
+- `--arch x86_64` on macOS cannot link a program that reaches OpenSSL (`@nbe-openssl` cases skip there).
 - Programs reaching OpenSSL link `-lssl -lcrypto` even when they only write files (the stdlib's stream write has a
   TLS branch): the LLVM path's design too.
+
+## 8. Refusal tallies (tests/aot cases, `tools/native_refusals.sh -k K --run`, macOS arm64)
+
+| filter | cases | pass before | pass after | residue after |
+|---|---|---|---|---|
+| async | 73 | 0 (+1 pass after the first builtins) | 69 | stdClass 2, `load_local : unknown` 1, extern HashContext 1 |
+| fiber | 14 | 10 | 12 | recursive `unknown` return 1, `fiber_guard_off` (its expected output is Linux-only: /proc; passes in the VM) |
+| stream | 28 | 0 | 23 | output buffering 4, `$_SERVER`-style cell element write 1 |
+| socket | 22 | 0 | 21 | `unknown` by-ref argument 1 |
+| signal | 6 | 0 | 5 | stdClass 1 |
+
+Before (from the start of part 2): async 53 × getenv, 12 × `__mc_errno`, 3 × `__mir_stdout`, Ptr === null, putenv,
+print, flush, `__mir_stderr`; stream / socket / signal led by `__mc_errno`, `__mir_out_write_str`, `__mir_argc`,
+`__mir_stdin`, `__mir_clock_ns`, Ptr === null.
