@@ -58,7 +58,9 @@ function cellForeach(): void
         $v = is_int($v) ? $v + 1 : "<$v>";
     }
     unset($v);
-    var_dump($x, $ls);
+    var_dump($x);
+    unset($x);
+    var_dump($ls);
 }
 
 function walkers(): void
