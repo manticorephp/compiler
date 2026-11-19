@@ -1844,7 +1844,8 @@ function __mc_refl_param_default_text(mixed $v): string
     if ($v === true) { return "true"; }
     if ($v === false) { return "false"; }
     if (\is_int($v)) { return (string) $v; }
-    if (\is_float($v)) { return \var_export($v, true); }
+    // var_export's float form (prelude/var_export.php), without demanding the var_export walk
+    if (\is_float($v)) { return __mc_dtoa_core(__float_bits($v), 1, 1); }
     if (\is_string($v)) { return "'" . $v . "'"; }
     if (\is_array($v)) {
         $parts = [];
