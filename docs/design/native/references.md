@@ -1,6 +1,6 @@
 # Native backend: references
 
-Status: steps 0, 0d and 1–6 built (branch `spike/native-refs`, 2026-11-17; see "As built" at the end); M6.1–M6.5 and M6.10 of `references-m6-plan.md` built (2026-11-18/19: by-ref method / constructor args and returns, static props as static boxes, boxes of cells, cell-to-typed by-ref argument conversion); 7–10 open (M6.6 onward). Scope: every PHP `&` in `src/Compile/Native`
+Status: steps 0, 0d and 1–6 built (branch `spike/native-refs`, 2026-11-17; see "As built" at the end); M6.1–M6.5 and M6.10 of `references-m6-plan.md` built (2026-11-18/19: by-ref method / constructor args and returns, static props as static boxes, boxes of cells, cell-to-typed by-ref argument conversion); M6.6–M6.8 (REF cells, 2026-11-19) and M6.9 (closures, `&...$xs`, spreads and thunks, 2026-11-19) built; M6.11 open. Scope: every PHP `&` in `src/Compile/Native`
 (MIR → LIR → optimizer → RangeScan → Isel → Mach-O). Companions: `backend.md` (LIR, optimizer
 rules, shared ownership), `objects.md`, `exceptions.md`, `cells.md` (reconciled in §8: its
 §2.6 reserves nibble 9 for this doc, its C4 / C7 steps are this doc's step 7). The rule this doc applies is the LLVM path's
@@ -475,5 +475,13 @@ and the copy walk's rc-1 unwrap (`elem_dup`); a program without references pays 
 by-value params a reference is taken to, bound-per-element by-ref foreach (position + `ref_next` re-find, §3.5), kept by-ref
 params (callers hand boxes; `return $p` by reference counts as keeping) and property by-ref arguments are built.
 Details, deviations and the tally: `references-m6-plan.md` §7–§8. Still refused: references to typed properties (beyond a
-transient by-ref argument), raw-channel element references, non-scoped by-ref foreach over a non-local subject, by-ref
-closure captures and `&...$xs` (M6.9), string / array / object-narrowed reads of a name bound to a cell slot.
+transient by-ref argument), raw-channel element references, non-scoped by-ref foreach over a non-local subject,
+string / array / object-narrowed reads of a name bound to a cell slot.
+
+## As built, step 9 (M6.9, 2026-11-19, branch `spike/native-m69`)
+
+`use (&$x)` stores `x`'s box (frame box, or the module cell's static box) in the closure's env word with a count; the
+body's capture param is a kept by-ref param addressed by that word; the env drop fn releases it by the box's value class.
+`&...$xs` packs (the front end's `RefCell_` literal) are walked by the scoped by-ref foreach. Spreads into by-ref params
+keep the REF cells in the thunk's argv; a thunk's by-ref param binds a REF cell argument's box. Details, ceilings and the
+tally: `references-m6-plan.md` §9, `closures.md` "M6.9".

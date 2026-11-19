@@ -544,3 +544,52 @@ by-ref closure capture (19, M6.9), `__mir_argc` (15), `__mc_errno` (11), element
 code changed, so no LLVM IR proof or AOT LLVM subsets were needed. Bench (`tests/native/bench`, best of 3, load ~25):
 acc 0.14, concat 0.12, dispatch 0.09, fib 0.19, list 0.11, mandel 0.43, vec 0.07 s — the bench programs hold no
 references, so `Program::$refCells` is off and their code is unchanged apart from the enum release slow path.
+
+## 9. As built: M6.9 (2026-11-19, branch `spike/native-m69`)
+
+One commit (`de877ac1c`): every piece shares the thunk / RefPlan plumbing. No shared (non-Native) code changed, so no
+LLVM IR proof was needed; the native-only prelude file `prelude/native/callables.php` gained two helpers (compiled by the
+native backend only: no bootstrap step).
+
+| piece | where |
+|---|---|
+| `use (&$x)`: `RefPlan` makes every by-ref-captured local an A name with a box (frame box; a `global` / `static` / superglobal source keeps its module cell's static box: r31 natively); `closureNew` stores the box with `ref_retain` (a by-ref param that is not a box, a scoped element binding, or a kind mismatch is refused by name) | `RefPlan::scan`, `LowerClosures::closureNew` |
+| the body: a capture param with `byRef` is a kept by-ref param (`RefPlan` `$capN`), its address the env word (`closureEntry`) | `closureEntry` |
+| env drop fn: `ref_rel_<k>` by the capture's value class (`boxRelFor`: a closure-typed box releases as an object / a cell; also fixes `boxRel` for an aliased closure local); rebind fn (`bindTo`, `Closure::bind`, `->call`): `ref_retain`; view record: kind + 8, `__nat_clo_cap` loads through the box | `closureFunctions`, `cloRebindFn`, `cloView`, `cloCap` |
+| a name captured before its first store (`$fib = function () use (&$fib)`): the literal's capture type is the name's first store's (`storedType`), and the body's `unknown` reads of it are retyped (`retypeLoads`) | `closureCallees`, `closureEntry` |
+| thunks of by-ref signatures (decision 4): each by-ref param is an A name holding a count on its box: a REF cell argument binds its box, the not-passed mark / a missing optional argument a fresh box of the default, a plain value raises `f(): Argument #N ($p) must be passed by reference, value given` (php's warning, as an Error: the LLVM path's text, `dyn_callback_byref_by_value`). Typed params convert through M6.10's `refConvert`. By-value params read through a REF cell argument | `makeThunk`, `thunkEntry`, `thunkRefArg` |
+| compile-time refusal of a user-code dynamic `$f($x)` / `$f($a[k])` / `$f($o->p)` when some thunk of the program has a by-ref param at that position (`dynRefCheck`; prelude / stdlib callers pass values) | `invokeDyn` |
+| spreads into by-ref params (functions, methods, static methods): the front end's promotion block (`lowerRefSpread`) runs first, then `__nat_spread_ref($acc, &$xs)` (`$acc[] = &$xs[$k]`) builds the argument array and `__nat_call_arr_ref` hands its packed buffer to the thunk as argv, REF cells included; string keys fall back to `__nat_call_arr`. Demanded only when the spread can reach a user by-ref param (`spreadMayRef`), so other spread programs keep `Program::$refCells` off | `invokeArr`, `spreadByRef`, prelude/native/callables.php, `Routes::DYN_ALL` |
+| `&...$xs`: the refusal is gone; the callee's `foreach ($xs as &$x)` over the cell-element pack is the scoped element walk (`foreachArray`; the dynamic-foreach route refused by-ref) | `RefPlan`, `Lower::stmt` |
+| by-ref args through cell receivers: `refTargets` answers the instantiated classes' methods for a cell receiver, so `RefPlan` gives the locals S slots / boxes | `LowerRefs::refTargets` |
+
+**Not built / ceilings.**
+- By-ref generators (`function &gen()`, `foreach (gen() as &$v)`): they did not fall out (a generator's frame words hold
+  values, not boxes; `genWalk` still refuses by-ref returns and parameters).
+- A spread into an *invoked closure's* by-ref param (`$cl(...$args)`): the front end makes no references for that call
+  shape, so the thunk raises the by-value Error (php binds). A spread of a non-variable (`f(...[&$a[0], 1])`) likewise.
+- A dynamic `$f($x)` with a variable argument where a by-ref thunk exists is refused (decision 4), even when `$f` never
+  names that function (`byref_retype_forwarding`, `ref_store_dynamic_callee`, `ref_store_property_arg_dynamic_callee`,
+  `ref_store_typed_property_arg`, `closure_bindto_erased_receiver`). The upgrade is php's `ZEND_SEND_VAR_EX`: the
+  call site hands a REF cell of a boxed cell local.
+- A by-ref thunk param the callee keeps (unless it is a cell) or of a typed-element array: no thunk (as before).
+- var_dump / print_r of a closure print a by-ref capture's value without php's `&`.
+- A closure capturing itself by reference is a cycle (#669): it leaks until a cycle collector exists (both backends).
+- `byref_variadic_write` / `byref_variadic_store` / `byref_variadic_foreach_keep` now reach other gaps (a cell local read
+  in a `match`, an element reference of a by-value pack param, a by-ref foreach over a property).
+
+**Tests.** `tests/native/ref_closure` (counter outliving its frame, strings, arrays with a copy, global / static / by-ref
+param sources, two closures sharing one box, nested by-ref forwarding, recursion through `use (&$fib)`, `bindTo` sharing
+the box, unset of the source, 200k-iteration loops with a flat-memory check), `tests/native/ref_variadic` (`&...$xs`,
+spreads into function / method by-ref params, a cell-receiver by-ref arg, `call_user_func` of a by-ref function raising
+the by-value Error, a by-value callable still called, a 200k-iteration flat check). Both refused on the base compiler.
+
+**Native tally** (`native_refusals.sh --run`): reference-named filters (§1.2, 283 cases) pass 93 → 112, wrong 1 → 1
+(`typedef_refine`, not a reference case); closure-named (`-k closure -k capture -k spread -k variadic`, 242 cases) pass
+72 → 91, wrong 11 → 11 (the same cases: cycle collection, dynamic spreads of native builtins by name, closure printing).
+No case that passed before regressed.
+
+**Gates** (tree `de877ac1c`): `bin/build` twice, gen1 == gen2 bit-identical; `tests/native` 239/239 with `run.sh`,
+`--linux`, `--arch x86_64`, `NBE_EH_ASSERT=1`, `NBE_CHECK=1` (encoder, x86_64 isel, inliner, pool and cache untouched);
+`xfail.sh` 82 XFAIL, 0 XPASS. Bench (`tests/native/bench`, best of 3): acc 0.13, concat 0.12, dispatch 0.08, fib 0.17,
+list 0.11, mandel 0.43, vec 0.07 s, sizes unchanged vs the base compiler (no regression).

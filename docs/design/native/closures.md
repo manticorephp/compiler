@@ -109,9 +109,12 @@ was not boxed for a cell site; a route stand-in's narrower result was not boxed.
 
 ## Ceilings (refused unless noted)
 
-- By-ref capture `use (&$x)` (M6); generators (M8).
-- A closure / function with a **by-ref parameter** has no thunk: binding a reference at run time needs the call site
-  to pass one (M6). Called dynamically it raises "Object of type Closure is not callable" (php calls it).
+- Generators with by-ref captures or parameters (M8 refuses them).
+- A by-ref parameter reached through a thunk binds only a REF cell argument (a spread of references); a value raises
+  php's warning as an Error ("must be passed by reference, value given"). A user-code `$f($x)` passing a variable where
+  some thunk of the program has a by-ref parameter at that position is refused at compile time (M6.9 below).
+- A spread into an invoked closure's by-ref parameter (`$cl(...$args)`): the front end makes no references for it
+  (it does for function / method calls), so the thunk raises the by-value Error.
 - **Rebinding to another class**: the body reads `$this` at the offsets of the class it was compiled for, so
   `bindTo($objOfOtherClass)` raises an Error (php rebinds dynamically). The scope argument is ignored (lexical); a
   static closure bound to an object is copied (php warns and returns null). `->call()` on a top-level closure whose
@@ -125,6 +128,29 @@ was not boxed for a cell site; a route stand-in's narrower result was not boxed.
   throwing call can differ (`typed_property_uninit_ctor_analysis`).
 - No cycle collector (pre-existing): `closure_capture_cycle_collected` and the gc cases stay wrong.
 - A Monomorphize clone that keeps its original closure type is called through the thunk of the env actually passed.
+
+## M6.9: references through closures (as built, branch `spike/native-m69`, 2026-11-19)
+
+- **`use (&$x)`.** The captured local is an A name with a box ({@see RefPlan}: a frame box, or its module cell's
+  static box for a `global` / `static` / superglobal source); the literal stores the box in the env word with a count
+  (`ref_retain`). In the body the capture param is a kept by-ref param whose address is that word. The drop fn gives
+  the count back by the box's value class (`boxRelFor`: a closure-typed box releases as an object or a cell), the
+  rebind fn (`bindTo` / `Closure::bind` / `call`) retains it, the view record marks the kind + 8 and `__nat_clo_cap`
+  reads through the box (var_dump prints the value without php's `&`). A name captured before its first store
+  (`$f = function () use (&$f)`) takes the type of its first store, and the body's untyped reads of it are retyped.
+- **Thunks of by-ref signatures** (plan decision 4). Each by-ref parameter is an A name of the thunk: a REF cell in argv
+  binds its box (the thunk holds a count while the call runs), the not-passed mark / a missing optional argument gets a
+  fresh box of the default, a plain value raises php's warning text as an Error. A typed parameter converts through
+  M6.10's scratch (`refConvert`). A by-value parameter reads through a REF cell argument. Signatures refused (no thunk):
+  a by-ref variadic, a by-ref parameter the callee keeps unless it is a cell, a typed-element array.
+- **Spreads into by-ref parameters** (`f(...$a)`, methods, static methods; the front end first makes every element of
+  `$a` a reference, `LowerFns::lowerRefSpread`): the argument array is built by `__nat_spread_ref` (prelude/native,
+  `$acc[] = &$xs[$k]`) and passed by `__nat_call_arr_ref` as it is, so argv holds the REF cells; string keys fall back
+  to `__nat_call_arr` (by value). Demanded only when the spread may reach a user by-ref parameter.
+- **`&...$xs`**: the front end packs `RefCell_`s; the callee's `foreach ($xs as &$x)` over that cell-element pack is the
+  scoped walk (`foreachArray`, element addresses through the REF cells), no longer the dynamic-foreach refusal.
+- **Cell receivers**: `RefPlan` sees the instantiated classes' methods as the targets of a call on a cell receiver, so
+  by-ref arguments there are S slots / boxes as for a typed receiver.
 
 ## M5b tally (`tools/native_refusals.sh --run`)
 
