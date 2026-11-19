@@ -366,6 +366,13 @@ trait LowerBuiltins
             // a literal class and no class-string subject: `instanceof`
             return $this->expr(new Instanceof_($a[0], \ltrim($a[1]->value, '\\')));
         }
+        if (($name === 'is_a' || $name === 'is_subclass_of') && ($argc === 2 || ($argc === 3 && $a[2] instanceof BoolConst))
+            && isset($this->callees[self::IS_A_ANY])) {
+            // a runtime class (a string or an object: `$x instanceof $t`): the registry walks the parents and interfaces
+            $str = $argc === 3 ? $a[2]->value : $name === 'is_subclass_of';
+            return $this->userCall($this->synth(self::IS_A_ANY, [new \Compile\Mir\Box_($a[0], Type::cell()), new \Compile\Mir\Box_($a[1], Type::cell()),
+                new BoolConst($str, Type::bool_()), new BoolConst($name === 'is_subclass_of', Type::bool_())], Type::bool_(), $n));
+        }
         if ($name === '__float_bits' && $argc === 1) {
             $d = $this->f->newVreg();
             $this->emit(new LirOp('fbits', $d, [$this->asF($a[0])]));
@@ -591,6 +598,11 @@ trait LowerBuiltins
     private function isObject(\Compile\Mir\Node $a): int
     {
         $k = self::kind($a->type);
+        if (self::enumOf($a->type) !== null) {
+            // a typed enum value is its case's ordinal (0 for the first case): a case is an object
+            $this->stmt($a);
+            return $this->kInt(1);
+        }
         if ($k === 'o') {
             $o = $this->expr($a);
             $d = $this->f->newVreg();

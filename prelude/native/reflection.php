@@ -140,3 +140,138 @@ function __nat_refl_fn_exists(string $name): bool
 {
     return __nat_refl_fn_find($name) !== 0;
 }
+
+/**
+ * `new $name(...$args)` (Lower::newDyn): the class by name over the registry, php's Errors for no class / an interface,
+ * trait, enum or abstract class / a constructor `$scope` (the site's class, '' at the top level) may not call, then the
+ * constructor trampoline (the arguments coerced as a call to it). An object `$name` instantiates its class.
+ * @param mixed[] $args
+ */
+function __nat_new_dyn(mixed $name, array $args, string $scope): object
+{
+    if (is_object($name)) {
+        $name = get_class($name);
+    } elseif (!is_string($name)) {
+        throw new Error('Class name must be a valid object or a string');
+    }
+    $h = __nat_refl_find(ltrim($name, '\\'));
+    if ($h === 0) {
+        throw new Error('Class "' . $name . '" not found');
+    }
+    $f = __mc_refl_flags($h);
+    $cn = __mc_refl_name($h);
+    if (($f & 4) !== 0) {
+        throw new Error('Cannot instantiate interface ' . $cn);
+    }
+    if (($f & 16) !== 0) {
+        throw new Error('Cannot instantiate trait ' . $cn);
+    }
+    if (($f & 8) !== 0) {
+        throw new Error('Cannot instantiate enum ' . $cn);
+    }
+    if (($f & 2) !== 0) {
+        throw new Error('Cannot instantiate abstract class ' . $cn);
+    }
+    $r = __nat_refl_mrow($h, '__construct');
+    if ($r !== 0 && (__mc_refl_row_flags($r) & 3) !== 0) {
+        $decl = __mc_refl_row_declclass($r);
+        $priv = (__mc_refl_row_flags($r) & 3) === 2;
+        $ok = $scope !== '' && ($priv ? strcasecmp($scope, $decl) === 0 : (__nat_is_a_str($scope, $decl, false) || __nat_is_a_str($decl, $scope, false)));
+        if (!$ok) {
+            throw new Error('Call to ' . ($priv ? 'private ' : 'protected ') . $decl . '::__construct() from ' . ($scope === '' ? 'global scope' : 'scope ' . $scope));
+        }
+    }
+    $t = __mc_refl_ctor($h);
+    if ($t === 0) {
+        throw new Error('Cannot instantiate ' . $cn);
+    }
+    return __mc_refl_invoke($t, 0, $args);
+}
+
+// Typing stubs (LowerRefl::REFL_NAT): the closed-world function-name table (ReflData::NAMES), lower-cased, sorted.
+function __nat_fn_name_n(): int { return 0; }
+function __nat_fn_name(int $i): string { return (string)$i; }
+
+/** function_exists of a runtime name: a binary search of the closed-world table (every function the build knows). */
+function __nat_fn_exists(string $name): bool
+{
+    $l = strtolower(ltrim($name, '\\'));
+    $lo = 0;
+    $hi = __nat_fn_name_n();
+    while ($lo < $hi) {
+        $mid = ($lo + $hi) >> 1;
+        $c = strcmp($l, __nat_fn_name($mid));
+        if ($c === 0) {
+            return true;
+        }
+        if ($c < 0) {
+            $hi = $mid;
+        } else {
+            $lo = $mid + 1;
+        }
+    }
+    return false;
+}
+
+/**
+ * The properties `foreach` walks over a plain object from scope `$scope` (the loop's class, '' at the top level):
+ * its `(array)` view `$view` without the members that scope may not see, keys unmangled. `$prot`: the scope sees
+ * the object's protected members (decided per candidate class at compile time, LowerBags::objPropsView).
+ * @param array<string, mixed> $view
+ * @return array<string, mixed>
+ */
+function __nat_obj_scope_view(array $view, string $scope, bool $prot): array
+{
+    $out = [];
+    foreach ($view as $k => $v) {
+        $k = (string)$k;
+        if ($k !== '' && $k[0] === "\0") {
+            $e = (int)strpos($k, "\0", 1);
+            $owner = substr($k, 1, $e - 1);
+            if ($owner === '*' ? !$prot : strcasecmp($owner, $scope) !== 0) {
+                continue;
+            }
+            $k = substr($k, $e + 1);
+        }
+        $out[$k] = $v;
+    }
+    return $out;
+}
+
+/**
+ * is_a / is_subclass_of / `instanceof` of a runtime class `$t` (a name or an object) over the registry: `$allowStr`
+ * takes a class-name subject, `$strict` (is_subclass_of) skips the class itself.
+ */
+function __nat_is_a_any(mixed $x, mixed $t, bool $allowStr, bool $strict): bool
+{
+    if (is_object($t)) {
+        $t = get_class($t);
+    } elseif (!is_string($t)) {
+        throw new Error('Class name must be a valid object or a string');
+    }
+    if (is_object($x)) {
+        return __nat_is_a_str(get_class($x), $t, $strict);
+    }
+    if ($allowStr && is_string($x)) {
+        return __nat_is_a_str($x, $t, $strict);
+    }
+    return false;
+}
+
+/** ReflectionFunction::getClosureThis: the closure's `$this` capture by its row's capture table, null without one. */
+function __nat_clo_this(mixed $c): mixed
+{
+    $h = __mc_refl_clo_find($c);
+    $caps = $h === 0 ? 0 : __mc_refl_row_caps($h);
+    if ($caps === 0) {
+        return null;
+    }
+    $n = __mc_refl_caps_count($caps);
+    $e = $caps + 8;
+    for ($i = 0; $i < $n; $i++) {
+        if (__mc_refl_caps_name($e, $i) === 'this') {
+            return __mc_refl_clo_cap($c, __mc_refl_caps_kind($e, $i), $i);
+        }
+    }
+    return null;
+}

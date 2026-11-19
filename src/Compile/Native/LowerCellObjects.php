@@ -187,7 +187,9 @@ trait LowerCellObjects
      */
     private function visibleFrom(string $vis, string $decl): bool
     {
-        if ($vis === 'public' || $vis === '' || $decl === '') {
+        // ponytail: a rebound closure's scope is the bind's run-time scope argument; its members are not checked
+        // (php raises for a scope that may not see them) — a scope word in the closure object if a program needs it
+        if ($vis === 'public' || $vis === '' || $decl === '' || $this->anyVis) {
             return true;
         }
         $cur = $this->fnClass();
@@ -550,6 +552,11 @@ trait LowerCellObjects
         }
         $sp = new StoreProperty($recv, $p, $n->value, $n->type, $n->bypassHook);
         $sp->line = $n->line;
+        if (\str_starts_with($g, 'magic:')) {
+            // a declared property this scope may not see: `__set` (the typed store would write the slot)
+            $this->magicSet($sp, \substr($g, 6));
+            return $this->cellZero($rk);
+        }
         $r = $this->storeProperty($sp);
         return \str_starts_with($g, 'magic:') || ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
     }

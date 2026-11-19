@@ -21,9 +21,30 @@ use Compile\Mir\Type;
  */
 final class MirFixups
 {
+    /** Some code calls `Closure::bind` / `->bindTo` / `->call` (Lower's walk: a rebound `$this` may be any class). */
+    public static bool $rebinds = false;
+
     public static function run(Module $m): void
     {
         $fe = 0;
+        ReflData::$lits = [];
+        self::$rebinds = false;
+        /** @var array<int, int> $lateThis closure id → index of its untyped `$this` capture */
+        $lateThis = [];
+        foreach ($m->functions as $fd) {
+            if (!\str_starts_with($fd->name, '__closure_') || !\ctype_digit(\substr($fd->name, 10))) {
+                continue;
+            }
+            foreach ($fd->params as $i => $p) {
+                if ($p->name === 'this' && $p->type->kind === Type::KIND_UNKNOWN) {
+                    // a top-level closure's late-bound `$this` the front end did not type (bound later to a run-time
+                    // object): a cell, and the body's untyped values with it, so members dispatch on the run-time class
+                    $p->type = Type::cell();
+                    $lateThis[(int)\substr($fd->name, 10)] = (int)$i;
+                    self::cellifyUnknown($fd->body);
+                }
+            }
+        }
         foreach ($m->functions as $fd) {
             $cellStores = self::cellStores($fd->body);
             $arrayLocals = self::arrayLocals($fd->body);
@@ -40,10 +61,31 @@ final class MirFixups
                 $fd->returnType = Type::cell();
             }
             $ptrRet = $fd->returnType->class === 'Ffi\\Ptr';
+            $user = self::userCode($m, $fd);
             /** @var Node[] $stack */
             $stack = [$fd->body];
             while ($stack !== []) {
                 $n = \array_pop($stack);
+                if ($n instanceof \Compile\Mir\Call && ($n->function === 'is_a' || $n->function === 'is_subclass_of') && $user
+                    && \count($n->args) >= 2 && !($n->args[1] instanceof \Compile\Mir\StringConst)) {
+                    // a runtime class name: the registry answers it (LowerBuiltins), every class is in it
+                    $m->reflectAll = true;
+                }
+                if ($n instanceof \Compile\Mir\Closure_ && isset($lateThis[$n->id]) && isset($n->captures[$lateThis[$n->id]])
+                    && $n->captures[$lateThis[$n->id]]->type->kind === Type::KIND_UNKNOWN) {
+                    $n->captures[$lateThis[$n->id]] = new \Compile\Mir\NullConst(Type::cell());
+                }
+                if (($n instanceof \Compile\Mir\MethodCall_ && (\strcasecmp($n->method, 'bindTo') === 0 || \strcasecmp($n->method, 'call') === 0))
+                    || ($n instanceof \Compile\Mir\StaticCall_ && \strcasecmp($n->method, 'bind') === 0)) {
+                    self::$rebinds = true;
+                }
+                if ($n instanceof \Compile\Mir\StringConst && $user) {
+                    ReflData::$lits[\strtolower(\ltrim($n->value, '\\'))] = true;
+                }
+                if ($n instanceof \Compile\Mir\NewDynObj && $user) {
+                    // `new $c` builds through the reflection registry ({@see LowerRefl::newDyn}): every class is in it
+                    $m->reflectAll = true;
+                }
                 if ($n instanceof \Compile\Mir\Invoke_ && $n->callee instanceof \Compile\Mir\DynProp_) {
                     // `$o->$m(args)`: the callable array `[$o, $m]` (the dynamic-call tables find the method)
                     $dp = $n->callee;
@@ -136,6 +178,43 @@ final class MirFixups
                     if ($c !== null) {
                         $stack[] = $c;
                     }
+                }
+            }
+        }
+    }
+
+    /** Is `$fd` the program's own code (not the prelude, a prelude class's method or the stdlib)? */
+    private static function userCode(Module $m, \Compile\Mir\FunctionDef $fd): bool
+    {
+        // compiler-synthesized functions (`__mc_static_callable…`, the reflection allocators) spell every class as a string
+        if ($fd->isPrelude || \str_starts_with($fd->name, '__mc_') || \str_starts_with($fd->name, '__mir_') || \str_starts_with($fd->name, '__nat_')
+            || isset(StdlibSource::$internal['f:' . \strtolower($fd->name)])) {
+            return false;
+        }
+        $p = \strpos($fd->name, '__', 1);
+        while ($p !== false) {
+            $c = $m->classes[\substr($fd->name, 0, $p)] ?? null;
+            if ($c !== null) {
+                return !$c->isPreludeClass && !$c->isInternal;
+            }
+            $p = \strpos($fd->name, '__', $p + 1);
+        }
+        return true;
+    }
+
+    /** Type every untyped node under `$n` as a cell ({@see run}: a closure's untyped `$this`). */
+    private static function cellifyUnknown(Node $n): void
+    {
+        /** @var Node[] $stack */
+        $stack = [$n];
+        while ($stack !== []) {
+            $x = \array_pop($stack);
+            if ($x->type->kind === Type::KIND_UNKNOWN) {
+                $x->type = Type::cell();
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null) {
+                    $stack[] = $c;
                 }
             }
         }

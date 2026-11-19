@@ -185,6 +185,17 @@ trait LowerBags
         return [$this->boxPayload($o, MemoryAbi::CELL_TAG_OBJ), false];
     }
 
+    private int $nStrLocal = 0;
+
+    /** String vreg `$s` as a read of a fresh synthetic local (borrowed), to pass a lowered name as a call argument. */
+    private function strLocal(int $s): \Compile\Mir\LoadLocal
+    {
+        $name = "\0slocal" . (string)$this->nStrLocal++;
+        $this->locals[$name] = $s;
+        $this->localKind[$name] = 's';
+        return new \Compile\Mir\LoadLocal($name, Type::string_());
+    }
+
     /** The name operand of a dynamic access as a string vreg: [vreg, fresh] (a fresh one is held as a temp; the caller releases it). @return array{int, bool} */
     private function dynName(Node $name): array
     {
@@ -238,14 +249,19 @@ trait LowerBags
             $this->rejectNode($n);
         }
         $mark = \count($this->tmpV);
+        // a rebound closure's `$this` (LowerClosures::reboundThis): its members are not checked against a scope
+        $any = $this->anyVis;
+        $this->anyVis = $any || $this->reboundThis($n->object);
         [$c, $owned] = $this->dynRecv($n->object, 'Attempt to read property on ');
         [$nm, $nmFresh] = $this->dynName($n->name);
         $arm = function (string $k, Node $recv, int $cid) use ($nm): int {
             $cd = $this->ct->classes[$k];
-            if ($this->ct->methodFn($k, '__get') !== '') {
-                $this->reject('dynamic property name on a class with __get', $k);
-            }
-            return $this->nameSwitch($k, $nm, 'c', fn(string $p): int => $this->cellReadArm($k, $recv, $cid, $p), function () use ($cd, $recv, $nm, $cid): int {
+            $get = $this->ct->methodFn($k, '__get');
+            return $this->nameSwitch($k, $nm, 'c', fn(string $p): int => $this->cellReadArm($k, $recv, $cid, $p), function () use ($cd, $recv, $nm, $cid, $get): int {
+                if ($get !== '') {
+                    // an undeclared name: php's __get with it
+                    return $this->magicGet(new PropertyAccess_($recv, '', Type::cell()), $get, true, $this->strLocal($nm));
+                }
                 if (!$cd->hasBag) {
                     if (!$this->quietProp) {
                         $this->raiseUndefined($cid, $nm);
@@ -270,6 +286,7 @@ trait LowerBags
         };
         $quiet = $this->quietProp ? fn(): int => $this->cellConst(MemoryAbi::CELL_NULL) : null;
         $d = $this->cellObjSwitch($c, 'c', fn(string $k): string => $k, $arm, $quiet, 'Attempt to read property on ');
+        $this->anyVis = $any;
         $this->truncTmp($mark);
         if ($nmFresh) {
             $this->release($nm);
@@ -302,19 +319,26 @@ trait LowerBags
             $rk = 'i';
         }
         $mark = \count($this->tmpV);
+        $any = $this->anyVis;
+        $this->anyVis = $any || $this->reboundThis($n->object);
         [$c, $owned] = $this->dynRecv($n->object, 'Attempt to assign property on ');
         [$nm, $nmFresh] = $this->dynName($n->name);
         $arm = function (string $k, Node $recv, int $cid) use ($n, $nm, $rk): int {
             $cd = $this->ct->classes[$k];
-            if ($this->ct->methodFn($k, '__set') !== '') {
-                $this->reject('dynamic property name on a class with __set', $k);
-            }
+            $set = $this->ct->methodFn($k, '__set');
             $one = function (string $p) use ($n, $k, $recv, $cid, $rk): int {
                 $sp = new StoreProperty($n->object, $p, $n->value, $n->type);
                 $sp->line = $n->line;
                 return $this->cellStoreArm($k, $recv, $cid, $sp, $p, $rk);
             };
-            return $this->nameSwitch($k, $nm, $rk, $one, function () use ($cd, $recv, $nm, $cid, $n, $rk): int {
+            return $this->nameSwitch($k, $nm, $rk, $one, function () use ($cd, $recv, $nm, $cid, $n, $rk, $set): int {
+                if ($set !== '') {
+                    // an undeclared name: php's __set with it
+                    $sp = new StoreProperty($recv, '', $n->value, $n->type);
+                    $sp->line = $n->line;
+                    $this->magicSet($sp, $set, true, $this->strLocal($nm));
+                    return $this->cellZero($rk);
+                }
                 if (!$cd->hasBag) {
                     $this->rt->needsCname = true;
                     $cn = $this->call(CellRuntime::CNAME, [$cid], 's');
@@ -339,6 +363,7 @@ trait LowerBags
             });
         };
         $d = $this->cellObjSwitch($c, $rk, fn(string $k): string => $k, $arm, null, 'Attempt to assign property on ');
+        $this->anyVis = $any;
         $this->truncTmp($mark);
         if ($nmFresh) {
             $this->release($nm);
@@ -368,10 +393,13 @@ trait LowerBags
         return $d;
     }
 
+    public const SCOPE_VIEW = '__nat_obj_scope_view';
+
     /**
-     * The properties `foreach` walks over plain object `$obj` (not Traversable): its `(array)` view, fresh.
-     * ponytail: refused when a candidate class has a non-public or hooked property (the view's keys are mangled
-     * and php's walk depends on the scope); add a scope-filtered view when a program needs one.
+     * The properties `foreach` walks over plain object `$obj` (not Traversable): its `(array)` view, fresh; with
+     * non-public properties the view filtered to what the loop's scope sees, keys unmangled (`__nat_obj_scope_view`).
+     * Refused: a hooked property (php reads it through the hook), candidates the scope sees protected members of
+     * differently.
      */
     private function objPropsView(Node $obj): int
     {
@@ -379,6 +407,10 @@ trait LowerBags
         if ($cands === []) {
             $this->reject('foreach over object', $obj->type->toString());
         }
+        $scope = $this->fnClass();
+        $hidden = false;
+        /** @var array<string, bool> $prot */
+        $prot = [];
         foreach ($cands as $c) {
             $cd = $this->ct->classes[$c] ?? null;
             if ($cd === null || $cd->propHooks !== []) {
@@ -387,11 +419,23 @@ trait LowerBags
             foreach ($cd->propertyNames as $prop) {
                 $vis = $cd->propertyMeta[$prop]->visibility ?? '';
                 if ($vis !== '' && $vis !== 'public') {
-                    $this->reject('foreach over an object with non-public properties', $obj->type->toString());
+                    $hidden = true;
                 }
             }
+            $prot[$scope !== '' && ($this->ct->isA($c, $scope) || $this->ct->isA($scope, $c)) ? '1' : '0'] = true;
         }
-        return $this->arrayView(new \Compile\Mir\Cast('array', $obj, Type::assoc(Type::string_(), Type::cell())));
+        $view = new \Compile\Mir\Cast('array', $obj, Type::assoc(Type::string_(), Type::cell()));
+        if (!$hidden) {
+            return $this->arrayView($view);
+        }
+        if (\count($prot) > 1 || !isset($this->callees[self::SCOPE_VIEW])) {
+            $this->reject('foreach over an object with non-public properties', $obj->type->toString());
+        }
+        $sn = $scope === '' ? '' : \ltrim($this->ct->classes[$scope]->display(), '\\');
+        $call = new \Compile\Mir\Call(self::SCOPE_VIEW, [$view, new \Compile\Mir\StringConst($sn, Type::string_()),
+            new \Compile\Mir\BoolConst(isset($prot['1']), Type::bool_())], Type::assoc(Type::string_(), Type::cell()));
+        $call->line = $obj->line;
+        return $this->userCall($call);
     }
 
     /** @return LirFunc[] the bag helpers the lowered code asked for */

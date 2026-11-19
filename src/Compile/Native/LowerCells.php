@@ -1338,12 +1338,27 @@ trait LowerCells
      * A conditional the plan leaves borrowed (`$x = $c ? throw_error(...) : $x`, the prelude's synthesized
      * coercions): every arm a borrow or a raise that never completes.
      */
-    private function cellTernaryBorrowed(Ternary $n): int
+    /** Is every arm of `$n` a borrow or a raise, through nested conditionals (TypeCheck's array-property guard nests one)? */
+    private function borrowedArms(Ternary $n): bool
     {
         foreach ([$n->then, $n->else_] as $arm) {
-            if ($arm === null || ($this->cellOwned($arm) && !($arm instanceof \Compile\Mir\Call && \str_starts_with($arm->function, '__mir_throw')))) {
-                $this->rejectNode($n);
+            if ($arm instanceof Ternary && $arm->type->kind === Type::KIND_CELL && $arm->then !== null && !$this->own->condOwnedTemp($arm)) {
+                if (!$this->borrowedArms($arm)) {
+                    return false;
+                }
+                continue;
             }
+            if ($arm === null || ($this->cellOwned($arm) && !($arm instanceof \Compile\Mir\Call && \str_starts_with($arm->function, '__mir_throw')))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private function cellTernaryBorrowed(Ternary $n): int
+    {
+        if (!$this->borrowedArms($n)) {
+            $this->rejectNode($n);
         }
         $d = $this->cellMark($this->f->newVreg());
         $thenB = $this->f->newBlock();

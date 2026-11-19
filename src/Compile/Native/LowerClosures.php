@@ -12,7 +12,9 @@ use Compile\Mir\LoadLocal;
 use Compile\Mir\Module;
 use Compile\Mir\Node;
 use Compile\Mir\NullConst;
+use Compile\Mir\MethodCall_;
 use Compile\Mir\Param;
+use Compile\Mir\PropertyAccess_;
 use Compile\Mir\Return_;
 use Compile\Mir\Type;
 
@@ -103,8 +105,19 @@ trait LowerClosures
         return ClassTable::descriptorSize() + 8;
     }
 
+    /**
+     * Closure functions some bind / bindTo / call may rebind to an object outside their `$this` class tree
+     * ({@see reboundScan}): every member access on their `$this` dispatches on the run-time class (the cell-receiver
+     * arms) and their rebind fn takes any object.
+     * @var array<string, bool>
+     */
+    private static array $rebound = [];
+    /** Visibility is not checked (a rebound closure's body: php's scope is the bind's runtime scope argument). */
+    private bool $anyVis = false;
+
     private static function resetClosures(): void
     {
+        self::$rebound = [];
         self::$cloCaps = [];
         self::$cloMeta = [];
         self::$thunks = [];
@@ -1133,6 +1146,12 @@ trait LowerClosures
                 $ks[] = 'o';
                 continue;
             }
+            if ($c instanceof NullConst && self::kind(self::$cloCaps[$n->id][$i] ?? Type::unknown()) === 'c') {
+                // an untyped late-bound `$this` (MirFixups): the null cell until a bind
+                $vals[] = $this->cellConst(MemoryAbi::CELL_NULL);
+                $ks[] = 'c';
+                continue;
+            }
             if ($k === '') {
                 $this->rejectNode($c);
             }
@@ -1447,6 +1466,82 @@ trait LowerClosures
     }
 
     public const CLOSURE_BIND = '__nat_closure_bind';
+
+    /**
+     * A bind site (`Closure::bind($f, $o, …)`, `$f->bindTo($o, …)`, `$f->call($o, …)`) whose new `$this` may be outside
+     * the closure's `$this` class tree: mark the closures it may rebind ({@see $rebound}) — the one its operand's type
+     * names, else every closure with a `$this` (failing open).
+     * @param array<string, FunctionDef> $byName
+     */
+    private static function reboundScan(Node $n, array $byName, ClassTable $ct): void
+    {
+        if ($n instanceof \Compile\Mir\StaticCall_ && \strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0 && \strcasecmp($n->method, 'bind') === 0 && \count($n->args) >= 2) {
+            [$f, $o] = [$n->args[0], $n->args[1]];
+        } elseif ($n instanceof \Compile\Mir\MethodCall_ && (\strcasecmp($n->method, 'bindTo') === 0 || \strcasecmp($n->method, 'call') === 0) && \count($n->args) >= 1) {
+            [$f, $o] = [$n->object, $n->args[0]];
+        } else {
+            return;
+        }
+        if (self::isNull($o)) {
+            return;
+        }
+        $x = $o->type->kind === Type::KIND_OBJ && !Type::isClosureLike($o->type) ? (string)$o->type->class : '';
+        $fc = (string)($f->type->class ?? '');
+        $cands = \str_starts_with($fc, '__closure_') ? [$fc] : \array_keys($byName);
+        foreach ($cands as $fn) {
+            $fn = (string)$fn;
+            if (!\str_starts_with($fn, '__closure_') || !isset($byName[$fn])) {
+                continue;
+            }
+            foreach ($byName[$fn]->params as $p) {
+                if ($p->name === 'this' && !($x !== '' && $ct->has($x) && $ct->isA($x, (string)$p->type->class))) {
+                    self::$rebound[$fn] = true;
+                }
+            }
+        }
+    }
+
+    /** `$this` in a closure {@see reboundScan} marked: its class is the bound object's, known at run time only. */
+    private function reboundThis(Node $o): bool
+    {
+        return isset(self::$rebound[$this->fn]) && $o instanceof LoadLocal && $o->name === 'this';
+    }
+
+    /** `$this->p` in a rebound closure: the cell-receiver read, as the front end's type of it (borrowed). */
+    private function reboundRead(PropertyAccess_ $n): int
+    {
+        $this->anyVis = true;
+        $c = $this->cellPropRead(new PropertyAccess_($n->object, $n->property, Type::cell()));
+        $this->anyVis = false;
+        $k = self::kind($n->type);
+        if ($k === 'c' || $k === '') {
+            return $c;
+        }
+        $en = self::enumOf($n->type);
+        if ($en !== null) {
+            return $this->enumOrdinal($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
+        }
+        if ($k === 'f') {
+            return $this->call(CellRuntime::TO_FLOAT, [$c], 'f');
+        }
+        if ($k === 'i') {
+            return $this->call($n->type->kind === Type::KIND_BOOL ? CellRuntime::TRUTHY : CellRuntime::TO_INT, [$c], 'i');
+        }
+        return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+    }
+
+    /** `$this->m(args)` in a rebound closure: the cell-receiver call (an owned cell), as the site's type. */
+    private function reboundCall(MethodCall_ $n): int
+    {
+        $void = self::kind($n->type) === '';
+        $mc = new MethodCall_($n->object, $n->method, $n->args, $void ? Type::void() : Type::cell());
+        $mc->line = $n->line;
+        $mc->ownLive = $n->ownLive;
+        $this->anyVis = true;
+        $r = $this->cellMethodCall($mc);
+        $this->anyVis = false;
+        return $void ? $r : $this->cellResult($n->type, $r);
+    }
 
     /**
      * `Closure::bind($f, $o, ...)`, `$f->bindTo($o, ...)`, `$f->call($o, ...)` on a closure: a closure receiver, or a
@@ -1892,6 +1987,12 @@ trait LowerClosures
                 $this->cellRetain($w);
                 $v = $w;
             } else {
+                if ($code === 6) {
+                    // an unset object capture (a top-level closure's late-bound `$this`) is null (0 is `[]` for an array)
+                    $nz = $this->f->newBlock();
+                    $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'eq', $no->id, $nz->id));
+                    $this->start($nz);
+                }
                 $this->call($code === 4 ? Runtime::RETAIN : ($code === 5 ? ArrayRuntime::RETAIN : ObjectRuntime::RETAIN), [$w], '');
                 $v = $this->boxPayload($w, [4 => MemoryAbi::CELL_TAG_PTR, 5 => MemoryAbi::CELL_TAG_ARRAY, 6 => MemoryAbi::CELL_TAG_OBJ][$code]);
             }
@@ -2008,8 +2109,10 @@ trait LowerClosures
         $names = self::$cloMeta[$id][2] ?? [];
         $ti = \array_search('this', $names, true);
         $hasThis = $ti !== false;
-        if ($hasThis) {
-            $fd = $this->callees['__closure_' . (string)$id] ?? null;
+        $fd = $this->callees['__closure_' . (string)$id] ?? null;
+        // a cell `$this` (an untyped late-bound one, MirFixups) holds any object, boxed
+        $cellThis = $hasThis && $fd !== null && isset($fd->params[$ti]) && self::kind($fd->params[$ti]->type) === 'c';
+        if ($hasThis && !$cellThis && !isset(self::$rebound['__closure_' . (string)$id])) {
             $cls = $fd !== null && isset($fd->params[$ti]) ? (string)$fd->params[$ti]->type->class : '';
             $ok = $b->block();
             $chk = $b->block();
@@ -2031,6 +2134,16 @@ trait LowerClosures
             $off = MemoryAbi::OBJECT_HEADER_SIZE + 8 * $i;
             $k = self::kind($t);
             $v = $hasThis && $i === $ti ? $nt : $b->ld($old, $off);
+            if ($cellThis && $i === $ti) {
+                $v = $b->k(MemoryAbi::CELL_NULL);
+                $box = $b->block();
+                $boxed = $b->block();
+                $b->cbr('eq', $nt, 0, true, $boxed, $box);
+                $b->at($box);
+                $b->op('orr', $nt, $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ)), $v);
+                $b->br($boxed);
+                $b->at($boxed);
+            }
             $sym = $this->cloRef($id, $i) ? RefRuntime::RETAIN : ($k === 's' ? Runtime::RETAIN : ($k === 'a' ? ArrayRuntime::RETAIN : ($k === 'c' ? CellRuntime::RETAIN
                 : ($k === 'o' && self::enumOf($t) === null ? ObjectRuntime::RETAIN : ''))));
             if ($sym !== '') {

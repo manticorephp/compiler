@@ -1154,6 +1154,9 @@ trait LowerObjects
         if (self::kind($n->object->type) === 'c') {
             return $this->cellPropRead($n);
         }
+        if ($this->reboundThis($n->object)) {
+            return $this->reboundRead($n);
+        }
         if (self::scalarRecv($n->object)) {
             return $this->scalarRecvError($n->object, 'Attempt to read property "' . $n->property . '" on ', $n->type);
         }
@@ -1238,6 +1241,12 @@ trait LowerObjects
         if (self::kind($n->object->type) === 'c') {
             return $this->cellPropStore($n);
         }
+        if ($this->reboundThis($n->object)) {
+            $this->anyVis = true;
+            $r = $this->cellPropStore($n);
+            $this->anyVis = false;
+            return $r;
+        }
         if (self::scalarRecv($n->object)) {
             return $this->scalarRecvError($n->object, 'Attempt to assign property "' . $n->property . '" on ', $n->type);
         }
@@ -1259,7 +1268,9 @@ trait LowerObjects
         $off = $this->slotOf($c, $n->property);
         $pt = $this->slotType($c, $n->property);
         $pk = self::kind($pt);
-        if (($pk === 'o' || ($pk === 's' && $pt->class !== 'Ffi\\Ptr')) && self::kind(self::under($n->value)->type) === 'c'
+        // (a bare `array` slot too: TypeCheck's guard hands it a cell it checked)
+        $bareArr = $pk === 'a' && \in_array($pt->element?->kind ?? Type::KIND_CELL, [Type::KIND_CELL, Type::KIND_UNKNOWN], true);
+        if (($pk === 'o' || $bareArr || ($pk === 's' && $pt->class !== 'Ffi\\Ptr')) && self::kind(self::under($n->value)->type) === 'c'
             && !$n->bypassHook && self::enumOf($pt) === null && !($n->value instanceof \Compile\Mir\RefCell_)) {
             // a cell into an object / array / string slot: the checks and coercions of the cell path
             $this->coercedStore($c, $n->object, $n);
@@ -1427,6 +1438,9 @@ trait LowerObjects
             $call->line = $n->line;
             $call->ownLive = $n->ownLive;
             return $this->exprOf($call);
+        }
+        if ($this->reboundThis($n->object)) {
+            return $this->reboundCall($n);
         }
         $raw = $this->takeRefRaw();
         if ($n->object->type->kind === Type::KIND_OBJ) {
@@ -2634,13 +2648,13 @@ trait LowerObjects
      * function returns (a property read is a borrow to its consumer). ponytail: a throw out of the frame leaves
      * the last held value to leak.
      */
-    private function magicGet(PropertyAccess_ $n, string $fn, bool $named = true): int
+    private function magicGet(PropertyAccess_ $n, string $fn, bool $named = true, ?Node $name = null): int
     {
         $mark = \count($this->tmpV);
         $o = $this->expr($n->object);
         $this->holdIfFresh($n->object, $o);
         $fd = $this->callee($fn);
-        $r = $this->callMethod($fn, $o, $named ? [new \Compile\Mir\StringConst($n->property, Type::string_())] : [], $this->stmtLive);
+        $r = $this->callMethod($fn, $o, $named ? [$name ?? new \Compile\Mir\StringConst($n->property, Type::string_())] : [], $this->stmtLive);
         $this->truncTmp($mark);
         if ($this->freshObj($n->object)) {
             $this->objRelease($o);
@@ -2706,12 +2720,18 @@ trait LowerObjects
     }
 
     /** `$o->undeclared = v` through `__set(name, v)`. */
-    private function magicSet(StoreProperty $n, string $fn, bool $named = true): int
+    private function magicSet(StoreProperty $n, string $fn, bool $named = true, ?Node $name = null): int
     {
         $mark = \count($this->tmpV);
         $o = $this->expr($n->object);
         $this->holdIfFresh($n->object, $o);
-        $this->callMethod($fn, $o, $named ? [new \Compile\Mir\StringConst($n->property, Type::string_()), $n->value] : [$n->value], $this->stmtLive);
+        $v = $n->value;
+        $vp = $this->callee($fn)->params[$named ? 2 : 1] ?? null;
+        if ($vp !== null && self::kind($vp->type) === 'c' && self::kind($v->type) !== 'c' && !($v instanceof \Compile\Mir\Box_)) {
+            // a value the front end typed against no signature (a dynamic name, a cell receiver's arm): boxed for `mixed`
+            $v = new \Compile\Mir\Box_($v, Type::cell());
+        }
+        $this->callMethod($fn, $o, $named ? [$name ?? new \Compile\Mir\StringConst($n->property, Type::string_()), $v] : [$v], $this->stmtLive);
         $this->truncTmp($mark);
         if ($this->freshObj($n->object)) {
             $this->objRelease($o);
