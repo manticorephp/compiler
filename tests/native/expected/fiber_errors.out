@@ -1,0 +1,15 @@
+FiberError: Cannot suspend outside of a fiber
+FiberError: Cannot get fiber return value: The fiber has not been started
+FiberError: Cannot resume a fiber that is not suspended
+FiberError: Cannot resume a fiber that is not suspended
+FiberError: Cannot start a fiber that has already been started
+FiberError: Cannot get fiber return value: The fiber has not returned
+FiberError: Cannot resume a fiber that is not suspended
+FiberError: Cannot resume a fiber that is not suspended
+NULL
+Exception: boom
+FiberError: Cannot get fiber return value: The fiber threw an exception
+bool(true)
+FiberError: Cannot resume a fiber that is not suspended
+FiberError: Cannot get fiber return value: The fiber has not returned
+FiberError: Cannot start a fiber that has already been started

@@ -1,0 +1,11 @@
+main sees a
+pause a got A
+main sees m0
+pause m0 got M0
+main sees m1
+pause m1 got M1
+inner
+outer
+pause outer got y
+pause inner got x
+bool(true)

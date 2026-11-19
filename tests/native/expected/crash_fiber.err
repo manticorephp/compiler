@@ -1,0 +1,10 @@
+PHP native crash: SIGSEGV
+  #0 leaf at crash_fiber.php:5
+  #1 body at crash_fiber.php:9
+  #2 {closure}#0 at crash_fiber.php:11
+  #3 {closure}#0$t
+  #4 __nat_call_arr
+  #5 Fiber::natCall
+  #6 Fiber::natRun
+  #7 __nat_fib_run
+  #8 nrt_fiber_start

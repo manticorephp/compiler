@@ -70,7 +70,7 @@ so **libc returns it unchanged** and a C call needs no check. Why a register: `c
 | `setexc v` / `takeexc` | `mov x28, v` / `mov d, x28; mov x28, xzr` (x64 `mov r15, v` / `mov d, r15; xor r15d, r15d`) |
 | `main` stub (`mainStub`, `Arm64/Isel.php:108-137`, `X64/Isel.php:126-157`) | when the program can raise (`Program::raises`): save the C caller's register, zero it, call `php___main`, test it; nonzero: `mov x0, x28; bl __nrt_uncaught` (never returns), else flush stdout, restore, return 0. Without `chkexc` / `setexc` anywhere, the stub does none of this |
 | allocation | never in a pool, never an Isel scratch, never in `usedCallee` (so never saved by a prologue). A function that raises just leaves the value there and returns |
-| callbacks / fibers | the design (`exceptions.md` §1) mentions a `__nrt_exc` spill word and trampolines; **neither exists in the code** (no FFI callbacks or fibers natively) |
+| callbacks / fibers | the design (`exceptions.md` §1) mentions a `__nrt_exc` spill word and trampolines; neither exists (no FFI callbacks natively). Fibers (`fibers.md`): `nrt_fiber_jump` zeroes the register on every switch (it is zero at every switch) instead of restoring it; a fiber's base frame `nrt_fiber_start` hands an exception its entry let through to `__nrt_uncaught` |
 
 ## 2. Frames
 

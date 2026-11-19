@@ -74,6 +74,7 @@ if (\is_file($sig)) {
     }
 }
 \Manticore\CompileArgs::$files = [$file];
+\Manticore\CompileArgs::$backend = 'native';
 $src = [\file_get_contents($file)];
 $paths = [$file];
 $module = \Compile\Native\StdlibSource::frontEnd($src, $paths);

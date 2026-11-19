@@ -1,7 +1,7 @@
 # Native backend: exceptions
 
 Status: **steps 1-8 implemented** (steps 1-2 on `spike/native-exc`, 3-7 on `spike/native-exc2`, 8 on `spike/native-m3`; see "As built" at the end); step 9 design (2026-11-17), for `src/Compile/Native` (see `backend.md`).
-**Where this design and the code differ, the code wins** (hand-writing guide: `lir.md`, `runtime-helpers.md` §6, `abi.md` §1.3): there is no `raise` op (a raise is `call nrt_new_<id>`, `setexc`, a branch to a pad or `ret 0`); there is no `__nrt_exc` spill word and no FFI-callback / fiber trampoline (neither exists natively); a `calli` with an empty target list counts as never leaving an exception (`EhVerify::callLeaves`), not as always may-throw.
+**Where this design and the code differ, the code wins** (hand-writing guide: `lir.md`, `runtime-helpers.md` §6, `abi.md` §1.3): there is no `raise` op (a raise is `call nrt_new_<id>`, `setexc`, a branch to a pad or `ret 0`); there is no `__nrt_exc` spill word and no FFI-callback trampoline; fibers (`fibers.md`) zero `x28` / `r15` in the switch and pass state through the `\Fiber` object; a `calli` with an empty target list counts as never leaving an exception (`EhVerify::callLeaves`), not as always may-throw.
 
 Mirrors the LLVM path's error-return model (`error-return-exceptions.md`, PR #670) and
 keeps the no-LLVM rule: every helper below is `Native\Runtime` LIR or PHP compiled by
