@@ -36,6 +36,18 @@ function kept(): string {
     $bag[0] = "via bag";
     return $o->v;
 }
+function rebindProp(): string {
+    $o = new O;
+    $x = "a";
+    $y = "c";
+    $o->v = &$x;
+    $x = "b";
+    $out = $o->v;
+    $o->v = &$y;
+    $y = "d";
+    $x = "x";
+    return $out . $o->v;
+}
 function listProp(): string {
     $o = new O;
     $r = &$o->list;
@@ -44,10 +56,10 @@ function listProp(): string {
     $r = [7, $o->list[1]];
     return implode(",", $o->list);
 }
-echo args(), "\n", bind(), "\n", kept(), "\n", listProp(), "\n";
+echo args(), "\n", bind(), "\n", kept(), "\n", rebindProp(), "\n", listProp(), "\n";
 $m0 = memory_get_peak_usage();
 for ($i = 0; $i < 200000; $i++) {
-    $t = args() . bind() . kept() . listProp();
+    $t = args() . bind() . kept() . rebindProp() . listProp();
 }
 echo $t, "\n";
 echo memory_get_peak_usage() - $m0 < 2000000 ? "flat" : "leak", "\n";

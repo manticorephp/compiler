@@ -1137,8 +1137,8 @@ trait LowerObjects
         }
         $this->readonlyGuard($c, $n->property, $o);
         $drop = $this->own->propSlotDropFlavor($n, $pt);
-        if ($pk === 'c' && Program::$refCells) {
-            // a slot holding a REF cell (`$r = &$o->p`) stores through its box
+        if ($pk === 'c' && Program::$refCells && !($n->value instanceof \Compile\Mir\RefCell_)) {
+            // a slot holding a REF cell (`$r = &$o->p`) stores through its box; `$o->p = &$v` rebinds the slot (below)
             $sa = $this->f->newVreg();
             $this->emit(new LirOp('addi', $sa, [$o], $off, true));
             $w0 = $this->ldw($sa, 0);
