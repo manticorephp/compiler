@@ -584,8 +584,8 @@ trait InferNodes
         $this->genValueType = null;
         $this->genKeyType = null;
         $this->fnReturnUnion = null;
-        $this->fnSelfReturns = false;
-        $this->fnSelfVirtual = false;
+        $this->fnSelfReturns = 0;
+        $this->fnOtherReturns = 0;
         $this->fnBareReturn = false;
         $this->cellMergeLocals = [];
         $this->globalBackedNames = [];
@@ -657,10 +657,6 @@ trait InferNodes
         // value when nothing changed, and follows the body when it does.
         $rk = ($this->declaredReturns[$fn->name] ?? $fn->returnType)->kind;
         $u = $this->fnReturnUnion;
-        if ($u !== null && $this->fnSelfVirtual) {
-            // a self call through dispatch may reach an override returning another type: the old verdict
-            $u = Type::unknown();
-        }
         if (($rk === Type::KIND_UNKNOWN || $rk === Type::KIND_CLOSURE) && $u !== null
             && $u->class !== null && \str_starts_with($u->class, '__closure_')) {
             $fn->returnType = $u;
@@ -668,7 +664,7 @@ trait InferNodes
         }
         // Every value return is a call back into this function: it yields a value only if some call does, and none
         // does — a mixed cell carries whatever a caller (a virtual override, a throw) hands back.
-        if ($rk === Type::KIND_UNKNOWN && $u === null && $this->fnSelfReturns && !$fn->isGenerator) {
+        if ($rk === Type::KIND_UNKNOWN && $this->fnSelfReturns > 0 && $this->fnOtherReturns === 0 && !$fn->isGenerator) {
             $fn->returnType = Type::cell();
             $this->sigs[$fn->name] = $fn->returnType;
         }
@@ -1709,14 +1705,11 @@ trait InferNodes
         if ($value === null) { $this->fnBareReturn = true; }
         if ($value !== null) {
             $rt = $this->inferNode($value);
-            // `return self(...)`: a call to the function being inferred contributes nothing the other returns do not
-            // (by induction on the call depth), so it must not poison the union with its own still-unknown sig
+            // `return self(...)` on every path: the function yields a value only if some call does ({@see inferFunctionOnce})
             if ($rt->kind === Type::KIND_UNKNOWN && $this->isSelfCall($value)) {
-                $this->fnSelfReturns = true;
-                if (!($value instanceof Call)) {
-                    $this->fnSelfVirtual = true;
-                }
-                return $node->type;
+                $this->fnSelfReturns++;
+            } else {
+                $this->fnOtherReturns++;
             }
             if ($this->fnReturnUnion === null) {
                 $this->fnReturnUnion = $rt;
