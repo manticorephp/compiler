@@ -2010,6 +2010,9 @@ final class Lower
         if (($n instanceof MethodCall_ || $n instanceof StaticCall_) && $this->isClosureBind($n)) {
             return $this->closureBind($n);
         }
+        if (($n instanceof MethodCall_ || $n instanceof StaticCall_) && self::hasSpread($n->args)) {
+            $this->spreadByRef($this->refTargets($n), $n);
+        }
         if ($n instanceof MethodCall_ && self::hasSpread($n->args)) {
             return $this->spreadMethod($n->object, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
         }
@@ -2895,6 +2898,22 @@ final class Lower
      * are addresses ({@see refArg}), copied back on both edges of the exception check. A by-ref function answers a
      * box: `$raw` keeps it (`$r = &f()`), else its value is taken ({@see derefResult}).
      */
+    /**
+     * A spread into a callee with a by-ref parameter binds each spread element by reference (php): not built (M6.9);
+     * the dynamic route would call without the binding (a silent copy, or no thunk at all).
+     * @param FunctionDef[] $fds
+     */
+    private function spreadByRef(array $fds, Node $at): void
+    {
+        foreach ($fds as $fd) {
+            foreach ($fd->params as $p) {
+                if ($p->byRef) {
+                    $this->reject('spread into by-ref parameter $' . $p->name . ' of ' . $fd->name . ' (M6.9)', $at->kind);
+                }
+            }
+        }
+    }
+
     private function userCall(Call $n, bool $raw = false): int
     {
         if (isset($this->ffi[$n->function])) {
@@ -2902,6 +2921,7 @@ final class Lower
         }
         $fd = $this->callees[$n->function] ?? null;
         if ($fd !== null && self::hasSpread($n->args)) {
+            $this->spreadByRef([$fd], $n);
             return $this->spreadCall($n);
         }
         if ($fd !== null && \count($n->args) > \count($fd->params) && isset(self::ARITY_ROUTES[$n->function])) {
