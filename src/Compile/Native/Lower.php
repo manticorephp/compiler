@@ -593,6 +593,9 @@ final class Lower
         $ctor = (\str_ends_with($fd->name, '____construct') || \str_contains($fd->name, '____construct__lsb')
                 || \str_ends_with($fd->name, '____destruct') || \str_ends_with($fd->name, '____clone') || \str_contains($fd->name, '____hook_'))
             && $fd->returnType->kind === Type::KIND_UNKNOWN;
+        // an untyped function that never returns a value (`function inc(&$n) { $n++; }`): php's null, which no
+        // caller can read natively (a value use of an `unknown` call is refused there)
+        $ctor = $ctor || ($fd->returnType->kind === Type::KIND_UNKNOWN && !$fd->isGenerator && !self::returnsValue($fd->body));
         if ($rk === '' && $fd->returnType->kind !== Type::KIND_VOID && !$ctor) {
             $this->reject('return type', $fd->returnType->toString());
         }
@@ -634,6 +637,7 @@ final class Lower
             $this->thunkEntry($fd);
         }
         $this->scan($fd->body);
+        $this->boxWidenedParams($fd, $first);
         $this->refKinds();
         $this->refEntry();
         foreach ($this->localKind as $name => $k) {
@@ -677,6 +681,19 @@ final class Lower
         return $this->f;
     }
 
+    private static function returnsValue(Node $n): bool
+    {
+        if ($n instanceof Return_) {
+            return $n->value !== null;
+        }
+        foreach ($n->children() as $c) {
+            if (!($c instanceof \Compile\Mir\Closure_) && self::returnsValue($c)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Local classes from every store, and the ownership registrations. */
     private function scan(Node $n): void
     {
@@ -690,6 +707,9 @@ final class Lower
                 // a local the front end types int / float at some stores and cell at others: a cell local,
                 // its scalar stores boxed ({@see storeCell}) and its scalar reads unboxed
                 $k = 'c';
+            } elseif ($k === 'c' && ($old === 's' || $old === 'a' || $old === 'o') && isset($this->paramNames[$n->name])) {
+                // a by-value param the front end widens to a cell (`$p = $p : cell`, passed to a retyped by-ref param):
+                // boxed once at entry ({@see boxWidenedParams})
             } elseif ($k === '' || ($old !== '' && $old !== $k)) {
                 $this->reject('local $' . $n->name, $n->type->toString());
             }
@@ -719,6 +739,29 @@ final class Lower
         }
         foreach ($n->children() as $c) {
             $this->scan($c);
+        }
+    }
+
+    /**
+     * A by-value param whose local {@see scan} made a cell (a cell store into it) arrives typed: box it once at
+     * entry, as {@see boxNode} boxes a read of it (a string / array / object payload borrowed, as the param is;
+     * an int past 48 bits a fresh BIGINT: the plan owns such a local).
+     */
+    private function boxWidenedParams(FunctionDef $fd, int $first): void
+    {
+        foreach ($fd->params as $pi => $p) {
+            $pk = self::kind($p->type);
+            if ($pi < $first || $p->byRef || $this->localKind[$p->name] !== 'c' || $pk === 'c') {
+                continue;
+            }
+            if ($this->genPhase !== 0) {
+                $this->reject('param $' . $p->name . ' widened to a cell in a generator', $p->type->toString());
+            }
+            $tmp = '__pw' . (string)$this->biTmp++;
+            $this->localKind[$tmp] = $pk;
+            $this->locals[$tmp] = $this->locals[$p->name];
+            unset($this->locals[$p->name]);
+            $this->emit(new LirOp('mov', $this->local($p->name), [$this->cellOf(new LoadLocal($tmp, $p->type))]));
         }
     }
 
