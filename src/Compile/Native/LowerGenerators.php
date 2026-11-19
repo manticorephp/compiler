@@ -46,6 +46,8 @@ trait LowerGenerators
     private const G_FRAME = 9;
     private const F_RUNNING = 1;
     private const F_RETURNED = 4;
+    /** A by-ref generator (`function &gen()`): its current is a REF cell of the yielded variable's box. */
+    private const F_BYREF = 8;
     /** The destroy marker: a static object of a class id no class has, raised at the yield a dropped generator is suspended at. */
     private const KILL = 'nrt_gen_kill';
 
@@ -63,9 +65,11 @@ trait LowerGenerators
     private array $genParamWord = [];
     /** Frame words of the generator just lowered. */
     private int $genWords = 0;
+    /** @var int[] iterators of the enclosing `foreach (gen() as $k => &$v)` loops bound per element ({@see genBindRef}) */
+    private array $genRefIter = [];
     /** @var LirFunc[] resume bodies of the program */
     public array $genResumes = [];
-    /** @var array<int, array{0: string, 1: int, 2: array<int, string>}> descriptor index → [resume symbol, object size, pin word → kind] */
+    /** @var array<int, array{0: string, 1: int, 2: array<int, string>}> descriptor index → [resume symbol, object size, pin word → its release] */
     private array $genDescs = [];
 
     private static function gw(int $i): int
@@ -83,14 +87,6 @@ trait LowerGenerators
     private static function genWalk(FunctionDef $fd, ClassTable $ct, bool $collect): array
     {
         if (!$collect) {
-            if ($fd->returnsByRef) {
-                throw new \RuntimeException('native: ' . $fd->name . ': unsupported generator that yields by reference (references, M6)');
-            }
-            foreach ($fd->params as $p) {
-                if ($p->byRef) {
-                    throw new \RuntimeException('native: ' . $fd->name . ': unsupported by-reference parameter $' . $p->name . ' of a generator (references, M6)');
-                }
-            }
             if (!$ct->has('Generator')) {
                 throw new \RuntimeException('native: ' . $fd->name . ': unsupported generator (class Generator not loaded)');
             }
@@ -106,7 +102,7 @@ trait LowerGenerators
         /** @var string[] $out */
         $out = [];
         if ($ct->has('Generator')) {
-            foreach (['current', 'key', 'next', 'valid', 'rewind', '__nat_fe', '__nat_yf'] as $m) {
+            foreach (['current', 'key', 'next', 'valid', 'rewind', '__nat_fe', '__nat_fe_ref', '__nat_yf'] as $m) {
                 $out[] = $ct->methodFn('Generator', $m);
             }
         }
@@ -167,7 +163,7 @@ trait LowerGenerators
      */
     private function genIterHandle(Foreach_ $fe): int
     {
-        if ($fe->iterClass !== 'Generator' || self::genRewind($fe) !== '__nat_fe') {
+        if ($fe->iterClass !== 'Generator' || (self::genRewind($fe) !== '__nat_fe' && self::genRewind($fe) !== '__nat_fe_ref')) {
             return -1;
         }
         $size = MemoryAbi::OBJECT_HEADER_SIZE;
@@ -250,6 +246,9 @@ trait LowerGenerators
         if ($fe->iterClass !== 'Generator') {
             return 'rewind';
         }
+        if ($fe->byRef) {
+            return '__nat_fe_ref';
+        }
         return \str_starts_with($fe->valueVar, '__yf_v') ? '__nat_yf' : '__nat_fe';
     }
 
@@ -324,6 +323,17 @@ trait LowerGenerators
             }
             $this->localKind[$p->name] = $k;
             $this->paramNames[$p->name] = true;
+            if ($p->byRef) {
+                // a kept by-ref param (a by-ref capture too): the frame word is the box the creator took a count on
+                $a = $this->f->newVreg();
+                $this->refAddr[$p->name] = $a;
+                $this->genParamV[$p->name] = $a;
+                if ($caps !== null && $i < \count($caps)) {
+                    $this->rp->binding[$p->name] = $caps[$i];
+                    self::retypeLoads($fd->body, $p->name, $caps[$i]);
+                }
+                continue;
+            }
             $this->genParamV[$p->name] = $this->local($p->name);
         }
         return \count($fd->params);
@@ -371,16 +381,28 @@ trait LowerGenerators
         $next = self::G_FRAME + $this->genWords;
         foreach ($fd->params as $p) {
             $k = $this->localKind[$p->name] ?? '';
-            $v = $this->locals[$p->name] ?? -1;
+            $v = ($p->byRef ? $this->refAddr[$p->name] ?? -1 : $this->locals[$p->name] ?? -1);
             if ($v < 0 || !isset($this->genParamWord[$p->name])) {
                 $this->reject('generator parameter $' . $p->name, $p->type->toString());
+            }
+            if ($p->byRef) {
+                // the caller's box (RefPlan::keeps): the frame holds a count on it, given back by the drop fn
+                $rel = $this->boxRelFor($this->rp->binding[$p->name] ?? $p->type, $k);
+                if ($rel === null) {
+                    $this->reject('by-ref generator parameter $' . $p->name, $p->type->toString());
+                }
+                $this->call(RefRuntime::RETAIN, [$v], '');
+                $stores[] = [$v, self::G_FRAME + $this->genParamWord[$p->name], 'i'];
+                $pins[$next] = $rel;
+                $stores[] = [$v, $next++, 'i'];
+                continue;
             }
             $stores[] = [$v, self::G_FRAME + $this->genParamWord[$p->name], $k];
             if ($k === 's' || $k === 'a' || $k === 'c' || ($k === 'o' && self::enumOf($p->type) === null)) {
                 $this->genRetain($k, $v);
                 if (!isset($fd->ownGenParams[$p->name])) {
                     // the body borrows it: the drop fn gives the +1 back
-                    $pins[$next] = $k;
+                    $pins[$next] = match ($k) { 's' => Runtime::RELEASE, 'a' => ArrayRuntime::RELEASE, 'c' => CellRuntime::DROP, default => ObjectRuntime::RELEASE };
                     $stores[] = [$v, $next++, $k];
                 }
             }
@@ -394,9 +416,10 @@ trait LowerGenerators
         $null = $this->kInt(MemoryAbi::CELL_NULL);
         $zero = $this->kInt(0);
         $this->emit(new LirOp('st', -1, [$this->adrSym($resume), $g], self::gw(self::G_FN)));
-        foreach ([self::G_STATE, self::G_FLAGS, self::G_EXC] as $i) {
+        foreach ([self::G_STATE, self::G_EXC] as $i) {
             $this->emit(new LirOp('st', -1, [$zero, $g], self::gw($i)));
         }
+        $this->emit(new LirOp('st', -1, [$fd->returnsByRef ? $this->kInt(self::F_BYREF) : $zero, $g], self::gw(self::G_FLAGS)));
         foreach ([self::G_CUR, self::G_KEY, self::G_SENT, self::G_RET] as $i) {
             $this->emit(new LirOp('st', -1, [$null, $g], self::gw($i)));
         }
@@ -480,9 +503,8 @@ trait LowerGenerators
             $b->call(ObjectRuntime::RELEASE, [$e], false);
             $b->br($end);
             $b->at($end);
-            foreach ($pins as $w => $k) {
-                $v = $b->ld($p, self::gw($w));
-                $b->call($k === 's' ? Runtime::RELEASE : ($k === 'a' ? ArrayRuntime::RELEASE : ($k === 'c' ? CellRuntime::DROP : ObjectRuntime::RELEASE)), [$v], false);
+            foreach ($pins as $w => $rel) {
+                $b->call($rel, [$b->ld($p, self::gw($w))], false);
             }
             $b->ret();
             $out[] = $b->f;
@@ -592,7 +614,7 @@ trait LowerGenerators
         }
         $g = $this->genG;
         $mark = \count($this->tmpV);
-        $v = $y->value !== null ? $this->genOwnedCell($y->value) : $this->cellConst(MemoryAbi::CELL_NULL);
+        $v = $y->value !== null ? $this->genYieldValue($y->value) : $this->cellConst(MemoryAbi::CELL_NULL);
         $this->pushTmp($v, 'c');
         if ($y->key !== null) {
             $kc = $this->genOwnedCell($y->key);
@@ -630,6 +652,60 @@ trait LowerGenerators
         $s = $this->cellMark($this->ldw($g, self::gw(self::G_SENT)));
         $this->emit(new LirOp('st', -1, [$this->kInt(MemoryAbi::CELL_NULL), $g], self::gw(self::G_SENT)));
         return $s;
+    }
+
+    /**
+     * The value a yield makes current (owned): in a by-ref generator a variable yields a REF cell of its box (RefPlan
+     * boxed it as a cell); anything else yields its value (php: "Only variable references should be yielded by
+     * reference", a notice). An element / property reference is refused.
+     */
+    private function genYieldValue(Node $n): int
+    {
+        if (!$this->fd->returnsByRef) {
+            return $this->genOwnedCell($n);
+        }
+        $u = self::under($n);
+        if ($u instanceof LoadLocal && !\str_starts_with($u->name, '__yf_')) {
+            return $this->refCellExpr(new \Compile\Mir\RefCell_($u, Type::cell()));
+        }
+        if ($u instanceof \Compile\Mir\ArrayAccess_ || $u instanceof \Compile\Mir\PropertyAccess_ || $u instanceof \Compile\Mir\StaticProp_) {
+            $this->reject('yield by reference of ' . $u->kind, $u->type->toString());
+        }
+        return $this->genOwnedCell($n);
+    }
+
+    /**
+     * The box a by-ref foreach binds to the current value of generator `$iter` (+1): the box of its REF cell, or a
+     * fresh box of the value (a by-ref generator that yielded a non-variable).
+     */
+    private function genCurBox(int $iter): int
+    {
+        $w = $this->ldw($iter, self::gw(self::G_CUR));
+        $d = $this->f->newVreg();
+        $ref = $this->f->newBlock();
+        $val = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->refTest($w, $ref, $val);
+        $this->start($ref);
+        $b = $this->refBoxOf($w);
+        $this->call(RefRuntime::RETAIN, [$b], '');
+        $this->emit(new LirOp('mov', $d, [$b]));
+        $this->br($join);
+        $this->start($val);
+        $c = $this->cellMark($w);
+        $this->cellRetain($c);
+        $this->emit(new LirOp('mov', $d, [$this->call(RefRuntime::NEW, [$c], 'i')]));
+        $this->start($join);
+        return $d;
+    }
+
+    /** `foreach (gen() as &$v)`: `$v` (an owning A name of a cell) binds the current box; the old binding goes. */
+    private function genBindRef(string $name, int $iter): void
+    {
+        $b = $this->genCurBox($iter);
+        $this->call($this->boxRel($name), [$this->refOwn[$name]], '');
+        $this->emit(new LirOp('mov', $this->refAddr[$name], [$b]));
+        $this->emit(new LirOp('mov', $this->refOwn[$name], [$b]));
     }
 
     /** An explicit integer key above the largest one used becomes it (php's largest_used_integer_key). */
@@ -907,7 +983,8 @@ trait LowerGenerators
             return $this->kInt(0);
         }
         if ($fn === '__nat_gen_c') {
-            $c = $this->cellMark($this->ldw($g, $off));
+            // a by-ref generator's current is a REF cell: its value
+            $c = $this->cellElemRead($this->ldw($g, $off));
             $this->cellRetain($c);
             return $c;
         }

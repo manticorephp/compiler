@@ -1,0 +1,14 @@
+inc 2
+[10,21]
+2 6 [2,2]
+show 1
+show 1
+show 20
+[10,20]
+show 1
+show 5
+show 1
+1 5 [1,2]
+s+
+200000 2
+flat

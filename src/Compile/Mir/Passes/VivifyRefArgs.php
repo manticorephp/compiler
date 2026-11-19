@@ -140,6 +140,7 @@ final class VivifyRefArgs implements Pass
     {
         $this->refMasks = [];
         $this->paramTypes = [];
+        $this->anyByRef = false;
         foreach ($module->functions as $fn) {
             $mask = [];
             $ptypes = [];
@@ -164,6 +165,7 @@ final class VivifyRefArgs implements Pass
                     : $p->type;
             }
             $this->refMasks[$fn->name] = $mask;
+            $this->anyByRef = $this->anyByRef || \in_array(true, $mask, true);
             $this->paramTypes[$fn->name] = $ptypes;
         }
         // A by-value param handed on BY REF is written through, so the frame must
@@ -192,9 +194,11 @@ final class VivifyRefArgs implements Pass
         $this->computeRefStoring($module);
         $this->storedProps = [];
         $this->storedPropKeys = [];
+        $this->elemPropKeys = [];
         foreach ($module->functions as $fn) {
             $this->vivifyFunction($fn, $module);
         }
+        $module->refElemProps = $this->elemPropKeys;
         $module->refStoredPropNames = $this->storedProps;
         $module->refStoredProps = $this->storedPropKeys;
         foreach ($module->functions as $fn) {
@@ -353,6 +357,39 @@ final class VivifyRefArgs implements Pass
         $cls = $pa->object->type->class ?? '';
         if ($cls !== '') { $this->storedPropKeys[$cls . '::' . $pa->property] = true; }
     }
+
+    /**
+     * Element arguments of a dynamic call rooted at an array property: a run-time target may take them by reference
+     * ({@see elemProp}). Records only; answers false.
+     * @param Node[] $args
+     */
+    private function dynElemProps(array $args): bool
+    {
+        foreach ($args as $a) {
+            if ($a->kind === Node::KIND_ARRAY_ACCESS) {
+                $this->elemProp($a);
+            }
+        }
+        return false;
+    }
+
+    /** Some function of the module has a by-ref parameter. */
+    private bool $anyByRef = false;
+
+    /** An element of an array property of known class handed by reference: {@see Module::$refElemProps}. */
+    private function elemProp(Node $a): void
+    {
+        $b = $a;
+        $guard = 0;
+        while ($b->kind === Node::KIND_ARRAY_ACCESS && $guard < 16) { $b = $this->asArrayAccess($b)->array; $guard = $guard + 1; }
+        if ($b->kind !== Node::KIND_PROPERTY_ACCESS) { return; }
+        $pa = $this->asPropAccess($b);
+        $cls = $pa->object->type->class ?? '';
+        if ($cls !== '') { $this->elemPropKeys[$cls . '::' . $pa->property] = true; }
+    }
+
+    /** @var array<string, bool> {@see Module::$refElemProps} */
+    private array $elemPropKeys = [];
 
     /** @param Node[] $args */
     private function holdShimArgs(string $method, array $args): void
@@ -628,6 +665,8 @@ final class VivifyRefArgs implements Pass
                 $this->holdShimArgs($this->fccShim[$cls], $iv->args);
             } elseif ($cls !== '' && isset($this->closureCaptures[$cls])) {
                 $this->scanArgs($cls, $iv->args, $this->closureCaptures[$cls]);
+            } elseif ($this->anyByRef && $this->dynElemProps($iv->args)) {
+                // unreachable: dynElemProps only records (an element of an array property a run-time target may bind)
             } elseif ($this->closureRefUnion !== 0 && $this->isErasedCallee($iv->callee)) {
                 $this->scanErasedArgs($iv->args);
                 $this->holdAnyStoring($iv->args);
@@ -693,6 +732,10 @@ final class VivifyRefArgs implements Pass
             if ($a->kind === Node::KIND_ARRAY_ACCESS && $this->storesAt($fnName, $pi, $method)) {
                 $this->asArrayAccess($a)->refStored = true;
                 $this->storedElems = true;
+                continue;
+            }
+            if ($a->kind === Node::KIND_ARRAY_ACCESS) {
+                $this->elemProp($a);
                 continue;
             }
             if ($a->kind !== Node::KIND_LOAD_LOCAL) { continue; }

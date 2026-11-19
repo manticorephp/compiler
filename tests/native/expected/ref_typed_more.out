@@ -1,0 +1,11 @@
+[1,2]
+Cannot assign string to reference held by property T::$a of type array
+int(7)
+Cannot assign string to reference held by property T::$i of type int
+Cannot increment a reference held by property T::$i of type int past its maximal value
+Cannot decrement a reference held by property T::$i of type int past its minimal value
+int(12)
+TypeError
+TypeError
+int(3)
+int(3)

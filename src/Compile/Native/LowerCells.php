@@ -414,6 +414,7 @@ trait LowerCells
         $this->refTest($old, $ref, $plain);
         $this->start($ref);
         $bx = $this->refBoxOf($old);
+        $this->trefCheck($bx, $w);
         $ov = $this->cellMark($this->ldw($bx, 0));
         $this->emit(new LirOp('st', -1, [$w, $bx], 0));
         $this->cellDrop($ov);
@@ -995,6 +996,11 @@ trait LowerCells
         $moved = $n->ownMove && $u instanceof LoadLocal ? $u->name : '';
         $rk = $v instanceof Box_ ? Ownership::RET_NONE
             : $this->own->returnRetain($v, $this->fd->returnType, false, false, $moved !== '' && isset($this->ownLocals[$moved]));
+        if ($moved !== '' && $this->isRef($moved) && !($v instanceof Box_)) {
+            // an addressed name's value lives in its box, which the exit gives back: the caller's count is a retain
+            $moved = '';
+            $rk = Ownership::RET_CELL_TAG;
+        }
         if ($v instanceof Box_) {
             // a sink box: the plan named the payload's +1 for the caller
             if ($raw >= 0) {
@@ -1431,7 +1437,9 @@ trait LowerCells
             return $this->cellOffsetProbe($l, $no);
         }
         if (self::kind($l->array->type) === 'c') {
-            $r = $this->cellElemCall($l, 16);
+            // a nested probe (`isset($c['a']['b'])`): an absent outer level answers false too, never raises
+            $inner = $l->array instanceof \Compile\Mir\ArrayAccess_ ? $this->probeElem($l->array, $no)[0] : -1;
+            $r = $this->cellElemCall($l, 16, $inner);
             $ok = $this->f->newBlock();
             $yes = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$r, $this->kInt(CellRuntime::MISSING)], 0, false, '', 'eq', $no->id, $yes->id));
@@ -1489,12 +1497,14 @@ trait LowerCells
      * {@see CellRuntime::MISSING}. `$flags` 16: a probe. A fresh base temp is refused (the element is a
      * borrow of it, as with a typed array).
      */
-    private function cellElemCall(\Compile\Mir\ArrayAccess_ $n, int $flags): int
+    private function cellElemCall(\Compile\Mir\ArrayAccess_ $n, int $flags, int $c = -1): int
     {
-        if ($this->cellOwned($n->array)) {
+        if ($c < 0 && $this->cellOwned($n->array)) {
             $this->reject('element read off a fresh cell temp', '');
         }
-        $c = $this->cellOf($n->array);
+        if ($c < 0) {
+            $c = $this->cellOf($n->array);
+        }
         $kk = $this->keyKind($n->index);
         $key = $this->expr($n->index);
         $mark = \count($this->tmpV);
@@ -1597,6 +1607,10 @@ trait LowerCells
     private function cellUnsetElement(\Compile\Mir\ArrayAccess_ $t): void
     {
         $base = $t->array;
+        if ($base instanceof \Compile\Mir\ArrayAccess_) {
+            // the slot walk vivifies a missing level: php's unset creates nothing
+            $this->reject('unset of an element of a cell element', $base->kind);
+        }
         $this->cellBaseCheck($base);
         $kk = $this->keyKind($t->index);
         $key = $this->expr($t->index);
@@ -1620,8 +1634,17 @@ trait LowerCells
         if ($base instanceof LoadLocal && !$this->isRef($base->name) && isset($this->ownLocals[$base->name])) {
             return;
         }
+        if ($base instanceof LoadLocal && $this->isRef($base->name) && ($this->localKind[$base->name] ?? '') === 'c') {
+            // a cell reference: its value word (a box, a module cell, a by-ref param's slot) owns the cell
+            return;
+        }
         if ($base instanceof \Compile\Mir\PropertyAccess_ && $base->object instanceof LoadLocal
             && self::kind($this->slotType($this->objClass($base->object), $base->property)) === 'c') {
+            return;
+        }
+        if ($base instanceof \Compile\Mir\ArrayAccess_) {
+            // a cell element (`$q['a'][] = 3`): its slot, reached through the levels {@see elemBox} separates (the
+            // root checked there), read and written back like a property slot
             return;
         }
         $this->reject('element write through a cell base (not an owned local)', $base->kind);
@@ -1630,14 +1653,24 @@ trait LowerCells
     /** The cell {@see cellBaseCheck} accepted (its count moves to the separated array). */
     private function cellBaseRead(Node $base): int
     {
+        if ($base instanceof LoadLocal && $this->isRef($base->name)) {
+            return $this->ldw($this->boxAt($base->name), 0);
+        }
         if ($base instanceof LoadLocal) {
             return $this->local($base->name);
+        }
+        if ($base instanceof \Compile\Mir\ArrayAccess_) {
+            $this->nestSlot = $this->elemBox($base, $base, true);
+            return $this->cellMark($this->ldw($this->nestSlot, 0));
         }
         if (!($base instanceof \Compile\Mir\PropertyAccess_)) {
             throw new \LogicException('native: cell base ' . $base->kind);
         }
         return $this->ldw($this->cellPropSlot($base), 0);
     }
+
+    /** The element slot of a nested cell base {@see cellBaseRead} opened. */
+    private int $nestSlot = -1;
 
     /** The cell property slot an element write through `$p` reads and writes back (a REF slot: its box's value word). */
     private function cellPropSlot(\Compile\Mir\PropertyAccess_ $p): int
@@ -1658,8 +1691,19 @@ trait LowerCells
 
     private function cellBaseWrite(Node $base, int $cell): void
     {
+        if ($base instanceof LoadLocal && $this->isRef($base->name)) {
+            $this->emit(new LirOp('st', -1, [$cell, $this->boxAt($base->name)], 0));
+            return;
+        }
         if ($base instanceof LoadLocal) {
             $this->emit(new LirOp('mov', $this->local($base->name), [$cell]));
+            return;
+        }
+        if ($base instanceof \Compile\Mir\ArrayAccess_ && $this->chainOpen !== null) {
+            $this->emit(new LirOp('st', -1, [$cell, $this->nestSlot], 0));
+            $st = $this->chainOpen;
+            $this->chainOpen = null;
+            $this->elemChainClose($st);
             return;
         }
         if (!($base instanceof \Compile\Mir\PropertyAccess_)) {

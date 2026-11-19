@@ -508,6 +508,7 @@ One commit (the two slices touch the same `LowerRefs` / `RefPlan` code; gated to
   flow typing of a reference is not trustworthy).
 - Typed properties: no REF cell (plan decision 5, the narrow option): `&$o->typedProp` stored or bound is refused, a
   transient by-ref arg passes the slot (the param's declared class guarantees the kind). r40 stays refused natively.
+  **Superseded by §11** (decision 5 enforced: type sources per box).
 
 **Found on the way (native).**
 - A spread into a callee with a by-ref parameter (`inc(...$args)`) compiled to a dynamic call that found no thunk
@@ -593,3 +594,197 @@ No case that passed before regressed.
 `--linux`, `--arch x86_64`, `NBE_EH_ASSERT=1`, `NBE_CHECK=1` (encoder, x86_64 isel, inliner, pool and cache untouched);
 `xfail.sh` 82 XFAIL, 0 XPASS. Bench (`tests/native/bench`, best of 3): acc 0.13, concat 0.12, dispatch 0.08, fib 0.17,
 list 0.11, mandel 0.43, vec 0.07 s, sizes unchanged vs the base compiler (no regression).
+
+## 10. Front-end typing gaps (2026-11-19, branch `spike/native-m6r-fe`)
+
+Two shared-front-end roots behind `unknown`-typed by-ref params (`InferScans::scanCallSiteArrayElems`):
+- An omitted by-ref default (`?array &$out = null` called without it) reached the call-site scan as a `null_const`
+  argument and conflicted, masking every later site (a cell-floor `$m` included): methods / static / ctor callees kept
+  `unknown`. A null at a by-ref param is now no argument (`InferTypes::callArgElemsAt`).
+- A by-ref `array` param nothing refines (every site omits it, or a closure: invokes, spreads and callbacks are no
+  sites this scan reads) stayed `unknown`. It now rides a cell slot (`byRefArrayFloor`), the slot an untyped `&$p` has:
+  it holds the caller's array, the `?array` null and a spread's REF box; callers' locals widen to it (`refArgSlotSink`).
+- LLVM: a spread into a known closure handed by-ref params the element VALUE (SIGSEGV, AOT
+  `closure_spread_byref_param`); it now binds a REF element's box, else a scratch slot (`emitSpreadFill`'s binding).
+
+LLVM IR changed in 11 AOT cases, each a param `unknown` → `cell` / `vec[cell]` by the rules above; they and the
+`ref` / `closure` / `spread` families pass. Native: `byref_default_omitted_static`, `omitted_byref_array_default_released`,
+`byref_erased_param_foreign_write` pass; `tests/native/ref_frontend_gaps`.
+
+**Still refused.** `byref_array_retype_method_callees`: `$out !== null` on a `?array &$out` the call sites refine to
+`vec[cell]` (native has no null array: M6.10 hands a null cell in as an empty buffer). A spread of a plain array (no REF
+elements) into an invoked closure's by-ref param binds a scratch (php makes the elements references: the front end
+promotes only for `$o->$m(...$xs)`).
+
+## 11. As built: M6 finish (2026-11-19, branch `spike/native-m6r`)
+
+| piece | commit | what landed |
+|---|---|---|
+| typed-property references (decision 5, enforcing) | e90434c84 | see "Typed references" below |
+| by-ref generators | 4d518fbde (merged d7bb29589) | `generators.md` "References (M6, as built)" |
+| front-end typing gaps | 1fae8fc0d (merged 2e5ac0ac4) | §10 |
+| by-name refusals | 0cb4e8eaa | see "By-name refusals" below |
+| fixes found on the way | e90434c84, 647927aac | Cast typeErr, array_shift tombstone, front-end bool / cell-alias typing |
+
+**Typed references.** §8's narrow option (refuse) is replaced by php's rules:
+- **Storage.** `Program::$tref` holds every typed instance property a reference is taken to: `$r = &$o->p`, `[&$o->p]`,
+  `$o->p = &$x`, or a by-ref argument to an untyped / kept param. The set includes every class that shares the slot.
+  Such a slot is stored as a cell (`slotType` answers a cell, `declSlotType` the declared type), so it can hold a REF
+  cell. Typed reads of it convert (`trefRead`). Element writes and by-ref foreach separate its array as a cell slot's.
+  A slot the front end itself retyped to a cell (the target of `= &`, `InferScans::scanRefCellProps`) takes its
+  declared type from the hint (`trefDeclType`).
+- **Type sources.** In such a program every box is 32 bytes. While a box has sources, its magic word is
+  `RefRuntime::TYPED_MAGIC`, and word 16 holds the source list `[n, rec…]`, grown by realloc and freed with the box.
+  A record is one static `[code, nullable, class ids, "C::$p", type]` per declaring class. Helpers:
+  `ref_t_add` / `ref_t_del`; `ref_t_slot` promotes a slot and adds its source; `ref_t_drop` / `ref_t_clone` run on the
+  object's drop / clone.
+- **Checks.** These run in `prelude/native/refs.php`, php's `zend_verify_ref_assignable_zval` /
+  `zend_verify_prop_assignable_by_ref` over the sources:
+  - weak coercion, which every source must agree on;
+  - "Cannot assign X to reference held by property C::$p of type T";
+  - the inconsistent-conversion message;
+  - "Reference with value of type … is not compatible with property …";
+  - a binding's in-place coercion.
+- **Where the checks run.** Every store through a box: an A-name store (`refStore`, `refAssign`, cell `++` / `--`), an
+  element REF slot (`cellSlotSet`), a property REF slot (`storeProperty`). Each tests the magic word before it calls.
+  For an A name whose `addr` is not a box, the word before the slot is read; the magic is a value no cell, header or
+  pointer takes (ponytail). `$o->p = &$x` runs the binding check, then moves the source. A direct store into a slot the
+  front end retyped is checked against the slot's own type (`__nat_tref_prop`: the front end coerces only int / float /
+  string there).
+- **Typed scalar by-ref arguments.** A typed scalar property passed to a by-ref param of another scalar type raises
+  php's boundary TypeError ("must be of type string, int given") and the call is not made (`refTypeRefused`).
+  A typed-ref slot into a typed param of its own type converts through M6.10's scratch. That write-back is of the
+  param's class and is not re-checked (ponytail).
+- **Ceilings.**
+  - A static box takes no source: a global / static bound to a typed property is not checked.
+  - A union-typed or enum-typed property, or a bare `array` (an erased `vec[unknown]`), is not in the set, so its
+    reference stays refused.
+  - `$r++` past PHP_INT_MAX through a typed int reference raises the assign message, not php's increment message.
+  - A fractional float string into an int truncates without php's deprecation.
+  - `&$o->p` of an uninitialized typed property does not raise php's "by reference" Error.
+
+**By-name refusals (§7–§9 lists).**
+- **Element writes through a cell reference** (`$r = &$o->items; $r[] = 4`). `cellBaseCheck` / `Read` / `Write` take a
+  cell A name; its value word owns the cell.
+- **By-ref foreach over a property / cell local / cell reference.** The front end now binds a by-ref foreach over a
+  property per element too (`LowerFromAst::rebindRefTakenForeach`: a property subject is never scoped; LLVM IR changed
+  in 47 AOT cases, mostly the pdo / mysqli preludes, and they and `-k foreach` pass on LLVM).
+  - `foreachBindRef` reads the live buffer of any subject (`bindRefSubject`).
+  - `elemBox` takes property, static, cell-local, cell-reference and by-ref-pack roots. A pack's buffer is the call's
+    temp of REF cells.
+- **String / array / object reads of a name bound to a cell slot.** Fixed in the front end: an alias of a cell slot
+  (`$r = &$o->untyped`, `&$a[k]` of a cell array) stays a cell (`InferNodes::inferRefAddr` sets `refBoundCell`), so its
+  stores box and its reads are the cell, not the last value stored through this name. A name bound only to typed
+  properties of one class reads as that class (`RefPlan::$trefType`).
+  - LLVM IR changed in one AOT case (`ref_to_static_prop`), which passes.
+  - `-k ref` on LLVM: 329 / 329.
+- **`in_array`, and one-array `max` / `min`, over a haystack the inline lowering does not take** (cell elements, loose
+  compares). These go to `prelude/native/arrays.php` (`__nat_in_array` over the stdlib's `array_search`; `__nat_max` /
+  `__nat_min` with php's empty-array ValueError).
+- **`byref_variadic_*`:**
+  - a cell string offset (`$types[$i]` with a cell key): an int cell's value, else php's TypeError;
+  - an element reference of a by-ref pack;
+  - by-ref foreach over a property.
+
+  `byref_variadic_foreach_keep`, `_pack`, `_store` and `_write` pass.
+
+**Fixed on the way.**
+- Native: a typed sink's string coercion (`TypeCheck::coerceScalar`'s `Cast::$typeErr`) was ignored. A non-numeric
+  string stored 0 instead of raising "Cannot assign string to …" (`typed_prop_ref_store_*`).
+- Native: `array_shift` after an unset of the head returned the tombstoned element. This also happened on the base
+  compiler (case `arr_shift_after_unset`).
+- Front end, LLVM-visible: a store through a reference to a typed `bool` property kept the raw scalar. It now takes the
+  truth value (AOT case `ref_typed_bool_prop_coerce`).
+
+**M6.11 (lazy-box test fold): measured, dropped.** In a ref-heavy microbench (aliases, a by-ref int param and a swap in
+a 30M-iteration loop), the loop has 4 lazy-box `cbnz` tests among about 450 instructions. Each test is one predicted
+branch on the hot path, and the three redundant tests after an allocation are in the prologue. Best of 5 the binary
+runs 0.25–0.30 s against the base compiler's 0.30 s, at load average 65, so the difference is lost in noise. The plan's
+threshold is 5 %, and the fold cannot reach it.
+
+**Tally** (`native_refusals.sh` §1.2 filters, `--run`): before (2f97f2744, 283 cases) 112 pass, wrong 1 (`typedef_refine`);
+before the `spike/native-backend` merge (285 cases) 147 pass; final tree (dd9788096, merged with bc436f894) **176 pass**,
+wrong 3: `typedef_refine` (not a reference case) and `array_spread_keeps_refs` / `byref_variadic_mixed_spread`, both
+wrong on bc436f894 alone too (the async merge lets `[...$xs]` of a cell array compile through `__nat_spread`, which copies
+values: php keeps a shared reference element, and a spread into a by-ref pack binds references). No case that passed
+regressed. Fixed on the merged tree: `byref_cellify_owned_source_no_leak` (SIGSEGV on bc436f894 and on the base: a
+cell-element array stored into a typed-element local was reinterpreted; now `ArrayRuntime::TYPED` converts it, case
+`arr_cell_to_typed_store`).
+
+**Gates** (tree dd9788096): `bin/build` clean; `tests/native` 255/255 plain, `--linux`, `NBE_EH_ASSERT=1`, `NBE_CHECK=1`;
+`--arch x86_64` 250/250 (5 OpenSSL / Rosetta skips); `xfail.sh` 83 XFAIL, 0 XPASS. Bench (`tests/native/bench`, best of
+5): acc 0.13, concat 0.12, dispatch 0.08, fib 0.17, list 0.10, mandel 0.44, vec 0.07 s, the same as the base compiler.
+LLVM: each shared change was checked with the `dump-llvm-mir` md5 over all AOT cases against the base compiler, and
+the differing cases plus the `ref` / `foreach` / `closure` / `spread` families pass on LLVM (counts above and §10).
+
+**Still refused (M6-related).**
+- **Element writes:**
+  - a nested element write through a cell base (`$q["a"][] = 3` with `$q` a cell; 5 cases);
+  - a by-ref argument / reference of an element of a raw-element array property (`byref_array_property`; the front end
+    promotes local arrays only);
+  - a by-ref argument of a property of a property (`byref_property`: the receiver must stay alive for the call).
+- **`new stdClass` (10 cases).** This belongs to another milestone.
+- **Spreads:** `[...$xs]` keeping shared reference elements and a spread into a by-ref pack (the two wrong cases above).
+- **Dynamic calls:**
+  - the decision-4 refusal of a dynamic `$f($x)` where a by-ref thunk exists;
+  - `byref_array_retype_method_callees` (§10: native has no null array).
+- **Refs and leaks:**
+  - by-ref returns of a property slot (2 cases);
+  - var_dump's `&` marker;
+  - cycle collection (#669).
+
+## 12. As built: M6 residue (2026-11-19, branch `spike/native-m6z`)
+
+| item | status | what landed |
+|---|---|---|
+| 1. nested element writes through a cell base | done | `$q['a'][] = 3`, `$q['c']['d'] = 4`, `$h->p['k'][] = …` with `$q` / `$q['a']` cells: `cellBaseRead` opens the level walk `elemBox` already did for references (`elemBox(…, open: true)`: every cell level separated out into a frame slot, a REF level deref'd), the leaf store goes through the slot, `elemChainClose` boxes the levels back. `unset($c['a']['b'])` stays refused (the walk vivifies) |
+| 2. element references of array properties | done (front end, both backends) | `Module::$refElemProps`: an element of an array property handed to a by-ref parameter (VivifyRefArgs, any callee), `$r = &$o->a[k]`, `return $o->a[k]` from a by-ref function, an element argument of a dynamic call: the property's elements become cells (`scanCellElemProps`). Natively a property / static root element by-ref argument passes its box (`refArg` → `elemBox`, a typed param through M6.10's scratch) |
+| 3. by-ref argument of a property of a property | done | `bump($l->a->x)`: the receiver rides a `__bd` temp holding a count until the call returns (`refArg`); `$r = &$l->a->x` / `[&$l->a->u]` promote the slot through the inner object (`propBox`: the box outlives it) |
+| 4. by-ref returns of a property / element slot | done | `Program::$cellRet`: a by-ref function returning `$o->p` / `$a[k]` hands out the slot's box (`propBox` / `elemBox`, retained); a typed property becomes a typed-reference slot (`trefMark`), so stores through the binding are checked. Callers read the box as a cell (`derefResult`, `RefPlan::$cellRetBound` with the call's type as `trefType`). Dispatch requires every target to agree |
+| 5. reference-keeping spread | done (wrong answers fixed) | `__nat_spread` hands a cell-hinted array to `__nrt_a_spread_c` (php's ZEND_ADD_ARRAY_UNPACK: `elem_dup`, a shared REF stays shared, an rc-1 one unwraps). `array_spread_keeps_refs`, `byref_variadic_mixed_spread` pass |
+| 6. var_dump `&` | done | routed to `__nat_var_dump` (prelude/native/printers.php): an element whose REF box has another holder prints `&` (`__nat_elem_ref`); a closure's by-ref captures print it. print_r prints none (php) |
+| 7. decision-4 dynamic by-ref refusal | replaced | `$f($x)` where some thunk takes parameter i by reference hands a REF cell of the variable (`LowerClosures::dynRefArg`): a cell local lives in a box (`RefPlan::$dynRef`), an element / property / static gives its box; a typed local or a raw-channel element rides a temp box read back after the call (a target writing another type raises the local's TypeError: the front end typed the name). The thunk binds the box for a by-ref param and reads the value for a by-value one. Internal callers pass values, except `array_walk` (position 0 by reference, php's semantics) |
+| 8. typed-reference ceilings | partly | a bare `array` property (code 5) takes references; a global / static bound to a typed property is checked (static boxes carry the source word in a typed-reference program); `$r++` / `$r--` past the int range raise php's increment message (`__nat_tref_step`); a fractional float (string) into an int reference raises TypeError with php's deprecation text (our rule: a deprecation throws). Union / enum typed properties stay refused (a record is one class code; a union needs a list of them) |
+
+**Fixed on the way.**
+- `$a = $b[$k] = v` with a cell slot returned the slot's boxed word typed as the value (`storeElement` now answers `assignResult`).
+- `isset($c['a']['b'])` over cells raised for an absent outer level (`probeElem` probes each level).
+- `array + array` of two array cells trapped (`__nrt_arith`): php's union, cellifying when the hints differ.
+- A cell-element array passed to a parameter the front end narrowed to raw non-cell elements of a class `TYPED` cannot convert into (`vec[vec[int]]`, stdlib compiled from source with call-site refinement) read cells as raw words; refused by name.
+- Returning a cell local that lives in a box (it went to a dynamic call by reference) moved the plan's count out of a
+  box the exit then freed: the caller now takes a retain (`cellReturn`).
+- The temp of references a spread into a by-ref pack builds (`__rsp_N`, LowerFns::lowerRefSpread) lived to the end of
+  the scope, so every spread element stayed a shared reference (var_dump `&`): natively it is released once the pack
+  shares them.
+
+**Still refused / open (M6-related).**
+- `unset($c['a']['b'])` through cell levels (the slot walk vivifies the outer level; php creates nothing).
+- A dynamic by-ref argument that is a foreach key / value variable or a by-ref param without a box (named refusal).
+- A typed local handed to a dynamic call's by-ref target that writes another type raises TypeError (php retypes the
+  variable; the front end typed it).
+- Union / enum typed-property references (a type record holds one class code).
+- A fractional float into a typed int property assigned directly (not through a reference) still truncates silently
+  (TypeCheck's coercion); through a reference it throws.
+- Cycle collection (#669).
+- Not reference work, newly reachable once nested writes compile: `array_intersect_key(...$l)` (a spread call to a
+  builtin through a Monomorphize clone name: "Call to undefined function array_intersect_key$mono$p0_vec_cell",
+  `array_merge_spread_assoc_keeps_source`); a stdlib function compiled from source whose array param call-site
+  refinement narrowed to `vec[vec[int]]` while the caller passes `vec[cell]` (`cow_nested_after_array_map`): refused by
+  name now, the root is the front end's call-site element refinement.
+
+**Tally** (the §1.2 name filters, plus `spread`, `var_dump`, `print_r`: 388 `tests/aot` cases, compiled and run
+natively; base = 7bde7682d). §1.2 filters (285 cases): 176 pass, 3 wrong → **192 pass, 1 wrong** (`typedef_refine`, not
+a reference case). All filters: 216 pass, 12 wrong → 234 pass, 10 wrong (the rest are dynamic-builtin spreads,
+`spread_hash_outer_not_from_zero`, closure printing: not reference work). No case that passed regressed. The 76 AOT cases
+with a nested element write: 5 → 34 pass, the "element write through a cell base" refusal 44 → 0.
+
+**LLVM.** `dump-llvm-mir` md5 over all 2910 AOT cases against the base compiler: 5 differ (`byref_array_property`,
+`byref_method_return`, `foreach_ref_var_captured_by_closure_ref`, `ref_append_prop_listeners`, `ref_elem_append_nested`:
+array properties promoted to cell elements); all 5 pass on LLVM; `-k byref_` 149 / 149, `-k ref_` 219 / 219.
+
+**Gates** (tree 17496e965; `spike/native-backend` has nothing newer to merge): `bin/build` clean; `tests/native` 264 / 264
+plain, `--linux`, `NBE_EH_ASSERT=1`, `NBE_CHECK=1`; `--arch x86_64` 259 / 259 (5 OpenSSL / Rosetta skips); `xfail.sh` 83
+XFAIL, 0 XPASS. Bench (best of 5, base compiler in brackets): acc 0.13 (0.13), concat 0.12 (0.12), dispatch 0.08 (0.08),
+fib 0.17 (0.17), list 0.11 (0.11), mandel 0.44 (0.44), vec 0.07 (0.08) s. New cases (each fails on the base: refused or
+wrong): `ref_nested_cell_write`, `ref_prop_slots`, `ref_prop_of_prop`, `ref_spread`, `ref_var_dump`, `ref_dyn_call`,
+`ref_return_addressed`, `ref_typed_more`, `cell_array_union`; the leak-prone ones carry a 200k-iteration flat check.

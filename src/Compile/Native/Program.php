@@ -40,6 +40,20 @@ final class Program
      * Per program, so a program without them pays nothing; the stdlib is lowered with the program, so its bodies follow.
      */
     public static bool $refCells = false;
+    /**
+     * Typed properties a reference is taken to (references-m6-plan §10), `"Class::prop"` for every class sharing the
+     * slot → its source record symbol ('' until emitted): their slots hold cells (a REF cell once referenced), and the
+     * program's reference boxes carry type sources. Set by {@see Lower} (`trefScan`).
+     * @var array<string, string>
+     */
+    public static array $tref = [];
+
+    /**
+     * By-ref functions that return a property or element slot by reference: the box they hand out is the slot's, which
+     * holds a cell, so every caller reads it as one. Set by {@see Lower} (`trefScan`).
+     * @var array<string, bool>
+     */
+    public static array $cellRet = [];
     /** NBE_TIME: microseconds spent in Lower (MIR → LIR, runtime roots, class functions) */
     private static int $lowerUs = 0;
 
@@ -52,7 +66,7 @@ final class Program
         MirFixups::run($module);
         Lower::eraseCallables($module);
         $fns = Lower::reachable($module);
-        self::$refCells = $module->hasRefCells || self::refForms($fns);
+        self::$refCells = $module->hasRefCells || self::refForms($fns) || Lower::dynRefUsed($fns);
         $dump = (string)\getenv('NBE_MIR');
         if ($dump !== '') {
             // debug: the final MIR of every reachable function whose name contains $dump (debugging.md)
@@ -97,6 +111,8 @@ final class Program
             $drops[] = $cf->symbol;
         }
         $rt->setDropTargets(\implode(',', $drops));
+        // the helpers the late functions (generator resume bodies, raise / class functions) reach set their needs too
+        $rt->functions(Lower::runtimeRoots($lirs));
         if ($rt->needsCname) {
             $lirs[] = $lower->cnameFunction();
         }
@@ -136,6 +152,10 @@ final class Program
         /** @var \Compile\Mir\Node[] $stack */
         $stack = [];
         foreach ($fns as $fd) {
+            if ($fd->isGenerator && $fd->returnsByRef) {
+                // a by-ref generator yields REF cells
+                return true;
+            }
             $stack[] = $fd->body;
         }
         while ($stack !== []) {

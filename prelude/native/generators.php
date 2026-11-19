@@ -3,7 +3,7 @@
 // Native-backend generators (docs/design/native/generators.md). A generator object is a pooled native object of
 // class Generator, one descriptor per generator function: the header, then the words
 //   0 resume fn, 1 state (0 not started, k suspended at yield k, -1 finished), 2 flags (1 running,
-//   2 at the first yield, 4 returned), 3 current (cell), 4 key (cell), 5 largest integer key, 6 sent (cell),
+//   2 at the first yield, 4 returned, 8 yields by reference), 3 current (cell), 4 key (cell), 5 largest integer key, 6 sent (cell),
 //   7 return value (cell), 8 exception to raise at the yield (or the destroy marker),
 // then the frame: the values live across a yield (Native\LowerGenerators). The functions up to __nat_gen_run are
 // native builtins (Lower::GEN_NAT); their bodies only give the front end their types.
@@ -123,6 +123,18 @@ final class Generator implements Iterator
     {
         if (__nat_gen_w($this, 1) < 0) {
             throw new Exception('Cannot traverse an already closed generator');
+        }
+        $this->rewind();
+    }
+
+    /** `foreach (… as &$v)` over a generator: php's get_iterator by reference, then rewind. */
+    public function __nat_fe_ref(): void
+    {
+        if (__nat_gen_w($this, 1) < 0) {
+            throw new Exception('Cannot traverse an already closed generator');
+        }
+        if ((__nat_gen_w($this, 2) & 8) === 0) {
+            throw new Exception('You can only iterate a generator by-reference if it declared that it yields by-reference');
         }
         $this->rewind();
     }
