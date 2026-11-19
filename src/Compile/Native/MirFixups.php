@@ -27,6 +27,13 @@ final class MirFixups
         foreach ($m->functions as $fd) {
             $cellStores = self::cellStores($fd->body);
             $arrayLocals = self::arrayLocals($fd->body);
+            foreach ($fd->params as $p) {
+                if ($p->byRef && $p->arrayHinted && $p->type->kind === Type::KIND_UNKNOWN) {
+                    // a by-ref `array` parameter with no element type (`#[RefOut] array &$resource_usage = []`): an
+                    // array of cells, the bare `array` it is, so caller and callee agree on the box
+                    $p->type = Type::vec(Type::cell());
+                }
+            }
             if ($fd->returnType->kind === Type::KIND_NULL && \str_starts_with($fd->name, '__closure_')) {
                 // a closure the front end typed `null` (its only return is `return null;`): called through the closure
                 // ABI, which answers a cell ({@see Lower::eraseCallables} types untyped closures so)

@@ -808,7 +808,8 @@ final class Lower
         if ($k === 'i' && $old === 'c') {
             return;
         }
-        if ($k === 'c' && $old === 'i') {
+        if ($k === 'c' && ($old === 'i' || $old === 'f' || $old === 's' || $old === 'o')) {
+            // a loop binding cells to a local typed scalar / string / object elsewhere: a cell local (its typed stores box)
             $this->localKind[$name] = 'c';
             return;
         }
