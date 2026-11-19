@@ -26,6 +26,7 @@ final class MirFixups
         $fe = 0;
         foreach ($m->functions as $fd) {
             $cellStores = self::cellStores($fd->body);
+            $arrayLocals = self::arrayLocals($fd->body);
             if ($fd->returnType->kind === Type::KIND_NULL && \str_starts_with($fd->name, '__closure_')) {
                 // a closure the front end typed `null` (its only return is `return null;`): called through the closure
                 // ABI, which answers a cell ({@see Lower::eraseCallables} types untyped closures so)
@@ -36,9 +37,21 @@ final class MirFixups
             $stack = [$fd->body];
             while ($stack !== []) {
                 $n = \array_pop($stack);
-                if ($ptrRet && $n instanceof Return_ && $n->value !== null && $n->value->kind === Node::KIND_NULL_CONST) {
-                    // `return null` from a `?Ffi\Ptr` function: an address natively, null is 0
-                    $n->value = new IntConst(0, $fd->returnType);
+                if ($ptrRet && $n instanceof Return_ && $n->value !== null) {
+                    // `return null` (or a null arm of `return $c ? $p : null`) from a `?Ffi\Ptr` function: an address
+                    // natively, null is 0
+                    if ($n->value->kind === Node::KIND_NULL_CONST) {
+                        $n->value = new IntConst(0, $fd->returnType);
+                    } elseif ($n->value instanceof \Compile\Mir\Ternary) {
+                        $t = $n->value;
+                        if ($t->then !== null && $t->then->kind === Node::KIND_NULL_CONST) {
+                            $t->then = new IntConst(0, $fd->returnType);
+                        }
+                        if ($t->else_->kind === Node::KIND_NULL_CONST) {
+                            $t->else_ = new IntConst(0, $fd->returnType);
+                        }
+                        $t->type = $fd->returnType;
+                    }
                 }
                 if ($n instanceof StoreStaticProp_ && $n->declared !== null && self::closureLike($n->declared)) {
                     // the class's slot type is erased to a cell ({@see Lower::eraseCallables}); the store's copy of it too
@@ -59,6 +72,11 @@ final class MirFixups
                     $n->ownBind = null;
                     $n->valueVar = $tmp;
                     \array_unshift($n->body->stmts, $st);
+                }
+                if ($n instanceof StoreLocal && $n->value->kind === Node::KIND_NULL_CONST && ($n->type->kind === Type::KIND_NULL || $n->type->kind === Type::KIND_UNKNOWN)
+                    && isset($arrayLocals[$n->name])) {
+                    // `$r = null` (typed null / unknown) into a local the other stores type as an array: that array type
+                    $n->type = $arrayLocals[$n->name];
                 }
                 if ($n instanceof StoreLocal && $n->type->isArray() && $n->value->kind === Node::KIND_NULL_CONST) {
                     // null into a local the front end typed as an array (`$w = null` for stream_select's by-ref sets):
@@ -102,6 +120,27 @@ final class MirFixups
             if ($x instanceof Foreach_ && !$x->byRef && $x->iterClass === '' && $x->array->type->isArray() && ($x->array->type->element?->kind ?? Type::KIND_CELL) === Type::KIND_CELL) {
                 // a loop elsewhere in the function binds the same name to cells
                 $out[$x->valueVar] = true;
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        return $out;
+    }
+
+    /** @return array<string, Type> locals some store in `$n` types as an array: the first such type (closures are their own functions) */
+    private static function arrayLocals(Node $n): array
+    {
+        /** @var array<string, Type> $out */
+        $out = [];
+        /** @var Node[] $stack */
+        $stack = [$n];
+        while ($stack !== []) {
+            $x = \array_pop($stack);
+            if ($x instanceof StoreLocal && $x->type->isArray() && !isset($out[$x->name])) {
+                $out[$x->name] = $x->type;
             }
             foreach ($x->children() as $c) {
                 if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {

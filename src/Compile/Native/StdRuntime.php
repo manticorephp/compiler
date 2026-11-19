@@ -59,6 +59,9 @@ final class StdRuntime
      * handler ({@see CrashTrace::INIT}) when it is on.
      */
     public const START = '__nrt_x_start';
+    /** `environ()` → libc's `char **environ` (Darwin `*_NSGetEnviron()`, Linux through the relocated word {@see ENVIRON_PTR}) */
+    public const ENVIRON = '__nrt_x_environ';
+    public const ENVIRON_PTR = 'nrt_environ_p';
     /** the process argc / argv words {@see START} saves */
     public const ARGC = 'nrt_argc';
     public const ARGV = 'nrt_argv';
@@ -171,6 +174,9 @@ final class StdRuntime
             $b->at($read);
             $ts = $b->adr('nrt_ts');
             $b->ret($b->op('add', $b->op('mul', $b->ld($ts, 0), $b->k(1000000000)), $b->ld($ts, 8)));
+        } elseif ($name === self::ENVIRON) {
+            $p = Target::$linux ? $b->ld($b->adr(self::ENVIRON_PTR), 0) : $b->call('_NSGetEnviron', []);
+            $b->ret($b->ld($p, 0));
         } elseif ($name === self::START) {
             // main's (argc, argv), untouched by its prologue: `$argc` / `$argv` read them (__mir_argc / __mir_argv_at)
             $this->rt->bss[self::ARGC] = 8;

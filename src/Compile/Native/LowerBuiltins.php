@@ -269,6 +269,35 @@ trait LowerBuiltins
             $this->int($a[0]);
             return $this->call(StdRuntime::CLOCK_NS, [$this->expr($a[0])], 'i');
         }
+        if (($name === '__mir_env_count' && $argc === 0) || ($name === '__mir_env_at' && $argc === 1)) {
+            // $_ENV / getenv(): libc's environ, "NAME=value" C strings up to a NULL (prelude/cli.php __mc_env)
+            if (Target::$linux && !isset($this->ptrData[StdRuntime::ENVIRON_PTR])) {
+                $this->ptrData[StdRuntime::ENVIRON_PTR] = \str_repeat("\0", 8);
+                $this->relocs[StdRuntime::ENVIRON_PTR] = [0 => 'environ'];
+            }
+            $env = $this->call(StdRuntime::ENVIRON, [], 'i');
+            if ($name === '__mir_env_at') {
+                $this->int($a[0]);
+                $d = $this->f->newVreg();
+                $this->emit(new LirOp('ld', $d, [$this->alu('add', $env, $this->aluK('lsli', $this->expr($a[0]), 3))], 0));
+                return $d;
+            }
+            $n = $this->f->newVreg();
+            $this->emit(new LirOp('const', $n, [], 0));
+            $loop = $this->f->newBlock();
+            $more = $this->f->newBlock();
+            $done = $this->f->newBlock();
+            $this->br($loop);
+            $this->start($loop);
+            $w = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $w, [$this->alu('add', $env, $this->aluK('lsli', $n, 3))], 0));
+            $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'eq', $done->id, $more->id));
+            $this->start($more);
+            $this->emit(new LirOp('mov', $n, [$this->aluK('addi', $n, 1)]));
+            $this->br($loop);
+            $this->start($done);
+            return $n;
+        }
         if ($name === '__mir_argc' && $argc === 0) {
             $d = $this->f->newVreg();
             $this->emit(new LirOp('ld', $d, [$this->symAdr(StdRuntime::ARGC)], 0));

@@ -3,7 +3,7 @@
 // getenv / putenv straight to libc's environ, STDOUT / STDERR / a php://stdout handle (libc's FILE*) in program order
 // with echo, gettype of a stream, print and
 // flush, intval with a base, pow / `**` (int, float, numeric strings, overflow to float), is_a with a literal class,
-// a `?Ffi\Ptr` slot and return holding null (superset: no php oracle, the last three
+// a `?Ffi\Ptr` slot and return holding null (superset: no php oracle, the last five
 // bools of the expected output are written by hand).
 var_dump(getenv('NBE_SURELY_UNSET_VAR'));
 var_dump(putenv('NBE_ENV_T=hello world'), getenv('NBE_ENV_T'));
@@ -31,5 +31,6 @@ $e = new E('x');
 var_dump(is_a($e, 'Exception'), is_a($e, 'E'), is_a($e, 'LogicException'));
 final class Holder { public ?\Ffi\Ptr $p = null; }
 function maybe(bool $y): ?\Ffi\Ptr { if ($y) { return int_to_ptr(8); } return null; }
+function pick(bool $y): ?\Ffi\Ptr { return $y ? int_to_ptr(16) : null; }
 $h = new Holder();
-var_dump($h->p === null, maybe(false) === null, maybe(true) === null);
+var_dump($h->p === null, maybe(false) === null, maybe(true) === null, pick(false) === null, pick(true) === null);
