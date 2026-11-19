@@ -56,8 +56,6 @@ final class Routes
         'set_exception_handler' => ['__nat_call_dyn', '__nat_xh_dispatch', '__nat_xh_stack'],
         'register_shutdown_function' => ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_shutdown', '__nat_is_callable'],
         'is_callable' => ['__nat_is_callable', '__nat_call_dyn'],
-        // LowerExprs: function_exists is `__mir_fn_exists`, the callable tables answer
-        'function_exists' => ['__nat_fn_exists', '__nat_fn_find', '__nat_call_dyn'],
         'in_array' => ['__mc_search', '__nat_in_array', 'array_search'],
         'max' => ['__nat_max'],
         'min' => ['__nat_min'],

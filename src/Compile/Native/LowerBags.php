@@ -89,6 +89,7 @@ trait LowerBags
         $v = $this->cellElemWord($n->value);
         $this->late[self::BAG_SET] = true;
         $this->call(self::BAG_SET, [$o, $this->lit($n->property), $v], '');
+        $this->checkExc($this->stmtLive);
         return $this->assignResult($n->value, $v);
     }
 
@@ -113,6 +114,7 @@ trait LowerBags
         $o = $this->bagRecv($t->object, 'read');
         $this->late[self::BAG_UNSET] = true;
         $this->call(self::BAG_UNSET, [$o, $this->lit($t->property)], '');
+        $this->checkExc($this->stmtLive);
     }
 
     /** Does `$c` or a class below it declare `$prop` (a store through an imprecise static type is not dynamic)? */
@@ -331,6 +333,7 @@ trait LowerBags
                 $this->late[self::BAGSLOT] = true;
                 $this->late[self::BAG_SET] = true;
                 $this->call(self::BAG_SET, [$this->expr($recv), $nm, $v], '');
+                $this->checkExc($this->stmtLive);
                 $r = $this->assignResult($n->value, $v);
                 return ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
             });

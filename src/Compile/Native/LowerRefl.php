@@ -9,7 +9,7 @@ use Compile\Mir\Call;
  * Reflection: the `__mc_refl_*` builtins of prelude/reflection.php over the {@see ReflData} records. Field reads
  * are loads (0 through a null handle, as on the LLVM path); the name lookups (`find`, `mrow`, `prow`, `member`,
  * `tramp`, `parent`) are routed to prelude/native/reflection.php ({@see Routes}); the indirect calls (`invoke`,
- * `call0`, `call1`, `prop_set`) are `calli` with a pending-exception check. Closure reflection (`clo_*`) finds no rows.
+ * `call0`, `call1`, `prop_set`) are `calli` with a pending-exception check. Closure reflection (`clo_*`) raises an Error.
  */
 trait LowerRefl
 {
@@ -124,25 +124,24 @@ trait LowerRefl
             return $this->classExists($n);
         }
         if ($name === '__mir_fn_exists') {
-            // function_exists: the callable tables when the program has them (a user-code function_exists demands
-            // them, Routes), else the reflection registry (the reflection prelude's ReflectionFunction)
-            $fn = isset($this->callees['__nat_fn_exists']) && self::$dynCalls ? '__nat_fn_exists' : '__nat_refl_fn_exists';
-            if (!isset($this->callees[$fn])) {
-                $this->stmt($n->args[0]);
-                return $this->kInt(0);
+            // the reflection prelude's ReflectionFunction asks the reflection registry; php's function_exists of a
+            // runtime name (every function, builtins included) has no native table yet
+            if (!$this->fd->isPrelude || !isset($this->callees['__nat_refl_fn_exists'])) {
+                $this->reject('function_exists of a runtime name', '');
             }
-            return $this->userCall($this->synth($fn, $n->args, \Compile\Mir\Type::bool_(), $n));
+            return $this->userCall($this->synth('__nat_refl_fn_exists', $n->args, \Compile\Mir\Type::bool_(), $n));
         }
         if (!self::reflNat($name)) {
             return -1;
         }
         $a = $n->args;
         if (\str_starts_with($name, '__mc_refl_clo_')) {
-            // ponytail: no closure rows natively (a closure is a native object with its own view, closures.md):
-            // ReflectionFunction of a closure finds none; map the closure view here when a program needs it
+            // ponytail: no closure rows natively (a closure is a native object with its own view, closures.md): reflecting
+            // a closure raises instead of answering wrong; map the closure view here when a program needs it
             foreach ($a as $x) {
                 $this->stmt($x);
             }
+            $this->raiseText('native: reflection of a closure is not supported');
             return $name === '__mc_refl_clo_find' ? $this->kInt(0) : $this->cellConst(MemoryAbi::CELL_NULL);
         }
         $f = self::REFL_FIELDS[$name] ?? null;

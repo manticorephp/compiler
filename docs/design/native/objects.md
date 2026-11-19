@@ -675,7 +675,7 @@ prelude/native/reflection.php, linear scans); free functions sit in `nrt_refl_fn
 native result is not a cell through a boxing wrapper `nrt_rbox_*` (the builtins call through an i64-returning pointer
 expecting the LLVM ABI's cell). An untyped function returning a value no inference reached returns a cell natively.
 `class_exists` / `enum_exists` / `interface_exists` / `trait_exists` fold for a literal name, else ask the registry;
-`__mir_fn_exists` asks the callable tables. Fixed on the way (native): prelude `__toString` (only the Throwables' stay
+ReflectionFunction's `__mir_fn_exists` asks the free-function registry (a user-code `function_exists` of a runtime name stays refused: no table of every function). `$o->$m(args)` is the callable array `[$o, $m]` (MirFixups). Fixed on the way (native): prelude `__toString` (only the Throwables' stay
 uncompiled), a cell stored into an object / array / string slot or a typed static (the reflection setters), borrowed
 cell conditionals, `?int` operands of bitwise operators, `new` of an abstract class raising php's Error, a
 declared cell-element array returned from a typed buffer (boxed per element), `__mir_throw_type_error`.
@@ -685,7 +685,7 @@ calls `offsetUnset` (reads, writes and isset were already there).
 
 Ceilings:
 - Closure reflection (`__mc_refl_clo_*`): no closure rows natively (a closure is a native object with its own view,
-  closures.md); `ReflectionFunction` of a closure finds none.
+  closures.md); reflecting a closure raises "native: reflection of a closure is not supported".
 - A prelude / stdlib class reached only through a computed name has records without trampolines or accessors
   (invoke / newInstance / getValue answer "not invokable"); a constructor-less allocation of a class only the stdlib
   `.sig` declares traps (`__mc_uninit_*`).

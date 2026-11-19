@@ -487,7 +487,6 @@ final class Lower
                 /** @var string[] $extra */
                 $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user, $name), self::fiberCallees($n));
                 if ($n instanceof Call && $n->function === '__mir_fn_exists') {
-                    $extra[] = '__nat_fn_exists';
                     $extra[] = '__nat_refl_fn_exists';
                 }
                 if ($n instanceof Call && isset(self::EXISTS[$n->function]) && \count($n->args) > 0
