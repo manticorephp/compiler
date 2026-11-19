@@ -1037,6 +1037,10 @@ trait LowerBuiltins
         }
         $this->br($join);
         $this->start($some);
+        if ($name === 'array_shift') {
+            // the first LIVE element: an unset head leaves a tombstone in slot 0 until a full walk compacts it
+            $this->call(ArrayRuntime::LIVE_LEN, [$a], 'i');
+        }
         $fl = $this->f->newVreg();
         $this->emit(new LirOp('ld', $fl, [$a], MemoryAbi::ARRAY_FLAGS_OFFSET));
         if ($name === 'array_pop') {

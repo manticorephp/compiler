@@ -2551,6 +2551,21 @@ final class Lower
         if ($to === 's') {
             return $this->strOperand($n->operand, $n->allocKind === AllocationKind::ARENA);
         }
+        if ($from === 's' && ($to === 'i' || $to === 'f') && $n->type->kind !== Type::KIND_BOOL && \str_starts_with($n->typeErr, 'Cannot assign string')) {
+            // a typed sink's coercion (TypeCheck::coerceScalar): a non-numeric string raises its TypeError, not 0
+            $mark = \count($this->tmpV);
+            [$cv, $raw] = $this->boxNode($n->operand);
+            $fresh = $raw >= 0 && $this->freshStr($n->operand);
+            if ($fresh) {
+                $this->pushTmp($raw, 's');
+            }
+            $d = $this->unboxTo($n->type, $cv, 'Cannot assign ', \substr($n->typeErr, \strlen('Cannot assign string')));
+            $this->truncTmp($mark);
+            if ($fresh) {
+                $this->release($raw);
+            }
+            return $d;
+        }
         if ($from === 's') {
             return $this->numOf($n->operand, $n->type->kind === Type::KIND_BOOL ? 'b' : $to);
         }
