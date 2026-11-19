@@ -385,7 +385,7 @@ final class Lower
                 if ($n instanceof Block) {
                     self::genYieldFromStores($n);
                 }
-                if ($n instanceof Foreach_ && $n->array->type->isGenerator()) {
+                if ($n instanceof Foreach_ && ($n->array->type->isGenerator() || $n->iterClass === 'Generator')) {
                     foreach (self::genForeach($n, $ct) as $callee) {
                         if (isset($byName[$callee]) && !isset($seen[$callee])) {
                             $seen[$callee] = true;
@@ -725,7 +725,7 @@ final class Lower
                 $this->bindKind($n->keyVar, 'c');
             }
         } elseif ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o') {
-            $this->bindKind($n->valueVar, $this->iterVarKind($n, 'current'));
+            $this->bindKind($n->valueVar, $n->byRef || isset($this->rp->cellBound[$n->valueVar]) ? 'c' : $this->iterVarKind($n, 'current'));
             if ($n->keyVar !== null) {
                 $this->bindKind($n->keyVar, $this->iterVarKind($n, 'key'));
             }
@@ -1104,7 +1104,7 @@ final class Lower
             }
             return;
         }
-        if ($n instanceof Foreach_ && $n->bindRef) {
+        if ($n instanceof Foreach_ && $n->bindRef && $n->iterClass === '') {
             $this->foreachBindRef($n);
             return;
         }
@@ -1340,7 +1340,7 @@ final class Lower
         }
         $this->retWord = -1;
         $dropped = false;
-        if ($this->fd->returnsByRef) {
+        if (RefPlan::retBox($this->fd)) {
             $r = $this->refReturnBox($v);
             $this->ownDrops($n, '');
             $dropped = true;
@@ -2953,12 +2953,12 @@ final class Lower
         $top = $this->slotTop;
         $args = $this->argVals($fd, 0, $n->args, $n->line, true);
         $this->nullArgChecks($fd, $n, $args);
-        $rk = $fd->returnsByRef ? 'i' : self::kind($fd->returnType);
+        $rk = RefPlan::retBox($fd) ? 'i' : self::kind($fd->returnType);
         $d = $this->call(self::symbol($fd->name), $args, $rk === '' ? 'i' : $rk);
         $this->refCheck($post, $top, $n->ownLive);
         $this->truncTmp($mark);
         $this->releaseArgs($n->args, $args);
-        return $fd->returnsByRef && !$raw ? $this->derefResult($n, $d) : $d;
+        return RefPlan::retBox($fd) && !$raw ? $this->derefResult($n, $d) : $d;
     }
 
     /**

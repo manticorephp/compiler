@@ -131,14 +131,14 @@ final class RefPlan
     /**
      * Does `$fd` keep by-ref param `$p` beyond the call, so its callers must hand a box? The front end's `refKept`
      * (stored as a REF cell, captured, …), or a by-ref function returning it by reference (`return $p;`, plan M6.7:
-     * computed here, no MIR change).
+     * computed here, no MIR change). A generator keeps every by-ref param: its frame outlives the call.
      */
     public static function keeps(FunctionDef $fd, \Compile\Mir\Param $p): bool
     {
-        if ($p->refKept) {
+        if ($p->refKept || ($p->byRef && $fd->isGenerator)) {
             return true;
         }
-        if (!$p->byRef || !$fd->returnsByRef) {
+        if (!$p->byRef || !self::retBox($fd)) {
             return false;
         }
         /** @var Node[] $stack */
@@ -158,6 +158,12 @@ final class RefPlan
         return false;
     }
 
+    /** Does a call of `$fd` answer a box? A by-ref function; a by-ref generator answers its Generator (it yields boxes). */
+    public static function retBox(FunctionDef $fd): bool
+    {
+        return $fd->returnsByRef && !$fd->isGenerator;
+    }
+
     public function isA(string $name): bool
     {
         return isset($this->addressed[$name]);
@@ -166,6 +172,16 @@ final class RefPlan
     private function refuse(string $what): never
     {
         throw new \RuntimeException('native: ' . $this->fd->name . ': unsupported reference: ' . $what);
+    }
+
+    /** `$name` binds the boxes a by-ref generator yields, one per element: an owning A name of a cell. */
+    private function genBound(string $name): void
+    {
+        $this->addressed[$name] = true;
+        $this->owning[$name] = true;
+        $this->mainAliased[$name] = true;
+        $this->cellBound[$name] = true;
+        $this->binding[$name] = Type::cell();
     }
 
     /** @param array<string, bool> $byRefArgs */
@@ -190,7 +206,7 @@ final class RefPlan
                 : ($this->targets)($n->call);
             $ok = $fds !== [];
             foreach ($fds as $tfd) {
-                $ok = $ok && $tfd->returnsByRef;
+                $ok = $ok && self::retBox($tfd);
             }
             if (!$ok) {
                 $this->refuse('$' . $n->target . ' = &' . $n->call->kind . ' (needs a by-ref function call)');
@@ -198,6 +214,9 @@ final class RefPlan
             $this->addressed[$n->target] = true;
             $this->owning[$n->target] = true;
             $this->binding[$n->target] ??= $n->call->type;
+        } elseif ($n instanceof RefAddr_ && $n->lvalue instanceof ArrayAccess_ && $n->lvalue->array->type->isGenerator()) {
+            // `foreach (gen() as $k => &$v)` bound per element: `$v` binds the box the by-ref generator yielded (a cell)
+            $this->genBound($n->target);
         } elseif ($n instanceof RefAddr_) {
             if (!($n->lvalue instanceof StaticProp_) && !($n->lvalue instanceof ArrayAccess_) && !($n->lvalue instanceof \Compile\Mir\PropertyAccess_)) {
                 $this->refuse('$' . $n->target . ' = &' . $n->lvalue->kind);
@@ -241,6 +260,20 @@ final class RefPlan
                 $this->addressed[$c->name] = true;
                 $this->mainAliased[$c->name] = true;
                 $this->refCellSrc[$c->name] = true;
+            }
+        } elseif ($n instanceof Foreach_ && $n->byRef && $n->iterClass === 'Generator') {
+            if (!$n->bindRef) {
+                $this->genBound($n->valueVar);
+            }
+        } elseif ($n instanceof \Compile\Mir\Yield_ && $this->fd->returnsByRef && $n->value instanceof LoadLocal && !\str_starts_with($n->value->name, '__yf_')) {
+            // a by-ref generator yields a REF cell of the variable's box: a box of a cell
+            $name = $n->value->name;
+            $this->addressed[$name] = true;
+            $this->mainAliased[$name] = true;
+            $this->refCellSrc[$name] = true;
+            if (!isset($this->byRefParam[$name])) {
+                $this->cellBound[$name] = true;
+                $this->binding[$name] = Type::cell();
             }
         } elseif ($n instanceof Foreach_ && $n->byRef && $n->bindRef) {
             // bound per element: the body's `$v = &$a[$k]` (LowerFromAst::bindRefTakenForeachVars) does the binding

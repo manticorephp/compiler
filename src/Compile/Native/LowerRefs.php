@@ -30,6 +30,8 @@ use Compile\Mir\VecCopyOnAssign;
 trait LowerRefs
 {
     private RefPlan $rp;
+    /** @var array<string, string> `__bk` temp → the release of the box it holds ({@see refArg}) */
+    private array $bkRel = [];
     /** @var array<string, int> A name → address vreg */
     private array $refAddr = [];
     /** @var array<string, int> owning A name → box vreg (0 = none) */
@@ -525,7 +527,10 @@ trait LowerRefs
     {
         $lv = $n->lvalue;
         $t = $n->target;
-        if ($lv instanceof ArrayAccess_ || $lv instanceof \Compile\Mir\PropertyAccess_) {
+        if ($lv instanceof ArrayAccess_ && $lv->array->type->isGenerator() && $this->genRefIter !== []) {
+            // `foreach (gen() as $k => &$v)` bound per element: the box the by-ref generator yielded (+1)
+            $a = $this->genCurBox($this->genRefIter[\count($this->genRefIter) - 1]);
+        } elseif ($lv instanceof ArrayAccess_ || $lv instanceof \Compile\Mir\PropertyAccess_) {
             if ($this->localKind[$t] !== 'c') {
                 $this->rejectNode($n);
             }
@@ -880,6 +885,31 @@ trait LowerRefs
         if ($root instanceof \Compile\Mir\StaticProp_ && $levels === []) {
             return $this->staticBox($root, $pk, $a);
         }
+        $scalar = $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\BoolConst || $a instanceof \Compile\Mir\FloatConst;
+        if ($levels === [] && $pk !== '' && $ctx !== null && RefPlan::keeps($ctx, $p) && ($scalar || self::constDefault($a))) {
+            // an omitted optional by-ref the callee keeps (a generator, a capture): a fresh box of the default, the
+            // caller's count given back after the call
+            $rel = $this->boxRelFor($p->type, $pk);
+            if ($rel === null) {
+                $this->reject('omitted by-ref default of kept $' . $p->name, $p->type->toString());
+            }
+            if ($pk === 'f') {
+                $v = $this->f->newVreg();
+                $this->emit(new LirOp('fbits', $v, [$this->asF($a)]));
+            } else {
+                $v = $pk === 'i' ? $this->expr($a) : ($pk === 'c' ? $this->cellElemWord($a) : ($pk === 's' ? $this->argFor('s', $a) : $this->kInt(0)));
+            }
+            $box = $this->call(RefRuntime::NEW, [$v], 'i');
+            $tmp = '__bk' . (string)$this->biTmp++;
+            $this->localKind[$tmp] = 'i';
+            $this->bkRel[$tmp] = $rel;
+            $slot = $this->slotTop++;
+            $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+            $this->emit(new LirOp('st', -1, [$box, $this->fslot($slot)], 0));
+            $this->emit(new LirOp('mov', $this->local($tmp), [$box]));
+            $this->postPush($tmp, $slot, false);
+            return $box;
+        }
         if (($pk === 'i' || $pk === 'f') && $levels === []
             && ($a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\BoolConst || $a instanceof \Compile\Mir\FloatConst)) {
             // an omitted optional by-ref scalar (a constant default): a scratch slot nobody reads back
@@ -1229,7 +1259,10 @@ trait LowerRefs
             }
             $fs = $this->fslot($this->postSlot[$i]);
             $this->emit(new LirOp($this->localKind[$name] === 'f' ? 'ldf' : 'ld', $this->locals[$name], [$fs], 0));
-            if (\str_starts_with($name, '__bd')) {
+            if (isset($this->bkRel[$name])) {
+                // the box of an omitted by-ref default the callee keeps: the caller's count
+                $this->call($this->bkRel[$name], [$this->locals[$name]], '');
+            } elseif (\str_starts_with($name, '__bd')) {
                 // the omitted by-ref's temp ({@see refArg}): what the callee left in it is dropped
                 $this->releaseKind($this->localKind[$name], $this->locals[$name]);
             }

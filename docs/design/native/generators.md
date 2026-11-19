@@ -97,6 +97,34 @@ raises, as php does.
 - Demand: a `yield` in the program (or a generator in a prelude body) pulls class Generator into the stdlib unit;
   `yield from` pulls `__nat_yf_arr`.
 
+## References (M6, as built)
+
+Branch `spike/native-m6r-gen`, 2026-11-19 (`references.md`, `references-m6-plan.md` §8 for kept params and REF cells).
+
+- **By-ref parameters** (and a generator closure's by-ref captures): a generator keeps every by-ref param
+  (`RefPlan::keeps`: its frame outlives the call), so every caller hands a box, as for any kept param (a local becomes a
+  frame-boxed A name, an element `a_ref_box`, a module cell its static box). The creator stores the box pointer into
+  the param's frame word with a `ref_retain`, plus a pin word whose release (`ref_rel_<k>` by the param's value class)
+  the drop fn runs; the resume body's param is that frame word, its `addr`. Writes go through to the caller's
+  variable while the generator runs, and the box keeps it alive after the caller's frame is gone.
+- **`function &gen()`**: flags bit 8 (`F_BYREF`, set by the creator). A `yield $v` makes current a REF cell of `$v`'s
+  box: `RefPlan` boxes the yielded variable as a cell (`cellBound`: its int / float reads convert), `genYieldValue`
+  takes `refCellExpr`. A yielded non-variable is its value (php's notice). `__nat_gen_c` (current(), send(), by-value
+  foreach) reads through a REF cell, so by-value consumers see values.
+- **`foreach (gen() as [$k =>] &$v)`**: the first protocol call is `__nat_fe_ref` (prelude: php's "You can only iterate
+  a generator by-reference if it declared that it yields by-reference" for a generator without bit 8, then rewind).
+  Each step `$v` (an owning A name of a cell, `RefPlan::genBound`) binds current's box (`genCurBox`: the REF cell's box
+  +1, or a fresh box of a plain value); the old binding is released. The front end's bound-per-element shape (`$v =
+  &$subj[$k]` heading the body, when the body takes a reference to `$v`) binds in `refAddr` from the loop's iterator
+  (`genRefIter`).
+- A call of a `function &gen()` answers its Generator, not a box (`RefPlan::retBox`: by-ref return handling at call
+  sites, method dispatch, thunks and `RefBind_` skip generators).
+- Found on the way: an omitted by-ref default passed to a kept param (a generator's, a captured one) is a fresh box of
+  the default, released after the call (`refArg`, `__bk` temps; before, a temp that was no box was refused, and an
+  int / float default got a frame-slot address the generator would have kept); a by-value object foreach into a
+  variable that is a reference stores through it (`iterStore`); helpers reached only from late functions (resume
+  bodies) set their runtime needs (`nrt_cname` was missing at link).
+
 ## Fixed on the way (native)
 
 - The reachable walk compiled the methods of every class for a call on a cell or interface receiver; it now takes only
@@ -110,8 +138,14 @@ raises, as php does.
 
 ## Ceilings (refused unless noted)
 
-- By-reference generators (`function &gen()`), by-reference parameters of a generator, `foreach (gen() as &$v)`:
-  references, M6 ("unsupported generator that yields by reference (references, M6)").
+- By-ref generators: `yield $a[k]` / `yield $o->p` / `yield C::$p` (an element / property reference) are refused; a
+  yielded variable must be a cell box (a yielded by-ref param of a typed class is refused); `yield from` inside a
+  `function &gen()` re-yields values; a yielded scoped by-ref foreach variable (an element address) is refused. A
+  yielded variable is a cell box (`cellBound`): its string / array reads stay refused, as for any `cellBound` name.
+- The front end types a generator's by-ref `array` param `cell` (`retypedByRef`): an element write through it, or a
+  by-ref foreach over it, meets the general "element write through a cell base" / "by-ref foreach bound per element
+  over a cell" refusals (references, not generators: `generator_raw_byref_param_vivified_cell`'s `bag`).
+- A by-ref param a thunk would need (a dynamic call of a generator with by-ref params) has no thunk.
 - send() / throw() while delegating with `yield from` reach the outer generator's re-yield, not the inner generator
   (the front end's desugar; php forwards them).
 - A loop variable reused for generators (or arrays) of different element classes in one function (`local $v`), as for

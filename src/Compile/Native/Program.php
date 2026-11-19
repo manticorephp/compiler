@@ -95,6 +95,8 @@ final class Program
             $drops[] = $cf->symbol;
         }
         $rt->setDropTargets(\implode(',', $drops));
+        // the helpers the late functions (generator resume bodies, raise / class functions) reach set their needs too
+        $rt->functions(Lower::runtimeRoots($lirs));
         if ($rt->needsCname) {
             $lirs[] = $lower->cnameFunction();
         }
@@ -134,6 +136,10 @@ final class Program
         /** @var \Compile\Mir\Node[] $stack */
         $stack = [];
         foreach ($fns as $fd) {
+            if ($fd->isGenerator && $fd->returnsByRef) {
+                // a by-ref generator yields REF cells
+                return true;
+            }
             $stack[] = $fd->body;
         }
         while ($stack !== []) {

@@ -662,7 +662,7 @@ trait LowerClosures
     private static function makeThunk(FunctionDef $fd, int $skip, ?Type $env, string $display, string $how): ?FunctionDef
     {
         $user = \array_slice($fd->params, $skip);
-        if ($fd->returnsByRef) {
+        if (RefPlan::retBox($fd)) {
             return null;
         }
         // a variadic parameter takes the arguments past the fixed ones, packed ({@see packRest})
