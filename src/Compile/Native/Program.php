@@ -40,6 +40,13 @@ final class Program
      * Per program, so a program without them pays nothing; the stdlib is lowered with the program, so its bodies follow.
      */
     public static bool $refCells = false;
+    /**
+     * Typed properties a reference is taken to (references-m6-plan §10), `"Class::prop"` for every class sharing the
+     * slot → its source record symbol ('' until emitted): their slots hold cells (a REF cell once referenced), and the
+     * program's reference boxes carry type sources. Set by {@see Lower} (`trefScan`).
+     * @var array<string, string>
+     */
+    public static array $tref = [];
     /** NBE_TIME: microseconds spent in Lower (MIR → LIR, runtime roots, class functions) */
     private static int $lowerUs = 0;
 

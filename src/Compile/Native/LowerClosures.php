@@ -1451,6 +1451,34 @@ trait LowerClosures
             $p = $this->alu('add', $this->adrSym('nrt_ctab' . (string)$a[0]->value), $this->aluK('lsli', $i, 3));
             return $this->ldw($p, 0);
         }
+        if ($fn === '__nat_tref_w' || $fn === '__nat_tref_s') {
+            // a word of a typed-reference record / box / source list (prelude/native/refs.php); a string is an immortal literal
+            return $this->ldw($this->alu('add', $this->expr($a[0]), $this->expr($a[1])), 0);
+        }
+        if ($fn === '__nat_tref_isa') {
+            // object cell `$a[0]` of a class in record `$a[1]`'s id table
+            $o = $this->aluK('andi', $this->cellOf($a[0]), MemoryAbi::CELL_PAYLOAD_MASK);
+            $desc = $this->f->newVreg();
+            $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
+            $cid = $this->f->newVreg();
+            $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
+            $tab = $this->ldw($this->expr($a[1]), 16);
+            return $this->call(ObjectRuntime::CID_IN, [$cid, $this->aluK('addi', $tab, 8), $this->ldw($tab, 0)], 'i');
+        }
+        if ($fn === '__nat_tref_val') {
+            // the value a box holds (a plain cell), +1
+            $c = $this->cellMark($this->ldw($this->expr($a[0]), 0));
+            $this->cellRetain($c);
+            return $c;
+        }
+        if ($fn === '__nat_tref_put') {
+            $bx = $this->expr($a[0]);
+            $v = $this->cellElemWord($a[1]);
+            $old = $this->cellMark($this->ldw($bx, 0));
+            $this->emit(new LirOp('st', -1, [$v, $bx], 0));
+            $this->cellDrop($old);
+            return $this->kInt(0);
+        }
         if ($fn === '__nat_obj_thunk') {
             $c = $this->cellOf($a[0]);
             return $this->ldw($this->ldw($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK), MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), self::thunkAt());
@@ -1620,7 +1648,8 @@ trait LowerClosures
     public const NAT = ['__nat_word' => true, '__nat_str' => true, '__nat_obj_thunk' => true, '__nat_class_name' => true,
         '__nat_thunk_call' => true, '__nat_argv' => true, '__nat_undef' => true, '__nat_is_undef' => true,
         '__nat_clo_word' => true, '__nat_clo_str' => true, '__nat_clo_cap' => true,
-        '__nat_argv_rest' => true, '__nat_clo_rebind' => true, '__nat_xh_call' => true];
+        '__nat_argv_rest' => true, '__nat_clo_rebind' => true, '__nat_xh_call' => true,
+        '__nat_tref_w' => true, '__nat_tref_s' => true, '__nat_tref_val' => true, '__nat_tref_put' => true, '__nat_tref_isa' => true];
     public const IS_CALLABLE = '__nat_is_callable';
     public const XH_DISPATCH = '__nat_xh_dispatch';
     public const XH_STACK = '__nat_xh_stack';

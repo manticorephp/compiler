@@ -453,6 +453,22 @@ trait LowerObjects
     }
 
     /**
+     * A typed property stored as a cell ({@see Program::$tref}) read as its declared class `$t`: the borrowed cell `$c`
+     * (its type sources keep the value of the declared type).
+     */
+    private function trefRead(Type $t, int $c): int
+    {
+        $k = self::kind($t);
+        if ($k === 'i') {
+            return $this->call($t->kind === Type::KIND_BOOL ? CellRuntime::TRUTHY : CellRuntime::TO_INT, [$c], 'i');
+        }
+        if ($k === 'f') {
+            return $this->call(CellRuntime::TO_FLOAT, [$c], 'f');
+        }
+        return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+    }
+
+    /**
      * The value of an assignment into a cell slot, in the class of the value assigned (php: the assignment
      * expression is the value, never the slot's boxed encoding): a borrow of the stored cell's payload.
      */
@@ -490,8 +506,14 @@ trait LowerObjects
         return $off;
     }
 
-    /** Declared type of `$c::$prop` and its value class (one of i f s a o). */
+    /** Storage type of `$c::$prop`: its declared type, a cell for a typed property a reference is taken to ({@see Program::$tref}). */
     private function slotType(string $c, string $prop): Type
+    {
+        return isset(Program::$tref[$c . '::' . $prop]) ? Type::cell() : $this->declSlotType($c, $prop);
+    }
+
+    /** Declared type of `$c::$prop` and its value class (one of i f s a o). */
+    private function declSlotType(string $c, string $prop): Type
     {
         $pt = $this->ct->classes[$c]->propertyTypes[$prop] ?? null;
         if ($pt !== null && $pt->kind === Type::KIND_UNKNOWN && ($this->ct->classes[$c]->propertyMeta[$prop]->typeHint ?? '') === 'array') {
@@ -1075,7 +1097,8 @@ trait LowerObjects
         }
         $off = $this->slotOf($c, $n->property);
         $pk = self::kind($this->slotType($c, $n->property));
-        if (self::kind($n->type) !== $pk) {
+        $tref = $pk === 'c' && self::kind($n->type) !== 'c' && isset(Program::$tref[$c . '::' . $n->property]);
+        if (self::kind($n->type) !== $pk && !$tref) {
             $this->rejectNode($n);
         }
         $o = $this->expr($n->object);
@@ -1088,6 +1111,8 @@ trait LowerObjects
         if ($pk === 'f') {
             $d = $this->f->newFvreg();
             $this->emit(new LirOp('ldf', $d, [$o], $off));
+        } elseif ($tref) {
+            $d = $this->trefRead($n->type, $this->cellElemRead($this->ldw($o, $off)));
         } elseif ($pk === 'c') {
             $d = $this->cellElemRead($this->ldw($o, $off));
         } else {
@@ -1144,9 +1169,18 @@ trait LowerObjects
             $w0 = $this->ldw($sa, 0);
             $ref = $this->f->newBlock();
             $go = $this->f->newBlock();
-            $this->refTest($w0, $ref, $go);
+            // a typed slot the front end retyped to a cell: php's check of its own type (the front end coerces only int / float / string)
+            $retyped = isset(Program::$tref[$c . '::' . $n->property]) && ($this->ct->classes[$c]->propertyTypes[$n->property] ?? null)?->kind === Type::KIND_CELL;
+            $plain = $retyped ? $this->f->newBlock() : $go;
+            $this->refTest($w0, $ref, $plain);
+            if ($retyped) {
+                $this->start($plain);
+                $this->trefCall(self::TREF_PROP, $v, $this->adrSym($this->trefSym($c, $n->property)));
+                $this->br($go);
+            }
             $this->start($ref);
             $this->emit(new LirOp('mov', $sa, [$this->refBoxOf($w0)]));
+            $this->trefCheck($sa, $v);
             $this->start($go);
             $old = $drop !== '' ? $this->cellMark($this->ldw($sa, 0)) : -1;
             $this->emit(new LirOp('st', -1, [$v, $sa], 0));
@@ -1154,6 +1188,11 @@ trait LowerObjects
             if ($old >= 0) {
                 $this->releaseFlavor($drop, $old, $c . '::$' . $n->property);
             }
+            return $this->assignResult($n->value, $v);
+        }
+        if ($pk === 'c' && isset(Program::$tref[$c . '::' . $n->property]) && $n->value instanceof \Compile\Mir\RefCell_) {
+            // `$o->p = &$x` into a typed slot (§10): php's binding check, the old reference loses the slot's source, the new one gains it
+            $this->trefBind($c, $n->property, $o, $off, $v);
             return $this->assignResult($n->value, $v);
         }
         $old = $drop !== '' ? $this->ldw($o, $off) : -1;
@@ -1713,6 +1752,9 @@ trait LowerObjects
                     $b->call(Runtime::RELEASE, [$v], false);
                 } elseif ($fl === 'obj') {
                     $b->call(ObjectRuntime::RELEASE, [$v], false);
+                } elseif ($fl === 'cell' && isset(Program::$tref[$c . '::' . $prop])) {
+                    // a typed slot stored as a cell: a REF it holds loses the slot's type source
+                    $b->call(RefRuntime::T_DROP, [$v, $b->adr($this->trefSym($c, $prop))], false);
                 } elseif ($fl === 'cell') {
                     $b->call(CellRuntime::DROP, [$v], false);
                 } else {
@@ -2336,6 +2378,9 @@ trait LowerObjects
                     $b->call(ObjectRuntime::RETAIN, [$w], false);
                 } elseif ($fl === 'cell') {
                     $b->call(CellRuntime::RETAIN, [$w], false);
+                    if (isset(Program::$tref[$c . '::' . $prop])) {
+                        $b->call(RefRuntime::T_CLONE, [$w, $b->adr($this->trefSym($c, $prop))], false);
+                    }
                 } elseif ($fl !== '') {
                     $b->call(ArrayRuntime::RETAIN, [$w], false);
                 }

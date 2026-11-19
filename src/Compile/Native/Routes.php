@@ -86,6 +86,10 @@ final class Routes
         if ($t->kind === TokenKind::Variable) {
             return $nk === TokenKind::OpenParen ? self::DYN : [];
         }
+        if ($t->kind === TokenKind::Ampersand && $nk === TokenKind::Variable) {
+            // a reference (`&$o->p`, `= &$x`, a by-ref param): typed-property references' checks (prelude/native/refs.php)
+            return ['__nat_tref_assign', '__nat_tref_bind', '__nat_tref_prop'];
+        }
         if ($t->kind === TokenKind::Ellipsis) {
             $pk = $i > 0 ? $toks[$i - 1]->kind : '';
             return ($pk === TokenKind::OpenParen || $pk === TokenKind::Comma) && ($nk === TokenKind::Variable || $nk === TokenKind::OpenBracket)

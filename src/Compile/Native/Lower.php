@@ -208,6 +208,7 @@ final class Lower
             $this->scanGlobalBindings($fd->body);
         }
         $this->initObjects($module);
+        $this->trefScan($fns);
     }
 
     /**
@@ -232,6 +233,30 @@ final class Lower
         /** @var array<string, bool> $none */
         $none = [];
         return self::walk($m, false, $none);
+    }
+
+    /** Is `$n` a property access of a typed (non-cell) declared property? */
+    private static function typedProp(Node $n, ClassTable $ct): bool
+    {
+        if (!($n instanceof \Compile\Mir\PropertyAccess_) || $n->object->type->kind !== Type::KIND_OBJ || !$ct->has($n->object->type->class ?? '')) {
+            return false;
+        }
+        $cd = $ct->classes[$n->object->type->class];
+        $t = $cd->propertyTypes[$n->property] ?? null;
+        $h = \strtolower($cd->propertyMeta[$n->property]->typeHint ?? '');
+        // a typed slot the front end retyped to a cell (the target of `= &`) still declares its hint
+        return $t !== null && (($t->kind !== Type::KIND_CELL && $t->kind !== Type::KIND_UNKNOWN) || ($h !== '' && $h !== 'mixed'));
+    }
+
+    /** Does call `$n` pass a typed property to a by-ref parameter of `$fd`? */
+    private static function propByRef(Call $n, FunctionDef $fd, ClassTable $ct): bool
+    {
+        foreach ($n->args as $i => $a) {
+            if (($fd->params[$i]->byRef ?? false) && self::typedProp($a, $ct)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -414,6 +439,18 @@ final class Lower
                 }
                 if ($routed) {
                     $extra[] = $route;
+                }
+                if (($n instanceof \Compile\Mir\RefAddr_ && self::typedProp($n->lvalue, $ct)) || ($n instanceof \Compile\Mir\RefCell_ && self::typedProp($n->refSource, $ct))
+                    || ($n instanceof \Compile\Mir\StoreProperty && $n->value instanceof \Compile\Mir\RefCell_ && self::typedProp(new \Compile\Mir\PropertyAccess_($n->object, $n->property, $n->type), $ct))
+                    || ($n instanceof Call && isset($byName[$n->function]) && self::propByRef($n, $byName[$n->function], $ct))) {
+                    // a reference to a typed property ({@see Program::$tref}): the checks of prelude/native/refs.php
+                    foreach ([self::TREF_ASSIGN, self::TREF_BIND, self::TREF_PROP] as $h) {
+                        if (isset($byName[$h])) {
+                            $extra[] = $h;
+                        } elseif ($collect) {
+                            $externs[$h] = true;
+                        }
+                    }
                 }
                 if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
                     $extra[] = self::ARITY_ROUTES[$n->function];
@@ -1917,6 +1954,12 @@ final class Lower
             // a scalar read of a cell reference: php's int / float of what the slot holds now
             $f = self::kind($n->type) === 'f';
             return $this->call($f ? CellRuntime::TO_FLOAT : CellRuntime::TO_INT, [$this->refLoad($n->name)], $f ? 'f' : 'i');
+        }
+        if ($n instanceof LoadLocal && $this->isRef($n->name) && $this->localKind[$n->name] === 'c' && !isset($this->rp->byRefParam[$n->name])
+            && ($this->rp->trefType[$n->name] ?? null) !== null && self::kind($n->type) !== 'c' && self::kind($n->type) === self::kind($this->rp->trefType[$n->name])
+            && ($n->type->kind === Type::KIND_BOOL) === ($this->rp->trefType[$n->name]->kind === Type::KIND_BOOL)) {
+            // bound only to typed properties of this class: their type sources keep the value of it (§10)
+            return $this->trefRead($n->type, $this->refLoad($n->name));
         }
         if ($n instanceof LoadLocal && $this->isRef($n->name)) {
             if (self::kind($n->type) !== $this->localKind[$n->name]) {

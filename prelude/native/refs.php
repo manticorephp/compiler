@@ -1,0 +1,156 @@
+<?php
+
+// Native-backend runtime in PHP: php's typed-reference rules (zend_verify_ref_assignable_zval,
+// zend_verify_prop_assignable_by_ref) for a reference box that carries type sources (references-m6-plan §10).
+// A source is a typed slot's static record [code, nullable, class ids, "C::$p", type] (code 1 int, 2 float, 3 string,
+// 4 bool, 5 array, 6 object of class); a typed box's word 16 is its source list [n, record…] (RefRuntime::T_ADD).
+// The functions below up to __nat_tref_isa are native builtins (LowerClosures::NAT); their bodies only give
+// the front end their types.
+
+function __nat_tref_w(int $p, int $off): int { return $p + $off; }
+function __nat_tref_s(int $p, int $off): string { return (string)($p + $off); }
+function __nat_tref_val(int $box): mixed { return $box === 0 ? [] : $box; }
+function __nat_tref_put(int $box, mixed $v): void {}
+function __nat_tref_isa(mixed $v, int $r): bool { return $r > 0; }
+
+/** php's zend_zval_value_name. */
+function __nat_tref_name(mixed $v): string
+{
+    if ($v === true) {
+        return 'true';
+    }
+    if ($v === false) {
+        return 'false';
+    }
+    return \get_debug_type($v);
+}
+
+/** 1: `$v` is of record `$r`'s type; -1: a scalar php's weak mode may coerce to it; 0: neither. */
+function __nat_tref_ok(mixed $v, int $r): int
+{
+    $code = __nat_tref_w($r, 0);
+    if ($v === null) {
+        return __nat_tref_w($r, 8) !== 0 ? 1 : 0;
+    }
+    if ($code === 5) {
+        return \is_array($v) ? 1 : 0;
+    }
+    if ($code === 6) {
+        return \is_object($v) && __nat_tref_isa($v, $r) ? 1 : 0;
+    }
+    if (($code === 1 && \is_int($v)) || ($code === 2 && \is_float($v)) || ($code === 3 && \is_string($v)) || ($code === 4 && \is_bool($v))) {
+        return 1;
+    }
+    return \is_int($v) || \is_float($v) || \is_string($v) || \is_bool($v) ? -1 : 0;
+}
+
+/** php's weak scalar coercion of `$v` to type code `$code` (zend_verify_weak_scalar_type_hint); undef when it fails. */
+function __nat_tref_coerce(mixed $v, int $code): mixed
+{
+    if ($code === 1) {
+        if (\is_bool($v)) {
+            return $v ? 1 : 0;
+        }
+        if (\is_string($v) && !\is_numeric($v)) {
+            return __nat_undef();
+        }
+        $f = (float)$v;
+        if (!\is_finite($f) || $f < -9.2233720368547758E18 || $f >= 9.2233720368547758E18) {
+            return __nat_undef();
+        }
+        // ponytail: a fractional value truncates silently (php: a deprecation, then the truncated int)
+        return (int)$v;
+    }
+    if ($code === 2) {
+        if (\is_string($v) && !\is_numeric($v)) {
+            return __nat_undef();
+        }
+        return (float)$v;
+    }
+    if ($code === 3) {
+        return (string)$v;
+    }
+    return (bool)$v;
+}
+
+function __nat_tref_held(mixed $v, int $r): TypeError
+{
+    return new TypeError('Cannot assign ' . __nat_tref_name($v) . ' to reference held by property ' . __nat_tref_s($r, 24) . ' of type ' . __nat_tref_s($r, 32));
+}
+
+/** The value a store through typed box `$box` writes: `$v`, or its coercion agreed by every source (+1). */
+function __nat_tref_assign(mixed $v, int $box): mixed
+{
+    $l = __nat_tref_w($box, 16);
+    $n = __nat_tref_w($l, 0);
+    $first = 0;
+    $co = false;
+    $cv = null;
+    for ($i = 0; $i < $n; $i++) {
+        $r = __nat_tref_w($l, 8 + 8 * $i);
+        $ok = __nat_tref_ok($v, $r);
+        if ($ok === 0) {
+            throw __nat_tref_held($v, $r);
+        }
+        if ($ok < 0) {
+            $t = __nat_tref_coerce($v, __nat_tref_w($r, 0));
+            if (__nat_is_undef($t)) {
+                throw __nat_tref_held($v, $r);
+            }
+            if ($first === 0) {
+                $first = $r;
+                $co = true;
+                $cv = $t;
+                continue;
+            }
+            if ($co && $t === $cv) {
+                continue;
+            }
+        } elseif ($first === 0) {
+            $first = $r;
+            continue;
+        } elseif (!$co) {
+            continue;
+        }
+        throw new TypeError('Cannot assign ' . __nat_tref_name($v) . ' to reference held by property ' . __nat_tref_s($first, 24)
+            . ' of type ' . __nat_tref_s($first, 32) . ' and property ' . __nat_tref_s($r, 24) . ' of type ' . __nat_tref_s($r, 32)
+            . ', as this would result in an inconsistent type conversion');
+    }
+    return $co ? $cv : $v;
+}
+
+/** A store into typed slot of record `$r` the front end retyped to a cell (it coerces int / float / string only): `$v` or its coercion, +1. */
+function __nat_tref_prop(mixed $v, int $r): mixed
+{
+    $ok = __nat_tref_ok($v, $r);
+    if ($ok === 1) {
+        return $v;
+    }
+    $t = $ok < 0 ? __nat_tref_coerce($v, __nat_tref_w($r, 0)) : __nat_undef();
+    if (__nat_is_undef($t)) {
+        throw new TypeError('Cannot assign ' . __nat_tref_name($v) . ' to property ' . __nat_tref_s($r, 24) . ' of type ' . __nat_tref_s($r, 32));
+    }
+    return $t;
+}
+
+/** `$o->p = &$x` (record `$r`): the reference's value must suit the property (coerced in place when it has no sources yet). */
+function __nat_tref_bind(int $box, int $r): void
+{
+    $v = __nat_tref_val($box);
+    $ok = __nat_tref_ok($v, $r);
+    if ($ok === 1) {
+        return;
+    }
+    $t = $ok < 0 ? __nat_tref_coerce($v, __nat_tref_w($r, 0)) : __nat_undef();
+    if (__nat_tref_w($box, -8) === 0x7E66000000000009) {
+        if (!__nat_is_undef($t)) {
+            $first = __nat_tref_w(__nat_tref_w($box, 16), 8);
+            throw new TypeError('Reference with value of type ' . \get_debug_type($v) . ' held by property ' . __nat_tref_s($first, 24)
+                . ' of type ' . __nat_tref_s($first, 32) . ' is not compatible with property ' . __nat_tref_s($r, 24) . ' of type ' . __nat_tref_s($r, 32));
+        }
+    } elseif (!__nat_is_undef($t)) {
+        __nat_tref_put($box, $t);
+        return;
+    }
+    throw new TypeError('Cannot assign ' . __nat_tref_name($v) . ' to property ' . __nat_tref_s($r, 24) . ' of type ' . __nat_tref_s($r, 32));
+}

@@ -414,6 +414,7 @@ trait LowerCells
         $this->refTest($old, $ref, $plain);
         $this->start($ref);
         $bx = $this->refBoxOf($old);
+        $this->trefCheck($bx, $w);
         $ov = $this->cellMark($this->ldw($bx, 0));
         $this->emit(new LirOp('st', -1, [$w, $bx], 0));
         $this->cellDrop($ov);
@@ -1530,6 +1531,10 @@ trait LowerCells
         if ($base instanceof LoadLocal && !$this->isRef($base->name) && isset($this->ownLocals[$base->name])) {
             return;
         }
+        if ($base instanceof LoadLocal && $this->isRef($base->name) && ($this->localKind[$base->name] ?? '') === 'c') {
+            // a cell reference: its value word (a box, a module cell, a by-ref param's slot) owns the cell
+            return;
+        }
         if ($base instanceof \Compile\Mir\PropertyAccess_ && $base->object instanceof LoadLocal
             && self::kind($this->slotType($this->objClass($base->object), $base->property)) === 'c') {
             return;
@@ -1540,6 +1545,9 @@ trait LowerCells
     /** The cell {@see cellBaseCheck} accepted (its count moves to the separated array). */
     private function cellBaseRead(Node $base): int
     {
+        if ($base instanceof LoadLocal && $this->isRef($base->name)) {
+            return $this->ldw($this->boxAt($base->name), 0);
+        }
         if ($base instanceof LoadLocal) {
             return $this->local($base->name);
         }
@@ -1568,6 +1576,10 @@ trait LowerCells
 
     private function cellBaseWrite(Node $base, int $cell): void
     {
+        if ($base instanceof LoadLocal && $this->isRef($base->name)) {
+            $this->emit(new LirOp('st', -1, [$cell, $this->boxAt($base->name)], 0));
+            return;
+        }
         if ($base instanceof LoadLocal) {
             $this->emit(new LirOp('mov', $this->local($base->name), [$cell]));
             return;

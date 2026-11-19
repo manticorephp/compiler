@@ -66,6 +66,11 @@ final class RefPlan
     public array $mainAliased = [];
     /** @var array<string, bool> names bound to a cell slot by `$r = &…` (a cell local whatever the front end types its stores) */
     public array $cellBound = [];
+    /**
+     * @var array<string, ?Type> names bound only by `$r = &$o->p` to typed properties of one declared type kind
+     * (Program::$tref): that type (null once another binding reaches the name). The box's type sources keep its value of that class.
+     */
+    public array $trefType = [];
     /** @var array<string, bool> by-ref params whose callers hand a box ({@see keeps}) */
     public array $kept = [];
     /** @var array<string, bool> locals a `RefCell_` takes a reference to (`[&$x]`, `$a[] = &$x`): their binding must be a box */
@@ -171,7 +176,11 @@ final class RefPlan
     /** @param array<string, bool> $byRefArgs */
     private function scan(Node $n, array &$byRefArgs): void
     {
+        if ($n instanceof Foreach_ && $n->byRef) {
+            $this->trefType[$n->valueVar] = null;
+        }
         if ($n instanceof StaticLocalDecl_) {
+            $this->trefType[$n->name] = null;
             $this->addressed[$n->name] = true;
             $this->cell[$n->name] = $n->cell;
             if ($n->guard !== '') {
@@ -179,6 +188,8 @@ final class RefPlan
             }
             $this->binding[$n->name] ??= $n->type;
         } elseif ($n instanceof RefAlias_) {
+            $this->trefType[$n->target] = null;
+            $this->trefType[$n->source] = null;
             $this->addressed[$n->target] = true;
             $this->addressed[$n->source] = true;
             $this->owning[$n->target] = true;
@@ -197,6 +208,7 @@ final class RefPlan
             }
             $this->addressed[$n->target] = true;
             $this->owning[$n->target] = true;
+            $this->trefType[$n->target] = null;
             $this->binding[$n->target] ??= $n->call->type;
         } elseif ($n instanceof RefAddr_) {
             if (!($n->lvalue instanceof StaticProp_) && !($n->lvalue instanceof ArrayAccess_) && !($n->lvalue instanceof \Compile\Mir\PropertyAccess_)) {
@@ -206,9 +218,14 @@ final class RefPlan
             $this->owning[$n->target] = true;
             $this->mainAliased[$n->target] = true;
             $this->binding[$n->target] ??= $n->lvalue->type;
-            if ($n->lvalue->type->kind === Type::KIND_CELL) {
+            $lv = $n->lvalue;
+            $typed = $lv instanceof \Compile\Mir\PropertyAccess_ && isset(Program::$tref[($lv->object->type->class ?? '') . '::' . $lv->property]);
+            if ($lv->type->kind === Type::KIND_CELL || $typed) {
+                // a typed property a reference is taken to is stored as a cell (Program::$tref)
                 $this->cellBound[$n->target] = true;
-                $this->binding[$n->target] = $n->lvalue->type;
+                $this->binding[$n->target] = Type::cell();
+                $prev = \array_key_exists($n->target, $this->trefType) ? $this->trefType[$n->target] : $lv->type;
+                $this->trefType[$n->target] = $typed && $prev !== null && $prev->kind === $lv->type->kind ? $lv->type : null;
             }
         } elseif ($n instanceof RefCell_) {
             $src = $n->refSource;
