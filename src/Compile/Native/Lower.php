@@ -82,6 +82,7 @@ final class Lower
     use LowerClosures;
     use LowerEnums;
     use LowerExceptions;
+    use LowerGenerators;
     use LowerObjects;
     use LowerRefs;
 
@@ -219,6 +220,7 @@ final class Lower
             $this->builtinSigs[$bn] = new FunctionDef($bn, $params, Type::void(), new Block([], Type::void()));
         }
         $this->own = new Ownership(OwnershipContext::fromModule($module));
+        $this->own->genObj = true;
         $this->enums = $module->enums;
         self::$enumDefs = $module->enums;
         foreach ($fns as $fd) {
@@ -273,6 +275,8 @@ final class Lower
         self::$dead = [];
         self::$exitUsed = false;
         self::resetClosures();
+        self::$lateCell = [];
+        self::$lateIface = [];
         self::$enumDefs = $m->enums;
         /** @var string[] $arms */
         $arms = [];
@@ -354,11 +358,10 @@ final class Lower
                     }
                 }
             }
+            /** @var string[] $genExtra */
+            $genExtra = $fd->isGenerator ? self::genWalk($fd, $ct, $collect) : [];
             if ($fd->isGenerator) {
-                if ($collect) {
-                    continue;
-                }
-                throw new \RuntimeException('native: ' . $name . ': generator');
+                $objects = true;
             }
             if (self::defersToBuiltin($fd)) {
                 // `function is_numeric(mixed $v): bool { return \is_numeric($v); }`: a stdlib twin that is
@@ -369,6 +372,12 @@ final class Lower
                 throw new \RuntimeException('native: ' . $name . ': unsupported builtin ' . $name . ' (its stdlib twin defers to the LLVM builtin)');
             }
             $out[] = $fd;
+            foreach ($genExtra as $callee) {
+                if (isset($byName[$callee]) && !isset($seen[$callee])) {
+                    $seen[$callee] = true;
+                    $work[] = $callee;
+                }
+            }
             $user = !$fd->isPrelude && !isset(StdlibSource::$internal['f:' . \strtolower($name)]);
             /** @var Node[] $stack */
             $stack = [$fd->body];
@@ -387,7 +396,21 @@ final class Lower
                 }
                 $route = $n instanceof Call ? self::routeOf($n->function) : '';
                 $routed = $route !== '' && $route !== $name;
-                if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !isset(self::NAT[$n->function]) && !$routed) {
+                if ($n instanceof Call && $n->function === '__mc_yf_gen') {
+                    self::genYieldFrom($n);
+                }
+                if ($n instanceof Block) {
+                    self::genYieldFromStores($n);
+                }
+                if ($n instanceof Foreach_ && $n->array->type->isGenerator()) {
+                    foreach (self::genForeach($n, $ct) as $callee) {
+                        if (isset($byName[$callee]) && !isset($seen[$callee])) {
+                            $seen[$callee] = true;
+                            $work[] = $callee;
+                        }
+                    }
+                }
+                if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !$routed) {
                     $callee = $n->function;
                     if (!isset($byName[$callee])) {
                         if (!$collect) {
@@ -491,6 +514,9 @@ final class Lower
             $base = $p !== false ? \substr($name, 0, $p) : $name;
             $out[self::symbol($name)] = $methods[$base]
                 ?? (\str_starts_with($name, '__closure_') ? '{closure}#' . \substr($name, 10) : ($name === '__main' ? '{main}' : \ltrim($name, '\\')));
+            if ($this->callees[$name]->isGenerator) {
+                $out[self::symbol($name . '$gen')] = $out[self::symbol($name)];
+            }
         }
         return $out;
     }
@@ -534,10 +560,17 @@ final class Lower
 
     public function lowerFunction(FunctionDef $fd): LirFunc
     {
+        if ($fd->isGenerator && $this->genPhase === 0) {
+            return $this->genLower($fd);
+        }
         $this->fd = $fd;
         $this->fn = $fd->name;
-        $this->f = new LirFunc($fd->name, self::symbol($fd->name));
-        $this->f->file = $fd->isPrelude ? '' : ($fd->file !== '' ? $fd->file : $this->srcFile);
+        $this->f = $this->genPhase === 1 ? new LirFunc($fd->name . '$gen', self::symbol($fd->name . '$gen')) : new LirFunc($fd->name, self::symbol($fd->name));
+        // a stdlib / prelude/native body (or a method of such a class) has no user file: its frames print bare, as php's internal ones
+        $cut = \strpos($fd->name, '__');
+        $internal = isset(StdlibSource::$internal['f:' . \strtolower($fd->name)])
+            || ($cut > 0 && isset(StdlibSource::$internal['c:' . \strtolower(\substr($fd->name, 0, $cut))]));
+        $this->f->file = $fd->isPrelude || $internal ? '' : ($fd->file !== '' ? $fd->file : $this->srcFile);
         $this->locals = [];
         $this->localKind = [];
         $this->isLocal = [];
@@ -569,7 +602,7 @@ final class Lower
         $nf = 0;
         $this->cloEnv = -1;
         $caps = self::closureCaps($fd);
-        $first = $caps === null ? 0 : $this->closureEntry($fd, $caps, $ng);
+        $first = $this->genPhase === 1 ? $this->genParams($fd, $caps) : ($caps === null ? 0 : $this->closureEntry($fd, $caps, $ng));
         foreach ($fd->params as $pi => $p) {
             if ($pi < $first) {
                 continue;
@@ -589,7 +622,14 @@ final class Lower
             }
             $this->emit(new LirOp('param', $this->local($p->name), [], $k === 'f' ? $nf++ : $ng++));
         }
+        if ($this->genPhase === 2) {
+            $this->genCreate($fd);
+            return $this->f;
+        }
         $this->traceEntry();
+        if ($this->genPhase === 1) {
+            $this->start($this->f->newBlock());
+        }
         if (isset(self::$thunks[$fd->name])) {
             $this->thunkEntry($fd);
         }
@@ -615,15 +655,24 @@ final class Lower
         if ($fd->name === '__main') {
             $this->globalRuntimeInits();
         }
+        if ($this->genPhase === 1) {
+            $this->genStartCheck();
+        }
         $this->stmt($fd->body);
         if (!$this->cur->terminated()) {
             $this->releaseMagic();
             $this->refExit();
             $this->mainExit();
+            if ($this->genPhase === 1) {
+                $this->genDone();
+            }
             $this->emit(new LirOp('ret'));
         }
         $this->magicEntry();
         $this->emitPads();
+        if ($this->genPhase === 1) {
+            $this->genSuspend();
+        }
         $this->prune();
         return $this->f;
     }
@@ -1167,10 +1216,10 @@ final class Lower
         if ($k === 'a' && (\str_starts_with($fl, 'vec') || \str_starts_with($fl, 'assoc') || $fl === 'erasedarr')) {
             return $retain ? ArrayRuntime::RETAIN : (\str_contains($fl, 'buf') ? ArrayRuntime::RELEASE_BUF : ArrayRuntime::RELEASE);
         }
-        if ($k === 'o' && ($fl === 'obj' || $fl === 'closure')) {
+        if ($k === 'o' && ($fl === 'obj' || $fl === 'closure' || ($fl === 'str' && $t !== null && $t->type->isGenerator()))) {
             return $retain ? ObjectRuntime::RETAIN : ObjectRuntime::RELEASE;
         }
-        if ($k === 'c' && ($fl === 'cell' || $fl === 'closure' || $fl === 'callable')) {
+        if ($k === 'c' && ($fl === 'cell' || $fl === 'closure' || $fl === 'callable' || $fl === 'erasedarr')) {
             return $retain ? ArrayRuntime::CELL_RETAIN : ArrayRuntime::CELL_DROP;
         }
         $this->reject('ownership op ' . $mo->op . ' ' . $fl, $t === null ? '' : $t->type->toString());
@@ -1195,6 +1244,10 @@ final class Lower
 
     private function ret(Return_ $n): void
     {
+        if ($this->genPhase === 1) {
+            $this->genRet($n);
+            return;
+        }
         $v = $n->value;
         $main = $this->fn === '__main';
         if ($v === null) {
@@ -1400,7 +1453,7 @@ final class Lower
         $exit = $this->f->newBlock();
         $cont = $stepB ?? $testB;
         $arena = new ArenaContext();
-        $reset = $arena->canResetPerIteration($cond, $body, $step, $this->fd->body, false, $this->paramNames);
+        $reset = $arena->canResetPerIteration($cond, $body, $step, $this->fd->body, $this->fd->isGenerator, $this->paramNames);
         if (!$reset && $arena->holdsArena($cond, $body, $step)) {
             $this->reject('arena allocation in a loop without a reset', '');
         }
@@ -1794,6 +1847,9 @@ final class Lower
         if ($n instanceof StringConst) {
             return $this->lit($n->value);
         }
+        if ($n instanceof \Compile\Mir\Yield_) {
+            return $this->genYield($n);
+        }
         if ($n instanceof LoadLocal && $this->isRef($n->name)) {
             if (self::kind($n->type) !== $this->localKind[$n->name]) {
                 $this->reject('read of $' . $n->name, $n->type->toString());
@@ -2083,7 +2139,7 @@ final class Lower
             if (self::routeOf($n->function) !== '' && self::routeOf($n->function) !== $this->fn) {
                 return $this->routed($n);
             }
-            if (isset(self::BUILTIN_SET[$n->function]) || isset(self::NAT[$n->function])) {
+            if (isset(self::BUILTIN_SET[$n->function]) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function])) {
                 return $this->builtin($n);
             }
             return $this->userCall($n);
@@ -2910,6 +2966,10 @@ final class Lower
             return $r;
         }
         $r = $this->cloBuiltin($n);
+        if ($r >= 0) {
+            return $r;
+        }
+        $r = $this->genBuiltin($n);
         if ($r >= 0) {
             return $r;
         }

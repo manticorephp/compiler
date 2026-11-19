@@ -246,7 +246,15 @@ final class CrashTrace
         $s0 = $b->ld($s, 0);
         $s1 = $b->ld($s, 8);
         $this->head($b->op('add', $str, $this->lo($s0)));
-        $this->at($b->op('add', $str, $this->hi($s0)), $line);
+        // an inlined internal body (stdlib, prelude/native) has no file: printed bare, as when it is not inlined
+        $fs = $b->op('add', $str, $this->hi($s0));
+        $sat = $b->block();
+        $snl = $b->block();
+        $b->cbr('eq', $b->ldb($fs), 0, true, $snl, $sat);
+        $b->at($sat);
+        $this->at($fs, $line);
+        $b->br($snl);
+        $b->at($snl);
         $this->say("\n");
         $b->mov($line, $this->lo($s1));
         $b->mov($scope, $this->hi($s1));
@@ -514,7 +522,7 @@ final class CrashTrace
                 $map[$k] = ++$nsc;
             }
             foreach ($d->scopes[$sym] ?? [] as $k => [$callee, $parent, $line]) {
-                $scb .= \pack('VVVV', $c->intern($d->names[$callee] ?? $callee), $c->intern(\basename($d->fileOf($sym, $k))), $line, $parent === 0 ? 0 : $map[$parent]);
+                $scb .= \pack('VVVV', $c->intern($d->names[$callee] ?? $callee), $c->intern(\basename($d->files[$callee] ?? '')), $line, $parent === 0 ? 0 : $map[$parent]);
             }
             $first = $nrow;
             $base = $nsc - \count($map);

@@ -167,6 +167,12 @@ final class Program
                 }
             }
         }
+        foreach ($lirs as $lf) {
+            // before inlining drops the callees: an inlined frame names its own file (none for a stdlib body)
+            if ($lf->file !== '') {
+                $p->debug->files[$lf->symbol] = $lf->file;
+            }
+        }
         $inl = new Inline($lirs, $leaves, $relocs);
         $inline = !isset(Optimize::$off['inline']);
         $time = \getenv('NBE_TIME') === '1';

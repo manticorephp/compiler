@@ -1,0 +1,18 @@
+Exception: Cannot get return value of a generator that hasn't returned
+rewind at the first yield is fine
+x=NULL
+Exception: Cannot rewind a generator that was already run
+bool(false)
+NULL
+NULL
+int(3)
+Exception: Cannot traverse an already closed generator
+LogicException: into closed
+Error: Cannot resume an already running generator
+bool(false)
+made
+body
+int(5)
+body
+bool(false)
+end

@@ -49,6 +49,10 @@ final class Ownership
 
     public OwnershipContext $ctx;
 
+    /** The native backend's view: a Generator is an object (class `Generator`, the object rc helpers), not the LLVM
+     *  path's string-headed frame. Off for every pass that builds the plan, so LLVM output never depends on it. */
+    public bool $genObj = false;
+
     /** The function being classified: inside a property's own get/set hook its
      *  `$this->prop` reads the backing slot, not the hook ({@see hookFreshRead}). */
     public string $fnName = '';
@@ -1234,7 +1238,7 @@ final class Ownership
             // A Generator frame carries a string-style rc header (rc@-8, free
             // base = ptr-16) — release it via the str rc path so the frame
             // buffer is freed on its last reference.
-            if ($cls === 'Generator') { return 'str'; }
+            if ($cls === 'Generator' && !$this->genObj) { return 'str'; }
             return 'obj';
         }
         if ($t->isVec()) {
@@ -1374,7 +1378,7 @@ final class Ownership
             if (self::isClosureClass($cls)) { return ''; }
             if ($this->isEnumClass($cls)) { return ''; }
             // A Generator frame uses the string-style rc header (rc@-8).
-            if ($cls === 'Generator') { $tk = Type::KIND_STRING; }
+            if ($cls === 'Generator' && !$this->genObj) { $tk = Type::KIND_STRING; }
         }
         // An owned producer (`new` / literal / concat / call return) carries a
         // fresh +1 that transfers to the new owner.

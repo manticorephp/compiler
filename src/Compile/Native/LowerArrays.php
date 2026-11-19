@@ -1012,7 +1012,7 @@ trait LowerArrays
         $setup = $this->f->newBlock();
         // the arena mark is taken before the empty-loop branch: the exit restores it on every path
         $arena = new ArenaContext();
-        $reset = $arena->canResetForeach($fe, $this->fd->body, false, $this->paramNames);
+        $reset = $arena->canResetForeach($fe, $this->fd->body, $this->fd->isGenerator, $this->paramNames);
         if (!$reset && $arena->holdsArena(null, $fe->body, null)) {
             $this->reject('arena allocation in a foreach without a reset', '');
         }
@@ -1042,10 +1042,10 @@ trait LowerArrays
             // NBE_CHECK: the cached bound must still hold against the live length
             $sym = 'nrt_chk_oob';
             $this->rt->data[$sym] = "foreach element index past the array's live length\0";
-            $cur = $this->call(ArrayRuntime::LIVE_LEN, [$arr], 'i');
+            $liveLen = $this->call(ArrayRuntime::LIVE_LEN, [$arr], 'i');
             $bad = $this->f->newBlock();
             $ok = $this->f->newBlock();
-            $this->emit(new LirOp('cbr', -1, [$i, $cur], 0, false, '', 'hs', $bad->id, $ok->id));
+            $this->emit(new LirOp('cbr', -1, [$i, $liveLen], 0, false, '', 'hs', $bad->id, $ok->id));
             $this->start($bad);
             $m = $this->f->newVreg();
             $this->emit(new LirOp('adr', $m, [], 0, false, $sym));
