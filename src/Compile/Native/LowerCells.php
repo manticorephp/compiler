@@ -1562,9 +1562,61 @@ trait LowerCells
     private function cellUnsetElement(\Compile\Mir\ArrayAccess_ $t): void
     {
         $base = $t->array;
+        $skip = null;
         if ($base instanceof \Compile\Mir\ArrayAccess_) {
-            // the slot walk vivifies a missing level: php's unset creates nothing
-            $this->reject('unset of an element of a cell element', $base->kind);
+            // the slot walk vivifies a missing level, and php's unset creates nothing: probe the levels first (an
+            // absent / null / non-array outer level unsets nothing), then walk them. The probe evaluates the keys a
+            // second time, so only side-effect-free keys are taken.
+            if ($this->anyClassIs('ArrayAccess')) {
+                // ponytail: an ArrayAccess outer level takes offsetUnset (not dispatched here)
+                $this->reject('unset of an element of a cell element in a program with ArrayAccess classes', $base->kind);
+            }
+            for ($l = $base; $l instanceof \Compile\Mir\ArrayAccess_; $l = $l->array) {
+                if (!($l->index instanceof LoadLocal || $l->index instanceof \Compile\Mir\IntConst || $l->index instanceof \Compile\Mir\StringConst)) {
+                    $this->reject('unset of an element of a cell element with a computed key', $l->index->kind);
+                }
+            }
+            $skip = $this->f->newBlock();
+            [$lvl] = $this->probeElem($base, $skip);
+            $tg = $this->f->newVreg();
+            $this->emit(new LirOp('asri', $tg, [$lvl], MemoryAbi::CELL_TAG_SHIFT));
+            $isArr = $this->f->newBlock();
+            $notArr = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$tg, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'eq', $isArr->id, $notArr->id));
+            // a scalar / object outer level: php's Error (false's autovivification deprecation is one here)
+            $saved = $this->enterCold($notArr);
+            $this->raiseUsed['Error'] = true;
+            $msgs = [MemoryAbi::CELL_TAG_PTR => 'Cannot unset string offsets', MemoryAbi::CELL_TAG_OBJ => ''];
+            foreach ($msgs as $tag => $msg) {
+                $hit = $this->f->newBlock();
+                $next = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$tg, $this->kInt(MemoryAbi::cellHeader($tag) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'eq', $hit->id, $next->id));
+                $this->start($hit);
+                if ($tag === MemoryAbi::CELL_TAG_OBJ) {
+                    $o = $this->aluK('andi', $lvl, MemoryAbi::CELL_PAYLOAD_MASK);
+                    $desc = $this->f->newVreg();
+                    $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
+                    $cid = $this->f->newVreg();
+                    $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
+                    if ($this->rt !== null) {
+                        $this->rt->needsCname = true;
+                    }
+                    $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot use object of type '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
+                    $this->raise('Error', $this->call(Runtime::CONCAT, [$m1, $this->lit(' as array')], 's'), true);
+                } else {
+                    $this->raise('Error', $this->lit($msg), false);
+                }
+                $this->start($next);
+            }
+            $isFalse = $this->f->newBlock();
+            $other = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$lvl, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BOOL))], 0, false, '', 'eq', $isFalse->id, $other->id));
+            $this->start($isFalse);
+            $this->raise('Error', $this->lit('Automatic conversion of false to array is deprecated'), false);
+            $this->start($other);
+            $this->raise('Error', $this->lit('Cannot unset offset in a non-array variable'), false);
+            $this->cur = $saved;
+            $this->start($isArr);
         }
         $this->cellBaseCheck($base);
         $kk = $this->keyKind($t->index);
@@ -1581,6 +1633,12 @@ trait LowerCells
         $this->cellBaseWrite($base, $this->boxPayload($next, MemoryAbi::CELL_TAG_ARRAY));
         $this->start($done);
         $this->freshKey($t->index, $kk, $key);
+        if ($skip !== null) {
+            $join = $this->f->newBlock();
+            $this->br($join);
+            $this->start($skip);
+            $this->start($join);
+        }
     }
 
     /** A cell base an element write may separate in place: an owned local, or a cell property of a local's object. */

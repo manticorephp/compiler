@@ -3,7 +3,8 @@
 // Native-backend runtime in PHP: php's typed-reference rules (zend_verify_ref_assignable_zval,
 // zend_verify_prop_assignable_by_ref) for a reference box that carries type sources (references-m6-plan §10).
 // A source is a typed slot's static record [code, nullable, class ids, "C::$p", type] (code 1 int, 2 float, 3 string,
-// 4 bool, 5 array, 6 object of class); a typed box's word 16 is its source list [n, record…] (RefRuntime::T_ADD).
+// 4 bool, 5 array, 6 object of class or enum, 7 union: word 16 is its arms [n, record…], each arm a record of code 1–6);
+// a typed box's word 16 is its source list [n, record…] (RefRuntime::T_ADD).
 // The functions below up to __nat_tref_isa are native builtins (LowerClosures::NAT); their bodies only give
 // the front end their types.
 
@@ -37,6 +38,21 @@ function __nat_tref_ok(mixed $v, int $r): int
     }
     if ($code === 6) {
         return \is_object($v) && __nat_tref_isa($v, $r) ? 1 : 0;
+    }
+    if ($code === 7) {
+        // a union: of one arm's type, else coercible to a scalar arm
+        $l = __nat_tref_w($r, 16);
+        $weak = 0;
+        for ($i = __nat_tref_w($l, 0); $i > 0; $i--) {
+            $ok = __nat_tref_ok($v, __nat_tref_w($l, 8 * $i));
+            if ($ok === 1) {
+                return 1;
+            }
+            if ($ok < 0) {
+                $weak = -1;
+            }
+        }
+        return $weak;
     }
     if (($code === 1 && \is_int($v)) || ($code === 2 && \is_float($v)) || ($code === 3 && \is_string($v)) || ($code === 4 && \is_bool($v))) {
         return 1;
@@ -76,6 +92,46 @@ function __nat_tref_coerce(mixed $v, int $code): mixed
     return (bool)$v;
 }
 
+/** {@see __nat_tref_coerce} to record `$r`'s type; a union by php's preference int, float, string, bool (zend_verify_weak_scalar_type_hint). */
+function __nat_tref_coerce_r(mixed $v, int $r): mixed
+{
+    $code = __nat_tref_w($r, 0);
+    if ($code !== 7) {
+        return __nat_tref_coerce($v, $code);
+    }
+    $l = __nat_tref_w($r, 16);
+    $m = 0;
+    for ($i = __nat_tref_w($l, 0); $i > 0; $i--) {
+        $m |= 1 << __nat_tref_w(__nat_tref_w($l, 8 * $i), 0);
+    }
+    if (($m & 2) !== 0) {
+        if (($m & 4) !== 0 && \is_string($v)) {
+            // int|float and a string: the numeric string's own kind
+            if (\is_numeric($v)) {
+                return $v + 0;
+            }
+        } else {
+            $t = __nat_tref_coerce($v, 1);
+            if (!__nat_is_undef($t)) {
+                return $t;
+            }
+        }
+    }
+    if (($m & 4) !== 0) {
+        $t = __nat_tref_coerce($v, 2);
+        if (!__nat_is_undef($t)) {
+            return $t;
+        }
+    }
+    if (($m & 8) !== 0) {
+        return (string)$v;
+    }
+    if (($m & 16) !== 0) {
+        return (bool)$v;
+    }
+    return __nat_undef();
+}
+
 function __nat_tref_held(mixed $v, int $r): TypeError
 {
     return new TypeError('Cannot assign ' . __nat_tref_name($v) . ' to reference held by property ' . __nat_tref_s($r, 24) . ' of type ' . __nat_tref_s($r, 32));
@@ -96,7 +152,7 @@ function __nat_tref_assign(mixed $v, int $box): mixed
             throw __nat_tref_held($v, $r);
         }
         if ($ok < 0) {
-            $t = __nat_tref_coerce($v, __nat_tref_w($r, 0));
+            $t = __nat_tref_coerce_r($v, $r);
             if (__nat_is_undef($t)) {
                 throw __nat_tref_held($v, $r);
             }
@@ -148,7 +204,7 @@ function __nat_tref_prop(mixed $v, int $r): mixed
     if ($ok === 1) {
         return $v;
     }
-    $t = $ok < 0 ? __nat_tref_coerce($v, __nat_tref_w($r, 0)) : __nat_undef();
+    $t = $ok < 0 ? __nat_tref_coerce_r($v, $r) : __nat_undef();
     if (__nat_is_undef($t)) {
         throw new TypeError('Cannot assign ' . __nat_tref_name($v) . ' to property ' . __nat_tref_s($r, 24) . ' of type ' . __nat_tref_s($r, 32));
     }
@@ -163,7 +219,7 @@ function __nat_tref_bind(int $box, int $r): void
     if ($ok === 1) {
         return;
     }
-    $t = $ok < 0 ? __nat_tref_coerce($v, __nat_tref_w($r, 0)) : __nat_undef();
+    $t = $ok < 0 ? __nat_tref_coerce_r($v, $r) : __nat_undef();
     if (__nat_tref_w($box, -8) === 0x7E66000000000009) {
         if (!__nat_is_undef($t)) {
             $first = __nat_tref_w(__nat_tref_w($box, 16), 8);

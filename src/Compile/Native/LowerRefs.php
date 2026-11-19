@@ -258,11 +258,68 @@ trait LowerRefs
                 default => $this->ct->has(\ltrim($h, '\\')) ? Type::obj(\ltrim($h, '\\')) : null,
             };
             if ($t === null) {
-                return null;
+                return $this->trefArms($c, $p) !== null ? Type::cell() : null;
             }
         }
         $k = self::kind($t);
-        return \in_array($k, ['i', 'f', 's', 'a', 'o'], true) && $t->kind !== Type::KIND_UNION && self::enumOf($t) === null ? $t : null;
+        if (\in_array($k, ['i', 'f', 's', 'a', 'o'], true) && $t->kind !== Type::KIND_UNION && self::enumOf($t) === null) {
+            return $t;
+        }
+        // a union or an enum: a record of arms ({@see trefSym} code 7)
+        return $this->trefArms($c, $p) !== null ? Type::cell() : null;
+    }
+
+    /**
+     * The arms of union / enum typed property `$c::$p` (`int|string`, `?Suit`, `Foo|array|null`): `[[code, class]…, php's
+     * display]`, code as {@see trefSym}'s, class an enum's or a class's name for code 6; null when an arm is none of int,
+     * float, string, bool, array, null, a class or an enum (mixed, iterable, false, an intersection…).
+     * @return array{0: list<array{0: int, 1: string}>, 1: string}|null
+     */
+    private function trefArms(string $c, string $p): ?array
+    {
+        $meta = $this->ct->classes[$c]->propertyMeta[$p] ?? null;
+        $hint = $meta === null ? '' : $meta->typeHint;
+        if ($hint === '' || \str_contains($hint, '&') || \str_contains($hint, '(')) {
+            return null;
+        }
+        /** @var list<array{0: int, 1: string}> $arms */
+        $arms = [];
+        $classes = [];
+        $scalars = [];
+        foreach (\explode('|', \ltrim($hint, '?')) as $h) {
+            $h = \ltrim(\trim($h), '\\');
+            $code = ['int' => 1, 'float' => 2, 'string' => 3, 'bool' => 4, 'array' => 5, 'null' => 0][\strtolower($h)] ?? 6;
+            if ($code === 0) {
+                continue;
+            }
+            if ($code === 6) {
+                $e = self::enumNamed($h);
+                if ($e === null && !$this->ct->has($h)) {
+                    return null;
+                }
+                $name = $e !== null ? $e->name : $h;
+                $arms[] = [6, $name];
+                $classes[] = \ltrim($e !== null ? $e->name : $this->ct->classes[$h]->display(), '\\');
+                continue;
+            }
+            $arms[] = [$code, ''];
+            $scalars[$code] = true;
+        }
+        // php's zend_type_to_string order: classes, array, string, int, float, bool; null as `?T` or `|null`
+        $parts = $classes;
+        foreach ([5 => 'array', 3 => 'string', 1 => 'int', 2 => 'float', 4 => 'bool'] as $code => $w) {
+            if (isset($scalars[$code])) {
+                $parts[] = $w;
+            }
+        }
+        if ($parts === []) {
+            return null;
+        }
+        $disp = \implode('|', $parts);
+        if ($meta->allowsNull()) {
+            $disp = \count($parts) === 1 ? '?' . $disp : $disp . '|null';
+        }
+        return [$arms, $disp];
     }
 
     public const TREF_ASSIGN = '__nat_tref_assign';
@@ -349,9 +406,33 @@ trait LowerRefs
             $meta = $cd->propertyMeta[$p];
             $decl = $this->ct->has($meta->declaringClass) ? $this->ct->classes[$meta->declaringClass]->display() : $cd->display();
             $k = self::kind($t);
+            $sym = 'nrt_tref_' . \bin2hex($key);
+            $arms = $k === 'c' ? $this->trefArms($c, $p) : null;
+            if ($arms !== null) {
+                // a union / enum: code 7, word 16 its arms [n, record…], each a record of one arm's code (its strings the union's)
+                $name = $this->tabStr(\ltrim($decl, '\\') . '::$' . $p);
+                $disp = $this->tabStr($arms[1]);
+                $list = \pack('P', \count($arms[0]));
+                $lrel = [];
+                foreach ($arms[0] as $i => [$ac, $an]) {
+                    $as = $sym . '_a' . (string)$i;
+                    $e = $ac === 6 ? self::enumNamed($an) : null;
+                    $ids = $ac !== 6 ? [] : ($e !== null ? [$e->classId] : $this->ct->idsOf($an));
+                    $this->ptrData[$as] = \pack('P', $ac) . \pack('P', 0) . \pack('P', 0) . \str_repeat(\pack('P', MemoryAbi::STRING_HEADER_SIZE), 2);
+                    $this->ptrData[$as . '_ids'] = \pack('P', \count($ids)) . \implode('', \array_map(fn(int $id): string => \pack('P', $id), $ids));
+                    $this->relocs[$as] = [16 => $as . '_ids', 24 => $name, 32 => $disp];
+                    $list .= \pack('P', 0);
+                    $lrel[8 * ($i + 1)] = $as;
+                }
+                $this->ptrData[$sym . '_arms'] = $list;
+                $this->relocs[$sym . '_arms'] = $lrel;
+                $this->ptrData[$sym] = \pack('P', 7) . \pack('P', $meta->allowsNull() ? 1 : 0) . \pack('P', 0) . \str_repeat(\pack('P', MemoryAbi::STRING_HEADER_SIZE), 2);
+                $this->relocs[$sym] = [16 => $sym . '_arms', 24 => $name, 32 => $disp];
+                Program::$tref[$key] = $sym;
+                return $sym;
+            }
             $code = $t->kind === Type::KIND_BOOL ? 4 : ['i' => 1, 'f' => 2, 's' => 3, 'a' => 5, 'o' => 6][$k];
             $cls = $code === 6 && $this->ct->has($t->class ?? '') ? \ltrim($this->ct->classes[$t->class]->display(), '\\') : '';
-            $sym = 'nrt_tref_' . \bin2hex($key);
             $this->ptrData[$sym] = \pack('P', $code) . \pack('P', $meta->allowsNull() ? 1 : 0)
                 . \str_repeat(\pack('P', MemoryAbi::STRING_HEADER_SIZE), 3);
             $ids = $code === 6 && $this->ct->has($t->class ?? '') ? $this->ct->idsOf((string)$t->class) : [];
@@ -1573,6 +1654,18 @@ trait LowerRefs
         $key = $this->expr($lv->index);
         $e = $this->call($this->keyed($kk, RefRuntime::SLOT, RefRuntime::SLOT . '_s', RefRuntime::SLOT . '_c'), [$slot, $key, $this->nullOf($ek)], 'i');
         $this->freshKey($lv->index, $kk, $key);
+        if ($hint === MemoryAbi::ARRAY_ELEM_HINT_CELL) {
+            // a cell-typed array may still hold a typed buffer (a raw-element array stored into a `vec[cell]` local):
+            // its words boxed in place first (the slot address stays), so the CELL hint stamped is true
+            $buf = $this->ldw($slot, 0);
+            $raw = $this->f->newBlock();
+            $done = $this->f->newBlock();
+            $h = $this->aluK('andi', $this->ldw($buf, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+            $this->emit(new LirOp('cbr', -1, [$h, $this->kInt(MemoryAbi::ARRAY_ELEM_HINT_CELL)], 0, false, '', 'eq', $done->id, $raw->id));
+            $this->start($raw);
+            $this->call(StdRuntime::CELLIFY, [$buf], '');
+            $this->start($done);
+        }
         $this->stamp($this->ldw($slot, 0), $hint);
         return $e;
     }

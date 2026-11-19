@@ -102,7 +102,7 @@ final class Lower
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
         'poke_i8' => true, 'poke_f64' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true,
         '__mir_obj_bag' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
-        'method_exists' => true, '__mir_throw_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
+        'method_exists' => true, '__mir_throw_error' => true, '__mir_throw_type_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
         '__mc_errno' => true, '__mir_stdin' => true, '__mir_stdout' => true, '__mir_stderr' => true,
         'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'is_a' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true];
 
@@ -129,6 +129,9 @@ final class Lower
     private array $callees = [];
     /** @var array<string, \Compile\Mir\EnumDef> */
     private array $enums = [];
+    /** `#[TypeDef]` classes: never in the class table, a value of one is its carrier scalar
+     *  @var array<string, \Compile\Mir\ClassDef> */
+    private array $typeDefs = [];
     /** The word a `return` hands back, for its conditional arms ({@see ownDrops}); -1 when not one. */
     private int $retWord = -1;
     /** @var array<string, FunctionDef> PHP name → `#[Symbol]` binding, called straight into the C symbol */
@@ -205,6 +208,7 @@ final class Lower
         $this->own = new Ownership(OwnershipContext::fromModule($module));
         $this->own->genObj = true;
         $this->enums = $module->enums;
+        $this->typeDefs = $module->typeDefs;
         self::$enumDefs = $module->enums;
         foreach ($fns as $fd) {
             $this->scanGlobalBindings($fd->body);
@@ -446,6 +450,10 @@ final class Lower
                 }
                 /** @var string[] $extra */
                 $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user, $name), self::fiberCallees($n));
+                if ($n instanceof MethodCall_ && $n->object->type->typeDefClass() !== null && isset($m->typeDefs[$n->object->type->typeDefClass()])) {
+                    // a method of a `#[TypeDef]` value: a direct call ({@see methodCall})
+                    $extra[] = $n->object->type->typeDefClass() . '__' . $n->method;
+                }
                 if ($routed && !isset($byName[$route]) && $collect) {
                     // a route target from prelude/native: the next front-end round loads it
                     $externs[$route] = true;

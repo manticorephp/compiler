@@ -1,0 +1,51 @@
+array(1) {
+  ["c"]=>
+  int(2)
+}
+Error: Cannot unset offset in a non-array variable
+Error: Cannot unset string offsets
+Error: Automatic conversion of false to array is deprecated
+Error: Cannot use object of type H as array
+array(6) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "n"
+  [2]=>
+  string(1) "s"
+  [3]=>
+  string(1) "t"
+  [4]=>
+  string(1) "f"
+  [5]=>
+  string(1) "o"
+}
+array(0) {
+}
+int(2)
+int(1)
+array(6) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "n"
+  [2]=>
+  string(1) "s"
+  [3]=>
+  string(1) "t"
+  [4]=>
+  string(1) "f"
+  [5]=>
+  string(1) "o"
+}
+array(1) {
+  ["c"]=>
+  int(2)
+}
+array(1) {
+  ["l2"]=>
+  array(1) {
+    ["z"]=>
+    int(2)
+  }
+}

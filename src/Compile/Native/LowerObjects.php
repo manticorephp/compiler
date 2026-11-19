@@ -460,6 +460,14 @@ trait LowerObjects
     private function trefRead(Type $t, int $c): int
     {
         $k = self::kind($t);
+        if ($k === 'c') {
+            // a union-typed slot read as a cell
+            return $c;
+        }
+        if (self::enumOf($t) !== null) {
+            // an enum: the case singleton the cell points at
+            return $this->enumOrdinal($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
+        }
         if ($k === 'i') {
             return $this->call($t->kind === Type::KIND_BOOL ? CellRuntime::TRUTHY : CellRuntime::TO_INT, [$c], 'i');
         }
@@ -1106,6 +1114,11 @@ trait LowerObjects
     /** `$o->p` read: a BORROW of the slot's word (a fresh scalar-yielding base is released after). */
     private function propertyAccess(PropertyAccess_ $n): int
     {
+        $td = $n->object->type->typeDefClass();
+        if ($td !== null && isset($this->typeDefs[$td]) && $n->property === $this->typeDefs[$td]->typeDefProp) {
+            // `$email->address` on a `#[TypeDef]`: the value is the property
+            return $this->exprOf($n->object);
+        }
         if (self::kind($n->object->type) === 'c') {
             return $this->cellPropRead($n);
         }
@@ -1337,6 +1350,14 @@ trait LowerObjects
 
     private function methodCall(MethodCall_ $n): int
     {
+        $td = $n->object->type->typeDefClass();
+        if ($td !== null && isset($this->typeDefs[$td])) {
+            // a method of a `#[TypeDef]` (final, no runtime identity): a direct call with the carrier as `$this`
+            $call = new \Compile\Mir\Call($td . '__' . $n->method, [$n->object, ...$n->args], $n->type);
+            $call->line = $n->line;
+            $call->ownLive = $n->ownLive;
+            return $this->exprOf($call);
+        }
         $raw = $this->takeRefRaw();
         if ($n->object->type->kind === Type::KIND_OBJ) {
             $vg = $this->closureVisGuard($n->object, (string)$n->object->type->class, $n->method, true, self::kind($n->type));
