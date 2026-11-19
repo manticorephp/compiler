@@ -57,6 +57,11 @@ final class MirFixups
                     // the class's slot type is erased to a cell ({@see Lower::eraseCallables}); the store's copy of it too
                     $n->declared = Type::cell();
                 }
+                if ($n instanceof \Compile\Mir\Ternary && $n->then !== null && $n->type->kind === Type::KIND_BOOL && self::undeclaredIsA($m, $n->cond)) {
+                    // `is_a($e, 'PDOException') && $e->sqlstate …` with no such class in the program: the test is false
+                    // and the arm, typed against a class that is not there, never runs
+                    $n->then = new \Compile\Mir\BoolConst(false, Type::bool_());
+                }
                 if ($n instanceof \Compile\Mir\If_) {
                     // a type test the front end's own narrowing already answers (a Monomorphize clone keeps the
                     // impossible arm, typed against the clone: `return $d` of an int from a string function): drop it
@@ -184,6 +189,26 @@ final class MirFixups
         }
         // only the impossible answer: a `string` / `array` local may still hold null (`?string`, `?array` lower so)
         return $have[$k] === $c->function ? null : false;
+    }
+
+    /** `is_a($x, 'C')` (no class-string subject) naming a class or interface the program does not declare. */
+    private static function undeclaredIsA(Module $m, Node $c): bool
+    {
+        if (!($c instanceof \Compile\Mir\Call) || $c->function !== 'is_a' || \count($c->args) !== 2 || !($c->args[1] instanceof \Compile\Mir\StringConst)) {
+            return false;
+        }
+        $cls = \ltrim($c->args[1]->value, '\\');
+        foreach ($m->classes as $name => $_) {
+            if (\strcasecmp((string)$name, $cls) === 0) {
+                return false;
+            }
+        }
+        foreach ($m->interfaceNames as $k => $v) {
+            if (\strcasecmp(\is_string($v) ? $v : (string)$k, $cls) === 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static function closureLike(Type $t): bool

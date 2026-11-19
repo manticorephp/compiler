@@ -540,6 +540,45 @@ trait LowerCellObjects
     }
 
     /**
+     * `$c->p[$k] = v` with `$c` a cell (an object from an erased `T|null` list): one arm per group of classes with
+     * the property, each the typed element write through the payload narrowed to that class ({@see storeElement}).
+     */
+    private function cellRecvStoreElement(StoreElement $n): int
+    {
+        $base = $n->array;
+        if (!($base instanceof PropertyAccess_)) {
+            throw new \LogicException('native: cell receiver element write without a property base');
+        }
+        $p = $base->property;
+        $rk = self::kind($n->type);
+        if ($rk === '') {
+            $rk = 'i';
+        }
+        $mark = \count($this->tmpV);
+        [$c, $owned] = $this->cellRecv($base->object);
+        $key = fn(string $k): string => $this->propKeyOf($k, $p, '__get');
+        $arm = function (string $k, Node $recv, int $cid) use ($n, $p, $key, $rk): int {
+            $g = $key($k);
+            if (!\str_starts_with($g, 'slot:')) {
+                $this->raiseClassMsg($cid, 'Indirect modification of property ', '::$' . $p . ' is not supported here');
+                return $this->cellZero($rk);
+            }
+            $se = clone $n;
+            $se->array = new PropertyAccess_($recv, $p, $this->slotType($k, $p));
+            // the front end boxed the value for a cell slot it could not see; the typed write boxes again if it must
+            $se->value = self::under($n->value);
+            $r = $this->storeElement($se);
+            return ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
+        };
+        $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Attempt to modify property "' . $p . '" on ');
+        $this->truncTmp($mark);
+        if ($owned) {
+            $this->cellDrop($c);
+        }
+        return $d;
+    }
+
+    /**
      * Does a store of `$v` into a slot of type `$pt` need php's typed-property coercion (the front end typed the
      * value against no slot: the receiver was a cell)?
      */

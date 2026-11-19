@@ -242,6 +242,23 @@ trait LowerArrays
         if ($slot === 'c') {
             return $this->cellElemWord($v);
         }
+        if (self::kind($v->type) === 'c' && ($slot === 'o' || $slot === 'a' || $slot === 's')) {
+            // a cell into a typed object / array / string slot (`$live[] = $s`, `$s` read from an erased `T|null`
+            // list): its payload; an owned cell hands its count over, a borrowed one is co-owned
+            $own = $this->cellOwned($v);
+            $c = $this->cellOf($v);
+            $w = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+            if (!$own) {
+                // a null cell's payload is 0 (the null object / the empty array): nothing to count
+                $has = $this->f->newBlock();
+                $done = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'eq', $done->id, $has->id));
+                $this->start($has);
+                $this->call($slot === 'o' ? ObjectRuntime::RETAIN : ($slot === 'a' ? ArrayRuntime::RETAIN : Runtime::RETAIN), [$w], '');
+                $this->start($done);
+            }
+            return $w;
+        }
         $w = $this->elemWord($v, $slot);
         $this->coOwn($v, $w);
         return $w;
@@ -411,9 +428,26 @@ trait LowerArrays
             return $this->anyClassIs('ArrayAccess') ? $this->cellOffsetGet($n) : $this->cellBaseGet($n);
         }
         if (self::freshArr($n->array)) {
-            $this->reject('element read off a fresh array temp', '');
+            $rk = self::kind($n->type);
+            if (($rk !== 'i' && $rk !== 'f') || $n->type->kind === Type::KIND_UNION) {
+                // ponytail: a counted element of a call's result would need its own +1 the plan does not track
+                $this->reject('element read off a fresh array temp', $n->type->toString());
+            }
+            // `stats()['fires']`: a scalar copied out, then the temp released (held across a missing-key raise)
+            $mark = \count($this->tmpV);
+            $a = $this->arrBase($n->array);
+            $this->pushTmp($a, 'a');
+            $r = $this->arrayGetFrom($n, $a);
+            $this->truncTmp($mark);
+            $this->arrRelease($a);
+            return $r;
         }
-        $a = $this->arrBase($n->array);
+        return $this->arrayGetFrom($n, $this->arrBase($n->array));
+    }
+
+    /** {@see arrayGet} of array `$a` (evaluated). */
+    private function arrayGetFrom(ArrayAccess_ $n, int $a): int
+    {
         $kk = $this->keyKind($n->index);
         $key = $this->expr($n->index);
         if ($kk === 'i') {

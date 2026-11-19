@@ -83,6 +83,13 @@ trait InferNarrow
      */
     private function narrowFromCond(Node $cond): void
     {
+        if ($cond instanceof \Compile\Mir\Call && \strtolower(\ltrim($cond->function, '\\')) === 'is_a' && \count($cond->args) === 2
+            && $cond->args[1] instanceof \Compile\Mir\StringConst && isset($this->classes[\ltrim($cond->args[1]->value, '\\')])) {
+            // `is_a($x, 'C')` (no class-string subject, so an object test) of a class the program has narrows like
+            // `$x instanceof C`; a class it lacks never holds (and must not leave an unknown class behind the merge)
+            $this->narrowFromCond(new Instanceof_($cond->args[0], \ltrim($cond->args[1]->value, '\\')));
+            return;
+        }
         if ($cond->kind === Node::KIND_INSTANCEOF) {
             $io = $cond;
             // UnitEnum / BackedEnum are no class of ours: narrowing to them would type the value as an unknown object.

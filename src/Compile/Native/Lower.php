@@ -1961,6 +1961,20 @@ final class Lower
             $f = self::kind($n->type) === 'f';
             return $this->call($f ? CellRuntime::TO_FLOAT : CellRuntime::TO_INT, [$this->refLoad($n->name)], $f ? 'f' : 'i');
         }
+        if ($n instanceof LoadLocal && $this->isRef($n->name) && self::kind($n->type) === 'c'
+            && ($this->localKind[$n->name] === 'i' || $this->localKind[$n->name] === 'f')) {
+            // a scalar reference read as a cell (an argument of a dynamic call that may bind it by reference): boxed
+            $v = $this->refLoad($n->name);
+            if ($this->localKind[$n->name] === 'f') {
+                return $this->boxFloat($v);
+            }
+            foreach ($this->fd->params as $p) {
+                if ($p->name === $n->name && $p->type->kind === Type::KIND_BOOL) {
+                    return $this->boxPayload($v, MemoryAbi::CELL_TAG_BOOL);
+                }
+            }
+            return $this->boxInt($v);
+        }
         if ($n instanceof LoadLocal && $this->isRef($n->name)) {
             if (self::kind($n->type) !== $this->localKind[$n->name]) {
                 $this->reject('read of $' . $n->name, $n->type->toString());

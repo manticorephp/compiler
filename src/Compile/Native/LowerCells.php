@@ -1484,6 +1484,9 @@ trait LowerCells
     private function cellStoreElement(\Compile\Mir\StoreElement $n): int
     {
         $base = $n->array;
+        if ($base instanceof \Compile\Mir\PropertyAccess_ && self::kind($base->object->type) === 'c') {
+            return $this->cellRecvStoreElement($n);
+        }
         $this->cellBaseCheck($base);
         $append = $n->index->kind === Node::KIND_NULL_CONST;
         $kk = $append ? '' : $this->keyKind($n->index);
