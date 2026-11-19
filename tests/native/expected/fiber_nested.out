@@ -1,0 +1,12 @@
+Fiber falsetrue
+a done
+b1
+a1 from b
+a running true
+a2 main
+b2 via a
+a3 b done
+from d c d
+30 30 30 30 30 
+NULL
+20

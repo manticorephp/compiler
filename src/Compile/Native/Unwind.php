@@ -73,6 +73,9 @@ final class Unwind
                 return $r < 64 ? \chr(0x80 | $r) . $f : "\x05" . Dwarf::uleb($r) . $f;
             case 'remember':
                 return "\x0A";
+            case 'undef':
+                // DW_CFA_undefined of the return-address column: the end of the stack (a fiber stack's base frame)
+                return "\x07" . Dwarf::uleb($x64 ? 16 : 30);
             case 'restore':
                 return "\x0B";
             case 'same':

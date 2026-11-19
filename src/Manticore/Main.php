@@ -5920,7 +5920,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $lower->externConstants = CompileArgs::$externConstants;
         $lower->exceptionsSrc = $coreInterfacesSrc . $exceptionsSrc;
         $lower->resourceSrc = $resourceSrc;
-        $lower->fiberSrc = $useFiber ? $fiberSrc : "";
+        // the native backend has its own \Fiber (prelude/native/fiber.php, from the stdlib unit by demand)
+        $lower->fiberSrc = $useFiber && CompileArgs::$backend !== "native" ? $fiberSrc : "";
         $lower->ioPollSrc = $useIoPoll ? $ioPollSrc : "";
         $lower->errorsSrc = $useErrors ? $errorsSrc : "";
         $lower->obSrc = $useOb ? $obSrc : "";

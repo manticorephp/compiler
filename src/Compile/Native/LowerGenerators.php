@@ -517,10 +517,10 @@ trait LowerGenerators
 
     // ── the body ──────────────────────────────────────────────────────
 
-    /** A catch in a resume body lets the destroy marker pass (a finally still runs for it). */
+    /** A catch in a resume body (in a fiber program: any catch, LowerFibers) lets the destroy marker pass (a finally still runs for it). */
     private function genPass(int $exc, int $pad): void
     {
-        if ($this->genPhase !== 1) {
+        if ($this->genPhase !== 1 && !$this->fiberProgram()) {
             return;
         }
         $this->genKillData();
@@ -536,7 +536,7 @@ trait LowerGenerators
     /** A throw out of a finally body run for the destroy marker: nothing to chain under (it goes to `$no`). */
     private function genChainSkip(int $pv, LirBlock $no): void
     {
-        if ($this->genPhase !== 1) {
+        if ($this->genPhase !== 1 && !$this->fiberProgram()) {
             return;
         }
         $this->genKillData();

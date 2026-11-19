@@ -70,15 +70,15 @@ final class Runtime
     private const OLEN = 'nrt_olen';
     private const OBUF_SIZE = 65536;
     private const HDR = MemoryAbi::STRING_HEADER_SIZE;
-    private const AR_CUR = 'nrt_ar_cur';
-    private const AR_HEAD = 'nrt_ar_head';
-    private const AR_MARKS = 'nrt_ar_marks';
-    private const AR_SP = 'nrt_ar_sp';
+    public const AR_CUR = 'nrt_ar_cur';
+    public const AR_HEAD = 'nrt_ar_head';
+    public const AR_MARKS = 'nrt_ar_marks';
+    public const AR_SP = 'nrt_ar_sp';
     /** Arena chunk: [0] next, [8] size, [16] used, then `size` bytes. */
     private const CHUNK_HDR = 24;
     private const CHUNK_MIN = 65536;
     /** ponytail: a fixed mark stack — recursion deeper than this traps; grow it when a program needs more. */
-    private const MARKS = 4096;
+    public const MARKS = 4096;
 
     /** @var array<string, string> data symbol → bytes (__TEXT,__const) */
     public array $data = [];
@@ -109,6 +109,8 @@ final class Runtime
     public bool $dtorsThrow = false;
     /** Some code calls exit(): the uncaught path knows its marker. */
     public bool $exitUsed = false;
+    /** Some code switches fibers: Program adds the machine-code switch and trampoline ({@see FiberRuntime}). */
+    public bool $fibers = false;
     /** The shutdown drain's symbol ('' = no register_shutdown_function): run on every exit path. */
     public string $shutdown = '';
     /** The exit marker object (a static, never released) and the status exit() stored. */
@@ -369,6 +371,8 @@ final class Runtime
             (new CellRuntime($this))->gen($b, $name);
         } elseif (ObjectRuntime::owns($name)) {
             (new ObjectRuntime($this))->gen($b, $name);
+        } elseif (FiberRuntime::owns($name)) {
+            (new FiberRuntime($this))->gen($b, $name);
         } elseif (StdRuntime::owns($name)) {
             (new StdRuntime($this))->gen($b, $name);
         } elseif (RefRuntime::owns($name)) {

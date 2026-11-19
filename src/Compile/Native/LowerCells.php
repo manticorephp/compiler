@@ -154,7 +154,15 @@ trait LowerCells
             return [$this->boxPayload($v, MemoryAbi::CELL_TAG_ARRAY), $v];
         }
         if ($tk === Type::KIND_OBJ || $tk === Type::KIND_UNION) {
-            return [$this->boxPayload($v, MemoryAbi::CELL_TAG_OBJ), $v];
+            // a `?C` value holding null (the front end types it `obj<C>`) boxes to CELL_NULL
+            $d = $this->boxPayload($v, MemoryAbi::CELL_TAG_OBJ);
+            $nb = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $nb->id, $join->id));
+            $this->start($nb);
+            $this->emit(new LirOp('mov', $d, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+            $this->start($join);
+            return [$d, $v];
         }
         $this->rejectNode($n);
     }
@@ -1663,6 +1671,7 @@ trait LowerCells
                 $b->cbr('eq', $mode, ArrayRuntime::CMP_ORDER, true, $isO, $isE);
                 $b->at($isE);
                 $e = $b->call(CellRuntime::EQ, [$ax, $ay, $m]);
+                $this->ocmpLeave($b);
                 $eOk = $b->block();
                 $eBad = $b->block();
                 $b->cbr('ne', $e, 0, true, $eOk, $eBad);
@@ -1672,6 +1681,7 @@ trait LowerCells
                 $b->br($next);
                 $b->at($isO);
                 $o = $b->call(CellRuntime::CMP, [$ax, $ay, $m]);
+                $this->ocmpLeave($b);
                 $oBad = $b->block();
                 $b->cbr('eq', $o, 0, true, $next, $oBad);
                 $b->at($oBad);
@@ -1683,6 +1693,17 @@ trait LowerCells
         }
         $b->ret($same);
         return $b->f;
+    }
+
+    /** A property compare that raised (a __toString, a nested compare): `nrt_ocmp` leaves with it pending. */
+    private function ocmpLeave(LirBuilder $b): void
+    {
+        $exc = $b->block();
+        $ok = $b->block();
+        $b->chkexc($exc, $ok);
+        $b->at($exc);
+        $b->ret($b->k(0));
+        $b->at($ok);
     }
 
     /**

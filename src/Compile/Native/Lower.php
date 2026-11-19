@@ -82,6 +82,7 @@ final class Lower
     use LowerClosures;
     use LowerEnums;
     use LowerExceptions;
+    use LowerFibers;
     use LowerGenerators;
     use LowerObjects;
     use LowerRefs;
@@ -410,7 +411,7 @@ final class Lower
                         }
                     }
                 }
-                if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !$routed) {
+                if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
                     $callee = $n->function;
                     if (!isset($byName[$callee])) {
                         if (!$collect) {
@@ -424,7 +425,7 @@ final class Lower
                     }
                 }
                 /** @var string[] $extra */
-                $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user, $name));
+                $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user, $name), self::fiberCallees($n));
                 if ($routed && !isset($byName[$route]) && $collect) {
                     // a route target from prelude/native: the next front-end round loads it
                     $externs[$route] = true;
@@ -666,7 +667,12 @@ final class Lower
             if ($this->genPhase === 1) {
                 $this->genDone();
             }
-            $this->emit(new LirOp('ret'));
+            if ($this->genPhase !== 1 && self::kind($fd->returnType) === 'c') {
+                // a body that ends without `return` (an untyped closure is typed cell): php's value is null
+                $this->emit(new LirOp('ret', -1, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+            } else {
+                $this->emit(new LirOp('ret'));
+            }
         }
         $this->magicEntry();
         $this->emitPads();
@@ -2139,7 +2145,7 @@ final class Lower
             if (self::routeOf($n->function) !== '' && self::routeOf($n->function) !== $this->fn) {
                 return $this->routed($n);
             }
-            if (isset(self::BUILTIN_SET[$n->function]) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function])) {
+            if (isset(self::BUILTIN_SET[$n->function]) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function]) || isset(self::FIB_NAT[$n->function])) {
                 return $this->builtin($n);
             }
             return $this->userCall($n);
@@ -2970,6 +2976,10 @@ final class Lower
             return $r;
         }
         $r = $this->genBuiltin($n);
+        if ($r >= 0) {
+            return $r;
+        }
+        $r = $this->fibBuiltin($n);
         if ($r >= 0) {
             return $r;
         }

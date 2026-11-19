@@ -154,7 +154,7 @@ final class Program
             }
             EhVerify::strip($lf, $leaves);
         }
-        $exc = $assert || self::raises($lirs);
+        $exc = $assert || $rt->fibers || self::raises($lirs);
         if ($exc) {
             foreach ($rt->functions([Runtime::UNCAUGHT]) as $rf) {
                 if (!isset($have[$rf->symbol])) {
@@ -303,6 +303,11 @@ final class Program
         }
         $init = CrashTrace::$on ? CrashTrace::INIT : '';
         $p->functions['main'] = Target::$x64 ? X64\Isel::mainStub($exc, $init) : Arm64\Isel::mainStub($exc, $init);
+        if ($rt->fibers) {
+            foreach (FiberRuntime::code() as $sym => $code) {
+                $p->functions[$sym] = $code;
+            }
+        }
         $p->data = $data + $p->assertData;
         foreach ($rt->data as $k => $v) {
             $p->data[$k] = $v;
