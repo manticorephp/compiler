@@ -505,3 +505,14 @@ var_dump's `&`; a dynamic call binds a variable by reference at run time when a 
 refusal is gone, `LowerClosures::dynRefArg`); typed references of bare `array` properties, globals bound to typed
 properties, php's increment overflow message, the lossy float → int conversion as an exception. Details, ceilings and
 the tally: `references-m6-plan.md` §12.
+
+## As built, M6 last residue (2026-11-19, branch `spike/native-m6y`)
+
+Union- and enum-typed property references (a type record of code 7 holds its arms; php's union coercion order and
+display); `unset($c['a']['b'])` through cell levels without creating an outer level (probed first, php's Errors for a
+scalar outer level); a dynamic call's by-ref argument that is a box-less by-ref param or a by-ref foreach variable (a
+temp box written back through the slot's address); a fractional float into a typed int property / return throws
+(shared `TypeCheck`); a Monomorphize clone's dimension param is no longer re-refined by the call-site element scan
+(shared); `#[TypeDef]` values natively. A typed local a dynamic by-ref target retypes keeps raising TypeError (now
+naming the variable): php retypes, the front end typed it statically, and the target set is known only at run time.
+Details, ceilings and the tally: `references-m6-plan.md` §13.

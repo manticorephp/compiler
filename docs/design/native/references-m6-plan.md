@@ -788,3 +788,62 @@ XFAIL, 0 XPASS. Bench (best of 5, base compiler in brackets): acc 0.13 (0.13), c
 fib 0.17 (0.17), list 0.11 (0.11), mandel 0.44 (0.44), vec 0.07 (0.08) s. New cases (each fails on the base: refused or
 wrong): `ref_nested_cell_write`, `ref_prop_slots`, `ref_prop_of_prop`, `ref_spread`, `ref_var_dump`, `ref_dyn_call`,
 `ref_return_addressed`, `ref_typed_more`, `cell_array_union`; the leak-prone ones carry a 200k-iteration flat check.
+
+## 13. As built: M6 last residue (2026-11-19, branch `spike/native-m6y`)
+
+| item | status | what landed |
+|---|---|---|
+| 1. union / enum typed-property references | done | A typed slot whose hint is a union (`int\|string`, `int\|float`, `Foo\|array\|null`) or an enum (`Suit`, `?Suit`) is a typed-reference slot (`LowerRefs::trefArms`; `trefDeclType` answers a cell for it). Its record has code 7: word 16 points at its arms `[n, record…]`, each arm a record of code 1–6 (an enum arm: code 6 with the enum's class id, which its case singletons carry); the strings are php's display (`zend_type_to_string` order: classes, array, string, int, float, bool; `?T` / `\|null`). `prelude/native/refs.php`: `__nat_tref_ok` answers 1 when an arm takes the value, −1 when a scalar arm may coerce it; `__nat_tref_coerce_r` coerces a union by php's preference (`zend_verify_weak_scalar_type_hint`: int, float, string, bool; an `int\|float` string by its numeric kind); several holders must agree on the coerced value (the existing inconsistent-conversion rule). A typed read of such a slot: a union read is the cell, an enum read the singleton's ordinal (`trefRead`) |
+| 2. `unset($c['a']['b'])` through cell levels | done | `cellUnsetElement` probes the outer levels first (`probeElem`: absent / null unsets nothing), tests the outer level's tag (a string raises "Cannot unset string offsets", an object "Cannot use object of type X as array", false the autovivification deprecation as an Error, any other scalar "Cannot unset offset in a non-array variable"), then walks the levels as before. The probe evaluates the keys again, so only side-effect-free keys (locals, constants) are taken; a computed key and a program with ArrayAccess classes (offsetUnset is not dispatched) stay refused by name |
+| 3. dynamic by-ref argument of a foreach variable / box-less by-ref param | done | `dynRefArg`: a by-ref param the caller handed no box (`RefPlan::$nonBox`) or a scoped by-ref foreach variable rides a temp box like a plain local, written back through its address after the call (`refPut`, the old value released). Root fix on the way: OwnershipFlow typed a vec's foreach key as a cell (`$at->key ?? cell`; a vec has no key type) while InferNodes types it int, so a borrowed key handed by reference got a cell `own_retain` on an int (`cell vN defined by mov`); a vec key is int now (shared, LLVM IR: see below) |
+| 4. typed local retyped by a dynamic by-ref target | documented, message fixed | php retypes the variable. Natively a local's value class is the front end's static type, and the dynamic call's target set is only known at run time (a union of every closure taking the position by reference), so matching php needs a whole-program callable-flow fact the front end lacks; widening every argument of every dynamic call to a cell would de-type every program that has one by-ref closure. The LLVM path refuses the same binding at run time ("cannot bind argument N … initialise it to null first"). Natively the write-back raises `TypeError: Cannot retype $i of type int through a by-reference argument of a dynamic call, string written`; an array / object local is tag-checked too (before, an int written into an array local was taken as a buffer pointer) |
+| 5. fractional float into a typed int property / return | done (shared) | `TypeCheck::scalarCast` of a float into an int sink: `floor($t = v) != $t ? throw TypeError("Implicit conversion from float 4.5 to int loses precision") : (int)$t` (`fracCheckedInt`, both backends; the native backend lowers `__mir_throw_type_error`) |
+| 6. `cow_nested_after_array_map` | done (shared) | Root: the call-site element scan (`InferScans::scanCallSiteArrayElems`) re-refined a Monomorphize clone's dimension param from a round where the caller's local still had a narrower literal type (`vec[array{e:string}]`), while the clone was cut for `vec[cell]`: a clone's dimension is the key it was cut for, so the scan skips it (`Param::$monoDim`). The case then ran into a native bug: a raw-element array stored into a `vec[cell]` local was stamped CELL by a nested write's slot walk without boxing its words (`refElemRaw` now cellifies first) |
+| 7. `typedef_refine`, `spread_hash_outer_not_from_zero` | `typedef_refine` done; the other is spike/native-stdx's | `#[TypeDef]` natively: `$v->prop` is the carrier, a method is a direct call with the carrier as `$this` (as EmitLlvm), and the walk reaches those methods. `spread_hash_outer_not_from_zero` fails on `array_intersect_key(...$l)` through a Monomorphize clone name (a spread to a builtin), the other agent's area |
+
+**Fixed on the way.**
+- LLVM (shared emitter): the value of a float assignment expression was the slot's bit pattern typed i64, so a consumer
+  converted it as an int: `floor($y = 2.5)` answered 4.6E+18, `($w = $z * 2) + 1.0` likewise. `emitStoreLocal` now
+  answers the double (no new instruction: IR text of a statement store is unchanged). AOT case `float_assign_expr_value`.
+  Item 5's check (`floor($t = v) != $t`) ran into it.
+- OwnershipFlow typed a vec's foreach key as a cell (item 3).
+- `refElemRaw` stamped CELL over a typed buffer in a `vec[cell]` local (item 6).
+- Native write-back of a dynamic by-ref argument into an array / object local took the payload of whatever cell the
+  target wrote (an int became a buffer pointer): tag-checked now (item 4).
+- Monomorphize: a clone dimension keyed off a spread argument (`array_intersect_key(...$l)` keyed `p0` as the pack's
+  type) is not pinned by `$monoDim`, so the scan still withdraws it (pinning it crashed the LLVM clone).
+
+**Still open (M6-related).**
+- A typed local retyped by a dynamic by-ref target raises TypeError (item 4: php retypes; needs a whole-program
+  callable-flow fact).
+- The dynamic by-ref temp box (a plain local, a box-less slot) is read back after the call: a target that keeps the
+  reference (`static $k = &$x`) does not alias the variable afterwards; a write made before the target throws is lost.
+- `unset($c[f()]['b'])` (computed outer key) and nested unset in a program with ArrayAccess classes stay refused.
+- The fractional check does not cover a float-string into an int sink directly ("2.5" into `int $p` still truncates
+  through `Cast::$typeErr`), NaN / INF answer the precision message instead of php's "Cannot assign float", and an
+  integral float out of the int range is not checked.
+- A union-typed slot's arm list holds classes, enums and the five scalar codes; `false` / `true` / `iterable` /
+  `mixed` arms or a DNF type keep the slot out of the typed-reference set (refused as before).
+- Cycle collection (#669).
+
+**Tally** (the §1.2 name filters plus `spread`, `var_dump`, `print_r`: 388 `tests/aot` cases, native, `--run`; base =
+06692047f). §1.2 filters (285 cases): 192 pass, 1 wrong → **193 pass, 0 wrong** (`typedef_refine`). All filters: 234
+pass, 10 wrong → 235 pass, 9 wrong; the nine are spike/native-stdx's (dynamic-builtin spreads,
+`spread_hash_outer_not_from_zero`, `array_merge_spread_assoc_keeps_source`) and closure printing
+(`var_dump_closure_nested`). No case changed state otherwise except `pdo_fetch_class_ctor_args_var_dump_garbage`
+(refused either way: `__mir_throw_type_error` is lowered now, a later `ternary : unknown` refuses it). The corpus has no
+case for items 1–4 (none hit those refusals): the native cases below carry them.
+
+**LLVM.** `dump-llvm-mir` md5 over all AOT cases against the base compiler: 436 differ, almost all a dropped
+`store i64 0` key-slot init (a vec's foreach key no longer tracked as an owned cell, item 3's root fix), plus the
+fractional-float checks and the clone-dimension change; all 436 pass on LLVM (run per case; four that failed in the ad
+hoc runner pass under `tests/aot/run.sh`, one was the spread crash fixed in 2b260cdf9). Families on LLVM: `byref_`
+149 / 149, `ref_` 219 / 219, `foreach` 92 / 92, `closure` 121 / 121, `spread` 89 / 89, `typed` 81 / 81, `unset` 22 / 22,
+`float` 62 / 62, `typedef` 9 / 9. New AOT case `float_assign_expr_value` (LLVM fix).
+
+**Gates** (tree 2b260cdf9; `spike/native-backend` has nothing newer): `bin/build` clean; `tests/native` 271 / 271 plain,
+`--linux`, `--arch x86_64`, `NBE_EH_ASSERT=1`, `NBE_CHECK=1`; `xfail.sh` 83 XFAIL, 0 XPASS. Bench (best of 5; binaries
+the same size as the base compiler's, timings equal within noise at load average 80+): acc 0.15, concat 0.14, dispatch
+0.09–0.10, fib 0.18–0.19, list 0.11–0.13, mandel 0.44, vec 0.08–0.09 s, base the same. New native cases (each fails on
+the base): `ref_union_enum`, `ref_nested_unset`, `ref_dyn_slots`, `ref_dyn_retype`, `typed_prop_frac_float`,
+`cow_mono_refine`, `typedef_refine`.
