@@ -42,14 +42,14 @@ native compile). Plan row: `gaps.md` M8a. Async (prelude/async.php, io_poll.php)
 jump, ctx / unctx / main / save / load, cur (+1) / set / in, suspend, kill, env. The LLVM path's prelude/fiber.php is
 the model (same fields and switch bracketing); the native one differs where php differs from it:
 - php 8.5's FiberError messages: "Cannot get fiber return value: The fiber has not been started" / "…threw an
-  exception" (the LLVM prelude says "has not returned" for both, filed below), states 0 init, 1 running,
+  exception" (the LLVM prelude says "has not returned" for both: issue #767), states 0 init, 1 running,
   2 suspended, 3 returned, 4 threw.
 - **Destruction** of a suspended fiber is php's unwinding: `__destruct` resumes it with the generators' destroy
   marker (`nrt_gen_kill`) raised at the suspension point; in a program with fibers **every** catch lets the marker
   pass (`genPass`, a compare per catch landing, only in fiber programs) and a throw from a finally run for it does not
   chain under it (`genChainSkip`); finally bodies run, the frames' locals are released, code after a finally does not
   run. `natRun`'s finally (reached by everything, the marker included) does the last switch. The LLVM prelude throws
-  a `FiberExit extends Exception` instead, which `catch (Exception)` catches.
+  a `FiberExit extends Exception` instead, which `catch (Exception)` catches (issue #768).
 - **A suspended stack holds no count of its own fiber.** `Fiber::suspend` calls `natSuspend` through the
   `__nat_fib_suspend` builtin, whose receiver is the raw running fiber (a PHP local would keep +1 across the
   suspension, and `unset($f)` would not destroy it). `enter` keeps the resumer fiber as a counted local, which is
