@@ -753,3 +753,12 @@ Ceilings (second round):
   refused; a closure's scope is the global one (its class is not tracked).
 - `(object)` / `json_decode` objects keep integer property names as integers (both backends: foreach yields int keys,
   var_export prints them unquoted; native var_export of such a bag traps): #770.
+- Open from the tally: a prelude constructor trampoline passing null into a `?C` parameter (DateTimeImmutable's
+  `$timezone`), SPL classes fully rooted in reflection programs (`hasChildren` dispatch over differing signatures),
+  `func_get_args` past the declared parameters (`__mir_fa_takex`), `get_object_vars` of virtual hooked properties,
+  `get_defined_functions()` missing codegen builtins, a `?string` slot's null boxed as a string in the object view
+  (json_encode of objects), dynamic calls through `__call` with a spread.
+
+Refusal tally (`tools/native_refusals.sh --run`): object sample (296 cases: stdclass / dynamic / reflection / object /
+json) 150 → **185 pass**, wrong 21 → 11 (no pass lost); bind sample (176: bind / _call / access_) 88 → **97 pass**,
+wrong 10 → 7. LLVM IR of the touched constructs byte-identical (10 cases, `dump-llvm-mir` md5 against the base).

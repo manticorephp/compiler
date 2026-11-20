@@ -182,7 +182,7 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   unrelated class (rebound closures dispatch `$this` members on the run-time class: done natively over the cell
   arms instead of the shared retyping pass), `function_exists` / `instanceof` / `is_a` of run-time names, scope-filtered
   `foreach` over objects, `$o->$name` with `__get` / `__set`, closure reflection. As built and ceilings: objects.md
-  "As built: second object round".
+  "As built: second object round" (object sample 150 → 185 pass).
 - **M6 References finish (A).** Step 7, 8, 9, lazy boxes,
   by-ref method args, static props on box layout, `VecCopyOnAssign` fix. After M1 (C4 cells) and M5 (closure
   capture). The only milestone with LLVM-output impact: plan in `references-m6-plan.md` (2026-11-18).
