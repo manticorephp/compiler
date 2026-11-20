@@ -1708,6 +1708,24 @@ trait InferScans
                 $this->rescanTargets[$fn->name] = true;
                 $changed = true;
             }
+            // An array static initialised erased (`static $data = [];`) and filled by element stores takes the
+            // element those stores join to, as a global does ({@see scanGlobalTypes}): the `[]` alone says nothing,
+            // and an erased element held no REF cell for `array_pop($data[$h])`.
+            foreach ($cells as $name => $cell) {
+                $it = $initTypes[$name] ?? null;
+                if ($cell === '' || $it === null || !$it->isArray() || !$this->isErasedArrayType($it) || isset($observed[$name])
+                    || (!isset($elems[$name]) && !isset($elemBad[$name]))) { continue; }
+                if (isset($elemBad[$name])) {
+                    $wt = Type::vec(Type::cell());
+                } else {
+                    $wt = isset($strKey[$name]) ? Type::assoc(Type::string_(), $elems[$name]) : Type::vec($elems[$name]);
+                }
+                $prev = $this->staticLocalTypes[$cell] ?? null;
+                if ($prev !== null && $prev->exactString() === $wt->exactString()) { continue; }
+                $this->staticLocalTypes[$cell] = $wt;
+                $this->rescanTargets[$fn->name] = true;
+                $changed = true;
+            }
             foreach ($kinds as $name => $ks) {
                 if (isset($ks[Type::KIND_UNKNOWN])) { continue; }
                 // An INITIALISED static (`static $s = '';`) is typed by its
