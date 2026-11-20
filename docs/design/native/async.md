@@ -108,15 +108,10 @@ and equals the LLVM path's. `// @nbe-openssl` marks a case whose reach links Ope
 ## 7. Ceilings
 
 - `new stdClass` (a dynamic property bag) is the objects track (`async_offload_close_race`, `async_signal_reactor`).
-- Output buffering (`ob_start` …, `__mir_ob_*`): the native echo buffer has no capture stack yet (the HTTP stream
-  cases).
-- An element write through `$_SERVER`-style module cells (`Manticore\Sapi\requestBegin`, `php_input_stream`).
-- A function whose only value return is its own recursive call keeps the front end's `unknown` return type
-  (`fiber_backtrace_depth`).
+- Output buffering (`ob_start` …), element writes through `$_SERVER`-style cells and `NBE_ROUNDS=1` literal names: done in `spike/native-stdx` (stdlib.md §11).
+- A function whose only value return is its own recursive call is typed `cell` by the front end (`InferNodes::inferReturn`); `fiber_backtrace_depth` now compiles but its trace is longer than php's (the prelude fiber frames show). A recursion inside an expression (`return f($n-1) + 1`) or mutual recursion stays `unknown` and is refused.
 - By-reference arguments the front end left `unknown` (`socket_create_pair(…, $pair)`, `sort($got)` on an erased list).
 - `HashContext` reached without its class unit (`async_fork_pull_queue`, "extern function").
-- `NBE_ROUNDS=1` (tests/native) still misses a stdlib name that a string literal spells when the dynamic-call family
-  is demanded (`"free"`, `"read"`, `FiberError` in a few aot cases): those compile in two front-end rounds.
 - `[] === null` is true natively (one word for both); a nullable array representation distinct from `[]` lifts it.
 - `--arch x86_64` on macOS cannot link a program that reaches OpenSSL (`@nbe-openssl` cases skip there).
 - Programs reaching OpenSSL link `-lssl -lcrypto` even when they only write files (the stdlib's stream write has a

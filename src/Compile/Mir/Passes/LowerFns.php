@@ -1317,19 +1317,24 @@ trait LowerFns
     {
         $elems = [];
         $i = 0;
+        // A variadic parameter is the arguments past the fixed ones, each one of the vector (there is no
+        // surplus past it): joined as the tail, not as one array element.
+        $tail = new LoadLocal($this->argxLocalName(), Type::vec(Type::cell()));
         foreach ($this->currentLowerParams as $pn) {
             $hint = $this->currentLowerParamHints[$i] ?? '';
             $pt = $hint !== '' ? $this->lowerParamType($hint) : Type::cell();
-            $elems[] = new ArrayElement_(null, new LoadLocal($pn, $pt));
             $i = $i + 1;
+            if ($pn === $this->currentLowerVariadic) {
+                $tail = new LoadLocal($pn, Type::vec($hint !== '' ? $pt : Type::cell()));
+                continue;
+            }
+            $elems[] = new ArrayElement_(null, new LoadLocal($pn, $pt));
         }
         $declared = new ArrayLit($elems, Type::vec(Type::cell()));
         // The parameters answer for the arguments that HAVE a local — and they
         // answer with the parameter's CURRENT value, which is what php >= 7
         // reports. Anything the caller wrote past them arrives separately.
-        return new Call('__mc_func_args_join',
-            [$declared, new LoadLocal($this->argxLocalName(), Type::vec(Type::cell()))],
-            Type::vec(Type::cell()));
+        return new Call('__mc_func_args_join', [$declared, $tail], Type::vec(Type::cell()));
     }
 
     /**

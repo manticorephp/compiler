@@ -45,6 +45,26 @@ function __nat_shutdown(): void
             }
         }
     }
+    // php: the output buffers flush through their handlers after the shutdown functions
+    if (__mir_ob_level() > 0) {
+        __mc_ob_shutdown();
+    }
+}
+
+/** prelude/ob.php `__mc_ob_call`, through the dynamic-call family (an `[$obj, 'm']` handler is a callable there). */
+function __nat_ob_call(mixed $cb, string $buf, int $phase): string
+{
+    $r = false;
+    __mir_ob_incb(1);
+    try {
+        $r = $cb($buf, $phase);
+    } finally {
+        __mir_ob_incb(0);
+    }
+    if ($r === false) {
+        return $buf;
+    }
+    return (string)$r;
 }
 
 function __nat_exit_arg(mixed $status): int

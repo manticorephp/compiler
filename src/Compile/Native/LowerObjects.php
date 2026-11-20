@@ -818,12 +818,15 @@ trait LowerObjects
      */
     private function callMethod(string $fn, int $recv, array $args, array $live = [], int $line = 0, bool $raw = false): int
     {
+        $fa = $this->faTake();
         $fd = $this->callee($fn);
         $self = self::takesThis($fd);
+        [$args, $over] = $this->faSplit($fd, $self ? 1 : 0, $args);
         $mark = \count($this->tmpV);
         $post = \count($this->postName);
         $top = $this->slotTop;
         $vals = $this->argVals($fd, $self ? 1 : 0, $args, $line, true);
+        $this->faPush($fd, $fa, $over);
         $d = $this->call(self::symbol($fn), $self ? \array_merge([$recv], $vals) : $vals, self::methodRetKind($fd) === 'f' ? 'f' : 'i');
         $this->refCheck($post, $top, $live);
         $this->truncTmp($mark);
@@ -1104,6 +1107,7 @@ trait LowerObjects
         }
         $ctor = $n->bare ? '' : $this->ct->methodFn($c, '__construct');
         if ($ctor !== '') {
+            $this->faArgc = $n->srcArgc;
             $this->callMethod($ctor, $p, $n->args, $n->ownLive, $n->line);
         } elseif (\count($n->args) > 0) {
             $this->reject('new ' . $c . ' with arguments and no constructor', '');
@@ -1113,6 +1117,113 @@ trait LowerObjects
             $this->captureSite($c, $p);
         }
         return $p;
+    }
+
+    /** The written argument count the next call site pushes ({@see faPush}); taken (and reset) before its arguments. */
+    private int $faArgc = -1;
+
+    private function faTake(): int
+    {
+        $s = $this->faArgc;
+        $this->faArgc = -1;
+        return $s;
+    }
+
+    /**
+     * `$args` split for func-args callee `$fd` (`$skip` leading parameters the list does not carry): the arguments
+     * its parameters bind, and the surplus php passes on for func_get_args() to read.
+     * @param Node[] $args
+     * @return array{0: Node[], 1: Node[]}
+     */
+    private function faSplit(FunctionDef $fd, int $skip, array $args): array
+    {
+        $n = \count($fd->params) - $skip;
+        if (!$fd->usesFuncArgs || \count($args) <= $n || ($fd->params !== [] && $fd->params[\count($fd->params) - 1]->variadic) || self::hasSpread($args)) {
+            return [$args, []];
+        }
+        return [\array_slice($args, 0, \max(0, $n)), \array_slice($args, \max(0, $n))];
+    }
+
+    /**
+     * The func-args channel (the LLVM path's `EmitLlvm::faPush`): right before a call to `$fd`, the surplus
+     * arguments as a fresh vec of cells into `nrt_fa_argx`, then the written count into `nrt_fa_argc`; the callee's
+     * prologue takes both (`__mir_fa_take` / `__mir_fa_takex`). Nothing runs between the stores and the call, so one
+     * word each suffices. A site that pushes nothing leaves -1: the callee answers its declared count.
+     * @param Node[] $over
+     */
+    private function faPush(FunctionDef $fd, int $srcArgc, array $over, bool $armed = false): void
+    {
+        if ($srcArgc < 0 || !($fd->usesFuncArgs || $armed) || isset(self::$thunks[$this->fd->name])) {
+            // a thunk pushed the run-time count itself (`__nat_fa_push`)
+            return;
+        }
+        $this->faData();
+        if ($over !== []) {
+            /** @var \Compile\Mir\ArrayElement_[] $els */
+            $els = [];
+            foreach ($over as $a) {
+                $els[] = new \Compile\Mir\ArrayElement_(null, $a);
+            }
+            $v = $this->expr(new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell())));
+            $this->emit(new LirOp('st', -1, [$v, $this->adrSym(self::FA_ARGX)], 0));
+        }
+        $this->emit(new LirOp('st', -1, [$this->kInt($srcArgc), $this->adrSym(self::FA_ARGC)], 0));
+    }
+
+    /**
+     * A first-class-callable shim (`$o->m(...)`) whose target reads func-args: armed like a func-args callee, the
+     * count passes the hop untouched (the shim's own call pushes nothing) and the target's prologue takes it.
+     */
+    private function fccArmed(FunctionDef $fd): bool
+    {
+        if ($fd->fccTarget === '' || $fd->usesFuncArgs) {
+            return false;
+        }
+        $suffix = '__' . \strtolower($fd->fccTarget);
+        foreach ($this->callees as $name => $t) {
+            if ($t->usesFuncArgs && \str_ends_with(\strtolower((string)$name), $suffix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** After a call to an armed shim: a count its target did not take is no other frame's. */
+    private function faClear(): void
+    {
+        $this->emit(new LirOp('st', -1, [$this->kInt(-1), $this->adrSym(self::FA_ARGC)], 0));
+    }
+
+    private const FA_ARGC = 'nrt_fa_argc';
+    private const FA_ARGX = 'nrt_fa_argx';
+
+    private function faData(): void
+    {
+        $this->rwData[self::FA_ARGC] ??= \pack('q', -1);
+        $this->rwData[self::FA_ARGX] ??= \pack('P', 0);
+    }
+
+    /** `__mir_fa_take(declared)` → the pushed count (the slot reset to -1), else `declared`; `__mir_fa_takex()` → the surplus vec (0 = none), taken. */
+    private function faBuiltin(\Compile\Mir\Call $n): int
+    {
+        $this->faData();
+        if ($n->function === '__mir_fa_takex') {
+            $a = $this->adrSym(self::FA_ARGX);
+            $x = $this->ldw($a, 0);
+            $this->emit(new LirOp('st', -1, [$this->kInt(0), $a], 0));
+            return $x;
+        }
+        $a = $this->adrSym(self::FA_ARGC);
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('mov', $d, [$this->ldw($a, 0)]));
+        $this->emit(new LirOp('st', -1, [$this->kInt(-1), $a], 0));
+        $neg = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$d], 0, true, '', 'lt', $neg->id, $join->id));
+        $this->start($neg);
+        $this->emit(new LirOp('mov', $d, [$this->expr($n->args[0])]));
+        $this->start($join);
+        return $d;
     }
 
     private function adrSym(string $sym): int
@@ -1479,6 +1590,7 @@ trait LowerObjects
             if (!$this->holdIfFresh($n->object, $r)) {
                 $this->holdPropArg($n->object, $r);
             }
+            $this->faArgc = $n->srcArgc;
             $d = $this->callMethod($n->direct, $r, $n->args, $n->ownLive, $n->line, $raw);
             $this->truncTmp($mark);
             if ($this->freshObj($n->object)) {
@@ -1572,6 +1684,7 @@ trait LowerObjects
         }
         if (\count($byFn) === 1) {
             $one = (string)\array_key_first($byFn);
+            $this->faArgc = $n->srcArgc;
             $d = $this->callMethod($one, $r, $n->args, $n->ownLive, $n->line, $raw);
             if (!$raw) {
                 $d = $this->genResult($one, $n, $d);
@@ -1581,6 +1694,7 @@ trait LowerObjects
                 $d = $this->invokeResult($n, $this->callees[$one]->returnType, $d);
             }
         } else {
+            $this->faArgc = $n->srcArgc;
             $d = $this->dispatch($byFn, $r, $n->args, $n->method, $n->ownLive, $n->line, self::kind($n->type) === 'c', $raw);
             $fd0 = $this->callees[(string)\array_key_first($byFn)] ?? null;
             $same = $fd0 !== null && !$raw;
@@ -1611,6 +1725,8 @@ trait LowerObjects
      */
     private function dispatch(array $byFn, int $recv, array $args, string $method, array $live = [], int $line = 0, bool $boxed = false, bool $raw = false): int
     {
+        // taken first: no other call (an arm of dispatchBoxed, an argument) may read it
+        $fa = $this->faTake();
         /** @var FunctionDef[] $fds */
         $fds = [];
         $ncand = 0;
@@ -1620,19 +1736,32 @@ trait LowerObjects
         }
         $fd0 = $fds[0];
         $self = self::takesThis($fd0);
+        // targets may differ in trailing optional parameters (`RecursiveDirectoryIterator::hasChildren(bool
+        // $allowLinks = false)` beside `hasChildren()`): the arguments are evaluated against the longest list
+        // (an omitted one is a constant default all targets that have it agree on), each arm passes its own prefix
+        $fdA = $fd0;
+        foreach ($fds as $fd) {
+            if (\count($fd->params) > \count($fdA->params)) {
+                $fdA = $fd;
+            }
+        }
+        $given = \count($args) + ($self ? 1 : 0);
         foreach ($fds as $fd) {
             if (\count($fd->params) === \count($fd0->params) && $fd->params[0]->name === 'this' && self::methodRetKind($fd) !== self::methodRetKind($fd0)
                 && $boxed && !RefPlan::retBox($fd) && !RefPlan::retBox($fd0)) {
                 // the targets answer different classes (a narrowed return): each arm boxes into the caller's cell
                 return $this->dispatchBoxed($byFn, $recv, $args, $live);
             }
-            if (\count($fd->params) !== \count($fd0->params) || self::methodRetKind($fd) !== self::methodRetKind($fd0)
+            if (self::methodRetKind($fd) !== self::methodRetKind($fd0)
                 || self::takesThis($fd) !== $self || RefPlan::retBox($fd) !== RefPlan::retBox($fd0)
                 || isset(Program::$cellRet[$fd->name]) !== isset(Program::$cellRet[$fd0->name])) {
                 $this->reject('dispatch of ' . $method . ' over differing signatures', '');
             }
-            foreach ($fd->params as $i => $p) {
-                if (self::kind($p->type) !== self::kind($fd0->params[$i]->type) || $p->byRef !== $fd0->params[$i]->byRef) {
+            foreach ($fdA->params as $i => $pa) {
+                $p = $fd->params[$i] ?? null;
+                if ($p === null ? ($pa->byRef || ($i >= $given && self::defaultKey($pa->default) === null))
+                    : (self::kind($p->type) !== self::kind($pa->type) || $p->byRef !== $pa->byRef
+                        || ($i >= $given && self::defaultKey($p->default) !== self::defaultKey($pa->default)))) {
                     $this->reject('dispatch of ' . $method . ' over differing signatures', '');
                 }
             }
@@ -1640,7 +1769,19 @@ trait LowerObjects
         $mark = \count($this->tmpV);
         $post = \count($this->postName);
         $top = $this->slotTop;
-        $vals = $this->argVals($fd0, $self ? 1 : 0, $args, $line, true);
+        $vals = $this->argVals($fdA, $self ? 1 : 0, $args, $line, true);
+        if ($fa >= 0) {
+            foreach ($fds as $fd) {
+                if ($fd->usesFuncArgs) {
+                    // every target reads its own count; the surplus would bind to differing arities (refused)
+                    if (\count($args) + ($self ? 1 : 0) > \count($fdA->params)) {
+                        $this->reject('dispatch of ' . $method . ' with arguments past its parameters', '');
+                    }
+                    $this->faPush($fd, $fa, []);
+                    break;
+                }
+            }
+        }
         $all = $self ? \array_merge([$recv], $vals) : $vals;
         $rk = self::methodRetKind($fd0);
         $d = $this->resultVreg($rk);
@@ -1667,7 +1808,7 @@ trait LowerObjects
                     $skip = null;
                     $this->start($arm);
                 }
-                $this->emit(new LirOp('call', $d, $all, 0, false, self::symbol((string)$fn)));
+                $this->emit(new LirOp('call', $d, \array_slice($all, 0, \count($this->callee((string)$fn)->params)), 0, false, self::symbol((string)$fn)));
                 $this->refCheck($post, $top, $live, true);
                 $this->br($join);
                 if ($skip !== null) {
@@ -1689,6 +1830,19 @@ trait LowerObjects
         $this->truncTmp($mark);
         $this->releaseArgs($args, $vals);
         return $this->refResult($fd0, $d, $raw);
+    }
+
+    /** A constant parameter default as a comparable key, null for none / a non-constant one. */
+    private static function defaultKey(?Node $dv): ?string
+    {
+        if ($dv instanceof \Compile\Mir\NullConst) {
+            return 'n';
+        }
+        if ($dv instanceof \Compile\Mir\IntConst || $dv instanceof \Compile\Mir\BoolConst || $dv instanceof \Compile\Mir\FloatConst
+            || $dv instanceof \Compile\Mir\StringConst) {
+            return $dv::class . ':' . \var_export($dv->value, true);
+        }
+        return null;
     }
 
     /** An instance body (`$this` first); a static one called through an instance (`$o->sm()`) takes only the args. */
@@ -1754,11 +1908,13 @@ trait LowerObjects
         $mark = \count($this->tmpV);
         $post = \count($this->postName);
         $top = $this->slotTop;
-        $vals = $this->argVals($fd, 0, $n->args, $n->line, true);
+        [$sargs, $over] = $this->faSplit($fd, 0, $n->args);
+        $vals = $this->argVals($fd, 0, $sargs, $n->line, true);
+        $this->faPush($fd, $n->srcArgc, $over);
         $d = $this->call(self::symbol($fn), $vals, self::methodRetKind($fd) === 'f' ? 'f' : 'i');
         $this->refCheck($post, $top, $n->ownLive);
         $this->truncTmp($mark);
-        $this->releaseArgs($n->args, $vals);
+        $this->releaseArgs($sargs, $vals);
         return $this->refResult($fd, $d, $raw);
     }
 
@@ -1984,6 +2140,12 @@ trait LowerObjects
 
     private const OVIEW = 'nrt_oview';
     private const CARR = 'nrt_carr';
+    /** `nrt_hview(p)`: {@see OVIEW} read through the get hooks (virtual hooked properties included): get_object_vars / foreach */
+    private const HVIEW = 'nrt_hview';
+    /** The functions whose `(array)` of an object is php's get_object_vars / json walk: through the hooks */
+    private const HOOKED_VIEWS = ['__mc_public_object_vars', '__mc_scoped_object_vars'];
+    /** The `(array)` cast {@see objPropsView} builds: php's walk reads it through the hooks */
+    private ?\Compile\Mir\Cast $hookedCast = null;
     private const ENAME = 'nrt_ename';
     private const CLONE = 'nrt_clone';
     /** @var array<string, bool> classes a `clone` may copy ({@see cloneFunction}) */
@@ -2201,21 +2363,48 @@ trait LowerObjects
             $c = $this->cellOf($op);
             $this->late[self::CARR] = true;
             $this->late[self::OVIEW] = true;
-            $d = $this->call(self::CARR, [$c], 'i');
+            if ($n === $this->hookedCast || \in_array($this->fd->name, self::HOOKED_VIEWS, true)) {
+                // an object through the hooked view, anything else as `(array)`
+                $this->late[self::HVIEW] = true;
+                $d = $this->f->newVreg();
+                $ob = $this->f->newBlock();
+                $nb = $this->f->newBlock();
+                $jn = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $nb->id));
+                $this->start($ob);
+                $hv = $this->call(self::HVIEW, [$this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK)], 'i');
+                $this->checkExc($this->stmtLive);
+                $this->emit(new LirOp('mov', $d, [$hv]));
+                $this->br($jn);
+                $this->start($nb);
+                $this->emit(new LirOp('mov', $d, [$this->call(self::CARR, [$c], 'i')]));
+                $this->start($jn);
+            } else {
+                $d = $this->call(self::CARR, [$c], 'i');
+            }
             if ($this->cellOwned($op)) {
                 $this->cellDrop($c);
             }
             return $d;
         }
+        // get_object_vars (its stdlib / prelude bodies) and a plain object's foreach read through the get hooks
+        $hooked = $n === $this->hookedCast || \in_array($this->fd->name, self::HOOKED_VIEWS, true);
         $p = $this->objOperand($op);
         $this->late[self::OVIEW] = true;
+        if ($hooked) {
+            $this->late[self::HVIEW] = true;
+        }
         $d = $this->f->newVreg();
         $this->emit(new LirOp('const', $d, [], 0));
         $go = $this->f->newBlock();
         $join = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $go->id));
         $this->start($go);
-        $this->emit(new LirOp('mov', $d, [$this->call(self::OVIEW, [$p], 'i')]));
+        $v = $this->call($hooked ? self::HVIEW : self::OVIEW, [$p], 'i');
+        if ($hooked) {
+            $this->checkExc($this->stmtLive);
+        }
+        $this->emit(new LirOp('mov', $d, [$v]));
         $this->start($join);
         $this->dropOperand($op, $p);
         return $d;
@@ -2231,6 +2420,9 @@ trait LowerObjects
         }
         if (isset($this->late[self::OVIEW])) {
             $out[] = $this->oviewFunction();
+        }
+        if (isset($this->late[self::HVIEW])) {
+            $out[] = $this->oviewFunction(true);
         }
         if (isset($this->late[self::ENAME])) {
             $out[] = $this->enameFunction();
@@ -2294,9 +2486,9 @@ trait LowerObjects
      * ones only, keyed `p` / `"\0*\0p"` (protected) / `"\0Class\0p"` (private), every value a counted cell;
      * an enum case `['name' => …, 'value' => …]`. One arm per instantiated class and boxed enum.
      */
-    private function oviewFunction(): LirFunc
+    private function oviewFunction(bool $hooked = false): LirFunc
     {
-        $b = new LirBuilder(self::OVIEW);
+        $b = new LirBuilder($hooked ? self::HVIEW : self::OVIEW);
         $p = $b->param();
         $cid = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
         foreach ($this->usedClasses as $c => $_) {
@@ -2308,8 +2500,10 @@ trait LowerObjects
             /** @var string[] $props */
             $props = [];
             foreach ($cd->propertyNames as $prop) {
-                // the prelude Throwables' backtrace columns are the runtime's, not php properties
-                if (!isset($cd->virtualProps[$prop]) && !($this->ct->isA($c, 'Throwable') && \in_array($prop, ['traceNames', 'traceLines', 'traceFiles'], true))) {
+                // the prelude Throwables' backtrace columns are the runtime's, not php properties; a virtual property
+                // is in the hooked view only (through its get hook)
+                $get = $hooked ? ($cd->propHooks[$prop]['get'] ?? '') : '';
+                if ((!isset($cd->virtualProps[$prop]) || $get !== '') && !($this->ct->isA($c, 'Throwable') && \in_array($prop, ['traceNames', 'traceLines', 'traceFiles'], true))) {
                     $props[] = $prop;
                 }
             }
@@ -2337,8 +2531,8 @@ trait LowerObjects
                     $b->cbr('eq', $t, 0, true, $skip, $set);
                     $b->at($set);
                 }
-                $pt = $this->slotType($c, $prop);
-                $v = $this->slotCell($b, $b->ld($p, $this->slotOf($c, $prop)), $pt);
+                $get = $hooked ? ($cd->propHooks[$prop]['get'] ?? '') : '';
+                $v = $get !== '' ? $this->hookCell($b, $get, $p, $a) : $this->slotCell($b, $b->ld($p, $this->slotOf($c, $prop)), $this->slotType($c, $prop));
                 $key = $this->litB($b, $this->propKey($cd, $c, $prop));
                 $b->mov($a, $b->call(ArrayRuntime::SET_S, [$a, $key, $v]));
                 if ($skip !== null) {
@@ -2436,6 +2630,64 @@ trait LowerObjects
         return $out;
     }
 
+    /**
+     * The value get hook `$fn` answers for object `$p`, as an owned cell; an exception gives back the view being
+     * built (`$a`) and returns 0 with it pending.
+     */
+    private function hookCell(LirBuilder $b, string $fn, int $p, int $a): int
+    {
+        $fd = $this->callees[$fn] ?? null;
+        if ($fd === null) {
+            throw new \RuntimeException('native: ' . $fn . ': unsupported get hook in an object view (not reached)');
+        }
+        $rt = $fd->returnType;
+        $k = self::kind($rt);
+        if ($k === 'f') {
+            $fv = $b->f->newFvreg();
+            $b->emit(new LirOp('call', $fv, [$p], 0, false, self::symbol($fn)));
+        } else {
+            $r = $b->call(self::symbol($fn), [$p]);
+        }
+        $land = $b->block();
+        $cont = $b->block();
+        $b->chkexc($land, $cont);
+        $b->at($land);
+        $b->call(ArrayRuntime::RELEASE, [$a], false);
+        $b->ret($b->k(0));
+        $b->at($cont);
+        if ($k === 'f') {
+            return $b->call(CellRuntime::BOX_F, [$fv]);
+        }
+        if ($k === 'c') {
+            return $r;
+        }
+        if ($k === 'i' || self::enumOf($rt) !== null) {
+            return $this->slotCell($b, $r, $rt);
+        }
+        if ($k === 'a') {
+            return $this->tagB($b, $r, MemoryAbi::CELL_TAG_ARRAY);
+        }
+        if ($k !== 's' && $k !== 'o') {
+            throw new \RuntimeException('native: ' . $fn . ': unsupported get hook result in an object view : ' . $rt->toString());
+        }
+        // a fresh string / object: moved into the cell; null (0, a `?string`'s Runtime::NULL_STR) is the null cell
+        $out = $b->f->newVreg();
+        $b->mov($out, $b->k(MemoryAbi::CELL_NULL));
+        $yes = $b->block();
+        $done = $b->block();
+        $b->cbr('ne', $r, 0, true, $yes, $done);
+        $b->at($yes);
+        if ($k === 's') {
+            $this->data[Runtime::NULL_STR] = Runtime::literal('');
+            $str = $b->block();
+            $b->cbr('ne', $r, $b->adr(Runtime::NULL_STR, MemoryAbi::STRING_HEADER_SIZE), false, $str, $done);
+            $b->at($str);
+        }
+        $b->mov($out, $this->tagB($b, $r, $k === 's' ? MemoryAbi::CELL_TAG_PTR : MemoryAbi::CELL_TAG_OBJ));
+        $b->at($done);
+        return $out;
+    }
+
     /** Property word `$w` of declared type `$pt` as a counted cell (the slot keeps its own reference). */
     private function slotCell(LirBuilder $b, int $w, Type $pt): int
     {
@@ -2462,23 +2714,26 @@ trait LowerObjects
             }
             return $this->intCellB($b, $w);
         }
-        if ($pk === 's') {
-            $b->call(Runtime::RETAIN, [$w], false);
-            return $this->tagB($b, $w, MemoryAbi::CELL_TAG_PTR);
-        }
         if ($pk === 'a') {
+            // native `[]` is NULL: an ARRAY cell with payload 0 is the empty array
             $b->call(ArrayRuntime::RETAIN, [$w], false);
             return $this->tagB($b, $w, MemoryAbi::CELL_TAG_ARRAY);
         }
-        // an object slot: null is the null cell
+        // a `?C` slot's null is 0, a `?string` slot's 0 or Runtime::NULL_STR: the null cell
         $out = $b->f->newVreg();
         $b->mov($out, $b->k(MemoryAbi::CELL_NULL));
         $yes = $b->block();
         $done = $b->block();
         $b->cbr('ne', $w, 0, true, $yes, $done);
         $b->at($yes);
-        $b->call(ObjectRuntime::RETAIN, [$w], false);
-        $b->mov($out, $this->tagB($b, $w, MemoryAbi::CELL_TAG_OBJ));
+        if ($pk === 's') {
+            $this->data[Runtime::NULL_STR] = Runtime::literal('');
+            $str = $b->block();
+            $b->cbr('ne', $w, $b->adr(Runtime::NULL_STR, MemoryAbi::STRING_HEADER_SIZE), false, $str, $done);
+            $b->at($str);
+        }
+        $b->call($pk === 's' ? Runtime::RETAIN : ObjectRuntime::RETAIN, [$w], false);
+        $b->mov($out, $this->tagB($b, $w, $pk === 's' ? MemoryAbi::CELL_TAG_PTR : MemoryAbi::CELL_TAG_OBJ));
         $b->at($done);
         return $out;
     }
@@ -2872,6 +3127,7 @@ trait LowerObjects
         $mark = \count($this->tmpV);
         $r = $this->expr($n->callee);
         $this->holdIfFresh($n->callee, $r);
+        $this->faArgc = self::hasSpread($n->args) ? -1 : \count($n->args);
         $d = \count($byFn) === 1 ? $this->callMethod((string)\array_key_first($byFn), $r, $n->args, $n->ownLive, $n->line)
             : $this->dispatch($byFn, $r, $n->args, '__invoke', $n->ownLive, $n->line);
         $this->truncTmp($mark);

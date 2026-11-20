@@ -1082,15 +1082,15 @@ trait LowerCells
      */
     private function unboxTo(Type $t, int $c, string $prefix, string $suffix, bool $nullable = false): int
     {
-        if ($nullable && $t->kind === Type::KIND_STRING) {
-            // `?string` lowers to string with null as the null pointer: a null cell passes as 0
+        if ($nullable && ($t->kind === Type::KIND_STRING || ($t->kind === Type::KIND_OBJ && self::enumOf($t) === null))) {
+            // `?string` / `?C` lower to string / object with null as Runtime::NULL_STR / 0: a null cell passes as that
             $d = $this->f->newVreg();
             $isNull = $this->f->newBlock();
             $notNull = $this->f->newBlock();
             $join = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $isNull->id, $notNull->id));
             $this->start($isNull);
-            $this->emit(new LirOp('mov', $d, [$this->nullStr()]));
+            $this->emit(new LirOp('mov', $d, [$t->kind === Type::KIND_STRING ? $this->nullStr() : $this->kInt(0)]));
             $this->br($join);
             $this->start($notNull);
             $this->emit(new LirOp('mov', $d, [$this->unboxTo($t, $c, $prefix, $suffix)]));
@@ -1618,7 +1618,7 @@ trait LowerCells
         $w = $this->cellElemWord($n->value);
         $this->raiseUsed['Error'] = true;
         $join = null;
-        if (!$append && $kk === 'i' && $base instanceof LoadLocal && self::kind(self::under($n->value)->type) === 's') {
+        if (!$append && $kk === 'i' && $base instanceof LoadLocal && !$this->isRef($base->name) && self::kind(self::under($n->value)->type) === 's') {
             // `$b[$i] = $c` on a cell local holding a string at run time: php's string offset write (StdRuntime::STR_SET
             // on the payload, re-boxed), else the array write below
             $cur = $this->cellBaseRead($base);
@@ -1873,6 +1873,10 @@ trait LowerCells
     /** A cell base an element write may separate in place: an owned local, or a cell property of a local's object. */
     private function cellBaseCheck(Node $base): void
     {
+        if ($base instanceof LoadLocal && $this->isRef($base->name) && ($this->localKind[$base->name] ?? '') === 'c') {
+            // a name bound to a box (a `global`, a superglobal): the box's value word is the cell, as a property slot is
+            return;
+        }
         if ($base instanceof LoadLocal && !$this->isRef($base->name) && isset($this->ownLocals[$base->name])) {
             return;
         }

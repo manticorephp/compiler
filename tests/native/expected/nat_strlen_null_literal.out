@@ -1,0 +1,3 @@
+strlen(): Argument #1 ($string) must be of type string, null given
+strtoupper(): Argument #1 ($string) must be of type string, null given
+3

@@ -251,9 +251,24 @@ final class StdlibSource
     }
 
     /** A function (or class) unit is defined under bare lowercased name `$n`. */
-    public function has(string $n): bool
+    public function has(string $n, bool $global = false): bool
     {
-        return isset($this->byName['f:' . $n]);
+        if (!$global) {
+            return isset($this->byName['f:' . $n]);
+        }
+        // an extern spelled without a namespace names a GLOBAL function: `Runtime\Libc\free` does not answer "free"
+        foreach ($this->byName['f:' . $n] ?? [] as $u) {
+            if ($this->ns[$u] === '') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** A class (or constant) unit answers a bare mention of `$n` ({@see key}'s `r:`). */
+    public function hasRef(string $n): bool
+    {
+        return isset($this->byName['r:' . $n]);
     }
 
     /**
@@ -635,6 +650,7 @@ final class StdlibSource
             $taken = [];
             $unit = $lib->source($roots, $own, $taken);
             self::$internal = $taken;
+            \Compile\Mir\Passes\LowerFromAst::$internalFns = $taken;
             $dump = (string)\getenv('NBE_STDLIB_DUMP');
             if ($dump !== '') {
                 // debug: the stdlib unit this round hands the front end
@@ -670,7 +686,7 @@ final class StdlibSource
             $more = false;
             /** @var string[] $missed */
             $missed = [];
-            if (!isset($roots['r:generator']) && Lower::$generatorsReached) {
+            if (!isset($roots['r:generator']) && !isset($taken['c:generator']) && Lower::$generatorsReached) {
                 // a prelude generator the program reaches without a `yield` of its own: its objects need class Generator
                 $roots['r:generator'] = true;
                 $more = true;
@@ -687,7 +703,7 @@ final class StdlibSource
                     // a Monomorphize clone (`f$mono$p0_vec_int`) of the stdlib function `f`
                     $bare = \substr($bare, 0, $mono);
                 }
-                if (!isset($roots['f:' . $bare]) && $lib->has($bare)) {
+                if (!isset($roots['f:' . $bare]) && !(isset($roots['r:' . $bare]) && $lib->hasRef($bare)) && $lib->has($bare, $at === false)) {
                     $roots['f:' . $bare] = true;
                     $more = true;
                     $missed[] = $bare;

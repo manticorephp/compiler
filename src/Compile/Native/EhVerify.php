@@ -297,13 +297,13 @@ final class EhVerify
         foreach ($f->blocks as $i => $b) {
             $index[$b->id] = $i;
         }
-        /** @var array<int, bool> $pend block position → xexc may be nonzero on entry (set = reached) */
-        $pend = [0 => false];
+        /** @var array<int, int> $pend block position → 1 when xexc may be nonzero on entry, 0 when not (set = reached); ints, not bools: a bool array element has no stable representation across the self-build */
+        $pend = [0 => 0];
         /** @var int[] $work */
         $work = [0];
         while (\count($work) > 0) {
             $bi = \array_pop($work);
-            $p = $pend[$bi];
+            $p = $pend[$bi] === 1;
             $prev = null;
             foreach ($f->blocks[$bi]->ops as $op) {
                 $last = $prev;
@@ -336,16 +336,16 @@ final class EhVerify
     }
 
     /**
-     * @param array<int, bool> $pend
+     * @param array<int, int> $pend
      * @param int[] $work
      */
     private static function flow(array &$pend, array &$work, int $to, bool $p): void
     {
         if (!isset($pend[$to])) {
-            $pend[$to] = $p;
+            $pend[$to] = $p ? 1 : 0;
             $work[] = $to;
-        } elseif ($p && !$pend[$to]) {
-            $pend[$to] = true;
+        } elseif ($p && $pend[$to] === 0) {
+            $pend[$to] = 1;
             $work[] = $to;
         }
     }

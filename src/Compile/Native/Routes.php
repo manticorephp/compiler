@@ -26,6 +26,7 @@ final class Routes
         '__mir_export_object' => '__nat_export_object', '__mc_unhandled_match_msg' => '__nat_unhandled_match_msg',
         'iterator_to_array' => '__nat_iterator_to_array', 'iterator_count' => '__nat_iterator_count',
         'register_shutdown_function' => '__nat_register_shutdown', 'getenv' => '__nat_getenv', 'putenv' => '__nat_putenv',
+        '__mc_ob_call' => '__nat_ob_call',
         '__mc_refl_find' => '__nat_refl_find', '__mc_refl_fn_find' => '__nat_refl_fn_find', '__mc_refl_parent' => '__nat_refl_parent',
         '__mc_refl_mrow' => '__nat_refl_mrow', '__mc_refl_prow' => '__nat_refl_prow', '__mc_refl_member' => '__nat_refl_member',
         '__mc_refl_tramp' => '__nat_refl_tramp'];
@@ -54,7 +55,13 @@ final class Routes
         'var_export' => ['__mc_dtoa_core', '__mc_var_export_qstr', '__nat_export_object'],
         'print_r' => ['__nat_print_r_object'],
         'set_exception_handler' => ['__nat_call_dyn', '__nat_xh_dispatch', '__nat_xh_stack'],
-        'register_shutdown_function' => ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_shutdown', '__nat_is_callable'],
+        'register_shutdown_function' => ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_shutdown', '__nat_is_callable'],
+        // the buffers drain after the shutdown queue on every way out; a handler is a callable
+        'ob_start' => ['__nat_shutdown', '__mc_ob_shutdown', '__nat_ob_call', '__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_is_callable'],
+        // LowerExprs / ExtractScope rewrite these into calls of the helpers (and call_user_func into a dynamic call)
+        'extract' => ['__mc_extract_plan', '__mc_extract_count'],
+        'call_user_func' => self::DYN,
+        'call_user_func_array' => self::DYN_ALL,
         'is_callable' => ['__nat_is_callable', '__nat_call_dyn'],
         'in_array' => ['__mc_search', '__nat_in_array', 'array_search'],
         'max' => ['__nat_max'],
@@ -77,7 +84,31 @@ final class Routes
         'enum_exists' => ['__nat_class_exists', '__nat_refl_find'],
         'interface_exists' => ['__nat_class_exists', '__nat_refl_find'],
         'trait_exists' => ['__nat_class_exists', '__nat_refl_find'],
+        // the func-args family's helpers (LowerFns: `__mc_func_args_join` & co.)
+        'func_get_args' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args'],
+        'func_get_arg' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args'],
+        'func_num_args' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args'],
     ];
+
+    /** The parenthesis opened at token `$i` holds a top-level comma. @param \Lexer\Token[] $toks */
+    private static function twoArgs(array $toks, int $i, int $n): bool
+    {
+        $depth = 0;
+        for (; $i < $n; $i++) {
+            $k = $toks[$i]->kind;
+            if ($k === TokenKind::OpenParen || $k === TokenKind::OpenBracket || $k === TokenKind::OpenBrace) {
+                $depth++;
+            } elseif ($k === TokenKind::CloseParen || $k === TokenKind::CloseBracket || $k === TokenKind::CloseBrace) {
+                $depth--;
+                if ($depth === 0) {
+                    return false;
+                }
+            } elseif ($k === TokenKind::Comma && $depth === 1) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /** The reflection prelude's routed lookups: a construct that turns reflection on (`new $c`, `instanceof $t`) reaches them. */
     private const REFL_ROUTED = ['__nat_refl_find', '__nat_refl_fn_find', '__nat_refl_parent', '__nat_refl_mrow', '__nat_refl_prow', '__nat_refl_member', '__nat_refl_tramp', '__nat_is_a_str',
@@ -86,7 +117,7 @@ final class Routes
 
     /** The dynamic-call family ({@see LowerClosures::callableRound}). */
     private const DYN = ['__nat_call_dyn', '__mc_finally_chain'];
-    private const DYN_ALL = ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_spread_ref', '__nat_call_arr_ref'];
+    private const DYN_ALL = ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_spread_ref', '__nat_call_arr_ref'];
 
     /** Helpers demanded by name `$name` (lowercase, bare): its route, its over-arity worker, what it reaches. @return string[] */
     public static function helpers(string $name): array
@@ -121,6 +152,13 @@ final class Routes
                 // LowerPrelude: the script's `$argv` is `__mc_argv()`
                 return ['__mc_argv'];
             }
+            if ($t->lexeme === '$_SERVER') {
+                // LowerSuperglobals: the cell is seeded by `__mc_server()` (and `$_ENV` by `__mc_env_mixed()`)
+                return ['__mc_server'];
+            }
+            if ($t->lexeme === '$_ENV') {
+                return ['__mc_env_mixed'];
+            }
             return $nk === TokenKind::OpenParen ? self::DYN : [];
         }
         if ($t->kind === TokenKind::Ampersand && ($nk === TokenKind::Variable || ($nk === TokenKind::Identifier && $i > 0 && $toks[$i - 1]->kind === TokenKind::Keyword && \strtolower($toks[$i - 1]->lexeme) === 'function'))) {
@@ -130,11 +168,23 @@ final class Routes
         }
         if ($t->kind === TokenKind::Ellipsis) {
             $pk = $i > 0 ? $toks[$i - 1]->kind : '';
+            if ($pk === TokenKind::OpenParen && $nk === TokenKind::CloseParen) {
+                // a first-class callable `f(...)` of a computed callee
+                return self::DYN_ALL;
+            }
             return ($pk === TokenKind::OpenParen || $pk === TokenKind::Comma) && ($nk === TokenKind::Variable || $nk === TokenKind::OpenBracket)
                 ? self::DYN_ALL : [];
         }
+        if ($t->kind === TokenKind::CloseParen && $nk === TokenKind::OpenParen) {
+            // `(expr)(args)` / `f()(args)`: the result of an expression is invoked
+            return self::DYN;
+        }
         if ($t->kind === TokenKind::Identifier) {
             $lw = \strtolower($t->lexeme);
+            if (($lw === 'count' || $lw === 'sizeof') && $nk === TokenKind::OpenParen && self::twoArgs($toks, $i + 1, $n)) {
+                // LowerExprs: `count($x, $mode)` is the mode walkers
+                return ['__mc_count_mode', '__mc_count_recursive'];
+            }
             if ($lw === 'stdin' || $lw === 'stdout' || $lw === 'stderr') {
                 // LowerPrelude: the constant is `__mc_std_res(n, __mir_stdX())`
                 return ['__mc_std_res'];

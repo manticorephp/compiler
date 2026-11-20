@@ -183,6 +183,12 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   arms instead of the shared retyping pass), `function_exists` / `instanceof` / `is_a` of run-time names, scope-filtered
   `foreach` over objects, `$o->$name` with `__get` / `__set`, closure reflection. As built and ceilings: objects.md
   "As built: second object round" (object sample 150 → 185 pass).
+  **Third round (2026-11-20, `spike/native-obj3`)**: `?string` null in object views, integer property names as
+  strings to `foreach` / `var_export` (#770, both backends), a cell null into `?C` parameters / returns / properties,
+  dispatch over trailing optional parameters (the SPL `hasChildren`), the func_get_args channel (LLVM layout; plus a
+  shared fix: a variadic parameter is the tail of `func_get_args()`), hooked properties in get_object_vars / foreach /
+  json (`nrt_hview`; shared: the stdlib json body encodes public properties only), `get_defined_functions()` with the
+  source-compiled stdlib as internal. As built and ceilings: objects.md "As built: third object round" (object sample 185 → 193 pass, wrong 12 → 9).
 - **M6 References finish (A).** Step 7, 8, 9, lazy boxes,
   by-ref method args, static props on box layout, `VecCopyOnAssign` fix. After M1 (C4 cells) and M5 (closure
   capture). The only milestone with LLVM-output impact: plan in `references-m6-plan.md` (2026-11-18).

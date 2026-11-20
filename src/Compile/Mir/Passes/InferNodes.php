@@ -584,6 +584,8 @@ trait InferNodes
         $this->genValueType = null;
         $this->genKeyType = null;
         $this->fnReturnUnion = null;
+        $this->fnSelfReturns = 0;
+        $this->fnOtherReturns = 0;
         $this->fnBareReturn = false;
         $this->cellMergeLocals = [];
         $this->globalBackedNames = [];
@@ -659,6 +661,12 @@ trait InferNodes
             && $u->class !== null && \str_starts_with($u->class, '__closure_')) {
             $fn->returnType = $u;
             $this->sigs[$fn->name] = $u;
+        }
+        // Every value return is a call back into this function: it yields a value only if some call does, and none
+        // does — a mixed cell carries whatever a caller (a virtual override, a throw) hands back.
+        if ($rk === Type::KIND_UNKNOWN && $this->fnSelfReturns > 0 && $this->fnOtherReturns === 0 && !$fn->isGenerator) {
+            $fn->returnType = Type::cell();
+            $this->sigs[$fn->name] = $fn->returnType;
         }
         // An untyped return that actually yields a cell (e.g. `return $mixed`)
         // is `mixed` — adopt cell so the CALL expression is typed cell (callers
@@ -1677,12 +1685,32 @@ trait InferNodes
         return $node->type;
     }
 
+    /** A call back into the function being inferred: a plain call to it, or a method call on `$this` / `self::` to its own method. */
+    private function isSelfCall(Node $v): bool
+    {
+        if ($v instanceof Call) {
+            return $v->function === $this->inferFnName;
+        }
+        if ($v instanceof \Compile\Mir\MethodCall_) {
+            $o = $v->object;
+            return $o instanceof LoadLocal && $o->name === 'this'
+                && \str_ends_with($this->inferFnName, '__' . $v->method);
+        }
+        return false;
+    }
+
     private function inferReturn(Return_ $node): Type
     {
         $value = $node->value;
         if ($value === null) { $this->fnBareReturn = true; }
         if ($value !== null) {
             $rt = $this->inferNode($value);
+            // `return self(...)` on every path: the function yields a value only if some call does ({@see inferFunctionOnce})
+            if ($rt->kind === Type::KIND_UNKNOWN && $this->isSelfCall($value)) {
+                $this->fnSelfReturns++;
+            } else {
+                $this->fnOtherReturns++;
+            }
             if ($this->fnReturnUnion === null) {
                 $this->fnReturnUnion = $rt;
             } else {

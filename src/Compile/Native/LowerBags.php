@@ -398,7 +398,7 @@ trait LowerBags
     /**
      * The properties `foreach` walks over plain object `$obj` (not Traversable): its `(array)` view, fresh; with
      * non-public properties the view filtered to what the loop's scope sees, keys unmangled (`__nat_obj_scope_view`).
-     * Refused: a hooked property (php reads it through the hook), candidates the scope sees protected members of
+     * A hooked property is read through its get hook (the hooked view). Refused: candidates the scope sees protected members of
      * differently.
      */
     private function objPropsView(Node $obj): int
@@ -413,7 +413,7 @@ trait LowerBags
         $prot = [];
         foreach ($cands as $c) {
             $cd = $this->ct->classes[$c] ?? null;
-            if ($cd === null || $cd->propHooks !== []) {
+            if ($cd === null) {
                 $this->reject('foreach over object', $obj->type->toString());
             }
             foreach ($cd->propertyNames as $prop) {
@@ -425,6 +425,8 @@ trait LowerBags
             $prot[$scope !== '' && ($this->ct->isA($c, $scope) || $this->ct->isA($scope, $c)) ? '1' : '0'] = true;
         }
         $view = new \Compile\Mir\Cast('array', $obj, Type::assoc(Type::string_(), Type::cell()));
+        // php's walk reads a hooked property through its get hook ({@see LowerObjects::hookCell})
+        $this->hookedCast = $view;
         if (!$hidden) {
             return $this->arrayView($view);
         }

@@ -1720,6 +1720,9 @@ final class InferTypes implements Pass
 
     /** @var ?Type running union of return-value types in the current fn body */
     private ?Type $fnReturnUnion = null;
+    /** A value return of the function being inferred was a call back into it ({@see InferNodes::inferReturn}). */
+    private int $fnSelfReturns = 0;
+    private int $fnOtherReturns = 0;
     /** A value-less `return;` was seen in the function being inferred. */
     private bool $fnBareReturn = false;
 

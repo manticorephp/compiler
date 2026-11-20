@@ -159,6 +159,47 @@ trait LowerBuiltins
         return $c;
     }
 
+    /** Builtins whose first parameter is a non-nullable string: name → its php parameter name. */
+    private const NULL_STR_FNS = ['strlen' => 'string', 'strtoupper' => 'string', 'strtolower' => 'string', 'substr' => 'string', 'str_repeat' => 'string', 'ord' => 'character'];
+
+    /** The output-buffer primitives (prelude/ob.php): builtin → the runtime helper it calls. */
+    private const OB_SYMS = [
+        '__mir_ob_push' => Runtime::OB_PUSH, '__mir_ob_pop' => Runtime::OB_POP, '__mir_ob_level' => Runtime::OB_LEVEL,
+        '__mir_ob_len' => Runtime::OB_LEN, '__mir_ob_peek' => Runtime::OB_PEEK, '__mir_ob_take' => Runtime::OB_TAKE,
+        '__mir_ob_clean' => Runtime::OB_CLEAN, '__mir_ob_inuse' => Runtime::OB_INUSE, '__mir_ob_incb' => Runtime::OB_INCB,
+        // the echo buffer drains by size, not by a clock: nothing to switch
+        '__mir_ob_implicit' => '',
+    ];
+    /** How many arguments each takes. */
+    private const OB_ARGC = [
+        '__mir_ob_push' => 0, '__mir_ob_pop' => 0, '__mir_ob_level' => 0, '__mir_ob_len' => 1, '__mir_ob_peek' => 1,
+        '__mir_ob_take' => 1, '__mir_ob_clean' => 1, '__mir_ob_inuse' => 2, '__mir_ob_incb' => 1, '__mir_ob_implicit' => 1,
+    ];
+
+    /** @param Node[] $a */
+    private function obBuiltin(string $name, array $a): int
+    {
+        $sym = self::OB_SYMS[$name];
+        if (\count($a) !== self::OB_ARGC[$name]) {
+            $this->reject('builtin ' . $name . ' with ' . \count($a) . ' args', '');
+        }
+        /** @var int[] $v */
+        $v = [];
+        foreach ($a as $x) {
+            $this->int($x);
+            $v[] = $this->expr($x);
+        }
+        if ($sym === '') {
+            return $this->kInt(0);
+        }
+        // peek / take / push / pop / level / len answer a word; the rest are statements
+        if ($name === '__mir_ob_clean' || $name === '__mir_ob_inuse' || $name === '__mir_ob_incb') {
+            $this->call($sym, $v, '');
+            return $this->kInt(0);
+        }
+        return $this->call($sym, $v, 'i');
+    }
+
     /**
      * Primitive builtins lowered inline or to a {@see StdRuntime} helper; -1 when `$n` is none of them
      * (or not in a lowered form: the caller goes on to the older builtins and finally refuses).
@@ -168,6 +209,11 @@ trait LowerBuiltins
         $name = $n->function;
         $a = $n->args;
         $argc = \count($a);
+        if ($argc >= 1 && $a[0]->type->kind === Type::KIND_NULL && isset(self::NULL_STR_FNS[$name])) {
+            // a literal null into the string parameter: the project rule's TypeError ({@see nullStrArg}), raised at run time
+            $this->raiseIf('eq', $this->kInt(0), 0, true, 'TypeError', $name . '(): Argument #1 ($' . self::NULL_STR_FNS[$name] . ') must be of type string, null given');
+            return $name === 'strlen' || $name === 'ord' ? $this->kInt(0) : $this->nullStr();
+        }
         if ($name === '__ryu_msp' && $argc === 4) {
             /** @var int[] $v */
             $v = [];
@@ -269,6 +315,9 @@ trait LowerBuiltins
         if (($name === 'print' || $name === '__mir_out_write_str') && $argc === 1) {
             $this->echo($a[0]);
             return $this->kInt($name === 'print' ? 1 : 0);
+        }
+        if (\str_starts_with($name, '__mir_ob_') && isset(self::OB_SYMS[$name])) {
+            return $this->obBuiltin($name, $a);
         }
         if ($name === 'flush' && $argc === 0) {
             $this->call(Runtime::FLUSH, [], '');
@@ -748,14 +797,18 @@ trait LowerBuiltins
         $owned = false;
         $done = null;
         if (self::kind($fe->array->type) === 'o') {
-            // a plain object walks its visible properties: php's `(array)` view, owned by the loop
-            $arr = $this->objPropsView($fe->array);
+            // a plain object walks its visible properties: php's `(array)` view, owned by the loop, keys php's property names
+            $arr = $this->call(ArrayRuntime::NAME_KEYS, [$this->objPropsView($fe->array)], 'i');
             $owned = true;
             $this->iterOwned[] = $arr;
         } elseif (self::kind($fe->array->type) === 'a') {
             // foreachArray's subject rules: a fresh subject is owned by the loop, a body that writes it walks a copy
             $arr = $this->expr($fe->array);
             $owned = self::freshArr($fe->array);
+            if ($fe->array === $this->propWalkView) {
+                // a cell's plain object ({@see LowerCellObjects::cellForeachObj}): its view, keys php's property names
+                $arr = $this->call(ArrayRuntime::NAME_KEYS, [$arr], 'i');
+            }
             if (!$owned && $this->bodyMutates($fe)) {
                 $arr = $this->call(ArrayRuntime::COPY, [$arr], 'i');
                 $owned = true;
@@ -791,7 +844,7 @@ trait LowerBuiltins
             $this->start($ob);
             $this->late[self::CARR] = true;
             $this->late[self::OVIEW] = true;
-            $this->emit(new LirOp('mov', $arr, [$this->call(self::CARR, [$c], 'i')]));
+            $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$this->call(self::CARR, [$c], 'i')], 'i')]));
             $this->br($sj);
             $this->start($ab);
             $this->emit(new LirOp('mov', $arr, [$this->cellArrayOr($c, 'foreach() argument must be of type array|object')]));

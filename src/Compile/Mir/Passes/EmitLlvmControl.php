@@ -1494,8 +1494,9 @@ trait EmitLlvmControl
             // A plain object: walk its properties (declared, then dynamic), the
             // array get_object_vars() builds.
             // Outside any class only the public ones are visible (LowerExprs does the same for a written call).
-            $fe->array = new \Compile\Mir\Call($this->accessScope() === '' ? '__mc_public_object_vars' : 'get_object_vars', [$fe->array],
-                Type::assoc(Type::cell(), Type::cell()));
+            // Its keys are php's property names: strings, `1` included (the view keeps them ints, #770).
+            $fe->array = new \Compile\Mir\Call('__mir_name_keys', [new \Compile\Mir\Call($this->accessScope() === '' ? '__mc_public_object_vars' : 'get_object_vars', [$fe->array],
+                Type::assoc(Type::cell(), Type::cell()))], Type::assoc(Type::cell(), Type::cell()));
         }
         $out = '';
         if (!isset($this->locals->slots[$fe->valueVar])) {
@@ -1675,6 +1676,7 @@ trait EmitLlvmControl
             $pp = $this->ssa->allocReg();
             $out .= '  ' . $pp . ' = inttoptr i64 ' . $word . " to ptr\n";
             $out .= $this->emitObjectVarsOfPtr($pp);
+            $out .= $this->nameKeysIr($this->lastValue);
             $pw = $this->ssa->allocReg();
             $out .= '  ' . $pw . ' = ptrtoint ptr ' . $this->lastValue . " to i64\n";
             $out .= '  store i64 ' . $pw . ', ptr ' . $awSlot . "\n";
