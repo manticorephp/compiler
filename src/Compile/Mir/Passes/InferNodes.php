@@ -96,11 +96,36 @@ trait InferNodes
         $this->nullLoopLocals = [];
         $this->elemLoopLocals = [];
         $rounds = 0;
+        $recTries = 0;
+        $startRet = $fn->returnType;
+        $startSig = $this->sigs[$fn->name] ?? null;
         while (true) {
             $this->loopPromoGrew = false;
+            $this->fnRecExcluded = false;
+            $sig0 = $this->sigs[$fn->name] ?? null;
             $this->inferFunctionOnce($fn);
             if (\Compile\Stats::$on) {
                 \Compile\Stats::bump('infer.fn_body_passes', 1);
+            }
+            if ($this->fnRecExcluded || $recTries > 0) {
+                // A return that read a still-untyped call back into this function was left out of the union
+                // ({@see inferReturn}): the signature the other returns gave holds only when a pass with those calls
+                // typed by it ends on the same signature and a known union; else the old verdict, recursion merged.
+                $sig1 = $this->sigs[$fn->name] ?? null;
+                $u = $this->fnReturnUnion;
+                $stable = $sig0 !== null && $sig1 !== null && $sig0->toString() === $sig1->toString()
+                    && ($u === null ? $this->fnOtherReturns === 0 : $u->kind !== Type::KIND_UNKNOWN);
+                if (!$stable || $this->fnRecExcluded && $recTries === 0) {
+                    $recTries = $recTries + 1;
+                    if ($recTries > 3) {
+                        $this->recOff[$fn->name] = true;
+                        $fn->returnType = $startRet;
+                        if ($startSig !== null) { $this->sigs[$fn->name] = $startSig; } else { unset($this->sigs[$fn->name]); }
+                        $recTries = 0;
+                    }
+                    continue;
+                }
+                $recTries = 0;
             }
             $rounds = $rounds + 1;
             if (!$this->loopPromoGrew || $rounds >= 4) {
@@ -1699,6 +1724,56 @@ trait InferNodes
         return false;
     }
 
+    /**
+     * `$v` reads a call still typed `unknown` to the function being inferred, or to an untyped function that calls back
+     * into it (mutual recursion). Plain calls only: a method call may dispatch to an override.
+     */
+    private function readsRecursion(Node $v): bool
+    {
+        if ($v instanceof Call && $v->type->kind === Type::KIND_UNKNOWN
+            && ($v->function === $this->inferFnName || $this->callsBackInto($v->function, $this->inferFnName))) {
+            return true;
+        }
+        if ($v->kind === Node::KIND_CLOSURE) { return false; }
+        foreach (Walk::children($v) as $c) {
+            if ($this->readsRecursion($c)) { return true; }
+        }
+        return false;
+    }
+
+    /** Untyped user function `$g` reaches `$target` through plain calls to untyped functions. */
+    private function callsBackInto(string $g, string $target): bool
+    {
+        /** @var array<string, bool> $seen */
+        $seen = [];
+        $stack = [$g];
+        while ($stack !== []) {
+            $name = \array_pop($stack);
+            if (isset($seen[$name])) { continue; }
+            $seen[$name] = true;
+            $fd = $this->fnByName[$name] ?? null;
+            if ($fd === null || $fd->isExtern || ($this->sigs[$name] ?? $fd->returnType)->kind !== Type::KIND_UNKNOWN) { continue; }
+            if (!isset($this->recCallees[$name])) {
+                /** @var array<string, bool> $cs */
+                $cs = [];
+                $this->collectPlainCallees($fd->body, $cs);
+                $this->recCallees[$name] = $cs;
+            }
+            foreach ($this->recCallees[$name] as $c => $_) {
+                if ($c === $target) { return true; }
+                $stack[] = $c;
+            }
+        }
+        return false;
+    }
+
+    /** @param array<string, bool> $out */
+    private function collectPlainCallees(Node $n, array &$out): void
+    {
+        if ($n instanceof Call) { $out[$n->function] = true; }
+        foreach (Walk::children($n) as $c) { $this->collectPlainCallees($c, $out); }
+    }
+
     private function inferReturn(Return_ $node): Type
     {
         $value = $node->value;
@@ -1706,8 +1781,14 @@ trait InferNodes
         if ($value !== null) {
             $rt = $this->inferNode($value);
             // `return self(...)` on every path: the function yields a value only if some call does ({@see inferFunctionOnce})
-            if ($rt->kind === Type::KIND_UNKNOWN && $this->isSelfCall($value)) {
+            $rec = $rt->kind === Type::KIND_UNKNOWN && !isset($this->recOff[$this->inferFnName]) && $this->readsRecursion($value);
+            if ($rt->kind === Type::KIND_UNKNOWN && ($rec || $this->isSelfCall($value))) {
                 $this->fnSelfReturns++;
+                if ($rec) {
+                    // a recursion adds nothing the other returns do not (by induction on the call depth)
+                    $this->fnRecExcluded = true;
+                    return $node->type;
+                }
             } else {
                 $this->fnOtherReturns++;
             }
