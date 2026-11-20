@@ -935,6 +935,9 @@ Ceilings (fifth round):
   has no array identity.
 - `ReflectionClass::getEndLine()` is missing on both backends (issue #774; the class span carries no end line).
 - `call_user_func_array` with a positional after a named key raises the spread message ("… during unpacking").
+- A program with a dynamic call now thunks (and pulls from the stdlib) every function an array-literal string spells, as it
+  did for argument positions: `['banana', 'date']` reaches `date()` and with it OpenSSL (`clo_stdlib` is marked
+  `@nbe-openssl`). ponytail: token-level; a flow test of which literals reach a callee would trim it.
 - A thunk is not built for a method returning an enum array (ordinals, no cell form): a dynamic call to it finds no
   method.
 
