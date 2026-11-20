@@ -103,47 +103,10 @@ final class VecCopyOnAssign
                 }
             }
         }
-        if ($n instanceof MethodCall_ || $n instanceof StaticCall_) {
-            // a method's by-ref slot (`$t->m($a[0])` in a reflection trampoline): any method of that name with a
-            // by-ref parameter there — an override may be the one called, and a needless copy is safe
-            $mask = self::methodRefMask($n->method);
-            foreach ($n->args as $i => $arg) {
-                if (($mask[$i] ?? false) && self::rootedAt($arg, $name)) { return true; }
-            }
-        }
         foreach (Walk::children($n) as $ch) {
             if (self::refTaken($ch, $name)) { return true; }
         }
         return false;
-    }
-
-    /** @var array<string, bool[]> lower-cased method name → by-ref positions of any method so named (`$this` dropped) */
-    private static array $methodMasks = [];
-    /** Which {@see $refMasks} {@see $methodMasks} was built from (its size and end keys). */
-    private static string $methodMasksOf = '';
-
-    /** @return bool[] */
-    private static function methodRefMask(string $method): array
-    {
-        $of = (string)\count(self::$refMasks) . '|' . (string)\array_key_first(self::$refMasks) . '|' . (string)\array_key_last(self::$refMasks);
-        if (self::$methodMasksOf !== $of) {
-            self::$methodMasksOf = $of;
-            self::$methodMasks = [];
-            foreach (self::$refMasks as $fname => $mask) {
-                $p = \strpos($fname, '__');
-                if ($p === false || $p === 0 || !\in_array(true, $mask, true)) { continue; }
-                $m = \strtolower(\substr($fname, $p + 2));
-                $cur = self::$methodMasks[$m] ?? [];
-                // an instance method's first slot is `$this`; a static one has none: mark both alignments
-                foreach ($mask as $i => $by) {
-                    if (!$by) { continue; }
-                    $cur[$i] = true;
-                    if ($i > 0) { $cur[$i - 1] = true; }
-                }
-                self::$methodMasks[$m] = $cur;
-            }
-        }
-        return self::$methodMasks[\strtolower($method)] ?? [];
     }
 
     /** `$name` itself or an element path `$name[…][…]`. */
