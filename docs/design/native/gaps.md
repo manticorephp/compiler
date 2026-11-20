@@ -189,6 +189,12 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   shared fix: a variadic parameter is the tail of `func_get_args()`), hooked properties in get_object_vars / foreach /
   json (`nrt_hview`; shared: the stdlib json body encodes public properties only), `get_defined_functions()` with the
   source-compiled stdlib as internal. As built and ceilings: objects.md "As built: third object round" (object sample 185 → 193 pass, wrong 12 → 9).
+  **Fourth round (2026-11-20, `spike/native-obj4`)**: json_encode of backed / pure enums and the date classes natively
+  (enum cells are UnitEnum / BackedEnum to `instanceof`; shared: DateTimeZone / DateInterval json, stdlib recursion error),
+  get_object_vars inside a class without run-time `is_a` (front end passes the related classes, both backends), func_get_args
+  surplus through dispatch / cell receivers / counting trampolines (shared: spread trampolines, fixes #713), per-target
+  omitted defaults in dispatch, untyped no-return trampolines, #772 (both backends). As built and ceilings: objects.md
+  "As built: fourth object round" (object sample 193 → 201 pass, wrong 11 → 8).
 - **M6 References finish (A).** Step 7, 8, 9, lazy boxes,
   by-ref method args, static props on box layout, `VecCopyOnAssign` fix. After M1 (C4 cells) and M5 (closure
   capture). The only milestone with LLVM-output impact: plan in `references-m6-plan.md` (2026-11-18).

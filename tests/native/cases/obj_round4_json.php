@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 enum S: string { case A = 'a'; }
 enum I: int { case One = 1; }
 enum P { case X; }

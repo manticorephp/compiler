@@ -836,3 +836,59 @@ Refusal tally (`tools/native_refusals.sh --run`, merged with `spike/native-backe
 (297 cases) 185 → **193 pass**, wrong 12 → 9 (no pass lost); bind sample (176) 97 pass, wrong 7 (unchanged: three cases moved past their refusal to the refs track's). LLVM IR: the shared
 changes alter the IR of 39 of 46 inspected cases (var_export of objects, plain-object foreach, func-args, hooks:
 `dump-llvm-mir` md5 against the base); every one passes on LLVM.
+
+## As built: fourth object round (2026-11-20, branch `spike/native-obj4`)
+
+**json_encode of enums and dates.** The native object hook `__mc_json_ser` (`prelude/native/types.php`, a codegen
+builtin on LLVM) answers a backed enum case with its value (read off the case's `(array)` view: a case held in a
+cell has no slot to name), a pure enum with JSON_ERROR_NON_BACKED_ENUM (0 in its place, php's partial output), and
+DateTime / DateTimeImmutable / DateTimeZone / DateInterval with their `__mcJson()` public state. Root cause on the way:
+a cell `instanceof UnitEnum` / `BackedEnum` / an interface the enum implements was false natively (`instanceOfCell`
+now takes every enum `enumIsA` accepts). Shared: `DateInterval::__mcJson` (y..invert, `days`, `from_string`), and
+LLVM's descriptor json fn covers every class that declares `__mcJson` (it took only DateTimeInterface: DateTimeZone
+encoded `{}` there too). The stdlib encoder (native's) reports JSON_ERROR_RECURSION for an object already open further
+up (a static open-set by `spl_object_id`).
+
+**get_object_vars inside a class.** `__mc_scoped_object_vars($o, $scope, $related)`: the front end passes the classes
+whose objects show protected members (the scope, its parents and the classes below it, from the class table), so the
+helper is an `in_array(get_class($o), …)` with no run-time `is_a` (both backends; LLVM drops its `__mir_isa_*` tables
+from every program, the only run-time-class `is_a` the prelude had). Old front ends pass two arguments: protected
+members then hide (no such use in `src/`).
+
+**func_get_args gaps.** A dispatched call with arguments past the longest list pushes them to the channel when the
+readers take that list (refused when a reader's arity differs), else evaluates and drops them; a dispatch with mixed
+reader / non-reader targets clears the channel after the call (`faDrop`: a surplus vec left is released). A call
+through a cell receiver keeps its surplus arguments: the arm's call pushes them to a reader, and `callMethod` evaluates
+and drops them for any other target (`surplusSplit` / `dropSurplus`, after the bound arguments). Reflection
+trampolines and free-function trampolines of a callee that counts its arguments (`MethodDecl::$countsArgs`, and now
+`FunctionDecl::$countsArgs`) take the pack as one spread, so the call pushes the run-time count and surplus on both
+backends (fixes #713 on LLVM: a `new` default evaluated twice). Natively that spread met the method-table rule that
+read a literal naming a class as a class only: a class's name is also kept as a method name (`$o->m(...)` beside class
+`M`). A `__call` relay already pushed through its spread.
+
+**Dispatch over differing omitted defaults.** An omitted trailing argument whose constant default differs between
+targets is passed per arm: the arm's own `argVals` from the first differing position (forces the compare chain; the
+table call cannot vary its arguments).
+
+**Untyped trampolines returning nothing.** A call to an untyped function whose body returns no value, boxed for a
+cell (a trampoline's `return f(...)`), is the call then null.
+
+**#772 (both backends).** `$o->{'3'} = v` on a plain class stays a dynamic-name store (the name is not an
+identifier); `DynPropBags` now grants the bag for a literal-named `StoreDynProp_` as for a `StoreProperty`, so php's
+creation (with its deprecation, which neither backend prints) happens on both; LLVM dropped the store, native raised
+the deprecation as an Error.
+
+Ceilings (fourth round):
+- A spread into a method whose signature no thunk takes (a non-constant default, e.g. `new Box()`) is refused natively
+  (`spread into C::m (no thunk for its signature)`); the reflection trampoline of such a method that counts its
+  arguments hits it (`tramp_arm_new_default_twice`).
+- get_object_vars from a scope that is a sibling of the object's class under the property's declaring class still
+  hides protected members (php shows them); the related set is lineage + descendants of the scope.
+- A dispatched func-args reader whose arity differs from the longest target's, with surplus arguments, is refused.
+- Stdlib json_encode does not reject invalid UTF-8 (UTF-8-encoded surrogates: `json_encode_flags_matrix`).
+
+Refusal tally (`tools/native_refusals.sh --run`): object sample (300 cases) 193 → **201 pass**, wrong 11 → 8 (no pass
+lost); bind sample (176) 100 pass, wrong 6 (unchanged). LLVM IR: `dump-llvm-mir` md5 against a base build of
+00a7fe19f differs in 492 of 494 inspected cases (json / refl / object / enum / func_ / dynamic / date / _call /
+stdclass): the prelude's `__mc_scoped_object_vars` lost its run-time `is_a`, which drops the `__mir_isa_*` tables and
+shifts string ids in every program; every inspected group passes on LLVM.

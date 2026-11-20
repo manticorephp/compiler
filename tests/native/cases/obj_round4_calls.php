@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // round 4: func_get_args through dispatch / cell receivers / reflection / __call, dispatch over differing defaults
 abstract class B0 { abstract function f($a); }
 class X extends B0 { function f($a) { return func_get_args(); } }
