@@ -1195,6 +1195,21 @@ final class Lower
         return $d;
     }
 
+    /** abs of int `$v`; abs(PHP_INT_MIN): ArithmeticError `Integer overflow` (the LLVM path's checked negate) */
+    private function absInt(int $v): int
+    {
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('mov', $d, [$v]));
+        $negB = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'lt', $negB->id, $join->id));
+        $this->start($negB);
+        $this->emit(new LirOp('mov', $d, [$this->checkedInt('sub', $this->kInt(0), $v)]));
+        $this->br($join);
+        $this->start($join);
+        return $d;
+    }
+
     private function lit(string $s): int
     {
         if (!isset($this->strNames[$s])) {
@@ -3453,19 +3468,31 @@ final class Lower
             $this->emit(new LirOp($op, $d, [$this->asF($a[0])]));
             return $d;
         }
-        if ($name === 'abs' && $argc === 1 && $a[0]->type->kind === Type::KIND_INT) {
-            // abs(PHP_INT_MIN): ArithmeticError `Integer overflow` (the LLVM path's checked negate)
-            $v = $this->expr($a[0]);
-            $d = $this->f->newVreg();
-            $this->emit(new LirOp('mov', $d, [$v]));
-            $negB = $this->f->newBlock();
+        if ($name === 'abs' && $argc === 1 && self::kind($a[0]->type) === 'c') {
+            // a cell keeps its int-or-float nature (the LLVM biAbs): fabs of a float, the int's abs, re-boxed
+            $c = $this->cellOf($a[0]);
+            $own = $this->cellOwned($a[0]);
+            $d = $this->cellMark($this->f->newVreg());
+            $fB = $this->f->newBlock();
+            $iB = $this->f->newBlock();
             $join = $this->f->newBlock();
-            $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'lt', $negB->id, $join->id));
-            $this->start($negB);
-            $this->emit(new LirOp('mov', $d, [$this->checkedInt('sub', $this->kInt(0), $v)]));
+            $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_TAGGED_MIN)], 0, false, '', 'ls', $fB->id, $iB->id));
+            $this->start($fB);
+            $fa = $this->f->newFvreg();
+            $this->emit(new LirOp('fabs', $fa, [$this->call(CellRuntime::TO_FLOAT, [$c], 'f')]));
+            $this->emit(new LirOp('mov', $d, [$this->boxFloat($fa)]));
+            $this->br($join);
+            $this->start($iB);
+            $this->emit(new LirOp('mov', $d, [$this->boxInt($this->absInt($this->call(CellRuntime::TO_INT, [$c], 'i')))]));
             $this->br($join);
             $this->start($join);
+            if ($own) {
+                $this->cellDrop($c);
+            }
             return $d;
+        }
+        if ($name === 'abs' && $argc === 1 && $a[0]->type->kind === Type::KIND_INT) {
+            return $this->absInt($this->expr($a[0]));
         }
         if ($name === 'strlen' && $argc === 1 && self::kind($a[0]->type) === 's') {
             $s = $this->expr($a[0]);
