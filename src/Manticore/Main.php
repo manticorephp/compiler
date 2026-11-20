@@ -6185,6 +6185,14 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $monoLight = $mono->lightRoundRan;
         $mono = null;
         \Manticore\Allocator::release('after-monomorphize');
+        // Native: a parameter left `unknown` is a cell there (the LLVM path reads it as a raw word); type it so
+        // before the last inference so what flows from it — returns, joins, call nodes — agrees, and the memory
+        // passes see the cell.
+        if (CompileArgs::$backend === 'native' && \Compile\Native\Lower::eraseUnknownParams($module)) {
+            $statT = \Compile\Stats::begin('InferTypes native');
+            $module = (new \Compile\Mir\Passes\InferTypes(null, $analysisContext))->run($module);
+            \Compile\Stats::step('InferTypes native', $statT, \count($module->functions), -1);
+        }
         // Fuse implode(explode()) split-join round-trips into one native
         // str_replace (zero intermediate array/segment allocs). After Mono so
         // types + explode arg-counts are settled; before InferEffects so the

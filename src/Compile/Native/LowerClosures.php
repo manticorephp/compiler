@@ -187,27 +187,13 @@ trait LowerClosures
     public static function eraseCallables(Module $m): void
     {
         self::$unscoped = $m->unscopedClosures;
-        /** @var array<string, int> $capN closure fn → its capture count (leading params the literal types) */
-        $capN = [];
-        foreach ($m->functions as $fd) {
-            /** @var Node[] $stack */
-            $stack = [$fd->body];
-            while ($stack !== []) {
-                $n = \array_pop($stack);
-                if ($n instanceof Closure_) {
-                    $capN['__closure_' . (string)$n->id] = \count($n->captures);
-                }
-                foreach ($n->children() as $c) {
-                    $stack[] = $c;
-                }
-            }
-        }
+        $capN = self::captureCounts($m);
         foreach ($m->functions as $fd) {
             /** @var array<string, bool> $cellParams params the front end left untyped (php: mixed): cells */
             $cellParams = [];
             foreach ($fd->params as $i => $p) {
                 $p->type = self::eraseType($p->type) ?? $p->type;
-                if ($p->type->kind === Type::KIND_UNKNOWN && !$p->byRef && !$p->variadic && $i >= ($capN[$fd->name] ?? 0)) {
+                if (self::cellParam($p, $i, $capN[$fd->name] ?? 0)) {
                     $p->type = Type::cell();
                     $cellParams[$p->name] = true;
                 }
@@ -244,6 +230,53 @@ trait LowerClosures
         }
     }
 
+    /**
+     * Type every by-value parameter the front end left `unknown` (an untyped one, a bare `array` hint) as a cell —
+     * natively such a parameter is a cell, its callers box into it — and say whether any changed. Called by the
+     * front end after Monomorphize (native only), so one more inference run types what flows from those
+     * parameters (returns, joins, the call nodes that read them) and the memory passes see the real classes;
+     * {@see eraseCallables} repeats it for what is synthesized later.
+     */
+    public static function eraseUnknownParams(Module $m): bool
+    {
+        $capN = self::captureCounts($m);
+        $changed = false;
+        foreach ($m->functions as $fd) {
+            foreach ($fd->params as $i => $p) {
+                if (self::cellParam($p, $i, $capN[$fd->name] ?? 0)) {
+                    $p->type = Type::cell();
+                    $changed = true;
+                }
+            }
+        }
+        return $changed;
+    }
+
+    private static function cellParam(Param $p, int $i, int $caps): bool
+    {
+        return $p->type->kind === Type::KIND_UNKNOWN && !$p->byRef && !$p->variadic && $i >= $caps;
+    }
+
+    /** @return array<string, int> closure fn → its capture count (leading params the literal types) */
+    private static function captureCounts(Module $m): array
+    {
+        /** @var array<string, int> $capN */
+        $capN = [];
+        foreach ($m->functions as $fd) {
+            /** @var Node[] $stack */
+            $stack = [$fd->body];
+            while ($stack !== []) {
+                $n = \array_pop($stack);
+                if ($n instanceof Closure_) {
+                    $capN['__closure_' . (string)$n->id] = \count($n->captures);
+                }
+                foreach ($n->children() as $c) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        return $capN;
+    }
     /** `$t` with every callable erased to cell; null when it has none. */
     private static function eraseType(?Type $t): ?Type
     {
