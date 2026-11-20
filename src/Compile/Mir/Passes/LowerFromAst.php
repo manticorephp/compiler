@@ -7593,6 +7593,8 @@ final class LowerFromAst implements Pass
                 $pt = Type::vec(Type::cell());          // erased out-array → cell array
             } else {
                 $pt = $this->lowerTypeHint($hint);
+                // a bare `array` hint lowers erased (`unknown`): an out-array all the same, not a scalar
+                if ($pt->kind === Type::KIND_UNKNOWN) { $pt = Type::vec(Type::cell()); }
                 if (!$pt->isArray()) {
                     // A SCALAR #[RefOut] (`preg_replace(…, int &$count)`) is fresh-out
                     // by the RefOut rule, so it may not exist at the call site. DEFINE
