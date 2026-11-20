@@ -327,6 +327,7 @@ trait EmitLlvmBuiltins
         if ($name === '__mir_throw_argcount_error') { return $this->biThrowError($args, 'ArgumentCountError'); }
         if ($name === '__mir_untag_str')              { return $this->biUntagStr($args); }
         if ($name === '__mir_obj_bag')                { return $this->biObjBag($args); }
+        if ($name === '__mir_name_keys')              { return $this->biNameKeys($args); }
         if ($name === '__mir_fiber_make')             { return $this->biFiberMake($args); }
         if ($name === '__mir_fiber_jump')             { return $this->biFiberJump($args); }
         if ($name === '__mir_fiber_current')          { return $this->biFiberCurrent($args); }
@@ -2270,6 +2271,29 @@ trait EmitLlvmBuiltins
         $this->lastValue = $safe;
         $this->lastValueType = 'ptr';
         return $out;
+    }
+
+    /**
+     * `__mir_name_keys($view)`: a plain object's walk view (fresh, consumed) with its int keys made string keys,
+     * php's property names (#770). Only the emitter makes the call ({@see EmitLlvmControl::emitForeach}).
+     *
+     * @param Node[] $args
+     */
+    private function biNameKeys(array $args): string
+    {
+        $out = $this->emitNode($args[0]) . $this->coerceToPtr();
+        return $out . $this->nameKeysIr($this->lastValue);
+    }
+
+    /** `$arr` (an owned view) through `__mir_array_name_keys`; the result in lastValue. */
+    private function nameKeysIr(string $arr): string
+    {
+        $this->needsNameKeysFn = true;
+        $this->rt->needsIntStr = true;
+        $r = $this->ssa->allocReg();
+        $this->lastValue = $r;
+        $this->lastValueType = 'ptr';
+        return '  ' . $r . ' = call ptr @__mir_array_name_keys(ptr ' . $arr . ")\n";
     }
 
     /**

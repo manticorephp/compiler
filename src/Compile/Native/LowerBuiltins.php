@@ -748,14 +748,18 @@ trait LowerBuiltins
         $owned = false;
         $done = null;
         if (self::kind($fe->array->type) === 'o') {
-            // a plain object walks its visible properties: php's `(array)` view, owned by the loop
-            $arr = $this->objPropsView($fe->array);
+            // a plain object walks its visible properties: php's `(array)` view, owned by the loop, keys php's property names
+            $arr = $this->call(ArrayRuntime::NAME_KEYS, [$this->objPropsView($fe->array)], 'i');
             $owned = true;
             $this->iterOwned[] = $arr;
         } elseif (self::kind($fe->array->type) === 'a') {
             // foreachArray's subject rules: a fresh subject is owned by the loop, a body that writes it walks a copy
             $arr = $this->expr($fe->array);
             $owned = self::freshArr($fe->array);
+            if ($fe->array === $this->propWalkView) {
+                // a cell's plain object ({@see LowerCellObjects::cellForeachObj}): its view, keys php's property names
+                $arr = $this->call(ArrayRuntime::NAME_KEYS, [$arr], 'i');
+            }
             if (!$owned && $this->bodyMutates($fe)) {
                 $arr = $this->call(ArrayRuntime::COPY, [$arr], 'i');
                 $owned = true;
@@ -791,7 +795,7 @@ trait LowerBuiltins
             $this->start($ob);
             $this->late[self::CARR] = true;
             $this->late[self::OVIEW] = true;
-            $this->emit(new LirOp('mov', $arr, [$this->call(self::CARR, [$c], 'i')]));
+            $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$this->call(self::CARR, [$c], 'i')], 'i')]));
             $this->br($sj);
             $this->start($ab);
             $this->emit(new LirOp('mov', $arr, [$this->cellArrayOr($c, 'foreach() argument must be of type array|object')]));

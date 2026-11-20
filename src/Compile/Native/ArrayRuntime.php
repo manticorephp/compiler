@@ -71,6 +71,8 @@ final class ArrayRuntime
     public const SPREAD_C = '__nrt_a_spread_c';
     /** `(l, r, mode)`: mode 0 `==` (0/1), 1 `===` (0/1), 2 `<=>` (-1 / 0 / 1, 2 uncomparable) between two arrays. */
     public const CMP = '__nrt_a_cmp';
+    /** `(a)` → `a` with every int key a string key (php's property names: a plain object's `foreach`); consumes `a`. */
+    public const NAME_KEYS = '__nrt_a_name_keys';
     public const CMP_EQ = 0;
     public const CMP_SAME = 1;
     public const CMP_ORDER = 2;
@@ -222,6 +224,8 @@ final class ArrayRuntime
             $this->typed($b);
         } elseif ($name === self::CMP) {
             $this->cmp($b);
+        } elseif ($name === self::NAME_KEYS) {
+            $this->nameKeys($b);
         } else {
             throw new \LogicException('native runtime: no array helper ' . $name);
         }
@@ -2074,6 +2078,69 @@ final class ArrayRuntime
      * hashes): count first; `==` / `<=>` look each key of `l` up in `r`, `===` walks both in order and
      * wants identical keys; elements go through {@see CellRuntime}'s compare helpers by their hints.
      */
+    /**
+     * {@see NAME_KEYS}: an array holding an int key is separated (cow) and promoted, then each INT entry becomes a
+     * STRING one keyed by the int's decimal text (owned by the array, released with it); the bucket index is dropped
+     * (rebuilt from the new keys). ponytail: an arena view's new keys are heap strings its release leaves behind.
+     */
+    private function nameKeys(LirBuilder $b): void
+    {
+        $a = $b->param();
+        self::nullRet($b, $a, $a);
+        $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $none = $b->block();
+        $conv = $b->block();
+        $scan = $b->block();
+        $pk = $b->block();
+        $b->cbr('ne', self::hashed($b, $a), 0, true, $scan, $pk);
+        $b->at($pk);
+        $b->cbr('eq', $len, 0, true, $none, $conv);
+        $b->at($scan);
+        $i = $b->k(0);
+        $l = $b->block();
+        $body = $b->block();
+        $nx = $b->block();
+        $b->at($l);
+        $b->cbr('ge', $i, $len, false, $none, $body);
+        $b->at($body);
+        $b->cbr('eq', $b->ld(self::entry($b, $a, $i), self::H), MemoryAbi::ARRAY_KIND_INT, true, $conv, $nx);
+        $b->at($nx);
+        $b->addi($i, 1, $i);
+        $b->br($l);
+        $b->at($none);
+        $b->ret($a);
+        $b->at($conv);
+        $c = $b->f->newVreg();
+        $b->mov($c, $b->call(self::COW, [$a]));
+        $go = $b->block();
+        $prom = $b->block();
+        $b->cbr('ne', self::hashed($b, $c), 0, true, $go, $prom);
+        $b->at($prom);
+        $b->mov($c, $b->call(self::PROMOTE, [$c]));
+        $b->at($go);
+        $b->call(self::IX_DROP, [$c], false);
+        $n = $b->ld($c, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $j = $b->k(0);
+        $l2 = $b->block();
+        $body2 = $b->block();
+        $fix = $b->block();
+        $nx2 = $b->block();
+        $done = $b->block();
+        $b->at($l2);
+        $b->cbr('ge', $j, $n, false, $done, $body2);
+        $b->at($body2);
+        $e = self::entry($b, $c, $j);
+        $b->cbr('eq', $b->ld($e, self::H), MemoryAbi::ARRAY_KIND_INT, true, $fix, $nx2);
+        $b->at($fix);
+        $b->st($b->call(Runtime::ITOA, [$b->ld($e, self::H + self::K_OFF)]), $e, self::H + self::K_OFF);
+        $b->st($b->k(MemoryAbi::ARRAY_KIND_STRING), $e, self::H);
+        $b->at($nx2);
+        $b->addi($j, 1, $j);
+        $b->br($l2);
+        $b->at($done);
+        $b->ret($c);
+    }
+
     private function cmp(LirBuilder $b): void
     {
         $l = $b->param();

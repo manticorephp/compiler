@@ -2462,23 +2462,26 @@ trait LowerObjects
             }
             return $this->intCellB($b, $w);
         }
-        if ($pk === 's') {
-            $b->call(Runtime::RETAIN, [$w], false);
-            return $this->tagB($b, $w, MemoryAbi::CELL_TAG_PTR);
-        }
         if ($pk === 'a') {
+            // native `[]` is NULL: an ARRAY cell with payload 0 is the empty array
             $b->call(ArrayRuntime::RETAIN, [$w], false);
             return $this->tagB($b, $w, MemoryAbi::CELL_TAG_ARRAY);
         }
-        // an object slot: null is the null cell
+        // a `?C` slot's null is 0, a `?string` slot's 0 or Runtime::NULL_STR: the null cell
         $out = $b->f->newVreg();
         $b->mov($out, $b->k(MemoryAbi::CELL_NULL));
         $yes = $b->block();
         $done = $b->block();
         $b->cbr('ne', $w, 0, true, $yes, $done);
         $b->at($yes);
-        $b->call(ObjectRuntime::RETAIN, [$w], false);
-        $b->mov($out, $this->tagB($b, $w, MemoryAbi::CELL_TAG_OBJ));
+        if ($pk === 's') {
+            $this->data[Runtime::NULL_STR] = Runtime::literal('');
+            $str = $b->block();
+            $b->cbr('ne', $w, $b->adr(Runtime::NULL_STR, MemoryAbi::STRING_HEADER_SIZE), false, $str, $done);
+            $b->at($str);
+        }
+        $b->call($pk === 's' ? Runtime::RETAIN : ObjectRuntime::RETAIN, [$w], false);
+        $b->mov($out, $this->tagB($b, $w, $pk === 's' ? MemoryAbi::CELL_TAG_PTR : MemoryAbi::CELL_TAG_OBJ));
         $b->at($done);
         return $out;
     }

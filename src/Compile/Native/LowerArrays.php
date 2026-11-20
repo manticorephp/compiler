@@ -40,6 +40,8 @@ trait LowerArrays
     private array $mutatedArrays = [];
     /** @var int[] arrays the enclosing foreach loops own (a snapshot or a fresh subject), released on exit */
     private array $iterOwned = [];
+    /** The `(array)` view a cell's plain-object foreach arm walks: its keys become php's property names. */
+    private ?\Compile\Mir\Node $propWalkView = null;
 
     /** The element value class of array type `$t`: i, f, s, a, or '' when not one of ours. */
     private static function elemKind(?Type $t): string
