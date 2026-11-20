@@ -1238,6 +1238,7 @@ trait LowerCells
             $pre = $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
                 . self::hintText($p->type, $nul);
             $arr = $this->unboxPtr($p->type, $c, $pre, $suffix);
+            $this->claimCheck($fd, $pi, $arr);
             $this->raiseUsed['TypeError'] = true;
             $v = $this->call(ArrayRuntime::TYPED, [$arr, $this->kInt(self::hintOf($p->type->element)), $this->lit($pre), $this->sfx($suffix)], 'i');
             $this->checkExc($this->stmtLive);
