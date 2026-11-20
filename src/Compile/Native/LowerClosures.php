@@ -577,6 +577,8 @@ trait LowerClosures
                 }
             } elseif (isset($lcClass[\strtolower(\ltrim($lit, '\\'))])) {
                 $classes[$lcClass[\strtolower(\ltrim($lit, '\\'))]] = true;
+                // a class's name may be a method's too (`$o->m(...$a)` beside class `M`)
+                $names[$lit] = true;
             } else {
                 $names[$lit] = true;
             }

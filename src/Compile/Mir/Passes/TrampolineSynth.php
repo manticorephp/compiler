@@ -390,7 +390,9 @@ final class TrampolineSynth
         $name = self::symBase($class, $symMethod !== '' ? $symMethod : $method);
         $variadic = $tot > 0 && $mm->params[$tot - 1]->variadic;
         $defaults = self::singleCallDefaults($class, $method, $mm);
-        $body = ($variadic || self::$bindByName) ? self::spreadBody($mk, $void) : self::arms($req, $tot, $mk, $void, $defaults);
+        // a method that counts its arguments takes the pack as one spread: the call pushes the count and the surplus
+        $counts = isset(self::$countsArgs[\strtolower(\ltrim($class, '\\') . '::' . $method)]);
+        $body = ($variadic || $counts || self::$bindByName) ? self::spreadBody($mk, $void) : self::arms($req, $tot, $mk, $void, $defaults);
         return self::ARGS_HINT . 'function ' . $name . '(' . $recv . ", array \$a): mixed {\n" . $body . "}\n";
     }
 
