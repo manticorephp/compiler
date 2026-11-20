@@ -1446,7 +1446,7 @@ trait InferNodes
             // array's element is a cell ({@see scanStaticLocalTypes}).
             $st = $this->staticLocalTypes[$n->cell] ?? null;
             if ($st !== null && $st->isArray() && $t->isArray() && $st->element !== null
-                && $st->element->kind === Type::KIND_CELL) {
+                && ($st->element->kind === Type::KIND_CELL || $this->isErasedArrayType($t))) {
                 $t = $st;
             }
         }

@@ -536,7 +536,9 @@ trait InferCalls
                 // An int/float/bool slot has no NULL: an empty array answers php's NULL
                 // only as a self-describing cell ({@see EmitLlvmBuiltins::takeSymbol}).
                 $ek = $args[0]->type->element->kind;
-                if ($ek === Type::KIND_INT || $ek === Type::KIND_FLOAT || $ek === Type::KIND_BOOL) {
+                // An erased element (`[]`, a bare `array`) is taken by the `_cell` variant too
+                // ({@see EmitLlvmBuiltins::takeSymbol}): the node says so.
+                if ($ek === Type::KIND_INT || $ek === Type::KIND_FLOAT || $ek === Type::KIND_BOOL || $ek === Type::KIND_UNKNOWN) {
                     return Type::cell();
                 }
                 return $args[0]->type->element;
@@ -545,7 +547,8 @@ trait InferCalls
             // `$_SERVER['argv']`) has no static element, but its slots DO carry
             // NaN-boxed cells — so the popped value is a cell, not a raw i64.
             // Left unknown it read back as the tagged word's integer value.
-            if (\count($args) >= 1 && $args[0]->type->kind === Type::KIND_CELL) {
+            // An erased (bare `array`) container answers through the same `_cell` take.
+            if (\count($args) >= 1 && ($args[0]->type->kind === Type::KIND_CELL || $args[0]->type->kind === Type::KIND_UNKNOWN)) {
                 return Type::cell();
             }
             return null;

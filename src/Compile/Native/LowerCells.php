@@ -22,6 +22,7 @@ use Compile\Mir\Not_;
 use Compile\Mir\Ownership;
 use Compile\Mir\Return_;
 use Compile\Mir\Spaceship;
+use Compile\Mir\StaticCall_;
 use Compile\Mir\StoreLocal;
 use Compile\Mir\StringConst;
 use Compile\Mir\Sub;
@@ -117,6 +118,15 @@ trait LowerCells
             // an untyped function that returns nothing (a reflection trampoline's `return f(...)`): null
             $this->expr($n);
             return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
+        }
+        if ($n instanceof StaticCall_ && $n->type->kind === Type::KIND_UNKNOWN && !$n->lateStatic && $this->ct->has($n->class)
+            && $this->ct->resolve($n->class, $n->method) !== '') {
+            // the same for a static method (`return Svc::d()` in a reflection trampoline)
+            $sfd = $this->callees[$this->ct->methodFn($n->class, $n->method, $n->staticClass)] ?? null;
+            if ($sfd !== null && $sfd->returnType->kind === Type::KIND_UNKNOWN && !$sfd->isGenerator && !self::returnsValue($sfd->body)) {
+                $this->expr($n);
+                return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
+            }
         }
         if ($n instanceof IntConst && $n->type->kind === Type::KIND_BOOL) {
             // a folded bool (`is_callable('f')` → `int_const 1 : bool`)

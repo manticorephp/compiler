@@ -70,6 +70,9 @@ final class Monomorphize implements Pass
     /** @var FunctionDef[] fresh closure fns minted this round (spliced in runOnce). */
     private array $newClosureFns = [];
 
+    /** @var array<int, bool> closure ids the clone being built freshened ({@see unpointFreshened}) */
+    private array $freshenedIds = [];
+
     /** Deferred call-site repoints, applied AFTER every clone in the round is
      *  built (see specialize). Parallel arrays — a tuple array would erase the
      *  `Call` static type and native `->function` would resolve by the wrong
@@ -650,7 +653,11 @@ final class Monomorphize implements Pass
         // closure fn per clone so a captured callable keeps its concrete type
         // (the uasort decorate chain). Bail (→ unspecialized, dynamic entry) if a
         // closure can't be safely freshened (generator / static local).
+        $this->freshenedIds = [];
+        $firstNew = \count($this->newClosureFns);
         if (!$this->freshenClosures($body)) { return null; }
+        $this->unpointFreshened($body);
+        for ($i = $firstNew; $i < \count($this->newClosureFns); $i++) { $this->unpointFreshened($this->newClosureFns[$i]->body); }
         // The DECLARED return, not the generic's adopted one. `array_sum` is
         // declared `int|float` (a numeric cell) and its erased body narrowed
         // that to `int`; a vec[float] clone inheriting `int` summed doubles
@@ -990,6 +997,7 @@ final class Monomorphize implements Pass
         // Nested closures inside this one get their own fresh ids too.
         if (!$this->freshenClosures($clBody)) { return false; }
 
+        $this->freshenedIds[$node->id] = true;
         $newId = $this->nextClosureId;
         $this->nextClosureId = $this->nextClosureId + 1;
         $newName = '__closure_' . (string)$newId;
@@ -1024,6 +1032,28 @@ final class Monomorphize implements Pass
         $node->id = $newId;
         $node->type = Type::obj($newName);
         return true;
+    }
+
+    /**
+     * A body cloned from a generic an earlier round already specialized carries calls repointed at a
+     * `f$mono$…___closure_N` keyed by a closure this clone has just freshened: that specialization invokes
+     * `__closure_N`, typed by the generic's captures, with the fresh closure's env (a capture the clone typed
+     * `obj<…>` read as the generic's cell). Point such a call back at `f`, so the next round specializes it
+     * on the fresh closure.
+     */
+    private function unpointFreshened(Node $n): void
+    {
+        if ($this->freshenedIds === []) { return; }
+        if ($n->kind === Node::KIND_CALL) {
+            $fname = $n->function;
+            $mp = \strpos($fname, '$mono$');
+            if ($mp !== false && \preg_match_all('/__closure_(\d+)/', \substr($fname, $mp), $mm) > 0) {
+                foreach ($mm[1] as $id) {
+                    if (isset($this->freshenedIds[(int)$id])) { $n->function = \substr($fname, 0, $mp); break; }
+                }
+            }
+        }
+        foreach (Walk::children($n) as $c) { $this->unpointFreshened($c); }
     }
 
     /** A STATIC_LOCAL_DECL anywhere in `$n` EXCEPT inside a nested closure (whose

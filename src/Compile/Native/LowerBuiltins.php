@@ -1272,7 +1272,9 @@ trait LowerBuiltins
     {
         $name = $n->function;
         $base = $n->args[0];
-        if (self::rootIsRef($base, $this->rp) && !($base instanceof \Compile\Mir\LoadLocal)) {
+        // array_pop / array_shift evaluate nothing past the (pure-keyed) base, so `separated` walks the reference's
+        // current array (a static's `array_pop($data[$h])`); array_unshift's values could rebind it first
+        if (self::rootIsRef($base, $this->rp) && !($base instanceof \Compile\Mir\LoadLocal) && $name === 'array_unshift') {
             $this->reject('builtin ' . $name . ' on an element of a reference', '');
         }
         $a = $this->separated($base);
