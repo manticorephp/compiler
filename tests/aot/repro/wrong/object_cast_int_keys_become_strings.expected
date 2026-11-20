@@ -1,0 +1,8 @@
+(object) array(
+   '1' => 2,
+   'x' => 3,
+)
+string(1) "1"
+string(1) "x"
+string(1) "0"
+string(1) "x"

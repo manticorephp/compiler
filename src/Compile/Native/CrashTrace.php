@@ -404,6 +404,9 @@ final class CrashTrace
         $b->br($walk);
         $b->at($walk);
         $b->call(self::WALK, [$fp], false);
+        // SA_RESETHAND does not reset SIGILL / SIGTRAP (BSD, macOS): the default action set by hand, else returning
+        // re-runs the trapping instruction into this handler forever
+        $b->call('signal', [$sig, $b->k(0)], false);
         $b->call('raise', [$sig], false);
         $b->ret();
         return $b->f;

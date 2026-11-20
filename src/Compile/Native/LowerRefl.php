@@ -67,7 +67,7 @@ trait LowerRefl
     public const REFL_NAT = ['__mc_refl_of' => true, '__mc_refl_name' => true, '__mc_refl_cap' => true, '__mc_refl_slot' => true,
         '__mc_refl_invoke' => true, '__mc_refl_call0' => true, '__mc_refl_call1' => true, '__mc_refl_prop_set' => true,
         '__mc_refl_row_at' => true, '__nat_refl_fn_n' => true, '__nat_refl_fn_slot' => true, '__nat_refl_str' => true, '__nat_refl_lcname' => true,
-        '__nat_refl_fn_lcname' => true, '__nat_refl_word' => true, '__mc_refl_clo_find' => true, '__mc_refl_clo_this' => true,
+        '__nat_refl_fn_lcname' => true, '__nat_fn_name_n' => true, '__nat_fn_name' => true, '__nat_refl_word' => true, '__mc_refl_clo_find' => true, '__mc_refl_clo_this' => true,
         '__mc_refl_clo_cap' => true, 'class_exists' => true, '__mir_fn_exists' => true, 'enum_exists' => true, 'interface_exists' => true,
         'trait_exists' => true];
 
@@ -116,6 +116,35 @@ trait LowerRefl
         return $this->userCall($call);
     }
 
+    public const NEW_DYN = '__nat_new_dyn';
+    public const FN_EXISTS = '__nat_fn_exists';
+    public const IS_A_ANY = '__nat_is_a_any';
+    public const CLO_THIS = '__nat_clo_this';
+
+    /**
+     * `new $c(args)`: `__nat_new_dyn($c, [args], scope)` (prelude/native/reflection.php) over the registry — php's
+     * Errors for an unknown / uninstantiable class, then the constructor trampoline with the arguments as a call to it.
+     */
+    private function newDyn(\Compile\Mir\NewDynObj $n): int
+    {
+        $fd = $this->callees[self::NEW_DYN] ?? null;
+        if ($fd === null) {
+            $this->reject('new of a runtime class (' . self::NEW_DYN . ' not loaded)', '');
+        }
+        /** @var \Compile\Mir\ArrayElement_[] $els */
+        $els = [];
+        foreach ($n->args as $a) {
+            $els[] = new \Compile\Mir\ArrayElement_(null, $a);
+        }
+        $arr = new \Compile\Mir\ArrayLit($els, \Compile\Mir\Type::vec(\Compile\Mir\Type::cell()));
+        $arr->line = $n->line;
+        $cls = $this->fnClass();
+        $scope = new \Compile\Mir\StringConst($cls === '' ? '' : \ltrim($this->ct->classes[$cls]->display(), '\\'), \Compile\Mir\Type::string_());
+        $c = new Call(self::NEW_DYN, [$n->classExpr, $arr, $scope], $fd->returnType);
+        $c->line = $n->line;
+        return $this->invokeResult($n, $fd->returnType, $this->userCall($c));
+    }
+
     /** A `__mc_refl_*` builtin; -1 when `$n` is none. */
     private function reflBuiltin(Call $n): int
     {
@@ -125,24 +154,33 @@ trait LowerRefl
         }
         if ($name === '__mir_fn_exists') {
             // the reflection prelude's ReflectionFunction asks the reflection registry; php's function_exists of a
-            // runtime name (every function, builtins included) has no native table yet
-            if (!$this->fd->isPrelude || !isset($this->callees['__nat_refl_fn_exists'])) {
-                $this->reject('function_exists of a runtime name', '');
+            // runtime name (every function, builtins included) asks the closed-world name table ({@see ReflData::NAMES})
+            $h = isset($this->callees[self::FN_EXISTS]) || !$this->fd->isPrelude ? self::FN_EXISTS : '__nat_refl_fn_exists';
+            if (!isset($this->callees[$h])) {
+                $this->reject('function_exists of a runtime name (' . $h . ' not loaded)', '');
             }
-            return $this->userCall($this->synth('__nat_refl_fn_exists', $n->args, \Compile\Mir\Type::bool_(), $n));
+            return $this->userCall($this->synth($h, $n->args, \Compile\Mir\Type::bool_(), $n));
         }
         if (!self::reflNat($name)) {
             return -1;
         }
         $a = $n->args;
-        if (\str_starts_with($name, '__mc_refl_clo_')) {
-            // ponytail: no closure rows natively (a closure is a native object with its own view, closures.md): reflecting
-            // a closure raises instead of answering wrong; map the closure view here when a program needs it
-            foreach ($a as $x) {
-                $this->stmt($x);
+        if ($name === '__mc_refl_clo_find') {
+            // the closure descriptor's record word: its row ({@see reflRecords}), 0 without one
+            $p = $this->objOperand($a[0]);
+            $d = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_RMETA_OFFSET);
+            $this->dropOperand($a[0], $p);
+            return $d;
+        }
+        if ($name === '__mc_refl_clo_cap') {
+            // (closure, kind, i): the row's kinds are the native capture codes
+            return $this->cloCap([$a[0], $a[2], $a[1]]);
+        }
+        if ($name === '__mc_refl_clo_this') {
+            if (!isset($this->callees[self::CLO_THIS])) {
+                $this->reject('closure reflection (' . self::CLO_THIS . ' not loaded)', '');
             }
-            $this->raiseText('native: reflection of a closure is not supported');
-            return $name === '__mc_refl_clo_find' ? $this->kInt(0) : $this->cellConst(MemoryAbi::CELL_NULL);
+            return $this->userCall($this->synth(self::CLO_THIS, $a, \Compile\Mir\Type::cell(), $n));
         }
         $f = self::REFL_FIELDS[$name] ?? null;
         if ($f !== null) {
@@ -179,13 +217,13 @@ trait LowerRefl
             $this->emit(new LirOp('mul', $at, [$this->expr($a[1]), $this->kInt(MemoryAbi::RMETA_ROW_SIZE)]));
             return $this->alu('add', $this->expr($a[0]), $at);
         }
-        if ($name === '__mc_refl_cap' || $name === '__nat_refl_fn_n') {
-            return $this->ldw($this->adrSym($name === '__mc_refl_cap' ? ReflData::TAB_N : ReflData::FNS_N), 0);
+        if ($name === '__mc_refl_cap' || $name === '__nat_refl_fn_n' || $name === '__nat_fn_name_n') {
+            return $this->ldw($this->adrSym($name === '__mc_refl_cap' ? ReflData::TAB_N : ($name === '__nat_fn_name_n' ? ReflData::NAMES_N : ReflData::FNS_N)), 0);
         }
-        if ($name === '__mc_refl_slot' || $name === '__nat_refl_lcname' || $name === '__nat_refl_fn_slot' || $name === '__nat_refl_fn_lcname') {
-            $tab = $this->adrSym($name === '__mc_refl_slot' || $name === '__nat_refl_lcname' ? ReflData::TAB : ReflData::FNS);
+        if ($name === '__mc_refl_slot' || $name === '__nat_refl_lcname' || $name === '__nat_refl_fn_slot' || $name === '__nat_refl_fn_lcname' || $name === '__nat_fn_name') {
+            $tab = $this->adrSym($name === '__mc_refl_slot' || $name === '__nat_refl_lcname' ? ReflData::TAB : ($name === '__nat_fn_name' ? ReflData::NAMES : ReflData::FNS));
             $at = $this->aluK('lsli', $this->expr($a[0]), 4);
-            return $this->ldw($this->alu('add', $tab, $at), \str_contains($name, 'lcname') ? 8 : 0);
+            return $this->ldw($this->alu('add', $tab, $at), \str_contains($name, 'lcname') || $name === '__nat_fn_name' ? 8 : 0);
         }
         if ($name === '__nat_refl_str') {
             return $this->ldw($this->expr($a[0]), $this->constArg($a[1]));
@@ -297,6 +335,20 @@ trait LowerRefl
         }
         $rd = new ReflData($this->module, fn(string $f): string => $this->reflFnSym($f), fn(string $s): string => $this->tabStr($s));
         $rd->emit();
+        foreach ($this->usedClosures as $id => $_) {
+            // a reflected closure: its row in its descriptor's record word (`__mc_refl_clo_find`)
+            $id = (int)$id;
+            /** @var int[] $kinds */
+            $kinds = [];
+            foreach (self::$cloCaps[$id] ?? [] as $i => $t) {
+                $code = self::enumOf($t) !== null ? 0 : (self::CAP_KINDS[$t->kind] ?? 0);
+                $kinds[] = $code !== 0 && $this->cloRef($id, $i) ? $code + 8 : $code;
+            }
+            $row = $rd->closureRow('__closure_' . (string)$id, self::$cloMeta[$id][2] ?? [], $kinds);
+            if ($row !== '') {
+                $this->relocs[$this->cloDescSym($id)][MemoryAbi::DESCRIPTOR_RMETA_OFFSET] = $row;
+            }
+        }
         foreach ($rd->data as $sym => $bytes) {
             $this->ptrData[$sym] = $bytes;
         }

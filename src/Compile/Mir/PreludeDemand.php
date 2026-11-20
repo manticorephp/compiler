@@ -227,6 +227,35 @@ final class PreludeDemand
     /** A class-name lookup (`class_exists`, `new ReflectionClass`, …) whose name is computed at run time. */
     private bool $dynClassLookup = false;
 
+    /** `$x instanceof $t` / `instanceof (expr)` / `is_a($x, <not a literal>)`: a class test against a run-time class. */
+    private bool $dynInstanceof = false;
+
+    public function dynInstanceof(): bool
+    {
+        return $this->dynInstanceof;
+    }
+
+    /** `is_a(` / `is_subclass_of(` at `$at` (the `(`): is its second argument something other than a string literal? @param Token[] $toks */
+    private static function dynClassArg(array $toks, int $at, int $n): bool
+    {
+        $depth = 0;
+        for ($j = $at + 1; $j < $n; $j++) {
+            $k = $toks[$j]->kind;
+            if ($k === TokenKind::OpenParen || $k === TokenKind::OpenBracket || $k === TokenKind::OpenBrace) {
+                $depth++;
+            } elseif ($k === TokenKind::CloseParen || $k === TokenKind::CloseBracket || $k === TokenKind::CloseBrace) {
+                if ($depth === 0) {
+                    return false;
+                }
+                $depth--;
+            } elseif ($k === TokenKind::Comma && $depth === 0) {
+                $nk = $j + 2 < $n ? $toks[$j + 2]->kind : '';
+                return !($j + 1 < $n && $toks[$j + 1]->kind === TokenKind::StringLiteral && ($nk === TokenKind::CloseParen || $nk === TokenKind::Comma));
+            }
+        }
+        return false;
+    }
+
     /**
      * Any built-in class may be asked for by a name the source never spells, so
      * the demand-gated class families (array / SPL / DateTime) must all exist.
@@ -430,12 +459,20 @@ final class PreludeDemand
                 && ($toks[$i + 1]->kind === TokenKind::Variable || $toks[$i + 1]->kind === TokenKind::OpenParen)) {
                 $this->dynClassLookup = true;
             }
+            if ($kind === TokenKind::Keyword && \strtolower($t->lexeme) === 'instanceof' && $i + 1 < $n
+                && ($toks[$i + 1]->kind === TokenKind::Variable || $toks[$i + 1]->kind === TokenKind::OpenParen)) {
+                $this->dynInstanceof = true;
+            }
             if ($kind !== TokenKind::Identifier) {
                 $i = $i + 1;
                 continue;
             }
             $lower = \strtolower($t->lexeme);
             $this->names[$lower] = true;
+            if (($lower === 'is_a' || $lower === 'is_subclass_of') && $i + 1 < $n && $toks[$i + 1]->kind === TokenKind::OpenParen
+                && self::dynClassArg($toks, $i + 1, $n)) {
+                $this->dynInstanceof = true;
+            }
             $pm = $i > 0 ? $toks[$i - 1]->kind : '';
             if ($pm !== TokenKind::Arrow && $pm !== TokenKind::NullsafeArrow && $pm !== TokenKind::DoubleColon) { $this->globalNames[$lower] = true; }
             if ($lower === 'pdo') { $this->noteDsnSite($toks, $i, $n); }

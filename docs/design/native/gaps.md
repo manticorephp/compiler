@@ -171,22 +171,18 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   `register_shutdown_function`, `Closure::bind` / `bindTo` / `call`, variadic thunks, computed method names,
   typed-array boundaries, `iterator_to_array`, php 8.4 closure printing and names (by-ref captures and by-ref thunks: M6.9). Open:
   rebinding to another `$this` class, generators (M8).
-- **M4b Object refusals (C)** — `spike/native-objx`, 2026-11-19: **done** except bind-to-another-class. Dynamic
+- **M4b Object refusals (C)** — `spike/native-objx`, 2026-11-19: **done** (bind to another class: second round below). Dynamic
   properties on the LLVM bag layout (stdClass, `#[AllowDynamicProperties]`, granted classes via the shared
   `DynPropBags`, `(object)` casts, `$o->$name`, views / json / printers / foreach / clone), reflection over the LLVM
   `RMETA_*` records (demand-gated, static registry, boxing wrappers for typed factories), `class_exists` & co.,
   Countable / ArrayAccess objects in cells, HashContext (worked once the uninit arms of `.sig`-only classes stopped
   being walked). As built and ceilings: objects.md "As built: dynamic properties, reflection, cell ArrayAccess".
-  **Open: `Closure::bind` / `bindTo` / `call` to an object of an unrelated class.** The body is lowered against the
-  original `$this` class (slot offsets, visibility, the front end's narrowed types). Design: the front end marks a
-  closure that some reachable `bind` / `bindTo` / `call` may rebind to an object outside its `$this` class tree
-  (`ReflectAnalysis`-style, failing open when the target is a runtime value) and types that closure's `$this` capture
-  as `mixed` before `InferTypes` re-runs, so every `$this->p` / `$this->m()` in it becomes a cell-receiver access (the
-  class-id arms `LowerCellObjects` already lowers; both backends handle them). The scope argument becomes a runtime
-  word in the closure object (beside `$this`) that the arms' visibility test reads instead of the lexical class
-  (`visibleFrom` against a class id, not a name), so `Closure::bind($f, $o, Foo::class)` reaches Foo's privates. Cost:
-  only rebindable closures lose static dispatch. Needs a shared-MIR pass, so it is its own step (LLVM IR changes only
-  for rebound closures).
+  **Second round (2026-11-19, `spike/native-obj2`)**: json_decode is php's scanner (the stdlib parser both backends
+  share for the non-inline path), `new $cls` over the registry's constructor trampolines, bind / bindTo / call to an
+  unrelated class (rebound closures dispatch `$this` members on the run-time class: done natively over the cell
+  arms instead of the shared retyping pass), `function_exists` / `instanceof` / `is_a` of run-time names, scope-filtered
+  `foreach` over objects, `$o->$name` with `__get` / `__set`, closure reflection. As built and ceilings: objects.md
+  "As built: second object round" (object sample 150 → 185 pass).
 - **M6 References finish (A).** Step 7, 8, 9, lazy boxes,
   by-ref method args, static props on box layout, `VecCopyOnAssign` fix. After M1 (C4 cells) and M5 (closure
   capture). The only milestone with LLVM-output impact: plan in `references-m6-plan.md` (2026-11-18).
