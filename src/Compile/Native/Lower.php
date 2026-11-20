@@ -1398,6 +1398,20 @@ final class Lower
             $this->staticDecl($n);
             return;
         }
+        if ($n instanceof Ternary && $n->then !== null && $n->type->kind === Type::KIND_CELL && !$this->own->condOwnedTemp($n)) {
+            // a conditional whose value is dropped (the front end's dispatch of an array callable): each arm a statement
+            $thenB = $this->f->newBlock();
+            $elseB = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->cond($n->cond, $thenB, $elseB);
+            $this->start($thenB);
+            $this->stmtInner($n->then);
+            $this->br($join);
+            $this->start($elseB);
+            $this->stmtInner($n->else_);
+            $this->start($join);
+            return;
+        }
         $v = $this->expr($n);
         if ($n->type->kind === Type::KIND_STRING && !($n instanceof StoreLocal) && $this->freshStr($n)) {
             $this->release($v);

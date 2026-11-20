@@ -1,5 +1,5 @@
 <?php
-// A dynamic by-ref target writes, then throws: the write is the variable's on the exception edge too: a big int, a denormal float; a write of another class raises the retype TypeError chained to the pending exception.
+// A dynamic by-ref target writes, then throws: the write is the variable's on the exception edge too: a big int, a denormal float; a write of another class retypes the variable (php).
 $fs = [
     function (&$x) { $x = PHP_INT_MAX - 3; throw new RuntimeException('big'); },
     function (&$x) { $x = 1.0e-310; throw new RuntimeException('denormal'); },
