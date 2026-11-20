@@ -95,6 +95,9 @@ final class VivifyRefArgs implements Pass
      *  parameter `i` by-ref: a string callee's (or an erased one's) possible by-ref slots. */
     private int $fnRefUnion = 0;
 
+    /** Bit `i` ⟺ some user instance method declares its argument `i` by-ref: an array callable's (`[$o, 'm']`) slots. */
+    private int $methRefUnion = 0;
+
     /** @var array<string, string> method name → some declaring fn (interface receivers) */
     private array $anyDeclarer = [];
 
@@ -213,11 +216,14 @@ final class VivifyRefArgs implements Pass
             }
         } while ($grew);
         $this->fnRefUnion = 0;
+        $this->methRefUnion = 0;
         foreach ($module->functions as $fn) {
-            if ($this->internal($fn) || $fn->isExtern || isset($module->closureCaptures[$fn->name])
-                || ($fn->params !== [] && $fn->params[0]->name === 'this')) { continue; }
+            if ($this->internal($fn) || $fn->isExtern || isset($module->closureCaptures[$fn->name])) { continue; }
+            $meth = $fn->params !== [] && $fn->params[0]->name === 'this';
             foreach ($fn->params as $pi => $p) {
-                if ($p->byRef && $pi <= 62) { $this->fnRefUnion = $this->fnRefUnion | (1 << $pi); }
+                if (!$p->byRef || $pi > 63) { continue; }
+                if ($meth) { $this->methRefUnion = $this->methRefUnion | (1 << ($pi - 1)); }
+                elseif ($pi <= 62) { $this->fnRefUnion = $this->fnRefUnion | (1 << $pi); }
             }
         }
         $this->classParent = [];
@@ -287,7 +293,8 @@ final class VivifyRefArgs implements Pass
             }
         }
         $this->rebuildStoringUnions();
-        if (!$any) { return; }
+        $dyn = ($this->closureRefUnion | $this->fnRefUnion | $this->methRefUnion) !== 0;
+        if (!$any && !$dyn) { return; }
         $changed = true;
         while ($changed) {
             $changed = false;
@@ -296,7 +303,13 @@ final class VivifyRefArgs implements Pass
                 if (\count($idx) === 0) { continue; }
                 $this->candidates = [];
                 $this->holds = [];
+                $this->slotHolds = [];
+                $this->defined = DefinedLocals::collect($fn);
+                $this->internalFn = $this->internal($fn);
                 $this->walk($fn->body);
+                // a by-ref param handed on to a dynamic call's by-ref slot: the target may keep it or write another
+                // type into it, so its callers hand a box of a cell (a stack slot of the front end's type cannot retype)
+                foreach ($this->slotHolds as $nm => $unused) { $this->holds[$nm] = true; }
                 foreach ($this->holds as $nm => $unused) {
                     if (!isset($idx[$nm]) || ($this->refStoring[$fn->name][$idx[$nm]] ?? false)) { continue; }
                     $this->refStoring[$fn->name][$idx[$nm]] = true;
@@ -724,7 +737,7 @@ final class VivifyRefArgs implements Pass
                 // unreachable: dynElemProps only records (an element of an array property a run-time target may bind)
             } elseif ($this->closureRefUnion !== 0 && $this->isErasedCallee($iv->callee)) {
                 $this->scanErasedArgs($iv->args);
-                $this->holdRefSlots($iv->args, $this->closureRefUnion | $this->fnRefUnion);
+                $this->holdRefSlots($iv->args, $this->closureRefUnion | $this->fnRefUnion | $this->methRefUnion);
                 $this->holdAnyStoring($iv->args);
             } elseif ($iv->callee->type->kind === Type::KIND_STRING) {
                 // A callee that is a function NAME in a variable —
@@ -746,7 +759,9 @@ final class VivifyRefArgs implements Pass
             } else {
                 // A dynamic method (`$o->$m($x)`), or an erased callee while no
                 // closure takes anything by-ref: the target is chosen at run time.
-                if ($this->isErasedCallee($iv->callee)) { $this->holdRefSlots($iv->args, $this->fnRefUnion); }
+                if ($this->isErasedCallee($iv->callee)) { $this->holdRefSlots($iv->args, $this->fnRefUnion | $this->methRefUnion); }
+                // an array callable (`[$o, 'm']`, `['C', 'm']`): an instance or a static method
+                elseif ($iv->callee->type->kind === Type::KIND_ARRAY) { $this->holdRefSlots($iv->args, $this->fnRefUnion | $this->methRefUnion); }
                 $this->holdAnyStoring($iv->args);
             }
         }
@@ -896,6 +911,12 @@ final class VivifyRefArgs implements Pass
             $slot = $ai;
             $ai = $ai + 1;
             if ($slot > 62 || ($mask & (1 << $slot)) === 0) { continue; }
+            if ($a->kind === Node::KIND_ARRAY_ACCESS) {
+                // an element: its array becomes a cell channel, the target binds the element's box
+                $this->asArrayAccess($a)->refStored = true;
+                $this->storedElems = true;
+                continue;
+            }
             if ($a->kind !== Node::KIND_LOAD_LOCAL || $this->asLoadLocal($a)->name === 'this') { continue; }
             if (isset($this->defined[$this->asLoadLocal($a)->name])) { $this->slotHolds[$this->asLoadLocal($a)->name] = true; }
         }

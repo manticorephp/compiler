@@ -7931,6 +7931,181 @@ trait EmitLlvmObjects
         return $out;
     }
 
+    /**
+     * The containers of nested unset target `$aa` (root first, the outer level last) that are erased, each class-tested
+     * before the array walk runs (php's FETCH_DIM_UNSET, then UNSET_DIM on the outer one): an array goes on, null unsets
+     * nothing (to `$endL`), an object walks the rest through offsetGet ({@see emitUnsetObjChain}; without ArrayAccess
+     * classes php's "Cannot use object of type C as array"), a string / false / another scalar raises php's Error. ''
+     * when no container is erased or a key is not side-effect free (each guard reads the levels again).
+     */
+    private function emitUnsetLevelGuards(\Compile\Mir\ArrayAccess_ $aa, string $endL): string
+    {
+        /** @var Node[] $conts */
+        $conts = [];
+        /** @var Node[] $keys */
+        $keys = [];
+        $node = $aa;
+        $any = false;
+        while ($node instanceof \Compile\Mir\ArrayAccess_) {
+            $ik = $node->index->kind;
+            if ($ik !== Node::KIND_LOAD_LOCAL && $ik !== Node::KIND_INT_CONST && $ik !== Node::KIND_STRING_CONST) { return ''; }
+            $keys[] = $node->index;
+            $conts[] = $node->array;
+            $ck = $node->array->type->kind;
+            $cc = $node->array->type->class ?? '';
+            // php's ArrayObject / ArrayIterator answer their storage's element itself: the array walk below is theirs
+            if ($ck === Type::KIND_OBJ && $cc !== '' && ($this->classIsA($cc, 'ArrayObject') || $this->classIsA($cc, 'ArrayIterator'))) { return ''; }
+            if ($ck === Type::KIND_CELL || ($ck === Type::KIND_UNKNOWN && !($node->array instanceof \Compile\Mir\ArrayAccess_) && $this->reevaluableBase($node->array))
+                || ($ck === Type::KIND_OBJ && $node !== $aa)) { $any = true; }
+            $node = $node->array;
+        }
+        if (!$any) { return ''; }
+        $conts = \array_reverse($conts);
+        $keys = \array_reverse($keys);
+        $n = \count($keys);
+        $out = '';
+        foreach ($conts as $i => $c) {
+            $ck = $c->type->kind;
+            if ($ck === Type::KIND_OBJ && $i < $n - 1) {
+                // an object the front end typed, not the outer level: the rest goes through its offsetGet
+                $out .= $this->emitUnsetObjChain($c, \array_slice($keys, $i));
+                $out .= '  br label %' . $endL . "\n" . $this->ssa->allocLabel('nunset.dead') . ":\n";
+                break;
+            }
+            if ($ck !== Type::KIND_CELL && !($ck === Type::KIND_UNKNOWN && !($c instanceof \Compile\Mir\ArrayAccess_) && $this->reevaluableBase($c))) { continue; }
+            $out .= $this->emitNode($c);
+            $out .= $this->coerceToI64();
+            $v = $this->lastValue;
+            $out .= $this->cellTagIr($v);
+            $tag = $this->cellTagReg;
+            $isArr = $this->ssa->allocReg();
+            $arrL = $this->ssa->allocLabel('nunset.arr');
+            $chkL = $this->ssa->allocLabel('nunset.chk');
+            $out .= '  ' . $isArr . ' = icmp eq i64 ' . $tag . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_ARRAY . "\n";
+            $out .= '  br i1 ' . $isArr . ', label %' . $arrL . ', label %' . $chkL . "\n" . $chkL . ":\n";
+            $isNull = $this->ssa->allocReg();
+            $errL = $this->ssa->allocLabel('nunset.err');
+            $out .= '  ' . $isNull . ' = icmp eq i64 ' . $v . ', ' . (string)\Compile\MemoryAbi::CELL_NULL . "\n";
+            $out .= '  br i1 ' . $isNull . ', label %' . $endL . ', label %' . $errL . "\n" . $errL . ":\n";
+            $isObj = $this->ssa->allocReg();
+            $out .= '  ' . $isObj . ' = icmp eq i64 ' . $tag . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_OBJ . "\n";
+            if ($this->moduleHasArrayAccess()) {
+                $objL = $this->ssa->allocLabel('nunset.obj');
+                $scL = $this->ssa->allocLabel('nunset.scalar');
+                $out .= '  br i1 ' . $isObj . ', label %' . $objL . ', label %' . $scL . "\n" . $objL . ":\n";
+                $out .= $this->emitUnsetObjChain($c, \array_slice($keys, $i));
+                $out .= '  br label %' . $endL . "\n" . $scL . ":\n";
+            } else {
+                $out .= $this->emitThrowIfClassMsg($isObj, $c, 'Cannot use object of type ', ' as array', []);
+            }
+            $isStr = $this->ssa->allocReg();
+            $out .= '  ' . $isStr . ' = icmp eq i64 ' . $tag . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_PTR . "\n";
+            $out .= $this->emitThrowIf($isStr, 'Error', $i === $n - 1 ? 'Cannot unset string offsets' : $this->unsetStrFetchMsg($keys[$i]));
+            $isFalse = $this->ssa->allocReg();
+            $out .= '  ' . $isFalse . ' = icmp eq i64 ' . $v . ', ' . (string)\Compile\MemoryAbi::cellHeader(\Compile\MemoryAbi::CELL_TAG_BOOL) . "\n";
+            $out .= $this->emitThrowIf($isFalse, 'Error', 'Automatic conversion of false to array is deprecated');
+            $out .= $this->emitThrowIf('true', 'Error', 'Cannot unset offset in a non-array variable');
+            $out .= '  br label %' . $endL . "\n" . $arrL . ":\n";
+        }
+        $this->lastValue = '0';
+        $this->lastValueType = 'i64';
+        return $out;
+    }
+
+    /**
+     * php's Error for a string an unset fetches constant / int key `$key` from (zend_check_string_offset): an integer or
+     * integer-led key "Cannot use string offset as an array", any other "Cannot unset string offsets".
+     * ponytail: a key read at run time answers the first (native tests it: CellRuntime::STR_NUM); an IR integer-lead scan if it matters
+     */
+    private function unsetStrFetchMsg(Node $key): string
+    {
+        if ($key instanceof \Compile\Mir\StringConst && \preg_match(self::intLeadRe(), $key->value) !== 1) {
+            return 'Cannot unset string offsets';
+        }
+        return 'Cannot use string offset as an array';
+    }
+
+    /** A string php reads as an integer, garbage after it allowed (`_is_numeric_string_ex` answering IS_LONG). */
+    private static function intLeadRe(): string { return '/^[ \t\n\r\v\f]*[+-]?0*(?:[0-9]{1,18}|[0-8][0-9]{18}|9[01][0-9]{17}|92[01][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[01][0-9]{12}|9223372[0-9]{12})(?![0-9]|\.[0-9]|[eE][+-]?[0-9])/'; }
+
+    /**
+     * `unset($o[k1]…[kn])` with `$root` holding an object (php's FETCH_DIM_UNSET chain): each level but the last is the
+     * container's offsetGet, which must answer an object (php notices "Indirect modification of overloaded element of
+     * C has no effect" and unsets in a temporary: our rule, it throws); the last level is offsetUnset. A container that
+     * is not an ArrayAccess raises "Cannot use object of type C as array".
+     * @param Node[] $keys outermost first
+     */
+    private function emitUnsetObjChain(Node $root, array $keys): string
+    {
+        $out = '';
+        $recv = $root;
+        /** @var string[] $held */
+        $held = [];
+        $last = \count($keys) - 1;
+        foreach ($keys as $i => $k) {
+            $out .= $this->emitNode(new \Compile\Mir\Instanceof_($recv, 'ArrayAccess'));
+            $out .= $this->coerceToI64();
+            $notAa = $this->ssa->allocReg();
+            $out .= '  ' . $notAa . ' = icmp eq i64 ' . $this->lastValue . ", 0\n";
+            $out .= $this->emitThrowIfClassMsg($notAa, $recv, 'Cannot use object of type ', ' as array', $held);
+            if ($i === $last) {
+                $out .= $this->emitMethodCall(new \Compile\Mir\MethodCall_($recv, 'offsetUnset', [\Compile\Mir\IntConst::asWritten($k)], Type::void()));
+                break;
+            }
+            $hname = '__nug' . \str_replace('%', '', (string)$this->ssa->allocReg());
+            $hslot = $this->ssa->allocReg();
+            $this->locals->slots[$hname] = $hslot;
+            $out .= $this->localVarSlot($hslot);
+            $out .= $this->emitMethodCall(new \Compile\Mir\MethodCall_($recv, 'offsetGet', [\Compile\Mir\IntConst::asWritten($k)], Type::cell()));
+            $out .= $this->coerceToI64();
+            $v = $this->lastValue;
+            $out .= '  store i64 ' . $v . ', ptr ' . $hslot . "\n";
+            $out .= $this->cellTagIr($v);
+            $notObj = $this->ssa->allocReg();
+            $out .= '  ' . $notObj . ' = icmp ne i64 ' . $this->cellTagReg . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_OBJ . "\n";
+            $held[] = $hslot;
+            $out .= $this->emitThrowIfClassMsg($notObj, $recv, 'Indirect modification of overloaded element of ', ' has no effect', $held);
+            $recv = new \Compile\Mir\LoadLocal($hname, Type::cell());
+        }
+        foreach ($held as $hs) {
+            $hv = $this->ssa->allocReg();
+            $out .= '  ' . $hv . ' = load i64, ptr ' . $hs . "\n" . $this->rcReleaseReg($hv, 'cell');
+        }
+        $this->lastValue = '0';
+        $this->lastValueType = 'i64';
+        return $out;
+    }
+
+    /**
+     * Throw `Error($head . get_class($obj) . $tail)` when `$cond`; the cells in the `$held` slots are released first.
+     * @param string[] $held
+     */
+    private function emitThrowIfClassMsg(string $cond, Node $obj, string $head, string $tail, array $held): string
+    {
+        $thr = $this->ssa->allocLabel('nunset.throw');
+        $ok = $this->ssa->allocLabel('nunset.ok');
+        $out = '  br i1 ' . $cond . ', label %' . $thr . ', label %' . $ok . "\n" . $thr . ":\n";
+        // the message first (it names a held container's class), then the held cells go, then the throw
+        // ponytail: the message string is not released (a cold throw path)
+        $mname = '__num' . \str_replace('%', '', (string)$this->ssa->allocReg());
+        $mslot = $this->ssa->allocReg();
+        $this->locals->slots[$mname] = $mslot;
+        $out .= $this->localVarSlot($mslot);
+        $out .= $this->emitNode(new \Compile\Mir\Concat(new \Compile\Mir\Concat(new \Compile\Mir\StringConst($head, Type::string_()),
+            new \Compile\Mir\Call('get_class', [$obj], Type::string_())), new \Compile\Mir\StringConst($tail, Type::string_())));
+        $out .= $this->coerceToI64();
+        $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $mslot . "\n";
+        foreach ($held as $hs) {
+            $hv = $this->ssa->allocReg();
+            $out .= '  ' . $hv . ' = load i64, ptr ' . $hs . "\n" . $this->rcReleaseReg($hv, 'cell');
+        }
+        $out .= $this->emitNode(new \Compile\Mir\Throw_(new \Compile\Mir\NewObj('Error', [
+            new \Compile\Mir\LoadLocal($mname, Type::string_()), new \Compile\Mir\IntConst(0, Type::int_()), new \Compile\Mir\NullConst(Type::obj('Throwable')),
+        ], Type::obj('Error')), Type::void()));
+        $out .= '  br label %' . $ok . "\n" . $ok . ":\n";
+        return $out;
+    }
+
     private function emitUnset(Unset_ $n): string
     {
         $out = '';
@@ -8071,6 +8246,16 @@ trait EmitLlvmObjects
             }
             if ($t->kind === Node::KIND_ARRAY_ACCESS) {
                 $aa = $t;
+                // A nested unset whose levels are ERASED: each container is class-tested first
+                // ({@see emitUnsetLevelGuards}); the array walk below took an object / a scalar for a buffer header
+                // (SIGSEGV) and vivified past a null.
+                $nEndL = '';
+                if ($aa->array instanceof \Compile\Mir\ArrayAccess_) {
+                    $nEndL = $this->ssa->allocLabel('nunset.end');
+                    $g = $this->emitUnsetLevelGuards($aa, $nEndL);
+                    if ($g === '') { $nEndL = ''; }
+                    $out .= $g;
+                }
                 // An ERASED local base may hold an ArrayAccess object at run time:
                 // test the tag, an object arm calls offsetUnset (the array arm
                 // below took the object for a buffer header: SIGSEGV).
@@ -8192,6 +8377,9 @@ trait EmitLlvmObjects
                 }
                 if ($uEndL !== '') {
                     $out .= '  br label %' . $uEndL . "\n" . $uEndL . ":\n";
+                }
+                if ($nEndL !== '') {
+                    $out .= '  br label %' . $nEndL . "\n" . $nEndL . ":\n";
                 }
             }
             // Property overloading: `unset($obj->undeclaredProp)` on a class
