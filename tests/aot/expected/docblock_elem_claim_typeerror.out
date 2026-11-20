@@ -1,0 +1,9 @@
+2
+6
+A,B
+7
+TypeError: Rows::total(): Argument #1 ($xs) must be of type int, string given
+TypeError: Rows::width(): Argument #1 ($rows) must be of type int, string given
+TypeError: Rows::width(): Argument #1 ($rows) must be of type int, string given
+string(3) "two"
+TypeError: Rows::total(): Argument #1 ($xs) must be of type int, string given

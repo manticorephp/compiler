@@ -374,6 +374,26 @@ final class Type
     }
 
     /** True when this array carries a known per-field shape ({@see $fields}). */
+    /**
+     * Element kind `$have` meets a docblock element claim of kind `$want` by php's coercive scalar-parameter rules:
+     * an int a float claim, an int / float / bool a string claim ({@see \Compile\Mir\Param::$docElemClaim}).
+     */
+    public static function claimKindCoerces(string $want, string $have): bool
+    {
+        return ($want === self::KIND_FLOAT && $have === self::KIND_INT)
+            || ($want === self::KIND_STRING && ($have === self::KIND_INT || $have === self::KIND_FLOAT || $have === self::KIND_BOOL));
+    }
+
+    /** {@see claimKindCoerces} for two array types, compared at the innermost depth both name. */
+    public static function claimCoerces(self $want, self $have): bool
+    {
+        while ($want->isArray() && $have->isArray() && $want->element !== null && $have->element !== null) {
+            $want = $want->element;
+            $have = $have->element;
+        }
+        return self::claimKindCoerces($want->kind, $have->kind);
+    }
+
     public function isShape(): bool
     {
         return $this->kind === self::KIND_ARRAY && $this->fields !== null;

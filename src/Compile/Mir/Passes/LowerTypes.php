@@ -482,6 +482,20 @@ trait LowerTypes
         return $low === 'array' || $low === 'array|null' || $low === 'null|array';
     }
 
+    /** The param's concrete array ELEMENT came from its docblock ({@see \Compile\Mir\Param::$docElemClaim}): the native
+     *  hint is a bare `array` or absent, the effective hint is not it, and the lowered element is a real type. */
+    private function isDocElemClaim(?string $nativeHint, ?string $effHint, Type $pt): bool
+    {
+        if ($effHint === null || $effHint === $nativeHint) { return false; }
+        // a nullable element (`T|null`, `?T`) admits a tag the claimed kind does not name
+        if (\preg_match('/\?|\bnull\b/i', $effHint) === 1) { return false; }
+        if ($nativeHint !== null && $nativeHint !== '' && !$this->isBareArrayHint($nativeHint)) { return false; }
+        if (!$pt->isArray() || $pt->hasShape() || $pt->element === null) { return false; }
+        $ek = $pt->element->kind;
+        // a union element (`A|B`) is no claim one tag can judge
+        return $ek !== Type::KIND_UNKNOWN && $ek !== Type::KIND_CELL && $ek !== Type::KIND_UNION;
+    }
+
     /**
      * Whether `$hint` is an ELEMENT-ONLY array doc form — `T[]` or `array<V>`
      * with a single type argument.

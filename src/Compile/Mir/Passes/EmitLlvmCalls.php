@@ -7171,7 +7171,9 @@ trait EmitLlvmCalls
             $out .= $this->coerceToPtr();
             $src = $this->lastValue;
             $srcFlavor = $this->cellifySourceFlavor($a);
+            $this->unboxArgCtx = $this->claimArgHeads[\spl_object_id($a)] ?? '';
             $out .= $this->emitCellArrayToTyped($paramType, true);
+            $this->unboxArgCtx = '';
             $out .= $this->coerceToI64();
             $copy = $this->lastValue;
             $out .= $this->decellifyFromTemp($src, $srcFlavor);

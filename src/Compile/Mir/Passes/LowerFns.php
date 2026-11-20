@@ -139,6 +139,8 @@ trait LowerFns
             // A VARIADIC pack is genuinely 0..n — its vec is the compiler's own
             // and its keys are not in question.
             $fp->docList = !$isVariadic && $this->isElemOnlyArrayDoc($effHint);
+            $fp->docElemClaim = !$isVariadic && $this->isDocElemClaim($p->typeHint, $effHint, $pt);
+            $fp->docClaim = $fp->docElemClaim ? $pt : null;
             $fp->refOut = $outType !== null || isset($refOutNames[$p->name])
                 || $this->paramHasRefOutAttr($p);
             $fp->cellArg = isset($cellArgNames[$p->name]) || $this->paramHasCellArgAttr($p);

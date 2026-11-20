@@ -24,6 +24,9 @@ $ix = new Idx();
 for ($i = 0; $i < 6; $i++) {
     // The second element is not a Lit: the property's element type is erased only once the
     // call sites are re-inferred.
-    $ix->add('k' . ($i % 4), new Call([new Lit(new Span($i)), $i > 100 ? "x" : $i]), $i % 2 === 0);
+    $ix->add('k' . ($i % 4), new Call([new Lit(new Span($i)), anyLit($i)]), $i % 2 === 0);
 }
 $ix->dump();
+// a `mixed` element keeps the argument a cell array (the floored path) while honouring the `Lit[]` claim
+/** @return mixed */
+function anyLit(int $i): mixed { return new Lit(new Span($i)); }

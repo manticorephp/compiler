@@ -11,5 +11,8 @@ function bump(Call $c, string $k): int {
     return $old * 10 + $b->c[$k];
 }
 for ($i = 0; $i < 3; $i++) {
-    echo bump(new Call([new Box(['a' => $i]), $i > 100 ? "x" : $i]), 'a'), "\n";
+    echo bump(new Call([new Box(['a' => $i]), anyBox($i)]), 'a'), "\n";
 }
+// a `mixed` element keeps the argument a cell array (the floored path) while honouring the `Box[]` claim
+/** @return mixed */
+function anyBox(int $i): mixed { return new Box(['a' => $i]); }

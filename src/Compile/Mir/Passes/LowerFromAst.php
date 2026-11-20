@@ -3381,6 +3381,8 @@ final class LowerFromAst implements Pass
             // Variadic excluded for the same reason as the free-function path:
             // the pack's keys are the compiler's own 0..n.
             $mp->docList = !$isVar && $this->isElemOnlyArrayDoc($effHint);
+            $mp->docElemClaim = !$isVar && !$magicArgs && $this->isDocElemClaim($p->typeHint, $effHint, $pt);
+            $mp->docClaim = $mp->docElemClaim ? $pt : null;
             $mp->refOut = $outType !== null || isset($refOutNames[$p->name])
                 || $this->paramHasRefOutAttr($p);
             $params[] = $mp;

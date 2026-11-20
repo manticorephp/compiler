@@ -393,6 +393,10 @@ final class Monomorphize implements Pass
             // tagged word. The attribute IS the repr decision; a dimension has
             // nothing left to choose.
             if ($p->cellArg) { continue; }
+            // A docblock element claim is the contract: a site whose array breaks it meets the TypeError (TypeCheck at the
+            // site, or the claim check at entry of a param a cell site floored), not a clone typed by that site. A site
+            // whose elements php would coerce (`int[]` into `string[]`) still gets its clone.
+            if ($p->docElemClaim && !$p->byRef && !$this->claimCoercedAt($p, $idx, $calls)) { continue; }
             // A dimension is either an erased-array param receiving a concrete
             // array, or a bare `callable` param receiving a concrete closure at
             // >=1 site. Retyping the callable param to the closure's obj type
@@ -436,6 +440,17 @@ final class Monomorphize implements Pass
             }
         }
         return $dims;
+    }
+
+    /** @param Call[] $calls  A site hands claimed param `$p` a concrete array whose elements coerce into the claim ({@see Type::claimCoerces}). */
+    private function claimCoercedAt(Param $p, int $idx, array $calls): bool
+    {
+        foreach ($calls as $call) {
+            if ($idx < \count($call->args) && $call->args[$idx]->type->isArray() && Type::claimCoerces($p->type, $call->args[$idx]->type)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -637,6 +652,8 @@ final class Monomorphize implements Pass
             $np->refKept = $p->refKept;
             // (a dimension keyed off a spread is a run-time split, not the site's repr: the scan may still withdraw it)
             $np->monoDim = isset($isDim[$idx]) && !$spread;
+            $np->docElemClaim = $p->docElemClaim && !isset($isDim[$idx]);
+            $np->docClaim = $np->docElemClaim ? $p->docClaim : null;
             $newParams[] = $np;
         }
         try {
@@ -1007,6 +1024,8 @@ final class Monomorphize implements Pass
             $np->elemGuessWithdrawn = $p->elemGuessWithdrawn;
             $np->refKept = $p->refKept;
             $np->monoDim = $p->monoDim;
+            $np->docElemClaim = $p->docElemClaim;
+            $np->docClaim = $p->docClaim;
             $newParams[] = $np;
         }
         $clFn = new FunctionDef($newName, $newParams, $orig->returnType, $clBody, $orig->returnsByRef, $orig->isPrelude);

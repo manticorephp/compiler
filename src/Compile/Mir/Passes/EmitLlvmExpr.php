@@ -7236,7 +7236,7 @@ trait EmitLlvmExpr
                 foreach (['null', 'array', 'string', 'float'] as $given) {
                     $msgs[] = $this->unboxPropCtx !== ''
                         ? 'Cannot assign ' . $given . ' to property ' . $this->unboxPropCtx . ' of type int'
-                        : 'Argument must be of type int, ' . $given . ' given';
+                        : ($this->unboxArgCtx !== '' ? $this->unboxArgCtx : 'Argument ') . 'must be of type int, ' . $given . ' given';
                 }
                 $r = $this->ssa->allocReg();
                 $this->lastValue = $r;
