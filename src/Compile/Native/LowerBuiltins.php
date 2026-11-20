@@ -742,10 +742,13 @@ trait LowerBuiltins
                 $ids[] = $this->ct->classId($k);
             }
         }
-        $en = self::enumNamed($n->class);
-        if ($en !== null && !$this->ct->has($en->name)) {
-            // an enum without methods has no ClassDef: its singletons carry its class id
-            $ids[] = $en->classId;
+        foreach (self::$enumDefs as $en) {
+            // an enum case is an instance of `UnitEnum`, a backed one of `BackedEnum` (an enum without methods has
+            // no ClassDef: its singletons carry its class id)
+            $eid = $this->ct->has($en->name) ? $this->ct->classId($en->name) : $en->classId;
+            if ($this->enumIsA($en, $n->class) && !\in_array($eid, $ids, true)) {
+                $ids[] = $eid;
+            }
         }
         if (\strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0) {
             $ids[] = $this->ct->closureId;
