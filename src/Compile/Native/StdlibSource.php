@@ -23,6 +23,17 @@ final class StdlibSource
 {
     /** @var array<string, bool> `f:name` (namespace-qualified, lowercased) of every function the last front end took from the stdlib / prelude/native: php's INTERNAL functions */
     public static array $internal = [];
+
+    /** Is MIR function `$name` (a clone `f$mono$…` too) one the last front end took from the stdlib / prelude/native (a function, or a method of such a class)? */
+    public static function owns(string $name): bool
+    {
+        if (self::$internal === []) {
+            return false;
+        }
+        $base = \strtolower(\explode('$', $name)[0]);
+        $cut = \strpos($base, '__');
+        return isset(self::$internal['f:' . $base]) || ($cut !== false && $cut > 0 && isset(self::$internal['c:' . \substr($base, 0, $cut)]));
+    }
     /** The index cache's key: the compiler and every indexed file's path, size and mtime */
     private static string $indexKey = '';
 

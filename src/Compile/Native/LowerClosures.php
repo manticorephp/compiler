@@ -966,10 +966,7 @@ trait LowerClosures
     /** Prelude / stdlib code (a Monomorphize clone, a method of an internal class, a closure one of them creates). */
     private static function internalFn(FunctionDef $fd): bool
     {
-        $base = \strtolower(\explode('$', $fd->name)[0]);
-        $cut = \strpos($base, '__');
-        return $fd->isPrelude || isset(StdlibSource::$internal['f:' . $base]) || isset(self::$internalClo[$base])
-            || ($cut !== false && $cut > 0 && isset(StdlibSource::$internal['c:' . \substr($base, 0, $cut)]));
+        return $fd->isPrelude || isset(self::$internalClo[\strtolower(\explode('$', $fd->name)[0])]) || StdlibSource::owns($fd->name);
     }
 
     /** Does a dynamic call of `$fns` hand a variable by reference ({@see dynRefPos})? Then the program has REF cells. @param FunctionDef[] $fns */
@@ -1441,8 +1438,9 @@ trait LowerClosures
 
     /**
      * The write-backs of a dynamic call's temp boxes ({@see dynRefArg}): each box's value into its variable (a local, a
-     * slot through its address, a raw element). `$silent` (the exception edge, an exception pending): a value of another
-     * class leaves the variable as it was; else it raises php's retype TypeError (references-m6-plan.md §13 item 4).
+     * slot through its address, a raw element), converted as php's boundary does; a value of another class raises the
+     * retype TypeError (references-m6-plan.md §13 item 4). `$silent`: the exception edge, an exception pending: the
+     * same conversion, a retype TypeError taking the pending exception as its `previous` ({@see dynFits}).
      * @param array<int, array{0: Node, 1: int, 2: int}> $back
      */
     private function dynWriteBack(array $back, bool $silent): void
@@ -1452,12 +1450,13 @@ trait LowerClosures
             $k = $addr >= 0 ? self::kind($ll->type) : $this->localKind[$ll->name];
             $t = $k === 'c' ? Type::cell() : $ll->type;
             $skip = $silent ? $this->f->newBlock() : null;
+            $what = 'Cannot retype ' . ($ll instanceof LoadLocal ? '$' . $ll->name : 'an element')
+                . ' of type ' . self::hintText($ll->type, false) . ' through a by-reference argument of a dynamic call';
             if ($skip !== null) {
-                $nv = $this->dynFits($k, $t, $v, $skip);
+                $nv = $this->dynFits($k, $t, $v, $skip, $what);
             } else {
                 $this->cellRetain($v);
-                $nv = $this->cellResult($t, $v, 'Cannot retype ' . ($ll instanceof LoadLocal ? '$' . $ll->name : 'an element')
-                    . ' of type ' . self::hintText($ll->type, false) . ' through a by-reference argument of a dynamic call', ' written');
+                $nv = $this->cellResult($t, $v, $what, ' written');
             }
             if ($addr === -2) {
                 // a slot A name: through its address, the displaced value released after the store
@@ -1492,31 +1491,45 @@ trait LowerClosures
     }
 
     /**
-     * Cell `$v` (borrowed) as a value of class `$k` (type `$t`) with no TypeError: its payload, counted for a pointer
-     * class; a cell of another class branches to `$skip`. ponytail: a BIGINT / boxed-denormal word skips too.
+     * {@see dynWriteBack}'s conversion on the exception edge (an exception pending): cell `$v` (borrowed) as a value of
+     * class `$k` (type `$t`) by the boundary's rules (a BIGINT, a boxed denormal, a coercible scalar: the ARG helpers
+     * the normal edge calls), a pointer class's payload counted. A value the variable cannot hold raises the retype
+     * TypeError (`$what`) with the pending exception as its `previous` (php would retype the variable; the front end
+     * typed it) and control goes to `$skip`, the variable left as it was. The pending exception is pending again on
+     * every way out.
      */
-    private function dynFits(string $k, Type $t, int $v, LirBlock $skip): int
+    private function dynFits(string $k, Type $t, int $v, LirBlock $skip, string $what): int
     {
         if ($k === 'c') {
             $this->cellRetain($v);
             return $v;
         }
+        $this->raiseUsed['TypeError'] = true;
+        $x = $this->f->newVreg();
+        $this->emit(new LirOp('takeexc', $x));
         $ok = $this->f->newBlock();
-        if ($k === 'f') {
-            $this->emit(new LirOp('cbr', -1, [$v, $this->kInt(MemoryAbi::CELL_TAGGED_MIN)], 0, false, '', 'hi', $skip->id, $ok->id));
+        $bad = $this->f->newBlock();
+        if ($k !== 'a' && $k !== 'o') {
+            $sym = ['i' => CellRuntime::ARG_INT, 'f' => CellRuntime::ARG_FLOAT, 's' => CellRuntime::ARG_STR][$k];
+            $d = $k === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
+            $this->emit(new LirOp('call', $d, [$v, $this->lit($what), $this->lit(' written')], 0, false, $sym));
+            $this->emit(new LirOp('chkexc', -1, [], 0, false, '', '', $bad->id, $ok->id));
+            $this->dynRetypeMerge($bad, $x, $skip);
             $this->start($ok);
-            $d = $this->f->newFvreg();
-            $this->emit(new LirOp('bitsf', $d, [$v]));
+            $this->emit(new LirOp('setexc', -1, [$x]));
             return $d;
         }
-        $tag = ['i' => MemoryAbi::CELL_TAG_INT, 's' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ][$k];
+        $tag = $k === 'a' ? MemoryAbi::CELL_TAG_ARRAY : MemoryAbi::CELL_TAG_OBJ;
         $tg = $this->f->newVreg();
         $this->emit(new LirOp('asri', $tg, [$v], MemoryAbi::CELL_TAG_SHIFT));
-        $this->emit(new LirOp('cbr', -1, [$tg, $this->kInt(MemoryAbi::cellHeader($tag) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'eq', $ok->id, $skip->id));
-        $this->start($ok);
-        if ($k === 'i') {
-            return $this->sext48($v);
-        }
+        $tagOk = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$tg, $this->kInt(MemoryAbi::cellHeader($tag) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'eq', $tagOk->id, $bad->id));
+        $this->start($bad);
+        $this->emit(new LirOp('call', -1, [$v, $this->lit($what), $this->lit(' written')], 0, false, CellRuntime::ARG_FAIL));
+        $raised = $this->f->newBlock();
+        $this->emit(new LirOp('chkexc', -1, [], 0, false, '', '', $raised->id, $raised->id));
+        $this->dynRetypeMerge($raised, $x, $skip);
+        $this->start($tagOk);
         $p = $this->aluK('andi', $v, MemoryAbi::CELL_PAYLOAD_MASK);
         if ($k === 'o') {
             $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
@@ -1526,11 +1539,27 @@ trait LowerClosures
                 $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $hit->id, $next->id));
                 $this->start($next);
             }
-            $this->br($skip);
+            $this->br($bad);
             $this->start($hit);
         }
+        $this->br($ok);
+        $this->start($ok);
+        $this->emit(new LirOp('setexc', -1, [$x]));
         $this->cellRetain($v);
         return $p;
+    }
+
+    /** In block `$at` (the retype TypeError pending): it takes pending exception `$x` as its `previous`, becomes pending; on to `$skip`. */
+    private function dynRetypeMerge(LirBlock $at, int $x, LirBlock $skip): void
+    {
+        $this->start($at);
+        $n = $this->f->newVreg();
+        $this->emit(new LirOp('takeexc', $n));
+        $this->emit(new LirOp('call', $x, [$n, $x], 0, false, ObjectRuntime::MERGE));
+        $go = $this->f->newBlock();
+        $this->goOn($go);
+        $this->emit(new LirOp('setexc', -1, [$x]));
+        $this->br($skip);
     }
 
     /**

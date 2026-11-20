@@ -594,6 +594,15 @@ final class Lower
                         }
                     }
                 }
+                if ($user && $n instanceof \Compile\Mir\Invoke_ && $n->args !== [] && \in_array(self::kind($n->callee->type), ['c', 's', 'a'], true)) {
+                    // a dynamic call's by-ref write-back on the exception edge chains a retype TypeError over the pending
+                    // exception (LowerClosures::dynFits, ObjectRuntime::MERGE)
+                    if (isset($byName['__mc_finally_chain'])) {
+                        $extra[] = '__mc_finally_chain';
+                    } elseif ($collect) {
+                        $externs['__mc_finally_chain'] = true;
+                    }
+                }
                 if ($n instanceof Call && ($n->function === 'in_array' || (($n->function === 'max' || $n->function === 'min') && \count($n->args) === 1))) {
                     // forms the inline lowering does not take go to PHP's loops (prelude/native/arrays.php)
                     $h = $n->function === 'in_array' ? self::IN_ARRAY_FN : '__nat_' . $n->function;

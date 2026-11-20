@@ -1001,7 +1001,7 @@ trait LowerArrays
                 $this->offsetCall($t->array, 'offsetUnset', $t->index, null, Type::void());
                 continue;
             }
-            if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'c' && $this->anyClassIs('ArrayAccess')) {
+            if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'c' && !($t->array instanceof ArrayAccess_) && $this->anyClassIs('ArrayAccess')) {
                 $this->cellOffsetUnset($t);
                 continue;
             }

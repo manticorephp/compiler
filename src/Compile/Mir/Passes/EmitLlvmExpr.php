@@ -6916,12 +6916,19 @@ trait EmitLlvmExpr
         $sym = '@' . $this->mirHelperSym('__mc_co_int');
         if (isset($this->dynamicMethodHelpers['coint'])) { return $sym; }
         $slow = '@' . $this->mirHelperSym('__mc_co_int_slow');
+        $this->rt->needsTaggedToFloat = true;
         $this->dynamicMethodHelpers['coint'] = 'define internal i64 ' . $sym . "(i64 %v, ptr %msgs) alwaysinline {\nentry:\n"
             . "  %hi = lshr i64 %v, 48\n  %isint = icmp eq i64 %hi, 65521\n  br i1 %isint, label %fast, label %slow\n"
             . "fast:\n  %s = shl i64 %v, 16\n  %r = ashr i64 %s, 16\n  ret i64 %r\n"
             . 'slow:' . "\n  %x = call i64 " . $slow . "(i64 %v, ptr %msgs)\n  ret i64 %x\n}\n\n"
             . 'define internal i64 ' . $slow . "(i64 %v, ptr %msgs) noinline cold {\nentry:\n"
-            . "  %istag = icmp ugt i64 %v, " . (string)\Compile\MemoryAbi::CELL_TAGGED_MIN . "\n  br i1 %istag, label %tagged, label %conv\n"
+            . "  %istag = icmp ugt i64 %v, " . (string)\Compile\MemoryAbi::CELL_TAGGED_MIN . "\n  br i1 %istag, label %tagged, label %untag\n"
+            // an untagged word with exponent bits is a double (a boxed denormal decodes too): php's int sink
+            // (`__mir_float_int_sink`, msgs[3] its TypeError); exponent 0 keeps the plain unbox (a raw int word)
+            . "untag:\n  %ex = and i64 %v, 9218868437227405312\n  %isd = icmp ne i64 %ex, 0\n  br i1 %isd, label %dbl, label %conv\n"
+            . "dbl:\n  %d = call double @__manticore_tagged_to_double(i64 %v)\n  %db = bitcast double %d to i64\n"
+            . "  %fg = getelementptr inbounds ptr, ptr %msgs, i64 3\n  %fm = load ptr, ptr %fg\n  %fmi = ptrtoint ptr %fm to i64\n"
+            . "  %fi = call i64 @manticore___mir_float_int_sink(i64 %db, i64 %fmi)\n  ret i64 %fi\n"
             . "tagged:\n  %bad = call i32 @__manticore_cell_int_bad_slow(i64 %v)\n  %ok = icmp eq i32 %bad, 0\n  br i1 %ok, label %conv, label %raise\n"
             . "conv:\n  %c = call i64 @__manticore_cell_to_int_arg_slow(i64 %v)\n  ret i64 %c\n"
             . "raise:\n  %b1 = sub i32 %bad, 1\n  %ix = zext i32 %b1 to i64\n"
@@ -7226,7 +7233,7 @@ trait EmitLlvmExpr
             $co = $this->intGuardOff ? '' : $this->coIntHelper();
             if ($co !== '') {
                 $msgs = [];
-                foreach (['null', 'array', 'string'] as $given) {
+                foreach (['null', 'array', 'string', 'float'] as $given) {
                     $msgs[] = $this->unboxPropCtx !== ''
                         ? 'Cannot assign ' . $given . ' to property ' . $this->unboxPropCtx . ' of type int'
                         : 'Argument must be of type int, ' . $given . ' given';

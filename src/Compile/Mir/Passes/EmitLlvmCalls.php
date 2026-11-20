@@ -6148,7 +6148,8 @@ trait EmitLlvmCalls
         $sym = '@' . $this->mirHelperSym('__mc_spbind');
         $badkey = $this->spreadBadKeyHelper();
         $msgs = $this->coerceMsgTable(['Argument must be of type int, null given',
-            'Argument must be of type int, array given', 'Argument must be of type int, string given']);
+            'Argument must be of type int, array given', 'Argument must be of type int, string given',
+            'Argument must be of type int, float given']);
         $this->rt->needsTagged = true;
         $this->rt->needsCellToIntArg = true;
         $this->rt->needsStrtol = true;
