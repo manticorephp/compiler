@@ -684,13 +684,70 @@ declared cell-element array returned from a typed buffer (boxed per element), `_
 calls `offsetUnset` (reads, writes and isset were already there).
 
 Ceilings:
-- Closure reflection (`__mc_refl_clo_*`): no closure rows natively (a closure is a native object with its own view,
-  closures.md); reflecting a closure raises "native: reflection of a closure is not supported".
-- A prelude / stdlib class reached only through a computed name has records without trampolines or accessors
-  (invoke / newInstance / getValue answer "not invokable"); a constructor-less allocation of a class only the stdlib
-  `.sig` declares traps (`__mc_uninit_*`).
+- Closure reflection: closed in the second round (below).
+- A prelude / stdlib class reached only through a computed name has records without accessors or method trampolines
+  (invoke / getValue answer "not invokable"; its constructor trampoline is rooted when user code spells the name,
+  second round); a constructor-less allocation of a class only the stdlib `.sig` declares traps (`__mc_uninit_*`).
 - By-ref parameters through a trampoline (`invokeArgs($o, [&$x])`) are refused (the trampoline's by-ref argument of
   a borrowed array element).
-- Dynamic property names (`$o->$name`) on classes with `__get` / `__set` are refused; `isset` / `unset` of a dynamic
-  name and a dynamic name as an element-write base (`$o->$n[] = v`) are refused.
-- `Closure::bind` / `bindTo` to an object of a different class: still an Error (design in gaps.md M4b).
+- `isset` / `unset` of a dynamic name and a dynamic name as an element-write base (`$o->$n[] = v`) are refused
+  (`__get` / `__set` with a dynamic name and bind to another class: second round).
+
+## As built: second object round (2026-11-19, branch `spike/native-obj2`)
+
+**json_decode.** The stdlib body's parser (`Runtime\Json\Parser`, which native compiles; the LLVM path inlines its IR
+decoder) is php's scanner exactly: RFC grammar (no leading zeros, no `1.` / `1e`, lower-case literals), strict UTF-8
+(an invalid byte fails with JSON_ERROR_UTF8, is dropped with JSON_INVALID_UTF8_IGNORE, becomes U+FFFD with
+JSON_INVALID_UTF8_SUBSTITUTE; outside a string a valid sequence is a syntax error, an invalid one a UTF-8 error), `\u`
+surrogate pairs (a lone one: JSON_ERROR_UTF16), control characters (in a string, outside one, and the end of input
+inside one: JSON_ERROR_CTRL_CHAR, php's quirk), `]` closing an object / `}` an array (JSON_ERROR_STATE_MISMATCH), a NUL-
+led property name in object mode (JSON_ERROR_INVALID_PROPERTY_NAME), php's 19-digit big-integer test (a float, or the
+digits with JSON_BIGINT_AS_STRING), `$depth`. Checked against php over a 200k-document mutation fuzz (0 differences);
+LLVM output changes only where the stdlib body is called (a non-literal `$associative`), now correct there.
+
+**`new $cls(args)`** (`NewDynObj`): `__nat_new_dyn($cls, [args], scope)` (prelude/native/reflection.php) over the
+reflection registry: php's Errors (`Class "X" not found`, interface / trait / enum / abstract class, a private or
+protected constructor from the site's scope, a non-string non-object name), an object operand instantiates its
+class, then the class's constructor trampoline with the argument array (spreads by the spread helper). A program with
+a dynamic `new` turns on reflection in the front end (native only: `Main.php`, `dynClassLookup`) and makes every class
+reflectable (`MirFixups`: `reflectAll`); a prelude / stdlib class user code spells as a string gets its constructor
+trampoline rooted (`ReflData::roots`) and its unit demanded (`StdlibSource`: `k:` keys), which also fixed
+`newInstanceArgs` of prelude classes reached by a computed name.
+
+**`Closure::bind` / `bindTo` / `call` to an unrelated class.** `LowerClosures::reboundScan` marks, per bind site, the
+closures it may rebind outside their `$this` class tree (the one the closure operand's type names, else every closure
+with a `$this`; a `null` / in-tree new `$this` marks nothing). In a marked closure every `$this->p` read / write and
+`$this->m()` call goes through the cell-receiver arms (the bound object's run-time class) and converts back to the
+front end's type of the site; its rebind fn takes any object. A top-level closure's untyped late-bound `$this` is a cell
+(`MirFixups`: the parameter, the null capture and the body's untyped nodes), the rebind fn boxing the new object.
+Done natively without the shared-MIR retyping pass the gaps.md design proposed: the arms already exist, and the front
+end's member types survive as the conversion target.
+
+**Smaller.** `function_exists` of a runtime name: a binary search of `nrt_fn_names` (`Module::$knownFnNames`,
+lower-cased, sorted; emitted with the reflection records), ReflectionFunction's internal-function test too.
+`$x instanceof $t` / `is_a` / `is_subclass_of` of a run-time class (a name or an object): `__nat_is_a_any` over the
+registry. `foreach` over a plain object with non-public properties: the `(array)` view filtered to the loop's scope,
+keys unmangled (`__nat_obj_scope_view`). `$o->$name` on classes with `__get` / `__set`: an undeclared (or inaccessible)
+name calls the magic with the run-time name. Closure reflection: a reflected closure's descriptor record word points
+at its row (`{closure}`, parameters, the capture table with native capture codes), `getClosureThis` /
+`getClosureUsedVariables` read the captures (`LowerClosures::cloCap`; an unset object capture is null). `is_object` of a
+typed enum value (an ordinal, 0 for the first case) is true. From the tally: a cell into an enum slot (a case of that
+enum, else php's TypeError), `get_class` of a non-final object, a local that only ever holds null (a cell), a
+`$c ? $o : throw …` object arm, an untyped `new $c`, null into a `mixed` method parameter, a raw reflection setter's
+cell into a bare `array` / string / object slot (it bypasses the hook, not the type), prelude code's member access
+(php's internal functions see every member and may initialize readonly properties: unserialize), an unscoped
+closure's member access in a program that binds closures (not checked: the scope may be the bind's), nested borrowed cell
+conditionals, a closure parameter's default and attribute factories. The crash handler resets SIGTRAP / SIGILL to the default
+before re-raising (SA_RESETHAND does not on macOS): a `brk` trap looped printing its trace forever.
+
+Ceilings (second round):
+- A rebound closure does not check visibility (php's scope is the bind's run-time scope argument; a scope word in the
+  closure object if a program needs the Errors), converts each `$this` member back to the front end's type of the
+  site (a same-named member of another type converts or raises TypeError), and hands `$this` itself to other code
+  under its static class type.
+- `new $cls`: a prelude / stdlib class only when user code spells its name as a string; named arguments through a
+  string-keyed spread and by-ref constructor parameters go through the trampoline's rules (refused / Error).
+- `foreach` over an object: hooked properties and candidates the scope sees protected members of differently are
+  refused; a closure's scope is the global one (its class is not tracked).
+- `(object)` / `json_decode` objects keep integer property names as integers (both backends: foreach yields int keys,
+  var_export prints them unquoted; native var_export of such a bag traps): #770.
