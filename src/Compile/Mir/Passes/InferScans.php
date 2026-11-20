@@ -1709,17 +1709,24 @@ trait InferScans
                 $changed = true;
             }
             // An array static initialised erased (`static $data = [];`) and filled by element stores takes the
-            // element those stores join to, as a global does ({@see scanGlobalTypes}): the `[]` alone says nothing,
-            // and an erased element held no REF cell for `array_pop($data[$h])`.
+            // element those stores join to (an array element included): the `[]` alone says nothing, and an erased
+            // element held no REF cell for `array_pop($data[$h])`.
             foreach ($cells as $name => $cell) {
                 $it = $initTypes[$name] ?? null;
-                if ($cell === '' || $it === null || !$it->isArray() || !$this->isErasedArrayType($it) || isset($observed[$name])
-                    || (!isset($elems[$name]) && !isset($elemBad[$name]))) { continue; }
-                if (isset($elemBad[$name])) {
-                    $wt = Type::vec(Type::cell());
-                } else {
-                    $wt = isset($strKey[$name]) ? Type::assoc(Type::string_(), $elems[$name]) : Type::vec($elems[$name]);
+                if ($cell === '' || $it === null || !$it->isArray() || !$this->isErasedArrayType($it) || isset($observed[$name])) { continue; }
+                /** @var array{0: ?Type, 1: bool, 2: bool, 3: bool} $acc element join, string key seen, unusable store seen, `[]` stored */
+                $acc = [null, false, false, false];
+                $this->collectStaticElemStores($fn->body, $name, $acc);
+                $ej = $acc[0];
+                if ($ej === null && !$acc[2] && !$acc[3]) { continue; }
+                if ($acc[3] && ($ej === null || $ej->isArray())) {
+                    // an empty literal is an array of whatever the elements stores put in it: the other arrays' shape, or cells
+                    $ej = $ej ?? Type::vec(Type::cell());
+                } elseif ($acc[3]) {
+                    $ej = Type::cell();
                 }
+                $ej = $acc[2] || $ej === null ? Type::cell() : $ej;
+                $wt = $acc[1] ? Type::assoc(Type::string_(), $ej) : Type::vec($ej);
                 $prev = $this->staticLocalTypes[$cell] ?? null;
                 if ($prev !== null && $prev->exactString() === $wt->exactString()) { continue; }
                 $this->staticLocalTypes[$cell] = $wt;
@@ -1774,6 +1781,41 @@ trait InferScans
             }
         }
         return $changed;
+    }
+
+    /**
+     * Element stores `$name[k] = v` / `$name[] = v` in `$n`, for {@see scanStaticLocalTypes}: `$acc[0]` the joined
+     * element (a cell once two disagree), `$acc[1]` a string key seen, `$acc[2]` a store no static shape takes (an
+     * untyped value, a computed key). A copy of one of its own elements (`$name[$a] = $name[$b]`) adds nothing.
+     * `$acc[3]` an empty `[]` stored (no element evidence of its own).
+     * @param array{0: ?Type, 1: bool, 2: bool, 3: bool} $acc
+     */
+    private function collectStaticElemStores(Node $n, string $name, array &$acc): void
+    {
+        if ($n->kind === Node::KIND_STORE_ELEMENT && $n->array->kind === Node::KIND_LOAD_LOCAL && $n->array->name === $name) {
+            $v = $n->value;
+            $root = $v;
+            while ($root->kind === Node::KIND_ARRAY_ACCESS) { $root = $root->array; }
+            $self = $v->kind === Node::KIND_ARRAY_ACCESS && $root->kind === Node::KIND_LOAD_LOCAL && $root->name === $name;
+            if (!$self) {
+                $vt = $v->type;
+                $idx = $n->index;
+                if ($idx->kind !== Node::KIND_NULL_CONST) {
+                    if ($this->isStringKey($idx)) { $acc[1] = true; } elseif ($idx->type->kind !== Type::KIND_INT) { $acc[2] = true; }
+                }
+                if ($v instanceof \Compile\Mir\ArrayLit && $v->elements === []) {
+                    $acc[3] = true;
+                } elseif ($vt->kind === Type::KIND_UNKNOWN || $vt->kind === Type::KIND_VOID || $vt->kind === Type::KIND_NULL
+                    || ($vt->isArray() && $this->isErasedArrayType($vt))) {
+                    $acc[2] = true;
+                } elseif ($acc[0] === null) {
+                    $acc[0] = $vt;
+                } elseif ($acc[0]->kind !== Type::KIND_CELL && !$this->sameElemShape($acc[0], $vt)) {
+                    $acc[0] = Type::cell();
+                }
+            }
+        }
+        foreach (Walk::children($n) as $ch) { $this->collectStaticElemStores($ch, $name, $acc); }
     }
 
     /** Uninitialised, non-global-backed static locals: name → true, name → cell.
