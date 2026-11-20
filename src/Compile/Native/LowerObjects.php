@@ -324,6 +324,23 @@ trait LowerObjects
         }
         if ($k === 'c') {
             $v = $this->cellElemWord($n->value);
+        } elseif (($k === 'i' || $k === 'f' || $k === 's') && self::kind(self::under($n->value)->type) === 'c' && $dt->class !== 'Ffi\\Ptr') {
+            // a cell into a typed static (a reflection setter): php's coercion, else its TypeError; a string is the
+            // boundary's +1, which the slot takes
+            $val = self::under($n->value);
+            $at = \strpos($n->global, '__sp_');
+            $where = $at === false ? $n->global : \str_replace('__', '\\', \substr($n->global, 0, $at)) . '::$' . \substr($n->global, $at + 5);
+            $mark = \count($this->tmpV);
+            $cv = $this->cellOf($val);
+            $own = $this->cellOwned($val);
+            if ($own) {
+                $this->pushTmp($cv, 'c');
+            }
+            $v = $this->unboxTo($dt, $cv, 'Cannot assign ', ' to property ' . $where . ' of type ' . $dt->toString());
+            $this->truncTmp($mark);
+            if ($own) {
+                $this->cellDrop($cv);
+            }
         } else {
             $val = self::under($n->value);
             $v = $this->argFor($k, $val);
@@ -447,7 +464,7 @@ trait LowerObjects
             $this->reject('object operand', $o->type->toString());
         }
         $cd = $this->ct->classes[$c];
-        if ($cd->isStruct || $cd->hasBag || $cd->isExternClass) {
+        if ($cd->isStruct || $cd->isExternClass) {
             $this->reject('class layout of ' . $c, '');
         }
         return $c;
@@ -460,6 +477,14 @@ trait LowerObjects
     private function trefRead(Type $t, int $c): int
     {
         $k = self::kind($t);
+        if ($k === 'c') {
+            // a union-typed slot read as a cell
+            return $c;
+        }
+        if (self::enumOf($t) !== null) {
+            // an enum: the case singleton the cell points at
+            return $this->enumOrdinal($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
+        }
         if ($k === 'i') {
             return $this->call($t->kind === Type::KIND_BOOL ? CellRuntime::TRUTHY : CellRuntime::TO_INT, [$c], 'i');
         }
@@ -616,6 +641,9 @@ trait LowerObjects
         }
         if ($pk === 's' && $a->kind === Node::KIND_NULL_CONST) {
             return $this->nullStr();
+        }
+        if ($pk === 'c' && $a->kind === Node::KIND_NULL_CONST) {
+            return $this->cellConst(MemoryAbi::CELL_NULL);
         }
         if ($pk === 'i' && $a->kind === Node::KIND_NULL_CONST) {
             // only a `?Ffi\Ptr` slot is int-class and nullable (`?int` / `?bool` are cells): null is address 0
@@ -982,6 +1010,11 @@ trait LowerObjects
 
     private function ternArm(Node $arm, string $fk, string $fl, int $d): void
     {
+        if ($arm instanceof \Compile\Mir\Throw_) {
+            // `$c ? $o : throw …`: the arm never completes; lowering goes on in a dead block
+            $this->expr($arm);
+            return;
+        }
         $v = $this->argFor($fk, $arm);
         if (!$this->armIsFresh($arm, $fl)) {
             $this->retainFlavor($fl, $v, $arm);
@@ -1007,6 +1040,10 @@ trait LowerObjects
         if ($k === Node::KIND_CAST && $arm->type->kind === Type::KIND_STRING) {
             return $this->freshStr($arm);
         }
+        if ($k === Node::KIND_CAST && $arm->type->isArray()) {
+            // `(array)$o`: a fresh view
+            return self::freshArr($arm);
+        }
         return $this->own->condOwnedTemp($arm);
     }
 
@@ -1020,7 +1057,12 @@ trait LowerObjects
             $this->reject('new ' . $c, '');
         }
         $cd = $this->ct->classes[$c];
-        if ($cd->isAbstract || $cd->isStruct || $cd->hasBag || $cd->isExternClass) {
+        if ($cd->isAbstract && !$cd->isStruct && !$cd->isExternClass) {
+            // php's Error (a constructor-less allocation by name reaches it: newInstanceWithoutConstructor, unserialize)
+            $this->raiseText('Cannot instantiate abstract class ' . \ltrim($cd->display(), '\\'));
+            return $this->kInt(0);
+        }
+        if ($cd->isStruct || $cd->isExternClass) {
             $this->reject('new ' . $c, '');
         }
         foreach ($cd->propertyNames as $prop) {
@@ -1096,18 +1138,32 @@ trait LowerObjects
      */
     private function nullGuard(Node $obj, int $o, string $msg): void
     {
-        if (($obj instanceof \Compile\Mir\LoadLocal && $obj->name === 'this') || $obj instanceof NewObj || $obj instanceof \Compile\Mir\Clone_
-            || self::kind($obj->type) !== 'o') {
+        if (!self::mayBeNull($obj)) {
             return;
         }
         $this->raiseIf('eq', $o, 0, true, 'Error', $msg);
     }
 
+    /** Can object operand `$obj` be null at run time (the front end types `?C` as `C`)? */
+    private static function mayBeNull(Node $obj): bool
+    {
+        return !(($obj instanceof \Compile\Mir\LoadLocal && $obj->name === 'this') || $obj instanceof NewObj || $obj instanceof \Compile\Mir\Clone_
+            || self::kind($obj->type) !== 'o');
+    }
+
     /** `$o->p` read: a BORROW of the slot's word (a fresh scalar-yielding base is released after). */
     private function propertyAccess(PropertyAccess_ $n): int
     {
+        $td = $n->object->type->typeDefClass();
+        if ($td !== null && isset($this->typeDefs[$td]) && $n->property === $this->typeDefs[$td]->typeDefProp) {
+            // `$email->address` on a `#[TypeDef]`: the value is the property
+            return $this->exprOf($n->object);
+        }
         if (self::kind($n->object->type) === 'c') {
             return $this->cellPropRead($n);
+        }
+        if ($this->reboundThis($n->object)) {
+            return $this->reboundRead($n);
         }
         if (self::scalarRecv($n->object)) {
             return $this->scalarRecvError($n->object, 'Attempt to read property "' . $n->property . '" on ', $n->type);
@@ -1124,6 +1180,9 @@ trait LowerObjects
         if ($hg !== '') {
             return $this->magicGet($n, $hg, false);
         }
+        if ($this->bagProp($n->object->type, $n->property)) {
+            return $this->bagRead($n);
+        }
         $c = $this->objClass($n->object);
         $vg = $this->closureVisGuard($n->object, $c, $n->property, false, self::kind($n->type));
         if ($vg >= 0) {
@@ -1136,7 +1195,30 @@ trait LowerObjects
             $this->rejectNode($n);
         }
         $o = $this->expr($n->object);
+        $dq = -1;
+        if ($this->quietProp && ($pk === 's' || $pk === 'c' || $pk === 'o') && self::mayBeNull($n->object)) {
+            // the left of `??`: a null receiver reads as null
+            $dq = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $dq, [$pk === 's' ? $this->nullStr() : ($pk === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0))]));
+            if ($pk === 'c') {
+                $this->cellMark($dq);
+            }
+            $nz = $this->f->newBlock();
+            $qj = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'eq', $qj->id, $nz->id));
+            $this->start($nz);
+            $d = $this->propertyRead($n, $c, $off, $pk, $o, $tref);
+            $this->emit(new LirOp('mov', $dq, [$d]));
+            $this->start($qj);
+            return $dq;
+        }
         $this->nullGuard($n->object, $o, 'Attempt to read property "' . $n->property . '" on null');
+        return $this->propertyRead($n, $c, $off, $pk, $o, $tref);
+    }
+
+    /** The slot read of {@see propertyAccess} on non-null receiver `$o`. */
+    private function propertyRead(PropertyAccess_ $n, string $c, int $off, string $pk, int $o, bool $tref = false): int
+    {
         $fresh = $this->freshObj($n->object);
         if ($fresh && $pk !== 'i' && $pk !== 'f') {
             $this->reject('property read off a fresh object temp', '');
@@ -1167,6 +1249,12 @@ trait LowerObjects
         if (self::kind($n->object->type) === 'c') {
             return $this->cellPropStore($n);
         }
+        if ($this->reboundThis($n->object)) {
+            $this->anyVis = true;
+            $r = $this->cellPropStore($n);
+            $this->anyVis = false;
+            return $r;
+        }
         if (self::scalarRecv($n->object)) {
             return $this->scalarRecvError($n->object, 'Attempt to assign property "' . $n->property . '" on ', $n->type);
         }
@@ -1178,10 +1266,25 @@ trait LowerObjects
         if ($hs !== '') {
             return $this->magicSet($n, $hs, false);
         }
+        if ($this->bagProp($n->object->type, $n->property)) {
+            return $this->bagStore($n);
+        }
         $c = $this->objClass($n->object);
+        if ($this->ct->has($c) && !$this->subDeclares($c, $n->property)) {
+            return $this->dynStoreError($n, $c);
+        }
         $off = $this->slotOf($c, $n->property);
         $pt = $this->slotType($c, $n->property);
         $pk = self::kind($pt);
+        // (a bare `array` slot too: TypeCheck's guard hands it a cell it checked)
+        $bareArr = $pk === 'a' && \in_array($pt->element?->kind ?? Type::KIND_CELL, [Type::KIND_CELL, Type::KIND_UNKNOWN], true);
+        if (($pk === 'o' || $bareArr || ($pk === 's' && $pt->class !== 'Ffi\\Ptr')) && self::kind(self::under($n->value)->type) === 'c'
+            && self::enumOf($pt) === null && !($n->value instanceof \Compile\Mir\RefCell_)) {
+            // a cell into an object / array / string slot: the checks and coercions of the cell path (a raw
+            // reflection setter's store too: it bypasses the hook, not the type)
+            $this->coercedStore($c, $n->object, $n);
+            return $this->cellZero(self::kind($n->type) === '' ? 'i' : self::kind($n->type));
+        }
         if ($this->freshObj($n->object)) {
             $this->reject('property store into a fresh object temp', '');
         }
@@ -1210,6 +1313,7 @@ trait LowerObjects
             // a typed slot the front end retyped to a cell: php's check of its own type (the front end coerces only int / float / string)
             $retyped = isset(Program::$tref[$c . '::' . $n->property]) && ($this->ct->classes[$c]->propertyTypes[$n->property] ?? null)?->kind === Type::KIND_CELL;
             $plain = $retyped ? $this->f->newBlock() : $go;
+            $v = $this->trefCopy($v);
             $this->refTest($w0, $ref, $plain);
             if ($retyped) {
                 $this->start($plain);
@@ -1217,6 +1321,11 @@ trait LowerObjects
                 $this->br($go);
             }
             $this->start($ref);
+            if ($retyped) {
+                // php checks a direct store against the property's own type first ("Cannot assign float to property …"),
+                // then the reference's other sources (zend_assign_to_typed_prop)
+                $this->trefCall(self::TREF_PROP, $v, $this->adrSym($this->trefSym($c, $n->property)));
+            }
             $this->emit(new LirOp('mov', $sa, [$this->refBoxOf($w0)]));
             $this->trefCheck($sa, $v);
             $this->start($go);
@@ -1287,9 +1396,10 @@ trait LowerObjects
         $modify = 'Cannot modify readonly property ' . $shown . '::$' . $prop;
         $cd = $this->ct->classes[$c];
         $bit = $cd->initMapBit($prop);
-        // readonly is protected(set): the declaring class and its subclasses may initialize
+        // readonly is protected(set): the declaring class and its subclasses may initialize (and php's internal
+        // functions: the prelude's unserialize; a rebound closure, whose scope is the bind's)
         $cur = $this->fnClass();
-        $inScope = $cur !== '' && $this->ct->isA($cur, $decl);
+        $inScope = ($cur !== '' && $this->ct->isA($cur, $decl)) || $this->fd->isPrelude || $this->anyVis;
         if ($bit < 0) {
             if (!$inScope) {
                 $this->raise('Error', $this->lit($modify), false);
@@ -1337,9 +1447,20 @@ trait LowerObjects
 
     private function methodCall(MethodCall_ $n): int
     {
+        $td = $n->object->type->typeDefClass();
+        if ($td !== null && isset($this->typeDefs[$td])) {
+            // a method of a `#[TypeDef]` (final, no runtime identity): a direct call with the carrier as `$this`
+            $call = new \Compile\Mir\Call($td . '__' . $n->method, [$n->object, ...$n->args], $n->type);
+            $call->line = $n->line;
+            $call->ownLive = $n->ownLive;
+            return $this->exprOf($call);
+        }
+        if ($this->reboundThis($n->object)) {
+            return $this->reboundCall($n);
+        }
         $raw = $this->takeRefRaw();
         if ($n->object->type->kind === Type::KIND_OBJ) {
-            $vg = $this->closureVisGuard($n->object, (string)$n->object->type->class, $n->method, true, self::kind($n->type));
+            $vg = $this->closureVisGuard($n->object, (string)$n->object->type->class, $n->method, true, self::kind($n->type), $n);
             if ($vg >= 0) {
                 return $vg;
             }
@@ -1401,6 +1522,8 @@ trait LowerObjects
         $c = $n->object->type->toString();
         /** @var array<string, int[]> $byFn target function → class ids */
         $byFn = [];
+        /** @var int[] $missing class ids of candidates without the method (php's Error at run time) */
+        $missing = [];
         foreach ($cands as $k) {
             if (self::enumNamed($k) !== null && self::enumOf($n->object->type) === null) {
                 // ponytail: an enum value is an ordinal, an object a pointer: no receiver may be either
@@ -1408,7 +1531,11 @@ trait LowerObjects
             }
             $fn = $this->ct->methodFn($k, $n->method);
             if ($fn === '') {
-                $this->reject('method ' . $k . '::' . $n->method, '');
+                if (self::enumNamed($k) !== null || $this->ct->methodFn($k, '__call') !== '') {
+                    $this->reject('method ' . $k . '::' . $n->method, '');
+                }
+                $missing[] = $this->ct->classId($k);
+                continue;
             }
             $byFn[$fn][] = $this->ct->classId($k);
         }
@@ -1424,6 +1551,24 @@ trait LowerObjects
         $this->nullGuard($n->object, $r, 'Call to a member function ' . $n->method . '() on null');
         if (!$this->holdIfFresh($n->object, $r)) {
             $this->holdPropArg($n->object, $r);
+        }
+        if ($missing !== [] && $byFn !== []) {
+            // a receiver type some of whose classes lack the method (`ReflectionNamedType|ReflectionUnionType`):
+            // those raise php's "Call to undefined method" before the arguments are evaluated
+            $cid = $this->ldw($this->ldw($r, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+            $bad = $this->f->newBlock();
+            foreach ($missing as $mid) {
+                $next = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($mid)], 0, false, '', 'eq', $bad->id, $next->id));
+                $this->start($next);
+            }
+            $saved = $this->enterCold($bad);
+            $this->rt->needsCname = true;
+            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Call to undefined method '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
+            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::' . $n->method . '()')], 's');
+            $this->release($m1);
+            $this->raise('Error', $m2, true);
+            $this->cur = $saved;
         }
         if (\count($byFn) === 1) {
             $one = (string)\array_key_first($byFn);
@@ -1800,6 +1945,13 @@ trait LowerObjects
                     $b->call(\str_contains($fl, 'buf') ? ArrayRuntime::RELEASE_BUF : ArrayRuntime::RELEASE, [$v], false);
                 }
             }
+            if ($cd->hasBag) {
+                if ($b === null) {
+                    $b = new LirBuilder($this->ct->dropSym($c));
+                    $p = $b->param();
+                }
+                $b->call(ArrayRuntime::RELEASE, [$b->ld($p, $cd->bagOffset())], false);
+            }
             $desc = \pack('P', $cd->classId) . \str_repeat("\0", ClassTable::descriptorSize() - 8)
                 . \pack('P', ObjectRuntime::poolClass($cd->instanceSize())) . \pack('P', 0);
             $sym = $this->ct->descSym($c);
@@ -1819,6 +1971,9 @@ trait LowerObjects
         }
         foreach ($this->genDropFunctions() as $gf) {
             $out[] = $gf;
+        }
+        foreach ($this->reflRecords() as $rf) {
+            $out[] = $rf;
         }
         return $out;
     }
@@ -1851,8 +2006,7 @@ trait LowerObjects
             return $this->countObj($a[0]);
         }
         if ($name === '__mir_obj_bag') {
-            $this->dropOperand($a[0], $this->objOperand($a[0]));
-            return $this->kInt(0);
+            return $this->objBag($a[0]);
         }
         if ($name === '__mir_enum_name') {
             $e = self::enumOf($a[0]->type);
@@ -1877,7 +2031,7 @@ trait LowerObjects
         }
         $isCid = $name === '__mir_object_class_id';
         $isId = $name === 'spl_object_id' && $k === 'c';
-        $isCls = $name === 'get_class' && $k === 'c';
+        $isCls = $name === 'get_class' && ($k === 'c' || ($k === 'o' && !Type::isClosureLike($a[0]->type)));
         if ($isCid || $isId || $isCls) {
             $p = $this->objOperand($a[0]);
             if ($isId) {
@@ -2084,6 +2238,9 @@ trait LowerObjects
         if ($this->cloneClasses !== []) {
             $out[] = $this->cloneFunction();
         }
+        foreach ($this->bagFunctions() as $bf) {
+            $out[] = $bf;
+        }
         foreach ($this->genResumes as $rf) {
             $out[] = $rf;
         }
@@ -2157,7 +2314,13 @@ trait LowerObjects
                 }
             }
             if ($props === []) {
-                $b->ret($b->k(0));
+                if ($cd->hasBag) {
+                    $bag = $b->ld($p, $cd->bagOffset());
+                    $b->call(ArrayRuntime::RETAIN, [$bag], false);
+                    $b->ret($bag);
+                } else {
+                    $b->ret($b->k(0));
+                }
                 $b->at($n);
                 continue;
             }
@@ -2190,6 +2353,12 @@ trait LowerObjects
             $this->stampB($b, $a, MemoryAbi::ARRAY_ELEM_HINT_CELL);
             $b->br($done);
             $b->at($done);
+            if ($cd->hasBag) {
+                // php lists the declared properties, then the dynamic ones
+                $u = $b->call(ArrayRuntime::UNION, [$a, $b->ld($p, $cd->bagOffset())]);
+                $b->call(ArrayRuntime::RELEASE, [$a], false);
+                $b->mov($a, $u);
+            }
             $b->ret($a);
             $b->at($n);
         }
@@ -2350,7 +2519,7 @@ trait LowerObjects
                 $this->reject('clone of', $n->object->type->toString());
             }
             $cd = $this->ct->classes[$c];
-            if ($cd->isStruct || $cd->hasBag || $cd->isExternClass) {
+            if ($cd->isStruct || $cd->isExternClass) {
                 $this->reject('clone of ' . $c, '');
             }
             foreach ($cd->propertyNames as $prop) {
@@ -2427,6 +2596,12 @@ trait LowerObjects
             for ($i = 0; $i < $cd->initMapWords; $i++) {
                 $b->st($b->ld($p, $cd->initMapOffset + 8 * $i), $q, $cd->initMapOffset + 8 * $i);
             }
+            if ($cd->hasBag) {
+                // the bag is shared copy-on-write
+                $w = $b->ld($p, $cd->bagOffset());
+                $b->st($w, $q, $cd->bagOffset());
+                $b->call(ArrayRuntime::RETAIN, [$w], false);
+            }
             if ($this->ct->resolve($c, '__destruct') !== '') {
                 $b->call(ObjectRuntime::DTOR_REG, [$q], false);
             }
@@ -2489,13 +2664,13 @@ trait LowerObjects
      * function returns (a property read is a borrow to its consumer). ponytail: a throw out of the frame leaves
      * the last held value to leak.
      */
-    private function magicGet(PropertyAccess_ $n, string $fn, bool $named = true): int
+    private function magicGet(PropertyAccess_ $n, string $fn, bool $named = true, ?Node $name = null): int
     {
         $mark = \count($this->tmpV);
         $o = $this->expr($n->object);
         $this->holdIfFresh($n->object, $o);
         $fd = $this->callee($fn);
-        $r = $this->callMethod($fn, $o, $named ? [new \Compile\Mir\StringConst($n->property, Type::string_())] : [], $this->stmtLive);
+        $r = $this->callMethod($fn, $o, $named ? [$name ?? new \Compile\Mir\StringConst($n->property, Type::string_())] : [], $this->stmtLive);
         $this->truncTmp($mark);
         if ($this->freshObj($n->object)) {
             $this->objRelease($o);
@@ -2561,12 +2736,18 @@ trait LowerObjects
     }
 
     /** `$o->undeclared = v` through `__set(name, v)`. */
-    private function magicSet(StoreProperty $n, string $fn, bool $named = true): int
+    private function magicSet(StoreProperty $n, string $fn, bool $named = true, ?Node $name = null): int
     {
         $mark = \count($this->tmpV);
         $o = $this->expr($n->object);
         $this->holdIfFresh($n->object, $o);
-        $this->callMethod($fn, $o, $named ? [new \Compile\Mir\StringConst($n->property, Type::string_()), $n->value] : [$n->value], $this->stmtLive);
+        $v = $n->value;
+        $vp = $this->callee($fn)->params[$named ? 2 : 1] ?? null;
+        if ($vp !== null && self::kind($vp->type) === 'c' && self::kind($v->type) !== 'c' && !($v instanceof \Compile\Mir\Box_)) {
+            // a value the front end typed against no signature (a dynamic name, a cell receiver's arm): boxed for `mixed`
+            $v = new \Compile\Mir\Box_($v, Type::cell());
+        }
+        $this->callMethod($fn, $o, $named ? [$name ?? new \Compile\Mir\StringConst($n->property, Type::string_()), $v] : [$v], $this->stmtLive);
         $this->truncTmp($mark);
         if ($this->freshObj($n->object)) {
             $this->objRelease($o);
@@ -2583,6 +2764,9 @@ trait LowerObjects
         $fn = $this->magicFn($t->object->type, $t->property, '__isset');
         $c = $t->object->type->kind === Type::KIND_OBJ ? \ltrim($t->object->type->class ?? '', '\\') : '';
         if ($c !== '' && $this->ct->has($c) && $this->ct->classes[$c]->propertyOffset($t->property) < 0) {
+            if ($fn === '' && $this->ct->classes[$c]->hasBag) {
+                return $this->bagIsset($t);
+            }
             if ($fn === '') {
                 return $this->kInt(0);
             }
@@ -2603,6 +2787,24 @@ trait LowerObjects
             $this->rejectNode($t);
         }
         $o = $this->expr($t->object);
+        if (self::mayBeNull($t->object)) {
+            // isset on a null receiver is false
+            $dz = $this->f->newVreg();
+            $this->emit(new LirOp('const', $dz, [], 0));
+            $nz = $this->f->newBlock();
+            $zj = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'eq', $zj->id, $nz->id));
+            $this->start($nz);
+            $this->emit(new LirOp('mov', $dz, [$this->slotIsset($c, $t, $o, $off, $pk)]));
+            $this->start($zj);
+            return $dz;
+        }
+        return $this->slotIsset($c, $t, $o, $off, $pk);
+    }
+
+    /** {@see propIsset} of a declared slot on non-null receiver `$o`. */
+    private function slotIsset(string $c, PropertyAccess_ $t, int $o, int $off, string $pk): int
+    {
         $cd = $this->ct->classes[$c];
         $d = $this->f->newVreg();
         $bit = $cd->initMapBit($t->property);
@@ -2640,6 +2842,10 @@ trait LowerObjects
             return;
         }
         $fn = $this->magicFn($t->object->type, $t->property, '__unset');
+        if ($fn === '' && $this->bagProp($t->object->type, $t->property)) {
+            $this->bagUnset($t);
+            return;
+        }
         if ($fn === '') {
             $this->reject('unset of property', $t->object->type->toString() . '::$' . $t->property);
         }
