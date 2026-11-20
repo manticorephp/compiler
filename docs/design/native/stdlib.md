@@ -262,5 +262,13 @@ Test: `null_string_sinks` (hand-written expected).
   `ObjectWriter::blob(array &$off)` are the same shape) became `vec[cell]` while its direct caller kept a raw `int[]`
   buffer (a free function gets a Monomorphize clone per site; a method does not). Now a by-reference param retyped
   there is recorded in `byRefElemRetyped`, so its callers' arrays follow it to cell elements. Test: aot
-  `byref_array_param_dynamic_invoke`. The workaround shapes (the ob drain in `__nat_shutdown`, writers returning
-  offsets, EhVerify ints) stay: they are no worse code.
+  `byref_array_param_dynamic_invoke`. The trampolines themselves no longer drive that floor: a trampoline's call
+  site is not counted for a by-value parameter (`InferTypes::callArgElemsAt`); its cell argument gets a typed copy at
+  the call (`EmitLlvmCalls::trampCellArrayArg`, the decellify boundary, which now reads nested buffers by their own
+  hint instead of conforming the caller's in place). A module without reflection synthesizes no trampoline for a
+  method with a by-ref parameter (`TrampolineSynth::$byRefMethods`): the dynamic table never dispatched one. A
+  docblock element claim the values break, reached by a dynamic call, now meets the typed boundary (TypeError) as a
+  direct call to an unfloored parameter does. Tests: `byref_array_param_dyn_trampoline`,
+  `tramp_typed_array_args_conform`. With both, the trigger tree self-builds to a byte-identical second generation in
+  normal time (174 s; the plain tree 169-222 s on the same machine). The workaround shapes (the ob drain in
+  `__nat_shutdown`, writers returning offsets, EhVerify ints) stay: they are no worse code.
