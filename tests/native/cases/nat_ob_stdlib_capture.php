@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 
 // THE cross-object proof. readfile() and vprintf() live in the prebuilt
 // lib/manticore_stdlib.o, so their `echo` was lowered to a direct call to the

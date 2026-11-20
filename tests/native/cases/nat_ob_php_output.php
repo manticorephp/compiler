@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 
 // php://output goes through the output layer, so ob_start() captures it.
 // php://stdout does NOT — php writes that straight to fd 1. The two used to
