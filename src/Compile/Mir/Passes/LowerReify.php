@@ -384,6 +384,8 @@ trait LowerReify
             $d->traitAdaptations,
             $d->docComment,
             $d->useDocs,
+            $d->errorMembers,
+            $d->endLine,
         );
     }
 

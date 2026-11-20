@@ -25,7 +25,7 @@ trait LowerEnums
     /** Does the program print objects (var_dump's `#N`)? Then enum cases take handles as php's do. */
     private bool $enumHandles = false;
 
-    private const ENUM_REC = 40;
+    public const ENUM_REC = 40;
     private const ENUM_ORD = 24;
 
     private static function enumOf(Type $t): ?EnumDef

@@ -1,0 +1,8 @@
+bool(false)
+int(6)
+string(18) "Recursion detected"
+string(19) "{"x":1,"self":null}"
+int(6)
+string(27) "[[1,2],[1,2],[[1,2],[1,2]]]"
+int(0)
+string(7) "[1,[1]]"

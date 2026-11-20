@@ -140,8 +140,25 @@ trait LowerCells
             return [$this->coalesceObj($n, $n->left, true), -1];
         }
         if ($n->type->kind === Type::KIND_ARRAY && self::enumElems($n->type)) {
-            // ponytail: a typed enum array holds ordinals under an INT hint; boxed, its elements would read as ints
-            $this->reject('enum array into a cell', $n->type->toString());
+            // a typed enum array holds ordinals under an INT hint: a fresh one converts to the case singletons
+            $en = $n->type->element === null ? null : self::enumOf($n->type->element);
+            if ($en === null) {
+                // ponytail: a nested enum array stays refused
+                $this->reject('enum array into a cell', $n->type->toString());
+            }
+            $this->usedEnums[$en->name] = true;
+            $fresh = self::freshArr(self::under($n));
+            $src = $this->expr($n);
+            if (!$fresh) {
+                // a borrowed one: the copy is the site's, held until the statement runs again or the frame ends
+                $this->call(ArrayRuntime::RETAIN, [$src], '');
+            }
+            $a = $this->call(ArrayRuntime::ENUM_CELLS, [$src, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a');
+            $c = $this->boxTyped($a, Type::vec(Type::cell()))[0];
+            if (!$fresh) {
+                $this->holdCellResult($c);
+            }
+            return [$c, $a];
         }
         return $this->boxTyped($this->expr($n), $n->type) ?? $this->rejectNode($n);
     }

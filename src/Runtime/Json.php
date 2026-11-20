@@ -572,6 +572,12 @@ function __mc_multiple_pow5(int $value, int $p): bool {
  *  object's place — itself, for a compiler that does not know the builtin. */
 function __mc_json_ser(mixed $v): mixed { return $v; }
 
+/**
+ * The buffer address of array `$v` (0 for anything else, or an empty array): identity while it is held.
+ * A codegen builtin on both backends; this body is the bootstrap twin (no identity: no recursion check).
+ */
+function __mc_array_id(mixed $v): int { return 0; }
+
 function __mc_json_enc(mixed $v, int $flags = 0, int $maxDepth = 512, int $depth = 0): string {
     if (is_null($v)) { return "null"; }
     if (is_bool($v)) { return $v ? "true" : "false"; }
@@ -616,6 +622,23 @@ function __mc_json_enc(mixed $v, int $flags = 0, int $maxDepth = 512, int $depth
         unset($open[$id]);
         return $s;
     }
+    // an array already being encoded further up (reached through a reference to itself): php's
+    // JSON_ERROR_RECURSION, null in its place. Arrays have no identity in php; the buffer address
+    // is one while the array is open (a by-value copy shares it, a cycle needs a reference).
+    static $openA = [];
+    $aid = \__mc_array_id($v);
+    if ($aid !== 0) {
+        if (isset($openA[$aid])) { \__mc_json_err(6); return "null"; }
+        $openA[$aid] = true;
+    }
+    $s = __mc_json_arr($v, $flags, $maxDepth, $depth, $nl, $pad, $endPad, $colon);
+    if ($aid !== 0) { unset($openA[$aid]); }
+    return $s;
+}
+
+/** The array half of {@see __mc_json_enc} (`$v` an array, kept `mixed`: the walker's own representation). */
+function __mc_json_arr(mixed $v, int $flags, int $maxDepth, int $depth,
+                       string $nl, string $pad, string $endPad, string $colon): string {
     // An array encodes as a JSON list `[...]` only when its keys are
     // 0..n-1 in order; otherwise as a JSON object `{...}` with every key
     // stringified (PHP semantics). JSON_FORCE_OBJECT removes the list case.

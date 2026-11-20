@@ -590,6 +590,25 @@ trait LowerStmts
     }
 
     /**
+     * A `yield` in an arm the fold drops still makes the function a generator (php decides at compile time):
+     * `function g() { if (false) { yield 1; } }` returns an empty Generator.
+     */
+    private function deadArmYields(\Parser\Ast\IfStmt $stmt): void
+    {
+        if ($this->sawYield) {
+            return;
+        }
+        $w = new \Analyze\AstWalk(true);
+        $w->stmts([$stmt]);
+        foreach ($w->exprs as $e) {
+            if ($e instanceof \Parser\Ast\YieldExpr) {
+                $this->sawYield = true;
+                return;
+            }
+        }
+    }
+
+    /**
      * Desugar `if cond { a } elseif c1 { b1 } elseif c2 { b2 } else { e }`
      * into `if cond { a } else { if c1 { b1 } else { if c2 { b2 } else { e } } }`.
      * Keeps the IR shape uniform and analysis straightforward.
@@ -603,6 +622,13 @@ trait LowerStmts
         // applies at top level, extended here to nested (method-body) `if`s.
         $gl = $this->ifGuardLabel($stmt);
         $live = $this->constIfBranch($stmt);
+        $dead = $live !== null || $this->foldGuard($stmt->condition) === self::GUARD_FALSE;
+        foreach ($stmt->elseifs as $pair) {
+            $dead = $dead || $this->foldGuard($pair->condition) === self::GUARD_FALSE;
+        }
+        if ($dead) {
+            $this->deadArmYields($stmt);
+        }
         if ($live !== null) {
             $stmts = [];
             if ($gl !== '') { $this->guardStack[] = $gl; }

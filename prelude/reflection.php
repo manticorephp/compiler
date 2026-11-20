@@ -1003,6 +1003,13 @@ class ReflectionClass
         return $i['c'][1] ?? false;
     }
 
+    /** The line of the class's closing `}`. */
+    public function getEndLine(): int|false
+    {
+        $i = $this->__docInfo();
+        return $i['c'][2] ?? ($i['c'][1] ?? false);
+    }
+
     /** The rmeta address. Internal — the id of a class, for identity checks. */
     public function __handle(): int
     {

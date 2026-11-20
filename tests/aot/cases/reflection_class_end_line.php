@@ -1,6 +1,5 @@
 <?php
 // ReflectionClass::getEndLine() is undefined (php answers the line of the class's closing brace)
-// issue: #774
 class K
 {
     public function one(): int { return 1; }

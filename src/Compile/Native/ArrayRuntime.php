@@ -65,6 +65,8 @@ final class ArrayRuntime
     /** `(l, r)` → a fresh array: php's `l + r` over arrays of one element hint (keys of `l` win). */
     /** `(a)` → a fresh cell-hinted array with `a`'s keys and every element boxed; consumes the caller's reference to `a`. */
     public const CELLIFY = '__nrt_a_cellify';
+    /** `(a, cases)` → a fresh cell-hinted array of `a`'s keys whose elements are the enum case singletons (`cases` + ordinal * `ENUM_REC` + 8) its ordinals name; consumes `a`. */
+    public const ENUM_CELLS = '__nrt_a_enum_cells';
     /** `(a, hint, site, suffix)`: `a` (borrowed) as a buffer of element class `hint` (+1), or 0 and php's TypeError. */
     public const TYPED = '__nrt_a_typed';
     public const UNION = '__nrt_a_union';
@@ -220,6 +222,8 @@ final class ArrayRuntime
             $this->spreadC($b);
         } elseif ($name === self::CELLIFY) {
             $this->cellify($b);
+        } elseif ($name === self::ENUM_CELLS) {
+            $this->enumCells($b);
         } elseif ($name === self::TYPED) {
             $this->typed($b);
         } elseif ($name === self::CMP) {
@@ -1723,6 +1727,52 @@ final class ArrayRuntime
         $b->mov($addr, $b->op('add', self::entry($b, $c, $i), $b->k(self::H + self::V_OFF)));
         $b->at($go);
         $b->st(CellRuntime::boxElem($b, $b->ld($addr, 0), $flags), $addr, 0);
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+        $b->at($fin);
+        $keep = self::andk($b, $flags, ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $b->st($b->op('orr', $keep, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)), $c, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->call(self::RELEASE, [$a], false);
+        $b->ret($c);
+    }
+
+    /** {@see ENUM_CELLS}: the ordinals of a typed enum array as OBJ cells of the case singletons (LowerEnums::enumCase). */
+    private function enumCells(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $cases = $b->param();
+        $some = $b->block();
+        $none = $b->block();
+        $b->cbr('eq', $a, 0, true, $none, $some);
+        $b->at($none);
+        $b->ret($b->k(0));
+        $b->at($some);
+        $c = $b->call(self::COPY, [$a]);
+        $flags = $b->ld($c, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $len = $b->call(self::LIVE_LEN, [$c]);
+        $h = self::hashed($b, $c);
+        $i = $b->k(0);
+        $loop = $b->block();
+        $body = $b->block();
+        $fin = $b->block();
+        $b->br($loop);
+        $b->at($loop);
+        $b->cbr('ge', $i, $len, false, $fin, $body);
+        $b->at($body);
+        $addr = $b->f->newVreg();
+        $hs = $b->block();
+        $pk = $b->block();
+        $go = $b->block();
+        $b->cbr('ne', $h, 0, true, $hs, $pk);
+        $b->at($pk);
+        $b->mov($addr, $b->op('add', self::slot($b, $c, $i), $b->k(self::H)));
+        $b->br($go);
+        $b->at($hs);
+        $b->mov($addr, $b->op('add', self::entry($b, $c, $i), $b->k(self::H + self::V_OFF)));
+        $b->at($go);
+        $p = $b->op('add', $cases, $b->op('mul', $b->ld($addr, 0), $b->k(Lower::ENUM_REC)));
+        $p = $b->addi($p, 8);
+        $b->st($b->op('orr', self::andk($b, $p, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ))), $addr, 0);
         $b->addi($i, 1, $i);
         $b->br($loop);
         $b->at($fin);

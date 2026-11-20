@@ -1141,7 +1141,8 @@ trait LowerArrays
             $this->reject('foreach', $fe->array->type->toString());
         }
         $vk = self::elemKind($fe->array->type);
-        if ($vk === '' || ($this->localKind[$fe->valueVar] ?? '') !== $vk) {
+        $lk = $this->localKind[$fe->valueVar] ?? '';
+        if ($vk === '' || ($lk !== $vk && !($lk === 'c' && \in_array($vk, ['i', 'f', 's', 'o'], true) && !$this->isRef($fe->valueVar)))) {
             $this->reject('foreach value $' . $fe->valueVar, $fe->array->type->toString());
         }
         $arr = $byRef ? $this->scopedSubject($fe) : $this->expr($fe->array);
@@ -1259,7 +1260,17 @@ trait LowerArrays
     {
         $w = $this->f->newVreg();
         $this->emit(new LirOp('ld', $w, [$e], 0));
-        $val = $this->fromWord($fe->array->type->element ?? Type::int_(), $w);
+        $et = $fe->array->type->element ?? Type::int_();
+        $val = $this->fromWord($et, $w);
+        if ($vk !== 'c' && ($this->localKind[$fe->valueVar] ?? '') === 'c') {
+            // a cell local the other loops bind ({@see Lower::bindKind}): the typed element is boxed into it
+            $en = self::enumOf($et);
+            $val = $en !== null ? $this->boxPayload($this->enumCase($en, $val), MemoryAbi::CELL_TAG_OBJ) : ($this->boxTyped($val, $et) ?? [-1])[0];
+            if ($val < 0) {
+                $this->reject('foreach value $' . $fe->valueVar, $fe->array->type->toString());
+            }
+            $vk = 'c';
+        }
         if ($this->isRef($fe->valueVar)) {
             $this->refAssign($fe->valueVar, $val);
             return;

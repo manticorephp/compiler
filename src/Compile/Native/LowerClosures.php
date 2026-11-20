@@ -169,6 +169,7 @@ trait LowerClosures
         self::$staticClasses = [];
         self::$strLits = [];
         self::$fnLits = [];
+        CallableFlow::reset();
         self::$strCallee = false;
         self::$knownInvokes = [];
         self::$dynSeen = false;
@@ -299,12 +300,9 @@ trait LowerClosures
                 $pos = [$n->value];
             } elseif ($n instanceof \Compile\Mir\Ternary) {
                 $pos = [$n->then ?? $n->cond, $n->else_];
-            } elseif ($n instanceof \Compile\Mir\ArrayLit) {
-                // a list of callables (`['strrev', 'f']`)
-                foreach ($n->elements as $el) {
-                    $pos[] = $el->value;
-                }
             }
+            // a list of callables (`['strrev', 'f']`): only an element that can flow to a call ({@see CallableFlow})
+            CallableFlow::collect($n, $from, $n instanceof Invoke_ && self::kind($n->callee->type) !== 'o');
             foreach ($pos as $x) {
                 if ($x instanceof \Compile\Mir\StringConst) {
                     self::$fnLits[$x->value] = true;
@@ -532,7 +530,7 @@ trait LowerClosures
         }
         $dyn = isset($byName[self::DYN]) && !self::$dynSeen ? [self::DYN] : [];
         self::$dynSeen = true;
-        $out = \array_merge($dyn, self::namedInternals($byName, $collect, $externs));
+        $out = \array_merge($dyn, self::namedInternals($byName, $collect, $externs, $ct));
         /** @var string[] $prefixes */
         $prefixes = [];
         foreach ($ct->classes as $cd) {
@@ -649,11 +647,11 @@ trait LowerClosures
      * @param array<string, bool> $externs
      * @return string[]
      */
-    private static function namedInternals(array &$byName, bool $collect, array &$externs): array
+    private static function namedInternals(array &$byName, bool $collect, array &$externs, ClassTable $ct): array
     {
         /** @var string[] $out */
         $out = [];
-        $names = self::$fnLits;
+        $names = self::$fnLits + CallableFlow::solve($byName, $ct, self::$strLits);
         if (self::$strCallee) {
             foreach (self::BI_SIGS as $bn => $_) {
                 $names[$bn] = true;
@@ -761,8 +759,8 @@ trait LowerClosures
         /** @var array<int, Node> $defaults */
         $defaults = [];
         $rk = $fd->returnType->kind;
-        if ($rk === Type::KIND_ARRAY && self::enumElems($fd->returnType)) {
-            // ponytail: an enum array holds ordinals; no cell form of it yet (a dynamic call then finds no such method)
+        if ($rk === Type::KIND_ARRAY && self::enumElems($fd->returnType) && ($fd->returnType->element === null || self::enumOf($fd->returnType->element) === null)) {
+            // ponytail: a nested enum array has no cell form yet (LowerCells::boxNode converts one level)
             return null;
         }
         if (self::kind($fd->returnType) === '' && $rk !== Type::KIND_VOID && $rk !== Type::KIND_NULL && $rk !== Type::KIND_UNKNOWN) {

@@ -460,6 +460,7 @@ trait EmitLlvmBuiltins
         if ($name === '__mc_gc_roots')                { return $this->biGcRoots(); }
         if ($name === 'spl_object_id')                { return $this->biSplObjectId($args); }
         if ($name === '__mc_obj_addr')               { return $this->biObjAddr($args); }
+        if ($name === '__mc_array_id' && \count($args) === 1) { return $this->biArrayId($args); }
         // Reflection Tier-2 metadata reads. Internal (`__mc_` prefix) — the
         // public surface is prelude/reflection.php, which is generic code over
         // the data these return.
@@ -8113,6 +8114,35 @@ trait EmitLlvmBuiltins
         $out = $this->emitPtrArg($args[0], true);
         $reg = $this->ssa->allocReg();
         $out .= '  ' . $reg . ' = ptrtoint ptr ' . $this->lastValue . " to i64\n";
+        return $this->finishI64($out, $reg);
+    }
+
+    /** @param Node[] $args  __mc_array_id($v) — an array's buffer address (its identity while held), 0 for anything else. */
+    private function biArrayId(array $args): string
+    {
+        $t = $args[0]->type;
+        $out = $this->emitNode($args[0]);
+        if ($t->kind === Type::KIND_ARRAY) {
+            $out .= $this->coerceToPtr();
+            $reg = $this->ssa->allocReg();
+            $out .= '  ' . $reg . ' = ptrtoint ptr ' . $this->lastValue . " to i64\n";
+            return $this->finishI64($out, $reg);
+        }
+        if ($t->kind !== Type::KIND_CELL) {
+            return $this->finishI64($out, '0');
+        }
+        $out .= $this->coerceToI64();
+        $c = $this->lastValue;
+        $tag = $this->ssa->allocReg();
+        $out .= '  ' . $tag . ' = lshr i64 ' . $c . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_SHIFT . "\n";
+        $tm = $this->ssa->allocReg();
+        $out .= '  ' . $tm . ' = and i64 ' . $tag . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_MASK . "\n";
+        $is = $this->ssa->allocReg();
+        $out .= '  ' . $is . ' = icmp eq i64 ' . $tm . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_ARRAY . "\n";
+        $p = $this->ssa->allocReg();
+        $out .= '  ' . $p . ' = and i64 ' . $c . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
+        $reg = $this->ssa->allocReg();
+        $out .= '  ' . $reg . ' = select i1 ' . $is . ', i64 ' . $p . ", i64 0\n";
         return $this->finishI64($out, $reg);
     }
 

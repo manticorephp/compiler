@@ -221,3 +221,17 @@ function __nat_closure_view(mixed $c): array
     return $d;
 }
 
+/**
+ * `debug_backtrace()` (a codegen builtin on the LLVM path): the frames an exception made here records, minus this
+ * function's own. ponytail: no `object` entries (DEBUG_BACKTRACE_PROVIDE_OBJECT); no `args`, as in every trace.
+ * @return array<int, array<string, mixed>>
+ */
+function debug_backtrace(int $options = 1, int $limit = 0): array
+{
+    $t = (new Exception())->getTrace();
+    \array_shift($t);
+    while ($limit > 0 && \count($t) > $limit) {
+        \array_pop($t);
+    }
+    return $t;
+}

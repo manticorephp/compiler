@@ -306,6 +306,10 @@ final class InferAllocKind implements Pass
             // keys), so an allocated key escapes — conservatively RcHeap.
             $this->traverse($se->index, true, $collecting);
             $this->traverse($se->value, true, $collecting);
+            // a nested write (`$this->d['L:' . $k][] = $v`) vivifies the outer levels: their keys are stored too
+            for ($b = $se->array; $b instanceof \Compile\Mir\ArrayAccess_; $b = $b->array) {
+                $this->traverse($b->index, true, $collecting);
+            }
             return;
         }
         if ($k === Node::KIND_STORE_STATIC_PROP) {

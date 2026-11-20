@@ -200,6 +200,12 @@ trait LowerExprs
                         if ($ks !== '' && \preg_match('/^(0|-?[1-9][0-9]*)$/', $ks) !== 1) {
                             $named = true;
                             $spread[] = new \Parser\Ast\NamedArg($ks, $v, $expr->span);
+                        } elseif ($named && ($k === null || $k->kind === 'IntLiteral' || $ks !== '')) {
+                            // php binds call_user_func_array's array before the call: a positional entry after a named one
+                            // is its own Error, not the unpacking one a spread raises
+                            // ponytail: the elements are not evaluated first (php evaluates the literal, then refuses it)
+                            return $this->lowerExpr(\Parser\Ast\Expr::call('__mir_throw_error',
+                                [\Parser\Ast\Expr::string('Cannot use positional argument after named argument', $expr->span)], $expr->span));
                         } elseif ($named || ($k !== null && $ks === '' && $k->kind === 'StringLiteral')) {
                             $spread = null;
                             break;

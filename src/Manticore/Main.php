@@ -5436,7 +5436,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     // stableClassId with them, for no runtime benefit.
     // SensitiveParameterValue is exempt — it is a plain value class a program can
     // construct without reflecting on anything.
-    $useReflDocs = $demand->mentionsAny(['getDocComment', 'getStartLine', 'getTraits', 'getTraitNames', 'isReadOnly']);
+    $useReflDocs = $demand->mentionsAny(['getDocComment', 'getStartLine', 'getEndLine', 'getTraits', 'getTraitNames', 'isReadOnly']);
     $useAttributes = ($useReflection
             && $demand->mentionsAny([
                 'Attribute',

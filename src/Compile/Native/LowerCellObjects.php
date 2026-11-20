@@ -468,12 +468,63 @@ trait LowerCellObjects
         $key = fn(string $k): string => $this->propKeyOf($k, $p, '__get');
         $arm = fn(string $k, Node $recv, int $cid): int => $this->cellReadArm($k, $recv, $cid, $p);
         $quiet = $this->quietProp ? fn(): int => $this->cellConst(MemoryAbi::CELL_NULL) : null;
+        $enumD = $this->cellEnumProp($c, $p);
         $d = $this->cellObjSwitch($c, 'c', $key, $arm, $quiet, 'Attempt to read property "' . $p . '" on ');
+        if ($enumD !== null) {
+            $this->emit(new LirOp('mov', $enumD[0], [$d]));
+            $this->br($enumD[1]);
+            $this->start($enumD[1]);
+            $d = $enumD[0];
+        }
         $this->truncTmp($mark);
         if ($owned) {
             $this->cellDrop($c);
         }
         return $d;
+    }
+
+    /**
+     * `name` / `value` of an enum case in cell `$c` (an enum need not be a class of the table): per enum that has the
+     * property, its case singleton's class id selects the table read by the singleton's ordinal, boxed; the code
+     * after returns falls through to the class switch. [joined cell vreg, join block], or null when no enum has `$p`.
+     * @return array{int, \Compile\Native\LirBlock}|null
+     */
+    private function cellEnumProp(int $c, string $p): ?array
+    {
+        /** @var \Compile\Mir\EnumDef[] $ens */
+        $ens = [];
+        foreach (self::$enumDefs as $en) {
+            if ($p === 'name' || ($p === 'value' && $en->backing !== '')) {
+                $ens[] = $en;
+            }
+        }
+        if ($ens === []) {
+            return null;
+        }
+        $d = $this->cellMark($this->f->newVreg());
+        $join = $this->f->newBlock();
+        $obj = $this->f->newBlock();
+        $rest = $this->f->newBlock();
+        $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+        $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $obj->id, $rest->id));
+        $this->start($obj);
+        $cid = $this->cellCid($c);
+        foreach ($ens as $en) {
+            $hit = $this->f->newBlock();
+            $next = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($en->classId)], 0, false, '', 'eq', $hit->id, $next->id));
+            $this->start($hit);
+            $ord = $this->enumOrdinal($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
+            $at = $this->f->newVreg();
+            $this->emit(new LirOp('add', $at, [$this->adrSym($this->enumTable($en, $p)), $this->aluK('lsli', $ord, 3)]));
+            $w = $this->ldw($at, 0);
+            $this->emit(new LirOp('mov', $d, [$p === 'value' && $en->backing === 'int' ? $this->boxInt($w) : $this->boxPayload($w, MemoryAbi::CELL_TAG_PTR)]));
+            $this->br($join);
+            $this->start($next);
+        }
+        $this->br($rest);
+        $this->start($rest);
+        return [$d, $join];
     }
 
     /** One class arm of a property read on a cell receiver ({@see cellPropRead}): `$recv` narrowed to class `$k`. */
@@ -764,6 +815,12 @@ trait LowerCellObjects
     }
 
     // ── ArrayAccess and Traversable through a cell ────────────────────
+
+    /** An object type that is `Traversable`: neither Iterator nor IteratorAggregate statically. ponytail: an interface extending only Traversable is not seen */
+    private function travOnly(Type $t): bool
+    {
+        return \ltrim($t->class ?? '', '\\') === 'Traversable';
+    }
 
     /** Does any class of the program implement `$iface`? */
     private function anyClassIs(string $iface): bool

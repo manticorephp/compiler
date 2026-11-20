@@ -823,6 +823,7 @@ final class Parser
             $docComment,
             $acc->useDocs,
             $acc->errorMembers,
+            $this->pos > 0 ? $this->tokens[$this->pos - 1]->line : 0,
         );
     }
 

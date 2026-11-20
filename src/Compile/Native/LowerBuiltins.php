@@ -467,6 +467,32 @@ trait LowerBuiltins
         if (($name === 'intval' || $name === 'floatval') && $argc === 1) {
             return $this->numOf($a[0], $name === 'floatval' ? 'f' : 'i');
         }
+        if ($name === '__mc_array_id' && $argc === 1) {
+            // an array's buffer address (its identity while held), 0 for anything else (stdlib json_encode's recursion check)
+            $k = self::kind($a[0]->type);
+            if ($k === 'a') {
+                return $this->expr($a[0]);
+            }
+            if ($k !== 'c') {
+                return $this->kInt(0);
+            }
+            $c = $this->cellOf($a[0]);
+            $p = $this->alu('and', $c, $this->kInt(MemoryAbi::CELL_PAYLOAD_MASK));
+            $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+            $d = $this->f->newVreg();
+            $yes = $this->f->newBlock();
+            $no = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $yes->id, $no->id));
+            $this->start($yes);
+            $this->emit(new LirOp('mov', $d, [$p]));
+            $this->br($join);
+            $this->start($no);
+            $this->emit(new LirOp('mov', $d, [$this->kInt(0)]));
+            $this->br($join);
+            $this->start($join);
+            return $d;
+        }
         if ($name === 'spl_object_id' && $argc === 1 && self::kind($a[0]->type) === 'o') {
             $o = $this->expr($a[0]);
             $d = $this->f->newVreg();

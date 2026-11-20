@@ -200,6 +200,11 @@ final class Routes
                 // reflection roots whole classes: a prelude method among them may `new $c` (SplFileInfo::getFileInfo)
                 return \array_merge(['__nat_new_dyn'], self::REFL_ROUTED);
             }
+            if ($lw === 'getdoccomment' || $lw === 'getstartline' || $lw === 'getendline' || $lw === 'gettraits' || $lw === 'gettraitnames'
+                || $lw === 'isreadonly') {
+                // Main's doc-factory trigger: every class's `__mc_cdoc_` decodes its blob (LowerFromAst::synthDocFactories)
+                return ['__mc_unser_native', '__mc_unser_ok'];
+            }
             if ($lw === 'function_exists' || $lw === 'is_callable') {
                 // a runtime name: the closed-world table (LowerRefl::FN_EXISTS)
                 return ['__nat_fn_exists'];

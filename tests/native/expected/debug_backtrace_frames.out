@@ -1,0 +1,6 @@
+1
+2
+m 4 C -> debug_backtrace_frames.php
+s 8 C :: debug_backtrace_frames.php
+0
+1

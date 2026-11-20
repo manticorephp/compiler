@@ -2857,7 +2857,7 @@ final class LowerFromAst implements Pass
             $module->classTraitNames[$cd->name] = $traitNames;
             $blob = 'a:5:{' . self::serStr('u') . 'a:' . (string)\count($traitNames) . ':{' . $traits . '}'
                 . self::serStr('r') . 'b:' . ($decl->isReadonly ? '1' : '0') . ';'
-                . self::serStr('c') . self::serDoc($decl->docComment, $decl->span->line)
+                . self::serStr('c') . self::serDoc($decl->docComment, $decl->span->line, $decl->endLine)
                 . self::serStr('m') . 'a:' . (string)$nm . ':{' . $methods . '}'
                 . self::serStr('p') . 'a:' . (string)$np . ':{' . $props . '}}';
             $body = new \Parser\Ast\Block([

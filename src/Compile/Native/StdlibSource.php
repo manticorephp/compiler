@@ -301,12 +301,35 @@ final class StdlibSource
     {
         $pk = $i > 0 ? $toks[$i - 1]->kind : '';
         $nk = $i + 1 < $n ? $toks[$i + 1]->kind : '';
-        // an array element too (`['strrev', $f]`, `'k' => 'f'`): a list of callables
         $before = $pk === TokenKind::OpenParen || $pk === TokenKind::Comma || $pk === TokenKind::Equals || $pk === TokenKind::Question
-            || $pk === TokenKind::OpenBracket || $pk === TokenKind::DoubleArrow
             || $pk === TokenKind::Colon || ($pk === TokenKind::Keyword && \strtolower($toks[$i - 1]->lexeme) === 'return');
-        return $before && ($nk === TokenKind::Comma || $nk === TokenKind::CloseParen || $nk === TokenKind::Semicolon || $nk === TokenKind::Colon
-            || $nk === TokenKind::CloseBracket);
+        return $before && ($nk === TokenKind::Comma || $nk === TokenKind::CloseParen || $nk === TokenKind::Semicolon || $nk === TokenKind::Colon);
+    }
+
+    /** A string literal as an array element (`['strrev', $f]`, `'k' => 'f'`): a list of callables, if one is called. @param \Lexer\Token[] $toks */
+    private static function elemPosition(array $toks, int $i, int $n): bool
+    {
+        $pk = $i > 0 ? $toks[$i - 1]->kind : '';
+        $nk = $i + 1 < $n ? $toks[$i + 1]->kind : '';
+        return ($pk === TokenKind::OpenBracket || $pk === TokenKind::DoubleArrow || $pk === TokenKind::Comma || $pk === TokenKind::OpenParen)
+            && ($nk === TokenKind::Comma || $nk === TokenKind::CloseBracket || $nk === TokenKind::CloseParen);
+    }
+
+    /**
+     * A construct that calls a value the source computes ({@see CallableFlow}'s seeds): `$f(`, `$a[$i](`, `(e)(`, a
+     * callback argument of an internal function. Without one no array-literal string can be called.
+     * @param \Lexer\Token[] $toks
+     */
+    private static function callsValue(array $toks, int $i, int $n): bool
+    {
+        $t = $toks[$i];
+        if ($t->kind === TokenKind::Identifier) {
+            $lc = \strtolower($t->lexeme);
+            return (isset(CallableFlow::CB_ARGS[$lc]) || $lc === 'preg_replace_callback_array' || $lc === 'fromcallable')
+                && $i + 1 < $n && $toks[$i + 1]->kind === TokenKind::OpenParen;
+        }
+        return ($t->kind === TokenKind::Variable || $t->kind === TokenKind::CloseBracket || $t->kind === TokenKind::CloseParen
+            || $t->kind === TokenKind::CloseBrace) && $i + 1 < $n && $toks[$i + 1]->kind === TokenKind::OpenParen;
     }
 
     /** A `yield`: the function is a generator, its objects are of the native class Generator (prelude/native/generators.php). */
@@ -329,9 +352,19 @@ final class StdlibSource
             return $out;
         }
         $n = \count($toks);
-        /** @var array<string, bool> $lits string literals that spell a function name */
+        /** @var array<string, bool> $lits string literals that spell a function name → one is in an argument position */
         $lits = [];
+        $calls = false;
+        /** @var bool[] $arr per open bracket / parenthesis: an array literal's (`[`, `array(`) */
+        $arr = [];
         for ($i = 0; $i < $n; $i++) {
+            $tk = $toks[$i]->kind;
+            if ($tk === TokenKind::OpenBracket || $tk === TokenKind::OpenParen || $tk === TokenKind::OpenBrace) {
+                $arr[] = $tk === TokenKind::OpenBracket
+                    || ($tk === TokenKind::OpenParen && $i > 0 && \strtolower($toks[$i - 1]->lexeme) === 'array');
+            } elseif ($tk === TokenKind::CloseBracket || $tk === TokenKind::CloseParen || $tk === TokenKind::CloseBrace) {
+                \array_pop($arr);
+            }
             if ($toks[$i]->kind === TokenKind::StringLiteral) {
                 // any literal that could name a class: `new $c` / reflection may build it (`k:` keys, {@see source})
                 $cl = \strtolower(\ltrim(\substr($toks[$i]->lexeme, 1, -1), '\\'));
@@ -339,10 +372,14 @@ final class StdlibSource
                     $out['k:' . $cl] = true;
                 }
             }
-            if ($toks[$i]->kind === TokenKind::StringLiteral && self::argPosition($toks, $i, $n)) {
+            if (self::callsValue($toks, $i, $n)) {
+                $calls = true;
+            }
+            $inArr = $arr !== [] && $arr[\count($arr) - 1];
+            if ($toks[$i]->kind === TokenKind::StringLiteral && ($inArr ? self::elemPosition($toks, $i, $n) : self::argPosition($toks, $i, $n))) {
                 $lit = \strtolower(\ltrim(\substr($toks[$i]->lexeme, 1, -1), '\\'));
                 if (\preg_match('/^[a-z_][a-z0-9_]*$/', $lit) === 1) {
-                    $lits[$lit] = true;
+                    $lits[$lit] = ($lits[$lit] ?? false) || !$inArr;
                 }
             } elseif ($toks[$i]->kind === TokenKind::Identifier) {
                 $k = self::key($toks, $i, $n);
@@ -359,9 +396,12 @@ final class StdlibSource
                 $out['f:' . $h] = true;
             }
         }
-        foreach ($lits as $lit => $_) {
-            // `l:` keys answer nothing by themselves: {@see source} turns them into `f:` once a dynamic call is demanded
-            $out['l:' . $lit] = true;
+        foreach ($lits as $lit => $arg) {
+            // `l:` keys answer nothing by themselves: {@see source} turns them into `f:` once a dynamic call is demanded;
+            // an array element only where the source calls a computed value
+            if ($arg || $calls) {
+                $out['l:' . $lit] = true;
+            }
         }
         return $out;
     }

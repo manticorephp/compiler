@@ -95,7 +95,7 @@ final class Lower
         'array_key_exists' => true, 'implode' => true, 'array_sum' => true, 'intdiv' => true, 'is_int' => true, 'is_float' => true,
         'is_string' => true, 'is_bool' => true, 'is_null' => true, 'is_array' => true, 'get_class' => true, 'is_object' => true,
         'ord' => true, 'chr' => true, 'strtolower' => true, 'substr' => true, '__ryu_msp' => true, 'intval' => true,
-        'floatval' => true, 'spl_object_id' => true, '__str_byte_at' => true, '__float_bits' => true,
+        'floatval' => true, 'spl_object_id' => true, '__mc_array_id' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
         'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
@@ -1379,6 +1379,15 @@ final class Lower
         }
         if ($n instanceof Foreach_ && $n->bindRef && $n->iterClass === '') {
             $this->foreachBindRef($n);
+            return;
+        }
+        if ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o' && !$n->byRef && $this->travOnly($n->array->type)
+            && !$this->freshObj($n->array)) {
+            // a subject typed only `Traversable`: Iterator or IteratorAggregate is a run-time fact (the LLVM erased loop)
+            $sub = clone $n;
+            $sub->iterClass = '';
+            $sub->iterAggregate = false;
+            $this->cellForeachObj($sub, $this->cellOf($n->array));
             return;
         }
         if ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o') {

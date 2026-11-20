@@ -1,5 +1,4 @@
 <?php
-// @nbe-openssl
 final class Item
 {
     public function __construct(public string $name, public int $w) {}
