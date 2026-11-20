@@ -102,19 +102,21 @@ function __mc_iter_any(mixed $it): \Generator
 
 /**
  * `get_object_vars($o)` from inside class `$scope`: `(array)` carries each property's
- * visibility in its key (`"\0*\0p"` protected, `"\0C\0p"` private).
+ * visibility in its key (`"\0*\0p"` protected, `"\0C\0p"` private). `$related` names the classes whose objects
+ * show the protected members: `$scope`, its parents and the classes below it (the front end knows them).
+ * @param string[] $related
  * @return array<string, mixed>
  */
-function __mc_scoped_object_vars(object $o, string $scope): array
+function __mc_scoped_object_vars(object $o, string $scope, array $related = []): array
 {
-    $related = $o instanceof $scope || \is_a($scope, \get_class($o), true);
+    $rel = \in_array(\get_class($o), $related, true);
     $out = [];
     foreach ((array)$o as $k => $v) {
         $k = (string)$k;
         if ($k !== '' && $k[0] === "\0") {
             $end = \strpos($k, "\0", 1);
             $owner = \substr($k, 1, $end - 1);
-            if ($owner === '*' ? !$related : $owner !== $scope) { continue; }
+            if ($owner === "*" ? !$rel : $owner !== $scope) { continue; }
             $k = \substr($k, $end + 1);
         }
         $out[$k] = $v;
