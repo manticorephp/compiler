@@ -1,6 +1,5 @@
 <?php
-// A reflection invoke that omits a `new` default evaluates the default twice (per-arity trampoline arms, kept for a method that counts its arguments).
-// issue: #713
+// A reflection invoke that omits a `new` default evaluates it once (a method that counts its arguments takes the pack as one spread).
 class Box { public static int $made = 0; public function __construct(public string $tag = 'box') { self::$made++; } }
 class Svc {
     public function run(int $a, string $s = 'x', Box $nb = new Box('fresh')): string { return $s . $nb->tag . func_num_args(); }
