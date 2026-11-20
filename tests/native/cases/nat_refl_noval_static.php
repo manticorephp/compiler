@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // A reflection trampoline's `return C::d()` of a static method that returns nothing answers null (the native floor
 // for an `unknown` call to a no-value function, as for a plain function call).
 class C {

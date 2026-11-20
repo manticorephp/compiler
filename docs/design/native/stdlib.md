@@ -300,7 +300,7 @@ Test: `null_string_sinks` (hand-written expected).
 - **`$a[$k] ?? default` over an array element** (`coalesceObj` takes arrays): a non-null default as is; `?? null`
   only where it is boxed into a cell (native `[]` is the null pointer, so a raw array result cannot carry null and
   stays refused there). Test: `nat_coalesce_array_elem`.
-- **The `unknown` parity floor: studied, not landed.** EmitLlvm lowers `unknown` as a raw i64 word whose meaning each
+- **The `unknown` parity floor: studied, not landed** (its root closed in §13). EmitLlvm lowers `unknown` as a raw i64 word whose meaning each
   consumer guesses (a cell inside a thunk, a raw pointer from a typed caller, `plausiblePtrIr` sniffing); natively a
   function whose param / return is `unknown` is refused. Measured: treating `unknown` as a cell everywhere natively
   (`Lower::kind`) compiled the three samples and printed wrong output on two (`callable_in_loop_reassigns_bool_array`
@@ -330,3 +330,65 @@ Test: `null_string_sinks` (hand-written expected).
   `NBE_CHECK=1`, 315 / 315 `--arch x86_64` (OpenSSL cases skipped); AOT `recurs` 9, `infer` 3, `narrow` 15, `unset`
   27, `str_offset` 1, `backtrace_` 10 on the final binary (`return` 78, `sort` 23, `callable` 46 before the merge);
   `xfail.sh` 79 XFAIL, 0 XPASS, 3 skip.
+
+## 13. The `unknown` residue (2026-11-20, `spike/native-unk`)
+
+- **Root cause of the reverted "unknown = cell everywhere".** Natively a by-value parameter the front end leaves
+  `unknown` (an untyped one, a bare `array`) was already a cell (`eraseCallables`), but only on the final module:
+  everything inferred FROM it — a `return $v`, a ternary `$o === null ? [] : $o`, a call node reading the function —
+  stayed `unknown`, and the thunk of a function whose return is `unknown` dropped the value (`makeThunk` treats it as
+  no value: `callable_in_loop_reassigns_bool_array` printed `null`). Fix: the native front end types those
+  parameters as cells right after Monomorphize (`Lower::eraseUnknownParams`, called from `lower_module` when
+  `--backend=native`) and runs one more `InferTypes`, so returns, joins and call nodes agree with the callee and the
+  memory passes see the cell. Same step: a by-ref bare `array` parameter is `assoc[cell, cell]` (an array of cells
+  under keys of either kind; was a post-inference `vec[cell]` in `MirFixups`, its reads left `unknown`), and an
+  untyped property no inference typed is a cell slot (declared `array` / `?array` slots keep their hint's checks).
+  The LLVM path is untouched (its `unknown` parameter is a raw array word). Tests: `nat_unk_erased_params`.
+- **Shared front end (both backends).**
+  - `array_pop` / `array_shift` of an erased array (`[]`, a bare `array`) are cells: the node agrees with the `_cell`
+    take `EmitLlvmBuiltins::takeSymbol` already lowers `unknown` to.
+  - A static initialised `[]` takes the element its element stores join to (array elements included, a copy of its
+    own element ignored, `[]` stores no evidence): `__mc_nbuf_op`'s `static $data = []` was `vec[unknown]` and every
+    `array_pop($data[$h])` refused (60 corpus cases: SplFixedArray, `Manticore\Ds`, attributes). Test:
+    `nat_static_erased_init`, aot `static_local_erased_init_elems`.
+  - Monomorphize: a clone built from a generic an earlier round specialized keeps calls keyed by the generic's
+    closure (`usort$mono$…___closure_N` while the clone freshened `N`): the specialization invoked `__closure_N`
+    with the fresh closure's env (a capture typed `obj<…>` read as the generic's cell: "Value of type float is not
+    callable"). Such calls are pointed back at the generic so the next round specializes them on the fresh closure
+    (`unpointFreshened`). Test: `nat_mono_fresh_closure`.
+- **Native.** `array_pop` / `array_shift` of a reference-rooted element (a static's `$data[$h]`: nothing but the
+  pure-keyed base is evaluated, so `separated` walks the reference's current array); a no-value static method read
+  as a value is null (the `boxNode` floor plain calls had; reflection trampolines' `return C::d()`; test
+  `nat_refl_noval_static`); an element store the front end types `cell` into a string-element local (it re-kinds the
+  buffer; LLVM converts it) is refused instead of reading the cell's payload as a string (was a SIGSEGV in
+  `closure_capture_array_value_per_call` once it compiled).
+- **Tried and dropped** (both broke LLVM cases): a `#[RefOut]` bare-`array` out-param initialised `[]` (an untouched
+  out-param must stay unset: `openssl_cms_read`'s `isset($certs)`); copying a by-value args array on entry when an
+  element reaches a method's by-ref slot (the copy cut the REF cells of `invokeArgs($o, [&$a])`). Both items stay
+  residue below.
+- **Tally** (all `tests/aot`, base = `spike/native-backend` e4ba4923b, same case list, 2939): compiled 2158 → 2247;
+  refusals naming `unknown` 156 → 38 (`: unknown` 88 → 31). By producer: raw-channel REF of `vec[unknown]` 60 → 0
+  (static `[]`), `ternary : unknown` 17 → 0, `return type` 5 → 1, `call : unknown` 5 → 0, `static_call` 2 → 0,
+  `local $x : unknown` 22 → 8, `load_local : unknown` 17 → 5, `property type` 8 → 5, `method_call` 8 → 8. No case
+  that compiled on the base refuses now. Of the 89 newly compiling, 74 print php's output and 15 do not, each a
+  native gap the refusal hid, not an `unknown` reading: native `[]` is the null pointer, so a null in an array
+  slot reads back `[]` (`array_shift_empty_int_list`, `erased_value_join`, `rc_cell_slot_flavor`); cycle / leak
+  measurements (`cc_cycle_typed_array_buffer_leaks`, `ds_vec_cycle_leak`, `splfixed_cycle_leak`, #669); destructor
+  timing (`elem_read_into_unowned_param_no_retain`, `splfixed_setsize_and_discarded_pop_release`,
+  `foreach_aggregate_iterator_released`); `arrayobject_sort_methods` (an `ArrayObject::uasort` after a `foreach`
+  over the object: "Undefined array key v"; the base compiles the 10-line repro and fails the same way);
+  `tramp_defaults_single_call` (SIGSEGV in a parameter-default factory), `newdyn_spread_arm_helpers`,
+  `dyn_method_visibility`, `access_props`, `spl_file_iterators_and_structures` (`SplFileInfo` not demanded).
+- **Residue** (`unknown`): `method_call : unknown` on erased receivers (sessions, `closure_prop_erased_receiver`,
+  `method_call_no_impl_anywhere`); by-ref out arrays whose caller variable stays `unknown` (`socket_create_pair`,
+  `proc_open` pipes, `repr_byref_obj_array`, `runtime_env`: the `#[RefOut]` init of a bare `array` is a null typed
+  `unknown`; it needs one cell slot across every store of the caller's variable); `?array` / untyped-two-kinds
+  properties (`nullable_array_prop_join`, `object_cast_nullable_array_prop`: the null-array ceiling above);
+  `array_sum : vec[unknown]` (3); the reflection trampoline's `$a[0]` by reference out of its borrowed `vec[cell]`
+  args (`reflect_method_byref_invoke`, `reflection_method_invoke_variadic_byref`: natively a REF-cell element of a
+  borrowed buffer should bind its box without the buffer being owned); a function whose every return is a call to
+  a throw-only function (`backtrace_trace_string`).
+- **LLVM impact**: `dump-llvm-mir` md5 over every AOT case against the base: 17 differ (array_pop / shift of erased
+  arrays, the static `[]` join, Monomorphize's re-specialization) — all pass on LLVM, as do the subsets `callable`
+  46, `array_walk` 2, `usort` 2, `sort` 23, `socket` 22, `refl` 87, `tramp` 5, `mono` 6, `infer` 3, `narrow` 15,
+  `return` 78, `byref` 162, `static_local` 13.

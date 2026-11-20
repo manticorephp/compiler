@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // A clone of a generic that freshens its closures must not keep calls a previous Monomorphize round keyed
 // by the generic's closure: asort with flags (uasort over a fresh closure) next to a cell-callback uasort.
 $data = ['b' => 'img12', 'a' => 'IMG10', 'd' => 'img2', 'c' => 'img1'];
