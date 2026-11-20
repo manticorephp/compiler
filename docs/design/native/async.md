@@ -127,6 +127,24 @@ and equals the LLVM path's. `// @nbe-openssl` marks a case whose reach links Ope
 | socket | 22 | 0 | 21 | `unknown` by-ref argument 1 |
 | signal | 6 | 0 | 5 | stdClass 1 |
 
+**IO residue round (2026-11-20, `spike/native-obj5`)**, over `-k async -k stream -k socket -k fiber -k generator`
+(183 cases): 164 → 175 pass. Closed: libm math builtins (`fmod`, trig, hyperbolic, `exp`, `log10`, `log($x[, $b])`:
+`HashContext`'s unit reaches `fmod` / `log`), enum methods through a cell receiver (`Method::tryFrom($m)?->allowsBody()`:
+the whole `Http\Server` path), `$o::class`, a void call used as a value (`fn() => $w->close()`), a cell into an int
+list, `return null` from `?array`, `$this->p ?? new C()`, a cell string index (`$head[$pos]` after `strpos`), `$n ===
+false` on an int-typed local, one local bound by loops over differently typed elements / stored arrays and cells,
+an `Ffi\Ptr` slot from a cell; the HTTP streaming cases (`http_loopback_stream`, `http_multipart_stream`,
+`http_stream_no_leak`, `doc_http_stream`) and `async_fork_pull_queue` pass. Per filter after: async 72/73, stream
+28/28, socket 21/22, fiber 14/16, generator 51/55.
+
+Residue: `async_offload_readdir_shared` (`sort($got)` on an `unknown` list) and `socket_pair` (`socket_create_pair(…,
+$pair)`): the by-ref-`unknown` floor (owned elsewhere); `generators_yield_mixed` (`array_pop` of the cell
+`iterator_to_array` answers: return-type inference); `generators_method` (an `unknown` foreach subject);
+`ownflow_join_generator_in_iterator_slot` (foreach over a `Traversable` an `IteratorAggregate` also implements: no
+`getIterator` unwrap at run time); `generator_try_backtrace_slot` (`debug_backtrace`); `fiber_backtrace_depth` (a
+frame short after `resume()` from a deeper caller: the fiber's entries index from its start-time depth);
+`fiber_guard_off` (Linux-only expected output).
+
 Before (from the start of part 2): async 53 × getenv, 12 × `__mc_errno`, 3 × `__mir_stdout`, Ptr === null, putenv,
 print, flush, `__mir_stderr`; stream / socket / signal led by `__mc_errno`, `__mir_out_write_str`, `__mir_argc`,
 `__mir_stdin`, `__mir_clock_ns`, Ptr === null.

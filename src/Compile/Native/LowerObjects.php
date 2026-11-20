@@ -388,7 +388,7 @@ trait LowerObjects
             // a class the walk finds instantiated later gets it then ({@see lateCallees})
             self::$lateCell[$n->method] = true;
             foreach ($ct->classes as $cd) {
-                if (!$cd->isAbstract && self::walkLive($cd->name, $ct)) {
+                if (!$cd->isAbstract && (self::walkLive($cd->name, $ct) || self::enumNamed($cd->name) !== null)) {
                     $out[] = $ct->methodFn($cd->name, $n->method);
                     $out[] = $ct->methodFn($cd->name, '__call');
                 }
@@ -1235,6 +1235,32 @@ trait LowerObjects
         $this->emit(new LirOp('st', -1, [$this->kInt(-1), $this->adrSym(self::FA_ARGC)], 0));
     }
 
+    /**
+     * In a dispatch arm ({@see dispatch}) of reader `$tfd` whose list is shorter than the longest (`$fdA`): the
+     * channel gets the arguments past its parameters, the ones `$vals` bound for the longer targets (boxed) and then
+     * `$ov` (the arguments past every list, borrowed), and the written count `$fa`.
+     * @param int[] $vals
+     */
+    private function faArmPush(FunctionDef $tfd, FunctionDef $fdA, int $skip, array $vals, int $ov, int $fa): void
+    {
+        $this->faData();
+        $x = $this->f->newVreg();
+        $this->emit(new LirOp('const', $x, [], 0));
+        for ($j = \count($tfd->params) - $skip; $j < \count($vals); $j++) {
+            $t = $fdA->params[$j + $skip]->type;
+            $b = $fdA->params[$j + $skip]->byRef ? null : $this->boxTyped($vals[$j], $t);
+            if ($b === null) {
+                $this->reject('dispatch with arguments past a reader\'s parameters (' . $t->toString() . ')', '');
+            }
+            $this->cellRetain($b[0]);
+            $this->emit(new LirOp('mov', $x, [$this->call(ArrayRuntime::APPEND, [$x, $b[0]], 'i')]));
+        }
+        $all = $this->call(ArrayRuntime::SPREAD_C, [$x, $ov], 'i');
+        $this->arrRelease($x);
+        $this->emit(new LirOp('st', -1, [$all, $this->adrSym(self::FA_ARGX)], 0));
+        $this->emit(new LirOp('st', -1, [$this->kInt($fa), $this->adrSym(self::FA_ARGC)], 0));
+    }
+
     private const FA_ARGC = 'nrt_fa_argc';
     private const FA_ARGX = 'nrt_fa_argx';
 
@@ -1812,11 +1838,13 @@ trait LowerObjects
             $args = \array_slice($args, 0, $nA);
         }
         $readers = 0;
+        // a reader with a shorter list than the longest: each arm pushes its own surplus (its unbound arguments, then $over)
+        $faArm = false;
         foreach ($fds as $fd) {
             if ($fd->usesFuncArgs) {
                 $readers++;
                 if ($over !== [] && \count($fd->params) !== \count($fdA->params)) {
-                    $this->reject('dispatch of ' . $method . ' with arguments past its parameters', '');
+                    $faArm = true;
                 }
             }
         }
@@ -1850,8 +1878,16 @@ trait LowerObjects
         $post = \count($this->postName);
         $top = $this->slotTop;
         $vals = $this->argVals($fdA, $self ? 1 : 0, $args, $line, true);
+        $ov = -1;
         if ($readers === 0 || $fa < 0) {
             $this->dropSurplus($over);
+        } elseif ($faArm) {
+            /** @var \Compile\Mir\ArrayElement_[] $oels */
+            $oels = [];
+            foreach ($over as $a) {
+                $oels[] = new \Compile\Mir\ArrayElement_(null, $a);
+            }
+            $ov = $this->expr(new \Compile\Mir\ArrayLit($oels, Type::vec(Type::cell())));
         } else {
             foreach ($fds as $fd) {
                 if ($fd->usesFuncArgs) {
@@ -1861,7 +1897,7 @@ trait LowerObjects
             }
         }
         // a target that does not read the channel leaves what was pushed: cleared after the call
-        $faLeft = $fa >= 0 && $readers > 0 && $readers < \count($fds);
+        $faLeft = $fa >= 0 && $readers > 0 && $readers < \count($fds) && $ov < 0;
         $all = $self ? \array_merge([$recv], $vals) : $vals;
         $rk = self::methodRetKind($fd0);
         $d = $this->resultVreg($rk);
@@ -1869,7 +1905,7 @@ trait LowerObjects
         $this->emit(new LirOp('ldh', $desc, [$recv], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
         $cid = $this->f->newVreg();
         $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
-        if ($ncand <= 4 || $diffAt >= 0) {
+        if ($ncand <= 4 || $diffAt >= 0 || $ov >= 0) {
             $join = $this->f->newBlock();
             $fns = \array_keys($byFn);
             $last = \count($fns) - 1;
@@ -1894,6 +1930,9 @@ trait LowerObjects
                     // this target's own defaults from the first differing one on (constants)
                     $targs = \array_merge(\array_slice($all, 0, $diffAt), $this->argVals($tfd, $diffAt, [], $line));
                 }
+                if ($ov >= 0 && $tfd->usesFuncArgs) {
+                    $this->faArmPush($tfd, $fdA, $self ? 1 : 0, $vals, $ov, $fa);
+                }
                 $this->emit(new LirOp('call', $d, $targs, 0, false, self::symbol((string)$fn)));
                 $this->refCheck($post, $top, $live, true);
                 $this->br($join);
@@ -1914,6 +1953,9 @@ trait LowerObjects
         }
         if ($faLeft) {
             $this->faDrop();
+        }
+        if ($ov >= 0) {
+            $this->arrRelease($ov);
         }
         $this->refCopyBack($post, $top, false);
         $this->truncTmp($mark);

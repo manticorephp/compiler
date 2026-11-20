@@ -349,6 +349,11 @@ trait LowerClosures
                 $pos = [$n->value];
             } elseif ($n instanceof \Compile\Mir\Ternary) {
                 $pos = [$n->then ?? $n->cond, $n->else_];
+            } elseif ($n instanceof \Compile\Mir\ArrayLit) {
+                // a list of callables (`['strrev', 'f']`)
+                foreach ($n->elements as $el) {
+                    $pos[] = $el->value;
+                }
             }
             foreach ($pos as $x) {
                 if ($x instanceof \Compile\Mir\StringConst) {
@@ -806,6 +811,10 @@ trait LowerClosures
         /** @var array<int, Node> $defaults */
         $defaults = [];
         $rk = $fd->returnType->kind;
+        if ($rk === Type::KIND_ARRAY && self::enumElems($fd->returnType)) {
+            // ponytail: an enum array holds ordinals; no cell form of it yet (a dynamic call then finds no such method)
+            return null;
+        }
         if (self::kind($fd->returnType) === '' && $rk !== Type::KIND_VOID && $rk !== Type::KIND_NULL && $rk !== Type::KIND_UNKNOWN) {
             return null;
         }
@@ -831,8 +840,7 @@ trait LowerClosures
                 $req = $i + 1;
                 continue;
             }
-            if (!($d instanceof \Compile\Mir\IntConst || $d instanceof \Compile\Mir\FloatConst || $d instanceof \Compile\Mir\StringConst
-                || $d instanceof \Compile\Mir\BoolConst || $d instanceof NullConst)) {
+            if (!self::thunkDefault($d)) {
                 return null;
             }
             $defaults[$i] = $d;
@@ -881,6 +889,35 @@ trait LowerClosures
         self::$thunks[$name] = [$req, \count($user), $defaults, $display, $names, $rest !== null, $refs];
         self::$thunkOf[$fd->name] = $name;
         return $t;
+    }
+
+    /**
+     * A default a thunk can evaluate when the argument is not passed: a constant, or an expression over no variable
+     * (`new Box()`, `[1, 2]`) evaluated in the thunk, php's callee-side evaluation, its value released on exit.
+     */
+    private static function thunkDefault(Node $d): bool
+    {
+        /** @var Node[] $st */
+        $st = [$d];
+        while ($st !== []) {
+            $n = \array_pop($st);
+            if ($n instanceof LoadLocal || $n instanceof Closure_ || $n instanceof \Compile\Mir\StoreLocal) {
+                return false;
+            }
+            foreach ($n->children() as $c) {
+                if ($c !== null) {
+                    $st[] = $c;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** A thunk default that is not a constant: its evaluated value is owned ({@see thunkDefault}). */
+    private static function ownedDefault(Node $d): bool
+    {
+        return !($d instanceof \Compile\Mir\IntConst || $d instanceof \Compile\Mir\FloatConst || $d instanceof \Compile\Mir\StringConst
+            || $d instanceof \Compile\Mir\BoolConst || $d instanceof NullConst);
     }
 
     // ── closure bodies and thunks: prologues ──────────────────────────
@@ -954,6 +991,16 @@ trait LowerClosures
             $this->rp->binding[$name] = Type::cell();
             unset($this->rp->spilled[$name]);
         }
+        /** @var array<int, int> $ownAt */
+        $ownAt = [];
+        foreach ($defaults as $i => $d) {
+            if (!isset($refs[$i]) && self::ownedDefault($d)) {
+                // null until the default is evaluated: every exit (a raise below included) drops it
+                $ownAt[$i] = $this->f->newVreg();
+                $this->emit(new LirOp('const', $ownAt[$i], [], MemoryAbi::CELL_NULL));
+                $this->thunkOwn[] = $ownAt[$i];
+            }
+        }
         if ($display === '{closure}' && \preg_match('/^__closure_(\d+)\$t$/', $fd->name, $mm) === 1) {
             $display = $this->cloDisplay((int)$mm[1]);
         }
@@ -1004,6 +1051,15 @@ trait LowerClosures
                 $this->br($miss);
             } else {
                 $this->br($join);
+            }
+            if ($d !== null && self::ownedDefault($d)) {
+                // an evaluated default: the thunk owns it until it returns ({@see refExit})
+                $this->start($miss);
+                $c = $this->boxNode($d)[0];
+                $this->emit(new LirOp('mov', $ownAt[$i], [$c]));
+                $this->emit(new LirOp('mov', $l, [$c]));
+                $this->start($join);
+                continue;
             }
             $this->start($miss);
             // past argc: below the required count raised above, so a default or (unread) null

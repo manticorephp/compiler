@@ -106,7 +106,7 @@ final class Lower
         '__mir_obj_bag' => true, '__mir_fa_take' => true, '__mir_fa_takex' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
         'method_exists' => true, '__mir_throw_error' => true, '__mir_throw_type_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
         '__mc_errno' => true, '__mir_stdin' => true, '__mir_stdout' => true, '__mir_stderr' => true,
-        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'is_a' => true, 'is_subclass_of' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
+        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'fmod' => true, 'atan2' => true, 'hypot' => true, 'sin' => true, 'cos' => true, 'tan' => true, 'asin' => true, 'acos' => true, 'atan' => true, 'sinh' => true, 'cosh' => true, 'tanh' => true, 'exp' => true, 'log10' => true, 'log' => true, 'is_a' => true, 'is_subclass_of' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
         '__mir_ob_push' => true, '__mir_ob_pop' => true, '__mir_ob_level' => true, '__mir_ob_len' => true, '__mir_ob_peek' => true, '__mir_ob_take' => true,
         '__mir_ob_clean' => true, '__mir_ob_inuse' => true, '__mir_ob_incb' => true, '__mir_ob_implicit' => true];
 
@@ -941,8 +941,9 @@ final class Lower
                 // a local the front end types int / float at some stores and cell at others: a cell local,
                 // its scalar stores boxed ({@see storeCell}) and its scalar reads unboxed
                 $k = 'c';
-            } elseif ($old !== $k && \in_array($old, ['i', 'f', 's', 'o', 'c'], true) && \in_array($k, ['i', 'f', 's', 'o', 'c'], true)
-                && ($old === 's' || $old === 'o' || $k === 's' || $k === 'o') && !isset($this->paramNames[$n->name])) {
+            } elseif ($old !== $k && \in_array($old, ['i', 'f', 's', 'o', 'a', 'c'], true) && \in_array($k, ['i', 'f', 's', 'o', 'a', 'c'], true)
+                && ($old === 's' || $old === 'o' || $old === 'a' || $k === 's' || $k === 'o' || $k === 'a') && !isset($this->paramNames[$n->name])
+                && !$this->isRef($n->name)) {
                 // a local the front end types string / object at some stores and cell or another scalar at others (a join
                 // re-boxes it, two loops bind it to differently typed elements, `$r = false` then a string): a cell local, its typed stores boxed and its typed
                 // reads the payload (a foreach value: {@see MirFixups})
@@ -1025,7 +1026,14 @@ final class Lower
     private function bindKind(string $name, string $k): void
     {
         $old = $this->localKind[$name] ?? '';
-        if ($k === 'i' && $old === 'c') {
+        if ($old === 'c' && \in_array($k, ['i', 'f', 's', 'o'], true)) {
+            // a cell local elsewhere: the loop's typed element is boxed into it
+            return;
+        }
+        if ($old !== '' && $old !== $k && \in_array($old, ['i', 'f', 's', 'o'], true) && \in_array($k, ['i', 'f', 's', 'o'], true)
+            && !isset($this->paramNames[$name])) {
+            // two loops bind differently typed elements: a cell local
+            $this->localKind[$name] = 'c';
             return;
         }
         if ($k === 'c' && ($old === 'i' || $old === 'f' || $old === 's' || $old === 'o')) {
@@ -1565,7 +1573,8 @@ final class Lower
         if ($k === 'o' && ($fl === 'obj' || $fl === 'closure' || ($fl === 'str' && $t !== null && $t->type->isGenerator()))) {
             return $retain ? ObjectRuntime::RETAIN : ObjectRuntime::RELEASE;
         }
-        if ($k === 'c' && ($fl === 'cell' || $fl === 'str' || $fl === 'obj' || $fl === 'closure' || $fl === 'callable' || $fl === 'erasedarr')) {
+        if ($k === 'c' && ($fl === 'cell' || $fl === 'str' || $fl === 'obj' || $fl === 'closure' || $fl === 'callable' || $fl === 'erasedarr'
+            || ((\str_starts_with($fl, 'vec') || \str_starts_with($fl, 'assoc')) && !\str_contains($fl, 'buf')))) {
             return $retain ? ArrayRuntime::CELL_RETAIN : ArrayRuntime::CELL_DROP;
         }
         $this->reject('ownership op ' . $mo->op . ' ' . $fl, $t === null ? '' : $t->type->toString());
@@ -1636,6 +1645,9 @@ final class Lower
             $dropped = true;
         } elseif ($k === 'f') {
             $r = $this->asF($v);
+        } elseif ($k === 'a' && self::isNull($v)) {
+            // `return null` from a `?array` function: the null buffer (ponytail: the empty array's word, `[] === null` ceiling)
+            $r = $this->kInt(0);
         } elseif ($k === 'a') {
             if (self::kind($v->type) !== 'a') {
                 $this->rejectNode($v);
@@ -2004,6 +2016,19 @@ final class Lower
             $n = new Cmp($p, new IntConst(0, $p->type), $n->op);
             $lk = $rk = 'i';
         }
+        if (($n->op === '===' || $n->op === '!==') && (($n->right instanceof BoolConst && $n->left instanceof LoadLocal
+            && \in_array($n->left->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_ARRAY], true))
+            || ($n->left instanceof BoolConst && $n->right instanceof LoadLocal
+            && \in_array($n->right->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_ARRAY], true)))) {
+            // a local the front end typed int / float / string / array against true / false (`$n === false` after a
+            // call narrowed to int): never identical
+            $same = $n->op === '!==';
+            if ($dst === '') {
+                $this->emit(new LirOp('cbr', -1, [$this->kInt($same ? 1 : 0)], 0, true, '', 'ne', $t1, $t2));
+                return -1;
+            }
+            return $this->kInt($same ? 1 : 0);
+        }
         if (($n->op === '===' || $n->op === '!==') && (($lk === 'a' && self::isNull($n->right)) || ($rk === 'a' && self::isNull($n->left)))) {
             // an array-typed value against null (a `?array` parameter, `stream_select`'s sets): null reaches an array
             // slot as the null buffer, the empty array's word. ponytail: `[] === null` is true here; a nullable array
@@ -2301,6 +2326,12 @@ final class Lower
         }
         if ($n instanceof NullCoalesce_) {
             return $this->coalesce($n);
+        }
+        if ($n instanceof \Compile\Mir\ClassName_ && \in_array(self::kind($n->operand->type), ['o', 'c'], true)) {
+            // `$o::class` on an object (php 8): its class name, get_class's
+            $gc = new \Compile\Mir\Call('get_class', [$n->operand], Type::string_());
+            $gc->line = $n->line;
+            return $this->expr($gc);
         }
         if ($n instanceof Concat) {
             return $this->concat($n);
@@ -2890,10 +2921,10 @@ final class Lower
                 $this->rejectNode($n);
             }
         }
-        if ($k === 'a') {
+        if ($k === 'a' && ($this->localKind[$n->name] ?? '') !== 'c') {
             return $this->storeArray($n);
         }
-        if ($k === 'c' || (($k === 'i' || $k === 'f' || $k === 's' || $k === 'o') && ($this->localKind[$n->name] ?? '') === 'c')) {
+        if ($k === 'c' || (($k === 'i' || $k === 'f' || $k === 's' || $k === 'o' || $k === 'a') && ($this->localKind[$n->name] ?? '') === 'c')) {
             return $this->storeCell($n);
         }
         if ($k === 's') {

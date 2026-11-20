@@ -1,0 +1,8 @@
+40
+ghost([1,"b"])
+other([7])
+named({"a":1,"b":2})
+viaVar([3,4])
+bool(true)
+bool(false)
+Call to undefined method Plain::ghost()

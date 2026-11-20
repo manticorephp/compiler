@@ -1,0 +1,20 @@
+T1 6 '/** The class. */'
+one 11-14 '/** One. */'
+abs 16-16 false
+array(1) {
+  ["a"]=>
+  array(5) {
+    [0]=>
+    int(1)
+    [1]=>
+    float(2.5)
+    [2]=>
+    bool(true)
+    [3]=>
+    NULL
+    [4]=>
+    string(3) "x;y"
+  }
+}
+int(5)
+string(8) "stdClass"

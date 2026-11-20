@@ -72,3 +72,106 @@ function strcspn(string $string, string $characters, int $offset = 0, ?int $leng
     }
     return $i - $offset;
 }
+
+/**
+ * unserialize() of null / bool / int / float / string and arrays of them (the LLVM path's codegen builtin
+ * `__mc_unser_native`): the value, with {@see __mc_unser_ok} answering 1; anything else (an object, a reference, an
+ * unusual spelling, malformed input) answers 0, and the caller's PHP parser takes it.
+ */
+final class __NatUnser
+{
+    public static int $ok = 0;
+    /** the read position; -1 once the input left the plain subset */
+    public static int $p = 0;
+}
+
+function __mc_unser_native(string $data): mixed
+{
+    __NatUnser::$p = 0;
+    $v = __nat_unser_val($data, \strlen($data));
+    __NatUnser::$ok = __NatUnser::$p > 0 ? 1 : 0;
+    return __NatUnser::$ok === 1 ? $v : null;
+}
+
+function __mc_unser_ok(): int
+{
+    return __NatUnser::$ok;
+}
+
+/** The value at {@see __NatUnser::$p}, the position moved past it (-1: not in the plain subset). */
+function __nat_unser_val(string $s, int $n): mixed
+{
+    $p = __NatUnser::$p;
+    __NatUnser::$p = -1;
+    if ($p < 0 || $p + 1 >= $n) {
+        return null;
+    }
+    $t = $s[$p];
+    if ($t === 'N') {
+        if ($s[$p + 1] === ';') {
+            __NatUnser::$p = $p + 2;
+        }
+        return null;
+    }
+    if ($s[$p + 1] !== ':') {
+        return null;
+    }
+    $e = \strpos($s, $t === 's' || $t === 'a' ? ':' : ';', $p + 2);
+    if ($e === false) {
+        return null;
+    }
+    $e = (int)$e;
+    $tok = \substr($s, $p + 2, $e - $p - 2);
+    if ($t === 'b' || $t === 'i') {
+        if ((string)(int)$tok !== $tok || ($t === 'b' && $tok !== '0' && $tok !== '1')) {
+            return null;
+        }
+        __NatUnser::$p = $e + 1;
+        return $t === 'b' ? $tok === '1' : (int)$tok;
+    }
+    if ($t === 'd') {
+        if (!\is_numeric($tok) || \trim($tok) !== $tok) {
+            return null;
+        }
+        __NatUnser::$p = $e + 1;
+        return (float)$tok;
+    }
+    if ($t !== 's' && $t !== 'a') {
+        return null;
+    }
+    $len = (int)$tok;
+    if ((string)$len !== $tok || $len < 0) {
+        return null;
+    }
+    if ($t === 's') {
+        if ($e + 3 + $len >= $n || $s[$e + 1] !== '"' || $s[$e + 2 + $len] !== '"' || $s[$e + 3 + $len] !== ';') {
+            return null;
+        }
+        __NatUnser::$p = $e + 4 + $len;
+        return \substr($s, $e + 2, $len);
+    }
+    if ($e + 1 >= $n || $s[$e + 1] !== '{') {
+        return null;
+    }
+    __NatUnser::$p = $e + 2;
+    $a = [];
+    for ($i = 0; $i < $len; $i++) {
+        $k = __nat_unser_val($s, $n);
+        if (!\is_int($k) && !\is_string($k)) {
+            __NatUnser::$p = -1;
+            return null;
+        }
+        $v = __nat_unser_val($s, $n);
+        if (__NatUnser::$p < 0) {
+            return null;
+        }
+        $a[$k] = $v;
+    }
+    $q = __NatUnser::$p;
+    if ($q < 0 || $q >= $n || $s[$q] !== '}') {
+        __NatUnser::$p = -1;
+        return null;
+    }
+    __NatUnser::$p = $q + 1;
+    return $a;
+}

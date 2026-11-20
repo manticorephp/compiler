@@ -1,0 +1,26 @@
+bool(false)
+bool(true)
+bool(false)
+ArrayObject M -
+closed
+NULL
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(1) "2"
+  [2]=>
+  int(3)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+int(0)
+Box 0
+cz
+n3
+12a
+[[["leaf"]]]

@@ -1,0 +1,11 @@
+drop fresh
+1xfresh2 1
+drop fresh
+2yfresh2 2
+3zgiven2 3
+drop given
+drop fresh
+4xfresh2 4
+drop fresh
+5xfresh0 5
+end

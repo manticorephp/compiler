@@ -169,7 +169,7 @@ function __mc_json_escape(string $s, int $flags = 0): string {
     for ($i = 0; $i < $n; $i = $i + 1) {
         $o = \ord($s[$i]);
         if ($o < 0x20 || $o === 0x22 || $o === 0x5c
-            || ($o === 0x2f && !$rawSlash) || ($o >= 0x80 && !$rawUni)
+            || ($o === 0x2f && !$rawSlash) || $o >= 0x80
             || ($hexTag && ($o === 0x3c || $o === 0x3e))
             || ($hexAmp && $o === 0x26) || ($hexApos && $o === 0x27)
         ) {
@@ -200,42 +200,80 @@ function __mc_json_escape(string $s, int $flags = 0): string {
         elseif ($o === 0x0c) { $out = $out . '\\f'; $i = $i + 1; }
         elseif ($o < 0x20) { $out = $out . '\\u00' . \__mc_json_hex($o, 2); $i = $i + 1; }
         elseif ($o < 0x80) { $out = $out . $s[$i]; $i = $i + 1; }
-        elseif ($rawUni) {
-            // JSON_UNESCAPED_UNICODE: the sequence rides through as its own
-            // bytes. Still decoded by LENGTH so a multi-byte character is
-            // copied whole — a byte-at-a-time passthrough would be identical
-            // here, but the length is what a validating pass will need.
-            $w = 1;
-            if ($o >= 0xF0) { $w = 4; }
-            elseif ($o >= 0xE0) { $w = 3; }
-            elseif ($o >= 0xC0) { $w = 2; }
-            $out = $out . \substr($s, $i, $w);
-            $i = $i + $w;
-        }
         else {
-            // UTF-8 lead byte → decode the 2/3/4-byte sequence to a codepoint.
-            if ($o >= 0xF0) {
-                $cp = (($o & 7) << 18) | ((\ord($s[$i + 1]) & 0x3f) << 12)
-                    | ((\ord($s[$i + 2]) & 0x3f) << 6) | (\ord($s[$i + 3]) & 0x3f);
-                $i = $i + 4;
-            } elseif ($o >= 0xE0) {
-                $cp = (($o & 0xf) << 12) | ((\ord($s[$i + 1]) & 0x3f) << 6)
-                    | (\ord($s[$i + 2]) & 0x3f);
-                $i = $i + 3;
+            // php_next_utf8_char: a well-formed sequence decodes to its codepoint; a malformed one (overlong, a
+            // surrogate, past U+10FFFF, truncated) is skipped, substituted or fails the call (JSON_ERROR_UTF8)
+            $u = \__mc_json_utf8($s, $i, $n);
+            if ($u < 0) {
+                $i = $i - $u;
+                if (($flags & 1048576) !== 0) { continue; }                     // JSON_INVALID_UTF8_IGNORE
+                if (($flags & 2097152) === 0) { \__mc_json_err(5); return "\0"; } // not SUBSTITUTE: the caller's null
+                $cp = 0xFFFD;
+                $w = 0;
             } else {
-                $cp = (($o & 0x1f) << 6) | (\ord($s[$i + 1]) & 0x3f);
-                $i = $i + 2;
+                $cp = $u >> 3;
+                $w = $u & 7;
             }
-            if ($cp > 0xFFFF) {
-                $cp = $cp - 0x10000;
-                $out = $out . '\\u' . \__mc_json_hex(0xD800 + ($cp >> 10), 4)
-                     . '\\u' . \__mc_json_hex(0xDC00 + ($cp & 0x3FF), 4);
+            if ($rawUni && (($flags & 2048) !== 0 || $cp < 0x2028 || $cp > 0x2029)) {
+                // JSON_UNESCAPED_UNICODE: the sequence as its own bytes (U+2028/9 only with UNESCAPED_LINE_TERMINATORS)
+                $out = $out . ($w === 0 ? "\u{FFFD}" : \substr($s, $i, $w));
+            } elseif ($cp > 0xFFFF) {
+                $c = $cp - 0x10000;
+                $out = $out . '\\u' . \__mc_json_hex(0xD800 + ($c >> 10), 4)
+                     . '\\u' . \__mc_json_hex(0xDC00 + ($c & 0x3FF), 4);
             } else {
                 $out = $out . '\\u' . \__mc_json_hex($cp, 4);
             }
+            $i = $i + $w;
         }
     }
     return $out;
+}
+
+/**
+ * The UTF-8 sequence at `$i` (a non-ASCII lead): `cp << 3 | length`, or minus the bytes php skips over a
+ * malformed one (ext/standard/html.c php_next_utf8_char).
+ */
+function __mc_json_utf8(string $s, int $i, int $n): int {
+    $c = \ord($s[$i]);
+    $avail = $n - $i;
+    $b1 = $avail > 1 ? \ord($s[$i + 1]) : 0;
+    $b2 = $avail > 2 ? \ord($s[$i + 2]) : 0;
+    $b3 = $avail > 3 ? \ord($s[$i + 3]) : 0;
+    $t1 = $b1 >= 0x80 && $b1 <= 0xBF;
+    $t2 = $b2 >= 0x80 && $b2 <= 0xBF;
+    $t3 = $b3 >= 0x80 && $b3 <= 0xBF;
+    $l1 = $b1 < 0x80 || ($b1 >= 0xC2 && $b1 <= 0xF4);
+    $l2 = $b2 < 0x80 || ($b2 >= 0xC2 && $b2 <= 0xF4);
+    $l3 = $b3 < 0x80 || ($b3 >= 0xC2 && $b3 <= 0xF4);
+    if ($c < 0xC2) { return -1; }
+    if ($c < 0xE0) {
+        if ($avail < 2) { return -1; }
+        if (!$t1) { return $l1 ? -1 : -2; }
+        return (((($c & 0x1F) << 6) | ($b1 & 0x3F)) << 3) | 2;
+    }
+    if ($c < 0xF0) {
+        if ($avail < 3 || !$t1 || !$t2) {
+            if ($avail < 2 || $l1) { return -1; }
+            if ($avail < 3 || $l2) { return -2; }
+            return -3;
+        }
+        $cp = (($c & 0x0F) << 12) | (($b1 & 0x3F) << 6) | ($b2 & 0x3F);
+        if ($cp < 0x800 || ($cp >= 0xD800 && $cp <= 0xDFFF)) { return -3; }
+        return ($cp << 3) | 3;
+    }
+    if ($c < 0xF5) {
+        if ($avail < 4 || !$t1 || !$t2 || !$t3) {
+            if ($avail < 2 || $l1) { return -1; }
+            if ($avail < 3 || $l2) { return -2; }
+            if ($avail < 4 || $l3) { return -3; }
+            return -4;
+        }
+        $cp = (($c & 0x07) << 18) | (($b1 & 0x3F) << 12) | (($b2 & 0x3F) << 6) | ($b3 & 0x3F);
+        if ($cp < 0x10000 || $cp > 0x10FFFF) { return -4; }
+        return ($cp << 3) | 4;
+    }
+    return -1;
 }
 
 /**
@@ -542,11 +580,18 @@ function __mc_json_enc(mixed $v, int $flags = 0, int $maxDepth = 512, int $depth
     if (is_string($v)) {
         // JSON_NUMERIC_CHECK re-reads a numeric string AS a number, so "012"
         // encodes as 12 and "1.5" as 1.5. Non-numeric strings are untouched.
-        if (($flags & 32) !== 0 && is_numeric($v)) {
-            return __mc_json_numeric($v, $flags);
+        // (a value past the float range stays a string, php's php_json_is_valid_double)
+        if (($flags & 32) !== 0) {
+            $num = \__mc_json_numcheck($v);
+            if (is_int($num)) { return (string)$num; }
+            if (is_float($num)) { return __mc_json_float($num, $flags); }
         }
-        return '"' . __mc_json_escape($v, $flags) . '"';
+        $e = __mc_json_escape($v, $flags);
+        // malformed UTF-8 (JSON_ERROR_UTF8 set): null in its place
+        return $e === "\0" ? "null" : '"' . $e . '"';
     }
+    // a resource: php's JSON_ERROR_UNSUPPORTED_TYPE, null in its place
+    if (\is_resource($v)) { \__mc_json_err(8); return "null"; }
     // php stops at $depth and fails the WHOLE call; the caller turns a set slot
     // into `false`. Emitting "null" here and carrying on was this epic's own
     // divergence, introduced when the parameter was added.
@@ -602,7 +647,8 @@ function __mc_json_obj(array $a, int $flags, int $maxDepth, int $depth,
         if (!$first) { $out = $out . "," . $nl; }
         $first = false;
         $ks = is_string($k) ? $k : (string)$k;
-        $out = $out . $pad . '"' . __mc_json_escape($ks, $flags) . '"' . $colon
+        $ke = __mc_json_escape($ks, $flags);
+        $out = $out . $pad . '"' . ($ke === "\0" ? "" : $ke) . '"' . $colon
              . __mc_json_enc($val, $flags, $maxDepth, $depth + 1);
     }
     return $out . $nl . $endPad . "}";
@@ -619,35 +665,6 @@ function __mc_json_indent(int $depth): string {
     static $pads = [];
     if (!isset($pads[$depth])) { $pads[$depth] = \str_repeat(" ", 4 * $depth); }
     return $pads[$depth];
-}
-
-/**
- * JSON_NUMERIC_CHECK's conversion, decided LEXICALLY rather than by arithmetic.
- * php's rule is the one `+ 0` uses: an integer string that fits gives an int,
- * and a fraction, an exponent or an overflow gives a float. Neither `$cell + 0`
- * nor `$string + 0` can answer that here — the first reads the erased carrier as
- * an integer, the second is statically typed `int` and truncates `"1.5"` to 1 —
- * so the shape of the string decides, and the cast that follows is exact.
- */
-function __mc_json_numeric(string $s, int $flags): string {
-    $t = \trim($s);
-    $isFloat = \strpos($t, ".") !== false || \strpos($t, "e") !== false
-            || \strpos($t, "E") !== false;
-    if (!$isFloat) {
-        $neg = $t !== "" && $t[0] === "-";
-        $d = \ltrim($t, "+-");
-        $d = \ltrim($d, "0");
-        if ($d === "") { return "0"; }
-        // Compare against the bound as TEXT: the int cast saturates, so it
-        // cannot detect its own overflow, and a float round-trip lands on the
-        // same double for both sides of the boundary.
-        $limit = $neg ? "9223372036854775808" : "9223372036854775807";
-        $ld = \strlen($d);
-        $ll = \strlen($limit);
-        if ($ld > $ll || ($ld === $ll && \strcmp($d, $limit) > 0)) { $isFloat = true; }
-    }
-    if ($isFloat) { return __mc_json_float((float)$t, $flags); }
-    return (string)(int)$t;
 }
 
 /** A float, with JSON_PRESERVE_ZERO_FRACTION's trailing `.0`. php prints an

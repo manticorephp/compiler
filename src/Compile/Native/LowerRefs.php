@@ -36,6 +36,8 @@ trait LowerRefs
     private array $refAddr = [];
     /** @var array<string, int> owning A name → box vreg (0 = none) */
     private array $refOwn = [];
+    /** @var int[] cells a thunk evaluated for omitted defaults: dropped on every exit ({@see LowerClosures::thunkEntry}) */
+    private array $thunkOwn = [];
     /** @var array<string, string> frame-boxed name → value class: its box is allocated at the first access that needs one ({@see boxAt}) */
     private array $lazyBox = [];
     /** frame slots in use by the call being lowered (a nested call allocates above) */
@@ -68,6 +70,7 @@ trait LowerRefs
         $this->rp = new RefPlan($fd, $this->callees, $this->refTargets(...), \count(self::closureCaps($fd) ?? []));
         $this->refAddr = [];
         $this->refOwn = [];
+        $this->thunkOwn = [];
         $this->lazyBox = [];
         $this->slotTop = 0;
         $this->postName = [];
@@ -701,6 +704,9 @@ trait LowerRefs
     {
         foreach ($this->refOwn as $name => $o) {
             $this->call($this->boxRel($name), [$o], '');
+        }
+        foreach ($this->thunkOwn as $o) {
+            $this->call(CellRuntime::DROP, [$o], '');
         }
     }
 

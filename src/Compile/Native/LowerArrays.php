@@ -261,6 +261,16 @@ trait LowerArrays
             }
             return $w;
         }
+        if (self::kind($v->type) === 'c' && $slot === 'i') {
+            // a cell into an int slot (`$o->ids[] = $n`, `$n` an erased list's element): its integer value
+            $own = $this->cellOwned($v);
+            $c = $this->cellOf($v);
+            $w = $this->call(CellRuntime::TO_INT, [$c], 'i');
+            if ($own) {
+                $this->cellDrop($c);
+            }
+            return $w;
+        }
         $w = $this->elemWord($v, $slot);
         $this->coOwn($v, $w);
         return $w;
@@ -603,6 +613,24 @@ trait LowerArrays
         if (($fk === 'o' && self::kind($l->type) === 'o' && self::enumOf($l->type) === null || $fk === 'a' && self::kind($l->type) === 'a' && !self::isNull($n->right))
             && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 'a' && !self::freshArr($l->array)) {
             return $this->coalesceObj($n, $l);
+        }
+        if ($fk === 'o' && ($l instanceof \Compile\Mir\PropertyAccess_ || $l instanceof \Compile\Mir\LoadLocal) && self::kind($l->type) === 'o'
+            && self::enumOf($l->type) === null && self::enumOf($n->right->type) === null && $this->own->condOwnedTemp($n)) {
+            // `$this->p ?? new C()` over a nullable object: the (borrowed) object when set, else the default; owned either way
+            $d = $this->f->newVreg();
+            $hit = $this->f->newBlock();
+            $no = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $w = $this->expr($l);
+            $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'ne', $hit->id, $no->id));
+            $this->start($hit);
+            $this->call(ObjectRuntime::RETAIN, [$w], '');
+            $this->emit(new LirOp('mov', $d, [$w]));
+            $this->br($join);
+            $this->start($no);
+            $this->ternArm($n->right, 'o', 'obj', $d);
+            $this->start($join);
+            return $d;
         }
         if (!($l instanceof ArrayAccess_) || ($fk !== 'i' && $fk !== 'f' && !$str)) {
             $this->rejectNode($n);

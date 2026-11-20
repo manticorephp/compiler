@@ -104,6 +104,11 @@ trait LowerCells
             // an untyped method result (`mixed` with no live implementor to narrow it) is a cell
             return [$this->cellMark($this->expr($n)), -1];
         }
+        if ($n->type->kind === Type::KIND_VOID && ($n instanceof \Compile\Mir\MethodCall_ || $n instanceof \Compile\Mir\Call || $n instanceof \Compile\Mir\StaticCall_)) {
+            // a call of a void function used as a value (`fn() => $o->close()`): php's null, after the call
+            $this->expr($n);
+            return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
+        }
         $en = self::enumOf($n->type);
         if ($en !== null) {
             return [$this->boxPayload($this->enumCase($en, $this->expr($n)), MemoryAbi::CELL_TAG_OBJ), -1];
@@ -148,8 +153,27 @@ trait LowerCells
             // ponytail: a typed enum array holds ordinals under an INT hint; boxed, its elements would read as ints
             $this->reject('enum array into a cell', $n->type->toString());
         }
-        $v = $this->expr($n);
-        $tk = $n->type->kind;
+        return $this->boxTyped($this->expr($n), $n->type) ?? $this->rejectNode($n);
+    }
+
+    /**
+     * Box value vreg `$v` of static type `$t` ({@see boxNode}'s tail): [cell, raw], a payload borrowed; null for a
+     * class no cell takes (an enum's ordinal).
+     * @return int[]|null
+     */
+    private function boxTyped(int $v, Type $t): ?array
+    {
+        $tk = $t->kind;
+        $k = self::kind($t);
+        if ($k === 'c') {
+            return [$v, -1];
+        }
+        if ($k === 'f') {
+            return [$this->boxFloat($v), -1];
+        }
+        if (self::enumOf($t) !== null) {
+            return null;
+        }
         if ($tk === Type::KIND_INT) {
             return [$this->boxInt($v), $v];
         }
@@ -185,7 +209,7 @@ trait LowerCells
             $this->start($join);
             return [$d, $v];
         }
-        $this->rejectNode($n);
+        return null;
     }
 
     /** The value under a materialized box. */
@@ -1143,7 +1167,8 @@ trait LowerCells
             $this->start($ok);
             return $this->enumOrdinal($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
         }
-        $sym = $k === Type::KIND_INT ? CellRuntime::ARG_INT : ($k === Type::KIND_FLOAT ? CellRuntime::ARG_FLOAT
+        // an `Ffi\Ptr` slot holds the address word (kind 'i'): an int cell, else php's TypeError
+        $sym = $k === Type::KIND_INT || ($k === Type::KIND_OBJ && $t->class === 'Ffi\\Ptr') ? CellRuntime::ARG_INT : ($k === Type::KIND_FLOAT ? CellRuntime::ARG_FLOAT
             : ($k === Type::KIND_BOOL ? CellRuntime::ARG_BOOL : ($k === Type::KIND_STRING ? CellRuntime::ARG_STR : '')));
         if ($sym === '') {
             $this->reject('cell into a ' . $t->toString() . ' slot', '');
@@ -1523,10 +1548,15 @@ trait LowerCells
             $this->start($ok);
             return [$r, -1];
         }
-        if (self::freshArr($l->array)) {
-            $this->reject('?? on a fresh array temp', '');
+        if ($l->array instanceof \Compile\Mir\ArrayAccess_ && $l->array->type->kind === Type::KIND_ARRAY && self::kind($l->array->array->type) === 'a') {
+            // a nested probe over typed levels (`$t[2]['f'] ?? d`): an absent outer level answers `$no` too, never raises
+            $a = $this->probeElem($l->array, $no)[1];
+        } else {
+            if (self::freshArr($l->array)) {
+                $this->reject('?? on a fresh array temp', '');
+            }
+            $a = $this->arrBase($l->array);
         }
-        $a = $this->arrBase($l->array);
         $kk = $this->keyKind($l->index);
         $key = $this->expr($l->index);
         $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
