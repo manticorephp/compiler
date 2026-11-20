@@ -217,9 +217,10 @@ Test: `null_string_sinks` (hand-written expected).
   `__nrt_out` (the funnel every echo, `print`, `printf`, `__mir_out_write_str` reaches) checks `depth | incb` first and
   hands the bytes to `__nrt_ob_write` when non-zero: a handler's own output is dropped, a level being drained is skipped
   (the LLVM `@__mir_ob_target` rules). `fwrite(STDOUT)` / `php://stdout` still bypass the buffers, as in php.
-  `ob_implicit_flush` is a no-op (the echo buffer drains by size, not by a clock). Exit: a program that reaches
-  `ob_start` gets `__nat_shutdown_ob` (prelude/native/shutdown.php) as its shutdown drain: the register_shutdown_function
-  queue, then `__mc_ob_shutdown` (every open level flushed through its handler), on every way out. `__mc_ob_call` is
+  `ob_implicit_flush` is a no-op (the echo buffer drains by size, not by a clock). Exit: `ob_start` is routed to `__nat_ob_start` (prelude/native/shutdown.php), whose first call arms
+  `__NatShutdown::$drain`; `__nat_shutdown` (the register_shutdown_function queue's drain, demanded with `ob_start`) calls it after
+  the queue, on every way out: `__mc_ob_shutdown` flushes every open level through its handler. (A first version made a
+  second drain symbol the runtime called; the self-built compiler then miscompiled itself, see §11 residue.) `__mc_ob_call` is
   routed to `__nat_ob_call` (the handler through the dynamic-call family: an `[$obj, 'm']` handler needs no dynamic
   method call). Tests: `nat_ob_*` (10, php oracle; the aot `ob_*` cases).
 - **Builtins by a runtime-built name** (`$f = 'str' . 'len'; $f(…)`): when the program has a dynamic call whose callee is

@@ -792,12 +792,7 @@ trait LowerExceptions
     /** The shutdown drain's symbol, '' when the program registers no shutdown function. */
     public function shutdownSym(): string
     {
-        foreach ([Routes::SHUTDOWN_OB, self::SHUTDOWN] as $fn) {
-            if (isset($this->callees[$fn])) {
-                return self::symbol($fn);
-            }
-        }
-        return '';
+        return isset($this->callees[self::SHUTDOWN]) ? self::symbol(self::SHUTDOWN) : '';
     }
 
     /** exit()'s argument of another class than string / int (prelude/native): printed when a string, the status. */

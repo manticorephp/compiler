@@ -11,6 +11,8 @@ final class __NatShutdown
     /** @var mixed[] */
     public static array $args = [];
     public static bool $ran = false;
+    /** The output-buffer drain, set by the first ob_start() ({@see __nat_ob_start}); null = none open yet. */
+    public static mixed $drain = null;
 }
 
 function __nat_register_shutdown(mixed $callback, mixed ...$args): bool
@@ -45,15 +47,23 @@ function __nat_shutdown(): void
             }
         }
     }
+    $d = __NatShutdown::$drain;
+    if ($d !== null) {
+        $d();
+    }
 }
 
-/** The drain a program that calls ob_start() runs: the queue, then every open buffer (php: shutdown functions first). */
-function __nat_shutdown_ob(): void
+/**
+ * ob_start() (routed here, Lower::ROUTES): the first call arms the shutdown drain, which runs after the queue on every way
+ * out (php: shutdown functions first, then the buffers through their handlers).
+ */
+function __nat_ob_start(mixed $callback = null, int $chunk_size = 0, int $flags = 112): bool
 {
-    __nat_shutdown();
-    __mc_ob_shutdown();
+    if (__NatShutdown::$drain === null) {
+        __NatShutdown::$drain = static fn(): int => __mc_ob_shutdown();
+    }
+    return ob_start($callback, $chunk_size, $flags);
 }
-
 /** prelude/ob.php `__mc_ob_call`, through the dynamic-call family (an `[$obj, 'm']` handler is a callable there). */
 function __nat_ob_call(mixed $cb, string $buf, int $phase): string
 {

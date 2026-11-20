@@ -26,7 +26,7 @@ final class Routes
         '__mir_export_object' => '__nat_export_object', '__mc_unhandled_match_msg' => '__nat_unhandled_match_msg',
         'iterator_to_array' => '__nat_iterator_to_array', 'iterator_count' => '__nat_iterator_count',
         'register_shutdown_function' => '__nat_register_shutdown', 'getenv' => '__nat_getenv', 'putenv' => '__nat_putenv',
-        '__mc_ob_call' => '__nat_ob_call',
+        '__mc_ob_call' => '__nat_ob_call', 'ob_start' => '__nat_ob_start',
         '__mc_refl_find' => '__nat_refl_find', '__mc_refl_fn_find' => '__nat_refl_fn_find', '__mc_refl_parent' => '__nat_refl_parent',
         '__mc_refl_mrow' => '__nat_refl_mrow', '__mc_refl_prow' => '__nat_refl_prow', '__mc_refl_member' => '__nat_refl_member',
         '__mc_refl_tramp' => '__nat_refl_tramp'];
@@ -38,9 +38,6 @@ final class Routes
      */
     public const ARITY_ROUTES = ['array_keys' => '__mc_array_keys_search'];
 
-    /** The queue, then the output buffers (a program that calls ob_start): the one drain every way out runs. */
-    public const SHUTDOWN_OB = '__nat_shutdown_ob';
-    public const OB_SHUTDOWN = '__mc_ob_shutdown';
     public const VAR_DUMP_LIST = '__nat_var_dump_list';
     /** `pow` / `**` over ints and over numeric cells ({@see LowerBuiltins::stdBuiltin}) */
     public const IPOW = '__nat_ipow';
@@ -60,7 +57,7 @@ final class Routes
         'set_exception_handler' => ['__nat_call_dyn', '__nat_xh_dispatch', '__nat_xh_stack'],
         'register_shutdown_function' => ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_shutdown', '__nat_is_callable'],
         // the buffers drain after the shutdown queue on every way out; a handler is a callable
-        'ob_start' => ['__nat_shutdown_ob', '__nat_shutdown', '__mc_ob_shutdown', '__nat_ob_call', '__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_is_callable'],
+        'ob_start' => ['__nat_shutdown', '__mc_ob_shutdown', '__nat_ob_call', '__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_is_callable'],
         // LowerExprs / ExtractScope rewrite these into calls of the helpers (and call_user_func into a dynamic call)
         'extract' => ['__mc_extract_plan', '__mc_extract_count'],
         'call_user_func' => self::DYN,

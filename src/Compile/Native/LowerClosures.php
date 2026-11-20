@@ -338,10 +338,10 @@ trait LowerClosures
             \array_push($need, self::DYN, self::DYN_ARR, self::DYN_SPREAD, self::DYN_NAMED, self::REST_EXTRA, self::SHUTDOWN, self::IS_CALLABLE);
         }
         if ($n instanceof Call && $n->function === 'ob_start') {
-            // the buffers drain after the shutdown queue, on every way out ({@see SHUTDOWN_OB}); a handler is a callable
+            // the buffers drain after the shutdown queue, on every way out ({@see __nat_ob_start}); a handler is a callable
             self::$dynCalls = true;
             self::$namedDyn = true;
-            \array_push($need, self::DYN, self::DYN_ARR, self::DYN_SPREAD, self::DYN_NAMED, self::REST_EXTRA, self::SHUTDOWN, Routes::SHUTDOWN_OB, Routes::OB_SHUTDOWN, self::IS_CALLABLE);
+            \array_push($need, self::DYN, self::DYN_ARR, self::DYN_SPREAD, self::DYN_NAMED, self::REST_EXTRA, self::SHUTDOWN, '__mc_ob_shutdown', self::IS_CALLABLE);
         }
         if ($n instanceof Call && ($n->function === 'exit' || $n->function === 'die')) {
             $need[] = self::EXIT_ARG;
