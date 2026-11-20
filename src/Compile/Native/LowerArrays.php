@@ -820,6 +820,12 @@ trait LowerArrays
             // an element type the front end left unknown holds cells (a typed store into it boxes, below)
             $slot = 'c';
         }
+        if (($slot === 's' || $slot === 'o' || $slot === 'a' || $slot === 'i' || $slot === 'f') && self::kind($n->value->type) === 'c'
+            && self::kind($n->type) === 'c' && $base instanceof LoadLocal) {
+            // the front end re-kinds the buffer to cells at this store (the LLVM path converts it; later reads see
+            // `…[cell]`): one class per native local, and the cell's payload is no string / object / array word
+            $this->reject('element store re-kinding a typed buffer to cells', $base->type->toString());
+        }
         $w = $this->slotWord($n->value, $slot);
         if ($late) {
             $a = $this->separated($base);

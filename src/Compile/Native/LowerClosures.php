@@ -253,13 +253,14 @@ trait LowerClosures
                     $p->type = Type::assoc(Type::cell(), Type::cell());
                     $changed = true;
                 }
+
             }
         }
         foreach ($m->classes as $cd) {
-            // a property no inference typed (`?array`, an untyped one stored two kinds): a cell slot natively
-            // (a bare `array` slot keeps its erased-vec reading, {@see declSlotType}: it raises php's TypeError for a non-array)
+            // an untyped property no inference typed (stored two kinds): a cell slot natively. A declared one keeps its
+            // hint's checks: an `array` / `?array` slot is not a `mixed` one ({@see declSlotType})
             foreach ($cd->propertyTypes as $pn => $t) {
-                if ($t->kind === Type::KIND_UNKNOWN && ($cd->propertyMeta[$pn]->typeHint ?? '') !== 'array') {
+                if ($t->kind === Type::KIND_UNKNOWN && ($cd->propertyMeta[$pn]->typeHint ?? '') === '') {
                     $cd->propertyTypes[$pn] = Type::cell();
                     $changed = true;
                 }
