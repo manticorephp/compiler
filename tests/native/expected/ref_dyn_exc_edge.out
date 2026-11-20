@@ -4,4 +4,5 @@ denormal
 bool(true)
 big
 int(9223372036854775804)
-TypeError RuntimeException retype
+retype
+string(3) "str"

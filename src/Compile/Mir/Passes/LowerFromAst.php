@@ -1794,8 +1794,10 @@ final class LowerFromAst implements Pass
                 }
                 if ($byRef) { continue; }
                 $void = \strtolower($mm->returnType) === 'void';
+                // a function that counts its arguments takes the pack as one spread: the call pushes the count and the surplus
+                $counts = ($this->fnDecls[$fn] ?? null)?->countsArgs ?? false;
                 $fnTrampSrc .= \Compile\Mir\Passes\TrampolineSynth::functionTramp(
-                    $fn, $mm->requiredParams(), \count($mm->params), $void, $variadic);
+                    $fn, $mm->requiredParams(), \count($mm->params), $void, $variadic || $counts);
             }
             if ($fnTrampSrc !== '') {
                 $this->lowerTrampTooFew($module);

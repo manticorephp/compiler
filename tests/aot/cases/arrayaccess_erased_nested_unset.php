@@ -1,5 +1,5 @@
 <?php
-// unset() of a nested ArrayAccess offset through an untyped (erased) receiver (`unset($n[1][2])`) crashes the binary.
+// unset() of a nested ArrayAccess offset through an untyped (erased) receiver (`unset($n[1][2])`): offsetGet, then offsetUnset.
 class Inner implements ArrayAccess {
     public function offsetExists(mixed $o): bool { return true; }
     public function offsetGet(mixed $o): mixed { return 'v'; }

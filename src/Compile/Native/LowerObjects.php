@@ -822,10 +822,12 @@ trait LowerObjects
         $fd = $this->callee($fn);
         $self = self::takesThis($fd);
         [$args, $over] = $this->faSplit($fd, $self ? 1 : 0, $args);
+        [$args, $drop] = $this->surplusSplit($fd, $self ? 1 : 0, $args);
         $mark = \count($this->tmpV);
         $post = \count($this->postName);
         $top = $this->slotTop;
         $vals = $this->argVals($fd, $self ? 1 : 0, $args, $line, true);
+        $this->dropSurplus($drop);
         $this->faPush($fd, $fa, $over);
         $d = $this->call(self::symbol($fn), $self ? \array_merge([$recv], $vals) : $vals, self::methodRetKind($fd) === 'f' ? 'f' : 'i');
         $this->refCheck($post, $top, $live);
@@ -1145,6 +1147,45 @@ trait LowerObjects
     }
 
     /**
+     * `$args` past `$fd`'s parameters when nothing reads them (no func-args, no variadic): php evaluates such an
+     * argument and drops it. A literal or a local needs no evaluation and is left out of the surplus.
+     * @param Node[] $args
+     * @return array{0: Node[], 1: Node[]}
+     */
+    private function surplusSplit(FunctionDef $fd, int $skip, array $args): array
+    {
+        $n = \count($fd->params) - $skip;
+        if ($fd->usesFuncArgs || \count($args) <= $n || ($fd->params !== [] && $fd->params[\count($fd->params) - 1]->variadic) || self::hasSpread($args)) {
+            return [$args, []];
+        }
+        $drop = [];
+        foreach (\array_slice($args, \max(0, $n)) as $a) {
+            if (!($a instanceof \Compile\Mir\LoadLocal || $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\StringConst
+                || $a instanceof \Compile\Mir\FloatConst || $a instanceof \Compile\Mir\BoolConst || $a instanceof \Compile\Mir\NullConst)) {
+                $drop[] = $a;
+            }
+        }
+        return [\array_slice($args, 0, \max(0, $n)), $drop];
+    }
+
+    /**
+     * Evaluate surplus arguments ({@see surplusSplit}) after the bound ones, and drop them.
+     * @param Node[] $drop
+     */
+    private function dropSurplus(array $drop): void
+    {
+        if ($drop === []) {
+            return;
+        }
+        /** @var \Compile\Mir\ArrayElement_[] $els */
+        $els = [];
+        foreach ($drop as $a) {
+            $els[] = new \Compile\Mir\ArrayElement_(null, $a);
+        }
+        $this->arrRelease($this->expr(new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))));
+    }
+
+    /**
      * The func-args channel (the LLVM path's `EmitLlvm::faPush`): right before a call to `$fd`, the surplus
      * arguments as a fresh vec of cells into `nrt_fa_argx`, then the written count into `nrt_fa_argc`; the callee's
      * prologue takes both (`__mir_fa_take` / `__mir_fa_takex`). Nothing runs between the stores and the call, so one
@@ -1196,6 +1237,21 @@ trait LowerObjects
 
     private const FA_ARGC = 'nrt_fa_argc';
     private const FA_ARGX = 'nrt_fa_argx';
+
+    /** After a dispatch some of whose targets do not read the channel: a surplus vec left is given back, the count cleared. */
+    private function faDrop(): void
+    {
+        $a = $this->adrSym(self::FA_ARGX);
+        $x = $this->ldw($a, 0);
+        $rel = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$x], 0, true, '', 'ne', $rel->id, $join->id));
+        $this->start($rel);
+        $this->emit(new LirOp('st', -1, [$this->kInt(0), $a], 0));
+        $this->arrRelease($x);
+        $this->start($join);
+        $this->faClear();
+    }
 
     private function faData(): void
     {
@@ -1745,12 +1801,33 @@ trait LowerObjects
                 $fdA = $fd;
             }
         }
+        // arguments past the longest list: func_get_args() of a reader reads them (every reader takes the longest
+        // list), else they are evaluated and dropped
+        $whole = $args;
+        /** @var Node[] $over */
+        $over = [];
+        $nA = \count($fdA->params) - ($self ? 1 : 0);
+        if (\count($args) > $nA && !($fdA->params !== [] && $fdA->params[\count($fdA->params) - 1]->variadic) && !self::hasSpread($args)) {
+            $over = \array_slice($args, $nA);
+            $args = \array_slice($args, 0, $nA);
+        }
+        $readers = 0;
+        foreach ($fds as $fd) {
+            if ($fd->usesFuncArgs) {
+                $readers++;
+                if ($over !== [] && \count($fd->params) !== \count($fdA->params)) {
+                    $this->reject('dispatch of ' . $method . ' with arguments past its parameters', '');
+                }
+            }
+        }
         $given = \count($args) + ($self ? 1 : 0);
+        // an omitted trailing argument whose constant default differs between targets: each arm passes its own
+        $diffAt = -1;
         foreach ($fds as $fd) {
             if (\count($fd->params) === \count($fd0->params) && $fd->params[0]->name === 'this' && self::methodRetKind($fd) !== self::methodRetKind($fd0)
                 && $boxed && !RefPlan::retBox($fd) && !RefPlan::retBox($fd0)) {
                 // the targets answer different classes (a narrowed return): each arm boxes into the caller's cell
-                return $this->dispatchBoxed($byFn, $recv, $args, $live);
+                return $this->dispatchBoxed($byFn, $recv, $whole, $live);
             }
             if (self::methodRetKind($fd) !== self::methodRetKind($fd0)
                 || self::takesThis($fd) !== $self || RefPlan::retBox($fd) !== RefPlan::retBox($fd0)
@@ -1761,8 +1838,11 @@ trait LowerObjects
                 $p = $fd->params[$i] ?? null;
                 if ($p === null ? ($pa->byRef || ($i >= $given && self::defaultKey($pa->default) === null))
                     : (self::kind($p->type) !== self::kind($pa->type) || $p->byRef !== $pa->byRef
-                        || ($i >= $given && self::defaultKey($p->default) !== self::defaultKey($pa->default)))) {
+                        || ($i >= $given && (self::defaultKey($p->default) === null || self::defaultKey($pa->default) === null)))) {
                     $this->reject('dispatch of ' . $method . ' over differing signatures', '');
+                }
+                if ($p !== null && $i >= $given && self::defaultKey($p->default) !== self::defaultKey($pa->default) && ($diffAt < 0 || $i < $diffAt)) {
+                    $diffAt = $i;
                 }
             }
         }
@@ -1770,18 +1850,18 @@ trait LowerObjects
         $post = \count($this->postName);
         $top = $this->slotTop;
         $vals = $this->argVals($fdA, $self ? 1 : 0, $args, $line, true);
-        if ($fa >= 0) {
+        if ($readers === 0 || $fa < 0) {
+            $this->dropSurplus($over);
+        } else {
             foreach ($fds as $fd) {
                 if ($fd->usesFuncArgs) {
-                    // every target reads its own count; the surplus would bind to differing arities (refused)
-                    if (\count($args) + ($self ? 1 : 0) > \count($fdA->params)) {
-                        $this->reject('dispatch of ' . $method . ' with arguments past its parameters', '');
-                    }
-                    $this->faPush($fd, $fa, []);
+                    $this->faPush($fd, $fa, $over);
                     break;
                 }
             }
         }
+        // a target that does not read the channel leaves what was pushed: cleared after the call
+        $faLeft = $fa >= 0 && $readers > 0 && $readers < \count($fds);
         $all = $self ? \array_merge([$recv], $vals) : $vals;
         $rk = self::methodRetKind($fd0);
         $d = $this->resultVreg($rk);
@@ -1789,7 +1869,7 @@ trait LowerObjects
         $this->emit(new LirOp('ldh', $desc, [$recv], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
         $cid = $this->f->newVreg();
         $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
-        if ($ncand <= 4) {
+        if ($ncand <= 4 || $diffAt >= 0) {
             $join = $this->f->newBlock();
             $fns = \array_keys($byFn);
             $last = \count($fns) - 1;
@@ -1808,7 +1888,13 @@ trait LowerObjects
                     $skip = null;
                     $this->start($arm);
                 }
-                $this->emit(new LirOp('call', $d, \array_slice($all, 0, \count($this->callee((string)$fn)->params)), 0, false, self::symbol((string)$fn)));
+                $tfd = $this->callee((string)$fn);
+                $targs = \array_slice($all, 0, \count($tfd->params));
+                if ($diffAt >= 0 && \count($tfd->params) > $diffAt) {
+                    // this target's own defaults from the first differing one on (constants)
+                    $targs = \array_merge(\array_slice($all, 0, $diffAt), $this->argVals($tfd, $diffAt, [], $line));
+                }
+                $this->emit(new LirOp('call', $d, $targs, 0, false, self::symbol((string)$fn)));
                 $this->refCheck($post, $top, $live, true);
                 $this->br($join);
                 if ($skip !== null) {
@@ -1825,6 +1911,9 @@ trait LowerObjects
             }
             $this->emit(new LirOp('calli', $d, \array_merge([$fp], $all), 0, false, \implode(',', $targets)));
             $this->refCheck($post, $top, $live, true);
+        }
+        if ($faLeft) {
+            $this->faDrop();
         }
         $this->refCopyBack($post, $top, false);
         $this->truncTmp($mark);

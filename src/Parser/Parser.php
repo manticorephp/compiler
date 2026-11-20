@@ -1288,6 +1288,7 @@ final class Parser
             $returnType = $this->parseTypeHint();
         }
 
+        $bodyFrom = $this->pos;
         $body = null;
         $lazyBody = null;
         if ($this->lazyBodies && !$this->upcomingBlockNeedsEagerParse()) {
@@ -1312,6 +1313,7 @@ final class Parser
             $docComment,
             $attrs,
             $lazyBody,
+            $this->tokensCountArgs($bodyFrom, $this->pos),
         );
         return Stmt::function_($decl, $startSpan);
     }

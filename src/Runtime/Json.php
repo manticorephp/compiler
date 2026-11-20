@@ -561,8 +561,15 @@ function __mc_json_enc(mixed $v, int $flags = 0, int $maxDepth = 512, int $depth
         // its place (same depth); the same object back means it has none.
         $js = __mc_json_ser($v);
         if ($js !== $v) { return __mc_json_enc($js, $flags, $maxDepth, $depth); }
+        // an object already being encoded further up: php's JSON_ERROR_RECURSION, null in its place
+        static $open = [];
+        $id = \spl_object_id($v);
+        if (isset($open[$id])) { \__mc_json_err(6); return "null"; }
+        $open[$id] = true;
         // its public properties (read through their get hooks), not the `(array)` view's mangled non-public keys
-        return __mc_json_obj(\__mc_public_object_vars($v), $flags, $maxDepth, $depth, $nl, $pad, $endPad, $colon);
+        $s = __mc_json_obj(\__mc_public_object_vars($v), $flags, $maxDepth, $depth, $nl, $pad, $endPad, $colon);
+        unset($open[$id]);
+        return $s;
     }
     // An array encodes as a JSON list `[...]` only when its keys are
     // 0..n-1 in order; otherwise as a JSON object `{...}` with every key

@@ -107,6 +107,12 @@ trait LowerCells
         if ($en !== null) {
             return [$this->boxPayload($this->enumCase($en, $this->expr($n)), MemoryAbi::CELL_TAG_OBJ), -1];
         }
+        if ($n instanceof \Compile\Mir\Call && $n->type->kind === Type::KIND_UNKNOWN && isset($this->callees[$n->function])
+            && $this->callees[$n->function]->returnType->kind === Type::KIND_UNKNOWN && !self::returnsValue($this->callees[$n->function]->body)) {
+            // an untyped function that returns nothing (a reflection trampoline's `return f(...)`): null
+            $this->expr($n);
+            return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
+        }
         if ($n instanceof IntConst && $n->type->kind === Type::KIND_BOOL) {
             // a folded bool (`is_callable('f')` → `int_const 1 : bool`)
             return [$this->cellConst(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BOOL) | ($n->value !== 0 ? 1 : 0)), -1];
@@ -1470,12 +1476,29 @@ trait LowerCells
      */
     private function probeElem(\Compile\Mir\ArrayAccess_ $l, LirBlock $no): array
     {
+        if ($this->unsetFetch && self::kind($l->array->type) === 'o') {
+            // a nested unset's level of an object the front end typed: its offsetGet ({@see cellOffsetProbe} boxes it)
+            return $this->cellOffsetProbe($l, $no);
+        }
         if (self::kind($l->array->type) === 'c' && $this->anyClassIs('ArrayAccess') && !($l->array instanceof LoadLocal && \str_starts_with($l->array->name, "\0crecv"))) {
             return $this->cellOffsetProbe($l, $no);
         }
         if (self::kind($l->array->type) === 'c') {
             // a nested probe (`isset($c['a']['b'])`): an absent outer level answers false too, never raises
             $inner = $l->array instanceof \Compile\Mir\ArrayAccess_ ? $this->probeElem($l->array, $no)[0] : -1;
+            if ($this->unsetFetch) {
+                // a level a nested unset fetches (FETCH_DIM_UNSET): null unsets nothing, an array goes on, another
+                // class raises php's Error
+                if ($inner < 0 && $this->cellOwned($l->array)) {
+                    $this->reject('element read off a fresh cell temp', '');
+                }
+                $inner = $inner >= 0 ? $inner : $this->cellOf($l->array);
+                $go = $this->f->newBlock();
+                $chk = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$inner, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $chk->id));
+                $this->start($chk);
+                $this->unsetNonArray($inner, $this->aluK('asri', $inner, MemoryAbi::CELL_TAG_SHIFT), $go, $l->index);
+            }
             $r = $this->cellElemCall($l, 16, $inner);
             $ok = $this->f->newBlock();
             $yes = $this->f->newBlock();
@@ -1672,27 +1695,10 @@ trait LowerCells
                 $this->emit(new LirOp('const', $via, [], 0));
                 $this->unsetViaObj = $via;
             }
-            $root = $base;
-            while ($root instanceof \Compile\Mir\ArrayAccess_) {
-                $root = $root->array;
-            }
-            if ($root instanceof LoadLocal && self::kind($root->type) === 'c') {
-                // the root's own class (the probe answers "absent" for a scalar): null unsets nothing, a scalar
-                // raises php's Error; an object goes on to the probe (an ArrayAccess's offsetGet)
-                $rc = $this->cellOf($root);
-                $rtg = $this->aluK('asri', $rc, MemoryAbi::CELL_TAG_SHIFT);
-                $rok = $this->f->newBlock();
-                $rgo = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$rc, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $skip->id, $rgo->id));
-                $this->start($rgo);
-                if ($aa) {
-                    $rgo = $this->f->newBlock();
-                    $this->emit(new LirOp('cbr', -1, [$rtg, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'eq', $rok->id, $rgo->id));
-                    $this->start($rgo);
-                }
-                $this->unsetNonArray($rc, $rtg, $rok);
-            }
+            $savedFetch = $this->unsetFetch;
+            $this->unsetFetch = true;
             [$lvl] = $this->probeElem($base, $skip);
+            $this->unsetFetch = $savedFetch;
             $this->unsetViaObj = $savedVia;
             $tg = $this->f->newVreg();
             $this->emit(new LirOp('asri', $tg, [$lvl], MemoryAbi::CELL_TAG_SHIFT));
@@ -1708,11 +1714,20 @@ trait LowerCells
             }
             $isArr = $this->f->newBlock();
             $this->unsetNonArray($lvl, $tg, $isArr);
-            if ($via >= 0) {
-                // ponytail: php notices "Indirect modification of overloaded element"; the temporary is left as is
-                $walk = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$via], 0, true, '', 'ne', $skip->id, $walk->id));
-                $this->start($walk);
+            for ($lv = $base; $lv instanceof \Compile\Mir\ArrayAccess_; $lv = $lv->array) {
+                if (self::kind($lv->array->type) === 'o') {
+                    // below an object the front end typed, the outer level is what an offsetGet answered: an object
+                    // (handled above) or the notice raised; an array never reaches here
+                    $this->br($skip);
+                    $this->start($skip);
+                    $this->br($after);
+                    $this->start($after);
+                    $this->truncTmp($mark);
+                    foreach ($held as [$k, $v]) {
+                        $this->releaseKind($k, $v);
+                    }
+                    return;
+                }
             }
         }
         $this->cellBaseCheck($base);
@@ -1741,8 +1756,15 @@ trait LowerCells
         }
     }
 
-    /** A level `$lvl` (tag `$tg`) of a nested unset: an array goes to `$isArr`; another class raises php's Error (cold). */
-    private function unsetNonArray(int $lvl, int $tg, LirBlock $isArr): void
+    /** The probe runs for a nested unset's levels ({@see probeElem}: each container is class-tested). */
+    private bool $unsetFetch = false;
+
+    /**
+     * A level `$lvl` (tag `$tg`) of a nested unset: an array goes to `$isArr`; another class raises php's Error (cold).
+     * `$key`: the level is a container the unset fetches `$key` from (not the final one), whose string message is php's
+     * FETCH_DIM_UNSET one.
+     */
+    private function unsetNonArray(int $lvl, int $tg, LirBlock $isArr, ?Node $key = null): void
     {
         $notArr = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$tg, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'eq', $isArr->id, $notArr->id));
@@ -1766,6 +1788,8 @@ trait LowerCells
                 }
                 $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot use object of type '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
                 $this->raise('Error', $this->call(Runtime::CONCAT, [$m1, $this->lit(' as array')], 's'), true);
+            } elseif ($key !== null) {
+                $this->unsetStrFetch($key);
             } else {
                 $this->raise('Error', $this->lit($msg), false);
             }
@@ -1780,6 +1804,39 @@ trait LowerCells
         $this->raise('Error', $this->lit('Cannot unset offset in a non-array variable'), false);
         $this->cur = $saved;
         $this->start($isArr);
+    }
+
+    /**
+     * php's Error for a string an unset fetches `$key` from: an integer or integer-led key "Cannot use string offset as
+     * an array", any other "Cannot unset string offsets" (zend_check_string_offset).
+     */
+    private function unsetStrFetch(Node $key): void
+    {
+        $arr = 'Cannot use string offset as an array';
+        $kk = $this->keyKind($key);
+        if ($kk === 'i') {
+            $this->raise('Error', $this->lit($arr), false);
+            return;
+        }
+        $k = $this->expr($key);
+        if ($kk === 'c') {
+            // ponytail: a float / bool / null key raises the Error php raises after its "String offset cast" warning
+            $isStr = $this->f->newBlock();
+            $other = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $k, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $isStr->id, $other->id));
+            $this->start($other);
+            $this->raise('Error', $this->lit($arr), false);
+            $this->start($isStr);
+            $k = $this->aluK('andi', $k, MemoryAbi::CELL_PAYLOAD_MASK);
+        }
+        $n = $this->aluK('andi', $this->call(CellRuntime::STR_NUM, [$k], 'i'), 3);
+        $intB = $this->f->newBlock();
+        $strB = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$n], 1, true, '', 'eq', $intB->id, $strB->id));
+        $this->start($intB);
+        $this->raise('Error', $this->lit($arr), false);
+        $this->start($strB);
+        $this->raise('Error', $this->lit('Cannot unset string offsets'), false);
     }
 
     /**

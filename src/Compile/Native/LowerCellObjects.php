@@ -357,6 +357,7 @@ trait LowerCellObjects
             $mc->direct = $fn;
             $mc->line = $n->line;
             $mc->ownLive = $n->ownLive;
+            $mc->srcArgc = $n->srcArgc;
             $r = $this->methodCall($mc);
             if ($rk === 'c') {
                 return $this->ownedCell($r, $rt);
@@ -411,11 +412,8 @@ trait LowerCellObjects
         foreach ($n->args as $i => $a) {
             $p = $fd->params[$i + 1] ?? null;
             if ($p === null && !$variadic) {
-                // php drops the extra arguments of a user function (after evaluating them)
-                if (!($a instanceof LoadLocal || $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\StringConst
-                    || $a instanceof \Compile\Mir\FloatConst || $a instanceof \Compile\Mir\BoolConst || $a instanceof \Compile\Mir\NullConst)) {
-                    $this->reject('computed extra argument to ' . $fd->name . ' through a cell receiver', $a->kind);
-                }
+                // a surplus argument: func_get_args() reads it, else it is evaluated and dropped ({@see callMethod})
+                $out[] = $a;
                 continue;
             }
             $out[] = $p !== null && !$p->byRef && !$p->variadic && $this->needsCoerce($p->type, $a) ? new \Compile\Mir\Box_($a, Type::cell()) : $a;
@@ -888,13 +886,27 @@ trait LowerCellObjects
             $this->emit(new LirOp('const', $this->unsetViaObj, [], 1));
         }
         $g = $this->cellOffsetCall($c, 'offsetGet', $l, 'c');
+        if ($this->unsetViaObj >= 0) {
+            // php notices "Indirect modification of overloaded element" for anything but an object (our rule: it throws)
+            $objR = $this->f->newBlock();
+            $notObj = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $g, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $objR->id, $notObj->id));
+            $saved = $this->enterCold($notObj);
+            $desc = $this->f->newVreg();
+            $this->emit(new LirOp('ldh', $desc, [$this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK)], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
+            $cid = $this->f->newVreg();
+            $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
+            $this->raiseClassMsg($cid, 'Indirect modification of overloaded element of ', ' has no effect');
+            $this->cur = $saved;
+            $this->start($objR);
+        }
         $hit = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$g, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $hit->id));
         $this->start($hit);
         $this->emit(new LirOp('mov', $d, [$g]));
         $this->br($join);
         $this->start($nb);
-        $a = new ArrayAccess_(new LoadLocal($name, $l->array->type), $l->index, $l->type);
+        $a = new ArrayAccess_(new LoadLocal($name, self::kind($l->array->type) === 'o' ? Type::cell() : $l->array->type), $l->index, $l->type);
         $a->line = $l->line;
         [$r] = $this->probeElem($a, $no);
         $this->emit(new LirOp('mov', $d, [$r]));
