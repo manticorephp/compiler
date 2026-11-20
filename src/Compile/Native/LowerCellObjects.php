@@ -190,7 +190,8 @@ trait LowerCellObjects
         // ponytail: a rebound closure's scope is the bind's run-time scope argument; its members are not checked
         // (php raises for a scope that may not see them) — a scope word in the closure object if a program needs it.
         // Prelude code is php's internal functions: it sees every member (unserialize, the printers)
-        if ($vis === 'public' || $vis === '' || $decl === '' || $this->anyVis || $this->fd->isPrelude) {
+        if ($vis === 'public' || $vis === '' || $decl === '' || $this->anyVis || $this->fd->isPrelude
+            || isset(self::$bound[$this->fn])) {
             return true;
         }
         $cur = $this->fnClass();

@@ -1460,7 +1460,7 @@ trait LowerObjects
         }
         $raw = $this->takeRefRaw();
         if ($n->object->type->kind === Type::KIND_OBJ) {
-            $vg = $this->closureVisGuard($n->object, (string)$n->object->type->class, $n->method, true, self::kind($n->type));
+            $vg = $this->closureVisGuard($n->object, (string)$n->object->type->class, $n->method, true, self::kind($n->type), $n);
             if ($vg >= 0) {
                 return $vg;
             }

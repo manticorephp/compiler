@@ -50,14 +50,18 @@ trait LowerClosures
     private static array $unscoped = [];
 
     /**
-     * In a closure declared outside any class, a private / protected member of a typed receiver raises php's Error
-     * (the closure's scope is global); -1 when the access is allowed, else the dead value of class `$rk`.
+     * A private / protected member of a typed receiver from a scope that may not see it raises php's Error: a function or
+     * a method of an unrelated class, a closure declared outside any class (global scope); -1 when the access is allowed,
+     * else the dead value of class `$rk`. A closure inside a class keeps its class's access (its scope is not tracked).
      */
-    private function closureVisGuard(Node $obj, string $c, string $member, bool $method, string $rk): int
+    private function closureVisGuard(Node $obj, string $c, string $member, bool $method, string $rk, ?MethodCall_ $call = null): int
     {
-        // ponytail: a program that binds closures may hand this one a scope at run time (`Closure::bind($f, $o, C::class)`):
-        // not checked then, as for rebound closures (visibleFrom)
-        if (!isset(self::$unscoped[$this->fn]) || !$this->ct->has($c) || MirFixups::$rebinds) {
+        $closure = \str_starts_with($this->fn, '__closure_');
+        // ponytail: a closure a bind site may hand a scope at run time (`Closure::bind($f, $o, C::class)`): not checked,
+        // as for rebound closures (visibleFrom)
+        // compiler-synthesized functions (reflection trampolines and accessors, `__mc_*`) act as php's internals
+        $synth = \str_starts_with($this->fn, '__mc_') || \str_starts_with($this->fn, '__nat_') || \str_starts_with($this->fn, '__mir_');
+        if (!$this->ct->has($c) || $this->fd->isPrelude || $synth || ($closure && (!isset(self::$unscoped[$this->fn]) || isset(self::$bound[$this->fn])))) {
             return -1;
         }
         $cd = $this->ct->classes[$c];
@@ -65,10 +69,38 @@ trait LowerClosures
         if ($meta === null || $meta->visibility === 'public' || $meta->visibility === '') {
             return -1;
         }
-        $this->stmt($obj);
         $decl = $meta->declaringClass !== '' && $this->ct->has($meta->declaringClass) ? $meta->declaringClass : $c;
+        if (!$closure && $this->visibleFrom($meta->visibility, $decl)) {
+            return -1;
+        }
+        $magic = $this->ct->methodFn($c, $method ? '__call' : '__get');
+        if ($magic !== '' && $method && $call !== null) {
+            // php hands an inaccessible method to `__call(name, args)`
+            /** @var \Compile\Mir\ArrayElement_[] $els */
+            $els = [];
+            foreach ($call->args as $a) {
+                $els[] = new \Compile\Mir\ArrayElement_(null, $a);
+            }
+            $rt = $this->callee($magic)->returnType;
+            $mc = new MethodCall_($obj, '__call', [new \Compile\Mir\StringConst($member, Type::string_()), new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], $rt);
+            $mc->direct = $magic;
+            $mc->line = $call->line;
+            $mc->ownLive = $call->ownLive;
+            $r = $this->methodCall($mc);
+            if (self::kind($call->type) === '' && self::kind($rt) === 'c') {
+                // a statement call: the result cell is dropped
+                $this->cellDrop($this->cellMark($r));
+                return $this->kInt(0);
+            }
+            return $this->invokeResult($call, $rt, $r);
+        }
+        if ($magic !== '') {
+            // ponytail: php reads an inaccessible property through `__get`; the slot is read directly here
+            return -1;
+        }
+        $this->stmt($obj);
         $dn = \ltrim($this->ct->classes[$decl]->display(), '\\');
-        $this->raiseText($method ? 'Call to ' . $meta->visibility . ' method ' . $dn . '::' . $member . '() from global scope'
+        $this->raiseText($method ? 'Call to ' . $meta->visibility . ' method ' . $dn . '::' . $member . '() from ' . ($closure ? 'global scope' : $this->scopeText())
             : 'Cannot access ' . $meta->visibility . ' property ' . $dn . '::$' . $member);
         return $rk === 'f' ? $this->fconst(0.0) : ($rk === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
     }
@@ -114,12 +146,15 @@ trait LowerClosures
      * @var array<string, bool>
      */
     private static array $rebound = [];
+    /** @var array<string, bool> closure functions some bind site may hand an object (and so a scope) at run time */
+    private static array $bound = [];
     /** Visibility is not checked (a rebound closure's body: php's scope is the bind's runtime scope argument). */
     private bool $anyVis = false;
 
     private static function resetClosures(): void
     {
         self::$rebound = [];
+        self::$bound = [];
         self::$cloCaps = [];
         self::$cloMeta = [];
         self::$thunks = [];
@@ -1568,6 +1603,9 @@ trait LowerClosures
                 continue;
             }
             foreach ($byName[$fn]->params as $p) {
+                if ($p->name === 'this') {
+                    self::$bound[$fn] = true;
+                }
                 if ($p->name === 'this' && !($x !== '' && $ct->has($x) && $ct->isA($x, (string)$p->type->class))) {
                     self::$rebound[$fn] = true;
                 }

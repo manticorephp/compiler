@@ -702,7 +702,7 @@ JSON_INVALID_UTF8_SUBSTITUTE; outside a string a valid sequence is a syntax erro
 surrogate pairs (a lone one: JSON_ERROR_UTF16), control characters (in a string, outside one, and the end of input
 inside one: JSON_ERROR_CTRL_CHAR, php's quirk), `]` closing an object / `}` an array (JSON_ERROR_STATE_MISMATCH), a NUL-
 led property name in object mode (JSON_ERROR_INVALID_PROPERTY_NAME), php's 19-digit big-integer test (a float, or the
-digits with JSON_BIGINT_AS_STRING), `$depth`. Checked against php over a 200k-document mutation fuzz (0 differences);
+digits with JSON_BIGINT_AS_STRING), `$depth`. Checked against php over a mutation fuzz of ~6M documents in five flag / depth modes (0 differences);
 LLVM output changes only where the stdlib body is called (a non-literal `$associative`), now correct there.
 
 **`new $cls(args)`** (`NewDynObj`): `__nat_new_dyn($cls, [args], scope)` (prelude/native/reflection.php) over the
@@ -735,8 +735,10 @@ typed enum value (an ordinal, 0 for the first case) is true. From the tally: a c
 enum, else php's TypeError), `get_class` of a non-final object, a local that only ever holds null (a cell), a
 `$c ? $o : throw …` object arm, an untyped `new $c`, null into a `mixed` method parameter, a raw reflection setter's
 cell into a bare `array` / string / object slot (it bypasses the hook, not the type), prelude code's member access
-(php's internal functions see every member and may initialize readonly properties: unserialize), an unscoped
-closure's member access in a program that binds closures (not checked: the scope may be the bind's), nested borrowed cell
+(php's internal functions see every member and may initialize readonly properties: unserialize), a typed
+receiver's private / protected member from a function, the top level or an unrelated class raises php's Error (it was
+checked only in unscoped closures; `__call` / `__get` classes keep the direct access), a closure some bind site may hand
+a scope is not checked, nested borrowed cell
 conditionals, a closure parameter's default and attribute factories. The crash handler resets SIGTRAP / SIGILL to the default
 before re-raising (SA_RESETHAND does not on macOS): a `brk` trap looped printing its trace forever.
 

@@ -1,5 +1,6 @@
 <?php
 // `new $cls(...)` through the class registry: names, arguments, php's Errors
+// @nbe-openssl
 interface I {}
 trait T {}
 enum E { case A; }

@@ -1,5 +1,6 @@
 <?php
 // `$x instanceof $t` / is_a / is_subclass_of with a run-time class (a name or an object) over the registry
+// @nbe-openssl
 interface I {}
 class D implements I { public $v; }
 class E extends D {}

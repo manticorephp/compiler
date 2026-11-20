@@ -1,5 +1,6 @@
 <?php
 // ReflectionFunction of a closure: parameters, invoke, used variables, the bound $this
+// @nbe-openssl
 class Host
 {
     public function __construct(public int $v = 4) {}

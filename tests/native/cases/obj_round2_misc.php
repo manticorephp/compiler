@@ -1,5 +1,6 @@
 <?php
 // get_class of a non-final object, a local that only holds null under instanceof, a mixed value into an enum
+// @nbe-openssl
 // property (TypeError on a misfit), a `? : throw` object arm, an untyped `new $c` returned and dropped
 enum Suit { case H; case S; }
 class Base {}
