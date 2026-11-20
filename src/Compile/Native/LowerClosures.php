@@ -758,6 +758,10 @@ trait LowerClosures
         /** @var array<int, Node> $defaults */
         $defaults = [];
         $rk = $fd->returnType->kind;
+        if ($rk === Type::KIND_ARRAY && self::enumElems($fd->returnType)) {
+            // ponytail: an enum array holds ordinals; no cell form of it yet (a dynamic call then finds no such method)
+            return null;
+        }
         if (self::kind($fd->returnType) === '' && $rk !== Type::KIND_VOID && $rk !== Type::KIND_NULL && $rk !== Type::KIND_UNKNOWN) {
             return null;
         }

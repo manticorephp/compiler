@@ -103,6 +103,11 @@ trait LowerCells
             // an untyped method result (`mixed` with no live implementor to narrow it) is a cell
             return [$this->cellMark($this->expr($n)), -1];
         }
+        if ($n->type->kind === Type::KIND_VOID && ($n instanceof \Compile\Mir\MethodCall_ || $n instanceof \Compile\Mir\Call || $n instanceof \Compile\Mir\StaticCall_)) {
+            // a call of a void function used as a value (`fn() => $o->close()`): php's null, after the call
+            $this->expr($n);
+            return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
+        }
         $en = self::enumOf($n->type);
         if ($en !== null) {
             return [$this->boxPayload($this->enumCase($en, $this->expr($n)), MemoryAbi::CELL_TAG_OBJ), -1];
@@ -1147,7 +1152,8 @@ trait LowerCells
             $this->start($ok);
             return $this->enumOrdinal($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
         }
-        $sym = $k === Type::KIND_INT ? CellRuntime::ARG_INT : ($k === Type::KIND_FLOAT ? CellRuntime::ARG_FLOAT
+        // an `Ffi\Ptr` slot holds the address word (kind 'i'): an int cell, else php's TypeError
+        $sym = $k === Type::KIND_INT || ($k === Type::KIND_OBJ && $t->class === 'Ffi\\Ptr') ? CellRuntime::ARG_INT : ($k === Type::KIND_FLOAT ? CellRuntime::ARG_FLOAT
             : ($k === Type::KIND_BOOL ? CellRuntime::ARG_BOOL : ($k === Type::KIND_STRING ? CellRuntime::ARG_STR : '')));
         if ($sym === '') {
             $this->reject('cell into a ' . $t->toString() . ' slot', '');

@@ -40,7 +40,7 @@ trait LowerCellObjects
         $cd = $this->ct->classes[$k];
         // only a class the program can make (a `new` the walk reached, a Throwable a raise makes)
         return !$cd->isAbstract && !$cd->isStruct && !$cd->isExternClass
-            && (isset(self::$newClasses[$k]) || $this->ct->isA($k, 'Throwable'));
+            && (isset(self::$newClasses[$k]) || $this->ct->isA($k, 'Throwable') || self::enumNamed($k) !== null);
     }
 
     /**

@@ -388,7 +388,7 @@ trait LowerObjects
             // a class the walk finds instantiated later gets it then ({@see lateCallees})
             self::$lateCell[$n->method] = true;
             foreach ($ct->classes as $cd) {
-                if (!$cd->isAbstract && self::walkLive($cd->name, $ct)) {
+                if (!$cd->isAbstract && (self::walkLive($cd->name, $ct) || self::enumNamed($cd->name) !== null)) {
                     $out[] = $ct->methodFn($cd->name, $n->method);
                     $out[] = $ct->methodFn($cd->name, '__call');
                 }

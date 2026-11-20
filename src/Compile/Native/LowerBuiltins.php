@@ -21,6 +21,10 @@ use Compile\Mir\Type;
  */
 trait LowerBuiltins
 {
+    /** libm functions php exposes under the same name and ABI, by argument count */
+    private const LIBM = ['fmod' => 2, 'atan2' => 2, 'hypot' => 2, 'sin' => 1, 'cos' => 1, 'tan' => 1, 'asin' => 1, 'acos' => 1, 'atan' => 1,
+        'sinh' => 1, 'cosh' => 1, 'tanh' => 1, 'exp' => 1, 'log10' => 1];
+
     private function routed(Call $n): int
     {
         $name = $n->function;
@@ -387,6 +391,26 @@ trait LowerBuiltins
             $this->int($a[1]);
             return $this->call(OffloadRuntime::START, [$this->expr($a[0]), $this->expr($a[1])], 'i');
         }
+        if (isset(self::LIBM[$name]) && $argc === self::LIBM[$name]) {
+            // php's math functions over libm (the LLVM path's intrinsics / libm calls): `double f(double[, double])`
+            /** @var int[] $fv */
+            $fv = [];
+            foreach ($a as $x) {
+                $fv[] = self::kind($x->type) === 'c' ? $this->numOf($x, 'f') : $this->asF($x);
+            }
+            return $this->call($name, $fv, 'f');
+        }
+        if ($name === 'log' && ($argc === 1 || $argc === 2)) {
+            // log($x, $base) = ln x / ln base, as the LLVM path
+            $lx = $this->call('log', [self::kind($a[0]->type) === 'c' ? $this->numOf($a[0], 'f') : $this->asF($a[0])], 'f');
+            if ($argc === 1) {
+                return $lx;
+            }
+            $lb = $this->call('log', [self::kind($a[1]->type) === 'c' ? $this->numOf($a[1], 'f') : $this->asF($a[1])], 'f');
+            $d = $this->f->newFvreg();
+            $this->emit(new LirOp('fdiv', $d, [$lx, $lb]));
+            return $d;
+        }
         if ($name === 'pow' && $argc === 2) {
             // `**` too (the front end desugars it): a float result is libm pow; int ** int and the numeric-cell forms
             // are prelude/native's php rules
@@ -453,8 +477,8 @@ trait LowerBuiltins
             $mark = \count($this->tmpV);
             $s = $this->expr($a[0]);
             $this->holdIfFresh($a[0], $s);
-            $this->int($a[1]);
-            $i = $this->expr($a[1]);
+            // a cell index (`$pos = $eol + 2`, `$eol` from strpos tested against false) converted
+            $i = $this->intOperand($a[1]);
             $this->truncTmp($mark);
             $p = $this->f->newVreg();
             $this->emit(new LirOp('add', $p, [$s, $i]));
