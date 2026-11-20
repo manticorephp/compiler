@@ -869,10 +869,15 @@ trait LowerCellObjects
         $join = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $nb->id));
         $this->start($ob);
-        $ex = $this->cellOffsetCall($c, 'offsetExists', $l, 'i');
-        $get = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$ex], 0, true, '', 'eq', $no->id, $get->id));
-        $this->start($get);
+        if ($this->unsetViaObj < 0) {
+            $ex = $this->cellOffsetCall($c, 'offsetExists', $l, 'i');
+            $get = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$ex], 0, true, '', 'eq', $no->id, $get->id));
+            $this->start($get);
+        } else {
+            // a level of a nested unset (php's FETCH_DIM_UNSET: offsetGet alone); what it answers is a temporary
+            $this->emit(new LirOp('const', $this->unsetViaObj, [], 1));
+        }
         $g = $this->cellOffsetCall($c, 'offsetGet', $l, 'c');
         $hit = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$g, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $hit->id));

@@ -1605,64 +1605,79 @@ trait LowerCells
     }
 
     /** `unset($c[$k])` on a cell base (an owned local, `$this->p`): separated, the element removed and dropped; null / empty stays. */
+    /** A level of a nested unset reached through an ArrayAccess object (0 / 1 vreg; -1 = not in one): {@see cellUnsetElement}. */
+    private int $unsetViaObj = -1;
+
+    private int $nUnsetKey = 0;
+
     private function cellUnsetElement(\Compile\Mir\ArrayAccess_ $t): void
     {
         $base = $t->array;
         $skip = null;
+        $after = null;
+        $mark = \count($this->tmpV);
+        /** @var array<int, array{0: string, 1: int}> $held */
+        $held = [];
         if ($base instanceof \Compile\Mir\ArrayAccess_) {
             // the slot walk vivifies a missing level, and php's unset creates nothing: probe the levels first (an
-            // absent / null / non-array outer level unsets nothing), then walk them. The probe evaluates the keys a
-            // second time, so only side-effect-free keys are taken.
-            if ($this->anyClassIs('ArrayAccess')) {
-                // ponytail: an ArrayAccess outer level takes offsetUnset (not dispatched here)
-                $this->reject('unset of an element of a cell element in a program with ArrayAccess classes', $base->kind);
-            }
-            for ($l = $base; $l instanceof \Compile\Mir\ArrayAccess_; $l = $l->array) {
-                if (!($l->index instanceof LoadLocal || $l->index instanceof \Compile\Mir\IntConst || $l->index instanceof \Compile\Mir\StringConst)) {
-                    $this->reject('unset of an element of a cell element with a computed key', $l->index->kind);
-                }
-            }
+            // absent / null / non-array outer level unsets nothing), then walk them. Both read the levels' keys: php
+            // evaluates every key first, outermost first (the fetches are delayed), so a computed one is evaluated
+            // once, up front, into a synthetic local.
+            $t = $this->unsetLevels($t, $held);
+            $base = $t->array;
+            $aa = $this->anyClassIs('ArrayAccess');
             $skip = $this->f->newBlock();
+            $after = $this->f->newBlock();
+            $savedVia = $this->unsetViaObj;
+            $via = -1;
+            if ($aa) {
+                // a level an ArrayAccess object answers (offsetGet) is a temporary: unsetting in it changes nothing
+                $via = $this->f->newVreg();
+                $this->emit(new LirOp('const', $via, [], 0));
+                $this->unsetViaObj = $via;
+            }
+            $root = $base;
+            while ($root instanceof \Compile\Mir\ArrayAccess_) {
+                $root = $root->array;
+            }
+            if ($root instanceof LoadLocal && self::kind($root->type) === 'c') {
+                // the root's own class (the probe answers "absent" for a scalar): null unsets nothing, a scalar
+                // raises php's Error; an object goes on to the probe (an ArrayAccess's offsetGet)
+                $rc = $this->cellOf($root);
+                $rtg = $this->aluK('asri', $rc, MemoryAbi::CELL_TAG_SHIFT);
+                $rok = $this->f->newBlock();
+                $rgo = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$rc, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $skip->id, $rgo->id));
+                $this->start($rgo);
+                if ($aa) {
+                    $rgo = $this->f->newBlock();
+                    $this->emit(new LirOp('cbr', -1, [$rtg, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'eq', $rok->id, $rgo->id));
+                    $this->start($rgo);
+                }
+                $this->unsetNonArray($rc, $rtg, $rok);
+            }
             [$lvl] = $this->probeElem($base, $skip);
+            $this->unsetViaObj = $savedVia;
             $tg = $this->f->newVreg();
             $this->emit(new LirOp('asri', $tg, [$lvl], MemoryAbi::CELL_TAG_SHIFT));
-            $isArr = $this->f->newBlock();
-            $notArr = $this->f->newBlock();
-            $this->emit(new LirOp('cbr', -1, [$tg, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'eq', $isArr->id, $notArr->id));
-            // a scalar / object outer level: php's Error (false's autovivification deprecation is one here)
-            $saved = $this->enterCold($notArr);
-            $this->raiseUsed['Error'] = true;
-            $msgs = [MemoryAbi::CELL_TAG_PTR => 'Cannot unset string offsets', MemoryAbi::CELL_TAG_OBJ => ''];
-            foreach ($msgs as $tag => $msg) {
-                $hit = $this->f->newBlock();
-                $next = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$tg, $this->kInt(MemoryAbi::cellHeader($tag) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'eq', $hit->id, $next->id));
-                $this->start($hit);
-                if ($tag === MemoryAbi::CELL_TAG_OBJ) {
-                    $o = $this->aluK('andi', $lvl, MemoryAbi::CELL_PAYLOAD_MASK);
-                    $desc = $this->f->newVreg();
-                    $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
-                    $cid = $this->f->newVreg();
-                    $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
-                    if ($this->rt !== null) {
-                        $this->rt->needsCname = true;
-                    }
-                    $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot use object of type '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
-                    $this->raise('Error', $this->call(Runtime::CONCAT, [$m1, $this->lit(' as array')], 's'), true);
-                } else {
-                    $this->raise('Error', $this->lit($msg), false);
-                }
-                $this->start($next);
+            if ($aa) {
+                // an ArrayAccess object at the outer level: its offsetUnset (another object: php's Error)
+                $objB = $this->f->newBlock();
+                $rest = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$tg, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'eq', $objB->id, $rest->id));
+                $this->start($objB);
+                $this->cellOffsetCall($lvl, 'offsetUnset', $t, '');
+                $this->br($after);
+                $this->start($rest);
             }
-            $isFalse = $this->f->newBlock();
-            $other = $this->f->newBlock();
-            $this->emit(new LirOp('cbr', -1, [$lvl, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BOOL))], 0, false, '', 'eq', $isFalse->id, $other->id));
-            $this->start($isFalse);
-            $this->raise('Error', $this->lit('Automatic conversion of false to array is deprecated'), false);
-            $this->start($other);
-            $this->raise('Error', $this->lit('Cannot unset offset in a non-array variable'), false);
-            $this->cur = $saved;
-            $this->start($isArr);
+            $isArr = $this->f->newBlock();
+            $this->unsetNonArray($lvl, $tg, $isArr);
+            if ($via >= 0) {
+                // ponytail: php notices "Indirect modification of overloaded element"; the temporary is left as is
+                $walk = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$via], 0, true, '', 'ne', $skip->id, $walk->id));
+                $this->start($walk);
+            }
         }
         $this->cellBaseCheck($base);
         $kk = $this->keyKind($t->index);
@@ -1679,12 +1694,93 @@ trait LowerCells
         $this->cellBaseWrite($base, $this->boxPayload($next, MemoryAbi::CELL_TAG_ARRAY));
         $this->start($done);
         $this->freshKey($t->index, $kk, $key);
-        if ($skip !== null) {
-            $join = $this->f->newBlock();
-            $this->br($join);
+        if ($skip !== null && $after !== null) {
+            $this->br($after);
             $this->start($skip);
-            $this->start($join);
+            $this->start($after);
         }
+        $this->truncTmp($mark);
+        foreach ($held as [$k, $v]) {
+            $this->releaseKind($k, $v);
+        }
+    }
+
+    /** A level `$lvl` (tag `$tg`) of a nested unset: an array goes to `$isArr`; another class raises php's Error (cold). */
+    private function unsetNonArray(int $lvl, int $tg, LirBlock $isArr): void
+    {
+        $notArr = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$tg, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'eq', $isArr->id, $notArr->id));
+        // a scalar / object outer level: php's Error (false's autovivification deprecation is one here)
+        $saved = $this->enterCold($notArr);
+        $this->raiseUsed['Error'] = true;
+        $msgs = [MemoryAbi::CELL_TAG_PTR => 'Cannot unset string offsets', MemoryAbi::CELL_TAG_OBJ => ''];
+        foreach ($msgs as $tag => $msg) {
+            $hit = $this->f->newBlock();
+            $next = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$tg, $this->kInt(MemoryAbi::cellHeader($tag) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'eq', $hit->id, $next->id));
+            $this->start($hit);
+            if ($tag === MemoryAbi::CELL_TAG_OBJ) {
+                $o = $this->aluK('andi', $lvl, MemoryAbi::CELL_PAYLOAD_MASK);
+                $desc = $this->f->newVreg();
+                $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
+                $cid = $this->f->newVreg();
+                $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
+                if ($this->rt !== null) {
+                    $this->rt->needsCname = true;
+                }
+                $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot use object of type '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
+                $this->raise('Error', $this->call(Runtime::CONCAT, [$m1, $this->lit(' as array')], 's'), true);
+            } else {
+                $this->raise('Error', $this->lit($msg), false);
+            }
+            $this->start($next);
+        }
+        $isFalse = $this->f->newBlock();
+        $other = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$lvl, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BOOL))], 0, false, '', 'eq', $isFalse->id, $other->id));
+        $this->start($isFalse);
+        $this->raise('Error', $this->lit('Automatic conversion of false to array is deprecated'), false);
+        $this->start($other);
+        $this->raise('Error', $this->lit('Cannot unset offset in a non-array variable'), false);
+        $this->cur = $saved;
+        $this->start($isArr);
+    }
+
+    /**
+     * Unset target `$base` with each level's computed key evaluated once (outermost level first, the target's own key
+     * last) into a synthetic local; a fresh key is held in `$held` (released by the caller, and on an exceptional edge).
+     * @param array<int, array{0: string, 1: int}> $held
+     */
+    private function unsetLevels(\Compile\Mir\ArrayAccess_ $base, array &$held): \Compile\Mir\ArrayAccess_
+    {
+        /** @var \Compile\Mir\ArrayAccess_[] $levels */
+        $levels = [];
+        $node = $base;
+        while ($node instanceof \Compile\Mir\ArrayAccess_) {
+            $levels[] = $node;
+            $node = $node->array;
+        }
+        foreach (\array_reverse($levels) as $l) {
+            $idx = $l->index;
+            if (!($idx instanceof LoadLocal || $idx instanceof \Compile\Mir\IntConst || $idx instanceof \Compile\Mir\StringConst)) {
+                $k = $this->keyKind($idx);
+                $v = $this->expr($idx);
+                if (($k === 's' && $this->freshStr($idx)) || ($k === 'c' && $this->cellOwned($idx))) {
+                    $this->pushTmp($v, $k);
+                    $held[] = [$k, $v];
+                }
+                $name = "\0ukey" . (string)$this->nUnsetKey++;
+                $this->locals[$name] = $v;
+                $this->localKind[$name] = $k;
+                $idx = new LoadLocal($name, $idx->type);
+            }
+            $nl = clone $l;
+            $nl->array = $node;
+            $nl->index = $idx;
+            $node = $nl;
+        }
+        /** @var \Compile\Mir\ArrayAccess_ $node */
+        return $node;
     }
 
     /** A cell base an element write may separate in place: an owned local, or a cell property of a local's object. */
