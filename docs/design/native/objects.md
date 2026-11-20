@@ -614,7 +614,7 @@ Tests: `obj_printers`, `obj_printers_recursion`, `obj_enums`, `obj_clone`, `obj_
 `leak_obj_hooks` checked by mutation: without the held-value drop it fails).
 
 Ceilings (refused unless noted):
-- A typed enum array holds ordinals under an INT hint; boxing one into a cell (`var_dump(E::cases())`) is refused.
+- A typed enum array holds ordinals under an INT hint; boxing one into a cell (`var_dump(E::cases())`) is refused (a one-level array converts since "IO residue round 2").
   A receiver type that an enum and a class both implement is refused.
 - Clone-with (8.5); a clone site whose classes disagree on having `__clone`.
 - Magic and hooks redeclared differently in subclasses of the static receiver type; property reads / method calls
@@ -953,3 +953,84 @@ LLVM IR: `dump-llvm-mir` md5 against the round-4 base differs in 464 of 466 insp
 trait / trace / call_user / dynamic / _call / func_): the prelude's `__mc_scoped_object_vars` gained a `"::"` literal,
 which shifts string ids in every program; every inspected group passes on LLVM (json 36, refl 87, object 124, trait
 25, trace 16, dynamic 79, _call 127, func_ 9, unserial 4).
+
+## As built: IO residue round 2 (2026-11-20, branch `spike/native-io2`)
+
+**Which array-literal strings are callables** (`Native\CallableFlow`). Round 5 thunked every function an array-literal
+string spells once a program had a dynamic call; `['banana', 'date']` pulled `date()` and OpenSSL. Now the reachable
+walk records, per user function, where values flow (locals, `foreach` value variables, element stores, property
+stores by name, returns, call sites by callee / method name) and the places that call a value: the callee of a dynamic
+call, the callback argument of the internal callback takers (`CallableFlow::CB_ARGS`: `array_map` 0, `usort` 1,
+`call_user_func*` 0, `is_callable` 0, `preg_replace_callback` 1, the `array_u*` family's last, ...) and
+`Closure::fromCallable`. A backward walk from those places, at an element depth (0 the value itself, 1 its elements,
+...; an `$a[$i]` read adds one, a `foreach` value or a literal's element takes one), names the array-literal strings
+that can reach a call; only those join the thunked literals. A value the walk cannot follow answers every array-literal
+string (the old rule): a closure's parameter or capture, a parameter of a function or method a string literal names
+(any dynamic call may pass anything), a static property, `yield`, a dynamic property, a call result of a dynamic call,
+a depth past 4. A thunk's body is not walked: its arguments come from dynamic calls, which reach a function only when
+a literal names it (the rule above). An internal function's result is taken to be made of its arguments (`array_merge`,
+`current`), a literal argument also one level deeper (the front end packs a variadic tail into one literal).
+The stdlib demand scan (token level, before the front end) keeps a superset: an array element's string counts only
+when the source has a construct that calls a computed value (`$f(`, `](`, `)(`, a callback taker's name before `(`);
+an argument-position string counts as before. Sizes (macOS arm64): `clo_stdlib` 1 030 544 → 591 072 bytes, no
+OpenSSL (the `@nbe-openssl` mark is gone); a hello world with a dynamic call and `['banana', 'date']` 679 352 →
+189 088 bytes, no OpenSSL.
+
+**Enum arrays into cells.** A typed enum array (`E::cases()`, a method's `Suit[]` result) boxes into a cell through
+`__nrt_a_enum_cells` (a copy with the case singletons' OBJ cells in place of the ordinals, the source consumed; a
+borrowed source is retained first and the copy held by the site like a magic `__get` result), so `var_dump(E::cases())`
+and a dynamic call of a method returning an enum array (its thunk) work; `name` / `value` read on a cell receiver
+test the enums first (an enum without methods is no class of the table): the singleton's class id selects the enum,
+its ordinal the table word (`cellEnumProp`), the class switch follows. ponytail: a nested enum array stays refused. A
+cell local bound by one loop and a typed loop elsewhere (`foreach ($enumList as $s)` beside `foreach ($cells as $s)`)
+boxes the typed element into it.
+
+**Shared front end.**
+- A nested write into a property or static property with a computed key (`$this->d['L:' . $k][] = $v`) vivifies the
+  outer level with that key: `InferAllocKind` let the key live on the arena, so the array kept a dangling key (LLVM:
+  every write landed under the last key; native: garbage keys). The keys of the outer `ArrayAccess_` levels of a
+  `StoreElement` now escape (#775). Found because `CallableFlow` wrote `self::$defs['L:' . $fn . ':' . $v][]`: the
+  self-built compiler only computes its flow right from the second generation on.
+- A `yield` in an `if` arm the lowering folds away (`if (false) { yield 1; }`) still makes the function a generator
+  (`LowerStmts::deadArmYields`): `generators_method` passes natively (the function was typed `unknown`).
+- `ReflectionClass::getEndLine()` (#774): `ClassDecl::$endLine` (appended), the doc factory's class row carries it.
+- `call_user_func_array($cb, ['b' => 1, 5])` raises php's "Cannot use positional argument after named argument"
+  (a literal array; LowerExprs). ponytail: the literal's elements are not evaluated first; a runtime array still
+  raises the unpacking message (the spread loses the call_user_func_array origin).
+- json_encode of an array holding a reference to itself reports recursion (6): `__mc_array_id($v)`, a codegen
+  builtin on both backends (the buffer address of an array, 0 otherwise; stdlib twin answers 0), keys the walker's
+  open set as `spl_object_id` does for objects. A by-value copy shares the buffer, and a cycle needs a reference, so
+  an ancestor's buffer met again is a cycle.
+
+**Native.**
+- `foreach` over a value typed `Traversable` takes the cell walk's class switch (Iterator / IteratorAggregate /
+  plain object at run time), the LLVM path's erased loop: `ownflow_join_generator_in_iterator_slot` passes. ponytail:
+  an interface that only extends Traversable, a fresh subject.
+- `debug_backtrace()` (prelude/native/printers.php): an exception's trace minus its own frame, `$limit` honoured.
+  ponytail: no `object` / `args` entries. `generator_try_backtrace_slot` passes.
+- The reflection doc trigger names (`getEndLine` among them) demand `__mc_unser_native` before the first round
+  (stdlib.md §13).
+
+Ceilings:
+- `fiber_backtrace_depth`: a fiber resumed from a deeper caller than it started under keeps its frames at the ring
+  indices of its start (each frame holds its entry's address), so the trace inside it misses the resumer's extra
+  frames. Rebasing needs frame-relative entry indices.
+- `call_user_func_array` with a runtime array: the unpacking message (above).
+
+Tests: native `dyn_call_array_literal_flow`, `dyn_call_array_literal_closure`, `dyn_call_enum_array_method`,
+`enum_props_through_cell`, `foreach_cell_local_typed_loops`, `foreach_traversable_aggregate`, `debug_backtrace_frames`,
+`gen_dead_arm_yield`, `json_self_reference`, `refl_class_end_line`, `call_user_func_array_positional_after_named`,
+`static_prop_nested_dim_append`; `clo_stdlib` drops `@nbe-openssl` (it runs under `--arch x86_64` again). AOT
+`json_self_reference`, `gen_dead_arm_yield`, `call_user_func_array_positional_after_named`, and the promoted repros
+`reflection_class_end_line` (#774) and `static_prop_nested_dim_append` (#775, with an instance-property variant).
+
+LLVM IR: `dump-llvm-mir` md5 over every AOT case (2942) against the base compiler (e4ba4923b) differs in 122: 76
+`refl*` (ReflectionClass gained `getEndLine`, and a program naming it now gets the doc factories), the new / promoted
+cases, and programs with a nested write under a computed key, a folded `yield`, a literal `call_user_func_array`, or
+the reflection prelude. All 122 pass on LLVM (the `refl` group 88, the other 46 one by one), as do the subsets
+`callable` 46, `clo` 142, `generator` 55, `fiber` 14, `json` 37, `enum` 44, `async` 73, `stream` 28; `xfail.sh` 79
+XFAIL, 0 XPASS, 3 skip.
+
+Gates (tree 99fad8a7d, spike/native-backend e4ba4923b has nothing newer): `bin/build` to a generation byte-identical to
+the one before it; `tests/native` 353 / 353 plain, `--linux`, `NBE_EH_ASSERT=1`, `NBE_CHECK=1`, 334 / 334
+`--arch x86_64` (OpenSSL cases skipped); `tests/parser` 123 / 123.

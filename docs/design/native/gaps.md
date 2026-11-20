@@ -159,7 +159,7 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   clone / `__clone`; enums as ordinals + case singletons, `match`, `switch`; magic methods; readonly / uninit errors;
   hooks; arrays of objects; Iterator / IteratorAggregate / Countable / ArrayAccess; null-receiver Errors. As built and
   ceilings: objects.md "As built, M4". Open: cell receivers (property / method on a `mixed`), clone-with, `__debugInfo`
-  in print_r, typed enum arrays boxed into cells.
+  in print_r, typed enum arrays boxed into cells (a one-level array: done, objects.md "IO residue round 2").
 - **M5 Closures and callables (C).** Closure objects, by-value capture, callable atoms, `array_map` family through
   M2's stdlib, first-class callables. Unlocks most stdlib and the compiler's own `src/`. After M2, M4.
   **Status (2026-11-18, `spike/native-m5`): done** — closures as pooled objects (class `Closure`, captures in words,

@@ -145,6 +145,12 @@ $pair)`): the by-ref-`unknown` floor (owned elsewhere); `generators_yield_mixed`
 frame short after `resume()` from a deeper caller: the fiber's entries index from its start-time depth);
 `fiber_guard_off` (Linux-only expected output).
 
+**IO residue round 2 (2026-11-20, `spike/native-io2`)**: `generators_method` (a `yield` in a folded-away `if (false)`
+arm left the function typed `unknown`: the lowering now keeps it a generator), `ownflow_join_generator_in_iterator_slot`
+(a `Traversable` subject takes the cell walk's run-time Iterator / IteratorAggregate switch) and
+`generator_try_backtrace_slot` (native `debug_backtrace()`) pass, and `json_encode_flags_matrix` in full. Left: `fiber_backtrace_depth` (objects.md "IO residue
+round 2" ceilings), the by-ref-`unknown` pair, `generators_yield_mixed`, `fiber_guard_off`.
+
 Before (from the start of part 2): async 53 × getenv, 12 × `__mc_errno`, 3 × `__mir_stdout`, Ptr === null, putenv,
 print, flush, `__mir_stderr`; stream / socket / signal led by `__mc_errno`, `__mir_out_write_str`, `__mir_argc`,
 `__mir_stdin`, `__mir_clock_ns`, Ptr === null.

@@ -330,3 +330,14 @@ Test: `null_string_sinks` (hand-written expected).
   `NBE_CHECK=1`, 315 / 315 `--arch x86_64` (OpenSSL cases skipped); AOT `recurs` 9, `infer` 3, `narrow` 15, `unset`
   27, `str_offset` 1, `backtrace_` 10 on the final binary (`return` 78, `sort` 23, `callable` 46 before the merge);
   `xfail.sh` 79 XFAIL, 0 XPASS, 3 skip.
+
+## 13. IO residue round 2 (2026-11-20, `spike/native-io2`)
+
+- **Array-literal callables** (objects.md "IO residue round 2"): `mentions` keeps an array element's string literal
+  (`[` / `array(` context, tracked per bracket) as an `l:` key only when the source calls a computed value (`$f(`,
+  `](`, `)(`, a `CallableFlow::CB_ARGS` name before `(`); argument-position strings as before. A superset of what
+  `CallableFlow` thunks, so `NBE_ROUNDS=1` holds.
+- **Doc factories**: `getDocComment` / `getStartLine` / `getEndLine` / `getTraits` / `getTraitNames` / `isReadOnly`
+  turn on every class's `__mc_cdoc_` (Main's trigger), whose body calls `__mc_unser_native`: `Routes::constructHelpers`
+  demands it (and `__mc_unser_ok`) on those names.
+- **`debug_backtrace()`**: a prelude/native body over the exception trace (objects.md).
