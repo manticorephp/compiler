@@ -2352,6 +2352,13 @@ final class InferTypes implements Pass
                 // one, it conflicted and masked every later site — a cell-floor
                 // `$m` included, so `?array &$m = null` stayed `unknown`.
                 if ($a->kind === Node::KIND_NULL_CONST && $this->byRefParamKey($key)) { $this->omittedRefSites[$key] = true; continue; }
+                // A synthesized dispatcher (an invoke trampoline, a callable arm) hands on an element of its
+                // `mixed[]` argument pack: a cell by construction, says nothing about the callee's callers, and is
+                // conformed to the parameter at the call ({@see EmitLlvmCalls::emitArgCollectingLitElems}). As a site it
+                // floored every array parameter of every method once a module had one dynamic method call, and
+                // each direct caller then rebuilt its array as cells per call. A BY-REF parameter still counts:
+                // the callee writes the caller's buffer, which a conformed copy would not carry back.
+                if (!$this->byRefParamKey($key) && \Compile\Mir\Passes\TrampolineSynth::isSynthReturn($this->callArgScanFn)) { continue; }
                 // A self-recursive / forwarded arg whose OWN element type is
                 // still unknown (a recursive `f($a,...)` passing its own bare
                 // `array` param, or a vec[unknown]) carries NO element info — it
