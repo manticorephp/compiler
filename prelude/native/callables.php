@@ -18,7 +18,7 @@ function __nat_is_undef(mixed $v): bool { return $v === null; }
 function __nat_clo_word(mixed $c, int $i): int { return $i; }
 function __nat_clo_str(mixed $c, int $i): string { return (string)$i; }
 function __nat_clo_cap(mixed $c, int $i, int $k): mixed { return $c; }
-function __nat_argv_rest(int $argc, int $argv, int $from): mixed { return $from === 0 ? (string)$argc : $argv; }
+function __nat_argv_rest(int $argc, int $argv, int $from): mixed { return [$argc, $argv, $from]; }
 function __nat_clo_rebind(mixed $c, mixed $newThis): mixed { return $c; }
 function __nat_xh_call(Throwable $e): bool { return $e instanceof Exception; }
 function __nat_a_refs(mixed $xs): bool { return $xs === []; }
@@ -99,6 +99,11 @@ function __nat_static_row(string $cls, string $m): int
     }
     $r = __nat_meth_find($cid, $m);
     if ($r === 0) {
+        $r = __nat_meth_find($cid, '__callStatic');
+        if ($r !== 0) {
+            __NatDyn::$magic = $m;
+            return $r;
+        }
         throw new Error('Call to undefined method ' . __nat_class_disp($cid) . '::' . $m . '()');
     }
     if (__nat_word(1, $r + 4) === 0) {
@@ -113,19 +118,8 @@ final class __NatDyn
     public static int $noRecv = 0;
     /** @var array<string, mixed> named arguments the next variadic thunk collects ({@see __nat_call_arr}) */
     public static array $extra = [];
-    /** the method name an object's `__call` answers for the callable {@see __nat_thunk_of} resolved last ('' = none) */
-    public static string $magic = '';
-}
-
-/** The arguments of a callable {@see __nat_thunk_of} routed to `__call` / `$args` as they are. @param mixed[] $args @return mixed[] */
-function __nat_magic_args(array $args): array
-{
-    if (__NatDyn::$magic === '') {
-        return $args;
-    }
-    $m = __NatDyn::$magic;
-    __NatDyn::$magic = '';
-    return [$m, $args];
+    /** The method name {@see __nat_thunk_of} resolved to `__call` / `__callStatic` (the thunk takes `(name, args)`); null when none. */
+    public static ?string $magic = null;
 }
 
 /** A variadic thunk's rest array, with the named extras {@see __nat_call_arr} left for it (string keys, after the positional ones). */
@@ -149,6 +143,7 @@ function __nat_rest_extra(mixed $rest): mixed
 function __nat_thunk_of(mixed $c): int
 {
     __NatDyn::$noRecv = 1;
+    __NatDyn::$magic = null;
     if (is_object($c)) {
         $t = __nat_obj_thunk($c);
         if ($t === 0) {
@@ -178,10 +173,10 @@ function __nat_thunk_of(mixed $c): int
             throw new Error('Second array member is not a valid method');
         }
         if (is_object($o)) {
-            $r = __nat_meth_find(__mir_object_class_id($o), $m);
+            $cid = __mir_object_class_id($o);
+            $r = __nat_meth_find($cid, $m);
             if ($r === 0) {
-                // php's magic: the class's `__call($m, $args)` answers a method it does not declare
-                $r = __nat_meth_find(__mir_object_class_id($o), '__call');
+                $r = __nat_meth_find($cid, '__call');
                 if ($r === 0) {
                     throw new Error('Call to undefined method ' . get_class($o) . '::' . $m . '()');
                 }
@@ -211,9 +206,11 @@ function __nat_recv(mixed $c): mixed
 function __nat_call_dyn(mixed $c, int $argc, int $argv): mixed
 {
     $t = __nat_thunk_of($c);
-    if (__NatDyn::$magic !== '') {
-        $a = __nat_magic_args(__nat_argv_rest($argc, $argv, 0));
-        return __nat_thunk_call($t, __nat_recv($c), 2, __nat_argv($a));
+    if (__NatDyn::$magic !== null) {
+        $m = __NatDyn::$magic;
+        __NatDyn::$magic = null;
+        $pos = [$m, __nat_argv_rest($argc, $argv, 0)];
+        return __nat_thunk_call($t, __nat_recv($c), 2, __nat_argv($pos));
     }
     return __nat_thunk_call($t, __nat_recv($c), $argc, $argv);
 }
@@ -227,9 +224,11 @@ function __nat_call_dyn(mixed $c, int $argc, int $argv): mixed
 function __nat_call_arr(mixed $c, array $args): mixed
 {
     $t = __nat_thunk_of($c);
-    if (__NatDyn::$magic !== '') {
-        $a = __nat_magic_args($args);
-        return __nat_thunk_call($t, __nat_recv($c), 2, __nat_argv($a));
+    if (__NatDyn::$magic !== null) {
+        $m = __NatDyn::$magic;
+        __NatDyn::$magic = null;
+        $pos = [$m, $args];
+        return __nat_thunk_call($t, __nat_recv($c), 2, __nat_argv($pos));
     }
     /** @var mixed[] $pos */
     $pos = [];
@@ -329,7 +328,9 @@ function __nat_call_arr_ref(mixed $c, array $args): mixed
         }
     }
     $t = __nat_thunk_of($c);
-    $args = __nat_magic_args($args);
+    if (__NatDyn::$magic !== null) {
+        return __nat_call_arr($c, $args);
+    }
     return __nat_thunk_call($t, __nat_recv($c), count($args), __nat_argv($args));
 }
 
@@ -366,12 +367,17 @@ function __nat_is_callable(mixed $c): bool
             return false;
         }
         if (is_object($o)) {
-            return __nat_meth_find(__mir_object_class_id($o), $m) !== 0 || __nat_meth_find(__mir_object_class_id($o), '__call') !== 0;
+            // a name the class lacks reaches its `__call`
+            $cid = __mir_object_class_id($o);
+            return __nat_meth_find($cid, $m) !== 0 || __nat_meth_find($cid, '__call') !== 0;
         }
         if (is_string($o)) {
             $cid = __nat_class_find($o);
-            $r = $cid === 0 ? 0 : __nat_meth_find($cid, $m);
-            return $r !== 0 && __nat_word(1, $r + 4) !== 0;
+            if ($cid === 0) {
+                return false;
+            }
+            $r = __nat_meth_find($cid, $m);
+            return $r !== 0 ? __nat_word(1, $r + 4) !== 0 : __nat_meth_find($cid, '__callStatic') !== 0;
         }
     }
     return false;

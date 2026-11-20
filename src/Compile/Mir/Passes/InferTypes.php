@@ -1267,6 +1267,7 @@ final class InferTypes implements Pass
         $tRun = \Compile\Stats::now();
         $this->sigs = [];
         $this->callGraph = null;
+        $this->recCallees = [];
         $this->rescanTouched = [];
         $this->bodyKinds = [];
         $this->resetScanNodes();
@@ -1723,6 +1724,12 @@ final class InferTypes implements Pass
     /** A value return of the function being inferred was a call back into it ({@see InferNodes::inferReturn}). */
     private int $fnSelfReturns = 0;
     private int $fnOtherReturns = 0;
+    /** A return reading an untyped recursion was left out of the union in this pass ({@see InferNodes::inferReturn}). */
+    private bool $fnRecExcluded = false;
+    /** @var array<string, bool> functions whose recursion-free signature did not hold: recursion merged as before */
+    private array $recOff = [];
+    /** @var array<string, array<string, bool>> plain callees per function, this run ({@see InferNodes::callsBackInto}) */
+    private array $recCallees = [];
     /** A value-less `return;` was seen in the function being inferred. */
     private bool $fnBareReturn = false;
 
@@ -2352,6 +2359,13 @@ final class InferTypes implements Pass
                 // one, it conflicted and masked every later site — a cell-floor
                 // `$m` included, so `?array &$m = null` stayed `unknown`.
                 if ($a->kind === Node::KIND_NULL_CONST && $this->byRefParamKey($key)) { $this->omittedRefSites[$key] = true; continue; }
+                // A synthesized dispatcher (an invoke trampoline, a callable arm) hands on an element of its
+                // `mixed[]` argument pack: a cell by construction, says nothing about the callee's callers, and is
+                // conformed to the parameter at the call ({@see EmitLlvmCalls::emitArgCollectingLitElems}). As a site it
+                // floored every array parameter of every method once a module had one dynamic method call, and
+                // each direct caller then rebuilt its array as cells per call. A BY-REF parameter still counts:
+                // the callee writes the caller's buffer, which a conformed copy would not carry back.
+                if (!$this->byRefParamKey($key) && \Compile\Mir\Passes\TrampolineSynth::isSynthReturn($this->callArgScanFn)) { continue; }
                 // A self-recursive / forwarded arg whose OWN element type is
                 // still unknown (a recursive `f($a,...)` passing its own bare
                 // `array` param, or a vec[unknown]) carries NO element info — it
@@ -3636,6 +3650,11 @@ final class InferTypes implements Pass
             if ($at->kind === $bt->kind) { continue; }
             $ea = self::armBinding($name, $pre, $aIn, $at);
             $eb = self::armBinding($name, $pre, $bIn, $bt);
+            if (isset($pre[$name]) && $ea === $pre[$name] && $eb === $pre[$name]) {
+                // neither arm stored it, a guard only narrowed its reads: past the join it is what it entered as
+                $out[$name] = $pre[$name];
+                continue;
+            }
             if ($this->pinDisagreeing($name, $ea, $eb)) { $out[$name] = Type::cell(); }
         }
         return $out;

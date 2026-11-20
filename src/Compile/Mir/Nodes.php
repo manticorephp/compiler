@@ -1691,6 +1691,9 @@ final class ArrayAccess_ extends Node
      */
     public bool $refStored = false;
 
+    /** Read under `@`: php's warning for a string offset past the end is silenced (the read answers ""). */
+    public bool $silenced = false;
+
     /**
      * A base php fetches AFTER the key in `$base[$k]` under isset / `??` (delayed
      * fetch): a variable, a property, a static property or an element of one.

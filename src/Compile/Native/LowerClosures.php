@@ -589,6 +589,9 @@ trait LowerClosures
             }
         }
         $names['__invoke'] = true;
+        // the fallbacks of a callable array naming a method the class lacks
+        $names['__call'] = true;
+        $names['__callStatic'] = true;
         /** @var array<string, bool> $lcNames */
         $lcNames = [];
         foreach ($names as $nm => $_) {
@@ -716,7 +719,7 @@ trait LowerClosures
         'ord' => [['s'], 'i'], 'chr' => [['i'], 's'], 'intval' => [['c'], 'i'], 'floatval' => [['c'], 'f'],
         'is_int' => [['c'], 'b'], 'is_float' => [['c'], 'b'], 'is_string' => [['c'], 'b'], 'is_bool' => [['c'], 'b'],
         'is_null' => [['c'], 'b'], 'is_array' => [['c'], 'b'], 'is_object' => [['c'], 'b'], 'sqrt' => [['f'], 'f'],
-        'floor' => [['f'], 'f'], 'ceil' => [['f'], 'f'],
+        'floor' => [['f'], 'f'], 'ceil' => [['f'], 'f'], 'abs' => [['c'], 'c'], 'sizeof' => [['c'], 'i'],
         'intdiv' => [['i', 'i'], 'i'], 'count' => [['c'], 'i'],
         'max' => [['c', 'c'], 'c'], 'min' => [['c', 'c'], 'c'], 'str_repeat' => [['s', 'i'], 's']];
 

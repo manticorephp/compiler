@@ -134,6 +134,11 @@ trait LowerCells
             }
             return [$this->boxFloat($this->asF($n)), -1];
         }
+        if ($n instanceof \Compile\Mir\NullCoalesce_ && $k === 'a' && self::isNull($n->right) && $n->left instanceof \Compile\Mir\ArrayAccess_
+            && self::kind($n->left->type) === 'a' && self::kind($n->left->array->type) === 'a' && !self::freshArr($n->left->array)) {
+            // `$a[$k] ?? null` into a cell: native `[]` is the null pointer, so the absent arm must box to null here
+            return [$this->coalesceObj($n, $n->left, true), -1];
+        }
         if ($n->type->kind === Type::KIND_ARRAY && self::enumElems($n->type)) {
             // ponytail: a typed enum array holds ordinals under an INT hint; boxed, its elements would read as ints
             $this->reject('enum array into a cell', $n->type->toString());

@@ -610,8 +610,8 @@ trait LowerArrays
         if (!$str && $l instanceof ArrayAccess_ && $fk === 's' && self::kind($l->type) === 's' && self::kind($n->right->type) === 's') {
             return $this->coalesceStr($n, $l);
         }
-        if ($fk === 'o' && $l instanceof ArrayAccess_ && self::kind($l->type) === 'o' && self::enumOf($l->type) === null
-            && self::kind($l->array->type) === 'a' && !self::freshArr($l->array)) {
+        if (($fk === 'o' && self::kind($l->type) === 'o' && self::enumOf($l->type) === null || $fk === 'a' && self::kind($l->type) === 'a' && !self::isNull($n->right))
+            && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 'a' && !self::freshArr($l->array)) {
             return $this->coalesceObj($n, $l);
         }
         if ($fk === 'o' && ($l instanceof \Compile\Mir\PropertyAccess_ || $l instanceof \Compile\Mir\LoadLocal) && self::kind($l->type) === 'o'
@@ -671,17 +671,17 @@ trait LowerArrays
     }
 
     /**
-     * `$a[$k] ?? $default` over an object element: one probe; a present non-null element, else the default. Owned on
+     * `$a[$k] ?? $default` over an object / array element (a pointer word, null 0): one probe; a present non-null element, else the default. Owned on
      * both arms when the front end says so ({@see \Compile\Mir\Ownership::condOwnedTemp}: the element read retained),
      * else both borrow (the default must then be null).
      */
-    private function coalesceObj(NullCoalesce_ $n, ArrayAccess_ $l): int
+    private function coalesceObj(NullCoalesce_ $n, ArrayAccess_ $l, bool $asCell = false): int
     {
         $own = $this->own->condOwnedTemp($n);
         if (!$own && $n->right->type->kind !== Type::KIND_NULL) {
             $this->rejectNode($n);
         }
-        $d = $this->f->newVreg();
+        $d = $asCell ? $this->cellMark($this->f->newVreg()) : $this->f->newVreg();
         $yes = $this->f->newBlock();
         $hit = $this->f->newBlock();
         $no = $this->f->newBlock();
@@ -697,14 +697,17 @@ trait LowerArrays
         $this->emit(new LirOp('ld', $w, [$p], 0));
         $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'ne', $hit->id, $no->id));
         $this->start($hit);
+        $arr = self::kind($n->type) === 'a';
         if ($own) {
-            $this->call(ObjectRuntime::RETAIN, [$w], '');
+            $this->call($arr ? ArrayRuntime::RETAIN : ObjectRuntime::RETAIN, [$w], '');
         }
-        $this->emit(new LirOp('mov', $d, [$w]));
+        $this->emit(new LirOp('mov', $d, [$asCell ? $this->boxPayload($w, MemoryAbi::CELL_TAG_ARRAY) : $w]));
         $this->br($join);
         $this->start($no);
-        if ($own) {
-            $this->ternArm($n->right, 'o', 'obj', $d);
+        if ($asCell) {
+            $this->emit(new LirOp('mov', $d, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+        } elseif ($own && !($arr && self::isNull($n->right))) {
+            $this->ternArm($n->right, $arr ? 'a' : 'o', $arr ? $this->own->condFlavor($n->type) : 'obj', $d);
         } else {
             $this->emit(new LirOp('mov', $d, [$this->kInt(0)]));
         }

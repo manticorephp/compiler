@@ -444,7 +444,8 @@ trait LowerExceptions
     private static function raiseClasses(Node $n, ClassTable $ct): array
     {
         if (($n instanceof \Compile\Mir\Add || $n instanceof \Compile\Mir\Sub || $n instanceof \Compile\Mir\Mul || $n instanceof \Compile\Mir\Neg
-                || $n instanceof \Compile\Mir\IncDec || ($n instanceof Call && $n->function === 'abs')) && $n->type->kind === Type::KIND_INT) {
+                || $n instanceof \Compile\Mir\IncDec) && $n->type->kind === Type::KIND_INT
+            || $n instanceof Call && $n->function === 'abs' && ($n->type->kind === Type::KIND_INT || $n->type->kind === Type::KIND_CELL)) {
             $more = $n instanceof Mod ? [] : ['ArithmeticError'];
             return $more;
         }

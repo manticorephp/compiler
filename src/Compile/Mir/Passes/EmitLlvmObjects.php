@@ -7948,7 +7948,7 @@ trait EmitLlvmObjects
         $any = false;
         while ($node instanceof \Compile\Mir\ArrayAccess_) {
             $ik = $node->index->kind;
-            if ($ik !== Node::KIND_LOAD_LOCAL && $ik !== Node::KIND_INT_CONST && $ik !== Node::KIND_STRING_CONST) { return ''; }
+            if ($ik !== Node::KIND_LOAD_LOCAL && $ik !== Node::KIND_INT_CONST && $ik !== Node::KIND_STRING_CONST && !$this->isPreEvaluated($node->index)) { return ''; }
             $keys[] = $node->index;
             $conts[] = $node->array;
             $ck = $node->array->type->kind;
@@ -7956,7 +7956,7 @@ trait EmitLlvmObjects
             // php's ArrayObject / ArrayIterator answer their storage's element itself: the array walk below is theirs
             if ($ck === Type::KIND_OBJ && $cc !== '' && ($this->classIsA($cc, 'ArrayObject') || $this->classIsA($cc, 'ArrayIterator'))) { return ''; }
             if ($ck === Type::KIND_CELL || ($ck === Type::KIND_UNKNOWN && !($node->array instanceof \Compile\Mir\ArrayAccess_) && $this->reevaluableBase($node->array))
-                || ($ck === Type::KIND_OBJ && $node !== $aa)) { $any = true; }
+                || (($ck === Type::KIND_OBJ || $ck === Type::KIND_STRING) && $node !== $aa)) { $any = true; }
             $node = $node->array;
         }
         if (!$any) { return ''; }
@@ -7969,6 +7969,22 @@ trait EmitLlvmObjects
             if ($ck === Type::KIND_OBJ && $i < $n - 1) {
                 // an object the front end typed, not the outer level: the rest goes through its offsetGet
                 $out .= $this->emitUnsetObjChain($c, \array_slice($keys, $i));
+                $out .= '  br label %' . $endL . "\n" . $this->ssa->allocLabel('nunset.dead') . ":\n";
+                break;
+            }
+            if ($ck === Type::KIND_STRING && $i < $n - 1) {
+                // a string the front end typed, not the outer level: an absent one unsets nothing, else php's Error
+                $out .= $this->emitNode($c);
+                $out .= $this->coerceToI64();
+                $sNull = $this->ssa->allocReg();
+                $sL = $this->ssa->allocLabel('nunset.str');
+                $out .= '  ' . $sNull . ' = icmp eq i64 ' . $this->lastValue . ", 0\n";
+                $out .= '  br i1 ' . $sNull . ', label %' . $endL . ', label %' . $sL . "\n" . $sL . ":\n";
+                if ($this->unsetStrKeyConst($keys[$i])) {
+                    $out .= $this->emitThrowIf('true', 'Error', $this->unsetStrFetchMsg($keys[$i]));
+                } else {
+                    $out .= $this->emitUnsetStrFetchRt('true', $keys[$i]);
+                }
                 $out .= '  br label %' . $endL . "\n" . $this->ssa->allocLabel('nunset.dead') . ":\n";
                 break;
             }
@@ -8000,7 +8016,11 @@ trait EmitLlvmObjects
             }
             $isStr = $this->ssa->allocReg();
             $out .= '  ' . $isStr . ' = icmp eq i64 ' . $tag . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_PTR . "\n";
-            $out .= $this->emitThrowIf($isStr, 'Error', $i === $n - 1 ? 'Cannot unset string offsets' : $this->unsetStrFetchMsg($keys[$i]));
+            if ($i === $n - 1 || $this->unsetStrKeyConst($keys[$i])) {
+                $out .= $this->emitThrowIf($isStr, 'Error', $i === $n - 1 ? 'Cannot unset string offsets' : $this->unsetStrFetchMsg($keys[$i]));
+            } else {
+                $out .= $this->emitUnsetStrFetchRt($isStr, $keys[$i]);
+            }
             $isFalse = $this->ssa->allocReg();
             $out .= '  ' . $isFalse . ' = icmp eq i64 ' . $v . ', ' . (string)\Compile\MemoryAbi::cellHeader(\Compile\MemoryAbi::CELL_TAG_BOOL) . "\n";
             $out .= $this->emitThrowIf($isFalse, 'Error', 'Automatic conversion of false to array is deprecated');
@@ -8012,10 +8032,84 @@ trait EmitLlvmObjects
         return $out;
     }
 
+    /** The message of a string container fetched with key `$key` is known at compile time: a constant, or an int. */
+    private function unsetStrKeyConst(Node $key): bool
+    {
+        $k = $key->type->kind;
+        return $key instanceof \Compile\Mir\StringConst || $key instanceof \Compile\Mir\IntConst
+            || ($k !== Type::KIND_STRING && $k !== Type::KIND_CELL);
+    }
+
+    /**
+     * When `$isStr`: php's Error for a string fetched with the run-time string / cell key `$key` ({@see unsetStrFetchMsg}):
+     * an int (cell) or an integer-led string "Cannot use string offset as an array", any other string "Cannot unset
+     * string offsets" (`@__mir_str_int_lead`). ponytail: a float / bool / null cell key raises the first, without php's
+     * "String offset cast occurred" warning (as native)
+     */
+    private function emitUnsetStrFetchRt(string $isStr, Node $key): string
+    {
+        $this->libcExtra['__mir_str_int_lead'] = self::strIntLeadIr();
+        $strL = $this->ssa->allocLabel('nunset.skey');
+        $goL = $this->ssa->allocLabel('nunset.sgo');
+        $out = '  br i1 ' . $isStr . ', label %' . $strL . ', label %' . $goL . "\n" . $strL . ":\n";
+        $out .= $this->emitNode($key);
+        $out .= $this->coerceToI64();
+        $kv = $this->lastValue;
+        $scanL = $this->ssa->allocLabel('nunset.sscan');
+        $arrL = $this->ssa->allocLabel('nunset.sarr');
+        if ($key->type->kind === Type::KIND_CELL) {
+            $out .= $this->cellTagIr($kv);
+            $ks = $this->ssa->allocReg();
+            $out .= '  ' . $ks . ' = icmp eq i64 ' . $this->cellTagReg . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_PTR . "\n";
+            $out .= '  br i1 ' . $ks . ', label %' . $scanL . ', label %' . $arrL . "\n" . $scanL . ":\n";
+            $pl = $this->ssa->allocReg();
+            $out .= '  ' . $pl . ' = and i64 ' . $kv . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
+            $kv = $pl;
+        } else {
+            $out .= '  br label %' . $scanL . "\n" . $scanL . ":\n";
+        }
+        $kp = $this->ssa->allocReg();
+        $out .= '  ' . $kp . ' = inttoptr i64 ' . $kv . " to ptr\n";
+        $lead = $this->ssa->allocReg();
+        $out .= '  ' . $lead . ' = call i1 @__mir_str_int_lead(ptr ' . $kp . ")\n";
+        $out .= $this->emitThrowIf($lead, 'Error', 'Cannot use string offset as an array');
+        $out .= $this->emitThrowIf('true', 'Error', 'Cannot unset string offsets');
+        $out .= '  br label %' . $arrL . "\n" . $arrL . ":\n";
+        $out .= $this->emitThrowIf('true', 'Error', 'Cannot use string offset as an array');
+        $out .= '  br label %' . $goL . "\n" . $goL . ":\n";
+        return $out;
+    }
+
+    /**
+     * `i1 @__mir_str_int_lead(ptr s)`: the NUL-terminated `s` reads as an integer, garbage after it allowed ({@see intLeadRe}):
+     * optional whitespace, a sign, digits within int64, not followed by `.digit` or an exponent.
+     */
+    private static function strIntLeadIr(): string
+    {
+        return "define i1 @__mir_str_int_lead(ptr %s) {\nentry:\n  br label %ws\n"
+            . "ws:\n  %p = phi ptr [ %s, %entry ], [ %p1, %wsn ]\n  %c = load i8, ptr %p\n"
+            . "  %w1 = icmp eq i8 %c, 32\n  %w2 = icmp eq i8 %c, 9\n  %w3 = icmp eq i8 %c, 10\n  %w4 = icmp eq i8 %c, 13\n  %w5 = icmp eq i8 %c, 11\n  %w6 = icmp eq i8 %c, 12\n"
+            . "  %o1 = or i1 %w1, %w2\n  %o2 = or i1 %w3, %w4\n  %o3 = or i1 %w5, %w6\n  %o4 = or i1 %o1, %o2\n  %isws = or i1 %o4, %o3\n"
+            . "  br i1 %isws, label %wsn, label %sign\nwsn:\n  %p1 = getelementptr inbounds i8, ptr %p, i64 1\n  br label %ws\n"
+            . "sign:\n  %isp = icmp eq i8 %c, 43\n  %ism = icmp eq i8 %c, 45\n  %iss = or i1 %isp, %ism\n  %ps = getelementptr inbounds i8, ptr %p, i64 1\n"
+            . "  %d0 = select i1 %iss, ptr %ps, ptr %p\n  br label %dig\n"
+            . "dig:\n  %q = phi ptr [ %d0, %sign ], [ %q1, %acc ]\n  %v = phi i64 [ 0, %sign ], [ %v2, %acc ]\n  %n = phi i64 [ 0, %sign ], [ %n1, %acc ]\n"
+            . "  %dc = load i8, ptr %q\n  %ge0 = icmp uge i8 %dc, 48\n  %le9 = icmp ule i8 %dc, 57\n  %isd = and i1 %ge0, %le9\n  br i1 %isd, label %acc, label %end\n"
+            . "acc:\n  %big = icmp ugt i64 %v, 922337203685477580\n  %dz = zext i8 %dc to i64\n  %dd = sub i64 %dz, 48\n  %v10 = mul i64 %v, 10\n  %v2 = add i64 %v10, %dd\n"
+            . "  %neg = icmp slt i64 %v2, 0\n  %bad = or i1 %big, %neg\n  %q1 = getelementptr inbounds i8, ptr %q, i64 1\n  %n1 = add i64 %n, 1\n  br i1 %bad, label %no, label %dig\n"
+            . "end:\n  %none = icmp eq i64 %n, 0\n  br i1 %none, label %no, label %tail\n"
+            . "tail:\n  %q2 = getelementptr inbounds i8, ptr %q, i64 1\n  %isdot = icmp eq i8 %dc, 46\n  br i1 %isdot, label %dot, label %e0\n"
+            . "dot:\n  %c2 = load i8, ptr %q2\n  %g2 = icmp uge i8 %c2, 48\n  %l2 = icmp ule i8 %c2, 57\n  %f2 = and i1 %g2, %l2\n  br i1 %f2, label %no, label %yes\n"
+            . "e0:\n  %ise = icmp eq i8 %dc, 101\n  %isE = icmp eq i8 %dc, 69\n  %iee = or i1 %ise, %isE\n  br i1 %iee, label %ex, label %yes\n"
+            . "ex:\n  %c3 = load i8, ptr %q2\n  %s3p = icmp eq i8 %c3, 43\n  %s3m = icmp eq i8 %c3, 45\n  %s3 = or i1 %s3p, %s3m\n  br i1 %s3, label %exs, label %exd\n"
+            . "exs:\n  %q3 = getelementptr inbounds i8, ptr %q, i64 2\n  %c4 = load i8, ptr %q3\n  %g4 = icmp uge i8 %c4, 48\n  %l4 = icmp ule i8 %c4, 57\n  %f4 = and i1 %g4, %l4\n  br i1 %f4, label %no, label %yes\n"
+            . "exd:\n  %g3 = icmp uge i8 %c3, 48\n  %l3 = icmp ule i8 %c3, 57\n  %f3 = and i1 %g3, %l3\n  br i1 %f3, label %no, label %yes\n"
+            . "yes:\n  ret i1 true\nno:\n  ret i1 false\n}";
+    }
+
     /**
      * php's Error for a string an unset fetches constant / int key `$key` from (zend_check_string_offset): an integer or
      * integer-led key "Cannot use string offset as an array", any other "Cannot unset string offsets".
-     * ponytail: a key read at run time answers the first (native tests it: CellRuntime::STR_NUM); an IR integer-lead scan if it matters
      */
     private function unsetStrFetchMsg(Node $key): string
     {
@@ -8250,7 +8344,24 @@ trait EmitLlvmObjects
                 // ({@see emitUnsetLevelGuards}); the array walk below took an object / a scalar for a buffer header
                 // (SIGSEGV) and vivified past a null.
                 $nEndL = '';
+                $peMark = \count($this->preEvalNodes);
+                $peRel = '';
                 if ($aa->array instanceof \Compile\Mir\ArrayAccess_) {
+                    // a computed key is evaluated once, root level first, so the level guards may read the levels again
+                    /** @var \Compile\Mir\ArrayAccess_[] $lvls */
+                    $lvls = [];
+                    for ($x = $aa; $x instanceof \Compile\Mir\ArrayAccess_; $x = $x->array) { $lvls[] = $x; }
+                    foreach (\array_reverse($lvls) as $x) {
+                        $xk = $x->index->kind;
+                        if ($xk === Node::KIND_LOAD_LOCAL || $xk === Node::KIND_INT_CONST || $xk === Node::KIND_STRING_CONST) { continue; }
+                        $litMark = \count($this->litElemDropRegs);
+                        $out .= $this->emitNode($x->index);
+                        $out .= $this->preEvalTempOwner($x->index, $litMark);
+                        $peRel = $this->preEvalRelease . $peRel;
+                        $this->preEvalNodes[] = $x->index;
+                        $this->preEvalRegs[] = $this->lastValue;
+                        $this->preEvalTypes[] = $this->lastValueType;
+                    }
                     $nEndL = $this->ssa->allocLabel('nunset.end');
                     $g = $this->emitUnsetLevelGuards($aa, $nEndL);
                     if ($g === '') { $nEndL = ''; }
@@ -8381,6 +8492,8 @@ trait EmitLlvmObjects
                 if ($nEndL !== '') {
                     $out .= '  br label %' . $nEndL . "\n" . $nEndL . ":\n";
                 }
+                $out .= $peRel;
+                $this->popPreEval($peMark);
             }
             // Property overloading: `unset($obj->undeclaredProp)` on a class
             // that defines __unset routes through `$obj->__unset('name')`.

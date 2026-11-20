@@ -252,9 +252,81 @@ Test: `null_string_sinks` (hand-written expected).
 - **Residue**: by-reference arguments the front end leaves `unknown` (`sort($got)` on an erased list,
   `socket_create_pair`: the value comes from `array_merge` of task results typed `unknown`); `extract()`; `abs` by a
   runtime-built name; a stdlib function by a piece-built name nothing spells.
-- **Self-build hazard found on the way** (not fixed at its root): a six-line change in `Lower::shutdownSym` made the
-  self-built compiler miscompile itself (EhVerify's flow state, the Mach-O symbol offsets and, last, the register scan
-  all read wrong: every vreg landed in `x9`), deterministically, from either bootstrap chain, while Zend ran the same
-  source correctly. Symptoms are one family: a by-reference array / `array<int,bool>` element read back with the wrong
-  representation. The tree now avoids it (the ob drain lives in `__nat_shutdown`; the object writers return offsets;
-  EhVerify keeps ints); the LLVM-path bug itself needs its own repro.
+- **Self-build hazard found on the way** (#773, fixed in the front end): a six-line change in `Lower::shutdownSym` made
+  the self-built compiler miscompile itself (EhVerify's flow state, the Mach-O symbol offsets and, last, the register
+  scan all read wrong: every vreg landed in `x9`), deterministically, from either bootstrap chain, while Zend ran the
+  same source correctly. The chain: with the change, `prelude/ob.php`'s `__mc_ob_call` (`$o->$m(...)`) entered the
+  compiler's own module, and one dynamic method call gives every class an invoke trampoline (`__mc_rtramp_*`). A
+  trampoline hands each method `$a[0]` of its `mixed[]` arguments, and `InferScans::scanCallSiteArrayElems` took that
+  cell site as the param's floor: `Ranges::add(array &$rs)` (the register scan; `EhVerify::flow(array &$pend)` and
+  `ObjectWriter::blob(array &$off)` are the same shape) became `vec[cell]` while its direct caller kept a raw `int[]`
+  buffer (a free function gets a Monomorphize clone per site; a method does not). Now a by-reference param retyped
+  there is recorded in `byRefElemRetyped`, so its callers' arrays follow it to cell elements. Test: aot
+  `byref_array_param_dynamic_invoke`. The trampolines themselves no longer drive that floor: a trampoline's call
+  site is not counted for a by-value parameter (`InferTypes::callArgElemsAt`); its cell argument gets a typed copy at
+  the call (`EmitLlvmCalls::trampCellArrayArg`, the decellify boundary, which now reads nested buffers by their own
+  hint instead of conforming the caller's in place). A module without reflection synthesizes no trampoline for a
+  method with a by-ref parameter (`TrampolineSynth::$byRefMethods`): the dynamic table never dispatched one. A
+  docblock element claim the values break, reached by a dynamic call, now meets the typed boundary (TypeError) as a
+  direct call to an unfloored parameter does. Tests: `byref_array_param_dyn_trampoline`,
+  `tramp_typed_array_args_conform`. With both, the trigger tree self-builds to a byte-identical second generation in
+  normal time (174 s; the plain tree 169-222 s on the same machine). The workaround shapes (the ob drain in
+  `__nat_shutdown`, writers returning offsets, EhVerify ints) stay: they are no worse code.
+
+## 12. Residue round (2026-11-20, `spike/native-res`)
+
+- **Recursion inside an expression, mutual recursion** (shared front end, both backends): a value return whose type
+  is `unknown` only because it reads a still-untyped call back into the function (`return f($n - 1) + 1`,
+  `$n * fact($n - 1)`, `cat($n - 1) . 'x'`) or into an untyped function that calls back into it (plain calls only;
+  `callsBackInto` walks the plain callees, cached per run) is left out of the return union (by induction on the call
+  depth it adds nothing the other returns do not). The signature the other returns give is then checked by one more
+  body pass with those calls typed by it (`InferNodes::inferFunction`): it holds when that pass ends on the same
+  signature and a known union; else (after three tries) the function is marked `recOff` and inferred the old way,
+  recursion merged. All-recursive returns keep the old cell rule. Method calls are never excluded (an override may
+  answer another type). Tests: `nat_recursion_in_expr`, aot `infer_recursion_in_expr`; `backtrace_deep_recursion`
+  now compiles natively.
+- **A ternary guard narrows only its arms' reads** (shared): `joinArmLocals` restores the pre-arm type of a name
+  neither arm stored (`$c instanceof \Closure ? $c != $p : $c !== $p` left `$c` `unknown` past the join: `closure`
+  ∪ `obj<Closure>`). Test: `nat_narrow_ternary_join`; `callable_return_of_cell_retained` compiles natively.
+- **`abs`** of a cell (the LLVM `biAbs` rule: fabs of a float, the int's abs, re-boxed) and by a runtime-built name
+  (`BI_SIGS` `abs`, `sizeof`). Test: `nat_dyn_builtin_abs`.
+- **`__call` / `__callStatic` behind callable arrays**: table 1 always takes them; `__nat_thunk_of` falls back to them
+  for a method the class lacks (`__NatDyn::$magic`), and `__nat_call_dyn` / `__nat_call_arr` hand the thunk
+  `(name, args)`; `is_callable([$o, 'x'])` answers them. Test: `nat_is_callable_magic`
+  (`is_callable_runtime_pair` passes natively).
+- **`@$s[$i]`** past the end answers `""` (php's warning silenced; unsilenced the read still raises
+  OutOfBoundsException): `ArrayAccess_::silenced`, set by `LowerFromAst` on the dims under `@`, copied by `NodeClone`
+  (no LLVM output change). Test: `nat_str_offset_silenced`; `str_offset_oob_read_no_leak` passes natively.
+- **`$a[$k] ?? default` over an array element** (`coalesceObj` takes arrays): a non-null default as is; `?? null`
+  only where it is boxed into a cell (native `[]` is the null pointer, so a raw array result cannot carry null and
+  stays refused there). Test: `nat_coalesce_array_elem`.
+- **The `unknown` parity floor: studied, not landed.** EmitLlvm lowers `unknown` as a raw i64 word whose meaning each
+  consumer guesses (a cell inside a thunk, a raw pointer from a typed caller, `plausiblePtrIr` sniffing); natively a
+  function whose param / return is `unknown` is refused. Measured: treating `unknown` as a cell everywhere natively
+  (`Lower::kind`) compiled the three samples and printed wrong output on two (`callable_in_loop_reassigns_bool_array`
+  `null`, `array_walk_recursive_mutates_caller_array` `[0,0,…]`): a call node typed `unknown` whose callee returns a
+  concrete kind, and a typed buffer read as cells, disagree. Refusing stays the floor; the remaining cases need the
+  front end to type them (bare `array` params reached only through dynamic calls).
+- **Residue**: by-reference arguments the front end leaves `unknown` — `sort($got)` over `array_merge` of task results
+  (`vec[cell]` into the erased prelude `sort(array &$arr)`: Monomorphize does not specialize a by-ref cell-element
+  dimension, the representation-consistency note in `Monomorphize::isErasedArrayParam`), `socket_create_pair`
+  (bare `#[RefOut] array &$pair`; a `@param \Socket[]` gets the body through, then the caller's `$pair` stays
+  `unknown`), the reflection trampoline's `$a[0]` by reference out of its by-value `vec[cell]` param (needs
+  `VecCopyOnAssign::refTaken` to see a method's by-ref slots so the param is copied on entry — shared, both
+  backends); `extract()`; a stdlib function by a piece-built name nothing spells.
+- **Tally** (stdx sample: `-k ob_ -k output -k stream -k socket -k recurs -k callable -k variadic -k named -k
+  server`): 146 pass / 192, 2 wrong → 152 pass / 193 (the new `infer_recursion_in_expr`), 0 wrong. New passes:
+  `backtrace_deep_recursion`, `callable_return_of_cell_retained`, `docblock_callable_element_cell`,
+  `is_callable_runtime_pair`, `str_offset_oob_read_no_leak`.
+- **LLVM impact**: `dump-llvm-mir` md5 over every AOT case against the base compiler (d644dc81c): 7 existing cases
+  differ — `backtrace_deep_recursion`, `backtrace_ring_overflow` (recursion typed), `callable_return_of_cell_retained`,
+  `object_union_element_consumers` (ternary join), `unset_nested_erased_aa`, `unset_nested_levels_aa`,
+  `unset_nested_levels_scalar` (unset guards) — all pass on LLVM, as do the subsets `recurs`, `return`, `infer`,
+  `narrow`, `unset`, `sort`, `callable`, `str_offset`, `backtrace_`. No prelude body changed.
+- **Front-end cost**: `build --apps-only -O0` of `src/` (same tree, loaded machine): base compiler 210 s, this one
+  190 s (20 → 18 narrow inference rounds); the recursion check only walks return values typed `unknown`.
+- **Gates** (tree b015a9080 = this branch merged with `spike/native-backend` f51a23ea0): `bin/build` three
+  generations, the third byte-identical to the second; `tests/native` 331 / 331 plain, `--linux`, `NBE_EH_ASSERT=1`,
+  `NBE_CHECK=1`, 315 / 315 `--arch x86_64` (OpenSSL cases skipped); AOT `recurs` 9, `infer` 3, `narrow` 15, `unset`
+  27, `str_offset` 1, `backtrace_` 10 on the final binary (`return` 78, `sort` 23, `callable` 46 before the merge);
+  `xfail.sh` 79 XFAIL, 0 XPASS, 3 skip.
