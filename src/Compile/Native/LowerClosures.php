@@ -232,7 +232,8 @@ trait LowerClosures
 
     /**
      * Type every by-value parameter the front end left `unknown` (an untyped one, a bare `array` hint) as a cell —
-     * natively such a parameter is a cell, its callers box into it — and say whether any changed. Called by the
+     * natively such a parameter is a cell, its callers box into it — and a by-ref bare `array` one as `vec[cell]`, and
+     * say whether any changed. Called by the
      * front end after Monomorphize (native only), so one more inference run types what flows from those
      * parameters (returns, joins, the call nodes that read them) and the memory passes see the real classes;
      * {@see eraseCallables} repeats it for what is synthesized later.
@@ -245,6 +246,21 @@ trait LowerClosures
             foreach ($fd->params as $i => $p) {
                 if (self::cellParam($p, $i, $capN[$fd->name] ?? 0)) {
                     $p->type = Type::cell();
+                    $changed = true;
+                } elseif ($p->byRef && $p->arrayHinted && $p->type->kind === Type::KIND_UNKNOWN) {
+                    // a by-ref `array` parameter with no element type (`sort(array &$arr)`, `#[RefOut] array &$pair`):
+                    // an array of cells under keys of either kind, the bare `array` it is, so caller and callee agree on the box
+                    $p->type = Type::assoc(Type::cell(), Type::cell());
+                    $changed = true;
+                }
+            }
+        }
+        foreach ($m->classes as $cd) {
+            // a property no inference typed (`?array`, an untyped one stored two kinds): a cell slot natively
+            // (a bare `array` slot keeps its erased-vec reading, {@see declSlotType}: it raises php's TypeError for a non-array)
+            foreach ($cd->propertyTypes as $pn => $t) {
+                if ($t->kind === Type::KIND_UNKNOWN && ($cd->propertyMeta[$pn]->typeHint ?? '') !== 'array') {
+                    $cd->propertyTypes[$pn] = Type::cell();
                     $changed = true;
                 }
             }
