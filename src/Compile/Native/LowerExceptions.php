@@ -792,19 +792,18 @@ trait LowerExceptions
     /** The shutdown drain's symbol, '' when the program registers no shutdown function. */
     public function shutdownSym(): string
     {
-        if (isset($this->callees[self::SHUTDOWN_OB])) {
-            return self::symbol(self::SHUTDOWN_OB);
+        foreach ([Routes::SHUTDOWN_OB, self::SHUTDOWN] as $fn) {
+            if (isset($this->callees[$fn])) {
+                return self::symbol($fn);
+            }
         }
-        return isset($this->callees[self::SHUTDOWN]) ? self::symbol(self::SHUTDOWN) : '';
+        return '';
     }
 
     /** exit()'s argument of another class than string / int (prelude/native): printed when a string, the status. */
     public const EXIT_ARG = '__nat_exit_arg';
     /** The shutdown queue's drain (prelude/native/shutdown.php). */
     public const SHUTDOWN = '__nat_shutdown';
-    /** The queue, then the output buffers (a program that calls ob_start): the one drain every way out runs. */
-    public const SHUTDOWN_OB = '__nat_shutdown_ob';
-    public const OB_SHUTDOWN = '__mc_ob_shutdown';
 
     private function pushHandler(int $landing, int $exc): void
     {

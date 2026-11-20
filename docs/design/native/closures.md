@@ -122,8 +122,7 @@ was not boxed for a cell site; a route stand-in's narrower result was not boxed.
 - `Closure::fromCallable` of a runtime callable: the front end's wrapper forwards at most 8 arguments (shared MIR).
 - A shutdown function that throws with no exception handler set: the queue stops and the exception is dropped
   (php prints it as fatal).
-- Named arguments collected by a variadic parameter (`f(...$args)` with string keys into `...$rest`) raise
-  "Unknown named parameter".
+- Named arguments collected by a variadic parameter through a thunk: done (stdlib.md §11, `__nat_rest_extra`).
 - php frees a call's argument temps inside the callee frame, native after the call: object handles reused after a
   throwing call can differ (`typed_property_uninit_ctor_analysis`).
 - No cycle collector (pre-existing): `closure_capture_cycle_collected` and the gc cases stay wrong.

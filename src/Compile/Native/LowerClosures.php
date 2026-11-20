@@ -338,7 +338,7 @@ trait LowerClosures
             // the buffers drain after the shutdown queue, on every way out ({@see SHUTDOWN_OB}); a handler is a callable
             self::$dynCalls = true;
             self::$namedDyn = true;
-            \array_push($need, self::DYN, self::DYN_ARR, self::DYN_SPREAD, self::DYN_NAMED, self::REST_EXTRA, self::SHUTDOWN, self::SHUTDOWN_OB, self::OB_SHUTDOWN, self::IS_CALLABLE);
+            \array_push($need, self::DYN, self::DYN_ARR, self::DYN_SPREAD, self::DYN_NAMED, self::REST_EXTRA, self::SHUTDOWN, Routes::SHUTDOWN_OB, Routes::OB_SHUTDOWN, self::IS_CALLABLE);
         }
         if ($n instanceof Call && ($n->function === 'exit' || $n->function === 'die')) {
             $need[] = self::EXIT_ARG;

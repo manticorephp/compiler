@@ -35,6 +35,9 @@ final class Routes
      */
     public const ARITY_ROUTES = ['array_keys' => '__mc_array_keys_search'];
 
+    /** The queue, then the output buffers (a program that calls ob_start): the one drain every way out runs. */
+    public const SHUTDOWN_OB = '__nat_shutdown_ob';
+    public const OB_SHUTDOWN = '__mc_ob_shutdown';
     public const VAR_DUMP_LIST = '__nat_var_dump_list';
     /** `pow` / `**` over ints and over numeric cells ({@see LowerBuiltins::stdBuiltin}) */
     public const IPOW = '__nat_ipow';
