@@ -146,6 +146,10 @@ final class Routes
                 // its constructor's `__mir_fn_exists` asks the reflection registry (LowerRefl)
                 return ['__nat_refl_fn_exists', '__nat_refl_fn_find', '__nat_fn_exists', '__nat_clo_this'];
             }
+            if (\str_starts_with($lw, 'reflection')) {
+                // reflection roots whole classes: a prelude method among them may `new $c` (SplFileInfo::getFileInfo)
+                return \array_merge(['__nat_new_dyn'], self::REFL_ROUTED);
+            }
             if ($lw === 'function_exists' || $lw === 'is_callable') {
                 // a runtime name: the closed-world table (LowerRefl::FN_EXISTS)
                 return ['__nat_fn_exists'];

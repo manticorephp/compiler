@@ -188,8 +188,9 @@ trait LowerCellObjects
     private function visibleFrom(string $vis, string $decl): bool
     {
         // ponytail: a rebound closure's scope is the bind's run-time scope argument; its members are not checked
-        // (php raises for a scope that may not see them) — a scope word in the closure object if a program needs it
-        if ($vis === 'public' || $vis === '' || $decl === '' || $this->anyVis) {
+        // (php raises for a scope that may not see them) — a scope word in the closure object if a program needs it.
+        // Prelude code is php's internal functions: it sees every member (unserialize, the printers)
+        if ($vis === 'public' || $vis === '' || $decl === '' || $this->anyVis || $this->fd->isPrelude) {
             return true;
         }
         $cur = $this->fnClass();
@@ -697,7 +698,7 @@ trait LowerCellObjects
         $tmp = "\0cval" . (string)$this->nCellRecv++;
         $this->localKind[$tmp] = $pk;
         $this->locals[$tmp] = $v;
-        $sp = new StoreProperty($recv, $p, new LoadLocal($tmp, $pt), $pt);
+        $sp = new StoreProperty($recv, $p, new LoadLocal($tmp, $pt), $pt, $n->bypassHook);
         $sp->line = $n->line;
         $this->storeProperty($sp);
         $this->truncTmp($mark);

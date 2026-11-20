@@ -642,6 +642,9 @@ trait LowerObjects
         if ($pk === 's' && $a->kind === Node::KIND_NULL_CONST) {
             return $this->nullStr();
         }
+        if ($pk === 'c' && $a->kind === Node::KIND_NULL_CONST) {
+            return $this->cellConst(MemoryAbi::CELL_NULL);
+        }
         if ($pk === 'i' && $a->kind === Node::KIND_NULL_CONST) {
             // only a `?Ffi\Ptr` slot is int-class and nullable (`?int` / `?bool` are cells): null is address 0
             return $this->kInt(0);
@@ -1007,6 +1010,11 @@ trait LowerObjects
 
     private function ternArm(Node $arm, string $fk, string $fl, int $d): void
     {
+        if ($arm instanceof \Compile\Mir\Throw_) {
+            // `$c ? $o : throw …`: the arm never completes; lowering goes on in a dead block
+            $this->expr($arm);
+            return;
+        }
         $v = $this->argFor($fk, $arm);
         if (!$this->armIsFresh($arm, $fl)) {
             $this->retainFlavor($fl, $v, $arm);
@@ -1271,8 +1279,9 @@ trait LowerObjects
         // (a bare `array` slot too: TypeCheck's guard hands it a cell it checked)
         $bareArr = $pk === 'a' && \in_array($pt->element?->kind ?? Type::KIND_CELL, [Type::KIND_CELL, Type::KIND_UNKNOWN], true);
         if (($pk === 'o' || $bareArr || ($pk === 's' && $pt->class !== 'Ffi\\Ptr')) && self::kind(self::under($n->value)->type) === 'c'
-            && !$n->bypassHook && self::enumOf($pt) === null && !($n->value instanceof \Compile\Mir\RefCell_)) {
-            // a cell into an object / array / string slot: the checks and coercions of the cell path
+            && self::enumOf($pt) === null && !($n->value instanceof \Compile\Mir\RefCell_)) {
+            // a cell into an object / array / string slot: the checks and coercions of the cell path (a raw
+            // reflection setter's store too: it bypasses the hook, not the type)
             $this->coercedStore($c, $n->object, $n);
             return $this->cellZero(self::kind($n->type) === '' ? 'i' : self::kind($n->type));
         }
@@ -1381,9 +1390,10 @@ trait LowerObjects
         $modify = 'Cannot modify readonly property ' . $shown . '::$' . $prop;
         $cd = $this->ct->classes[$c];
         $bit = $cd->initMapBit($prop);
-        // readonly is protected(set): the declaring class and its subclasses may initialize
+        // readonly is protected(set): the declaring class and its subclasses may initialize (and php's internal
+        // functions: the prelude's unserialize; a rebound closure, whose scope is the bind's)
         $cur = $this->fnClass();
-        $inScope = $cur !== '' && $this->ct->isA($cur, $decl);
+        $inScope = ($cur !== '' && $this->ct->isA($cur, $decl)) || $this->fd->isPrelude || $this->anyVis;
         if ($bit < 0) {
             if (!$inScope) {
                 $this->raise('Error', $this->lit($modify), false);
@@ -2015,7 +2025,7 @@ trait LowerObjects
         }
         $isCid = $name === '__mir_object_class_id';
         $isId = $name === 'spl_object_id' && $k === 'c';
-        $isCls = $name === 'get_class' && $k === 'c';
+        $isCls = $name === 'get_class' && ($k === 'c' || ($k === 'o' && !Type::isClosureLike($a[0]->type)));
         if ($isCid || $isId || $isCls) {
             $p = $this->objOperand($a[0]);
             if ($isId) {

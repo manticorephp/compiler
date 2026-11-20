@@ -1100,6 +1100,27 @@ trait LowerCells
         if (($k === Type::KIND_ARRAY && self::cellElems($t)) || ($k === Type::KIND_OBJ && self::enumOf($t) === null && ($this->ct->has($t->class ?? '') || $this->ct->isInterface($t->class ?? '')))) {
             return $this->unboxPtr($t, $c, $prefix, $suffix);
         }
+        $en = self::enumOf($t);
+        if ($en !== null) {
+            // an enum slot holds the case's ordinal: a cell holding one of its cases, else php's TypeError
+            $tag = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+            $bad = $this->f->newBlock();
+            $obj = $this->f->newBlock();
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$tag], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $obj->id));
+            $this->start($obj);
+            $cid = $this->ct->has($en->name) ? $this->ct->classId($en->name) : $en->classId;
+            $this->emit(new LirOp('cbr', -1, [$this->cellCid($c), $this->kInt($cid)], 0, false, '', 'ne', $bad->id, $ok->id));
+            $saved = $this->enterCold($bad);
+            $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
+            $m1 = $this->call(Runtime::CONCAT, [$this->lit($prefix . (\str_ends_with($prefix, ' ') ? '' : ', ')), $tn], 's');
+            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->sfx($suffix)], 's');
+            $this->release($m1);
+            $this->raise('TypeError', $m2, true);
+            $this->cur = $saved;
+            $this->start($ok);
+            return $this->enumOrdinal($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
+        }
         $sym = $k === Type::KIND_INT ? CellRuntime::ARG_INT : ($k === Type::KIND_FLOAT ? CellRuntime::ARG_FLOAT
             : ($k === Type::KIND_BOOL ? CellRuntime::ARG_BOOL : ($k === Type::KIND_STRING ? CellRuntime::ARG_STR : '')));
         if ($sym === '') {
@@ -1829,6 +1850,11 @@ trait LowerCells
 
     private function cellArm(Node $arm, int $d): void
     {
+        if ($arm instanceof \Compile\Mir\Throw_) {
+            // `$c ? $v : throw …`: the arm never completes; lowering goes on in a dead block
+            $this->expr($arm);
+            return;
+        }
         [$c, $raw] = $this->boxNode($arm);
         $this->cellArmOf($arm, $c, $raw, $d);
     }

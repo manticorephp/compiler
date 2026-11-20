@@ -55,7 +55,9 @@ trait LowerClosures
      */
     private function closureVisGuard(Node $obj, string $c, string $member, bool $method, string $rk): int
     {
-        if (!isset(self::$unscoped[$this->fn]) || !$this->ct->has($c)) {
+        // ponytail: a program that binds closures may hand this one a scope at run time (`Closure::bind($f, $o, C::class)`):
+        // not checked then, as for rebound closures (visibleFrom)
+        if (!isset(self::$unscoped[$this->fn]) || !$this->ct->has($c) || MirFixups::$rebinds) {
             return -1;
         }
         $cd = $this->ct->classes[$c];

@@ -122,6 +122,13 @@ final class ReflData
                 $add(ReflectSynth::paramDefaultFn('', $mm->name, (int)$pi));
             }
         }
+        foreach ($m->reflClosureMeta as $mm) {
+            // a reflected closure's row ({@see closureRow}): its parameters' default and attribute factories
+            foreach ($mm->params as $pi => $pm) {
+                $add(ReflectSynth::paramDefaultFn($mm->declaringClass, $mm->name, (int)$pi));
+                self::attrRoots($pm->attributes, $mm->declaringClass, 'a', $mm->name . '_' . (string)$pi, $add);
+            }
+        }
         return $out;
     }
 

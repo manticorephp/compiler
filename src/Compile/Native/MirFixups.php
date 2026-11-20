@@ -48,6 +48,9 @@ final class MirFixups
         foreach ($m->functions as $fd) {
             $cellStores = self::cellStores($fd->body);
             $arrayLocals = self::arrayLocals($fd->body);
+            /** @var array<string, Type> $ptrLocals */
+            $ptrLocals = [];
+            $nullLocals = self::nullLocals($fd, $ptrLocals);
             foreach ($fd->params as $p) {
                 if ($p->byRef && $p->arrayHinted && $p->type->kind === Type::KIND_UNKNOWN) {
                     // a by-ref `array` parameter with no element type (`#[RefOut] array &$resource_usage = []`): an
@@ -81,6 +84,10 @@ final class MirFixups
                 }
                 if ($n instanceof \Compile\Mir\StringConst && $user) {
                     ReflData::$lits[\strtolower(\ltrim($n->value, '\\'))] = true;
+                }
+                if ($n instanceof \Compile\Mir\NewDynObj && $n->type->kind === Type::KIND_UNKNOWN) {
+                    // an untyped `new $c`: the object as a cell ({@see LowerRefl::newDyn})
+                    $n->type = Type::cell();
                 }
                 if ($n instanceof \Compile\Mir\NewDynObj && $user) {
                     // `new $c` builds through the reflection registry ({@see LowerRefl::newDyn}): every class is in it
@@ -150,6 +157,17 @@ final class MirFixups
                     $n->ownBind = null;
                     $n->valueVar = $tmp;
                     \array_unshift($n->body->stmts, $st);
+                }
+                // a local that only ever holds null (`$n = null; $n instanceof $k`): a cell, the null cell
+                if ($n instanceof StoreLocal && isset($nullLocals[$n->name]) && $n->type->kind === Type::KIND_NULL) {
+                    $n->type = Type::cell();
+                }
+                if ($n instanceof StoreLocal && isset($ptrLocals[$n->name]) && $n->type->kind === Type::KIND_NULL && $n->value->kind === Node::KIND_NULL_CONST) {
+                    // `$v = null` into a local the other stores type as a string / object (`?string`): its null word
+                    $n->type = $ptrLocals[$n->name];
+                }
+                if ($n instanceof LoadLocal && isset($nullLocals[$n->name]) && $n->type->kind === Type::KIND_NULL) {
+                    $n->type = Type::cell();
                 }
                 if ($n instanceof StoreLocal && $n->value->kind === Node::KIND_NULL_CONST && ($n->type->kind === Type::KIND_NULL || $n->type->kind === Type::KIND_UNKNOWN)
                     && isset($arrayLocals[$n->name])) {
@@ -246,6 +264,55 @@ final class MirFixups
     }
 
     /** @return array<string, Type> locals some store in `$n` types as an array: the first such type (closures are their own functions) */
+    /**
+     * @param array<string, Type> $ptr out: locals some store types `null` and every other store one string / object type
+     * @return array<string, bool> locals of `$fd` every store types `null` (no parameter of that name)
+     */
+    private static function nullLocals(\Compile\Mir\FunctionDef $fd, array &$ptr): array
+    {
+        /** @var array<string, bool> $out */
+        $out = [];
+        /** @var array<string, bool> $other */
+        $other = [];
+        /** @var array<string, Type> $types */
+        $types = [];
+        foreach ($fd->params as $p) {
+            $other[$p->name] = true;
+        }
+        /** @var Node[] $stack */
+        $stack = [$fd->body];
+        while ($stack !== []) {
+            $x = \array_pop($stack);
+            if ($x instanceof StoreLocal) {
+                if ($x->type->kind === Type::KIND_NULL) {
+                    $out[$x->name] = true;
+                } else {
+                    $other[$x->name] = true;
+                    $k = $x->type->kind;
+                    $ok = ($k === Type::KIND_STRING || ($k === Type::KIND_OBJ && $x->type->class !== 'Ffi\\Ptr')) && (!isset($types[$x->name]) || $types[$x->name]->toString() === $x->type->toString());
+                    $types[$x->name] = $ok ? $x->type : Type::cell();
+                }
+            }
+            if ($x instanceof Foreach_) {
+                $other[$x->valueVar] = true;
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        foreach ($types as $nm => $t) {
+            if (isset($out[$nm]) && $t->kind !== Type::KIND_CELL) {
+                $ptr[$nm] = $t;
+            }
+        }
+        foreach ($other as $nm => $_) {
+            unset($out[$nm]);
+        }
+        return $out;
+    }
+
     private static function arrayLocals(Node $n): array
     {
         /** @var array<string, Type> $out */
