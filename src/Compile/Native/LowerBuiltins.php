@@ -398,10 +398,12 @@ trait LowerBuiltins
             foreach ($a as $x) {
                 $fv[] = self::kind($x->type) === 'c' ? $this->numOf($x, 'f') : $this->asF($x);
             }
+            $this->ffiLibs['m'] = true;
             return $this->call($name, $fv, 'f');
         }
         if ($name === 'log' && ($argc === 1 || $argc === 2)) {
             // log($x, $base) = ln x / ln base, as the LLVM path
+            $this->ffiLibs['m'] = true;
             $lx = $this->call('log', [self::kind($a[0]->type) === 'c' ? $this->numOf($a[0], 'f') : $this->asF($a[0])], 'f');
             if ($argc === 1) {
                 return $lx;
@@ -421,6 +423,7 @@ trait LowerBuiltins
                 foreach ($a as $x) {
                     $fv[] = self::kind($x->type) === 'c' ? $this->numOf($x, 'f') : $this->asF($x);
                 }
+                $this->ffiLibs['m'] = true;
                 return $this->call('pow', $fv, 'f');
             }
             $fn = $rk === 'i' && $n->type->kind === Type::KIND_INT && $a[0]->type->kind === Type::KIND_INT && $a[1]->type->kind === Type::KIND_INT ? Routes::IPOW : Routes::POW;

@@ -1,6 +1,6 @@
-T1 5 '/** The class. */'
-one 10-13 '/** One. */'
-abs 15-15 false
+T1 6 '/** The class. */'
+one 11-14 '/** One. */'
+abs 16-16 false
 array(1) {
   ["a"]=>
   array(5) {

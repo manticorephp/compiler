@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // json_encode validates UTF-8 like php_next_utf8_char: fail, ignore or substitute a malformed sequence
 $bad = ["\xff", "a\xc3", "\xc0\xaf", "\xe0\x80\xaf", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe2\x82", "\xe2\x28\xa1", "\xf0\x9f\x98", "ok\xc3\xa9", "\u{1F600}", "\u{2028}"];
 foreach ([0, JSON_INVALID_UTF8_IGNORE, JSON_INVALID_UTF8_SUBSTITUTE, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE, JSON_PARTIAL_OUTPUT_ON_ERROR, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS] as $f) {

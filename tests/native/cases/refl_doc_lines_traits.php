@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // Reflection's per-class doc table (trait names, start/end lines, doc comments) decodes natively
 trait T1 { public function hi() { return 'hi'; } }
 /** The class. */

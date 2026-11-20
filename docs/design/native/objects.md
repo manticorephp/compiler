@@ -892,3 +892,61 @@ lost); bind sample (176) 100 pass, wrong 6 (unchanged). LLVM IR: `dump-llvm-mir`
 00a7fe19f differs in 492 of 494 inspected cases (json / refl / object / enum / func_ / dynamic / date / _call /
 stdclass): the prelude's `__mc_scoped_object_vars` lost its run-time `is_a`, which drops the `__mir_isa_*` tables and
 shifts string ids in every program; every inspected group passes on LLVM.
+
+## As built: fifth object round (2026-11-20, branch `spike/native-obj5`)
+
+**Reflection doc tables.** `__mc_cdoc_<C>()` decodes its serialized blob with `__mc_unser_native`, a codegen builtin
+on LLVM whose stdlib twin answers null: natively every doc table (trait names, start / end lines, doc comments) was
+empty or a TypeError. `prelude/native/strings.php` now has the builtin's contract in PHP (null / bool / int / float /
+string and arrays of them, `__mc_unser_ok` 1; anything else 0, the caller's PHP parser takes it), which also gives
+native `unserialize()` its fast path.
+
+**Callables naming undeclared methods.** `[$o, 'm']` / `$o->$m(...$xs)` / `call_user_func` on a class with `__call`
+reach it with `(m, args)` (named arguments keyed); `is_callable` says yes (merged with the same fix from
+`spike/native-sbug`, whose `__callStatic` half is kept).
+
+**Trace frames through hops.** A thunk, `__nat_call_dyn` / `_arr` / `_arr_ref`, the generator resume steps
+(`__nat_gen_*`, `Generator::*`) and a fiber's entry steps (`Fiber::enter` / `natRun` / `natCall`) take no shadow-stack
+entry of their own: the target's name goes into the caller's entry, which keeps the call-site line, and the depth word
+is reset before every call (an indirect one too). A resumed generator body writes its own name over the resuming
+frame's entry: php's `gen` frame at the `foreach` line.
+
+**get_object_vars from a sibling.** The front end adds `C::p` to the related list for every protected member a class
+off the scope's lineage inherits from its nearest lineage ancestor (php checks against the property's declaring
+class); the helper tests `get_class($o) . '::' . $p` for such a class (both backends).
+
+**func-args dispatch with a shorter reader.** Each reader arm pushes its own surplus: the arguments past its list that
+the longer targets bind (boxed from the evaluated values) followed by the arguments past every list (one vec,
+evaluated once, borrowed per arm).
+
+**Thunks of non-constant defaults.** A default over no variable (`new Box()`, `[1, 2]`) is evaluated in the thunk when
+the argument is not passed (once, callee side), held in a cell the thunk drops on every exit (`thunkOwn`, released by
+`refExit`). `tramp_arm_new_default_twice` passes.
+
+**Smaller roots.** A list of callables naming stdlib functions (`['strrev', 'ucfirst']`) thunks them (array elements
+count as literal positions on both scans); `call_user_func_array($cb, [literal])` passes string keys as named
+arguments (shared front end: both backends dropped them); nested typed `??` probes (`$t[2]['f'] ?? d`) no longer raise
+on an absent outer level; stdlib json_encode validates UTF-8 like `php_next_utf8_char` (fail / IGNORE / SUBSTITUTE,
+partial output `null`, keys `""`), escapes U+2028/9 under UNESCAPED_UNICODE, keeps a NUMERIC_CHECK value past the
+float range a string and rejects resources.
+
+Ceilings (fifth round):
+- json_encode of an array that contains a reference to itself reports depth (1), not recursion (6): the stdlib walker
+  has no array identity.
+- `ReflectionClass::getEndLine()` is missing on both backends (issue #774; the class span carries no end line).
+- `call_user_func_array` with a positional after a named key raises the spread message ("… during unpacking").
+- A thunk is not built for a method returning an enum array (ordinals, no cell form): a dynamic call to it finds no
+  method.
+
+Tests: native `json_invalid_utf8`, `dyn_callable_magic_call`, `object_vars_sibling_scope`,
+`dispatch_func_args_short_reader`, `spread_method_new_default`, `trace_dynamic_call_line`, `refl_doc_lines_traits`,
+`dyn_call_stdlib_name_list`; AOT `object_vars_sibling_scope`, `call_user_func_array_literal_named`. The six wrong cases
+of the round-4 object sample (`conditional_trait_reflection`, `dynamic_method_erased_magic`,
+`dynamic_method_redis_like_probe`, `erased_invoke_name_and_object`, `reflection_method_end_line`,
+`trace_line_through_magic_and_dynamic_calls`), `json_encode_flags_matrix` (but the self-reference line) and
+`tramp_arm_new_default_twice` pass natively.
+
+LLVM IR: `dump-llvm-mir` md5 against the round-4 base differs in 464 of 466 inspected cases (json / refl / object /
+trait / trace / call_user / dynamic / _call / func_): the prelude's `__mc_scoped_object_vars` gained a `"::"` literal,
+which shifts string ids in every program; every inspected group passes on LLVM (json 36, refl 87, object 124, trait
+25, trace 16, dynamic 79, _call 127, func_ 9, unserial 4).

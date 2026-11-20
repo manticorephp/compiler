@@ -195,6 +195,10 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   surplus through dispatch / cell receivers / counting trampolines (shared: spread trampolines, fixes #713), per-target
   omitted defaults in dispatch, untyped no-return trampolines, #772 (both backends). As built and ceilings: objects.md
   "As built: fourth object round" (object sample 193 → 201 pass, wrong 11 → 8).
+  **Fifth round (2026-11-20, `spike/native-obj5`)**: reflection doc tables natively (plain unserialize), `__call` through
+  callables, trace frames through dynamic-call / generator / fiber hops, sibling-scope get_object_vars, per-arm func-args
+  surplus, thunks evaluating non-constant defaults, json_encode UTF-8 validation; IO residue 164 → 175 of 183
+  (objects.md "As built: fifth object round", async.md §8).
 - **M6 References finish (A).** Step 7, 8, 9, lazy boxes,
   by-ref method args, static props on box layout, `VecCopyOnAssign` fix. After M1 (C4 cells) and M5 (closure
   capture). The only milestone with LLVM-output impact: plan in `references-m6-plan.md` (2026-11-18).
