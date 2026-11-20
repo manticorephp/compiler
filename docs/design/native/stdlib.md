@@ -288,6 +288,18 @@ Test: `null_string_sinks` (hand-written expected).
   `nat_docblock_elem_claim`. With both, the trigger tree self-builds to a byte-identical second generation in
   normal time (174 s; the plain tree 169-222 s on the same machine). The workaround shapes (the ob drain in
   `__nat_shutdown`, writers returning offsets, EhVerify ints) stay: they are no worse code.
+- **Claim cost, and the abandoned no-floor attempt** (2026-11-20, `spike/native-sbug`). The entry check costs the
+  self-build nothing measurable: the `src/` application build (`build --apps-only`, cold object cache) takes 456-462 s
+  user CPU with the 91987161e compiler and 458-461 s with the checking one (wall time was noise: load average 100-190
+  from parallel agents). The first attempt dropped the floor for claimed params and gave every CELL argument the
+  trampoline's typed copy; its self-built compiler hit an ASan heap-buffer-overflow in `__mir_array_compact` under
+  `lower_module`. The trampoline copy itself is clean: user programs feeding cell arrays (packed, hashed with
+  tombstones, nested, holding REFs, object and string elements) to claimed params through `$o->$m()`,
+  `call_user_func`, `call_user_func_array`, `'C::m'` and `[$o, 'm']` run ASan-clean (stdlib and app built with
+  `MANTICORE_ASAN=1`). What broke was the compiler's own data: without the floor, ~100 doc-claimed params of `src/`
+  received buffers in another representation than they read, and a CELL-stamped buffer can hold raw pointers (#776's
+  shape sits in `InferScans::refCallSite`), so a copy that decodes by the cell tag reads a pointer as a double. Not
+  reduced further than #776; the floor stays until such producers are fixed.
 
 ## 12. Residue round (2026-11-20, `spike/native-res`)
 
