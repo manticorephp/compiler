@@ -76,6 +76,7 @@ use Compile\Mir\While_;
 final class Lower
 {
     use LowerArrays;
+    use LowerBags;
     use LowerBuiltins;
     use LowerCellObjects;
     use LowerCells;
@@ -85,6 +86,7 @@ final class Lower
     use LowerFibers;
     use LowerGenerators;
     use LowerObjects;
+    use LowerRefl;
     use LowerRefs;
 
     /** @var array<string, bool> codegen builtins the native backend lowers itself (their stdlib twins are not compiled) */
@@ -102,7 +104,7 @@ final class Lower
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
         'poke_i8' => true, 'poke_f64' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true,
         '__mir_obj_bag' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
-        'method_exists' => true, '__mir_throw_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
+        'method_exists' => true, '__mir_throw_error' => true, '__mir_throw_type_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
         '__mc_errno' => true, '__mir_stdin' => true, '__mir_stdout' => true, '__mir_stderr' => true,
         'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'is_a' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
         '__mir_ob_push' => true, '__mir_ob_pop' => true, '__mir_ob_level' => true, '__mir_ob_len' => true, '__mir_ob_peek' => true, '__mir_ob_take' => true,
@@ -131,6 +133,9 @@ final class Lower
     private array $callees = [];
     /** @var array<string, \Compile\Mir\EnumDef> */
     private array $enums = [];
+    /** `#[TypeDef]` classes: never in the class table, a value of one is its carrier scalar
+     *  @var array<string, \Compile\Mir\ClassDef> */
+    private array $typeDefs = [];
     /** The word a `return` hands back, for its conditional arms ({@see ownDrops}); -1 when not one. */
     private int $retWord = -1;
     /** @var array<string, FunctionDef> PHP name → `#[Symbol]` binding, called straight into the C symbol */
@@ -183,6 +188,8 @@ final class Lower
     private array $continueTo = [];
 
     /** @param FunctionDef[] $fns */
+    private Module $module;
+
     public function __construct(array $fns, Module $module)
     {
         foreach ($fns as $fd) {
@@ -204,9 +211,11 @@ final class Lower
             }
             $this->builtinSigs[$bn] = new FunctionDef($bn, $params, Type::void(), new Block([], Type::void()));
         }
+        $this->module = $module;
         $this->own = new Ownership(OwnershipContext::fromModule($module));
         $this->own->genObj = true;
         $this->enums = $module->enums;
+        $this->typeDefs = $module->typeDefs;
         self::$enumDefs = $module->enums;
         foreach ($fns as $fd) {
             $this->scanGlobalBindings($fd->body);
@@ -294,6 +303,7 @@ final class Lower
     private static function walk(Module $m, bool $collect, array &$externs): array
     {
         self::$dead = [];
+        self::$reflUsed = false;
         self::$exitUsed = false;
         self::$generatorsReached = false;
         self::resetClosures();
@@ -333,6 +343,22 @@ final class Lower
                 break;
             }
         }
+        foreach ($m->globalDefaults as $def) {
+            // a string in a static property default may name a class a static callable array calls (`['C', 'm']`)
+            /** @var Node[] $st */
+            $st = $def instanceof Node ? [$def] : [];
+            while ($st !== []) {
+                $x = \array_pop($st);
+                if ($x instanceof \Compile\Mir\StringConst) {
+                    self::$strLits[$x->value] = true;
+                }
+                foreach ($x->children() as $ch) {
+                    $st[] = $ch;
+                }
+            }
+        }
+        /** @var string[] $uninitDead */
+        $uninitDead = [];
         while (true) {
             if (\count($work) === 0) {
                 foreach (self::callableRound($byName, $ct, $collect, $externs) as $cn) {
@@ -353,6 +379,12 @@ final class Lower
             $fd = $byName[$name];
             if (isset(self::OBJECT_ARMS[$name]) && !$objects) {
                 $arms[] = $name;
+                continue;
+            }
+            if (\str_starts_with($name, '__mc_uninit_') && self::externAlloc($fd, $ct)) {
+                // ponytail: a constructor-less allocation (reflection / unserialize by name) of a class only the stdlib
+                // `.sig` declares: its slots have no body here, the arm traps; demand the class's unit to compile it
+                $uninitDead[] = $name;
                 continue;
             }
             if ($fd->isExtern && $fd->ffiSymbol === null) {
@@ -433,7 +465,19 @@ final class Lower
                         }
                     }
                 }
-                if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
+                if ($n instanceof Call && (\str_starts_with($n->function, '__mc_refl_') || (isset(self::EXISTS[$n->function])
+                    && \count($n->args) > 0 && (!($n->args[0] instanceof \Compile\Mir\StringConst) || $m->hasClassAlias))
+                    || ($n->function === 'is_a' && \count($n->args) === 3 && self::kind($n->args[0]->type) === 's')) && !self::$reflUsed) {
+                    // reflection reached: the records' functions (trampolines, accessors, factories) are roots
+                    self::$reflUsed = true;
+                    foreach (ReflData::roots($m) as $callee) {
+                        if (isset($byName[$callee]) && !isset($seen[$callee])) {
+                            $seen[$callee] = true;
+                            $work[] = $callee;
+                        }
+                    }
+                }
+                if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
                     $callee = $n->function;
                     if (!isset($byName[$callee])) {
                         if (!$collect) {
@@ -448,6 +492,19 @@ final class Lower
                 }
                 /** @var string[] $extra */
                 $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user, $name), self::fiberCallees($n));
+                if ($n instanceof MethodCall_ && $n->object->type->typeDefClass() !== null && isset($m->typeDefs[$n->object->type->typeDefClass()])) {
+                    // a method of a `#[TypeDef]` value: a direct call ({@see methodCall})
+                    $extra[] = $n->object->type->typeDefClass() . '__' . $n->method;
+                }
+                if ($n instanceof Call && $n->function === '__mir_fn_exists') {
+                    $extra[] = '__nat_refl_fn_exists';
+                }
+                if ($n instanceof Call && isset(self::EXISTS[$n->function]) && \count($n->args) > 0
+                    && (!($n->args[0] instanceof \Compile\Mir\StringConst) || $m->hasClassAlias)) {
+                    // a runtime class name: the registry answers
+                    $extra[] = '__nat_class_exists';
+                    $extra[] = '__nat_refl_find';
+                }
                 if ($routed && !isset($byName[$route]) && $collect) {
                     // a route target from prelude/native: the next front-end round loads it
                     $externs[$route] = true;
@@ -513,8 +570,25 @@ final class Lower
                 }
             }
         }
-        self::$dead = $arms;
+        self::$dead = \array_merge($arms, $uninitDead);
         return $out;
+    }
+
+    /** Does `__mc_uninit_<id>` `$fd` allocate a class with no body in this module (a stdlib `.sig` class)? */
+    private static function externAlloc(FunctionDef $fd, ClassTable $ct): bool
+    {
+        /** @var Node[] $st */
+        $st = [$fd->body];
+        while ($st !== []) {
+            $x = \array_pop($st);
+            if ($x instanceof NewObj) {
+                return $ct->has($x->class) && $ct->classes[$x->class]->isExternClass;
+            }
+            foreach ($x->children() as $c) {
+                $st[] = $c;
+            }
+        }
+        return false;
     }
 
     private static function defersToBuiltin(FunctionDef $fd): bool
@@ -641,6 +715,12 @@ final class Lower
         $this->cellArgRel = [];
         $this->cellArgRaw = [];
         $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
+        if ($fd->returnType->kind === Type::KIND_UNKNOWN && !$fd->isGenerator && !$fd->returnsByRef && \str_starts_with($fd->name, '__mc_')
+            && self::returnsValue($fd->body)) {
+            // a synthesized function returning a value no inference reached (a reflection factory, called only
+            // indirectly through a record): the LLVM ABI's boxed cell
+            $fd->returnType = Type::cell();
+        }
         $rk = self::kind($fd->returnType);
         $ctor = (\str_ends_with($fd->name, '____construct') || \str_contains($fd->name, '____construct__lsb')
                 || \str_ends_with($fd->name, '____destruct') || \str_ends_with($fd->name, '____clone') || \str_contains($fd->name, '____hook_'))
@@ -955,6 +1035,21 @@ final class Lower
         if (self::kind($n->type) !== 'i') {
             $this->rejectNode($n);
         }
+    }
+
+    /** An int operand of a bitwise operator: an int, or a cell (a `?int` the code tested) converted. */
+    private function intOperand(Node $n): int
+    {
+        if (self::kind($n->type) === 'c') {
+            $c = $this->cellOf($n);
+            $v = $this->call(CellRuntime::TO_INT, [$c], 'i');
+            if ($this->cellOwned($n)) {
+                $this->cellDrop($c);
+            }
+            return $v;
+        }
+        $this->int($n);
+        return $this->expr($n);
     }
 
     private function int(Node $n): void
@@ -2143,6 +2238,12 @@ final class Lower
         if ($n instanceof StoreProperty) {
             return $this->storeProperty($n);
         }
+        if ($n instanceof \Compile\Mir\DynProp_) {
+            return $this->dynPropRead($n);
+        }
+        if ($n instanceof \Compile\Mir\StoreDynProp_) {
+            return $this->dynPropStore($n);
+        }
         if (($n instanceof MethodCall_ || $n instanceof StaticCall_) && $this->isClosureBind($n)) {
             return $this->closureBind($n);
         }
@@ -2238,11 +2339,9 @@ final class Lower
         }
         if ($n instanceof BitOp) {
             $this->int($n);
-            $this->int($n->left);
-            $this->int($n->right);
             if ($n->op === 'shl' || $n->op === 'shr') {
-                $a = $this->expr($n->left);
-                $b = $this->expr($n->right);
+                $a = $this->intOperand($n->left);
+                $b = $this->intOperand($n->right);
                 $r = $n->right;
                 $safe = $r instanceof IntConst && $r->value >= 0 && $r->value <= 63;
                 if (!$safe && (!($r instanceof IntConst) || $r->value < 0)) {
@@ -2256,7 +2355,9 @@ final class Lower
             if (!isset($ops[$n->op])) {
                 $this->reject('bitop ' . $n->op, '');
             }
-            return $this->binary($ops[$n->op], $n->left, $n->right);
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp($ops[$n->op], $d, [$this->intOperand($n->left), $this->intOperand($n->right)]));
+            return $d;
         }
         if ($n instanceof Neg || $n instanceof BitNot_) {
             $this->int($n);
@@ -2335,7 +2436,7 @@ final class Lower
             if (self::routeOf($n->function) !== '' && self::routeOf($n->function) !== $this->fn) {
                 return $this->routed($n);
             }
-            if (isset(self::BUILTIN_SET[$n->function]) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function]) || isset(self::FIB_NAT[$n->function])) {
+            if (isset(self::BUILTIN_SET[$n->function]) || self::reflNat($n->function) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function]) || isset(self::FIB_NAT[$n->function])) {
                 return $this->builtin($n);
             }
             return $this->userCall($n);
@@ -3194,6 +3295,10 @@ final class Lower
             return $r;
         }
         $r = $this->objBuiltin($n);
+        if ($r >= 0) {
+            return $r;
+        }
+        $r = $this->reflBuiltin($n);
         if ($r >= 0) {
             return $r;
         }

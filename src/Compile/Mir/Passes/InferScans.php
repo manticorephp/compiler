@@ -1006,7 +1006,8 @@ trait InferScans
                 // the pack ABI is one vec param either way.
                 if (($p->arrayHinted || $p->variadic) && $this->isUnknownArrayElem($p->type)) {
                     $cand[$fn->name . '#' . (string)$idx] = true;
-                } elseif (!$p->variadic && $p->type->isArray() && !$p->type->hasShape()) {
+                } elseif (!$p->variadic && $p->type->isArray() && !$p->type->hasShape()
+                    && !$p->monoDim) {
                     // A param the per-fn heuristic already refined (e.g. vec[string]
                     // from an ambiguous `$x=$p[$i]; $x[j]` subscript) stays
                     // re-examinable: if call sites CONCRETELY pass a nested array,

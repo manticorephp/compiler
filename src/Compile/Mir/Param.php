@@ -108,4 +108,8 @@ final class Param
      *  the slot's type is a non-null scalar (`?string` lowers to `string`, null being the null pointer). Read by the
      *  native backend's typed boundaries; appended, never reordered. */
     public bool $nullHinted = false;
+
+    /** A {@see Passes\Monomorphize} clone's specialization dimension: its type is the key the clone was cut for
+     *  (the call sites' repr), so the call-site element scan never re-refines it. Appended, never reordered. */
+    public bool $monoDim = false;
 }

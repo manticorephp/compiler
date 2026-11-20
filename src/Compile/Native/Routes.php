@@ -26,7 +26,10 @@ final class Routes
         '__mir_export_object' => '__nat_export_object', '__mc_unhandled_match_msg' => '__nat_unhandled_match_msg',
         'iterator_to_array' => '__nat_iterator_to_array', 'iterator_count' => '__nat_iterator_count',
         'register_shutdown_function' => '__nat_register_shutdown', 'getenv' => '__nat_getenv', 'putenv' => '__nat_putenv',
-        '__mc_ob_call' => '__nat_ob_call'];
+        '__mc_ob_call' => '__nat_ob_call',
+        '__mc_refl_find' => '__nat_refl_find', '__mc_refl_fn_find' => '__nat_refl_fn_find', '__mc_refl_parent' => '__nat_refl_parent',
+        '__mc_refl_mrow' => '__nat_refl_mrow', '__mc_refl_prow' => '__nat_refl_prow', '__mc_refl_member' => '__nat_refl_member',
+        '__mc_refl_tramp' => '__nat_refl_tramp'];
 
     /**
      * A stdlib function whose php signature has a form its PHP body lacks: past the body's arity the call
@@ -75,6 +78,11 @@ final class Routes
         'hrtime' => ['__mc_hrtime_i'],
         'exit' => ['__nat_exit_arg'],
         'die' => ['__nat_exit_arg'],
+        'is_a' => ['__nat_is_a_str', '__nat_refl_find'],
+        'class_exists' => ['__nat_class_exists', '__nat_refl_find'],
+        'enum_exists' => ['__nat_class_exists', '__nat_refl_find'],
+        'interface_exists' => ['__nat_class_exists', '__nat_refl_find'],
+        'trait_exists' => ['__nat_class_exists', '__nat_refl_find'],
     ];
 
     /** The parenthesis opened at token `$i` holds a top-level comma. @param \Lexer\Token[] $toks */
@@ -174,6 +182,10 @@ final class Routes
             if ($lw === '__invoke') {
                 return self::DYN;
             }
+            if ($lw === 'reflectionfunction') {
+                // its constructor's `__mir_fn_exists` asks the reflection registry (LowerRefl)
+                return ['__nat_refl_fn_exists', '__nat_refl_fn_find'];
+            }
             if ($lw === 'bindto' || $lw === 'bind' || $lw === 'call') {
                 $pk = $i > 0 ? $toks[$i - 1]->kind : '';
                 if ($nk === TokenKind::OpenParen && ($pk === TokenKind::Arrow || $pk === TokenKind::DoubleColon)) {
@@ -195,6 +207,10 @@ final class Routes
         }
         if ($lw === 'finally') {
             return ['__mc_finally_chain'];
+        }
+        if ($lw === 'int') {
+            // an int sink (parameter, property, return) a float / string reaches (TypeCheck::intSink)
+            return ['__mir_float_int_sink', '__mir_string_int_sink'];
         }
         return [];
     }

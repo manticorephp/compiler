@@ -44,6 +44,14 @@ final class MirFixups
             $stack = [$fd->body];
             while ($stack !== []) {
                 $n = \array_pop($stack);
+                if ($n instanceof \Compile\Mir\Invoke_ && $n->callee instanceof \Compile\Mir\DynProp_) {
+                    // `$o->$m(args)`: the callable array `[$o, $m]` (the dynamic-call tables find the method)
+                    $dp = $n->callee;
+                    $n->callee = new \Compile\Mir\ArrayLit([
+                        new \Compile\Mir\ArrayElement_(null, new \Compile\Mir\Call('__mir_to_cell', [$dp->object], Type::cell())),
+                        new \Compile\Mir\ArrayElement_(null, new \Compile\Mir\Call('__mir_to_cell', [$dp->name], Type::cell())),
+                    ], Type::vec(Type::cell()));
+                }
                 if ($ptrRet && $n instanceof Return_ && $n->value !== null) {
                     // `return null` (or a null arm of `return $c ? $p : null`) from a `?Ffi\Ptr` function: an address
                     // natively, null is 0

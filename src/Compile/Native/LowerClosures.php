@@ -266,6 +266,9 @@ trait LowerClosures
             self::$newClasses[$n->class] = true;
             return [];
         }
+        if ($n instanceof \Compile\Mir\Cast && ($n->type->class ?? '') === 'stdClass') {
+            self::$newClasses['stdClass'] = true;
+        }
         /** @var string[] $need */
         $need = [];
         if ($n instanceof Invoke_ && self::kind($n->callee->type) !== 'o') {
@@ -1003,13 +1006,16 @@ trait LowerClosures
             return -1;
         }
         $lk = $a instanceof LoadLocal ? ($this->localKind[$a->name] ?? '') : '';
-        if ($a instanceof LoadLocal && !$this->isRef($a->name) && isset($this->locals[$a->name]) && $a->name !== 'this' && \in_array($lk, ['i', 'f', 's', 'a', 'o', 'c'], true)) {
-            // a plain local: a temp box of its value, read back after the call in the local's class (a by-ref target
-            // that wrote another type raises php's TypeError for the class: the front end typed the name)
+        // a by-ref param the caller handed no box, or a scoped by-ref foreach variable (its address is the element slot)
+        $slotRef = $a instanceof LoadLocal && $this->isRef($a->name) && (isset($this->rp->nonBox[$a->name]) || isset($this->rp->scopedVar[$a->name]));
+        if ($a instanceof LoadLocal && ($slotRef || (!$this->isRef($a->name) && isset($this->locals[$a->name]))) && $a->name !== 'this' && \in_array($lk, ['i', 'f', 's', 'a', 'o', 'c'], true)) {
+            // a plain local (or such a slot): a temp box of its value, read back after the call in the local's class (a
+            // by-ref target that wrote another type raises TypeError: the front end typed the name); a slot is written
+            // back through its address
             [$c, $raw] = $this->boxNode($a);
             $this->cellCoOwn($a, $c, $raw);
             $box = $this->call(RefRuntime::NEW, [$c], 'i');
-            $this->dynBack[] = [$a, $box, -1];
+            $this->dynBack[] = [$a, $box, $slotRef ? -2 : -1];
             return $this->boxPayload($box, MemoryAbi::CELL_TAG_REF);
         }
         $ek = $a instanceof \Compile\Mir\ArrayAccess_ ? self::kind($a->type) : '';
@@ -1287,6 +1293,10 @@ trait LowerClosures
                 return $this->boxPayload($d, $tags[$hk]);
             }
         }
+        if ($hk === 'c' && \in_array($want, ['i', 'f', 's', 'a', 'o'], true)) {
+            // a cell result (`return $x++` over a by-ref capture) the front end typed: php's check of the class
+            return $this->cellResult($n->type, $this->cellMark($d));
+        }
         $this->reject('invoke result ' . $have->toString() . ' as', $n->type->toString());
     }
 
@@ -1358,14 +1368,58 @@ trait LowerClosures
         $this->dynBack = [];
         // an element's root local went through a frame slot (LowerRefs::refArg): taken back on both edges; the
         // element's address stays good (nothing the callee reaches moves that buffer)
+        if ($back !== []) {
+            // a write the target made before throwing is the variable's too: written back on the exception edge
+            // when its class fits (php retypes; a variable the front end typed keeps its old value otherwise)
+            $land = $this->f->newBlock();
+            $cont = $this->f->newBlock();
+            $this->emit(new LirOp('chkexc', -1, [], 0, false, '', '', $land->id, $cont->id));
+            $saved = $this->enterCold($land);
+            $this->dynWriteBack($back, true);
+            $this->br($cont);
+            $this->cur = $saved;
+            $this->start($cont);
+        }
         $this->refCheck($post, $top, $n->ownLive);
+        $this->dynWriteBack($back, false);
+        $this->truncTmp($mark);
+        foreach ($rel as [$k, $v]) {
+            $this->releaseKind($k, $v);
+        }
+        return $this->cellResult($n->type, $r);
+    }
+
+    /**
+     * The write-backs of a dynamic call's temp boxes ({@see dynRefArg}): each box's value into its variable (a local, a
+     * slot through its address, a raw element). `$silent` (the exception edge, an exception pending): a value of another
+     * class leaves the variable as it was; else it raises php's retype TypeError (references-m6-plan.md §13 item 4).
+     * @param array<int, array{0: Node, 1: int, 2: int}> $back
+     */
+    private function dynWriteBack(array $back, bool $silent): void
+    {
         foreach ($back as [$ll, $box, $addr]) {
-            // ponytail: a write the target made before throwing is not read back
             $v = $this->cellElemRead($this->ldw($box, 0));
-            $this->cellRetain($v);
             $k = $addr >= 0 ? self::kind($ll->type) : $this->localKind[$ll->name];
-            $nv = $this->cellResult($ll->type, $v);
-            if ($addr >= 0) {
+            $t = $k === 'c' ? Type::cell() : $ll->type;
+            $skip = $silent ? $this->f->newBlock() : null;
+            if ($skip !== null) {
+                $nv = $this->dynFits($k, $t, $v, $skip);
+            } else {
+                $this->cellRetain($v);
+                $nv = $this->cellResult($t, $v, 'Cannot retype ' . ($ll instanceof LoadLocal ? '$' . $ll->name : 'an element')
+                    . ' of type ' . self::hintText($ll->type, false) . ' through a by-reference argument of a dynamic call', ' written');
+            }
+            if ($addr === -2) {
+                // a slot A name: through its address, the displaced value released after the store
+                $old = $k === 'i' || $k === 'f' ? -1 : $this->ldw($this->boxAt($ll->name), 0);
+                if ($k === 'c') {
+                    $this->cellMark($old);
+                }
+                $this->refPut($ll->name, $nv);
+                if ($old >= 0) {
+                    $this->releaseKind($k, $old);
+                }
+            } elseif ($addr >= 0) {
                 if ($k !== 'f') {
                     if ($k !== 'i') {
                         $this->releaseKind($k, $this->ldw($addr, 0));
@@ -1374,18 +1428,59 @@ trait LowerClosures
                 } else {
                     $this->emit(new LirOp('stf', -1, [$nv, $addr], 0));
                 }
-                continue;
+            } else {
+                if ($k !== 'i' && $k !== 'f') {
+                    $this->releaseKind($k, $this->local($ll->name));
+                }
+                $this->emit(new LirOp('mov', $this->local($ll->name), [$nv]));
             }
-            if ($k !== 'i' && $k !== 'f') {
-                $this->releaseKind($k, $this->local($ll->name));
+            if ($skip !== null) {
+                $this->br($skip);
+                $this->start($skip);
             }
-            $this->emit(new LirOp('mov', $this->local($ll->name), [$nv]));
         }
-        $this->truncTmp($mark);
-        foreach ($rel as [$k, $v]) {
-            $this->releaseKind($k, $v);
+    }
+
+    /**
+     * Cell `$v` (borrowed) as a value of class `$k` (type `$t`) with no TypeError: its payload, counted for a pointer
+     * class; a cell of another class branches to `$skip`. ponytail: a BIGINT / boxed-denormal word skips too.
+     */
+    private function dynFits(string $k, Type $t, int $v, LirBlock $skip): int
+    {
+        if ($k === 'c') {
+            $this->cellRetain($v);
+            return $v;
         }
-        return $this->cellResult($n->type, $r);
+        $ok = $this->f->newBlock();
+        if ($k === 'f') {
+            $this->emit(new LirOp('cbr', -1, [$v, $this->kInt(MemoryAbi::CELL_TAGGED_MIN)], 0, false, '', 'hi', $skip->id, $ok->id));
+            $this->start($ok);
+            $d = $this->f->newFvreg();
+            $this->emit(new LirOp('bitsf', $d, [$v]));
+            return $d;
+        }
+        $tag = ['i' => MemoryAbi::CELL_TAG_INT, 's' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ][$k];
+        $tg = $this->f->newVreg();
+        $this->emit(new LirOp('asri', $tg, [$v], MemoryAbi::CELL_TAG_SHIFT));
+        $this->emit(new LirOp('cbr', -1, [$tg, $this->kInt(MemoryAbi::cellHeader($tag) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'eq', $ok->id, $skip->id));
+        $this->start($ok);
+        if ($k === 'i') {
+            return $this->sext48($v);
+        }
+        $p = $this->aluK('andi', $v, MemoryAbi::CELL_PAYLOAD_MASK);
+        if ($k === 'o') {
+            $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+            $hit = $this->f->newBlock();
+            foreach ($this->ct->idsOf((string)$t->class) as $id) {
+                $next = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $hit->id, $next->id));
+                $this->start($next);
+            }
+            $this->br($skip);
+            $this->start($hit);
+        }
+        $this->cellRetain($v);
+        return $p;
     }
 
     /**
@@ -1579,7 +1674,7 @@ trait LowerClosures
     }
 
     /** A counted cell result `$r` as a value of type `$t` (the cell given back once converted). */
-    private function cellResult(Type $t, int $r): int
+    private function cellResult(Type $t, int $r, string $prefix = '', string $suffix = ''): int
     {
         $want = self::kind($t);
         if ($want === 'c' || $t->kind === Type::KIND_VOID || $want === '') {
@@ -1587,12 +1682,18 @@ trait LowerClosures
         }
         $m2 = \count($this->tmpV);
         $this->pushTmp($r, 'c');
+        if ($prefix !== '' && ($t->kind === Type::KIND_ARRAY || ($want === 'o' && $this->ct->has($t->class ?? '')))) {
+            // a write-back: the tag (and class) checked, the payload keeps the cell's count
+            $p = $this->unboxPtr($t, $r, $prefix, $suffix);
+            $this->truncTmp($m2);
+            return $p;
+        }
         if ($want === 'o' || $want === 'a') {
             // the payload keeps the cell's count: no drop
             $this->truncTmp($m2);
             return $this->aluK('andi', $r, MemoryAbi::CELL_PAYLOAD_MASK);
         }
-        $v = $this->unboxTo($t, $r, 'Return value must be of type ' . $t->toString(), ' returned');
+        $v = $prefix !== '' ? $this->unboxTo($t, $r, $prefix, $suffix) : $this->unboxTo($t, $r, 'Return value must be of type ' . $t->toString(), ' returned');
         $this->truncTmp($m2);
         $this->cellDrop($r);
         return $v;
@@ -1603,11 +1704,11 @@ trait LowerClosures
     {
         $a = $n->args;
         $fn = $n->function;
-        if ($fn === '__mir_throw_error' && \count($a) === 1 && self::kind($a[0]->type) === 's') {
+        if (($fn === '__mir_throw_error' || $fn === '__mir_throw_type_error') && \count($a) === 1 && self::kind($a[0]->type) === 's') {
             $m = $this->expr($a[0]);
-            $this->raise('Error', $m, $this->freshStr($a[0]));
+            $this->raise($fn === '__mir_throw_error' ? 'Error' : 'TypeError', $m, $this->freshStr($a[0]));
             $this->start($this->f->newBlock());
-            return $this->cellConst(MemoryAbi::CELL_NULL);
+            return self::kind($n->type) === 'i' ? $this->kInt(0) : $this->cellConst(MemoryAbi::CELL_NULL);
         }
         if ($fn === '__mir_to_cell' && \count($a) === 1) {
             // a counted cell (its consumer drops it): a borrowed payload takes a count

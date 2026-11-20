@@ -1,0 +1,23 @@
+string(1) "x"
+int(5)
+int(2)
+Implicit conversion from float 2.5 to int loses precision
+int(1)
+Cannot assign array to reference held by property A::$u of type string|int
+int(1)
+enum(Suit::Spades)
+NULL
+Cannot assign int to reference held by property A::$s of type ?Suit
+int(7)
+float(7.5)
+float(100)
+Cannot assign string to reference held by property A::$n of type int|float
+int(3)
+int(3)
+Reference with value of type int held by property B::$i of type int is not compatible with property B::$f of type float
+int(5)
+float(0)
+string(1) "5"
+bool(false)
+string(3) "via"
+Cannot assign string to reference held by property A::$s of type ?Suit

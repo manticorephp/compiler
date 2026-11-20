@@ -1396,7 +1396,8 @@ final class OwnershipFlow implements Pass
         $key = $fe->keyVar;
         if ($key !== null && !isset($this->excluded[$key])) {
             $at = $fe->array->type;
-            $kt = $at->isArray() ? ($at->key ?? Type::cell()) : Type::cell();
+            // a vec (no key type) hands out int keys, as {@see InferNodes::inferForeach} types them
+            $kt = $at->isArray() ? ($at->key ?? Type::int_()) : Type::cell();
             // A string-keyed array hands its keys out as cells too (an int key
             // is a canonicalised numeric string, {@see InferNodes::inferForeach}).
             if ($kt->kind === Type::KIND_UNKNOWN || $kt->kind === Type::KIND_STRING) { $kt = Type::cell(); }

@@ -8,7 +8,7 @@ function fb(bool $x): string { return $x ? "T" : "F"; }
 function fs(string $x): string { return "<" . $x . ">"; }
 function ri(int $k): int { return g($k); }
 function rs(int $k): string { return g($k); }
-echo fi(g(1)), " ", fi(g(2)), " ", fi(g(3)), " ", fi(g(4)), "\n";
+echo fi(g(1)), " ", fi(g(2)), " ", fi(g(3)), " ", tryI(g(4)), "\n";
 echo ff(g(1)), " ", ff(g(2)), " ", ff(g(3)), "\n";
 echo fb(g(1)), fb(g(2)), fb(g(3)), fb(g(5)), fb(id(0)), fb(id("")), fb(id("0")), "\n";
 echo fs(g(1)), fs(g(2)), fs(g(3)), fs(g(4)), fs(id(true)), fs(id(false)), "\n";

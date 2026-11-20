@@ -96,11 +96,15 @@ final class TypeCheck
     /** @var array<string, bool> `fn::name` of a `static` local: it may hold null whatever its slot type says */
     private array $staticLocals = [];
 
+    /** @var array<string, string> the source file of each user function (a prelude / internal one has none: php names no caller for it) */
+    private array $fileOf = [];
+
     public function run(Module $module): Module
     {
         $this->classes = $module->classes;
         foreach ($module->functions as $fn) {
             $this->paramsByFn[$fn->name] = $fn->params;
+            if ($fn->file !== '' && !$fn->isPrelude) { $this->fileOf[$fn->name] = $fn->file; }
             if ($fn->ffiSymbol !== null) { $this->ffiFns[$fn->name] = true; }
             if ($fn->claimOrigin !== '') { $this->claimFns[$fn->name] = true; }
             $this->returnTypes[$fn->name] = $module->declaredReturnTypes[$fn->name] ?? $fn->returnType;
@@ -196,7 +200,7 @@ final class TypeCheck
     {
         if ($n->kind === Node::KIND_RETURN && $n->value !== null) {
             $want = $this->declaredScalarReturns[$inFn] ?? null;
-            if ($want !== null) { $n->value = $this->scalarCast($n->value, $want, $inFn); }
+            if ($want !== null) { $n->value = $this->scalarCast($n->value, $want, $inFn, $this->fnDisplay($inFn) . '(): Return value must be of type ' . $this->phpTypeName($want) . ', %s returned'); }
         } elseif ($n->kind === Node::KIND_STORE_ELEMENT || $n->kind === Node::KIND_ARRAY_ACCESS) {
             // A local whose FINAL type is `null` used as an array key is php's "" key.
             if ($n->array->type->isArray() && $n->index->kind === Node::KIND_LOAD_LOCAL
@@ -219,7 +223,7 @@ final class TypeCheck
                         $n->value = self::intToFloatValue($n->value, true);
                         return;
                     }
-                    $n->value = $this->scalarCast($n->value, $pt, $inFn, 'Cannot assign string to property ' . $cls . '::$' . $n->property . ' of type ' . $this->phpTypeName($pt));
+                    $n->value = $this->scalarCast($n->value, $pt, $inFn, 'Cannot assign %s to property ' . $cls . '::$' . $n->property . ' of type ' . $this->phpTypeName($pt));
                     return;
                 }
                 $cls = $cd->parent;
@@ -339,10 +343,44 @@ final class TypeCheck
         return null;
     }
 
-    private function scalarCast(Node $v, Type $want, string $inFn, string $strErr = ''): Node
+    /**
+     * The coercion of `$v` into the scalar sink `$want`. `$err` is the sink's TypeError text up to the given type
+     * (`Cannot assign %s to property C::$p of type int`, `f(): Return value must be of type int, %s returned`): a
+     * float or a string into an int sink goes through {@see intSink}.
+     */
+    private function scalarCast(Node $v, Type $want, string $inFn, string $err): Node
     {
         if ($v->kind === Node::KIND_LOAD_LOCAL && isset($this->staticLocals[$inFn . '::' . $v->name])) { return $v; }
-        return self::coerceScalar($v, $want, $strErr);
+        if ($want->kind === Type::KIND_INT && ($v->type->kind === Type::KIND_FLOAT || $v->type->kind === Type::KIND_STRING)) { return self::intSink($v, $err); }
+        return self::coerceScalar($v, $want, \sprintf($err, 'string'));
+    }
+
+    /**
+     * A float / string into an int sink, php's coercive rules (`zend_verify_weak_scalar_type_hint`): NaN, an infinity,
+     * a value out of the int range or a non-numeric string raise the sink's TypeError (`$err` with the given type); a
+     * fractional value php only deprecates raises the deprecation's text (a deprecation throws here). A call of the
+     * prelude helper (prelude/exceptions.php), both backends.
+     */
+    private static function intSink(Node $v, string $err): Node
+    {
+        $isF = $v->type->kind === Type::KIND_FLOAT;
+        $c = new Call($isF ? '__mir_float_int_sink' : '__mir_string_int_sink',
+            [$v, new \Compile\Mir\StringConst(\sprintf($err, $isF ? 'float' : 'string'), Type::string_())], Type::int_());
+        $c->line = $v->line;
+        return $c;
+    }
+
+    /** php's name of function `$fn` in a message: `f`, `C::m`, `{closure}`. */
+    private function fnDisplay(string $fn): string
+    {
+        $fn = \explode('$', $fn)[0];
+        if (\str_starts_with($fn, '__closure_')) { return '{closure}'; }
+        $cut = \strpos($fn, '__');
+        while ($cut !== false && $cut > 0) {
+            if (isset($this->classes[\substr($fn, 0, $cut)])) { return \substr($fn, 0, $cut) . '::' . \substr($fn, $cut + 2); }
+            $cut = \strpos($fn, '__', $cut + 1);
+        }
+        return $fn;
     }
 
     /**
@@ -482,13 +520,23 @@ final class TypeCheck
                 continue;
             }
             // Coercive mode: a float or numeric string bound to an `int` param is
-            // converted at the call (an integral float is the int, a fractional one truncates).
+            // converted at the call by php's rules ({@see intSink}: an integral value is the int; a
+            // fractional one, NaN, out of range or a non-numeric string raise).
             // Left alone, the callee read the double's IEEE bits as the int.
-            if (!$p->byRef && (($p->type->kind === Type::KIND_INT && ($ak === Type::KIND_FLOAT || $ak === Type::KIND_STRING))
-                || ($p->type->kind === Type::KIND_FLOAT && $ak === Type::KIND_STRING))
+            if (!$p->byRef && $p->type->kind === Type::KIND_INT && ($ak === Type::KIND_FLOAT || $ak === Type::KIND_STRING)
                 && !isset($this->ffiFns[$fnName]) && !isset($this->claimFns[$fnName])
                 && $site->args[$ai] === $arg) {
-                $cast = new \Compile\Mir\Cast($p->type->kind === Type::KIND_INT ? 'int' : 'float', $arg, $p->type);
+                $callee = \str_replace('->', '::', $label);
+                if (\str_starts_with($callee, 'new ')) { $callee = \substr($callee, 4) . '::__construct'; }
+                $at = ($this->fileOf[$fnName] ?? '') !== '' && ($this->fileOf[$inFn] ?? '') !== '' && $site->line > 0
+                    ? ', called in ' . $this->fileOf[$inFn] . ' on line ' . (string)$site->line : '';
+                $site->args[$ai] = self::intSink($arg, \str_replace('%', '%%', $this->fnDisplay($callee) . '(): Argument #' . (string)($ai + 1) . ' ($' . $p->name) . ') must be of type int, %s given' . \str_replace('%', '%%', $at));
+                continue;
+            }
+            if (!$p->byRef && $p->type->kind === Type::KIND_FLOAT && $ak === Type::KIND_STRING
+                && !isset($this->ffiFns[$fnName]) && !isset($this->claimFns[$fnName])
+                && $site->args[$ai] === $arg) {
+                $cast = new \Compile\Mir\Cast('float', $arg, $p->type);
                 $cast->line = $arg->line;
                 $site->args[$ai] = $cast;
                 continue;

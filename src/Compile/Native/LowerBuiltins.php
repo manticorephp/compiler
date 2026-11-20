@@ -399,6 +399,11 @@ trait LowerBuiltins
             }
             return $this->invokeResult($n, $fd->returnType, $this->userCall($this->synth($fn, $a, $fd->returnType, $n)));
         }
+        if (($name === 'is_a' || $name === 'is_subclass_of') && $argc === 3 && $a[2] instanceof BoolConst && $a[2]->value
+            && self::kind($a[0]->type) === 's' && self::kind($a[1]->type) === 's') {
+            // a class-name subject: the registry walks the parents and interfaces ({@see ReflData})
+            return $this->userCall($this->synth('__nat_is_a_str', [$a[0], $a[1], new BoolConst($name === 'is_subclass_of', Type::bool_())], Type::bool_(), $n));
+        }
         if ($name === 'is_a' && ($argc === 2 || ($argc === 3 && $a[2] instanceof BoolConst && !$a[2]->value)) && $a[1] instanceof \Compile\Mir\StringConst) {
             // a literal class and no class-string subject: `instanceof`
             return $this->expr(new Instanceof_($a[0], \ltrim($a[1]->value, '\\')));
@@ -676,8 +681,24 @@ trait LowerBuiltins
     private function cellCount(\Compile\Mir\Node $a): int
     {
         $c = $this->cellOf($a);
+        $r = $this->f->newVreg();
+        $arrB = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        if ($this->anyClassIs('Countable')) {
+            // a Countable object (an ArrayObject in a `mixed`): its count() by class
+            $ok = $this->instanceOfCell(new Instanceof_(new \Compile\Mir\LoadLocal($this->bindCellRecv($c), Type::cell()), 'Countable'));
+            $objB = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$ok], 0, true, '', 'ne', $objB->id, $arrB->id));
+            $this->start($objB);
+            $mc = new \Compile\Mir\MethodCall_(new \Compile\Mir\LoadLocal($this->bindCellRecv($c), Type::cell()), 'count', [], Type::int_());
+            $mc->line = $a->line;
+            $this->emit(new LirOp('mov', $r, [$this->cellMethodCall($mc)]));
+            $this->br($join);
+        }
+        $this->start($arrB);
         $arr = $this->cellArrayOr($c, 'count(): Argument #1 ($value) must be of type Countable|array');
-        $r = $this->call(ArrayRuntime::COUNT, [$arr], 'i');
+        $this->emit(new LirOp('mov', $r, [$this->call(ArrayRuntime::COUNT, [$arr], 'i')]));
+        $this->start($join);
         if ($this->cellOwned($a)) {
             $this->cellDrop($c);
         }
@@ -756,7 +777,12 @@ trait LowerBuiltins
         }
         $owned = false;
         $done = null;
-        if (self::kind($fe->array->type) === 'a') {
+        if (self::kind($fe->array->type) === 'o') {
+            // a plain object walks its visible properties: php's `(array)` view, owned by the loop
+            $arr = $this->objPropsView($fe->array);
+            $owned = true;
+            $this->iterOwned[] = $arr;
+        } elseif (self::kind($fe->array->type) === 'a') {
             // foreachArray's subject rules: a fresh subject is owned by the loop, a body that writes it walks a copy
             $arr = $this->expr($fe->array);
             $owned = self::freshArr($fe->array);
@@ -785,7 +811,24 @@ trait LowerBuiltins
                 $this->br($done);
                 $this->start($nb);
             }
-            $arr = $this->cellArrayOr($c, 'foreach() argument must be of type array|object');
+            // an array subject is retained for the loop; a plain object walks its `(array)` view (fresh)
+            $arr = $this->f->newVreg();
+            $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+            $ob = $this->f->newBlock();
+            $ab = $this->f->newBlock();
+            $sj = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $ab->id));
+            $this->start($ob);
+            $this->late[self::CARR] = true;
+            $this->late[self::OVIEW] = true;
+            $this->emit(new LirOp('mov', $arr, [$this->call(self::CARR, [$c], 'i')]));
+            $this->br($sj);
+            $this->start($ab);
+            $this->emit(new LirOp('mov', $arr, [$this->cellArrayOr($c, 'foreach() argument must be of type array|object')]));
+            $this->call(ArrayRuntime::RETAIN, [$arr], '');
+            $this->start($sj);
+            $owned = true;
+            $this->iterOwned[] = $arr;
         }
         $len = $this->call(ArrayRuntime::LIVE_LEN, [$arr], 'i');
         $i = $this->f->newVreg();
@@ -887,7 +930,8 @@ trait LowerBuiltins
     {
         $k = self::kind($fe->array->type);
         $el = $fe->array->type->element;
-        return $k === 'c' || ($k === 'a' && ($el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL));
+        return $k === 'c' || ($k === 'a' && ($el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL))
+            || ($k === 'o' && $fe->iterClass === '' && !$fe->array->type->isGenerator());
     }
 
     /** The key var's class on the dynamic walk: 'i' when every read of it is typed int, else 'c'. */
@@ -998,7 +1042,10 @@ trait LowerBuiltins
             $this->reject('?? with a fresh operand under a borrowed result', $n->type->toString());
         }
         $d = $this->f->newVreg();
+        $quiet = $this->quietProp;
+        $this->quietProp = $quiet || $n->left instanceof \Compile\Mir\PropertyAccess_;
         $v = $this->expr($n->left);
+        $this->quietProp = $quiet;
         $this->emit(new LirOp('mov', $d, [$v]));
         $useR = $this->f->newBlock();
         $chk = $this->f->newBlock();
@@ -1617,6 +1664,9 @@ trait LowerBuiltins
             return $this->expr($op);
         }
         $cls = $op->type->class ?? '';
+        if ($to === 'o' && $from === 'a' && ($n->type->class ?? '') === 'stdClass') {
+            return $this->arrayToObject($op);
+        }
         if ($to === 'a' && ($from === 'o' || $from === 'c' || ($from === 'i' && self::enumOf($op->type) !== null && !($op instanceof IntConst)))) {
             return $this->arrayView($n);
         }
