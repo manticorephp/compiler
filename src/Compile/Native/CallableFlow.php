@@ -27,8 +27,8 @@ use Compile\Mir\Ternary;
  * argument of `array_map` / `usort` / `call_user_func` / ...), so only those names get a thunk
  * ({@see LowerClosures::namedInternals}): `['banana', 'date']` beside a dynamic call no longer pulls `date()`.
  * Flow-insensitive over the user functions the reachable walk visits: places are locals (`L:fn:v`), returns (`R:fn`),
- * properties by name (`P:p`) and returns of methods by name (`M:m`), each at an element depth (0 = the value itself
- * is called, 1 = its elements, ...). A source it cannot follow (a closure's parameter or capture, a static property, a
+ * properties by name (`P:p`; a method call reads the returns of every method of its name), each at an element depth
+ * (0 = the value itself is called, 1 = its elements, ...). A source it cannot follow (a closure's parameter or capture, a static property, a
  * function a string may name) answers every array-literal string, the old over-approximation.
  */
 final class CallableFlow
@@ -231,9 +231,13 @@ final class CallableFlow
             if (isset(self::$fns[$v->function])) {
                 self::place('R:' . $v->function, $d);
             } else {
-                // an internal function: its result may be made of its arguments (array_merge, current, ...)
+                // an internal function: its result may be made of its arguments (array_merge, current, ...); a literal
+                // argument may be a variadic pack (`array_merge(...)` gets `[[...], [...]]`), one level deeper
                 foreach ($v->args as $a) {
                     self::value($a, $fn, $d);
+                    if ($a instanceof ArrayLit) {
+                        self::value($a, $fn, $d + 1);
+                    }
                 }
             }
         } elseif ($v instanceof MethodCall_ || $v instanceof StaticCall_) {

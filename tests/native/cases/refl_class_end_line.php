@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // ReflectionClass::getEndLine() is undefined (php answers the line of the class's closing brace)
 class K
 {

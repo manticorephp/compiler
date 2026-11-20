@@ -301,8 +301,11 @@ trait LowerClosures
             } elseif ($n instanceof \Compile\Mir\Ternary) {
                 $pos = [$n->then ?? $n->cond, $n->else_];
             }
-            // a list of callables (`['strrev', 'f']`): only an element that can flow to a call ({@see CallableFlow})
-            CallableFlow::collect($n, $from, $n instanceof Invoke_ && self::kind($n->callee->type) !== 'o');
+            // a list of callables (`['strrev', 'f']`): only an element that can flow to a call ({@see CallableFlow}); a
+            // thunk's arguments come from dynamic calls, which CallableFlow answers through the names literals spell
+            if (!isset(self::$thunks[$from])) {
+                CallableFlow::collect($n, $from, $n instanceof Invoke_ && self::kind($n->callee->type) !== 'o');
+            }
             foreach ($pos as $x) {
                 if ($x instanceof \Compile\Mir\StringConst) {
                     self::$fnLits[$x->value] = true;
