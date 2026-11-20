@@ -301,9 +301,12 @@ final class StdlibSource
     {
         $pk = $i > 0 ? $toks[$i - 1]->kind : '';
         $nk = $i + 1 < $n ? $toks[$i + 1]->kind : '';
+        // an array element too (`['strrev', $f]`, `'k' => 'f'`): a list of callables
         $before = $pk === TokenKind::OpenParen || $pk === TokenKind::Comma || $pk === TokenKind::Equals || $pk === TokenKind::Question
+            || $pk === TokenKind::OpenBracket || $pk === TokenKind::DoubleArrow
             || $pk === TokenKind::Colon || ($pk === TokenKind::Keyword && \strtolower($toks[$i - 1]->lexeme) === 'return');
-        return $before && ($nk === TokenKind::Comma || $nk === TokenKind::CloseParen || $nk === TokenKind::Semicolon || $nk === TokenKind::Colon);
+        return $before && ($nk === TokenKind::Comma || $nk === TokenKind::CloseParen || $nk === TokenKind::Semicolon || $nk === TokenKind::Colon
+            || $nk === TokenKind::CloseBracket);
     }
 
     /** A `yield`: the function is a generator, its objects are of the native class Generator (prelude/native/generators.php). */

@@ -82,6 +82,8 @@ trait LowerExceptions
     private int $btEnt = -1;
     private int $btD = -1;
     private int $btD1 = -1;
+    /** A dynamic call's hop (a thunk, `__nat_call_dyn` / `_arr`): no frame of its own, its target's name goes into the caller's entry */
+    private bool $btPass = false;
     /** Source line of the node being lowered (call sites, `new` of a Throwable, raise sites) */
     private int $curLine = 0;
     private string $srcFile = '';
@@ -103,6 +105,7 @@ trait LowerExceptions
         $this->btEnt = -1;
         $this->btD = -1;
         $this->btD1 = -1;
+        $this->btPass = false;
         $this->curLine = 0;
         $this->padIds = [];
         $this->padList = [];
@@ -610,7 +613,27 @@ trait LowerExceptions
         $this->rt->bss[ObjectRuntime::BT] = 16 * ObjectRuntime::BT_CAP;
         $this->rt->bss[ObjectRuntime::BT_DEPTH] = 8;
         $this->btD = $this->ldw($this->adrSym(ObjectRuntime::BT_DEPTH), 0);
+        $n = $this->fd->name;
+        // a generator's resume steps (`foreach`, Generator methods) are hops too
+        $this->btPass = isset(self::$thunks[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF
+            || \str_starts_with($n, '__nat_gen_') || \str_starts_with($n, 'Generator__');
         $i = $this->f->newVreg();
+        if ($this->btPass || $this->genPhase === 1) {
+            // the caller's entry (its line stays): php shows no frame for the hop
+            $this->emit(new LirOp('addi', $i, [$this->btD], -1, true));
+            $this->emit(new LirOp('andi', $i, [$i], ObjectRuntime::BT_CAP - 1));
+            $o = $this->f->newVreg();
+            $this->emit(new LirOp('lsli', $o, [$i], 4));
+            $this->btEnt = $this->alu('add', $this->adrSym(ObjectRuntime::BT), $o);
+            $this->btD1 = $this->btD;
+            if ($this->btPass) {
+                return;
+            }
+            // a generator body resumed: its php name into the resuming frame's entry (the line of the resume site stays)
+            $base = $n;
+            $this->emit(new LirOp('st', -1, [$this->lit($this->btNames[self::symbol($base)] ?? $base), $this->btEnt], 0));
+            $i = $this->f->newVreg();
+        }
         $this->emit(new LirOp('andi', $i, [$this->btD], ObjectRuntime::BT_CAP - 1));
         $o = $this->f->newVreg();
         $this->emit(new LirOp('lsli', $o, [$i], 4));
@@ -623,6 +646,14 @@ trait LowerExceptions
     private function traceCall(LirOp $op): void
     {
         $sym = $op->op === 'calli' ? \explode(',', $op->sym)[0] : $op->sym;
+        if ($this->btEnt >= 0 && $this->btPass) {
+            // a hop: the target's name only, and the depth back to the caller's for every call (an indirect one too)
+            if (isset($this->btNames[$sym])) {
+                $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0);
+            }
+            $this->cur->ops[] = new LirOp('st', -1, [$this->btD1, $this->adrSym(ObjectRuntime::BT_DEPTH)], 0);
+            return;
+        }
         if ($this->btEnt < 0 || !isset($this->btNames[$sym])) {
             return;
         }

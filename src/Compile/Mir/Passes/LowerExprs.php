@@ -186,11 +186,30 @@ trait LowerExprs
             // unsupported (StaticCall_/MethodCall_ don't expand a spread).
             if (($fnBare === 'call_user_func_array' || $fnBare === 'forward_static_call_array') && \count($expr->args) === 2) {
                 if ($expr->args[1]->kind === 'ArrayLit') {
+                    // a string key names the parameter (php's named argument); anything else rides the runtime spread
                     $spread = [];
+                    $named = false;
                     foreach ($this->arrayLitElements($expr->args[1]) as $el) {
-                        $spread[] = $this->elemValue($el);
+                        $v = $this->elemValue($el);
+                        $k = $el->key;
+                        if ($el->byRef || $v->kind === 'Spread' || ($k !== null && $k->kind !== 'StringLiteral' && $k->kind !== 'IntLiteral')) {
+                            $spread = null;
+                            break;
+                        }
+                        $ks = $k !== null && $k->kind === 'StringLiteral' ? $this->stringLitValue($k) : '';
+                        if ($ks !== '' && \preg_match('/^(0|-?[1-9][0-9]*)$/', $ks) !== 1) {
+                            $named = true;
+                            $spread[] = new \Parser\Ast\NamedArg($ks, $v, $expr->span);
+                        } elseif ($named || ($k !== null && $ks === '' && $k->kind === 'StringLiteral')) {
+                            $spread = null;
+                            break;
+                        } else {
+                            $spread[] = $v;
+                        }
                     }
-                    return $this->lowerInvoke(new \Parser\Ast\Invoke($expr->args[0], $spread, $expr->span));
+                    if ($spread !== null) {
+                        return $this->lowerInvoke(new \Parser\Ast\Invoke($expr->args[0], $spread, $expr->span));
+                    }
                 }
                 $spreadArg = new \Parser\Ast\Spread($expr->args[1], $expr->span);
                 return $this->lowerInvoke(new \Parser\Ast\Invoke($expr->args[0], [$spreadArg], $expr->span));
@@ -443,6 +462,28 @@ trait LowerExprs
                 $lineage = [];
                 foreach ($related as $rn => $_) {
                     $lineage[] = new ArrayElement_(null, new StringConst((string)$rn, Type::string_()));
+                }
+                // a class off the lineage (a sibling) shows the protected members a common ancestor declares (php's
+                // check is against the property's declaring class): `C::p` per such member of its nearest lineage ancestor
+                foreach ($this->classTable as $cn => $cdef) {
+                    $bare = \ltrim((string)$cn, '\\');
+                    if (isset($related[$bare])) {
+                        continue;
+                    }
+                    $anc = $cdef->parent;
+                    $guard = 0;
+                    while ($anc !== '' && !isset($related[\ltrim($anc, '\\')]) && $guard < 256) {
+                        $anc = isset($this->classTable[$anc]) ? $this->classTable[$anc]->parent : '';
+                        $guard++;
+                    }
+                    if ($anc === '' || !isset($this->classTable[$anc])) {
+                        continue;
+                    }
+                    foreach ($this->classTable[$anc]->propertyMeta as $pn => $pm) {
+                        if ($pm->visibility === 'protected' && !$pm->isStatic) {
+                            $lineage[] = new ArrayElement_(null, new StringConst($bare . '::' . (string)$pn, Type::string_()));
+                        }
+                    }
                 }
                 return new Call('__mc_scoped_object_vars', [
                     $this->lowerExpr($expr->args[0]),
