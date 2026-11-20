@@ -26,7 +26,7 @@ final class Routes
         '__mir_export_object' => '__nat_export_object', '__mc_unhandled_match_msg' => '__nat_unhandled_match_msg',
         'iterator_to_array' => '__nat_iterator_to_array', 'iterator_count' => '__nat_iterator_count',
         'register_shutdown_function' => '__nat_register_shutdown', 'getenv' => '__nat_getenv', 'putenv' => '__nat_putenv',
-        '__mc_ob_call' => '__nat_ob_call', 'ob_start' => '__nat_ob_start',
+        '__mc_ob_call' => '__nat_ob_call',
         '__mc_refl_find' => '__nat_refl_find', '__mc_refl_fn_find' => '__nat_refl_fn_find', '__mc_refl_parent' => '__nat_refl_parent',
         '__mc_refl_mrow' => '__nat_refl_mrow', '__mc_refl_prow' => '__nat_refl_prow', '__mc_refl_member' => '__nat_refl_member',
         '__mc_refl_tramp' => '__nat_refl_tramp'];
