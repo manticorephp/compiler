@@ -23,6 +23,17 @@ final class StdlibSource
 {
     /** @var array<string, bool> `f:name` (namespace-qualified, lowercased) of every function the last front end took from the stdlib / prelude/native: php's INTERNAL functions */
     public static array $internal = [];
+
+    /** Is MIR function `$name` (a clone `f$mono$…` too) one the last front end took from the stdlib / prelude/native (a function, or a method of such a class)? */
+    public static function owns(string $name): bool
+    {
+        if (self::$internal === []) {
+            return false;
+        }
+        $base = \strtolower(\explode('$', $name)[0]);
+        $cut = \strpos($base, '__');
+        return isset(self::$internal['f:' . $base]) || ($cut !== false && $cut > 0 && isset(self::$internal['c:' . \substr($base, 0, $cut)]));
+    }
     /** The index cache's key: the compiler and every indexed file's path, size and mtime */
     private static string $indexKey = '';
 
@@ -318,6 +329,13 @@ final class StdlibSource
         /** @var array<string, bool> $lits string literals that spell a function name */
         $lits = [];
         for ($i = 0; $i < $n; $i++) {
+            if ($toks[$i]->kind === TokenKind::StringLiteral) {
+                // any literal that could name a class: `new $c` / reflection may build it (`k:` keys, {@see source})
+                $cl = \strtolower(\ltrim(\substr($toks[$i]->lexeme, 1, -1), '\\'));
+                if (\preg_match('/^[a-z_][a-z0-9_]*$/', $cl) === 1) {
+                    $out['k:' . $cl] = true;
+                }
+            }
             if ($toks[$i]->kind === TokenKind::StringLiteral && self::argPosition($toks, $i, $n)) {
                 $lit = \strtolower(\ltrim(\substr($toks[$i]->lexeme, 1, -1), '\\'));
                 if (\preg_match('/^[a-z_][a-z0-9_]*$/', $lit) === 1) {
@@ -371,6 +389,15 @@ final class StdlibSource
                     if (\str_starts_with((string)$rk, 'l:') && !isset($seen['f:' . \substr((string)$rk, 2)])) {
                         $seen['f:' . \substr((string)$rk, 2)] = true;
                         $work[] = 'f:' . \substr((string)$rk, 2);
+                    }
+                }
+            }
+            if ($n === 'f:' . Lower::NEW_DYN || $n === 'f:reflectionclass') {
+                // `new $c` / reflection build a class a string literal spells ({@see ReflData::roots}): each such class, and what it reaches
+                foreach ($roots as $rk => $_) {
+                    if (\str_starts_with((string)$rk, 'k:') && !isset($seen['r:' . \substr((string)$rk, 2)])) {
+                        $seen['r:' . \substr((string)$rk, 2)] = true;
+                        $work[] = 'r:' . \substr((string)$rk, 2);
                     }
                 }
             }

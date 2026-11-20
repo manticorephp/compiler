@@ -187,7 +187,11 @@ trait LowerCellObjects
      */
     private function visibleFrom(string $vis, string $decl): bool
     {
-        if ($vis === 'public' || $vis === '' || $decl === '') {
+        // ponytail: a rebound closure's scope is the bind's run-time scope argument; its members are not checked
+        // (php raises for a scope that may not see them) — a scope word in the closure object if a program needs it.
+        // Prelude code is php's internal functions: it sees every member (unserialize, the printers)
+        if ($vis === 'public' || $vis === '' || $decl === '' || $this->anyVis || $this->fd->isPrelude
+            || isset(self::$bound[$this->fn])) {
             return true;
         }
         $cur = $this->fnClass();
@@ -550,6 +554,11 @@ trait LowerCellObjects
         }
         $sp = new StoreProperty($recv, $p, $n->value, $n->type, $n->bypassHook);
         $sp->line = $n->line;
+        if (\str_starts_with($g, 'magic:')) {
+            // a declared property this scope may not see: `__set` (the typed store would write the slot)
+            $this->magicSet($sp, \substr($g, 6));
+            return $this->cellZero($rk);
+        }
         $r = $this->storeProperty($sp);
         return \str_starts_with($g, 'magic:') || ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
     }
@@ -690,7 +699,7 @@ trait LowerCellObjects
         $tmp = "\0cval" . (string)$this->nCellRecv++;
         $this->localKind[$tmp] = $pk;
         $this->locals[$tmp] = $v;
-        $sp = new StoreProperty($recv, $p, new LoadLocal($tmp, $pt), $pt);
+        $sp = new StoreProperty($recv, $p, new LoadLocal($tmp, $pt), $pt, $n->bypassHook);
         $sp->line = $n->line;
         $this->storeProperty($sp);
         $this->truncTmp($mark);
@@ -869,10 +878,15 @@ trait LowerCellObjects
         $join = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $nb->id));
         $this->start($ob);
-        $ex = $this->cellOffsetCall($c, 'offsetExists', $l, 'i');
-        $get = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$ex], 0, true, '', 'eq', $no->id, $get->id));
-        $this->start($get);
+        if ($this->unsetViaObj < 0) {
+            $ex = $this->cellOffsetCall($c, 'offsetExists', $l, 'i');
+            $get = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$ex], 0, true, '', 'eq', $no->id, $get->id));
+            $this->start($get);
+        } else {
+            // a level of a nested unset (php's FETCH_DIM_UNSET: offsetGet alone); what it answers is a temporary
+            $this->emit(new LirOp('const', $this->unsetViaObj, [], 1));
+        }
         $g = $this->cellOffsetCall($c, 'offsetGet', $l, 'c');
         $hit = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$g, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $hit->id));

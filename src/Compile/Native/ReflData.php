@@ -23,6 +23,9 @@ final class ReflData
     public const TAB_N = 'nrt_refl_n';
     public const FNS = 'nrt_refl_fns';
     public const FNS_N = 'nrt_refl_fn_n';
+    /** function_exists of a runtime name: `{0, lower-cased name}` rows of Module::$knownFnNames, strcmp-sorted */
+    public const NAMES = 'nrt_fn_names';
+    public const NAMES_N = 'nrt_fn_names_n';
 
     /** @var array<string, string> symbol → bytes */
     public array $data = [];
@@ -42,6 +45,9 @@ final class ReflData
      * module function names: the walk adds them to the reachable set.
      * @return string[]
      */
+    /** @var array<string, bool> the user code's string literals, lower-cased, past a leading `\` (MirFixups) */
+    public static array $lits = [];
+
     public static function roots(Module $m): array
     {
         $out = [];
@@ -55,6 +61,13 @@ final class ReflData
             }
         };
         foreach ($m->classes as $cls) {
+            if (!$cls->isStruct && !self::rooted($m, $cls) && $m->reflectAll && !$cls->isAbstract && isset(self::$lits[\strtolower($cls->name)])) {
+                // a prelude / stdlib class reached only through a computed name (`new $c`, newInstanceArgs) that user
+                // code spells as a string: its record builds it by the constructor trampoline; its methods and
+                // accessors stay unrooted. ponytail: a name never spelled (built at run time) stays not invokable.
+                $add(TrampolineSynth::symBase($cls->name, '__construct'));
+                continue;
+            }
             if ($cls->isStruct || !self::rooted($m, $cls)) {
                 continue;
             }
@@ -107,6 +120,13 @@ final class ReflData
             $add(TrampolineSynth::fnTrampBase((string)$fn));
             foreach ($mm->params as $pi => $_) {
                 $add(ReflectSynth::paramDefaultFn('', $mm->name, (int)$pi));
+            }
+        }
+        foreach ($m->reflClosureMeta as $mm) {
+            // a reflected closure's row ({@see closureRow}): its parameters' default and attribute factories
+            foreach ($mm->params as $pi => $pm) {
+                $add(ReflectSynth::paramDefaultFn($mm->declaringClass, $mm->name, (int)$pi));
+                self::attrRoots($pm->attributes, $mm->declaringClass, 'a', $mm->name . '_' . (string)$pi, $add);
             }
         }
         return $out;
@@ -254,6 +274,44 @@ final class ReflData
         }
         $this->data[self::FNS_N] = \pack('P', \count($fns));
         $this->publish(self::FNS, $fns);
+        /** @var array<string, bool> $lc */
+        $lc = [];
+        foreach ($this->m->knownFnNames as $kn) {
+            $lc[\strtolower(\ltrim($kn, '\\'))] = true;
+        }
+        $names = \array_keys($lc);
+        \usort($names, fn(string $x, string $y): int => \strcmp($x, $y));
+        $rows = [];
+        foreach ($names as $kn) {
+            $rows[] = [['i', '0'], ['s', (string)$kn]];
+        }
+        $this->data[self::NAMES_N] = \pack('P', \count($rows));
+        $this->publish(self::NAMES, $rows);
+    }
+
+    /**
+     * The row of closure function `$fn` (ReflectionFunction of a closure): `{closure}`, its parameters, and the capture
+     * table `[count, {name, kind}…]` with the native capture kind codes `__mc_refl_clo_cap` reads back
+     * ({@see LowerClosures::cloCap}). '' when the module keeps no metadata for it.
+     * @param string[] $names @param int[] $kinds
+     */
+    public function closureRow(string $fn, array $names, array $kinds): string
+    {
+        $mm = $this->m->reflClosureMeta[$fn] ?? null;
+        if ($mm === null) {
+            return '';
+        }
+        $caps = '';
+        if ($names !== []) {
+            $w = [self::i(\count($names))];
+            foreach ($names as $i => $cn) {
+                $w[] = ['s', $cn];
+                $w[] = self::i($kinds[$i] ?? 0);
+            }
+            $caps = $this->rec('k', $w);
+        }
+        return $this->rec('f', $this->row('{closure}', self::deprecated($mm), '', self::arity($mm), \count($mm->params), $this->paramTable($mm, ''),
+            0, '', $mm->returnType, null, $caps));
     }
 
     /** @param array<int, array<int, string[]>> $rows */

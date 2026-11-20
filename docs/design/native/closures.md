@@ -115,10 +115,10 @@ was not boxed for a cell site; a route stand-in's narrower result was not boxed.
   some thunk of the program has a by-ref parameter at that position is refused at compile time (M6.9 below).
 - A spread into an invoked closure's by-ref parameter (`$cl(...$args)`): the front end makes no references for it
   (it does for function / method calls), so the thunk raises the by-value Error.
-- **Rebinding to another class**: the body reads `$this` at the offsets of the class it was compiled for, so
-  `bindTo($objOfOtherClass)` raises an Error (php rebinds dynamically). The scope argument is ignored (lexical); a
-  static closure bound to an object is copied (php warns and returns null). `->call()` on a top-level closure whose
-  `$this` the front end did not type is refused (`property_access` on an unknown receiver).
+- **Rebinding to another class** (objects.md "As built: second object round"): a closure a bind site may hand an
+  object outside its `$this` class tree dispatches its `$this` members on the run-time class; visibility is not
+  checked there (the scope argument is ignored), and member values convert to the front end's types. A static
+  closure bound to an object is copied (php warns and returns null).
 - `Closure::fromCallable` of a runtime callable: the front end's wrapper forwards at most 8 arguments (shared MIR).
 - A shutdown function that throws with no exception handler set: the queue stops and the exception is dropped
   (php prints it as fatal).

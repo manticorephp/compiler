@@ -1,0 +1,8 @@
+int(30)
+string(3) "abc"
+int(50)
+int(30)
+array(1) {
+  [0]=>
+  int(4)
+}

@@ -91,6 +91,10 @@ final class VivifyRefArgs implements Pass
      *  ({@see \Compile\Mir\FunctionSignatures::closureRefUnion}). */
     private int $closureRefUnion = 0;
 
+    /** Bit `i` ⟺ some user function a string can name (not a closure, not an instance method) declares its
+     *  parameter `i` by-ref: a string callee's (or an erased one's) possible by-ref slots. */
+    private int $fnRefUnion = 0;
+
     /** @var array<string, string> method name → some declaring fn (interface receivers) */
     private array $anyDeclarer = [];
 
@@ -191,6 +195,31 @@ final class VivifyRefArgs implements Pass
         $this->closureCaptures = $module->closureCaptures;
         $this->closureRefUnion = \Compile\Mir\FunctionSignatures::closureRefUnion(
             $module->functions, $module->closureCaptures);
+        $this->internalClo = [];
+        do {
+            $grew = false;
+            foreach ($module->functions as $fn) {
+                if (!$this->internal($fn)) { continue; }
+                /** @var Node[] $st */
+                $st = [$fn->body];
+                while ($st !== []) {
+                    $x = \array_pop($st);
+                    if ($x instanceof \Compile\Mir\Closure_ && !isset($this->internalClo['__closure_' . (string)$x->id])) {
+                        $this->internalClo['__closure_' . (string)$x->id] = true;
+                        $grew = true;
+                    }
+                    foreach (Walk::children($x) as $c) { if ($c !== null) { $st[] = $c; } }
+                }
+            }
+        } while ($grew);
+        $this->fnRefUnion = 0;
+        foreach ($module->functions as $fn) {
+            if ($this->internal($fn) || $fn->isExtern || isset($module->closureCaptures[$fn->name])
+                || ($fn->params !== [] && $fn->params[0]->name === 'this')) { continue; }
+            foreach ($fn->params as $pi => $p) {
+                if ($p->byRef && $pi <= 62) { $this->fnRefUnion = $this->fnRefUnion | (1 << $pi); }
+            }
+        }
         $this->classParent = [];
         foreach ($module->classes as $cname => $cd) {
             $this->classParent[$cname] = $cd->parent;
@@ -446,7 +475,7 @@ final class VivifyRefArgs implements Pass
     private function vivifyFunction(FunctionDef $fn, Module $module): void
     {
         $this->defined = DefinedLocals::collect($fn);
-        $this->internalFn = $fn->isPrelude || \str_contains($fn->file, 'Runtime/Stdlib/');
+        $this->internalFn = $this->internal($fn);
         $this->candidates = [];
         $this->autoviv = [];
         $this->holds = [];
@@ -454,10 +483,10 @@ final class VivifyRefArgs implements Pass
         $this->reads = [];
         $this->walk($fn->body);
         if ($this->slotHolds !== []) {
-            // ponytail: a foreach key / value variable keeps its type (its binding is per element; natively a temp box
-            // written back after the call, a retype raising TypeError)
-            foreach ($this->foreachVars($fn->body) as $fv => $unusedF) { unset($this->slotHolds[$fv]); }
+            // a by-ref foreach variable is rebound to each element slot: it is a reference already
+            foreach ($this->refForeachVars($fn->body) as $fv => $unusedF) { unset($this->slotHolds[$fv]); }
             foreach ($this->slotHolds as $sh => $unusedS) { $this->holds[$sh] = true; }
+            $this->rebindForeachVars($fn->body);
         }
         /** @var array<string, bool> $undef */
         $undef = [];
@@ -516,9 +545,21 @@ final class VivifyRefArgs implements Pass
         // the ref-cell collectors do the rest ({@see LocalSlots::collectRefCellTargets}).
         // A by-ref param forwarded on already holds the caller's box (or slot).
         $byRefParams = [];
-        foreach ($fn->params as $p) { if ($p->byRef) { $byRefParams[$p->name] = true; } }
+        /** @var array<string, Type> $valParams */
+        $valParams = [];
+        foreach ($fn->params as $p) {
+            if ($p->byRef) { $byRefParams[$p->name] = true; } else { $valParams[$p->name] = $p->type; }
+        }
         foreach ($this->holds as $hname => $unusedH) {
             if (isset($skip[$hname]) || isset($byRefParams[$hname])) { continue; }
+            if (isset($this->slotHolds[$hname], $valParams[$hname]) && $valParams[$hname]->kind !== Type::KIND_CELL
+                && $valParams[$hname]->kind !== Type::KIND_UNKNOWN) {
+                // a typed by-value param a dynamic target may retype: its raw value boxed into the cell slot first
+                // (what a by-ref capture of a param gets)
+                $bb = new StoreLocal($hname, new \Compile\Mir\LoadLocal($hname, $valParams[$hname]), Type::cell());
+                $bb->declaredType = Type::cell();
+                $inits[] = $bb;
+            }
             $inits[] = new \Compile\Mir\RefCell_(new \Compile\Mir\LoadLocal($hname, Type::unknown()), Type::cell());
             $module->hasRefCells = true;
         }
@@ -683,7 +724,7 @@ final class VivifyRefArgs implements Pass
                 // unreachable: dynElemProps only records (an element of an array property a run-time target may bind)
             } elseif ($this->closureRefUnion !== 0 && $this->isErasedCallee($iv->callee)) {
                 $this->scanErasedArgs($iv->args);
-                $this->holdRefSlots($iv->args);
+                $this->holdRefSlots($iv->args, $this->closureRefUnion | $this->fnRefUnion);
                 $this->holdAnyStoring($iv->args);
             } elseif ($iv->callee->type->kind === Type::KIND_STRING) {
                 // A callee that is a function NAME in a variable —
@@ -700,10 +741,12 @@ final class VivifyRefArgs implements Pass
                 // the CLOSURE-union path, whose slot mask only describes
                 // closures, and a string callee is never one.
                 $this->vivifyBareLocals($iv->args);
+                $this->holdRefSlots($iv->args, $this->fnRefUnion);
                 $this->holdAnyStoring($iv->args);
             } else {
                 // A dynamic method (`$o->$m($x)`), or an erased callee while no
                 // closure takes anything by-ref: the target is chosen at run time.
+                if ($this->isErasedCallee($iv->callee)) { $this->holdRefSlots($iv->args, $this->fnRefUnion); }
                 $this->holdAnyStoring($iv->args);
             }
         }
@@ -781,8 +824,48 @@ final class VivifyRefArgs implements Pass
         return $k === Type::KIND_CELL || $k === Type::KIND_UNKNOWN || $k === Type::KIND_CLOSURE;
     }
 
-    /** @return array<string, true> the key / value variables of every foreach in `$n` */
-    private function foreachVars(Node $n): array
+    /** @var array<string, true> closures (`__closure_N`) prelude / stdlib code creates: internal code too */
+    private array $internalClo = [];
+
+    /** Prelude / stdlib code: the stdlib library build, the stdlib / prelude/native unit a native compile takes from source, a closure one of them creates. */
+    private function internal(FunctionDef $fn): bool
+    {
+        return $fn->isPrelude || \str_contains($fn->file, 'Runtime/Stdlib/') || isset($this->internalClo[\explode('$', $fn->name)[0]])
+            || \Compile\Native\StdlibSource::owns($fn->name);
+    }
+
+    private int $feRebind = 0;
+
+    /**
+     * A by-value foreach whose key / value variable is a {@see holdRefSlots} local (a ref cell for the frame): the loop
+     * binds a fresh local and its body's first statement assigns it to the variable, through the ref cell like any
+     * other store. Neither backend binds a loop variable through a box.
+     */
+    private function rebindForeachVars(Node $n): void
+    {
+        if ($n instanceof \Compile\Mir\Foreach_ && !$n->byRef) {
+            /** @var StoreLocal[] $head */
+            $head = [];
+            if ($n->keyVar !== null && isset($this->slotHolds[$n->keyVar])) {
+                $tmp = '__fe_rk' . (string)$this->feRebind++;
+                $head[] = new StoreLocal($n->keyVar, new \Compile\Mir\LoadLocal($tmp, Type::unknown()), Type::unknown());
+                $n->keyVar = $tmp;
+            }
+            if (isset($this->slotHolds[$n->valueVar])) {
+                $tmp = '__fe_rv' . (string)$this->feRebind++;
+                $head[] = new StoreLocal($n->valueVar, new \Compile\Mir\LoadLocal($tmp, Type::unknown()), Type::unknown());
+                $n->valueVar = $tmp;
+            }
+            if ($head !== []) {
+                foreach ($head as $h) { $h->line = $n->body->line; }
+                $n->body->stmts = \array_merge($head, $n->body->stmts);
+            }
+        }
+        foreach (Walk::children($n) as $c) { if ($c !== null) { $this->rebindForeachVars($c); } }
+    }
+
+    /** @return array<string, true> the value variables of every by-reference foreach in `$n` */
+    private function refForeachVars(Node $n): array
     {
         /** @var array<string, true> $out */
         $out = [];
@@ -790,10 +873,7 @@ final class VivifyRefArgs implements Pass
         $st = [$n];
         while ($st !== []) {
             $x = \array_pop($st);
-            if ($x instanceof \Compile\Mir\Foreach_) {
-                $out[$x->valueVar] = true;
-                if ($x->keyVar !== null) { $out[$x->keyVar] = true; }
-            }
+            if ($x instanceof \Compile\Mir\Foreach_ && $x->byRef) { $out[$x->valueVar] = true; }
             foreach (Walk::children($x) as $c) { if ($c !== null) { $st[] = $c; } }
         }
         return $out;
@@ -803,19 +883,19 @@ final class VivifyRefArgs implements Pass
      * A defined local at a slot some closure takes by reference, handed to an erased callee: php may bind it by
      * reference and the target may write another type into it (php retypes the variable), keep it (a capture, a
      * static) or throw after writing. It lives in a ref cell for its whole frame ({@see vivifyFunction}'s holds), so
-     * every one of those is the variable's. Only closures' by-ref slots ({@see closureRefUnion}), and not in prelude
-     * code (internal callers pass values).
+     * every one of those is the variable's. Only the slots `$mask` names (closures' {@see closureRefUnion}, named
+     * functions' {@see fnRefUnion}), and not in prelude code (internal callers pass values).
      *
      * @param Node[] $args
      */
-    private function holdRefSlots(array $args): void
+    private function holdRefSlots(array $args, int $mask): void
     {
-        if ($this->internalFn) { return; }
+        if ($this->internalFn || $mask === 0) { return; }
         $ai = 0;
         foreach ($args as $a) {
             $slot = $ai;
             $ai = $ai + 1;
-            if ($slot > 62 || ($this->closureRefUnion & (1 << $slot)) === 0) { continue; }
+            if ($slot > 62 || ($mask & (1 << $slot)) === 0) { continue; }
             if ($a->kind !== Node::KIND_LOAD_LOCAL || $this->asLoadLocal($a)->name === 'this') { continue; }
             if (isset($this->defined[$this->asLoadLocal($a)->name])) { $this->slotHolds[$this->asLoadLocal($a)->name] = true; }
         }

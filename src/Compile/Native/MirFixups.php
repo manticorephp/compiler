@@ -21,12 +21,36 @@ use Compile\Mir\Type;
  */
 final class MirFixups
 {
+    /** Some code calls `Closure::bind` / `->bindTo` / `->call` (Lower's walk: a rebound `$this` may be any class). */
+    public static bool $rebinds = false;
+
     public static function run(Module $m): void
     {
         $fe = 0;
+        ReflData::$lits = [];
+        self::$rebinds = false;
+        /** @var array<int, int> $lateThis closure id → index of its untyped `$this` capture */
+        $lateThis = [];
+        foreach ($m->functions as $fd) {
+            if (!\str_starts_with($fd->name, '__closure_') || !\ctype_digit(\substr($fd->name, 10))) {
+                continue;
+            }
+            foreach ($fd->params as $i => $p) {
+                if ($p->name === 'this' && $p->type->kind === Type::KIND_UNKNOWN) {
+                    // a top-level closure's late-bound `$this` the front end did not type (bound later to a run-time
+                    // object): a cell, and the body's untyped values with it, so members dispatch on the run-time class
+                    $p->type = Type::cell();
+                    $lateThis[(int)\substr($fd->name, 10)] = (int)$i;
+                    self::cellifyUnknown($fd->body);
+                }
+            }
+        }
         foreach ($m->functions as $fd) {
             $cellStores = self::cellStores($fd->body);
             $arrayLocals = self::arrayLocals($fd->body);
+            /** @var array<string, Type> $ptrLocals */
+            $ptrLocals = [];
+            $nullLocals = self::nullLocals($fd, $ptrLocals);
             foreach ($fd->params as $p) {
                 if ($p->byRef && $p->arrayHinted && $p->type->kind === Type::KIND_UNKNOWN) {
                     // a by-ref `array` parameter with no element type (`#[RefOut] array &$resource_usage = []`): an
@@ -40,10 +64,35 @@ final class MirFixups
                 $fd->returnType = Type::cell();
             }
             $ptrRet = $fd->returnType->class === 'Ffi\\Ptr';
+            $user = self::userCode($m, $fd);
             /** @var Node[] $stack */
             $stack = [$fd->body];
             while ($stack !== []) {
                 $n = \array_pop($stack);
+                if ($n instanceof \Compile\Mir\Call && ($n->function === 'is_a' || $n->function === 'is_subclass_of') && $user
+                    && \count($n->args) >= 2 && !($n->args[1] instanceof \Compile\Mir\StringConst)) {
+                    // a runtime class name: the registry answers it (LowerBuiltins), every class is in it
+                    $m->reflectAll = true;
+                }
+                if ($n instanceof \Compile\Mir\Closure_ && isset($lateThis[$n->id]) && isset($n->captures[$lateThis[$n->id]])
+                    && $n->captures[$lateThis[$n->id]]->type->kind === Type::KIND_UNKNOWN) {
+                    $n->captures[$lateThis[$n->id]] = new \Compile\Mir\NullConst(Type::cell());
+                }
+                if (($n instanceof \Compile\Mir\MethodCall_ && (\strcasecmp($n->method, 'bindTo') === 0 || \strcasecmp($n->method, 'call') === 0))
+                    || ($n instanceof \Compile\Mir\StaticCall_ && \strcasecmp($n->method, 'bind') === 0)) {
+                    self::$rebinds = true;
+                }
+                if ($n instanceof \Compile\Mir\StringConst && $user) {
+                    ReflData::$lits[\strtolower(\ltrim($n->value, '\\'))] = true;
+                }
+                if ($n instanceof \Compile\Mir\NewDynObj && $n->type->kind === Type::KIND_UNKNOWN) {
+                    // an untyped `new $c`: the object as a cell ({@see LowerRefl::newDyn})
+                    $n->type = Type::cell();
+                }
+                if ($n instanceof \Compile\Mir\NewDynObj && $user) {
+                    // `new $c` builds through the reflection registry ({@see LowerRefl::newDyn}): every class is in it
+                    $m->reflectAll = true;
+                }
                 if ($n instanceof \Compile\Mir\Invoke_ && $n->callee instanceof \Compile\Mir\DynProp_) {
                     // `$o->$m(args)`: the callable array `[$o, $m]` (the dynamic-call tables find the method)
                     $dp = $n->callee;
@@ -109,6 +158,17 @@ final class MirFixups
                     $n->valueVar = $tmp;
                     \array_unshift($n->body->stmts, $st);
                 }
+                // a local that only ever holds null (`$n = null; $n instanceof $k`): a cell, the null cell
+                if ($n instanceof StoreLocal && isset($nullLocals[$n->name]) && $n->type->kind === Type::KIND_NULL) {
+                    $n->type = Type::cell();
+                }
+                if ($n instanceof StoreLocal && isset($ptrLocals[$n->name]) && $n->type->kind === Type::KIND_NULL && $n->value->kind === Node::KIND_NULL_CONST) {
+                    // `$v = null` into a local the other stores type as a string / object (`?string`): its null word
+                    $n->type = $ptrLocals[$n->name];
+                }
+                if ($n instanceof LoadLocal && isset($nullLocals[$n->name]) && $n->type->kind === Type::KIND_NULL) {
+                    $n->type = Type::cell();
+                }
                 if ($n instanceof StoreLocal && $n->value->kind === Node::KIND_NULL_CONST && ($n->type->kind === Type::KIND_NULL || $n->type->kind === Type::KIND_UNKNOWN)
                     && isset($arrayLocals[$n->name])) {
                     // `$r = null` (typed null / unknown) into a local the other stores type as an array: that array type
@@ -141,6 +201,43 @@ final class MirFixups
         }
     }
 
+    /** Is `$fd` the program's own code (not the prelude, a prelude class's method or the stdlib)? */
+    private static function userCode(Module $m, \Compile\Mir\FunctionDef $fd): bool
+    {
+        // compiler-synthesized functions (`__mc_static_callable…`, the reflection allocators) spell every class as a string
+        if ($fd->isPrelude || \str_starts_with($fd->name, '__mc_') || \str_starts_with($fd->name, '__mir_') || \str_starts_with($fd->name, '__nat_')
+            || isset(StdlibSource::$internal['f:' . \strtolower($fd->name)])) {
+            return false;
+        }
+        $p = \strpos($fd->name, '__', 1);
+        while ($p !== false) {
+            $c = $m->classes[\substr($fd->name, 0, $p)] ?? null;
+            if ($c !== null) {
+                return !$c->isPreludeClass && !$c->isInternal;
+            }
+            $p = \strpos($fd->name, '__', $p + 1);
+        }
+        return true;
+    }
+
+    /** Type every untyped node under `$n` as a cell ({@see run}: a closure's untyped `$this`). */
+    private static function cellifyUnknown(Node $n): void
+    {
+        /** @var Node[] $stack */
+        $stack = [$n];
+        while ($stack !== []) {
+            $x = \array_pop($stack);
+            if ($x->type->kind === Type::KIND_UNKNOWN) {
+                $x->type = Type::cell();
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null) {
+                    $stack[] = $c;
+                }
+            }
+        }
+    }
+
     /** @return array<string, bool> locals some store or loop binding in `$n` types as a cell (closures are their own functions) */
     private static function cellStores(Node $n): array
     {
@@ -167,6 +264,55 @@ final class MirFixups
     }
 
     /** @return array<string, Type> locals some store in `$n` types as an array: the first such type (closures are their own functions) */
+    /**
+     * @param array<string, Type> $ptr out: locals some store types `null` and every other store one string / object type
+     * @return array<string, bool> locals of `$fd` every store types `null` (no parameter of that name)
+     */
+    private static function nullLocals(\Compile\Mir\FunctionDef $fd, array &$ptr): array
+    {
+        /** @var array<string, bool> $out */
+        $out = [];
+        /** @var array<string, bool> $other */
+        $other = [];
+        /** @var array<string, Type> $types */
+        $types = [];
+        foreach ($fd->params as $p) {
+            $other[$p->name] = true;
+        }
+        /** @var Node[] $stack */
+        $stack = [$fd->body];
+        while ($stack !== []) {
+            $x = \array_pop($stack);
+            if ($x instanceof StoreLocal) {
+                if ($x->type->kind === Type::KIND_NULL) {
+                    $out[$x->name] = true;
+                } else {
+                    $other[$x->name] = true;
+                    $k = $x->type->kind;
+                    $ok = ($k === Type::KIND_STRING || ($k === Type::KIND_OBJ && $x->type->class !== 'Ffi\\Ptr')) && (!isset($types[$x->name]) || $types[$x->name]->toString() === $x->type->toString());
+                    $types[$x->name] = $ok ? $x->type : Type::cell();
+                }
+            }
+            if ($x instanceof Foreach_) {
+                $other[$x->valueVar] = true;
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        foreach ($types as $nm => $t) {
+            if (isset($out[$nm]) && $t->kind !== Type::KIND_CELL) {
+                $ptr[$nm] = $t;
+            }
+        }
+        foreach ($other as $nm => $_) {
+            unset($out[$nm]);
+        }
+        return $out;
+    }
+
     private static function arrayLocals(Node $n): array
     {
         /** @var array<string, Type> $out */

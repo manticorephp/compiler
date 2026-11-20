@@ -106,7 +106,7 @@ final class Lower
         '__mir_obj_bag' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
         'method_exists' => true, '__mir_throw_error' => true, '__mir_throw_type_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
         '__mc_errno' => true, '__mir_stdin' => true, '__mir_stdout' => true, '__mir_stderr' => true,
-        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'is_a' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
+        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'is_a' => true, 'is_subclass_of' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
         '__mir_ob_push' => true, '__mir_ob_pop' => true, '__mir_ob_level' => true, '__mir_ob_len' => true, '__mir_ob_peek' => true, '__mir_ob_take' => true,
         '__mir_ob_clean' => true, '__mir_ob_inuse' => true, '__mir_ob_incb' => true, '__mir_ob_implicit' => true];
 
@@ -392,6 +392,10 @@ final class Lower
                     $externs[$name] = true;
                     continue;
                 }
+                if (\getenv('NBE_WALK_TRACE') === '1') {
+                    // debug: the functions the walk took last before this one (debugging.md)
+                    \fwrite(\STDERR, \implode("\n", \array_slice(\array_keys($seen), -40)) . "\n");
+                }
                 throw new \RuntimeException('native: ' . $name . ': extern function (no PHP body)');
             }
             if ($fd->ffiSymbol !== null) {
@@ -465,7 +469,7 @@ final class Lower
                         }
                     }
                 }
-                if ($n instanceof Call && (\str_starts_with($n->function, '__mc_refl_') || (isset(self::EXISTS[$n->function])
+                if ($n instanceof Call && (\str_starts_with($n->function, '__mc_refl_') || $n->function === '__mir_fn_exists' || (isset(self::EXISTS[$n->function])
                     && \count($n->args) > 0 && (!($n->args[0] instanceof \Compile\Mir\StringConst) || $m->hasClassAlias))
                     || ($n->function === 'is_a' && \count($n->args) === 3 && self::kind($n->args[0]->type) === 's')) && !self::$reflUsed) {
                     // reflection reached: the records' functions (trampolines, accessors, factories) are roots
@@ -492,12 +496,61 @@ final class Lower
                 }
                 /** @var string[] $extra */
                 $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user, $name), self::fiberCallees($n));
+                self::reboundScan($n, $byName, $ct);
+                if (MirFixups::$rebinds && \str_starts_with($name, '__closure_')) {
+                    // a closure a bind may hand another class's object (LowerClosures::reboundThis): every class's
+                    // member of that name may answer
+                    $mobj = null;
+                    $mem = '';
+                    $isCall = false;
+                    if ($n instanceof MethodCall_) {
+                        [$mobj, $mem, $isCall] = [$n->object, $n->method, true];
+                    } elseif ($n instanceof \Compile\Mir\PropertyAccess_) {
+                        [$mobj, $mem] = [$n->object, $n->property];
+                    } elseif ($n instanceof \Compile\Mir\StoreProperty) {
+                        [$mobj, $mem] = [$n->object, $n->property];
+                    }
+                    if ($mobj instanceof LoadLocal && $mobj->name === 'this') {
+                        foreach ($ct->classes as $rk => $rcd) {
+                            foreach ($isCall ? [$mem, '__call'] : ['__get', '__set'] as $mm) {
+                                $extra[] = $ct->methodFn((string)$rk, $mm);
+                            }
+                            foreach ($isCall ? [] : ($rcd->propHooks[$mem] ?? []) as $hf) {
+                                $extra[] = (string)$hf;
+                            }
+                        }
+                    }
+                }
                 if ($n instanceof MethodCall_ && $n->object->type->typeDefClass() !== null && isset($m->typeDefs[$n->object->type->typeDefClass()])) {
                     // a method of a `#[TypeDef]` value: a direct call ({@see methodCall})
                     $extra[] = $n->object->type->typeDefClass() . '__' . $n->method;
                 }
+                if ($n instanceof Foreach_ && $n->iterClass === '' && $n->array->type->kind === Type::KIND_OBJ) {
+                    // over a plain object: the scope-filtered view (LowerBags::objPropsView)
+                    $extra[] = self::SCOPE_VIEW;
+                }
+                if ($n instanceof Call && ($n->function === 'is_a' || $n->function === 'is_subclass_of') && \count($n->args) >= 2
+                    && !($n->args[1] instanceof \Compile\Mir\StringConst)) {
+                    // a runtime class: LowerBuiltins' registry walk
+                    $extra[] = self::IS_A_ANY;
+                    $extra[] = '__nat_is_a_str';
+                    $extra[] = '__nat_refl_find';
+                }
+                if ($n instanceof \Compile\Mir\NewDynObj) {
+                    // `new $c(...)`: the registry finds the class, its constructor trampoline builds it
+                    $extra[] = self::NEW_DYN;
+                    $extra[] = '__nat_refl_find';
+                    if (self::hasSpread($n->args)) {
+                        // the argument array is built by the spread helper (LowerClosures::spreadLit)
+                        $extra[] = self::DYN_SPREAD;
+                    }
+                }
+                if ($n instanceof Call && $n->function === '__mc_refl_clo_this') {
+                    $extra[] = self::CLO_THIS;
+                }
                 if ($n instanceof Call && $n->function === '__mir_fn_exists') {
                     $extra[] = '__nat_refl_fn_exists';
+                    $extra[] = self::FN_EXISTS;
                 }
                 if ($n instanceof Call && isset(self::EXISTS[$n->function]) && \count($n->args) > 0
                     && (!($n->args[0] instanceof \Compile\Mir\StringConst) || $m->hasClassAlias)) {
@@ -524,6 +577,15 @@ final class Lower
                         } elseif ($collect) {
                             $externs[$h] = true;
                         }
+                    }
+                }
+                if ($user && $n instanceof \Compile\Mir\Invoke_ && $n->args !== [] && \in_array(self::kind($n->callee->type), ['c', 's', 'a'], true)) {
+                    // a dynamic call's by-ref write-back on the exception edge chains a retype TypeError over the pending
+                    // exception (LowerClosures::dynFits, ObjectRuntime::MERGE)
+                    if (isset($byName['__mc_finally_chain'])) {
+                        $extra[] = '__mc_finally_chain';
+                    } elseif ($collect) {
+                        $externs['__mc_finally_chain'] = true;
                     }
                 }
                 if ($n instanceof Call && ($n->function === 'in_array' || (($n->function === 'max' || $n->function === 'min') && \count($n->args) === 1))) {
@@ -2216,6 +2278,9 @@ final class Lower
         }
         if ($n instanceof NewObj) {
             return $this->newObj($n);
+        }
+        if ($n instanceof \Compile\Mir\NewDynObj) {
+            return $this->newDyn($n);
         }
         if ($n instanceof \Compile\Mir\Clone_) {
             return $this->cloneExpr($n);

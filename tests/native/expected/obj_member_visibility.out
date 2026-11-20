@@ -1,0 +1,7 @@
+Error: Call to private method A::priv() from global scope
+Error: Call to protected method A::prot() from global scope
+Error: Call to private method A::priv() from scope C
+Error: Cannot access private property A::$p
+privprot12 prot2
+priv1
+call:hidden0

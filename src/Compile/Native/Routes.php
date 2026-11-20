@@ -75,7 +75,11 @@ final class Routes
         'hrtime' => ['__mc_hrtime_i'],
         'exit' => ['__nat_exit_arg'],
         'die' => ['__nat_exit_arg'],
-        'is_a' => ['__nat_is_a_str', '__nat_refl_find'],
+        // a run-time class turns reflection on (the routed lookups of its prelude: REFL_ROUTED)
+        'is_a' => ['__nat_is_a_any', '__nat_is_a_str', '__nat_refl_find', '__nat_refl_fn_find', '__nat_refl_parent', '__nat_refl_mrow', '__nat_refl_prow',
+            '__nat_refl_member', '__nat_refl_tramp', 'is_scalar'],
+        'is_subclass_of' => ['__nat_is_a_any', '__nat_is_a_str', '__nat_refl_find', '__nat_refl_fn_find', '__nat_refl_parent', '__nat_refl_mrow', '__nat_refl_prow',
+            '__nat_refl_member', '__nat_refl_tramp', 'is_scalar'],
         'class_exists' => ['__nat_class_exists', '__nat_refl_find'],
         'enum_exists' => ['__nat_class_exists', '__nat_refl_find'],
         'interface_exists' => ['__nat_class_exists', '__nat_refl_find'],
@@ -102,8 +106,13 @@ final class Routes
         return false;
     }
 
+    /** The reflection prelude's routed lookups: a construct that turns reflection on (`new $c`, `instanceof $t`) reaches them. */
+    private const REFL_ROUTED = ['__nat_refl_find', '__nat_refl_fn_find', '__nat_refl_parent', '__nat_refl_mrow', '__nat_refl_prow', '__nat_refl_member', '__nat_refl_tramp', '__nat_is_a_str',
+        // TypeCheck's guard of a cell stored into an `array` property, in the constructor trampolines it roots
+        'is_scalar'];
+
     /** The dynamic-call family ({@see LowerClosures::callableRound}). */
-    private const DYN = ['__nat_call_dyn'];
+    private const DYN = ['__nat_call_dyn', '__mc_finally_chain'];
     private const DYN_ALL = ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_spread_ref', '__nat_call_arr_ref'];
 
     /** Helpers demanded by name `$name` (lowercase, bare): its route, its over-arity worker, what it reaches. @return string[] */
@@ -181,7 +190,15 @@ final class Routes
             }
             if ($lw === 'reflectionfunction') {
                 // its constructor's `__mir_fn_exists` asks the reflection registry (LowerRefl)
-                return ['__nat_refl_fn_exists', '__nat_refl_fn_find'];
+                return ['__nat_refl_fn_exists', '__nat_refl_fn_find', '__nat_fn_exists', '__nat_clo_this'];
+            }
+            if (\str_starts_with($lw, 'reflection')) {
+                // reflection roots whole classes: a prelude method among them may `new $c` (SplFileInfo::getFileInfo)
+                return \array_merge(['__nat_new_dyn'], self::REFL_ROUTED);
+            }
+            if ($lw === 'function_exists' || $lw === 'is_callable') {
+                // a runtime name: the closed-world table (LowerRefl::FN_EXISTS)
+                return ['__nat_fn_exists'];
             }
             if ($lw === 'bindto' || $lw === 'bind' || $lw === 'call') {
                 $pk = $i > 0 ? $toks[$i - 1]->kind : '';
@@ -195,12 +212,20 @@ final class Routes
             return [];
         }
         $lw = \strtolower($t->lexeme);
+        if ($lw === 'instanceof' && ($nk === TokenKind::Variable || $nk === TokenKind::OpenParen)) {
+            // `$x instanceof $t`: is_a of a runtime class (LowerBuiltins)
+            return \array_merge(['__nat_is_a_any'], self::REFL_ROUTED);
+        }
+        if ($lw === 'new' && ($nk === TokenKind::Variable || $nk === TokenKind::OpenParen)) {
+            // `new $c(...)` / `new (expr)`: LowerRefl::newDyn
+            return \array_merge(['__nat_new_dyn'], self::REFL_ROUTED);
+        }
         if ($lw === 'match') {
             return ['__mc_unhandled_match_msg'];
         }
         if ($lw === 'foreach') {
             // over a plain object: EmitLlvmControl rewrites the base to the public-properties array
-            return ['__mc_public_object_vars', 'array_keys'];
+            return ['__mc_public_object_vars', 'array_keys', '__nat_obj_scope_view'];
         }
         if ($lw === 'finally') {
             return ['__mc_finally_chain'];
