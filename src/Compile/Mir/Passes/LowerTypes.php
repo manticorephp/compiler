@@ -294,6 +294,7 @@ trait LowerTypes
             return Type::string_();
         }
         if ($low === 'void') { return Type::void(); }
+        if ($low === 'false' || $low === 'true') { return $nullable ? Type::numericCell(Type::NUM_BOOL | Type::NUM_NULL) : Type::bool_(); }
         if ($low === 'null') { return Type::null_(); }
         if ($low === 'resource') { return Type::obj('Resource'); }
         if ($low === 'ffi\\ptr') { return Type::obj('Ffi\\Ptr'); }

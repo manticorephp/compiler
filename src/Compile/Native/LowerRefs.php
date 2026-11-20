@@ -249,6 +249,11 @@ trait LowerRefs
         if ($meta === null || $t === null) {
             return null;
         }
+        $lh = \strtolower(\ltrim($meta->typeHint, '?'));
+        if ($lh === 'false' || $lh === 'true') {
+            // `false` / `true` alone: the front end types the slot bool, the record takes only that value (an arm)
+            return $this->trefArms($c, $p) !== null ? Type::cell() : null;
+        }
         if ($t->kind === Type::KIND_CELL || ($t->kind === Type::KIND_UNKNOWN && \strtolower(\ltrim($meta->typeHint, '?')) === 'array')) {
             // (a bare `array` slot is an erased vec: its hint still declares the type)
             $h = \ltrim($meta->typeHint, '?');
@@ -270,16 +275,18 @@ trait LowerRefs
     }
 
     /**
-     * The arms of union / enum typed property `$c::$p` (`int|string`, `?Suit`, `Foo|array|null`): `[[code, class]…, php's
-     * display]`, code as {@see trefSym}'s, class an enum's or a class's name for code 6; null when an arm is none of int,
-     * float, string, bool, array, null, a class or an enum (mixed, iterable, false, an intersection…).
+     * The arms of union / enum typed property `$c::$p` (`int|string`, `?Suit`, `Foo|array|null`, `int|false`, `iterable`,
+     * `(I&J)|null`): `[[code, class]…, php's display]`, code as {@see trefSym}'s, class an enum's / class's / interface's
+     * name for code 6, the `&`-joined names of an intersection for code 11; null when an arm is none of int, float,
+     * string, bool, false, true, array, iterable, null, a class, an interface, an enum or an intersection of those
+     * (`mixed` takes every value: no source).
      * @return array{0: list<array{0: int, 1: string}>, 1: string}|null
      */
     private function trefArms(string $c, string $p): ?array
     {
         $meta = $this->ct->classes[$c]->propertyMeta[$p] ?? null;
         $hint = $meta === null ? '' : $meta->typeHint;
-        if ($hint === '' || \str_contains($hint, '&') || \str_contains($hint, '(')) {
+        if ($hint === '') {
             return null;
         }
         /** @var list<array{0: int, 1: string}> $arms */
@@ -288,27 +295,51 @@ trait LowerRefs
         $scalars = [];
         foreach (\explode('|', \ltrim($hint, '?')) as $h) {
             $h = \ltrim(\trim($h), '\\');
-            $code = ['int' => 1, 'float' => 2, 'string' => 3, 'bool' => 4, 'array' => 5, 'null' => 0][\strtolower($h)] ?? 6;
+            if (\str_contains($h, '&')) {
+                // an intersection arm (DNF `(I&J)|null`, or the whole hint `I&J`): an object of every class
+                $names = [];
+                foreach (\explode('&', \trim($h, '()')) as $x) {
+                    $nm = $this->trefNamed($x);
+                    if ($nm === '' || self::enumNamed($nm) !== null) {
+                        return null;
+                    }
+                    $names[] = $nm;
+                }
+                $arms[] = [11, \implode('&', $names)];
+                $classes[] = \str_contains($hint, '|') ? '(' . \implode('&', $names) . ')' : \implode('&', $names);
+                continue;
+            }
+            $lw = \strtolower($h);
+            if ($lw === 'iterable') {
+                // php 8.2: Traversable|array
+                $arms[] = [5, ''];
+                $scalars[5] = true;
+                if ($this->ct->isInterface('Traversable')) {
+                    $arms[] = [6, 'Traversable'];
+                }
+                $classes[] = 'Traversable';
+                continue;
+            }
+            $code = ['int' => 1, 'float' => 2, 'string' => 3, 'bool' => 4, 'array' => 5, 'false' => 8, 'true' => 9, 'null' => 0][$lw] ?? 6;
             if ($code === 0) {
                 continue;
             }
             if ($code === 6) {
-                $e = self::enumNamed($h);
-                if ($e === null && !$this->ct->has($h)) {
+                $nm = $this->trefNamed($h);
+                if ($nm === '') {
                     return null;
                 }
-                $name = $e !== null ? $e->name : $h;
-                $arms[] = [6, $name];
-                $classes[] = \ltrim($e !== null ? $e->name : $this->ct->classes[$h]->display(), '\\');
+                $arms[] = [6, $nm];
+                $classes[] = $nm;
                 continue;
             }
             $arms[] = [$code, ''];
             $scalars[$code] = true;
         }
-        // php's zend_type_to_string order: classes, array, string, int, float, bool; null as `?T` or `|null`
+        // php's zend_type_to_string order: classes, array, string, int, float, bool (else false / true); null as `?T` or `|null`
         $parts = $classes;
-        foreach ([5 => 'array', 3 => 'string', 1 => 'int', 2 => 'float', 4 => 'bool'] as $code => $w) {
-            if (isset($scalars[$code])) {
+        foreach ([5 => 'array', 3 => 'string', 1 => 'int', 2 => 'float', 4 => 'bool', 8 => 'false', 9 => 'true'] as $code => $w) {
+            if (isset($scalars[$code]) && !($code > 4 && $code !== 5 && isset($scalars[4]))) {
                 $parts[] = $w;
             }
         }
@@ -317,11 +348,10 @@ trait LowerRefs
         }
         $disp = \implode('|', $parts);
         if ($meta->allowsNull()) {
-            $disp = \count($parts) === 1 ? '?' . $disp : $disp . '|null';
+            $disp = \count($parts) === 1 && !\str_contains($disp, '&') && !\str_contains($hint, 'iterable') ? '?' . $disp : $disp . '|null';
         }
         return [$arms, $disp];
     }
-
     public const TREF_ASSIGN = '__nat_tref_assign';
     /** `++` / `--` through a typed box: {@see TREF_ASSIGN} with php's message for an int stepped past its range */
     public const TREF_STEP = '__nat_tref_step';
@@ -332,7 +362,8 @@ trait LowerRefs
      * A store of owned cell `$v` through box `$bx` (a value-word address: a REF cell's box, or an A name's `addr`,
      * which may be a frame / element slot instead) in a program with typed references: a box carrying type sources
      * (magic word {@see RefRuntime::TYPED_MAGIC}) sends `$v` through php's check (`__nat_tref_assign`: the coerced
-     * value or the TypeError); `$v` is replaced by what to store. ponytail: a non-box slot whose preceding word
+     * value or the TypeError); `$v` is replaced in place by what to store, so it must be the caller's own vreg, never a
+     * local's register (a borrowed cell read: {@see trefCopy} first). ponytail: a non-box slot whose preceding word
      * equals the magic would be checked too; the magic is a value no cell, header or pointer word takes.
      */
     private function trefCheck(int $bx, int $v, string $fn = self::TREF_ASSIGN): void
@@ -346,6 +377,17 @@ trait LowerRefs
         $this->start($slow);
         $this->trefCall($fn, $v, $bx);
         $this->start($go);
+    }
+
+    /** `$v` in a fresh vreg (with typed references in the program), for {@see trefCheck} / {@see trefCall} to replace. */
+    private function trefCopy(int $v): int
+    {
+        if (Program::$tref === []) {
+            return $v;
+        }
+        $w = $this->cellMark($this->f->newVreg());
+        $this->emit(new LirOp('mov', $w, [$v]));
+        return $w;
     }
 
     /** `$v = <fn>($v, $arg)` for owned cell `$v` (prelude/native/refs.php: the value to store, +1, or a TypeError). */
@@ -387,6 +429,20 @@ trait LowerRefs
         $this->call(RefRuntime::T_DROP, [$old, $rec], '');
     }
 
+    /** A class / interface / enum name as php displays it; '' when the program has none of that name. */
+    private function trefNamed(string $h): string
+    {
+        $h = \ltrim(\trim($h), '\\');
+        $e = self::enumNamed($h);
+        if ($e !== null) {
+            return \ltrim($e->name, '\\');
+        }
+        if ($this->ct->has($h)) {
+            return \ltrim($this->ct->classes[$h]->display(), '\\');
+        }
+        return $this->ct->isInterface($h) ? $h : '';
+    }
+
     /**
      * The static source record of typed slot `$c::$p` ({@see RefRuntime::T_ADD}): `[code, nullable, class ids, "C::$p",
      * type]`, code 1 int, 2 float, 3 string, 4 bool, 5 array, 6 object of class (ids: `[n, id…]` of it and its
@@ -419,7 +475,22 @@ trait LowerRefs
                     $e = $ac === 6 ? self::enumNamed($an) : null;
                     $ids = $ac !== 6 ? [] : ($e !== null ? [$e->classId] : $this->ct->idsOf($an));
                     $this->ptrData[$as] = \pack('P', $ac) . \pack('P', 0) . \pack('P', 0) . \str_repeat(\pack('P', MemoryAbi::STRING_HEADER_SIZE), 2);
-                    $this->ptrData[$as . '_ids'] = \pack('P', \count($ids)) . \implode('', \array_map(fn(int $id): string => \pack('P', $id), $ids));
+                    if ($ac === 11) {
+                        // an intersection: word 16 its classes [n, record…], each a code-6 record
+                        $sub = \explode('&', $an);
+                        $this->ptrData[$as . '_ids'] = \pack('P', \count($sub)) . \str_repeat(\pack('P', 0), \count($sub));
+                        $this->relocs[$as . '_ids'] = [];
+                        foreach ($sub as $j => $sn) {
+                            $ss = $as . '_x' . (string)$j;
+                            $sids = $this->ct->idsOf($sn);
+                            $this->ptrData[$ss] = \pack('P', 6) . \pack('P', 0) . \pack('P', 0) . \str_repeat(\pack('P', MemoryAbi::STRING_HEADER_SIZE), 2);
+                            $this->ptrData[$ss . '_ids'] = \pack('P', \count($sids)) . \implode('', \array_map(fn(int $id): string => \pack('P', $id), $sids));
+                            $this->relocs[$ss] = [16 => $ss . '_ids', 24 => $name, 32 => $disp];
+                            $this->relocs[$as . '_ids'][8 * ($j + 1)] = $ss;
+                        }
+                    } else {
+                        $this->ptrData[$as . '_ids'] = \pack('P', \count($ids)) . \implode('', \array_map(fn(int $id): string => \pack('P', $id), $ids));
+                    }
                     $this->relocs[$as] = [16 => $as . '_ids', 24 => $name, 32 => $disp];
                     $list .= \pack('P', 0);
                     $lrel[8 * ($i + 1)] = $as;
@@ -488,6 +559,11 @@ trait LowerRefs
     private function refEntry(): void
     {
         foreach ($this->rp->addressed as $name => $_) {
+            if (isset($this->rp->kept[$name])) {
+                // the box the caller handed (a kept by-ref param, a thunk's by-ref `__aN` bound in thunkEntry): never
+                // a fresh / lazy one (a thunk calling a callee that keeps `__aN` gave it a box of null)
+                continue;
+            }
             $k = $this->localKind[$name];
             if (isset($this->rp->cell[$name])) {
                 $a = $this->f->newVreg();
@@ -680,6 +756,7 @@ trait LowerRefs
         if ($k !== 'c') {
             $this->refCoOwn($val, $v, $k);
         } else {
+            $v = $this->trefCopy($v);
             $this->trefCheck($this->boxAt($name), $v);
         }
         $drop = $this->own->refSlotDropFlavor($this->rp->binding[$name] ?? $n->type, isset($this->rp->cell[$name]));

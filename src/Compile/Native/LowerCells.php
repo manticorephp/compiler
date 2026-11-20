@@ -402,6 +402,7 @@ trait LowerCells
             return $next;
         }
         $next = $this->f->newVreg();
+        $w = $this->trefCopy($w);
         $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
         $hit = $this->f->newBlock();
         $miss = $this->f->newBlock();

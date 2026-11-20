@@ -415,3 +415,41 @@ function assert(mixed $assertion, mixed $description = null): bool
     if (is_string($description) && $description !== '') { throw new AssertionError($description); }
     throw new AssertionError('assert(false)');
 }
+
+/**
+ * A float into an int sink (a parameter, a property, a return; {@see \Compile\Mir\Passes\TypeCheck::intSink}): NaN,
+ * an infinity or a value out of the int range raise `$err` (php's text for that sink); a fractional value php only
+ * deprecates ("Implicit conversion from float 2.5 to int loses precision") raises that text (a deprecation throws).
+ */
+function __mir_float_int_sink(float $f, string $err): int
+{
+    if (!($f >= -9.2233720368547758E+18 && $f < 9.2233720368547758E+18)) {
+        throw new TypeError($err);
+    }
+    if (\floor($f) != $f) {
+        throw new TypeError('Implicit conversion from float ' . $f . ' to int loses precision');
+    }
+    return (int)$f;
+}
+
+/**
+ * A string into an int sink: a non-numeric string, or a float-string out of the int range, raises `$err`; a
+ * fractional float-string raises php's deprecation text ("Implicit conversion from float-string "2.5" to int …").
+ */
+function __mir_string_int_sink(string $s, string $err): int
+{
+    if (!\is_numeric($s)) {
+        throw new TypeError($err);
+    }
+    if (\is_int($s + 0)) {
+        return (int)$s;
+    }
+    $f = (float)$s;
+    if (!($f >= -9.2233720368547758E+18 && $f < 9.2233720368547758E+18)) {
+        throw new TypeError($err);
+    }
+    if (\floor($f) != $f) {
+        throw new TypeError('Implicit conversion from float-string "' . $s . '" to int loses precision');
+    }
+    return (int)$f;
+}

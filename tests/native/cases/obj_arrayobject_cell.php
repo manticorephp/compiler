@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // count / ArrayAccess / unset / foreach of an ArrayObject held in a cell (a `mixed` parameter), next to an array;
 // a plain object in a cell walked by foreach; the incremental hash API (HashContext).
 function f(mixed $x): void {
