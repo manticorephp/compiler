@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // A mixed null into a `?C` parameter / return / property (the prelude constructor trampoline's default factory:
 // DateTimeImmutable through ReflectionClass); dispatch over targets that differ in trailing optional parameters.
 class Z {}
