@@ -308,6 +308,8 @@ final class LowerFromAst implements Pass
      *  `func_num_args()` / `func_get_arg($k)` / `func_get_args()`.
      *  @var string[] */
     private array $currentLowerParams = [];
+    /** The variadic parameter of the body being lowered ('' none): func_get_args() spreads it. */
+    private string $currentLowerVariadic = '';
 
     /** Declared type hint of each entry in {@see $currentLowerParams} ('' when
      *  untyped), parallel by index.
@@ -348,6 +350,9 @@ final class LowerFromAst implements Pass
     /** @var array<string, bool> functions the PROGRAM declares (lowercased) —
      *  get_defined_functions()['user']. */
     private array $userFnNames = [];
+    /** @var array<string, bool> `f:name` (lowercased) of the functions a stdlib unit compiled from source declares
+     *  (the native backend's {@see \Compile\Native\StdlibSource}): php's internal functions, not the program's. */
+    public static array $internalFns = [];
 
     /** The body being lowered called one of the func-args family, so it needs
      *  the argument-count prologue. Saved/restored around every nested body the
@@ -1569,7 +1574,7 @@ final class LowerFromAst implements Pass
                 if ($isPrelude) { $fn->isPrelude = true; }
                 elseif (!$this->exportRuntimeTypes) {
                     $un = \ltrim($stmt->decl->name, '\\');
-                    if (\strncmp($un, '__mc_', 5) !== 0 && \strncmp($un, '__mir_', 6) !== 0) {
+                    if (\strncmp($un, '__mc_', 5) !== 0 && \strncmp($un, '__mir_', 6) !== 0 && !isset(self::$internalFns['f:' . \strtolower($un)])) {
                         $this->userFnNames[\strtolower($un)] = true;
                     }
                 }
@@ -4020,6 +4025,7 @@ final class LowerFromAst implements Pass
         // lowering once this expression is done.
         $savedParams = $this->currentLowerParams;
         $savedParamHints = $this->currentLowerParamHints;
+        $savedVariadic = $this->currentLowerVariadic;
         $savedRetToFloat = $this->currentRetToFloat;
         $savedRefParams = $this->currentRefParamNames;
         $savedSawFuncArgs = $this->sawFuncArgs;
@@ -4045,6 +4051,7 @@ final class LowerFromAst implements Pass
         $this->sawFuncArgs = $savedSawFuncArgs;
         $this->currentLowerParams = $savedParams;
         $this->currentLowerParamHints = $savedParamHints;
+        $this->currentLowerVariadic = $savedVariadic;
         $this->currentRetToFloat = $savedRetToFloat;
         $this->currentArrayCaps = $savedArrayCaps;
         $this->currentRefParamNames = $savedRefParams;
@@ -4103,6 +4110,7 @@ final class LowerFromAst implements Pass
         // Its own parameter scope, like a full closure — see lowerClosure.
         $savedParams = $this->currentLowerParams;
         $savedParamHints = $this->currentLowerParamHints;
+        $savedVariadic = $this->currentLowerVariadic;
         $savedRetToFloat = $this->currentRetToFloat;
         $savedRefParams = $this->currentRefParamNames;
         $savedSawFuncArgs = $this->sawFuncArgs;
@@ -4136,6 +4144,7 @@ final class LowerFromAst implements Pass
         $this->sawFuncArgs = $savedSawFuncArgs;
         $this->currentLowerParams = $savedParams;
         $this->currentLowerParamHints = $savedParamHints;
+        $this->currentLowerVariadic = $savedVariadic;
         $this->currentRetToFloat = $savedRetToFloat;
         $this->currentRefParamNames = $savedRefParams;
         // An arrow fn has no captures list — that argument stays at its default.
@@ -6476,8 +6485,10 @@ final class LowerFromAst implements Pass
         $this->currentRetToFloat = !$returnsByRef && TypeCheck::intToFloatHint($retHint);
         $this->currentLowerParams = [];
         $this->currentLowerParamHints = [];
+        $this->currentLowerVariadic = '';
         $this->currentRefParamNames = [];
         foreach ($params as $p) {
+            if ($p->variadic) { $this->currentLowerVariadic = $p->name; }
             $this->currentLowerParams[] = $p->name;
             if ($p->byRef) { $this->currentRefParamNames[$p->name] = true; }
             // The hint travels WITH the name: func_get_args() boxes each

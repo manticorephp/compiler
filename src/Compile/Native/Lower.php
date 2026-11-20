@@ -103,13 +103,27 @@ final class Lower
         'str_bytes' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
         'poke_i8' => true, 'poke_f64' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true,
-        '__mir_obj_bag' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
+        '__mir_obj_bag' => true, '__mir_fa_take' => true, '__mir_fa_takex' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
         'method_exists' => true, '__mir_throw_error' => true, '__mir_throw_type_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
         '__mc_errno' => true, '__mir_stdin' => true, '__mir_stdout' => true, '__mir_stderr' => true,
         'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'is_a' => true, 'is_subclass_of' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true];
 
     /** The routing registry ({@see Routes}): builtin → the prelude helper native lowers it to. */
     public const ROUTES = Routes::ROUTES;
+
+    /** @return string[] every get hook of the program's classes: the hooked object view calls them */
+    private static function getHooks(ClassTable $ct): array
+    {
+        $out = [];
+        foreach ($ct->classes as $cd) {
+            foreach ($cd->propHooks as $hk) {
+                if (($hk['get'] ?? '') !== '') {
+                    $out[] = (string)$hk['get'];
+                }
+            }
+        }
+        return $out;
+    }
 
     /** The route of call target `$fn` (a Monomorphize clone `f$mono$...` routes as `f`); '' when none. */
     private static function routeOf(string $fn): string
@@ -399,14 +413,8 @@ final class Lower
             if ($fd->ffiSymbol !== null) {
                 continue;
             }
-            if ($name === '__mc_public_object_vars' && !$collect) {
-                foreach ($ct->classes as $cd) {
-                    if ($cd->virtualProps !== []) {
-                        // php reads a virtual hooked property through its hook; the native (array) view omits it
-                        throw new \RuntimeException('native: ' . $cd->name . ': unsupported get_object_vars of a class with virtual hooked properties');
-                    }
-                }
-            }
+            /** @var string[] $hookExtra get_object_vars reads through the get hooks (LowerObjects::hookCell) */
+            $hookExtra = \in_array($name, ['__mc_public_object_vars', '__mc_scoped_object_vars'], true) ? self::getHooks($ct) : [];
             if ($name === '__nat_print_r_object' && !$collect) {
                 foreach ($ct->classes as $cd) {
                     if (!$cd->isPreludeClass && isset($cd->methodNames['__debugInfo'])) {
@@ -429,6 +437,12 @@ final class Lower
                 throw new \RuntimeException('native: ' . $name . ': unsupported builtin ' . $name . ' (its stdlib twin defers to the LLVM builtin)');
             }
             $out[] = $fd;
+            foreach ($hookExtra as $callee) {
+                if (isset($byName[$callee]) && !isset($seen[$callee])) {
+                    $seen[$callee] = true;
+                    $work[] = $callee;
+                }
+            }
             foreach ($genExtra as $callee) {
                 if (isset($byName[$callee]) && !isset($seen[$callee])) {
                     $seen[$callee] = true;
@@ -526,6 +540,9 @@ final class Lower
                 if ($n instanceof Foreach_ && $n->iterClass === '' && $n->array->type->kind === Type::KIND_OBJ) {
                     // over a plain object: the scope-filtered view (LowerBags::objPropsView)
                     $extra[] = self::SCOPE_VIEW;
+                    foreach (self::getHooks($ct) as $h) {
+                        $extra[] = $h;
+                    }
                 }
                 if ($n instanceof Call && ($n->function === 'is_a' || $n->function === 'is_subclass_of') && \count($n->args) >= 2
                     && !($n->args[1] instanceof \Compile\Mir\StringConst)) {
@@ -3245,6 +3262,17 @@ final class Lower
         if ($fd !== null && \count($n->args) > \count($fd->params) && isset(self::ARITY_ROUTES[$n->function])) {
             return $this->overArity($n);
         }
+        $over = [];
+        if ($fd !== null) {
+            [$fargs, $over] = $this->faSplit($fd, 0, $n->args);
+            if ($over !== []) {
+                $m = new Call($n->function, $fargs, $n->type);
+                $m->line = $n->line;
+                $m->ownLive = $n->ownLive;
+                $m->srcArgc = $n->srcArgc;
+                $n = $m;
+            }
+        }
         if ($fd !== null && \count($n->args) < \count($fd->params)) {
             $n = $this->withDefaults($n, $fd);
         }
@@ -3256,6 +3284,7 @@ final class Lower
         $top = $this->slotTop;
         $args = $this->argVals($fd, 0, $n->args, $n->line, true);
         $this->nullArgChecks($fd, $n, $args);
+        $this->faPush($fd, $n->srcArgc, $over);
         $rk = RefPlan::retBox($fd) ? 'i' : self::kind($fd->returnType);
         $d = $this->call(self::symbol($fd->name), $args, $rk === '' ? 'i' : $rk);
         $this->refCheck($post, $top, $n->ownLive);
@@ -3347,6 +3376,9 @@ final class Lower
         $r = $this->stdBuiltin($n);
         if ($r >= 0) {
             return $r;
+        }
+        if ($name === '__mir_fa_take' || $name === '__mir_fa_takex') {
+            return $this->faBuiltin($n);
         }
         $r = $this->objBuiltin($n);
         if ($r >= 0) {

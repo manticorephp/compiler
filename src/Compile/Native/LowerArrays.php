@@ -600,6 +600,10 @@ trait LowerArrays
         if (!$str && $l instanceof ArrayAccess_ && $fk === 's' && self::kind($l->type) === 's' && self::kind($n->right->type) === 's') {
             return $this->coalesceStr($n, $l);
         }
+        if ($fk === 'o' && $l instanceof ArrayAccess_ && self::kind($l->type) === 'o' && self::enumOf($l->type) === null
+            && self::kind($l->array->type) === 'a' && !self::freshArr($l->array)) {
+            return $this->coalesceObj($n, $l);
+        }
         if (!($l instanceof ArrayAccess_) || ($fk !== 'i' && $fk !== 'f' && !$str)) {
             $this->rejectNode($n);
         }
@@ -638,6 +642,47 @@ trait LowerArrays
         return $d;
     }
 
+    /**
+     * `$a[$k] ?? $default` over an object element: one probe; a present non-null element, else the default. Owned on
+     * both arms when the front end says so ({@see \Compile\Mir\Ownership::condOwnedTemp}: the element read retained),
+     * else both borrow (the default must then be null).
+     */
+    private function coalesceObj(NullCoalesce_ $n, ArrayAccess_ $l): int
+    {
+        $own = $this->own->condOwnedTemp($n);
+        if (!$own && $n->right->type->kind !== Type::KIND_NULL) {
+            $this->rejectNode($n);
+        }
+        $d = $this->f->newVreg();
+        $yes = $this->f->newBlock();
+        $hit = $this->f->newBlock();
+        $no = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $a = $this->arrBase($l->array);
+        $kk = $this->keyKind($l->index);
+        $key = $this->expr($l->index);
+        $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
+        $this->freshKey($l->index, $kk, $key);
+        $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'ne', $yes->id, $no->id));
+        $this->start($yes);
+        $w = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $w, [$p], 0));
+        $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'ne', $hit->id, $no->id));
+        $this->start($hit);
+        if ($own) {
+            $this->call(ObjectRuntime::RETAIN, [$w], '');
+        }
+        $this->emit(new LirOp('mov', $d, [$w]));
+        $this->br($join);
+        $this->start($no);
+        if ($own) {
+            $this->ternArm($n->right, 'o', 'obj', $d);
+        } else {
+            $this->emit(new LirOp('mov', $d, [$this->kInt(0)]));
+        }
+        $this->start($join);
+        return $d;
+    }
     private function toF(int $v): int
     {
         $d = $this->f->newFvreg();
