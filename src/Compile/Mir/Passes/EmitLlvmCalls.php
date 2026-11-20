@@ -7153,7 +7153,7 @@ trait EmitLlvmCalls
             $out .= '  call void @__mir_array_release_buf(ptr ' . $src . ")\n";
             $a->type = $paramType;
         } elseif ($collect && $paramType !== null && !$paramType->hasShape() && !$a->type->hasShape()
-            && $this->needsDeCellify($paramType, $a->type)) {
+            && ($this->needsDeCellify($paramType, $a->type) || $this->trampCellArrayArg($a, $paramType))) {
             // A cell-element array handed to a concrete-element param: a local
             // whose whole stores disagree (#376, #384), or an owned temp such as
             // a generic call's cell-floored result (#724). The callee reads raw
@@ -7161,6 +7161,13 @@ trait EmitLlvmCalls
             // own temp and goes after the call. An owned source is given back
             // now, as the store boundary does ({@see decellifyFromTemp}), and is
             // no longer the caller's to release.
+            if ($a->type->kind === Type::KIND_CELL) {
+                // the trampoline's pack element: the array behind the tag
+                $out .= $this->coerceToI64();
+                $w = $this->ssa->allocReg();
+                $out .= '  ' . $w . ' = and i64 ' . $this->lastValue . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
+                $this->lastValue = $w;
+            }
             $out .= $this->coerceToPtr();
             $src = $this->lastValue;
             $srcFlavor = $this->cellifySourceFlavor($a);
@@ -7205,6 +7212,18 @@ trait EmitLlvmCalls
             $this->lastValueType = 'double';
         }
         return $out;
+    }
+
+    /**
+     * A trampoline's argument — an element of its `mixed[]` pack, so a cell — bound to a parameter with a concrete
+     * element claim. The call-site scan does not floor the parameter to cells for it
+     * ({@see InferTypes::callArgElemsAt}), so the call hands the callee a typed copy decoded by the buffer's own
+     * hint, the boundary a cell-element array at a concrete parameter takes; the caller's buffer is left alone.
+     */
+    private function trampCellArrayArg(Node $a, Type $paramType): bool
+    {
+        return $this->frame->isTrampoline && $a->type->kind === Type::KIND_CELL
+            && $this->needsDeCellify($paramType, Type::vec(Type::cell()));
     }
 
     /**

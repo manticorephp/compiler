@@ -252,12 +252,26 @@ Test: `null_string_sinks` (hand-written expected).
 - **Residue**: by-reference arguments the front end leaves `unknown` (`sort($got)` on an erased list,
   `socket_create_pair`: the value comes from `array_merge` of task results typed `unknown`); `extract()`; `abs` by a
   runtime-built name; a stdlib function by a piece-built name nothing spells.
-- **Self-build hazard found on the way** (not fixed at its root): a six-line change in `Lower::shutdownSym` made the
-  self-built compiler miscompile itself (EhVerify's flow state, the Mach-O symbol offsets and, last, the register scan
-  all read wrong: every vreg landed in `x9`), deterministically, from either bootstrap chain, while Zend ran the same
-  source correctly. Symptoms are one family: a by-reference array / `array<int,bool>` element read back with the wrong
-  representation. The tree now avoids it (the ob drain lives in `__nat_shutdown`; the object writers return offsets;
-  EhVerify keeps ints); the LLVM-path bug itself needs its own repro.
+- **Self-build hazard found on the way** (#773, fixed in the front end): a six-line change in `Lower::shutdownSym` made
+  the self-built compiler miscompile itself (EhVerify's flow state, the Mach-O symbol offsets and, last, the register
+  scan all read wrong: every vreg landed in `x9`), deterministically, from either bootstrap chain, while Zend ran the
+  same source correctly. The chain: with the change, `prelude/ob.php`'s `__mc_ob_call` (`$o->$m(...)`) entered the
+  compiler's own module, and one dynamic method call gives every class an invoke trampoline (`__mc_rtramp_*`). A
+  trampoline hands each method `$a[0]` of its `mixed[]` arguments, and `InferScans::scanCallSiteArrayElems` took that
+  cell site as the param's floor: `Ranges::add(array &$rs)` (the register scan; `EhVerify::flow(array &$pend)` and
+  `ObjectWriter::blob(array &$off)` are the same shape) became `vec[cell]` while its direct caller kept a raw `int[]`
+  buffer (a free function gets a Monomorphize clone per site; a method does not). Now a by-reference param retyped
+  there is recorded in `byRefElemRetyped`, so its callers' arrays follow it to cell elements. Test: aot
+  `byref_array_param_dynamic_invoke`. The trampolines themselves no longer drive that floor: a trampoline's call
+  site is not counted for a by-value parameter (`InferTypes::callArgElemsAt`); its cell argument gets a typed copy at
+  the call (`EmitLlvmCalls::trampCellArrayArg`, the decellify boundary, which now reads nested buffers by their own
+  hint instead of conforming the caller's in place). A module without reflection synthesizes no trampoline for a
+  method with a by-ref parameter (`TrampolineSynth::$byRefMethods`): the dynamic table never dispatched one. A
+  docblock element claim the values break, reached by a dynamic call, now meets the typed boundary (TypeError) as a
+  direct call to an unfloored parameter does. Tests: `byref_array_param_dyn_trampoline`,
+  `tramp_typed_array_args_conform`. With both, the trigger tree self-builds to a byte-identical second generation in
+  normal time (174 s; the plain tree 169-222 s on the same machine). The workaround shapes (the ob drain in
+  `__nat_shutdown`, writers returning offsets, EhVerify ints) stay: they are no worse code.
 
 ## 12. Residue round (2026-11-20, `spike/native-res`)
 
