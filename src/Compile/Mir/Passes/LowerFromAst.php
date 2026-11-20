@@ -1429,6 +1429,7 @@ final class LowerFromAst implements Pass
             }
             \Compile\Mir\Passes\TrampolineSynth::$bindByName = $module->namedSpread;
             \Compile\Mir\Passes\TrampolineSynth::$ctorCall = true;
+            \Compile\Mir\Passes\TrampolineSynth::$byRefMethods = true;
             // The parameter-default factories come first: a trampoline whose callee
             // can take its defaults explicitly calls them instead of carrying an arm
             // per arity ({@see TrampolineSynth::arms}). Declared now, lowered with
@@ -1915,6 +1916,7 @@ final class LowerFromAst implements Pass
             if (!$this->includeReflection) {
                 \Compile\Mir\Passes\TrampolineSynth::$bindByName = $module->namedSpread;
                 \Compile\Mir\Passes\TrampolineSynth::$ctorCall = false;
+                \Compile\Mir\Passes\TrampolineSynth::$byRefMethods = false;
                 // No default factories outside reflection: every trampoline keeps its arms.
                 \Compile\Mir\Passes\TrampolineSynth::$defaultFactories = [];
                 $dynamicTrampSrc = '';

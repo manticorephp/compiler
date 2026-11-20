@@ -1979,9 +1979,20 @@ trait EmitLlvmBuiltins
             // out of a cell-element array is a BOXED array cell, and this
             // function inttoptr's what it is handed — strip the container tag
             // first or the recursion dereferences the tag bits.
+            // Only the pointer: the recursion decodes the inner buffer by its own hint into the copy.
+            // Unboxed by the claim, the inner buffer was first conformed IN PLACE — the source's,
+            // which its owner still holds: a claim the values do not meet rewrote them for the owner.
             $this->lastValue = $ev;
             $this->lastValueType = 'i64';
-            $out .= $this->unboxCellToType($elem);
+            if ($this->rt->needsRefCells) {
+                $this->rt->needsTagged = true;
+                $dr = $this->ssa->allocReg();
+                $out .= '  ' . $dr . ' = call i64 @__manticore_deref(i64 ' . $ev . ")\n";
+                $this->lastValue = $dr;
+            }
+            $pm = $this->ssa->allocReg();
+            $out .= '  ' . $pm . ' = and i64 ' . $this->lastValue . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
+            $this->lastValue = $pm;
             $out .= $this->emitCellArrayToTyped($elem, $coOwn);
             $raw = $this->lastValue;
         } else {

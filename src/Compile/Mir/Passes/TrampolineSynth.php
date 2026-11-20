@@ -48,6 +48,11 @@ final class TrampolineSynth
     /** Reflection is linked: a constructor also gets the instance-style trampoline. */
     public static bool $ctorCall = false;
 
+    /** Reflection is linked: a method with a by-ref parameter gets a trampoline too. Without reflection only
+     *  {@see invokable} ones do — the dynamic-method table dispatches no other, and a dead trampoline's
+     *  `$a[0]` argument still counted as a call site of the method's parameters. */
+    public static bool $byRefMethods = false;
+
     /** @var array<string, bool> names of the synthesized parameter-default factories (`__mc_pdef_*`) */
     public static array $defaultFactories = [];
     /** @var array<string, bool> lower-cased `class::method` whose body counts its arguments ({@see \Parser\Ast\MethodDecl::$countsArgs}) */
@@ -188,7 +193,7 @@ final class TrampolineSynth
             if ($mn === '__construct' || $mn === '__call') { continue; }
             $decl = $mm->declaringClass !== '' ? $mm->declaringClass : $cls->name;
             if ($decl !== $cls->name) { continue; }   // emitted by the declaring class
-            if (!self::reflectable($mm)) { continue; }
+            if (!(self::$byRefMethods ? self::reflectable($mm) : self::invokable($mm))) { continue; }
             $out .= self::methodTramp($cls->name, $mn, $mm);
         }
         return $out;
