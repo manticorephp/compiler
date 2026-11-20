@@ -252,9 +252,15 @@ Test: `null_string_sinks` (hand-written expected).
 - **Residue**: by-reference arguments the front end leaves `unknown` (`sort($got)` on an erased list,
   `socket_create_pair`: the value comes from `array_merge` of task results typed `unknown`); `extract()`; `abs` by a
   runtime-built name; a stdlib function by a piece-built name nothing spells.
-- **Self-build hazard found on the way** (not fixed at its root): a six-line change in `Lower::shutdownSym` made the
-  self-built compiler miscompile itself (EhVerify's flow state, the Mach-O symbol offsets and, last, the register scan
-  all read wrong: every vreg landed in `x9`), deterministically, from either bootstrap chain, while Zend ran the same
-  source correctly. Symptoms are one family: a by-reference array / `array<int,bool>` element read back with the wrong
-  representation. The tree now avoids it (the ob drain lives in `__nat_shutdown`; the object writers return offsets;
-  EhVerify keeps ints); the LLVM-path bug itself needs its own repro.
+- **Self-build hazard found on the way** (#773, fixed in the front end): a six-line change in `Lower::shutdownSym` made
+  the self-built compiler miscompile itself (EhVerify's flow state, the Mach-O symbol offsets and, last, the register
+  scan all read wrong: every vreg landed in `x9`), deterministically, from either bootstrap chain, while Zend ran the
+  same source correctly. The chain: with the change, `prelude/ob.php`'s `__mc_ob_call` (`$o->$m(...)`) entered the
+  compiler's own module, and one dynamic method call gives every class an invoke trampoline (`__mc_rtramp_*`). A
+  trampoline hands each method `$a[0]` of its `mixed[]` arguments, and `InferScans::scanCallSiteArrayElems` took that
+  cell site as the param's floor: `Ranges::add(array &$rs)` (the register scan; `EhVerify::flow(array &$pend)` and
+  `ObjectWriter::blob(array &$off)` are the same shape) became `vec[cell]` while its direct caller kept a raw `int[]`
+  buffer (a free function gets a Monomorphize clone per site; a method does not). Now a by-reference param retyped
+  there is recorded in `byRefElemRetyped`, so its callers' arrays follow it to cell elements. Test: aot
+  `byref_array_param_dynamic_invoke`. The workaround shapes (the ob drain in `__nat_shutdown`, writers returning
+  offsets, EhVerify ints) stay: they are no worse code.

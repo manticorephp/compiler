@@ -1154,6 +1154,12 @@ trait InferScans
                     $cur = $p->type;
                     $already = $cur->isArray() && $cur->element !== null
                         && $cur->element->kind === Type::KIND_CELL;
+                    // A BY-REF param is every caller's own buffer, and a method or a
+                    // static call gets no clone: its concrete callers' arrays follow
+                    // the param to cell elements ({@see retypeByRefParamElems}), or
+                    // the body read and wrote a `vec[vec[int]]` caller's raw buffer
+                    // as cells (#773).
+                    if ($p->byRef) { $this->byRefElemRetyped[$key] = true; }
                     if (!$already) {
                         $p->type = isset($assocKey[$key])
                             ? Type::assoc($assocKey[$key], Type::cell())
@@ -1193,6 +1199,7 @@ trait InferScans
                             : Type::vec(Type::cell());
                         $p->elemGuessed = false;
                         $p->elemGuessWithdrawn = true;
+                        if ($p->byRef) { $this->byRefElemRetyped[$key] = true; }
                         $this->rescanTouched[$fn->name] = true;
                         $changed = true;
                     } elseif ($p->siteRefinedFrom !== null && !$p->siteRefineWithdrawn) {
@@ -4000,7 +4007,10 @@ trait InferScans
                     if ($a->kind === Node::KIND_PROPERTY_ACCESS) {
                         $this->markByRefPropTypeError($n, $fname, $p, $a, $i + 1);
                     }
-                    if (isset($this->byRefElemRetyped[$fname . '#' . (string)($offset + $i)])) {
+                    // Only while the param IS still that array: a later retype to a whole
+                    // cell (a generator's by-ref param) shares the caller's SLOT instead,
+                    // which the slot sink below widens.
+                    if (isset($this->byRefElemRetyped[$fname . '#' . (string)($offset + $i)]) && $p->type->isArray()) {
                         // The callee's by-ref array became a cell-element one;
                         // the argument's buffer is that same buffer.
                         $this->refArrayArgSink($a, $elems, $props, $statics);
