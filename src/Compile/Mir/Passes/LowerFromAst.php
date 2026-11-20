@@ -3955,6 +3955,7 @@ final class LowerFromAst implements Pass
             $this->silenceDepth = $this->silenceDepth + 1;
             $inner = $this->lowerExpr($e->operand);
             $this->silenceDepth = $this->silenceDepth - 1;
+            for ($aa = $inner; $aa instanceof \Compile\Mir\ArrayAccess_; $aa = $aa->array) { $aa->silenced = true; }
             return $inner;
         }
         $operand = $this->lowerExpr($e->operand);

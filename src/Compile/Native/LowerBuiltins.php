@@ -1549,7 +1549,21 @@ trait LowerBuiltins
         $i = $cellKey ? $this->cellStrOffset($n->index) : $this->expr($n->index);
         $this->truncTmp($mark);
         $r = $this->call(StdRuntime::STR_AT, [$s, $i], 's');
-        $this->offsetRaise($r, 'eq', $i, 'Uninitialized string offset ');
+        if ($n->silenced) {
+            // `@$s[$i]`: php's warning silenced, the read answers ""
+            $e = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $e, [$r]));
+            $bad = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$r], 0, true, '', 'eq', $bad->id, $join->id));
+            $this->start($bad);
+            $this->emit(new LirOp('mov', $e, [$this->lit('')]));
+            $this->br($join);
+            $this->start($join);
+            $r = $e;
+        } else {
+            $this->offsetRaise($r, 'eq', $i, 'Uninitialized string offset ');
+        }
         if ($this->freshStr($n->array)) {
             $this->release($s);
         }
