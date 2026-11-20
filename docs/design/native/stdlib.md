@@ -245,3 +245,16 @@ Test: `null_string_sinks` (hand-written expected).
   extern spelled without a namespace names a GLOBAL function (`"free"` / `"read"` no longer match `Runtime\Libc\free`),
   and a class a bare mention (`catch (\FiberError)`) or a unit's dependency (`class Generator` through `yield` in a
   prelude method) already pulled counts as demanded. Test: `nat_rounds_one_names`.
+- **Front end: a function whose only value returns are calls to itself** (`return $this->m($d - 1)`) is typed `cell`
+  (`InferNodes::inferReturn`); a recursion inside an expression (`f($n - 1) + 1`) and mutual recursion stay `unknown` and
+  native still refuses them (`backtrace_deep_recursion`). No function of `src/` changed type (none qualifies); the aot
+  `recurs` / `narrow` / `infer` / `return` subsets are green.
+- **Residue**: by-reference arguments the front end leaves `unknown` (`sort($got)` on an erased list,
+  `socket_create_pair`: the value comes from `array_merge` of task results typed `unknown`); `extract()`; `abs` by a
+  runtime-built name; a stdlib function by a piece-built name nothing spells.
+- **Self-build hazard found on the way** (not fixed at its root): a six-line change in `Lower::shutdownSym` made the
+  self-built compiler miscompile itself (EhVerify's flow state, the Mach-O symbol offsets and, last, the register scan
+  all read wrong: every vreg landed in `x9`), deterministically, from either bootstrap chain, while Zend ran the same
+  source correctly. Symptoms are one family: a by-reference array / `array<int,bool>` element read back with the wrong
+  representation. The tree now avoids it (the ob drain lives in `__nat_shutdown`; the object writers return offsets;
+  EhVerify keeps ints); the LLVM-path bug itself needs its own repro.
