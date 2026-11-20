@@ -110,13 +110,23 @@ final class DynPropBags
      */
     private static function scan(array $classes, Node $n, array &$want): void
     {
-        if ($n->kind === Node::KIND_STORE_PROPERTY) {
-            $cls = $n->object->type->class ?? '';
+        // `$o->{'3'} = …`: a literal name that is not an identifier stays a dynamic-name store
+        $prop = null;
+        $obj = null;
+        if ($n instanceof StoreProperty) {
+            $prop = $n->property;
+            $obj = $n->object;
+        } elseif ($n instanceof StoreDynProp_ && $n->name instanceof StringConst) {
+            $prop = $n->name->value;
+            $obj = $n->object;
+        }
+        if ($prop !== null && $obj !== null) {
+            $cls = $obj->type->class ?? '';
             if ($cls !== '' && isset($classes[$cls])) {
                 $cd = $classes[$cls];
                 if (!$cd->isStruct && !$cd->isExternClass && !$cd->isPreludeClass
-                    && !$cd->usesBag() && $cd->propertyOffset($n->property) === -1
-                    && !self::subclassDeclares($classes, $cls, $n->property)
+                    && !$cd->usesBag() && $cd->propertyOffset($prop) === -1
+                    && !self::subclassDeclares($classes, $cls, $prop)
                     && self::holder($classes, $cls, '__set') === '') {
                     $want[$cls] = true;
                 }

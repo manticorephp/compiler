@@ -577,6 +577,8 @@ trait LowerClosures
                 }
             } elseif (isset($lcClass[\strtolower(\ltrim($lit, '\\'))])) {
                 $classes[$lcClass[\strtolower(\ltrim($lit, '\\'))]] = true;
+                // a class's name may be a method's too (`$o->m(...$a)` beside class `M`)
+                $names[$lit] = true;
             } else {
                 $names[$lit] = true;
             }
@@ -1794,6 +1796,12 @@ trait LowerClosures
     private function spreadMethod(Node $recv, string $method, array $args, Type $t, int $line, array $live): int
     {
         $vt = Type::vec(Type::cell());
+        $rc = $recv->type->kind === Type::KIND_OBJ ? (string)$recv->type->class : '';
+        $mfn = $rc !== '' && $this->ct->has($rc) ? $this->ct->methodFn($rc, $method) : '';
+        if ($mfn !== '' && !isset(self::$thunkOf[$mfn])) {
+            // ponytail: no thunk takes its signature (a default that is not a constant): refused, not php's Error at run time
+            $this->reject('spread into ' . $rc . '::' . $method . ' (no thunk for its signature)', '');
+        }
         $arr = new \Compile\Mir\ArrayLit([new \Compile\Mir\ArrayElement_(null, $recv),
             new \Compile\Mir\ArrayElement_(null, new \Compile\Mir\StringConst($method, Type::string_()))], $vt);
         $inv = new Invoke_($arr, $args, $t);

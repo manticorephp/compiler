@@ -418,9 +418,36 @@ trait LowerExprs
                 && $this->currentLowerClass !== ''
                 && !($this->classTable[$this->currentLowerClass]->isPreludeClass ?? false)
                 && !($this->closureMagic !== '' && $expr->args[0]->kind === 'Variable' && $expr->args[0]->name === 'this')) {
+                // the classes whose objects show the protected members: the scope, its parents and the classes
+                // below it (php: the property's class and the scope are related), known here from the class table
+                $related = [];
+                foreach ($this->classTable as $cn => $_) {
+                    $lc = (string)$cn;
+                    $guard = 0;
+                    while ($lc !== '' && $guard < 256) {
+                        if ($lc === $this->currentLowerClass) {
+                            $related[\ltrim((string)$cn, '\\')] = true;
+                            break;
+                        }
+                        $lc = isset($this->classTable[$lc]) ? $this->classTable[$lc]->parent : '';
+                        $guard++;
+                    }
+                }
+                $lc = $this->currentLowerClass;
+                $guard = 0;
+                while ($lc !== '' && $guard < 256) {
+                    $related[\ltrim($lc, '\\')] = true;
+                    $lc = isset($this->classTable[$lc]) ? $this->classTable[$lc]->parent : '';
+                    $guard++;
+                }
+                $lineage = [];
+                foreach ($related as $rn => $_) {
+                    $lineage[] = new ArrayElement_(null, new StringConst((string)$rn, Type::string_()));
+                }
                 return new Call('__mc_scoped_object_vars', [
                     $this->lowerExpr($expr->args[0]),
                     new StringConst($this->currentLowerClass, Type::string_()),
+                    new ArrayLit($lineage, Type::vec(Type::string_())),
                 ], Type::assoc(Type::string_(), Type::cell()));
             }
             // `array_multisort($a, SORT_DESC, $b, …)` — every array argument is

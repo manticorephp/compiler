@@ -144,11 +144,27 @@ function addslashes(string $string): string
     return $out;
 }
 
-/** json_encode's JsonSerializable hook (a codegen builtin on the LLVM path): what jsonSerialize() returns, else the value. */
+/**
+ * json_encode's object hook (a codegen builtin on the LLVM path): what jsonSerialize() returns, a backed enum's
+ * value, a date's public state (`__mcJson`), else the value. A pure enum is JSON_ERROR_NON_BACKED_ENUM (0 in its
+ * place, php's partial output).
+ */
 function __mc_json_ser(mixed $v): mixed
 {
     if ($v instanceof JsonSerializable) {
         return $v->jsonSerialize();
+    }
+    if ($v instanceof BackedEnum) {
+        // read off the case's property view: a case held in a cell has no slot to name
+        $d = (array)$v;
+        return $d['value'];
+    }
+    if ($v instanceof UnitEnum) {
+        \__mc_json_err(11);
+        return 0;
+    }
+    if ($v instanceof DateTime || $v instanceof DateTimeImmutable || $v instanceof DateTimeZone || $v instanceof DateInterval) {
+        return $v->__mcJson();
     }
     return $v;
 }

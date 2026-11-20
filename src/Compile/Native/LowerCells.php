@@ -107,6 +107,12 @@ trait LowerCells
         if ($en !== null) {
             return [$this->boxPayload($this->enumCase($en, $this->expr($n)), MemoryAbi::CELL_TAG_OBJ), -1];
         }
+        if ($n instanceof \Compile\Mir\Call && $n->type->kind === Type::KIND_UNKNOWN && isset($this->callees[$n->function])
+            && $this->callees[$n->function]->returnType->kind === Type::KIND_UNKNOWN && !self::returnsValue($this->callees[$n->function]->body)) {
+            // an untyped function that returns nothing (a reflection trampoline's `return f(...)`): null
+            $this->expr($n);
+            return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
+        }
         if ($n instanceof IntConst && $n->type->kind === Type::KIND_BOOL) {
             // a folded bool (`is_callable('f')` → `int_const 1 : bool`)
             return [$this->cellConst(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BOOL) | ($n->value !== 0 ? 1 : 0)), -1];

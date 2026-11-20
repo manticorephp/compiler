@@ -1,0 +1,66 @@
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  int(3)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+got 5
+NULL
+got 7
+NULL
+A:r:1 A:x:1 A:y:9
+B:w:2 B:x:2 B:y:9
+C:r:3 C:x:3 C:y:9
+D:d:4 D:x:4 D:y:9
+E:e:5 E:x:5 E:y:9
+A:r:1 A:x:1 A:y:9
+side 1
+side 2
+side 3
+P0:1
+side 1
+side 2
+side 3
+P1:1,2,3
+side v
+side w
+A:v,w/v side v
+side w
+B:v/v
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+bool(false)

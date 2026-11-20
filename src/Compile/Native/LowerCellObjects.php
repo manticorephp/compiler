@@ -357,6 +357,7 @@ trait LowerCellObjects
             $mc->direct = $fn;
             $mc->line = $n->line;
             $mc->ownLive = $n->ownLive;
+            $mc->srcArgc = $n->srcArgc;
             $r = $this->methodCall($mc);
             if ($rk === 'c') {
                 return $this->ownedCell($r, $rt);
@@ -411,11 +412,8 @@ trait LowerCellObjects
         foreach ($n->args as $i => $a) {
             $p = $fd->params[$i + 1] ?? null;
             if ($p === null && !$variadic) {
-                // php drops the extra arguments of a user function (after evaluating them)
-                if (!($a instanceof LoadLocal || $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\StringConst
-                    || $a instanceof \Compile\Mir\FloatConst || $a instanceof \Compile\Mir\BoolConst || $a instanceof \Compile\Mir\NullConst)) {
-                    $this->reject('computed extra argument to ' . $fd->name . ' through a cell receiver', $a->kind);
-                }
+                // a surplus argument: func_get_args() reads it, else it is evaluated and dropped ({@see callMethod})
+                $out[] = $a;
                 continue;
             }
             $out[] = $p !== null && !$p->byRef && !$p->variadic && $this->needsCoerce($p->type, $a) ? new \Compile\Mir\Box_($a, Type::cell()) : $a;
