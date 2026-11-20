@@ -894,3 +894,40 @@ plain, `--linux`, `NBE_EH_ASSERT=1`, `NBE_CHECK=1`; `--arch x86_64` 272 / 274 + 
 `obj_arrayobject_cell` / `obj_reflection` from spike/native-objx (they link OpenSSL, which has no x86_64 slice on this
 Mac, and lack the `// @nbe-openssl` mark); `xfail.sh` 83 XFAIL, 0 XPASS. Bench (best of 5, base compiler the same):
 acc 0.13, concat 0.12 (0.13), dispatch 0.09 (0.08), fib 0.17, list 0.11, mandel 0.44, vec 0.07 s; sizes equal.
+
+## 15. As built: §14 "still open" closed (2026-11-20, branch `spike/native-m6y`, round 4)
+
+| item | status | what landed |
+|---|---|---|
+| 1. foreach variable / string-named callee retyped through a dynamic by-ref target | done (shared, both backends) | `VivifyRefArgs::holdRefSlots` takes the slot mask as a parameter. A string callee (`$f = 'name'; $f($i)`) holds the defined locals at `fnRefUnion`'s slots (the by-ref params of every user function a string can name: no closures, no instance methods, no prelude / stdlib); an erased callee holds `closureRefUnion \| fnRefUnion` (it may hold a function name). A by-value foreach key / value variable is no longer excluded: `rebindForeachVars` makes the loop bind a fresh local (`__fe_rk` / `__fe_rv`) and the body's first statement stores it into the held variable, so neither backend binds a loop variable through a box (both did it wrong: LLVM read the object words as floats, native over-released). A typed by-value parameter held this way is boxed into its cell slot at entry first (as a by-ref capture of a parameter is; native refused it). A by-ref foreach variable stays out (it is rebound to the element slot). Internal code is recognised natively too: the stdlib / prelude/native unit a native compile takes from source (`StdlibSource::owns`, shared with `Lower::internalFn`), the closures internal code creates, and `.sig` externs (no body) are neither holders nor in `fnRefUnion`. Cost: zero for a program without a by-ref closure or a by-ref user function; else only at the dynamic call sites with a local in such a slot |
+| 2. exception-edge write-back of the temp box | done (native) | `dynFits` runs the normal edge's conversion (`ARG_INT` / `ARG_FLOAT` / `ARG_STR`: a BIGINT, a boxed denormal, a coercible scalar) with the pending exception taken aside; a value the variable cannot hold raises the same retype TypeError, which takes the pending exception as its `previous` (`ObjectRuntime::MERGE`, `dynRetypeMerge`) and becomes pending, the variable left as it was. No silent skip remains. The walk reaches `__mc_finally_chain` (MERGE's body) for any dynamic call in user code; `Routes::DYN` demands it |
+| 3. LLVM: an untyped cell holding a float into an `int` parameter / property / return | done (LLVM emitter) | `__mc_co_int_slow`: an untagged word with exponent bits is a double (`__manticore_tagged_to_double`, so a boxed denormal decodes) and goes through `__mir_float_int_sink` with a fourth message (`…, float given`): integral → the int, NaN / INF / out of range → TypeError, fractional → the deprecation text (our rule). An untagged word with exponent 0 keeps the plain unbox (a raw int word still reaches cell slots). Fixes #721 and its return twin #743 (repros promoted) |
+| 4. nested unset: computed key, ArrayAccess | done (native) | `unsetLevels` evaluates every computed key once, up front, outermost first, the target's own key last (php delays the fetches: all keys run before any `offsetGet`), into synthetic locals (`\0ukey`). A cell root is class-tested first (null unsets nothing, a scalar raises php's Error; the probe used to answer "absent" for an int root). In a program with ArrayAccess classes an object level is probed with `offsetGet` alone (php's FETCH_DIM_UNSET; `unsetViaObj`), an object at the outer level gets `offsetUnset` (another object: "Cannot use object of type X as array"), and an array an `offsetGet` answered is a temporary: unsetting in it changes nothing. `unset($c[k])` (one level) keeps `cellOffsetUnset` |
+
+**Still open (M6-related).**
+- php notices "Indirect modification of overloaded element of X has no effect" when a nested unset goes through an
+  array an `offsetGet` answered; natively nothing is printed or thrown (a notice, not a warning).
+- A string root with an integer outer key: php raises "Cannot use string offset as an array"; natively "Cannot unset
+  string offsets" (the level message). Intermediate levels of a 3+-level unset that are scalars still read as absent.
+- A box-less by-ref param / raw element written another class by a dynamic by-ref target raises TypeError (php
+  retypes); now also on the exception edge, chained to the pending exception.
+- LLVM: `tests/aot/repro/crash/arrayaccess_erased_nested_unset` (nested unset through an erased ArrayAccess receiver) still
+  crashes there; natively the same shape answers php (`ref_nested_unset_more`).
+- Instance methods called through an array callable (`[$o, 'm']($i)`) are not in `fnRefUnion` (an array callee holds
+  only storing slots).
+- Cycle collection (#669).
+
+**LLVM.** `dump-mir` over all 2915 AOT cases against the base compiler (0582caebc): 8 differ, the new holds and
+loop rebinds of item 1 (`cell_promoted_string_no_leak`, `closure_dyn_byref_gate_object_arg`,
+`dyn_byref_foreach_named_retype`, `dyn_name_call_extra_args`, `dyn_name_call_outlined`, `dynf_default_arity`,
+`static_array_elem_no_leak`, `ws_protocol_errors`); all pass on LLVM. `dump-llvm-mir` differs in 2910 of 2915: item 3's
+change is in `__mc_co_int_slow`, which prelude code puts in nearly every module (one cold block, the
+`__manticore_tagged_to_double` runtime, a fourth message constant); no function body outside it changes. Families on
+LLVM: `ref_` 222 / 222, `typed` 81 / 81, `float` 64 / 64, `unset` 22 / 22, `byref` 158 / 158, `foreach` 93 / 93,
+`closure` 122 / 122. New AOT cases `dyn_byref_foreach_named_retype`, `dyn_byref_param_retype`, `cell_float_to_int_sink`;
+repros promoted: `float_cell_to_int_param` (#721), `cell_to_int_return_coercion` (#743).
+
+**Gates** (tree = this branch merged with `spike/native-backend` 7f6d28682): `bin/build` twice, the second generation
+byte-identical to the first; `tests/native` 293 / 293 plain, `--linux`, `NBE_EH_ASSERT=1`, `NBE_CHECK=1`; `--arch x86_64`
+282 / 282 + 11 OpenSSL skips; AOT on the final binary `ref_` 222, `typed` 81, `float` 64, `unset` 22, `dyn_byref` 4, `cell_to_int` 2, `cell_float` 6, all pass; `xfail.sh` 82 XFAIL, 0 XPASS, 3 skip (two XPASS promoted above). New native cases (each fails on the base: refused or wrong): `ref_dyn_foreach_named`,
+`ref_dyn_param_retype`, `ref_dyn_exc_edge`, `ref_nested_unset_more`.
