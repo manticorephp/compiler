@@ -1,0 +1,21 @@
+Outer get 1
+Inner unset 2
+ok
+Outer get 1
+Inner get 2
+Error: Indirect modification of overloaded element of Inner has no effect
+Outer get a
+Error: Indirect modification of overloaded element of Outer has no effect
+Outer get n
+Error: Indirect modification of overloaded element of Outer has no effect
+ok
+Inner unset 2
+ok
+ok
+Error: Cannot use string offset as an array
+Error: Cannot unset offset in a non-array variable
+Outer get z
+Inner unset k
+ok
+Outer get a
+Error: Indirect modification of overloaded element of Outer has no effect

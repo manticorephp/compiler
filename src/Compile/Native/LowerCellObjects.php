@@ -888,13 +888,27 @@ trait LowerCellObjects
             $this->emit(new LirOp('const', $this->unsetViaObj, [], 1));
         }
         $g = $this->cellOffsetCall($c, 'offsetGet', $l, 'c');
+        if ($this->unsetViaObj >= 0) {
+            // php notices "Indirect modification of overloaded element" for anything but an object (our rule: it throws)
+            $objR = $this->f->newBlock();
+            $notObj = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $g, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $objR->id, $notObj->id));
+            $saved = $this->enterCold($notObj);
+            $desc = $this->f->newVreg();
+            $this->emit(new LirOp('ldh', $desc, [$this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK)], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
+            $cid = $this->f->newVreg();
+            $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
+            $this->raiseClassMsg($cid, 'Indirect modification of overloaded element of ', ' has no effect');
+            $this->cur = $saved;
+            $this->start($objR);
+        }
         $hit = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$g, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $hit->id));
         $this->start($hit);
         $this->emit(new LirOp('mov', $d, [$g]));
         $this->br($join);
         $this->start($nb);
-        $a = new ArrayAccess_(new LoadLocal($name, $l->array->type), $l->index, $l->type);
+        $a = new ArrayAccess_(new LoadLocal($name, self::kind($l->array->type) === 'o' ? Type::cell() : $l->array->type), $l->index, $l->type);
         $a->line = $l->line;
         [$r] = $this->probeElem($a, $no);
         $this->emit(new LirOp('mov', $d, [$r]));
