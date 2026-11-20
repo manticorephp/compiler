@@ -959,7 +959,9 @@ trait LowerCellObjects
                 // php's walk is scope-filtered; {@see LowerBags::objPropsView} refuses that statically)
                 $sub = clone $fe;
                 $sub->array = new \Compile\Mir\Cast('array', $recv, Type::assoc(Type::string_(), Type::cell()));
+                $this->propWalkView = $sub->array;
                 $this->foreachCell($sub);
+                $this->propWalkView = null;
                 return 0;
             }
             $sub = clone $fe;

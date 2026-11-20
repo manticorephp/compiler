@@ -870,6 +870,75 @@ final class UnifiedArrayRuntime
      * the entry set may change shape (a set that appends, an unset). The
      * index is rebuilt lazily on the next large-map lookup.
      */
+    /**
+     * `__mir_array_name_keys(arr) -> ptr` — `arr` (owned, consumed) with every int key a string key: php's
+     * property names, which a plain object's `foreach` hands out as strings while its `(array)` view keeps
+     * them ints (#770). An array holding an int key is separated (cow) and promoted, then each INT entry
+     * becomes a STRING one keyed by `__mir_int_to_str` (owned by the array, released with it); the bucket
+     * index is dropped (rebuilt from the new keys). Emitted only on demand (the caller defines int_to_str).
+     */
+    public function emitNameKeys(): void
+    {
+        $fn = $this->module->func('__mir_array_name_keys', Type::ptr());
+        $fn->linkage = 'linkonce_odr';
+        $arr = $fn->param(Type::ptr(), 'arr');
+        $e = $fn->block('entry');
+        $chk = $fn->block('chk');
+        $pk = $fn->block('packed');
+        $scan = $fn->block('scan');
+        $sbody = $fn->block('sbody');
+        $snext = $fn->block('snext');
+        $keep = $fn->block('keep');
+        $conv = $fn->block('conv');
+        $prom = $fn->block('prom');
+        $go = $fn->block('go');
+        $head = $fn->block('head');
+        $body = $fn->block('body');
+        $fix = $fn->block('fix');
+        $next = $fn->block('next');
+        $done = $fn->block('done');
+        $zero = Value::int(Type::i64(), 0);
+        $one = Value::int(Type::i64(), 1);
+        $kindInt = Value::int(Type::i64(), MemoryAbi::ARRAY_KIND_INT);
+        $iSlot = $e->alloca(Type::i64(), 'i');
+        $aSlot = $e->alloca(Type::ptr(), 'a');
+        $e->store($zero, $iSlot);
+        $e->brIf($e->icmp('eq', $arr, Value::null()), $keep, $chk);
+        $len = $chk->load(Type::i64(), $arr);
+        $flags = $chk->load(Type::i64(), $this->hdr($chk, $arr, MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $chk->brIf($chk->icmp('ne', $this->hashedBit($chk, $flags), $zero), $scan, $pk);
+        $pk->brIf($pk->icmp('eq', $len, $zero), $keep, $conv);
+        $si = $scan->load(Type::i64(), $iSlot);
+        $scan->brIf($scan->icmp('sge', $si, $len), $keep, $sbody);
+        $sk = $sbody->load(Type::i64(), $this->entryAddr($sbody, $arr, $si, MemoryAbi::ARRAY_ENTRY_KIND_OFFSET));
+        $sbody->brIf($sbody->icmp('eq', $sk, $kindInt), $conv, $snext);
+        $snext->store($snext->add($si, $one), $iSlot);
+        $snext->br($scan);
+        $keep->ret($arr);
+        $c = $conv->call('__mir_array_cow', Type::ptr(), [$arr]);
+        $conv->store($c, $aSlot);
+        $cf = $conv->load(Type::i64(), $this->hdr($conv, $c, MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $conv->brIf($conv->icmp('ne', $this->hashedBit($conv, $cf), $zero), $go, $prom);
+        $prom->store($prom->call('__mir_array_promote', Type::ptr(), [$c]), $aSlot);
+        $prom->br($go);
+        $a = $go->load(Type::ptr(), $aSlot);
+        $go->call('__mir_array_index_drop', Type::void(), [$a]);
+        $go->store($zero, $iSlot);
+        $go->br($head);
+        $hi = $head->load(Type::i64(), $iSlot);
+        $head->brIf($head->icmp('sge', $hi, $head->load(Type::i64(), $a)), $done, $body);
+        $bk = $body->load(Type::i64(), $this->entryAddr($body, $a, $hi, MemoryAbi::ARRAY_ENTRY_KIND_OFFSET));
+        $body->brIf($body->icmp('eq', $bk, $kindInt), $fix, $next);
+        $kAddr = $this->entryAddr($fix, $a, $hi, MemoryAbi::ARRAY_ENTRY_KEY_OFFSET);
+        $s = $fix->call('__mir_int_to_str', Type::ptr(), [$fix->load(Type::i64(), $kAddr)]);
+        $fix->store($s, $kAddr);
+        $fix->store(Value::int(Type::i64(), MemoryAbi::ARRAY_KIND_STRING), $this->entryAddr($fix, $a, $hi, MemoryAbi::ARRAY_ENTRY_KIND_OFFSET));
+        $fix->br($next);
+        $next->store($next->add($hi, $one), $iSlot);
+        $next->br($head);
+        $done->ret($a);
+    }
+
     private function emitIndexDrop(): void
     {
         $fn = $this->module->func('__mir_array_index_drop', Type::void());

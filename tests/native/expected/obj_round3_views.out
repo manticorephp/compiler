@@ -1,0 +1,87 @@
+array(4) {
+  ["note"]=>
+  NULL
+  ["t"]=>
+  string(1) "x"
+  ["i"]=>
+  NULL
+  ["s"]=>
+  string(0) ""
+}
+array(4) {
+  ["note"]=>
+  NULL
+  ["t"]=>
+  string(1) "x"
+  ["i"]=>
+  NULL
+  ["s"]=>
+  string(0) ""
+}
+{"note":null,"t":"x","i":null,"s":""}
+string(4) "note"
+NULL
+string(1) "t"
+string(1) "x"
+string(1) "i"
+NULL
+string(1) "s"
+string(0) ""
+{"note":"n","t":"x","i":null,"s":""}
+(object) array(
+   '1' => 2,
+   'x' => 3,
+)
+string(1) "1"
+string(1) "x"
+array(2) {
+  [1]=>
+  int(2)
+  ["x"]=>
+  int(3)
+}
+array(2) {
+  [1]=>
+  int(2)
+  ["x"]=>
+  int(3)
+}
+string(13) "{"1":2,"x":3}"
+int(2)
+string(1) "1"
+string(1) "x"
+string(1) "5"
+string(2) "05"
+int(6)
+array(4) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(1) "x"
+  [2]=>
+  int(5)
+  [3]=>
+  string(2) "05"
+}
+string(1) "0"
+string(1) "x"
+string(1) "0"
+string(1) "x"
+(object) array(
+   '0' => 1,
+   'x' => 2,
+)
+string(1) "0"
+string(1) "1"
+(object) array(
+   '0' => 1,
+   '1' => 2,
+)
+int(0)
+int(1)
+string(1) "a"
+string(1) "3"
+\D::__set_state(array(
+   'a' => 1,
+   '3' => 4,
+))

@@ -650,6 +650,7 @@ final class StdlibSource
             $taken = [];
             $unit = $lib->source($roots, $own, $taken);
             self::$internal = $taken;
+            \Compile\Mir\Passes\LowerFromAst::$internalFns = $taken;
             $dump = (string)\getenv('NBE_STDLIB_DUMP');
             if ($dump !== '') {
                 // debug: the stdlib unit this round hands the front end

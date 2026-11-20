@@ -982,6 +982,7 @@ final class EmitLlvm implements EmitVisitor
         $this->refCellPropPrivate = [];
         $this->refCellPropPrivNames = [];
         $this->needsObjectVarsFn = false;
+        $this->needsNameKeysFn = false;
         $this->needsObjectVarsMgFn = false;
         $this->needsGetClassFn = false;
         $this->needsSerObjFn = false;
@@ -1386,6 +1387,11 @@ final class EmitLlvm implements EmitVisitor
         $extraBodies .= $this->emitNewDynFns();
         $extraBodies .= $this->emitErasedIndexFns();
         if ($this->needsObjectVarsFn) { $extraBodies .= $this->emitObjectVarsFn(); }
+        if ($this->needsNameKeysFn) {
+            $nk = new \Codegen\Llvm\Module('mir_name_keys');
+            (new \Compile\Runtime\UnifiedArrayRuntime($nk, new \Compile\Runtime\BareHost()))->emitNameKeys();
+            $extraBodies .= $nk->emitFunctionsOnly();
+        }
         if ($this->needsObjectVarsMgFn) { $extraBodies .= $this->emitObjectVarsFn(true); }
         if ($this->needsGetClassFn) { $extraBodies .= $this->emitGetClassFn(); }
         if ($this->needsSerObjFn) { $extraBodies .= $this->emitSerObjFn(); }
@@ -2503,6 +2509,8 @@ final class EmitLlvm implements EmitVisitor
     /** A site asked for `get_object_vars`' class-table walk, so the module needs
      *  the one shared body ({@see EmitLlvmBuiltins::emitObjectVarsFn}). */
     private bool $needsObjectVarsFn = false;
+    /** A plain object's `foreach` renames its view's int keys ({@see UnifiedArrayRuntime::emitNameKeys}). */
+    private bool $needsNameKeysFn = false;
     /** Same walk, keys mangled for the `(array)` cast. */
     private bool $needsObjectVarsMgFn = false;
 

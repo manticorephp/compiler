@@ -807,8 +807,20 @@ trait LowerClosures
         }
         // an unknown result: a body that returns no value (Lower refuses a value of unknown class)
         $void = $rt->kind === Type::KIND_VOID || $rt->kind === Type::KIND_NULL || $rt->kind === Type::KIND_UNKNOWN;
-        $body = $void ? new Block([$call, new Return_(new NullConst(Type::null_()), Type::void())], Type::void())
-            : new Block([new Return_($call, Type::void())], Type::void());
+        /** @var Node[] $stmts */
+        $stmts = [];
+        if ($fd->usesFuncArgs) {
+            // func_get_args(): the written count and the arguments past the parameters, pushed right before the call
+            $stmts[] = new Call('__nat_fa_push', [new LoadLocal('__argc', Type::int_()), new LoadLocal('__argv', Type::int_()),
+                new \Compile\Mir\IntConst($rest === null ? \count($user) : -1, Type::int_())], Type::int_());
+        }
+        if ($void) {
+            $stmts[] = $call;
+            $stmts[] = new Return_(new NullConst(Type::null_()), Type::void());
+        } else {
+            $stmts[] = new Return_($call, Type::void());
+        }
+        $body = new Block($stmts, Type::void());
         $name = $fd->name . '$t';
         $t = new FunctionDef($name, $params, Type::cell(), $body);
         self::$thunks[$name] = [$req, \count($user), $defaults, $display, $names, $rest !== null, $refs];
@@ -1265,12 +1277,17 @@ trait LowerClosures
             }
             $args = \array_merge(\array_slice($args, 0, $fixed), [new \Compile\Mir\ArrayLit($els, $last->type)]);
         }
+        $over = [];
         if (\count($args) + $skip > \count($cfd->params)) {
-            // php drops the extra arguments of a user function (evaluated for their effects)
+            // php drops the extra arguments of a user function (evaluated for their effects); func_get_args() reads them
             $extra = \array_slice($args, \count($cfd->params) - $skip);
             $args = \array_slice($args, 0, \count($cfd->params) - $skip);
-            foreach ($extra as $x) {
-                $this->stmt($x);
+            if ($cfd->usesFuncArgs) {
+                $over = $extra;
+            } else {
+                foreach ($extra as $x) {
+                    $this->stmt($x);
+                }
             }
         }
         $req = 0;
@@ -1309,9 +1326,14 @@ trait LowerClosures
         $post = \count($this->postName);
         $top = $this->slotTop;
         $vals = $this->argVals($cfd, $skip, $args, $n->line, true);
+        $armed = $this->fccArmed($cfd);
+        $this->faPush($cfd, \count($n->args), $over, $armed);
         $rk = self::retKind($cfd);
         $d = $this->call(self::symbol($fn), \array_merge([$env], $vals), $rk === 'f' ? 'f' : 'i');
         $this->refCheck($post, $top, $n->ownLive);
+        if ($armed) {
+            $this->faClear();
+        }
         $this->truncTmp($mark);
         $this->releaseArgs($args, $vals);
         if ($fresh || $held) {
@@ -2044,6 +2066,17 @@ trait LowerClosures
             $this->checkExc($n->ownLive !== [] ? $n->ownLive : $this->stmtLive);
             return $v;
         }
+        if ($fn === '__nat_fa_push') {
+            // a thunk's func-args push ({@see makeThunk}): the surplus (none past a variadic) and the run-time count
+            $this->faData();
+            $argc = $this->expr($a[0]);
+            $from = $this->constArg($a[2]);
+            if ($from >= 0) {
+                $this->emit(new LirOp('st', -1, [$this->packRest($argc, $this->expr($a[1]), $from), $this->adrSym(self::FA_ARGX)], 0));
+            }
+            $this->emit(new LirOp('st', -1, [$argc, $this->adrSym(self::FA_ARGC)], 0));
+            return $this->kInt(0);
+        }
         if ($fn === '__nat_argv_rest') {
             // a counted cell: the variadic parameter's boundary converts it (`int ...$n`)
             return $this->boxPayload($this->packRest($this->expr($a[0]), $this->expr($a[1]), $this->constArg($a[2])), MemoryAbi::CELL_TAG_ARRAY);
@@ -2173,7 +2206,7 @@ trait LowerClosures
     public const NAT = ['__nat_word' => true, '__nat_str' => true, '__nat_obj_thunk' => true, '__nat_class_name' => true,
         '__nat_thunk_call' => true, '__nat_argv' => true, '__nat_undef' => true, '__nat_is_undef' => true,
         '__nat_clo_word' => true, '__nat_clo_str' => true, '__nat_clo_cap' => true,
-        '__nat_argv_rest' => true, '__nat_clo_rebind' => true, '__nat_xh_call' => true,
+        '__nat_argv_rest' => true, '__nat_fa_push' => true, '__nat_clo_rebind' => true, '__nat_xh_call' => true,
         '__nat_tref_w' => true, '__nat_tref_s' => true, '__nat_tref_val' => true, '__nat_tref_put' => true, '__nat_tref_isa' => true,
         '__nat_a_refs' => true, '__nat_spread_c' => true, '__nat_elem_ref' => true];
     public const IS_CALLABLE = '__nat_is_callable';

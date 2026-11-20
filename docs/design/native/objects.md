@@ -762,3 +762,77 @@ Ceilings (second round):
 Refusal tally (`tools/native_refusals.sh --run`): object sample (296 cases: stdclass / dynamic / reflection / object /
 json) 150 → **185 pass**, wrong 21 → 11 (no pass lost); bind sample (176: bind / _call / access_) 88 → **97 pass**,
 wrong 10 → 7. LLVM IR of the touched constructs byte-identical (10 cases, `dump-llvm-mir` md5 against the base).
+
+## As built: third object round (2026-11-20, branch `spike/native-obj3`)
+
+**Object views.** A `?string` slot's null (`Runtime::NULL_STR` or a never-written 0) boxes to the null cell in
+`nrt_oview` (the slot's `?C` 0 already did): `get_object_vars` / `(array)` / `json_encode` / `foreach` of such an
+object read null instead of a string with a null payload. **Integer property names (#770, both backends):** php's
+property table keys are strings; its `(array)` view and `get_object_vars` turn a numeric one into an int key, but
+`foreach` over the object hands out the string and `var_export` quotes it. The bag (dynamic properties, `(object)`,
+`json_decode`) keeps the array's canonical int keys, so the fix is at the walk: a plain object's `foreach` view goes
+through a name-keys helper (`__nrt_a_name_keys` natively, `__mir_array_name_keys` on LLVM, the same algorithm: an
+array holding an int key is separated, promoted, and each INT entry becomes a STRING entry keyed by the int's decimal
+text, owned by the array; the bucket index is dropped and rebuilt from the new keys). Natively on the typed walk
+(`objPropsView`), the cell walk's object arm and a cell's plain-object arm (`propWalkView`); on LLVM on the typed
+rewrite (`__mir_name_keys` around get_object_vars) and the erased arm after `__mir_object_vars`. `var_export` of a
+stdClass quotes every name (`__mir_export_object`, shared prelude source). `Codegen\Llvm\FunctionDef::$linkage` now
+prints after `define` (it was never used before and printed `linkonce_odr define`).
+
+**Nullable class parameters from a cell.** `unboxTo` passes a null cell into a `?C` slot as 0 (it raised php's
+TypeError naming `?C`): the prelude constructor trampoline's default factory (`DateTimeImmutable` through
+`ReflectionClass::newInstance(Args)`), and every mixed null into a `?C` parameter, return or property.
+
+**Dispatch over trailing optional parameters.** A virtual call whose targets differ only in trailing optional
+parameters (`RecursiveDirectoryIterator::hasChildren(bool $allowLinks = false)` beside `hasChildren()`, which every
+reflection program that roots the SPL met) evaluates the arguments against the longest list and each arm passes its
+own prefix; an omitted argument is a constant default every target that has it agrees on (else refused, as is a
+by-ref extra). The indirect (table) call passes the longest list (extra argument registers are ignored).
+The SPL reflection programs it unblocked next met `$a[$k] ?? null` over an object element (AppendIterator):
+`coalesceObj` probes once, a present non-null element is borrowed (null default) or retained (an owned default, the
+front end's CondOwn); they now stop at the refs track's raw-channel element reference (`__mc_nbuf_op`).
+
+**func_get_args channel.** The LLVM layout: two words, `nrt_fa_argc` (-1 = nothing pushed) and `nrt_fa_argx` (0 or a
+vec of cells), stored right before a call to a func-args callee (`FunctionDef::$usesFuncArgs`) after its arguments are
+evaluated; the callee's prologue (`__mir_fa_take` / `__mir_fa_takex`, native builtins) takes and clears both. Pushed by
+free calls, methods (direct and dispatched), static calls, constructors, `__invoke`, known closures (the surplus past
+the parameters goes to argx instead of being evaluated and dropped) and thunks (dynamic calls, spreads,
+trampolines: `__nat_fa_push` stores the run-time argc and packs argv past the parameters). A first-class-callable
+shim whose target reads func-args is armed (LLVM's `armFccShims`): the count passes the hop, cleared after the call.
+Shared fix on the way: a
+variadic parameter is the tail of `func_get_args()` (it was one array element; both backends).
+
+**get_defined_functions.** The stdlib bodies native compiles from source were counted as the program's functions
+(`user`) and so left out of `internal`: the front end now skips the names the stdlib unit declares
+(`LowerFromAst::$internalFns`, set by `StdlibSource` per round; empty on the LLVM path).
+
+**Hooked properties in object views.** `nrt_hview` is `nrt_oview` read through each property's get hook (a virtual
+property with a get hook included, one without left out; the hook's fresh result moved into the cell; an exception
+gives back the view being built and propagates, its callers check). It is the view of `get_object_vars`
+(`__mc_public_object_vars` / `__mc_scoped_object_vars`, whose `(array)` of an object natively means it) and of a
+plain object's `foreach` (`objPropsView` no longer refuses hooked classes); `(array)` stays raw. The walk roots every
+get hook when those are reached. Shared fix on the way: the stdlib `json_encode` body (`__mc_json_enc`, which native
+compiles; LLVM inlines its own encoder) encoded `(array)$v`, mangled non-public keys included; it encodes
+`__mc_public_object_vars($v)`.
+
+Ceilings (third round):
+- `get_object_vars($this)` inside a class (`__mc_scoped_object_vars`) is still refused natively: its `is_a($scope,
+  get_class($o), true)` of a run-time class needs the reflection registry routes.
+- A rebound closure still does not check visibility (item 7 not taken: the bind's run-time scope would need a word in
+  the closure object and a check at every member access of a marked closure).
+- func_get_args: a dispatched call whose targets read func-args with arguments past the longest parameter list is
+  refused; a reflection trampoline / `__call` relay pushes nothing (the callee answers its declared count, as on LLVM).
+- Dispatch over targets whose omitted trailing defaults differ is refused (php gives each target its own default).
+- A free function's reflection trampoline of an untyped function returning nothing is refused
+  (`unsupported call : unknown`).
+- `json_encode` of an enum-typed property (native): the view boxes the case as an object and the stdlib body encodes
+  `{"name":…,"value":…}` (`json_encode_objects_walk`, `json_encode_flags_matrix`); `json_encode` of DateTime &
+  co. (their state is private; LLVM's visit fn asks `__mcJson`).
+- Calls through a cell receiver with a computed argument past the target's parameters
+  (`call_overflow_arg_evaluated_once`); SPL reflection programs now stop at the refs track's raw-channel element
+  reference (`__mc_nbuf_op`, 10 cases); `SplFileObject::openFile` dispatch over differing defaults.
+
+Refusal tally (`tools/native_refusals.sh --run`, merged with `spike/native-backend` @ 505b1b9b): object sample
+(297 cases) 185 → **193 pass**, wrong 12 → 9 (no pass lost); bind sample (176) 97 pass, wrong 7 (unchanged: three cases moved past their refusal to the refs track's). LLVM IR: the shared
+changes alter the IR of 39 of 46 inspected cases (var_export of objects, plain-object foreach, func-args, hooks:
+`dump-llvm-mir` md5 against the base); every one passes on LLVM.

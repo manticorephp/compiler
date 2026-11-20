@@ -1006,7 +1006,8 @@ trait LowerPrelude
         $dispatch = $dispatch
             . "  \$out = \$lead . \"(object) array(\\n\";\n"
             . "  foreach (\\__mir_obj_bag(\$v) as \$k => \$val) {\n"
-            . "    \$ks = is_int(\$k) ? (string)\$k : (\"'\" . __mc_var_export_qstr((string)\$k) . \"'\");\n"
+            // a property name, `1` included (the bag keeps it an int key)
+            . "    \$ks = \"'\" . __mc_var_export_qstr((string)\$k) . \"'\";\n"
             . "    \$out = \$out . \$ipad . \$ks . ' => ' . __mir_var_export(\$val, \$indent + 2) . \",\\n\";\n"
             . "  }\n"
             . "  return \$out . \$pad . ')';\n}\n";

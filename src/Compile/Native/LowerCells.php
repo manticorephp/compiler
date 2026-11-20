@@ -1082,15 +1082,15 @@ trait LowerCells
      */
     private function unboxTo(Type $t, int $c, string $prefix, string $suffix, bool $nullable = false): int
     {
-        if ($nullable && $t->kind === Type::KIND_STRING) {
-            // `?string` lowers to string with null as the null pointer: a null cell passes as 0
+        if ($nullable && ($t->kind === Type::KIND_STRING || ($t->kind === Type::KIND_OBJ && self::enumOf($t) === null))) {
+            // `?string` / `?C` lower to string / object with null as Runtime::NULL_STR / 0: a null cell passes as that
             $d = $this->f->newVreg();
             $isNull = $this->f->newBlock();
             $notNull = $this->f->newBlock();
             $join = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $isNull->id, $notNull->id));
             $this->start($isNull);
-            $this->emit(new LirOp('mov', $d, [$this->nullStr()]));
+            $this->emit(new LirOp('mov', $d, [$t->kind === Type::KIND_STRING ? $this->nullStr() : $this->kInt(0)]));
             $this->br($join);
             $this->start($notNull);
             $this->emit(new LirOp('mov', $d, [$this->unboxTo($t, $c, $prefix, $suffix)]));
