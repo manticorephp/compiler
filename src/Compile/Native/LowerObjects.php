@@ -1151,9 +1151,9 @@ trait LowerObjects
      * word each suffices. A site that pushes nothing leaves -1: the callee answers its declared count.
      * @param Node[] $over
      */
-    private function faPush(FunctionDef $fd, int $srcArgc, array $over): void
+    private function faPush(FunctionDef $fd, int $srcArgc, array $over, bool $armed = false): void
     {
-        if ($srcArgc < 0 || !$fd->usesFuncArgs || isset(self::$thunks[$this->fd->name])) {
+        if ($srcArgc < 0 || !($fd->usesFuncArgs || $armed) || isset(self::$thunks[$this->fd->name])) {
             // a thunk pushed the run-time count itself (`__nat_fa_push`)
             return;
         }
@@ -1168,6 +1168,30 @@ trait LowerObjects
             $this->emit(new LirOp('st', -1, [$v, $this->adrSym(self::FA_ARGX)], 0));
         }
         $this->emit(new LirOp('st', -1, [$this->kInt($srcArgc), $this->adrSym(self::FA_ARGC)], 0));
+    }
+
+    /**
+     * A first-class-callable shim (`$o->m(...)`) whose target reads func-args: armed like a func-args callee, the
+     * count passes the hop untouched (the shim's own call pushes nothing) and the target's prologue takes it.
+     */
+    private function fccArmed(FunctionDef $fd): bool
+    {
+        if ($fd->fccTarget === '' || $fd->usesFuncArgs) {
+            return false;
+        }
+        $suffix = '__' . \strtolower($fd->fccTarget);
+        foreach ($this->callees as $name => $t) {
+            if ($t->usesFuncArgs && \str_ends_with(\strtolower((string)$name), $suffix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** After a call to an armed shim: a count its target did not take is no other frame's. */
+    private function faClear(): void
+    {
+        $this->emit(new LirOp('st', -1, [$this->kInt(-1), $this->adrSym(self::FA_ARGC)], 0));
     }
 
     private const FA_ARGC = 'nrt_fa_argc';
@@ -1701,6 +1725,8 @@ trait LowerObjects
      */
     private function dispatch(array $byFn, int $recv, array $args, string $method, array $live = [], int $line = 0, bool $boxed = false, bool $raw = false): int
     {
+        // taken first: no other call (an arm of dispatchBoxed, an argument) may read it
+        $fa = $this->faTake();
         /** @var FunctionDef[] $fds */
         $fds = [];
         $ncand = 0;
@@ -1743,7 +1769,6 @@ trait LowerObjects
         $mark = \count($this->tmpV);
         $post = \count($this->postName);
         $top = $this->slotTop;
-        $fa = $this->faTake();
         $vals = $this->argVals($fdA, $self ? 1 : 0, $args, $line, true);
         if ($fa >= 0) {
             foreach ($fds as $fd) {

@@ -1302,10 +1302,14 @@ trait LowerClosures
         $post = \count($this->postName);
         $top = $this->slotTop;
         $vals = $this->argVals($cfd, $skip, $args, $n->line, true);
-        $this->faPush($cfd, \count($n->args), $over);
+        $armed = $this->fccArmed($cfd);
+        $this->faPush($cfd, \count($n->args), $over, $armed);
         $rk = self::retKind($cfd);
         $d = $this->call(self::symbol($fn), \array_merge([$env], $vals), $rk === 'f' ? 'f' : 'i');
         $this->refCheck($post, $top, $n->ownLive);
+        if ($armed) {
+            $this->faClear();
+        }
         $this->truncTmp($mark);
         $this->releaseArgs($args, $vals);
         if ($fresh || $held) {

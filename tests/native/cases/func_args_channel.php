@@ -19,3 +19,5 @@ var_dump($k->got, (new K('a', 'b'))->got);
 echo $k->m(), $k->m(1), $k->m(1, 2, 3), ' ', K::s(1, 2, 3), "\n";
 var_dump(K::t(1, f(7, 8, 9), 'w'));
 echo count(g(...[1, 2, 3])), "\n";
+$fcc = $k->m(...); echo $fcc(), $fcc(1, 2), "
+";
