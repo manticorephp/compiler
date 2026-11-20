@@ -162,22 +162,25 @@ trait LowerBuiltins
     /** Builtins whose first parameter is a non-nullable string: name → its php parameter name. */
     private const NULL_STR_FNS = ['strlen' => 'string', 'strtoupper' => 'string', 'strtolower' => 'string', 'substr' => 'string', 'str_repeat' => 'string', 'ord' => 'character'];
 
-    /** The output-buffer primitives (prelude/ob.php): builtin → [runtime helper, argument count, result class]. */
-    private const OB_CALLS = [
-        '__mir_ob_push' => [Runtime::OB_PUSH, 0, 'i'], '__mir_ob_pop' => [Runtime::OB_POP, 0, 'i'],
-        '__mir_ob_level' => [Runtime::OB_LEVEL, 0, 'i'], '__mir_ob_len' => [Runtime::OB_LEN, 1, 'i'],
-        '__mir_ob_peek' => [Runtime::OB_PEEK, 1, 'i'], '__mir_ob_take' => [Runtime::OB_TAKE, 1, 'i'],
-        '__mir_ob_clean' => [Runtime::OB_CLEAN, 1, ''], '__mir_ob_inuse' => [Runtime::OB_INUSE, 2, ''],
-        '__mir_ob_incb' => [Runtime::OB_INCB, 1, ''],
+    /** The output-buffer primitives (prelude/ob.php): builtin → the runtime helper it calls. */
+    private const OB_SYMS = [
+        '__mir_ob_push' => Runtime::OB_PUSH, '__mir_ob_pop' => Runtime::OB_POP, '__mir_ob_level' => Runtime::OB_LEVEL,
+        '__mir_ob_len' => Runtime::OB_LEN, '__mir_ob_peek' => Runtime::OB_PEEK, '__mir_ob_take' => Runtime::OB_TAKE,
+        '__mir_ob_clean' => Runtime::OB_CLEAN, '__mir_ob_inuse' => Runtime::OB_INUSE, '__mir_ob_incb' => Runtime::OB_INCB,
         // the echo buffer drains by size, not by a clock: nothing to switch
-        '__mir_ob_implicit' => ['', 1, ''],
+        '__mir_ob_implicit' => '',
+    ];
+    /** How many arguments each takes. */
+    private const OB_ARGC = [
+        '__mir_ob_push' => 0, '__mir_ob_pop' => 0, '__mir_ob_level' => 0, '__mir_ob_len' => 1, '__mir_ob_peek' => 1,
+        '__mir_ob_take' => 1, '__mir_ob_clean' => 1, '__mir_ob_inuse' => 2, '__mir_ob_incb' => 1, '__mir_ob_implicit' => 1,
     ];
 
     /** @param Node[] $a */
     private function obBuiltin(string $name, array $a): int
     {
-        [$sym, $argc, $res] = self::OB_CALLS[$name];
-        if (\count($a) !== $argc) {
+        $sym = self::OB_SYMS[$name];
+        if (\count($a) !== self::OB_ARGC[$name]) {
             $this->reject('builtin ' . $name . ' with ' . \count($a) . ' args', '');
         }
         /** @var int[] $v */
@@ -189,8 +192,12 @@ trait LowerBuiltins
         if ($sym === '') {
             return $this->kInt(0);
         }
-        $r = $this->call($sym, $v, $res);
-        return $res === '' ? $this->kInt(0) : $r;
+        // peek / take / push / pop / level / len answer a word; the rest are statements
+        if ($name === '__mir_ob_clean' || $name === '__mir_ob_inuse' || $name === '__mir_ob_incb') {
+            $this->call($sym, $v, '');
+            return $this->kInt(0);
+        }
+        return $this->call($sym, $v, 'i');
     }
 
     /**
@@ -309,7 +316,7 @@ trait LowerBuiltins
             $this->echo($a[0]);
             return $this->kInt($name === 'print' ? 1 : 0);
         }
-        if (\str_starts_with($name, '__mir_ob_') && isset(self::OB_CALLS[$name])) {
+        if (\str_starts_with($name, '__mir_ob_') && isset(self::OB_SYMS[$name])) {
             return $this->obBuiltin($name, $a);
         }
         if ($name === 'flush' && $argc === 0) {

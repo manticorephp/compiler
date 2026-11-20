@@ -40,15 +40,12 @@ final class ObjectWriter
         $t ??= Text::encode($functions);
         $text = $t->bytes;
         $text .= \str_repeat("\0", (-\strlen($text)) & 7);
-        /** @var array<string, int> $csOff */
-        $csOff = [];
-        $cstr = self::blob($data, $csOff);
-        /** @var array<string, int> $pdOff */
-        $pdOff = [];
-        $pdat = self::blob($ptrData, $pdOff);
-        /** @var array<string, int> $rwOff */
-        $rwOff = [];
-        $rdat = self::blob($rwData, $rwOff);
+        $csOff = self::blobOffsets($data);
+        $cstr = self::blob($data);
+        $pdOff = self::blobOffsets($ptrData);
+        $pdat = self::blob($ptrData);
+        $rwOff = self::blobOffsets($rwData);
+        $rdat = self::blob($rwData);
 
         // [segment, name, bytes, align (log2), flags]; __bss (zero-fill) is added last, past every other address
         $secs = [
@@ -248,21 +245,36 @@ final class ObjectWriter
     }
 
     /**
-     * Concatenate 8-aligned blobs, recording each symbol's offset.
+     * Concatenate 8-aligned blobs.
      * @param array<string, string> $blobs
-     * @param array<string, int> $off
      */
-    private static function blob(array $blobs, array &$off): string
+    private static function blob(array $blobs): string
     {
         $s = '';
-        foreach ($blobs as $name => $bytes) {
+        foreach ($blobs as $bytes) {
             $s .= \str_repeat("\0", (-\strlen($s)) & 7);
-            $off[$name] = \strlen($s);
             $s .= $bytes;
         }
         return $s;
     }
 
+    /**
+     * Each symbol's offset in {@see blob}'s output. A result, not a by-reference array: the self-build types a
+     * by-reference array parameter's writes by the whole program, and a boxed word once landed in these offsets.
+     * @param array<string, string> $blobs
+     * @return array<string, int>
+     */
+    private static function blobOffsets(array $blobs): array
+    {
+        $off = [];
+        $n = 0;
+        foreach ($blobs as $name => $bytes) {
+            $n += (-$n) & 7;
+            $off[$name] = $n;
+            $n += \strlen($bytes);
+        }
+        return $off;
+    }
     /**
      * ARM64_RELOC_UNSIGNED entries (length 3, extern) for the pointer words of one section.
      * @param array<string, int> $off
