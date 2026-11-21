@@ -863,6 +863,8 @@ final class InferTypes implements Pass
      *  concrete-element array param stays authoritative across a store: a
      *  cell-array value assigned to it de-cellifies (see inferStoreLocal). */
     private array $currentParamTypes = [];
+    /** @var array<string, bool> by-reference params of the function being inferred */
+    private array $currentByRefParams = [];
     /** @var array<string, bool> by-value bare-`array` params of the function being inferred */
     private array $arrayHintedParamNames = [];
     /** @var array<string,string> kind-alias local → object local: a `$k = $obj->kind`

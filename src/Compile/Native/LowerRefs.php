@@ -761,6 +761,19 @@ trait LowerRefs
         }
         if ($k !== 'c') {
             $this->refCoOwn($val, $v, $k);
+            // a typed-element array into a by-ref slot the front end types cell-elemented (InferNodes::inferStoreLocal,
+            // #776): its buffer becomes cells here, as LLVM's refStoreNeedsCellify builds it, so later writes agree
+            if ($k === 'a' && $n->type->isArray() && self::cellElems($n->type) && $val->type->isArray() && !self::cellElems($val->type)) {
+                $en = self::enumOf($val->type->element);
+                if ($en !== null) {
+                    $this->usedEnums[$en->name] = true;
+                    $v = $this->call(ArrayRuntime::ENUM_CELLS, [$v, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a');
+                } elseif (self::typedElems($val->type)) {
+                    $v = $this->call(ArrayRuntime::CELLIFY, [$v], 'a');
+                } else {
+                    $this->reject('array into a cell-element reference', $val->type->toString());
+                }
+            }
         } else {
             $v = $this->trefCopy($v);
             $this->trefCheck($this->boxAt($name), $v);
