@@ -1149,6 +1149,64 @@ trait LowerBuiltins
     }
 
     /**
+     * A by-value param whose docblock claims a concrete element and that a cell site floored to cell elements
+     * ({@see \Compile\Mir\Param::$docClaim}): the claim is checked at entry ({@see claimCheck}), where php raises a
+     * param's TypeError.
+     */
+    private function claimChecks(\Compile\Mir\FunctionDef $fd, int $first): void
+    {
+        foreach ($fd->params as $i => $p) {
+            if ($i >= $first && $p->docClaim !== null && isset($this->locals[$p->name])
+                && $p->type->kind === Type::KIND_ARRAY && ($p->type->element->kind ?? '') === Type::KIND_CELL) {
+                $this->claimCheck($fd, $i, $this->locals[$p->name]);
+            }
+        }
+    }
+
+    /**
+     * Array `$arr` (borrowed) against the docblock element claim of `$fd`'s param `$i` ({@see ArrayRuntime::CLAIM}):
+     * php's TypeError for the first element that breaks it, with the LLVM path's words
+     * (`EmitLlvmModule::emitClaimChecks`). At entry of a floored param, and before a cell array is converted
+     * ({@see ArrayRuntime::TYPED}, which coerces scalars as a typed param does) for an unfloored one.
+     */
+    private function claimCheck(\Compile\Mir\FunctionDef $fd, int $i, int $arr): void
+    {
+        $p = $fd->params[$i];
+        $claim = $p->docClaim;
+        if ($claim === null || !$p->docElemClaim || $p->byRef || $p->variadic || $claim->element === null || self::enumOf($claim->element) !== null) {
+            return;
+        }
+        $el = $claim->element;
+        $outer = self::hintOf($el);
+        if ($outer < 0 || $outer === MemoryAbi::ARRAY_ELEM_HINT_CELL) {
+            return;
+        }
+        $inner = 0;
+        $want = $el;
+        if ($el->kind === Type::KIND_ARRAY && !$el->isShape() && $el->element !== null && self::enumOf($el->element) === null) {
+            $ic = self::hintOf($el->element);
+            if ($ic >= 0 && $ic !== MemoryAbi::ARRAY_ELEM_HINT_CELL) {
+                $inner = $ic;
+                $want = $el->element;
+            }
+        }
+        $bad = $this->call(ArrayRuntime::CLAIM, [$arr, $this->kInt($outer), $this->kInt($inner)], 'i');
+        $k = $want->kind;
+        $names = [Type::KIND_INT => 'int', Type::KIND_FLOAT => 'float', Type::KIND_STRING => 'string', Type::KIND_BOOL => 'bool', Type::KIND_ARRAY => 'array'];
+        $name = $names[$k] ?? 'mixed';
+        if ($k === Type::KIND_OBJ && $want->class !== null && $want->class !== '') {
+            $name = \ltrim($want->class, '\\');
+        }
+        $self = \count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0;
+        $disp = $this->fnDisplay($fd);
+        $cut = \strpos($disp, '$');
+        $head = ($cut === false ? $disp : \substr($disp, 0, $cut)) . '(): Argument #' . (string)($i + 1 - $self) . ' ($' . $p->name . ') must be of type ' . $name . ', ';
+        foreach ([[1, 'int'], [2, 'bool'], [3, 'null'], [4, 'string'], [6, 'float'], [7, 'array'], [8, 'object']] as $g) {
+            $this->raiseIf('eq', $bad, $g[0], true, 'TypeError', $head . $g[1] . ' given');
+        }
+    }
+
+    /**
      * php's TypeError for null reaching a non-nullable parameter (`f(): Argument #1 ($x) must be of type string,
      * null given`; ` called in F on line N` for a user function). A string argument holding null is
      * {@see Runtime::NULL_STR} (a `?string` / never-written string); a cell argument holding CELL_NULL into a typed

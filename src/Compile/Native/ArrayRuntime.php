@@ -69,6 +69,9 @@ final class ArrayRuntime
     public const ENUM_CELLS = '__nrt_a_enum_cells';
     /** `(a, hint, site, suffix)`: `a` (borrowed) as a buffer of element class `hint` (+1), or 0 and php's TypeError. */
     public const TYPED = '__nrt_a_typed';
+    /** `(a, kind, inner)` → 0 when every element of `a` meets a docblock element claim (`kind` an `ARRAY_ELEM_HINT_*`,
+     *  `inner` the nested claim of an ARR kind or 0), else the cell tag of the first that does not. Read-only. */
+    public const CLAIM = '__nrt_a_claim';
     public const UNION = '__nrt_a_union';
     public const SPREAD_C = '__nrt_a_spread_c';
     /** `(l, r, mode)`: mode 0 `==` (0/1), 1 `===` (0/1), 2 `<=>` (-1 / 0 / 1, 2 uncomparable) between two arrays. */
@@ -224,6 +227,8 @@ final class ArrayRuntime
             $this->cellify($b);
         } elseif ($name === self::ENUM_CELLS) {
             $this->enumCells($b);
+        } elseif ($name === self::CLAIM) {
+            $this->claim($b);
         } elseif ($name === self::TYPED) {
             $this->typed($b);
         } elseif ($name === self::CMP) {
@@ -1941,6 +1946,179 @@ final class ArrayRuntime
         $keep = self::andk($b, $flags, ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
         $b->st($b->op('orr', $keep, $hint), $c, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $b->ret($c);
+    }
+
+    /**
+     * {@see CLAIM}: the LLVM path's `__mir_claim_check` ({@see \Compile\Runtime\UnifiedArrayRuntime::emitClaimCheck}).
+     * A buffer hinted `kind` answers at once; an int meets a float claim; a REF is seen through;
+     * an untagged word with clear top bits is a raw value (a CELL-stamped buffer may hold raw pointers) and answers for itself.
+     */
+    private function claim(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $kind = $b->param();
+        $inner = $b->param();
+        $ok = $b->block();
+        $some = $b->block();
+        $b->cbr('eq', $a, 0, true, $ok, $some);
+        $b->at($ok);
+        $b->ret($b->k(0));
+        $b->at($some);
+        $hint = self::andk($b, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $same = $b->block();
+        $diff = $b->block();
+        $b->cbr('eq', $hint, $kind, false, $same, $diff);
+        $b->at($same);
+        $b->cbr('eq', $inner, 0, true, $ok, $diff);
+        $b->at($diff);
+        $walk = $b->block();
+        $notCell = $b->block();
+        $notZero = $b->block();
+        $b->cbr('eq', $hint, 0, true, $walk, $notZero);
+        $b->at($notZero);
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_CELL, true, $walk, $notCell);
+        $b->at($notCell);
+        $rawArr = $b->block();
+        $raw = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_ARR, true, $rawArr, $raw);
+        $b->at($rawArr);
+        $b->cbr('eq', $kind, MemoryAbi::ARRAY_ELEM_HINT_ARR, true, $walk, $raw);
+        // a typed buffer of another kind: its kind is every element's (an int meets a float claim, a scalar a string one)
+        $b->at($raw);
+        $intBuf = $b->block();
+        $rawBad = $b->block();
+        $strK = $b->block();
+        $numK = $b->block();
+        $notInt = $b->block();
+        $notFloat = $b->block();
+        $b->cbr('eq', $kind, MemoryAbi::ARRAY_ELEM_HINT_STR, true, $strK, $numK);
+        $b->at($strK);
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_INT, true, $ok, $notInt);
+        $b->at($notInt);
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_FLOAT, true, $ok, $notFloat);
+        $b->at($notFloat);
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_BOOL, true, $ok, $rawBad);
+        $b->at($numK);
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_INT, true, $intBuf, $rawBad);
+        $b->at($intBuf);
+        $b->cbr('eq', $kind, MemoryAbi::ARRAY_ELEM_HINT_FLOAT, true, $ok, $rawBad);
+        $b->at($rawBad);
+        $b->ret(self::claimTag($b, $hint));
+        $b->at($walk);
+        $want = self::claimTag($b, $kind);
+        $len = $b->call(self::LIVE_LEN, [$a]);
+        $h = self::hashed($b, $a);
+        $i = $b->k(0);
+        $loop = $b->block();
+        $body = $b->block();
+        $b->br($loop);
+        $b->at($loop);
+        $b->cbr('ge', $i, $len, false, $ok, $body);
+        $b->at($body);
+        $w = $b->f->newVreg();
+        $b->mov($w, self::elemAt($b, $a, $i, $h));
+        $t = $b->f->newVreg();
+        $judge = $b->block();
+        $notArr = $b->block();
+        $b->mov($t, $b->k(MemoryAbi::CELL_TAG_ARRAY));
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_ARR, true, $judge, $notArr);
+        $b->at($notArr);
+        if (Program::$refCells) {
+            $ref = $b->block();
+            $plain = $b->block();
+            RefRuntime::isRef($b, $w, $ref, $plain);
+            $b->at($ref);
+            $b->mov($w, $b->ld(RefRuntime::boxOf($b, $w), 0));
+            $b->br($plain);
+            $b->at($plain);
+        }
+        $tagged = $b->block();
+        $untag = $b->block();
+        $b->cbr('hi', $w, $b->k(MemoryAbi::CELL_TAGGED_MIN), false, $tagged, $untag);
+        $b->at($tagged);
+        $b->mov($t, self::andk($b, self::lsr($b, $w, MemoryAbi::CELL_TAG_SHIFT), MemoryAbi::CELL_TAG_MASK));
+        $b->br($judge);
+        $b->at($untag);
+        $b->mov($t, $b->k(MemoryAbi::CELL_TAG_FLOAT));
+        $top = $b->block();
+        $b->cbr('eq', self::lsr($b, $w, 48), 0, true, $top, $judge);
+        $b->at($top);
+        $b->mov($t, $b->k(0));
+        $b->br($judge);
+        $b->at($judge);
+        $good = $b->block();
+        $c1 = $b->block();
+        $c2 = $b->block();
+        $intLike = $b->block();
+        $c3 = $b->block();
+        $bad = $b->block();
+        $b->cbr('eq', $t, $want, false, $good, $c1);
+        $b->at($c1);
+        $b->cbr('eq', $t, 0, true, $good, $c2);
+        $b->at($c2);
+        // a string claim takes any scalar, as a coercive `string` parameter does
+        $strC = $b->block();
+        $numC = $b->block();
+        $b->cbr('eq', $kind, MemoryAbi::ARRAY_ELEM_HINT_STR, true, $strC, $numC);
+        $b->at($strC);
+        foreach ([MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT, MemoryAbi::CELL_TAG_FLOAT] as $st) {
+            $nx = $b->block();
+            $b->cbr('eq', $t, $st, true, $good, $nx);
+            $b->at($nx);
+        }
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_BOOL, true, $good, $bad);
+        $b->at($numC);
+        $isBig = $b->block();
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_INT, true, $intLike, $isBig);
+        $b->at($isBig);
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_BIGINT, true, $intLike, $bad);
+        $b->at($intLike);
+        $b->cbr('eq', $kind, MemoryAbi::ARRAY_ELEM_HINT_INT, true, $good, $c3);
+        $b->at($c3);
+        $b->cbr('eq', $kind, MemoryAbi::ARRAY_ELEM_HINT_FLOAT, true, $good, $bad);
+        $b->at($bad);
+        $big = $b->block();
+        $other = $b->block();
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_BIGINT, true, $big, $other);
+        $b->at($big);
+        $b->ret($b->k(MemoryAbi::CELL_TAG_INT));
+        $b->at($other);
+        $b->ret($t);
+        $b->at($good);
+        $next = $b->block();
+        $arrEl = $b->block();
+        $nest = $b->block();
+        $b->cbr('eq', $t, MemoryAbi::CELL_TAG_ARRAY, true, $arrEl, $next);
+        $b->at($arrEl);
+        $b->cbr('ne', $inner, 0, true, $nest, $next);
+        $b->at($nest);
+        $r = $b->call(self::CLAIM, [self::andk($b, $w, MemoryAbi::CELL_PAYLOAD_MASK), $inner, $b->k(0)]);
+        $nestBad = $b->block();
+        $b->cbr('ne', $r, 0, true, $nestBad, $next);
+        $b->at($nestBad);
+        $b->ret($r);
+        $b->at($next);
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+    }
+
+    /** The cell tag every element of a buffer hinted `$hint` carries ({@see claim}). */
+    private static function claimTag(LirBuilder $b, int $hint): int
+    {
+        $t = $b->f->newVreg();
+        $b->mov($t, $b->k(MemoryAbi::CELL_TAG_PTR));
+        foreach ([[MemoryAbi::ARRAY_ELEM_HINT_OBJ, MemoryAbi::CELL_TAG_OBJ], [MemoryAbi::ARRAY_ELEM_HINT_ARR, MemoryAbi::CELL_TAG_ARRAY],
+                [MemoryAbi::ARRAY_ELEM_HINT_INT, MemoryAbi::CELL_TAG_INT], [MemoryAbi::ARRAY_ELEM_HINT_FLOAT, MemoryAbi::CELL_TAG_FLOAT],
+                [MemoryAbi::ARRAY_ELEM_HINT_BOOL, MemoryAbi::CELL_TAG_BOOL]] as $m) {
+            $y = $b->block();
+            $n = $b->block();
+            $b->cbr('eq', $hint, $m[0], true, $y, $n);
+            $b->at($y);
+            $b->mov($t, $b->k($m[1]));
+            $b->br($n);
+            $b->at($n);
+        }
+        return $t;
     }
 
     /** The element word at position `$i` of a compacted array with flags `$hashed`. */

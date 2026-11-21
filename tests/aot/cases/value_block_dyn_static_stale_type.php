@@ -19,6 +19,9 @@ final class K {
         echo self::$$n->a, "\n";
     }
 }
+// a `mixed` element keeps the argument a cell array (the floored path) while honouring the `Lit[]` claim
+/** @return mixed */
+function anyLit(int $i): mixed { return new Lit(new Span($i)); }
 for ($i = 0; $i < 4; $i++) {
-    K::run(new Call([new Lit(new Span($i)), $i > 100 ? "x" : $i]), $i % 2 ? 'one' : 'two');
+    K::run(new Call([new Lit(new Span($i)), anyLit($i)]), $i % 2 ? 'one' : 'two');
 }

@@ -695,6 +695,12 @@ trait LowerObjects
             if ($pk === 'a' && self::typedElems($p->type) && self::kind($a->type) === 'a' && self::cellElems($a->type)) {
                 // a cell-element array into a typed-element parameter (`string[]`): a converted +1 copy, given back after
                 $v = $this->expr($a);
+                $mark = \count($this->tmpV);
+                if (self::freshArr($a)) {
+                    $this->pushTmp($v, 'a');
+                }
+                $this->claimCheck($fd, $i + $skip, $v);
+                $this->truncTmp($mark);
                 $pre = $this->fnDisplay($fd) . '(): Argument #' . (string)($i + 1) . ' ($' . $p->name . ') must be of type ' . self::hintText($p->type, false);
                 $this->raiseUsed['TypeError'] = true;
                 $t = $this->call(ArrayRuntime::TYPED, [$v, $this->kInt(self::hintOf($p->type->element ?? Type::cell())), $this->lit($pre), $this->sfx(' given')], 'i');

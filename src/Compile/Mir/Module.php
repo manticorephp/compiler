@@ -241,6 +241,10 @@ final class Module
     /** @var array<string, bool> `'Class::method'` string literals the module spells */
     public array $callableStaticStrings = [];
 
+    /** @var array<int, string> `spl_object_id` of an argument whose values meet a docblock element claim only at run time
+     *  (a cell, a cell-element array) → the php head of its TypeError (`C::m(): Argument #1 ($xs) `), set by TypeCheck */
+    public array $claimArgHeads = [];
+
     /** Method FunctionDef name ("Class__method") → backtrace frame display
      *  ("Class->method" / "Class::method"). Built at lowering (stable string
      *  ops); EmitLlvm stamps the correct name at a method's entry, because the

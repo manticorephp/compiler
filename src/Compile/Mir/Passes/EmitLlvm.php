@@ -379,6 +379,8 @@ final class EmitLlvm implements EmitVisitor
 
     /** @var array<string, bool> {@see Module::$callableStaticStrings} */
     private array $callableStaticStrings = [];
+    /** @var array<int, string> {@see Module::$claimArgHeads} */
+    private array $claimArgHeads = [];
 
     /** @var array<string, bool> {@see EmitLlvmCalls::staticStringArms} */
     private array $staticStringArmsMemo = [];
@@ -397,6 +399,8 @@ final class EmitLlvm implements EmitVisitor
      *  @var array<string, string> — @var pins the string value type (a bare
      *  `array` erases it: values read back as raw pointer ints). */
     private array $methodDisplay = [];
+    /** @var array<string, string> {@see \Compile\Mir\Module::$methodDisplay} whether or not backtraces are on: names a claim check's TypeError */
+    private array $fnDisplayNames = [];
 
     /** @var array<string, \Compile\Mir\EnumDef> */
     private array $enums = [];
@@ -813,12 +817,14 @@ final class EmitLlvm implements EmitVisitor
         $this->callableArrayMethods = $module->callableArrayMethods;
         $this->callableArrayAnyName = $module->callableArrayAnyName;
         $this->callableStaticStrings = $module->callableStaticStrings;
+        $this->claimArgHeads = $module->claimArgHeads;
         $this->enums = $module->enums;
         $this->own = new \Compile\Mir\Ownership(\Compile\Mir\OwnershipContext::fromModule($module));
         $this->nothrow = \Compile\Mir\NothrowSummary::fromModule($module);
         if (\Compile\Stats::$on) { $this->nothrow->reportSites($module); }
         $this->typeDefs = $module->typeDefs;
         $this->methodDisplay = $module->needsBacktrace ? $module->methodDisplay : [];
+        $this->fnDisplayNames = $module->methodDisplay;
         $this->interfaceNames = $module->interfaceNames;
         $this->interfaceMethods = $module->interfaceMethods;
         $this->internalInterfaceNames = $module->internalInterfaceNames;

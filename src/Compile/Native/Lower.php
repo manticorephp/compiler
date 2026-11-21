@@ -878,6 +878,7 @@ final class Lower
                 $this->emit(new LirOp('call', $l, [$l], 0, false, ArrayRuntime::COPY));
             }
         }
+        $this->claimChecks($fd, $first);
         if ($fd->name === '__main') {
             $this->globalRuntimeInits();
         }

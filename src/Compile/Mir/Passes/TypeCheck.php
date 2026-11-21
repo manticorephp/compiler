@@ -45,6 +45,9 @@ final class TypeCheck
      */
     public bool $demoteArgMismatch = false;
 
+    /** @var array<int, string> {@see Module::$claimArgHeads} */
+    private array $claimArgHeads = [];
+
     /**
      * `--strict=shapes`: a declared `array{…}` shape is CLOSED, an extra key in
      * the given array is an error. Off, php's view: the docblock is not checked,
@@ -118,6 +121,7 @@ final class TypeCheck
             if (!$this->reprOnly) { $this->checkReturns($fn); }
             $this->checkNode($fn->body, $fn->name);
         }
+        if (!$this->castOnly) { $module->claimArgHeads = $this->claimArgHeads; }
         return $module;
     }
 
@@ -504,6 +508,23 @@ final class TypeCheck
             if (!isset($params[$pi])) { break; }
             $p = $params[$pi];
             if ($p->variadic) { $this->floatPack($arg, $p); break; }
+            // A docblock element claim the argument meets only at run time: the boundary's TypeError names the call.
+            if ($p->docElemClaim && !$p->byRef && $this->demoteArgMismatch) {
+                $brk = $this->litClaimBreak($arg, $p->type);
+                if ($brk !== null) {
+                    $this->demoteElemClaim($site, $arg, $p, $label, $ai, $inFn, $brk[0], $brk[1]);
+                    return;
+                }
+            }
+            if ($p->docElemClaim && !$p->byRef && !$this->castOnly) {
+                $at = $arg->type;
+                $ek = $at->isArray() && $at->element !== null ? $at->element->kind : '';
+                if ($at->kind === Type::KIND_CELL || $ek === Type::KIND_CELL || $ek === Type::KIND_UNKNOWN) {
+                    $callee = \str_replace('->', '::', $label);
+                    if (\str_starts_with($callee, 'new ')) { $callee = \substr($callee, 4) . '::__construct'; }
+                    $this->claimArgHeads[\spl_object_id($arg)] = $callee . '(): Argument #' . (string)($ai + 1) . ' ($' . $p->name . ') ';
+                }
+            }
             // Coercive mode: an object bound to a `string` param is rendered by its
             // `__toString`, a scalar by its text. Left alone, the callee read the
             // object POINTER, or the raw int (`$this->escape(404)`), as string bytes.
@@ -559,6 +580,13 @@ final class TypeCheck
                 continue;
             }
             $why = $this->arrayReprConflict($arg->type, $p->type);
+            // A docblock element claim the argument's known elements break is php code that runs: the claim is
+            // this compiler's, so it is checked where the call is made (TypeError), as the dynamic path does.
+            if ($why !== null && $p->docElemClaim && $this->demoteArgMismatch && \str_starts_with($why, 'array ELEMENT')
+                && !Type::claimCoerces($p->type, $arg->type)) {
+                $this->demoteElemClaim($site, $arg, $p, $label, $ai, $inFn);
+                return;
+            }
             if ($why !== null) {
                 $this->errors[] = $this->at($arg) . $inFn . '(): argument ' . (string)($ai + 1) . ' to '
                     . $label . '() — ' . $why . ' (' . $arg->type->toString()
@@ -604,6 +632,12 @@ final class TypeCheck
         if (\str_starts_with($callee, 'new ')) { $callee = \substr($callee, 4) . '::__construct'; }
         $msg = $callee . '(): Argument #' . (string)($ai + 1) . ' ($' . $p->name . ') must be of type '
             . $this->phpTypeName($p->type) . ', ' . $this->phpTypeName($this->provenType($arg)) . ' given';
+        $this->throwAtSite($site, $arg, $msg, $inFn);
+    }
+
+    /** The call's LAST argument becomes `true ? throw new TypeError($msg) : <arg>` ({@see demoteToTypeError}). */
+    private function throwAtSite(Node $site, Node $arg, string $msg, string $inFn): void
+    {
         $line = $arg->line;
         $str = new \Compile\Mir\StringConst($msg, Type::string_());
         $zero = new \Compile\Mir\IntConst(0, Type::int_());
@@ -618,6 +652,57 @@ final class TypeCheck
         $site->args = $args;
         foreach ([$str, $zero, $none, $err, $throw, $guard] as $made) { $made->line = $line; }
         $this->warnings[] = ($arg->line > 0 ? 'line ' . (string)$arg->line . ': warning: ' : 'warning: ') . $inFn . '(): ' . $msg . ' — throws TypeError if reached';
+    }
+
+    /**
+     * {@see demoteToTypeError} for a docblock ELEMENT claim: the message names the innermost element kinds that
+     * disagree (`int`, `string given`), the words the typed boundary of a dynamic call raises at run time.
+     */
+    private function demoteElemClaim(Node $site, Node $arg, \Compile\Mir\Param $p, string $label, int $ai, string $inFn,
+        ?Type $want = null, ?Type $have = null): void
+    {
+        if ($want === null || $have === null) {
+            $want = $p->type;
+            $have = $arg->type;
+            while ($want->isArray() && $have->isArray() && $want->element !== null && $have->element !== null) {
+                $want = $want->element;
+                $have = $have->element;
+            }
+        }
+        $callee = \str_replace('->', '::', $label);
+        if (\str_starts_with($callee, 'new ')) { $callee = \substr($callee, 4) . '::__construct'; }
+        $msg = $callee . '(): Argument #' . (string)($ai + 1) . ' ($' . $p->name . ') must be of type '
+            . $this->phpTypeName($want) . ', ' . $this->phpTypeName($have) . ' given';
+        $this->throwAtSite($site, $arg, $msg, $inFn);
+    }
+
+    /**
+     * The first element of an array literal, at any depth the claim names, whose own type breaks a docblock element
+     * claim: `[claimed, given]`, else null. The call builds such a literal straight in the claim's representation, so
+     * no run-time boundary would see it. A cell or union element is left to the run time; an object claim is not judged.
+     * @return Type[]|null
+     */
+    private function litClaimBreak(Node $lit, Type $claim): ?array
+    {
+        if (!$lit instanceof \Compile\Mir\ArrayLit || !$claim->isArray() || $claim->element === null) { return null; }
+        $want = $claim->element;
+        $wk = $want->kind;
+        foreach ($lit->elements as $el) {
+            $v = $el->value;
+            if ($v->kind === Node::KIND_SPREAD) { return null; }
+            if ($wk === Type::KIND_ARRAY && $v instanceof \Compile\Mir\ArrayLit) {
+                $r = $this->litClaimBreak($v, $want);
+                if ($r !== null) { return $r; }
+                continue;
+            }
+            $gk = $v->type->kind;
+            if ($gk === $wk || $gk === Type::KIND_CELL || $gk === Type::KIND_UNKNOWN || $gk === Type::KIND_UNION) { continue; }
+            if (Type::claimKindCoerces($wk, $gk)) { continue; }
+            if ($wk !== Type::KIND_INT && $wk !== Type::KIND_FLOAT && $wk !== Type::KIND_STRING && $wk !== Type::KIND_BOOL
+                && $wk !== Type::KIND_ARRAY) { continue; }
+            return [$want, $v->type];
+        }
+        return null;
     }
 
     private function phpTypeName(Type $t): string

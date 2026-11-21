@@ -1241,6 +1241,10 @@ final class InferTypes implements Pass
      */
     private function withdrawDocArrayClaims(FunctionDef $fn): void
     {
+        // A prelude body stands in for a php builtin, which takes whatever it is given; an imported one is the library's.
+        if ($fn->isPrelude || $fn->isExtern) {
+            foreach ($fn->params as $p) { $p->docElemClaim = false; $p->docClaim = null; }
+        }
         foreach ($fn->params as $p) {
             if (!$p->docOnly || $fn->body === null) { continue; }
             if ($this->castsParamToArray($fn->body, $p->name)) {
@@ -1248,6 +1252,8 @@ final class InferTypes implements Pass
                 $p->arrayHinted = false;
                 $p->docList = false;
                 $p->docOnly = false;
+                $p->docElemClaim = false;
+                $p->docClaim = null;
             }
         }
     }
@@ -2361,7 +2367,7 @@ final class InferTypes implements Pass
                 if ($a->kind === Node::KIND_NULL_CONST && $this->byRefParamKey($key)) { $this->omittedRefSites[$key] = true; continue; }
                 // A synthesized dispatcher (an invoke trampoline, a callable arm) hands on an element of its
                 // `mixed[]` argument pack: a cell by construction, says nothing about the callee's callers, and is
-                // conformed to the parameter at the call ({@see EmitLlvmCalls::emitArgCollectingLitElems}). As a site it
+                // conformed to the parameter at the call ({@see EmitLlvmCalls::trampCellArrayArg}). As a site it
                 // floored every array parameter of every method once a module had one dynamic method call, and
                 // each direct caller then rebuilt its array as cells per call. A BY-REF parameter still counts:
                 // the callee writes the caller's buffer, which a conformed copy would not carry back.
