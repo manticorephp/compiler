@@ -87,6 +87,8 @@ run_one() {
     local memargs=() mm
     mm=$(grep -o "@memory [a-z]*" "$src" | head -1 | cut -d" " -f2)
     if [[ -n "$mm" ]]; then memargs=(--memory "$mm"); fi
+    # a `// @native` repro is a native-backend bug: it compiles with --backend=native
+    grep -q "^// @native" "$src" && memargs+=(--backend=native)
     mc_limit "$COMPILE_TIMEOUT" "$MANTICORE" compile ${memargs[@]+"${memargs[@]}"} "$src" -o "$bin" > "$log" 2>&1 || crc=$?
     if [[ $crc -eq 124 ]]; then
         why="compile TIMEOUT >${COMPILE_TIMEOUT}s"
