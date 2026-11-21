@@ -267,6 +267,10 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
 - **M15 Self-host through native.** The compiler's `src/` compiles with the native backend, gen2 == gen3 binary
   fixpoint, install smoke. Everything above. Never touches the LLVM path; the bootstrap pin stays the LLVM release
   until native is a published release (two-step rule applies to any new syntax only).
+  **Started 2026-11-21** (`spike/native-m15`, `stdlib.md` §21): `NBE_REFUSE_ALL=1` (`debugging.md`) tallies every
+  refusal of `bin/manticore compile --backend=native --no-analyze src` in one run (front end ~76 s, 2 GB RSS). Refused
+  functions 1078 → see §21 for the last count; the compiler binary does not link yet (long tail of small clusters,
+  listed there).
 - **M16 Debug info and tooling (D).** Neither backend emits debug info today (the LLVM path has no `-g` either), so
   `lldb` / `gdb` show no source lines, `perf` / Instruments cannot walk stacks, and a crash prints nothing useful.
   Deliverables, each with a test:

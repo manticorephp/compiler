@@ -763,3 +763,53 @@ registry (`Filter\FilterFailedException`).
   `--arch x86_64` 386 (OpenSSL cases skipped); `bin/build` twice byte-identical; `xfail.sh` 103 XFAIL, 0 XPASS.
 - **LLVM impact**: the only shared change is the `__mc_mb_iconv_cells` docblock (the dump links no stdlib, so
   `dump-llvm-mir` cannot show it); LLVM subset `mb` 24/24.
+
+## 21. Self-compile (M15 start, 2026-11-21, `spike/native-m15`)
+
+The probe: `bin/manticore compile --backend=native --no-analyze src -o <out>` (front end ~76 s, ~2 GB RSS). It stopped at
+the first refusal; `NBE_REFUSE_ALL=1` (`debugging.md`) now records each function's first refusal and lowers the next
+one (a refused extern still gets plain calls from its callers, so refusals do not cascade), then prints a histogram —
+key = the message without function, `$names` and type, plus the lowering that refused (`@argFor`), three examples each —
+and the 60 most frequent exact messages; `=all` lists every refused function. Default behaviour is unchanged.
+
+| cluster (first tally, 1078 functions) | root cause | fix |
+|---|---|---|
+| `extern function` of `__mc_fast_list$mono$p0_vec_cell` (the first stop) | `src/` defines the stdlib's functions as user code; the stdlib `.sig`'s own Monomorphize clones stayed imported, so a call bound to an extern clone | `StdlibSource::frontEnd`: a clone whose base the program defines leaves the `.sig` imports (the module mints it) |
+| `ternary / load_local @argFor` in `__mc_pset_*` (289) | ReflectionProperty's accessors were rooted for every class under `reflectAll`; their stores of a `mixed` into nested typed arrays / typed statics had no lowering | accessors are rooted only once `__mc_refl_prop_getter` / `_setter` is reached (`ReflData::roots($m, true)`); a cell into a typed static (array / object) is checked and stored; `typedElems` accepts nested typed arrays and `typedConv` converts them through `ArrayRuntime::TYPED_DEEP` (level by level, the outer copy made private by COW) — every former `TYPED` site goes through it |
+| `call LirBuilder__call with 3 args` (+ `op`, `addi`, `ret`: 206) | a `-1` parameter default stayed a `neg` node (no ConstFold over defaults) | shared front end: `LowerFromAst::lowerUnary` folds `-<int literal>` |
+| `magic __get over differing classes of Node` (106) | `$n->left` on an abstract base where only subclasses declare the property (the compiler's MIR / AST walkers) | `polyProp` / `polyPropRead`: a switch on the object's class id (`cellObjSwitch` over the object as a borrowed cell) restricted to the receiver's concrete classes — the slot as the result's class, a bag / `__get` / `?T` slot unboxed with php's TypeError, php's "Undefined property" (an Error by the project rule) for a class without it; stores / isset / unset / `??` route to the cell-receiver arms; a union receiver (`FunctionDecl\|ClassDecl`) takes the same path |
+| `cast : string @cellCast` (82) | TypeCheck's keep-null `(string)` of a cell into a builtin's string parameter (`ord($c)`) | `cellCast`: null stays the null string (the builtin's own check answers), anything else php's conversion |
+| `call Walk__children with 0 args` (+ `Effects__toString`: 34) | a cell receiver's dispatch over every class with that method name met a static method | the arm calls a static method without the object (ArgumentCountError for too few, surplus arguments dropped as php does) |
+| `nullcoalesce` over arrays (≈40) | `$a ?? null` / `?? []` over arrays: natively `[]` is the null buffer | `?? null` over an array is a cell natively (`InferNodes`, behind `CompileArgs::$backend`); `$a ?? []` over an array value is the left; a `?array` return is a cell natively (`eraseUnknownParams`, #795) |
+| `isset / ?? on a fresh array temp` (38) | `isset(self::MAP[$k])`, `self::MAP[$k] ?? d` | the temp is held, probed, released |
+| `switch subject : string` (10) | only a string local was a switch subject | any string expression; a fresh one is released on the way into the picked body |
+| `array arm of another element shape` (18) | `$c ? $ints : $cells` | a typed arm of a cell-element conditional is boxed (`CELLIFY`); the reverse stays refused |
+| `property ParseError::$errLine` (7) | `@var ParseError[]` inside `namespace Parser` resolved to the global prelude class | shared front end: `resolveClassHint` tries the current namespace (and its ancestors) before a global class of the same short name |
+| `mixed-result dispatch with a computed argument` (14) | per-arm argument evaluation | computed arguments are evaluated once into synthetic locals, fresh ones released after the dispatch |
+| `call to non-user function error_log` (30) | a codegen builtin with no PHP body (the bootstrap rule) | `error_log` in `BuiltinTwins.php` (stderr after the echo buffer drains; type 3 appends to a file); LLVM still shadows it with its builtin |
+| `unsupported builtin gettype / is_numeric / …` (11) | `src/` defines the twins as user code, so prelude/native's real bodies lost | a twin that only names the builtin is not the program's own (`StdlibSource`): the unit's body comes first and the walk takes it; a twin of a name native lowers inline is never walked |
+
+Found on the way and fixed: a boxed (mixed-result) dispatch dropped the surplus arguments `func_get_args()` reads (every
+arm now passes the written count); `$o->p ?? null` over a typed int property was typed int (LLVM printed garbage for an
+uninitialized slot: now a cell, `coalesce_null_uninit_prop`), and the cell coalesce of a typed property asks isset
+first; `Ffi\Ptr === 0` compares the address (the compiler's `fgets(…) === 0`).
+
+- **Tests**: `nat_poly_prop`, `nat_poly_prop_bag`, `nat_poly_prop_coalesce`, `nat_union_prop`, `nat_typed_deep`,
+  `nat_static_cell_store`, `nat_cell_static_method`, `nat_cell_str_param`, `nat_isset_fresh`, `nat_switch_str_expr`,
+  `nat_tern_cellify`, `nat_coalesce_null_array`, `nat_coalesce_typed_uninit`, `nat_nullable_array_return`,
+  `nat_doc_ns_shadow`, `nat_dispatch_computed_arg`, `nat_dispatch_boxed_fa`, `nat_error_log`; aot
+  `coalesce_null_uninit_prop`, `native_nullable_array_return_null` (promoted, #795).
+- **Filed**: #802 `$o->$m(…)` of a method taking a typed-element array by reference raises "Call to undefined method"
+  natively (no thunk); #803 `$n->v ?? null` over a subclass-only property reads another class's slot (LLVM).
+- **Tally**: refused functions 1078 → 138. **What blocks a native-built compiler now** (all small): `local $c : unknown`
+  (9: an override's bare `array` return does not inherit the abstract method's `@return Node[]`, so `foreach
+  ($n->children() as $c)` binds an unknown — a front-end docblock-inheritance job), `nullcoalesce` shapes (8), by-ref
+  foreach keys a dynamic call may take by reference (7), `dispatch of __construct over differing signatures` (5),
+  fresh-temp reads (`?? off a fresh cell temp`, `property read off a fresh object temp`: 8), by-ref element arguments
+  (pinned-base rule, 4), dynamic by-ref arguments not boxed (4), prelude printer arms the self-compile does not demand
+  (`__mir_var_dump`, `__mir_dump_object`, …: 4), `manticore_raw_str_bytes`, and singletons. Past the refusals the link
+  and the run of the binary are untested.
+- **LLVM impact**: `dump-llvm-mir` differs from the base compiler on 342 of the `tests/aot` cases: every one is the `-1`
+  literal (no overflow-checked `0 - 1` at the site; a static `= -1` is a constant global instead of an init store; the
+  dead `ArithmeticError` path gone), plus `coalesce_null_uninit_prop` (the fix). LLVM subsets `bitwise`, `coalesce`,
+  `intl_`, `namespace`, `static_prop`, `dyn_method`: all pass.

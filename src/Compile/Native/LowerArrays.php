@@ -1694,6 +1694,14 @@ trait LowerArrays
         if ($lk !== $want && $lk !== 'c') {
             $this->reject('foreach key $' . $name, $t->toString());
         }
+        if ($this->isRef($name) && $lk === 'c') {
+            // a key variable a dynamic call may take by reference lives in a box: the key (+1) replaces what it holds
+            $v = $this->call(ArrayRuntime::KEY_CELL_AT, [$arr, $i], 'c');
+            $old = $this->cellMark($this->ldw($this->boxAt($name), 0));
+            $this->refPut($name, $v);
+            $this->cellDrop($old);
+            return;
+        }
         $this->ownOp($fe->ownDropKey);
         $l = $this->local($name);
         if ($cell) {
