@@ -872,9 +872,10 @@ trait LowerArrays
             && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 'a' && !self::freshArr($l->array)) {
             return $this->coalesceObj($n, $l);
         }
-        if ($fk === 'o' && ($l instanceof \Compile\Mir\PropertyAccess_ || $l instanceof \Compile\Mir\LoadLocal) && self::kind($l->type) === 'o'
+        if ($fk === 'o' && ($l instanceof \Compile\Mir\PropertyAccess_ || $l instanceof \Compile\Mir\LoadLocal || $l instanceof StoreLocal) && self::kind($l->type) === 'o'
             && self::enumOf($l->type) === null && self::enumOf($n->right->type) === null && $this->own->condOwnedTemp($n)) {
-            // `$this->p ?? new C()` over a nullable object: the (borrowed) object when set, else the default; owned either way
+            // `$this->p ?? new C()` over a nullable object (a temp the front end spilled, `$t = f() ?? g()`: the local's): the
+            // (borrowed) object when set, else the default; owned either way
             $d = $this->f->newVreg();
             $hit = $this->f->newBlock();
             $no = $this->f->newBlock();

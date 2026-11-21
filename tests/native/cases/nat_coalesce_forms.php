@@ -19,3 +19,13 @@ function cnt(mixed $r): int { return count($r ?? []); }
 echo cnt(null), " ", cnt([1, 2]), "\n";
 function num(mixed $m): int { $v = $m ?? 5; return $v + 1; }
 echo num(null), " ", num(10), "\n";
+class W {
+    public bool $gone = false;
+    public function last(): ?Exception { return $this->gone ? new LogicException("last") : null; }
+    public function fail(): Exception { return new RuntimeException("gone away"); }
+    public function send(): void { throw $this->last() ?? $this->fail(); }
+}
+$w = new W();
+try { $w->send(); } catch (Exception $e) { echo get_class($e), " ", $e->getMessage(), "\n"; }
+$w->gone = true;
+try { $w->send(); } catch (Exception $e) { echo get_class($e), " ", $e->getMessage(), "\n"; }

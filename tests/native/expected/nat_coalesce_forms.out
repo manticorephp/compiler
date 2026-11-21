@@ -9,3 +9,5 @@ bool(false)
 untitled T
 0 2
 6 11
+RuntimeException gone away
+LogicException last
