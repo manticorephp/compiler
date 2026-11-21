@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // ReflectionMethod::invokeArgs with by-reference parameters: a [&$x] element binds the caller's variable; a plain
 // value element is a copy (php warns; not tested).
 class C {

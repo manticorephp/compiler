@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // new $c(...$assoc): string keys bind constructor parameters by name, skipped ones take their defaults.
 class Def { public function __construct(public $a = 1, public $b = "d", public array $c = [7]) {} }
 class Two { public function __construct(public readonly int $x, public readonly string $y = "yy") {} }
