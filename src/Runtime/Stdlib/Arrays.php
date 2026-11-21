@@ -290,6 +290,12 @@ function range(int|float|string $start, int|float|string $end, int|float $step =
         $a = \is_int($start) ? (int)$start : (int)$fs;
         $b = \is_int($end) ? (int)$end : (int)$fe;
         $span = $a <= $b ? $b - $a : $a - $b;
+        if ($span < 0 || \intdiv($span, $s) >= 1073741823) {
+            // php's HT_MAX_SIZE: the list is refused before it is built
+            $cnt = $span < 0 ? \PHP_INT_MAX : \intdiv($span, $s);
+            throw new \ValueError('The supplied range exceeds the maximum array size by ' . ($cnt - 1073741823) . ' elements: start='
+                . $a . ', end=' . $b . ', step=' . $s . '. Calculated size: ' . $cnt . '. Maximum size: 1073741824.');
+        }
         if ($span >= 0 && $span < 4611686018427387904) {
             return __mc_int_seq($a, $a <= $b ? $s : -$s, intdiv($span, $s) + 1);
         }
@@ -301,6 +307,10 @@ function range(int|float|string $start, int|float|string $end, int|float $step =
         return $out;
     }
     $span = $fs <= $fe ? $fe - $fs : $fs - $fe;
+    if ($span / $fstep >= 1073741823.0) {
+        throw new \ValueError('The supplied range exceeds the maximum array size by ' . \sprintf('%.1F', \floor($span / $fstep) + 1.0 - 1073741824.0)
+            . ' elements: start=' . \sprintf('%.1F', $fs) . ', end=' . \sprintf('%.1F', $fe) . ', step=' . \sprintf('%.1F', $fstep) . '. Max size: 1073741824');
+    }
     $n = (int)($span / $fstep);
     $out = [];
     $i = 0;
