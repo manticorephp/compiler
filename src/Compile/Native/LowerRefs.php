@@ -1516,7 +1516,7 @@ trait LowerRefs
         if ($lk !== $bk || !isset($this->locals[$name])) {
             $this->reject('by-ref argument $' . $name . ' for $' . $p->name, $root->type->toString());
         }
-        if ($bk === 'a' && \count($levels) === 1 && self::elemKind($levels[0]->array->type) === 'c' && !$this->ownsBuffer($name, false)
+        if ($bk === 'a' && \count($levels) === 1 && self::elemKind($levels[0]->array->type) === 'c' && !$this->ownsBuffer($name, false) && \str_starts_with($this->fn, '__mc_rtramp_')
             && ($pk === 'c' || $pk === 'a' || $pk === 's' || $pk === 'i' || $pk === 'f')) {
             return $this->borrowedElemRef($levels[0], $p, $ctx, $pi, $line);
         }
@@ -1553,7 +1553,7 @@ trait LowerRefs
     }
 
     /**
-     * {@see refArg}: an element of a borrowed cell-element array (a reflection trampoline's `$args[0]`) into a by-ref
+     * {@see refArg}: an element of a reflection trampoline's borrowed cell-element args (`$a[0]`) into a by-ref
      * param. A REF element (`invokeArgs($o, [&$x])`) binds its box, the buffer untouched; any other element is a
      * value (php: "must be passed by reference, value given"): the callee works on a copy in a temp, dropped after.
      */
