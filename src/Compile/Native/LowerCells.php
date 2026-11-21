@@ -2157,7 +2157,7 @@ trait LowerCells
      */
     public function ocmpFunction(): LirFunc
     {
-        $b = new LirBuilder(CellRuntime::OCMP);
+        $b = new LirBuilder(CellRuntime::OCMP . '_in');
         $x = $b->param();
         $y = $b->param();
         $mode = $b->param();
@@ -2202,6 +2202,27 @@ trait LowerCells
                 $off = $this->slotOf($c, $prop);
                 $pt = $this->slotType($c, $prop);
                 $pk = self::kind($pt);
+                $after = null;
+                $bit = $cd->initMapBit($prop);
+                if ($bit >= 0) {
+                    // an uninitialized typed property: both sides uninitialized skip it, one side alone is uncomparable (php)
+                    $io = $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS);
+                    $mk = 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS);
+                    $ix = $b->op('and', $b->ld($x, $io), $b->k($mk));
+                    $iy = $b->op('and', $b->ld($y, $io), $b->k($mk));
+                    $after = $b->block();
+                    $both = $b->block();
+                    $chk = $b->block();
+                    $one = $b->block();
+                    $b->cbr('eq', $ix, $iy, false, $both, $one);
+                    $b->at($one);
+                    $u1 = $b->f->newVreg();
+                    $b->emit(new LirOp('lsli', $u1, [$order], 1));
+                    $b->ret($u1);
+                    $b->at($both);
+                    $b->cbr('eq', $ix, 0, true, $after, $chk);
+                    $b->at($chk);
+                }
                 $wx = $b->ld($x, $off);
                 $wy = $b->ld($y, $off);
                 [$ax, $kind] = $this->propOperand($b, $wx, $pt, $pk);
@@ -2229,11 +2250,88 @@ trait LowerCells
                 $b->at($oBad);
                 $b->ret($o);
                 $b->at($next);
+                if ($after !== null) {
+                    $b->br($after);
+                    $b->at($after);
+                }
             }
             $b->ret($same);
             $b->at($n1);
         }
+        // no class arm: an enum case singleton, equal only to itself, else uncomparable (php's enum handler)
+        $self = $b->block();
+        $other = $b->block();
+        $b->cbr('eq', $x, $y, false, $self, $other);
+        $b->at($self);
         $b->ret($same);
+        $b->at($other);
+        $unc = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $unc, [$order], 1));
+        $b->ret($unc);
+        return $b->f;
+    }
+
+    /**
+     * `nrt_ocmp`: php's recursion protection around {@see ocmpFunction}. The left objects of the compares in flight
+     * sit on a stack; meeting one again raises "Nesting level too deep - recursive dependency?". No depth limit
+     * (a stack past its capacity stops recording). ponytail: one stack, not per fiber.
+     */
+    public function ocmpGuardFunction(): LirFunc
+    {
+        $cap = 1024;
+        $this->rt->bss['nrt_ocmp_stk'] = 8 * $cap;
+        $this->rt->bss['nrt_ocmp_n'] = 8;
+        $b = new LirBuilder(CellRuntime::OCMP);
+        $x = $b->param();
+        $y = $b->param();
+        $mode = $b->param();
+        $stk = $b->adr('nrt_ocmp_stk');
+        $na = $b->adr('nrt_ocmp_n');
+        $n = $b->ld($na, 0);
+        $i = $b->f->newVreg();
+        $b->mov($i, $b->k(0));
+        $loop = $b->block();
+        $body = $b->block();
+        $hit = $b->block();
+        $next = $b->block();
+        $push = $b->block();
+        $b->br($loop);
+        $b->at($loop);
+        $b->cbr('ge', $i, $n, false, $push, $body);
+        $b->at($body);
+        $sh = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $sh, [$i], 3));
+        $b->cbr('eq', $b->ld($b->op('add', $stk, $sh), 0), $x, false, $hit, $next);
+        $b->at($hit);
+        $b->call(CellRuntime::NEST_ERR, [], false);
+        $h2 = $b->block();
+        $b->chkexc($h2, $h2);
+        $b->at($h2);
+        $b->ret($b->k(0));
+        $b->at($next);
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+        $b->at($push);
+        $room = $b->block();
+        $full = $b->block();
+        $b->cbr('ge', $n, $b->k($cap), false, $full, $room);
+        $b->at($full);
+        $r0 = $b->call(CellRuntime::OCMP . '_in', [$x, $y, $mode]);
+        $f1 = $b->block();
+        $b->chkexc($f1, $f1);
+        $b->at($f1);
+        $b->ret($r0);
+        $b->at($room);
+        $sh2 = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $sh2, [$n], 3));
+        $b->st($x, $b->op('add', $stk, $sh2), 0);
+        $b->st($b->addi($n, 1), $na, 0);
+        $r = $b->call(CellRuntime::OCMP . '_in', [$x, $y, $mode]);
+        $d = $b->block();
+        $b->chkexc($d, $d);
+        $b->at($d);
+        $b->st($n, $na, 0);
+        $b->ret($r);
         return $b->f;
     }
 

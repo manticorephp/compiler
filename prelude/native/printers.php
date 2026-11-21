@@ -70,7 +70,8 @@ function __nat_print_r_object(mixed $v, int $indent): string
         return get_class($v) . " Object\n *RECURSION*";
     }
     $pad = str_repeat(' ', $indent);
-    $d = (array)$v;
+    // `__debugInfo()` replaces the walk (the prelude's SplHeap / SplObjectStorage / …, a user class)
+    $d = method_exists($v, '__debugInfo') ? __nat_debug_info($v) : (array)$v;
     $en = __mir_enum_name($v);
     if ($en !== '') {
         $head = substr($en, 0, (int)strrpos($en, '::')) . ' Enum';
@@ -256,4 +257,10 @@ function __nat_var_export_dyn(mixed $value, bool $return): ?string
     }
     echo $s;
     return null;
+}
+
+/** @return array<array-key, mixed> */
+function __nat_debug_info(mixed $v): array
+{
+    return $v->__debugInfo();
 }

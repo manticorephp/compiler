@@ -1,0 +1,35 @@
+D Object
+(
+    [shown] => 2
+    [3] => x
+)
+
+Array
+(
+    [0] => P Object
+        (
+            [a] => 1
+        )
+
+    [1] => D Object
+        (
+            [shown] => 2
+            [3] => x
+        )
+
+)
+SplPriorityQueue Object
+(
+    [flags:SplPriorityQueue:private] => 1
+    [isCorrupted:SplPriorityQueue:private] => 
+    [heap:SplPriorityQueue:private] => Array
+        (
+            [0] => Array
+                (
+                    [data] => high
+                    [priority] => 2
+                )
+
+        )
+
+)

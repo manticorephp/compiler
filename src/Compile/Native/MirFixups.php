@@ -101,7 +101,9 @@ final class MirFixups
                     // an untyped `new $c`: the object as a cell ({@see LowerRefl::newDyn})
                     $n->type = Type::cell();
                 }
-                if ($n instanceof \Compile\Mir\MethodCall_ && $user && \in_array(\strtolower($n->method), ['getpathinfo', 'getfileinfo', 'openfile'], true)) {
+                if (($n instanceof \Compile\Mir\MethodCall_ && $user && \in_array(\strtolower($n->method), ['getpathinfo', 'getfileinfo', 'openfile'], true))
+                    || ($n instanceof \Compile\Mir\NewObj && $user && \in_array(\strtolower($n->class), ['filesystemiterator', 'globiterator', 'recursivedirectoryiterator'], true))) {
+                    // (a FilesystemIterator's current() is its getFileInfo())
                     // SplFileInfo's prelude methods `new $c` over the info / file class: the registry builds it
                     $m->reflectAll = true;
                     // the default info / file classes are named by the prelude, not by a user string

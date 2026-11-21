@@ -23,7 +23,7 @@ trait LowerBuiltins
 {
     /** libm functions php exposes under the same name and ABI, by argument count */
     private const LIBM = ['fmod' => 2, 'atan2' => 2, 'hypot' => 2, 'sin' => 1, 'cos' => 1, 'tan' => 1, 'asin' => 1, 'acos' => 1, 'atan' => 1,
-        'sinh' => 1, 'cosh' => 1, 'tanh' => 1, 'exp' => 1, 'log10' => 1];
+        'sinh' => 1, 'cosh' => 1, 'tanh' => 1, 'exp' => 1, 'log10' => 1, 'log1p' => 1, 'expm1' => 1, 'asinh' => 1, 'acosh' => 1, 'atanh' => 1];
 
     private function routed(Call $n): int
     {
@@ -505,8 +505,7 @@ trait LowerBuiltins
         }
         if ($name === 'spl_object_id' && $argc === 1 && self::kind($a[0]->type) === 'o') {
             $o = $this->expr($a[0]);
-            $d = $this->f->newVreg();
-            $this->emit(new LirOp('ld', $d, [$o], MemoryAbi::OBJECT_HANDLE_OFFSET));
+            $d = $this->objHandle($o);
             if ($this->freshObj($a[0])) {
                 $this->objRelease($o);
             }
@@ -1806,6 +1805,7 @@ trait LowerBuiltins
         $this->start($yes);
         $w = $this->f->newVreg();
         $this->emit(new LirOp('ld', $w, [$p], 0));
+        $w = $this->typedElemWord($l, $a, $w, $no);
         $this->emit(new LirOp('mov', $d, [$w]));
         if ($owned) {
             $this->call(Runtime::RETAIN, [$d], '');

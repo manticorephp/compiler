@@ -106,7 +106,7 @@ final class Lower
         '__mir_obj_bag' => true, '__mir_fa_take' => true, '__mir_fa_takex' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
         'method_exists' => true, '__mir_throw_error' => true, '__mir_throw_type_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
         '__mc_errno' => true, '__mir_stdin' => true, '__mir_stdout' => true, '__mir_stderr' => true,
-        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'fmod' => true, 'atan2' => true, 'hypot' => true, 'sin' => true, 'cos' => true, 'tan' => true, 'asin' => true, 'acos' => true, 'atan' => true, 'sinh' => true, 'cosh' => true, 'tanh' => true, 'exp' => true, 'log10' => true, 'log' => true, 'is_a' => true, 'is_subclass_of' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
+        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'fmod' => true, 'atan2' => true, 'hypot' => true, 'sin' => true, 'cos' => true, 'tan' => true, 'asin' => true, 'acos' => true, 'atan' => true, 'sinh' => true, 'cosh' => true, 'tanh' => true, 'exp' => true, 'log10' => true, 'log1p' => true, 'expm1' => true, 'asinh' => true, 'acosh' => true, 'atanh' => true, 'log' => true, 'is_a' => true, 'is_subclass_of' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
         '__mir_ob_push' => true, '__mir_ob_pop' => true, '__mir_ob_level' => true, '__mir_ob_len' => true, '__mir_ob_peek' => true, '__mir_ob_take' => true,
         '__mir_ob_clean' => true, '__mir_ob_inuse' => true, '__mir_ob_incb' => true, '__mir_ob_implicit' => true];
 
@@ -422,13 +422,6 @@ final class Lower
             }
             /** @var string[] $hookExtra get_object_vars reads through the get hooks (LowerObjects::hookCell) */
             $hookExtra = \in_array($name, ['__mc_public_object_vars', '__mc_scoped_object_vars'], true) ? self::getHooks($ct) : [];
-            if ($name === '__nat_print_r_object' && !$collect) {
-                foreach ($ct->classes as $cd) {
-                    if (!$cd->isPreludeClass && isset($cd->methodNames['__debugInfo'])) {
-                        throw new \RuntimeException('native: ' . $cd->name . ': unsupported __debugInfo in print_r');
-                    }
-                }
-            }
             /** @var string[] $genExtra */
             $genExtra = $fd->isGenerator ? self::genWalk($fd, $ct, $collect) : [];
             if ($fd->isGenerator) {
@@ -586,6 +579,10 @@ final class Lower
                 }
                 if ($routed) {
                     $extra[] = $route;
+                }
+                if ($n instanceof NewObj && $ct->has($n->class) && $ct->resolve($n->class, '__mcJson') !== '') {
+                    // a date: its `(array)` view is its public state ({@see LowerObjects::oviewFunction})
+                    $extra[] = $ct->methodFn($n->class, '__mcJson');
                 }
                 if (($n instanceof \Compile\Mir\RefAddr_ && self::typedProp($n->lvalue, $ct)) || ($n instanceof \Compile\Mir\RefCell_ && self::typedProp($n->refSource, $ct))
                     || ($n instanceof \Compile\Mir\StoreProperty && $n->value instanceof \Compile\Mir\RefCell_ && self::typedProp(new \Compile\Mir\PropertyAccess_($n->object, $n->property, $n->type), $ct))
@@ -934,7 +931,12 @@ final class Lower
     /** Local classes from every store, and the ownership registrations. */
     private function scan(Node $n): void
     {
-        if ($n instanceof StoreLocal && $n->type->kind === Type::KIND_NULL) {
+        if ($n instanceof \Compile\Mir\StaticLocalDecl_ && \str_starts_with($n->cell, '@g_') && !isset($this->localKind[$n->name])
+            && \in_array(self::kind($n->type), ['i', 'f', 's', 'o', 'a'], true)) {
+            // a global: its declared class, which every function binding it shares (a scope that only stores null
+            // into it must not make its static box a cell)
+            $this->localKind[$n->name] = self::kind($n->type);
+        } elseif ($n instanceof StoreLocal && ($n->type->kind === Type::KIND_NULL || (self::under($n->value)->kind === Node::KIND_NULL_CONST && $this->isRef($n->name)))) {
             // `$o = null` on an object local: the local's class comes from its other stores.
         } elseif ($n instanceof StoreLocal) {
             $k = self::kind($n->type);
@@ -1706,6 +1708,8 @@ final class Lower
                 $this->rejectNode($v);
             }
             $r = $this->expr($v);
+            // a word of its own: a cast of a local is the local's vreg, which the drops below may clear
+            $r = $this->retCopy($r);
             $moved = $n->ownMove && $v instanceof LoadLocal ? $v->name : '';
             $rk = $this->own->returnRetain($v, $this->fd->returnType, false, Ownership::erasedArrayReturn($this->fd), $moved !== '' && isset($this->ownLocals[$moved]));
             if ($v instanceof Cast && self::freshArr($v)) {
@@ -1722,6 +1726,8 @@ final class Lower
             $this->ownDrops($n, $moved);
         } elseif ($k === 'o') {
             $r = $this->argFor('o', $v);
+            // a word of its own: a cast of a local is the local's vreg, which the drops below may clear
+            $r = $this->retCopy($r);
             $moved = $n->ownMove && $v instanceof LoadLocal ? $v->name : '';
             $rk = $this->own->returnRetain($v, $this->fd->returnType, false, false, $moved !== '' && isset($this->ownLocals[$moved]));
             if ($v instanceof \Compile\Mir\Closure_) {
@@ -1747,6 +1753,8 @@ final class Lower
                 $this->rejectNode($v);
             }
             $r = $this->expr($v);
+            // a word of its own: a cast of a local is the local's vreg, which the drops below may clear
+            $r = $this->retCopy($r);
             $moved = $n->ownMove && $v instanceof LoadLocal ? $v->name : '';
             $rk = $this->own->returnRetain($v, $this->fd->returnType, false, false, $moved !== '' && isset($this->ownLocals[$moved]));
             if ($rk === Ownership::RET_TYPED || $rk === Ownership::RET_OBJ) {
@@ -1845,6 +1853,13 @@ final class Lower
     }
 
     /** Hold an owned value (a return value, a store's new value) while drops run, when one may throw. */
+    private function retCopy(int $r): int
+    {
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('mov', $d, [$r]));
+        return $d;
+    }
+
     private function holdForDrops(int $r, string $k): void
     {
         if ($this->rt !== null && $this->rt->dtorsThrow) {

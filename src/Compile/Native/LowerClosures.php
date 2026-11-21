@@ -1232,6 +1232,15 @@ trait LowerClosures
         if ($a instanceof LoadLocal && (!$this->isRef($a->name) || isset($this->rp->nonBox[$a->name]) || $lk !== 'c')) {
             $this->reject('dynamic call with variable argument #' . (string)($i + 1) . ' ($' . $a->name . ', not a box of a cell) where a target takes it by reference', $a->type->toString());
         }
+        $root = $a;
+        while ($root instanceof \Compile\Mir\ArrayAccess_) {
+            $root = $root->array;
+        }
+        if ($root !== $a && $root instanceof LoadLocal && isset($this->paramNames[$root->name]) && !$this->isRef($root->name) && !$this->ownsBuffer($root->name, false)) {
+            // an element of a by-value param the front end did not copy on entry (it saw no by-ref use): a reference
+            // into it would write the caller's array
+            $this->reject('dynamic call with an element of by-value parameter $' . $root->name . ' where a target takes it by reference', $a->type->toString());
+        }
         return $this->refCellExpr(new \Compile\Mir\RefCell_($a, Type::cell()));
     }
 
@@ -1979,7 +1988,8 @@ trait LowerClosures
                 }
             }
         }
-        if (!self::typedElems($n->type)) {
+        // a list of arrays is a buffer of array words to its consumer whatever its inner class (that level is the arrays' own)
+        if (!self::typedElems($n->type) && !($n->type->isArray() && $n->type->element !== null && self::kind($n->type->element) === 'a')) {
             return $a;
         }
         $t = $this->call(ArrayRuntime::TYPED, [$a, $this->kInt(self::hintOf($n->type->element ?? Type::cell())), $this->lit(''), $this->lit('')], 'i');

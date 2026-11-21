@@ -41,6 +41,8 @@ final class CellRuntime
     /** `(c, k)`: php's value name in an Error (`zend_zval_value_name`): `true` / `false` for a bool, else the type name. */
     public const VALNAME = '__nrt_cell_valname';
     public const ARR_STR = '__nrt_arr_to_str';
+    /** php's Error for a compare that meets an object it is already comparing (a cycle) */
+    public const NEST_ERR = '__nrt_nest_err';
     /** `(c, dec)` → the cell stepped by php's `++` / `--` (a fresh +1). */
     public const INCDEC = '__nrt_cell_incdec';
     /**
@@ -101,7 +103,7 @@ final class CellRuntime
     {
         return \in_array($name, [self::BOX_BIG, self::BOX_F, self::ARITH, self::ARITH_N, self::STR_NUM, self::ECHO,
             self::STR, self::RETAIN, self::DROP, self::TO_INT, self::TO_FLOAT, self::TRUTHY, self::EQ, self::SAME,
-            self::CMP, self::ARG_INT, self::ARG_FLOAT, self::ARG_BOOL, self::ARG_STR, self::ARG_FAIL, self::VALNAME, self::TYPENAME, self::ARR_STR, self::INCDEC, self::ELEM, self::SEP], true);
+            self::CMP, self::ARG_INT, self::ARG_FLOAT, self::ARG_BOOL, self::ARG_STR, self::ARG_FAIL, self::VALNAME, self::TYPENAME, self::ARR_STR, self::NEST_ERR, self::INCDEC, self::ELEM, self::SEP], true);
     }
 
     public function gen(LirBuilder $b, string $name): void
@@ -163,6 +165,8 @@ final class CellRuntime
             $m3 = $b->call(Runtime::CONCAT, [$m2, $suffix]);
             $b->call(Runtime::RELEASE, [$m2], false);
             $this->raise($b, 'TypeError', $m3, true);
+        } elseif ($name === self::NEST_ERR) {
+            $this->raise($b, 'Error', $this->lit($b, 'Nesting level too deep - recursive dependency?'), false);
         } elseif ($name === self::ARR_STR) {
             $b->param();
             $this->raise($b, 'TypeError', $this->lit($b, 'Array to string conversion'), false);
@@ -2072,7 +2076,11 @@ final class CellRuntime
         $b->cbr('hi', $vb, $b->k(MemoryAbi::CELL_OBJ_MIN_PAYLOAD), false, $real2, $noReal);
         $b->at($real2);
         $this->rt->needsOcmp = true;
-        $b->ret($b->call(self::OCMP, [$va, $vb, $b->k($eq ? ArrayRuntime::CMP_EQ : ArrayRuntime::CMP_ORDER)]));
+        $oc = $b->call(self::OCMP, [$va, $vb, $b->k($eq ? ArrayRuntime::CMP_EQ : ArrayRuntime::CMP_ORDER)]);
+        $ocd = $b->block();
+        $b->chkexc($ocd, $ocd);
+        $b->at($ocd);
+        $b->ret($oc);
         $b->at($noReal);
         $b->ret($b->k($eq ? 0 : 2));
         $b->at($oneO);
