@@ -1,6 +1,7 @@
 <?php
 // Wrong-output round 2 (stdlib.md §22): array truthiness of an emptied buffer, widening stores, delayed key fetch,
 // probed property chains, is_subclass_of, class_alias, null object foreach, hooks through mixed, method_exists of names.
+// @nbe-openssl
 
 function drain(int $n): string
 {

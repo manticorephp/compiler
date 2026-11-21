@@ -434,9 +434,9 @@ final class Lower
                     $externs[$name] = true;
                     continue;
                 }
-                if (\getenv('NBE_WALK_TRACE') === '1') {
-                    // debug: the functions the walk took last before this one (debugging.md)
-                    \fwrite(\STDERR, \implode("\n", \array_slice(\array_keys($seen), -40)) . "\n");
+                if (\getenv('NBE_WALK_TRACE') === '1' || \getenv('NBE_WALK_TRACE') === 'all') {
+                    // debug: the functions the walk took last before this one (`all`: every one, in walk order; debugging.md)
+                    \fwrite(\STDERR, \implode("\n", \getenv('NBE_WALK_TRACE') === 'all' ? \array_keys($seen) : \array_slice(\array_keys($seen), -40)) . "\n");
                 }
                 throw new \RuntimeException('native: ' . $name . ': extern function (no PHP body)');
             }

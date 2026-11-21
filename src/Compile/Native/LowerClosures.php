@@ -144,6 +144,7 @@ trait LowerClosures
     private static array $fnLits = [];
     /** A dynamic call whose callee is a computed string / cell: any inline builtin may be the name ({@see namedInternals}). */
     private static bool $strCallee = false;
+    private static bool $userStrCallee = false;
     /** @var array<string, bool> closure fns a known-closure invoke names */
     private static array $knownInvokes = [];
     private static bool $dynSeen = false;
@@ -184,6 +185,7 @@ trait LowerClosures
         self::$fnLits = [];
         CallableFlow::reset();
         self::$strCallee = false;
+        self::$userStrCallee = false;
         self::$knownInvokes = [];
         self::$dynSeen = false;
         self::$newClasses = [];
@@ -367,6 +369,10 @@ trait LowerClosures
 
     // ── reachability ──────────────────────────────────────────────────
 
+    /** Callback registrations whose callable is called later by name (internal code's literal must be a table name). */
+    private const REGISTERS = ['register_shutdown_function' => true, 'set_error_handler' => true, 'set_exception_handler' => true,
+        'spl_autoload_register' => true, 'ob_start' => true, 'header_register_callback' => true];
+
     /**
      * Callees the walk must add for `$n`: a closure literal's body and its thunk; notes a dynamic call.
      * @param array<string, FunctionDef> $byName gains the synthesized thunks
@@ -404,14 +410,12 @@ trait LowerClosures
                 }
             }
         }
-        if (!$user && $n instanceof Call && isset(CallableFlow::CB_ARGS[\strtolower($n->function)])) {
-            // internal code naming a function as a callback (`register_shutdown_function('session_write_close')`):
-            // the name must resolve at run time too
-            foreach (CallableFlow::CB_ARGS[\strtolower($n->function)] as $at) {
-                $x = $n->args[$at < 0 ? \count($n->args) + $at : $at] ?? null;
-                if ($x instanceof \Compile\Mir\StringConst && !\str_contains($x->value, '::')) {
-                    self::$fnLits[$x->value] = true;
-                }
+        if (!$user && $n instanceof Call && isset(self::REGISTERS[\strtolower($n->function)])) {
+            // internal code registering a function by name (`register_shutdown_function('session_write_close')`): the
+            // name is called later through the run-time table
+            $x = $n->args[0] ?? null;
+            if ($x instanceof \Compile\Mir\StringConst && !\str_contains($x->value, '::')) {
+                self::$fnLits[$x->value] = true;
             }
         }
         if ($user && $n instanceof \Compile\Mir\ArrayLit && \count($n->elements) === 2 && $n->elements[0]->key === null
@@ -439,6 +443,9 @@ trait LowerClosures
         if ($n instanceof Invoke_ && self::kind($n->callee->type) !== 'o') {
             if (!($n->callee instanceof \Compile\Mir\StringConst)) {
                 self::$strCallee = true;
+                // the php-signature builtin wrappers only for a name user code computes (a prelude body's `$f()` calls
+                // what its caller handed it; with the wrappers' mixed bodies it would reach every Countable / compare)
+                self::$userStrCallee = self::$userStrCallee || $user;
             }
             self::$dynCalls = true;
             $need[] = self::DYN;
@@ -716,7 +723,8 @@ trait LowerClosures
             if (!$ct->has($c)) {
                 continue;
             }
-            // a prelude class (mysqli, ArrayObject): only the methods a literal names, never "every method"
+            // a prelude class (mysqli, ArrayObject): only the methods a literal names, never "every method" nor a magic one
+            // (`__construct` named for ReflectionMethod would compile every instantiated prelude class's constructor)
             $prelude = $ct->classes[$c]->isPreludeClass;
             if ($static) {
                 self::$staticClasses[$c] = true;
@@ -725,7 +733,7 @@ trait LowerClosures
             $declared = [];
             for ($k = $c; $k !== '' && $ct->has($k); $k = $ct->classes[$k]->parent) {
                 foreach ($ct->classes[$k]->methodNames as $mn => $_) {
-                    if (isset($lcNames[\strtolower((string)$mn)]) || (self::$allMethods && !$static && !$prelude)) {
+                    if ((isset($lcNames[\strtolower((string)$mn)]) && !($prelude && \str_starts_with((string)$mn, '__'))) || (self::$allMethods && !$static && !$prelude)) {
                         $declared[(string)$mn] = true;
                     }
                 }
@@ -742,7 +750,7 @@ trait LowerClosures
                 if ($th === '') {
                     $t = self::makeThunk($mfd, $inst ? 1 : 0, $inst ? $mfd->params[0]->type : null,
                         \ltrim($ct->classes[$c]->display(), '\\') . '::' . $m, $inst ? 'method' : 'fn');
-                    if ($t === null && !$prelude && isset($lcNames[\strtolower($m)])) {
+                    if ($t === null && !$prelude && !self::internalFn($mfd) && isset($lcNames[\strtolower($m)])) {
                         // a user method a literal names that no thunk can take: refused, not php's "undefined method" at run time
                         throw new \RuntimeException('native: ' . $c . '::' . $m . ': unsupported dynamic call target (its signature takes no cells)');
                     }
@@ -779,6 +787,8 @@ trait LowerClosures
             foreach (self::BI_SIGS as $bn => $_) {
                 $names[$bn] = true;
             }
+        }
+        if (self::$userStrCallee) {
             foreach (Routes::BI_WRAPS as $bn) {
                 $names[$bn] = true;
             }

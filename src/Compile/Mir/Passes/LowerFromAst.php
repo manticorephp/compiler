@@ -7032,8 +7032,9 @@ final class LowerFromAst implements Pass
                 methodNames: $mnames,
                 interfaces: $decl->implements,
             );
-            if (\Manticore\CompileArgs::$backend === 'native') {
-                // natively the registry rows of an enum (get_class_methods, ReflectionEnum) come from methodMeta
+            if (\Manticore\CompileArgs::$backend === 'native' && !$this->inPreludeClass) {
+                // natively the registry rows of a user enum (get_class_methods, ReflectionEnum) come from methodMeta (a
+                // prelude enum's would root its methods' trampolines in every reflect-all program)
                 foreach ($decl->methods as $m) { $ecd->methodMeta[$m->name] = $this->buildMethodMeta($ed->name, $m); }
             }
             $this->classTable[$ed->name] = $ecd;
