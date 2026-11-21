@@ -203,11 +203,27 @@ final class Lower
 
     /** @param FunctionDef[] $fns */
     private Module $module;
+    /** @var array<string, bool> closure functions defined in a prelude body */
+    private array $preludeClosures = [];
 
     public function __construct(array $fns, Module $module)
     {
         foreach ($fns as $fd) {
             $this->callees[$fd->name] = $fd;
+            if ($fd->isPrelude) {
+                // the closures a prelude body defines stand for the internal function too ({@see LowerClosures::dynRefArg})
+                /** @var Node[] $stack */
+                $stack = [$fd->body];
+                while ($stack !== []) {
+                    $n = \array_pop($stack);
+                    if ($n instanceof \Compile\Mir\Closure_) {
+                        $this->preludeClosures['__closure_' . (string)$n->id] = true;
+                    }
+                    foreach ($n->children() as $c) {
+                        $stack[] = $c;
+                    }
+                }
+            }
         }
         foreach ($module->functions as $fd) {
             if ($fd->ffiSymbol !== null) {

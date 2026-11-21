@@ -1211,7 +1211,9 @@ trait LowerClosures
      */
     private function dynRefArg(int $i, Node $a): int
     {
-        if (!self::dynVar($a)) {
+        if (!self::dynVar($a) || (($this->fd->isPrelude || isset($this->preludeClosures[$this->fd->name])) && $a instanceof \Compile\Mir\ArrayAccess_)) {
+            // (a prelude body stands for an internal function, which hands its callback values: `uasort`'s
+            // `$cmp($a["v"], …)` into a by-ref comparator is php's "must be passed by reference" Error)
             return -1;
         }
         $lk = $a instanceof LoadLocal ? ($this->localKind[$a->name] ?? '') : '';
