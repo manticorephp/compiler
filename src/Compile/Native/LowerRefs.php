@@ -1546,7 +1546,13 @@ trait LowerRefs
         }
         $slot = $this->slotTop++;
         $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
-        $this->postPush($name, $slot, $levels !== [] || $conv);
+        // a typed object / string list into a by-ref array param may come back cells (InferNodes types an object list
+        // stored into it cell-elemented, and the callee cellifies, as LLVM's refStoreNeedsCellify): a CELL-hinted
+        // buffer is converted back to the caller's class after the call
+        $el = $a->type->isArray() ? $a->type->element : null;
+        $back = $levels === [] && $bk === 'a' && $el !== null
+            && (($el->kind === Type::KIND_OBJ && self::enumOf($el) === null) || $el->kind === Type::KIND_STRING) ? $a->type : null;
+        $this->postPush($name, $slot, $levels !== [] || $conv, -1, $back);
         $fs = $this->fslot($slot);
         $this->emit(new LirOp($bk === 'f' ? 'stf' : 'st', -1, [$this->locals[$name], $fs], 0));
         if ($levels === []) {
@@ -1872,7 +1878,7 @@ trait LowerRefs
         $this->refCopyBack($mark, $top);
     }
 
-    private function refLoadBack(int $mark): void
+    private function refLoadBack(int $mark, bool $normal = false): void
     {
         $n = \count($this->postName);
         // conversions first: they write into an S local's slot, which the copy-backs below then read
@@ -1888,6 +1894,23 @@ trait LowerRefs
             }
             $fs = $this->fslot($this->postSlot[$i]);
             $this->emit(new LirOp($this->localKind[$name] === 'f' ? 'ldf' : 'ld', $this->locals[$name], [$fs], 0));
+            if ($normal && $this->postPt[$i]->isArray() && $this->postPt[$i]->element !== null) {
+                $l = $this->locals[$name];
+                $conv = $this->f->newBlock();
+                $chk = $this->f->newBlock();
+                $done = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$l], 0, true, '', 'eq', $done->id, $chk->id));
+                $this->start($chk);
+                $h = $this->aluK('andi', $this->ldw($l, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+                $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $conv->id, $done->id));
+                $this->start($conv);
+                $t = $this->call(ArrayRuntime::TYPED, [$l, $this->kInt(self::hintOf($this->postPt[$i]->element)), $this->lit(''), $this->lit('')], 'i');
+                $this->arrRelease($l);
+                $this->emit(new LirOp('mov', $l, [$t]));
+                $this->emit(new LirOp('st', -1, [$t, $fs], 0));
+                $this->br($done);
+                $this->start($done);
+            }
             if (isset($this->bkRel[$name])) {
                 // the box of an omitted by-ref default the callee keeps: the caller's count
                 $this->call($this->bkRel[$name], [$this->locals[$name]], '');
@@ -1901,7 +1924,7 @@ trait LowerRefs
     private function refCopyBack(int $mark, int $top, bool $load = true): void
     {
         if ($load) {
-            $this->refLoadBack($mark);
+            $this->refLoadBack($mark, true);
         }
         \array_splice($this->postName, $mark);
         \array_splice($this->postSlot, $mark);

@@ -895,6 +895,7 @@ trait LowerObjects
         $a = $this->expr($n->left);
         $b = $this->expr($n->right);
         $this->rt->needsOcmp = true;
+        $this->raiseUsed['Error'] = true;
         $ident = $this->f->newBlock();
         $call = $this->f->newBlock();
         $join = $this->f->newBlock();
@@ -904,7 +905,10 @@ trait LowerObjects
         $this->emit(new LirOp('const', $c, [], $mode === ArrayRuntime::CMP_EQ ? 1 : 0));
         $this->br($join);
         $this->start($call);
-        $this->emit(new LirOp('mov', $c, [$this->call(CellRuntime::OCMP, [$a, $b, $this->kInt($mode)], 'i')]));
+        $oc = $this->call(CellRuntime::OCMP, [$a, $b, $this->kInt($mode)], 'i');
+        // a cycle raises php's nesting Error
+        $this->checkExc($this->stmtLive);
+        $this->emit(new LirOp('mov', $c, [$oc]));
         $this->start($join);
         $res = $this->f->newVreg();
         if ($mode === ArrayRuntime::CMP_EQ) {
@@ -1524,6 +1528,12 @@ trait LowerObjects
             // a cell into an object / array / string slot: the checks and coercions of the cell path (a raw
             // reflection setter's store too: it bypasses the hook, not the type)
             $this->coercedStore($c, $n->object, $n);
+            if ($n->object instanceof \Compile\Mir\LoadLocal && (self::kind($n->type) === 'c' || self::kind($n->type) === $pk)) {
+                // the assignment's value (`$c = $this->p = f()`): the slot as stored, read back (borrowed)
+                $back = new \Compile\Mir\PropertyAccess_($n->object, $n->property, $pt);
+                return self::kind($n->type) === 'c' ? $this->boxNode($back)[0] : $this->expr($back);
+            }
+            // ponytail: the value of such an assignment through another receiver expression reads as null
             return $this->cellZero(self::kind($n->type) === '' ? 'i' : self::kind($n->type));
         }
         if ($this->freshObj($n->object)) {
@@ -1917,7 +1927,7 @@ trait LowerObjects
         // an omitted trailing argument whose constant default differs between targets: each arm passes its own
         $diffAt = -1;
         foreach ($fds as $fd) {
-            if (\count($fd->params) === \count($fd0->params) && $fd->params[0]->name === 'this' && self::methodRetKind($fd) !== self::methodRetKind($fd0)
+            if (\count($fd->params) === \count($fd0->params) && isset($fd->params[0]) && $fd->params[0]->name === 'this' && self::methodRetKind($fd) !== self::methodRetKind($fd0)
                 && $boxed && !RefPlan::retBox($fd) && !RefPlan::retBox($fd0)) {
                 // the targets answer different classes (a narrowed return): each arm boxes into the caller's cell
                 return $this->dispatchBoxed($byFn, $recv, $whole, $live);
@@ -2426,7 +2436,7 @@ trait LowerObjects
         if ($isCid || $isId || $isCls) {
             $p = $this->objOperand($a[0]);
             if ($isId) {
-                $d = $this->ldw($p, MemoryAbi::OBJECT_HANDLE_OFFSET);
+                $d = $this->objHandle($p);
             } else {
                 $d = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
                 if ($isCls) {
@@ -2460,6 +2470,26 @@ trait LowerObjects
             return $d;
         }
         return -1;
+    }
+
+    /**
+     * spl_object_id of object `$p`: its handle. An enum case's singleton gets one at its first observation
+     * (static data carries 0; var_dump programs mint them as cases are touched, {@see enumTouchOrd}).
+     */
+    private function objHandle(int $p): int
+    {
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $d, [$p], MemoryAbi::OBJECT_HANDLE_OFFSET));
+        $mint = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$d], 0, true, '', 'eq', $mint->id, $done->id));
+        $saved = $this->enterCold($mint);
+        $this->call(ObjectRuntime::HANDLE, [$p], '');
+        $this->emit(new LirOp('ld', $d, [$p], MemoryAbi::OBJECT_HANDLE_OFFSET));
+        $this->br($done);
+        $this->cur = $saved;
+        $this->start($done);
+        return $d;
     }
 
     /** Does class `$c` (or enum) have method `$m` (php: case-insensitive)? */
@@ -2615,6 +2645,13 @@ trait LowerObjects
                 $this->cellDrop($c);
             }
             return $d;
+        }
+        $cls = $op->type->class ?? '';
+        $json = $cls !== '' && $this->ct->has($cls) && $this->ct->resolve($cls, '__mcJson') !== '' ? $this->ct->methodFn($cls, '__mcJson') : '';
+        if ($json !== '' && isset($this->callees[$json])) {
+            // `(array)` of a date is php's public state, not the slots that hold it (EmitLlvm emitDeclaredPropsArray).
+            // ponytail: a date through a cell views its slots
+            return $this->userCall(new \Compile\Mir\Call($json, [$op], $this->callees[$json]->returnType));
         }
         // get_object_vars (its stdlib / prelude bodies) and a plain object's foreach read through the get hooks
         $hooked = $n === $this->hookedCast || \in_array($this->fd->name, self::HOOKED_VIEWS, true);

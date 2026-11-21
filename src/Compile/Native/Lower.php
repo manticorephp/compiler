@@ -106,7 +106,7 @@ final class Lower
         '__mir_obj_bag' => true, '__mir_fa_take' => true, '__mir_fa_takex' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true, '__mir_init_map_ptr' => true, '__mir_init_map_words' => true,
         'method_exists' => true, '__mir_throw_error' => true, '__mir_throw_type_error' => true, '__mir_throw_argcount_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
         '__mc_errno' => true, '__mir_stdin' => true, '__mir_stdout' => true, '__mir_stderr' => true,
-        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'fmod' => true, 'atan2' => true, 'hypot' => true, 'sin' => true, 'cos' => true, 'tan' => true, 'asin' => true, 'acos' => true, 'atan' => true, 'sinh' => true, 'cosh' => true, 'tanh' => true, 'exp' => true, 'log10' => true, 'log' => true, 'is_a' => true, 'is_subclass_of' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
+        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'fmod' => true, 'atan2' => true, 'hypot' => true, 'sin' => true, 'cos' => true, 'tan' => true, 'asin' => true, 'acos' => true, 'atan' => true, 'sinh' => true, 'cosh' => true, 'tanh' => true, 'exp' => true, 'log10' => true, 'log1p' => true, 'expm1' => true, 'asinh' => true, 'acosh' => true, 'atanh' => true, 'log' => true, 'is_a' => true, 'is_subclass_of' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
         '__mir_ob_push' => true, '__mir_ob_pop' => true, '__mir_ob_level' => true, '__mir_ob_len' => true, '__mir_ob_peek' => true, '__mir_ob_take' => true,
         '__mir_ob_clean' => true, '__mir_ob_inuse' => true, '__mir_ob_incb' => true, '__mir_ob_implicit' => true];
 
@@ -203,11 +203,27 @@ final class Lower
 
     /** @param FunctionDef[] $fns */
     private Module $module;
+    /** @var array<string, bool> closure functions defined in a prelude body */
+    private array $preludeClosures = [];
 
     public function __construct(array $fns, Module $module)
     {
         foreach ($fns as $fd) {
             $this->callees[$fd->name] = $fd;
+            if ($fd->isPrelude) {
+                // the closures a prelude body defines stand for the internal function too ({@see LowerClosures::dynRefArg})
+                /** @var Node[] $stack */
+                $stack = [$fd->body];
+                while ($stack !== []) {
+                    $n = \array_pop($stack);
+                    if ($n instanceof \Compile\Mir\Closure_) {
+                        $this->preludeClosures['__closure_' . (string)$n->id] = true;
+                    }
+                    foreach ($n->children() as $c) {
+                        $stack[] = $c;
+                    }
+                }
+            }
         }
         foreach ($module->functions as $fd) {
             if ($fd->ffiSymbol !== null) {
@@ -425,13 +441,6 @@ final class Lower
             }
             /** @var string[] $hookExtra get_object_vars reads through the get hooks (LowerObjects::hookCell) */
             $hookExtra = \in_array($name, ['__mc_public_object_vars', '__mc_scoped_object_vars', '__nat_object_vars'], true) ? self::getHooks($ct) : [];
-            if ($name === '__nat_print_r_object' && !$collect) {
-                foreach ($ct->classes as $cd) {
-                    if (!$cd->isPreludeClass && isset($cd->methodNames['__debugInfo'])) {
-                        throw new \RuntimeException('native: ' . $cd->name . ': unsupported __debugInfo in print_r');
-                    }
-                }
-            }
             /** @var string[] $genExtra */
             $genExtra = $fd->isGenerator ? self::genWalk($fd, $ct, $collect) : [];
             if ($fd->isGenerator) {
@@ -606,6 +615,10 @@ final class Lower
                 if ($routed) {
                     $extra[] = $route;
                 }
+                if ($n instanceof NewObj && $ct->has($n->class) && $ct->resolve($n->class, '__mcJson') !== '') {
+                    // a date: its `(array)` view is its public state ({@see LowerObjects::oviewFunction})
+                    $extra[] = $ct->methodFn($n->class, '__mcJson');
+                }
                 if (($n instanceof \Compile\Mir\RefAddr_ && self::typedProp($n->lvalue, $ct)) || ($n instanceof \Compile\Mir\RefCell_ && self::typedProp($n->refSource, $ct))
                     || ($n instanceof \Compile\Mir\StoreProperty && $n->value instanceof \Compile\Mir\RefCell_ && self::typedProp(new \Compile\Mir\PropertyAccess_($n->object, $n->property, $n->type), $ct))
                     || ($n instanceof Call && isset($byName[$n->function]) && self::propByRef($n, $byName[$n->function], $ct))
@@ -653,7 +666,7 @@ final class Lower
                 if ($n instanceof Call && $n->function === 'var_dump' && \count($n->args) > 1) {
                     $extra[] = Routes::VAR_DUMP_LIST;
                 }
-                if ($n instanceof Call && isset(self::BUILTIN_SET[$n->function])) {
+                if ($n instanceof Call && (isset(self::BUILTIN_SET[$n->function]) || $n->function === 'print_r' || $n->function === 'var_export')) {
                     // the prelude/native workers a builtin's lowering may call (`pow` → __nat_ipow, …)
                     foreach (Routes::REACH[$n->function] ?? [] as $h) {
                         $extra[] = $h;
@@ -953,7 +966,12 @@ final class Lower
     /** Local classes from every store, and the ownership registrations. */
     private function scan(Node $n): void
     {
-        if ($n instanceof StoreLocal && $n->type->kind === Type::KIND_NULL) {
+        if ($n instanceof \Compile\Mir\StaticLocalDecl_ && \str_starts_with($n->cell, '@g_') && !isset($this->localKind[$n->name])
+            && \in_array(self::kind($n->type), ['i', 'f', 's', 'o', 'a'], true)) {
+            // a global: its declared class, which every function binding it shares (a scope that only stores null
+            // into it must not make its static box a cell)
+            $this->localKind[$n->name] = self::kind($n->type);
+        } elseif ($n instanceof StoreLocal && ($n->type->kind === Type::KIND_NULL || (self::under($n->value)->kind === Node::KIND_NULL_CONST && $this->isRef($n->name)))) {
             // `$o = null` on an object local: the local's class comes from its other stores.
         } elseif ($n instanceof StoreLocal) {
             $k = self::kind($n->type);
@@ -1298,8 +1316,46 @@ final class Lower
         $this->stmtLive = $saved;
     }
 
+    /**
+     * php's `#[\Deprecated]` notice before a call, and its `#[\NoDiscard]` warning for a call statement
+     * (`$nodiscard`): EmitLlvm's deprecatedFnDiag / deprecatedMethodDiag / emitNoDiscardWarn. Keyed by the
+     * declaring class, so an inherited call reports the declaration that runs.
+     */
+    private function callDiag(Node $n, bool $nodiscard): void
+    {
+        $m = $this->module;
+        $fns = $nodiscard ? $m->noDiscardFns : $m->deprecatedFns;
+        $methods = $nodiscard ? $m->noDiscardMethods : $m->deprecatedMethods;
+        if ($fns === [] && $methods === []) {
+            return;
+        }
+        $msg = '';
+        if ($n instanceof Call) {
+            if ($nodiscard && $n->voidCast) {
+                return;
+            }
+            $msg = $fns[$n->function] ?? '';
+        } elseif ($n instanceof MethodCall_ || $n instanceof StaticCall_) {
+            if ($nodiscard && $n->voidCast) {
+                return;
+            }
+            $cls = $n instanceof StaticCall_ ? \ltrim($n->class, '\\') : ($n->object->type->class ?? '');
+            if ($cls !== '') {
+                $decl = $this->ct->resolve($cls, $n->method);
+                $msg = $methods[($decl !== '' ? $decl : $cls) . '::' . $n->method] ?? '';
+            }
+        }
+        if ($msg !== '') {
+            $this->echo(new StringConst("\n" . ($nodiscard ? 'Warning' : 'Deprecated') . ': ' . $msg . ' in ' . $m->sourceFile
+                . ' on line ' . (string)$n->line . "\n", Type::string_()));
+        }
+    }
+
     private function stmtInner(Node $n): void
     {
+        if ($n instanceof Call || $n instanceof MethodCall_ || $n instanceof StaticCall_) {
+            $this->callDiag($n, true);
+        }
         if ($n instanceof TryCatch_) {
             $this->tryCatch($n);
             return;
@@ -1687,6 +1743,8 @@ final class Lower
                 $this->rejectNode($v);
             }
             $r = $this->expr($v);
+            // a word of its own: a cast of a local is the local's vreg, which the drops below may clear
+            $r = $this->retCopy($r);
             $moved = $n->ownMove && $v instanceof LoadLocal ? $v->name : '';
             $rk = $this->own->returnRetain($v, $this->fd->returnType, false, Ownership::erasedArrayReturn($this->fd), $moved !== '' && isset($this->ownLocals[$moved]));
             if ($v instanceof Cast && self::freshArr($v)) {
@@ -1703,6 +1761,8 @@ final class Lower
             $this->ownDrops($n, $moved);
         } elseif ($k === 'o') {
             $r = $this->argFor('o', $v);
+            // a word of its own: a cast of a local is the local's vreg, which the drops below may clear
+            $r = $this->retCopy($r);
             $moved = $n->ownMove && $v instanceof LoadLocal ? $v->name : '';
             $rk = $this->own->returnRetain($v, $this->fd->returnType, false, false, $moved !== '' && isset($this->ownLocals[$moved]));
             if ($v instanceof \Compile\Mir\Closure_) {
@@ -1728,6 +1788,8 @@ final class Lower
                 $this->rejectNode($v);
             }
             $r = $this->expr($v);
+            // a word of its own: a cast of a local is the local's vreg, which the drops below may clear
+            $r = $this->retCopy($r);
             $moved = $n->ownMove && $v instanceof LoadLocal ? $v->name : '';
             $rk = $this->own->returnRetain($v, $this->fd->returnType, false, false, $moved !== '' && isset($this->ownLocals[$moved]));
             if ($rk === Ownership::RET_TYPED || $rk === Ownership::RET_OBJ) {
@@ -1826,6 +1888,13 @@ final class Lower
     }
 
     /** Hold an owned value (a return value, a store's new value) while drops run, when one may throw. */
+    private function retCopy(int $r): int
+    {
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('mov', $d, [$r]));
+        return $d;
+    }
+
     private function holdForDrops(int $r, string $k): void
     {
         if ($this->rt !== null && $this->rt->dtorsThrow) {
@@ -2430,6 +2499,7 @@ final class Lower
             return $this->spreadMethod($n->object, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
         }
         if ($n instanceof MethodCall_) {
+            $this->callDiag($n, false);
             return $this->methodCall($n);
         }
         if ($n instanceof StaticCall_ && self::hasSpread($n->args) && $this->ct->has($n->class)) {
@@ -2437,6 +2507,7 @@ final class Lower
             return $this->spreadMethod($cls, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
         }
         if ($n instanceof StaticCall_) {
+            $this->callDiag($n, false);
             return $this->staticCall($n);
         }
         if ($n instanceof Instanceof_) {
@@ -2615,6 +2686,7 @@ final class Lower
             if (isset(self::BUILTIN_SET[$n->function]) || self::reflNat($n->function) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function]) || isset(self::FIB_NAT[$n->function])) {
                 return $this->builtin($n);
             }
+            $this->callDiag($n, false);
             return $this->userCall($n);
         }
         if ($n instanceof Block && \count($n->stmts) > 0) {

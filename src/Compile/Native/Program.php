@@ -121,6 +121,7 @@ final class Program
         }
         if ($rt->needsOcmp) {
             $lirs[] = $lower->ocmpFunction();
+            $lirs[] = $lower->ocmpGuardFunction();
         }
         if ($rt->needsTostr) {
             $lirs[] = $lower->tostrFunction();

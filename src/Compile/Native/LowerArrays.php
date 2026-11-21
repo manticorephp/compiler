@@ -462,6 +462,9 @@ trait LowerArrays
     {
         $kk = $this->keyKind($n->index);
         $key = $this->expr($n->index);
+        if ($n->probe && \in_array(self::kind($n->type), ['i', 'f', 'a', 'o', 'c', 's'], true) && self::enumOf($n->type) === null) {
+            return $this->probeRead($n, $a, $kk, $key);
+        }
         if ($kk === 'i') {
             return $this->erasedRead($n, $a, $this->getInt($a, $key));
         }
@@ -475,6 +478,72 @@ trait LowerArrays
         $w = $this->ldw($p, 0);
         $this->freshKey($n->index, $kk, $key);
         return $this->erasedRead($n, $a, $w);
+    }
+
+    /**
+     * A probe read (the element under isset / empty / `??`, or the base of one: `$a['x']['y'] ?? d`): a missing
+     * key reads php's null in the read's own class (0, 0.0, `[]`, a null object, CELL_NULL, NULL_STR), never raises.
+     */
+    private function probeRead(ArrayAccess_ $n, int $a, string $kk, int $key): int
+    {
+        $k = self::kind($n->type);
+        $d = $k === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
+        if ($k === 'c') {
+            $this->f->cellVregs[$d] = true;
+        }
+        $mark = \count($this->tmpV);
+        if ($kk === 's' && $this->freshStr($n->index)) {
+            $this->pushTmp($key, 's');
+        }
+        $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
+        $this->truncTmp($mark);
+        $this->freshKey($n->index, $kk, $key);
+        $ok = $this->f->newBlock();
+        $miss = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $miss->id, $ok->id));
+        $this->start($ok);
+        $w = $this->ldw($p, 0);
+        $this->emit(new LirOp('mov', $d, [$this->erasedRead($n, $a, $w)]));
+        $this->br($join);
+        $this->start($miss);
+        $def = match ($k) {
+            'f' => $this->toF($this->kInt(0)),
+            'c' => $this->cellConst(MemoryAbi::CELL_NULL),
+            's' => $this->nullStr(),
+            default => $this->kInt(0),
+        };
+        $this->emit(new LirOp('mov', $d, [$def]));
+        $this->br($join);
+        $this->start($join);
+        return $d;
+    }
+
+    /**
+     * The word of `$l`'s element (just loaded from its slot) in `$l`'s own class. Over a cell buffer (an erased base whose
+     * field the front end typed: a shape key, a literal's key) the element is a cell: decoded by the buffer's hint, a null
+     * element goes to `$no` (`??`). ponytail: a cell of another class than the claim reads its payload, as {@see erasedRead}.
+     */
+    private function typedElemWord(ArrayAccess_ $l, int $a, int $w, \Compile\Native\LirBlock $no): int
+    {
+        $el = $l->array->type->element;
+        $k = self::kind($l->type);
+        if (!($el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL) || $k === 'c' || $k === '' || self::enumOf($l->type) !== null) {
+            return $w;
+        }
+        $c = $this->call(StdRuntime::ELEM_CELL, [$w, $this->ldw($a, MemoryAbi::ARRAY_FLAGS_OFFSET)], 'c');
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $ok->id));
+        $this->start($ok);
+        if ($k === 'i') {
+            return $this->call($l->type->kind === Type::KIND_BOOL ? CellRuntime::TRUTHY : CellRuntime::TO_INT, [$c], 'i');
+        }
+        if ($k === 'f') {
+            $bits = $this->f->newVreg();
+            $this->emit(new LirOp('fbits', $bits, [$this->call(CellRuntime::TO_FLOAT, [$c], 'f')]));
+            return $bits;
+        }
+        return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
     }
 
     /** `$p` (an element address from `lookup*`) is 0: raise the missing-key exception in a cold block. */
@@ -651,6 +720,7 @@ trait LowerArrays
         $this->start($yes);
         $w = $this->f->newVreg();
         $this->emit(new LirOp('ld', $w, [$p], 0));
+        $w = $this->typedElemWord($l, $a, $w, $no);
         if ($str) {
             // a string `??` hands out +1 from either arm (CondOwn): the element read is a borrow
             $this->call(Runtime::RETAIN, [$w], '');
@@ -695,6 +765,7 @@ trait LowerArrays
         $this->start($yes);
         $w = $this->f->newVreg();
         $this->emit(new LirOp('ld', $w, [$p], 0));
+        $w = $this->typedElemWord($l, $a, $w, $no);
         $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'ne', $hit->id, $no->id));
         $this->start($hit);
         $arr = self::kind($n->type) === 'a';
@@ -829,8 +900,44 @@ trait LowerArrays
     {
         $base = $n->array;
         if (self::kind($base->type) === 'o') {
-            $this->offsetCall($base, 'offsetSet', $n->index->kind === Node::KIND_NULL_CONST ? null : $n->index, $n->value, Type::void());
-            return $this->kInt(0);
+            // `$o[$k] = v` through offsetSet, its value the assignment's: php evaluates the key, then the value (the
+            // container fetch is delayed); each goes to offsetSet through a synthetic local
+            $ix = $n->index;
+            $relKey = -1;
+            if ($ix->kind !== Node::KIND_NULL_CONST && !($ix instanceof LoadLocal || $ix instanceof IntConst || $ix instanceof StringConst)) {
+                $kk = $this->keyKind($ix);
+                $kv = $this->expr($ix);
+                if ($kk === 's' && $this->freshStr($ix)) {
+                    $relKey = $kv;
+                }
+                $kn = "\0okey" . (string)$this->nCellRecv++;
+                $this->locals[$kn] = $kv;
+                $this->localKind[$kn] = $kk;
+                $ix = new LoadLocal($kn, $ix->type);
+            }
+            $vk = self::kind(self::under($n->value)->type);
+            $w = -1;
+            if ($vk === 'i' || $vk === 'f') {
+                $r = $this->expr($n->value);
+                $vn = "\0oset" . (string)$this->nCellRecv++;
+                $this->locals[$vn] = $r;
+                $this->localKind[$vn] = $vk;
+                $value = new LoadLocal($vn, $n->value->type);
+            } else {
+                $w = $this->cellElemWord($n->value);
+                $value = new LoadLocal($this->bindCellRecv($w), Type::cell());
+                $r = $this->assignResult($n->value, $w);
+            }
+            $this->offsetCall($base, 'offsetSet', $ix->kind === Node::KIND_NULL_CONST ? null : $ix, $value, Type::void());
+            if ($w >= 0) {
+                // the container holds its own count now (a destructor runs when php's would). ponytail: a fresh value
+                // an offsetSet discards, used as the expression's value, is read after this drop
+                $this->cellDrop($w);
+            }
+            if ($relKey >= 0) {
+                $this->release($relKey);
+            }
+            return $r;
         }
         if (self::kind($base->type) === 'c') {
             return $this->anyClassIs('ArrayAccess') ? $this->cellOffsetSet($n) : $this->cellStoreElement($n);
@@ -855,6 +962,15 @@ trait LowerArrays
             $this->reject('element store re-kinding a typed buffer to cells', $base->type->toString());
         }
         $w = $this->slotWord($n->value, $slot);
+        $inner = $base->type->isArray() ? $base->type->element : null;
+        if ($slot === 'a' && $inner !== null && $inner->isArray() && $inner->element !== null && self::kind($n->value->type) === 'a'
+            && self::cellElems($n->value->type) && \in_array($inner->element->kind, [Type::KIND_INT, Type::KIND_BOOL, Type::KIND_FLOAT, Type::KIND_STRING], true)) {
+            // a cell list into a slot whose arrays hold one scalar class (`array<string, bool[]>`): converted, as a
+            // typed parameter converts it, so a later typed read of the element is not a cell word
+            $t = $this->call(ArrayRuntime::TYPED, [$w, $this->kInt(self::hintOf($inner->element)), $this->lit(''), $this->lit('')], 'i');
+            $this->arrRelease($w);
+            $w = $t;
+        }
         if ($late) {
             $a = $this->separated($base);
         }

@@ -54,8 +54,8 @@ final class Routes
      */
     public const REACH = [
         'var_dump' => ['__mc_dtoa_core', '__nat_dump_object', self::VAR_DUMP_LIST, '__mir_var_dump'],
-        'var_export' => ['__mc_dtoa_core', '__mc_var_export_qstr', '__nat_export_object'],
-        'print_r' => ['__nat_print_r_object'],
+        'var_export' => ['__mc_dtoa_core', '__mc_var_export_qstr', '__nat_export_object', '__nat_var_export_dyn'],
+        'print_r' => ['__nat_print_r_object', '__nat_print_r_dyn', '__nat_debug_info'],
         'set_exception_handler' => ['__nat_call_dyn', '__nat_xh_dispatch', '__nat_xh_stack'],
         'register_shutdown_function' => ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_shutdown', '__nat_is_callable'],
         // the buffers drain after the shutdown queue on every way out; a handler is a callable

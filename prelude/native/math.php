@@ -94,7 +94,8 @@ function __nat_fpow(#[\Ffi\CType('double')] float $b, #[\Ffi\CType('double')] fl
  */
 function __nat_intval_base(mixed $value, int $base): int
 {
-    if (!is_string($value)) {
+    if (!is_string($value) || $base === 10) {
+        // base 10 is php's numeric-string reading ("1e3" is 1000), not strtol
         return (int)$value;
     }
     $s = ltrim($value, " \t\n\r\v\f");

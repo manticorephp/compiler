@@ -366,3 +366,16 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - Exposed (compile, raise wrongly): `dyn_method_spread_forward` (by-ref spread of a by-value array through a
   dynamic method call), `reflection_method_property_to_string` (ReflectionProperty string form). Sessions next
   refuse `add : cell`. Tally: pass 2148 → 2184, refusals naming `unknown` 52 → 34.
+
+## Wrong-output round (2026-11-21, `spike/native-wrong`; detail: `stdlib.md` §18)
+
+- Closed: probe reads of missing keys at any level, `??` over shape fields in cell buffers, string zero sign and array
+  casts, run-time print_r / var_export `$return`, print_r `__debugInfo`, resource debug types, Deprecated / NoDiscard
+  diagnostics, offsetSet and cell-store assignment values, by-ref object lists written back, typed inner lists,
+  array-list spreads, enum ids and compares, compare cycles and uninitialized props, date `(array)` state,
+  FilesystemIterator registry, class-string `is_a`, libm hyperbolics, ICU symbol suffix, return of a cast local,
+  exit in shutdown after a fatal, null-initialised globals, no-param static dispatch, LocalOpt `vs` fold.
+- Refused instead of wrong: dynamic by-ref call with an element of a borrowed by-value param; f32 FFI results.
+- Ceilings: cycle collector (#669), missing-key throw (#718) and null-into-builtin TypeError (§10) by project rule,
+  error-handler getters / backtrace objects / leaf frames.
+- Open, filed: #779-#789. Tally: pass 2192 → 2244, wrong 118 → 75, front-end 12 → 1.

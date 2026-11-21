@@ -618,3 +618,68 @@ than a refusal).
 - **Gates**: `tests/native/run.sh` 362/362 plain, `NBE_CHECK=1`, `NBE_EH_ASSERT=1`, `--arch x86_64` (340, OpenSSL
   cases skipped), `--linux` (`leak_obj_printers` timed out under load once, passes alone); `bin/build` twice
   byte-identical. `--linux --arch x86_64` (qemu) fails 25 cases on the base compiler too (environment).
+
+## 18. Wrong-output round (2026-11-21, `spike/native-wrong`)
+
+Goal: drive down the cases that compile natively but print something other than php (silent wrong output is worse
+than a refusal). Excluded: the null-in-array-slot family (agent nul, §15) and the known ceilings below.
+
+- **Tooling** (`tools/native_refusals.sh`): now parallel (`-P`, default all cores) and compares the way
+  `tests/aot/run.sh` does — the per-OS expected file, the `.sed` sidecar, a non-zero exit is wrong, a case with no
+  expected file is `skip`, `@allow-undefined-traps` passes the flag; binaries run under `tools/native_watchdog.php`
+  (60 s, 2 GB RSS); `--keep DIR` keeps each wrong case's output and each front-end failure's stderr. A crash of the
+  backend's own code (`\Error`) is an internal compiler error with its trace (`CompileCommand::runNative`).
+  `tests/aot/xfail.sh` / `tools/file_bug.sh`: a repro with a `// @native` line compiles with `--backend=native` (and
+  the issue gets the `native-backend` label).
+- **Probe reads** (`LowerArrays::probeRead`): an element read the front end marked `probe` (under isset / empty /
+  `??`, or the base of one: `$a['x']['y'] ?? d`, `empty($v[$k = 'key'])`, `$m['w'] ??= v`) reads php's null in its
+  own class on a missing key instead of raising. `??` over a field the front end typed while the buffer holds cells
+  (a shape key over a mixed literal, `typedElemWord`) decodes the cell; a `vec[cell]` element type no longer proves a
+  CELL buffer in `probeElem` either (a typed buffer passed to a bare `array` property).
+- **Casts**: `(float)"-0"` keeps the zero's sign (strtod, sign only); `(int)` / `(float)` of an array is 0 / 1, not its
+  count; `intval($s, $base)` with a run-time base 10 is the numeric-string reading.
+- **Printers**: print_r / var_export with a run-time `$return` (`__nat_print_r_dyn`, `__nat_var_export_dyn`); print_r
+  honours `__debugInfo` (SplPriorityQueue, a user class — the old refusal is gone); `get_debug_type` of a stream
+  handle is `resource (stream)` / `resource (closed)`.
+- **Diagnostics**: `#[\Deprecated]` notices before function / method / static calls and `#[\NoDiscard]` warnings for
+  discarded results (`Lower::callDiag`, EmitLlvm's text and keys).
+- **Assignment values**: `($o[$k] = v)` through offsetSet is the assigned value for every class (key, then value,
+  then the container, as php evaluates them; a cell receiver's array arm too); `$c = $this->p = f()` with `f()` a cell
+  reads the slot back.
+- **Representations**: an object / string list written back through a bare by-ref array param (the callee cellifies,
+  #776) converts back to the caller's class; a cell list stored into an `array<string, bool[]>` slot converts; a list
+  of arrays spread into a variadic is a buffer of array words; `__nrt_a_cellify` of `[]` (the null buffer).
+- **Objects**: enum cases get a handle at their first `spl_object_id` (serialize back-references only a repeat);
+  two enum cases through cells are unequal and uncomparable; comparing a cyclic graph raises php's "Nesting level too
+  deep - recursive dependency?" (`ocmpGuardFunction`, a stack of the left objects in flight); uninitialized typed
+  properties compare as php does; `(array)` of a typed date is its public state (`__mcJson`); a FilesystemIterator /
+  GlobIterator program has the reflection registry its `getFileInfo()` needs; `is_a($classString, 'Lit', true)` turns
+  the registry on; an enum against a run-time `UnitEnum` / `BackedEnum` name.
+- **Crashes that printed nothing or garbage**: `return (string)$t` of an owned local (the cast was the local's vreg,
+  cleared by the return's drops: `Lower::retCopy`); exit() in a shutdown function after an uncaught fatal; a global
+  that main only initialises to null (its static box took the cell layout); a static method with no parameters
+  dispatched through an instance (`dispatch` read `params[0]`); LocalOpt folding a float `vs` compare; FFI ICU calls
+  without the symbol version suffix (link failure); an f32 FFI result is refused (it came back in s0).
+- **Math**: log1p / expm1 / asinh / acosh / atanh are libm calls (the bootstrap twins divided by zero).
+- **Refused instead of wrong**: a dynamic by-ref call with an element of a by-value parameter that is neither boxed nor
+  copied on entry (it aliased the caller's array). After the merge with §15 (`RefPlan` boxes such parameters) this is a
+  fallback guard only.
+- **Ceilings kept**: the cycle collector (#669: 17 `gc_*` / `cc_*` / `*_cycle_*` cases); a missing key read throws
+  (#718, project rule) where the expected files hold LLVM's default (`assoc_missing`, `array_numeric_string_key_reads`);
+  null into a non-nullable builtin parameter throws (§10, `nullable_string_builtins`); error-handler getters,
+  `debug_backtrace` objects, builtin leaf frames, fiber backtrace depth.
+- **Filed** (native backend, `tests/aot/repro/*/native_*`, `// @native`): #779 key evaluated after a variable base
+  under `??`; #780 builtins called by run-time name; #781 by-ref spread through a dynamic method call; #782 a foreach
+  variable rebound to objects keeps its last one; #783 no shape check at a parameter; #784 nested param conform;
+  #785 a date through a cell (`(array)`, serialize state); #786 an invoked closure's result temp leaks; #787 a call as
+  the base of a compound write; #788 a generator yielding into an array the caller rewrites; #789 array_shift of a
+  slid object list.
+- **Tally** (all `tests/aot`, 2948 cases, macOS arm64, `--run`, the new comparison): pass 2192 → 2244 (+52),
+  wrong 118 → 75, front-end 12 → 1 (`spl_iterator_subclasses`: an undefined LSB-clone symbol at link), refused 624 →
+  625 (+3 above). No case that passed fails; `dyn_callback_byref_by_value` passed only while its program had no REF
+  cells (any stream use turned them on and it crashed) and is refused now.
+- **After merging §15** (spike/native-backend f64206637): pass 2262, wrong 71 (before the prelude-callback fix below),
+  refused 612. A prelude body and the closures it defines hand a callback element values (an internal function's
+  semantics), REF cells on or not: `dyn_callback_byref_by_value` passes again (test `nat_prelude_callback_values`).
+- **LLVM impact**: none by construction — every change is in `src/Compile/Native`, `prelude/native`, the native path of
+  `CompileCommand` and the tools; the shared front end, MIR passes and the non-native prelude are untouched.
