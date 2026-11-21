@@ -624,14 +624,23 @@ trait LowerArrays
     /** isset / array_key_exists of one element: 1 / 0 (typed elements are never null). */
     private function arrayHas(ArrayAccess_ $n): int
     {
-        if (self::freshArr($n->array)) {
-            $this->reject('isset on a fresh array temp', '');
+        $fresh = self::freshArr($n->array);
+        $mark = \count($this->tmpV);
+        if ($fresh) {
+            // `isset(self::MAP[$k])`, `isset(f()[$k])`: the temp held while the key evaluates, released after the probe
+            $a = $this->expr($n->array);
+            $this->pushTmp($a, 'a');
+        } else {
+            $a = $this->arrBase($n->array);
         }
-        $a = $this->arrBase($n->array);
         $kk = $this->keyKind($n->index);
         $key = $this->expr($n->index);
         $r = $this->call($this->keyed($kk, ArrayRuntime::HAS, ArrayRuntime::HAS_S, ArrayRuntime::HAS_C), [$a, $key], 'i');
         $this->freshKey($n->index, $kk, $key);
+        if ($fresh) {
+            $this->truncTmp($mark);
+            $this->releaseKind('a', $a);
+        }
         return $r;
     }
 
@@ -732,7 +741,7 @@ trait LowerArrays
                 return $p;
             }
             $this->raiseUsed['TypeError'] = true;
-            $v = $this->call(ArrayRuntime::TYPED, [$p, $this->kInt(self::hintOf($t->element ?? Type::cell())), $this->lit($pre), $this->lit(' given')], 'i');
+            $v = $this->typedConv($p, $t, $this->lit($pre), $this->lit(' given'));
             $this->checkExc($this->stmtLive);
             $this->cellDrop($c);
             if ($hold) {
@@ -826,6 +835,13 @@ trait LowerArrays
         if ($fk === 'c') {
             return $this->cellCoalesce($n);
         }
+        if ($fk === 'a' && self::kind($l->type) === 'a' && $n->right instanceof \Compile\Mir\ArrayLit && $n->right->elements === []
+            && !($l instanceof ArrayAccess_) && !($l instanceof \Compile\Mir\PropertyAccess_)) {
+            // `$a ?? []` over an array value: natively a null array is the empty buffer, so the left is the answer
+            $d = $this->f->newVreg();
+            $this->ternArm($l, 'a', $this->own->condOwnedTemp($n) ? $this->own->condFlavor($n->type) : '', $d);
+            return $d;
+        }
         if ($fk !== '' && $l->type->kind === Type::KIND_NULL && ($l instanceof LoadLocal
             || ($l instanceof ArrayAccess_ && $l->array instanceof LoadLocal && self::pureIndex($l->index)))) {
             // a left the front end proved null (`$x = null; … $x ?? d`, an element of a null-typed array): the default
@@ -857,8 +873,10 @@ trait LowerArrays
             // an int / float / bool value is never null (a nullable one is a cell): the left itself
             return $fk === 'f' ? $this->asF($l) : $this->expr($l);
         }
-        if (\in_array($fk, ['i', 'f', 's'], true) && $l instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->type) === $fk
+        if ((\in_array($fk, ['i', 'f', 's'], true) || (\in_array($fk, ['a', 'o'], true) && $l instanceof \Compile\Mir\PropertyAccess_ && $this->polyProp($l->object->type, $l->property, '__get')))
+            && $l instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->type) === $fk
             && $l->type->kind === $n->type->kind && $l->object instanceof LoadLocal && self::kind($l->object->type) === 'o') {
+            // (an array / object property only some subclasses declare too: the class decides isset, then the read)
             // `$o->p ?? d` over a typed property: php's isset (uninitialized, null, a null receiver), then the read
             $own = $this->own->condOwnedTemp($n);
             $fl = $own ? $this->own->condFlavor($n->type) : '';
@@ -1177,7 +1195,7 @@ trait LowerArrays
             && self::cellElems($n->value->type) && \in_array($inner->element->kind, [Type::KIND_INT, Type::KIND_BOOL, Type::KIND_FLOAT, Type::KIND_STRING], true)) {
             // a cell list into a slot whose arrays hold one scalar class (`array<string, bool[]>`): converted, as a
             // typed parameter converts it, so a later typed read of the element is not a cell word
-            $t = $this->call(ArrayRuntime::TYPED, [$w, $this->kInt(self::hintOf($inner->element)), $this->lit(''), $this->lit('')], 'i');
+            $t = $this->typedConv($w, $inner, $this->lit(''), $this->lit(''));
             $this->arrRelease($w);
             $w = $t;
         }
@@ -1410,7 +1428,7 @@ trait LowerArrays
         if (self::cellElems($v->type) && self::typedElems($n->type) && isset($this->ownLocals[$n->name])) {
             // a cell-element array into a typed-element local (`/** @var string[] $t */ $t = mixed_array()`): the
             // elements converted into a fresh buffer of the local's class (php's values are typeless; LLVM rebuilds too)
-            $t = $this->call(ArrayRuntime::TYPED, [$r, $this->kInt(self::hintOf($n->type->element ?? Type::cell())), $this->lit(''), $this->lit('')], 'i');
+            $t = $this->typedConv($r, $n->type, $this->lit(''), $this->lit(''));
             $this->checkExc($this->stmtLive);
             if (self::freshArr($v)) {
                 $this->arrRelease($r);

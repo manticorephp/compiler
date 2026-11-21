@@ -69,6 +69,8 @@ final class ArrayRuntime
     public const ENUM_CELLS = '__nrt_a_enum_cells';
     /** `(a, hint, site, suffix)`: `a` (borrowed) as a buffer of element class `hint` (+1), or 0 and php's TypeError. */
     public const TYPED = '__nrt_a_typed';
+    /** `(a, desc, site, suffix)`: {@see TYPED} through nested arrays (`array<string, int[]>`): `desc` points at the level hints, outer first (ARR … the leaf class), 0xFF-terminated. */
+    public const TYPED_DEEP = '__nrt_a_typed_deep';
     /** `(a, kind, inner)` → 0 when every element of `a` meets a docblock element claim (`kind` an `ARRAY_ELEM_HINT_*`,
      *  `inner` the nested claim of an ARR kind or 0), else the cell tag of the first that does not. Read-only. */
     public const CLAIM = '__nrt_a_claim';
@@ -231,6 +233,8 @@ final class ArrayRuntime
             $this->claim($b);
         } elseif ($name === self::TYPED) {
             $this->typed($b);
+        } elseif ($name === self::TYPED_DEEP) {
+            $this->typedDeep($b);
         } elseif ($name === self::CMP) {
             $this->cmp($b);
         } elseif ($name === self::NAME_KEYS) {
@@ -1994,6 +1998,75 @@ final class ArrayRuntime
         }
         $keep = self::andk($b, $flags, ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
         $b->st($b->op('orr', $keep, $hint), $c, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->ret($c);
+    }
+
+    /**
+     * {@see TYPED_DEEP}: {@see TYPED} level by level. The outer level converts to raw array words (a +1, made private
+     * by {@see COW}), then each element goes through the next level; a converted element replaces the old word, whose
+     * count the copy held. A level that raises (TYPED answered 0 for a non-empty array) releases the copy and answers 0.
+     */
+    private function typedDeep(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $desc = $b->param();
+        $site = $b->param();
+        $suffix = $b->param();
+        $h0 = $b->ldb($desc);
+        $next = $b->addi($desc, 1);
+        $h1 = $b->ldb($next);
+        $leaf = $b->block();
+        $deep = $b->block();
+        $b->cbr('eq', $h1, 0xFF, true, $leaf, $deep);
+        $b->at($leaf);
+        $b->ret($b->call(self::TYPED, [$a, $h0, $site, $suffix]));
+        $b->at($deep);
+        $c0 = $b->call(self::TYPED, [$a, $b->k(MemoryAbi::ARRAY_ELEM_HINT_ARR), $site, $suffix]);
+        $zero = $b->block();
+        $some = $b->block();
+        $b->cbr('eq', $c0, 0, true, $zero, $some);
+        $b->at($zero);
+        $b->ret($b->k(0));
+        $b->at($some);
+        $c = $b->call(self::COW, [$c0]);
+        $len = $b->call(self::LIVE_LEN, [$c]);
+        $h = self::hashed($b, $c);
+        $i = $b->k(0);
+        $loop = $b->block();
+        $body = $b->block();
+        $fin = $b->block();
+        $b->br($loop);
+        $b->at($loop);
+        $b->cbr('ge', $i, $len, false, $fin, $body);
+        $b->at($body);
+        $addr = $b->f->newVreg();
+        $hs = $b->block();
+        $pk = $b->block();
+        $go = $b->block();
+        $b->cbr('ne', $h, 0, true, $hs, $pk);
+        $b->at($pk);
+        $b->mov($addr, $b->op('add', self::slot($b, $c, $i), $b->k(self::H)));
+        $b->br($go);
+        $b->at($hs);
+        $b->mov($addr, $b->op('add', self::entry($b, $c, $i), $b->k(self::H + self::V_OFF)));
+        $b->at($go);
+        $e = $b->ld($addr, 0);
+        $ne = $b->call(self::TYPED_DEEP, [$e, $next, $site, $suffix]);
+        $bad = $b->block();
+        $chk = $b->block();
+        $ok = $b->block();
+        $b->cbr('eq', $ne, 0, true, $chk, $ok);
+        $b->at($chk);
+        $b->cbr('ne', $e, 0, true, $bad, $ok);
+        $b->at($bad);
+        $b->call(self::RELEASE, [$c], false);
+        $b->ret($b->k(0));
+        $b->at($ok);
+        $b->st($ne, $addr, 0);
+        $b->call(self::RELEASE, [$e], false);
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+        $b->at($fin);
         $b->ret($c);
     }
 

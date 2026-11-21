@@ -191,3 +191,14 @@ function array_last(array $array): mixed
     $key = \array_key_last($array);
     return $key === null ? null : $array[$key];
 }
+
+/** php's CLI error_log with no `error_log` ini: the message and a newline on stderr, after the echo buffer drains (type 3 appends to a file). */
+function error_log(string $message, int $message_type = 0, ?string $destination = null, ?string $additional_headers = null): bool
+{
+    if ($message_type === 3) {
+        return \file_put_contents((string)$destination, $message, \FILE_APPEND) !== false;
+    }
+    \flush();
+    \fwrite(\STDERR, $message . "\n");
+    return true;
+}

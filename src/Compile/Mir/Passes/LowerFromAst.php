@@ -3970,6 +3970,10 @@ final class LowerFromAst implements Pass
         $operand = $this->lowerExpr($e->operand);
         $op = $e->op;
         if ($op === '-') {
+            if ($operand instanceof \Compile\Mir\IntConst && $operand->type->kind === Type::KIND_INT && $operand->value !== \PHP_INT_MIN) {
+                // `-1` is a literal (a parameter default, a constant initializer: no ConstFold runs there)
+                return new \Compile\Mir\IntConst(-$operand->value, Type::int_());
+            }
             $type = $operand->type->kind === Type::KIND_FLOAT
                 ? Type::float_() : Type::int_();
             return new Neg($operand, $type);

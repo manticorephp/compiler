@@ -406,6 +406,7 @@ final class Lower
             self::$refusals = [];
         }
         self::$reflUsed = false;
+        $propsReached = false;
         self::$exitUsed = false;
         self::$ccTargets = [];
         self::$generatorsReached = false;
@@ -529,7 +530,8 @@ final class Lower
             if (self::defersToBuiltin($fd)) {
                 // `function is_numeric(mixed $v): bool { return \is_numeric($v); }`: a stdlib twin that is
                 // only a name for the LLVM codegen builtin; compiled here it would call itself forever
-                if ($collect) {
+                if ($collect || isset(self::BUILTIN_SET[$name]) || self::routeOf($name) !== '') {
+                    // (a builtin this backend lowers: every call, a callable string's thunk too, takes the lowering)
                     continue;
                 }
                 if (self::refused($name, 'native: ' . $name . ': unsupported builtin ' . $name . ' (its stdlib twin defers to the LLVM builtin)')) {
@@ -606,6 +608,16 @@ final class Lower
                         // reflection reached: the records' functions (trampolines, accessors, factories) are roots
                         self::$reflUsed = true;
                         foreach (ReflData::roots($m) as $callee) {
+                            if (isset($byName[$callee]) && !isset($seen[$callee])) {
+                                $seen[$callee] = true;
+                                $work[] = $callee;
+                            }
+                        }
+                    }
+                    if ($n instanceof Call && ($n->function === '__mc_refl_prop_getter' || $n->function === '__mc_refl_prop_setter') && !$propsReached) {
+                        // ReflectionProperty reached: the property accessors its rows point at are roots
+                        $propsReached = true;
+                        foreach (ReflData::roots($m, true) as $callee) {
                             if (isset($byName[$callee]) && !isset($seen[$callee])) {
                                 $seen[$callee] = true;
                                 $work[] = $callee;
@@ -2855,7 +2867,7 @@ final class Lower
     {
         $sk = self::kind($n->subject->type);
         $str = $sk === 's';
-        if (($sk !== 'i' || $n->subject->type->kind === Type::KIND_BOOL) && !($str && $n->subject instanceof LoadLocal)) {
+        if (($sk !== 'i' || $n->subject->type->kind === Type::KIND_BOOL) && !$str) {
             $this->reject('switch subject', $n->subject->type->toString());
         }
         foreach ($n->arms as $arm) {
@@ -2866,6 +2878,8 @@ final class Lower
             }
         }
         $s = $this->expr($n->subject);
+        // a fresh string subject (`switch (strtolower($x))`) is released on the way into the picked body
+        $fresh = $str && $this->freshStr($n->subject);
         $end = $this->f->newBlock();
         /** @var LirBlock[] $bodies */
         $bodies = [];
@@ -2876,6 +2890,19 @@ final class Lower
                 $default = $bodies[$i];
             }
         }
+        /** @var LirBlock[] $entry */
+        $entry = $bodies;
+        $defaultEntry = $default;
+        /** @var array<int, LirBlock> $rel release block id → the body it enters */
+        $rel = [];
+        if ($fresh) {
+            foreach ($bodies as $i => $b) {
+                $entry[$i] = $this->f->newBlock();
+                $rel[$entry[$i]->id] = $b;
+            }
+            $defaultEntry = $this->f->newBlock();
+            $rel[$defaultEntry->id] = $default;
+        }
         foreach ($n->arms as $i => $arm) {
             if ($arm->value === null) {
                 continue;
@@ -2883,13 +2910,19 @@ final class Lower
             $next = $this->f->newBlock();
             if ($str) {
                 $eq = $this->call(ArrayRuntime::STR_EQ, [$s, $this->expr($arm->value)], 'i');
-                $this->emit(new LirOp('cbr', -1, [$eq], 0, true, '', 'ne', $bodies[$i]->id, $next->id));
+                $this->emit(new LirOp('cbr', -1, [$eq], 0, true, '', 'ne', $entry[$i]->id, $next->id));
             } else {
                 $this->emit(new LirOp('cbr', -1, [$s, $this->expr($arm->value)], 0, false, '', 'eq', $bodies[$i]->id, $next->id));
             }
             $this->start($next);
         }
-        $this->br($default);
+        $this->br($defaultEntry);
+        foreach ($fresh ? [$defaultEntry, ...$entry] : [] as $rb) {
+            $this->f->blocks[] = $rb;
+            $this->cur = $rb;
+            $this->release($s);
+            $this->br($rel[$rb->id]);
+        }
         $this->breakTo[] = $end->id;
         $this->continueTo[] = $end->id;
         $this->pushLoop(-1, -1, -1);
