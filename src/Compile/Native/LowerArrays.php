@@ -900,21 +900,44 @@ trait LowerArrays
     {
         $base = $n->array;
         if (self::kind($base->type) === 'o') {
-            $vk = self::kind($n->value->type);
-            $value = $n->value;
-            $v = -1;
-            if (($vk === 'i' || $vk === 'f') && ($value instanceof IntConst || $value instanceof \Compile\Mir\FloatConst
-                || $value instanceof \Compile\Mir\BoolConst || ($value instanceof LoadLocal && ($n->index instanceof LoadLocal || $n->index instanceof IntConst || $n->index instanceof StringConst)))) {
-                // `($o[$k] = 2.5)` is the assigned value: a side-effect-free scalar is evaluated once and handed to offsetSet by a synthetic local
-                $v = $this->expr($n->value);
-                $name = "\0oset" . (string)$this->nCellRecv++;
-                $this->locals[$name] = $v;
-                $this->localKind[$name] = $vk;
-                $value = new LoadLocal($name, $n->value->type);
+            // `$o[$k] = v` through offsetSet, its value the assignment's: php evaluates the key, then the value (the
+            // container fetch is delayed); each goes to offsetSet through a synthetic local
+            $ix = $n->index;
+            $relKey = -1;
+            if ($ix->kind !== Node::KIND_NULL_CONST && !($ix instanceof LoadLocal || $ix instanceof IntConst || $ix instanceof StringConst)) {
+                $kk = $this->keyKind($ix);
+                $kv = $this->expr($ix);
+                if ($kk === 's' && $this->freshStr($ix)) {
+                    $relKey = $kv;
+                }
+                $kn = "\0okey" . (string)$this->nCellRecv++;
+                $this->locals[$kn] = $kv;
+                $this->localKind[$kn] = $kk;
+                $ix = new LoadLocal($kn, $ix->type);
             }
-            $this->offsetCall($base, 'offsetSet', $n->index->kind === Node::KIND_NULL_CONST ? null : $n->index, $value, Type::void());
-            // ponytail: a string / array / object assigned through offsetSet still reads 0 as the expression's value
-            return $v >= 0 ? $v : $this->kInt(0);
+            $vk = self::kind(self::under($n->value)->type);
+            $w = -1;
+            if ($vk === 'i' || $vk === 'f') {
+                $r = $this->expr($n->value);
+                $vn = "\0oset" . (string)$this->nCellRecv++;
+                $this->locals[$vn] = $r;
+                $this->localKind[$vn] = $vk;
+                $value = new LoadLocal($vn, $n->value->type);
+            } else {
+                $w = $this->cellElemWord($n->value);
+                $value = new LoadLocal($this->bindCellRecv($w), Type::cell());
+                $r = $this->assignResult($n->value, $w);
+            }
+            $this->offsetCall($base, 'offsetSet', $ix->kind === Node::KIND_NULL_CONST ? null : $ix, $value, Type::void());
+            if ($w >= 0) {
+                // the container holds its own count now (a destructor runs when php's would). ponytail: a fresh value
+                // an offsetSet discards, used as the expression's value, is read after this drop
+                $this->cellDrop($w);
+            }
+            if ($relKey >= 0) {
+                $this->release($relKey);
+            }
+            return $r;
         }
         if (self::kind($base->type) === 'c') {
             return $this->anyClassIs('ArrayAccess') ? $this->cellOffsetSet($n) : $this->cellStoreElement($n);
