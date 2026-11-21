@@ -2040,7 +2040,12 @@ final class ArrayRuntime
         $b->br($judge);
         $b->at($untag);
         $b->mov($t, $b->k(MemoryAbi::CELL_TAG_FLOAT));
+        // a CELL-stamped buffer holds cells only (#776 was its last raw-word producer): an untagged word there is a
+        // double, 0.0 and the denormals included; only an unhinted buffer may still hold raw words
         $top = $b->block();
+        $unhinted = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_CELL, true, $judge, $unhinted);
+        $b->at($unhinted);
         $b->cbr('eq', self::lsr($b, $w, 48), 0, true, $top, $judge);
         $b->at($top);
         $b->mov($t, $b->k(0));

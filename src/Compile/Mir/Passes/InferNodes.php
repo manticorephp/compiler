@@ -336,7 +336,7 @@ trait InferNodes
         $this->refBoundCell = [];
         $this->narrowSlots = [];
         $this->kindAliasOf = [];
-        $this->currentParamTypes = []; $this->arrayHintedParamNames = [];
+        $this->currentParamTypes = []; $this->arrayHintedParamNames = []; $this->currentByRefParams = [];
         // Computed BEFORE the walk, not after it: a store re-derives its local's
         // type as it is visited, so a force applied at the end of the pass is
         // undone by `$a = 1` on the next round and the fixpoint never carries it.
@@ -380,6 +380,7 @@ trait InferNodes
             }
             $this->localTypes[$p->name] = $pt;
             $this->currentParamTypes[$p->name] = $pt; if ($p->arrayHinted && !$p->byRef) { $this->arrayHintedParamNames[$p->name] = true; }
+            if ($p->byRef) { $this->currentByRefParams[$p->name] = true; }
         }
         // Closure body: seed its capture params (the first N) with the value
         // types observed at the capture site (recorded in pass 1). Safe — this
@@ -1145,6 +1146,25 @@ trait InferNodes
         // back to a typed param (uasort's `$arr = $new` undecorate) leaves boxed
         // values that a later typed read renders raw. {@see emitCellArrayToTyped}
         $pt = $this->currentParamTypes[$node->name] ?? null;
+        // A concrete-element array stored through a BY-REF param that the emitter
+        // CELLIFIES on the way in (an object list, or a cell/unknown-element
+        // param: `EmitLlvmBuiltins::needsRefOutCellify` / `refStoreNeedsCellify`)
+        // leaves a cell buffer in the slot, so the name reads as one from here on.
+        // Typed by the value instead, the next `array_unshift` / `$sib[0] = v`
+        // stored raw words into the cell buffer (#776).
+        if ($pt !== null && isset($this->currentByRefParams[$node->name]) && $valueType->isArray()
+            && $valueType->element !== null) {
+            $vk = $valueType->element->kind;
+            // (a CELL slot, `?array &$out`, takes the array flat instead: its buffer keeps the value's elements)
+            $pe = $pt->isArray() ? $pt->element : null;
+            if ($pe !== null && ($vk === Type::KIND_OBJ || ($vk !== Type::KIND_CELL && $vk !== Type::KIND_UNKNOWN
+                && ($pe->kind === Type::KIND_CELL || $pe->kind === Type::KIND_UNKNOWN)))) {
+                $ct = $valueType->withoutShape()->withElement(Type::cell());
+                $this->localTypes[$node->name] = $ct;
+                $node->type = $ct;
+                return $ct;
+            }
+        }
         if ($pt !== null && $this->isDeCellifyStore($pt, $valueType)) {
             $this->localTypes[$node->name] = $pt;
             $node->type = $pt;

@@ -278,12 +278,23 @@ Test: `null_string_sinks` (hand-written expected).
   otherwise coerce `'two'` to 0). A call that passes no cells pays nothing; a floored param pays one O(n) read-only walk
   per call (O(1) when the buffer is already hinted the claimed kind). The message is php's: `C::m(): Argument #1 ($xs)
   must be of type int, string given`. Monomorphize no longer clones around a claim. Ceilings: an untagged word with clear
-  top 16 bits is accepted as a raw word (a CELL-stamped buffer may hold raw pointers: see the `array_unshift` repro
-  below), so a `0.0` or denormal in a cell buffer passes an int claim; an object element is judged by tag, not class
+  top 16 bits is accepted as a raw word only in an UNHINTED buffer (a CELL-stamped one holds cells only since #776, so
+  there a `0.0` or denormal is a float); an object element is judged by tag, not class
   (`object given`); natively a runtime-built method name and a nested typed param (`array<int, int[]>`) fed cells at a
-  direct site stay refusals. Found on the way: `array_unshift` on a by-ref `array &$sib` param the callee reassigned to
-  an object list stores a raw pointer into the cell buffer (var_dump shows a float; the compiler's own
-  `InferScans::refCallSite` has this shape): #776, repro `byref_param_assign_then_unshift_object`. Tests:
+  direct site stay refusals. Found on the way, and fixed (#776, 2026-11-21, `spike/native-776`): `array_unshift` on a
+  by-ref `array &$sib` param the callee reassigned to an object list stored a raw pointer into a cell buffer (the
+  compiler's own `InferScans::refCallSite` has this shape). The producer was the front end, not unshift: the LLVM store
+  through a by-ref array param CELLIFIES a typed-element value when the param's element channel is cell / unknown or the
+  value is an object list (`EmitLlvmBuiltins::refStoreNeedsCellify` / `needsRefOutCellify`), while
+  `InferNodes::inferStoreLocal` typed the name by the value (`vec[obj<N>]`), so every later mutator (`array_unshift`,
+  `array_push`, `$sib[$k] = v`, `$sib[] = v`) wrote raw words into the cell buffer (`$sib[0] = new N` SIGSEGV'd, an int
+  read back as a denormal). Now such a store types the name by the buffer it built (the value's shape, cell elements);
+  native, which stored the typed buffer as it was, cellifies it at the same store (`LowerRefs::refStore`: `CELLIFY`, an
+  enum list `ENUM_CELLS`). A CELL param slot (`?array &$out`) takes the array flat and is untouched. Tests: aot
+  `byref_param_assign_then_unshift_object`, `byref_param_assign_then_mutate` (unshift / push / splice / pop / shift /
+  element and append stores, int / string / float / object / enum / assoc), native `nat_byref_param_assign_then_mutate`,
+  `nat_claim_cell_zero`. With it the claim check's raw-word rule is strict for CELL-stamped buffers (both backends);
+  the self-built compiler builds itself through it. Tests:
   `byref_array_param_dyn_trampoline`, `tramp_typed_array_args_conform`, `docblock_elem_claim_typeerror`, native
   `nat_docblock_elem_claim`. With both, the trigger tree self-builds to a byte-identical second generation in
   normal time (174 s; the plain tree 169-222 s on the same machine). The workaround shapes (the ob drain in
@@ -299,7 +310,8 @@ Test: `null_string_sinks` (hand-written expected).
   `MANTICORE_ASAN=1`). What broke was the compiler's own data: without the floor, ~100 doc-claimed params of `src/`
   received buffers in another representation than they read, and a CELL-stamped buffer can hold raw pointers (#776's
   shape sits in `InferScans::refCallSite`), so a copy that decodes by the cell tag reads a pointer as a double. Not
-  reduced further than #776; the floor stays until such producers are fixed.
+  reduced further than #776; the floor stays until such producers are fixed. #776 is fixed now (above); retrying the
+  no-floor attempt is the next step, not yet measured.
 
 ## 12. Residue round (2026-11-20, `spike/native-res`)
 
