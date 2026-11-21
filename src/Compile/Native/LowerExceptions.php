@@ -860,7 +860,7 @@ trait LowerExceptions
             return;
         }
         $this->rwData[Runtime::EXIT_CODE] = \pack('P', 0);
-        $this->ptrData['nrt_exit_desc'] = \pack('P', $this->ct->closureId + 1) . \str_repeat("\0", ClassTable::descriptorSize() - 8 + 32);
+        $this->ptrData['nrt_exit_desc'] = \pack('P', $this->ct->closureId + 1) . \str_repeat("\0", ClassTable::descriptorSize() - 8 + 40);
         $this->rwData[Runtime::EXIT_OBJ] = \pack('P', 0) . \pack('P', 1 << 40) . \pack('P', 0);
         $this->relocs[Runtime::EXIT_OBJ] = [MemoryAbi::OBJECT_DESCRIPTOR_OFFSET => 'nrt_exit_desc'];
     }

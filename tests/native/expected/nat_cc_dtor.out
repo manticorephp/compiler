@@ -1,0 +1,10 @@
+freed=destruct a peer=b
+destruct b peer=a
+2
+freed=destruct a peer=b
+destruct b peer=a
+0
+saved a b
+freed=2
+caught from dtor
+end

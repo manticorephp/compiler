@@ -2383,7 +2383,7 @@ trait LowerObjects
                 $b->call(ArrayRuntime::RELEASE, [$b->ld($p, $cd->bagOffset())], false);
             }
             $desc = \pack('P', $cd->classId) . \str_repeat("\0", ClassTable::descriptorSize() - 8)
-                . \pack('P', ObjectRuntime::poolClass($cd->instanceSize())) . \pack('P', 0);
+                . \pack('P', ObjectRuntime::poolClass($cd->instanceSize())) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0);
             $sym = $this->ct->descSym($c);
             $this->ptrData[$sym] = $desc;
             if ($b !== null) {
@@ -2394,6 +2394,10 @@ trait LowerObjects
             $inv = $this->invokeThunk($c);
             if ($inv !== '') {
                 $this->relocs[$sym][self::thunkAt()] = $inv;
+            }
+            $cct = $this->ccTable($c, 'nrt_cct_' . (string)$cd->classId, $this->ccClassRows($c), $dtor !== '');
+            if ($cct !== '') {
+                $this->relocs[$sym][ClassTable::ccAt()] = $cct;
             }
         }
         foreach ($this->closureFunctions() as $cf) {

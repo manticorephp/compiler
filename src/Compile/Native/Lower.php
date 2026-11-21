@@ -81,6 +81,7 @@ final class Lower
     use LowerCellObjects;
     use LowerCells;
     use LowerClosures;
+    use LowerCycles;
     use LowerEnums;
     use LowerExceptions;
     use LowerFibers;
@@ -106,7 +107,7 @@ final class Lower
         '__mir_obj_bag' => true, '__mir_fa_take' => true, '__mir_fa_takex' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true, '__mir_init_map_ptr' => true, '__mir_init_map_words' => true,
         'method_exists' => true, '__mir_throw_error' => true, '__mir_throw_type_error' => true, '__mir_throw_argcount_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
         '__mc_errno' => true, '__mir_stdin' => true, '__mir_stdout' => true, '__mir_stderr' => true,
-        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'fmod' => true, 'atan2' => true, 'hypot' => true, 'sin' => true, 'cos' => true, 'tan' => true, 'asin' => true, 'acos' => true, 'atan' => true, 'sinh' => true, 'cosh' => true, 'tanh' => true, 'exp' => true, 'log10' => true, 'log1p' => true, 'expm1' => true, 'asinh' => true, 'acosh' => true, 'atanh' => true, 'log' => true, 'is_a' => true, 'is_subclass_of' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
+        'print' => true, 'flush' => true, 'gc_collect_cycles' => true, 'gc_enable' => true, 'gc_disable' => true, 'gc_enabled' => true, '__mc_gc_roots' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'fmod' => true, 'atan2' => true, 'hypot' => true, 'sin' => true, 'cos' => true, 'tan' => true, 'asin' => true, 'acos' => true, 'atan' => true, 'sinh' => true, 'cosh' => true, 'tanh' => true, 'exp' => true, 'log10' => true, 'log1p' => true, 'expm1' => true, 'asinh' => true, 'acosh' => true, 'atanh' => true, 'log' => true, 'is_a' => true, 'is_subclass_of' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
         '__mir_ob_push' => true, '__mir_ob_pop' => true, '__mir_ob_level' => true, '__mir_ob_len' => true, '__mir_ob_peek' => true, '__mir_ob_take' => true,
         '__mir_ob_clean' => true, '__mir_ob_inuse' => true, '__mir_ob_incb' => true, '__mir_ob_implicit' => true];
 

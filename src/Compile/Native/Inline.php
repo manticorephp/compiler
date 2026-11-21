@@ -182,7 +182,7 @@ final class Inline
     /** A helper's slow path, split out of its inlinable fast path on purpose (inliner.md §3.3): kept a call. */
     public static function outlined(string $sym): bool
     {
-        return $sym === ObjectRuntime::RELEASE_SLOW || $sym === ArrayRuntime::DTOR || $sym === ObjectRuntime::REFILL || $sym === ObjectRuntime::QUAR
+        return $sym === ObjectRuntime::RELEASE_SLOW || $sym === CycleRuntime::ROOT || $sym === CycleRuntime::DYING || $sym === ArrayRuntime::DTOR || $sym === ObjectRuntime::REFILL || $sym === ObjectRuntime::QUAR
             || \str_starts_with($sym, RefRuntime::FREE);
     }
 

@@ -253,7 +253,7 @@ trait LowerEnums
             $e = self::$enumDefs[$en];
             $desc = 'nrt_cd_' . (string)$e->classId;
             if (!isset($this->ptrData[$desc])) {
-                $this->ptrData[$desc] = \pack('P', $e->classId) . \str_repeat("\0", ClassTable::descriptorSize() + 8);
+                $this->ptrData[$desc] = \pack('P', $e->classId) . \str_repeat("\0", ClassTable::descriptorSize() + 32);
             }
             $sym = 'nrt_enum_' . (string)$e->classId;
             $bytes = '';

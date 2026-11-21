@@ -9,7 +9,7 @@ use Compile\MemoryAbi;
  * word are the {@see MemoryAbi} object exactly (tag word `RC_TAG_MAGIC` at -8, descriptor
  * at `OBJECT_DESCRIPTOR_OFFSET`, packed rc word at `OBJECT_RC_WORD_OFFSET`, handle word 0),
  * so prelude PHP reading an object by those offsets sees the LLVM path's shape.
- * The collector bits of the rc word are never set and never cleared (no cycle collector).
+ * The collector bits of the rc word belong to {@see CycleRuntime}.
  */
 final class ObjectRuntime
 {
@@ -20,6 +20,8 @@ final class ObjectRuntime
     public const RELEASE = '__nrt_obj_release';
     /** The release slow path (count reached 0): destructor, members, free. The fast path above is small enough to inline. */
     public const RELEASE_SLOW = '__nrt_obj_release_slow';
+    /** `obj_free(p)`: give back `p`'s handle and block (no drop): the cycle collector's free. */
+    public const FREE = '__nrt_obj_free';
     public const CID_IN = '__nrt_cid_in';
     public const FIND = '__nrt_find';
     public const DTOR_REG = '__nrt_dtor_reg';
@@ -75,7 +77,7 @@ final class ObjectRuntime
 
     public static function owns(string $name): bool
     {
-        return $name === self::NEW || $name === self::RETAIN || $name === self::HANDLE || $name === self::RELEASE || $name === self::RELEASE_SLOW
+        return $name === self::NEW || $name === self::RETAIN || $name === self::HANDLE || $name === self::RELEASE || $name === self::RELEASE_SLOW || $name === self::FREE
             || $name === self::CID_IN || $name === self::FIND
             || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE
             || $name === self::REFILL || $name === self::QUAR || \str_starts_with($name, self::NEW_POOLED);
@@ -118,6 +120,11 @@ final class ObjectRuntime
             $this->release($b);
         } elseif ($name === self::RELEASE_SLOW) {
             $this->releaseSlow($b);
+        } elseif ($name === self::FREE) {
+            $p = $b->param();
+            $this->freeHandle($b, $b->ld($p, MemoryAbi::OBJECT_HANDLE_OFFSET));
+            $this->freeBlock($b, $p, $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), self::poolClassAt()));
+            $b->ret();
         } elseif ($name === self::DTOR_REG) {
             $this->dtorReg($b);
         } elseif ($name === self::DTOR_UNREG) {
@@ -169,6 +176,7 @@ final class ObjectRuntime
     {
         $size = $b->param();
         $desc = $b->param();
+        CycleRuntime::autoCheck($b, $this->rt);
         $base = $b->call('calloc', [$b->k(1), $b->addi($size, 8)]);
         $b->st($b->k(MemoryAbi::RC_TAG_MAGIC), $base, 0);
         $p = $b->addi($base, -MemoryAbi::RC_TAG_OFFSET);
@@ -231,6 +239,13 @@ final class ObjectRuntime
         $live = $b->block();
         $b->cbr('gt', $this->rcOf($b, $w), 0, true, $live, $dead);
         $b->at($live);
+        // left alive and BLACK: a possible cycle root (PURPLE buffered, GREEN acyclic and DEAD skip on the colour test)
+        $root = $b->block();
+        $out = $b->block();
+        $b->cbr('eq', $b->op('and', $w, $b->k(MemoryAbi::COLOR_MASK)), 0, true, $root, $out);
+        $b->at($root);
+        $b->call(CycleRuntime::ROOT, [$p], false);
+        $b->at($out);
         $b->ret();
         $b->at($dead);
         $b->call(self::RELEASE_SLOW, [$p], false);
@@ -248,6 +263,24 @@ final class ObjectRuntime
         $b->st($b->k(self::ENUM_RC), $p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
         $b->ret();
         $b->at($obj);
+        $cw = $b->ld($p, MemoryAbi::OBJECT_RC_WORD_OFFSET);
+        $cc = $b->block();
+        $plain = $b->block();
+        $b->cbr('ne', $b->op('and', $cw, $b->k(MemoryAbi::BUFFERED_MASK | MemoryAbi::COLOR_MASK)), 0, true, $cc, $plain);
+        $b->at($cc);
+        $owned = $b->block();
+        $chkb = $b->block();
+        $det = $b->block();
+        $col = $b->f->newVreg();
+        $b->emit(new LirOp('lsri', $col, [$cw], MemoryAbi::COLOR_SHIFT));
+        $b->cbr('eq', $b->op('and', $col, $b->k(MemoryAbi::COLOR_MASK >> MemoryAbi::COLOR_SHIFT)), MemoryAbi::COLOR_DEAD, true, $owned, $chkb);
+        $b->at($owned);
+        $b->ret();
+        $b->at($chkb);
+        $b->cbr('lt', $cw, 0, true, $det, $plain);
+        $b->at($det);
+        $b->call(CycleRuntime::DYING, [$p], false);
+        $b->at($plain);
         $desc = $b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET);
         $fn = $b->ld($desc, MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET);
         $drop = $b->block();
@@ -327,6 +360,7 @@ final class ObjectRuntime
     {
         $this->rt->bss[self::POOL] = 8 * MemoryAbi::POOL_CLASSES;
         $idx = $b->param();
+        CycleRuntime::autoCheck($b, $this->rt);
         $bs = $b->f->newVreg();
         $b->emit(new LirOp('lsli', $bs, [$idx], 4));
         $base = $b->call('malloc', [$b->k(self::CHUNK)]);
