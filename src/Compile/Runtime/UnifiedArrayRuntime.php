@@ -7091,10 +7091,10 @@ final class UnifiedArrayRuntime
         $isRawArr = $b->icmp('eq', $hint, $i64(MemoryAbi::ARRAY_ELEM_HINT_ARR));
         $isTag = $b->icmp('ugt', $w, $i64(-4503599627370496));
         $nib = $b->and_($b->lshr($w, $i64(MemoryAbi::CELL_TAG_SHIFT)), $i64(MemoryAbi::CELL_TAG_MASK));
-        // An untagged word with clear top bits is no double a cell holds (those carry exponent bits, bar 0.0 and the
-        // denormals): a raw word, which answers for itself (tag 0, accepted). A buffer stamped CELL may still hold
-        // raw pointers (a floored param bound to a typed buffer), so this holds whatever the hint says.
-        $rawW = $b->icmp('eq', $b->lshr($w, $i64(48)), $i64(0));
+        // A buffer stamped CELL holds cells only (#776 was its last raw-word producer): there an untagged word is a
+        // double, 0.0 and the denormals included. Only an unhinted buffer may still hold raw words; an untagged one
+        // with clear top bits answers for itself there (tag 0, accepted).
+        $rawW = $b->and_($b->icmp('eq', $b->lshr($w, $i64(48)), $i64(0)), $b->icmp('ne', $hint, $i64(MemoryAbi::ARRAY_ELEM_HINT_CELL)));
         $t0 = $b->select($isRawArr, $i64(7), $b->select($isTag, $nib, $b->select($rawW, $i64(0), $i64(6))));
         $b->brIf($b->icmp('eq', $t0, $i64(MemoryAbi::CELL_TAG_REF)), $deref, $judge);
         $rp = $deref->inttoptr($deref->and_($w, $i64(MemoryAbi::CELL_PAYLOAD_MASK)), Type::ptr());
