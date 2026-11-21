@@ -12,6 +12,8 @@ namespace Compile\Native;
 final class PartCache
 {
     private const FORMAT = 'npc4';
+    /** other compiler identities whose entries survive a new identity's first open, most recently written first */
+    private const KEEP = 3;
     /** The machine code of an entry whose function was inlined everywhere and never selected */
     public const UNSELECTED = "\x00";
     /** set by `compile --backend=native` unless `--no-cache` / `NBE_CACHE=0`; off for tools that call Program directly */
@@ -60,8 +62,10 @@ final class PartCache
     }
 
     /**
-     * A new compiler identity starts its own directory; the directories of other identities that nothing has written
-     * for a day go (every rebuild of the compiler orphans its predecessor's entries for good).
+     * A new compiler identity starts its own directory; of the other identities only the most recently written
+     * {@see KEEP} stay (compilers of sibling worktrees in use at once), and none that nothing has written for a day.
+     * Every rebuild of the compiler orphans its predecessor's entries for good, and a day of rebuilds over a corpus
+     * once left 80 GB of them, so age alone is no bound.
      */
     private static function prune(string $root, string $keep): void
     {
@@ -69,14 +73,21 @@ final class PartCache
         if ($ents === false) {
             return;
         }
+        /** @var array<string, int> $age */
+        $age = [];
         foreach ($ents as $e) {
             $e = (string)$e;
             if (\strlen($e) === 40 && $e !== $keep && \preg_match('/^[0-9a-f]{40}$/', $e) === 1) {
-                $d = $root . '/' . $e;
-                $m = \filemtime($d);
-                if ($m !== false && $m < \time() - 86400) {
-                    \Manticore\system('rm -rf ' . \escapeshellarg($d) . ' >/dev/null 2>&1 &');
-                }
+                $m = \filemtime($root . '/' . $e);
+                $age[$e] = $m === false ? 0 : $m;
+            }
+        }
+        \arsort($age);
+        $n = 0;
+        foreach ($age as $e => $m) {
+            $n++;
+            if ($n > self::KEEP || $m < \time() - 86400) {
+                \Manticore\system('rm -rf ' . \escapeshellarg($root . '/' . $e) . ' >/dev/null 2>&1 &');
             }
         }
     }
