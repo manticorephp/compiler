@@ -934,10 +934,15 @@ trait LowerArrays
         $yes = $this->f->newBlock();
         $no = $this->f->newBlock();
         $join = $this->f->newBlock();
-        if (self::freshArr($l->array)) {
-            $this->reject('?? on a fresh array temp', '');
+        // `self::MAP[$k] ?? d`: a fresh array temp is held through both arms, released at the join
+        $fresh = self::freshArr($l->array);
+        $mark = \count($this->tmpV);
+        if ($fresh) {
+            $a = $this->expr($l->array);
+            $this->pushTmp($a, 'a');
+        } else {
+            $a = $this->arrBase($l->array);
         }
-        $a = $this->arrBase($l->array);
         $kk = $this->keyKind($l->index);
         $key = $this->expr($l->index);
         $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
@@ -955,6 +960,10 @@ trait LowerArrays
             $this->start($no);
             $this->ternArm($n->right, 's', $this->own->condFlavor($n->type), $d);
             $this->start($join);
+            if ($fresh) {
+                $this->truncTmp($mark);
+                $this->releaseKind('a', $a);
+            }
             return $d;
         }
         $v = $this->fromWord($l->type, $w);
@@ -963,6 +972,10 @@ trait LowerArrays
         $this->start($no);
         $this->emit(new LirOp('mov', $d, [$fk === 'f' ? $this->asF($n->right) : $this->expr($n->right)]));
         $this->start($join);
+        if ($fresh) {
+            $this->truncTmp($mark);
+            $this->releaseKind('a', $a);
+        }
         return $d;
     }
 

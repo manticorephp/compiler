@@ -2328,7 +2328,9 @@ final class Lower
             $this->emit(new LirOp('cset', $d, $srcs, 0, false, '', $cond));
             return $d;
         }
-        if ($n->left->type->kind !== $n->right->type->kind) {
+        $ptrInt = ($n->left->type->class === 'Ffi\\Ptr' && $n->right->type->kind === Type::KIND_INT) || ($n->right->type->class === 'Ffi\\Ptr' && $n->left->type->kind === Type::KIND_INT);
+        if ($n->left->type->kind !== $n->right->type->kind && !$ptrInt) {
+            // (an `Ffi\Ptr` against an int compares the address, as the LLVM path's `ptrtoint`: `fgets(…) === 0`)
             $this->reject('cmp ' . $n->op, $n->left->type->toString() . ', ' . $n->right->type->toString());
         }
         $cond = self::CONDS[$n->op];
