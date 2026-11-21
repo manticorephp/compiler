@@ -1,0 +1,10 @@
+{"a":1,"b":"nm","c":[7]}
+{"a":1,"b":"d","c":[1,2]}
+{"a":5,"b":"d","c":[]}
+{"x":9,"y":"k"}
+{"x":4,"y":"yy"}
+Error: Named parameter $x overwrites previous argument
+Error: Unknown named parameter $z
+Error: Unknown named parameter $a
+ArgumentCountError: Req::__construct(): Argument #1 ($a) not passed
+{"a":1,"b":2}
