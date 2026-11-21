@@ -86,9 +86,24 @@ final class Program
         $lirs = [];
         $tl = \hrtime(true);
         foreach ($fns as $fd) {
-            $lf = $lower->lowerFunction($fd);
-            CellVerify::check($lf);
+            if (isset(Lower::$refusals[$fd->name])) {
+                continue;
+            }
+            try {
+                $lf = $lower->lowerFunction($fd);
+                CellVerify::check($lf);
+            } catch (\RuntimeException | \LogicException $e) {
+                // NBE_REFUSE_ALL: note the refusal, lower the next function (debugging.md)
+                if (!Lower::refused($fd->name, ($e instanceof \LogicException ? 'native: ' . $fd->name . ': LogicException ' : '') . $e->getMessage())) {
+                    throw $e;
+                }
+                continue;
+            }
             $lirs[] = $lf;
+        }
+        if (Lower::$refusals !== []) {
+            \fwrite(\STDERR, Lower::refusalReport());
+            throw new \RuntimeException('native: ' . (string)\count(Lower::$refusals) . ' functions refused (NBE_REFUSE_ALL)');
         }
         foreach (Lower::$dead as $name) {
             $sb = new LirBuilder(Lower::symbol($name));

@@ -643,7 +643,9 @@ trait LowerClosures
             } else {
                 foreach (self::$strLits as $lit => $_) {
                     if (\strcasecmp(\ltrim((string)$lit, '\\'), $name) === 0) {
-                        throw new \RuntimeException('native: ' . $name . ': unsupported dynamic call target (its signature takes no cells)');
+                        if (!self::refused($name, 'native: ' . $name . ': unsupported dynamic call target (its signature takes no cells)')) {
+                            throw new \RuntimeException('native: ' . $name . ': unsupported dynamic call target (its signature takes no cells)');
+                        }
                     }
                 }
             }

@@ -229,7 +229,7 @@ final class Lower
             if ($fd->ffiSymbol !== null) {
                 $this->ffi[$fd->name] = $fd;
             }
-            if (\in_array($fd->name, self::$dead, true)) {
+            if (\in_array($fd->name, self::$dead, true) || isset(self::$refusedExterns[$fd->name])) {
                 $this->callees[$fd->name] = $fd;
             }
         }
@@ -264,6 +264,72 @@ final class Lower
 
     /** @var string[] object arms {@see reachable} proved dead in the last walk: stubs, not compiled */
     public static array $dead = [];
+    /** @var array<string, FunctionDef> NBE_REFUSE_ALL: externs the walk refused (callers still lower a call to them) */
+    public static array $refusedExterns = [];
+    /** @var array<string, string> NBE_REFUSE_ALL: function → its first refusal message */
+    public static array $refusals = [];
+
+    /** NBE_REFUSE_ALL=1: record `$msg` as `$fn`'s refusal (first one wins) and carry on; false = refuse now. */
+    public static function refused(string $fn, string $msg): bool
+    {
+        $mode = \getenv('NBE_REFUSE_ALL');
+        if ($mode !== '1' && $mode !== 'all') {
+            return false;
+        }
+        if (!isset(self::$refusals[$fn])) {
+            self::$refusals[$fn] = $msg;
+        }
+        return true;
+    }
+
+    /** NBE_REFUSE_ALL: the refusals as a histogram (key = message without the function, `$names` and types), stderr. */
+    public static function refusalReport(): string
+    {
+        /** @var array<string, int> $count */
+        $count = [];
+        /** @var array<string, string[]> $ex */
+        $ex = [];
+        /** @var array<string, int> $exact */
+        $exact = [];
+        foreach (self::$refusals as $fn => $msg) {
+            $pre = 'native: ' . $fn . ': ';
+            $tail = \str_starts_with($msg, $pre) ? \substr($msg, \strlen($pre)) : $msg;
+            $exact[$tail] = ($exact[$tail] ?? 0) + 1;
+            $cut = \strpos($tail, ' : ');
+            $key = (string)\preg_replace('/\$[A-Za-z_0-9]+/', '$_', $cut === false ? $tail : \substr($tail, 0, $cut));
+            $key = (string)\preg_replace('/^(call to non-user function|call|fn_to_ptr of a function the program lacks:) \S+/', '$1 _', $key);
+            if (\preg_match('/ (@\w+)$/', $tail, $wm) === 1 && !\str_ends_with($key, $wm[1])) {
+                $key .= ' ' . $wm[1];
+            }
+            $count[$key] = ($count[$key] ?? 0) + 1;
+            if (\count($ex[$key] ?? []) < 3) {
+                $ex[$key][] = $fn . ' [' . $tail . ']';
+            }
+        }
+        \arsort($count);
+        \arsort($exact);
+        $out = 'native: ' . (string)\count(self::$refusals) . " functions refused (NBE_REFUSE_ALL)\n";
+        foreach ($count as $k => $c) {
+            $out .= \sprintf("%6d  %s\n", $c, $k);
+            foreach ($ex[$k] as $e) {
+                $out .= '          e.g. ' . (\strlen($e) > 200 ? \substr($e, 0, 200) . '…' : $e) . "\n";
+            }
+        }
+        if (\getenv('NBE_REFUSE_ALL') === 'all') {
+            foreach (self::$refusals as $fn => $msg) {
+                $out .= '  ' . $msg . "\n";
+            }
+        }
+        $out .= "-- exact messages (top 60)\n";
+        $i = 0;
+        foreach ($exact as $k => $c) {
+            if (++$i > 60) {
+                break;
+            }
+            $out .= \sprintf("%6d  %s\n", $c, \strlen($k) > 200 ? \substr($k, 0, 200) . '…' : $k);
+        }
+        return $out;
+    }
     /** Some reachable code calls exit(): catches and finally bodies let its unwind pass ({@see LowerExceptions::exitPass}). */
     public static bool $exitUsed = false;
     /** @var array<string, bool> functions whose address `fn_to_ptr` hands to C (each gets a trampoline, LowerBuiltins::fnToPtr) */
@@ -335,6 +401,10 @@ final class Lower
     private static function walk(Module $m, bool $collect, array &$externs): array
     {
         self::$dead = [];
+        self::$refusedExterns = [];
+        if (!$collect) {
+            self::$refusals = [];
+        }
         self::$reflUsed = false;
         self::$exitUsed = false;
         self::$ccTargets = [];
@@ -438,6 +508,11 @@ final class Lower
                     // debug: the functions the walk took last before this one (debugging.md)
                     \fwrite(\STDERR, \implode("\n", \array_slice(\array_keys($seen), -40)) . "\n");
                 }
+                if (self::refused($name, 'native: ' . $name . ': extern function (no PHP body)')) {
+                    // NBE_REFUSE_ALL: its callers lower a plain call to it
+                    self::$refusedExterns[$name] = $fd;
+                    continue;
+                }
                 throw new \RuntimeException('native: ' . $name . ': extern function (no PHP body)');
             }
             if ($fd->ffiSymbol !== null) {
@@ -455,6 +530,10 @@ final class Lower
                 // `function is_numeric(mixed $v): bool { return \is_numeric($v); }`: a stdlib twin that is
                 // only a name for the LLVM codegen builtin; compiled here it would call itself forever
                 if ($collect) {
+                    continue;
+                }
+                if (self::refused($name, 'native: ' . $name . ': unsupported builtin ' . $name . ' (its stdlib twin defers to the LLVM builtin)')) {
+                    self::$refusedExterns[$name] = $fd;
                     continue;
                 }
                 throw new \RuntimeException('native: ' . $name . ': unsupported builtin ' . $name . ' (its stdlib twin defers to the LLVM builtin)');
@@ -475,222 +554,229 @@ final class Lower
             $user = !$fd->isPrelude && !isset(StdlibSource::$internal['f:' . \strtolower($name)]);
             /** @var Node[] $stack */
             $stack = [$fd->body];
-            while (\count($stack) > 0) {
-                $n = \array_pop($stack);
-                if ($n instanceof Throw_ && $n->value instanceof NewObj) {
-                    // thrown at once: observable only through a catch, which counts on its own
-                    $thrown[\spl_object_id($n->value)] = true;
-                }
-                if (($n instanceof NewObj && !isset($thrown[\spl_object_id($n)])) || ($n instanceof TryCatch_ && \count($n->catches) > 0)
-                    || $n instanceof \Compile\Mir\Closure_) {
-                    $objects = true;
-                }
-                if ($n instanceof Call && ($n->function === 'exit' || $n->function === 'die')) {
-                    self::$exitUsed = true;
-                }
-                if ($n instanceof Call && $n->function === 'fn_to_ptr' && \count($n->args) === 1 && $n->args[0] instanceof \Compile\Mir\StringConst) {
-                    // a C callback: its body is reached through the trampoline C calls
-                    $cb = \ltrim($n->args[0]->value, '\\');
-                    if (!isset($byName[$cb])) {
-                        if (!$collect) {
-                            throw new \RuntimeException('native: ' . $name . ': fn_to_ptr of a function the program lacks: ' . $cb);
-                        }
-                        $externs[$cb] = true;
-                    } else {
-                        self::$ccTargets[$cb] = true;
-                        if (!isset($seen[$cb])) {
-                            $seen[$cb] = true;
-                            $work[] = $cb;
+            try {
+                while (\count($stack) > 0) {
+                    $n = \array_pop($stack);
+                    if ($n instanceof Throw_ && $n->value instanceof NewObj) {
+                        // thrown at once: observable only through a catch, which counts on its own
+                        $thrown[\spl_object_id($n->value)] = true;
+                    }
+                    if (($n instanceof NewObj && !isset($thrown[\spl_object_id($n)])) || ($n instanceof TryCatch_ && \count($n->catches) > 0)
+                        || $n instanceof \Compile\Mir\Closure_) {
+                        $objects = true;
+                    }
+                    if ($n instanceof Call && ($n->function === 'exit' || $n->function === 'die')) {
+                        self::$exitUsed = true;
+                    }
+                    if ($n instanceof Call && $n->function === 'fn_to_ptr' && \count($n->args) === 1 && $n->args[0] instanceof \Compile\Mir\StringConst) {
+                        // a C callback: its body is reached through the trampoline C calls
+                        $cb = \ltrim($n->args[0]->value, '\\');
+                        if (!isset($byName[$cb])) {
+                            if (!$collect && !self::refused($name, 'native: ' . $name . ': fn_to_ptr of a function the program lacks: ' . $cb)) {
+                                throw new \RuntimeException('native: ' . $name . ': fn_to_ptr of a function the program lacks: ' . $cb);
+                            }
+                            $externs[$cb] = true;
+                        } else {
+                            self::$ccTargets[$cb] = true;
+                            if (!isset($seen[$cb])) {
+                                $seen[$cb] = true;
+                                $work[] = $cb;
+                            }
                         }
                     }
-                }
-                $route = $n instanceof Call ? self::routeOf($n->function) : '';
-                $routed = $route !== '' && $route !== $name;
-                if ($n instanceof Call && $n->function === '__mc_yf_gen') {
-                    self::genYieldFrom($n);
-                }
-                if ($n instanceof Block) {
-                    self::genYieldFromStores($n);
-                }
-                if ($n instanceof Foreach_ && ($n->array->type->isGenerator() || $n->iterClass === 'Generator')) {
-                    foreach (self::genForeach($n, $ct) as $callee) {
+                    $route = $n instanceof Call ? self::routeOf($n->function) : '';
+                    $routed = $route !== '' && $route !== $name;
+                    if ($n instanceof Call && $n->function === '__mc_yf_gen') {
+                        self::genYieldFrom($n);
+                    }
+                    if ($n instanceof Block) {
+                        self::genYieldFromStores($n);
+                    }
+                    if ($n instanceof Foreach_ && ($n->array->type->isGenerator() || $n->iterClass === 'Generator')) {
+                        foreach (self::genForeach($n, $ct) as $callee) {
+                            if (isset($byName[$callee]) && !isset($seen[$callee])) {
+                                $seen[$callee] = true;
+                                $work[] = $callee;
+                            }
+                        }
+                    }
+                    if ($n instanceof Call && (\str_starts_with($n->function, '__mc_refl_') || $n->function === '__mir_fn_exists' || (isset(self::EXISTS[$n->function])
+                        && \count($n->args) > 0 && (!($n->args[0] instanceof \Compile\Mir\StringConst) || $m->hasClassAlias))
+                        || ($n->function === 'is_a' && \count($n->args) === 3 && self::kind($n->args[0]->type) === 's')) && !self::$reflUsed) {
+                        // reflection reached: the records' functions (trampolines, accessors, factories) are roots
+                        self::$reflUsed = true;
+                        foreach (ReflData::roots($m) as $callee) {
+                            if (isset($byName[$callee]) && !isset($seen[$callee])) {
+                                $seen[$callee] = true;
+                                $work[] = $callee;
+                            }
+                        }
+                    }
+                    if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
+                        $callee = $n->function;
+                        if (!isset($byName[$callee])) {
+                            if (!$collect && !self::refused($name, 'native: ' . $name . ': call to non-user function ' . $callee)) {
+                                throw new \RuntimeException('native: ' . $name . ': call to non-user function ' . $callee);
+                            }
+                            $externs[$callee] = true;
+                        }
                         if (isset($byName[$callee]) && !isset($seen[$callee])) {
                             $seen[$callee] = true;
                             $work[] = $callee;
                         }
                     }
-                }
-                if ($n instanceof Call && (\str_starts_with($n->function, '__mc_refl_') || $n->function === '__mir_fn_exists' || (isset(self::EXISTS[$n->function])
-                    && \count($n->args) > 0 && (!($n->args[0] instanceof \Compile\Mir\StringConst) || $m->hasClassAlias))
-                    || ($n->function === 'is_a' && \count($n->args) === 3 && self::kind($n->args[0]->type) === 's')) && !self::$reflUsed) {
-                    // reflection reached: the records' functions (trampolines, accessors, factories) are roots
-                    self::$reflUsed = true;
-                    foreach (ReflData::roots($m) as $callee) {
-                        if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                            $seen[$callee] = true;
-                            $work[] = $callee;
+                    /** @var string[] $extra */
+                    $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user, $name), self::fiberCallees($n));
+                    self::reboundScan($n, $byName, $ct);
+                    if (MirFixups::$rebinds && \str_starts_with($name, '__closure_')) {
+                        // a closure a bind may hand another class's object (LowerClosures::reboundThis): every class's
+                        // member of that name may answer
+                        $mobj = null;
+                        $mem = '';
+                        $isCall = false;
+                        if ($n instanceof MethodCall_) {
+                            [$mobj, $mem, $isCall] = [$n->object, $n->method, true];
+                        } elseif ($n instanceof \Compile\Mir\PropertyAccess_) {
+                            [$mobj, $mem] = [$n->object, $n->property];
+                        } elseif ($n instanceof \Compile\Mir\StoreProperty) {
+                            [$mobj, $mem] = [$n->object, $n->property];
                         }
-                    }
-                }
-                if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
-                    $callee = $n->function;
-                    if (!isset($byName[$callee])) {
-                        if (!$collect) {
-                            throw new \RuntimeException('native: ' . $name . ': call to non-user function ' . $callee);
-                        }
-                        $externs[$callee] = true;
-                    }
-                    if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                        $seen[$callee] = true;
-                        $work[] = $callee;
-                    }
-                }
-                /** @var string[] $extra */
-                $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user, $name), self::fiberCallees($n));
-                self::reboundScan($n, $byName, $ct);
-                if (MirFixups::$rebinds && \str_starts_with($name, '__closure_')) {
-                    // a closure a bind may hand another class's object (LowerClosures::reboundThis): every class's
-                    // member of that name may answer
-                    $mobj = null;
-                    $mem = '';
-                    $isCall = false;
-                    if ($n instanceof MethodCall_) {
-                        [$mobj, $mem, $isCall] = [$n->object, $n->method, true];
-                    } elseif ($n instanceof \Compile\Mir\PropertyAccess_) {
-                        [$mobj, $mem] = [$n->object, $n->property];
-                    } elseif ($n instanceof \Compile\Mir\StoreProperty) {
-                        [$mobj, $mem] = [$n->object, $n->property];
-                    }
-                    if ($mobj instanceof LoadLocal && $mobj->name === 'this') {
-                        foreach ($ct->classes as $rk => $rcd) {
-                            foreach ($isCall ? [$mem, '__call'] : ['__get', '__set'] as $mm) {
-                                $extra[] = $ct->methodFn((string)$rk, $mm);
-                            }
-                            foreach ($isCall ? [] : ($rcd->propHooks[$mem] ?? []) as $hf) {
-                                $extra[] = (string)$hf;
+                        if ($mobj instanceof LoadLocal && $mobj->name === 'this') {
+                            foreach ($ct->classes as $rk => $rcd) {
+                                foreach ($isCall ? [$mem, '__call'] : ['__get', '__set'] as $mm) {
+                                    $extra[] = $ct->methodFn((string)$rk, $mm);
+                                }
+                                foreach ($isCall ? [] : ($rcd->propHooks[$mem] ?? []) as $hf) {
+                                    $extra[] = (string)$hf;
+                                }
                             }
                         }
                     }
-                }
-                if ($n instanceof MethodCall_ && $n->object->type->typeDefClass() !== null && isset($m->typeDefs[$n->object->type->typeDefClass()])) {
-                    // a method of a `#[TypeDef]` value: a direct call ({@see methodCall})
-                    $extra[] = $n->object->type->typeDefClass() . '__' . $n->method;
-                }
-                if ($n instanceof Foreach_ && $n->iterClass === '' && $n->array->type->kind === Type::KIND_OBJ) {
-                    // over a plain object: the scope-filtered view (LowerBags::objPropsView)
-                    $extra[] = self::SCOPE_VIEW;
-                    foreach (self::getHooks($ct) as $h) {
-                        $extra[] = $h;
+                    if ($n instanceof MethodCall_ && $n->object->type->typeDefClass() !== null && isset($m->typeDefs[$n->object->type->typeDefClass()])) {
+                        // a method of a `#[TypeDef]` value: a direct call ({@see methodCall})
+                        $extra[] = $n->object->type->typeDefClass() . '__' . $n->method;
                     }
-                }
-                if (($n instanceof BitOp || $n instanceof BitNot_) && $n->type->kind === Type::KIND_STRING) {
-                    // byte-wise `& | ^ ~` of strings ({@see strBitop})
-                    $extra[] = Routes::STR_BITOP;
-                }
-                if ($n instanceof Call && ($n->function === 'is_a' || $n->function === 'is_subclass_of') && \count($n->args) >= 2
-                    && !($n->args[1] instanceof \Compile\Mir\StringConst)) {
-                    // a runtime class: LowerBuiltins' registry walk
-                    $extra[] = self::IS_A_ANY;
-                    $extra[] = '__nat_is_a_str';
-                    $extra[] = '__nat_refl_find';
-                }
-                if ($n instanceof \Compile\Mir\NewDynObj) {
-                    // `new $c(...)`: the registry finds the class, its constructor trampoline builds it
-                    $extra[] = self::NEW_DYN;
-                    $extra[] = '__nat_refl_find';
-                    if (self::hasSpread($n->args)) {
-                        // the argument array is built by the spread helper (LowerClosures::spreadLit)
-                        $extra[] = self::DYN_SPREAD;
+                    if ($n instanceof Foreach_ && $n->iterClass === '' && $n->array->type->kind === Type::KIND_OBJ) {
+                        // over a plain object: the scope-filtered view (LowerBags::objPropsView)
+                        $extra[] = self::SCOPE_VIEW;
+                        foreach (self::getHooks($ct) as $h) {
+                            $extra[] = $h;
+                        }
                     }
-                }
-                if ($n instanceof Call && $n->function === '__mc_refl_clo_this') {
-                    $extra[] = self::CLO_THIS;
-                }
-                if ($n instanceof Call && $n->function === '__mir_fn_exists') {
-                    $extra[] = '__nat_refl_fn_exists';
-                    $extra[] = self::FN_EXISTS;
-                }
-                if ($n instanceof Call && isset(self::EXISTS[$n->function]) && \count($n->args) > 0
-                    && (!($n->args[0] instanceof \Compile\Mir\StringConst) || $m->hasClassAlias)) {
-                    // a runtime class name: the registry answers
-                    $extra[] = '__nat_class_exists';
-                    $extra[] = '__nat_refl_find';
-                }
-                if ($routed && !isset($byName[$route]) && $collect) {
-                    // a route target from prelude/native: the next front-end round loads it
-                    $externs[$route] = true;
-                }
-                if ($routed) {
-                    $extra[] = $route;
-                }
-                if ($n instanceof NewObj && $ct->has($n->class) && $ct->resolve($n->class, '__mcJson') !== '') {
-                    // a date: its `(array)` view is its public state ({@see LowerObjects::oviewFunction})
-                    $extra[] = $ct->methodFn($n->class, '__mcJson');
-                }
-                if (($n instanceof \Compile\Mir\RefAddr_ && self::typedProp($n->lvalue, $ct)) || ($n instanceof \Compile\Mir\RefCell_ && self::typedProp($n->refSource, $ct))
-                    || ($n instanceof \Compile\Mir\StoreProperty && $n->value instanceof \Compile\Mir\RefCell_ && self::typedProp(new \Compile\Mir\PropertyAccess_($n->object, $n->property, $n->type), $ct))
-                    || ($n instanceof Call && isset($byName[$n->function]) && self::propByRef($n, $byName[$n->function], $ct))
-                    || ($n instanceof \Compile\Mir\Return_ && $n->value !== null && isset($byName[$name]) && $byName[$name]->returnsByRef && self::typedProp(self::under($n->value), $ct))
-                    || ($n instanceof \Compile\Mir\Invoke_ && self::dynArgProp($n, $ct))) {
-                    // a reference to a typed property ({@see Program::$tref}): the checks of prelude/native/refs.php
-                    foreach ([self::TREF_ASSIGN, self::TREF_BIND, self::TREF_PROP, self::TREF_STEP] as $h) {
+                    if (($n instanceof BitOp || $n instanceof BitNot_) && $n->type->kind === Type::KIND_STRING) {
+                        // byte-wise `& | ^ ~` of strings ({@see strBitop})
+                        $extra[] = Routes::STR_BITOP;
+                    }
+                    if ($n instanceof Call && ($n->function === 'is_a' || $n->function === 'is_subclass_of') && \count($n->args) >= 2
+                        && !($n->args[1] instanceof \Compile\Mir\StringConst)) {
+                        // a runtime class: LowerBuiltins' registry walk
+                        $extra[] = self::IS_A_ANY;
+                        $extra[] = '__nat_is_a_str';
+                        $extra[] = '__nat_refl_find';
+                    }
+                    if ($n instanceof \Compile\Mir\NewDynObj) {
+                        // `new $c(...)`: the registry finds the class, its constructor trampoline builds it
+                        $extra[] = self::NEW_DYN;
+                        $extra[] = '__nat_refl_find';
+                        if (self::hasSpread($n->args)) {
+                            // the argument array is built by the spread helper (LowerClosures::spreadLit)
+                            $extra[] = self::DYN_SPREAD;
+                        }
+                    }
+                    if ($n instanceof Call && $n->function === '__mc_refl_clo_this') {
+                        $extra[] = self::CLO_THIS;
+                    }
+                    if ($n instanceof Call && $n->function === '__mir_fn_exists') {
+                        $extra[] = '__nat_refl_fn_exists';
+                        $extra[] = self::FN_EXISTS;
+                    }
+                    if ($n instanceof Call && isset(self::EXISTS[$n->function]) && \count($n->args) > 0
+                        && (!($n->args[0] instanceof \Compile\Mir\StringConst) || $m->hasClassAlias)) {
+                        // a runtime class name: the registry answers
+                        $extra[] = '__nat_class_exists';
+                        $extra[] = '__nat_refl_find';
+                    }
+                    if ($routed && !isset($byName[$route]) && $collect) {
+                        // a route target from prelude/native: the next front-end round loads it
+                        $externs[$route] = true;
+                    }
+                    if ($routed) {
+                        $extra[] = $route;
+                    }
+                    if ($n instanceof NewObj && $ct->has($n->class) && $ct->resolve($n->class, '__mcJson') !== '') {
+                        // a date: its `(array)` view is its public state ({@see LowerObjects::oviewFunction})
+                        $extra[] = $ct->methodFn($n->class, '__mcJson');
+                    }
+                    if (($n instanceof \Compile\Mir\RefAddr_ && self::typedProp($n->lvalue, $ct)) || ($n instanceof \Compile\Mir\RefCell_ && self::typedProp($n->refSource, $ct))
+                        || ($n instanceof \Compile\Mir\StoreProperty && $n->value instanceof \Compile\Mir\RefCell_ && self::typedProp(new \Compile\Mir\PropertyAccess_($n->object, $n->property, $n->type), $ct))
+                        || ($n instanceof Call && isset($byName[$n->function]) && self::propByRef($n, $byName[$n->function], $ct))
+                        || ($n instanceof \Compile\Mir\Return_ && $n->value !== null && isset($byName[$name]) && $byName[$name]->returnsByRef && self::typedProp(self::under($n->value), $ct))
+                        || ($n instanceof \Compile\Mir\Invoke_ && self::dynArgProp($n, $ct))) {
+                        // a reference to a typed property ({@see Program::$tref}): the checks of prelude/native/refs.php
+                        foreach ([self::TREF_ASSIGN, self::TREF_BIND, self::TREF_PROP, self::TREF_STEP] as $h) {
+                            if (isset($byName[$h])) {
+                                $extra[] = $h;
+                            } elseif ($collect) {
+                                $externs[$h] = true;
+                            }
+                        }
+                    }
+                    if ($user && $n instanceof \Compile\Mir\Invoke_ && $n->args !== [] && \in_array(self::kind($n->callee->type), ['c', 's', 'a'], true)) {
+                        // a dynamic call's by-ref write-back on the exception edge chains a retype TypeError over the pending
+                        // exception (LowerClosures::dynFits, ObjectRuntime::MERGE)
+                        if (isset($byName['__mc_finally_chain'])) {
+                            $extra[] = '__mc_finally_chain';
+                        } elseif ($collect) {
+                            $externs['__mc_finally_chain'] = true;
+                        }
+                    }
+                    if ($n instanceof Call && ($n->function === 'in_array' || (($n->function === 'max' || $n->function === 'min' || $n->function === 'array_sum') && \count($n->args) === 1))) {
+                        // forms the inline lowering does not take go to PHP's loops (prelude/native/arrays.php)
+                        $h = $n->function === 'in_array' ? self::IN_ARRAY_FN : '__nat_' . $n->function;
                         if (isset($byName[$h])) {
                             $extra[] = $h;
                         } elseif ($collect) {
                             $externs[$h] = true;
                         }
                     }
-                }
-                if ($user && $n instanceof \Compile\Mir\Invoke_ && $n->args !== [] && \in_array(self::kind($n->callee->type), ['c', 's', 'a'], true)) {
-                    // a dynamic call's by-ref write-back on the exception edge chains a retype TypeError over the pending
-                    // exception (LowerClosures::dynFits, ObjectRuntime::MERGE)
-                    if (isset($byName['__mc_finally_chain'])) {
+                    if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
+                        $extra[] = self::ARITY_ROUTES[$n->function];
+                    }
+                    foreach (\array_merge(self::raiseClasses($n, $ct), self::cellRaiseClasses($n)) as $rc) {
+                        if ($ct->has($rc)) {
+                            $extra[] = $rc . '____mc_defaults';
+                            $extra[] = $ct->methodFn($rc, '__construct');
+                        }
+                    }
+                    if ($n instanceof TryCatch_ && $n->hasFinally) {
                         $extra[] = '__mc_finally_chain';
-                    } elseif ($collect) {
-                        $externs['__mc_finally_chain'] = true;
+                    }
+                    if ($n instanceof Call && $n->function === 'var_dump' && \count($n->args) > 1) {
+                        $extra[] = Routes::VAR_DUMP_LIST;
+                    }
+                    if ($n instanceof Call && (isset(self::BUILTIN_SET[$n->function]) || $n->function === 'print_r' || $n->function === 'var_export')) {
+                        // the prelude/native workers a builtin's lowering may call (`pow` → __nat_ipow, …)
+                        foreach (Routes::REACH[$n->function] ?? [] as $h) {
+                            $extra[] = $h;
+                        }
+                    }
+                    if ($n instanceof Call && $n->function === 'set_exception_handler' && \count($n->args) === 1) {
+                        $extra[] = self::handlerName($n->args[0]);
+                    }
+                    foreach ($extra as $callee) {
+                        if ($callee !== '' && isset($byName[$callee]) && !isset($seen[$callee])) {
+                            $seen[$callee] = true;
+                            $work[] = $callee;
+                        }
+                    }
+                    foreach ($n->children() as $c) {
+                        $stack[] = $c;
                     }
                 }
-                if ($n instanceof Call && ($n->function === 'in_array' || (($n->function === 'max' || $n->function === 'min' || $n->function === 'array_sum') && \count($n->args) === 1))) {
-                    // forms the inline lowering does not take go to PHP's loops (prelude/native/arrays.php)
-                    $h = $n->function === 'in_array' ? self::IN_ARRAY_FN : '__nat_' . $n->function;
-                    if (isset($byName[$h])) {
-                        $extra[] = $h;
-                    } elseif ($collect) {
-                        $externs[$h] = true;
-                    }
-                }
-                if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
-                    $extra[] = self::ARITY_ROUTES[$n->function];
-                }
-                foreach (\array_merge(self::raiseClasses($n, $ct), self::cellRaiseClasses($n)) as $rc) {
-                    if ($ct->has($rc)) {
-                        $extra[] = $rc . '____mc_defaults';
-                        $extra[] = $ct->methodFn($rc, '__construct');
-                    }
-                }
-                if ($n instanceof TryCatch_ && $n->hasFinally) {
-                    $extra[] = '__mc_finally_chain';
-                }
-                if ($n instanceof Call && $n->function === 'var_dump' && \count($n->args) > 1) {
-                    $extra[] = Routes::VAR_DUMP_LIST;
-                }
-                if ($n instanceof Call && (isset(self::BUILTIN_SET[$n->function]) || $n->function === 'print_r' || $n->function === 'var_export')) {
-                    // the prelude/native workers a builtin's lowering may call (`pow` → __nat_ipow, …)
-                    foreach (Routes::REACH[$n->function] ?? [] as $h) {
-                        $extra[] = $h;
-                    }
-                }
-                if ($n instanceof Call && $n->function === 'set_exception_handler' && \count($n->args) === 1) {
-                    $extra[] = self::handlerName($n->args[0]);
-                }
-                foreach ($extra as $callee) {
-                    if ($callee !== '' && isset($byName[$callee]) && !isset($seen[$callee])) {
-                        $seen[$callee] = true;
-                        $work[] = $callee;
-                    }
-                }
-                foreach ($n->children() as $c) {
-                    $stack[] = $c;
+            } catch (\RuntimeException $e) {
+                // NBE_REFUSE_ALL: a walk-time refusal (a dynamic call target, ...) is this function's
+                if ($collect || !self::refused($name, $e->getMessage())) {
+                    throw $e;
                 }
             }
         }
@@ -1160,7 +1246,18 @@ final class Lower
             // debug: which lowering refused (debugging.md)
             \fwrite(\STDERR, (new \Exception())->getTraceAsString() . "\n");
         }
-        throw new \RuntimeException('native: ' . $this->fn . ': unsupported ' . $what . ($type !== '' ? ' : ' . $type : ''));
+        $at = '';
+        if (\getenv('NBE_REFUSE_ALL') !== false && \getenv('NBE_REFUSE_ALL') !== '') {
+            // the histogram names the lowering that refused
+            foreach ((new \Exception())->getTrace() as $fr) {
+                $fn = (string)($fr['function'] ?? '');
+                if ($fn !== 'reject' && $fn !== 'rejectNode') {
+                    $at = ' @' . $fn;
+                    break;
+                }
+            }
+        }
+        throw new \RuntimeException('native: ' . $this->fn . ': unsupported ' . $what . ($type !== '' ? ' : ' . $type : '') . $at);
     }
 
     private function rejectNode(Node $n): never

@@ -718,7 +718,9 @@ final class StdlibSource
             $keepX = [];
             foreach ($allExterns as $xd) {
                 $cut = \strpos($xd->name, '$');
-                if ($cut === false || !isset($taken['f:' . \strtolower(\substr($xd->name, 0, $cut))])) {
+                // (a program defining the function itself, as `src/` defines the stdlib's twins, mints them too)
+                $base = $cut === false ? '' : \strtolower(\substr($xd->name, 0, $cut));
+                if ($cut === false || (!isset($taken['f:' . $base]) && !isset($own[$base]))) {
                     $keepX[] = $xd;
                 }
             }
