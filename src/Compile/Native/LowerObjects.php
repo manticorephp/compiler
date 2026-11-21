@@ -1739,6 +1739,20 @@ trait LowerObjects
             }
             $byFn[$fn][] = $this->ct->classId($k);
         }
+        if (\count($byFn) === 0 && $missing !== []) {
+            // no class the receiver can be has the method (nor `__call`): php's Error, the arguments not evaluated
+            $r = $this->expr($n->object);
+            $this->nullGuard($n->object, $r, 'Call to a member function ' . $n->method . '() on null');
+            $cid = $this->ldw($this->ldw($r, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+            $this->rt->needsCname = true;
+            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Call to undefined method '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
+            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::' . $n->method . '()')], 's');
+            $this->release($m1);
+            $this->raise('Error', $m2, true);
+            $this->start($this->f->newBlock());
+            $k = self::kind($n->type);
+            return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
+        }
         if (\count($byFn) === 0) {
             // no class of the program is one: the receiver cannot exist (closed world), the call is dead
             $this->stmt($n->object);

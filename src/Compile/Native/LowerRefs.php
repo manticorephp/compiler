@@ -1516,6 +1516,10 @@ trait LowerRefs
         if ($lk !== $bk || !isset($this->locals[$name])) {
             $this->reject('by-ref argument $' . $name . ' for $' . $p->name, $root->type->toString());
         }
+        if ($bk === 'a' && \count($levels) === 1 && self::elemKind($levels[0]->array->type) === 'c' && !$this->ownsBuffer($name, false)
+            && ($pk === 'c' || $pk === 'a' || $pk === 's' || $pk === 'i' || $pk === 'f')) {
+            return $this->borrowedElemRef($levels[0], $p, $ctx, $pi, $line);
+        }
         if ($bk !== 'i' && $bk !== 'f' && !$this->ownsBuffer($name, $levels === [])) {
             $this->reject('by-ref argument of borrowed $' . $name, $root->type->toString());
         }
@@ -1546,6 +1550,49 @@ trait LowerRefs
             $this->emit(new LirOp('ld', $this->locals[$name], [$this->fslot($slot)], 0));
         }
         return $ek !== $pk ? $this->refConvert($e, $p, $ctx, $pi, $line) : $e;
+    }
+
+    /**
+     * {@see refArg}: an element of a borrowed cell-element array (a reflection trampoline's `$args[0]`) into a by-ref
+     * param. A REF element (`invokeArgs($o, [&$x])`) binds its box, the buffer untouched; any other element is a
+     * value (php: "must be passed by reference, value given"): the callee works on a copy in a temp, dropped after.
+     */
+    private function borrowedElemRef(ArrayAccess_ $lv, Param $p, ?FunctionDef $ctx, int $pi, int $line): int
+    {
+        $pk = self::kind($p->type);
+        $kk = $this->keyKind($lv->index);
+        $arr = $this->arrBase($lv->array);
+        $key = $this->expr($lv->index);
+        $ptr = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$arr, $key], 'i');
+        $this->freshKey($lv->index, $kk, $key);
+        $tmp = '__bd' . (string)$this->biTmp++;
+        $this->localKind[$tmp] = 'c';
+        $t = $this->local($tmp);
+        $this->emit(new LirOp('mov', $t, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+        $slot = $this->slotTop++;
+        $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+        $fs = $this->fslot($slot);
+        $box = $this->f->newVreg();
+        $this->emit(new LirOp('mov', $box, [$fs]));
+        $hit = $this->f->newBlock();
+        $ref = $this->f->newBlock();
+        $copy = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$ptr], 0, true, '', 'eq', $done->id, $hit->id));
+        $this->start($hit);
+        $w = $this->cellMark($this->ldw($ptr, 0));
+        $this->refTest($w, $ref, $copy);
+        $this->start($ref);
+        $this->emit(new LirOp('mov', $box, [$this->refBoxOf($w)]));
+        $this->br($done);
+        $this->start($copy);
+        $this->cellRetain($w);
+        $this->emit(new LirOp('mov', $t, [$w]));
+        $this->br($done);
+        $this->start($done);
+        $this->emit(new LirOp('st', -1, [$t, $this->fslot($slot)], 0));
+        $this->postPush($tmp, $slot, false);
+        return $pk === 'c' ? $box : $this->refConvert($box, $p, $ctx, $pi, $line);
     }
 
     /** {@see refArg}: raise `f(): Argument #N ($p) must be of type T, <type of $prop's value> given`; answers a dead address. */

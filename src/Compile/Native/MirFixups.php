@@ -27,6 +27,10 @@ final class MirFixups
     public static function run(Module $m): void
     {
         $fe = 0;
+        /** @var ?ClassTable $ct */
+        $ct = null;
+        self::noValueReturns($m);
+        ClassTable::$throwableStr = false;
         ReflData::$lits = [];
         self::$rebinds = false;
         /** @var array<int, int> $lateThis closure id → index of its untyped `$this` capture */
@@ -77,6 +81,19 @@ final class MirFixups
                 }
                 if ($n instanceof \Compile\Mir\StringConst && $user) {
                     ReflData::$lits[\strtolower(\ltrim($n->value, '\\'))] = true;
+                }
+                if ($n instanceof \Compile\Mir\MethodCall_ && $n->type->kind === Type::KIND_UNKNOWN && $n->object->type->kind === Type::KIND_CELL) {
+                    // a method call on a cell receiver: per class at run time, its result boxed (LowerCellObjects::cellMethodCall)
+                    $n->type = Type::cell();
+                }
+                if ($n instanceof \Compile\Mir\MethodCall_ && $n->type->kind === Type::KIND_UNKNOWN && $n->direct === ''
+                    && self::noImpl($ct ??= new ClassTable($m), $n)) {
+                    // a method no class the receiver can be has (nor `__call`): php's Error at the call (LowerObjects::methodCall),
+                    // the value never read; a cell so the consumer lowers
+                    $n->type = Type::cell();
+                }
+                if (!ClassTable::$throwableStr && $user && self::throwableStr($ct ??= new ClassTable($m), $n)) {
+                    ClassTable::$throwableStr = true;
                 }
                 if ($n instanceof \Compile\Mir\NewDynObj && $n->type->kind === Type::KIND_UNKNOWN) {
                     // an untyped `new $c`: the object as a cell ({@see LowerRefl::newDyn})
@@ -218,6 +235,165 @@ final class MirFixups
                 return !$c->isPreludeClass && !$c->isInternal;
             }
             $p = \strpos($fd->name, '__', $p + 1);
+        }
+        return true;
+    }
+
+    /**
+     * An untyped function whose every `return <value>` returns a call of a function that never returns a value (a
+     * throw-only `B::t()`, a void helper): php's null either way, which no caller reads natively. Its returns become
+     * the call as a statement and a bare `return`, so the function is one that returns no value too (to a fixpoint).
+     */
+    private static function noValueReturns(Module $m): void
+    {
+        $ct = new ClassTable($m);
+        /** @var array<string, bool> $noVal */
+        $noVal = [];
+        /** @var array<string, \Compile\Mir\FunctionDef> $cand */
+        $cand = [];
+        foreach ($m->functions as $fd) {
+            if ($fd->returnType->kind !== Type::KIND_UNKNOWN || $fd->isGenerator || $fd->returnsByRef || $fd->name === '__main' || $fd->isExtern || $fd->ffiSymbol !== null
+                || \str_starts_with($fd->name, '__closure_')) {
+                continue;
+            }
+            $vals = self::valueReturns($fd->body);
+            if ($vals === []) {
+                $noVal[$fd->name] = true;
+            } else {
+                $cand[$fd->name] = $fd;
+            }
+        }
+        do {
+            $changed = false;
+            foreach ($cand as $name => $fd) {
+                $ok = true;
+                foreach (self::valueReturns($fd->body) as $r) {
+                    $ok = $ok && $r->value !== null && self::noValueCall($ct, $noVal, $r->value);
+                }
+                if ($ok) {
+                    self::splitReturns($fd->body);
+                    $noVal[$name] = true;
+                    unset($cand[$name]);
+                    $changed = true;
+                }
+            }
+        } while ($changed);
+    }
+
+    /** @return Return_[] the `return <value>` statements under `$n` (closures are their own functions) */
+    private static function valueReturns(Node $n): array
+    {
+        if ($n instanceof Return_) {
+            return $n->value !== null ? [$n] : [];
+        }
+        if ($n instanceof \Compile\Mir\Closure_) {
+            return [];
+        }
+        /** @var Return_[] $out */
+        $out = [];
+        foreach (\Compile\Mir\Walk::children($n) as $c) {
+            if ($c !== null) {
+                foreach (self::valueReturns($c) as $r) {
+                    $out[] = $r;
+                }
+            }
+        }
+        return $out;
+    }
+
+    /** `return f()` → `f(); return;` in every statement list under `$n`. */
+    private static function splitReturns(Node $n): void
+    {
+        if ($n instanceof \Compile\Mir\Closure_) {
+            return;
+        }
+        if ($n instanceof \Compile\Mir\Block) {
+            /** @var Node[] $out */
+            $out = [];
+            foreach ($n->stmts as $s) {
+                if ($s instanceof Return_ && $s->value !== null) {
+                    $out[] = $s->value;
+                    $s->value = null;
+                }
+                $out[] = $s;
+            }
+            $n->stmts = $out;
+        }
+        foreach (\Compile\Mir\Walk::children($n) as $c) {
+            if ($c !== null) {
+                self::splitReturns($c);
+            }
+        }
+    }
+
+    /** `$x` is an untyped call whose every target is a function of `$noVal`. @param array<string, bool> $noVal */
+    private static function noValueCall(ClassTable $ct, array $noVal, Node $x): bool
+    {
+        if ($x->type->kind !== Type::KIND_UNKNOWN) {
+            return false;
+        }
+        if ($x instanceof \Compile\Mir\Call) {
+            return isset($noVal[$x->function]);
+        }
+        if ($x instanceof \Compile\Mir\StaticCall_) {
+            $fn = $ct->methodFn(\ltrim($x->class, '\\'), $x->method, \ltrim($x->staticClass, '\\'));
+            return $fn !== '' && isset($noVal[$fn]);
+        }
+        if ($x instanceof \Compile\Mir\MethodCall_) {
+            if ($x->direct !== '') {
+                return isset($noVal[$x->direct]);
+            }
+            $cands = $x->object->type->kind === Type::KIND_OBJ ? $ct->concreteOf($x->object->type) : null;
+            if ($cands === null || $cands === []) {
+                return false;
+            }
+            foreach ($cands as $k) {
+                $fn = $ct->methodFn($k, $x->method);
+                if ($fn === '' || !isset($noVal[$fn])) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** `$n` converts a Throwable-typed operand to a string (a cast, a concatenation, an echo, `strval`). */
+    private static function throwableStr(ClassTable $ct, Node $n): bool
+    {
+        /** @var Node[] $ops */
+        $ops = [];
+        if ($n instanceof \Compile\Mir\Cast && $n->target === 'string') {
+            $ops = [$n->operand];
+        } elseif ($n instanceof \Compile\Mir\Concat) {
+            $ops = [$n->left, $n->right];
+        } elseif ($n instanceof \Compile\Mir\Echo_) {
+            $ops = $n->exprs;
+        } elseif ($n instanceof \Compile\Mir\Call && \in_array($n->function, ['strval', 'print', 'printf', 'sprintf', 'preg_replace', 'str_replace'], true)) {
+            $ops = $n->args;
+        }
+        foreach ($ops as $o) {
+            if ($o->type->kind === Type::KIND_OBJ && $o->type->class !== null && (\strcasecmp(\ltrim($o->type->class, '\\'), 'Throwable') === 0 || $ct->isA(\ltrim($o->type->class, '\\'), 'Throwable'))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * No class receiver `$n->object` can be (closed world) has method `$n->method` or `__call`; none at all (an
+     * interface nothing implements: the call is dead, LowerObjects::methodCall traps) counts too.
+     */
+    private static function noImpl(ClassTable $ct, \Compile\Mir\MethodCall_ $n): bool
+    {
+        $cands = $n->object->type->kind === Type::KIND_OBJ ? $ct->concreteOf($n->object->type) : null;
+        if ($cands === null) {
+            return false;
+        }
+        foreach ($cands as $k) {
+            if ($ct->methodFn($k, $n->method) !== '' || $ct->methodFn($k, '__call') !== '') {
+                return false;
+            }
         }
         return true;
     }

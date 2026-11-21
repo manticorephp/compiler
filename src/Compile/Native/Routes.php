@@ -61,10 +61,12 @@ final class Routes
         // LowerExprs / ExtractScope rewrite these into calls of the helpers (and call_user_func into a dynamic call)
         'extract' => ['__mc_extract_plan', '__mc_extract_count'],
         'call_user_func' => self::DYN,
-        'call_user_func_array' => self::DYN_ALL,
+        'call_user_func_array' => ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_spread_ref', '__nat_call_arr_ref', '__nat_spread_bound'],
+        'forward_static_call_array' => ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_spread_ref', '__nat_call_arr_ref', '__nat_spread_bound'],
         'is_callable' => ['__nat_is_callable', '__nat_call_dyn'],
         'in_array' => ['__mc_search', '__nat_in_array', 'array_search'],
         'max' => ['__nat_max'],
+        'array_sum' => ['__nat_array_sum'],
         'min' => ['__nat_min'],
         'array_search' => ['__mc_search'],
         // the object drop of an SplFixedArray frees its buffer
@@ -145,6 +147,10 @@ final class Routes
     {
         $t = $toks[$i];
         $nk = $i + 1 < $n ? $toks[$i + 1]->kind : '';
+        if ($t->kind === TokenKind::OpenBrace && $i > 0 && ($toks[$i - 1]->kind === TokenKind::Arrow || $toks[$i - 1]->kind === TokenKind::NullsafeArrow)) {
+            // `$o->{expr}(args)` / `$o->{expr}`: a dynamic member, the call through the visibility check (MirFixups)
+            return \array_merge(self::DYN, ['__nat_dyn_vis']);
+        }
         if ($t->kind === TokenKind::StarStar || $t->kind === TokenKind::StarStarEquals) {
             // `**` is `pow` to the front end
             return [self::IPOW, self::POW];

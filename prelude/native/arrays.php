@@ -43,3 +43,13 @@ function __nat_min(array $value): mixed
     }
     return $m;
 }
+
+/** `array_sum($array)` over elements the inline sum does not take (cells, mixed int / float): php's `+` per element. @param mixed[] $array */
+function __nat_array_sum(array $array): mixed
+{
+    $sum = 0;
+    foreach ($array as $v) {
+        $sum = $sum + $v;
+    }
+    return $sum;
+}

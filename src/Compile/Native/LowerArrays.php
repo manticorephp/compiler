@@ -1477,7 +1477,13 @@ trait LowerArrays
                 $f = $ek === Type::KIND_FLOAT;
                 return $this->doneWith($a[0], $arr, $this->call($f ? ArrayRuntime::SUM_F : ArrayRuntime::SUM, [$arr], $f ? 'f' : 'i'));
             }
-            $this->reject('array_sum', $a[0]->type->toString());
+            $rkk = self::kind($n->type);
+            if (!isset($this->callees['__nat_array_sum']) || !\in_array($rkk, ['i', 'f', 'c'], true) || !\in_array(self::kind($a[0]->type), ['a', 'c'], true)) {
+                $this->reject('array_sum', $a[0]->type->toString());
+            }
+            // any other element class: php's `+` loop in PHP (prelude/native/arrays.php), its sum a cell
+            $c = $this->userCall($this->synth('__nat_array_sum', $a, Type::cell(), $n));
+            return $rkk === 'c' ? $c : $this->typedResult($n->type, $this->cellMark($c));
         }
         return -1;
     }

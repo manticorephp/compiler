@@ -169,6 +169,17 @@ final class ClassTable
         return 'nrt_drop_' . (string)$this->classId($c);
     }
 
+    /** Interface `$i` extends `$target` (transitively). */
+    public function ifaceExtends(string $i, string $target): bool
+    {
+        foreach ($this->ifaceAncestors[$i] ?? [] as $a) {
+            if (\strcasecmp(\ltrim($a, '\\'), $target) === 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public function isFinal(string $c): bool
     {
         return $this->classes[$c]->isFinal;
@@ -197,10 +208,13 @@ final class ClassTable
      * the called class `$scope` (default `$class`), else `<holder>__<m>` (`lsbTarget`).
      */
     /** The `__toString` function of `$class` ('' when none: the prelude Throwables' stay uncompiled). */
+    /** The program converts a Throwable-typed value to a string ({@see MirFixups}): the prelude Throwables' `__toString` is compiled. */
+    public static bool $throwableStr = false;
+
     public function userToString(string $class): string
     {
         $h = $this->resolve($class, '__toString');
-        if ($h === '' || !isset($this->classes[$h]) || ($this->classes[$h]->isPreludeClass && $this->isA($h, 'Throwable'))) {
+        if ($h === '' || !isset($this->classes[$h]) || ($this->classes[$h]->isPreludeClass && !self::$throwableStr && $this->isA($h, 'Throwable'))) {
             return '';
         }
         return $this->methodFn($class, '__toString');
