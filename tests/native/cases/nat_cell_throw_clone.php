@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // `throw` of a cell (an erased value / `new $cls`), `clone` of a cell, a void `?->` statement
 class Park { public array $err = []; }
 $park = new Park();

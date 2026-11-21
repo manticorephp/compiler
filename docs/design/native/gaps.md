@@ -389,3 +389,17 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - Ceilings: runtime `require` of data files (`__mc_require_value`); `get_object_vars` / `get_class_methods` inside a
   class scope or closure (refused); C callbacks with float / string / array parameters (refused, as on LLVM).
 - Open, filed: #790-#794. Tally: pass 2199 → 2261, refused 607 → 539, family 128 → 9.
+
+## Cell-read / typed-op round (2026-11-21, `spike/native-cellr`; detail: `stdlib.md` §20)
+
+- Closed: string / array / object references read as cells; byte-wise string bitops; known type tests in conditionals
+  (`$cls::X` over a string); string truthiness, isset, offsets and arithmetic; `instanceof` of a scalar; TypeCheck guard
+  arms (Block) and cell arrays into `T[]` slots; void `?->` statements; `throw` and `clone` of a cell; `??` over a
+  never-null scalar, a proved-null left, a typed property, a cell into a typed result, a string offset and a spilled
+  object temp; per-arm dispatch arguments (literals, arithmetic); a cell into an int local; `Ffi\Ptr` array elements;
+  a cell local's array write-back (tag lost); `array_shift` / `array_pop` of a cell local / property; `isset($o->$n)`;
+  `=== null` on an int read; SplFixedArray clone (shared buffer); `isset($a[$k]->p)` of a missing element; readonly-class
+  dynamic property message; `stdClass::isInternal`; internal `new $cls` registry rooting.
+- Ceilings kept: `array_shift($cellElem)`; `isset($a[$k]->arr[...])` behind a missing element; isset on a nullable typed
+  dynamic receiver; `isset($i)` of an int local (unset reads 0); `$x = $a[$k] ?? null` into an array local (§15).
+- Exposed, filed: #795-#800. Tally (merged tree): pass 2199 → 2439, refused 607 → 388, wrong 120 → 112.

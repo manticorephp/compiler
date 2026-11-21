@@ -715,3 +715,51 @@ now says so under `MANTICORE_PHASE_TRACE=1` (`native stdlib round N stopped: …
 - **Tally** (all `tests/aot`, base = `spike/native-backend` f64206637, before the merge): pass 2199 → 2261, wrong
   120 → 126 (the six above), front-end 21 → 21, refused 607 → 539; family keys 128 → 9. No case that passed
   fails or refuses now.
+
+## 20. Cell-read / typed-op refusal round (2026-11-21, `spike/native-cellr`)
+
+Refusals where a node's value class disagreed with what the lowering took (`read of $x : cell`, `bitop : string`,
+`ternary : cell`, `nullcoalesce : T`, …). Each fix is a missing native lowering mirroring EmitLlvm, or a native
+MirFixups normalisation; one stdlib docblock is the only shared change.
+
+| cluster (before) | root cause | fix |
+|---|---|---|
+| `read of $message` / `$ip` / `$host : cell` (31) | a by-value string param the front end holds in a REF box (`ref_cell` holds statement before a dynamic call) is read as a cell; only int / float refs were boxed on read | `Lower::exprOf`: a string / array / object reference read as a cell boxes its payload by the binding's type (`boxTyped`, borrowed) |
+| `bitop : string` (18) | byte-wise `& \| ^ ~` of strings had no lowering (LLVM: `__mir_str_bitop`) | `__nat_str_bitop` (prelude/native/strings.php), `Lower::strBitop`; walk roots it on a string BitOp, `Routes::constructHelpers` demands it on `^ \| & ~ ^= \|= &=` |
+| `get_class : string` (13) | `$cls::X` is `is_object($cls) ? get_class($cls) : $cls`; a string `$cls` kept the dead arm | MirFixups: `knownTest` answers `is_object` of a scalar / array local (false) and folds a `Ternary` on a known test (both arms the live one) |
+| `load_local : string` (13+8) | `if ($s)`, `isset($s)`, `isset($s[$i])`, `1 / $s`, `$s instanceof C`, `$s[$i] ?? d` | string truthiness in `cond` (`numOf(..,'b')`); isset of a string / object local (null word, `NULL_STR`); `strOffsetSet`; string operands through the cell arithmetic helper (`numCellOperands`); instanceof of a scalar / array local or literal is false; string-offset `??` |
+| `ternary : cell` (16) | TypeCheck's guard arm is a Block (message temp, then `__mir_throw_type_error`) that `borrowedArms` did not see through; the guarded cell then went into a typed-element `array` slot | `borrowedArms` looks at a Block's last statement; `coercedStore` converts a cell array into a slot typed `T[]` (`ArrayRuntime::TYPED`, the +1 copy given back after the store) |
+| `ternary : void` / `throw : void` (12) | a void `$o?->m()` statement; `throw` of a cell | void conditional statements lower arm by arm (a null arm skipped); `throwCell`: php's "Can only throw objects" / "Cannot throw objects that do not implement Throwable" |
+| `nullcoalesce : int / string / bool / vec / obj` (≈40) | only array-element and a few object shapes were lowered | an int / float / bool left never null (literal, a param, a local assigned before at top level and never unset); a left proved null (the default); a typed property (`propIsset`, then the read); a cell left into a typed result (`coalesceViaCell`: owned cell coalesce, `unboxTo` / `TYPED`, held by the site when the plan borrows); an object temp the front end spilled (`throw $a() ?? $b()`) |
+| `mixed-result dispatch with a computed argument` (10) | `dispatchBoxed` lowers arguments per arm; bool / float literals and plain arithmetic were refused | `dupSafeArg`: literals, locals, `+ - *` / compares over those |
+| `clone of : cell` (7) | no lowering for a cell receiver | `cloneCell`: php's TypeError for a non-object, "uncloneable" for an enum case, every instantiated class a `CLONE` arm, `__clone` by class id; walk: `__clone` / `__destruct` late-cell callees |
+| `add : cell` (6) | a cell result stored into an int local (`$pos = $bar + 1` over a tested strpos) | `store`: `unboxTo` the local's type (php's coercion, else TypeError) |
+| `array element : vec[unknown]` (7) | `__mc_mb_iconv_cells`' `$cells = []` untyped | stdlib docblock `array<int,\Ffi\Ptr>` (shared); an `Ffi\Ptr` element is an int-hinted word natively |
+| `cell defined by mov` (14) | an element write through a cell local the front end narrowed to an array wrote the raw buffer back into the cell slot (tag lost: "Undefined array key" at the next read) | `writeBack` re-boxes the buffer with the ARRAY tag |
+| `array_shift / array_pop : cell` (5) | a cell lvalue argument | MirFixups → `__nat_array_shift_ref` / `__nat_array_pop_ref(array &$array)` (prelude/native/arrays.php) for a cell local / property. ponytail: a cell element (`array_shift($a['q'])`) stays refused (its by-ref send into the typed parameter reads the wrong word) |
+| `dyn_prop : cell` in isset (4) | no `isset($o->$name)` | `dynPropIsset`: per class, a visible declared name's slot isset, `__isset(name)`, the bag, else false; a nullable typed receiver stays refused |
+| `cmp === : int, null` (6) | `$r === null` on an int-typed read | constant false (a nullable int is a cell) |
+
+Found on the way and fixed: SplFixedArray `clone` shared the element buffer (the native CLONE now deep-copies through
+`__mc_nbuf_clone`, made before the copy so a raise leaves nothing half-built); `isset($a[$k]->p)` over a missing element
+read it (raw object elements and cell elements now probe); `__debugInfo` in var_dump / print_r (merged with §18's
+print_r arm); a `readonly class` dynamic property raises php's "Cannot create dynamic property" (was the deprecation
+text); `stdClass` reports `isInternal()`; an internal `new $cls` of a class named in a local roots that class in the
+registry (`Filter\FilterFailedException`).
+
+- **Tests**: `nat_str_bitops`, `nat_typed_tests`, `nat_cell_throw_clone`, `nat_coalesce_forms`, `nat_cell_into_typed`,
+  `nat_shift_cell_debuginfo`.
+- **Exposed, filed** (compile now, raise instead of printing php's output): #795 `?array` return of a null local, #796
+  SplFixedArray element read keeps the element alive, #797 SplFixedArray subclass without the parent constructor, #798
+  `session_start()`'s shutdown callable, #799 `filter_var("http://", FILTER_VALIDATE_URL)`, #800 `$o->$m()` of a prelude
+  method nothing calls directly. `string_as_array` reads an out-of-range offset and raises by the project rule (#718).
+- **Tally** (all `tests/aot`, 2947 cases, macOS arm64, `--run`; before = f64206637, after = the merged tree with
+  spike/native-backend 0cc63cec7, so §18 and the ext round are in it): pass 2199 → 2439, refused 607 → 388, wrong 120 →
+  112, front-end 21 → 8. This round alone (its tree before the merges): pass 2199 → 2316. No case that passed before
+  fails now. Remaining keys of this family: `nullcoalesce : vec[int]` (7, `$a[$k] ?? null` into an array local: §15's
+  null-array ceiling), `load_local : int` (5, `isset($i)` of an int local php may see unset), `string_const : string`
+  (5), `ternary : vec[int] / string` (6), `dyn_prop` unset and isset on a nullable typed receiver.
+- **Gates** (merged tree): `tests/native/run.sh` 416/416 plain, `NBE_EH_ASSERT=1`, `NBE_CHECK=1`, `--linux`;
+  `--arch x86_64` 386 (OpenSSL cases skipped); `bin/build` twice byte-identical; `xfail.sh` 103 XFAIL, 0 XPASS.
+- **LLVM impact**: the only shared change is the `__mc_mb_iconv_cells` docblock (the dump links no stdlib, so
+  `dump-llvm-mir` cannot show it); LLVM subset `mb` 24/24.

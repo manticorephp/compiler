@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // a cell stored into an int local / typed array slot / an int-typed `=== null`, a cell local's array write-back
 function posAfter(string $hay): int {
     $bar = strpos($hay, '|');
