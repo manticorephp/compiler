@@ -56,7 +56,8 @@ trait LowerArrays
     private static function hintOf(Type $t): int
     {
         $k = $t->kind;
-        if ($k === Type::KIND_INT || self::enumOf($t) !== null) {
+        if ($k === Type::KIND_INT || self::enumOf($t) !== null || ($k === Type::KIND_OBJ && $t->class === 'Ffi\\Ptr')) {
+            // (an `Ffi\Ptr` is its address word natively: an int element)
             return MemoryAbi::ARRAY_ELEM_HINT_INT;
         }
         if ($k === Type::KIND_FLOAT) {
@@ -565,6 +566,31 @@ trait LowerArrays
         return $r;
     }
 
+    /** `isset($s[$i])` of a string: `$i` (from the end when negative) inside the string; a null string has no offsets. */
+    private function strOffsetSet(ArrayAccess_ $t): int
+    {
+        $s = $this->expr($t->array);
+        $i = $this->expr($t->index);
+        $h = $this->f->newVreg();
+        $this->emit(new LirOp('const', $h, [], 0));
+        $live = $this->f->newBlock();
+        $chk = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$s], 0, true, '', 'eq', $join->id, $chk->id));
+        $this->start($chk);
+        $this->emit(new LirOp('cbr', -1, [$s, $this->nullStr()], 0, false, '', 'eq', $join->id, $live->id));
+        $this->start($live);
+        $len = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $len, [$s], MemoryAbi::STRING_LEN_OFFSET));
+        $neg = $this->f->newVreg();
+        $this->emit(new LirOp('cset', $neg, [$i], 0, true, '', 'lt'));
+        // `$i < 0`: `$i + len`; then 0 <= idx < len, one unsigned compare
+        $idx = $this->alu('add', $i, $this->alu('mul', $neg, $len));
+        $this->emit(new LirOp('cset', $h, [$idx, $len], 0, false, '', 'lo'));
+        $this->start($join);
+        return $h;
+    }
+
     private function issetExpr(Isset_ $n): int
     {
         $d = $this->f->newVreg();
@@ -575,14 +601,32 @@ trait LowerArrays
                 $h = $this->offsetCall($t->array, 'offsetExists', $t->index, null, Type::bool_());
             } elseif ($t instanceof LoadLocal && self::kind($t->type) === 'c') {
                 $h = $this->cellSet($t);
+            } elseif ($t instanceof LoadLocal && !$this->isRef($t->name) && isset($this->locals[$t->name]) && self::enumOf($t->type) === null
+                && \in_array(self::kind($t->type), ['s', 'o'], true) && ($this->localKind[$t->name] ?? '') === self::kind($t->type)) {
+                // a string / object local: set unless it holds null (0, or the null string `unset` leaves)
+                $v = $this->locals[$t->name];
+                $h = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $h, [$v], 0, true, '', 'ne'));
+                if (self::kind($t->type) === 's') {
+                    $h2 = $this->f->newVreg();
+                    $this->emit(new LirOp('cset', $h2, [$v, $this->nullStr()], 0, false, '', 'ne'));
+                    $h = $this->alu('and', $h, $h2);
+                }
             } elseif ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'c' && $this->anyClassIs('ArrayAccess')) {
                 $h = $this->cellOffsetExists($t);
+            } elseif ($t instanceof ArrayAccess_ && $t->type->kind === Type::KIND_NULL && self::pureIndex($t->index) && self::pureRecv($t->array)) {
+                // an element the front end proved null (`["x" => null]`): never set
+                $h = $this->kInt(0);
+            } elseif ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 's' && $t->index->type->kind === Type::KIND_INT && !$this->freshStr($t->array)) {
+                $h = $this->strOffsetSet($t);
             } elseif ($t instanceof ArrayAccess_ && $t->type->kind === Type::KIND_CELL) {
                 $h = $this->cellElemSet($t);
             } elseif ($t instanceof ArrayAccess_) {
                 $h = $this->arrayHas($t);
             } elseif ($t instanceof \Compile\Mir\PropertyAccess_) {
                 $h = $this->propIsset($t);
+            } elseif ($t instanceof \Compile\Mir\DynProp_) {
+                $h = $this->dynPropIsset($t);
             } else {
                 $this->rejectNode($t);
             }
@@ -595,6 +639,116 @@ trait LowerArrays
         return $d;
     }
 
+    /**
+     * `$c ?? d` over a cell left the front end types int / float / string / array (its arms agree): the coalesce as an
+     * owned cell, converted (an array with typed elements to a converted copy).
+     */
+    private function coalesceViaCell(NullCoalesce_ $n, string $fk): int
+    {
+        $t = $n->type;
+        // a string / array result the consumer borrows (the plan did not own the conditional): the site holds it
+        $hold = ($fk === 's' || $fk === 'a') && !$this->own->condOwnedTemp($n);
+        if ($fk === 'a' && !self::cellElems($t) && !self::typedElems($t)) {
+            $this->rejectNode($n);
+        }
+        $c = $this->cellCoalesce($n, true);
+        $pre = '?? result must be of type ' . $t->toString() . ', ';
+        if ($fk === 'a') {
+            $p = $this->unboxPtr(Type::vec(Type::cell()), $c, $pre, ' given');
+            if (self::cellElems($t)) {
+                // the cell's count moves to the result
+                if ($hold) {
+                    $this->holdCellResult($c);
+                }
+                return $p;
+            }
+            $this->raiseUsed['TypeError'] = true;
+            $v = $this->call(ArrayRuntime::TYPED, [$p, $this->kInt(self::hintOf($t->element ?? Type::cell())), $this->lit($pre), $this->lit(' given')], 'i');
+            $this->checkExc($this->stmtLive);
+            $this->cellDrop($c);
+            if ($hold) {
+                $this->holdCellResult($this->boxPayload($v, MemoryAbi::CELL_TAG_ARRAY));
+            }
+            return $v;
+        }
+        $v = $this->unboxTo($t, $c, $pre, ' given');
+        $this->cellDrop($c);
+        if ($hold) {
+            $this->holdCellResult($this->boxPayload($v, MemoryAbi::CELL_TAG_PTR));
+        }
+        return $v;
+    }
+
+    /** An index evaluating it twice (or not at all) cannot be told: a literal or a local. */
+    private static function pureIndex(Node $i): bool
+    {
+        return $i instanceof IntConst || $i instanceof StringConst || $i instanceof LoadLocal;
+    }
+
+    /** A receiver chain of locals and property reads (no call, no side effect). */
+    private static function pureRecv(Node $o): bool
+    {
+        while ($o instanceof \Compile\Mir\PropertyAccess_) {
+            $o = $o->object;
+        }
+        return $o instanceof LoadLocal;
+    }
+
+    /**
+     * Is local `$name` assigned by a top-level statement of the function before the one holding `$at`, and never
+     * unset? Then a read at `$at` is defined (an int local php could see undefined reads 0 natively).
+     */
+    private function definedBefore(string $name, Node $at): bool
+    {
+        if (self::unsets($this->fd->body, $name)) {
+            return false;
+        }
+        foreach ($this->fd->params as $p) {
+            if ($p->name === $name) {
+                return true;
+            }
+        }
+        foreach ($this->fd->body->stmts as $st) {
+            if (self::holds($st, $at)) {
+                return false;
+            }
+            if ($st instanceof StoreLocal && $st->name === $name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static function holds(Node $n, Node $at): bool
+    {
+        if ($n === $at) {
+            return true;
+        }
+        foreach (\Compile\Mir\Walk::children($n) as $c) {
+            if ($c !== null && self::holds($c, $at)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static function unsets(Node $n, string $name): bool
+    {
+        if ($n instanceof Unset_) {
+            foreach ($n->targets as $t) {
+                if ($t instanceof LoadLocal && $t->name === $name) {
+                    return true;
+                }
+            }
+        }
+        foreach (\Compile\Mir\Walk::children($n) as $c) {
+            if ($c !== null && self::unsets($c, $name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** `$a[$k] ?? $default` over a scalar element: one probe, the element when present, else the default. */
     private function coalesce(NullCoalesce_ $n): int
     {
@@ -602,6 +756,41 @@ trait LowerArrays
         $fk = self::kind($n->type);
         if ($fk === 'c') {
             return $this->cellCoalesce($n);
+        }
+        if ($fk !== '' && $l->type->kind === Type::KIND_NULL && ($l instanceof LoadLocal
+            || ($l instanceof ArrayAccess_ && $l->array instanceof LoadLocal && self::pureIndex($l->index)))) {
+            // a left the front end proved null (`$x = null; … $x ?? d`, an element of a null-typed array): the default
+            $d = $fk === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
+            $this->ternArm($n->right, $fk, $this->own->condOwnedTemp($n) ? $this->own->condFlavor($n->type) : '', $d);
+            return $d;
+        }
+        if (($fk === 'i' || $fk === 'f') && self::kind($l->type) === $fk && $l->type->kind !== Type::KIND_NULL
+            && ($l instanceof IntConst || $l instanceof \Compile\Mir\FloatConst || $l instanceof \Compile\Mir\BoolConst
+            || ($l instanceof LoadLocal && !$this->isRef($l->name) && $this->definedBefore($l->name, $n)))) {
+            // an int / float / bool value is never null (a nullable one is a cell): the left itself
+            return $fk === 'f' ? $this->asF($l) : $this->expr($l);
+        }
+        if (\in_array($fk, ['i', 'f', 's'], true) && $l instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->type) === $fk
+            && $l->type->kind === $n->type->kind && $l->object instanceof LoadLocal && self::kind($l->object->type) === 'o') {
+            // `$o->p ?? d` over a typed property: php's isset (uninitialized, null, a null receiver), then the read
+            $own = $this->own->condOwnedTemp($n);
+            $fl = $own ? $this->own->condFlavor($n->type) : '';
+            $d = $fk === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
+            $yes = $this->f->newBlock();
+            $no = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $h = $this->propIsset($l);
+            $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'ne', $yes->id, $no->id));
+            $this->start($yes);
+            $this->ternArm($l, $fk, $fl, $d);
+            $this->br($join);
+            $this->start($no);
+            $this->ternArm($n->right, $fk, $fl, $d);
+            $this->start($join);
+            return $d;
+        }
+        if (self::kind($l->type) === 'c' && \in_array($fk, ['i', 'f', 's', 'a'], true)) {
+            return $this->coalesceViaCell($n, $fk);
         }
         if ($fk === 's' && !($l instanceof ArrayAccess_) && self::kind($l->type) === 's' && self::kind($n->right->type) === 's') {
             return $this->coalesceStrValue($n);
@@ -779,7 +968,9 @@ trait LowerArrays
             return;
         }
         if ($base instanceof LoadLocal) {
-            $this->emit(new LirOp('mov', $this->locals[$base->name], [$a]));
+            // a cell local the front end narrowed to an array at this write keeps its tag
+            $this->emit(new LirOp('mov', $this->locals[$base->name], [($this->localKind[$base->name] ?? '') === 'c'
+                ? $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY) : $a]));
             return;
         }
         if ($base instanceof \Compile\Mir\PropertyAccess_) {

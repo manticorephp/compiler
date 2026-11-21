@@ -358,9 +358,13 @@ final class Lower
             }
         }
         if (isset($ct->classes['SplFixedArray']) && isset($byName['__mc_nbuf_free'])) {
-            // the drop fn of an SplFixedArray frees its element buffer (LowerObjects::classFunctions)
+            // the drop fn of an SplFixedArray frees its element buffer (LowerObjects::classFunctions), a clone copies it
             $seen['__mc_nbuf_free'] = true;
             $work[] = '__mc_nbuf_free';
+            if (isset($byName['__mc_nbuf_clone'])) {
+                $seen['__mc_nbuf_clone'] = true;
+                $work[] = '__mc_nbuf_clone';
+            }
         }
         foreach ($m->globalDefaults as $def) {
             // a string in a static property default may name a class a static callable array calls (`['C', 'm']`)
@@ -422,13 +426,6 @@ final class Lower
             }
             /** @var string[] $hookExtra get_object_vars reads through the get hooks (LowerObjects::hookCell) */
             $hookExtra = \in_array($name, ['__mc_public_object_vars', '__mc_scoped_object_vars'], true) ? self::getHooks($ct) : [];
-            if ($name === '__nat_print_r_object' && !$collect) {
-                foreach ($ct->classes as $cd) {
-                    if (!$cd->isPreludeClass && isset($cd->methodNames['__debugInfo'])) {
-                        throw new \RuntimeException('native: ' . $cd->name . ': unsupported __debugInfo in print_r');
-                    }
-                }
-            }
             /** @var string[] $genExtra */
             $genExtra = $fd->isGenerator ? self::genWalk($fd, $ct, $collect) : [];
             if ($fd->isGenerator) {
@@ -550,6 +547,10 @@ final class Lower
                     foreach (self::getHooks($ct) as $h) {
                         $extra[] = $h;
                     }
+                }
+                if (($n instanceof BitOp || $n instanceof BitNot_) && $n->type->kind === Type::KIND_STRING) {
+                    // byte-wise `& | ^ ~` of strings ({@see strBitop})
+                    $extra[] = Routes::STR_BITOP;
                 }
                 if ($n instanceof Call && ($n->function === 'is_a' || $n->function === 'is_subclass_of') && \count($n->args) >= 2
                     && !($n->args[1] instanceof \Compile\Mir\StringConst)) {
@@ -1455,17 +1456,23 @@ final class Lower
             $this->staticDecl($n);
             return;
         }
-        if ($n instanceof Ternary && $n->then !== null && $n->type->kind === Type::KIND_CELL && !$this->own->condOwnedTemp($n)) {
-            // a conditional whose value is dropped (the front end's dispatch of an array callable): each arm a statement
+        if ($n instanceof Ternary && $n->then !== null && (($n->type->kind === Type::KIND_CELL && !$this->own->condOwnedTemp($n))
+            || $n->type->kind === Type::KIND_VOID)) {
+            // a conditional whose value is dropped (the front end's dispatch of an array callable, a void `$o?->m()`): each arm a statement
             $thenB = $this->f->newBlock();
             $elseB = $this->f->newBlock();
             $join = $this->f->newBlock();
             $this->cond($n->cond, $thenB, $elseB);
             $this->start($thenB);
-            $this->stmtInner($n->then);
+            if (!self::isNull($n->then)) {
+                // (a nullsafe call's null arm: nothing to run)
+                $this->stmtInner($n->then);
+            }
             $this->br($join);
             $this->start($elseB);
-            $this->stmtInner($n->else_);
+            if (!self::isNull($n->else_)) {
+                $this->stmtInner($n->else_);
+            }
             $this->start($join);
             return;
         }
@@ -1981,7 +1988,10 @@ final class Lower
             return;
         }
         if ($n instanceof Ternary) {
-            $this->scalar($n);
+            if (self::kind($n->type) !== 'c' && self::kind($n->type) !== 's') {
+                // (a cell / string conditional: each arm tested by its own truthiness below)
+                $this->scalar($n);
+            }
             $elseB = $this->f->newBlock();
             if ($n->then === null) {
                 $this->cond($n->cond, $t, $elseB);
@@ -2008,10 +2018,11 @@ final class Lower
             $this->cellCond($n, $t, $f);
             return;
         }
-        if ($k === 's' || $k === '') {
+        if ($k === '') {
             $this->rejectNode($n);
         }
-        $v = $this->expr($n);
+        // a string: php's truthiness ("" and "0" are false, a null string too)
+        $v = $k === 's' ? $this->numOf($n, 'b') : $this->expr($n);
         $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $t->id, $f->id));
     }
 
@@ -2030,6 +2041,18 @@ final class Lower
             $p = self::isNull($n->right) ? $n->left : $n->right;
             $n = new Cmp($p, new IntConst(0, $p->type), $n->op);
             $lk = $rk = 'i';
+        }
+        if (($n->op === '===' || $n->op === '!==') && ((self::isNull($n->right) && $n->left instanceof LoadLocal && $n->left->type->class !== 'Ffi\\Ptr'
+            && \in_array($n->left->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL], true))
+            || (self::isNull($n->left) && $n->right instanceof LoadLocal && $n->right->type->class !== 'Ffi\\Ptr'
+            && \in_array($n->right->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL], true)))) {
+            // a local the front end typed int / float / bool against null (a nullable one is a cell): never identical
+            $same = $n->op === '!==';
+            if ($dst === '') {
+                $this->emit(new LirOp('cbr', -1, [$this->kInt($same ? 1 : 0)], 0, true, '', 'ne', $t1, $t2));
+                return -1;
+            }
+            return $this->kInt($same ? 1 : 0);
         }
         if (($n->op === '===' || $n->op === '!==') && (($n->right instanceof BoolConst && $n->left instanceof LoadLocal
             && \in_array($n->left->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_ARRAY], true))
@@ -2286,6 +2309,23 @@ final class Lower
             }
             return $this->boxInt($v);
         }
+        if ($n instanceof LoadLocal && $this->isRef($n->name) && self::kind($n->type) === 'c'
+            && \in_array($this->localKind[$n->name], ['s', 'a', 'o'], true)) {
+            // a string / array / object reference read as a cell (a `holds` param handed to a dynamic call): its
+            // payload boxed, borrowed like the read
+            $bt = $this->rp->binding[$n->name] ?? null;
+            foreach ($this->fd->params as $p) {
+                if ($p->name === $n->name) {
+                    $bt = $p->type;
+                }
+            }
+            if ($bt !== null && self::kind($bt) === $this->localKind[$n->name]) {
+                $boxed = $this->boxTyped($this->refLoad($n->name), $bt);
+                if ($boxed !== null) {
+                    return $boxed[0];
+                }
+            }
+        }
         if ($n instanceof LoadLocal && $this->isRef($n->name)) {
             if (self::kind($n->type) !== $this->localKind[$n->name]) {
                 $this->reject('read of $' . $n->name, $n->type->toString());
@@ -2493,6 +2533,9 @@ final class Lower
             $d = $this->f->newVreg();
             $this->emit(new LirOp('mod', $d, [$a, $b], 1));
             return $d;
+        }
+        if (($n instanceof BitOp || $n instanceof BitNot_) && $n->type->kind === Type::KIND_STRING) {
+            return $this->strBitop($n);
         }
         if ($n instanceof BitOp) {
             $this->int($n);
@@ -2977,6 +3020,18 @@ final class Lower
         if ($k === 'i' && $n->value->kind === Node::KIND_NULL_CONST) {
             // null into a local the front end typed int (a by-ref out argument's reset, `?Ffi\Ptr`): 0
             $v = $this->kInt(0);
+        } elseif (($k === 'i' || $k === 'f') && self::kind($n->value->type) === 'c' && $n->type->class !== 'Ffi\\Ptr') {
+            // a cell the front end proved int / float (`$pos = $bar + 1` over a tested strpos): php's value, else its TypeError
+            $c = $this->cellOf($n->value);
+            $mark = \count($this->tmpV);
+            if ($this->cellOwned($n->value)) {
+                $this->pushTmp($c, 'c');
+            }
+            $v = $this->unboxTo($n->type, $c, 'Cannot assign ', ' to $' . $n->name . ' of type ' . $n->type->toString());
+            $this->truncTmp($mark);
+            if ($this->cellOwned($n->value)) {
+                $this->cellDrop($c);
+            }
         } else {
             $v = $k === 'f' ? $this->asF($n->value) : $this->expr($n->value);
             if ($k === 'i') {
@@ -3377,6 +3432,21 @@ final class Lower
         $this->truncTmp($mark);
         $this->releaseArgs($n->args, $args);
         return RefPlan::retBox($fd) && !$raw ? $this->derefResult($n, $d, $fd) : $d;
+    }
+
+    /** Byte-wise `& | ^ ~` of strings (EmitLlvm's `__mir_str_bitop`): the prelude {@see Routes::STR_BITOP}, a fresh string. */
+    private function strBitop(Node $n): int
+    {
+        $ops = ['and' => 0, 'or' => 1, 'xor' => 2];
+        $op = $n instanceof BitNot_ ? 3 : ($n instanceof BitOp ? ($ops[$n->op] ?? -1) : -1);
+        $args = $n instanceof BitNot_ ? [$n->operand, new StringConst('', Type::string_()), new IntConst(3, Type::int_())]
+            : ($n instanceof BitOp ? [$n->left, $n->right, new IntConst($op, Type::int_())] : []);
+        if ($op < 0 || self::kind($args[0]->type) !== 's' || self::kind($args[1]->type) !== 's') {
+            $this->rejectNode($n);
+        }
+        $c = new Call(Routes::STR_BITOP, $args, Type::string_());
+        $c->line = $n->line;
+        return $this->userCall($c);
     }
 
     /**

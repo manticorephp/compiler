@@ -510,6 +510,21 @@ trait LowerCells
 
     // ── expressions ───────────────────────────────────────────────────
 
+    /**
+     * Arithmetic the cell helper takes: a cell operand, or a string one (php's numeric-string rules, its TypeError
+     * for a non-numeric string) beside an int / float / string.
+     */
+    private static function numCellOperands(Node $l, Node $r): bool
+    {
+        $kl = self::kind($l->type);
+        $kr = self::kind($r->type);
+        if ($kl === 'c' || $kr === 'c') {
+            return true;
+        }
+        return ($kl === 's' || $kr === 's') && \in_array($kl, ['i', 'f', 's'], true) && \in_array($kr, ['i', 'f', 's'], true)
+            && $l->type->kind !== Type::KIND_BOOL && $r->type->kind !== Type::KIND_BOOL;
+    }
+
     /** Cell territory of {@see Lower::expr}: the node's value, or -1 when `$n` is not a cell node. */
     private function cellExpr(Node $n): int
     {
@@ -525,7 +540,7 @@ trait LowerCells
             if ($t->kind === Type::KIND_CELL) {
                 return $this->cellArith($n->left, $n->right, $op);
             }
-            if (self::kind($n->left->type) !== 'c' && self::kind($n->right->type) !== 'c') {
+            if (!self::numCellOperands($n->left, $n->right)) {
                 return -1;
             }
             return $this->typedResult($t, $this->cellArith($n->left, $n->right, $op));
@@ -535,8 +550,7 @@ trait LowerCells
             $c = $this->cellArith($n->operand, new IntConst(-1, Type::int_()), CellRuntime::OP_MUL);
             return $t->kind === Type::KIND_CELL ? $c : $this->typedResult($t, $c);
         }
-        if (($n instanceof Div || $n instanceof Mod)
-            && (self::kind($n->left->type) === 'c' || self::kind($n->right->type) === 'c')) {
+        if (($n instanceof Div || $n instanceof Mod) && self::numCellOperands($n->left, $n->right)) {
             $r = $this->cellArith($n->left, $n->right, $n instanceof Div ? CellRuntime::OP_DIV : CellRuntime::OP_MOD);
             if ($n instanceof Mod) {
                 return $r;
@@ -1466,6 +1480,10 @@ trait LowerCells
     private function borrowedArms(Ternary $n): bool
     {
         foreach ([$n->then, $n->else_] as $arm) {
+            while ($arm instanceof \Compile\Mir\Block && $arm->stmts !== []) {
+                // TypeCheck's guard arm: the message built into a temp, then the raise
+                $arm = $arm->stmts[\count($arm->stmts) - 1];
+            }
             if ($arm instanceof Ternary && $arm->type->kind === Type::KIND_CELL && $arm->then !== null && !$this->own->condOwnedTemp($arm)) {
                 if (!$this->borrowedArms($arm)) {
                     return false;
@@ -1534,9 +1552,10 @@ trait LowerCells
      * element (a missing key is not a read: no OutOfBoundsException) and tests the element. Owned on
      * every arm like {@see cellTernary}.
      */
-    private function cellCoalesce(\Compile\Mir\NullCoalesce_ $n): int
+    private function cellCoalesce(\Compile\Mir\NullCoalesce_ $n, bool $owned = false): int
     {
-        if (!$this->own->condOwnedTemp($n)) {
+        // `$owned`: the caller takes the owned cell and converts it ({@see LowerArrays::coalesceViaCell})
+        if (!$owned && !$this->own->condOwnedTemp($n)) {
             $this->rejectNode($n);
         }
         $l = $n->left;

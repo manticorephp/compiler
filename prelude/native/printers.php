@@ -24,6 +24,12 @@ function __nat_rec(mixed $v, int $op): bool
     return false;
 }
 
+/** What `$v->__debugInfo()` answers (var_dump / print_r show it instead of the properties). */
+function __nat_debug_info(mixed $v): mixed
+{
+    return $v->__debugInfo();
+}
+
 function __nat_dump_object(mixed $v, int $indent): void
 {
     if ($v instanceof Closure) {
@@ -53,13 +59,25 @@ function __nat_dump_object(mixed $v, int $indent): void
         echo "*RECURSION*\n";
         return;
     }
+    if (method_exists($v, '__debugInfo')) {
+        // php dumps what `__debugInfo` answers instead of the properties
+        $pad = str_repeat('  ', $indent);
+        $dbg = __nat_debug_info($v);
+        echo 'object(', get_class($v), ')#', spl_object_id($v), ' (', count($dbg), ") {\n";
+        foreach ($dbg as $k => $e) {
+            echo $pad, '  [', is_int($k) ? $k : '"' . $k . '"', "]=>\n", $pad, '  ';
+            __nat_var_dump_r($e, $indent + 1, []);
+        }
+        echo $pad, "}\n";
+        __nat_rec($v, 0);
+        return;
+    }
     __mir_dump_object($v, $indent);
     __nat_rec($v, 0);
 }
 
 /**
- * print_r's object arm (the generated `__mir_print_r_object` minus its `__debugInfo` call on a `mixed`, which
- * this backend cannot type; a program declaring `__debugInfo` is refused instead).
+ * print_r's object arm (the generated `__mir_print_r_object`): `__debugInfo`'s answer when the class has one.
  */
 function __nat_print_r_object(mixed $v, int $indent): string
 {
@@ -70,7 +88,7 @@ function __nat_print_r_object(mixed $v, int $indent): string
         return get_class($v) . " Object\n *RECURSION*";
     }
     $pad = str_repeat(' ', $indent);
-    $d = (array)$v;
+    $d = method_exists($v, '__debugInfo') ? __nat_debug_info($v) : (array)$v;
     $en = __mir_enum_name($v);
     if ($en !== '') {
         $head = substr($en, 0, (int)strrpos($en, '::')) . ' Enum';

@@ -1,0 +1,11 @@
+RuntimeException: dyn RuntimeException
+via local: parked
+Error: Can only throw objects
+Error: Cannot throw objects that do not implement Throwable
+1 2 1 2
+Q q
+clone(): Argument #1 ($object) must be of type object, int given
+Trying to clone an uncloneable object of class E
+x y 3 1
+add a
+done

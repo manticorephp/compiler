@@ -597,7 +597,8 @@ trait LowerCellObjects
     {
         $g = $this->propKeyOf($k, $p, '__set');
         if ($g === 'none') {
-            $this->raiseClassMsg($cid, 'Creation of dynamic property ', '::$' . $p . ' is deprecated');
+            $ro = $this->readonlyChain($k);
+            $this->raiseClassMsg($cid, $ro ? 'Cannot create dynamic property ' : 'Creation of dynamic property ', '::$' . $p . ($ro ? '' : ' is deprecated'));
             return $this->cellZero($rk);
         }
         if (\str_starts_with($g, 'vis:')) {
@@ -688,6 +689,7 @@ trait LowerCellObjects
         $hint = $meta !== null && $meta->typeHint !== '' ? $meta->typeHint : $pt->toString();
         $suffix = ' to property ' . \ltrim($decl, '\\') . '::$' . $p . ' of type ' . $hint;
         $val = $n->value;
+        $typedCopy = false;
         $mark = \count($this->tmpV);
         [$cv, $raw] = $this->boxNode($val);
         $rel = self::kind($val->type) === 'c' || $val->type->kind === Type::KIND_INT ? ($this->cellOwned($val) ? 'c' : '') : $this->rawRel($val);
@@ -711,6 +713,14 @@ trait LowerCellObjects
             $this->cur = $saved;
             $this->start($ok);
             $v = $this->aluK('andi', $cv, MemoryAbi::CELL_PAYLOAD_MASK);
+            if (self::typedElems($pt)) {
+                // a slot the front end typed `T[]` (from its stores): the elements converted to T, a +1 copy given back below
+                $this->raiseUsed['TypeError'] = true;
+                $v = $this->call(ArrayRuntime::TYPED, [$v, $this->kInt(self::hintOf($pt->element ?? Type::cell())), $this->lit('Cannot assign '),
+                    $this->lit($suffix)], 'i');
+                $this->checkExc($this->stmtLive);
+                $typedCopy = true;
+            }
         } elseif ($pk === 'o' && self::kind($val->type) === 'c' && self::enumOf($pt) === null && ($pt->class ?? '') !== '') {
             // a cell into an object slot: an instance of the declared class (null when nullable), else php's TypeError
             $isNull = $this->f->newVreg();
@@ -763,6 +773,9 @@ trait LowerCellObjects
             // the coerced string is the boundary's +1; the store took its own count
             $this->release($v);
         }
+        if ($typedCopy) {
+            $this->call(ArrayRuntime::RELEASE, [$v], '');
+        }
         if ($rel !== '') {
             $this->releaseKind($rel, $relV);
         }
@@ -778,7 +791,15 @@ trait LowerCellObjects
     {
         $p = $t->property;
         $mark = \count($this->tmpV);
-        [$c, $owned] = $this->cellRecv($t->object);
+        $no = null;
+        if ($t->object instanceof ArrayAccess_) {
+            // `isset($a[$k]->p)`: a missing (or null) element is not set, no read of it
+            $no = $this->f->newBlock();
+            [$c] = $this->probeElem($t->object, $no);
+            $owned = false;
+        } else {
+            [$c, $owned] = $this->cellRecv($t->object);
+        }
         $key = fn(string $k): string => $this->propKeyOf($k, $p, '__isset');
         $arm = function (string $k, Node $recv, int $cid) use ($p, $key): int {
             $g = $key($k);
@@ -791,6 +812,13 @@ trait LowerCellObjects
         $this->truncTmp($mark);
         if ($owned) {
             $this->cellDrop($c);
+        }
+        if ($no !== null) {
+            $join = $this->f->newBlock();
+            $this->br($join);
+            $this->start($no);
+            $this->emit(new LirOp('mov', $d, [$this->kInt(0)]));
+            $this->start($join);
         }
         return $d;
     }

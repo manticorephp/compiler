@@ -101,6 +101,15 @@ final class MirFixups
                 if (!ClassTable::$throwableStr && $user && self::throwableStr($ct ??= new ClassTable($m), $n)) {
                     ClassTable::$throwableStr = true;
                 }
+                if ($n instanceof \Compile\Mir\Call && ($n->function === 'array_shift' || $n->function === 'array_pop') && \count($n->args) === 1
+                    && ($n->args[0]->type->kind === Type::KIND_CELL || $n->args[0]->type->kind === Type::KIND_NULL) && isset($fns['__nat_' . $n->function . '_ref'])
+                    && ($n->args[0] instanceof LoadLocal || $n->args[0] instanceof \Compile\Mir\PropertyAccess_)) {
+                    // ponytail: a cell element (`array_shift($a['q'])`) stays refused: its by-ref send into the typed
+                    // parameter reads the wrong word
+                    // of a cell lvalue: the array by reference (prelude/native/arrays.php), its TypeError for a non-array
+                    $n->function = '__nat_' . $n->function . '_ref';
+                    $n->type = Type::cell();
+                }
                 if ($n instanceof \Compile\Mir\NewDynObj && $n->type->kind === Type::KIND_UNKNOWN) {
                     // an untyped `new $c`: the object as a cell ({@see LowerRefl::newDyn})
                     $n->type = Type::cell();
@@ -111,6 +120,18 @@ final class MirFixups
                     // the default info / file classes are named by the prelude, not by a user string
                     ReflData::$lits['splfileinfo'] = true;
                     ReflData::$lits['splfileobject'] = true;
+                }
+                if ($n instanceof \Compile\Mir\NewDynObj && !$user && $n->classExpr instanceof LoadLocal) {
+                    // internal code naming its class in a local (`$cls = 'Filter\\FilterFailedException'; new $cls(…)`: the
+                    // stdlib cannot spell a prelude class): that class is rooted in the registry ({@see ReflData::roots})
+                    foreach (self::stringStores($fd->body, $n->classExpr->name) as $lit) {
+                        foreach ($m->classes as $cn => $_) {
+                            if (\strcasecmp((string)$cn, \ltrim($lit, '\\')) === 0) {
+                                $m->reflectNames[(string)$cn] = true;
+                                ReflData::$lits[\strtolower((string)$cn)] = true;
+                            }
+                        }
+                    }
                 }
                 if ($n instanceof \Compile\Mir\NewDynObj && $user) {
                     // `new $c` builds through the reflection registry ({@see LowerRefl::newDyn}): every class is in it
@@ -150,6 +171,14 @@ final class MirFixups
                     // `is_a($e, 'PDOException') && $e->sqlstate …` with no such class in the program: the test is false
                     // and the arm, typed against a class that is not there, never runs
                     $n->then = new \Compile\Mir\BoolConst(false, Type::bool_());
+                }
+                if ($n instanceof \Compile\Mir\Ternary && $n->then !== null && self::knownTest($n->cond) !== null) {
+                    // the same for a conditional (`$cls::X` is `is_object($cls) ? get_class($cls) : $cls`): both arms the live one
+                    if (self::knownTest($n->cond)) {
+                        $n->else_ = \Compile\Mir\NodeClone::node($n->then);
+                    } else {
+                        $n->then = \Compile\Mir\NodeClone::node($n->else_);
+                    }
                 }
                 if ($n instanceof \Compile\Mir\If_) {
                     // a type test the front end's own narrowing already answers (a Monomorphize clone keeps the
@@ -639,7 +668,25 @@ final class MirFixups
         return $out;
     }
 
-    /** `is_string($x)` / `is_array` / `is_int` / `is_float` / `is_bool` (or its negation) of a local typed as another scalar or array: false (true negated); null otherwise. */
+    /** @return string[] the string literals stored into local `$name` under `$n` */
+    private static function stringStores(Node $n, string $name): array
+    {
+        /** @var string[] $out */
+        $out = [];
+        if ($n instanceof StoreLocal && $n->name === $name && $n->value instanceof \Compile\Mir\StringConst) {
+            $out[] = $n->value->value;
+        }
+        foreach (\Compile\Mir\Walk::children($n) as $c) {
+            if ($c !== null) {
+                foreach (self::stringStores($c, $name) as $s) {
+                    $out[] = $s;
+                }
+            }
+        }
+        return $out;
+    }
+
+    /** `is_string($x)` / `is_array` / `is_int` / `is_float` / `is_bool` / `is_object` (or its negation) of a local typed as another scalar or array: false (true negated); null otherwise. */
     private static function knownTest(Node $c): ?bool
     {
         if ($c instanceof \Compile\Mir\Not_) {
@@ -651,6 +698,10 @@ final class MirFixups
         }
         $have = [Type::KIND_INT => 'is_int', Type::KIND_FLOAT => 'is_float', Type::KIND_STRING => 'is_string', Type::KIND_BOOL => 'is_bool', Type::KIND_ARRAY => 'is_array'];
         $k = $c->args[0]->type->kind;
+        if (isset($have[$k]) && $c->function === 'is_object') {
+            // a scalar / array local (or its null) is no object: `$cls::X` tests `is_object($cls)` on a string
+            return false;
+        }
         if (!isset($have[$k]) || !\in_array($c->function, $have, true)) {
             return null;
         }

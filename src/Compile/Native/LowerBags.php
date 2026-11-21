@@ -128,11 +128,24 @@ trait LowerBags
         return false;
     }
 
+    /** A `readonly class` (or one under it): php refuses a dynamic property with an Error, not the deprecation. */
+    private function readonlyChain(string $c): bool
+    {
+        for ($k = $c; $k !== '' && $this->ct->has($k); $k = $this->ct->classes[$k]->parent) {
+            if ($this->ct->classes[$k]->isReadonlyClass) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** php's deprecation of a dynamic store on a class without a bag, raised as an Error. */
     private function dynStoreError(StoreProperty $n, string $c): int
     {
         $this->expr($n->object);
-        $this->raiseText('Creation of dynamic property ' . \ltrim($this->ct->classes[$c]->display(), '\\') . '::$' . $n->property . ' is deprecated');
+        $cls = \ltrim($this->ct->classes[$c]->display(), '\\');
+        $this->raiseText($this->readonlyChain($c) ? 'Cannot create dynamic property ' . $cls . '::$' . $n->property
+            : 'Creation of dynamic property ' . $cls . '::$' . $n->property . ' is deprecated');
         $k = self::kind($n->type);
         return $this->cellZero($k === '' ? 'i' : $k);
     }
@@ -297,6 +310,65 @@ trait LowerBags
         return $d;
     }
 
+    /**
+     * `isset($o->$name)`: per class, a declared name visible from the scope is its slot's isset, an inaccessible or
+     * undeclared one asks `__isset(name)` when the class has it, else the bag (undeclared) or false; a non-object
+     * (or null) receiver is not set. Nothing raises.
+     */
+    private function dynPropIsset(\Compile\Mir\DynProp_ $t): int
+    {
+        if (self::kind($t->object->type) === 'o' && self::mayBeNull($t->object)) {
+            $this->reject('isset of a dynamic property of a nullable object', $t->object->type->toString());
+        }
+        $mark = \count($this->tmpV);
+        [$c, $owned] = $this->dynRecv($t->object, '');
+        [$nm, $nmFresh] = $this->dynName($t->name);
+        $magic = function (string $k, Node $recv) use ($nm): int {
+            $fn = $this->ct->methodFn($k, '__isset');
+            $fd = $this->callees[$fn] ?? null;
+            if ($fd === null || self::kind($fd->returnType) !== 'i') {
+                $this->reject('__isset of a dynamic name (untyped result)', $k);
+            }
+            return $this->callMethod($fn, $this->expr($recv), [$this->strLocal($nm)], $this->stmtLive);
+        };
+        $arm = function (string $k, Node $recv, int $cid) use ($nm, $magic): int {
+            $cd = $this->ct->classes[$k];
+            return $this->nameSwitch($k, $nm, 'i', function (string $p) use ($k, $recv, $magic): int {
+                $g = $this->propKeyOf($k, $p, '__isset');
+                if (\str_starts_with($g, 'magic:')) {
+                    return $magic($k, $recv);
+                }
+                if (\str_starts_with($g, 'vis:') || $g === 'none') {
+                    return $this->kInt(0);
+                }
+                return $this->propIsset(new PropertyAccess_($recv, $p, Type::cell()));
+            }, function () use ($cd, $k, $recv, $nm, $magic): int {
+                if ($this->ct->methodFn($k, '__isset') !== '') {
+                    return $magic($k, $recv);
+                }
+                if (!$cd->hasBag) {
+                    return $this->kInt(0);
+                }
+                $this->late[self::BAGSLOT] = true;
+                $this->late[self::BAG_GET] = true;
+                $w = $this->call(self::BAG_GET, [$this->expr($recv), $nm], 'i');
+                $v = $this->cellElemRead($this->orNull($w));
+                $d = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $d, [$v, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
+                return $d;
+            });
+        };
+        $d = $this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '');
+        $this->truncTmp($mark);
+        if ($nmFresh) {
+            $this->release($nm);
+        }
+        if ($owned) {
+            $this->cellDrop($c);
+        }
+        return $d;
+    }
+
     /** php's "Undefined property: C::$name" for a runtime name (a warning in php), cold. */
     private function raiseUndefined(int $cid, int $nm): void
     {
@@ -331,7 +403,7 @@ trait LowerBags
                 $sp->line = $n->line;
                 return $this->cellStoreArm($k, $recv, $cid, $sp, $p, $rk);
             };
-            return $this->nameSwitch($k, $nm, $rk, $one, function () use ($cd, $recv, $nm, $cid, $n, $rk, $set): int {
+            return $this->nameSwitch($k, $nm, $rk, $one, function () use ($cd, $k, $recv, $nm, $cid, $n, $rk, $set): int {
                 if ($set !== '') {
                     // an undeclared name: php's __set with it
                     $sp = new StoreProperty($recv, '', $n->value, $n->type);
@@ -342,10 +414,11 @@ trait LowerBags
                 if (!$cd->hasBag) {
                     $this->rt->needsCname = true;
                     $cn = $this->call(CellRuntime::CNAME, [$cid], 's');
-                    $m1 = $this->call(Runtime::CONCAT, [$this->lit('Creation of dynamic property '), $cn], 's');
+                    $ro = $this->readonlyChain($k);
+                    $m1 = $this->call(Runtime::CONCAT, [$this->lit($ro ? 'Cannot create dynamic property ' : 'Creation of dynamic property '), $cn], 's');
                     $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::$')], 's');
                     $m3 = $this->call(Runtime::CONCAT, [$m2, $nm], 's');
-                    $m4 = $this->call(Runtime::CONCAT, [$m3, $this->lit(' is deprecated')], 's');
+                    $m4 = $this->call(Runtime::CONCAT, [$m3, $this->lit($ro ? '' : ' is deprecated')], 's');
                     $this->release($m1);
                     $this->release($m2);
                     $this->release($m3);

@@ -175,3 +175,28 @@ function __nat_unser_val(string $s, int $n): mixed
     __NatUnser::$p = $q + 1;
     return $a;
 }
+
+/** php's byte-wise `&` (0) `|` (1) `^` (2) `~` (3, `$b` unused) of strings: `|` keeps the longer's tail, `&` / `^` stop at the shorter. */
+function __nat_str_bitop(string $a, string $b, int $op): string
+{
+    $la = \strlen($a);
+    if ($op === 3) {
+        $out = '';
+        for ($i = 0; $i < $la; $i++) {
+            $out .= \chr(~\ord($a[$i]) & 0xFF);
+        }
+        return $out;
+    }
+    $lb = \strlen($b);
+    $n = $la < $lb ? $la : $lb;
+    $out = '';
+    for ($i = 0; $i < $n; $i++) {
+        $x = \ord($a[$i]);
+        $y = \ord($b[$i]);
+        $out .= \chr($op === 0 ? $x & $y : ($op === 1 ? $x | $y : $x ^ $y));
+    }
+    if ($op === 1) {
+        $out .= $la > $lb ? \substr($a, $n) : \substr($b, $n);
+    }
+    return $out;
+}

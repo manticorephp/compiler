@@ -409,6 +409,16 @@ trait LowerObjects
         } elseif ($n instanceof StaticCall_ && $ct->has($n->class)) {
             $out[] = $ct->methodFn($n->class, $n->method, $n->staticClass);
             $out[] = $ct->methodFn($n->class, '__callStatic');
+        } elseif ($n instanceof \Compile\Mir\Clone_ && $n->object->type->kind === Type::KIND_CELL) {
+            // `clone` of a cell: every instantiated class's `__clone` / `__destruct` ({@see cloneCell}), later ones by lateCallees
+            foreach (['__clone', '__destruct'] as $mm) {
+                self::$lateCell[$mm] = true;
+                foreach ($ct->classes as $cd) {
+                    if (!$cd->isAbstract && self::walkLive($cd->name, $ct)) {
+                        $out[] = $ct->methodFn($cd->name, $mm);
+                    }
+                }
+            }
         } elseif ($n instanceof \Compile\Mir\Clone_) {
             foreach ($ct->concreteOf($n->object->type) ?? [] as $c) {
                 $out[] = $ct->methodFn($c, '__clone');
@@ -1518,7 +1528,7 @@ trait LowerObjects
         $pt = $this->slotType($c, $n->property);
         $pk = self::kind($pt);
         // (a bare `array` slot too: TypeCheck's guard hands it a cell it checked)
-        $bareArr = $pk === 'a' && \in_array($pt->element?->kind ?? Type::KIND_CELL, [Type::KIND_CELL, Type::KIND_UNKNOWN], true);
+        $bareArr = $pk === 'a' && (\in_array($pt->element?->kind ?? Type::KIND_CELL, [Type::KIND_CELL, Type::KIND_UNKNOWN], true) || self::typedElems($pt));
         if (($pk === 'o' || $bareArr || ($pk === 's' && $pt->class !== 'Ffi\\Ptr')) && self::kind(self::under($n->value)->type) === 'c'
             && self::enumOf($pt) === null && !($n->value instanceof \Compile\Mir\RefCell_)) {
             // a cell into an object / array / string slot: the checks and coercions of the cell path (a raw
@@ -2126,6 +2136,11 @@ trait LowerObjects
         if ($e !== null) {
             $this->expr($op);
             return $this->kInt($this->enumIsA($e, $n->class) ? 1 : 0);
+        }
+        if (($op instanceof \Compile\Mir\LoadLocal || $op instanceof \Compile\Mir\StringConst || $op instanceof \Compile\Mir\IntConst || $op instanceof \Compile\Mir\FloatConst)
+            && \in_array(self::kind($op->type), ['i', 'f', 's', 'a'], true) && $op->type->class !== 'Ffi\\Ptr') {
+            // a scalar / array local or literal (a Monomorphize clone's dead arm): never an instance
+            return $this->kInt(0);
         }
         if (Type::isClosureLike($op->type)) {
             $o = $this->expr($op);
@@ -2966,6 +2981,9 @@ trait LowerObjects
         if ($n->withProps !== []) {
             $this->reject('clone with', '');
         }
+        if (self::kind($n->object->type) === 'c') {
+            return $this->cloneCell($n);
+        }
         $cands = $this->ct->concreteOf($n->object->type);
         if ($cands === null || $cands === []) {
             $this->reject('clone of', $n->object->type->toString());
@@ -3004,6 +3022,10 @@ trait LowerObjects
         $this->holdIfFresh($n->object, $o);
         $this->raiseIf('eq', $o, 0, true, 'Error', '__clone method called on non-object');
         $q = $this->call(self::CLONE, [$o], 'i');
+        if (isset($this->callees['__mc_nbuf_clone'])) {
+            // an SplFixedArray arm copies its buffer through the stdlib, which may raise
+            $this->checkExc($this->stmtLive);
+        }
         $inner = \count($this->tmpV);
         $this->pushTmp($q, $dtor ? 'n' : 'o');
         if (\count($byFn) === 1) {
@@ -3019,6 +3041,93 @@ trait LowerObjects
         return $q;
     }
 
+    /**
+     * `clone $c` of a cell (an erased receiver): php's TypeError for a non-object; else the copy of whichever class the
+     * object is (every class the program has is a {@see CLONE} arm), its `__clone` run by class id, an enum case
+     * raises php's "uncloneable" Error. The copy is a +1 cell (an object result: the raw object).
+     */
+    private function cloneCell(\Compile\Mir\Clone_ $n): int
+    {
+        /** @var array<string, int[]> $byFn */
+        $byFn = [];
+        $dtor = false;
+        foreach ($this->ct->classes as $name => $cd) {
+            $c = (string)$name;
+            if (self::enumNamed($c) !== null || !$this->cellArmClass($c)) {
+                continue;
+            }
+            foreach ($cd->propertyNames as $prop) {
+                $this->slotOf($c, $prop);
+                $this->dropFlavorOf($c, $prop);
+            }
+            $this->usedClasses[$c] = true;
+            $this->cloneClasses[$c] = true;
+            $dtor = $dtor || $this->ct->resolve($c, '__destruct') !== '';
+            $fn = $this->ct->methodFn($c, '__clone');
+            if ($fn !== '') {
+                $byFn[$fn][] = $this->ct->classId($c);
+            }
+        }
+        $mark = \count($this->tmpV);
+        $cv = $this->cellOf($n->object);
+        if ($this->cellOwned($n->object)) {
+            $this->pushTmp($cv, 'c');
+        }
+        $tg = $this->aluK('asri', $cv, MemoryAbi::CELL_TAG_SHIFT);
+        $bad = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$tg], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
+        $saved = $this->enterCold($bad);
+        $tn = $this->call(CellRuntime::TYPENAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
+        $m1 = $this->call(Runtime::CONCAT, [$this->lit('clone(): Argument #1 ($object) must be of type object, '), $tn], 's');
+        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' given')], 's');
+        $this->release($m1);
+        $this->raise('TypeError', $m2, true);
+        $this->cur = $saved;
+        $this->start($ok);
+        $o = $this->aluK('andi', $cv, MemoryAbi::CELL_PAYLOAD_MASK);
+        $cid = $this->ldw($this->ldw($o, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        foreach (self::$enumDefs as $en) {
+            $eid = $this->ct->has($en->name) ? $this->ct->classId($en->name) : $en->classId;
+            $hit = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($eid)], 0, false, '', 'eq', $hit->id, $go->id));
+            $saved = $this->enterCold($hit);
+            $this->raise('Error', $this->lit('Trying to clone an uncloneable object of class ' . \ltrim($en->name, '\\')), false);
+            $this->cur = $saved;
+            $this->start($go);
+        }
+        $q = $this->call(self::CLONE, [$o], 'i');
+        if (isset($this->callees['__mc_nbuf_clone'])) {
+            // an SplFixedArray arm copies its buffer through the stdlib, which may raise
+            $this->checkExc($this->stmtLive);
+        }
+        $inner = \count($this->tmpV);
+        $this->pushTmp($q, $dtor ? 'n' : 'o');
+        $join = $this->f->newBlock();
+        foreach ($byFn as $fn => $ids) {
+            $arm = $this->f->newBlock();
+            foreach ($ids as $id) {
+                $next = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $arm->id, $next->id));
+                $this->start($next);
+            }
+            $skip = $this->cur;
+            $this->f->blocks[] = $arm;
+            $this->cur = $arm;
+            $this->callMethod((string)$fn, $q, [], $this->stmtLive);
+            $this->br($join);
+            $this->cur = $skip;
+        }
+        $this->start($join);
+        $this->truncTmp($inner);
+        $this->truncTmp($mark);
+        if ($this->cellOwned($n->object)) {
+            $this->cellDrop($cv);
+        }
+        return self::kind($n->type) === 'c' ? $this->boxPayload($q, MemoryAbi::CELL_TAG_OBJ) : $q;
+    }
+
     /** {@see CLONE}`(p) → q`: one arm per class a `clone` may copy: block, slots and init bitmap copied, counts taken, handle. */
     private function cloneFunction(): LirFunc
     {
@@ -3031,6 +3140,18 @@ trait LowerObjects
             $n = $b->block();
             $b->cbr('eq', $cid, $b->k($cd->classId), false, $y, $n);
             $b->at($y);
+            $bc = -1;
+            if (\in_array('__mcbuf', $cd->propertyNames, true) && isset($this->callees['__mc_nbuf_clone']) && $this->ct->isA($c, 'SplFixedArray')) {
+                // the element buffer is the object's own: the copy gets a deep copy (EmitLlvm's `__mir_nbuf_clone`), made
+                // first so a raise leaves nothing half-built
+                $bc = $b->call(self::symbol('__mc_nbuf_clone'), [$b->ld($p, $this->slotOf($c, '__mcbuf'))]);
+                $land = $b->block();
+                $cont = $b->block();
+                $b->chkexc($land, $cont);
+                $b->at($land);
+                $b->ret($b->k(0));
+                $b->at($cont);
+            }
             $size = $cd->instanceSize();
             $new = ObjectRuntime::newSym($size);
             $desc = $b->adr($this->ct->descSym($c));
@@ -3038,6 +3159,10 @@ trait LowerObjects
             foreach ($cd->propertyNames as $prop) {
                 $off = $this->slotOf($c, $prop);
                 $w = $b->ld($p, $off);
+                if ($prop === '__mcbuf' && $bc >= 0) {
+                    $b->st($bc, $q, $off);
+                    continue;
+                }
                 $b->st($w, $q, $off);
                 $fl = $this->dropFlavorOf($c, $prop);
                 if ($fl === 'str') {
@@ -3246,6 +3371,28 @@ trait LowerObjects
         if ($this->freshObj($t->object)) {
             $this->rejectNode($t);
         }
+        $ea = $t->object;
+        if ($ea instanceof \Compile\Mir\ArrayAccess_ && self::kind($ea->array->type) === 'a' && self::elemKind($ea->array->type) === 'o' && !self::freshArr($ea->array)) {
+            // `isset($a[$k]->p)`: a missing (or null) element is not set, no read of it
+            $a = $this->arrBase($ea->array);
+            $kk = $this->keyKind($ea->index);
+            $key = $this->expr($ea->index);
+            $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
+            $this->freshKey($ea->index, $kk, $key);
+            $dz = $this->f->newVreg();
+            $this->emit(new LirOp('const', $dz, [], 0));
+            $hit = $this->f->newBlock();
+            $nz = $this->f->newBlock();
+            $zj = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $zj->id, $hit->id));
+            $this->start($hit);
+            $o = $this->ldw($p, 0);
+            $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'eq', $zj->id, $nz->id));
+            $this->start($nz);
+            $this->emit(new LirOp('mov', $dz, [$this->slotIsset($c, $t, $o, $off, $pk)]));
+            $this->start($zj);
+            return $dz;
+        }
         $o = $this->expr($t->object);
         if (self::mayBeNull($t->object)) {
             // isset on a null receiver is false
@@ -3413,8 +3560,25 @@ trait LowerObjects
     }
 
     /**
+     * An argument {@see dispatchBoxed} may lower once per arm (one arm runs): a local, a literal, or plain arithmetic /
+     * a comparison over those (no call, no allocation, nothing owned).
+     */
+    private static function dupSafeArg(Node $a): bool
+    {
+        if ($a instanceof \Compile\Mir\LoadLocal || $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\StringConst
+            || $a instanceof \Compile\Mir\NullConst || $a instanceof \Compile\Mir\BoolConst || $a instanceof \Compile\Mir\FloatConst) {
+            return true;
+        }
+        if (($a instanceof \Compile\Mir\Add || $a instanceof \Compile\Mir\Sub || $a instanceof \Compile\Mir\Mul || $a instanceof \Compile\Mir\Cmp)
+            && \in_array(self::kind($a->type), ['i', 'f'], true)) {
+            return self::dupSafeArg($a->left) && self::dupSafeArg($a->right);
+        }
+        return false;
+    }
+
+    /**
      * Dispatch over targets whose results differ in class: each arm boxes its result (the method's +1) into the
-     * cell the caller gets. The arguments must be loads or constants (each arm evaluates them).
+     * cell the caller gets. The arguments must be {@see dupSafeArg} (each arm evaluates them).
      * @param array<string, int[]> $byFn
      * @param Node[] $args
      * @param array<string, \Compile\Mir\MemoryOp_> $live
@@ -3422,7 +3586,7 @@ trait LowerObjects
     private function dispatchBoxed(array $byFn, int $recv, array $args, array $live): int
     {
         foreach ($args as $a) {
-            if (!($a instanceof \Compile\Mir\LoadLocal || $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\StringConst || $a instanceof \Compile\Mir\NullConst)) {
+            if (!self::dupSafeArg($a)) {
                 $this->reject('mixed-result dispatch with a computed argument', $a->kind);
             }
         }

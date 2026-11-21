@@ -45,6 +45,8 @@ final class Routes
     /** `intval($v, $base)` with a base other than 10 */
     public const INTVAL_BASE = '__nat_intval_base';
     public const DYN_CALL = '__nat_call_dyn';
+    /** byte-wise `& | ^ ~` of strings (prelude/native/strings.php) */
+    public const STR_BITOP = '__nat_str_bitop';
 
     /**
      * Helpers a name's native lowering reaches that no body names: trigger (a builtin, or a helper) → helpers.
@@ -67,10 +69,13 @@ final class Routes
         'in_array' => ['__mc_search', '__nat_in_array', 'array_search'],
         'max' => ['__nat_max'],
         'array_sum' => ['__nat_array_sum'],
+        // of a cell lvalue (MirFixups)
+        'array_shift' => ['__nat_array_shift_ref'],
+        'array_pop' => ['__nat_array_pop_ref'],
         'min' => ['__nat_min'],
         'array_search' => ['__mc_search'],
         // the object drop of an SplFixedArray frees its buffer
-        'splfixedarray' => ['__mc_nbuf_free'],
+        'splfixedarray' => ['__mc_nbuf_free', '__mc_nbuf_clone'],
         'explode' => ['__mir_str_replace_one'],
         'pow' => [self::IPOW, self::POW],
         'intval' => [self::INTVAL_BASE],
@@ -151,6 +156,11 @@ final class Routes
             // `$o->{expr}(args)` / `$o->{expr}`: a dynamic member, the call through the visibility check (MirFixups)
             return \array_merge(self::DYN, ['__nat_dyn_vis']);
         }
+        if (\in_array($t->kind, [TokenKind::Caret, TokenKind::CaretEquals, TokenKind::Pipe, TokenKind::PipeEquals,
+            TokenKind::AmpersandEquals, TokenKind::Tilde], true)) {
+            // a bitwise operator may be byte-wise over strings
+            return [self::STR_BITOP];
+        }
         if ($t->kind === TokenKind::StarStar || $t->kind === TokenKind::StarStarEquals) {
             // `**` is `pow` to the front end
             return [self::IPOW, self::POW];
@@ -176,7 +186,10 @@ final class Routes
         if ($t->kind === TokenKind::Ampersand && ($nk === TokenKind::Variable || ($nk === TokenKind::Identifier && $i > 0 && $toks[$i - 1]->kind === TokenKind::Keyword && \strtolower($toks[$i - 1]->lexeme) === 'function'))) {
             // `function &f()`: a by-ref return of a property slot hands out a typed property's box too
             // a reference (`&$o->p`, `= &$x`, a by-ref param): typed-property references' checks (prelude/native/refs.php)
-            return ['__nat_tref_assign', '__nat_tref_bind', '__nat_tref_prop', '__nat_tref_step'];
+            return ['__nat_tref_assign', '__nat_tref_bind', '__nat_tref_prop', '__nat_tref_step', self::STR_BITOP];
+        }
+        if ($t->kind === TokenKind::Ampersand) {
+            return [self::STR_BITOP];
         }
         if ($t->kind === TokenKind::Ellipsis) {
             $pk = $i > 0 ? $toks[$i - 1]->kind : '';

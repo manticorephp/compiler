@@ -53,3 +53,14 @@ function __nat_array_sum(array $array): mixed
     }
     return $sum;
 }
+
+/** `array_shift($c)` / `array_pop($c)` of a cell lvalue (an erased local, element or property): the array taken by reference. */
+function __nat_array_shift_ref(array &$array): mixed
+{
+    return \array_shift($array);
+}
+
+function __nat_array_pop_ref(array &$array): mixed
+{
+    return \array_pop($array);
+}

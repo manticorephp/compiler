@@ -372,7 +372,10 @@ final class ReflData
         $flags = 0;
         if ($cls->isFinal) { $flags |= MemoryAbi::RMETA_FLAG_FINAL; }
         if ($cls->isAbstract) { $flags |= MemoryAbi::RMETA_FLAG_ABSTRACT; }
-        if ($cls->isInternal) { $flags |= MemoryAbi::RMETA_FLAG_INTERNAL; }
+        if ($cls->isInternal || isset(StdlibSource::$internal['c:' . \strtolower($cls->name)])) {
+            // (a class the stdlib source declares: `stdClass`, which the LLVM path takes from the stdlib `.sig`)
+            $flags |= MemoryAbi::RMETA_FLAG_INTERNAL;
+        }
         if (isset($this->m->enums[$cls->name])) { $flags |= MemoryAbi::RMETA_FLAG_ENUM; }
         $classes = $this->m->classes;
         $pcd = ($cls->parent !== '' && isset($classes[$cls->parent])) ? $classes[$cls->parent] : null;

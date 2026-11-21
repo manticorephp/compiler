@@ -748,12 +748,55 @@ trait LowerExceptions
     private function throwStmt(Throw_ $n): void
     {
         $v = $n->value;
+        if (self::kind($v->type) === 'c') {
+            $this->throwCell($n);
+            return;
+        }
         if (self::kind($v->type) !== 'o') {
             $this->rejectNode($n);
         }
         $e = $this->expr($v);
         $moved = $n->ownMove && $v instanceof \Compile\Mir\LoadLocal;
         if (!$moved && !$this->freshObj($v)) {
+            $this->call(ObjectRuntime::RETAIN, [$e], '');
+        }
+        $this->emit(new LirOp('setexc', -1, [$e]));
+        $this->emit(new LirOp('br', -1, [], 0, false, '', '', $this->pad($n->ownLive)));
+    }
+
+    /**
+     * `throw $c` of a cell (`new $cls(...)`, an erased element): the object it holds when that is a Throwable, else
+     * php's Error ("Can only throw objects" / "Cannot throw objects that do not implement Throwable").
+     */
+    private function throwCell(Throw_ $n): void
+    {
+        $v = $n->value;
+        $c = $this->cellOf($v);
+        $own = $this->cellOwned($v);
+        $mark = \count($this->tmpV);
+        if ($own) {
+            $this->pushTmp($c, 'c');
+        }
+        $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+        $notObj = $this->f->newBlock();
+        $isObj = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $notObj->id, $isObj->id));
+        $saved = $this->enterCold($notObj);
+        $this->raise('Error', $this->lit('Can only throw objects'), false);
+        $this->cur = $saved;
+        $this->start($isObj);
+        $ok = $this->instanceOfCell(new \Compile\Mir\Instanceof_(new \Compile\Mir\LoadLocal($this->bindCellRecv($c), Type::cell()), 'Throwable'));
+        $bad = $this->f->newBlock();
+        $good = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$ok], 0, true, '', 'eq', $bad->id, $good->id));
+        $saved = $this->enterCold($bad);
+        $this->raise('Error', $this->lit('Cannot throw objects that do not implement Throwable'), false);
+        $this->cur = $saved;
+        $this->start($good);
+        $this->truncTmp($mark);
+        $e = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        $moved = $n->ownMove && $v instanceof \Compile\Mir\LoadLocal;
+        if (!$moved && !$own) {
             $this->call(ObjectRuntime::RETAIN, [$e], '');
         }
         $this->emit(new LirOp('setexc', -1, [$e]));
