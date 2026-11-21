@@ -2373,7 +2373,7 @@ trait LowerObjects
     /** `nrt_hview(p)`: {@see OVIEW} read through the get hooks (virtual hooked properties included): get_object_vars / foreach */
     private const HVIEW = 'nrt_hview';
     /** The functions whose `(array)` of an object is php's get_object_vars / json walk: through the hooks */
-    private const HOOKED_VIEWS = ['__mc_public_object_vars', '__mc_scoped_object_vars'];
+    private const HOOKED_VIEWS = ['__mc_public_object_vars', '__mc_scoped_object_vars', '__nat_object_vars'];
     /** The `(array)` cast {@see objPropsView} builds: php's walk reads it through the hooks */
     private ?\Compile\Mir\Cast $hookedCast = null;
     private const ENAME = 'nrt_ename';
@@ -2396,6 +2396,30 @@ trait LowerObjects
         $k = self::kind($a[0]->type);
         if (($name === 'count' || $name === 'sizeof') && \count($a) === 1 && $k === 'o') {
             return $this->countObj($a[0]);
+        }
+        if (($name === '__mir_init_map_ptr' || $name === '__mir_init_map_words') && \count($a) === 1 && ($k === 'o' || $k === 'c')) {
+            // the lazy-object primitives (prelude/reflection.php): the address / word count of the object's init map, 0 without one
+            $p = $this->objOperand($a[0]);
+            $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('const', $d, [], 0));
+            $join = $this->f->newBlock();
+            foreach ($this->ct->classes as $cd) {
+                if ($cd->initMapWords <= 0) {
+                    continue;
+                }
+                $y = $this->f->newBlock();
+                $no = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($cd->classId)], 0, false, '', 'eq', $y->id, $no->id));
+                $this->start($y);
+                $this->emit(new LirOp('mov', $d, [$name === '__mir_init_map_ptr' ? $this->aluK('addi', $p, $cd->initMapOffset) : $this->kInt($cd->initMapWords)]));
+                $this->br($join);
+                $this->start($no);
+            }
+            $this->br($join);
+            $this->start($join);
+            $this->dropOperand($a[0], $p);
+            return $d;
         }
         if ($name === '__mir_obj_bag') {
             return $this->objBag($a[0]);
@@ -3815,8 +3839,9 @@ trait LowerObjects
         $mark = \count($this->tmpV);
         $o = $this->expr($obj);
         $this->holdIfFresh($obj, $o);
+        // the offset as written: `$o["1"]` hands offsetGet the string, only an array canonicalises it
         /** @var Node[] $args */
-        $args = [$key ?? new \Compile\Mir\NullConst(Type::null_())];
+        $args = [$key === null ? new \Compile\Mir\NullConst(Type::null_()) : \Compile\Mir\IntConst::asWritten($key)];
         if ($value !== null) {
             $args[] = $value;
         }

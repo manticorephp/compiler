@@ -104,6 +104,9 @@ final class Program
         foreach ($lower->lateFunctions() as $lf) {
             $lirs[] = $lf;
         }
+        foreach ($lower->ccTrampolines() as $lf) {
+            $lirs[] = $lf;
+        }
         /** @var string[] $drops */
         $drops = [];
         foreach ($lower->classFunctions() as $cf) {

@@ -1252,8 +1252,14 @@ final class ArrayRuntime
         $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
         $r = $b->k(0);
         $w = $b->k(0);
+        // the internal pointer is a physical index: renumbered with the entries (onto the next live one, as php's
+        // delete moves it), past-the-end staying past the end
+        $old = self::ptrGet($b, $a);
+        $np = $b->k(-1);
         $l = $b->block();
         $body = $b->block();
+        $at = $b->block();
+        $scan = $b->block();
         $live = $b->block();
         $mv = $b->block();
         $adv = $b->block();
@@ -1262,6 +1268,10 @@ final class ArrayRuntime
         $b->at($l);
         $b->cbr('ge', $r, $len, false, $done, $body);
         $b->at($body);
+        $b->cbr('eq', $r, $old, false, $at, $scan);
+        $b->at($at);
+        $b->mov($np, $w);
+        $b->at($scan);
         $er = self::entry($b, $a, $r);
         $b->cbr('lt', $b->ld($er, self::H), 0, true, $next, $live);
         $b->at($live);
@@ -1276,8 +1286,38 @@ final class ArrayRuntime
         $b->at($done);
         $b->st($w, $a, MemoryAbi::ARRAY_LENGTH_OFFSET);
         $b->st(self::andk($b, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_FLAGS_LOW_MASK), $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $past = $b->block();
+        $put = $b->block();
+        $b->cbr('lt', $np, 0, true, $past, $put);
+        $b->at($past);
+        $b->mov($np, $w);
+        $b->at($put);
+        self::ptrSet($b, $a, $np);
         $b->call(self::IX_DROP, [$a], false);
         $b->ret();
+    }
+
+    /** php's internal pointer of non-null array `$a`: bits 36-63 of the flags, stored + 1 (0 = position 0). */
+    public static function ptrGet(LirBuilder $b, int $a): int
+    {
+        $raw = self::andk($b, self::lsr($b, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_PTR_SHIFT), MemoryAbi::ARRAY_PTR_VALUE_MASK);
+        $d = $b->f->newVreg();
+        $b->mov($d, $raw);
+        $z = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $raw, 0, true, $done, $z);
+        $b->at($z);
+        $b->addi($raw, -1, $d);
+        $b->at($done);
+        return $d;
+    }
+
+    /** Store `$pos` as the internal pointer of non-null array `$a` (the caller separated it). */
+    public static function ptrSet(LirBuilder $b, int $a, int $pos): void
+    {
+        $fl = self::andk($b, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), ~MemoryAbi::ARRAY_PTR_FIELD_MASK);
+        $enc = self::shl($b, self::andk($b, $b->addi($pos, 1), MemoryAbi::ARRAY_PTR_VALUE_MASK), MemoryAbi::ARRAY_PTR_SHIFT);
+        $b->st($b->op('orr', $fl, $enc), $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
     }
 
     /** The bound of a full walk: tombstones compacted away first, then len. */

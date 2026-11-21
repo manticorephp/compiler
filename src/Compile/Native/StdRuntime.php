@@ -20,6 +20,10 @@ final class StdRuntime
     public const KEY_END = '__nrt_x_key_end';
     /** `word_at(a, i)`: the value word at live position `i` (compacted). */
     public const WORD_AT = '__nrt_x_word_at';
+    /** `cursor(a, mode)`: php's internal-pointer family on array `a` (separated by the caller when the mode moves), an owned cell; mode {@see CURSOR_MODES} */
+    public const CURSOR = '__nrt_x_cursor';
+    /** @var array<string, int> */
+    public const CURSOR_MODES = ['current' => 0, 'pos' => 0, 'key' => 1, 'next' => 2, 'prev' => 3, 'reset' => 4, 'end' => 5];
     /** `reindex(old, new, from)`: append old's elements from live position `from` to `new` (int keys renumbered, string keys kept, each retained); → new. */
     public const REINDEX = '__nrt_x_reindex';
     /** `str_from(p, n)`: a fresh string of the `n` bytes at C pointer `p` (`n` < 0: up to the NUL; p 0: ""). */
@@ -122,6 +126,8 @@ final class StdRuntime
             $k = $b->call(ArrayRuntime::KEY_CELL_AT, [$a, $i]);
             $b->call(CellRuntime::RETAIN, [$k], false);
             $b->ret($k);
+        } elseif ($name === self::CURSOR) {
+            $this->cursor($b);
         } elseif ($name === self::WORD_AT) {
             $a = $b->param();
             $i = $b->param();
@@ -369,6 +375,92 @@ final class StdRuntime
         $sh = self::sh($b, 'lsli', $hs, 4);
         $stride = $b->addi($sh, 8);
         return $b->op('add', $b->addi($b->op('add', $a, $sh), MemoryAbi::ARRAY_HEADER_SIZE), $b->op('mul', $i, $stride));
+    }
+
+    /**
+     * php's current / key / next / prev / reset / end over the internal pointer ({@see ArrayRuntime::ptrGet}): the
+     * element (or key) the pointer lands on, retained; off either end false (key: null). next / prev from past the end
+     * stay there (php's move_forward / move_backwards fail), running off either end parks the pointer at the end.
+     */
+    private function cursor(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $mode = $b->param();
+        $off = $b->block();
+        $go = $b->block();
+        $b->cbr('eq', $a, 0, true, $off, $go);
+        $b->at($go);
+        $len = $b->call(ArrayRuntime::LIVE_LEN, [$a]);
+        $pos = $b->f->newVreg();
+        $take = $b->block();
+        $mv = $b->block();
+        $rd = $b->block();
+        $b->cbr('ge', $mode, 2, true, $mv, $rd);
+        $b->at($rd);
+        $b->mov($pos, ArrayRuntime::ptrGet($b, $a));
+        $b->br($take);
+        $b->at($mv);
+        $step = $b->block();
+        $ends = $b->block();
+        $b->cbr('ge', $mode, 4, true, $ends, $step);
+        $b->at($step);
+        $cur = ArrayRuntime::ptrGet($b, $a);
+        $live = $b->block();
+        $b->cbr('ge', $cur, $len, false, $off, $live);
+        $b->at($live);
+        $fw = $b->block();
+        $bw = $b->block();
+        $moved = $b->block();
+        $b->cbr('eq', $mode, 2, true, $fw, $bw);
+        $b->at($fw);
+        $b->addi($cur, 1, $pos);
+        $b->br($moved);
+        $b->at($bw);
+        $b->addi($cur, -1, $pos);
+        $b->at($moved);
+        $in = $b->block();
+        $park = $b->block();
+        $b->cbr('hs', $pos, $len, false, $park, $in);
+        $b->at($park);
+        ArrayRuntime::ptrSet($b, $a, $len);
+        $b->br($off);
+        $b->at($in);
+        ArrayRuntime::ptrSet($b, $a, $pos);
+        $b->br($take);
+        $b->at($ends);
+        $first = $b->block();
+        $last = $b->block();
+        $b->cbr('eq', $mode, 4, true, $first, $last);
+        $b->at($first);
+        $b->mov($pos, $b->k(0));
+        ArrayRuntime::ptrSet($b, $a, $pos);
+        $b->br($take);
+        $b->at($last);
+        $b->mov($pos, $b->addi($len, -1));
+        ArrayRuntime::ptrSet($b, $a, $pos);
+        $b->at($take);
+        $ok = $b->block();
+        $b->cbr('hs', $pos, $len, false, $off, $ok);
+        $b->at($ok);
+        $kb = $b->block();
+        $vb = $b->block();
+        $b->cbr('eq', $mode, 1, true, $kb, $vb);
+        $b->at($kb);
+        $k = $b->call(ArrayRuntime::KEY_CELL_AT, [$a, $pos]);
+        $b->call(CellRuntime::RETAIN, [$k], false);
+        $b->ret($k);
+        $b->at($vb);
+        $c = $b->call(self::ELEM_CELL, [$b->ld(self::slotAddr($b, $a, $pos), 0), $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET)]);
+        $b->call(CellRuntime::RETAIN, [$c], false);
+        $b->ret($c);
+        $b->at($off);
+        $nk = $b->block();
+        $fk = $b->block();
+        $b->cbr('eq', $mode, 1, true, $nk, $fk);
+        $b->at($nk);
+        $b->ret($b->k(MemoryAbi::CELL_NULL));
+        $b->at($fk);
+        $b->ret($b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BOOL)));
     }
 
     private function pop(LirBuilder $b): void

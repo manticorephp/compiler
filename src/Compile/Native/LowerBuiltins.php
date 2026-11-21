@@ -120,6 +120,12 @@ trait LowerBuiltins
             $this->checkExc($n->ownLive);
             return $r;
         }
+        if (($name === 'get_object_vars' && \str_starts_with($this->fn, '__closure_'))
+            || ($name === 'get_class_methods' && (\str_contains($this->fn, '____') || \str_starts_with($this->fn, '__closure_')))) {
+            // ponytail: the stand-ins answer from no class scope (get_object_vars: every property; get_class_methods: the
+            // public ones); a call inside a class scope or a closure that may be bound to one needs that scope
+            $this->reject('builtin ' . $name . ' in a class scope', '');
+        }
         $route = self::routeOf($name);
         if ($route !== '' && isset($this->callees[$route])) {
             // a prelude function's native-side stand-in (prelude/native: the printers' guarded arms, …)
@@ -227,6 +233,12 @@ trait LowerBuiltins
             // a literal null into the string parameter: the project rule's TypeError ({@see nullStrArg}), raised at run time
             $this->raiseIf('eq', $this->kInt(0), 0, true, 'TypeError', $name . '(): Argument #1 ($' . self::NULL_STR_FNS[$name] . ') must be of type string, null given');
             return $name === 'strlen' || $name === 'ord' ? $this->kInt(0) : $this->nullStr();
+        }
+        if (isset(StdRuntime::CURSOR_MODES[$name]) && $argc === 1 && self::kind($a[0]->type) === 'a') {
+            return $this->cursorOp($n);
+        }
+        if ($name === 'fn_to_ptr' && $argc === 1 && $a[0] instanceof \Compile\Mir\StringConst) {
+            return $this->fnToPtr(\ltrim($a[0]->value, '\\'));
         }
         if ($name === '__ryu_msp' && $argc === 4) {
             /** @var int[] $v */
@@ -1475,6 +1487,13 @@ trait LowerBuiltins
         if ($name === 'str_bytes' && \count($a) === 1 && self::kind($a[0]->type) === 's' && !$this->freshStr($a[0])) {
             return $this->expr($a[0]);
         }
+        if ($name === 'str_bytes' && \count($a) === 1 && self::kind($a[0]->type) === 'c' && !$this->cellOwned($a[0])) {
+            // a string the front end left in a cell (`if (!is_string($r)) return …;`): its data pointer, a borrow like the typed form
+            $c = $this->cellOf($a[0]);
+            $this->raiseIf('ne', $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT), MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT, true,
+                'TypeError', 'str_bytes(): Argument #1 ($s) must be of type string');
+            return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        }
         if ($name === 'ptr_offset' && \count($a) === 2) {
             return $this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]));
         }
@@ -1577,6 +1596,115 @@ trait LowerBuiltins
      * sign- or zero-extended as `#[CType]` says. A C variadic (`#[Variadic(n)]`) passes its trailing ints as the platform
      * passes variadics. ponytail: a variadic double and `float` (f32) are refused.
      */
+    /**
+     * current / pos / key read php's internal pointer of the array value; next / prev / reset / end move it, so their
+     * lvalue is separated first and written back (php copies the pointer with the value: a COW clone keeps it).
+     */
+    private function cursorOp(Call $n): int
+    {
+        $mode = StdRuntime::CURSOR_MODES[$n->function];
+        $base = $n->args[0];
+        if (self::kind($n->type) !== 'c' && self::kind($n->type) !== '') {
+            $this->reject('builtin ' . $n->function, $n->type->toString());
+        }
+        if ($mode >= 2) {
+            $a = $this->separated($base);
+            $d = $this->call(StdRuntime::CURSOR, [$a, $this->kInt($mode)], 'c');
+        } else {
+            $mark = \count($this->tmpV);
+            $a = $this->expr($base);
+            $fresh = $this->holdIfFresh($base, $a);
+            $this->truncTmp($mark);
+            $d = $this->call(StdRuntime::CURSOR, [$a, $this->kInt($mode)], 'c');
+            if ($fresh) {
+                $this->arrRelease($a);
+            }
+        }
+        if (self::kind($n->type) === '') {
+            $this->cellDrop($d);
+            return $this->kInt(0);
+        }
+        return $d;
+    }
+
+    /** bss word: the exception a C callback's PHP body left, parked until C returns to the FFI call that reached it */
+    private const CC_EXC = 'nrt_cc_exc';
+
+    /** @var array<string, \Compile\Mir\FunctionDef> fn_to_ptr targets of this program → their trampolines ({@see ccTrampolines}) */
+    private array $ccTramps = [];
+
+    /**
+     * `fn_to_ptr('f')`: the address of `f`'s C-callable trampoline. A native PHP function already takes integer / pointer
+     * arguments in the C ABI's registers; what C does not keep is the pending-exception register (x28 / r15 is
+     * callee-saved: inside the callback it holds whatever C put there). Signatures the int-register ABI cannot carry
+     * are refused, as the LLVM path refuses them (EmitLlvmBuiltins::checkCallbackSignature).
+     */
+    private function fnToPtr(string $name): int
+    {
+        $fd = $this->callees[$name] ?? null;
+        if ($fd === null) {
+            $this->reject('fn_to_ptr of an unreached function ' . $name, '');
+        }
+        if ($fd->returnsByRef || ($fd->returnType->kind !== Type::KIND_VOID && self::kind($fd->returnType) !== 'i')) {
+            $this->reject('fn_to_ptr of ' . $name . ' returning', $fd->returnType->toString());
+        }
+        foreach ($fd->params as $p) {
+            if ($p->byRef || $p->variadic || self::kind($p->type) !== 'i' || \count($fd->params) > 8) {
+                $this->reject('fn_to_ptr of ' . $name . ' taking', $p->type->toString());
+            }
+        }
+        $this->ccTramps[$name] = $fd;
+        return $this->symAdr(self::ccSym($name));
+    }
+
+    private static function ccSym(string $name): string
+    {
+        return 'nrt_cc_' . self::symbol($name);
+    }
+
+    /**
+     * One trampoline per fn_to_ptr target: keep C's x28 / r15, run the PHP body with the register clear unless an
+     * earlier callback of the same C call threw (C keeps calling: a qsort comparator after a throw answers 0 without
+     * running), park a throw in {@see CC_EXC} for the FFI call site, give C its register back, answer 0 on a throw.
+     * @return LirFunc[]
+     */
+    public function ccTrampolines(): array
+    {
+        /** @var LirFunc[] $out */
+        $out = [];
+        foreach ($this->ccTramps as $name => $fd) {
+            $b = new LirBuilder(self::ccSym($name));
+            /** @var int[] $args */
+            $args = [];
+            foreach ($fd->params as $_) {
+                $args[] = $b->param();
+            }
+            $saved = $b->takeexc();
+            $w = $b->adr(self::CC_EXC);
+            $skip = $b->block();
+            $go = $b->block();
+            $b->cbr('ne', $b->ld($w, 0), 0, true, $skip, $go);
+            $b->at($go);
+            $void = $fd->returnType->kind === Type::KIND_VOID;
+            $r = $b->call(self::symbol($name), $args, !$void);
+            $thrown = $b->block();
+            $ok = $b->block();
+            $b->chkexc($thrown, $ok);
+            $b->at($ok);
+            $b->setexc($saved);
+            $b->ret($void ? $b->k(0) : $r);
+            $b->at($thrown);
+            $b->st($b->takeexc(), $w, 0);
+            $b->setexc($saved);
+            $b->ret($b->k(0));
+            $b->at($skip);
+            $b->setexc($saved);
+            $b->ret($b->k(0));
+            $out[] = $b->f;
+        }
+        return $out;
+    }
+
     private function ffiCall(Call $n, \Compile\Mir\FunctionDef $fd): int
     {
         $sym = (string)$fd->ffiSymbol;
@@ -1658,6 +1786,22 @@ trait LowerBuiltins
         }
         foreach ($held as $v) {
             $this->cellArgDone($v);
+        }
+        if (Lower::$ccTargets !== [] && $this->rt !== null) {
+            // a C callback that threw parked its exception (fnToPtr's trampoline): delivered when C returns
+            $this->rt->bss[self::CC_EXC] = 8;
+            $cw = $this->symAdr(self::CC_EXC);
+            $ce = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $ce, [$cw], 0));
+            $got = $this->f->newBlock();
+            $none = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$ce], 0, true, '', 'eq', $none->id, $got->id));
+            $this->start($got);
+            $this->emit(new LirOp('st', -1, [$this->kInt(0), $cw], 0));
+            $this->emit(new LirOp('setexc', -1, [$ce]));
+            $this->br($none);
+            $this->start($none);
+            $this->checkExc($n->ownLive);
         }
         $w = ['i1' => 63, 'i8' => 56, 'i16' => 48, 'i32' => 32][$rt] ?? 0;
         if ($w > 0) {

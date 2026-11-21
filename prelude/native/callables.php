@@ -331,7 +331,7 @@ function __nat_call_arr(mixed $c, array $args): mixed
 function __nat_spread(array $acc, mixed $xs): array
 {
     if (!is_array($xs) && !($xs instanceof Traversable)) {
-        throw new Error('Only arrays and Traversables can be unpacked');
+        throw new Error('Only arrays and Traversables can be unpacked, ' . get_debug_type($xs) . ' given');
     }
     if (is_array($xs) && __nat_a_refs($xs)) {
         return __nat_spread_c($acc, $xs);

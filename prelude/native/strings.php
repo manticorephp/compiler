@@ -200,3 +200,9 @@ function __nat_str_bitop(string $a, string $b, int $op): string
     }
     return $out;
 }
+
+/** The LLVM builtin that normalises an erased element to an owned string (preg_grep's elements): php's string conversion. */
+function __mir_untag_str(mixed $value): string
+{
+    return (string)$value;
+}

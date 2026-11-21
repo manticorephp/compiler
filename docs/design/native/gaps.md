@@ -379,3 +379,13 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - Ceilings: cycle collector (#669), missing-key throw (#718) and null-into-builtin TypeError (§10) by project rule,
   error-handler getters / backtrace objects / leaf frames.
 - Open, filed: #779-#789. Tally: pass 2192 → 2244, wrong 118 → 75, front-end 12 → 1.
+
+## Extern / stdlib demand round (2026-11-21, `spike/native-ext`; detail: `stdlib.md` §19)
+
+- Closed: by-ref-return stdlib functions in the demand (Ds Map / Set / Vec compile: HMap twins over table objects),
+  `fn_to_ptr` C callbacks (trampolines saving C's x28 / r15, deferred exceptions polled after FFI calls), php's
+  internal array pointer (`current` … `end`, compaction renumbers it), `property_exists` / `get_object_vars` /
+  `get_parent_class` / `get_class_methods` over the reflection registry, ArrayAccess numeric-string offsets as written.
+- Ceilings: runtime `require` of data files (`__mc_require_value`); `get_object_vars` / `get_class_methods` inside a
+  class scope or closure (refused); C callbacks with float / string / array parameters (refused, as on LLVM).
+- Open, filed: #790-#794. Tally: pass 2199 → 2261, refused 607 → 539, family 128 → 9.

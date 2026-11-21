@@ -555,9 +555,11 @@ final class StdlibSource
             }
             if ($kind === '' && $depth === $base) {
                 $lw = $k === TokenKind::Keyword ? \strtolower($t->lexeme) : '';
-                if ($lw === 'function' && $i + 1 < $n && $toks[$i + 1]->kind === TokenKind::Identifier) {
+                // `function &name(`: a by-ref return
+                $fi = $i + 1 < $n && $toks[$i + 1]->kind === TokenKind::Ampersand ? $i + 2 : $i + 1;
+                if ($lw === 'function' && $fi < $n && $toks[$fi]->kind === TokenKind::Identifier) {
                     $kind = 'f';
-                    $name = \strtolower($toks[$i + 1]->lexeme);
+                    $name = \strtolower($toks[$fi]->lexeme);
                 } elseif (($lw === 'class' || $lw === 'interface' || $lw === 'trait' || $lw === 'enum') && $i + 1 < $n) {
                     $kind = 'c';
                     $name = \strtolower($toks[$i + 1]->lexeme);
@@ -666,7 +668,11 @@ final class StdlibSource
                 $roots[$id] = true;
             }
             foreach (\Compile\Mir\PreludeDemand::definedFunctions($s) as $fn) {
-                $own[$fn] = true;
+                // a polyfill's `if (!function_exists('f')) { function f() … }` loses to the stdlib body (the front end
+                // folds the guard against the unit's functions), so the unit keeps it
+                if (\preg_match('/function_exists\s*\(\s*[\'"]\\\\?' . \preg_quote($fn, '/') . '[\'"]/i', $s) !== 1) {
+                    $own[$fn] = true;
+                }
             }
         }
         \Compile\Stats::step('native stdlib index', $t, -1, -1);
@@ -724,6 +730,8 @@ final class StdlibSource
             try {
                 $externs = Lower::externCallees($module);
             } catch (\RuntimeException $e) {
+                // a refusal the walk meets first ends the rounds: the lowering reports it (or a later extern)
+                \Compile\Stats::line('native stdlib round ' . (string)$round . ' stopped: ' . $e->getMessage());
                 return $module;
             }
             $more = false;

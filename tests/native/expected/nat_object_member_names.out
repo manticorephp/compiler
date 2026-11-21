@@ -1,0 +1,17 @@
+pp: false false
+pr: true true
+ps: true true
+c: true true
+dyn: false true
+nope: false false
+bool(false)
+bool(true)
+array(2) {
+  [0]=>
+  string(2) "cm"
+  [1]=>
+  string(2) "pm"
+}
+string(1) "P"
+string(1) "P"
+bool(false)
