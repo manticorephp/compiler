@@ -175,3 +175,9 @@ function __nat_unser_val(string $s, int $n): mixed
     __NatUnser::$p = $q + 1;
     return $a;
 }
+
+/** The LLVM builtin that normalises an erased element to an owned string (preg_grep's elements): php's string conversion. */
+function __mir_untag_str(mixed $value): string
+{
+    return (string)$value;
+}

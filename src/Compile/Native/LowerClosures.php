@@ -810,11 +810,12 @@ trait LowerClosures
         'is_null' => [['c'], 'b'], 'is_array' => [['c'], 'b'], 'is_object' => [['c'], 'b'], 'sqrt' => [['f'], 'f'],
         'floor' => [['f'], 'f'], 'ceil' => [['f'], 'f'], 'abs' => [['c'], 'c'], 'sizeof' => [['c'], 'i'],
         'intdiv' => [['i', 'i'], 'i'], 'count' => [['c'], 'i'],
-        'max' => [['c', 'c'], 'c'], 'min' => [['c', 'c'], 'c'], 'str_repeat' => [['s', 'i'], 's']];
+        'max' => [['c', 'c'], 'c'], 'min' => [['c', 'c'], 'c'], 'str_repeat' => [['s', 'i'], 's'],
+        'current' => [['a'], 'c'], 'pos' => [['a'], 'c'], 'key' => [['a'], 'c']];
 
     private static function sigType(string $k): Type
     {
-        return $k === 's' ? Type::string_() : ($k === 'i' ? Type::int_() : ($k === 'f' ? Type::float_() : ($k === 'b' ? Type::bool_() : Type::cell())));
+        return $k === 's' ? Type::string_() : ($k === 'i' ? Type::int_() : ($k === 'f' ? Type::float_() : ($k === 'b' ? Type::bool_() : ($k === 'a' ? Type::vec(Type::cell()) : Type::cell()))));
     }
 
     /** @param string[] $prefixes */
@@ -2046,9 +2047,9 @@ trait LowerClosures
     {
         $a = $n->args;
         $fn = $n->function;
-        if (($fn === '__mir_throw_error' || $fn === '__mir_throw_type_error') && \count($a) === 1 && self::kind($a[0]->type) === 's') {
+        if (($fn === '__mir_throw_error' || $fn === '__mir_throw_type_error' || $fn === '__mir_throw_argcount_error') && \count($a) === 1 && self::kind($a[0]->type) === 's') {
             $m = $this->expr($a[0]);
-            $this->raise($fn === '__mir_throw_error' ? 'Error' : 'TypeError', $m, $this->freshStr($a[0]));
+            $this->raise($fn === '__mir_throw_error' ? 'Error' : ($fn === '__mir_throw_type_error' ? 'TypeError' : 'ArgumentCountError'), $m, $this->freshStr($a[0]));
             $this->start($this->f->newBlock());
             return self::kind($n->type) === 'i' ? $this->kInt(0) : $this->cellConst(MemoryAbi::CELL_NULL);
         }

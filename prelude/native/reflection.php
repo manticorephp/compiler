@@ -347,3 +347,75 @@ function __nat_clo_this(mixed $c): mixed
     }
     return null;
 }
+
+/**
+ * property_exists() over the registry: a property the class declares or inherits (static too; a parent's private one
+ * is not visible), or an object's dynamic property.
+ */
+function __nat_property_exists(mixed $object_or_class, string $property): bool
+{
+    $h = __nat_refl_find(\is_string($object_or_class) ? \ltrim($object_or_class, '\\') : \get_class($object_or_class));
+    $r = __nat_refl_row($h, $property, true);
+    if ($r !== 0 && (__mc_refl_row_flags($r) & 258) !== 2) {
+        return true;
+    }
+    return \is_object($object_or_class) && \array_key_exists($property, (array)$object_or_class);
+}
+
+/** get_object_vars() left as the builtin (a `__mc_*` helper, a closure over `$this`): every property through the get hooks, keys unmangled. */
+function __nat_object_vars(object $object): array
+{
+    $out = [];
+    foreach ((array)$object as $k => $v) {
+        if (\is_string($k) && $k !== '' && $k[0] === "\0") {
+            $k = \substr($k, (int)\strpos($k, "\0", 1) + 1);
+        }
+        $out[$k] = $v;
+    }
+    return $out;
+}
+
+/** get_parent_class() of an object or a class name over the registry: the parent's name, false without one. */
+function __nat_get_parent_class(mixed $object_or_class): string|false
+{
+    $h = __nat_refl_find(\is_string($object_or_class) ? \ltrim($object_or_class, '\\') : \get_class($object_or_class));
+    $p = $h === 0 ? 0 : __nat_refl_parent($h);
+    return $p === 0 ? false : __mc_refl_name($p);
+}
+
+/** get_class_methods() from no class scope over the registry: the public methods, the class's then its ancestors' not yet listed. */
+function __nat_get_class_methods(mixed $object_or_class): array
+{
+    if ($object_or_class instanceof \Closure || (\is_string($object_or_class) && \strtolower(\ltrim($object_or_class, '\\')) === 'closure')) {
+        return ['bind', 'bindTo', 'call', 'fromCallable', 'getCurrent'];
+    }
+    $name = \is_string($object_or_class) ? \ltrim($object_or_class, '\\') : \get_class($object_or_class);
+    $h = __nat_refl_find($name);
+    $enum = $h !== 0 && (__mc_refl_flags($h) & 8) !== 0;
+    $out = [];
+    $seen = [];
+    while ($h !== 0) {
+        $n = __mc_refl_nmethods($h);
+        $b = __mc_refl_methods_base($h);
+        for ($i = 0; $i < $n; $i++) {
+            $m = __mc_refl_row_name($b, $i);
+            $l = \strtolower($m);
+            if (!isset($seen[$l])) {
+                $seen[$l] = true;
+                if ((__mc_refl_row_flags(__mc_refl_row_at($b, $i)) & 3) === 0) {
+                    $out[] = $m;
+                }
+            }
+        }
+        $h = __nat_refl_parent($h);
+    }
+    if ($enum) {
+        // an enum's built-in methods, after its own
+        $out[] = 'cases';
+        if (__nat_is_a_str($name, 'BackedEnum', false)) {
+            $out[] = 'from';
+            $out[] = 'tryFrom';
+        }
+    }
+    return $out;
+}

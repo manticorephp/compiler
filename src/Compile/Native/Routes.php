@@ -29,7 +29,9 @@ final class Routes
         '__mc_ob_call' => '__nat_ob_call',
         '__mc_refl_find' => '__nat_refl_find', '__mc_refl_fn_find' => '__nat_refl_fn_find', '__mc_refl_parent' => '__nat_refl_parent',
         '__mc_refl_mrow' => '__nat_refl_mrow', '__mc_refl_prow' => '__nat_refl_prow', '__mc_refl_member' => '__nat_refl_member',
-        '__mc_refl_tramp' => '__nat_refl_tramp'];
+        '__mc_refl_tramp' => '__nat_refl_tramp',
+        'property_exists' => '__nat_property_exists', 'get_object_vars' => '__nat_object_vars',
+        'get_parent_class' => '__nat_get_parent_class', 'get_class_methods' => '__nat_get_class_methods'];
 
     /**
      * A stdlib function whose php signature has a form its PHP body lacks: past the body's arity the call
@@ -150,6 +152,11 @@ final class Routes
         if ($t->kind === TokenKind::OpenBrace && $i > 0 && ($toks[$i - 1]->kind === TokenKind::Arrow || $toks[$i - 1]->kind === TokenKind::NullsafeArrow)) {
             // `$o->{expr}(args)` / `$o->{expr}`: a dynamic member, the call through the visibility check (MirFixups)
             return \array_merge(self::DYN, ['__nat_dyn_vis']);
+        }
+        if ($t->kind === TokenKind::Identifier && $nk === TokenKind::OpenParen && $i + 2 < $n && $toks[$i + 2]->kind === TokenKind::StringLiteral
+            && \strtolower(\ltrim($t->lexeme, '\\')) === 'fn_to_ptr') {
+            // `fn_to_ptr('f')`: the C callback's body (LowerBuiltins::fnToPtr)
+            return [\strtolower(\ltrim(\substr($toks[$i + 2]->lexeme, 1, -1), '\\'))];
         }
         if ($t->kind === TokenKind::StarStar || $t->kind === TokenKind::StarStarEquals) {
             // `**` is `pow` to the front end

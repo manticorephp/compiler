@@ -113,3 +113,19 @@ function __nat_intval_base(mixed $value, int $base): int
 
 #[\Ffi\Library('c'), \Ffi\Symbol('strtol')]
 function __nat_c_strtol(string $s, \Ffi\Ptr $end, #[\Ffi\CType('int')] int $base): int {}
+
+/** php's rad2deg / deg2rad: the same two operations in the same order (ext/standard/math.c). */
+function rad2deg(float $num): float
+{
+    return ($num / M_PI) * 180.0;
+}
+
+function deg2rad(float $num): float
+{
+    return ($num / 180.0) * M_PI;
+}
+
+function pi(): float
+{
+    return M_PI;
+}

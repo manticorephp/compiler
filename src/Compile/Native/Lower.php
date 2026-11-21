@@ -99,12 +99,12 @@ final class Lower
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
         'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
-        'array_key_first' => true, 'array_key_last' => true, 'int_to_ptr' => true, 'ptr_to_int' => true, 'ptr_offset' => true,
+        'array_key_first' => true, 'array_key_last' => true, 'int_to_ptr' => true, 'ptr_to_int' => true, 'ptr_offset' => true, 'fn_to_ptr' => true, 'current' => true, 'pos' => true, 'key' => true, 'next' => true, 'prev' => true, 'reset' => true, 'end' => true,
         'str_bytes' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
         'poke_i8' => true, 'poke_f64' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true,
-        '__mir_obj_bag' => true, '__mir_fa_take' => true, '__mir_fa_takex' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true,
-        'method_exists' => true, '__mir_throw_error' => true, '__mir_throw_type_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
+        '__mir_obj_bag' => true, '__mir_fa_take' => true, '__mir_fa_takex' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true, '__mir_init_map_ptr' => true, '__mir_init_map_words' => true,
+        'method_exists' => true, '__mir_throw_error' => true, '__mir_throw_type_error' => true, '__mir_throw_argcount_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
         '__mc_errno' => true, '__mir_stdin' => true, '__mir_stdout' => true, '__mir_stderr' => true,
         'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'fmod' => true, 'atan2' => true, 'hypot' => true, 'sin' => true, 'cos' => true, 'tan' => true, 'asin' => true, 'acos' => true, 'atan' => true, 'sinh' => true, 'cosh' => true, 'tanh' => true, 'exp' => true, 'log10' => true, 'log' => true, 'is_a' => true, 'is_subclass_of' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
         '__mir_ob_push' => true, '__mir_ob_pop' => true, '__mir_ob_level' => true, '__mir_ob_len' => true, '__mir_ob_peek' => true, '__mir_ob_take' => true,
@@ -165,7 +165,7 @@ final class Lower
     private const BI_PARAMS = ['strlen' => [['string', 's']], 'strtoupper' => [['string', 's']], 'strtolower' => [['string', 's']],
         'str_repeat' => [['string', 's'], ['times', 'i']], 'ord' => [['character', 's']], 'chr' => [['codepoint', 'i']],
         'substr' => [['string', 's'], ['offset', 'i']], 'intdiv' => [['num1', 'i'], ['num2', 'i']], 'sqrt' => [['num', 'f']],
-        'array_key_first' => [['array', 'a']], 'array_key_last' => [['array', 'a']],
+        'array_key_first' => [['array', 'a']], 'array_key_last' => [['array', 'a']], 'current' => [['array', 'a']], 'pos' => [['array', 'a']], 'key' => [['array', 'a']],
         'array_key_exists' => [['key', 'c'], ['array', 'a']], 'in_array' => [['needle', 'c'], ['haystack', 'a']]];
     private Ownership $own;
 
@@ -250,6 +250,8 @@ final class Lower
     public static array $dead = [];
     /** Some reachable code calls exit(): catches and finally bodies let its unwind pass ({@see LowerExceptions::exitPass}). */
     public static bool $exitUsed = false;
+    /** @var array<string, bool> functions whose address `fn_to_ptr` hands to C (each gets a trampoline, LowerBuiltins::fnToPtr) */
+    public static array $ccTargets = [];
 
     /**
      * Functions reachable from `__main` over Call edges, `__main` first.
@@ -319,6 +321,7 @@ final class Lower
         self::$dead = [];
         self::$reflUsed = false;
         self::$exitUsed = false;
+        self::$ccTargets = [];
         self::$generatorsReached = false;
         self::resetClosures();
         self::$lateCell = [];
@@ -421,7 +424,7 @@ final class Lower
                 continue;
             }
             /** @var string[] $hookExtra get_object_vars reads through the get hooks (LowerObjects::hookCell) */
-            $hookExtra = \in_array($name, ['__mc_public_object_vars', '__mc_scoped_object_vars'], true) ? self::getHooks($ct) : [];
+            $hookExtra = \in_array($name, ['__mc_public_object_vars', '__mc_scoped_object_vars', '__nat_object_vars'], true) ? self::getHooks($ct) : [];
             if ($name === '__nat_print_r_object' && !$collect) {
                 foreach ($ct->classes as $cd) {
                     if (!$cd->isPreludeClass && isset($cd->methodNames['__debugInfo'])) {
@@ -471,6 +474,22 @@ final class Lower
                 }
                 if ($n instanceof Call && ($n->function === 'exit' || $n->function === 'die')) {
                     self::$exitUsed = true;
+                }
+                if ($n instanceof Call && $n->function === 'fn_to_ptr' && \count($n->args) === 1 && $n->args[0] instanceof \Compile\Mir\StringConst) {
+                    // a C callback: its body is reached through the trampoline C calls
+                    $cb = \ltrim($n->args[0]->value, '\\');
+                    if (!isset($byName[$cb])) {
+                        if (!$collect) {
+                            throw new \RuntimeException('native: ' . $name . ': fn_to_ptr of a function the program lacks: ' . $cb);
+                        }
+                        $externs[$cb] = true;
+                    } else {
+                        self::$ccTargets[$cb] = true;
+                        if (!isset($seen[$cb])) {
+                            $seen[$cb] = true;
+                            $work[] = $cb;
+                        }
+                    }
                 }
                 $route = $n instanceof Call ? self::routeOf($n->function) : '';
                 $routed = $route !== '' && $route !== $name;

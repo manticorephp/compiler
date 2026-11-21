@@ -131,6 +131,10 @@ final class ReflectAnalysis
             if ($fname === 'get_parent_class' && \count($n->args) >= 1) {
                 $this->fromArg($n->args[0]);
             }
+            // natively these answer from the registry's member rows (prelude/native/reflection.php); LLVM emits them inline
+            if (($fname === 'get_class_methods' || $fname === 'property_exists') && \count($n->args) >= 1 && \Manticore\CompileArgs::$backend === 'native') {
+                $this->fromArg($n->args[0]);
+            }
             if ($fname === '__mc_get_class_vars' && \count($n->args) >= 1) {
                 $this->fromArg($n->args[0]);
             }
