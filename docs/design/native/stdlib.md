@@ -661,8 +661,9 @@ than a refusal). Excluded: the null-in-array-slot family (agent nul, §15) and t
   dispatched through an instance (`dispatch` read `params[0]`); LocalOpt folding a float `vs` compare; FFI ICU calls
   without the symbol version suffix (link failure); an f32 FFI result is refused (it came back in s0).
 - **Math**: log1p / expm1 / asinh / acosh / atanh are libm calls (the bootstrap twins divided by zero).
-- **Refused instead of wrong**: a dynamic by-ref call with an element of a by-value parameter the front end did not
-  copy on entry (it aliased the caller's array: `arrayobject_sort_methods`, `dyn_callback_byref_by_value`).
+- **Refused instead of wrong**: a dynamic by-ref call with an element of a by-value parameter that is neither boxed nor
+  copied on entry (it aliased the caller's array). After the merge with §15 (`RefPlan` boxes such parameters) this is a
+  fallback guard only.
 - **Ceilings kept**: the cycle collector (#669: 17 `gc_*` / `cc_*` / `*_cycle_*` cases); a missing key read throws
   (#718, project rule) where the expected files hold LLVM's default (`assoc_missing`, `array_numeric_string_key_reads`);
   null into a non-nullable builtin parameter throws (§10, `nullable_string_builtins`); error-handler getters,
