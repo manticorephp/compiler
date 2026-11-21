@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // A reflection call that omits an enum-typed parameter gets the case as its default (the default factory boxed the case singleton).
 enum Mode: string { case Fast = 'fast'; case Slow = 'slow'; }
 class Svc {
