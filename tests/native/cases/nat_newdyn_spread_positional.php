@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 // new $cls(...$args): per-class spread arm helpers.
 class Plain {}
 class One { public function __construct(public int $a) {} }
