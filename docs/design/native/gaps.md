@@ -348,5 +348,21 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   visibility / `__call`, `SplFileInfo::getPathInfo` (registry demand).
 - Ceiling: cycle collector (#669). `cc_cycle_typed_array_buffer_leaks`, `ds_vec_cycle_leak`, `splfixed_cycle_leak` build
   real cycles and need `gc_collect_cycles()` to reclaim them; natively it reclaims nothing. Not a plain leak.
-- Ceiling: named arguments through `new $c(...$assoc)`; the constructor trampolines bind positionally (needs parameter names
+- Closed in residue round 2 (below): named arguments through `new $c(...$assoc)`. Was: the constructor trampolines bind positionally (needs parameter names
   and defaults in the registry). `__nat_new_dyn` throws a clear Error instead of misbinding. `newdyn_spread_arm_helpers`.
+
+## Residue round 2 (2026-11-21, `spike/native-res2`; detail: `stdlib.md` §17)
+
+- Closed: named arguments through `new $c(...$assoc)` (bound by the registry's parameter tables); `range()` past the maximum array size; php's
+  `call_user_func_array` positional-after-named message for a runtime array, a literal's elements evaluated first;
+  `method_call : unknown` on cell receivers and on receivers with no implementation; functions whose every return
+  calls a no-value function; `(string)` of a Throwable; by-ref out arrays initialised `[]` (typed by the parameter);
+  reflection trampolines binding a REF element of their borrowed args; `array_sum` over any element class; foreach
+  over an interface that only extends Traversable; the int enum `->value` box leak through a cell; `$o->{expr}()`
+  demand of `__nat_dyn_vis`.
+- Ceilings kept: `fiber_backtrace_depth` (frame-relative trace entries), `debug_backtrace` `object` / `args` entries
+  (the native trace records no receiver), a nested enum array into a cell, Traversable foreach over a fresh subject,
+  named extras into a variadic constructor through `new $c(...)`, a Throwable stringified only through a cell.
+- Exposed (compile, raise wrongly): `dyn_method_spread_forward` (by-ref spread of a by-value array through a
+  dynamic method call), `reflection_method_property_to_string` (ReflectionProperty string form). Sessions next
+  refuse `add : cell`. Tally: pass 2148 → 2184, refusals naming `unknown` 52 → 34.

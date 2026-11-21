@@ -463,3 +463,76 @@ cycle / leak measurements and three dynamic-call cases.
   reflection registry, which only a user `new $c` / `Reflection*` switched on ("Class SplFileInfo not found" at run
   time). A user method call of those names now sets `reflectAll` and demands `__nat_new_dyn`. Test:
   `nat_spl_fileinfo_pathinfo`.
+
+## 17. Residue round 2 (2026-11-21, `spike/native-res2`)
+
+- **Named arguments through `new $c(...$assoc)`** (`newdyn_spread_arm_helpers`, §16's ceiling): the registry already
+  carried every method's parameter table (name, flags, default factory: what `ReflectionParameter` reads), so the
+  constructor trampolines stay positional and `__nat_new_dyn` binds names first (`__nat_bind_named`,
+  prelude/native/reflection.php): a string key takes its parameter's slot, a skipped parameter its default factory's
+  value, php's Errors for an unknown name ("Unknown named parameter $x"), a name that overwrites a positional one,
+  and a skipped required parameter (`ArgumentCountError: C::__construct(): Argument #1 ($a) not passed`). An
+  inherited constructor's row is found up the parent chain. ponytail: named extras collected by a variadic
+  constructor parameter are a clean Error (the trampoline has no keyed variadic binding). Test: `nat_newdyn_named`.
+- **`call_user_func_array` with a runtime array** (shared front end): the argument array's `Spread_` is marked
+  `bound` (`LowerExprs` records the AST spread it builds, `NodeClone` keeps the flag); natively a bound spread goes
+  through `__nat_spread_bound` (prelude/native/callables.php), which raises php's "Cannot use positional argument after
+  named argument" before unpacking. A literal array is now evaluated (every element, in order) before that Error.
+  The LLVM path still says "... during unpacking" for a runtime array: repro
+  `tests/aot/repro/wrong/cufa_runtime_array_positional_after_named.php`, #778. Test:
+  `call_user_func_array_runtime_named`.
+- **`method_call : unknown`** (MirFixups, native only): a method call on a cell receiver is typed `cell` (the cell
+  walk boxes every arm's result; it was refused as a value: `closure_prop_erased_receiver`); a method no class the
+  receiver can be has, nor `__call` (`method_call_no_impl_anywhere`), is typed `cell` too and lowers to php's
+  "Call to undefined method C::m()" on the receiver's run-time class, arguments not evaluated; a receiver no class
+  implements at all (`SessionUpdateTimestampHandlerInterface` in the session prelude) is a dead call (the existing
+  trap arm). Test: `nat_method_undefined_and_cell_recv`.
+- **A function whose every return calls a no-value function** (`backtrace_trace_string`: `return B::t()` where
+  `t` only throws; `return v()` of a void helper): MirFixups `noValueReturns` turns `return f()` into `f(); return;`
+  to a fixpoint over untyped user functions (a static call resolves through the class table, a method call when
+  every candidate's target is one), so such a function returns no value either. Same case: `(string)$e` of a
+  Throwable needs the prelude Throwables' `__toString`, which the class table left uncompiled
+  (`ClassTable::userToString`); a program that converts a Throwable-typed value to a string (cast, concatenation,
+  echo, `strval`/`sprintf`/`preg_replace`/`str_replace` argument) now compiles them (`ClassTable::$throwableStr`).
+  ponytail: a Throwable reaching a string conversion only through a cell still raises "could not be converted".
+- **By-ref out arrays initialised `[]`** (shared front end, `VivifyRefArgs::retypeNullInits`): `$pipes = [];
+  proc_open(…, $pipes)` — an empty array literal is the same out-parameter idiom as `$x = null` when the parameter
+  names its element type and nothing else writes the local's elements; the init takes the parameter's declared type,
+  so the local is typed (it was `vec[unknown]` and every read `unknown`). The untouched-out `isset` semantics are
+  not involved (the variable is defined by the user's init). Stdlib signatures that were bare got their element
+  types: `exec` (`string[] $output`), `socket_create_pair` (`mixed[] $pair`). Tests: `nat_refout_empty_array_init`.
+- **Reflection trampoline by-ref of a borrowed `vec[cell]`** (`reflect_method_byref_invoke`,
+  `reflection_method_invoke_variadic_byref`): `LowerRefs::borrowedElemRef`, in `__mc_rtramp_*` only (a user function's
+  `f($box[0])` of a by-value array must separate the array and see the write, `byref_array_param_dynamic_invoke`:
+  still refused) — a REF element (`invokeArgs($o, [&$x])`)
+  binds its box (the args buffer untouched, not owned); any other element is a value: a copy in a `__bd` temp the
+  callee works on, dropped after the call (php warns "must be passed by reference, value given" and does the same).
+  A typed by-ref param converts through the usual scratch (`refConvert`). Test: `nat_refl_byref_borrowed`.
+- **`array_sum`** over elements the inline int / float sum does not take (cells, mixed, an erased array, a `vec[int]`
+  the front end sums as a float or a cell): `__nat_array_sum` (prelude/native/arrays.php, php's `+` per element),
+  demanded by `Routes`. Test: `nat_array_sum_cells`.
+- **io2 items.** `foreach` over a value typed by an interface that only extends `Traversable` takes the run-time
+  Iterator / IteratorAggregate switch (`travOnly`, `ClassTable::ifaceExtends`); test `foreach_iface_extends_traversable`.
+  An int-backed enum `->value` read through a cell (`cellEnumProp`) is held by the site: past 48 bits the box was
+  leaked per read.
+- **`range()` past php's maximum array size** (stdlib `range`, both backends' body): php's ValueError with its message
+  (int and float forms, `size >= 2^30 - 1`) before building; natively `range(0, PHP_INT_MAX)` ran away in memory
+  (`range_int_bulk`, compiling once `array_sum` did). Test: `nat_range_max_size`.
+- **Found, filed**: #777 (an exact `$i / 2` in a ternary arm beside an int arm is a float on both backends), #778
+  (LLVM's runtime-array `call_user_func_array` message).
+- **Exposed, not fixed** (compile now, wrong): `dyn_method_spread_forward` (`$o->$m(...$args)` of a by-value
+  `$args` into a by-ref parameter: the thunk raises "must be passed by reference" where php binds a copy's element),
+  `reflection_method_property_to_string` (`(string)` of a ReflectionProperty: "Undefined array key m"). Both were
+  refused only for an earlier construct; both raise, neither prints silently wrong output.
+- **Tally** (all `tests/aot`, 2945 cases, base = `spike/native-backend` 34d5eaa46, macOS arm64, `--run`): pass 2148 →
+  2184 (+36), refused 654 → 617, wrong 124 → 125 (the +1: the two above, minus range/borrowed fixed after the run;
+  `backtrace_trace_string` counts as wrong only because its expected file names another checkout's path),
+  front-end 19 → 19. Refusals naming `unknown` 52 → 34 (`: unknown` 30 → 15). No case that passed on the base
+  fails now. Sessions move on to `add : cell`.
+- **LLVM impact**: `dump-llvm-mir` md5 over all 2945 AOT cases is unchanged (the dump links no stdlib, so the typed
+  `[]` init and the stdlib docblocks do not show there; the literal `call_user_func_array` evaluation folds away).
+  The shared changes were run on LLVM instead: subsets `exec`/`runtime_env`, `proc_` 3, `socket` 22, `preg` 14,
+  `dns` 4, `refout` 1, `byref` 162, `ref` 341, `out` 50, `init` 19, `sum` 8, `call_user_func` 2, `cufa` 2, `image`
+  1, `parse_str` 1, `openssl` 13, `spread` 89, `named` 26, `range` 9: all pass.
+- **Demand**: `$o->{expr}(…)` demands `__nat_dyn_vis` (`Routes::constructHelpers`; only `$o->$m(` did): 8 corpus
+  cases failed with "call to non-user function __nat_dyn_vis".
