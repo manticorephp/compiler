@@ -45,13 +45,18 @@ final class MirFixups
                 }
             }
         }
+        /** @var array<string, \Compile\Mir\FunctionDef> $fns */
+        $fns = [];
+        foreach ($m->functions as $fd) {
+            $fns[$fd->name] = $fd;
+        }
         foreach ($m->functions as $fd) {
             $cellStores = self::cellStores($fd->body);
             $arrayLocals = self::arrayLocals($fd->body);
             /** @var array<string, Type> $ptrLocals */
             $ptrLocals = [];
             $nullLocals = self::nullLocals($fd, $ptrLocals);
-            $nullArrays = self::nullArrayLocals($fd, $arrayLocals);
+            $nullArrays = self::nullArrayLocals($fns, $fd, $arrayLocals);
             if ($fd->returnType->kind === Type::KIND_NULL && \str_starts_with($fd->name, '__closure_')) {
                 // a closure the front end typed `null` (its only return is `return null;`): called through the closure
                 // ABI, which answers a cell ({@see Lower::eraseCallables} types untyped closures so)
@@ -315,10 +320,11 @@ final class MirFixups
     /**
      * Locals of `$fd` some store types as an array and some store sets to null (a `null` constant): not a
      * parameter, not captured by a closure, not a by-ref argument / foreach variable (those keep the array slot).
+     * @param array<string, \Compile\Mir\FunctionDef> $fns
      * @param array<string, Type> $arrayLocals
      * @return array<string, bool>
      */
-    private static function nullArrayLocals(\Compile\Mir\FunctionDef $fd, array $arrayLocals): array
+    private static function nullArrayLocals(array $fns, \Compile\Mir\FunctionDef $fd, array $arrayLocals): array
     {
         /** @var array<string, bool> $out */
         $out = [];
@@ -333,6 +339,19 @@ final class MirFixups
             $x = \array_pop($stack);
             if ($x instanceof StoreLocal && $x->value->kind === Node::KIND_NULL_CONST && isset($arrayLocals[$x->name])) {
                 $out[$x->name] = true;
+            }
+            if ($x instanceof \Compile\Mir\Call || $x instanceof \Compile\Mir\MethodCall_ || $x instanceof \Compile\Mir\StaticCall_
+                || $x instanceof \Compile\Mir\NewObj || $x instanceof \Compile\Mir\Invoke_) {
+                // a variable argument a callee may take by reference (`$w = null; stream_select($r, $w, …)`, a
+                // `#[RefOut]` out array): its by-ref conversion owns the slot's representation
+                $callee = $x instanceof \Compile\Mir\Call ? ($fns[$x->function] ?? null) : null;
+                foreach ($x->args as $i => $a) {
+                    $byVal = $callee !== null ? ($callee->params[$i] ?? null)?->byRef === false
+                        : $x instanceof \Compile\Mir\Call && !\in_array(\strtolower($x->function), \Compile\Mir\Passes\NarrowScalarGuards::BYREF_BUILTINS, true);
+                    if ($a instanceof LoadLocal && !$byVal) {
+                        $skip[$a->name] = true;
+                    }
+                }
             }
             if ($x instanceof Foreach_) {
                 $skip[$x->valueVar] = true;
@@ -362,7 +381,57 @@ final class MirFixups
                 }
             }
         }
-        return \array_diff_key($out, $skip);
+        $out = \array_diff_key($out, $skip);
+        if ($out === []) {
+            return $out;
+        }
+        // only where the null can be READ: a load after the null store, or in a loop around it (`$x = null` that only
+        // releases the array keeps the array slot)
+        /** @var array<int, array{0: string, 1: bool, 2: int[]}> $ev */
+        $ev = [];
+        self::nullEvents($fd->body, $out, [], $ev);
+        /** @var array<string, bool> $seen */
+        $seen = [];
+        foreach ($ev as $i => [$name, $isStore, $loops]) {
+            if (!$isStore) {
+                continue;
+            }
+            foreach ($ev as $j => [$n2, $st2, $loops2]) {
+                if ($n2 === $name && !$st2 && ($j > $i || \array_intersect($loops, $loops2) !== [])) {
+                    $seen[$name] = true;
+                    break;
+                }
+            }
+        }
+        return $seen;
+    }
+
+    /**
+     * In evaluation order: the null stores (`[name, true, loops]`) and the loads (`[name, false, loops]`) of `$names`,
+     * `loops` the loops around each.
+     * @param array<string, bool> $names
+     * @param int[] $loops
+     * @param array<int, array{0: string, 1: bool, 2: int[]}> $ev
+     */
+    private static function nullEvents(Node $n, array $names, array $loops, array &$ev): void
+    {
+        if ($n instanceof \Compile\Mir\Closure_ || $n instanceof \Compile\Mir\MemoryOp_) {
+            // (an ownership op's target is no read)
+            return;
+        }
+        if ($n instanceof \Compile\Mir\While_ || $n instanceof Foreach_ || $n instanceof \Compile\Mir\For_ || $n instanceof \Compile\Mir\DoWhile_) {
+            $loops[] = \spl_object_id($n);
+        }
+        foreach ($n->children() as $c) {
+            if ($c !== null) {
+                self::nullEvents($c, $names, $loops, $ev);
+            }
+        }
+        if ($n instanceof LoadLocal && isset($names[$n->name])) {
+            $ev[] = [$n->name, false, $loops];
+        } elseif ($n instanceof StoreLocal && isset($names[$n->name]) && $n->value->kind === Node::KIND_NULL_CONST) {
+            $ev[] = [$n->name, true, $loops];
+        }
     }
 
     private static function arrayLocals(Node $n): array
