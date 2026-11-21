@@ -51,6 +51,7 @@ final class MirFixups
             /** @var array<string, Type> $ptrLocals */
             $ptrLocals = [];
             $nullLocals = self::nullLocals($fd, $ptrLocals);
+            $nullArrays = self::nullArrayLocals($fd, $arrayLocals);
             if ($fd->returnType->kind === Type::KIND_NULL && \str_starts_with($fd->name, '__closure_')) {
                 // a closure the front end typed `null` (its only return is `return null;`): called through the closure
                 // ABI, which answers a cell ({@see Lower::eraseCallables} types untyped closures so)
@@ -160,6 +161,11 @@ final class MirFixups
                     $n->type = $ptrLocals[$n->name];
                 }
                 if ($n instanceof LoadLocal && isset($nullLocals[$n->name]) && $n->type->kind === Type::KIND_NULL) {
+                    $n->type = Type::cell();
+                }
+                if (($n instanceof StoreLocal || $n instanceof LoadLocal) && isset($nullArrays[$n->name])) {
+                    // a local holding an array at some stores and null at others: native `[]` is the null buffer, so
+                    // the local is a cell local (its array stores boxed, every read the cell) and null stays null
                     $n->type = Type::cell();
                 }
                 if ($n instanceof StoreLocal && $n->value->kind === Node::KIND_NULL_CONST && ($n->type->kind === Type::KIND_NULL || $n->type->kind === Type::KIND_UNKNOWN)
@@ -304,6 +310,59 @@ final class MirFixups
             unset($out[$nm]);
         }
         return $out;
+    }
+
+    /**
+     * Locals of `$fd` some store types as an array and some store sets to null (a `null` constant): not a
+     * parameter, not captured by a closure, not a by-ref argument / foreach variable (those keep the array slot).
+     * @param array<string, Type> $arrayLocals
+     * @return array<string, bool>
+     */
+    private static function nullArrayLocals(\Compile\Mir\FunctionDef $fd, array $arrayLocals): array
+    {
+        /** @var array<string, bool> $out */
+        $out = [];
+        /** @var array<string, bool> $skip */
+        $skip = [];
+        foreach ($fd->params as $p) {
+            $skip[$p->name] = true;
+        }
+        /** @var Node[] $stack */
+        $stack = [$fd->body];
+        while ($stack !== []) {
+            $x = \array_pop($stack);
+            if ($x instanceof StoreLocal && $x->value->kind === Node::KIND_NULL_CONST && isset($arrayLocals[$x->name])) {
+                $out[$x->name] = true;
+            }
+            if ($x instanceof Foreach_) {
+                $skip[$x->valueVar] = true;
+                if ($x->keyVar !== null) {
+                    $skip[$x->keyVar] = true;
+                }
+            }
+            if ($x instanceof \Compile\Mir\Closure_) {
+                foreach ($x->captures as $c) {
+                    if ($c instanceof LoadLocal) {
+                        $skip[$c->name] = true;
+                    }
+                }
+                continue;
+            }
+            if ($x instanceof \Compile\Mir\RefAlias_) {
+                $skip[$x->target] = true;
+                $skip[$x->source] = true;
+            } elseif ($x instanceof \Compile\Mir\RefBind_ || $x instanceof \Compile\Mir\RefAddr_) {
+                $skip[$x->target] = true;
+            } elseif ($x instanceof \Compile\Mir\RefCell_ && $x->refSource instanceof LoadLocal) {
+                $skip[$x->refSource->name] = true;
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        return \array_diff_key($out, $skip);
     }
 
     private static function arrayLocals(Node $n): array

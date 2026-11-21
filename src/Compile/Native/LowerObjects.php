@@ -554,6 +554,32 @@ trait LowerObjects
         return $pt;
     }
 
+    /** A cell into a `?array` slot (a cell natively, {@see LowerClosures::eraseUnknownParams}): an array or null, else php's TypeError. */
+    private function nullArraySlotCheck(string $c, string $p, int $cv): void
+    {
+        $t = $this->aluK('asri', $cv, MemoryAbi::CELL_TAG_SHIFT);
+        $bad = $this->f->newBlock();
+        $nb = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ok->id, $nb->id));
+        $this->start($nb);
+        $this->emit(new LirOp('cbr', -1, [$cv, $this->cellConst(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $ok->id, $bad->id));
+        $cd = $this->ct->classes[$c];
+        $meta = $cd->propertyMeta[$p];
+        $decl = $this->ct->has($meta->declaringClass) ? $this->ct->classes[$meta->declaringClass]->display() : $cd->display();
+        $mark = \count($this->tmpV);
+        $this->pushTmp($cv, 'c');
+        $saved = $this->enterCold($bad);
+        $tn = $this->call(CellRuntime::VALNAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
+        $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot assign '), $tn], 's');
+        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' to property ' . \ltrim($decl, '\\') . '::$' . $p . ' of type ' . $meta->typeHint)], 's');
+        $this->release($m1);
+        $this->raise('TypeError', $m2, true);
+        $this->cur = $saved;
+        $this->truncTmp($mark);
+        $this->start($ok);
+    }
+
     private function objRelease(int $v): void
     {
         $this->call(ObjectRuntime::RELEASE, [$v], '');
@@ -1377,6 +1403,10 @@ trait LowerObjects
             return $this->bagRead($n);
         }
         $c = $this->objClass($n->object);
+        if ($this->memberDenied($c, $n->property, false) !== '' && $this->ct->methodFn($c, '__get') !== '') {
+            // php reads an inaccessible property through `__get`
+            return $this->magicGet($n, $this->ct->methodFn($c, '__get'));
+        }
         $vg = $this->closureVisGuard($n->object, $c, $n->property, false, self::kind($n->type));
         if ($vg >= 0) {
             return $vg;
@@ -1466,6 +1496,18 @@ trait LowerObjects
         if ($this->ct->has($c) && !$this->subDeclares($c, $n->property)) {
             return $this->dynStoreError($n, $c);
         }
+        $decl = $this->memberDenied($c, $n->property, false);
+        if ($decl !== '') {
+            // an inaccessible property: php writes it through `__set`, else raises its Error
+            if ($this->ct->methodFn($c, '__set') !== '') {
+                return $this->magicSet($n, $this->ct->methodFn($c, '__set'));
+            }
+            $this->stmt($n->object);
+            $this->stmt($n->value);
+            $this->raiseText('Cannot access ' . $this->ct->classes[$c]->propertyMeta[$n->property]->visibility . ' property '
+                . \ltrim($this->ct->classes[$c]->display(), '\\') . '::$' . $n->property);
+            return $this->cellZero(self::kind($n->type) === '' ? 'i' : self::kind($n->type));
+        }
         $off = $this->slotOf($c, $n->property);
         $pt = $this->slotType($c, $n->property);
         $pk = self::kind($pt);
@@ -1485,6 +1527,9 @@ trait LowerObjects
         $this->nullGuard($n->object, $o, 'Attempt to assign property "' . $n->property . '" on null');
         if ($pk === 'c') {
             $v = $this->cellElemWord($n->value);
+            if (self::kind(self::under($n->value)->type) === 'c' && self::nullableArrayHint($this->ct->classes[$c]->propertyMeta[$n->property]->typeHint ?? '')) {
+                $this->nullArraySlotCheck($c, $n->property, $v);
+            }
         } elseif (($pk === 'i' || $pk === 'f') && $pt->class !== 'Ffi\\Ptr' && self::kind(self::under($n->value)->type) === 'c') {
             // a cell into a typed int / float slot (`$s->rpos = $end`, `$end` from strpos): php's coercion, else
             // TypeError "Cannot assign string to property C::$p of type int"

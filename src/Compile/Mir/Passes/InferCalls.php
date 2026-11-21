@@ -541,6 +541,10 @@ trait InferCalls
                 if ($ek === Type::KIND_INT || $ek === Type::KIND_FLOAT || $ek === Type::KIND_BOOL || $ek === Type::KIND_UNKNOWN) {
                     return Type::cell();
                 }
+                if ($ek === Type::KIND_ARRAY && \Manticore\CompileArgs::$backend === 'native') {
+                    // natively `[]` is the null buffer, so an array slot has no NULL either: the empty pop is a cell
+                    return Type::cell();
+                }
                 return $args[0]->type->element;
             }
             // A CELL container (a `mixed` slot holding an array, e.g.
