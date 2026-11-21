@@ -357,6 +357,11 @@ final class Lower
                 break;
             }
         }
+        if (isset($ct->classes['SplFixedArray']) && isset($byName['__mc_nbuf_free'])) {
+            // the drop fn of an SplFixedArray frees its element buffer (LowerObjects::classFunctions)
+            $seen['__mc_nbuf_free'] = true;
+            $work[] = '__mc_nbuf_free';
+        }
         foreach ($m->globalDefaults as $def) {
             // a string in a static property default may name a class a static callable array calls (`['C', 'm']`)
             /** @var Node[] $st */

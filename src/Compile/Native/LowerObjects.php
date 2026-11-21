@@ -2216,6 +2216,15 @@ trait LowerObjects
                 $this->dropDtor($b, $p, $dtor);
             }
             foreach ($cd->propertyNames as $prop) {
+                if ($prop === '__mcbuf' && isset($this->callees['__mc_nbuf_free']) && $this->ct->isA($c, 'SplFixedArray')) {
+                    // the element buffer dies with the object (EmitLlvmRuntime's isBufSlot): its cells are released then
+                    if ($b === null) {
+                        $b = new LirBuilder($this->ct->dropSym($c));
+                        $p = $b->param();
+                    }
+                    $b->call(self::symbol('__mc_nbuf_free'), [$b->ld($p, $cd->propertyOffset($prop))], false);
+                    continue;
+                }
                 $fl = $this->dropFlavorOf($c, $prop);
                 if ($fl === '') {
                     continue;

@@ -119,6 +119,8 @@ trait LowerClosures
     private static bool $namedDyn = false;
     /** Some user code builds a callable array whose method name is computed (`[$o, 'get' . $x]`): table 1 takes every method. */
     private static bool $allMethods = false;
+    /** @var array<string, bool> classes `$o->$m()` sites run in ({@see __nat_dyn_vis}'s scope names): in table 2 */
+    private static array $dynScopes = [];
     /** @var array<string, string> lowercased function name → its thunk (string callables) */
     private static array $fnTab = [];
     /** @var array<int, array{0: string, 1: string, 2: string}> [class, method, thunk] rows (callable arrays, `C::m`) */
@@ -176,6 +178,7 @@ trait LowerClosures
         self::$newClasses = [];
         self::$namedDyn = false;
         self::$allMethods = false;
+        self::$dynScopes = [];
     }
 
     // ── callable types are cells ──────────────────────────────────────
@@ -371,6 +374,13 @@ trait LowerClosures
         if ($n instanceof \Compile\Mir\NewObj) {
             self::$newClasses[$n->class] = true;
             return [];
+        }
+        if ($n instanceof Call && $n->function === '__nat_dyn_vis') {
+            // `$o->$m(args)` (MirFixups): any method may be named, a visibility check against the site's class
+            self::$allMethods = true;
+            if ($n->args[2] instanceof \Compile\Mir\StringConst && $n->args[2]->value !== '') {
+                self::$dynScopes[\ltrim($n->args[2]->value, '\\')] = true;
+            }
         }
         if ($n instanceof \Compile\Mir\Cast && ($n->type->class ?? '') === 'stdClass') {
             self::$newClasses['stdClass'] = true;
@@ -2546,7 +2556,7 @@ trait LowerClosures
     }
 
     /**
-     * `nrt_ctab0` functions `[n, (lcname, thunk)…]`, `nrt_ctab1` methods `[n, (cid, lcname, name, thunk, static)…]`
+     * `nrt_ctab0` functions `[n, (lcname, thunk)…]`, `nrt_ctab1` methods `[n, (cid, lcname, name, thunk, static, vis | holder << 2)…]`
      * (one row per instantiated class that has the method), `nrt_ctab2` classes `[n, (lcname, cid, name)…]`.
      */
     private function callableTables(): void
@@ -2588,12 +2598,30 @@ trait LowerClosures
             $bytes .= \pack('P', MemoryAbi::STRING_HEADER_SIZE) . \pack('P', MemoryAbi::STRING_HEADER_SIZE);
             $rel[$off + 24] = self::symbol($th);
             $bytes .= \pack('P', 0) . \pack('P', $static ? 1 : 0);
+            // word 5: the method's visibility (0 public, 1 protected, 2 private) | the class whose body runs << 2 (`__nat_dyn_vis`)
+            $holder = $this->ct->resolve($c, $m);
+            $mm = null;
+            if ($holder !== '' && isset($this->ct->classes[$holder])) {
+                foreach ($this->ct->classes[$holder]->methodMeta as $mk => $meta) {
+                    if (\strcasecmp((string)$mk, $m) === 0) {
+                        $mm = $meta;
+                        break;
+                    }
+                }
+            }
+            $vis = $mm === null ? 0 : ($mm->visibility === 'private' ? 2 : ($mm->visibility === 'protected' ? 1 : 0));
+            $bytes .= \pack('P', $vis === 0 ? 0 : ($this->ct->classId($holder) << 2) | $vis);
             $n++;
         }
         $this->ptrData['nrt_ctab1'] = \pack('P', $n) . $bytes;
         $this->relocs['nrt_ctab1'] = $rel;
         foreach (self::$staticClasses as $c => $_) {
             $classes[$c] = true;
+        }
+        foreach (self::$dynScopes as $c => $_) {
+            if ($this->ct->has((string)$c)) {
+                $classes[(string)$c] = true;
+            }
         }
         $bytes = \pack('P', \count($classes));
         $rel = [];
@@ -2620,6 +2648,16 @@ trait LowerClosures
         }
         $this->ptrData['nrt_ctab3'] = \pack('P', $n) . $bytes;
         $this->relocs['nrt_ctab3'] = $rel;
+        // 4: the parent relation `[n, (cid, parent cid)…]` (`__nat_dyn_vis`'s protected check)
+        $bytes = '';
+        $n = 0;
+        foreach ($this->ct->classes as $cd) {
+            if ($cd->parent !== '' && isset($this->ct->classes[$cd->parent])) {
+                $bytes .= \pack('P', $cd->classId) . \pack('P', $this->ct->classes[$cd->parent]->classId);
+                $n++;
+            }
+        }
+        $this->ptrData['nrt_ctab4'] = \pack('P', $n) . $bytes;
     }
 
     /** Data symbol of an immortal string literal `$s` (shared). */

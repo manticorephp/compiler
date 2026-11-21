@@ -185,6 +185,12 @@ function __nat_new_dyn(mixed $name, array $args, string $scope): object
     if ($t === 0) {
         throw new Error('Cannot instantiate ' . $cn);
     }
+    foreach ($args as $k => $_) {
+        if (is_string($k)) {
+            // ponytail: the constructor trampolines bind positionally; named arguments need the parameter names and defaults
+            throw new Error('Named arguments through `new $c(...)` are not supported by the native backend (' . $cn . '::__construct)');
+        }
+    }
     return __mc_refl_invoke($t, 0, $args);
 }
 

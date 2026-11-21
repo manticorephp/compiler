@@ -341,3 +341,12 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
    backends in the compiler, one per binary). Raise the pin to v0.20; re-establish the fixpoint there.
 3. **v0.21 — LLVM removed.** Delete `EmitLlvm*`, the IR runtime in `src/Compile/Runtime`, clang-built `lib/*.o`,
    clang from CI / Docker / Homebrew / Alpine. No pin raise needed. System `cc`/`ld` stays for linking until M17.
+
+## Lifetime round residue (2026-11-20, `spike/native-life`; detail: `stdlib.md` §16)
+
+- Closed: SplFixedArray buffer freed with the object (3 destructor-timing cases), `new $c(...$named)`, `$o->$m()`
+  visibility / `__call`, `SplFileInfo::getPathInfo` (registry demand).
+- Ceiling: cycle collector (#669). `cc_cycle_typed_array_buffer_leaks`, `ds_vec_cycle_leak`, `splfixed_cycle_leak` build
+  real cycles and need `gc_collect_cycles()` to reclaim them; natively it reclaims nothing. Not a plain leak.
+- Ceiling: named arguments through `new $c(...$assoc)`; the constructor trampolines bind positionally (needs parameter names
+  and defaults in the registry). `__nat_new_dyn` throws a clear Error instead of misbinding. `newdyn_spread_arm_helpers`.
