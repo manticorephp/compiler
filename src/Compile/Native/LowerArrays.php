@@ -833,6 +833,24 @@ trait LowerArrays
             $this->ternArm($n->right, $fk, $this->own->condOwnedTemp($n) ? $this->own->condFlavor($n->type) : '', $d);
             return $d;
         }
+        if ($fk === 's' && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 's' && $l->index->type->kind === Type::KIND_INT
+            && !$this->freshStr($l->array) && self::pureIndex($l->index) && self::kind($n->right->type) === 's') {
+            // `$s[$i] ?? d`: the byte (an immortal one-byte string) when the offset is inside the string, else the default
+            $fl = $this->own->condOwnedTemp($n) ? $this->own->condFlavor($n->type) : '';
+            $d = $this->f->newVreg();
+            $yes = $this->f->newBlock();
+            $no = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $h = $this->strOffsetSet($l);
+            $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'ne', $yes->id, $no->id));
+            $this->start($yes);
+            $this->emit(new LirOp('mov', $d, [$this->call(StdRuntime::STR_AT, [$this->expr($l->array), $this->expr($l->index)], 's')]));
+            $this->br($join);
+            $this->start($no);
+            $this->ternArm($n->right, 's', $fl, $d);
+            $this->start($join);
+            return $d;
+        }
         if (($fk === 'i' || $fk === 'f') && self::kind($l->type) === $fk && $l->type->kind !== Type::KIND_NULL
             && ($l instanceof IntConst || $l instanceof \Compile\Mir\FloatConst || $l instanceof \Compile\Mir\BoolConst
             || ($l instanceof LoadLocal && !$this->isRef($l->name) && $this->definedBefore($l->name, $n)))) {

@@ -29,3 +29,6 @@ function h(mixed $m, string $s) { if ($m ? $s : "") { echo "yes\n"; } else { ech
 h(1, "x");
 h(0, "x");
 h(1, "0");
+function second(string $name): string { return $name[1] ?? ''; }
+$z = "xyz";
+echo "[", second("ab"), "][", second("a"), "][", $z[-1] ?? "-", "]\n";
