@@ -3123,10 +3123,14 @@ trait InferScans
     {
         if (!isset($foreign[$key])) { return; }
         if ($a->kind !== Node::KIND_LOAD_LOCAL) { return; }
-        // A specialized clone's parameter is fixed (Monomorphize re-points calls by the generic's name only):
-        // widening the caller's array would hand the clone a representation it was not specialized for, which
+        // A specialized clone's parameter is fixed (Monomorphize re-points calls by the generic's name only): when
+        // it takes typed elements, widening the caller's array would hand it a representation it was not specialized for, which
         // the next inference run (NarrowReturns' full one, the native backend's) applies — boxed elements read raw
-        if (\str_contains($key, '$mono$')) { return; }
+        if (\str_contains($key, '$mono$')) {
+            $cut = (int)\strrpos($key, '#');
+            $pt = ($this->fnByName[\substr($key, 0, $cut)] ?? null)?->params[(int)\substr($key, $cut + 1)]->type ?? null;
+            if ($pt !== null && $pt->isArray() && $pt->element !== null && $pt->element->kind !== Type::KIND_CELL && $pt->element->kind !== Type::KIND_UNKNOWN) { return; }
+        }
         $t = $a->type;
         if (!$t->isArray()) { return; }
         $el = $t->element;
