@@ -31,7 +31,8 @@ final class Routes
         '__mc_refl_mrow' => '__nat_refl_mrow', '__mc_refl_prow' => '__nat_refl_prow', '__mc_refl_member' => '__nat_refl_member',
         '__mc_refl_tramp' => '__nat_refl_tramp',
         'property_exists' => '__nat_property_exists', 'get_object_vars' => '__nat_object_vars',
-        'get_parent_class' => '__nat_get_parent_class', 'get_class_methods' => '__nat_get_class_methods'];
+        'get_parent_class' => '__nat_get_parent_class', 'get_class_methods' => '__nat_get_class_methods',
+        'class_alias' => '__nat_class_alias'];
 
     /**
      * A stdlib function whose php signature has a form its PHP body lacks: past the body's arity the call
@@ -91,6 +92,8 @@ final class Routes
             '__nat_refl_member', '__nat_refl_tramp', 'is_scalar'],
         'is_subclass_of' => ['__nat_is_a_any', '__nat_is_a_str', '__nat_refl_find', '__nat_refl_fn_find', '__nat_refl_parent', '__nat_refl_mrow', '__nat_refl_prow',
             '__nat_refl_member', '__nat_refl_tramp', 'is_scalar'],
+        'class_alias' => ['__nat_class_alias', '__nat_refl_find'],
+        'method_exists' => ['__nat_method_exists_cls'],
         'class_exists' => ['__nat_class_exists', '__nat_refl_find'],
         'enum_exists' => ['__nat_class_exists', '__nat_refl_find'],
         'interface_exists' => ['__nat_class_exists', '__nat_refl_find'],
@@ -128,6 +131,11 @@ final class Routes
 
     /** The dynamic-call family ({@see LowerClosures::callableRound}). */
     private const DYN = ['__nat_call_dyn', '__mc_finally_chain'];
+    /** Builtins a run-time name may call whose php signature has optional / variadic parameters: `__nat_bi_<name>` wrappers (prelude/native/callables.php). */
+    public const BI_WRAPS = ['max', 'min', 'count', 'sizeof', 'sprintf', 'substr', 'implode', 'join', 'intval', 'round', 'pow'];
+    /** A call of a computed callee: the dynamic-call family and the wrappers a name it builds may reach. */
+    private const DYN_VAR = ['__nat_call_dyn', '__mc_finally_chain', '__nat_bi_max', '__nat_bi_min', '__nat_bi_count', '__nat_bi_sizeof', '__nat_bi_sprintf',
+        '__nat_bi_substr', '__nat_bi_implode', '__nat_bi_join', '__nat_bi_intval', '__nat_bi_round', '__nat_bi_pow', '__nat_ipow', '__nat_pow', '__mc_count_mode', '__mc_count_recursive'];
     private const DYN_ALL = ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_spread_ref', '__nat_call_arr_ref'];
 
     /** Helpers demanded by name `$name` (lowercase, bare): its route, its over-arity worker, what it reaches. @return string[] */
@@ -188,7 +196,7 @@ final class Routes
                 // `$o->$m(args)`: the callee goes through the visibility check (MirFixups)
                 return \array_merge(self::DYN, ['__nat_dyn_vis']);
             }
-            return $nk === TokenKind::OpenParen ? self::DYN : [];
+            return $nk === TokenKind::OpenParen ? self::DYN_VAR : [];
         }
         if ($t->kind === TokenKind::Ampersand && ($nk === TokenKind::Variable || ($nk === TokenKind::Identifier && $i > 0 && $toks[$i - 1]->kind === TokenKind::Keyword && \strtolower($toks[$i - 1]->lexeme) === 'function'))) {
             // `function &f()`: a by-ref return of a property slot hands out a typed property's box too

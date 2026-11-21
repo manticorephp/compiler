@@ -464,6 +464,11 @@ trait LowerBuiltins
             // a literal class and no class-string subject: `instanceof`
             return $this->expr(new Instanceof_($a[0], \ltrim($a[1]->value, '\\')));
         }
+        if ($name === 'is_subclass_of' && ($argc === 2 || ($argc === 3 && $a[2] instanceof BoolConst)) && $a[1] instanceof \Compile\Mir\StringConst
+            && self::kind($a[0]->type) === 'o') {
+            // a literal class and an object subject: `instanceof` without the class itself
+            return $this->instanceOf(new Instanceof_($a[0], \ltrim($a[1]->value, '\\')), true);
+        }
         if (($name === 'is_a' || $name === 'is_subclass_of') && ($argc === 2 || ($argc === 3 && $a[2] instanceof BoolConst))
             && isset($this->callees[self::IS_A_ANY])) {
             // a runtime class (a string or an object: `$x instanceof $t`): the registry walks the parents and interfaces
@@ -592,6 +597,10 @@ trait LowerBuiltins
             $this->doneWith($a[0], $arr, $k);
             if (self::kind($n->type) !== 'c') {
                 $this->reject('builtin ' . $name, $n->type->toString());
+            }
+            if (!$this->cellOwned($n)) {
+                // the key is +1 (a big int is a box): a consumer the plan says borrows leaves it to the site
+                $this->holdCellResult($k);
             }
             return $k;
         }
@@ -1369,6 +1378,11 @@ trait LowerBuiltins
                 $w = $this->slotWord($v, $slot);
                 $this->emit(new LirOp('call', $nw, [$nw, $w], 0, false, ArrayRuntime::APPEND));
             }
+            if ($hint === MemoryAbi::ARRAY_ELEM_HINT_CELL) {
+                // a typed buffer the front end widened to cells (`$a` of a vec[int] clone stored as vec[cell]): its
+                // words become cells before they join the cell values (the separated buffer is ours)
+                $this->call(StdRuntime::CELLIFY, [$a], '');
+            }
             $nw = $this->call(StdRuntime::REINDEX, [$a, $nw, $this->kInt(0)], 'i');
             if ($hint >= 0) {
                 $this->stampNonNull($nw, $hint);
@@ -1413,12 +1427,22 @@ trait LowerBuiltins
             $w = $this->call(StdRuntime::POP, [$a], 'i');
         } else {
             $w = $this->call(StdRuntime::WORD_AT, [$a, $this->kInt(0)], 'i');
+            // a packed list slides in place (php's O(n) renumbering, no copy); a hashed one is rebuilt
+            $slow = $this->f->newBlock();
+            $fast = $this->f->newBlock();
+            $after = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->call(StdRuntime::SHIFT_PACKED, [$a], 'i')], 0, true, '', 'eq', $slow->id, $fast->id));
+            $this->start($fast);
+            $this->writeBack($base, $a);
+            $this->br($after);
+            $this->start($slow);
             $this->call('__nrt_a_elem_retain', [$w, $fl], '');
             $nw = $this->call(ArrayRuntime::ALLOC, [$this->kInt(0), $this->kInt(0)], 'i');
             $nw = $this->call(StdRuntime::REINDEX, [$a, $nw, $this->kInt(1)], 'i');
             $this->stampFrom($nw, $fl);
             $this->arrRelease($a);
             $this->writeBack($base, $nw);
+            $this->start($after);
         }
         if ($rk === 'c') {
             if (Program::$refCells) {
@@ -1950,6 +1974,13 @@ trait LowerBuiltins
         $w = $this->f->newVreg();
         $this->emit(new LirOp('ld', $w, [$p], 0));
         $w = $this->typedElemWord($l, $a, $w, $no);
+        // a `?string` element holding null (the null word, or the null string) is null to `??`
+        $nz = $this->f->newBlock();
+        $ns = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'eq', $no->id, $nz->id));
+        $this->start($nz);
+        $this->emit(new LirOp('cbr', -1, [$w, $this->nullStr()], 0, false, '', 'eq', $no->id, $ns->id));
+        $this->start($ns);
         $this->emit(new LirOp('mov', $d, [$w]));
         if ($owned) {
             $this->call(Runtime::RETAIN, [$d], '');

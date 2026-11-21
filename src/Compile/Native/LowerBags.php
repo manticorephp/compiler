@@ -633,6 +633,21 @@ trait LowerBags
         $b->cbr('eq', $e, 0, true, $add, $repl);
         $b->at($repl);
         $old = $b->ld($e, 0);
+        if (Program::$refCells) {
+            // a property bound by reference (`$o->$k = &$x`): the store writes through the box
+            $thru = $b->block();
+            $plain = $b->block();
+            $tg = $b->f->newVreg();
+            $b->emit(new LirOp('asri', $tg, [$old], MemoryAbi::CELL_TAG_SHIFT));
+            $b->cbr('eq', $tg, MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_REF) >> MemoryAbi::CELL_TAG_SHIFT, true, $thru, $plain);
+            $b->at($thru);
+            $box = $b->op('and', $old, $b->k(MemoryAbi::CELL_PAYLOAD_MASK));
+            $ov = $b->ld($box, 0);
+            $b->st($v, $box, 0);
+            $this->dropB($b, $ov);
+            $b->ret();
+            $b->at($plain);
+        }
         $b->st($v, $e, 0);
         $this->dropB($b, $old);
         $b->ret();

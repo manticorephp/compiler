@@ -1,6 +1,5 @@
 <?php
 // Native: is_subclass_of($obj, 'Iface') answers false for an interface the object's class implements.
-// issue: #793
 // @native
 interface Speaker { public function speak(): string; }
 class Animal {}

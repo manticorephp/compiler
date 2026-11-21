@@ -481,6 +481,57 @@ trait LowerArrays
         return $this->erasedRead($n, $a, $w);
     }
 
+    private int $kfN = 0;
+
+    /**
+     * php's delayed fetch under `??` / a one-target isset ({@see ArrayAccess_::keyBeforeBase}): over a variable base the
+     * key runs before the base is read (`$this->a[$this->key()] ?? d` reads the array key() left), as EmitLlvm orders
+     * it. A key that can run code is evaluated here and bound to a synthetic local for the probe; {@see keysDone} puts
+     * the node back and releases the key. @return array<int, array{0: ArrayAccess_, 1: Node, 2: int, 3: string}>
+     */
+    private function keysFirst(Node $n): array
+    {
+        $targets = $n instanceof NullCoalesce_ ? [$n->left] : ($n instanceof Isset_ && \count($n->targets) === 1 ? $n->targets : []);
+        $out = [];
+        foreach ($targets as $aa) {
+            if (!($aa instanceof ArrayAccess_)) {
+                continue;
+            }
+            $old = $aa->index;
+            $ik = $old->kind;
+            $kk = self::kind($old->type);
+            if ($ik === Node::KIND_LOAD_LOCAL || $ik === Node::KIND_INT_CONST || $ik === Node::KIND_STRING_CONST || self::isNull($old)
+                || !\in_array($kk, ['i', 's', 'c'], true) || self::kind($aa->array->type) !== 'a' || !ArrayAccess_::keyBeforeBase($aa->array)) {
+                continue;
+            }
+            $v = $this->expr($old);
+            $rel = $kk === 's' ? ($this->freshStr($old) ? 's' : '') : ($kk === 'c' && $this->cellOwned($old) ? 'c' : '');
+            if ($rel !== '') {
+                $this->pushTmp($v, $rel);
+            }
+            $tmp = '__kf' . (string)$this->kfN++;
+            $this->localKind[$tmp] = $kk;
+            $this->locals[$tmp] = $v;
+            $aa->index = new LoadLocal($tmp, $old->type);
+            $out[] = [$aa, $old, $v, $rel];
+        }
+        return $out;
+    }
+
+    /** @param array<int, array{0: ArrayAccess_, 1: Node, 2: int, 3: string}> $held */
+    private function keysDone(array $held, int $mark): void
+    {
+        $this->truncTmp($mark);
+        foreach ($held as $h) {
+            $h[0]->index = $h[1];
+            if ($h[3] === 's') {
+                $this->release($h[2]);
+            } elseif ($h[3] === 'c') {
+                $this->cellDrop($h[2]);
+            }
+        }
+    }
+
     /**
      * A probe read (the element under isset / empty / `??`, or the base of one: `$a['x']['y'] ?? d`): a missing
      * key reads php's null in the read's own class (0, 0.0, `[]`, a null object, CELL_NULL, NULL_STR), never raises.
@@ -666,6 +717,21 @@ trait LowerArrays
         $join = $this->f->newBlock();
         $this->emit(new LirOp('const', $d, [], 0));
         foreach ($n->targets as $t) {
+            $pe = null;
+            $pb = $t instanceof ArrayAccess_ ? $t->array : null;
+            while ($pb instanceof ArrayAccess_) {
+                $pb = $pb->array;
+            }
+            $pp = $pb === null ? null : self::probedProp($pb);
+            if ($pp !== null) {
+                // `isset($a[$k]->l['x'])`: a missing / null element is not set, no property read of null
+                $pe = [$this->f->newBlock(), $pp, $pp->object];
+                $o = $this->probeObjElem($pe[2], $pe[0]);
+                $tmp = '__pe' . (string)$this->kfN++;
+                $this->localKind[$tmp] = $o[1];
+                $this->locals[$tmp] = $o[0];
+                $pe[1]->object = new LoadLocal($tmp, $pe[2]->type);
+            }
             if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'o') {
                 $h = $this->offsetCall($t->array, 'offsetExists', $t->index, null, Type::bool_());
             } elseif ($t instanceof LoadLocal && self::kind($t->type) === 'c') {
@@ -698,6 +764,17 @@ trait LowerArrays
                 $h = $this->dynPropIsset($t);
             } else {
                 $this->rejectNode($t);
+            }
+            if ($pe !== null) {
+                $pe[1]->object = $pe[2];
+                $hv = $this->f->newVreg();
+                $this->emit(new LirOp('mov', $hv, [$h]));
+                $m = $this->f->newBlock();
+                $this->br($m);
+                $this->start($pe[0]);
+                $this->emit(new LirOp('const', $hv, [], 0));
+                $this->start($m);
+                $h = $hv;
             }
             $next = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'eq', $join->id, $next->id));
@@ -1401,6 +1478,18 @@ trait LowerArrays
     {
         $v = $n->value;
         if ($v instanceof LoadLocal && $v->name === $n->name) {
+            $en = self::enumElems($v->type) && self::cellElems($n->type) && $v->type->element !== null ? self::enumOf($v->type->element) : null;
+            if ($en !== null) {
+                // the local re-kinded from an enum array to cells (a bare `array` param a monomorphized clone typed
+                // `vec[E]`, then a cell store): the ordinals become the case singletons, or the store reads them as ints
+                if (!isset($this->ownLocals[$n->name])) {
+                    $this->reject('enum array widened in the borrowed local $' . $n->name, $n->type->toString());
+                }
+                $this->usedEnums[$en->name] = true;
+                $l = $this->local($n->name);
+                $this->emit(new LirOp('mov', $l, [$this->call(ArrayRuntime::ENUM_CELLS, [$l, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a')]));
+                return $l;
+            }
             return $this->local($n->name);
         }
         if (self::kind($v->type) !== 'a') {
@@ -1421,8 +1510,26 @@ trait LowerArrays
             $this->ownOp($n->ownNew);
             return $l;
         }
+        $en = self::enumElems($v->type) && self::cellElems($n->type) && $v->type->element !== null ? self::enumOf($v->type->element) : null;
+        if ($en !== null) {
+            // an enum array widened to a cell-element local (a bare `array` param a monomorphized clone typed `vec[E]`):
+            // the ordinals become the case singletons, or a later cell store re-kinds them as plain ints
+            if (!isset($this->ownLocals[$n->name])) {
+                $this->reject('enum array widened into the borrowed cell local $' . $n->name, $n->type->toString());
+            }
+            $this->usedEnums[$en->name] = true;
+            if (!self::freshArr($v)) {
+                $this->call(ArrayRuntime::RETAIN, [$r], '');
+            }
+            $t = $this->call(ArrayRuntime::ENUM_CELLS, [$r, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a');
+            $this->ownOp($n->ownOld);
+            $l = $this->local($n->name);
+            $this->emit(new LirOp('mov', $l, [$t]));
+            $this->ownOp($n->ownNew);
+            return $l;
+        }
         if (self::cellElems($v->type) && self::typedElems($n->type)) {
-            $this->reject('store of ' . $v->type->toString() . ' into the borrowed typed-element local $' . $n->name, $n->type->toString());
+            $this->reject('store of' . $v->type->toString() . ' into the borrowed typed-element local $' . $n->name, $n->type->toString());
         }
         $this->elemReadCoOwn($v, $n->name, $r);
         if (VecCopyOnAssign::copies($v, $n->name, $this->mutatedArrays)) {

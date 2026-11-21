@@ -1,6 +1,5 @@
 <?php
 // Native: array_shift of the only element of a loop-built array leaves it truthy, so a while loop over it never ends.
-// issue: #790
 // @native
 function drain(int $n): int
 {

@@ -1,6 +1,5 @@
 <?php
 // Native: array_unshift onto a doc-typed list<int> property built from range() reads an element back as float bits.
-// issue: #791
 // @native
 final class Q {
     /** @var list<int> */ public array $j;

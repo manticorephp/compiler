@@ -286,6 +286,22 @@ trait LowerClosures
                 }
             }
         }
+        foreach ($m->classes as $cd) {
+            // a redeclared property (`protected $casts = [...]` over a parent's untyped `$casts`) is one slot: the
+            // topmost declaration's class, which the parent's methods read it as
+            foreach ($cd->propertyTypes as $pn => $t) {
+                $root = null;
+                for ($k = $cd->parent, $g = 0; $k !== '' && isset($m->classes[$k]) && $g < 64; $k = $m->classes[$k]->parent, $g++) {
+                    if (isset($m->classes[$k]->propertyTypes[$pn])) {
+                        $root = $m->classes[$k]->propertyTypes[$pn];
+                    }
+                }
+                if ($root !== null && $root->kind !== $t->kind && ($root->kind === Type::KIND_CELL || (($cd->propertyMeta[$pn]->typeHint ?? '') === '' && $t->kind === Type::KIND_CELL))) {
+                    $cd->propertyTypes[$pn] = $root;
+                    $changed = true;
+                }
+            }
+        }
         return $changed;
     }
 
@@ -384,6 +400,16 @@ trait LowerClosures
             }
             foreach ($pos as $x) {
                 if ($x instanceof \Compile\Mir\StringConst) {
+                    self::$fnLits[$x->value] = true;
+                }
+            }
+        }
+        if (!$user && $n instanceof Call && isset(CallableFlow::CB_ARGS[\strtolower($n->function)])) {
+            // internal code naming a function as a callback (`register_shutdown_function('session_write_close')`):
+            // the name must resolve at run time too
+            foreach (CallableFlow::CB_ARGS[\strtolower($n->function)] as $at) {
+                $x = $n->args[$at < 0 ? \count($n->args) + $at : $at] ?? null;
+                if ($x instanceof \Compile\Mir\StringConst && !\str_contains($x->value, '::')) {
                     self::$fnLits[$x->value] = true;
                 }
             }
@@ -687,9 +713,11 @@ trait LowerClosures
             $lcNames[\strtolower((string)$nm)] = true;
         }
         foreach ($classes as $c => $static) {
-            if (!$ct->has($c) || $ct->classes[$c]->isPreludeClass) {
+            if (!$ct->has($c)) {
                 continue;
             }
+            // a prelude class (mysqli, ArrayObject): only the methods a literal names, never "every method"
+            $prelude = $ct->classes[$c]->isPreludeClass;
             if ($static) {
                 self::$staticClasses[$c] = true;
             }
@@ -697,7 +725,7 @@ trait LowerClosures
             $declared = [];
             for ($k = $c; $k !== '' && $ct->has($k); $k = $ct->classes[$k]->parent) {
                 foreach ($ct->classes[$k]->methodNames as $mn => $_) {
-                    if (isset($lcNames[\strtolower((string)$mn)]) || (self::$allMethods && !$static)) {
+                    if (isset($lcNames[\strtolower((string)$mn)]) || (self::$allMethods && !$static && !$prelude)) {
                         $declared[(string)$mn] = true;
                     }
                 }
@@ -714,6 +742,10 @@ trait LowerClosures
                 if ($th === '') {
                     $t = self::makeThunk($mfd, $inst ? 1 : 0, $inst ? $mfd->params[0]->type : null,
                         \ltrim($ct->classes[$c]->display(), '\\') . '::' . $m, $inst ? 'method' : 'fn');
+                    if ($t === null && !$prelude && isset($lcNames[\strtolower($m)])) {
+                        // a user method a literal names that no thunk can take: refused, not php's "undefined method" at run time
+                        throw new \RuntimeException('native: ' . $c . '::' . $m . ': unsupported dynamic call target (its signature takes no cells)');
+                    }
                     if ($t === null) {
                         continue;
                     }
@@ -747,6 +779,9 @@ trait LowerClosures
             foreach (self::BI_SIGS as $bn => $_) {
                 $names[$bn] = true;
             }
+            foreach (Routes::BI_WRAPS as $bn) {
+                $names[$bn] = true;
+            }
         }
         foreach ($names as $lit => $_) {
             $lit = (string)$lit;
@@ -755,7 +790,10 @@ trait LowerClosures
                 continue;
             }
             $sig = self::BI_SIGS[$lc] ?? null;
-            if ($sig !== null) {
+            if (isset($byName['__nat_bi_' . $lc]) && \in_array($lc, Routes::BI_WRAPS, true)) {
+                // a builtin with optional / variadic parameters: its php-signature wrapper (prelude/native/callables.php)
+                $fd = $byName['__nat_bi_' . $lc];
+            } elseif ($sig !== null) {
                 $w = '__nat_bi_' . $lc;
                 if (!isset($byName[$w])) {
                     $params = [];

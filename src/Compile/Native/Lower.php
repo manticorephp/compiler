@@ -594,6 +594,10 @@ final class Lower
                     $extra[] = '__nat_is_a_str';
                     $extra[] = '__nat_refl_find';
                 }
+                if ($n instanceof Call && $n->function === 'method_exists' && \count($n->args) === 2 && $n->args[0]->type->kind === Type::KIND_CELL) {
+                    // a mixed subject may hold a class name ({@see methodExists})
+                    $extra[] = self::METHOD_EXISTS_CLS;
+                }
                 if ($n instanceof \Compile\Mir\NewDynObj) {
                     // `new $c(...)`: the registry finds the class, its constructor trampoline builds it
                     $extra[] = self::NEW_DYN;
@@ -1168,6 +1172,18 @@ final class Lower
         $this->reject($n->kind, $n->type->toString());
     }
 
+    /** php's truthiness of an array value: count != 0 (an emptied buffer stays allocated). */
+    private function arrTruth(Node $n): int
+    {
+        $a = $this->expr($n);
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('cset', $d, [$this->call(ArrayRuntime::COUNT, [$a], 'i')], 0, true, '', 'ne'));
+        if (self::freshArr($n)) {
+            $this->arrRelease($a);
+        }
+        return $d;
+    }
+
     private function scalar(Node $n): void
     {
         if (self::kind($n->type) !== 'i') {
@@ -1389,7 +1405,9 @@ final class Lower
                     $this->dropStmt($n->stmts, $i);
                     continue;
                 }
+                $held = \count($this->magicHeld);
                 $this->stmt($s);
+                $this->dropHeldFrom($held);
             }
             return;
         }
@@ -2116,8 +2134,9 @@ final class Lower
         if ($k === '') {
             $this->rejectNode($n);
         }
-        // a string: php's truthiness ("" and "0" are false, a null string too)
-        $v = $k === 's' ? $this->numOf($n, 'b') : $this->expr($n);
+        // a string: php's truthiness ("" and "0" are false, a null string too); an array: its live count (an
+        // allocated buffer emptied by shift / unset is still a non-null word)
+        $v = $k === 's' ? $this->numOf($n, 'b') : ($k === 'a' ? $this->arrTruth($n) : $this->expr($n));
         $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $t->id, $f->id));
     }
 
@@ -2471,11 +2490,15 @@ final class Lower
         if ($n instanceof StoreElement) {
             return $this->storeElement($n);
         }
-        if ($n instanceof Isset_) {
-            return $this->issetExpr($n);
-        }
-        if ($n instanceof NullCoalesce_) {
-            return $this->coalesce($n);
+        if ($n instanceof Isset_ || $n instanceof NullCoalesce_) {
+            $mark = \count($this->tmpV);
+            $held = $this->keysFirst($n);
+            if ($held !== []) {
+                $r = $this->expr($n);
+                $this->keysDone($held, $mark);
+                return $r;
+            }
+            return $n instanceof Isset_ ? $this->issetExpr($n) : $this->coalesce($n);
         }
         if ($n instanceof \Compile\Mir\ClassName_ && \in_array(self::kind($n->operand->type), ['o', 'c'], true)) {
             // `$o::class` on an object (php 8): its class name, get_class's
@@ -2668,6 +2691,11 @@ final class Lower
             return $d;
         }
         if ($n instanceof Not_) {
+            if (self::kind($n->operand->type) === 'a') {
+                $d = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $d, [$this->arrTruth($n->operand)], 0, true, '', 'eq'));
+                return $d;
+            }
             $this->scalar($n->operand);
             $a = $this->expr($n->operand);
             $d = $this->f->newVreg();
@@ -3043,6 +3071,9 @@ final class Lower
         }
         if ($to === 'f') {
             return $this->asF($n->operand);
+        }
+        if ($from === 'a' && $n->type->kind === Type::KIND_BOOL) {
+            return $this->arrTruth($n->operand);
         }
         $a = $this->expr($n->operand);
         $isBool = $n->type->kind === Type::KIND_BOOL;
@@ -3529,6 +3560,14 @@ final class Lower
         $this->refCheck($post, $top, $n->ownLive);
         $this->truncTmp($mark);
         $this->releaseArgs($n->args, $args);
+        if (!RefPlan::retBox($fd) && $rk === 'a' && self::kind($n->type) === 'a' && self::cellElems($fd->returnType) && self::typedElems($n->type)) {
+            // a callee whose body answers cell elements (stdlib `range(): array`) where the front end typed the call's
+            // elements (`vec[int]`, builtinReturnType): converted, as a cell array into a typed local is
+            $t = $this->call(ArrayRuntime::TYPED, [$d, $this->kInt(self::hintOf($n->type->element ?? Type::cell())), $this->lit(''), $this->lit('')], 'i');
+            $this->checkExc($this->stmtLive);
+            $this->arrRelease($d);
+            return $t;
+        }
         return RefPlan::retBox($fd) && !$raw ? $this->derefResult($n, $d, $fd) : $d;
     }
 

@@ -26,6 +26,8 @@ final class StdRuntime
     public const CURSOR_MODES = ['current' => 0, 'pos' => 0, 'key' => 1, 'next' => 2, 'prev' => 3, 'reset' => 4, 'end' => 5];
     /** `reindex(old, new, from)`: append old's elements from live position `from` to `new` (int keys renumbered, string keys kept, each retained); → new. */
     public const REINDEX = '__nrt_x_reindex';
+    /** `shift_packed(a)`: drop slot 0 of an unshared packed array without tombstones in place (the word moves to the caller, keys renumber, the pointer resets) → 1; 0 for any other array (the caller rebuilds it). */
+    public const SHIFT_PACKED = '__nrt_x_shift_packed';
     /** `str_from(p, n)`: a fresh string of the `n` bytes at C pointer `p` (`n` < 0: up to the NUL; p 0: ""). */
     public const STR_FROM = '__nrt_x_str_from';
     /** `fmt_*(cfmt, v)`: one C printf conversion of an int / double / string into a fresh string (`__mc_fmt_*`). */
@@ -124,7 +126,15 @@ final class StdRuntime
             $b->at($some);
             $i = $b->op('and', $b->addi($n, -1), $b->op('sub', $b->k(0), $last));
             $k = $b->call(ArrayRuntime::KEY_CELL_AT, [$a, $i]);
+            // a string key is borrowed from the array (retained here); a big int key is already a fresh box
+            $tg = $b->f->newVreg();
+            $b->emit(new LirOp('asri', $tg, [$k], MemoryAbi::CELL_TAG_SHIFT));
+            $own = $b->block();
+            $done = $b->block();
+            $b->cbr('eq', $tg, MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BIGINT) >> MemoryAbi::CELL_TAG_SHIFT, true, $done, $own);
+            $b->at($own);
             $b->call(CellRuntime::RETAIN, [$k], false);
+            $b->at($done);
             $b->ret($k);
         } elseif ($name === self::CURSOR) {
             $this->cursor($b);
@@ -134,6 +144,22 @@ final class StdRuntime
             $b->ret($b->ld(self::slotAddr($b, $a, $i), 0));
         } elseif ($name === self::REINDEX) {
             $this->reindex($b);
+        } elseif ($name === self::SHIFT_PACKED) {
+            $a = $b->param();
+            $fl = $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+            $no = $b->block();
+            $go = $b->block();
+            $b->cbr('ne', $b->op('and', $fl, $b->k(MemoryAbi::ARRAY_FLAG_HASHED | MemoryAbi::ARRAY_TOMB_FIELD_MASK)), 0, true, $no, $go);
+            $b->at($no);
+            $b->ret($b->k(0));
+            $b->at($go);
+            $m = $b->addi($b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET), -1);
+            $base = $b->addi($a, MemoryAbi::ARRAY_HEADER_SIZE);
+            $b->call('memmove', [$base, $b->addi($base, 8), $b->op('mul', $m, $b->k(8))], false);
+            $b->st($m, $a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+            $b->st($m, $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
+            $b->st($b->op('and', $fl, $b->k(~MemoryAbi::ARRAY_PTR_FIELD_MASK)), $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+            $b->ret($b->k(1));
         } elseif ($name === self::STR_FROM) {
             $p = $b->param();
             $n = $b->param();

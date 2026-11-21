@@ -1,6 +1,5 @@
 <?php
 // Native: a by-reference foreach over a null ?Manticore\Ds\Map throws the generator by-reference Exception instead of walking nothing.
-// issue: #794
 // @native
 use Manticore\Ds\Map;
 $m = new Map(); $m->set('a', 1);

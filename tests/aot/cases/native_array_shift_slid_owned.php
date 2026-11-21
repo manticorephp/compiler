@@ -1,6 +1,5 @@
 <?php
 // Native backend: array_shift of an object list leaves the slid buffer's elements null
-// issue: #789
 // @native
 // A slid packed array still owns what it holds: the shifted-out element goes to
 // the caller, the rest die with the buffer, in order, and a long-running queue

@@ -2139,7 +2139,8 @@ trait LowerObjects
      * else a class-id test against those that are. An object local the front end re-typed
      * `cell` at this read (T an interface outside its class) is tested against every class of T.
      */
-    private function instanceOf(Instanceof_ $n): int
+    /** `$strict`: is_subclass_of, the class itself excluded. */
+    private function instanceOf(Instanceof_ $n, bool $strict = false): int
     {
         $op = $n->operand;
         $e = self::enumOf($op->type);
@@ -2175,6 +2176,9 @@ trait LowerObjects
         $want = [];
         foreach ($this->ct->idsOf($n->class) as $id) {
             $want[$id] = true;
+        }
+        if ($strict && $this->ct->has($n->class) && !$this->ct->isInterface($n->class)) {
+            unset($want[$this->ct->classId($n->class)]);
         }
         /** @var int[] $ids */
         $ids = [];
@@ -2557,7 +2561,10 @@ trait LowerObjects
                 $ids[] = $en->classId;
             }
         }
-        if ($k === 'c') {
+        $d = $this->f->newVreg();
+        $fin = null;
+        if ($k === 'c' && !isset($this->callees[self::METHOD_EXISTS_CLS])) {
+            // (a body the demand did not reach for, internal code: an object is all it is handed)
             $c = $this->cellOf($x);
             $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
             $bad = $this->f->newBlock();
@@ -2568,10 +2575,36 @@ trait LowerObjects
             $this->cur = $saved;
             $this->start($ok);
             $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        } elseif ($k === 'c') {
+            $c = $this->cellOf($x);
+            $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+            $bad = $this->f->newBlock();
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$t, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'ne', $bad->id, $ok->id));
+            $this->start($bad);
+            // not an object: a class name (the classes that have the method, by name), else php's TypeError
+            /** @var string[] $names */
+            $names = [];
+            foreach ($this->ct->classes as $cn => $cd) {
+                if ($this->hasMethod((string)$cn, $m)) {
+                    $names[] = \strtolower(\ltrim($cd->display(), '\\'));
+                }
+            }
+            $tmp = '__me' . (string)$this->kfN++;
+            $this->localKind[$tmp] = 'c';
+            $this->locals[$tmp] = $c;
+            $this->emit(new LirOp('mov', $d, [$this->userCall($this->synth(self::METHOD_EXISTS_CLS, [new \Compile\Mir\LoadLocal($tmp, Type::cell()),
+                new \Compile\Mir\StringConst(\implode('|', $names), Type::string_())], Type::bool_(), $x))]));
+            if ($this->cellOwned($x)) {
+                $this->cellDrop($c);
+            }
+            $fin = $this->f->newBlock();
+            $this->br($fin);
+            $this->start($ok);
+            $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
         } else {
             $p = $this->expr($x);
         }
-        $d = $this->f->newVreg();
         $this->emit(new LirOp('const', $d, [], 0));
         if ($ids !== []) {
             $test = $this->f->newBlock();
@@ -2590,8 +2623,14 @@ trait LowerObjects
             $this->start($join);
         }
         $this->dropOperand($x, $p);
+        if ($fin !== null) {
+            $this->start($fin);
+        }
         return $d;
     }
+
+    /** `method_exists($v, 'm')` of a mixed value that holds no object (prelude/native/reflection.php). */
+    public const METHOD_EXISTS_CLS = '__nat_method_exists_cls';
 
     /** The object pointer under operand `$n` (an object, or a cell the caller knows holds one; an enum's singleton). */
     private function objOperand(Node $n): int
@@ -2629,6 +2668,47 @@ trait LowerObjects
         return $this->boxPayload($p, MemoryAbi::CELL_TAG_OBJ);
     }
 
+    /**
+     * `(array)` of cell `$c` when a date class (one with `__mcJson`, its public state) may be in it: per such class the
+     * state, anything else the generic view. null when no compiled class has the method.
+     */
+    private function jsonView(int $c): ?int
+    {
+        /** @var array<int, string> $fns class id → its __mcJson */
+        $fns = [];
+        foreach ($this->ct->classes as $cn => $cd) {
+            $fn = $this->ct->resolve((string)$cn, '__mcJson') !== '' ? $this->ct->methodFn((string)$cn, '__mcJson') : '';
+            if ($fn !== '' && isset($this->callees[$fn])) {
+                $fns[$cd->classId] = $fn;
+            }
+        }
+        if ($fns === []) {
+            return null;
+        }
+        $d = $this->f->newVreg();
+        $obj = $this->f->newBlock();
+        $rest = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $obj->id, $rest->id));
+        $this->start($obj);
+        $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        foreach ($fns as $id => $fn) {
+            $hit = $this->f->newBlock();
+            $next = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $hit->id, $next->id));
+            $this->start($hit);
+            $this->emit(new LirOp('mov', $d, [$this->callMethod($fn, $p, [], $this->stmtLive)]));
+            $this->br($join);
+            $this->start($next);
+        }
+        $this->br($rest);
+        $this->start($rest);
+        $this->emit(new LirOp('mov', $d, [$this->call(self::CARR, [$c], 'i')]));
+        $this->start($join);
+        return $d;
+    }
+
     /** `(array)` of an object, an enum value or a cell: php's property view ({@see OVIEW}), a fresh array. */
     private function arrayView(\Compile\Mir\Cast $n): int
     {
@@ -2654,7 +2734,7 @@ trait LowerObjects
                 $this->emit(new LirOp('mov', $d, [$this->call(self::CARR, [$c], 'i')]));
                 $this->start($jn);
             } else {
-                $d = $this->call(self::CARR, [$c], 'i');
+                $d = $this->jsonView($c) ?? $this->call(self::CARR, [$c], 'i');
             }
             if ($this->cellOwned($op)) {
                 $this->cellDrop($c);
@@ -3368,6 +3448,19 @@ trait LowerObjects
         }
     }
 
+    /**
+     * The `__get` / offsetGet results a statement held ({@see magicHeld} from `$from`) die with the statement, as php's
+     * temporaries do (a destructor runs before the next statement); each slot stays null for its next hold and the exit.
+     */
+    private function dropHeldFrom(int $from): void
+    {
+        for ($i = $from; $i < \count($this->magicHeld); $i++) {
+            $h = $this->magicHeld[$i];
+            $this->cellDrop($h);
+            $this->emit(new LirOp('const', $h, [], MemoryAbi::CELL_NULL));
+        }
+    }
+
     /** Start every held `__get` slot as the null cell (prepended to the entry block once the body is lowered). */
     private function magicEntry(): void
     {
@@ -3704,8 +3797,15 @@ trait LowerObjects
         $mark = \count($this->tmpV);
         $subj = $this->expr($fe->array);
         $owns = \count($this->iterObjOwned);
+        $nul = null;
         if ($this->holdIfFresh($fe->array, $subj)) {
             $this->iterObjOwned[] = $subj;
+        } else {
+            // a null subject (a `?Map` parameter) walks nothing (php warns and skips the loop)
+            $nul = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$subj], 0, true, '', 'eq', $nul->id, $go->id));
+            $this->start($go);
         }
         $iter = $fe->iterAggregate ? $this->protoCall($fe->array->type, $subj, 'getIterator', [], $live) : $subj;
         if ($fe->iterAggregate) {
@@ -3762,6 +3862,13 @@ trait LowerObjects
         if ($feh >= 0) {
             // php's iterator lets go of the generator, then its own handle
             $this->objRelease($feh);
+        }
+        if ($nul !== null) {
+            $fin = $this->f->newBlock();
+            $this->br($fin);
+            $this->start($nul);
+            $this->br($fin);
+            $this->start($fin);
         }
     }
 

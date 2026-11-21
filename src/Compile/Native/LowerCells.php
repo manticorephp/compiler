@@ -99,6 +99,15 @@ trait LowerCells
         if (self::isNull($n)) {
             return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
         }
+        if ($n instanceof \Compile\Mir\NullCoalesce_ || $n instanceof \Compile\Mir\Isset_) {
+            $mark = \count($this->tmpV);
+            $held = $this->keysFirst($n);
+            if ($held !== []) {
+                $r = $this->boxNode($n);
+                $this->keysDone($held, $mark);
+                return $r;
+            }
+        }
         $k = self::kind($n->type);
         if ($k === 'c' || ($n instanceof \Compile\Mir\MethodCall_ && $n->type->kind === Type::KIND_UNKNOWN)) {
             // an untyped method result (`mixed` with no live implementor to narrow it) is a cell
@@ -1585,6 +1594,57 @@ trait LowerCells
     }
 
     /**
+     * The property level of a probed chain (`isset($a[$k]->l[…])`, `?? d`) whose receiver is an element {@see probeObjElem}
+     * can probe: the base itself, or the property read SpillFreshBases spilled into a `__fb_` local. null otherwise.
+     */
+    private static function probedProp(Node $base): ?\Compile\Mir\PropertyAccess_
+    {
+        if ($base instanceof \Compile\Mir\StoreLocal && \str_starts_with($base->name, '__fb_')) {
+            $base = $base->value;
+        }
+        return $base instanceof \Compile\Mir\PropertyAccess_ && $base->object instanceof \Compile\Mir\ArrayAccess_ && self::probeObjOk($base->object)
+            ? $base : null;
+    }
+
+    /** Can {@see probeObjElem} probe `$oa` (an element of a held array: an erased one, or a raw object)? */
+    private static function probeObjOk(\Compile\Mir\ArrayAccess_ $oa): bool
+    {
+        if (self::kind($oa->array->type) !== 'a' || self::freshArr($oa->array)) {
+            return false;
+        }
+        $ok = self::kind($oa->type);
+        return $ok === 'c' || ($ok === 'o' && self::elemKind($oa->array->type) === 'o');
+    }
+
+    /**
+     * The receiver element of a probed property chain (`isset($a[$k]->p[...])`), a missing or null one going to `$no`:
+     * [vreg, 'o'] of a raw object element, [cell, 'c'] of an erased one; null when the element is neither.
+     * @return array{0: int, 1: string}|null
+     */
+    private function probeObjElem(\Compile\Mir\ArrayAccess_ $oa, LirBlock $no): ?array
+    {
+        if (!self::probeObjOk($oa)) {
+            return null;
+        }
+        if (self::kind($oa->type) === 'c') {
+            return [$this->probeElem($oa, $no)[0], 'c'];
+        }
+        $a = $this->arrBase($oa->array);
+        $kk = $this->keyKind($oa->index);
+        $key = $this->expr($oa->index);
+        $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
+        $this->freshKey($oa->index, $kk, $key);
+        $hit = $this->f->newBlock();
+        $nz = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $no->id, $hit->id));
+        $this->start($hit);
+        $o = $this->ldw($p, 0);
+        $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'eq', $no->id, $nz->id));
+        $this->start($nz);
+        return [$o, 'o'];
+    }
+
+    /**
      * `$arr[$k]` as a probe: [element boxed as a cell, the raw value under it (-1 for a cell / float)];
      * control goes to `$no` when the key is missing or a cell element is null.
      * @return int[]
@@ -1595,7 +1655,19 @@ trait LowerCells
             // a nested unset's level of an object the front end typed: its offsetGet ({@see cellOffsetProbe} boxes it)
             return $this->cellOffsetProbe($l, $no);
         }
-        if (self::kind($l->array->type) === 'c' && $this->anyClassIs('ArrayAccess') && !($l->array instanceof LoadLocal && \str_starts_with($l->array->name, "\0crecv"))) {
+        if (($pp = self::probedProp($l->array)) !== null) {
+            // `$a[$k]->l['x'] ?? d`: a missing / null element answers `$no`, never a property read of null; the
+            // element is bound to a synthetic local and the probe goes on over the property read
+            $oa = $pp->object;
+            $o = $this->probeObjElem($oa, $no);
+            $tmp = '__pe' . (string)$this->kfN++;
+            $this->localKind[$tmp] = $o[1];
+            $this->locals[$tmp] = $o[0];
+            $pp->object = new LoadLocal($tmp, $oa->type);
+            $r = $this->probeElem($l, $no);
+            $pp->object = $oa;
+            return $r;
+        }        if (self::kind($l->array->type) === 'c' && $this->anyClassIs('ArrayAccess') && !($l->array instanceof LoadLocal && \str_starts_with($l->array->name, "\0crecv"))) {
             return $this->cellOffsetProbe($l, $no);
         }
         if (self::kind($l->array->type) === 'c') {
@@ -2207,6 +2279,20 @@ trait LowerCells
         return $b->f;
     }
 
+    /** `#[Manticore\Attr\Uncomparable]` / `#[Manticore\Attr\CompareNone]` on class `$c` or an ancestor (EmitLlvm's classCmpMark), else ''. */
+    private function cmpMark(string $c): string
+    {
+        for ($k = $c, $g = 0; $k !== '' && $this->ct->has($k) && $g < 64; $k = $this->ct->classes[$k]->parent, $g++) {
+            foreach ($this->ct->classes[$k]->attributes as $an) {
+                $bare = \ltrim((string)$an, '\\');
+                if ($bare === 'Manticore\Attr\Uncomparable' || $bare === 'Manticore\Attr\CompareNone') {
+                    return \substr($bare, 15);
+                }
+            }
+        }
+        return '';
+    }
+
     /**
      * `nrt_ocmp(a, b, mode)`: two distinct objects of one class compare property by property in declaration
      * order (`==`: all equal; `<=>`: the first difference decides); different classes are unequal and
@@ -2255,6 +2341,27 @@ trait LowerCells
             $n1 = $b->block();
             $b->cbr('eq', $cx, $b->k($this->ct->classId($c)), false, $y1, $n1);
             $b->at($y1);
+            $mark = $this->cmpMark((string)$c);
+            if ($mark === 'CompareNone') {
+                // php's class has no properties: two instances are equal whatever hidden state this one keeps (a HashContext)
+                $b->ret($same);
+                $b->at($n1);
+                continue;
+            }
+            if ($mark === 'Uncomparable') {
+                // a class php declares uncomparable (a CurlHandle, a DeflateContext): identity alone
+                $u0 = $b->block();
+                $u1b = $b->block();
+                $b->cbr('eq', $x, $y, false, $u0, $u1b);
+                $b->at($u0);
+                $b->ret($same);
+                $b->at($u1b);
+                $ux = $b->f->newVreg();
+                $b->emit(new LirOp('lsli', $ux, [$order], 1));
+                $b->ret($ux);
+                $b->at($n1);
+                continue;
+            }
             foreach ($cd->propertyNames as $prop) {
                 $off = $this->slotOf($c, $prop);
                 $pt = $this->slotType($c, $prop);

@@ -1,6 +1,5 @@
 <?php
 // Native backend: a builtin called through a run-time name binds a fixed arity and misses sprintf / mixed-case names.
-// issue: #780
 // @native
 $n = [];
 foreach (explode(',', 'max,count,sprintf,Substr') as $w) { $n[$w] = $w; }

@@ -506,3 +506,90 @@ function __nat_closure_bind(mixed $c, mixed $newThis, mixed $scope = 'static'): 
     }
     return $r;
 }
+// Builtins called by a run-time name ({@see \Compile\Native\LowerClosures::BI_WRAPS}): php's signatures (optional and
+// variadic parameters), each the builtin called directly with what was passed.
+
+function __nat_bi_max(mixed $value, mixed ...$values): mixed
+{
+    if ($values === []) {
+        return \max($value);
+    }
+    $m = $value;
+    foreach ($values as $v) {
+        if ($v > $m) {
+            $m = $v;
+        }
+    }
+    return $m;
+}
+
+function __nat_bi_min(mixed $value, mixed ...$values): mixed
+{
+    if ($values === []) {
+        return \min($value);
+    }
+    $m = $value;
+    foreach ($values as $v) {
+        if ($v < $m) {
+            $m = $v;
+        }
+    }
+    return $m;
+}
+
+function __nat_bi_count(mixed $value, int $mode = 0): int
+{
+    return \count($value, $mode);
+}
+
+function __nat_bi_sizeof(mixed $value, int $mode = 0): int
+{
+    return \count($value, $mode);
+}
+
+function __nat_bi_sprintf(string $format, mixed ...$values): string
+{
+    return \vsprintf($format, $values);
+}
+
+function __nat_bi_substr(string $string, int $offset, ?int $length = null): string
+{
+    return $length === null ? \substr($string, $offset) : \substr($string, $offset, $length);
+}
+
+function __nat_bi_implode(mixed $separator, ?array $array = null): string
+{
+    if ($array !== null) {
+        return \implode((string)$separator, $array);
+    }
+    if (!is_array($separator)) {
+        throw new TypeError('implode(): Argument #2 ($array) must be of type ?array, ' . get_debug_type($separator) . ' given');
+    }
+    return \implode('', $separator);
+}
+
+function __nat_bi_join(mixed $separator, ?array $array = null): string
+{
+    if ($array !== null) {
+        return \implode((string)$separator, $array);
+    }
+    if (!is_array($separator)) {
+        throw new TypeError('join(): Argument #2 ($array) must be of type ?array, ' . get_debug_type($separator) . ' given');
+    }
+    return \implode('', $separator);
+}
+
+function __nat_bi_intval(mixed $value, int $base = 10): int
+{
+    return $base === 10 ? \intval($value) : \intval($value, $base);
+}
+
+function __nat_bi_round(int|float $num, int $precision = 0): float
+{
+    return \round($num, $precision);
+}
+
+function __nat_bi_pow(mixed $num, mixed $exponent): mixed
+{
+    return $num ** $exponent;
+}

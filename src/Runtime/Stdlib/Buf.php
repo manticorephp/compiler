@@ -32,7 +32,7 @@ function __mc_nbuf_op(int $op, int $h, int $a, int $b, int $c, mixed $v): mixed
 
     if ($op === 4) { return $data[$h][$a]; }
     if ($op === 5) { $data[$h][$a] = $v; return null; }
-    if ($op === 2) { return count($data[$h]); }
+    if ($op === 2) { return isset($data[$h]) ? count($data[$h]) : 0; }
     if ($op === 12) { return $kinds[$h]; }
     if ($op === 0) {
         $n = $next;
@@ -44,11 +44,18 @@ function __mc_nbuf_op(int $op, int $h, int $a, int $b, int $c, mixed $v): mixed
         $kinds[$n] = $a;
         return $n;
     }
-    if ($op === 1) { unset($data[$h]); unset($kinds[$h]); return null; }
+    if ($op === 1) {
+        // php's fixed array releases its elements last to first
+        if (isset($data[$h])) {
+            while ($data[$h] !== []) { array_pop($data[$h]); }
+        }
+        unset($data[$h]); unset($kinds[$h]); return null;
+    }
     if ($op === 3) {
         $zero = __mc_nbuf_zero($kinds[$h]);
         $n = count($data[$h]);
-        while ($n > $a) { array_pop($data[$h]); $n = $n - 1; }
+        // a shrink releases the cut elements first to last (php's order)
+        if ($n > $a) { $data[$h] = array_slice($data[$h], 0, $a); $n = $a; }
         while ($n < $a) { $data[$h][] = $zero; $n = $n + 1; }
         return null;
     }

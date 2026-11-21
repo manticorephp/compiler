@@ -7032,6 +7032,10 @@ final class LowerFromAst implements Pass
                 methodNames: $mnames,
                 interfaces: $decl->implements,
             );
+            if (\Manticore\CompileArgs::$backend === 'native') {
+                // natively the registry rows of an enum (get_class_methods, ReflectionEnum) come from methodMeta
+                foreach ($decl->methods as $m) { $ecd->methodMeta[$m->name] = $this->buildMethodMeta($ed->name, $m); }
+            }
             $this->classTable[$ed->name] = $ecd;
             // Registered so InferTypes resolves `$case->method()`
             // return types + dispatch. Enum cases stay ordinals — the

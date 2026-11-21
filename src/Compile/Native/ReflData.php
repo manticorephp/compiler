@@ -104,6 +104,12 @@ final class ReflData
         foreach ($m->interfaceNames as $iname => $_) {
             if (self::wants($m, (string)$iname)) {
                 $add(ReflectSynth::ifacesFn((string)$iname));
+                // an interface method's parameter defaults (ReflectionParameter::getDefaultValue on `I::f`)
+                foreach ($m->interfaceMethods[$iname] ?? [] as $mm) {
+                    foreach ($mm->params as $pi => $_) {
+                        $add(ReflectSynth::paramDefaultFn((string)$iname, $mm->name, (int)$pi));
+                    }
+                }
             }
         }
         $body = [];

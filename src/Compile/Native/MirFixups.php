@@ -74,7 +74,7 @@ final class MirFixups
                 $n = \array_pop($stack);
                 if ($n instanceof \Compile\Mir\Call && ($n->function === 'is_a' || $n->function === 'is_subclass_of') && $user
                     && \count($n->args) >= 2 && (!($n->args[1] instanceof \Compile\Mir\StringConst)
-                        || (\count($n->args) === 3 && $n->args[0]->type->kind !== Type::KIND_OBJ))) {
+                        || ((\count($n->args) === 3 || $n->function === 'is_subclass_of') && $n->args[0]->type->kind !== Type::KIND_OBJ))) {
                     // a runtime class name (the target, or a class-string subject): the registry answers it (LowerBuiltins),
                     // every class is in it
                     $m->reflectAll = true;

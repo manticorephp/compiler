@@ -138,8 +138,13 @@ final class OffloadRuntime
         $ret = $b->k(-1);
         $retv = $b->f->newVreg();
         $b->mov($retv, $ret);
+        // NOP echoes its first argument (the LLVM pool worker's liveness probe)
+        $nop = $b->block();
         $next = $b->block();
-        $b->br($next);
+        $b->cbr('eq', $op, MemoryAbi::OFFLOAD_OP_NOP, true, $nop, $next);
+        $b->at($nop);
+        $b->mov($retv, $b->ld($job, MemoryAbi::OFFLOAD_ARG0));
+        $b->br($store);
         foreach (self::OPS as $code => [$sym, $kinds, $rk]) {
             $b->at($next);
             $hit = $b->block();

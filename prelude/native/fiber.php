@@ -36,6 +36,7 @@ final class FiberError extends Error
 {
 }
 
+#[\Manticore\Attr\CompareNone]
 final class Fiber
 {
     private $callable;

@@ -990,7 +990,26 @@ final class Runtime
         $b->cbr('le', $n, 0, true, $done, $w);
         $b->at($w);
         $r = $b->call('write', [$b->k(1), $p, $n]);
-        $b->cbr('le', $r, 0, true, $done, $adv);
+        $fail = $b->block();
+        $b->cbr('le', $r, 0, true, $fail, $adv);
+        $b->at($fail);
+        // a stdout nobody reads (EPIPE: SIGPIPE is ignored) ends the program as php's CLI does: the shutdown
+        // functions, then exit 255; EINTR retries; once aborted, later writes are dropped
+        $err = $b->block();
+        $b->cbr('eq', $r, 0, true, $done, $err);
+        $b->at($err);
+        $abort = $b->block();
+        $b->cbr('eq', $b->ldb($b->call(Target::errnoFn(), [])), 4, true, $loop, $abort);
+        $b->at($abort);
+        $this->bss['nrt_ob_aborted'] = 8;
+        $fa = $b->adr('nrt_ob_aborted');
+        $first = $b->block();
+        $b->cbr('ne', $b->ld($fa, 0), 0, true, $done, $first);
+        $b->at($first);
+        $b->st($b->k(1), $fa, 0);
+        $this->shutdownCall($b);
+        $b->call('exit', [$b->k(255)], false);
+        $b->trap();
         $b->at($adv);
         $b->op('add', $p, $r, $p);
         $b->op('sub', $n, $r, $n);
@@ -1206,9 +1225,19 @@ final class Runtime
         $b->at($ok);
         $this->shutdownCall($b);
         if ($this->dtorsThrow) {
+            // a destructor throwing in the shutdown sweep goes to the handler too, then the sweep resumes (php: each
+            // one handled in turn); a throwing handler is fatal
+            $sweep = $b->block();
+            $b->br($sweep);
+            $b->at($sweep);
             $b->call(ObjectRuntime::DTOR_SWEEP, [], false);
             $swept = $b->block();
-            $b->chkexc($threw, $swept);
+            $again = $b->block();
+            $b->chkexc($again, $swept);
+            $b->at($again);
+            $b->mov($e, $b->takeexc());
+            $b->emit(new LirOp('calli', -1, [$fn, $e], 0, false, $this->handlers));
+            $b->chkexc($threw, $sweep);
             $b->at($swept);
         }
         $b->call(self::FLUSH, [], false);

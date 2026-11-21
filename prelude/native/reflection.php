@@ -22,7 +22,25 @@ function __nat_refl_find(string $name): int
             return __mc_refl_slot($i);
         }
     }
-    return 0;
+    return __NatAlias::$m[$l] ?? 0;
+}
+
+/** The names `class_alias()` registered (lower-cased) → the target's record. */
+final class __NatAlias
+{
+    /** @var array<string, int> */
+    public static array $m = [];
+}
+
+/** class_alias(): a second name every registry lookup answers for an existing class (a closed world mints none). */
+function __nat_class_alias(string $class, string $alias, bool $autoload = true): bool
+{
+    $h = __nat_refl_find(ltrim($class, '\\'));
+    if ($h === 0 || __nat_refl_find(ltrim($alias, '\\')) !== 0) {
+        return false;
+    }
+    __NatAlias::$m[strtolower(ltrim($alias, '\\'))] = $h;
+    return true;
 }
 
 /** A free function's row by name (case-insensitive), 0 when none. */
@@ -425,4 +443,13 @@ function __nat_get_class_methods(mixed $object_or_class): array
         }
     }
     return $out;
+}
+
+/** method_exists() of a mixed value holding no object: a class name among `$names` (lower-cased, `|`-separated), else php's TypeError. */
+function __nat_method_exists_cls(mixed $v, string $names): bool
+{
+    if (!is_string($v)) {
+        throw new TypeError('method_exists(): Argument #1 ($object_or_class) must be of type object|string, ' . get_debug_type($v) . ' given');
+    }
+    return $names !== '' && str_contains('|' . $names . '|', '|' . strtolower(ltrim($v, '\\')) . '|');
 }

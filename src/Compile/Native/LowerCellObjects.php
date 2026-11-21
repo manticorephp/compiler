@@ -466,7 +466,9 @@ trait LowerCellObjects
         $mark = \count($this->tmpV);
         [$c, $owned] = $this->cellRecv($n->object);
         $key = fn(string $k): string => $this->propKeyOf($k, $p, '__get');
-        $arm = fn(string $k, Node $recv, int $cid): int => $this->cellReadArm($k, $recv, $cid, $p);
+        // some class hooks the name: the read is the consumer's +1 on every arm (Ownership::hookFreshRead), as on LLVM
+        $fresh = $this->own->hookFreshRead($n);
+        $arm = fn(string $k, Node $recv, int $cid): int => $this->cellReadArm($k, $recv, $cid, $p, $fresh);
         $quiet = $this->quietProp ? fn(): int => $this->cellConst(MemoryAbi::CELL_NULL) : null;
         $enumD = $this->cellEnumProp($c, $p);
         $d = $this->cellObjSwitch($c, 'c', $key, $arm, $quiet, 'Attempt to read property "' . $p . '" on ');
@@ -535,7 +537,7 @@ trait LowerCellObjects
     }
 
     /** One class arm of a property read on a cell receiver ({@see cellPropRead}): `$recv` narrowed to class `$k`. */
-    private function cellReadArm(string $k, Node $recv, int $cid, string $p): int
+    private function cellReadArm(string $k, Node $recv, int $cid, string $p, bool $fresh = false): int
     {
         $g = $this->propKeyOf($k, $p, '__get');
         if ($g === 'none' && $this->quietProp) {
@@ -549,17 +551,24 @@ trait LowerCellObjects
             $this->raiseText($this->propVisText($g, $p));
             return $this->cellZero('c');
         }
-        if (\str_starts_with($g, 'magic:')) {
-            return $this->magicGet(new PropertyAccess_($recv, $p, Type::cell()), \substr($g, 6));
-        }
-        if ($g === 'bag') {
-            return $this->bagRead(new PropertyAccess_($recv, $p, Type::cell()));
+        if (\str_starts_with($g, 'magic:') || $g === 'bag') {
+            $r = \str_starts_with($g, 'magic:') ? $this->magicGet(new PropertyAccess_($recv, $p, Type::cell()), \substr($g, 6))
+                : $this->bagRead(new PropertyAccess_($recv, $p, Type::cell()));
+            if ($fresh) {
+                $this->cellRetain($r);
+            }
+            return $r;
         }
         $hook = $this->hookFn(Type::obj($k), $p, 'get');
         $pt = $hook !== '' ? $this->callee($hook)->returnType : $this->slotType($k, $p);
         $pa = new PropertyAccess_($recv, $p, $pt);
         [$v, $raw] = $this->boxNode($pa);
-        if ($hook !== '' && self::kind($pt) !== 'c') {
+        if ($fresh) {
+            // the consumer owns the read: a hook's +1 and an owned box as they are, a slot's value retained
+            if ($hook === '' && !$this->cellOwned($pa)) {
+                $this->cellRetain($v);
+            }
+        } elseif ($hook !== '' && self::kind($pt) !== 'c') {
             // a get hook's read is the reader's +1 ({@see \Compile\Mir\Ownership::hookFreshRead})
             $this->holdCellResult($v);
         } elseif ($hook === '' && $this->cellOwned($pa)) {
