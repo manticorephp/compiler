@@ -1711,6 +1711,8 @@ final class ArrayRuntime
         $a = $b->param();
         $c = $b->call(self::COPY, [$a]);
         $flags = $b->ld($c, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $this->rt->data[Runtime::NULL_STR] = Runtime::literal('');
+        $nullStr = $b->adr(Runtime::NULL_STR, MemoryAbi::STRING_HEADER_SIZE);
         $len = $b->call(self::LIVE_LEN, [$c]);
         $h = self::hashed($b, $c);
         $i = $b->k(0);
@@ -1731,7 +1733,7 @@ final class ArrayRuntime
         $b->at($hs);
         $b->mov($addr, $b->op('add', self::entry($b, $c, $i), $b->k(self::H + self::V_OFF)));
         $b->at($go);
-        $b->st(CellRuntime::boxElem($b, $b->ld($addr, 0), $flags), $addr, 0);
+        $b->st(CellRuntime::boxElem($b, $b->ld($addr, 0), $flags, $nullStr), $addr, 0);
         $b->addi($i, 1, $i);
         $b->br($loop);
         $b->at($fin);

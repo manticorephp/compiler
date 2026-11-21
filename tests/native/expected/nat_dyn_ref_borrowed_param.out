@@ -1,0 +1,21 @@
+5
+5
+array(2) {
+  [0]=>
+  array(2) {
+    ["k"]=>
+    string(1) "b"
+    ["v"]=>
+    string(5) "img12"
+  }
+  [1]=>
+  array(2) {
+    ["k"]=>
+    string(1) "a"
+    ["v"]=>
+    string(5) "IMG10"
+  }
+}
+bool(true)
+uasort: c=img1 a=IMG10 b=img12
+5

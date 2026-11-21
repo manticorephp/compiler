@@ -548,3 +548,73 @@ cycle / leak measurements and three dynamic-call cases.
   1, `parse_str` 1, `openssl` 13, `spread` 89, `named` 26, `range` 9: all pass.
 - **Demand**: `$o->{expr}(…)` demands `__nat_dyn_vis` (`Routes::constructHelpers`; only `$o->$m(` did): 8 corpus
   cases failed with "call to non-user function __nat_dyn_vis".
+
+## 15. Null array slots, inaccessible properties, dynamic by-ref of borrowed params (2026-11-21, `spike/native-nul`)
+
+Seven of the fifteen wrong outputs §14 uncovered, each fixed at its producer (the user rule: a wrong answer is worse
+than a refusal).
+
+- **Null in an array slot.** Natively `[]` is the null buffer, so a raw array word cannot carry php's null (LLVM's
+  null pointer is distinct from its empty array). Every producer that put a null there is now a cell:
+  - a local some stores type as an array and some set to the `null` constant (`$r = null; if ($c) $r = f();`, a loop
+    that may not run, a `catch` that resets it) is a cell local (`MirFixups::nullArrayLocals`: every store and load
+    of the name is retyped `cell`, the array stores box), but only where the null can be read: a load after the null
+    store or in a loop around it (`$x = null` that only releases the array keeps the array slot; ownership ops are no
+    reads). Not a parameter, a closure capture, a foreach variable, a reference name or a variable argument a callee may
+    take by reference (`$w = null; stream_select($r, $w, …)`, `#[RefOut]` out arrays: unknown method / dynamic
+    callees and `NarrowScalarGuards::BYREF_BUILTINS` count) — those keep the array slot and the old `[]` reading.
+    Was `MirFixups` rewriting the null into `[]`. Cases `erased_value_join`;
+  - `array_pop` / `array_shift` of an array of arrays is a cell natively (`InferCalls`, behind
+    `CompileArgs::$backend === 'native'`: LLVM keeps the raw element, its null pointer is null). Case
+    `array_shift_empty_int_list`;
+  - a `?array` / `array|null` property is a cell slot (`Lower::eraseUnknownParams`, before the native inference
+    run); a cell stored into it is checked against the hint (`LowerObjects::nullArraySlotCheck`: an array or null,
+    else php's `TypeError` "Cannot assign string to property C::$p of type ?array"). Cases `rc_cell_slot_flavor`,
+    and the §14 ceilings `nullable_array_prop_join`, `object_cast_nullable_array_prop` now compile and match.
+  - two native gaps the cell slots exposed: re-boxing a typed buffer to cells (`__nrt_a_cellify`, `CellRuntime::boxElem`,
+    a write through a cell slot) boxed a `?string` null element (the null pointer or `Runtime::NULL_STR`) as a string
+    — now the null cell (`prop_elem_whole_store_and_append`); a cell handed to a cell-element array parameter
+    (`array<string, mixed>`) of a user function, by value, whose buffer is typed (a string literal through an erased `array`) was read as cells —
+    now a cell-hinted copy (`LowerCells::cellArg`; `trait_prop_array_hinted`, also wrong on the base compiler).
+  Test: `nat_null_array_slots`.
+- **Inaccessible properties.** A store to a private / protected property from a scope that may not see it raises
+  php's `Error` ("Cannot access protected property B::$q": the receiver's class); a class with `__set` / `__get`
+  writes / reads it through them (was: the slot written / read directly). The scope decision is one helper,
+  `memberDenied` (shared with the read guard); a class's synthesized methods (`C____mc_defaults`, the default
+  initializer that stores an ancestor's private defaults) act as internals. Case `access_props` (compiles under
+  the default rounds; under `NBE_ROUNDS=1` its `ReflectionProperty` misses the demand, a compile error). Test:
+  `nat_access_magic_props`.
+- **Dynamic by-ref send of an element of a borrowed parameter.** When some callable target of the program takes
+  a parameter by reference (a by-name mention of `uasort` — a label string `'uasort'` — is enough: its thunk is
+  a target), a dynamic call `$cmp($a["v"])` hands the element as a REF cell, which promotes the element and
+  separates `$a`'s array. For a by-value cell parameter the separation released the CALLER's count (the
+  parameter is borrowed): `usort`'s comparator freed the pair under it, and `ArrayObject::uasort` printed
+  "Undefined array key". `RefPlan` now boxes such a parameter (the box co-owns its value, as for a variable
+  argument). Case `arrayobject_sort_methods`. Test: `nat_dyn_ref_borrowed_param`.
+- **Shared front end: a by-ref argument to a Monomorphize clone keeps its type.** `scanByRefElemWiden` widened a
+  caller's local to cell elements when the callee was a `$mono$` clone already specialized for the raw element
+  (Monomorphize re-points calls by the generic's name only); the flag took effect at the next inference run — the
+  native one after Monomorphize, NarrowReturns' full one — and the call handed boxed elements to a clone that
+  reads them raw (SIGSEGV in `usort`). Widening is now skipped for a clone callee (`InferScans::widenIfForeign`).
+  Test: `nat_mono_byref_clone`.
+- **Enum defaults in parameter-default factories.** `__mir_to_cell(<enum case>)` boxed the case singleton and then
+  retained a payload vreg that did not exist (`cellCoOwn` with no raw value): SIGSEGV in `__mc_pdef_*`. Case
+  `tramp_defaults_single_call`. Test: `nat_pdef_enum_default`.
+- **Ceilings (clean refusals, not wrong output).** A static `?array` property stored null (`null_const` into an
+  array static); `$x = $a['k'] ?? null` into an array-typed local (`nullcoalesce : vec[...]`); the null-array
+  local rule skips parameters, captures, foreach variables and reference names (those read null as `[]`; none in
+  the corpus). A `__get` whose result disagrees with the front end's type of the read (the slot's type) raises
+  the read's `TypeError` instead of handing the value through.
+- **Tally** (all `tests/aot`, base = `spike/native-backend` 943ed38af, `tools/native_refusals.sh --run`): compiled
+  2280 → 2289, pass 2156 → 2174, wrong 124 → 115. Wrong → pass: the seven above plus `fs_stat_scandir`,
+  `stat_functions`, `nullable_typed_array_roundtrip`; refused → pass: `callsite_refine_erased_site`,
+  `closure_elem_merge_cow`, `ctor_array_param_retain`, `denied_property_read_falls_back_to_get_with_other_type`,
+  `nullable_array_prop_join`, `object_cast_nullable_array_prop`, `prop_elem_whole_store_and_append`,
+  `trait_prop_array_hinted`, `var_doc_list_shape_from_json`. No case that passed on the base fails or refuses now.
+- **LLVM impact**: `dump-llvm-mir` md5 over all 2944 AOT cases against the base compiler: 0 differ (the `InferCalls`
+  change is native-only; the clone-widening skip never fires on the LLVM pipeline's corpus). Subsets `sort`,
+  `nullable`, `access`, `tramp`, `array_shift`, `byref`, `unset`, `prop_elem`, `trait_prop` pass; `xfail.sh` 79 XFAIL,
+  0 XPASS.
+- **Gates**: `tests/native/run.sh` 362/362 plain, `NBE_CHECK=1`, `NBE_EH_ASSERT=1`, `--arch x86_64` (340, OpenSSL
+  cases skipped), `--linux` (`leak_obj_printers` timed out under load once, passes alone); `bin/build` twice
+  byte-identical. `--linux --arch x86_64` (qemu) fails 25 cases on the base compiler too (environment).

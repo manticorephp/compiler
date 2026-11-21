@@ -1,0 +1,8 @@
+Error: Cannot access private property A::$p
+Error: Cannot access protected property B::$q
+1
+7
+6 4
+set:hidden=1
+set:prot=y
+5x

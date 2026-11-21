@@ -1,0 +1,73 @@
+NULL
+NULL
+bool(true)
+bool(false)
+string(4) "dflt"
+array(2) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+}
+array(2) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  int(2)
+}
+int(2)
+NULL
+bool(true)
+bool(false)
+array(0) {
+}
+bool(false)
+bool(true)
+NULL
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+NULL
+array(0) {
+}
+TypeError: Cannot assign string to property Bag::$items of type ?array
+Error: Typed property Bag::$late must not be accessed before initialization
+array(2) {
+  [0]=>
+  int(3)
+  [1]=>
+  int(4)
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+bool(false)
+NULL
+NULL
+bool(true)
+NULL
+array(0) {
+}
+array(1) {
+  [0]=>
+  int(1)
+}
+NULL
+array(1) {
+  ["x"]=>
+  int(1)
+}
+NULL
+c - 4
+array(2) {
+  ["s"]=>
+  string(6) "remove"
+  ["p"]=>
+  bool(true)
+}

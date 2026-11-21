@@ -56,23 +56,12 @@ trait LowerClosures
      */
     private function closureVisGuard(Node $obj, string $c, string $member, bool $method, string $rk, ?MethodCall_ $call = null): int
     {
+        $decl = $this->memberDenied($c, $member, $method);
+        if ($decl === '') {
+            return -1;
+        }
         $closure = \str_starts_with($this->fn, '__closure_');
-        // ponytail: a closure a bind site may hand a scope at run time (`Closure::bind($f, $o, C::class)`): not checked,
-        // as for rebound closures (visibleFrom)
-        // compiler-synthesized functions (reflection trampolines and accessors, `__mc_*`) act as php's internals
-        $synth = \str_starts_with($this->fn, '__mc_') || \str_starts_with($this->fn, '__nat_') || \str_starts_with($this->fn, '__mir_');
-        if (!$this->ct->has($c) || $this->fd->isPrelude || $synth || ($closure && (!isset(self::$unscoped[$this->fn]) || isset(self::$bound[$this->fn])))) {
-            return -1;
-        }
-        $cd = $this->ct->classes[$c];
-        $meta = $method ? ($cd->methodMeta[$member] ?? null) : ($cd->propertyMeta[$member] ?? null);
-        if ($meta === null || $meta->visibility === 'public' || $meta->visibility === '') {
-            return -1;
-        }
-        $decl = $meta->declaringClass !== '' && $this->ct->has($meta->declaringClass) ? $meta->declaringClass : $c;
-        if (!$closure && $this->visibleFrom($meta->visibility, $decl)) {
-            return -1;
-        }
+        $meta = $method ? $this->ct->classes[$c]->methodMeta[$member] : $this->ct->classes[$c]->propertyMeta[$member];
         $magic = $this->ct->methodFn($c, $method ? '__call' : '__get');
         if ($magic !== '' && $method && $call !== null) {
             // php hands an inaccessible method to `__call(name, args)`
@@ -94,15 +83,35 @@ trait LowerClosures
             }
             return $this->invokeResult($call, $rt, $r);
         }
-        if ($magic !== '') {
-            // ponytail: php reads an inaccessible property through `__get`; the slot is read directly here
-            return -1;
-        }
         $this->stmt($obj);
         $dn = \ltrim($this->ct->classes[$decl]->display(), '\\');
         $this->raiseText($method ? 'Call to ' . $meta->visibility . ' method ' . $dn . '::' . $member . '() from ' . ($closure ? 'global scope' : $this->scopeText())
             : 'Cannot access ' . $meta->visibility . ' property ' . $dn . '::$' . $member);
         return $rk === 'f' ? $this->fconst(0.0) : ($rk === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
+    }
+
+    /** The class declaring private / protected member `$c::$member` when this function may not reach it, else ''. */
+    private function memberDenied(string $c, string $member, bool $method): string
+    {
+        $closure = \str_starts_with($this->fn, '__closure_');
+        // ponytail: a closure a bind site may hand a scope at run time (`Closure::bind($f, $o, C::class)`): not checked,
+        // as for rebound closures (visibleFrom)
+        // compiler-synthesized functions (reflection trampolines and accessors, `__mc_*`) act as php's internals
+        $synth = \str_starts_with($this->fn, '__mc_') || \str_starts_with($this->fn, '__nat_') || \str_starts_with($this->fn, '__mir_')
+            || \str_contains($this->fn, '____mc_');
+        if (!$this->ct->has($c) || $this->fd->isPrelude || $synth || ($closure && (!isset(self::$unscoped[$this->fn]) || isset(self::$bound[$this->fn])))) {
+            return '';
+        }
+        $cd = $this->ct->classes[$c];
+        $meta = $method ? ($cd->methodMeta[$member] ?? null) : ($cd->propertyMeta[$member] ?? null);
+        if ($meta === null || $meta->visibility === 'public' || $meta->visibility === '') {
+            return '';
+        }
+        $decl = $meta->declaringClass !== '' && $this->ct->has($meta->declaringClass) ? $meta->declaringClass : $c;
+        if (!$closure && $this->visibleFrom($meta->visibility, $decl)) {
+            return '';
+        }
+        return $decl;
     }
 
     /** The dispatcher of a dynamic call (prelude/native/callables.php): `(callee, argc, argv)` → cell (+1). */
@@ -269,10 +278,22 @@ trait LowerClosures
                 if ($t->kind === Type::KIND_UNKNOWN && ($cd->propertyMeta[$pn]->typeHint ?? '') === '') {
                     $cd->propertyTypes[$pn] = Type::cell();
                     $changed = true;
+                } elseif ($t->kind !== Type::KIND_CELL && self::nullableArrayHint($cd->propertyMeta[$pn]->typeHint ?? '')) {
+                    // a `?array` slot: native `[]` is the null buffer, so only a cell keeps its null apart from `[]`
+                    // (stores of a cell are checked against the hint: {@see LowerCellObjects::needsCoerce})
+                    $cd->propertyTypes[$pn] = Type::cell();
+                    $changed = true;
                 }
             }
         }
         return $changed;
+    }
+
+    /** `?array`, `array|null`, `null|array` (any case). */
+    public static function nullableArrayHint(string $h): bool
+    {
+        $h = \strtolower(\str_replace(' ', '', $h));
+        return $h === '?array' || $h === 'array|null' || $h === 'null|array';
     }
 
     private static function cellParam(Param $p, int $i, int $caps): bool
