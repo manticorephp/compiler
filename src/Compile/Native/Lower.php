@@ -610,7 +610,7 @@ final class Lower
                         $externs['__mc_finally_chain'] = true;
                     }
                 }
-                if ($n instanceof Call && ($n->function === 'in_array' || (($n->function === 'max' || $n->function === 'min') && \count($n->args) === 1))) {
+                if ($n instanceof Call && ($n->function === 'in_array' || (($n->function === 'max' || $n->function === 'min' || $n->function === 'array_sum') && \count($n->args) === 1))) {
                     // forms the inline lowering does not take go to PHP's loops (prelude/native/arrays.php)
                     $h = $n->function === 'in_array' ? self::IN_ARRAY_FN : '__nat_' . $n->function;
                     if (isset($byName[$h])) {

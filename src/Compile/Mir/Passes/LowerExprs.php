@@ -202,10 +202,14 @@ trait LowerExprs
                             $spread[] = new \Parser\Ast\NamedArg($ks, $v, $expr->span);
                         } elseif ($named && ($k === null || $k->kind === 'IntLiteral' || $ks !== '')) {
                             // php binds call_user_func_array's array before the call: a positional entry after a named one
-                            // is its own Error, not the unpacking one a spread raises
-                            // ponytail: the elements are not evaluated first (php evaluates the literal, then refuses it)
-                            return $this->lowerExpr(\Parser\Ast\Expr::call('__mir_throw_error',
+                            // is its own Error, not the unpacking one a spread raises; the literal is evaluated first
+                            $evals = [];
+                            foreach ($this->arrayLitElements($expr->args[1]) as $el2) {
+                                $evals[] = $this->lowerExpr($this->elemValue($el2));
+                            }
+                            $evals[] = $this->lowerExpr(\Parser\Ast\Expr::call('__mir_throw_error',
                                 [\Parser\Ast\Expr::string('Cannot use positional argument after named argument', $expr->span)], $expr->span));
+                            return new Block($evals, Type::unknown());
                         } elseif ($named || ($k !== null && $ks === '' && $k->kind === 'StringLiteral')) {
                             $spread = null;
                             break;
@@ -218,6 +222,7 @@ trait LowerExprs
                     }
                 }
                 $spreadArg = new \Parser\Ast\Spread($expr->args[1], $expr->span);
+                $this->boundSpreads[\spl_object_id($spreadArg)] = true;
                 return $this->lowerInvoke(new \Parser\Ast\Invoke($expr->args[0], [$spreadArg], $expr->span));
             }
             // `array_map($cb, $a, $b, ...)` — the zip form; the prelude array_map
@@ -964,7 +969,11 @@ trait LowerExprs
             return $this->lowerUnary($expr);
         }
         if ($expr->kind === 'Call') { return $this->lowerCallExpr($expr); }
-        if ($expr->kind === 'Spread')         { return new Spread_($this->lowerExpr($expr->value), Type::unknown()); }
+        if ($expr->kind === 'Spread') {
+            $sp = new Spread_($this->lowerExpr($expr->value), Type::unknown());
+            $sp->bound = isset($this->boundSpreads[\spl_object_id($expr)]);
+            return $sp;
+        }
         if ($expr->kind === 'ArrayLit')       { return $this->lowerArrayLit($expr); }
         if ($expr->kind === 'ArrayAccess')    { return $this->lowerArrayAccess($expr); }
         if ($expr->kind === 'New')            { return $this->lowerNewExpr($expr); }

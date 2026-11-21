@@ -347,6 +347,27 @@ function __nat_spread(array $acc, mixed $xs): array
 }
 
 /**
+ * `$acc` with `$xs` spread onto it, `$xs` being `call_user_func_array`'s argument array: php binds it before the call,
+ * so a positional entry after a named one is its own Error, not the unpacking one.
+ * @param mixed[] $acc
+ * @return mixed[]
+ */
+function __nat_spread_bound(array $acc, mixed $xs): array
+{
+    if (is_array($xs)) {
+        $named = false;
+        foreach ($xs as $k => $_) {
+            if (is_string($k)) {
+                $named = true;
+            } elseif ($named) {
+                throw new Error('Cannot use positional argument after named argument');
+            }
+        }
+    }
+    return __nat_spread($acc, $xs);
+}
+
+/**
  * `$acc` with `$xs` spread onto it by reference (a call's `...$xs` into a target with a by-ref parameter: php binds
  * each parameter to the element): every element of `$xs` becomes a reference `$acc` shares.
  * @param mixed[] $acc

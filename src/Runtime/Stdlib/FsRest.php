@@ -206,6 +206,8 @@ function __mc_drain_pipe(\Ffi\Ptr $fp): string
 /**
  * php's exec(): the LAST line of output is returned, every line is appended to
  * `$output`, and the exit status lands in `$result_code`.
+ *
+ * @param string[] $output
  */
 function exec(string $command, #[\Manticore\Attr\RefOut] array &$output = [], #[\Manticore\Attr\RefOut] int &$result_code = 0): mixed
 {

@@ -518,7 +518,14 @@ trait LowerCellObjects
             $at = $this->f->newVreg();
             $this->emit(new LirOp('add', $at, [$this->adrSym($this->enumTable($en, $p)), $this->aluK('lsli', $ord, 3)]));
             $w = $this->ldw($at, 0);
-            $this->emit(new LirOp('mov', $d, [$p === 'value' && $en->backing === 'int' ? $this->boxInt($w) : $this->boxPayload($w, MemoryAbi::CELL_TAG_PTR)]));
+            if ($p === 'value' && $en->backing === 'int') {
+                // an int past the cell's 48-bit payload is an owned box: held by the site, the read stays a borrow
+                $bx = $this->boxInt($w);
+                $this->holdCellResult($bx);
+                $this->emit(new LirOp('mov', $d, [$bx]));
+            } else {
+                $this->emit(new LirOp('mov', $d, [$this->boxPayload($w, MemoryAbi::CELL_TAG_PTR)]));
+            }
             $this->br($join);
             $this->start($next);
         }
@@ -816,10 +823,12 @@ trait LowerCellObjects
 
     // ── ArrayAccess and Traversable through a cell ────────────────────
 
-    /** An object type that is `Traversable`: neither Iterator nor IteratorAggregate statically. ponytail: an interface extending only Traversable is not seen */
+    /** An object type that is `Traversable`, or an interface extending it alone: neither Iterator nor IteratorAggregate statically. */
     private function travOnly(Type $t): bool
     {
-        return \ltrim($t->class ?? '', '\\') === 'Traversable';
+        $c = \ltrim($t->class ?? '', '\\');
+        return $c === 'Traversable' || ($this->ct->isInterface($c) && $this->ct->ifaceExtends($c, 'Traversable')
+            && !$this->ct->ifaceExtends($c, 'Iterator') && !$this->ct->ifaceExtends($c, 'IteratorAggregate'));
     }
 
     /** Does any class of the program implement `$iface`? */

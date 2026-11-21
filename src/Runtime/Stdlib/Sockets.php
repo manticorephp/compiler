@@ -1045,6 +1045,8 @@ function __mc_sock_domain(int $fd): int
 /**
  * socket_create_pair($domain, $type, $protocol, &$pair). Fills $pair with two
  * connected \Socket objects. AF_UNIX is the usual domain.
+ *
+ * @param mixed[] $pair
  */
 function socket_create_pair(int $domain, int $type, int $protocol, #[RefOut] array &$pair): bool
 {

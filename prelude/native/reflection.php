@@ -185,13 +185,79 @@ function __nat_new_dyn(mixed $name, array $args, string $scope): object
     if ($t === 0) {
         throw new Error('Cannot instantiate ' . $cn);
     }
-    foreach ($args as $k => $_) {
-        if (is_string($k)) {
-            // ponytail: the constructor trampolines bind positionally; named arguments need the parameter names and defaults
-            throw new Error('Named arguments through `new $c(...)` are not supported by the native backend (' . $cn . '::__construct)');
+    if ($r === 0) {
+        for ($p = __nat_refl_parent($h); $p !== 0 && $r === 0; $p = __nat_refl_parent($p)) {
+            $r = __nat_refl_mrow($p, '__construct');
         }
     }
-    return __mc_refl_invoke($t, 0, $args);
+    return __mc_refl_invoke($t, 0, __nat_bind_named($r, $args, $cn));
+}
+
+/**
+ * Arguments `$args` (integer keys positional, string keys named) bound to the parameters of method row `$r` in
+ * order, php's way: a named argument takes its parameter's slot, a skipped parameter its default (an Error naming it
+ * when it has none), a name no parameter has is an Error. `$cn`: the class for the messages.
+ * @param mixed[] $args
+ * @return mixed[]
+ */
+function __nat_bind_named(int $r, array $args, string $cn): array
+{
+    $named = false;
+    foreach ($args as $k => $_) {
+        if (is_string($k)) {
+            $named = true;
+        }
+    }
+    if (!$named) {
+        return $args;
+    }
+    $base = $r === 0 ? 0 : __mc_refl_row_params($r);
+    $n = $r === 0 ? 0 : __mc_refl_row_nparams($r);
+    /** @var mixed[] $pos */
+    $pos = [];
+    /** @var array<int, bool> $set */
+    $set = [];
+    foreach ($args as $k => $v) {
+        if (is_int($k)) {
+            $set[count($pos)] = true;
+            $pos[] = $v;
+            continue;
+        }
+        $i = -1;
+        for ($j = 0; $j < $n; $j++) {
+            if (__mc_refl_param_name($base, $j) === (string)$k) {
+                $i = $j;
+                break;
+            }
+        }
+        if ($i < 0 || (__mc_refl_param_flags($base, $i) & 4) !== 0) {
+            if ($n > 0 && (__mc_refl_param_flags($base, $n - 1) & 4) !== 0) {
+                // ponytail: a variadic constructor collecting named extras needs keyed variadic binding in the trampoline
+                throw new Error('Named arguments collected by a variadic parameter through `new $c(...)` are not supported by the native backend (' . $cn . '::__construct)');
+            }
+            throw new Error('Unknown named parameter $' . $k);
+        }
+        if (isset($set[$i])) {
+            throw new Error('Named parameter $' . $k . ' overwrites previous argument');
+        }
+        $set[$i] = true;
+        while (count($pos) <= $i) {
+            $pos[] = null;
+        }
+        $pos[$i] = $v;
+    }
+    $m = count($pos);
+    for ($j = 0; $j < $m; $j++) {
+        if (isset($set[$j])) {
+            continue;
+        }
+        $fn = __mc_refl_param_deffn($base, $j);
+        if ((__mc_refl_param_flags($base, $j) & 1) === 0 || $fn === 0) {
+            throw new ArgumentCountError($cn . '::__construct(): Argument #' . ($j + 1) . ' ($' . __mc_refl_param_name($base, $j) . ') not passed');
+        }
+        $pos[$j] = __mc_refl_call0($fn);
+    }
+    return $pos;
 }
 
 // Typing stubs (LowerRefl::REFL_NAT): the closed-world function-name table (ReflData::NAMES), lower-cased, sorted.

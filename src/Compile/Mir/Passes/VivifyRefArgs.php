@@ -591,8 +591,13 @@ final class VivifyRefArgs implements Pass
         $this->nullInits = [];
         $this->nullInitName = $name;
         $this->nullInitOk = true;
+        // `$pipes = []; proc_open(…, $pipes)`: an empty array init is the same idiom when the parameter names its
+        // element type and nothing else writes the local's elements (the callee's write is the only evidence)
+        $this->nullInitArr = $declared->isArray() && $declared->element !== null && $declared->element->kind !== Type::KIND_UNKNOWN;
+        $this->nullInitSawArr = false;
+        $this->nullInitElemWrite = false;
         $this->scanNullInits($body);
-        if (!$this->nullInitOk || \count($this->nullInits) === 0) { return; }
+        if (!$this->nullInitOk || \count($this->nullInits) === 0 || ($this->nullInitSawArr && $this->nullInitElemWrite)) { return; }
         foreach ($this->nullInits as $sl) { $sl->declaredType = $declared; }
     }
 
@@ -600,6 +605,9 @@ final class VivifyRefArgs implements Pass
     private array $nullInits = [];
     private string $nullInitName = '';
     private bool $nullInitOk = true;
+    private bool $nullInitArr = false;
+    private bool $nullInitSawArr = false;
+    private bool $nullInitElemWrite = false;
 
     private function scanNullInits(Node $n): void
     {
@@ -607,6 +615,7 @@ final class VivifyRefArgs implements Pass
             $sl = $this->asStoreLocal($n);
             if ($sl->name === $this->nullInitName) {
                 if ($sl->value->kind === Node::KIND_NULL_CONST) { $this->nullInits[] = $sl; }
+                elseif ($this->nullInitArr && $sl->value->kind === Node::KIND_ARRAY_LIT && Walk::children($sl->value) === []) { $this->nullInits[] = $sl; $this->nullInitSawArr = true; }
                 else { $this->nullInitOk = false; }
             }
         }
@@ -625,6 +634,10 @@ final class VivifyRefArgs implements Pass
             if ($n->target === $this->nullInitName) { $this->nullInitOk = false; }
         } elseif ($k === Node::KIND_STATIC_LOCAL_DECL) {
             if ($n->name === $this->nullInitName) { $this->nullInitOk = false; }
+        } elseif ($k === Node::KIND_STORE_ELEMENT && $this->nullInitArr) {
+            $base = Walk::children($n)[0];
+            while ($base->kind === Node::KIND_ARRAY_ACCESS) { $base = Walk::children($base)[0]; }
+            if ($base->kind === Node::KIND_LOAD_LOCAL && $this->asLoadLocal($base)->name === $this->nullInitName) { $this->nullInitElemWrite = true; }
         }
         foreach (Walk::children($n) as $c) { $this->scanNullInits($c); }
     }
