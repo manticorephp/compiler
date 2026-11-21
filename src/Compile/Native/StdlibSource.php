@@ -670,7 +670,10 @@ final class StdlibSource
             foreach (\Compile\Mir\PreludeDemand::definedFunctions($s) as $fn) {
                 // a polyfill's `if (!function_exists('f')) { function f() … }` loses to the stdlib body (the front end
                 // folds the guard against the unit's functions), so the unit keeps it
-                if (\preg_match('/function_exists\s*\(\s*[\'"]\\\\?' . \preg_quote($fn, '/') . '[\'"]/i', $s) !== 1) {
+                // a twin that only names the builtin (`function gettype($v) { return \gettype($v); }`, the program being
+                // `src/` itself) loses to the unit's native body too: the walk takes the first body, the unit's
+                if (\preg_match('/function_exists\s*\(\s*[\'"]\\\\?' . \preg_quote($fn, '/') . '[\'"]/i', $s) !== 1
+                    && \preg_match('/function\s+' . \preg_quote($fn, '/') . '\s*\([^)]*\)[^{;]*\{\s*return\s+\\\\?' . \preg_quote($fn, '/') . '\s*\(/i', $s) !== 1) {
                     $own[$fn] = true;
                 }
             }
@@ -718,7 +721,9 @@ final class StdlibSource
             $keepX = [];
             foreach ($allExterns as $xd) {
                 $cut = \strpos($xd->name, '$');
-                if ($cut === false || !isset($taken['f:' . \strtolower(\substr($xd->name, 0, $cut))])) {
+                // (a program defining the function itself, as `src/` defines the stdlib's twins, mints them too)
+                $base = $cut === false ? '' : \strtolower(\substr($xd->name, 0, $cut));
+                if ($cut === false || (!isset($taken['f:' . $base]) && !isset($own[$base]))) {
                     $keepX[] = $xd;
                 }
             }

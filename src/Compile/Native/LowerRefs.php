@@ -1691,6 +1691,13 @@ trait LowerRefs
     /** A cell into typed param `$t` on the way in: coerced (php's boundary rule), owned by the scratch (+1). */
     private function refUnboxIn(Type $t, int $c, string $pre, string $sfx, bool $nullable = false): int
     {
+        if ($t->kind === Type::KIND_ARRAY && self::typedElems($t)) {
+            // a typed-element array parameter: the cell's array converted ({@see typedConv}), already the scratch's +1
+            $this->raiseUsed['TypeError'] = true;
+            $v = $this->typedConv($this->unboxTo(Type::vec(Type::cell()), $c, $pre, $sfx), $t, $this->lit($pre), $this->sfx($sfx));
+            $this->checkExc($this->stmtLive);
+            return $v;
+        }
         $v = $this->unboxTo($t, $c, $pre, $sfx, $nullable);
         if ($t->kind === Type::KIND_ARRAY) {
             $this->call(ArrayRuntime::RETAIN, [$v], '');
@@ -1904,7 +1911,7 @@ trait LowerRefs
                 $h = $this->aluK('andi', $this->ldw($l, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
                 $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $conv->id, $done->id));
                 $this->start($conv);
-                $t = $this->call(ArrayRuntime::TYPED, [$l, $this->kInt(self::hintOf($this->postPt[$i]->element)), $this->lit(''), $this->lit('')], 'i');
+                $t = $this->typedConv($l, $this->postPt[$i], $this->lit(''), $this->lit(''));
                 $this->arrRelease($l);
                 $this->emit(new LirOp('mov', $l, [$t]));
                 $this->emit(new LirOp('st', -1, [$t, $fs], 0));

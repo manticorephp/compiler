@@ -48,7 +48,7 @@ final class ReflData
     /** @var array<string, bool> the user code's string literals, lower-cased, past a leading `\` (MirFixups) */
     public static array $lits = [];
 
-    public static function roots(Module $m): array
+    public static function roots(Module $m, bool $props = false): array
     {
         $out = [];
         $has = [];
@@ -86,9 +86,12 @@ final class ReflData
             }
             foreach ($cls->propertyMeta as $pn => $pm) {
                 $decl = $pm->declaringClass !== '' ? $pm->declaringClass : $cls->name;
-                $add(ReflectSynth::propAccessor($decl, $pm->name, false));
-                $add(ReflectSynth::propAccessor($decl, $pm->name, true));
-                $add(ReflectSynth::propRawSetter($decl, $pm->name));
+                if ($props) {
+                    // only ReflectionProperty reads the accessors (`__mc_refl_prop_getter` / `_setter`): rooted once reached
+                    $add(ReflectSynth::propAccessor($decl, $pm->name, false));
+                    $add(ReflectSynth::propAccessor($decl, $pm->name, true));
+                    $add(ReflectSynth::propRawSetter($decl, $pm->name));
+                }
                 self::attrRoots($pm->attributes, $decl, 'p', $pm->name, $add);
             }
             foreach ($cls->constAttributes as $cn => $names) {

@@ -109,6 +109,15 @@ trait LowerCells
             }
         }
         $k = self::kind($n->type);
+        if ($n instanceof \Compile\Mir\PropertyAccess_ && $k !== 'c' && $k !== '' && $this->polyProp($n->object->type, $n->property, '__get') && !$this->freshObj($n->object)) {
+            // a property only some subclasses declare: the class switch boxes the slot (null quietly under `??`)
+            $c = $this->cellPropRead(new \Compile\Mir\PropertyAccess_($n->object, $n->property, Type::cell()));
+            if ($this->cellOwned($n)) {
+                // the consumer drops what an int-typed node boxes
+                $this->cellRetain($c);
+            }
+            return [$c, -1];
+        }
         if ($k === 'c' || ($n instanceof \Compile\Mir\MethodCall_ && $n->type->kind === Type::KIND_UNKNOWN)) {
             // an untyped method result (`mixed` with no live implementor to narrow it) is a cell
             return [$this->cellMark($this->expr($n)), -1];
@@ -1027,6 +1036,32 @@ trait LowerCells
 
     private function cellCast(Cast $n): int
     {
+        if ($n->keepNull && $n->typeErr === '' && $n->type->kind === Type::KIND_STRING) {
+            // TypeCheck's `(string)` of a cell into a builtin's string parameter: null stays null (the null string,
+            // which the builtin's own null check answers), anything else php's string conversion
+            $c = $this->cellOf($n->operand);
+            $mark = \count($this->tmpV);
+            $own = $this->cellOwned($n->operand);
+            if ($own) {
+                $this->pushTmp($c, 'c');
+            }
+            $d = $this->f->newVreg();
+            $nb = $this->f->newBlock();
+            $sb = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$c, $this->cellConst(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $nb->id, $sb->id));
+            $this->start($nb);
+            $this->emit(new LirOp('mov', $d, [$this->nullStr()]));
+            $this->br($join);
+            $this->start($sb);
+            $this->emit(new LirOp('mov', $d, [$this->call(CellRuntime::STR, [$c], 's')]));
+            $this->start($join);
+            $this->truncTmp($mark);
+            if ($own) {
+                $this->cellDrop($c);
+            }
+            return $d;
+        }
         if ($n->keepNull || $n->typeErr !== '') {
             $this->rejectNode($n);
         }
@@ -1134,7 +1169,7 @@ trait LowerCells
             $pre = $this->fnDisplay($this->fd) . '(): Return value must be of type ' . self::hintText($rt, $nul);
             $arr = $this->unboxPtr($rt, $c, $pre, ' returned');
             $this->raiseUsed['TypeError'] = true;
-            $r = $this->call(ArrayRuntime::TYPED, [$arr, $this->kInt(self::hintOf($rt->element ?? Type::cell())), $this->lit($pre), $this->sfx(' returned')], 'i');
+            $r = $this->typedConv($arr, $rt, $this->lit($pre), $this->sfx(' returned'));
             $this->checkExc($this->stmtLive);
             $this->truncTmp($mark);
             if ($own) {
@@ -1317,7 +1352,7 @@ trait LowerCells
             $arr = $this->unboxPtr($p->type, $c, $pre, $suffix);
             $this->claimCheck($fd, $pi, $arr);
             $this->raiseUsed['TypeError'] = true;
-            $v = $this->call(ArrayRuntime::TYPED, [$arr, $this->kInt(self::hintOf($p->type->element)), $this->lit($pre), $this->sfx($suffix)], 'i');
+            $v = $this->typedConv($arr, $p->type, $this->lit($pre), $this->sfx($suffix));
             $this->checkExc($this->stmtLive);
             $this->truncTmp($mark);
             if ($own) {
@@ -1387,7 +1422,7 @@ trait LowerCells
 
     /**
      * An array type whose elements are one non-cell class {@see ArrayRuntime::TYPED} can convert cells into:
-     * int / float / bool / string, a class (not an enum), an array of cells.
+     * int / float / bool / string, a class (not an enum), an array of cells, an array of such arrays ({@see typedConv}).
      */
     private static function typedElems(Type $t): bool
     {
@@ -1399,7 +1434,29 @@ trait LowerCells
             return false;
         }
         $k = self::kind($el);
-        return $k === 'i' || $k === 'f' || $k === 's' || ($k === 'o' && $el->kind === Type::KIND_OBJ) || ($k === 'a' && self::cellElems($el));
+        return $k === 'i' || $k === 'f' || $k === 's' || ($k === 'o' && $el->kind === Type::KIND_OBJ) || ($k === 'a' && (self::cellElems($el) || self::typedElems($el)));
+    }
+
+    /**
+     * Array `$a` (borrowed) converted to {@see typedElems} type `$t`: {@see ArrayRuntime::TYPED}, or TYPED_DEEP over the
+     * level hints of a nested one (`array<string, int[]>`: ARR, INT). +1, or 0 with php's TypeError (`$site` . type . `$suffix`).
+     */
+    private function typedConv(int $a, Type $t, int $site, int $suffix): int
+    {
+        /** @var int[] $hints */
+        $hints = [];
+        for ($el = $t->element; $el !== null && $el->kind === Type::KIND_ARRAY && !self::cellElems($el); $el = $el->element) {
+            $hints[] = MemoryAbi::ARRAY_ELEM_HINT_ARR;
+        }
+        $hints[] = self::hintOf($el ?? Type::cell());
+        if (\count($hints) === 1) {
+            return $this->call(ArrayRuntime::TYPED, [$a, $this->kInt($hints[0]), $site, $suffix], 'i');
+        }
+        $desc = '';
+        foreach ($hints as $h) {
+            $desc .= \chr($h);
+        }
+        return $this->call(ArrayRuntime::TYPED_DEEP, [$a, $this->lit($desc . "\xFF"), $site, $suffix], 'i');
     }
 
     /**
@@ -1577,6 +1634,12 @@ trait LowerCells
             $this->cellArmOf($l, $c, $raw, $d);
         } else {
             // `$o->p ?? d` is php's isset: an undefined property reads as null, no Error
+            if ($l instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->type) !== 'c' && self::kind($l->object->type) === 'o' && $l->object instanceof LoadLocal) {
+                // a typed slot: uninitialized (or a subclass without it) is not set, no read
+                $set = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$this->propIsset($l)], 0, true, '', 'ne', $set->id, $no->id));
+                $this->start($set);
+            }
             $quiet = $this->quietProp;
             $this->quietProp = $quiet || $l instanceof \Compile\Mir\PropertyAccess_ || $l instanceof \Compile\Mir\DynProp_;
             [$c, $raw] = $this->boxNode($l);

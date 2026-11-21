@@ -2054,6 +2054,9 @@ trait InferNodes
         // the left's type (the historic behaviour).
         if ($lt->kind === Type::KIND_NULL) {
             $node->type = $rt;
+        } elseif ($rt->kind === Type::KIND_NULL && $lt->isArray() && \Manticore\CompileArgs::$backend === 'native') {
+            // `$a[$k] ?? null` over an array: natively `[]` is the null buffer, so php's null rides a cell (stdlib.md §15)
+            $node->type = Type::cell();
         } elseif ($this->armArrayJoin($lt, $rt) !== null) {
             $node->type = $this->armArrayJoin($lt, $rt);
         } elseif ($lt->kind === Type::KIND_UNKNOWN && $this->undeclaredPropRead($node->left)) {
@@ -2078,10 +2081,11 @@ trait InferNodes
             // array-access emit path already boxes both arms for a cell node.
             $node->type = $this->unifyToCell($lt, $rt);
         } elseif ($rt->kind === Type::KIND_NULL
-            && $node->left->kind === Node::KIND_ARRAY_ACCESS
+            && ($node->left->kind === Node::KIND_ARRAY_ACCESS || $node->left->kind === Node::KIND_PROPERTY_ACCESS)
             && ($lt->kind === Type::KIND_INT || $lt->kind === Type::KIND_FLOAT
                 || $lt->kind === Type::KIND_BOOL || $lt->kind === Type::KIND_UNKNOWN)) {
-            // `$arr[$k] ?? null`: the key may be ABSENT. The emit path already
+            // `$arr[$k] ?? null` / `$o->p ?? null`: the key (an unset or uninitialized property, one only some
+            // subclasses declare) may be ABSENT. The emit path already
             // picks the null default by isset, but a raw-scalar result type would
             // coerce that null arm to 0 — colliding with a present 0 and defeating
             // `=== null` / var_dump. Ride a tagged cell so real null survives (a

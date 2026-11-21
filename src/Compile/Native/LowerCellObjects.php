@@ -337,6 +337,7 @@ trait LowerCellObjects
                 $this->raiseText('Call to ' . $vis . ' method ' . \ltrim($this->ct->classes[$decl]->display(), '\\') . '::' . $m . '() from ' . $this->scopeText());
                 return $this->cellZero($rk);
             }
+            $static = false;
             if (\str_starts_with($g, 'call:')) {
                 $fn = \substr($g, 5);
                 /** @var \Compile\Mir\ArrayElement_[] $els */
@@ -347,18 +348,34 @@ trait LowerCellObjects
                 $args = [new \Compile\Mir\StringConst($m, Type::string_()), new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))];
             } else {
                 $fn = \substr($g, 3);
-                $args = $this->cellRecvArgs($this->callee($fn), $n);
+                $static = $this->ct->classes[$k]->methodMeta[$m]->isStatic ?? false;
+                $args = $this->cellRecvArgs($this->callee($fn), $n, $static ? 0 : 1);
                 if ($args === null) {
                     return $this->cellZero($rk);
                 }
             }
             $rt = $this->callee($fn)->returnType;
-            $mc = new MethodCall_($recv, $m, $args, $rt);
-            $mc->direct = $fn;
-            $mc->line = $n->line;
-            $mc->ownLive = $n->ownLive;
-            $mc->srcArgc = $n->srcArgc;
-            $r = $this->methodCall($mc);
+            if ($static) {
+                // `$o->m()` of a static method: php calls it without the object (surplus pure arguments dropped, as php does)
+                $sfd = $this->callee($fn);
+                $np = \count($sfd->params);
+                if (\count($args) > $np && ($np === 0 || !$sfd->params[$np - 1]->variadic)) {
+                    // ponytail: a computed surplus runs before the bound arguments (php: after them)
+                    $this->dropSurplus(\array_values(\array_filter(\array_slice($args, $np), static fn(Node $x): bool => !self::dupSafeArg($x))));
+                    $args = \array_slice($args, 0, $np);
+                }
+                $sc = new \Compile\Mir\Call($fn, $args, $rt);
+                $sc->line = $n->line;
+                $sc->ownLive = $n->ownLive;
+                $r = $this->expr($sc);
+            } else {
+                $mc = new MethodCall_($recv, $m, $args, $rt);
+                $mc->direct = $fn;
+                $mc->line = $n->line;
+                $mc->ownLive = $n->ownLive;
+                $mc->srcArgc = $n->srcArgc;
+                $r = $this->methodCall($mc);
+            }
             if ($rk === 'c') {
                 return $this->ownedCell($r, $rt);
             }
@@ -389,13 +406,13 @@ trait LowerCellObjects
      * raise php's ArgumentCountError (null: the arm ends there).
      * @return ?Node[]
      */
-    private function cellRecvArgs(FunctionDef $fd, MethodCall_ $n): ?array
+    private function cellRecvArgs(FunctionDef $fd, MethodCall_ $n, int $skip = 1): ?array
     {
         $req = 0;
-        $np = \count($fd->params) - 1;
+        $np = \count($fd->params) - $skip;
         foreach ($fd->params as $i => $p) {
-            if ($i > 0 && $p->default === null && !$p->variadic) {
-                $req = $i;
+            if ($i >= $skip && $p->default === null && !$p->variadic) {
+                $req = $i - $skip + 1;
             }
         }
         if (\count($n->args) < $req) {
@@ -408,9 +425,9 @@ trait LowerCellObjects
         }
         /** @var Node[] $out */
         $out = [];
-        $variadic = $np > 0 && $fd->params[$np]->variadic;
+        $variadic = $np > 0 && $fd->params[\count($fd->params) - 1]->variadic;
         foreach ($n->args as $i => $a) {
-            $p = $fd->params[$i + 1] ?? null;
+            $p = $fd->params[$i + $skip] ?? null;
             if ($p === null && !$variadic) {
                 // a surplus argument: func_get_args() reads it, else it is evaluated and dropped ({@see callMethod})
                 $out[] = $a;
@@ -725,8 +742,7 @@ trait LowerCellObjects
             if (self::typedElems($pt)) {
                 // a slot the front end typed `T[]` (from its stores): the elements converted to T, a +1 copy given back below
                 $this->raiseUsed['TypeError'] = true;
-                $v = $this->call(ArrayRuntime::TYPED, [$v, $this->kInt(self::hintOf($pt->element ?? Type::cell())), $this->lit('Cannot assign '),
-                    $this->lit($suffix)], 'i');
+                $v = $this->typedConv($v, $pt, $this->lit('Cannot assign '), $this->lit($suffix));
                 $this->checkExc($this->stmtLive);
                 $typedCopy = true;
             }

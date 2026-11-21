@@ -362,7 +362,10 @@ trait LowerTypes
      */
     private function resolveClassHint(string $cls): string
     {
-        if (isset($this->classTable[$cls]) || isset($this->knownClassNames[$cls])) {
+        // (a global class of the same short name, `ParseError` beside `Parser\ParseError`, loses to the namespace's
+        // own: php resolves an unqualified class name in the current namespace, with no global fallback)
+        if (($this->currentDeclNamespace === '' || \strpos($cls, '\\') !== false)
+            && (isset($this->classTable[$cls]) || isset($this->knownClassNames[$cls]))) {
             return $cls;
         }
         // Unqualified short name: PHP resolves it in the current namespace
@@ -388,6 +391,9 @@ trait LowerTypes
                 $p = \strrpos($ns, '\\');
                 if ($p === false || $p < 0) { break; }
                 $ns = \substr($ns, 0, $p);
+            }
+            if (isset($this->classTable[$cls]) || isset($this->knownClassNames[$cls])) {
+                return $cls;
             }
         }
         // Unqualified short name of a namespaced class (`Stmt` →

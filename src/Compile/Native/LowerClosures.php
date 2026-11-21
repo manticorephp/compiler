@@ -260,6 +260,11 @@ trait LowerClosures
         $capN = self::captureCounts($m);
         $changed = false;
         foreach ($m->functions as $fd) {
+            if ($fd->returnNullHinted && $fd->returnArrayHinted && $fd->returnType->isArray() && !$fd->isGenerator && !$fd->returnsByRef) {
+                // a `?array` return: native `[]` is the null buffer, so only a cell keeps its null apart from `[]` (#795)
+                $fd->returnType = Type::cell();
+                $changed = true;
+            }
             foreach ($fd->params as $i => $p) {
                 if (self::cellParam($p, $i, $capN[$fd->name] ?? 0)) {
                     $p->type = Type::cell();
@@ -676,7 +681,9 @@ trait LowerClosures
             } else {
                 foreach (self::$strLits as $lit => $_) {
                     if (\strcasecmp(\ltrim((string)$lit, '\\'), $name) === 0) {
-                        throw new \RuntimeException('native: ' . $name . ': unsupported dynamic call target (its signature takes no cells)');
+                        if (!self::refused($name, 'native: ' . $name . ': unsupported dynamic call target (its signature takes no cells)')) {
+                            throw new \RuntimeException('native: ' . $name . ': unsupported dynamic call target (its signature takes no cells)');
+                        }
                     }
                 }
             }
@@ -2064,7 +2071,7 @@ trait LowerClosures
         if (!self::typedElems($n->type) && !($n->type->isArray() && $n->type->element !== null && self::kind($n->type->element) === 'a')) {
             return $a;
         }
-        $t = $this->call(ArrayRuntime::TYPED, [$a, $this->kInt(self::hintOf($n->type->element ?? Type::cell())), $this->lit(''), $this->lit('')], 'i');
+        $t = $this->typedConv($a, $n->type, $this->lit(''), $this->lit(''));
         $this->checkExc($this->stmtLive);
         $this->arrRelease($a);
         return $t;
