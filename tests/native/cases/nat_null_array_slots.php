@@ -43,3 +43,17 @@ var_dump(array_pop($st), array_pop($st), array_pop($st));
 $q = [['x' => 1]];
 while (($e = array_shift($q)) !== null) { var_dump($e); }
 var_dump($e);
+class Deco {
+    private ?array $d = null;
+    public function set(string $id, ?string $inner, int $p): void { $this->d = [$id, $inner]; $this->d[] = $p; }
+    public function get(): ?array { return $this->d; }
+}
+$dc = new Deco(); $dc->set('c', null, 4);
+$g = $dc->get();
+echo $g[0], ' ', $g[1] ?? '-', ' ', $g[2], "\n";
+$w = null;
+/** @param array<string, mixed> $c
+ *  @return array<string, mixed> */
+function resolveOpts(array $c): array { return $c + ['s' => 'enforce', 'p' => true]; }
+function viaErased(array $in): array { return resolveOpts($in); }
+var_dump(viaErased(['s' => 'remove']));

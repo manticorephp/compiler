@@ -1308,6 +1308,42 @@ trait LowerCells
         $v = $this->unboxTo($p->type, $c, $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
             . self::hintText($p->type, $nul), $suffix, $nul || $this->internalArg);
         $this->truncTmp($mark);
+        if ($p->type->kind === Type::KIND_ARRAY && $p->type->element?->kind === Type::KIND_CELL && !$fd->isPrelude && !StdlibSource::owns($fd->name)
+            && !\str_starts_with($fd->name, '__') && !$p->byRef) {
+            // a user function's by-value cell-element parameter (`array<string, mixed>`) handed a typed buffer (a literal of strings through an
+            // erased `array`): the callee reads its elements as cells, so it gets a cell-hinted copy; either way an owned
+            // word the call gives back (internal callees, which may write through a borrowed buffer, are left alone)
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $d, [$v]));
+            $conv = $this->f->newBlock();
+            $chk = $this->f->newBlock();
+            $keep = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $join->id, $chk->id));
+            $this->start($chk);
+            $h = $this->aluK('andi', $this->ldw($v, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+            $chk2 = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $keep->id, $chk2->id));
+            $this->start($chk2);
+            $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'eq', $keep->id, $conv->id));
+            $this->start($conv);
+            $this->call(ArrayRuntime::RETAIN, [$v], '');
+            $this->emit(new LirOp('call', $d, [$v], 0, false, ArrayRuntime::CELLIFY));
+            $this->checkExc($this->stmtLive);
+            $this->br($join);
+            $this->start($keep);
+            $this->call(ArrayRuntime::RETAIN, [$v], '');
+            $this->br($join);
+            $this->start($join);
+            if ($own) {
+                $this->cellDrop($c);
+            }
+            if ($rel !== '') {
+                $this->releaseKind($rel, $raw);
+            }
+            $this->holdArg($d, 'a', $d);
+            return $d;
+        }
         if (($p->type->kind === Type::KIND_ARRAY || $p->type->kind === Type::KIND_OBJ) && ($own || $rel !== '')) {
             // an array / object payload borrows the cell's (or the boxed temp's) count: given back after the call
             $this->holdArg($v, $own ? 'c' : $rel, $own ? $c : $raw);

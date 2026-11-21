@@ -958,7 +958,7 @@ final class CellRuntime
     // ── element access through a cell ─────────────────────────────────
 
     /** Element word `$w` of an array with `$flags` as a cell: by its hint (an int past 48 bits boxes into a fresh BIGINT: ponytail, a read leaks that box). */
-    public static function boxElem(LirBuilder $b, int $w, int $flags): int
+    public static function boxElem(LirBuilder $b, int $w, int $flags, int $nullStr): int
     {
         $out = $b->f->newVreg();
         $hint = $b->op('and', $flags, $b->k(MemoryAbi::ARRAY_ELEM_HINT_MASK));
@@ -976,12 +976,18 @@ final class CellRuntime
             $n = $b->block();
             $b->cbr('eq', $hint, $h, true, $y, $n);
             $b->at($y);
-            if ($tag === MemoryAbi::CELL_TAG_OBJ) {
-                // a null element of an object array is the null cell
+            if ($tag === MemoryAbi::CELL_TAG_OBJ || $tag === MemoryAbi::CELL_TAG_PTR) {
+                // a null element of an object array (a `?string` one: the null pointer) is the null cell
                 $b->mov($out, $b->k(MemoryAbi::CELL_NULL));
                 $set = $b->block();
                 $b->cbr('eq', $w, 0, true, $done, $set);
                 $b->at($set);
+                if ($tag === MemoryAbi::CELL_TAG_PTR) {
+                    // (the readable null string, Runtime::NULL_STR, is null too)
+                    $set2 = $b->block();
+                    $b->cbr('eq', $w, $nullStr, false, $done, $set2);
+                    $b->at($set2);
+                }
             }
             $b->mov($out, self::tagged($b, $w, $tag));
             $b->br($done);
@@ -1073,7 +1079,8 @@ final class CellRuntime
             $b->ret($b->ld(RefRuntime::boxOf($b, $ew), 0));
             $b->at($plain);
         }
-        $b->ret(self::boxElem($b, $ew, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET)));
+        $this->rt->data[Runtime::NULL_STR] = Runtime::literal('');
+        $b->ret(self::boxElem($b, $ew, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->adr(Runtime::NULL_STR, MemoryAbi::STRING_HEADER_SIZE)));
         // not an array: a string base with an int key reads its byte; a probe answers MISSING; the rest is php's warning as a TypeError
         $b->at($notArr);
         $tg2 = $b->block();

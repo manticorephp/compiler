@@ -64,3 +64,10 @@ array(1) {
   int(1)
 }
 NULL
+c - 4
+array(2) {
+  ["s"]=>
+  string(6) "remove"
+  ["p"]=>
+  bool(true)
+}
