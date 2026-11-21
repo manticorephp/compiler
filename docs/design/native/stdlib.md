@@ -683,3 +683,35 @@ than a refusal). Excluded: the null-in-array-slot family (agent nul, §15) and t
   semantics), REF cells on or not: `dyn_callback_byref_by_value` passes again (test `nat_prelude_callback_values`).
 - **LLVM impact**: none by construction — every change is in `src/Compile/Native`, `prelude/native`, the native path of
   `CompileCommand` and the tools; the shared front end, MIR passes and the non-native prelude are untouched.
+
+## 19. Extern / stdlib demand round (2026-11-21, `spike/native-ext`)
+
+The refusal family "extern function (no PHP body)" / "call to non-user function" (128 cases at the start), by root
+cause, biggest first:
+
+| cluster | cases | root cause | fix |
+|---|---|---|---|
+| `__mc_hmap_tab` extern (every `Manticore\Ds` case) | 42 | `StdlibSource` took `function &name(` for no unit (the `&` token sat between `function` and the name), so the by-ref-return table function was never demanded; past that, the twin's `static $t` + by-ref return is a reference into a raw-channel element natively | unit scan skips the `&`; `src/Runtime/Stdlib/HMap.php` rewritten over table objects (`__McHMapT` per handle, registry `__McHMap::$t`): no by-ref plumbing, typed fields. The replaced value of an overwriting `put` dies after the store (its destructor may re-enter the map). LLVM still lowers every `__mc_hmap_*` as a builtin |
+| `fn_to_ptr` (libxml silencer, curl trampolines, OpenSSL name walk, qsort) | 29 | not lowered natively | `LowerBuiltins::fnToPtr`: the address of a per-target trampoline `nrt_cc_<fn>`. The PHP function already takes int / pointer arguments in the C registers; the trampoline keeps C's x28 / r15 (callee-saved: inside a callback it holds C's value), skips the body when an earlier callback of the same C call threw (C keeps calling), parks a throw in bss `nrt_cc_exc`, gives C its register back and answers 0. Every FFI call of a program with a target then moves a parked exception into x28 and `chkexc`s (the design of `exceptions.md` §1, now built). The walk reaches the target (`Lower::$ccTargets`); `Routes::constructHelpers` demands a stdlib target from the literal. Float / string / array / by-ref / variadic signatures refused, as LLVM refuses them |
+| `property_exists`, `get_object_vars`, `get_parent_class`, `get_class_methods` | 24 | LLVM emitter builtins with no body | routed (`Routes::ROUTES`) to `prelude/native/reflection.php` bodies over the reflection registry: `__nat_property_exists` (a declared or inherited row, a parent's private one excluded, then the object's `(array)` view for dynamic ones), `__nat_object_vars` (the hooked view with keys unmangled: the raw builtin, left in `__mc_*` helpers), `__nat_get_parent_class`, `__nat_get_class_methods` (public rows, own then ancestors', an enum's built-ins, Closure's fixed list). `ReflectAnalysis` roots the subject's class for the last two on the native backend only. Called inside a class scope or a closure (`get_object_vars` / `get_class_methods` there answer by that scope) they stay refused |
+| `next` / `end` / `prev` / `reset` (and `current` / `key`, which compiled to the stdlib fallback that reads the first entry) | 13 | php's internal pointer did not exist natively | `StdRuntime::CURSOR` (`__nrt_x_cursor(a, mode)`) over the flags word's pointer field (`ArrayRuntime::ptrGet` / `ptrSet`, MemoryAbi bits 36-63, + 1 encoded); moving modes separate the lvalue and write it back (`separated`). `__nrt_a_compact` renumbers the pointer with the entries (onto the next live one, as php's delete moves it). `current` / `pos` / `key` have thunks for callable strings (`BI_SIGS`) |
+| long tail | 12 | — | `__mir_throw_argcount_error` raised natively; `rad2deg` / `deg2rad` / `pi` and `__mir_untag_str` as `prelude/native` bodies; `__mir_init_map_ptr` / `_words` (lazy objects) per class id; `str_bytes` of a string cell; polyfill-guarded user functions (`if (!function_exists('f'))`) no longer keep the stdlib unit out (the front end folds the guard against the unit) |
+
+Found on the way (same round): an ArrayAccess object received `$o['1']` as int 1 (the native `offsetCall` now passes
+`IntConst::asWritten`, as LLVM does); `__nat_spread`'s message lacked php's `, T given`; `__McCurl::$cbErr` is typed
+`array<int,\Throwable>` (a mixed slot read back as `void`: `throw : void`). A demand round that stops on a refusal
+now says so under `MANTICORE_PHASE_TRACE=1` (`native stdlib round N stopped: …`).
+
+- **Remaining in the family (9)**: `__mc_require_value` (5: runtime `require` of data files, the include-slot table
+  is not native), `STRTOUPPER` (a constant-folded callable string keeps its case: the shared front end should
+  lower-case it), `manticore_unbox_int` (debug builtin), FFI arguments that arrive as cells into an `Ffi\Ptr`
+  parameter (`curl_easy_cleanup`, `udat_format`), and two externs behind an earlier refusal (`spl_dll_family`: the
+  walk stops at an unsupported dynamic call target before the extern is demanded; `class_exists` of a runtime
+  name reaching a prelude class's trampoline, `__mc_dt_str_zone`).
+- **Exposed, filed** (compiled now, wrong; were refused): #790 array_shift of the last element leaves the array
+  truthy (`array_shift_slide` loops), #791 array_unshift onto a range-built `list<int>` property reads float bits,
+  #792 an enum's declared methods missing from its registry rows, #793 `is_subclass_of` of an implemented
+  interface, #794 by-ref foreach over a null `?Ds\Map`. `ds_map_cycle_leak` is the cycle-collector ceiling (#669).
+- **Tally** (all `tests/aot`, base = `spike/native-backend` f64206637, before the merge): pass 2199 → 2261, wrong
+  120 → 126 (the six above), front-end 21 → 21, refused 607 → 539; family keys 128 → 9. No case that passed
+  fails or refuses now.
