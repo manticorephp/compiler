@@ -366,6 +366,8 @@ trait LowerCells
             if (!$this->cellFresh($v)) {
                 $this->cellRetain($c);
             }
+        } elseif ($raw < 0) {
+            // no payload under the box (an enum case's singleton: immortal)
         } elseif ($k === Type::KIND_STRING && !$this->own->tempStrOwned($v) && !($v instanceof StringConst)) {
             $this->call(Runtime::RETAIN, [$raw], '');
         } elseif ($k === Type::KIND_ARRAY && !self::freshArr($v)) {
