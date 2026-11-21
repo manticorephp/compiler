@@ -678,5 +678,8 @@ than a refusal). Excluded: the null-in-array-slot family (agent nul, §15) and t
   wrong 118 → 75, front-end 12 → 1 (`spl_iterator_subclasses`: an undefined LSB-clone symbol at link), refused 624 →
   625 (+3 above). No case that passed fails; `dyn_callback_byref_by_value` passed only while its program had no REF
   cells (any stream use turned them on and it crashed) and is refused now.
+- **After merging §15** (spike/native-backend f64206637): pass 2262, wrong 71 (before the prelude-callback fix below),
+  refused 612. A prelude body and the closures it defines hand a callback element values (an internal function's
+  semantics), REF cells on or not: `dyn_callback_byref_by_value` passes again (test `nat_prelude_callback_values`).
 - **LLVM impact**: none by construction — every change is in `src/Compile/Native`, `prelude/native`, the native path of
   `CompileCommand` and the tools; the shared front end, MIR passes and the non-native prelude are untouched.
