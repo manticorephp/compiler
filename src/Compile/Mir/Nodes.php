@@ -1732,6 +1732,9 @@ final class ArrayAccess_ extends Node
 
 final class Spread_ extends Node
 {
+    /** The argument array of `call_user_func_array` (php binds it before the call: a positional entry after a named one is not "during unpacking"). */
+    public bool $bound = false;
+
     public function __construct(
         public Node $operand,
         Type $type,

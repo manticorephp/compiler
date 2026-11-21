@@ -110,6 +110,8 @@ trait LowerClosures
     /** A dynamic call with a spread or named arguments: `(callee, args array)` → cell (+1), and its array builders. */
     public const DYN_ARR = '__nat_call_arr';
     public const DYN_SPREAD = '__nat_spread';
+    /** A `call_user_func_array` argument array ({@see \Compile\Mir\Spread_::$bound}): php's message for a positional entry after a named one. */
+    public const DYN_SPREAD_BOUND = '__nat_spread_bound';
     public const DYN_SPREAD_REF = '__nat_spread_ref';
     public const DYN_ARR_REF = '__nat_call_arr_ref';
     public const DYN_NAMED = '__nat_named';
@@ -431,6 +433,11 @@ trait LowerClosures
             $need[] = self::DYN_SPREAD;
             $need[] = self::DYN_NAMED;
             $need[] = self::REST_EXTRA;
+            foreach ($n->args as $a) {
+                if ($a instanceof \Compile\Mir\Spread_ && $a->bound) {
+                    $need[] = self::DYN_SPREAD_BOUND;
+                }
+            }
             if (self::spreadMayRef($n, $byName)) {
                 // a spread into a by-ref parameter ({@see spreadByRef})
                 $need[] = self::DYN_SPREAD_REF;
@@ -1741,7 +1748,7 @@ trait LowerClosures
                     }
                     $acc = new Call(self::DYN_SPREAD_REF, [$acc ?? new \Compile\Mir\ArrayLit($lead, $vt), $last], $vt);
                 } else {
-                    $acc = new Call(self::DYN_SPREAD, [$acc ?? new \Compile\Mir\ArrayLit($lead, $vt), $op], $vt);
+                    $acc = new Call($a->bound && isset($this->callees[self::DYN_SPREAD_BOUND]) ? self::DYN_SPREAD_BOUND : self::DYN_SPREAD, [$acc ?? new \Compile\Mir\ArrayLit($lead, $vt), $op], $vt);
                 }
             } elseif ($name !== '') {
                 $acc = new Call(self::DYN_NAMED, [$acc ?? new \Compile\Mir\ArrayLit($lead, $vt), new \Compile\Mir\StringConst($name, Type::string_()), $a], $vt);

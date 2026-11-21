@@ -138,7 +138,7 @@ final class NodeClone
             return $c;
         }
         if ($k === Node::KIND_NULLCOALESCE) { $x = self::asNullCoalesce($n); return new NullCoalesce_(self::node($x->left), self::node($x->right), $n->type); }
-        if ($k === Node::KIND_SPREAD) { $x = self::asSpread($n); return new Spread_(self::node($x->operand), $n->type); }
+        if ($k === Node::KIND_SPREAD) { $x = self::asSpread($n); $c = new Spread_(self::node($x->operand), $n->type); $c->bound = $x->bound; return $c; }
         if ($k === Node::KIND_THROW)  { $x = self::asThrow($n);  return new Throw_(self::node($x->value), $n->type); }
         if ($k === Node::KIND_REF_BIND) { $x = self::asRefBind($n); return new RefBind_($x->target, self::node($x->call), $n->type); }
         if ($k === Node::KIND_REF_ADDR) { $x = self::asRefAddr($n); $c = new RefAddr_($x->target, self::node($x->lvalue), $n->type); $c->erased = $x->erased; return $c; }

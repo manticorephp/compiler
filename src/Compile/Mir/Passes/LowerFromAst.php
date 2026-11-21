@@ -287,6 +287,9 @@ final class LowerFromAst implements Pass
      */
     private array $constCallables = [];
 
+    /** The `call_user_func_array` argument spreads (by AST node id): their Spread_ is `bound`. @var array<int, bool> */
+    private array $boundSpreads = [];
+
     /**
      * Callable-literal bindings that survive control flow — a variable assigned a
      * string / ternary-of-strings function name EXACTLY ONCE in the body, so its
