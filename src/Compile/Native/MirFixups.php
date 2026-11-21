@@ -73,8 +73,10 @@ final class MirFixups
             while ($stack !== []) {
                 $n = \array_pop($stack);
                 if ($n instanceof \Compile\Mir\Call && ($n->function === 'is_a' || $n->function === 'is_subclass_of') && $user
-                    && \count($n->args) >= 2 && !($n->args[1] instanceof \Compile\Mir\StringConst)) {
-                    // a runtime class name: the registry answers it (LowerBuiltins), every class is in it
+                    && \count($n->args) >= 2 && (!($n->args[1] instanceof \Compile\Mir\StringConst)
+                        || (\count($n->args) === 3 && $n->args[0]->type->kind !== Type::KIND_OBJ))) {
+                    // a runtime class name (the target, or a class-string subject): the registry answers it (LowerBuiltins),
+                    // every class is in it
                     $m->reflectAll = true;
                 }
                 if ($n instanceof \Compile\Mir\Closure_ && isset($lateThis[$n->id]) && isset($n->captures[$lateThis[$n->id]])
@@ -114,7 +116,9 @@ final class MirFixups
                     // an untyped `new $c`: the object as a cell ({@see LowerRefl::newDyn})
                     $n->type = Type::cell();
                 }
-                if ($n instanceof \Compile\Mir\MethodCall_ && $user && \in_array(\strtolower($n->method), ['getpathinfo', 'getfileinfo', 'openfile'], true)) {
+                if (($n instanceof \Compile\Mir\MethodCall_ && $user && \in_array(\strtolower($n->method), ['getpathinfo', 'getfileinfo', 'openfile'], true))
+                    || ($n instanceof \Compile\Mir\NewObj && $user && \in_array(\strtolower($n->class), ['filesystemiterator', 'globiterator', 'recursivedirectoryiterator'], true))) {
+                    // (a FilesystemIterator's current() is its getFileInfo())
                     // SplFileInfo's prelude methods `new $c` over the info / file class: the registry builds it
                     $m->reflectAll = true;
                     // the default info / file classes are named by the prelude, not by a user string

@@ -1709,6 +1709,13 @@ final class ArrayRuntime
     private function cellify(LirBuilder $b): void
     {
         $a = $b->param();
+        // `[]` is the null buffer: nothing to convert, and no header to stamp
+        $some = $b->block();
+        $none = $b->block();
+        $b->cbr('eq', $a, 0, true, $none, $some);
+        $b->at($none);
+        $b->ret($a);
+        $b->at($some);
         $c = $b->call(self::COPY, [$a]);
         $flags = $b->ld($c, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $this->rt->data[Runtime::NULL_STR] = Runtime::literal('');

@@ -303,6 +303,10 @@ final class LocalOpt
     {
         $s = $op->srcs;
         $cond = $op->cond;
+        if ($cond === 'vs' || $cond === 'vc') {
+            // a float compare's unordered test: its operands are float registers, never an int constant
+            return $op;
+        }
         $b = $op->hasImm ? $op->imm : $cb;
         if ($ca !== null && $b !== null) {
             $r = self::eval($cond, $ca, $b);

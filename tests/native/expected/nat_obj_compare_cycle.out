@@ -1,0 +1,8 @@
+bool(true)
+bool(false)
+Error: Nesting level too deep - recursive dependency?
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(false)

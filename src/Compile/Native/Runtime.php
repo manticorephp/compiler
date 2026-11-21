@@ -1104,7 +1104,17 @@ final class Runtime
             $b->chkexc($sdT, $sdOk);
             $b->at($sdT);
             $b->mov($e, $b->takeexc());
-            $b->br($fatal);
+            if ($this->exitUsed) {
+                // exit() in a shutdown function after the fatal line: the status it names, no second fatal
+                $ex = $b->block();
+                $b->cbr('eq', $e, $b->adr(self::EXIT_OBJ), false, $ex, $fatal);
+                $b->at($ex);
+                $b->call(self::FLUSH, [], false);
+                $b->call('exit', [$b->ld($b->adr(self::EXIT_CODE), 0)], false);
+                $b->trap();
+            } else {
+                $b->br($fatal);
+            }
             $b->at($sdOk);
         }
         if ($this->dtorsThrow) {

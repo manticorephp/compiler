@@ -24,12 +24,6 @@ function __nat_rec(mixed $v, int $op): bool
     return false;
 }
 
-/** What `$v->__debugInfo()` answers (var_dump / print_r show it instead of the properties). */
-function __nat_debug_info(mixed $v): mixed
-{
-    return $v->__debugInfo();
-}
-
 function __nat_dump_object(mixed $v, int $indent): void
 {
     if ($v instanceof Closure) {
@@ -88,6 +82,7 @@ function __nat_print_r_object(mixed $v, int $indent): string
         return get_class($v) . " Object\n *RECURSION*";
     }
     $pad = str_repeat(' ', $indent);
+    // `__debugInfo()` replaces the walk (the prelude's SplHeap / SplObjectStorage / …, a user class)
     $d = method_exists($v, '__debugInfo') ? __nat_debug_info($v) : (array)$v;
     $en = __mir_enum_name($v);
     if ($en !== '') {
@@ -252,4 +247,32 @@ function debug_backtrace(int $options = 1, int $limit = 0): array
         \array_pop($t);
     }
     return $t;
+}
+
+/** print_r with a run-time `$return` (a literal one is lowered inline: LowerBuiltins). */
+function __nat_print_r_dyn(mixed $value, bool $return): string|bool
+{
+    $s = __mir_print_r_str($value, 0);
+    if ($return) {
+        return $s;
+    }
+    echo $s;
+    return true;
+}
+
+/** var_export with a run-time `$return`. */
+function __nat_var_export_dyn(mixed $value, bool $return): ?string
+{
+    $s = __mir_var_export($value, 0);
+    if ($return) {
+        return $s;
+    }
+    echo $s;
+    return null;
+}
+
+/** @return array<array-key, mixed> */
+function __nat_debug_info(mixed $v): array
+{
+    return $v->__debugInfo();
 }

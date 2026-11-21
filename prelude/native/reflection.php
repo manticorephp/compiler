@@ -322,6 +322,13 @@ function __nat_is_a_any(mixed $x, mixed $t, bool $allowStr, bool $strict): bool
         throw new Error('Class name must be a valid object or a string');
     }
     if (is_object($x)) {
+        if ($x instanceof \UnitEnum) {
+            // an enum's implicit interfaces are not in its record
+            $lt = strtolower(ltrim($t, '\\'));
+            if ($lt === 'unitenum' || ($lt === 'backedenum' && $x instanceof \BackedEnum)) {
+                return true;
+            }
+        }
         return __nat_is_a_str(get_class($x), $t, $strict);
     }
     if ($allowStr && is_string($x)) {

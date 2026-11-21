@@ -50,6 +50,9 @@ function get_debug_type(mixed $value): string
     if (\is_array($value)) {
         return 'array';
     }
+    if ($value instanceof \Resource) {
+        return $value->closed ? 'resource (closed)' : 'resource (' . $value->type . ')';
+    }
     return \get_class($value);
 }
 

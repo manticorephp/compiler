@@ -383,6 +383,10 @@ final class CompileCommand extends Command
             // an invariant of the backend itself broke (Isel / encoder / runtime generator), not a refusal of the program
             \Manticore\dprint('compile: internal compiler error: ' . $e->getMessage());
             return 70;
+        } catch (\Error $e) {
+            // a crash of the backend's own code (a null read, an unhandled match): where, not just what
+            \Manticore\dprint('compile: internal compiler error: ' . $e->getMessage() . "\n" . $e->getTraceAsString());
+            return 70;
         }
         if ($cross) {
             \Compile\Native\Program::finish();

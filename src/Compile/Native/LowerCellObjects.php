@@ -1012,8 +1012,30 @@ trait LowerCellObjects
     private function cellOffsetSet(StoreElement $n): int
     {
         $base = $n->array;
-        $rk = self::kind($n->type) === 'c' ? 'c' : '';
+        $value = self::under($n->value);
+        $vk = self::kind($value->type);
+        // the assignment's value in its own class ({@see assignResult}): what the array arm yields, and the object arm too
+        $rk = self::kind($n->type) === 'c' ? 'c' : (\in_array($vk, ['s', 'i', 'f', 'a', 'o'], true) && $vk === self::kind($n->type)
+            && $value->kind !== Node::KIND_NULL_CONST && self::enumOf($value->type) === null ? $vk : '');
         return $this->cellObjFork($base, $rk, function (int $c) use ($n, $rk): int {
+            $ix = $n->index;
+            if ($rk !== '' && ($ix instanceof LoadLocal || $ix instanceof \Compile\Mir\IntConst || $ix instanceof \Compile\Mir\StringConst || $ix->kind === Node::KIND_NULL_CONST)) {
+                // the value (after a side-effect-free key, as php evaluates them) goes to offsetSet as a synthetic cell
+                // local, held to the statement's end, and is the expression's result
+                $w = $this->cellElemWord($n->value);
+                $this->holdCellResult($w);
+                $name = $this->bindCellRecv($w);
+                $this->cellObjSwitch($c, '', fn(string $k): string => $this->ct->isA($k, 'ArrayAccess') ? 'aa:' . $k : 'no',
+                    function (string $k, Node $recv, int $cid) use ($n, $name): int {
+                        if (!$this->ct->isA($k, 'ArrayAccess')) {
+                            $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
+                            return 0;
+                        }
+                        $this->offsetCall($recv, 'offsetSet', $n->index->kind === Node::KIND_NULL_CONST ? null : $n->index, new LoadLocal($name, Type::cell()), Type::void());
+                        return 0;
+                    }, null, '');
+                return $this->assignResult($n->value, $w);
+            }
             $this->cellObjSwitch($c, '', fn(string $k): string => $this->ct->isA($k, 'ArrayAccess') ? 'aa:' . $k : 'no',
                 function (string $k, Node $recv, int $cid) use ($n): int {
                     if (!$this->ct->isA($k, 'ArrayAccess')) {
