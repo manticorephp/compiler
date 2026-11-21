@@ -763,3 +763,54 @@ registry (`Filter\FilterFailedException`).
   `--arch x86_64` 386 (OpenSSL cases skipped); `bin/build` twice byte-identical; `xfail.sh` 103 XFAIL, 0 XPASS.
 - **LLVM impact**: the only shared change is the `__mc_mb_iconv_cells` docblock (the dump links no stdlib, so
   `dump-llvm-mir` cannot show it); LLVM subset `mb` 24/24.
+
+## 22. Wrong-output round 2 (2026-11-21, `spike/native-wrong2`)
+
+The cases that compile natively and print something else (97 at the start, base 8bebffb53), clustered by root cause,
+biggest first. Each fix is at the producer; shared front-end changes are listed under LLVM impact.
+
+| cluster | cases | root cause | fix |
+|---|---|---|---|
+| array truthiness | `array_shift_slide*`, #790 | `if ($a)` / `!$a` / `(bool)$a` tested the buffer pointer; a buffer emptied by `array_shift` / `unset` stays allocated | `Lower::arrTruth`: the live count (`cond`, `Not_`, the bool cast) |
+| array_shift cost | `array_shift_slide_owned`, #789 | every shift rebuilt the array (alloc, retain each, release each): a 40k queue ran past the watchdog | `StdRuntime::SHIFT_PACKED`: an unshared packed list without tombstones slides in place (memmove, keys renumber, pointer reset); hashed arrays keep the rebuild |
+| typed claims over cell buffers | `array_param_widen_on_write`, `ctor_doc_list_param_cell_arg`, #791 | a stdlib body answering cell elements (`range(): array`) where the front end typed the call `vec[int]`; `array_unshift` into a buffer the front end widened to cells (`vec[int]` param stored as `vec[cell]`) copied raw words under the CELL hint | the call result converts (`ArrayRuntime::TYPED`, `userCall`); unshift cellifies the old buffer before joining cell values |
+| enum arrays widened | `enum_array_param_store_foreign_kind` | a `vec[E]` clone stored as `vec[cell]` (a bare `array` param) kept ordinals, a later cell store re-kinded them as ints | `storeArray`: `ArrayRuntime::ENUM_CELLS` (the case singletons) at the widening store, self-store included |
+| delayed key fetch | `coalesce_key_before_variable_base`, #779 | `$this->a[f()] ?? d` / `isset($m[k($m)])` read the base before the key | `LowerArrays::keysFirst`: over a variable base (`ArrayAccess_::keyBeforeBase`, EmitLlvm's rule) a key that can run code is evaluated first into a synthetic local (`expr`, `boxNode`) |
+| probed property chains | `isset_*_element*` | `isset($a[$k]->l['x'])` / `??` read the property of a missing / null element | `probeObjElem` / `probedProp` (also through a `__fb_` spill): the element is probed first, a miss answers false / the default |
+| per-statement temporaries | `clone_as_argument_released`, `splfixed_subclass_override`, #796 | an offsetGet / `__get` result was held by its site until the function returned (in main: the end of the program) | `dropHeldFrom`: a statement's held results die at its end (php's temporaries) |
+| get hooks through a cell | `hook_get_fresh_value` | the read is the consumer's +1 when any class hooks the name (Ownership::hookFreshRead), natively a borrow: the big string was freed twice | `cellReadArm`: with `$fresh` every arm hands a +1 (slot values retained) |
+| sessions | 6 `session_*`, #798 | `register_shutdown_function('session_write_close')` in prelude code: the name was not in the run-time function table | a literal internal code registers (`register_shutdown_function`, `set_error_handler`, `spl_autoload_register`, `ob_start`, …) is a table name too (`LowerClosures::REGISTERS`) |
+| reflection / class queries | `class_alias_registry`, `reflection_tier1`, `method_exists_*`, `mysqli_stubs`, `refl_param_default_missing_factory`, `pdo_fetch_class…`, #792, #793, #800 | `class_alias` had only the stdlib's `false`; `is_subclass_of($o, 'Lit')` walked an empty registry; an enum ClassDef had no methodMeta (no registry rows); prelude classes never got method thunks; interface parameter defaults not rooted; PDO FETCH_CLASS names not rooted; `method_exists` of a class name in a mixed raised | `__nat_class_alias` + `__NatAlias` (registry lookups answer aliases); `instanceOf(…, strict)`; enum methodMeta (built on the native backend only: on LLVM it changed the IR of enum-method programs); literal-named prelude methods get thunks; ReflData roots interface defaults; ReflectAnalysis roots `fetchAll` / `setFetchMode` / `fetchObject` literals (shared); `__nat_method_exists_cls` (names, TypeError otherwise) |
+| builtins by run-time name | `dyn_name_builtin_no_twin`, `dynf_stdlib_by_name`, #780 | fixed-arity typed wrappers (`BI_SIGS`) bound `max(1, 5, 3)` to two args, missed `sprintf` / `substr` / `pow` / mixed case | php-signature wrappers `__nat_bi_*` (prelude/native/callables.php, `Routes::BI_WRAPS`), demanded with any computed callee (`Routes::DYN_VAR`), thunked when user code computes one |
+| object compare | `obj_compare_builtin_classes` | `#[Uncomparable]` / `#[CompareNone]` ignored natively | `ocmpFunction` honours both (`cmpMark`); native Fiber is CompareNone |
+| redeclared properties | `redeclared_untyped_prop_keeps_parent_slot_type` | a child redeclaring an untyped property got its own slot class (typed by its default) while the parent's methods read a cell | `eraseUnknownParams`: a redeclaration takes the topmost declaration's slot class |
+| runtime | `dtor_sweep_handler_multi`, `stdout_epipe`, `offload_pool_raw`, `ds_foreach_byref`, #794, #797, #799, `splfixed_cell_ownership` (order) | the shutdown sweep stopped after the first handled destructor throw; a broken stdout was ignored; the pool worker's NOP answered -1; `foreach` over a null object walked it; the nbuf twin read handle 0; `http://` reached `$host[0]`; the twin freed / shrank in the wrong order | the sweep re-dispatches each throw to the handler and resumes; `writeAll` on EPIPE runs the shutdown functions and exits 255 (php's aborted connection); NOP echoes; a null subject skips the loop; twin `len(0) = 0`, release last-to-first, shrink first-to-last; `filter` rejects an empty host |
+| misc | `shape_nullable_raw`, `bigint_cell_no_leak`, `dyn_prop_store_fresh_cell_owned`, `datetime_serialize_state` | a `?string` shape field holding null read as a string; `array_key_first` retained a big-int key box it had just made (+2); a dynamic property bound by reference was replaced, not written through; `(array)` of a date in a cell listed slots | `coalesceStr` treats the null word / null string as null; a fresh box is not retained again (`KEY_END`), a borrowing consumer leaves it to the site; `BAG_SET` writes through a REF cell; `jsonView` (per date class, `__mcJson`) |
+
+Refused instead of wrong: a user method a string literal names whose signature no thunk takes (`tramp_typed_array_args_conform`:
+`grid(int[][])`) raises a compile-time refusal instead of php's "undefined method" at run time.
+
+- **Tests**: `nat_wrong_round2`, `nat_dtor_sweep_handler`, `nat_splfixed_temp_release`; 14 repros moved to
+  `tests/aot/cases` (they pass on LLVM too).
+- **Filed**: #801 `foreach` over a null `?IteratorAggregate` parameter raises "Error: null" (also on the base; a
+  concrete `?ArrayObject` subject now skips).
+- **Tally** (all `tests/aot`, macOS arm64, `--run`; base 8bebffb53: 2947 cases): pass 2454 → 2503, wrong 97 → 61,
+  front-end 1 → 1, refused 393 → 394 (2961 cases: the 14 moved repros are in; one refusal,
+  `reflection_invokeargs_promoted_ctor`, was fixed after the tally: the "no thunk for a literal-named method" refusal
+  fired on the native prelude's `Fiber::__construct`, now user methods only; the same pass narrowed what this round
+  roots under reflect-all: no prelude magic methods, prelude interfaces' defaults or prelude enums' methodMeta, the
+  builtin wrappers only for a name user code computes, internal callback literals only for registrations). `ds_push_pop` timed out under a machine load of 60+ and passes
+  alone.
+- **Remaining wrong (61)**: the cycle collector (#669, 18); nullable arrays (§15's representation, 5); by-ref
+  parameters through FCC / spreads of interface methods (#781, 4); warnings-as-exceptions by project rule (4);
+  backtrace frames, error-handler getters and exception argument lifetimes (7); leaks and handle numbering (#782,
+  #786, 7); shapes (#783, #784, 4); TLS loopback (`ws_tls*`) and `openssl_cms` (4); #787, #788, DateTime keyed
+  compare, `ReflectionMethod::__toString`, short spread packs into enum parameters, `method_exists` of enum
+  built-ins on closures.
+- **Gates** (final tree): `tests/native/run.sh` 419/419 plain, `NBE_EH_ASSERT=1`, `NBE_CHECK=1`, `--linux`;
+  `--arch x86_64` 386 + 33 OpenSSL skips; `bin/build` twice byte-identical; `xfail.sh` 90 XFAIL, 0 XPASS.
+- **LLVM impact**: shared changes are `ReflectAnalysis` (PDO FETCH_CLASS literals rooted), the enum methodMeta
+  (native backend only: built on LLVM it changed the IR of enum-method programs, so it is gated), `Filter.php`
+  (empty URL host) and the `Buf.php` twin (LLVM shadows it with builtins). `dump-llvm-mir` md5 vs the base compiler:
+  93 enum / PDO cases + a 148-case sample, identical except the 3 PDO FETCH_CLASS cases; LLVM subsets `pdo_` 30/30,
+  `native_` 19/19, `filter_` 4/4, `splfixed` 14/14 and the touched cases' families all pass.

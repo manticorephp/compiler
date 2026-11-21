@@ -403,3 +403,18 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - Ceilings kept: `array_shift($cellElem)`; `isset($a[$k]->arr[...])` behind a missing element; isset on a nullable typed
   dynamic receiver; `isset($i)` of an int local (unset reads 0); `$x = $a[$k] ?? null` into an array local (§15).
 - Exposed, filed: #795-#800. Tally (merged tree): pass 2199 → 2439, refused 607 → 388, wrong 120 → 112.
+
+## Wrong-output round 2 (2026-11-21, `spike/native-wrong2`; detail: `stdlib.md` §22)
+
+- Closed: array truthiness of an emptied buffer, in-place `array_shift` of packed lists, typed call results over cell
+  buffers (`range`), unshift into a widened buffer, enum arrays widened to cells, delayed key fetch under `??` / isset,
+  probed property chains over missing elements, per-statement offsetGet / `__get` temporaries, get hooks through a cell,
+  callback literals of prelude code (sessions), `class_alias`, strict `is_subclass_of`, enum methods in the registry,
+  literal-named prelude methods, `method_exists` of a class name in a mixed, PHP-signature wrappers for builtins called
+  by name, `#[Uncomparable]` / `#[CompareNone]`, redeclared property slots, the shutdown sweep's handler loop, EPIPE on
+  stdout, the pool NOP, null object foreach, nbuf twin order and handle 0, `(array)` of a date in a cell.
+- Ceilings kept: the cycle collector (#669); nullable arrays (`?array` returns, `error_get_last()`, null arms: §15's
+  representation); by-ref parameters through FCC / spreads of interface methods (`fcc_implementers_disagree`,
+  `spread_byref_array_writeback`, #781); warnings-as-exceptions by project rule; backtrace frames and exception
+  argument lifetimes; object handle numbering details.
+- Open, filed: #801. Tally: pass 2454 → 2503, wrong 97 → 61 (14 repros moved into the suite).
