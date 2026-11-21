@@ -1,0 +1,8 @@
+array(3) {
+  ["a"]=>
+  string(5) "IMG10"
+  ["c"]=>
+  string(4) "img1"
+  ["b"]=>
+  string(5) "img12"
+}

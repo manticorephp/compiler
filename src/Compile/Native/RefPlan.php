@@ -175,6 +175,16 @@ final class RefPlan
         return $fd->returnsByRef && !$fd->isGenerator;
     }
 
+    private function byValueParam(string $name): bool
+    {
+        foreach ($this->fd->params as $p) {
+            if ($p->name === $name) {
+                return !$p->byRef;
+            }
+        }
+        return false;
+    }
+
     public function isA(string $name): bool
     {
         return isset($this->addressed[$name]);
@@ -205,6 +215,18 @@ final class RefPlan
                     $this->addressed[$a->name] = true;
                     $this->mainAliased[$a->name] = true;
                     $this->refCellSrc[$a->name] = true;
+                }
+                // an element of a by-value cell PARAM: the REF cell promotes the element, separating the param's array — the
+                // param lives in a box that co-owns its value, so the separation never releases the caller's count
+                $root = $a;
+                while ($root instanceof ArrayAccess_) {
+                    $root = $root->array;
+                }
+                if (isset(self::$dynRef[$i]) && $root !== $a && $root instanceof LoadLocal && $root->type->kind === Type::KIND_CELL
+                    && $root->name !== 'this' && $this->byValueParam($root->name)) {
+                    $this->addressed[$root->name] = true;
+                    $this->mainAliased[$root->name] = true;
+                    $this->refCellSrc[$root->name] = true;
                 }
             }
         }
