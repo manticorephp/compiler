@@ -55,6 +55,16 @@ trait LowerBuiltins
             $this->echo($c);
             return $this->kInt($name === 'print_r' ? 1 : 0);
         }
+        if (($name === 'print_r' || $name === 'var_export') && $argc === 2) {
+            // a run-time `$return`: the prelude helper branches on it
+            $route = $name === 'print_r' ? '__nat_print_r_dyn' : '__nat_var_export_dyn';
+            $fd = $this->callees[$route] ?? null;
+            if ($fd === null) {
+                $this->reject('builtin ' . $name . ' (no ' . $route . ')', '');
+            }
+            $d = $this->userCall($this->synth($route, $n->args, $fd->returnType, $n));
+            return $this->invokeResult($n, $fd->returnType, $d);
+        }
         if (($name === 'implode' || $name === 'join') && $argc === 2 && self::kind($n->args[0]->type) === 's') {
             if (self::elemKind($n->args[1]->type) === 's' || self::emptyLit($n->args[1])) {
                 return $this->arrayBuiltin(new Call('implode', $n->args, $n->type));
@@ -1579,6 +1589,10 @@ trait LowerBuiltins
             $this->emit(new LirOp('trap'));
             return $this->kInt(-1);
         }
+        if (\Manticore\is_icu_library($fd->ffiLibrary)) {
+            // ICU's C symbols carry its major version (`u_errorName_79`), as on the LLVM path
+            $sym .= \Manticore\icu_symbol_suffix();
+        }
         $vfix = $fd->ffiVariadicFixed;
         if (\count($n->args) !== \count($fd->params)) {
             $this->reject('ffi call ' . $sym, '');
@@ -1625,6 +1639,10 @@ trait LowerBuiltins
         }
         $this->truncTmp($mark);
         $rt = $fd->ffiRetCType;
+        if ($rt === 'float') {
+            // an f32 result comes back in s0 (no single-precision register class here): refused, as f32 arguments are
+            $this->reject('ffi float (f32) result ' . $sym, '');
+        }
         if ($sym === 'fwrite' || $sym === 'fputs' || $sym === 'fflush') {
             // a stdio write (STDOUT, php://stdout, a file): the echo buffer goes out first, so stdout keeps program order
             $this->call(Runtime::FLUSH, [], '');

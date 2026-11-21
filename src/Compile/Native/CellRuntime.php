@@ -1611,12 +1611,31 @@ final class CellRuntime
         $b->at($sF);
         $this->retNum($b, $toF, 2, $v);
         $b->at($sI);
+        if ($toF) {
+            // `(float)"-0"` is php's -0.0 (zend_strtod): the int reading has lost the sign of a zero
+            $nz = $b->block();
+            $z = $b->block();
+            $b->cbr('eq', $v, 0, true, $z, $nz);
+            $b->at($z);
+            $d = $b->f->newFvreg();
+            $b->emit(new LirOp('call', $d, [$p, $b->k(0)], 0, false, 'strtod'));
+            // only its sign: strtod also reads what php does not ("0x1A" is 26 to it)
+            $neg = $b->block();
+            $b->cbr('eq', self::fBits($b, $d), $b->k(\PHP_INT_MIN), false, $neg, $nz);
+            $b->at($neg);
+            $b->ret($d);
+            $b->at($nz);
+        }
         $this->retNum($b, $toF, 1, $v);
         $b->at($isA);
         $ne = $b->block();
         $b->cbr('eq', $p, 0, true, $zero, $ne);
         $b->at($ne);
-        $this->retNum($b, $toF, 1, $b->call(ArrayRuntime::COUNT, [$p]));
+        // php: an array casts to 1 when non-empty, 0 when empty (not its count)
+        $one = $b->block();
+        $b->cbr('eq', $b->call(ArrayRuntime::COUNT, [$p]), 0, true, $zero, $one);
+        $b->at($one);
+        $this->retNum($b, $toF, 1, $b->k(1));
         $b->at($isO);
         $this->retNum($b, $toF, 1, $b->k(1));
         $b->at($zero);

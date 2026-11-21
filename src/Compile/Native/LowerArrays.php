@@ -462,6 +462,9 @@ trait LowerArrays
     {
         $kk = $this->keyKind($n->index);
         $key = $this->expr($n->index);
+        if ($n->probe && \in_array(self::kind($n->type), ['i', 'f', 'a', 'o', 'c', 's'], true) && self::enumOf($n->type) === null) {
+            return $this->probeRead($n, $a, $kk, $key);
+        }
         if ($kk === 'i') {
             return $this->erasedRead($n, $a, $this->getInt($a, $key));
         }
@@ -475,6 +478,45 @@ trait LowerArrays
         $w = $this->ldw($p, 0);
         $this->freshKey($n->index, $kk, $key);
         return $this->erasedRead($n, $a, $w);
+    }
+
+    /**
+     * A probe read (the element under isset / empty / `??`, or the base of one: `$a['x']['y'] ?? d`): a missing
+     * key reads php's null in the read's own class (0, 0.0, `[]`, a null object, CELL_NULL, NULL_STR), never raises.
+     */
+    private function probeRead(ArrayAccess_ $n, int $a, string $kk, int $key): int
+    {
+        $k = self::kind($n->type);
+        $d = $k === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
+        if ($k === 'c') {
+            $this->f->cellVregs[$d] = true;
+        }
+        $mark = \count($this->tmpV);
+        if ($kk === 's' && $this->freshStr($n->index)) {
+            $this->pushTmp($key, 's');
+        }
+        $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
+        $this->truncTmp($mark);
+        $this->freshKey($n->index, $kk, $key);
+        $ok = $this->f->newBlock();
+        $miss = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $miss->id, $ok->id));
+        $this->start($ok);
+        $w = $this->ldw($p, 0);
+        $this->emit(new LirOp('mov', $d, [$this->erasedRead($n, $a, $w)]));
+        $this->br($join);
+        $this->start($miss);
+        $def = match ($k) {
+            'f' => $this->toF($this->kInt(0)),
+            'c' => $this->cellConst(MemoryAbi::CELL_NULL),
+            's' => $this->nullStr(),
+            default => $this->kInt(0),
+        };
+        $this->emit(new LirOp('mov', $d, [$def]));
+        $this->br($join);
+        $this->start($join);
+        return $d;
     }
 
     /** `$p` (an element address from `lookup*`) is 0: raise the missing-key exception in a cold block. */
@@ -829,8 +871,21 @@ trait LowerArrays
     {
         $base = $n->array;
         if (self::kind($base->type) === 'o') {
-            $this->offsetCall($base, 'offsetSet', $n->index->kind === Node::KIND_NULL_CONST ? null : $n->index, $n->value, Type::void());
-            return $this->kInt(0);
+            $vk = self::kind($n->value->type);
+            $value = $n->value;
+            $v = -1;
+            if (($vk === 'i' || $vk === 'f') && ($value instanceof IntConst || $value instanceof \Compile\Mir\FloatConst
+                || $value instanceof \Compile\Mir\BoolConst || ($value instanceof LoadLocal && ($n->index instanceof LoadLocal || $n->index instanceof IntConst || $n->index instanceof StringConst)))) {
+                // `($o[$k] = 2.5)` is the assigned value: a side-effect-free scalar is evaluated once and handed to offsetSet by a synthetic local
+                $v = $this->expr($n->value);
+                $name = "\0oset" . (string)$this->nCellRecv++;
+                $this->locals[$name] = $v;
+                $this->localKind[$name] = $vk;
+                $value = new LoadLocal($name, $n->value->type);
+            }
+            $this->offsetCall($base, 'offsetSet', $n->index->kind === Node::KIND_NULL_CONST ? null : $n->index, $value, Type::void());
+            // ponytail: a string / array / object assigned through offsetSet still reads 0 as the expression's value
+            return $v >= 0 ? $v : $this->kInt(0);
         }
         if (self::kind($base->type) === 'c') {
             return $this->anyClassIs('ArrayAccess') ? $this->cellOffsetSet($n) : $this->cellStoreElement($n);

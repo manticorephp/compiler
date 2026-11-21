@@ -634,7 +634,7 @@ final class Lower
                 if ($n instanceof Call && $n->function === 'var_dump' && \count($n->args) > 1) {
                     $extra[] = Routes::VAR_DUMP_LIST;
                 }
-                if ($n instanceof Call && isset(self::BUILTIN_SET[$n->function])) {
+                if ($n instanceof Call && (isset(self::BUILTIN_SET[$n->function]) || $n->function === 'print_r' || $n->function === 'var_export')) {
                     // the prelude/native workers a builtin's lowering may call (`pow` → __nat_ipow, …)
                     foreach (Routes::REACH[$n->function] ?? [] as $h) {
                         $extra[] = $h;
@@ -1279,8 +1279,46 @@ final class Lower
         $this->stmtLive = $saved;
     }
 
+    /**
+     * php's `#[\Deprecated]` notice before a call, and its `#[\NoDiscard]` warning for a call statement
+     * (`$nodiscard`): EmitLlvm's deprecatedFnDiag / deprecatedMethodDiag / emitNoDiscardWarn. Keyed by the
+     * declaring class, so an inherited call reports the declaration that runs.
+     */
+    private function callDiag(Node $n, bool $nodiscard): void
+    {
+        $m = $this->module;
+        $fns = $nodiscard ? $m->noDiscardFns : $m->deprecatedFns;
+        $methods = $nodiscard ? $m->noDiscardMethods : $m->deprecatedMethods;
+        if ($fns === [] && $methods === []) {
+            return;
+        }
+        $msg = '';
+        if ($n instanceof Call) {
+            if ($nodiscard && $n->voidCast) {
+                return;
+            }
+            $msg = $fns[$n->function] ?? '';
+        } elseif ($n instanceof MethodCall_ || $n instanceof StaticCall_) {
+            if ($nodiscard && $n->voidCast) {
+                return;
+            }
+            $cls = $n instanceof StaticCall_ ? \ltrim($n->class, '\\') : ($n->object->type->class ?? '');
+            if ($cls !== '') {
+                $decl = $this->ct->resolve($cls, $n->method);
+                $msg = $methods[($decl !== '' ? $decl : $cls) . '::' . $n->method] ?? '';
+            }
+        }
+        if ($msg !== '') {
+            $this->echo(new StringConst("\n" . ($nodiscard ? 'Warning' : 'Deprecated') . ': ' . $msg . ' in ' . $m->sourceFile
+                . ' on line ' . (string)$n->line . "\n", Type::string_()));
+        }
+    }
+
     private function stmtInner(Node $n): void
     {
+        if ($n instanceof Call || $n instanceof MethodCall_ || $n instanceof StaticCall_) {
+            $this->callDiag($n, true);
+        }
         if ($n instanceof TryCatch_) {
             $this->tryCatch($n);
             return;
@@ -2411,6 +2449,7 @@ final class Lower
             return $this->spreadMethod($n->object, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
         }
         if ($n instanceof MethodCall_) {
+            $this->callDiag($n, false);
             return $this->methodCall($n);
         }
         if ($n instanceof StaticCall_ && self::hasSpread($n->args) && $this->ct->has($n->class)) {
@@ -2418,6 +2457,7 @@ final class Lower
             return $this->spreadMethod($cls, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
         }
         if ($n instanceof StaticCall_) {
+            $this->callDiag($n, false);
             return $this->staticCall($n);
         }
         if ($n instanceof Instanceof_) {
@@ -2596,6 +2636,7 @@ final class Lower
             if (isset(self::BUILTIN_SET[$n->function]) || self::reflNat($n->function) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function]) || isset(self::FIB_NAT[$n->function])) {
                 return $this->builtin($n);
             }
+            $this->callDiag($n, false);
             return $this->userCall($n);
         }
         if ($n instanceof Block && \count($n->stmts) > 0) {

@@ -235,3 +235,25 @@ function debug_backtrace(int $options = 1, int $limit = 0): array
     }
     return $t;
 }
+
+/** print_r with a run-time `$return` (a literal one is lowered inline: LowerBuiltins). */
+function __nat_print_r_dyn(mixed $value, bool $return): string|bool
+{
+    $s = __mir_print_r_str($value, 0);
+    if ($return) {
+        return $s;
+    }
+    echo $s;
+    return true;
+}
+
+/** var_export with a run-time `$return`. */
+function __nat_var_export_dyn(mixed $value, bool $return): ?string
+{
+    $s = __mir_var_export($value, 0);
+    if ($return) {
+        return $s;
+    }
+    echo $s;
+    return null;
+}

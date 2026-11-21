@@ -1,0 +1,13 @@
+
+Deprecated: Function old() is deprecated in CASES/nat_deprecated_nodiscard.php on line 15
+1
+
+Deprecated: Method L::make() is deprecated since 2.0 in CASES/nat_deprecated_nodiscard.php on line 16
+
+Deprecated: Method L::a() is deprecated, use b() in CASES/nat_deprecated_nodiscard.php on line 17
+2
+
+Warning: The return value of method L::keep() should either be used or intentionally ignored by casting it as (void) in CASES/nat_deprecated_nodiscard.php on line 18
+
+Warning: The return value of function bulk() should either be used or intentionally ignored by casting it as (void) in CASES/nat_deprecated_nodiscard.php on line 20
+7

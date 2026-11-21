@@ -1872,7 +1872,7 @@ trait LowerObjects
         // an omitted trailing argument whose constant default differs between targets: each arm passes its own
         $diffAt = -1;
         foreach ($fds as $fd) {
-            if (\count($fd->params) === \count($fd0->params) && $fd->params[0]->name === 'this' && self::methodRetKind($fd) !== self::methodRetKind($fd0)
+            if (\count($fd->params) === \count($fd0->params) && isset($fd->params[0]) && $fd->params[0]->name === 'this' && self::methodRetKind($fd) !== self::methodRetKind($fd0)
                 && $boxed && !RefPlan::retBox($fd) && !RefPlan::retBox($fd0)) {
                 // the targets answer different classes (a narrowed return): each arm boxes into the caller's cell
                 return $this->dispatchBoxed($byFn, $recv, $whole, $live);
