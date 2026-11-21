@@ -138,6 +138,10 @@ trait LowerRefl
         }
         $arr = new \Compile\Mir\ArrayLit($els, \Compile\Mir\Type::vec(\Compile\Mir\Type::cell()));
         $arr->line = $n->line;
+        if (\count($n->args) === 1 && $n->args[0] instanceof \Compile\Mir\Spread_) {
+            // `new $c(...$a)`: the array itself (a vec literal would drop its string keys: php binds them by name)
+            $arr = $n->args[0]->operand;
+        }
         $cls = $this->fnClass();
         $scope = new \Compile\Mir\StringConst($cls === '' ? '' : \ltrim($this->ct->classes[$cls]->display(), '\\'), \Compile\Mir\Type::string_());
         $c = new Call(self::NEW_DYN, [$n->classExpr, $arr, $scope], $fd->returnType);

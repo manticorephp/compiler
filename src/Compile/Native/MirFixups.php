@@ -82,6 +82,13 @@ final class MirFixups
                     // an untyped `new $c`: the object as a cell ({@see LowerRefl::newDyn})
                     $n->type = Type::cell();
                 }
+                if ($n instanceof \Compile\Mir\MethodCall_ && $user && \in_array(\strtolower($n->method), ['getpathinfo', 'getfileinfo', 'openfile'], true)) {
+                    // SplFileInfo's prelude methods `new $c` over the info / file class: the registry builds it
+                    $m->reflectAll = true;
+                    // the default info / file classes are named by the prelude, not by a user string
+                    ReflData::$lits['splfileinfo'] = true;
+                    ReflData::$lits['splfileobject'] = true;
+                }
                 if ($n instanceof \Compile\Mir\NewDynObj && $user) {
                     // `new $c` builds through the reflection registry ({@see LowerRefl::newDyn}): every class is in it
                     $m->reflectAll = true;
@@ -89,10 +96,12 @@ final class MirFixups
                 if ($n instanceof \Compile\Mir\Invoke_ && $n->callee instanceof \Compile\Mir\DynProp_) {
                     // `$o->$m(args)`: the callable array `[$o, $m]` (the dynamic-call tables find the method)
                     $dp = $n->callee;
-                    $n->callee = new \Compile\Mir\ArrayLit([
-                        new \Compile\Mir\ArrayElement_(null, new \Compile\Mir\Call('__mir_to_cell', [$dp->object], Type::cell())),
-                        new \Compile\Mir\ArrayElement_(null, new \Compile\Mir\Call('__mir_to_cell', [$dp->name], Type::cell())),
-                    ], Type::vec(Type::cell()));
+                    // through `__nat_dyn_vis`: php's visibility Errors / `__call` for a method out of the site's scope
+                    $n->callee = new \Compile\Mir\Call('__nat_dyn_vis', [
+                        new \Compile\Mir\Call('__mir_to_cell', [$dp->object], Type::cell()),
+                        new \Compile\Mir\Call('__mir_to_cell', [$dp->name], Type::cell()),
+                        new \Compile\Mir\StringConst(\ltrim($dp->scope, '\\'), Type::string_()),
+                    ], Type::cell());
                 }
                 if ($ptrRet && $n instanceof Return_ && $n->value !== null) {
                     // `return null` (or a null arm of `return $c ? $p : null`) from a `?Ffi\Ptr` function: an address

@@ -70,12 +70,60 @@ function __nat_meth_find(int $cid, string $m): int
     $l = strtolower($m);
     $n = __nat_word(1, 0);
     for ($i = 0; $i < $n; $i++) {
-        $r = 1 + 5 * $i;
+        $r = 1 + 6 * $i;
         if (__nat_word(1, $r) === $cid && __nat_str(1, $r + 1) === $l) {
             return $r;
         }
     }
     return 0;
+}
+
+/** `$c` is `$t` or descends from it (table 4). */
+function __nat_cid_isa(int $c, int $t): bool
+{
+    $n = __nat_word(4, 0);
+    while ($c !== $t) {
+        $p = 0;
+        for ($i = 0; $i < $n; $i++) {
+            if (__nat_word(4, 1 + 2 * $i) === $c) {
+                $p = __nat_word(4, 2 + 2 * $i);
+                break;
+            }
+        }
+        if ($p === 0) {
+            return false;
+        }
+        $c = $p;
+    }
+    return true;
+}
+
+/**
+ * `$o->$m(args)`'s callee: `[$o, $m]`, `[$o, $m, 1]` (resolve through `__call`) when the method is private / protected
+ * out of `$scope` ('' = global scope) and the class has `__call`, else php's Error.
+ */
+function __nat_dyn_vis(mixed $o, mixed $m, string $scope): mixed
+{
+    if ($scope !== '*' && is_object($o) && is_string($m)) {
+        $cid = __mir_object_class_id($o);
+        $r = __nat_meth_find($cid, $m);
+        if ($r !== 0) {
+            $w = __nat_word(1, $r + 5);
+            $v = $w & 3;
+            if ($v !== 0) {
+                $decl = $w >> 2;
+                $s = $scope === '' ? 0 : __nat_class_find($scope);
+                $ok = $s !== 0 && ($v === 2 ? $s === $decl : (__nat_cid_isa($s, $decl) || __nat_cid_isa($decl, $s)));
+                if (!$ok) {
+                    if (__nat_meth_find($cid, '__call') !== 0) {
+                        return [$o, $m, 1];
+                    }
+                    throw new Error('Call to ' . ($v === 2 ? 'private' : 'protected') . ' method ' . __nat_class_disp($decl) . '::' . __nat_str(1, $r + 2) . '() from ' . ($scope === '' ? 'global scope' : 'scope ' . $scope));
+                }
+            }
+        }
+    }
+    return [$o, $m];
 }
 
 /** Display name of class id `$cid` (table 2, else the class-name table). */
@@ -164,7 +212,9 @@ function __nat_thunk_of(mixed $c): int
         return __nat_word(1, __nat_static_row(substr($c, 0, $p), substr($c, $p + 2)) + 3);
     }
     if (is_array($c)) {
-        if (count($c) !== 2) {
+        // a third element: `$o->$m()` found the method out of the scope's reach ({@see __nat_dyn_vis}): `__call` or nothing
+        $deny = count($c) === 3;
+        if (count($c) !== 2 && !$deny) {
             throw new Error('Array callback must have exactly two elements');
         }
         $o = $c[0] ?? null;
@@ -174,7 +224,7 @@ function __nat_thunk_of(mixed $c): int
         }
         if (is_object($o)) {
             $cid = __mir_object_class_id($o);
-            $r = __nat_meth_find($cid, $m);
+            $r = $deny ? 0 : __nat_meth_find($cid, $m);
             if ($r === 0) {
                 $r = __nat_meth_find($cid, '__call');
                 if ($r === 0) {

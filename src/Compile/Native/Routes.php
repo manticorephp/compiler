@@ -67,6 +67,8 @@ final class Routes
         'max' => ['__nat_max'],
         'min' => ['__nat_min'],
         'array_search' => ['__mc_search'],
+        // the object drop of an SplFixedArray frees its buffer
+        'splfixedarray' => ['__mc_nbuf_free'],
         'explode' => ['__mir_str_replace_one'],
         'pow' => [self::IPOW, self::POW],
         'intval' => [self::INTVAL_BASE],
@@ -159,6 +161,10 @@ final class Routes
             if ($t->lexeme === '$_ENV') {
                 return ['__mc_env_mixed'];
             }
+            if ($nk === TokenKind::OpenParen && $i > 0 && ($toks[$i - 1]->kind === TokenKind::Arrow || $toks[$i - 1]->kind === TokenKind::NullsafeArrow)) {
+                // `$o->$m(args)`: the callee goes through the visibility check (MirFixups)
+                return \array_merge(self::DYN, ['__nat_dyn_vis']);
+            }
             return $nk === TokenKind::OpenParen ? self::DYN : [];
         }
         if ($t->kind === TokenKind::Ampersand && ($nk === TokenKind::Variable || ($nk === TokenKind::Identifier && $i > 0 && $toks[$i - 1]->kind === TokenKind::Keyword && \strtolower($toks[$i - 1]->lexeme) === 'function'))) {
@@ -195,6 +201,10 @@ final class Routes
             if ($lw === 'reflectionfunction') {
                 // its constructor's `__mir_fn_exists` asks the reflection registry (LowerRefl)
                 return ['__nat_refl_fn_exists', '__nat_refl_fn_find', '__nat_fn_exists', '__nat_clo_this'];
+            }
+            if ($lw === 'getpathinfo' || $lw === 'getfileinfo' || $lw === 'openfile') {
+                // SplFileInfo's `new $c` over its info / file class: the registry builds it
+                return \array_merge(['__nat_new_dyn'], self::REFL_ROUTED);
             }
             if (\str_starts_with($lw, 'reflection')) {
                 // reflection roots whole classes: a prelude method among them may `new $c` (SplFileInfo::getFileInfo)

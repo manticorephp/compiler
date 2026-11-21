@@ -403,3 +403,35 @@ Test: `null_string_sinks` (hand-written expected).
   arrays, the static `[]` join, Monomorphize's re-specialization) — all pass on LLVM, as do the subsets `callable`
   46, `array_walk` 2, `usort` 2, `sort` 23, `socket` 22, `refl` 87, `tramp` 5, `mono` 6, `infer` 3, `narrow` 15,
   `return` 78, `byref` 162, `static_local` 13.
+
+## 16. Lifetime round (2026-11-20, `spike/native-life`)
+
+Of the 15 cases that compiled natively after §14 and printed wrong output, this round takes destructor timing, the
+cycle / leak measurements and three dynamic-call cases.
+
+- **SplFixedArray element buffer was never freed.** Its elements live in the `__mcbuf` handle (the stdlib `__mc_nbuf_*`
+  registry). LLVM frees the handle in the class drop (`EmitLlvmRuntime`, `isBufSlot`); the native drop fn did not, so
+  every element stayed referenced until process exit: destructors ran at shutdown (`elem_read_into_unowned_param_no_retain`,
+  `splfixed_setsize_and_discarded_pop_release`, `foreach_aggregate_iterator_released` were all this one cause, not
+  element-read retains or the loop's iterator). Fix: `LowerObjects::classFunctions` calls `__mc_nbuf_free(handle)` for a
+  class that is-a `SplFixedArray`; `Lower::walk` roots `__mc_nbuf_free` when the class exists, `Routes::REACH`
+  (`splfixedarray`) demands it. `Manticore\Ds\*` already free through their PHP `__destruct`.
+  Tests: `nat_splfixed_release`, `nat_foreach_aggregate_release`, `nat_elem_read_unowned_param`.
+- **Cycle / leak measurements** (`cc_cycle_typed_array_buffer_leaks`, `ds_vec_cycle_leak`, `splfixed_cycle_leak`): each
+  builds a genuine reference cycle (`$h->self = $h`; Holder <-> Vec; Holder <-> SplFixedArray) and calls
+  `gc_collect_cycles()`. The cycle collector (#669) is out of scope natively, so they are a CEILING, not a leak to fix:
+  the non-cycle variant of the SplFixedArray measurement is flat after the fix above.
+- **`new $c(...$a)` with a string-keyed array** (`newdyn_spread_arm_helpers`): `LowerRefl::newDyn` wrapped the spread in
+  a vec literal, which silently dropped the keys php binds by name (a positional misbind / "Undefined array key 0"). A lone
+  spread argument is now passed as the array itself, and `__nat_new_dyn` refuses a string key at run time with an Error
+  naming the constructor. CEILING: binding names needs the constructor's parameter names and defaults (the trampolines
+  are positional); the case stays red with a clean Error. Test (positional half): `nat_newdyn_spread_positional`.
+- **`$o->$m(args)` visibility** (`dyn_method_visibility`): MirFixups turned it into the callable array `[$o, $m]`, which
+  ignores visibility. Now the callee is `__nat_dyn_vis($o, $m, <site class>)` (prelude/native/callables.php): a private /
+  protected method out of the site's scope raises php's Error, or resolves through `__call` (a 3-element callee array
+  makes `__nat_thunk_of` skip the direct row). Table 1 rows gained word 5 (`vis | holder cid << 2`, stride 6), table 4 is
+  the parent relation for the protected check; the site's class goes into table 2. Test: `nat_dyn_method_visibility`.
+- **`SplFileInfo::getPathInfo / getFileInfo / openFile`** (`spl_file_iterators_and_structures`): their `new $c` needs the
+  reflection registry, which only a user `new $c` / `Reflection*` switched on ("Class SplFileInfo not found" at run
+  time). A user method call of those names now sets `reflectAll` and demands `__nat_new_dyn`. Test:
+  `nat_spl_fileinfo_pathinfo`.
