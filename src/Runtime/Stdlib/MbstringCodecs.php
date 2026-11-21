@@ -649,6 +649,7 @@ function __mc_mb_iconv_feed(int $cd, string $in, int $from, array $cells, int $c
 /** @return array<int,\Ffi\Ptr> the six scratch cells + output buffer (index 4) */
 function __mc_mb_iconv_cells(int $cap): array
 {
+    /** @var array<int,\Ffi\Ptr> $cells */
     $cells = [];
     $cells[0] = \Runtime\Libc\malloc(8);
     $cells[1] = \Runtime\Libc\malloc(8);
