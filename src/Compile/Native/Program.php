@@ -331,6 +331,9 @@ final class Program
             }
             $us['inline'] += \intdiv($t1 - $t0 + \hrtime(true) - $t2, 1000);
             $us['opt'] += \intdiv($t2 - $t1, 1000);
+            if ($time) {
+                self::slow($lf, 'inline+opt', \hrtime(true) - $t0);
+            }
             $cat[self::category($lf)] += \intdiv(\hrtime(true) - $t0, 1000);
             if (self::$jobs <= 1 && !$inl->inlinable($lf->symbol, Inline::size($lf))) {
                 // no caller can inline it: selected now (selection depends on the function alone), its LIR released;
@@ -578,6 +581,7 @@ final class Program
         }
         $us['regalloc'] += \intdiv($t1 - $t0, 1000);
         $us['isel'] += \intdiv(\hrtime(true) - $t1, 1000);
+        self::slow($lf, 'regalloc ' . (string)\intdiv($t1 - $t0, 1000000) . ' ms, isel', \hrtime(true) - $t1);
         $cat[self::category($lf)] += \intdiv(\hrtime(true) - $t0, 1000);
         if ($cache !== null && isset($put[$lf->symbol])) {
             self::queueEntry($lf, $entry, $insts, $keys[$lf->symbol], $put[$lf->symbol], $inl);
@@ -595,6 +599,20 @@ final class Program
      * @param array<string, int[]> $put
      * @return array<string, string> symbol → machine code, encoded
      */
+    /** NBE_TIME: a function whose phase took over a second, with its size (a huge body is a compile-time and memory hazard) */
+    private static function slow(LirFunc $lf, string $what, int $ns): void
+    {
+        if ($ns < 1000000000 || \getenv('NBE_TIME') !== '1') {
+            return;
+        }
+        $ops = 0;
+        foreach ($lf->blocks as $b) {
+            $ops += \count($b->ops);
+        }
+        \fwrite(\STDERR, 'native slow: ' . $lf->symbol . ' ' . $what . ' ' . (string)\intdiv($ns, 1000000) . ' ms (' . (string)$ops . ' ops, '
+            . (string)\count($lf->blocks) . ' blocks, ' . (string)$lf->nextVreg . " vregs)\n");
+    }
+
     private static function selectParallel(array $todo, Inline $inl, ?PartCache $cache, array $keys, array $put): array
     {
         /** @var array<string, string> $out */

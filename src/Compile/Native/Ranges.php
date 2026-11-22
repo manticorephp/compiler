@@ -3,8 +3,8 @@
 namespace Compile\Native;
 
 /**
- * Exact live ranges per vreg (lifetime holes kept), built by one backward walk per
- * block over a block-level liveness fixpoint. Op i: uses at 2i, defs at 2i+1, ranges
+ * Exact live ranges per vreg (lifetime holes kept), built vreg by vreg: the blocks it is live out of
+ * (walked back from its uses), then its events replayed last to first. Op i: uses at 2i, defs at 2i+1, ranges
  * inclusive — a value dying at op i and one born there share a register.
  * `crosses(v)`: live both before and after some call op (and not that call's own result).
  */
@@ -30,129 +30,116 @@ final class Ranges
         foreach ($f->blocks as $i => $b) {
             $index[$b->id] = $i;
         }
-        /** @var array<int, array<int, bool>> $use */
-        $use = [];
-        /** @var array<int, array<int, bool>> $def */
-        $def = [];
-        foreach ($f->blocks as $i => $b) {
-            $u = [];
-            $d = [];
-            foreach ($b->ops as $op) {
-                foreach ($op->srcs as $s) {
-                    if (!isset($d[$s])) {
-                        $u[$s] = true;
-                    }
-                }
-                if ($op->dst >= 0) {
-                    $d[$op->dst] = true;
-                }
-            }
-            $use[$i] = $u;
-            $def[$i] = $d;
-        }
-        /** @var array<int, array<int, bool>> $in */
-        $in = [];
-        /** @var array<int, array<int, bool>> $out */
-        $out = [];
-        for ($i = 0; $i < $nb; $i++) {
-            $in[$i] = $use[$i];
-            $out[$i] = [];
-        }
-        // a worklist, not sweeps of every block until nothing changes: a block is redone only when a successor's
-        // live-in grew (the self-compile's biggest bodies spent minutes re-copying unchanged sets)
-        /** @var array<int, int[]> $succ */
-        $succ = [];
         /** @var array<int, int[]> $pred */
         $pred = [];
         for ($i = 0; $i < $nb; $i++) {
-            $succ[$i] = [];
             $pred[$i] = [];
         }
         foreach ($f->blocks as $i => $b) {
             foreach ($b->successors() as $sid) {
-                $succ[$i][] = $index[$sid];
                 $pred[$index[$sid]][] = $i;
             }
         }
-        /** @var int[] $work */
-        $work = [];
-        /** @var array<int, bool> $queued */
-        $queued = [];
-        for ($i = 0; $i < $nb; $i++) {
-            $work[] = $i;
-            $queued[$i] = true;
-        }
-        while ($work !== []) {
-            $i = \array_pop($work);
-            unset($queued[$i]);
-            $o = [];
-            foreach ($succ[$i] as $si) {
-                foreach ($in[$si] as $v => $_) {
-                    $o[$v] = true;
-                }
-            }
-            $out[$i] = $o;
-            $n = $use[$i];
-            foreach ($o as $v => $_) {
-                if (!isset($def[$i][$v])) {
-                    $n[$v] = true;
-                }
-            }
-            if (\count($n) !== \count($in[$i])) {
-                $in[$i] = $n;
-                foreach ($pred[$i] as $pi) {
-                    if (!isset($queued[$pi])) {
-                        $queued[$pi] = true;
-                        $work[] = $pi;
-                    }
-                }
-            }
-        }
+        // Per vreg, not per block: block live sets are vregs × blocks, gigabytes for the self-compile's biggest
+        // bodies. Every op touching a vreg is noted once (2·pos a use, 2·pos+1 a def), with its block.
+        /** @var array<int, int[]> $occ vreg → its events, ascending */
+        $occ = [];
+        /** @var array<int, int[]> $occB vreg → the block of each event */
+        $occB = [];
+        /** @var array<int, int[]> $up vreg → blocks that use it before any def of their own (live on entry) */
+        $up = [];
+        /** @var array<int, array<int, bool>> $defB vreg → blocks that define it */
+        $defB = [];
         /** @var int[] $first op index of each block */
         $first = [];
         $p = 0;
         foreach ($f->blocks as $i => $b) {
             $first[$i] = $p;
-            $p += \count($b->ops);
-            foreach ($b->ops as $k => $op) {
-                if ($op->isCall()) {
-                    $lv->calls[] = 2 * ($first[$i] + $k);
-                    $lv->callDst[2 * ($first[$i] + $k)] = $op->dst;
-                }
-            }
-        }
-        /** @var array<int, int[]> $rs reverse-built: head = last pair */
-        $rs = [];
-        for ($i = $nb - 1; $i >= 0; $i--) {
-            $ops = $f->blocks[$i]->ops;
-            $n = \count($ops);
-            $from = 2 * $first[$i];
-            $to = 2 * ($first[$i] + $n) - 1;
-            foreach ($out[$i] as $v => $_) {
-                self::add($rs, $v, $from, $to);
-            }
-            for ($k = $n - 1; $k >= 0; $k--) {
-                $op = $ops[$k];
-                $pos = $first[$i] + $k;
-                if ($op->dst >= 0) {
-                    $d = $op->dst;
-                    $c = isset($rs[$d]) ? \count($rs[$d]) : 0;
-                    if ($c > 0 && $rs[$d][$c - 2] === $from) {
-                        $rs[$d][$c - 2] = 2 * $pos + 1;
-                    } else {
-                        self::add($rs, $d, 2 * $pos + 1, 2 * $pos + 1);
+            /** @var array<int, bool> $d */
+            $d = [];
+            /** @var array<int, bool> $u */
+            $u = [];
+            foreach ($b->ops as $op) {
+                foreach ($op->srcs as $s) {
+                    $occ[$s][] = 2 * $p;
+                    $occB[$s][] = $i;
+                    if (!isset($d[$s]) && !isset($u[$s])) {
+                        $u[$s] = true;
+                        $up[$s][] = $i;
                     }
                 }
-                foreach ($op->srcs as $s) {
-                    self::add($rs, $s, $from, 2 * $pos);
+                if ($op->dst >= 0) {
+                    $occ[$op->dst][] = 2 * $p + 1;
+                    $occB[$op->dst][] = $i;
+                    $d[$op->dst] = true;
+                    $defB[$op->dst][$i] = true;
                 }
+                if ($op->isCall()) {
+                    $lv->calls[] = 2 * $p;
+                    $lv->callDst[2 * $p] = $op->dst;
+                }
+                $p++;
             }
         }
-        foreach ($rs as $v => $flat) {
+        $first[$nb] = $p;
+        foreach ($occ as $v => $ev) {
+            // live-out blocks: predecessors of a block it is live into, walked back until a def
+            /** @var array<int, bool> $in */
+            $in = [];
+            /** @var array<int, bool> $out */
+            $out = [];
+            /** @var int[] $work */
+            $work = [];
+            foreach ($up[$v] ?? [] as $i) {
+                $in[$i] = true;
+                $work[] = $i;
+            }
+            $defs = $defB[$v] ?? [];
+            while ($work !== []) {
+                $i = \array_pop($work);
+                foreach ($pred[$i] as $q) {
+                    $out[$q] = true;
+                    if (!isset($in[$q]) && !isset($defs[$q])) {
+                        $in[$q] = true;
+                        $work[] = $q;
+                    }
+                }
+            }
+            $bs = $out;
+            foreach ($occB[$v] as $i) {
+                $bs[$i] = true;
+            }
+            \krsort($bs);
+            // the same events in the same order as a backward walk of the whole function: blocks last to first,
+            // in each its live-out span, then its ops last to first (an op's def before its uses)
+            /** @var int[] $rs reverse-built: head = last pair */
+            $rs = [];
+            $j = \count($ev) - 1;
+            $ob = $occB[$v];
+            foreach ($bs as $i => $_) {
+                $from = 2 * $first[$i];
+                if (isset($out[$i])) {
+                    self::add($rs, $from, 2 * $first[$i + 1] - 1);
+                }
+                while ($j >= 0 && $ob[$j] === $i) {
+                    $e = $ev[$j];
+                    if (($e & 1) === 1) {
+                        $c = \count($rs);
+                        if ($c > 0 && $rs[$c - 2] === $from) {
+                            $rs[$c - 2] = $e;
+                        } else {
+                            self::add($rs, $e, $e);
+                        }
+                    } else {
+                        self::add($rs, $from, $e);
+                    }
+                    $j--;
+                }
+            }
             $asc = [];
-            for ($j = \count($flat) - 2; $j >= 0; $j -= 2) {
-                $asc[] = $flat[$j];
-                $asc[] = $flat[$j + 1];
+            for ($k = \count($rs) - 2; $k >= 0; $k -= 2) {
+                $asc[] = $rs[$k];
+                $asc[] = $rs[$k + 1];
             }
             $lv->r[$v] = $asc;
             $lv->start[$v] = $asc[0];
@@ -161,21 +148,21 @@ final class Ranges
         return $lv;
     }
 
-    /** @param array<int, int[]> $rs */
-    private static function add(array &$rs, int $v, int $a, int $b): void
+    /** @param int[] $rs */
+    private static function add(array &$rs, int $a, int $b): void
     {
-        $c = isset($rs[$v]) ? \count($rs[$v]) : 0;
-        if ($c > 0 && $rs[$v][$c - 2] <= $b + 1) {
-            if ($a < $rs[$v][$c - 2]) {
-                $rs[$v][$c - 2] = $a;
+        $c = \count($rs);
+        if ($c > 0 && $rs[$c - 2] <= $b + 1) {
+            if ($a < $rs[$c - 2]) {
+                $rs[$c - 2] = $a;
             }
-            if ($b > $rs[$v][$c - 1]) {
-                $rs[$v][$c - 1] = $b;
+            if ($b > $rs[$c - 1]) {
+                $rs[$c - 1] = $b;
             }
             return;
         }
-        $rs[$v][] = $a;
-        $rs[$v][] = $b;
+        $rs[] = $a;
+        $rs[] = $b;
     }
 
     public function overlaps(int $a, int $b): bool
