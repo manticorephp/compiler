@@ -863,3 +863,62 @@ first; `Ffi\Ptr === 0` compares the address (the compiler's `fgets(…) === 0`).
   literal (no overflow-checked `0 - 1` at the site; a static `= -1` is a constant global instead of an init store; the
   dead `ArithmeticError` path gone), plus `coalesce_null_uninit_prop` (the fix). LLVM subsets `bitwise`, `coalesce`,
   `intl_`, `namespace`, `static_prop`, `dyn_method`: all pass.
+
+## 23. Self-compile round 2 (2026-11-22, `spike/native-m15b`)
+
+Same probe as §21 (`NBE_REFUSE_ALL=all bin/manticore compile --backend=native --no-analyze src`). The tally of this
+round, function by function: 143 → 33 refused functions (the tree had grown since §21's 138: `DocblockNames` and
+the LSP stubs landed in between, and the first walk stopped on a dynamic-call refusal the collector did not record).
+
+| cluster | root cause | fix |
+|---|---|---|
+| `unsupported dynamic call target` (`DocblockNames::tag`, `stream_select`, …) | any string literal (`'tag'`) named a method of a class some literal names; a private method with by-ref typed arrays had no thunk; the program's own `src/Runtime` copies of stdlib functions counted as user functions | a private method is nameable only by a literal inside its declaring class (or a closure / static default); thunks bind by-ref typed-element arrays through the scratch conversion; a function the program defines that the stdlib index defines too (`StdlibSource::$ownStd`) is internal (no user thunk, values to its callbacks); a builtin twin that only names the builtin gets no thunk; walk-time refusals go through the collector |
+| `$t` thunks of FFI bindings (13) | a dynamic call's thunk hands cells to `Ffi\Ptr` / double parameters; an `Ffi\Ptr` boxed as an OBJ cell | the binding takes them through php's boundary coercion; `Ffi\Ptr` boxes as an int cell (it was a SIGSEGV on a dynamic call of `free`) |
+| printer arms (`__nat_dump_object`, …), `__nat_argv_rest$t`, `__mc_fntramp___nat_*` | the compiler's own tables spell `__mir_dump_object`, `__nat_str`, … as string data: computed-callee and computed-ReflectionFunction analyses took them as callables | a `__` name only user data spells is no callable and gets no reflection trampoline (php reserves the prefix); NAT / GEN / FIB / reflection natives never get a thunk |
+| `local $c : unknown`, `reference $k in a by-value slot` | VivifyRefArgs held every local passed at a slot SOME by-ref-keeping function takes (one closure capturing `&$uses` made `$n` a ref cell in `RefPlan::scan`); prelude callers held too | a keeper counts only when the call passes as many arguments as it requires; prelude / stdlib callers pass values (`holdAnyStoring` as `holdRefSlots`); native `dynRefPos` filters by the same arity. `MANTICORE_REFSTORE_TRACE=1` lists the keepers |
+| `ternary @rcTernary` (borrowed conditionals) | the plan left the conditional borrowed (closure classes, mixed arms) | borrowed arms selected as they are, fresh arms held by the site (`holdCellResult`); closures count as fresh; a cell-element arm of an owned typed conditional converts (`typedConv`) |
+| fresh temps (`?? off a fresh cell temp`, `element read off a fresh cell temp`, `property read off a fresh object temp`) | the borrowed result outlives the temp | the site holds the temp (`heldBase`, `holdCellResult`); a property read off a fresh object only when no class it can be has a destructor |
+| `property Node::$args @slotOf`, `property read over differing classes (bag)` | element store / typed array read over a property only subclasses declare | the cell receiver's class switch (`cellRecvStoreElement`); a bag / `__get` arm converts to the typed array, held |
+| `break 2 out of a loop holding its subject` | the skipped inner loops' exit work | run inline before the jump: arena restore, owned subject release (an IteratorAggregate loop stays refused) |
+| `nullcoalesce` shapes | `$this->p ?? []`, `$a[$k]->p ?? d`, `?string` chains `?? null`, `?array` params, cell string offsets | the isset path takes an empty-array default and element receivers under a pure key; `?? null` over a string is the null string; `?array` parameters are cells (`eraseUnknownParams`); a cell offset converts to int; a borrowed cell `??` is held |
+| others | — | ReflectionMethod::invoke of `C::__construct` calls C's constructor (`MethodCall_::$direct`, no dispatch over subclasses); `sqrt` / `floor` / `ceil` / `poke_f64` take cells; array unions convert an operand of another element shape; loops binding arrays into a cell local; a cell local stepped as int; a `?Ffi\Ptr` slot from a cell; a cell into a string list converts non-strings; omitted `[]` defaults; `new` of a class the program lacks raises php's Error; `Ffi\Ptr` has no reflection accessors; `$classes[$k]->map[$p] = v` |
+
+Found on the way and fixed: `$x = null; … $this->m($x)` treated every method call as a by-ref sink, so a null-start
+array local stayed a typed array and `$x === null` answered true for `[]` (silent wrong output; MirFixups resolves the
+method's by-ref positions by name). `Manticore\Attr\CellArg` / `RefOut` declared a variadic promoted property (a php
+parse error). Debug knobs: `NBE_WALK_WHY=<substr>` prints how the walk reached each matching function; `NBE_MIR` takes a
+`|`-separated list.
+
+- **Tests**: `nat_private_lit_name`, `nat_ffi_dyn_call`, `nat_thunk_ref_typed_arr`, `nat_tern_borrowed_mixed`,
+  `nat_probe_fresh_cell`, `nat_prop_fresh_obj`, `nat_poly_prop_elem_store`, `nat_poly_prop_arr_bag`,
+  `nat_break2_owned_subject`, `nat_loop_var_array_kind`, `nat_coalesce_prop_empty_arr`, `nat_coalesce_str_chain_null`,
+  `nat_nullable_array_param`, `nat_str_offset_cell_idx`, `nat_array_union_shapes`, `nat_cell_recv_typed_prop`,
+  `nat_refl_ctor_invoke_exact`, `nat_elem_obj_prop_store`, `nat_null_array_local_meth_arg` (the silent-wrong one),
+  `nat_cb_int_key_str_param`, `nat_closure_prop_fcc_byref`. (Most fail on the base compiler: a refusal, or the wrong output of `nat_null_array_local_meth_arg`.)
+- **Filed**: #804 `call_user_func_array($f, [&$m])` into an `array &$m` parameter raises "must be passed by reference"
+  natively (repro `tests/aot/repro/wrong/native_cufa_ref_array_param.php`).
+- **Tally**: 143 → 33 refused functions. The self-compile now lowers almost everything: peak RSS of the probe ~10.5 GB
+  (the whole compiler's machine code in one process; the front end alone ~2 GB). **What blocks a native-built compiler
+  now** (none links yet):
+  - list destructuring of a tuple shape: `[$pbody, $pv] = $this->loadElemForCopy(…)` (`@return array{0: Block, 1: Value}`)
+    binds cells, so `$pbody->call(…)` dispatches over every class with a `call` method (a prelude one takes `Event[]`):
+    `UnifiedArrayRuntime::emit*Variant` (3) — front end: type destructured elements from the shape;
+  - closures whose capture params stay `unknown` while their loads are typed (`__closure_74/85/128` in LowerBags /
+    LowerCellObjects): `load_local obj<LirBlock> @argFor`;
+  - erased foreach variables read as `unknown` (`LocalValueSets::scan`, `NothrowSummary::nodeRaises`, `VivifyRefArgs::walk`,
+    `InlineClosures::dsSafeExpr`, `NarrowScalarGuards::branchKeeps`, `InferTypes::scanUnshiftClasses`: 6) and
+    `RefPlan::scan`'s reference to a property call — the residue of `$n->children()` on a receiver the front end erased;
+  - `parse_str`'s `__mc_nested_assign` (pinned-base by-ref element of a reference, step 7: 4) and `settype` (cell
+    cast), both reached only because a string literal can name them for a computed callee;
+  - singletons: `__nat_var_dump_r` / `__nat_print_r_dyn` (the prelude printers without `var_dump.php` / `print_r.php`),
+    `InferTypes::inferFunctionOnce` (`null_const @cond`), `docListKeyArgsAt` / `callArgElemsAt` (`$args = null` then an
+    array: a null-start array local the plan does not cellify), `Program::select` (`self::$xsel ??= new …`),
+    `__mc_lazy_make` / `__mc_lazy_init` (element write through a static cell), `Dispatcher::handle` (a readonly
+    property at a dynamic call's by-ref slot), `lower_module` (`STDIN` default of an untyped param), `LocalOpt::op`,
+    `__closure_178`, `__mc_mb_case_simple_fix`, `EmitLlvm::collectWrittenNames`, `DocblockNames::useClause`'s trampoline.
+  Past the refusals the link and the run of the native-built compiler stay untested.
+- **LLVM impact**: `dump-llvm-mir` against the base compiler (810af9c38) on every 10th `tests/aot` case: 4 of 296 differ
+  (`pdo_fetch_class_ctor_args_var_dump_garbage`, `pdo_sqlite_fetch`, `pdo_sql_scan`, `native_dyn_method_prelude_class`):
+  ref boxes and by-ref dispatch arms gone where prelude code or a Closure-typed property makes the dynamic call
+  (VivifyRefArgs), plus the inherited `@return` element types. LLVM subsets `pdo_s` (18) and
+  `native_dyn_method_prelude_class`: pass.

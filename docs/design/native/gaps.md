@@ -270,7 +270,7 @@ E performance, I inliner (`inliner.md`). Milestones list what must be green at t
   **Started 2026-11-21** (`spike/native-m15`, `stdlib.md` §21): `NBE_REFUSE_ALL=1` (`debugging.md`) tallies every
   refusal of `bin/manticore compile --backend=native --no-analyze src` in one run (front end ~76 s, 2 GB RSS). Refused
   functions 1078 → see §21 for the last count; the compiler binary does not link yet (long tail of small clusters,
-  listed there).
+  listed there). Round 2 (`stdlib.md` §23): 143 → 33.
 - **M16 Debug info and tooling (D).** Neither backend emits debug info today (the LLVM path has no `-g` either), so
   `lldb` / `gdb` show no source lines, `perf` / Instruments cannot walk stacks, and a crash prints nothing useful.
   Deliverables, each with a test:
@@ -422,3 +422,13 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   `spread_byref_array_writeback`, #781); warnings-as-exceptions by project rule; backtrace frames and exception
   argument lifetimes; object handle numbering details.
 - Open, filed: #801. Tally: pass 2454 → 2503, wrong 97 → 61 (14 repros moved into the suite).
+
+## Self-compile round 2 (2026-11-22, `spike/native-m15b`; detail: `stdlib.md` §23)
+
+- Closed: dynamic-call thunks (private methods named only from their class, FFI bindings, by-ref typed arrays, the
+  program's own stdlib copies as internal, `__` data names), front-end ref holds (arity, prelude callers, Closure-typed
+  callees), borrowed conditionals and fresh temps held by the site, element stores / typed array reads over
+  subclass-only properties, `break N` over owned subjects, the `??` shapes of the compiler, `?array` parameters,
+  ReflectionMethod::invoke of a constructor without dispatch; a silent-wrong null-start array local passed to a method.
+- Open (33 refusals left in the self-compile, `stdlib.md` §23): tuple-shape destructuring, closure capture types,
+  erased foreach variables, parse_str's pinned-base element refs, the prelude printers, singletons. Filed #804.
