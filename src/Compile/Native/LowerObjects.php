@@ -1059,7 +1059,26 @@ trait LowerObjects
         $d = $this->f->newVreg();
         $join = $this->f->newBlock();
         $elseB = $this->f->newBlock();
-        if ($n->then === null) {
+        if ($n->then === null && ($fk === 's' || $fk === 'a')) {
+            // `$x ?: $y` over a string / array: php's truthiness of the one evaluation; a fresh falsy value is released
+            $this->emit(new LirOp('mov', $d, [$this->argFor($fk, $n->cond)]));
+            $tmp = '__elv' . (string)$this->kfN++;
+            $this->localKind[$tmp] = $fk;
+            $this->locals[$tmp] = $d;
+            $hold = $this->f->newBlock();
+            $falsy = $this->f->newBlock();
+            $this->cond(new \Compile\Mir\LoadLocal($tmp, $n->cond->type), $hold, $falsy);
+            $this->start($falsy);
+            if ($this->armIsFresh($n->cond, $fl)) {
+                $this->releaseKind($fk, $d);
+            }
+            $this->br($elseB);
+            $this->start($hold);
+            if (!$this->armIsFresh($n->cond, $fl)) {
+                $this->retainFlavor($fl, $d, $n);
+            }
+            $this->br($join);
+        } elseif ($n->then === null) {
             if ($fk !== 'o') {
                 $this->rejectNode($n);
             }
@@ -1502,7 +1521,8 @@ trait LowerObjects
     private function propertyRead(PropertyAccess_ $n, string $c, int $off, string $pk, int $o, bool $tref = false): int
     {
         $fresh = $this->freshObj($n->object);
-        if ($fresh && $pk !== 'i' && $pk !== 'f') {
+        $bt = $this->slotType($c, $n->property);
+        if ($fresh && $pk !== 'i' && $pk !== 'f' && ($tref || self::kind($bt) !== $pk || self::enumOf($bt) !== null)) {
             $this->reject('property read off a fresh object temp', '');
         }
         $this->initCheck($c, $n->property, $o, $fresh);
@@ -1515,6 +1535,15 @@ trait LowerObjects
             $d = $this->cellElemRead($this->ldw($o, $off));
         } else {
             $d = $this->ldw($o, $off);
+        }
+        if ($fresh && $pk !== 'i' && $pk !== 'f') {
+            // `f()->p`: the value outlives the temp object for the statement (a +1 held to its end, php's temporary)
+            $bx = $this->boxTyped($d, $bt);
+            if ($bx === null) {
+                $this->reject('property read off a fresh object temp', $bt->toString());
+            }
+            $this->cellRetain($bx[0]);
+            $this->holdCellResult($bx[0]);
         }
         if ($fresh) {
             $this->objRelease($o);
@@ -3843,6 +3872,23 @@ trait LowerObjects
     private function invokeObj(\Compile\Mir\Invoke_ $n): int
     {
         $cands = $this->ct->concreteOf($n->callee->type);
+        if (($cands === null || $cands === []) && \strcasecmp(\ltrim((string)($n->callee->type->class ?? ''), '\\'), 'Closure') === 0) {
+            // a value narrowed to `Closure` (`$a instanceof Closure`): the dynamic call over the boxed object
+            $mark = \count($this->tmpV);
+            [$c, $raw] = $this->boxNode($n->callee);
+            $this->cellCoOwn($n->callee, $c, $raw);
+            $this->pushTmp($c, 'c');
+            $tmp = '__ic' . (string)$this->kfN++;
+            $this->localKind[$tmp] = 'c';
+            $this->locals[$tmp] = $c;
+            $inv = new \Compile\Mir\Invoke_(new \Compile\Mir\LoadLocal($tmp, Type::cell()), $n->args, $n->type);
+            $inv->line = $n->line;
+            $inv->ownLive = $n->ownLive;
+            $d = $this->invokeDyn($inv);
+            $this->truncTmp($mark);
+            $this->cellDrop($c);
+            return $d;
+        }
         if ($cands === null || $cands === []) {
             $this->rejectNode($n);
         }

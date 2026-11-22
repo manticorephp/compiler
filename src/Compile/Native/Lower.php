@@ -1995,7 +1995,9 @@ final class Lower
     private function ownDrops(Return_ $n, string $moved): void
     {
         $this->leaveFinallys(0, true);
-        if ($n->ownArms !== [] && $this->retWord < 0) {
+        // a float return moves no local's word to the caller: every arm drops
+        $arms = $this->retWord < 0 && self::kind($this->fd->returnType) === 'f' ? [] : $n->ownArms;
+        if ($arms !== [] && $this->retWord < 0) {
             $this->reject('conditional return arms', '');
         }
         // a destructor run by a return's drops throws out of the frame, past its own trys (php's leave helper)
@@ -2024,7 +2026,7 @@ final class Lower
                 }
             }
             $this->stmtLive = $rest;
-            if (!($d->target instanceof LoadLocal) || !isset($n->ownArms[$d->target->name]) || $this->ownSlot($d) < 0) {
+            if (!($d->target instanceof LoadLocal) || !isset($arms[$d->target->name]) || $this->ownSlot($d) < 0) {
                 $this->memoryOpNoZero($d);
                 continue;
             }

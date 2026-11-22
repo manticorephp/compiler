@@ -643,6 +643,13 @@ trait LowerCellObjects
             return $this->cellZero($rk);
         }
         $r = $this->storeProperty($sp);
+        if ($rk === 'c' && !isset($this->f->cellVregs[$r])) {
+            // the typed slot's value of a cell-typed write: boxed (borrowed, as the slot holds it)
+            $bx = $this->boxTyped($r, $this->slotType($k, $p));
+            if ($bx !== null) {
+                return $bx[0];
+            }
+        }
         return \str_starts_with($g, 'magic:') || ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
     }
 
@@ -675,6 +682,11 @@ trait LowerCellObjects
             // the front end boxed the value for a cell slot it could not see; the typed write boxes again if it must
             $se->value = self::under($n->value);
             $r = $this->storeElement($se);
+            $et = $se->array->type->element;
+            if ($rk === 'c' && !isset($this->f->cellVregs[$r]) && $et !== null && \in_array(self::kind($et), ['i', 'f'], true)) {
+                // a scalar written into a typed slot (converted there), the value of a cell-typed write: boxed
+                return $et->kind === Type::KIND_BOOL ? $this->boxPayload($r, MemoryAbi::CELL_TAG_BOOL) : (self::kind($et) === 'f' ? $this->boxFloat($r) : $this->boxInt($r));
+            }
             return ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
         };
         $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Attempt to modify property "' . $p . '" on ');

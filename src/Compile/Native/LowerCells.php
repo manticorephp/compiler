@@ -1634,10 +1634,14 @@ trait LowerCells
             $this->cellArmOf($l, $c, $raw, $d);
         } else {
             // `$o->p ?? d` is php's isset: an undefined property reads as null, no Error
-            if ($l instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->type) !== 'c' && self::kind($l->object->type) === 'o' && $l->object instanceof LoadLocal) {
-                // a typed slot: uninitialized (or a subclass without it) is not set, no read
+            if ($l instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->type) !== 'c' && self::kind($l->object->type) === 'o' && self::pureRecv($l->object)) {
+                // a typed slot: uninitialized (or a subclass without it, or a null link of the receiver chain) is not set, no read
                 $set = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$this->propIsset($l)], 0, true, '', 'ne', $set->id, $no->id));
+                $quiet0 = $this->quietProp;
+                $this->quietProp = true;
+                $h = $this->propIsset($l);
+                $this->quietProp = $quiet0;
+                $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'ne', $set->id, $no->id));
                 $this->start($set);
             }
             $quiet = $this->quietProp;

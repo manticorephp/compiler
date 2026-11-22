@@ -383,6 +383,12 @@ trait LowerClosures
      * @param array<string, FunctionDef> $byName gains the synthesized thunks
      * @return string[]
      */
+    /** A call of a value typed `Closure` (not one closure class): a dynamic call ({@see invokeObj}). */
+    private static function closureClassCallee(Invoke_ $n): bool
+    {
+        return \strcasecmp(\ltrim((string)($n->callee->type->class ?? ''), '\\'), 'Closure') === 0;
+    }
+
     private static function closureCallees(Node $n, array &$byName, bool $collect, array &$externs, bool $user, string $from): array
     {
         if ($n instanceof \Compile\Mir\StringConst) {
@@ -407,7 +413,7 @@ trait LowerClosures
             // a list of callables (`['strrev', 'f']`): only an element that can flow to a call ({@see CallableFlow}); a
             // thunk's arguments come from dynamic calls, which CallableFlow answers through the names literals spell
             if (!isset(self::$thunks[$from])) {
-                CallableFlow::collect($n, $from, $n instanceof Invoke_ && self::kind($n->callee->type) !== 'o');
+                CallableFlow::collect($n, $from, $n instanceof Invoke_ && (self::kind($n->callee->type) !== 'o' || self::closureClassCallee($n)));
             }
             foreach ($pos as $x) {
                 if ($x instanceof \Compile\Mir\StringConst) {
@@ -445,7 +451,7 @@ trait LowerClosures
         }
         /** @var string[] $need */
         $need = [];
-        if ($n instanceof Invoke_ && self::kind($n->callee->type) !== 'o') {
+        if ($n instanceof Invoke_ && (self::kind($n->callee->type) !== 'o' || self::closureClassCallee($n))) {
             if (!($n->callee instanceof \Compile\Mir\StringConst)) {
                 self::$strCallee = true;
                 // the php-signature builtin wrappers only for a name user code computes (a prelude body's `$f()` calls
@@ -1971,7 +1977,7 @@ trait LowerClosures
         if (!($n instanceof \Compile\Mir\MethodCall_) || (\strcasecmp($n->method, 'bindTo') !== 0 && \strcasecmp($n->method, 'call') !== 0)) {
             return false;
         }
-        if (Type::isClosureLike($n->object->type)) {
+        if (Type::isClosureLike($n->object->type) || \strcasecmp(\ltrim((string)($n->object->type->class ?? ''), '\\'), 'Closure') === 0) {
             return true;
         }
         if (self::kind($n->object->type) !== 'c') {
