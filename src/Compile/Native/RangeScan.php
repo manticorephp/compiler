@@ -21,6 +21,8 @@ final class RangeScan
     public const CALLEE = [19, 20, 21, 22, 23, 24, 25, 26, 27];
     public const CALLEE_F = [8, 9, 10, 11, 12, 13, 14, 15];
     private const ARGS = [0, 1, 2, 3, 4, 5, 6, 7];
+    /** Vregs past which a function allocates over whole intervals ({@see run}) */
+    private const COARSE_VREGS = 20000;
     /** x9–x15, then x7…x0, then CALLEE. A literal, not array_merge() under a ternary: compilers before the #753 fix
      *  (BOOTSTRAP_VERSION ≤ v0.18) read that join as int[] and spill every value. Two-step rule: fold back after the pin rises. */
     private const POOL = [9, 10, 11, 12, 13, 14, 15, 7, 6, 5, 4, 3, 2, 1, 0, 19, 20, 21, 22, 23, 24, 25, 26, 27];
@@ -74,6 +76,10 @@ final class RangeScan
         }
         /** @var int[] $order */
         $order = \array_keys($rg->start);
+        // ponytail: a huge function allocates over whole intervals (an active vreg occupies its register up to its end):
+        // the hole-aware test is a scan of every active vreg's segments per candidate, minutes on the self-compile's
+        // biggest bodies. Precision there costs spills only; a smarter occupancy structure would keep the holes.
+        $coarse = \count($order) > self::COARSE_VREGS;
         \usort($order, static fn(int $a, int $b): int => $rg->start[$a] <=> $rg->start[$b] ?: $a <=> $b);
         /** @var array<int, int[]> $active register key (X: r, d: 32 + r) → vregs still possibly live */
         $active = [];
@@ -109,7 +115,7 @@ final class RangeScan
                     $active[$base + $r] = $keep;
                 }
                 foreach ($active[$base + $r] ?? [] as $u) {
-                    if ($rg->overlaps($v, $u)) {
+                    if ($coarse || $rg->overlaps($v, $u)) {
                         $hit = $u;
                         $n++;
                     }
