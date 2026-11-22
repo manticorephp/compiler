@@ -69,6 +69,7 @@ final class MirFixups
             }
         }
         foreach ($m->functions as $fd) {
+            self::cellForeachValues($fd->body);
             $cellStores = self::cellStores($fd->body);
             $arrayLocals = self::arrayLocals($fd->body);
             /** @var array<string, Type> $ptrLocals */
@@ -97,8 +98,11 @@ final class MirFixups
                     && $n->captures[$lateThis[$n->id]]->type->kind === Type::KIND_UNKNOWN) {
                     $n->captures[$lateThis[$n->id]] = new \Compile\Mir\NullConst(Type::cell());
                 }
-                if (($n instanceof \Compile\Mir\MethodCall_ && (\strcasecmp($n->method, 'bindTo') === 0 || \strcasecmp($n->method, 'call') === 0))
-                    || ($n instanceof \Compile\Mir\StaticCall_ && \strcasecmp($n->method, 'bind') === 0)) {
+                if (($n instanceof \Compile\Mir\MethodCall_ && (\strcasecmp($n->method, 'bindTo') === 0 || \strcasecmp($n->method, 'call') === 0)
+                        // (not another class's `call` / `bindTo`: a known non-Closure receiver, a scalar / array first argument)
+                        && !($n->object->type->kind === Type::KIND_OBJ && !Type::isClosureLike($n->object->type) && \strcasecmp((string)$n->object->type->class, 'Closure') !== 0)
+                        && !(isset($n->args[0]) && \in_array($n->args[0]->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_BOOL, Type::KIND_ARRAY], true)))
+                    || ($n instanceof \Compile\Mir\StaticCall_ && \strcasecmp($n->method, 'bind') === 0 && \strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0)) {
                     self::$rebinds = true;
                 }
                 if ($n instanceof \Compile\Mir\StringConst && $user) {
@@ -224,7 +228,9 @@ final class MirFixups
                     $n->body = new \Compile\Mir\Block([], Type::void());
                 }
                 if ($n instanceof Foreach_ && !$n->byRef && $n->iterClass === '' && isset($cellStores[$n->valueVar])
-                    && $n->array->type->isArray() && ($n->array->type->element?->kind ?? Type::KIND_CELL) !== Type::KIND_CELL) {
+                    && $n->array->type->isArray() && ($n->array->type->element?->kind ?? Type::KIND_CELL) !== Type::KIND_CELL
+                    // (an unknown element binds a cell already: cellForeachValues)
+                    && $n->array->type->element?->kind !== Type::KIND_UNKNOWN) {
                     // a typed loop value the body also stores as a cell (the front end re-boxes it at a join): the
                     // loop binds a fresh local of the element type and the body's first statement stores it into
                     // the cell local, which takes over the binding's ownership (its drop of the old value, the co-own)
@@ -463,6 +469,48 @@ final class MirFixups
             }
         }
         return true;
+    }
+
+    /**
+     * A loop over an array of unknown element class (`foreach (Walk::children($n) as $c)` where the overrides answer
+     * typed and cell-element arrays) binds each element boxed by its run-time hint (LowerBuiltins::foreachCell): its
+     * reads, and the stores that copy them, are cells.
+     */
+    private static function cellForeachValues(Node $body): void
+    {
+        /** @var Node[] $stack */
+        $stack = [$body];
+        while ($stack !== []) {
+            $x = \array_pop($stack);
+            if ($x instanceof Foreach_ && !$x->byRef && !$x->bindRef && $x->iterClass === '' && $x->array->type->kind === Type::KIND_ARRAY
+                && ($x->array->type->element === null || $x->array->type->element->kind === Type::KIND_UNKNOWN)) {
+                /** @var array<string, bool> $names */
+                $names = [$x->valueVar => true];
+                /** @var Node[] $inner */
+                $inner = [$x->body];
+                while ($inner !== []) {
+                    $y = \array_pop($inner);
+                    if ($y instanceof LoadLocal && isset($names[$y->name]) && $y->type->kind === Type::KIND_UNKNOWN) {
+                        $y->type = Type::cell();
+                    }
+                    if ($y instanceof StoreLocal && $y->type->kind === Type::KIND_UNKNOWN && $y->value instanceof LoadLocal && isset($names[$y->value->name])) {
+                        $y->type = Type::cell();
+                        $y->value->type = Type::cell();
+                        $names[$y->name] = true;
+                    }
+                    foreach ($y->children() as $c) {
+                        if ($c !== null) {
+                            $inner[] = $c;
+                        }
+                    }
+                }
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null) {
+                    $stack[] = $c;
+                }
+            }
+        }
     }
 
     /** Type every untyped node under `$n` as a cell ({@see run}: a closure's untyped `$this`). */

@@ -45,15 +45,19 @@ final class EhVerify
     public static function check(array $fns, ?array $leaves = null): void
     {
         $leaves ??= self::leaves($fns);
+        /** @var string[] $bad every violation (a big program meets several at once), the first 40 */
+        $bad = [];
         foreach ($fns as $f) {
             foreach ($f->blocks as $b) {
                 foreach ($b->ops as $i => $op) {
-                    if ($op->isCall() && self::callLeaves($op, $leaves) === true && ($b->ops[$i + 1]->op ?? '') !== 'chkexc') {
-                        throw new \RuntimeException('native: EhVerify: ' . $f->symbol . ' calls ' . $op->sym
-                            . ', which can return with an exception pending, without a chkexc');
+                    if ($op->isCall() && self::callLeaves($op, $leaves) === true && ($b->ops[$i + 1]->op ?? '') !== 'chkexc' && \count($bad) < 40) {
+                        $bad[] = $f->symbol . ' calls ' . $op->sym;
                     }
                 }
             }
+        }
+        if ($bad !== []) {
+            throw new \RuntimeException('native: EhVerify: ' . \implode('; ', $bad) . ', which can return with an exception pending, without a chkexc');
         }
     }
 

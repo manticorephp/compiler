@@ -347,11 +347,11 @@ trait LowerBuiltins
         }
         if ($name === 'gc_collect_cycles' && $argc === 0) {
             // the cycle collector (cycles.md); an exception a destructor threw during it is raised after
-            $n = $this->call(CycleRuntime::COLLECT, [], 'i');
+            $cnt = $this->call(CycleRuntime::COLLECT, [], 'i');
             if ($this->rt !== null && $this->rt->dtorsThrow) {
                 $this->call(CycleRuntime::RAISE, [], '');
             }
-            return $n;
+            return $cnt;
         }
         if ($name === '__mc_gc_roots' && $argc === 0) {
             return $this->call(CycleRuntime::NROOTS, [], 'i');
@@ -951,7 +951,9 @@ trait LowerBuiltins
             $this->start($ob);
             $this->late[self::CARR] = true;
             $this->late[self::OVIEW] = true;
-            $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$this->call(self::CARR, [$c], 'i')], 'i')]));
+            $view = $this->call(self::CARR, [$c], 'i');
+            $this->checkExc($this->stmtLive);
+            $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$view], 'i')]));
             $this->br($sj);
             $this->start($ab);
             $this->emit(new LirOp('mov', $arr, [$this->cellArrayOr($c, 'foreach() argument must be of type array|object')]));

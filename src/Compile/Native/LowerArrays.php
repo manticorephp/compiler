@@ -1034,7 +1034,8 @@ trait LowerArrays
             $this->start($join);
             return $d;
         }
-        if (self::kind($l->type) === 'c' && \in_array($fk, ['i', 'f', 's', 'a'], true)) {
+        if ((self::kind($l->type) === 'c' || ($l instanceof ArrayAccess_ && self::kind($l->array->type) === 'c')) && \in_array($fk, ['i', 'f', 's', 'a'], true)) {
+            // (a typed element of a cell base, `$refs[$i] ?? false` over a null-or-array local: the cell probe, then the class)
             return $this->coalesceViaCell($n, $fk);
         }
         if ($fk === 's' && !($l instanceof ArrayAccess_) && self::kind($l->type) === 's' && (self::kind($n->right->type) === 's' || self::isNull($n->right))) {
@@ -1048,7 +1049,7 @@ trait LowerArrays
             && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 'a' && !self::freshArr($l->array)) {
             return $this->coalesceObj($n, $l);
         }
-        if ($fk === 'o' && ($l instanceof \Compile\Mir\PropertyAccess_ || $l instanceof \Compile\Mir\LoadLocal || $l instanceof StoreLocal) && self::kind($l->type) === 'o'
+        if ($fk === 'o' && ($l instanceof \Compile\Mir\PropertyAccess_ || $l instanceof \Compile\Mir\LoadLocal || $l instanceof StoreLocal || $l instanceof \Compile\Mir\StaticProp_) && self::kind($l->type) === 'o'
             && self::enumOf($l->type) === null && self::enumOf($n->right->type) === null && $this->own->condOwnedTemp($n)) {
             // `$this->p ?? new C()` over a nullable object (a temp the front end spilled, `$t = f() ?? g()`: the local's): the
             // (borrowed) object when set, else the default; owned either way
@@ -1584,6 +1585,51 @@ trait LowerArrays
                 return $l;
             }
             return $this->local($n->name);
+        }
+        if (self::kind($v->type) === 'c' && isset($this->ownLocals[$n->name]) && (self::cellElems($n->type) || self::typedElems($n->type))) {
+            // a cell into an array local (`$args = null; … $args = $n->args; … if ($args !== null) { $argl = $args; }`): null is the
+            // empty array, an array is converted to the local's element class (+1), anything else php's TypeError
+            $c = $this->cellOf($v);
+            $t = $this->f->newVreg();
+            $isNull = $this->f->newBlock();
+            $set = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $isNull->id, $set->id));
+            $this->start($isNull);
+            $this->emit(new LirOp('mov', $t, [$this->kInt(0)]));
+            $this->br($join);
+            $this->start($set);
+            $p = $this->unboxPtr(Type::vec(Type::cell()), $c, '$' . $n->name . ' must be of type array', ' given');
+            if (self::typedElems($n->type)) {
+                $this->emit(new LirOp('mov', $t, [$this->typedConv($p, $n->type, $this->lit(''), $this->lit(''))]));
+                $this->checkExc($this->stmtLive);
+            } else {
+                // a cell-element local: the buffer when it holds cells (or is empty), else a cell copy of it
+                $this->call(ArrayRuntime::RETAIN, [$p], '');
+                $this->emit(new LirOp('mov', $t, [$p]));
+                $box = $this->f->newBlock();
+                $nonEmpty = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $nonEmpty->id));
+                $this->start($nonEmpty);
+                $hint = $this->aluK('andi', $this->ldw($p, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+                $stamped = $this->f->newBlock();
+                // (an unstamped buffer, hint 0, is taken as it is)
+                $this->emit(new LirOp('cbr', -1, [$hint], 0, true, '', 'eq', $join->id, $stamped->id));
+                $this->start($stamped);
+                $this->emit(new LirOp('cbr', -1, [$hint], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $join->id, $box->id));
+                $this->start($box);
+                $this->emit(new LirOp('mov', $t, [$this->call(ArrayRuntime::CELLIFY, [$p], 'a')]));
+            }
+            $this->br($join);
+            $this->start($join);
+            if ($this->cellOwned($v)) {
+                $this->cellDrop($c);
+            }
+            $this->ownOp($n->ownOld);
+            $l = $this->local($n->name);
+            $this->emit(new LirOp('mov', $l, [$t]));
+            $this->ownOp($n->ownNew);
+            return $l;
         }
         if (self::kind($v->type) !== 'a') {
             $this->rejectNode($n);

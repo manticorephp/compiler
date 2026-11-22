@@ -178,6 +178,7 @@ trait LowerClosures
         self::$cloCaps = [];
         self::$cloMeta = [];
         self::$thunks = [];
+        self::$refPosCache = [];
         self::$thunkOf = [];
         self::$dynCalls = false;
         self::$fnTab = [];
@@ -206,6 +207,7 @@ trait LowerClosures
      */
     public static function eraseCallables(Module $m): void
     {
+        self::noteClosureInvokes($m);
         self::$unscoped = $m->unscopedClosures;
         $capN = self::captureCounts($m);
         foreach ($m->functions as $fd) {
@@ -420,7 +422,10 @@ trait LowerClosures
                 CallableFlow::collect($n, $from, $n instanceof Invoke_ && self::kind($n->callee->type) !== 'o');
             }
             foreach ($pos as $x) {
-                if ($x instanceof \Compile\Mir\StringConst) {
+                // (a `__` name of an internal or synthesized helper is the compiler's own data, `$b->call('__nat_var_dump_list', …)`,
+                // `new Call('__mc_closure_from', …)`: php reserves the prefix)
+                $hf = $x instanceof \Compile\Mir\StringConst && \str_starts_with($x->value, '__') ? ($byName[$x->value] ?? null) : null;
+                if ($x instanceof \Compile\Mir\StringConst && !($hf !== null && ($hf->isPrelude || $hf->file === '' || isset(StdlibSource::$internal['f:' . \strtolower($x->value)])))) {
                     self::$fnLits[$x->value] = true;
                 }
             }
@@ -1209,10 +1214,13 @@ trait LowerClosures
      * The argument positions at which a user-code dynamic call `$f($x)` in `$fd` hands a variable by reference: some
      * thunk of the program takes that parameter by reference (php's ZEND_SEND_VAR_EX decides per target at run time).
      * An internal caller (prelude / stdlib, a thunk) passes values: none.
+     * `$closure` (a callee typed Closure): only closure literals and first-class callables can be the target, unless
+     * the program builds a Closure from a run-time value (`Closure::fromCallable($name)`).
      * @return array<int, int> position → the fewest arguments a target taking it by reference requires
      */
-    public static function dynRefPos(FunctionDef $fd): array
+    public static function dynRefPos(FunctionDef $fd, bool $closure = false): array
     {
+        $closure = $closure && !self::$closureFromAny;
         $base = \strtolower(\explode('$', $fd->name)[0]);
         if ($base === 'array_walk' || $base === 'array_walk_recursive') {
             // php's array_walk hands its callback the element by reference (the key and the extra by value)
@@ -1223,15 +1231,37 @@ trait LowerClosures
             return [];
         }
         // position → the fewest arguments a thunk taking it by reference requires: a call passing fewer has no such target
+        // (the same for every user function while the thunk table stands: computed once per table)
+        $ck = ($closure ? 'c' : 'a') . (string)\count(self::$thunks);
+        if (isset(self::$refPosCache[$ck])) {
+            return self::$refPosCache[$ck];
+        }
         /** @var array<int, int> $out */
         $out = [];
-        foreach (self::$thunks as $t) {
+        foreach (self::$thunks as $tn => $t) {
+            if ($closure && !\str_starts_with((string)$tn, '__closure_')) {
+                continue;
+            }
             foreach ($t[6] as $i => $_) {
                 $out[$i] = \min($out[$i] ?? \PHP_INT_MAX, (int)$t[0]);
+                if ((self::$refTrace ??= \getenv('NBE_DYNREF_TRACE') === '1') && !isset(self::$traced[(string)$tn . '#' . (string)$i])) {
+                    self::$traced[(string)$tn . '#' . (string)$i] = true;
+                    // debug (NBE_DYNREF_TRACE=1): the thunks that make a dynamic call's argument a REF cell
+                    \fwrite(\STDERR, 'dynref: ' . (string)$tn . ' #' . (string)$i . ' requires ' . (string)$t[0] . "\n");
+                }
             }
         }
+        self::$refPosCache[$ck] = $out;
         return $out;
     }
+
+    /** @var array<string, array<int, int>> {@see dynRefPos} by variant and thunk count */
+    private static array $refPosCache = [];
+    private static ?bool $refTrace = null;
+    /** The program reaches `Closure::fromCallable` of a run-time value (`__mc_closure_from`): a Closure may wrap any function */
+    public static bool $closureFromAny = false;
+    /** @var array<string, bool> */
+    private static array $traced = [];
 
     /** @var array<string, bool> closures (`__closure_N`) a prelude / stdlib function creates: internal code too */
     private static array $internalClo = [];
@@ -1243,6 +1273,102 @@ trait LowerClosures
         return $fd->isPrelude || isset(self::$internalClo[$base]) || StdlibSource::owns($fd->name) || isset(StdlibSource::$ownStd[$base]);
     }
 
+    /** Is `$c::$prop` declared readonly (on `$c` or an ancestor)? */
+    private function readonlyProp(string $c, string $prop): bool
+    {
+        for ($k = $c; $k !== '' && $this->ct->has($k); $k = $this->ct->classes[$k]->parent) {
+            if ($this->ct->classes[$k]->propertyReadonly[$prop] ?? false) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @var array<int, bool> dynamic calls (spl_object_id) whose callee the front end typed Closure, noted before {@see eraseCallables} */
+    private static array $closureInvokes = [];
+
+    /** A dynamic call of a callee typed Closure (a closure literal's class, `Closure`). */
+    public static function closureCallee(Invoke_ $n): bool
+    {
+        return isset(self::$closureInvokes[\spl_object_id($n)]) || self::closureTyped($n->callee->type);
+    }
+
+    /**
+     * The dynamic calls whose callee can only hold a Closure ({@see closureCallee}): a closure literal's class, a property
+     * its class declares `Closure` / `?Closure` (the front end types `callable` the same, so the hint decides), or a
+     * local only such values are stored into (the front end's spill of `($this->f)(…)`).
+     */
+    private static function noteClosureInvokes(Module $m): void
+    {
+        self::$closureInvokes = [];
+        /** @var array<string, array<string, bool>> $props property → classes declaring it Closure */
+        $props = [];
+        foreach ($m->classes as $cn => $cd) {
+            foreach ($cd->propertyMeta as $pn => $pm) {
+                if (\strtolower(\ltrim($pm->typeHint, '?\\')) === 'closure') {
+                    $props[(string)$pn][\strtolower((string)$cn)] = true;
+                }
+            }
+        }
+        foreach ($m->functions as $fd) {
+            /** @var array<string, bool> $locals stored Closure-only values */
+            $locals = [];
+            /** @var array<string, bool> $other stored anything else */
+            $other = [];
+            /** @var Invoke_[] $invokes */
+            $invokes = [];
+            /** @var Node[] $st */
+            $st = [$fd->body];
+            while ($st !== []) {
+                $x = \array_pop($st);
+                if ($x instanceof \Compile\Mir\StoreLocal) {
+                    if (self::closureOnly($x->value, [], $props)) {
+                        $locals[$x->name] = true;
+                    } else {
+                        $other[$x->name] = true;
+                    }
+                } elseif ($x instanceof Invoke_) {
+                    $invokes[] = $x;
+                }
+                foreach ($x->children() as $c) {
+                    if ($c !== null) {
+                        $st[] = $c;
+                    }
+                }
+            }
+            foreach ($fd->params as $p) {
+                $other[$p->name] = true;
+            }
+            foreach ($invokes as $iv) {
+                if (self::closureOnly($iv->callee, \array_diff_key($locals, $other), $props)) {
+                    self::$closureInvokes[\spl_object_id($iv)] = true;
+                }
+            }
+        }
+    }
+
+    /**
+     * Can `$v` only be a Closure ({@see noteClosureInvokes})?
+     * @param array<string, bool> $locals
+     * @param array<string, array<string, bool>> $props
+     */
+    private static function closureOnly(Node $v, array $locals, array $props): bool
+    {
+        if (self::closureTyped($v->type) || $v instanceof \Compile\Mir\Closure_) {
+            return true;
+        }
+        if ($v instanceof LoadLocal) {
+            return isset($locals[$v->name]);
+        }
+        return $v instanceof \Compile\Mir\PropertyAccess_ && $v->object->type->kind === Type::KIND_OBJ
+            && isset($props[$v->property][\strtolower(\ltrim((string)$v->object->type->class, '\\'))]);
+    }
+
+    /** A closure literal's own class (`callable` and `Closure` hints are both KIND_CLOSURE: not this) */
+    private static function closureTyped(Type $t): bool
+    {
+        return $t->kind === Type::KIND_OBJ && \str_starts_with((string)$t->class, '__closure_');
+    }
     /** Does a dynamic call of `$fns` hand a variable by reference ({@see dynRefPos})? Then the program has REF cells. @param FunctionDef[] $fns */
     public static function dynRefUsed(array $fns): bool
     {
@@ -1311,6 +1437,11 @@ trait LowerClosures
      */
     private function dynRefArg(int $i, Node $a): int
     {
+        if ($a instanceof \Compile\Mir\PropertyAccess_ && self::kind($a->object->type) === 'o' && $this->readonlyProp($this->objClass($a->object), $a->property)) {
+            // a readonly property: no reference to it can exist, so the value; a target taking it by reference raises
+            // ("must be passed by reference" where php says "Cannot modify readonly property")
+            return -1;
+        }
         if (!self::dynVar($a) || (($this->fd->isPrelude || isset($this->preludeClosures[$this->fd->name])) && $a instanceof \Compile\Mir\ArrayAccess_)) {
             // (a prelude body stands for an internal function, which hands its callback values: `uasort`'s
             // `$cmp($a["v"], …)` into a by-ref comparator is php's "must be passed by reference" Error)
@@ -1649,7 +1780,7 @@ trait LowerClosures
         if (!isset($this->callees[self::DYN])) {
             $this->reject('dynamic call (' . self::DYN . ' not loaded)', '');
         }
-        $refPos = self::dynRefPos($this->fd);
+        $refPos = self::dynRefPos($this->fd, self::closureCallee($n));
         $this->dynBack = [];
         $post = \count($this->postName);
         $top = $this->slotTop;
@@ -1927,7 +2058,12 @@ trait LowerClosures
         } else {
             return;
         }
-        if (self::isNull($o)) {
+        if (\in_array(self::kind($o->type), ['i', 'f', 's', 'a'], true)) {
+            // the new `$this` of a bind is an object: a scalar / array operand is some other `call` / `bindTo` method (`$b->call('f', …)`)
+            return;
+        }
+        if (self::isNull($o) || ($f->type->kind === Type::KIND_OBJ && !Type::isClosureLike($f->type) && $ct->has((string)$f->type->class) && \strcasecmp((string)$f->type->class, 'Closure') !== 0)) {
+            // (a `call` / `bindTo` method of a known class that is no Closure: `$block->call(…)`)
             return;
         }
         $x = $o->type->kind === Type::KIND_OBJ && !Type::isClosureLike($o->type) ? (string)$o->type->class : '';

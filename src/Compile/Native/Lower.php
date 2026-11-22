@@ -344,7 +344,15 @@ final class Lower
     {
         /** @var array<string, bool> $none */
         $none = [];
-        return self::walk($m, false, $none);
+        $fns = self::walk($m, false, $none);
+        // a reached `Closure::fromCallable` of a run-time value: a Closure may wrap any function (LowerClosures::dynRefPos)
+        self::$closureFromAny = false;
+        foreach ($fns as $fd) {
+            if ($fd->name === '__mc_closure_from') {
+                self::$closureFromAny = true;
+            }
+        }
+        return $fns;
     }
 
     /** Is `$n` a property access of a typed (non-cell) declared property? */
@@ -558,6 +566,12 @@ final class Lower
             $user = !$fd->isPrelude && !isset(StdlibSource::$internal['f:' . \strtolower($name)]);
             /** @var Node[] $stack */
             $stack = [$fd->body];
+            foreach ($fd->params as $p) {
+                if ($p->default !== null) {
+                    // a default a dispatch arm evaluates at the site (`$in = STDIN`: `__mc_std_res`)
+                    $stack[] = $p->default;
+                }
+            }
             try {
                 while (\count($stack) > 0) {
                     $n = \array_pop($stack);
@@ -1913,6 +1927,19 @@ final class Lower
         } elseif ($k === 'a' && self::isNull($v)) {
             // `return null` from a `?array` function: the null buffer (ponytail: the empty array's word, `[] === null` ceiling)
             $r = $this->kInt(0);
+        } elseif ($k === 'a' && self::kind($v->type) === 'a' && self::typedElems($this->fd->returnType)
+            && ($v->type->element === null || $v->type->element->kind === Type::KIND_UNKNOWN || self::cellElems($v->type))) {
+            // an array of unknown / cell elements out of a typed-element function (`/** @return Node[] */ … return $n->children();`
+            // over overrides answering typed and cell-element arrays): converted to the declared class, a +1 of its own
+            $a = $this->expr($v);
+            $r = $this->typedConv($a, $this->fd->returnType, $this->lit(''), $this->lit(''));
+            $this->checkExc($this->stmtLive);
+            if (self::freshArr($v)) {
+                $this->arrRelease($a);
+            }
+            $this->holdForDrops($r, 'a');
+            $this->retWord = $r;
+            $this->ownDrops($n, '');
         } elseif ($k === 'a') {
             if (self::kind($v->type) !== 'a') {
                 $this->rejectNode($v);
@@ -2233,6 +2260,11 @@ final class Lower
     {
         if ($n instanceof BoolConst) {
             $this->br($n->value ? $t : $f);
+            return;
+        }
+        if ($n instanceof \Compile\Mir\NullConst) {
+            // a null arm of a tested conditional (`if ($t?->m())`): false
+            $this->br($f);
             return;
         }
         if ($n instanceof Not_) {
@@ -2826,8 +2858,20 @@ final class Lower
         }
         if ($n instanceof Neg || $n instanceof BitNot_) {
             $this->int($n);
-            $this->int($n->operand);
-            $a = $this->expr($n->operand);
+            if ($n instanceof Neg) {
+                // an int-typed negation of a cell (`-$c` over a ?int the guard proved set): its int
+                $a = $this->intOperand($n->operand);
+            } elseif (self::kind($n->operand->type) === 'c') {
+                // `~$c` over a ?int the guard proved set: an int cell, else php's TypeError
+                $c = $this->cellOf($n->operand);
+                $a = $this->unboxTo(Type::int_(), $c, 'Cannot perform bitwise not on a value other than int', ' given');
+                if ($this->cellOwned($n->operand)) {
+                    $this->cellDrop($c);
+                }
+            } else {
+                $this->int($n->operand);
+                $a = $this->expr($n->operand);
+            }
             if ($n instanceof Neg) {
                 return $this->checkedInt('sub', $this->kInt(0), $a);
             }

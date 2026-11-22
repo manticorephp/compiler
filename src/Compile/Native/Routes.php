@@ -130,11 +130,16 @@ final class Routes
         'is_scalar'];
 
     /** The dynamic-call family ({@see LowerClosures::callableRound}). */
-    private const DYN = ['__nat_call_dyn', '__mc_finally_chain'];
+    private const DYN = ['__nat_call_dyn', '__mc_finally_chain', self::PARENT_CLASS];
+    /** `__mc_static_callable` (TrampolineSynth: a run-time `[class, method]` pair invoked, `$c::$m()`) climbs to the parent class */
+    private const PARENT_CLASS = '__nat_get_parent_class';
+    /** Callback-taking builtins whose run-time pair argument makes the front end synthesize `__mc_static_callable` (LowerFromAst::CALLBACK_TAKING) */
+    private const PAIR_TAKING = ['array_map' => true, 'array_filter' => true, 'array_walk' => true, 'array_reduce' => true, 'usort' => true, 'uasort' => true,
+        'uksort' => true, 'iterator_apply' => true, 'preg_replace_callback' => true, 'register_shutdown_function' => true];
     /** Builtins a run-time name may call whose php signature has optional / variadic parameters: `__nat_bi_<name>` wrappers (prelude/native/callables.php). */
     public const BI_WRAPS = ['max', 'min', 'count', 'sizeof', 'sprintf', 'substr', 'implode', 'join', 'intval', 'round', 'pow'];
     /** A call of a computed callee: the dynamic-call family and the wrappers a name it builds may reach. */
-    private const DYN_VAR = ['__nat_call_dyn', '__mc_finally_chain', '__nat_bi_max', '__nat_bi_min', '__nat_bi_count', '__nat_bi_sizeof', '__nat_bi_sprintf',
+    private const DYN_VAR = ['__nat_call_dyn', '__mc_finally_chain', self::PARENT_CLASS, '__nat_bi_max', '__nat_bi_min', '__nat_bi_count', '__nat_bi_sizeof', '__nat_bi_sprintf',
         '__nat_bi_substr', '__nat_bi_implode', '__nat_bi_join', '__nat_bi_intval', '__nat_bi_round', '__nat_bi_pow', '__nat_ipow', '__nat_pow', '__mc_count_mode', '__mc_count_recursive'];
     private const DYN_ALL = ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_spread_ref', '__nat_call_arr_ref'];
 
@@ -147,6 +152,9 @@ final class Routes
         }
         if (isset(self::ARITY_ROUTES[$name])) {
             $out[] = self::ARITY_ROUTES[$name];
+        }
+        if (isset(self::PAIR_TAKING[$name])) {
+            $out[] = self::PARENT_CLASS;
         }
         return $out;
     }

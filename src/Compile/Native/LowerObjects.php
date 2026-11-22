@@ -756,7 +756,9 @@ trait LowerObjects
             if (!($dv instanceof \Compile\Mir\IntConst || $dv instanceof \Compile\Mir\BoolConst || $dv instanceof \Compile\Mir\NullConst
                 || $dv instanceof \Compile\Mir\FloatConst || $dv instanceof \Compile\Mir\StringConst
                 || ($dv instanceof \Compile\Mir\ArrayLit && $dv->elements === [])
-                || ($dv instanceof \Compile\Mir\Call && $dv->args === [] && \in_array($dv->function, ['__mir_stdin', '__mir_stdout', '__mir_stderr'], true)))) {
+                || ($dv instanceof \Compile\Mir\Call && $dv->args === [] && \in_array($dv->function, ['__mir_stdin', '__mir_stdout', '__mir_stderr'], true))
+                // `$in = STDIN`: the cached stream resource (LowerPrelude::stdStreamNode)
+                || ($dv instanceof \Compile\Mir\Call && $dv->function === '__mc_std_res'))) {
                 break;
             }
             $args[] = $dv;
@@ -2591,7 +2593,7 @@ trait LowerObjects
             return $d;
         }
         if ($name === 'method_exists' && \count($a) === 2 && $a[1] instanceof \Compile\Mir\StringConst) {
-            return $this->methodExists($a[0], $a[1]->value);
+            return $this->methodExists($a[0], $a[1]->value, $n);
         }
         if ($name === '__mir_prop_inited' && \count($a) === 2 && $a[1] instanceof \Compile\Mir\StringConst && $k === 'o') {
             $c = $this->objClass($a[0]);
@@ -2659,7 +2661,7 @@ trait LowerObjects
      * `method_exists($x, 'm')`: a class-name literal folds; an object is tested by class id against the classes
      * that have the method. ponytail: a cell that holds no object (a class name in a `mixed`) raises.
      */
-    private function methodExists(Node $x, string $m): int
+    private function methodExists(Node $x, string $m, \Compile\Mir\Call $site): int
     {
         if ($x instanceof \Compile\Mir\StringConst) {
             return $this->kInt($this->hasMethod(\ltrim($x->value, '\\'), $m) ? 1 : 0);
@@ -2718,7 +2720,7 @@ trait LowerObjects
             $this->localKind[$tmp] = 'c';
             $this->locals[$tmp] = $c;
             $this->emit(new LirOp('mov', $d, [$this->userCall($this->synth(self::METHOD_EXISTS_CLS, [new \Compile\Mir\LoadLocal($tmp, Type::cell()),
-                new \Compile\Mir\StringConst(\implode('|', $names), Type::string_())], Type::bool_(), $x))]));
+                new \Compile\Mir\StringConst(\implode('|', $names), Type::string_())], Type::bool_(), $site))]));
             if ($this->cellOwned($x)) {
                 $this->cellDrop($c);
             }
@@ -2829,6 +2831,7 @@ trait LowerObjects
         $this->br($rest);
         $this->start($rest);
         $this->emit(new LirOp('mov', $d, [$this->call(self::CARR, [$c], 'i')]));
+        $this->checkExc($this->stmtLive);
         $this->start($join);
         return $d;
     }
@@ -2856,9 +2859,11 @@ trait LowerObjects
                 $this->br($jn);
                 $this->start($nb);
                 $this->emit(new LirOp('mov', $d, [$this->call(self::CARR, [$c], 'i')]));
+                $this->checkExc($this->stmtLive);
                 $this->start($jn);
             } else {
                 $d = $this->jsonView($c) ?? $this->call(self::CARR, [$c], 'i');
+                $this->checkExc($this->stmtLive);
             }
             if ($this->cellOwned($op)) {
                 $this->cellDrop($c);
@@ -2886,9 +2891,8 @@ trait LowerObjects
         $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $go->id));
         $this->start($go);
         $v = $this->call($hooked ? self::HVIEW : self::OVIEW, [$p], 'i');
-        if ($hooked) {
-            $this->checkExc($this->stmtLive);
-        }
+        // (the plain view may raise too: a class whose slots it reads through a raising helper)
+        $this->checkExc($this->stmtLive);
         $this->emit(new LirOp('mov', $d, [$v]));
         $this->start($join);
         $this->dropOperand($op, $p);

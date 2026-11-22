@@ -67,6 +67,7 @@ trait LowerRefs
     private function resetRefs(FunctionDef $fd): void
     {
         RefPlan::$dynRef = self::dynRefPos($fd);
+        RefPlan::$dynRefClosure = self::dynRefPos($fd, true);
         $this->rp = new RefPlan($fd, $this->callees, $this->refTargets(...), \count(self::closureCaps($fd) ?? []));
         $this->refAddr = [];
         $this->refOwn = [];
