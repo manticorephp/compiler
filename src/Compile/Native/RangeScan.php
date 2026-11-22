@@ -83,16 +83,6 @@ final class RangeScan
         $poolF = $x64 ? X64\Isel::POOL_F : self::POOL_F;
         foreach ($order as $v) {
             $s = $rg->start[$v];
-            foreach ($active as $key => $list) {
-                /** @var int[] $keep */
-                $keep = [];
-                foreach ($list as $u) {
-                    if ($rg->end[$u] >= $s) {
-                        $keep[] = $u;
-                    }
-                }
-                $active[$key] = $keep;
-            }
             $isF = isset($fpr[$v]);
             $base = $isF ? 32 : 0;
             if ($isF) {
@@ -107,6 +97,17 @@ final class RangeScan
             foreach ($pool as $r) {
                 $hit = -1;
                 $n = 0;
+                if (isset($active[$base + $r])) {
+                    // (the vregs whose range ended before this start leave the register's list when it is next asked)
+                    /** @var int[] $keep */
+                    $keep = [];
+                    foreach ($active[$base + $r] as $u) {
+                        if ($rg->end[$u] >= $s) {
+                            $keep[] = $u;
+                        }
+                    }
+                    $active[$base + $r] = $keep;
+                }
                 foreach ($active[$base + $r] ?? [] as $u) {
                     if ($rg->overlaps($v, $u)) {
                         $hit = $u;

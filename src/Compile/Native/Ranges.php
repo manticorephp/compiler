@@ -161,14 +161,34 @@ final class Ranges
         $j = 0;
         while ($i < $nx && $j < $ny) {
             if ($x[$i + 1] < $y[$j]) {
-                $i += 2;
+                $i = self::skipTo($x, $i + 2, $nx, $y[$j]);
             } elseif ($y[$j + 1] < $x[$i]) {
-                $j += 2;
+                $j = self::skipTo($y, $j + 2, $ny, $x[$i]);
             } else {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * The first segment at or after `$from` (an even index) of `$r` that ends at or after `$p`, by binary search: a
+     * long-lived vreg of a big function has thousands of segments, and the linear walk made allocation quadratic.
+     * @param int[] $r
+     */
+    private static function skipTo(array $r, int $from, int $n, int $p): int
+    {
+        $lo = $from >> 1;
+        $hi = $n >> 1;
+        while ($lo < $hi) {
+            $mid = ($lo + $hi) >> 1;
+            if ($r[2 * $mid + 1] < $p) {
+                $lo = $mid + 1;
+            } else {
+                $hi = $mid;
+            }
+        }
+        return 2 * $lo;
     }
 
     public function crosses(int $v): bool
