@@ -511,12 +511,13 @@ trait LowerBuiltins
             // a literal class and an object subject: `instanceof` without the class itself
             return $this->instanceOf(new Instanceof_($a[0], \ltrim($a[1]->value, '\\')), true);
         }
-        if (($name === 'is_a' || $name === 'is_subclass_of') && ($argc === 2 || ($argc === 3 && $a[2] instanceof BoolConst))
+        if (($name === 'is_a' || $name === 'is_subclass_of') && ($argc === 2 || ($argc === 3 && $a[2]->type->kind === Type::KIND_BOOL))
             && isset($this->callees[self::IS_A_ANY])) {
-            // a runtime class (a string or an object: `$x instanceof $t`): the registry walks the parents and interfaces
-            $str = $argc === 3 ? $a[2]->value : $name === 'is_subclass_of';
+            // a runtime class (a string or an object: `$x instanceof $t`) or a run-time allow_string: the registry walks the
+            // parents and interfaces
+            $str = $argc === 3 ? $a[2] : new BoolConst($name === 'is_subclass_of', Type::bool_());
             return $this->userCall($this->synth(self::IS_A_ANY, [new \Compile\Mir\Box_($a[0], Type::cell()), new \Compile\Mir\Box_($a[1], Type::cell()),
-                new BoolConst($str, Type::bool_()), new BoolConst($name === 'is_subclass_of', Type::bool_())], Type::bool_(), $n));
+                $str, new BoolConst($name === 'is_subclass_of', Type::bool_())], Type::bool_(), $n));
         }
         if ($name === '__float_bits' && $argc === 1) {
             $d = $this->f->newVreg();
@@ -586,8 +587,8 @@ trait LowerBuiltins
             }
             return $d;
         }
-        if ($name === 'strlen' && $argc === 1 && self::kind($a[0]->type) === 'c') {
-            // php's string form of the cell (a TypeError for an array), then its length
+        if ($name === 'strlen' && $argc === 1 && \in_array(self::kind($a[0]->type), ['c', 'i', 'f'], true)) {
+            // php's string form of the cell (a TypeError for an array) or of a scalar (the coercion of a non-strict call), then its length
             $s = $this->strOperand($a[0]);
             $d = $this->f->newVreg();
             $this->emit(new LirOp('ld', $d, [$s], MemoryAbi::STRING_LEN_OFFSET));

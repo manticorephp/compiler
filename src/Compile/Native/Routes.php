@@ -217,6 +217,10 @@ final class Routes
             }
             return $pk === TokenKind::OpenParen || $pk === TokenKind::Comma || $pk === TokenKind::OpenBracket ? self::DYN_ALL : [];
         }
+        if ($t->kind === TokenKind::Keyword && \strtolower($t->lexeme) === 'instanceof' && $nk !== TokenKind::Identifier) {
+            // `$x instanceof $cls` / `static::$cls`: the front end's `is_a` with a run-time class (LowerBuiltins)
+            return self::REACH['is_a'];
+        }
         if ($t->kind === TokenKind::CloseParen && $nk === TokenKind::OpenParen) {
             // `(expr)(args)` / `f()(args)`: the result of an expression is invoked
             return self::DYN;

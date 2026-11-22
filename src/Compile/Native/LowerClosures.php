@@ -447,7 +447,9 @@ trait LowerClosures
         }
         if ($n instanceof \Compile\Mir\NewObj) {
             self::$newClasses[$n->class] = true;
-            return [];
+            if (!self::hasSpread($n->args)) {
+                return [];
+            }
         }
         if ($n instanceof Call && $n->function === '__nat_dyn_vis') {
             // `$o->$m(args)` (MirFixups): any method may be named, a visibility check against the site's class
@@ -491,11 +493,12 @@ trait LowerClosures
                 $need[] = self::DYN;
             }
         }
-        $spreadM = ($n instanceof \Compile\Mir\MethodCall_ || $n instanceof \Compile\Mir\StaticCall_) && self::hasSpread($n->args);
+        $spreadM = ($n instanceof \Compile\Mir\MethodCall_ || $n instanceof \Compile\Mir\StaticCall_ || $n instanceof \Compile\Mir\NewObj) && self::hasSpread($n->args);
         if ($spreadM) {
-            // a spread into a method call: through the method's thunk ({@see spreadMethod}), a table 1 row
-            self::$strLits[$n->method] = true;
-            self::$litFrom[$n->method][$from] = true;
+            // a spread into a method call (a constructor too): through the method's thunk ({@see spreadMethod}), a table 1 row
+            $mname = $n instanceof \Compile\Mir\NewObj ? '__construct' : $n->method;
+            self::$strLits[$mname] = true;
+            self::$litFrom[$mname][$from] = true;
             if ($n instanceof \Compile\Mir\StaticCall_) {
                 self::$strLits[$n->class . '::' . $n->method] = true;
             }

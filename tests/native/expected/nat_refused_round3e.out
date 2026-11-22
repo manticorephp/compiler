@@ -1,0 +1,12 @@
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+int(5)
+int(1)
+string(1) "5"
+string(2) "77"
+strlen() expects exactly 1 argument, 2 given
+MIXED
+5,2
+4

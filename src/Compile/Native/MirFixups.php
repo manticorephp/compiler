@@ -145,6 +145,12 @@ final class MirFixups
                     // a float key of an array is truncated (php's key cast; a null index here is the append `[]`)
                     $n->index = self::castKey($n->index, false);
                 }
+                if ($n instanceof \Compile\Mir\Call && !isset($fns[$n->function]) && \strtolower($n->function) !== $n->function
+                    && (isset($fns[\strtolower($n->function)]) || isset(Lower::BUILTIN_SET[\strtolower($n->function)])
+                        || \in_array(\strtolower($n->function), \Compile\Mir\UndefinedFunctionScan::BUILTIN_NAMES, true))) {
+                    // function names are case-insensitive (a folded `$f = 'STRTOUPPER'; $f(…)`)
+                    $n->function = \strtolower($n->function);
+                }
                 if ($n instanceof \Compile\Mir\Call && $n->function === 'array_key_exists' && \count($n->args) === 2 && $n->args[1]->type->isArray()) {
                     $n->args[0] = self::castKey($n->args[0], true);
                 }
@@ -176,7 +182,7 @@ final class MirFixups
                 if ($n instanceof \Compile\Mir\NewDynObj && !$user && $n->classExpr instanceof LoadLocal) {
                     // internal code naming its class in a local (`$cls = 'Filter\\FilterFailedException'; new $cls(…)`: the
                     // stdlib cannot spell a prelude class): that class is rooted in the registry ({@see ReflData::roots})
-                    foreach (self::stringStores($fd->body, $n->classExpr->name) as $lit) {
+                    foreach (self::stringStores($fd->body, $n->classExpr->name) ?: self::capturedStrings($m, $fd, $n->classExpr->name) as $lit) {
                         foreach ($m->classes as $cn => $_) {
                             if (\strcasecmp((string)$cn, \ltrim($lit, '\\')) === 0) {
                                 $m->reflectNames[(string)$cn] = true;
@@ -735,6 +741,43 @@ final class MirFixups
     }
 
     /** @return string[] the string literals stored into local `$name` under `$n` */
+    /**
+     * The string literals a closure's capture `$name` holds: its creating function's stores into the captured local
+     * (`$cls = 'PDO'; function () use ($cls) { new $cls(…); }`).
+     * @return string[]
+     */
+    private static function capturedStrings(\Compile\Mir\Module $m, \Compile\Mir\FunctionDef $fd, string $name): array
+    {
+        if (!\str_starts_with($fd->name, '__closure_') || !\ctype_digit(\substr($fd->name, 10))) {
+            return [];
+        }
+        $id = (int)\substr($fd->name, 10);
+        $at = -1;
+        foreach ($fd->params as $i => $p) {
+            if ($p->name === $name) {
+                $at = $i;
+            }
+        }
+        if ($at < 0) {
+            return [];
+        }
+        foreach ($m->functions as $pf) {
+            /** @var Node[] $stack */
+            $stack = [$pf->body];
+            while ($stack !== []) {
+                $x = \array_pop($stack);
+                if ($x instanceof \Compile\Mir\Closure_ && $x->id === $id) {
+                    $cap = $x->captures[$at] ?? null;
+                    return $cap instanceof LoadLocal ? self::stringStores($pf->body, $cap->name) : [];
+                }
+                foreach (\Compile\Mir\Walk::children($x) as $c) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        return [];
+    }
+
     private static function stringStores(Node $n, string $name): array
     {
         /** @var string[] $out */

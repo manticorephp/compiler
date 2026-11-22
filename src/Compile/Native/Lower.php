@@ -407,6 +407,7 @@ final class Lower
             self::$refusals = [];
         }
         self::$reflUsed = false;
+        self::$undefinedFns = [];
         $propsReached = false;
         self::$exitUsed = false;
         self::$ccTargets = [];
@@ -628,7 +629,17 @@ final class Lower
                     }
                     if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
                         $callee = $n->function;
-                        if (!isset($byName[$callee])) {
+                        if (!isset($byName[$callee]) && !$collect && \Manticore\CompileArgs::$allowUndefinedTraps
+                            && !\in_array(\strtolower(\ltrim($callee, '\\')), \Compile\Mir\UndefinedFunctionScan::BUILTIN_NAMES, true)) {
+                            // `--allow-undefined-traps`: a function nothing defines (no unit, no stdlib body, no emitter
+                            // builtin) is php's run-time "Call to undefined function" ({@see userCall})
+                            self::$undefinedFns[$callee] = true;
+                            if ($n->type->kind === Type::KIND_UNKNOWN) {
+                                // (its value, never produced, typed so the consumer lowers)
+                                $n->type = Type::cell();
+                            }
+                        }
+                        if (!isset($byName[$callee]) && !isset(self::$undefinedFns[$callee])) {
                             if (!$collect && !self::refused($name, 'native: ' . $name . ': call to non-user function ' . $callee)) {
                                 throw new \RuntimeException('native: ' . $name . ': call to non-user function ' . $callee);
                             }
@@ -688,8 +699,9 @@ final class Lower
                         $extra[] = '__nat_cell_bitnot';
                     }
                     if ($n instanceof Call && ($n->function === 'is_a' || $n->function === 'is_subclass_of') && \count($n->args) >= 2
-                        && !($n->args[1] instanceof \Compile\Mir\StringConst)) {
-                        // a runtime class: LowerBuiltins' registry walk
+                        && (!($n->args[1] instanceof \Compile\Mir\StringConst) || self::kind($n->args[0]->type) !== 'o'
+                            || (\count($n->args) === 3 && !($n->args[2] instanceof BoolConst)))) {
+                        // a runtime class, or a subject that may be a class name: LowerBuiltins' registry walk
                         $extra[] = self::IS_A_ANY;
                         $extra[] = '__nat_is_a_str';
                         $extra[] = '__nat_refl_find';
@@ -3856,8 +3868,18 @@ final class Lower
     /** The next {@see invokeArr} reaches a by-ref parameter ({@see spreadByRef}). */
     private bool $spreadRef = false;
 
+    /** @var array<string, bool> functions nothing defines, called under `--allow-undefined-traps` ({@see walk}) */
+    public static array $undefinedFns = [];
+
     private function userCall(Call $n, bool $raw = false): int
     {
+        if (isset(self::$undefinedFns[$n->function])) {
+            // php raises before it evaluates the arguments
+            $this->raise('Error', $this->lit('Call to undefined function ' . \ltrim($n->function, '\\') . '()'), false);
+            $this->start($this->f->newBlock());
+            $k = self::kind($n->type);
+            return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
+        }
         if (isset($this->ffi[$n->function])) {
             return $this->ffiCall($n, $this->ffi[$n->function]);
         }
@@ -4003,6 +4025,16 @@ final class Lower
         $name = $n->function;
         $a = $n->args;
         $argc = \count($a);
+        if ($argc > 1 && \in_array($name, ['strlen', 'strtoupper', 'strtolower', 'ord', 'chr', 'array_key_first', 'array_key_last'], true) && !self::hasSpread($a)) {
+            // a one-parameter internal function written with more: php's ArgumentCountError once the arguments are evaluated
+            foreach ($a as $x) {
+                $this->stmt($x);
+            }
+            $this->raise('ArgumentCountError', $this->lit($name . '() expects exactly 1 argument, ' . (string)$argc . ' given'), false);
+            $this->start($this->f->newBlock());
+            $k = self::kind($n->type);
+            return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : ($k === 's' ? $this->lit('') : $this->kInt(0)));
+        }
         $r = $this->stdBuiltin($n);
         if ($r >= 0) {
             return $r;
@@ -4106,11 +4138,17 @@ final class Lower
         if ($name === 'intdiv' && $argc === 2) {
             return $this->intDiv($a[0], $a[1]);
         }
-        if (($name === 'strtoupper' && $argc === 1 || $name === 'str_repeat' && $argc === 2) && self::kind($a[0]->type) === 's') {
+        if (($name === 'strtoupper' && $argc === 1 || $name === 'str_repeat' && $argc === 2) && \in_array(self::kind($a[0]->type), ['s', 'i', 'f'], true)) {
             $mark = \count($this->tmpV);
-            $s = $this->expr($a[0]);
-            $this->holdIfFresh($a[0], $s);
-            $this->nullStrArg($name, 1, 'string', $s);
+            // (an int / float / bool: its string form, the coercion of a non-strict call)
+            $conv = self::kind($a[0]->type) !== 's';
+            $s = $conv ? $this->strOperand($a[0]) : $this->expr($a[0]);
+            if ($conv) {
+                $this->pushTmp($s, 's');
+            } else {
+                $this->holdIfFresh($a[0], $s);
+                $this->nullStrArg($name, 1, 'string', $s);
+            }
             /** @var int[] $args */
             $args = [$s];
             if ($argc === 2) {
@@ -4121,7 +4159,7 @@ final class Lower
             }
             $this->truncTmp($mark);
             $d = $this->call($name === 'strtoupper' ? Runtime::UPPER : Runtime::REPEAT, $args, 's');
-            if ($this->freshStr($a[0])) {
+            if ($conv || $this->freshStr($a[0])) {
                 $this->release($s);
             }
             return $d;

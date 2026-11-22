@@ -1317,16 +1317,20 @@ trait LowerObjects
             $this->checkExc($n->ownLive);
         }
         $ctor = $n->bare ? '' : $this->ct->methodFn($c, '__construct');
-        if ($ctor !== '') {
+        if ($ctor !== '' && self::hasSpread($n->args)) {
+            // `new C(...$xs)`: the constructor through its thunk, the arguments bound at run time ({@see spreadMethod})
+            $tmp = '__nsp' . (string)$this->kfN++;
+            $this->localKind[$tmp] = 'o';
+            $this->locals[$tmp] = $p;
+            $this->spreadMethod(new \Compile\Mir\LoadLocal($tmp, Type::obj($c)), '__construct', $n->args, Type::void(), $n->line, $n->ownLive);
+        } elseif ($ctor !== '') {
             $this->faArgc = $n->srcArgc;
             $this->callMethod($ctor, $p, $n->args, $n->ownLive, $n->line);
         } else {
             // no constructor: php evaluates the arguments and drops them
             foreach ($n->args as $a) {
-                if ($a instanceof \Compile\Mir\Spread_) {
-                    $this->reject('new ' . $c . ' with a spread and no constructor', '');
-                }
-                $this->stmt($a);
+                // (a spread's operand too: nothing binds its elements)
+                $this->stmt($a instanceof \Compile\Mir\Spread_ ? $a->operand : $a);
             }
         }
         $this->truncTmp($mark);
