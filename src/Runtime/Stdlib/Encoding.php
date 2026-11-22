@@ -446,10 +446,12 @@ function __mc_parse_str_assign(array &$arr, string $rawKey, string $val): void
             $i = $i + 1;
         }
     }
-    if (!isset($arr[$base]) || !\is_array($arr[$base])) {
-        $arr[$base] = [];
-    }
-    \__mc_nested_assign($arr[$base], $segs, 0, $val);
+    // (the child taken out, filled and put back: no reference to an element)
+    /** @var array<string,mixed> $child */
+    $child = isset($arr[$base]) && \is_array($arr[$base]) ? $arr[$base] : [];
+    $arr[$base] = [];
+    \__mc_nested_assign($child, $segs, 0, $val);
+    $arr[$base] = $child;
 }
 
 /**
@@ -502,20 +504,22 @@ function __mc_nested_assign(array &$node, array $segs, int $idx, string $val): v
             $node[$ik] = $val;
             return;
         }
-        if (!isset($node[$ik]) || !\is_array($node[$ik])) {
-            $node[$ik] = [];
-        }
-        \__mc_nested_assign($node[$ik], $segs, $idx + 1, $val);
+        /** @var array<string,mixed> $child */
+        $child = isset($node[$ik]) && \is_array($node[$ik]) ? $node[$ik] : [];
+        $node[$ik] = [];
+        \__mc_nested_assign($child, $segs, $idx + 1, $val);
+        $node[$ik] = $child;
         return;
     }
     if ($last) {
         $node[$seg] = $val;
         return;
     }
-    if (!isset($node[$seg]) || !\is_array($node[$seg])) {
-        $node[$seg] = [];
-    }
-    \__mc_nested_assign($node[$seg], $segs, $idx + 1, $val);
+    /** @var array<string,mixed> $child */
+    $child = isset($node[$seg]) && \is_array($node[$seg]) ? $node[$seg] : [];
+    $node[$seg] = [];
+    \__mc_nested_assign($child, $segs, $idx + 1, $val);
+    $node[$seg] = $child;
 }
 
 /**

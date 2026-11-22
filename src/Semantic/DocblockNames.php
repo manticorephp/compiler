@@ -109,15 +109,6 @@ final class DocblockNames
         $asNext = false;
         $itemKind = false;
         $clauseKind = false;
-        $flush = function () use (&$prefix, &$cur, &$alias, &$itemKind, &$clauseKind, &$uses): void {
-            if ($cur !== '' && !$itemKind && !$clauseKind) {
-                $fqn = $prefix . \ltrim($cur, '\\');
-                $uses[$alias !== '' ? $alias : \substr($fqn, (int)\strrpos('\\' . $fqn, '\\'))] = $fqn;
-            }
-            $cur = '';
-            $alias = '';
-            $itemKind = false;
-        };
         foreach ($toks as $t) {
             $k = $t->kind;
             if ($k === TokenKind::Keyword && ($t->lexeme === 'function' || $t->lexeme === 'const') && $cur === '') {
@@ -132,10 +123,25 @@ final class DocblockNames
                 $prefix = \trim($cur, '\\') . '\\';
                 $cur = '';
             } elseif ($k === TokenKind::Comma || $k === TokenKind::CloseBrace) {
-                $flush();
+                self::flushUse($prefix, $cur, $alias, $itemKind, $clauseKind, $uses);
             }
         }
-        $flush();
+        self::flushUse($prefix, $cur, $alias, $itemKind, $clauseKind, $uses);
+    }
+
+    /**
+     * The import a `use` item names, then the item state reset.
+     * @param array<string, string> $uses alias → FQN
+     */
+    private static function flushUse(string $prefix, string &$cur, string &$alias, bool &$itemKind, bool $clauseKind, array &$uses): void
+    {
+        if ($cur !== '' && !$itemKind && !$clauseKind) {
+            $fqn = $prefix . \ltrim($cur, '\\');
+            $uses[$alias !== '' ? $alias : \substr($fqn, (int)\strrpos('\\' . $fqn, '\\'))] = $fqn;
+        }
+        $cur = '';
+        $alias = '';
+        $itemKind = false;
     }
 
     /**

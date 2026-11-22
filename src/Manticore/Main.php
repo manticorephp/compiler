@@ -5741,9 +5741,10 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     \Compile\Debug::$lazyObjects = $demand->mentionsAny(['newLazyGhost']);
     \Compile\Debug::$btObjects = $demand->calls('debug_backtrace');
     $useWeak = \Compile\Debug::$lazyObjects || $demand->mentionsAny(['WeakMap', 'WeakReference']);
-    $useVarDump = $demand->calls('var_dump');
+    // (the native printers, prelude/native/printers.php, call the prelude bodies by their own names)
+    $useVarDump = $demand->callsAny(['var_dump', '__mir_var_dump']);
     $useVarExport = $demand->calls('var_export');
-    $usePrintR = $demand->calls('print_r');
+    $usePrintR = $demand->callsAny(['print_r', '__mir_print_r_str']);
     // Token-based, so the compiler's own `$fn === 'serialize'` string literals
     // (EmitLlvm::isTagConsumer, CheckTypeDefs::observesObject) demand nothing,
     // and `unserialize(` does not match `serialize`.

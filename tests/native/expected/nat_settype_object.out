@@ -1,0 +1,7 @@
+stdClass {"0":1,"a":2,"5":"x"}
+stdClass []
+stdClass {"scalar":5}
+stdClass {"scalar":"str"}
+stdClass {"scalar":2.5}
+stdClass {"scalar":true}
+bool(true)

@@ -3898,7 +3898,8 @@ final class UnifiedArrayRuntime
      * before promoting), and a raw int slot may hold the same bit pattern.
      * Null = the walk owns nothing, a plain load. Returns [continuation, word].
      *
-     * @return array{0: Block, 1: Value}
+     * (qualified: a docblock short name resolves without the file's `use`, and `Block` names several classes)
+     * @return array{0: \Codegen\Llvm\Block, 1: \Codegen\Llvm\Value}
      */
     private function loadElemForCopy(FunctionDef $fn, Block $b, Value $slot, ?Value $cellSlots, string $tag): array
     {
@@ -5468,7 +5469,12 @@ final class UnifiedArrayRuntime
         $packedRaw = $init->and_($raw, $init->icmp('eq', $ishash, Value::int(Type::i1(), 0)));
         $init->brIf($packedRaw, $chunkSel, $head);
         $chunkSel->brIf($chunkSel->icmp('ne', $isF, Value::int(Type::i64(), 0)), $fHead, $iHead);
-        foreach ([[$iHead, $iBody, $iNext, false], [$fHead, $fBody, $fNext, true]] as [$ch, $cb, $cn, $isFloat]) {
+        // (two typed passes, not a loop over `[[$iHead, …, false], …]` tuples: those bind cells)
+        for ($g = 0; $g < 2; $g++) {
+            $isFloat = $g === 1;
+            $ch = $isFloat ? $fHead : $iHead;
+            $cb = $isFloat ? $fBody : $iBody;
+            $cn = $isFloat ? $fNext : $iNext;
             $ci = $ch->load(Type::i64(), $iSlot);
             $ni = $ch->add($ci, Value::int(Type::i64(), 8));
             $ch->brIf($ch->icmp('sgt', $ni, $len), $head, $cb);

@@ -175,9 +175,15 @@ function __mc_lazy_make(object $o, mixed $init): object
         $saved[] = \peek_i64($p, $i * 8);
         \poke_i64($p, $i * 8, 0);
     }
-    __McLazy::$m ??= new \WeakMap();
-    __McLazy::$m[$o] = ['init' => $init, 'map' => $saved, 'run' => false];
+    $m = __mc_lazy_map();
+    $m[$o] = ['init' => $init, 'map' => $saved, 'run' => false];
     return $o;
+}
+
+/** The pending lazy objects (a local handle: the map is written through it, never through the static) */
+function __mc_lazy_map(): \WeakMap
+{
+    return __McLazy::$m ??= new \WeakMap();
 }
 
 function __mc_lazy_pending(object $o): bool
@@ -197,10 +203,12 @@ function __mc_lazy_restore(object $o, array $saved): void
 function __mc_lazy_init(object $o): void
 {
     if (!__mc_lazy_pending($o)) { return; }
-    $e = __McLazy::$m[$o];
+    $m = __mc_lazy_map();
+    /** @var array<string, mixed> $e */
+    $e = $m[$o];
     if ($e['run']) { return; }
     $e['run'] = true;
-    __McLazy::$m[$o] = $e;
+    $m[$o] = $e;
     __mc_lazy_restore($o, $e['map']);
     $init = $e['init'];
     try {
@@ -208,19 +216,21 @@ function __mc_lazy_init(object $o): void
     } catch (\Throwable $t) {
         if (__mc_lazy_pending($o)) {
             $e['run'] = false;
-            __McLazy::$m[$o] = $e;
+            $m[$o] = $e;
         }
         throw $t;
     }
-    unset(__McLazy::$m[$o]);
+    unset($m[$o]);
 }
 
 function __mc_lazy_mark(object $o): void
 {
     if (!__mc_lazy_pending($o)) { return; }
-    $e = __McLazy::$m[$o];
+    $m = __mc_lazy_map();
+    /** @var array<string, mixed> $e */
+    $e = $m[$o];
     if (!$e['run']) { __mc_lazy_restore($o, $e['map']); }
-    unset(__McLazy::$m[$o]);
+    unset($m[$o]);
 }
 
 /** @return string[] */
