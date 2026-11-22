@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 interface Marker {}
 class Base implements Marker {}
 class Derived extends Base {}

@@ -5426,9 +5426,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         // mysqli's fetch_object builds an object of the class the program names, through ReflectionClass in the prelude.
         || $fetchObjectClass
         // the native backend builds `new $cls` through the reflection registry's constructor trampolines
-        // and `is_a` / `is_subclass_of` of a class-name subject through the registry's interface lists
-        || (CompileArgs::$backend === 'native' && ($demand->dynClassLookup() || $demand->dynInstanceof() || $demand->callsAny(['is_a', 'is_subclass_of']))
-            && !CompileArgs::$emitLibrary);
+        || (CompileArgs::$backend === 'native' && ($demand->dynClassLookup() || $demand->dynInstanceof()) && !CompileArgs::$emitLibrary);
     // PHP's reserved attribute classes. Their SEMANTICS (#[Override] checking,
     // #[Deprecated] / #[NoDiscard] diagnostics, target validation) are entirely
     // compiler-side — the declarations matter only so reflection can hand back a

@@ -235,10 +235,18 @@ final class PreludeDemand
         return $this->dynInstanceof;
     }
 
-    /** `is_a(` / `is_subclass_of(` at `$at` (the `(`): is its second argument something other than a string literal? @param Token[] $toks */
+    /**
+     * `is_a(` / `is_subclass_of(` at `$at` (the `(`): is its second argument something other than a string literal, its
+     * first a string literal (a class-name subject) or is there a third (allow_string)? Each needs the class registry.
+     * @param Token[] $toks
+     */
     private static function dynClassArg(array $toks, int $at, int $n): bool
     {
+        if ($at + 1 < $n && $toks[$at + 1]->kind === TokenKind::StringLiteral) {
+            return true;
+        }
         $depth = 0;
+        $commas = 0;
         for ($j = $at + 1; $j < $n; $j++) {
             $k = $toks[$j]->kind;
             if ($k === TokenKind::OpenParen || $k === TokenKind::OpenBracket || $k === TokenKind::OpenBrace) {
@@ -249,8 +257,13 @@ final class PreludeDemand
                 }
                 $depth--;
             } elseif ($k === TokenKind::Comma && $depth === 0) {
+                if (++$commas > 1) {
+                    return true;
+                }
                 $nk = $j + 2 < $n ? $toks[$j + 2]->kind : '';
-                return !($j + 1 < $n && $toks[$j + 1]->kind === TokenKind::StringLiteral && ($nk === TokenKind::CloseParen || $nk === TokenKind::Comma));
+                if (!($j + 1 < $n && $toks[$j + 1]->kind === TokenKind::StringLiteral && ($nk === TokenKind::CloseParen || $nk === TokenKind::Comma))) {
+                    return true;
+                }
             }
         }
         return false;
