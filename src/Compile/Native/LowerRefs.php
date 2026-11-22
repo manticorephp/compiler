@@ -355,6 +355,8 @@ trait LowerRefs
         }
         return [$arms, $disp];
     }
+    /** A post-call entry ({@see postPush}) converting a typed property slot back ({@see cellHintBack}). */
+    private const PROP_BACK = "\0prop";
     public const TREF_ASSIGN = '__nat_tref_assign';
     /** `++` / `--` through a typed box: {@see TREF_ASSIGN} with php's message for an int stepped past its range */
     public const TREF_STEP = '__nat_tref_step';
@@ -1342,7 +1344,8 @@ trait LowerRefs
                 $this->reject('unset of module cell $' . $name . ' aliased in the main scope', '');
             }
             $k = $this->localKind[$name];
-            $this->refStore(new StoreLocal($name, $k === 'c' ? new \Compile\Mir\NullConst(Type::null_())
+            // (an object's null is the null pointer: a null constant, not the int 0 an object slot refuses)
+            $this->refStore(new StoreLocal($name, $k === 'c' || $k === 'o' ? new \Compile\Mir\NullConst(Type::null_())
                 : ($k === 's' ? new \Compile\Mir\StringConst('', Type::string_()) : new \Compile\Mir\IntConst(0, Type::int_())), $this->rp->binding[$name] ?? Type::unknown()));
             return;
         }
@@ -1483,7 +1486,13 @@ trait LowerRefs
                 $bx = $this->propBox($root, $a);
                 return $pk === 'c' ? $bx : $this->refConvert($bx, $p, $ctx, $pi, $line);
             }
-            return $this->propSlotAddr($root, $a, $pk);
+            $addr = $this->propSlotAddr($root, $a, $pk);
+            if ($pk === 'a' && self::typedElems($pt) && !self::typedElems($p->type)) {
+                // a typed-element property into an erased array param (`array_splice($this->a, …)`): a buffer the
+                // callee leaves CELL-hinted is converted back to the slot's class after the call, as for a local
+                $this->postPush(self::PROP_BACK, -1, false, $addr, $pt);
+            }
+            return $addr;
         }
         if (($root instanceof \Compile\Mir\PropertyAccess_ || $root instanceof \Compile\Mir\StaticProp_) && $a instanceof ArrayAccess_) {
             // an element of a property / static array (cell elements: Module::$refElemProps): its box, so the callee
@@ -1899,24 +1908,16 @@ trait LowerRefs
             if ($name === '') {
                 continue;
             }
+            if ($name === self::PROP_BACK) {
+                if ($normal) {
+                    $this->cellHintBack($this->postSrc[$i], $this->postPt[$i]);
+                }
+                continue;
+            }
             $fs = $this->fslot($this->postSlot[$i]);
             $this->emit(new LirOp($this->localKind[$name] === 'f' ? 'ldf' : 'ld', $this->locals[$name], [$fs], 0));
             if ($normal && $this->postPt[$i]->isArray() && $this->postPt[$i]->element !== null) {
-                $l = $this->locals[$name];
-                $conv = $this->f->newBlock();
-                $chk = $this->f->newBlock();
-                $done = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$l], 0, true, '', 'eq', $done->id, $chk->id));
-                $this->start($chk);
-                $h = $this->aluK('andi', $this->ldw($l, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
-                $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $conv->id, $done->id));
-                $this->start($conv);
-                $t = $this->typedConv($l, $this->postPt[$i], $this->lit(''), $this->lit(''));
-                $this->arrRelease($l);
-                $this->emit(new LirOp('mov', $l, [$t]));
-                $this->emit(new LirOp('st', -1, [$t, $fs], 0));
-                $this->br($done);
-                $this->start($done);
+                $this->cellHintBack($fs, $this->postPt[$i], $this->locals[$name]);
             }
             if (isset($this->bkRel[$name])) {
                 // the box of an omitted by-ref default the callee keeps: the caller's count
@@ -1926,6 +1927,28 @@ trait LowerRefs
                 $this->releaseKind($this->localKind[$name], $this->locals[$name]);
             }
         }
+    }
+
+    /** The array at `*$addr` (in `$l` when the caller already loaded it): CELL-hinted → converted to `$t`, stored back. */
+    private function cellHintBack(int $addr, Type $t, int $l = -1): void
+    {
+        if ($l < 0) {
+            $l = $this->ldw($addr, 0);
+        }
+        $conv = $this->f->newBlock();
+        $chk = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$l], 0, true, '', 'eq', $done->id, $chk->id));
+        $this->start($chk);
+        $h = $this->aluK('andi', $this->ldw($l, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $conv->id, $done->id));
+        $this->start($conv);
+        $tv = $this->typedConv($l, $t, $this->lit(''), $this->lit(''));
+        $this->arrRelease($l);
+        $this->emit(new LirOp('mov', $l, [$tv]));
+        $this->emit(new LirOp('st', -1, [$tv, $addr], 0));
+        $this->br($done);
+        $this->start($done);
     }
 
     private function refCopyBack(int $mark, int $top, bool $load = true): void

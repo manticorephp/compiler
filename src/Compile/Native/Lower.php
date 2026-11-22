@@ -2495,6 +2495,33 @@ final class Lower
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
         $cond = self::CONDS[$n->op];
+        $le = self::enumOf($n->left->type);
+        $re = self::enumOf($n->right->type);
+        if ($le !== null && $re !== null && $le !== $re && \in_array($n->op, ['==', '===', '!=', '!==', '<>'], true)) {
+            // cases of two enums share ordinals natively: never the same case
+            $this->expr($n->left);
+            $this->expr($n->right);
+            $v = $this->kInt($n->op === '==' || $n->op === '===' ? 0 : 1);
+            if ($dst === '') {
+                $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $t1, $t2));
+                return -1;
+            }
+            return $v;
+        }
+        if (\in_array($n->op, ['<', '<=', '>', '>='], true) && $le !== null && $re !== null) {
+            // enum cases are uncomparable: `<` / `>` never hold, `<=` / `>=` only for the same case (php's enum handler)
+            $a = $this->expr($n->left);
+            $b = $this->expr($n->right);
+            /** @var int[] $srcs */
+            $srcs = $n->op === '<' || $n->op === '>' ? [$a, $a] : [$a, $b];
+            if ($dst === '') {
+                $this->emit(new LirOp('cbr', -1, $srcs, 0, false, '', $n->op === '<' || $n->op === '>' ? 'ne' : 'eq', $t1, $t2));
+                return -1;
+            }
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $d, $srcs, 0, false, '', $n->op === '<' || $n->op === '>' ? 'ne' : 'eq'));
+            return $d;
+        }
         $left = $n->left;
         $right = $n->right;
         if (self::imm12($left) && !self::imm12($right)) {

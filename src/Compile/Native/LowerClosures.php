@@ -128,6 +128,14 @@ trait LowerClosures
     public const REST_EXTRA = '__nat_rest_extra';
     /** Some dynamic call passes a spread or named arguments: thunks check for the not-passed mark, table 3 has names. */
     private static bool $namedDyn = false;
+    /**
+     * The argc bit `__nat_call_arr` sets for a call site's spread (`f(...$xs)`, not `call_user_func_array`): php binds a
+     * by-ref parameter to the unpacked array's element, so a thunk binds a fresh box of the value instead of raising
+     * "must be passed by reference, value given". Every thunk masks it off at entry ({@see thunkEntry}).
+     */
+    public const SPREAD_ARGC = 1 << 40;
+    /** The current thunk's spread bit (a vreg; -1 outside a thunk with by-ref parameters). */
+    private int $thunkSpread = -1;
     /** Some user code builds a callable array whose method name is computed (`[$o, 'get' . $x]`): table 1 takes every method. */
     private static bool $allMethods = false;
     /** @var array<string, bool> classes `$o->$m()` sites run in ({@see __nat_dyn_vis}'s scope names): in table 2 */
@@ -1125,6 +1133,9 @@ trait LowerClosures
     {
         [$req, $m, $defaults, $display, $names] = self::$thunks[$fd->name];
         $refs = self::$thunks[$fd->name][6];
+        $argc0 = $this->locals['__argc'];
+        $this->thunkSpread = $refs !== [] ? $this->aluK('lsri', $argc0, 40) : -1;
+        $this->emit(new LirOp('mov', $argc0, [$this->aluK('andi', $argc0, self::SPREAD_ARGC - 1)]));
         foreach ($refs as $i => $_) {
             // every exit (a raise below included) gives back the box of each by-ref param: none yet
             $name = '__a' . (string)$i;
@@ -1410,6 +1421,17 @@ trait LowerClosures
             $this->br($val);
         }
         $this->start($val);
+        if ($this->thunkSpread >= 0) {
+            // a call site's spread: a reference to the unpacked (temporary) element, a box of its value
+            $boxIt = $this->f->newBlock();
+            $bad = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->thunkSpread], 0, true, '', 'ne', $boxIt->id, $bad->id));
+            $this->start($boxIt);
+            $this->cellRetain($w);
+            $this->emit(new LirOp('mov', $a, [$this->call(RefRuntime::NEW, [$w], 'i')]));
+            $this->br($join);
+            $this->start($bad);
+        }
         $this->raise('Error', $this->lit($what . ' must be passed by reference, value given'), false);
         $this->start($miss);
         if ($d === null && self::$namedDyn) {
@@ -1903,7 +1925,16 @@ trait LowerClosures
                 $acc->line = $n->line;
             }
         }
-        $call = new Call($byRef && isset($this->callees[self::DYN_ARR_REF]) ? self::DYN_ARR_REF : self::DYN_ARR, [$n->callee, $acc ?? new \Compile\Mir\ArrayLit($lead, $vt)], Type::cell());
+        $ref = $byRef && isset($this->callees[self::DYN_ARR_REF]);
+        $cargs = [$n->callee, $acc ?? new \Compile\Mir\ArrayLit($lead, $vt)];
+        foreach ($n->args as $a) {
+            if ($a instanceof \Compile\Mir\Spread_ && !$a->bound) {
+                // a call site's spread ({@see SPREAD_ARGC})
+                $cargs[] = new \Compile\Mir\BoolConst(true, Type::bool_());
+                break;
+            }
+        }
+        $call = new Call($ref ? self::DYN_ARR_REF : self::DYN_ARR, $cargs, Type::cell());
         $call->line = $n->line;
         $call->ownLive = $n->ownLive;
         $this->dynSite($n->line);

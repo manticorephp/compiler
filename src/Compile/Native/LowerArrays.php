@@ -558,7 +558,8 @@ trait LowerArrays
     {
         $kk = $this->keyKind($n->index);
         $key = $this->expr($n->index);
-        if ($n->probe && \in_array(self::kind($n->type), ['i', 'f', 'a', 'o', 'c', 's'], true) && self::enumOf($n->type) === null) {
+        if (($n->probe || $n->silenced) && \in_array(self::kind($n->type), ['i', 'f', 'a', 'o', 'c', 's'], true) && self::enumOf($n->type) === null) {
+            // (`@$a[$k]`: the silenced read answers null, as a probe)
             return $this->probeRead($n, $a, $kk, $key);
         }
         if ($kk === 'i') {
@@ -1462,8 +1463,8 @@ trait LowerArrays
         $w = $this->slotWord($n->value, $slot);
         $inner = $base->type->isArray() ? $base->type->element : null;
         if ($slot === 'a' && $inner !== null && $inner->isArray() && $inner->element !== null && self::kind($n->value->type) === 'a'
-            && self::cellElems($n->value->type) && \in_array($inner->element->kind, [Type::KIND_INT, Type::KIND_BOOL, Type::KIND_FLOAT, Type::KIND_STRING], true)) {
-            // a cell list into a slot whose arrays hold one scalar class (`array<string, bool[]>`): converted, as a
+            && self::cellElems($n->value->type) && self::typedElems($inner)) {
+            // a cell list into a slot whose arrays hold one class (`array<string, bool[]>`, `T[][]`): converted, as a
             // typed parameter converts it, so a later typed read of the element is not a cell word
             $t = $this->typedConv($w, $inner, $this->lit(''), $this->lit(''));
             $this->arrRelease($w);

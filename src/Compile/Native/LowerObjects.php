@@ -804,7 +804,7 @@ trait LowerObjects
                 $vals[] = $this->cellArg($fd, $i + $skip, $ca, $line);
                 continue;
             }
-            if ($pk === 'a' && self::typedElems($p->type) && self::kind($a->type) === 'a' && self::cellElems($a->type)) {
+            if ($pk === 'a' && self::typedElems($p->type) && self::kind($a->type) === 'a' && self::cellsBelow($a->type, $p->type)) {
                 // a cell-element array into a typed-element parameter (`string[]`): a converted +1 copy, given back after
                 $v = $this->expr($a);
                 $mark = \count($this->tmpV);
@@ -848,6 +848,18 @@ trait LowerObjects
             }
         }
         return $vals;
+    }
+
+    /** Does array type `$a` hold cells at a level where `$p` names a class (`array<string, vec[cell]>` into `array<string, bool[]>`)? */
+    private static function cellsBelow(Type $a, Type $p): bool
+    {
+        if (!$a->isArray() || !$p->isArray() || $a->element === null || $p->element === null) {
+            return false;
+        }
+        if (self::cellElems($a)) {
+            return !self::cellElems($p);
+        }
+        return self::cellsBelow($a->element, $p->element);
     }
 
     /** Give back a receiver {@see holdPropArg} retained. */

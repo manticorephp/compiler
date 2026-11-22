@@ -268,10 +268,11 @@ function __nat_call_dyn(mixed $c, int $argc, int $argv): mixed
 /**
  * Call callable `$c` with an argument array (a spread, named arguments): integer keys are positional, string keys
  * name a parameter of the target (its thunk's names, table 3); a parameter skipped between them is passed as the
- * "not passed" mark, which the thunk replaces by its default or reports.
+ * "not passed" mark, which the thunk replaces by its default or reports. `$spread`: a call site's `...$xs` (not
+ * call_user_func_array): argc carries bit 40 (LowerClosures::SPREAD_ARGC), a by-ref parameter binds a box of the value.
  * @param mixed[] $args
  */
-function __nat_call_arr(mixed $c, array $args): mixed
+function __nat_call_arr(mixed $c, array $args, bool $spread = false): mixed
 {
     $t = __nat_thunk_of($c);
     if (__NatDyn::$magic !== null) {
@@ -318,7 +319,7 @@ function __nat_call_arr(mixed $c, array $args): mixed
         $pos[$i] = $v;
     }
     __NatDyn::$extra = $extra;
-    return __nat_thunk_call($t, __nat_recv($c), count($pos), __nat_argv($pos));
+    return __nat_thunk_call($t, __nat_recv($c), $spread ? count($pos) | 1099511627776 : count($pos), __nat_argv($pos));
 }
 
 /**
@@ -389,7 +390,7 @@ function __nat_spread_ref(array $acc, array &$xs): array
  * appends: a packed buffer), handed to the thunk as they are, so a by-ref parameter binds the element's box.
  * @param mixed[] $args
  */
-function __nat_call_arr_ref(mixed $c, array $args): mixed
+function __nat_call_arr_ref(mixed $c, array $args, bool $spread = false): mixed
 {
     foreach ($args as $k => $_) {
         if (!is_int($k)) {
@@ -400,7 +401,7 @@ function __nat_call_arr_ref(mixed $c, array $args): mixed
     if (__NatDyn::$magic !== null) {
         return __nat_call_arr($c, $args);
     }
-    return __nat_thunk_call($t, __nat_recv($c), count($args), __nat_argv($args));
+    return __nat_thunk_call($t, __nat_recv($c), $spread ? count($args) | 1099511627776 : count($args), __nat_argv($args));
 }
 
 /**
