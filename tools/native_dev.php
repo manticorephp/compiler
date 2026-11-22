@@ -85,8 +85,9 @@ if ($module === null) {
 $obj = $out . ($asm ? '.native.s' : '.native.o');
 try {
     \Compile\Native\CrashTrace::$on = true;
+    \Compile\Native\Program::$keepInsts = $asm;
     $prog = \Compile\Native\Program::build($module);
-    $text = \Compile\Native\Text::encode($prog->functions);
+    $text = $prog->text ?? \Compile\Native\Text::encode($prog->functions);
     \Compile\Native\CrashTrace::finish($prog, $text, !$asm || !$x64);
     if ($asm) {
         \file_put_contents($obj, \Compile\Native\Target::asm($prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs));

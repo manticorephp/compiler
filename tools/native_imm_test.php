@@ -120,6 +120,7 @@ function body(): array
 
 function runOnce(array $lirs, bool $asm, bool $x64): string
 {
+    Program::$keepInsts = true;
     $p = Program::link($lirs, new Runtime(), ['blob' => \str_repeat("\0", 16), 'comma' => ',']);
     $dir = \sys_get_temp_dir() . '/nbe_imm_' . \getmypid();
     @\mkdir($dir);
@@ -162,6 +163,7 @@ foreach (['lsli', 'lsri', 'asri'] as $op) {
         $b->ret();
         $threw = false;
         try {
+            Program::$keepInsts = true;
             $p = Program::link([$b->f], new Runtime(), []);
             $dir = \sys_get_temp_dir() . '/nbe_imm_' . \getmypid();
             @\mkdir($dir);

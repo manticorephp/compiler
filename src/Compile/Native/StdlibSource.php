@@ -748,6 +748,8 @@ final class StdlibSource
                 }
             }
             \Manticore\CompileArgs::$externDecls = $keepX;
+            // the previous round's module is garbage before this one is built
+            $module = null;
             $module = \Manticore\lower_module($srcs, null, $pths);
             if ($module === null) {
                 return null;

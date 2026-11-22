@@ -356,10 +356,13 @@ final class CompileCommand extends Command
         \Compile\Native\Debug::$machoDwarf = $cross || \Manticore\CompileArgs::$debugInfo || \Manticore\CompileArgs::$keepIr;
         try {
             $t = \Compile\Stats::begin('native backend');
+            // the assembly text writer reads `Inst`s; the object writers the text streamed during selection
+            \Compile\Native\Program::$keepInsts = $asm;
             $prog = \Compile\Native\Program::build($module);
-            \Compile\Stats::step('native backend', $t, \count($prog->functions), $prog->instCount);
+            \Compile\Stats::step('native backend', $t, $prog->text !== null ? \count($prog->text->off) : \count($prog->functions), $prog->instCount);
             $t = \Compile\Stats::begin('native emit');
-            $text = \Compile\Native\Text::encode($prog->functions);
+            $text = $prog->text ?? \Compile\Native\Text::encode($prog->functions);
+            \Compile\Stats::line('native text encoded');
             // the crash table's line rows need code offsets: exact for our objects and arm64 text, not for x86_64
             // text (the assembler relaxes branches), which keeps function granularity
             \Compile\Native\CrashTrace::finish($prog, $text, !$asm || !\Compile\Native\Target::$x64);

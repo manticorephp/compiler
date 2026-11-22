@@ -83,6 +83,7 @@ function main(string $callee, bool $checked = true): LirFunc
 /** @return array{string, string, int} stdout, stderr, exit code */
 function run(array $lirs, bool $asm, bool $assert = false, array $data = []): array
 {
+    Program::$keepInsts = true;
     $p = Program::link($lirs, new Runtime(), $data, $assert);
     $dir = \sys_get_temp_dir() . '/nbe_eh_' . \getmypid();
     @\mkdir($dir);

@@ -7,8 +7,12 @@ use Compile\Mir\Module;
 /** A whole native program: the reachable PHP functions, the runtime they call, `main`. */
 final class Program
 {
-    /** @var array<string, Inst[]> symbol → code */
+    /** @var array<string, Inst[]> symbol → code; only under {@see $keepInsts} (`--emit-asm`), else the code is in {@see $text} */
     public array $functions = [];
+    /** Every function's machine code, encoded as it was selected (none under {@see $keepInsts}) */
+    public ?Text $text = null;
+    /** Keep each function's `Inst[]` in {@see $functions} (the assembly text writer reads them) instead of streaming them into {@see $text} */
+    public static bool $keepInsts = false;
     /** @var array<string, string> read-only data symbol → bytes */
     public array $data = [];
     /** @var array<string, int> zero-filled data symbol → size */
@@ -103,6 +107,17 @@ final class Program
                 continue;
             }
             $lirs[] = $lf;
+        }
+        if (\Compile\Stats::reporting()) {
+            $ops = 0;
+            $cv = 0;
+            foreach ($lirs as $lf) {
+                $cv += \count($lf->cellVregs);
+                foreach ($lf->blocks as $lb) {
+                    $ops += \count($lb->ops);
+                }
+            }
+            \Compile\Stats::line('native lowered: ' . (string)\count($lirs) . ' functions, ' . (string)$ops . ' ops, ' . (string)$cv . ' cell vregs');
         }
         if (Lower::$refusals !== []) {
             \fwrite(\STDERR, Lower::refusalReport());
@@ -306,6 +321,15 @@ final class Program
             $us['opt'] += \intdiv($t2 - $t1, 1000);
             $cat[self::category($lf)] += \intdiv(\hrtime(true) - $t0, 1000);
         }
+        if (\Compile\Stats::reporting()) {
+            $ops = 0;
+            foreach ($lirs as $lf) {
+                foreach ($lf->blocks as $lb) {
+                    $ops += \count($lb->ops);
+                }
+            }
+            \Compile\Stats::line('native optimized: ' . (string)$ops . ' ops');
+        }
         if ($inline) {
             $all = $lirs;
             $lirs = self::live($lirs, $relocs);
@@ -318,9 +342,14 @@ final class Program
                 }
                 foreach ($all as $lf) {
                     if (!isset($kept[$lf->symbol]) && isset($put[$lf->symbol])) {
-                        self::$pending[] = [$lf, $lf->blocks[0]->ops ?? [], null, $keys[$lf->symbol], $put[$lf->symbol]];
+                        self::queueEntry($lf, $lf->blocks[0]->ops ?? [], null, $keys[$lf->symbol], $put[$lf->symbol], $inl);
+                    }
+                    if (!isset($kept[$lf->symbol])) {
+                        // inlined everywhere: its body is garbage now
+                        $lf->blocks = [];
                     }
                 }
+                unset($all);
             }
         }
         /** @var LirFunc[] $todo the functions to select: no cache hit, or a hit that holds no machine code */
@@ -342,22 +371,33 @@ final class Program
             }
         }
         $t0 = \hrtime(true);
-        /** @var array<string, Inst[]> $done symbol → machine code selected by a worker */
+        /** @var array<string, string> $done symbol → machine code a worker selected, encoded */
         $done = self::$jobs > 1 ? self::selectParallel($todo, $inl, $cache, $keys, $put) : [];
         $us['isel'] += \intdiv(\hrtime(true) - $t0, 1000);
-        foreach ($todo as $lf) {
-            if (!isset($done[$lf->symbol])) {
-                $done[$lf->symbol] = self::select($lf, $inl, $cache, $keys, $put, $us, $cat);
-            }
-        }
-        if ($cache !== null) {
-            self::writeEntries($cache, $inl, \count(self::$pending) > 16);
-        }
-        $t0 = \hrtime(true);
+        unset($todo);
+        // layout order: each function selected (or decoded) and streamed into the text, its LIR released after
+        $p->text = self::$keepInsts ? null : new Text();
         foreach ($lirs as $lf) {
-            $p->functions[$lf->symbol] = isset($sel[$lf->symbol]) ? PartCache::decodeInsts($sel[$lf->symbol]) : $done[$lf->symbol];
+            $sym = $lf->symbol;
+            if (isset($sel[$sym])) {
+                $t0 = \hrtime(true);
+                $insts = PartCache::decodeInsts($sel[$sym]);
+                unset($sel[$sym]);
+                $us['cache'] += \intdiv(\hrtime(true) - $t0, 1000);
+            } elseif (isset($done[$sym])) {
+                $insts = PartCache::decodeInsts($done[$sym]);
+                unset($done[$sym]);
+            } else {
+                $insts = self::select($lf, $inl, $cache, $keys, $put, $us, $cat);
+            }
+            $lf->blocks = [];
+            self::emitCode($p, $sym, $insts);
         }
-        $us['cache'] += \intdiv(\hrtime(true) - $t0, 1000);
+        unset($lirs);
+        \Compile\Stats::line('native selected');
+        if ($cache !== null) {
+            self::writeEntries($cache, \count(self::$pending) > 16);
+        }
         if ($cache !== null) {
             $line = 'native cache: ' . (string)$cache->hits . ' hits, ' . (string)$cache->misses . ' misses, '
                 . (string)\intdiv($cache->bytesIn, 1024) . ' KB read, ' . (string)\intdiv($cache->bytesOut, 1024) . ' KB written';
@@ -377,10 +417,10 @@ final class Program
             \fwrite(\STDERR, $line . "\n");
         }
         $init = StdRuntime::START;
-        $p->functions['main'] = Target::$x64 ? X64\Isel::mainStub($exc, $init) : Arm64\Isel::mainStub($exc, $init);
+        self::emitCode($p, 'main', Target::$x64 ? X64\Isel::mainStub($exc, $init) : Arm64\Isel::mainStub($exc, $init));
         if ($rt->fibers) {
             foreach (FiberRuntime::code() as $sym => $code) {
-                $p->functions[$sym] = $code;
+                self::emitCode($p, (string)$sym, $code);
             }
         }
         $p->data = $data + $p->assertData;
@@ -394,17 +434,31 @@ final class Program
         $p->ptrData = $ptrData;
         $p->relocs = $relocs;
         $p->rwData = $rwData;
-        foreach ($p->functions as $insts) {
-            foreach ($insts as $in) {
-                $p->instCount += $in->op === 'label' || $in->op === 'note' || $in->isMark() ? 0 : 1;
+        if ($p->text !== null) {
+            $p->instCount = $p->text->insts;
+        } else {
+            foreach ($p->functions as $insts) {
+                foreach ($insts as $in) {
+                    $p->instCount += $in->op === 'label' || $in->op === 'note' || $in->isMark() ? 0 : 1;
+                }
             }
         }
         return $p;
     }
 
+    /** One function's machine code into the program: streamed into the text, or kept ({@see $keepInsts}). @param Inst[] $insts */
+    private static function emitCode(self $p, string $sym, array $insts): void
+    {
+        if ($p->text !== null) {
+            $p->text->add($sym, $insts);
+        } else {
+            $p->functions[$sym] = $insts;
+        }
+    }
+
     /** `-j N` (N > 1): processes that select the functions without a cache hit (cache.md §4) */
     public static int $jobs = 1;
-    /** @var array<int, array{LirFunc, LirOp[], ?Inst[], string, int[]}> cache entries to write: function, its entry block's optimized ops, machine code (null: never selected), key, budget */
+    /** @var array<int, array{string, int[], int, string, string}> cache entries to write, encoded: key, budget, size (negative: a stub), LIR, machine code */
     private static array $pending = [];
     /** pid of the process writing the cache entries ({@see writeEntries}), 0 when none */
     private static int $writer = 0;
@@ -414,7 +468,7 @@ final class Program
      * writes them while this one writes the object and links; {@see finish} waits for it, so a compile that
      * returned left a complete cache. Otherwise (and in `-j` workers, already parallel) in this process.
      */
-    private static function writeEntries(PartCache $cache, Inline $inl, bool $detach): void
+    private static function writeEntries(PartCache $cache, bool $detach): void
     {
         if (self::$pending === []) {
             return;
@@ -425,18 +479,36 @@ final class Program
             self::$pending = [];
             return;
         }
-        foreach (self::$pending as [$lf, $entry, $insts, $key, $budget]) {
-            if ($lf->blocks !== []) {
-                $lf->blocks[0]->ops = $entry;
-            }
-            $size = Inline::size($lf);
-            $full = $insts === null || $inl->inlinable($lf->symbol, $size);
-            $cache->put($key, $budget, $full ? $size : -$size, $full ? PartCache::encodeLir($lf) : PartCache::encodeStub($lf),
-                $insts === null ? PartCache::UNSELECTED : PartCache::encodeInsts($insts));
+        foreach (self::$pending as [$key, $budget, $size, $lir, $insts]) {
+            $cache->put($key, $budget, $size, $lir, $insts);
         }
         self::$pending = [];
         if ($pid === 0) {
             \Runtime\Libc\sys_exit_raw(0);
+        }
+    }
+
+    /**
+     * Queue `$lf`'s cache entry, encoded now so the function's LIR and machine code can be released: its entry block's
+     * optimized ops `$entry` (the range scan reorders them), machine code `$insts` (null: inlined everywhere, never selected).
+     * @param LirOp[] $entry
+     * @param ?Inst[] $insts
+     * @param int[] $budget
+     */
+    private static function queueEntry(LirFunc $lf, array $entry, ?array $insts, string $key, array $budget, Inline $inl): void
+    {
+        /** @var LirOp[] $now */
+        $now = [];
+        if ($lf->blocks !== []) {
+            $now = $lf->blocks[0]->ops;
+            $lf->blocks[0]->ops = $entry;
+        }
+        $size = Inline::size($lf);
+        $full = $insts === null || $inl->inlinable($lf->symbol, $size);
+        self::$pending[] = [$key, $budget, $full ? $size : -$size, $full ? PartCache::encodeLir($lf) : PartCache::encodeStub($lf),
+            $insts === null ? PartCache::UNSELECTED : PartCache::encodeInsts($insts)];
+        if ($lf->blocks !== []) {
+            $lf->blocks[0]->ops = $now;
         }
     }
 
@@ -477,7 +549,7 @@ final class Program
         $us['isel'] += \intdiv(\hrtime(true) - $t1, 1000);
         $cat[self::category($lf)] += \intdiv(\hrtime(true) - $t0, 1000);
         if ($cache !== null && isset($put[$lf->symbol])) {
-            self::$pending[] = [$lf, $entry, $insts, $keys[$lf->symbol], $put[$lf->symbol]];
+            self::queueEntry($lf, $entry, $insts, $keys[$lf->symbol], $put[$lf->symbol], $inl);
         }
         return $insts;
     }
@@ -490,11 +562,11 @@ final class Program
      * @param LirFunc[] $todo
      * @param array<string, string> $keys
      * @param array<string, int[]> $put
-     * @return array<string, Inst[]>
+     * @return array<string, string> symbol → machine code, encoded
      */
     private static function selectParallel(array $todo, Inline $inl, ?PartCache $cache, array $keys, array $put): array
     {
-        /** @var array<string, Inst[]> $out */
+        /** @var array<string, string> $out */
         $out = [];
         /** @var array<int, int> $size index in $todo → op count */
         $size = [];
@@ -541,9 +613,10 @@ final class Program
                     foreach ($share[$w] ?? [] as $i) {
                         $lf = $todo[$i];
                         $res .= $lf->symbol . "\x1d" . PartCache::encodeInsts(self::select($lf, $inl, $cache, $keys, $put, $us, $cat)) . "\x1e";
+                        $lf->blocks = [];
                     }
                     if ($cache !== null) {
-                        self::writeEntries($cache, $inl, false);
+                        self::writeEntries($cache, false);
                     }
                 } catch (\Throwable $e) {
                     // the parent selects what is missing and reports the error itself
@@ -567,7 +640,7 @@ final class Program
             foreach (\explode("\x1e", \substr($res, 0, -1)) as $rec) {
                 $cut = \strpos($rec, "\x1d");
                 if ($cut !== false) {
-                    $out[\substr($rec, 0, $cut)] = PartCache::decodeInsts(\substr($rec, $cut + 1));
+                    $out[\substr($rec, 0, $cut)] = \substr($rec, $cut + 1);
                 }
             }
         }
