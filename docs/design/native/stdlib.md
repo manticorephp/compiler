@@ -927,3 +927,63 @@ parse error). Debug knobs: `NBE_WALK_WHY=<substr>` prints how the walk reached e
 - **Gates** (after `git merge spike/native-backend` @ 8708dfc99): `tests/native/run.sh` plain, `NBE_EH_ASSERT=1`,
   `NBE_CHECK=1`, `--linux`: 463 / 463 each; `--arch x86_64`: 428 / 428 (OpenSSL cases skipped); `bin/build` twice:
   byte-identical; `tests/aot/xfail.sh`: 91 XFAIL, 1 XPASS (#802, promoted), 3 skipped.
+
+## 24. Refusal round 3 (2026-11-22, `spike/native-ref3`)
+
+The REFUSED bucket (394 at the round start, base 810af9c38; 238 after the merge of `spike/native-backend` c2609f1c6,
+whose M15 round 2 closed the overlapping nullcoalesce / thunk / break-N refusals). No big cluster was left: the work is
+a long tail of missing lowerings, each fixed where every caller routes through.
+
+| cluster | root cause | fix |
+|---|---|---|
+| spreads into builtins (`sprintf` / `printf` / `min` / `max` / `array_unshift`) | no pack | the array spread pack (`__nat_spread`) as the builtin's argument array |
+| run-time `method_exists` | literal names only | `__nat_method_exists_dyn` over a per-program class / method table |
+| `static::m()` in instance bodies, `static::$p[] = …` | lexical class only | dispatch on `$this` in a generic instance body (LLVM parity); element writes through an untyped static |
+| `break N` past array loops | inner loops' subjects / arena marks not released | `leaveLoops` from the target depth (object loops stay refused) |
+| mixed bitwise ops, `!` of a string / mixed | no lowering | `__nat_cell_bitop` / `__nat_cell_bitnot`; integer-string literals as int operands |
+| `??` over ArrayAccess, receiver chains, borrowed objects; `?:` over strings / arrays | shapes not lowered | offsetExists then offsetGet; a quiet isset of the chain; php truthiness of the one evaluation (a fresh falsy value released) |
+| array `+` of differently typed / mixed operands, fresh-object property reads, Closure-typed `$f()` | no lowering | CELLIFY / the cell `+`; the read held to the statement end; the dynamic call / bind |
+| string keys after a spread, `new C(args)` without a constructor | refused | the trailing literal's spread keeps string keys; the arguments are evaluated and dropped |
+| `#[TypeDef]` narrow property slots (u8 … f32) | LIR has byte loads only | a word per slot natively (`ClassTable::widenNarrowSlots`); the TypeDef constructor already range-checks and rounds f32 |
+| `implode($array)`, `count($x, COUNT_NORMAL)`, `count()` of a Countable in a mode | default missing / mode arg / object | `__nat_implode` with php's one-argument form and TypeErrors; MirFixups drops a literal mode 0; the stdlib mode walkers answer `->count()` |
+| `min` / `max` of strings, arrays, objects, mixed | inline path took int / float only; the variadic cell path handed back a borrowed winner | the stdlib's php bodies: `__mc_minmax2` (two operands: max keeps the left on `l >= r`, min on `l < r`), `__mc_minmax_n` (the variadic loop's int / double / `<=>` modes), `__mc_minmax_of` (one array; a non-array its TypeError); the inline two-operand path follows the two-operand rule |
+| comparisons of different kinds (`bool <=> int`, `null < float`, `null == []`, `[1] == 'a'`, `1 === 1.0`) | refused | the cell helpers (php's juggling: a bool beside a number compares as two bools, an array is greater than a scalar) |
+| float array keys | refused | MirFixups casts a float key of an array to int (and in `array_key_exists`); an ArrayAccess `offsetSet` gets the float |
+| `goto` / labels | refused | a block per label; the loops left are released (`leaveLoops`); refused inside a try with a finally |
+| `switch` over bool / cell / object subjects | int / string only | over a side-effect-free subject: php's loose `==` per case |
+| too few arguments, an omitted variadic | refused | php's ArgumentCountError after the passed arguments; an empty pack |
+| `unset($o->p)` of a typed declared property | refused | the property gets an init bit (ClassTable, by name); unset clears it and releases the value |
+| `==` / `<=>` with a null `?C` | SIGSEGV in `nrt_ocmp` | null against an object compares as bools before the property walk |
+| `array_unshift` of a cell local / property | refused | `__nat_array_unshift_ref(array &$array, mixed ...$values)` |
+| `Closure::bind(...)` returned by an untyped function | the return stayed `unknown` | shared front end: a function whose returns are all Closure-typed returns `Closure` (`InferNodes`) |
+| undefined functions under `--allow-undefined-traps` | refused | php's run-time "Call to undefined function f()" (a name no unit, stdlib body or emitter builtin defines) |
+| `STRTOUPPER` folded from a callable string | case-sensitive lookup | MirFixups lower-cases a call whose name is a known function in another case |
+| `is_a` / `is_subclass_of` with a run-time `allow_string`, a class-name subject; `instanceof $var` | IS_A_ANY not demanded / interface lists not built | the walk and `Routes::constructHelpers` demand it; `PreludeDemand::dynClassArg` includes the reflection factories for a string subject or a third argument |
+| `strlen` / `strtoupper` / `str_repeat` of a scalar, `strlen('a', 'b')` | refused | php's non-strict coercion; one-parameter internals raise php's ArgumentCountError |
+| `new C(...$xs)` | refused | the constructor through its thunk (`spreadMethod`); the walk keeps a NewObj with a spread for the thunk tables |
+| `new $cls` in a closure capturing a literal | class not rooted | MirFixups follows the capture to its creating function (Async\Pool::pdo) |
+| unpacked named arguments | positional-after-named checked before unknown names | `__nat_call_arr` binds in order: the first offending key raises |
+
+- **Tests**: `nat_refused_round3`, `nat_refused_round3b`, `nat_refused_round3c`, `nat_refused_round3d`, `nat_refused_round3e`.
+- **Exposed, filed**: #805 a string offset write on a by-value string parameter mutates the caller's string (shared front
+  end), #806 a string / array callable passed to a `callable` parameter answers `instanceof Closure` true natively, #807
+  WeakMap / WeakReference never learn of their object's death natively.
+- **Tally** (all `tests/aot`, 2964 cases, macOS arm64, `--run`): round start (810af9c38) refused 394; after the
+  merge of c2609f1c6 and round 3c: pass 2668, wrong 55, refused 238, front-end 1; final: **pass 2718, wrong 56, refused
+  187**, front-end 1, skip 2. The one new wrong is `ds_push_pop`, a watchdog kill under the tally's load (passes alone,
+  as in §22). No case that passed fails or refuses now.
+- **Remaining** (refused, 187, no key above 21): `load_local : T` (21) and `local $x : unknown` (11), each a different
+  front-end typing gap (a cell static joined with an int is `unknown` in `Type::unionWith`; an arrow fn capturing a
+  name its enclosing scope never assigns; untyped method returns); pinned-base by-ref element of a reference (6, step 7);
+  by-ref arguments through erased receivers / properties of `load_local` (≈12); `__mc_require_value` (5, the include-slot
+  table); nested array writes with a computed key over a null level (4); by-ref foreach over ArrayAccess / static
+  (4); spreads into a variadic constructor whose thunk takes no cells; `#[Struct]` (2); an untyped property unset;
+  readonly unset; float keys of an ArrayAccess object in a cell (`arrayaccess_offset_not_canonicalised`).
+- **LLVM impact**: shared changes are `InferNodes` (Closure-typed returns), `src/Runtime/Json.php` (JsonNumber digits),
+  `src/Runtime/Stdlib/Arrays.php` (Countable in the count mode walkers, which LLVM intercepts by name) and
+  `PreludeDemand::dynClassArg` / Main.php (native backend only). `dump-llvm-mir` md5 vs the base compiler (c2609f1c6)
+  over all 2964 `tests/aot` cases: one differs, `closure_bind_this_not_owned` (`mk()` now returns `Closure`); LLVM subsets
+  `closure_bind` 8/8, `count_` 11/11, `json` 37/37.
+- **Gates** (6f710cad6, epic c2609f1c6 merged): `tests/native/run.sh` plain, `NBE_EH_ASSERT=1`, `NBE_CHECK=1`,
+  `--linux`: 468 / 468 each; `--arch x86_64`: 432 / 432 (OpenSSL cases skipped); `bin/build` twice: byte-identical;
+  `tests/aot/xfail.sh`: 94 XFAIL, 0 XPASS, 3 skipped.
