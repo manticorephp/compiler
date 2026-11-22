@@ -125,6 +125,12 @@ final class VivifyRefArgs implements Pass
     /** @var bool[] per-ARGUMENT: SOME function of the module stores a reference there */
     private array $storingAny = [];
 
+    /** @var array<int, int[]> argument position → the required argument counts of the functions behind {@see $storingAny} */
+    private array $storingArity = [];
+
+    /** @var array<string, int> fn → the arguments a call must pass it (past {@see $argBase}) */
+    private array $arity = [];
+
     /** @var array<string, bool> {@see Module::$refStoredPropNames} */
     private array $storedProps = [];
 
@@ -281,6 +287,11 @@ final class VivifyRefArgs implements Pass
             $np = \count($fn->params);
             $cap = $this->closureCaptures[$fn->name] ?? -1;
             $this->argBase[$fn->name] = $cap >= 0 ? $cap : (($np > 0 && $fn->params[0]->name === 'this') ? 1 : 0);
+            $req = 0;
+            foreach ($fn->params as $ri => $rp) {
+                if (!$rp->variadic && $rp->default === null) { $req = $ri + 1; }
+            }
+            $this->arity[$fn->name] = $req - $this->argBase[$fn->name];
             $idx = $this->byRefParamIdx($fn);
             if (\count($idx) === 0) { continue; }
             $names = [];
@@ -318,6 +329,12 @@ final class VivifyRefArgs implements Pass
             }
             if ($changed) { $this->rebuildStoringUnions(); }
         }
+        if (\getenv('MANTICORE_REFSTORE_TRACE') === '1') {
+            // debug: the functions whose by-ref parameters keep a reference (they make dynamic calls hold their arguments)
+            foreach ($this->refStoring as $fname => $per) {
+                \fwrite(\STDERR, 'refstore: ' . $fname . ' ' . \implode(',', \array_keys($per)) . "\n");
+            }
+        }
     }
 
     /** @return array<string, int> by-ref param name → its parameter index */
@@ -337,6 +354,7 @@ final class VivifyRefArgs implements Pass
     {
         $this->storingByMethod = [];
         $this->storingAny = [];
+        $this->storingArity = [];
         foreach ($this->refStoring as $fname => $per) {
             $base = $this->argBase[$fname] ?? 0;
             $i = \strpos($fname, '__');
@@ -346,6 +364,7 @@ final class VivifyRefArgs implements Pass
                 $ai = $pi - $base;
                 if ($ai < 0) { continue; }
                 $this->storingAny[$ai] = true;
+                $this->storingArity[$ai][] = $this->arity[$fname] ?? 0;
                 if ($m !== '') { $this->storingByMethod[$m][$ai] = true; }
             }
         }
@@ -374,10 +393,17 @@ final class VivifyRefArgs implements Pass
     private function holdAnyStoring(array $args): void
     {
         if ($this->storingAny === []) { return; }
+        $n = \count($args);
         $ai = 0;
         foreach ($args as $a) {
             $slot = $ai;
             $ai = $ai + 1;
+            // a function requiring more arguments than the call passes is no target (php: an ArgumentCountError)
+            $fits = false;
+            foreach ($this->storingArity[$slot] ?? [] as $min) {
+                if ($n >= $min) { $fits = true; break; }
+            }
+            if (!$fits) { continue; }
             if (!($this->storingAny[$slot] ?? false)) { continue; }
             if ($a->kind === Node::KIND_ARRAY_ACCESS) {
                 $this->asArrayAccess($a)->refStored = true;
