@@ -181,21 +181,26 @@ trait LowerBags
     // ── dynamic property names: `$o->$name` ─────────────────────────
 
     /**
-     * The receiver of a dynamic-name access as a cell: [cell, owned]. An object operand is boxed borrowed (a fresh one
-     * is refused); the cell paths ({@see LowerCellObjects}) then pick the class arm.
-     * @return array{int, bool}
+     * The receiver of a dynamic-name access as a cell: [cell, owned, class]. An object operand is boxed borrowed (a fresh
+     * one is refused); the cell paths ({@see LowerCellObjects}) then pick the class arm, among `class` and its subclasses
+     * when the operand's type names one ('' for a cell: every class).
+     * @return array{int, bool, string}
      */
     private function dynRecv(Node $obj, string $msg): array
     {
         if (self::kind($obj->type) === 'c') {
-            return $this->cellRecv($obj);
+            [$c, $owned] = $this->cellRecv($obj);
+            return [$c, $owned, ''];
         }
         if (self::kind($obj->type) !== 'o' || $this->freshObj($obj)) {
             $this->reject('dynamic property name on', $obj->type->toString());
         }
         $o = $this->expr($obj);
         $this->nullGuard($obj, $o, $msg . 'null');
-        return [$this->boxPayload($o, MemoryAbi::CELL_TAG_OBJ), false];
+        // a receiver of a known class takes the arms of that class and its subclasses only, not of every class (a
+        // rebound closure's `$this` is whatever object the bind gave it)
+        $cls = $obj->type->kind === Type::KIND_OBJ && !$this->reboundThis($obj) ? \ltrim($obj->type->class ?? '', '\\') : '';
+        return [$this->boxPayload($o, MemoryAbi::CELL_TAG_OBJ), false, $this->ct->has($cls) ? $cls : ''];
     }
 
     private int $nStrLocal = 0;
@@ -265,7 +270,7 @@ trait LowerBags
         // a rebound closure's `$this` (LowerClosures::reboundThis): its members are not checked against a scope
         $any = $this->anyVis;
         $this->anyVis = $any || $this->reboundThis($n->object);
-        [$c, $owned] = $this->dynRecv($n->object, 'Attempt to read property on ');
+        [$c, $owned, $base] = $this->dynRecv($n->object, 'Attempt to read property on ');
         [$nm, $nmFresh] = $this->dynName($n->name);
         $arm = function (string $k, Node $recv, int $cid) use ($nm): int {
             $cd = $this->ct->classes[$k];
@@ -298,7 +303,7 @@ trait LowerBags
             });
         };
         $quiet = $this->quietProp ? fn(): int => $this->cellConst(MemoryAbi::CELL_NULL) : null;
-        $d = $this->cellObjSwitch($c, 'c', fn(string $k): string => $k, $arm, $quiet, 'Attempt to read property on ');
+        $d = $this->cellObjSwitch($c, 'c', fn(string $k): string => $k, $arm, $quiet, 'Attempt to read property on ', $base);
         $this->anyVis = $any;
         $this->truncTmp($mark);
         if ($nmFresh) {
@@ -321,7 +326,7 @@ trait LowerBags
             $this->reject('isset of a dynamic property of a nullable object', $t->object->type->toString());
         }
         $mark = \count($this->tmpV);
-        [$c, $owned] = $this->dynRecv($t->object, '');
+        [$c, $owned, $base] = $this->dynRecv($t->object, '');
         [$nm, $nmFresh] = $this->dynName($t->name);
         $magic = function (string $k, Node $recv) use ($nm): int {
             $fn = $this->ct->methodFn($k, '__isset');
@@ -358,7 +363,7 @@ trait LowerBags
                 return $d;
             });
         };
-        $d = $this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '');
+        $d = $this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '', $base);
         $this->truncTmp($mark);
         if ($nmFresh) {
             $this->release($nm);
@@ -393,7 +398,7 @@ trait LowerBags
         $mark = \count($this->tmpV);
         $any = $this->anyVis;
         $this->anyVis = $any || $this->reboundThis($n->object);
-        [$c, $owned] = $this->dynRecv($n->object, 'Attempt to assign property on ');
+        [$c, $owned, $base] = $this->dynRecv($n->object, 'Attempt to assign property on ');
         [$nm, $nmFresh] = $this->dynName($n->name);
         $arm = function (string $k, Node $recv, int $cid) use ($n, $nm, $rk): int {
             $cd = $this->ct->classes[$k];
@@ -435,7 +440,7 @@ trait LowerBags
                 return ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
             });
         };
-        $d = $this->cellObjSwitch($c, $rk, fn(string $k): string => $k, $arm, null, 'Attempt to assign property on ');
+        $d = $this->cellObjSwitch($c, $rk, fn(string $k): string => $k, $arm, null, 'Attempt to assign property on ', $base);
         $this->anyVis = $any;
         $this->truncTmp($mark);
         if ($nmFresh) {

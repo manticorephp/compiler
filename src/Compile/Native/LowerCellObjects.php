@@ -96,12 +96,12 @@ trait LowerCellObjects
      * an object runs one arm per group of classes `$key` puts together (by the class id in its descriptor; the
      * largest group is the fallthrough, so a compare chain only covers the others). `$arm($class, $recv, $cid)`
      * lowers the access on `$recv`, the payload narrowed to `$class` (any class of its group), and returns a
-     * value of class `$rk` ('' none). Returns the joined value.
+     * value of class `$rk` ('' none). `$base` (a static receiver class): only it and its subclasses take arms. Returns the joined value.
      * @param callable(string): string $key
      * @param callable(string, Node, int): int $arm
      * @param ?callable(): int $nonObj
      */
-    private function cellObjSwitch(int $c, string $rk, callable $key, callable $arm, ?callable $nonObj, string $errPrefix): int
+    private function cellObjSwitch(int $c, string $rk, callable $key, callable $arm, ?callable $nonObj, string $errPrefix, string $base = ''): int
     {
         $d = $this->cellJoinVreg($rk);
         $join = $this->f->newBlock();
@@ -129,7 +129,7 @@ trait LowerCellObjects
         $groups = [];
         foreach ($this->ct->classes as $k => $_) {
             $k = (string)$k;
-            if ($this->cellArmClass($k)) {
+            if ($this->cellArmClass($k) && ($base === '' || $this->ct->isA($k, $base))) {
                 $groups[$key($k)][] = $k;
             }
         }

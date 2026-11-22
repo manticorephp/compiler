@@ -587,8 +587,14 @@ trait LowerExceptions
         if (!$this->bt) {
             return;
         }
+        /** @var array<string, string[]> $lsb `C__m` → its late-static-binding clones `C__m__lsb…` */
+        $lsb = [];
         foreach ($this->callees as $name => $fd) {
+            $name = (string)$name;
             $this->btNames[self::symbol($name)] = $name;
+            for ($p = \strpos($name, '__lsb'); $p !== false; $p = \strpos($name, '__lsb', $p + 1)) {
+                $lsb[\substr($name, 0, $p)][] = $name;
+            }
         }
         foreach ($this->ct->classes as $c => $cd) {
             foreach ($cd->methodMeta as $mn => $mm) {
@@ -597,10 +603,13 @@ trait LowerExceptions
                     continue;
                 }
                 $disp = \ltrim($this->ct->classes[$h]->display(), '\\') . ($mm->isStatic ? '::' : '->') . $mn;
-                foreach ($this->callees as $name => $_) {
-                    if ($name === $h . '__' . $mn || \str_starts_with($name, $h . '__' . $mn . '__lsb')) {
-                        $this->btNames[self::symbol($name)] = $disp;
-                    }
+                // by name, not a scan of every callee per method (classes × methods × functions: minutes on src/)
+                $base = $h . '__' . $mn;
+                if (isset($this->callees[$base])) {
+                    $this->btNames[self::symbol($base)] = $disp;
+                }
+                foreach ($lsb[$base] ?? [] as $name) {
+                    $this->btNames[self::symbol($name)] = $disp;
                 }
             }
         }
