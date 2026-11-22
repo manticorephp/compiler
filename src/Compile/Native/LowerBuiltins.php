@@ -951,9 +951,7 @@ trait LowerBuiltins
             $this->start($ob);
             $this->late[self::CARR] = true;
             $this->late[self::OVIEW] = true;
-            $view = $this->call(self::CARR, [$c], 'i');
-            $this->checkExc($this->stmtLive);
-            $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$view], 'i')]));
+            $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$this->call(self::CARR, [$c], 'i')], 'i')]));
             $this->br($sj);
             $this->start($ab);
             $this->emit(new LirOp('mov', $arr, [$this->cellArrayOr($c, 'foreach() argument must be of type array|object')]));

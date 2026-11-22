@@ -136,7 +136,8 @@ trait LowerExceptions
     /** Is a call to runtime helper `$sym` followed by a check? Read off the helper's own LIR. */
     private function helperMayThrow(string $sym): bool
     {
-        return $this->rt !== null && $this->rt->mayThrow($sym);
+        // (the object views release arrays whose elements' destructors may throw: LowerObjects::oviewFunction)
+        return $sym === 'nrt_carr' || $sym === 'nrt_oview' || $sym === 'nrt_hview' || ($this->rt !== null && $this->rt->mayThrow($sym));
     }
 
     /**

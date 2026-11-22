@@ -2831,7 +2831,6 @@ trait LowerObjects
         $this->br($rest);
         $this->start($rest);
         $this->emit(new LirOp('mov', $d, [$this->call(self::CARR, [$c], 'i')]));
-        $this->checkExc($this->stmtLive);
         $this->start($join);
         return $d;
     }
@@ -2854,16 +2853,13 @@ trait LowerObjects
                 $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $nb->id));
                 $this->start($ob);
                 $hv = $this->call(self::HVIEW, [$this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK)], 'i');
-                $this->checkExc($this->stmtLive);
                 $this->emit(new LirOp('mov', $d, [$hv]));
                 $this->br($jn);
                 $this->start($nb);
                 $this->emit(new LirOp('mov', $d, [$this->call(self::CARR, [$c], 'i')]));
-                $this->checkExc($this->stmtLive);
                 $this->start($jn);
             } else {
                 $d = $this->jsonView($c) ?? $this->call(self::CARR, [$c], 'i');
-                $this->checkExc($this->stmtLive);
             }
             if ($this->cellOwned($op)) {
                 $this->cellDrop($c);
@@ -2891,8 +2887,6 @@ trait LowerObjects
         $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $go->id));
         $this->start($go);
         $v = $this->call($hooked ? self::HVIEW : self::OVIEW, [$p], 'i');
-        // (the plain view may raise too: a class whose slots it reads through a raising helper)
-        $this->checkExc($this->stmtLive);
         $this->emit(new LirOp('mov', $d, [$v]));
         $this->start($join);
         $this->dropOperand($op, $p);
