@@ -82,9 +82,7 @@ trait LowerBuiltins
             /** @var \Compile\Mir\ArrayElement_[] $els */
             $els = [];
             for ($i = 1; $i < $argc; $i++) {
-                if ($n->args[$i]->kind === \Compile\Mir\Node::KIND_SPREAD) {
-                    $this->reject('builtin ' . $name . ' with a spread', '');
-                }
+                // a spread joins the pack as an array spread (`[$a, ...$xs]`)
                 $els[] = new \Compile\Mir\ArrayElement_(null, $n->args[$i]);
             }
             $c = $this->synth(self::ROUTES['sprintf'], [$n->args[0], new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], Type::string_(), $n);
@@ -276,26 +274,43 @@ trait LowerBuiltins
             }
             return $d;
         }
-        if (($name === 'max' || $name === 'min') && $argc === 1 && \in_array(self::kind($a[0]->type), ['a', 'c'], true) && self::kind($n->type) === 'c') {
-            // the one-array form: php's compare loop in PHP (prelude/native/arrays.php)
-            $fn = '__nat_' . $name;
+        if (($name === 'max' || $name === 'min') && $argc === 1 && !self::hasSpread($a) && self::kind($a[0]->type) !== '') {
+            // the one-array form: the stdlib's php body (zend_hash_minmax; a non-array its TypeError), converted to the result's class
+            $fn = '__mc_minmax_of';
             if (!isset($this->callees[$fn])) {
                 $this->reject('builtin ' . $name . ' (' . $fn . ' not loaded)', $a[0]->type->toString());
             }
-            return $this->userCall($this->synth($fn, $a, Type::cell(), $n));
+            return $this->cellResult($n->type, $this->userCall($this->synth($fn, [$a[0], new BoolConst($name === 'max', Type::bool_())], Type::cell(), $n)));
+        }
+        if (($name === 'max' || $name === 'min') && ((self::hasSpread($a) && !($a[0] instanceof \Compile\Mir\Spread_))
+            || ($argc >= 2 && (self::kind($n->type) === 'c' || !$this->scalarMinMax($n))))) {
+            // operands other than int / float scalars (strings, arrays, objects, mixed ones) and `max($x, ...$ys)`: the
+            // stdlib's php bodies — two operands the two-argument one (its tie and uncomparable answers), more the
+            // variadic loop over the packed operands (a leading positional keeps it two or more;
+            // ponytail: an empty spread makes php's one-argument form an error, here the max of one)
+            $isMax = new BoolConst($name === 'max', Type::bool_());
+            if ($argc === 2 && !self::hasSpread($a)) {
+                $fn = '__mc_minmax2';
+                $args = [$a[0], $a[1], $isMax];
+            } else {
+                $fn = '__mc_minmax_n';
+                /** @var \Compile\Mir\ArrayElement_[] $els */
+                $els = [];
+                foreach ($a as $x) {
+                    $els[] = new \Compile\Mir\ArrayElement_(null, $x);
+                }
+                $args = [new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell())), $isMax];
+            }
+            if (!isset($this->callees[$fn])) {
+                $this->reject('builtin ' . $name . ' (' . $fn . ' not loaded)', $n->type->toString());
+            }
+            return $this->cellResult($n->type, $this->userCall($this->synth($fn, $args, Type::cell(), $n)));
         }
         if (($name === 'max' || $name === 'min') && $argc >= 2) {
-            // ponytail: two or more int or float scalars (the result's class); the one-array form and mixed
-            // int / float operands typed as a cell are refused.
+            // two or more int or float scalars (the result's class), inline
             $rk = self::kind($n->type);
-            if ($rk === 'c') {
-                return $this->cellMinMax($n);
-            }
-            foreach ($a as $x) {
-                $xk = self::kind($x->type);
-                if (!($xk === $rk || $xk === 'c' || ($rk === 'f' && $xk === 'i')) || ($rk !== 'i' && $rk !== 'f') || $x->type->kind === Type::KIND_BOOL) {
-                    $this->reject('builtin ' . $name, $x->type->toString());
-                }
+            if (!$this->scalarMinMax($n)) {
+                $this->reject('builtin ' . $name, $n->type->toString());
             }
             $f = $rk === 'f';
             $d = $f ? $this->f->newFvreg() : $this->f->newVreg();
@@ -305,8 +320,14 @@ trait LowerBuiltins
                 $v = self::kind($a[$i]->type) === 'c' ? $this->numOf($a[$i], $rk) : ($f ? $this->asF($a[$i]) : $this->expr($a[$i]));
                 $take = $this->f->newBlock();
                 $keep = $this->f->newBlock();
-                // php keeps the earlier operand on a tie and when a NaN makes the comparison false
-                $this->emit(new LirOp('cbr', -1, [$v, $d], 0, false, '', $name === 'max' ? 'gt' : ($f ? 'mi' : 'lt'), $take->id, $keep->id));
+                if ($argc === 2) {
+                    // php's two-argument body: max keeps the left when `l >= r`, min when `l < r` (a tie or a NaN hands
+                    // back the right)
+                    $this->emit(new LirOp('cbr', -1, [$d, $v], 0, false, '', $name === 'max' ? 'ge' : ($f ? 'mi' : 'lt'), $keep->id, $take->id));
+                } else {
+                    // the variadic loop keeps the earlier operand on a tie and when a NaN makes the comparison false
+                    $this->emit(new LirOp('cbr', -1, [$v, $d], 0, false, '', $name === 'max' ? 'gt' : ($f ? 'mi' : 'lt'), $take->id, $keep->id));
+                }
                 $this->start($take);
                 $this->emit(new LirOp('mov', $d, [$v]));
                 $this->start($keep);
@@ -490,12 +511,13 @@ trait LowerBuiltins
             // a literal class and an object subject: `instanceof` without the class itself
             return $this->instanceOf(new Instanceof_($a[0], \ltrim($a[1]->value, '\\')), true);
         }
-        if (($name === 'is_a' || $name === 'is_subclass_of') && ($argc === 2 || ($argc === 3 && $a[2] instanceof BoolConst))
+        if (($name === 'is_a' || $name === 'is_subclass_of') && ($argc === 2 || ($argc === 3 && $a[2]->type->kind === Type::KIND_BOOL))
             && isset($this->callees[self::IS_A_ANY])) {
-            // a runtime class (a string or an object: `$x instanceof $t`): the registry walks the parents and interfaces
-            $str = $argc === 3 ? $a[2]->value : $name === 'is_subclass_of';
+            // a runtime class (a string or an object: `$x instanceof $t`) or a run-time allow_string: the registry walks the
+            // parents and interfaces
+            $str = $argc === 3 ? $a[2] : new BoolConst($name === 'is_subclass_of', Type::bool_());
             return $this->userCall($this->synth(self::IS_A_ANY, [new \Compile\Mir\Box_($a[0], Type::cell()), new \Compile\Mir\Box_($a[1], Type::cell()),
-                new BoolConst($str, Type::bool_()), new BoolConst($name === 'is_subclass_of', Type::bool_())], Type::bool_(), $n));
+                $str, new BoolConst($name === 'is_subclass_of', Type::bool_())], Type::bool_(), $n));
         }
         if ($name === '__float_bits' && $argc === 1) {
             $d = $this->f->newVreg();
@@ -565,8 +587,8 @@ trait LowerBuiltins
             }
             return $d;
         }
-        if ($name === 'strlen' && $argc === 1 && self::kind($a[0]->type) === 'c') {
-            // php's string form of the cell (a TypeError for an array), then its length
+        if ($name === 'strlen' && $argc === 1 && \in_array(self::kind($a[0]->type), ['c', 'i', 'f'], true)) {
+            // php's string form of the cell (a TypeError for an array) or of a scalar (the coercion of a non-strict call), then its length
             $s = $this->strOperand($a[0]);
             $d = $this->f->newVreg();
             $this->emit(new LirOp('ld', $d, [$s], MemoryAbi::STRING_LEN_OFFSET));
@@ -951,7 +973,8 @@ trait LowerBuiltins
             $this->start($ob);
             $this->late[self::CARR] = true;
             $this->late[self::OVIEW] = true;
-            $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$this->call(self::CARR, [$c], 'i')], 'i')]));
+            $view = $this->call(self::CARR, [$c], 'i');
+            $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$view], 'i')]));
             $this->br($sj);
             $this->start($ab);
             $this->emit(new LirOp('mov', $arr, [$this->cellArrayOr($c, 'foreach() argument must be of type array|object')]));
@@ -1129,34 +1152,17 @@ trait LowerBuiltins
         return $this->fromWord($n->type, $w);
     }
 
-    /**
-     * `max` / `min` typed as a cell (int and float operands mixed): php's comparison through the cell
-     * `CMP` helper, keeping the earlier operand on a tie or an uncomparable pair. ponytail: only int /
-     * float / cell operands; a BIGINT box made for a temp operand is not dropped.
-     */
-    private function cellMinMax(Call $n): int
+    /** Does the inline `max` / `min` of two or more operands take `$n` (int / float scalars, or cells the front end proved numbers of the result's class)? */
+    private function scalarMinMax(Call $n): bool
     {
-        $d = $this->f->newVreg();
-        $this->f->cellVregs[$d] = true;
-        foreach ($n->args as $i => $x) {
+        $rk = self::kind($n->type);
+        foreach ($n->args as $x) {
             $xk = self::kind($x->type);
-            if (($xk !== 'i' && $xk !== 'f' && $xk !== 'c') || $x->type->kind === Type::KIND_BOOL) {
-                $this->reject('builtin ' . $n->function, $x->type->toString());
+            if ($x->type->kind === Type::KIND_BOOL || !($xk === $rk || $xk === 'c' || ($rk === 'f' && $xk === 'i')) || ($rk !== 'i' && $rk !== 'f')) {
+                return false;
             }
-            $c = $this->cellOf($x);
-            if ($i === 0) {
-                $this->emit(new LirOp('mov', $d, [$c]));
-                continue;
-            }
-            $r = $this->call(CellRuntime::CMP, [$c, $d, $this->kInt(0)], 'i');
-            $take = $this->f->newBlock();
-            $keep = $this->f->newBlock();
-            $this->emit(new LirOp('cbr', -1, [$r], $n->function === 'max' ? 1 : -1, true, '', 'eq', $take->id, $keep->id));
-            $this->start($take);
-            $this->emit(new LirOp('mov', $d, [$c]));
-            $this->start($keep);
         }
-        return $d;
+        return true;
     }
 
     /**
@@ -1394,7 +1400,27 @@ trait LowerBuiltins
             $nw = $this->call(ArrayRuntime::ALLOC, [$this->kInt(0), $this->kInt(0)], 'i');
             $slot = self::elemKind($base->type);
             $hint = -1;
-            for ($i = 1; $i < \count($n->args); $i++) {
+            $packed = self::hasSpread($n->args);
+            if ($packed) {
+                // `array_unshift($a, $x, ...$ys)`: the values packed by the array spread, as the base's element class
+                $el = $base->type->element !== null && $base->type->element->kind !== Type::KIND_UNKNOWN ? $base->type->element : null;
+                /** @var \Compile\Mir\ArrayElement_[] $els */
+                $els = [];
+                /** @var array<string, Type> $vts the values' classes, when the base's element class is unknown (`$a = []`) */
+                $vts = [];
+                foreach (\array_slice($n->args, 1) as $v) {
+                    $els[] = new \Compile\Mir\ArrayElement_(null, $v);
+                    $vt = $v instanceof \Compile\Mir\Spread_ ? ($v->operand->type->element ?? Type::cell()) : $v->type;
+                    $vts[$vt->toString()] = $vt;
+                }
+                if ($el === null) {
+                    $el = \count($vts) === 1 && \reset($vts)->kind !== Type::KIND_UNKNOWN ? \reset($vts) : Type::cell();
+                }
+                $this->arrRelease($nw);
+                $nw = $this->spreadLit(new \Compile\Mir\ArrayLit($els, Type::vec($el)));
+                $hint = $this->storeHint($base->type, $el);
+            }
+            for ($i = 1; $i < \count($n->args) && !$packed; $i++) {
                 $v = $n->args[$i];
                 $hint = $this->storeHint($base->type, $v->type);
                 $w = $this->slotWord($v, $slot);
@@ -1902,7 +1928,12 @@ trait LowerBuiltins
      */
     private function cellStrOffset(Node $k): int
     {
-        $c = $this->cellOf($k);
+        return $this->cellStrOffsetOf($this->cellOf($k));
+    }
+
+    /** {@see cellStrOffset} of an evaluated cell key. */
+    private function cellStrOffsetOf(int $c): int
+    {
         $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
         $bad = $this->f->newBlock();
         $ok = $this->f->newBlock();

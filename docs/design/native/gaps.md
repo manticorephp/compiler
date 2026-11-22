@@ -432,3 +432,20 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   ReflectionMethod::invoke of a constructor without dispatch; a silent-wrong null-start array local passed to a method.
 - Open (33 refusals left in the self-compile, `stdlib.md` §23): tuple-shape destructuring, closure capture types,
   erased foreach variables, parse_str's pinned-base element refs, the prelude printers, singletons. Filed #804.
+
+## Refusal round 3 (2026-11-22, `spike/native-ref3`; detail: `stdlib.md` §24)
+
+- Closed: spreads into sprintf / min / max / array_unshift and constructors; run-time `method_exists`; `static::` in
+  instance bodies; break N past array loops; mixed bitwise ops; `??` over ArrayAccess / receiver chains / borrowed
+  objects; `?:` over strings and arrays; mixed array unions; fresh-object property reads; Closure-typed calls; string
+  keys after a spread; constructor-less `new` with arguments; `#[TypeDef]` narrow slots (a word each natively);
+  `implode($array)`; count modes and Countable; min / max through the stdlib's php bodies (two-operand, variadic and
+  array forms); comparisons of different kinds; float array keys; goto; loose switch over any local / literal subject;
+  too-few-arguments ArgumentCountError and omitted variadic packs; typed property unset; `==` with a null `?C` (was a
+  SIGSEGV); array_unshift of a cell lvalue; Closure-typed returns of untyped functions (shared); undefined-function
+  traps; case-insensitive function names; run-time is_a flags and class-name subjects; scalar coercions into strlen /
+  strtoupper / str_repeat; captured class names of `new $cls`; in-order binding of unpacked named arguments.
+- Ceilings kept: front-end `unknown` / mis-kinded locals (32, per-case typing gaps); pinned-base element references
+  (step 7); by-ref arguments through erased receivers; `__mc_require_value`; variadic constructors through a thunk;
+  `#[Struct]`; untyped / readonly property unset.
+- Filed: #805, #806, #807. Tally: refused 394 → 187 (pass 2718, wrong 56).

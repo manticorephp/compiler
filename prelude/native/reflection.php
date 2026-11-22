@@ -453,3 +453,25 @@ function __nat_method_exists_cls(mixed $v, string $names): bool
     }
     return $names !== '' && str_contains('|' . $names . '|', '|' . strtolower(ltrim($v, '\\')) . '|');
 }
+/** method_exists() with a run-time method name: `$table` lists every class as `\n<class>|<method>|…|`, lower-cased (LowerObjects::methodExistsDyn). */
+function __nat_method_exists_dyn(mixed $object_or_class, string $method, string $table): bool
+{
+    if ($object_or_class instanceof \Closure) {
+        return \in_array(\strtolower($method), ['bind', 'bindto', 'call', 'fromcallable', '__invoke'], true);
+    }
+    if (\is_object($object_or_class)) {
+        $c = \get_class($object_or_class);
+    } elseif (\is_string($object_or_class)) {
+        $c = \ltrim($object_or_class, '\\');
+    } else {
+        throw new TypeError('method_exists(): Argument #1 ($object_or_class) must be of type object|string, ' . get_debug_type($object_or_class) . ' given');
+    }
+    $k = "\n" . \strtolower($c) . '|';
+    $p = \strpos($table, $k);
+    if ($p === false) {
+        return false;
+    }
+    $e = \strpos($table, "\n", $p + 1);
+    $seg = \substr($table, $p + \strlen($k) - 1, ($e === false ? \strlen($table) : $e) - $p - \strlen($k) + 1);
+    return \str_contains($seg, '|' . \strtolower($method) . '|');
+}

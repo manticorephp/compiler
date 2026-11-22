@@ -394,6 +394,12 @@ trait LowerClosures
      * @param array<string, FunctionDef> $byName gains the synthesized thunks
      * @return string[]
      */
+    /** A call of a value typed `Closure` (not one closure class): a dynamic call ({@see invokeObj}). */
+    private static function closureClassCallee(Invoke_ $n): bool
+    {
+        return \strcasecmp(\ltrim((string)($n->callee->type->class ?? ''), '\\'), 'Closure') === 0;
+    }
+
     private static function closureCallees(Node $n, array &$byName, bool $collect, array &$externs, bool $user, string $from): array
     {
         if ($n instanceof \Compile\Mir\StringConst) {
@@ -419,7 +425,7 @@ trait LowerClosures
             // a list of callables (`['strrev', 'f']`): only an element that can flow to a call ({@see CallableFlow}); a
             // thunk's arguments come from dynamic calls, which CallableFlow answers through the names literals spell
             if (!isset(self::$thunks[$from])) {
-                CallableFlow::collect($n, $from, $n instanceof Invoke_ && self::kind($n->callee->type) !== 'o');
+                CallableFlow::collect($n, $from, $n instanceof Invoke_ && (self::kind($n->callee->type) !== 'o' || self::closureClassCallee($n)));
             }
             foreach ($pos as $x) {
                 // (a `__` name of an internal or synthesized helper is the compiler's own data, `$b->call('__nat_var_dump_list', …)`,
@@ -446,7 +452,9 @@ trait LowerClosures
         }
         if ($n instanceof \Compile\Mir\NewObj) {
             self::$newClasses[$n->class] = true;
-            return [];
+            if (!self::hasSpread($n->args)) {
+                return [];
+            }
         }
         if ($n instanceof Call && $n->function === '__nat_dyn_vis') {
             // `$o->$m(args)` (MirFixups): any method may be named, a visibility check against the site's class
@@ -460,7 +468,7 @@ trait LowerClosures
         }
         /** @var string[] $need */
         $need = [];
-        if ($n instanceof Invoke_ && self::kind($n->callee->type) !== 'o') {
+        if ($n instanceof Invoke_ && (self::kind($n->callee->type) !== 'o' || self::closureClassCallee($n))) {
             if (!($n->callee instanceof \Compile\Mir\StringConst)) {
                 self::$strCallee = true;
                 // the php-signature builtin wrappers only for a name user code computes (a prelude body's `$f()` calls
@@ -490,11 +498,12 @@ trait LowerClosures
                 $need[] = self::DYN;
             }
         }
-        $spreadM = ($n instanceof \Compile\Mir\MethodCall_ || $n instanceof \Compile\Mir\StaticCall_) && self::hasSpread($n->args);
+        $spreadM = ($n instanceof \Compile\Mir\MethodCall_ || $n instanceof \Compile\Mir\StaticCall_ || $n instanceof \Compile\Mir\NewObj) && self::hasSpread($n->args);
         if ($spreadM) {
-            // a spread into a method call: through the method's thunk ({@see spreadMethod}), a table 1 row
-            self::$strLits[$n->method] = true;
-            self::$litFrom[$n->method][$from] = true;
+            // a spread into a method call (a constructor too): through the method's thunk ({@see spreadMethod}), a table 1 row
+            $mname = $n instanceof \Compile\Mir\NewObj ? '__construct' : $n->method;
+            self::$strLits[$mname] = true;
+            self::$litFrom[$mname][$from] = true;
             if ($n instanceof \Compile\Mir\StaticCall_) {
                 self::$strLits[$n->class . '::' . $n->method] = true;
             }
@@ -2051,10 +2060,13 @@ trait LowerClosures
      */
     private static function reboundScan(Node $n, array $byName, ClassTable $ct): void
     {
+        $scope = null;
         if ($n instanceof \Compile\Mir\StaticCall_ && \strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0 && \strcasecmp($n->method, 'bind') === 0 && \count($n->args) >= 2) {
             [$f, $o] = [$n->args[0], $n->args[1]];
+            $scope = $n->args[2] ?? null;
         } elseif ($n instanceof \Compile\Mir\MethodCall_ && (\strcasecmp($n->method, 'bindTo') === 0 || \strcasecmp($n->method, 'call') === 0) && \count($n->args) >= 1) {
             [$f, $o] = [$n->object, $n->args[0]];
+            $scope = \strcasecmp($n->method, 'bindTo') === 0 ? ($n->args[1] ?? null) : null;
         } else {
             return;
         }
@@ -2062,8 +2074,20 @@ trait LowerClosures
             // the new `$this` of a bind is an object: a scalar / array operand is some other `call` / `bindTo` method (`$b->call('f', …)`)
             return;
         }
-        if (self::isNull($o) || ($f->type->kind === Type::KIND_OBJ && !Type::isClosureLike($f->type) && $ct->has((string)$f->type->class) && \strcasecmp((string)$f->type->class, 'Closure') !== 0)) {
+        if ($f->type->kind === Type::KIND_OBJ && !Type::isClosureLike($f->type) && $ct->has((string)$f->type->class) && \strcasecmp((string)$f->type->class, 'Closure') !== 0) {
             // (a `call` / `bindTo` method of a known class that is no Closure: `$block->call(…)`)
+            return;
+        }
+        if ($scope !== null && !self::isNull($scope)) {
+            // a new scope (a static closure too): its member access follows the run-time scope ({@see visibleFrom})
+            $fc0 = (string)($f->type->class ?? '');
+            foreach (\str_starts_with($fc0, '__closure_') ? [$fc0] : \array_keys($byName) as $fn) {
+                if (\str_starts_with((string)$fn, '__closure_')) {
+                    self::$bound[(string)$fn] = true;
+                }
+            }
+        }
+        if (self::isNull($o)) {
             return;
         }
         $x = $o->type->kind === Type::KIND_OBJ && !Type::isClosureLike($o->type) ? (string)$o->type->class : '';
@@ -2139,7 +2163,7 @@ trait LowerClosures
         if (!($n instanceof \Compile\Mir\MethodCall_) || (\strcasecmp($n->method, 'bindTo') !== 0 && \strcasecmp($n->method, 'call') !== 0)) {
             return false;
         }
-        if (Type::isClosureLike($n->object->type)) {
+        if (Type::isClosureLike($n->object->type) || \strcasecmp(\ltrim((string)($n->object->type->class ?? ''), '\\'), 'Closure') === 0) {
             return true;
         }
         if (self::kind($n->object->type) !== 'c') {
@@ -2226,7 +2250,9 @@ trait LowerClosures
                 $acc->line = $n->line;
                 continue;
             }
-            if ($acc !== null && $el->key !== null) {
+            if ($acc !== null && $el->key !== null && !($el->key instanceof \Compile\Mir\StringConst && !\is_numeric($el->key->value))) {
+                // (a string key after a spread is kept by the spread of the elements after it, as the literal keeps it; an
+                // integer key would be renumbered)
                 $this->reject('keyed element after a spread', '');
             }
             $cur[] = $el;

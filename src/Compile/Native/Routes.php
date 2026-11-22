@@ -50,6 +50,8 @@ final class Routes
     public const DYN_CALL = '__nat_call_dyn';
     /** byte-wise `& | ^ ~` of strings (prelude/native/strings.php) */
     public const STR_BITOP = '__nat_str_bitop';
+    /** `$a ^ $b` over mixed values (prelude/native/strings.php). */
+    public const CELL_BITOP = '__nat_cell_bitop';
 
     /**
      * Helpers a name's native lowering reaches that no body names: trigger (a builtin, or a helper) → helpers.
@@ -70,12 +72,13 @@ final class Routes
         'forward_static_call_array' => ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_spread_ref', '__nat_call_arr_ref', '__nat_spread_bound'],
         'is_callable' => ['__nat_is_callable', '__nat_call_dyn'],
         'in_array' => ['__mc_search', '__nat_in_array', 'array_search'],
-        'max' => ['__nat_max'],
+        'max' => ['__mc_minmax_of', '__mc_minmax2', '__mc_minmax_n'],
         'array_sum' => ['__nat_array_sum'],
         // of a cell lvalue (MirFixups)
         'array_shift' => ['__nat_array_shift_ref'],
         'array_pop' => ['__nat_array_pop_ref'],
-        'min' => ['__nat_min'],
+        'array_unshift' => ['__nat_array_unshift_ref'],
+        'min' => ['__mc_minmax_of', '__mc_minmax2', '__mc_minmax_n'],
         'array_search' => ['__mc_search'],
         // the object drop of an SplFixedArray frees its buffer
         'splfixedarray' => ['__mc_nbuf_free', '__mc_nbuf_clone'],
@@ -93,7 +96,7 @@ final class Routes
         'is_subclass_of' => ['__nat_is_a_any', '__nat_is_a_str', '__nat_refl_find', '__nat_refl_fn_find', '__nat_refl_parent', '__nat_refl_mrow', '__nat_refl_prow',
             '__nat_refl_member', '__nat_refl_tramp', 'is_scalar'],
         'class_alias' => ['__nat_class_alias', '__nat_refl_find'],
-        'method_exists' => ['__nat_method_exists_cls'],
+        'method_exists' => ['__nat_method_exists_cls', '__nat_method_exists_dyn'],
         'class_exists' => ['__nat_class_exists', '__nat_refl_find'],
         'enum_exists' => ['__nat_class_exists', '__nat_refl_find'],
         'interface_exists' => ['__nat_class_exists', '__nat_refl_find'],
@@ -177,7 +180,7 @@ final class Routes
         if (\in_array($t->kind, [TokenKind::Caret, TokenKind::CaretEquals, TokenKind::Pipe, TokenKind::PipeEquals,
             TokenKind::AmpersandEquals, TokenKind::Tilde], true)) {
             // a bitwise operator may be byte-wise over strings
-            return [self::STR_BITOP];
+            return [self::STR_BITOP, self::CELL_BITOP, '__nat_bitop_int', '__nat_cell_bitnot'];
         }
         if ($t->kind === TokenKind::Identifier && $nk === TokenKind::OpenParen && $i + 2 < $n && $toks[$i + 2]->kind === TokenKind::StringLiteral
             && \strtolower(\ltrim($t->lexeme, '\\')) === 'fn_to_ptr') {
@@ -220,8 +223,11 @@ final class Routes
                 // a first-class callable `f(...)` of a computed callee
                 return self::DYN_ALL;
             }
-            return ($pk === TokenKind::OpenParen || $pk === TokenKind::Comma) && ($nk === TokenKind::Variable || $nk === TokenKind::OpenBracket)
-                ? self::DYN_ALL : [];
+            return $pk === TokenKind::OpenParen || $pk === TokenKind::Comma || $pk === TokenKind::OpenBracket ? self::DYN_ALL : [];
+        }
+        if ($t->kind === TokenKind::Keyword && \strtolower($t->lexeme) === 'instanceof' && $nk !== TokenKind::Identifier) {
+            // `$x instanceof $cls` / `static::$cls`: the front end's `is_a` with a run-time class (LowerBuiltins)
+            return self::REACH['is_a'];
         }
         if ($t->kind === TokenKind::CloseParen && $nk === TokenKind::OpenParen) {
             // `(expr)(args)` / `f()(args)`: the result of an expression is invoked

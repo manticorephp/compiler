@@ -428,6 +428,8 @@ trait LowerObjects
                 foreach ($cands as $c) {
                     if (\count($cands) === 1 || self::walkLive($c, $ct)) {
                         $out[] = $ct->methodFn($c, $n->method);
+                        // a reified specialization behind its erased origin: its erased entry ({@see methodCall})
+                        $out[] = $ct->methodFn($c, $n->method) . '$erased';
                     } else {
                         self::$lateIface[$c][$n->method] = true;
                     }
@@ -486,6 +488,7 @@ trait LowerObjects
         }
         foreach (self::$lateIface[$c] ?? [] as $m => $_) {
             $out[] = $ct->methodFn($c, (string)$m);
+            $out[] = $ct->methodFn($c, (string)$m) . '$erased';
         }
         return $out;
     }
@@ -750,7 +753,26 @@ trait LowerObjects
      */
     private function argVals(FunctionDef $fd, int $skip, array $args, int $line = 0, bool $refOk = false): array
     {
-        for ($i = \count($args) + $skip; $i < \count($fd->params); $i++) {
+        $passed = \count($args);
+        $req = 0;
+        $opt = false;
+        foreach ($fd->params as $i => $p) {
+            if ($i < $skip) {
+                continue;
+            }
+            if ($p->default === null && !$p->variadic) {
+                $req = $i - $skip + 1;
+            } else {
+                $opt = true;
+            }
+        }
+        $short = $passed < $req;
+        for ($i = \count($args) + $skip; $i < \count($fd->params) && !$short; $i++) {
+            if ($fd->params[$i]->variadic) {
+                // an omitted variadic pack: empty
+                $args[] = new \Compile\Mir\ArrayLit([], $fd->params[$i]->type);
+                continue;
+            }
             // an omitted trailing argument: the parameter's constant default (a method / constructor call)
             $dv = $fd->params[$i]->default;
             if (!($dv instanceof \Compile\Mir\IntConst || $dv instanceof \Compile\Mir\BoolConst || $dv instanceof \Compile\Mir\NullConst
@@ -763,7 +785,7 @@ trait LowerObjects
             }
             $args[] = $dv;
         }
-        if (\count($args) + $skip !== \count($fd->params)) {
+        if (\count($args) + $skip !== \count($fd->params) && !$short) {
             $miss = $fd->params[\count($args) + $skip] ?? null;
             $this->reject('call ' . $fd->name . ' with ' . (string)\count($args) . ' args', $miss === null ? '' : 'default of $' . $miss->name . ': ' . ($miss->default === null ? 'none' : $miss->default->kind));
         }
@@ -815,6 +837,17 @@ trait LowerObjects
                 $this->holdPropArg($a, $v);
             }
             $vals[] = $v;
+        }
+        if ($short) {
+            // a required parameter not passed: php's ArgumentCountError once the passed arguments are evaluated; the
+            // call after it never runs (its missing words are zeros)
+            $at = $this->fd->file !== '' && $line > 0 ? ' in ' . $this->fd->file . ' on line ' . (string)$line : '';
+            $this->raise('ArgumentCountError', $this->lit('Too few arguments to function ' . $this->fnDisplay($fd) . '(), ' . (string)$passed
+                . ' passed' . $at . ' and ' . ($opt ? 'at least ' : 'exactly ') . (string)$req . ' expected'), false);
+            $this->start($this->f->newBlock());
+            for ($i = \count($vals) + $skip; $i < \count($fd->params); $i++) {
+                $vals[] = self::kind($fd->params[$i]->type) === 'f' ? $this->fconst(0.0) : $this->kInt(0);
+            }
         }
         return $vals;
     }
@@ -971,6 +1004,16 @@ trait LowerObjects
         $this->emit(new LirOp('const', $c, [], $mode === ArrayRuntime::CMP_EQ ? 1 : 0));
         $this->br($join);
         $this->start($call);
+        foreach (self::mayBeNull($n->left) || self::mayBeNull($n->right) ? [$a, $b] : [] as $i => $side) {
+            // a null `?C` against an object: php compares them as bools (null is smaller, never equal)
+            $isNull = $this->f->newBlock();
+            $next = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$side], 0, true, '', 'eq', $isNull->id, $next->id));
+            $this->start($isNull);
+            $this->emit(new LirOp('const', $c, [], $mode === ArrayRuntime::CMP_EQ ? 0 : ($i === 0 ? -1 : 1)));
+            $this->br($join);
+            $this->start($next);
+        }
         $oc = $this->call(CellRuntime::OCMP, [$a, $b, $this->kInt($mode)], 'i');
         // a cycle raises php's nesting Error
         $this->checkExc($this->stmtLive);
@@ -1098,7 +1141,26 @@ trait LowerObjects
         $d = $this->f->newVreg();
         $join = $this->f->newBlock();
         $elseB = $this->f->newBlock();
-        if ($n->then === null) {
+        if ($n->then === null && ($fk === 's' || $fk === 'a') && !($borrowed && $this->ternFresh($n->cond, $fl))) {
+            // `$x ?: $y` over a string / array: php's truthiness of the one evaluation; a fresh falsy value is released
+            $this->emit(new LirOp('mov', $d, [$this->argFor($fk, $n->cond)]));
+            $tmp = '__elv' . (string)$this->kfN++;
+            $this->localKind[$tmp] = $fk;
+            $this->locals[$tmp] = $d;
+            $hold = $this->f->newBlock();
+            $falsy = $this->f->newBlock();
+            $this->cond(new \Compile\Mir\LoadLocal($tmp, $n->cond->type), $hold, $falsy);
+            $this->start($falsy);
+            if ($this->armIsFresh($n->cond, $fl)) {
+                $this->releaseKind($fk, $d);
+            }
+            $this->br($elseB);
+            $this->start($hold);
+            if (!$borrowed && !$this->armIsFresh($n->cond, $fl)) {
+                $this->retainFlavor($fl, $d, $n);
+            }
+            $this->br($join);
+        } elseif ($n->then === null) {
             if ($fk !== 'o' || ($borrowed && $this->ternFresh($n->cond, $fl))) {
                 $this->rejectNode($n);
             }
@@ -1257,11 +1319,21 @@ trait LowerObjects
             $this->checkExc($n->ownLive);
         }
         $ctor = $n->bare ? '' : $this->ct->methodFn($c, '__construct');
-        if ($ctor !== '') {
+        if ($ctor !== '' && self::hasSpread($n->args)) {
+            // `new C(...$xs)`: the constructor through its thunk, the arguments bound at run time ({@see spreadMethod})
+            $tmp = '__nsp' . (string)$this->kfN++;
+            $this->localKind[$tmp] = 'o';
+            $this->locals[$tmp] = $p;
+            $this->spreadMethod(new \Compile\Mir\LoadLocal($tmp, Type::obj($c)), '__construct', $n->args, Type::void(), $n->line, $n->ownLive);
+        } elseif ($ctor !== '') {
             $this->faArgc = $n->srcArgc;
             $this->callMethod($ctor, $p, $n->args, $n->ownLive, $n->line);
-        } elseif (\count($n->args) > 0) {
-            $this->reject('new ' . $c . ' with arguments and no constructor', '');
+        } else {
+            // no constructor: php evaluates the arguments and drops them
+            foreach ($n->args as $a) {
+                // (a spread's operand too: nothing binds its elements)
+                $this->stmt($a instanceof \Compile\Mir\Spread_ ? $a->operand : $a);
+            }
         }
         $this->truncTmp($mark);
         if ($this->ct->isA($c, 'Throwable')) {
@@ -1569,10 +1641,11 @@ trait LowerObjects
     private function propertyRead(PropertyAccess_ $n, string $c, int $off, string $pk, int $o, bool $tref = false): int
     {
         $fresh = $this->freshObj($n->object);
+        $bt = $this->slotType($c, $n->property);
         $held = false;
-        if ($fresh && $pk !== 'i' && $pk !== 'f') {
-            // `f()->p` of a string / array / object: the site holds the temp (released when it runs again or at return),
-            // so the slot read stays a borrow. Only when no class it can be has a destructor: php runs that at the statement
+        if ($fresh && $pk !== 'i' && $pk !== 'f' && ($tref || self::kind($bt) !== $pk || self::enumOf($bt) !== null)) {
+            // `f()->p` of a value the slot type cannot box: the site holds the temp (released when it runs again or at
+            // return), so the slot read stays a borrow. Only when no class it can be has a destructor: php runs that at once
             foreach ($this->ct->concreteOf($n->object->type) ?? [$c] as $k) {
                 if (!$this->ct->has($k) || $this->ct->methodFn($k, '__destruct') !== '') {
                     $this->reject('property read off a fresh object temp', '');
@@ -1591,6 +1664,15 @@ trait LowerObjects
             $d = $this->cellElemRead($this->ldw($o, $off));
         } else {
             $d = $this->ldw($o, $off);
+        }
+        if ($fresh && !$held && $pk !== 'i' && $pk !== 'f') {
+            // `f()->p`: the value outlives the temp object for the statement (a +1 held to its end, php's temporary)
+            $bx = $this->boxTyped($d, $bt);
+            if ($bx === null) {
+                $this->reject('property read off a fresh object temp', $bt->toString());
+            }
+            $this->cellRetain($bx[0]);
+            $this->holdCellResult($bx[0]);
         }
         if ($fresh && !$held) {
             $this->objRelease($o);
@@ -1785,7 +1867,8 @@ trait LowerObjects
         // readonly is protected(set): the declaring class and its subclasses may initialize (and php's internal
         // functions: the prelude's unserialize; a rebound closure, whose scope is the bind's)
         $cur = $this->fnClass();
-        $inScope = ($cur !== '' && $this->ct->isA($cur, $decl)) || $this->fd->isPrelude || $this->anyVis;
+        // (ReflectionProperty::setValue's setter writes from the declaring scope by definition)
+        $inScope = ($cur !== '' && $this->ct->isA($cur, $decl)) || $this->fd->isPrelude || $this->anyVis || \str_starts_with($this->fn, '__mc_pset_');
         if ($bit < 0) {
             if (!$inScope) {
                 $this->raise('Error', $this->lit($modify), false);
@@ -1923,6 +2006,10 @@ trait LowerObjects
                 }
                 $missing[] = $this->ct->classId($k);
                 continue;
+            }
+            if ($k !== ($n->object->type->class ?? '') && $this->ct->classes[$k]->originClass !== '' && isset($this->callees[$fn . '$erased'])) {
+                // a reified specialization reached through its erased origin speaks cells: its erased entry (EmitLlvm's erasedEntry)
+                $fn .= '$erased';
             }
             $byFn[$fn][] = $this->ct->classId($k);
         }
@@ -2234,8 +2321,23 @@ trait LowerObjects
             $sc->ownLive = $n->ownLive;
             return $this->staticCall($sc);
         }
-        if ($n->lateStatic) {
-            $this->reject('static:: call in a generic body', '');
+        if ($n->lateStatic && $this->ct->has($n->class) && $this->ct->resolve($n->class, $n->method) !== '') {
+            // `static::m()` in a generic body: inside an instance body the class of `$this` picks the body (a virtual
+            // call, an instance method handed `$this`); in a static one the lexical class (the front end's late-static
+            // copies serve every other called class, as on LLVM)
+            foreach ($this->fd->params as $p) {
+                if ($p->name === 'this' && self::kind($p->type) === 'o' && isset($this->locals['this'])) {
+                    $args = $n->args;
+                    if (self::takesThis($this->callee($this->ct->methodFn($n->class, $n->method))) && $args !== []) {
+                        $args = \array_slice($args, 1);
+                    }
+                    $mc = new \Compile\Mir\MethodCall_(new \Compile\Mir\LoadLocal('this', $p->type), $n->method, $args, $n->type);
+                    $mc->line = $n->line;
+                    $mc->ownLive = $n->ownLive;
+                    $mc->srcArgc = $n->srcArgc;
+                    return $this->methodCall($mc);
+                }
+            }
         }
         if (!$this->ct->has($n->class)) {
             $this->reject('static call ' . $n->class . '::' . $n->method, '');
@@ -2592,8 +2694,12 @@ trait LowerObjects
             $this->dropOperand($a[0], $p);
             return $d;
         }
-        if ($name === 'method_exists' && \count($a) === 2 && $a[1] instanceof \Compile\Mir\StringConst) {
+        if ($name === 'method_exists' && \count($a) === 2 && $a[1] instanceof \Compile\Mir\StringConst
+            && !(self::kind($a[0]->type) === 's' && !($a[0] instanceof \Compile\Mir\StringConst) && isset($this->callees[self::METHOD_EXISTS_DYN]))) {
             return $this->methodExists($a[0], $a[1]->value, $n);
+        }
+        if ($name === 'method_exists' && \count($a) === 2 && !self::hasSpread($a) && isset($this->callees[self::METHOD_EXISTS_DYN])) {
+            return $this->methodExistsDyn($n);
         }
         if ($name === '__mir_prop_inited' && \count($a) === 2 && $a[1] instanceof \Compile\Mir\StringConst && $k === 'o') {
             $c = $this->objClass($a[0]);
@@ -2755,6 +2861,40 @@ trait LowerObjects
         return $d;
     }
 
+    /** `method_exists($x, $m)` with a run-time method name (prelude/native/reflection.php). */
+    public const METHOD_EXISTS_DYN = '__nat_method_exists_dyn';
+
+    /**
+     * `method_exists($x, $m)`, `$m` known at run time only: the prelude helper over a table of every class's methods
+     * (`\n<class>|<method>|…|`, lower-cased, inherited ones and an enum's built-ins included).
+     */
+    private function methodExistsDyn(\Compile\Mir\Call $n): int
+    {
+        $tab = '';
+        foreach ($this->ct->classes as $c => $cd) {
+            /** @var array<string, bool> $ms */
+            $ms = [];
+            for ($k = (string)$c, $g = 0; $k !== '' && $this->ct->has($k) && $g < 64; $k = $this->ct->classes[$k]->parent, $g++) {
+                foreach ($this->ct->classes[$k]->methodNames as $mn => $_) {
+                    $ms[\strtolower((string)$mn)] = true;
+                }
+            }
+            $en = self::$enumDefs[(string)$c] ?? null;
+            foreach ($en === null ? [] : ($en->backing === '' ? ['cases'] : ['cases', 'from', 'tryfrom']) as $bm) {
+                $ms[$bm] = true;
+            }
+            $tab .= "\n" . \strtolower(\ltrim($cd->display(), '\\')) . '|' . \implode('|', \array_keys($ms)) . '|';
+        }
+        foreach (self::$enumDefs as $en) {
+            if ($this->ct->has($en->name)) {
+                continue;
+            }
+            $tab .= "\n" . \strtolower(\ltrim($en->name, '\\')) . '|' . ($en->backing === '' ? 'cases|' : 'cases|from|tryfrom|');
+        }
+        $fd = $this->callees[self::METHOD_EXISTS_DYN];
+        return $this->userCall($this->synth(self::METHOD_EXISTS_DYN, [$n->args[0], $n->args[1], new \Compile\Mir\StringConst($tab, Type::string_())], $fd->returnType, $n));
+    }
+
     /** `method_exists($v, 'm')` of a mixed value that holds no object (prelude/native/reflection.php). */
     public const METHOD_EXISTS_CLS = '__nat_method_exists_cls';
 
@@ -2830,7 +2970,8 @@ trait LowerObjects
         }
         $this->br($rest);
         $this->start($rest);
-        $this->emit(new LirOp('mov', $d, [$this->call(self::CARR, [$c], 'i')]));
+        $v = $this->call(self::CARR, [$c], 'i');
+        $this->emit(new LirOp('mov', $d, [$v]));
         $this->start($join);
         return $d;
     }
@@ -2856,10 +2997,14 @@ trait LowerObjects
                 $this->emit(new LirOp('mov', $d, [$hv]));
                 $this->br($jn);
                 $this->start($nb);
-                $this->emit(new LirOp('mov', $d, [$this->call(self::CARR, [$c], 'i')]));
+                $v = $this->call(self::CARR, [$c], 'i');
+                $this->emit(new LirOp('mov', $d, [$v]));
                 $this->start($jn);
             } else {
-                $d = $this->jsonView($c) ?? $this->call(self::CARR, [$c], 'i');
+                $d = $this->jsonView($c);
+                if ($d === null) {
+                    $d = $this->call(self::CARR, [$c], 'i');
+                }
             }
             if ($this->cellOwned($op)) {
                 $this->cellDrop($c);
@@ -3862,6 +4007,34 @@ trait LowerObjects
             $this->bagUnset($t);
             return;
         }
+        if ($fn === '' && self::kind($t->object->type) === 'o' && !$this->freshObj($t->object)) {
+            $c = $this->objClass($t->object);
+            $cd = $this->ct->has($c) ? $this->ct->classes[$c] : null;
+            $bit = $cd === null ? -1 : $cd->initMapBit($t->property);
+            if ($cd !== null && $bit >= 0 && !($cd->propertyReadonly[$t->property] ?? false) && !isset(Program::$tref[$c . '::' . $t->property])) {
+                // a typed declared property: uninitialized again (its bit cleared, the slot's value released), so a read
+                // raises php's "must not be accessed before initialization" and isset answers false
+                $off = $this->slotOf($c, $t->property);
+                $pk = self::kind($this->slotType($c, $t->property));
+                $o = $this->expr($t->object);
+                $skip = $this->f->newBlock();
+                $go = $this->f->newBlock();
+                // (unset through a null receiver does nothing)
+                $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'eq', $skip->id, $go->id));
+                $this->start($go);
+                $old = $this->ldw($o, $off);
+                $this->emit(new LirOp('st', -1, [$pk === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0), $o], $off));
+                $boff = $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS);
+                $w = $this->aluK('andi', $this->ldw($o, $boff), ~(1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS)));
+                $this->emit(new LirOp('st', -1, [$w, $o], $boff));
+                if ($pk === 's' || $pk === 'a' || $pk === 'o' || $pk === 'c') {
+                    $this->releaseKind($pk, $old);
+                }
+                $this->br($skip);
+                $this->start($skip);
+                return;
+            }
+        }
         if ($fn === '') {
             $this->reject('unset of property', $t->object->type->toString() . '::$' . $t->property);
         }
@@ -3873,6 +4046,23 @@ trait LowerObjects
     private function invokeObj(\Compile\Mir\Invoke_ $n): int
     {
         $cands = $this->ct->concreteOf($n->callee->type);
+        if (($cands === null || $cands === []) && \strcasecmp(\ltrim((string)($n->callee->type->class ?? ''), '\\'), 'Closure') === 0) {
+            // a value narrowed to `Closure` (`$a instanceof Closure`): the dynamic call over the boxed object
+            $mark = \count($this->tmpV);
+            [$c, $raw] = $this->boxNode($n->callee);
+            $this->cellCoOwn($n->callee, $c, $raw);
+            $this->pushTmp($c, 'c');
+            $tmp = '__ic' . (string)$this->kfN++;
+            $this->localKind[$tmp] = 'c';
+            $this->locals[$tmp] = $c;
+            $inv = new \Compile\Mir\Invoke_(new \Compile\Mir\LoadLocal($tmp, Type::cell()), $n->args, $n->type);
+            $inv->line = $n->line;
+            $inv->ownLive = $n->ownLive;
+            $d = $this->invokeDyn($inv);
+            $this->truncTmp($mark);
+            $this->cellDrop($c);
+            return $d;
+        }
         if ($cands === null || $cands === []) {
             $this->rejectNode($n);
         }

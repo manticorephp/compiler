@@ -63,6 +63,20 @@ final class ClassTable
     }
 
     /**
+     * `#[TypeDef(repr: 'u8')]` and other narrow property slots take a full word natively: the TypeDef constructor already
+     * range-checks (and rounds an f32), so the word holds the same value. ponytail: no packed layout (LIR has byte loads
+     * only, no 16 / 32-bit or binary32 ones); add sized ld / st + fcvt to keep the memory saving.
+     */
+    public static function widenNarrowSlots(Module $m): void
+    {
+        foreach ($m->classes as $cd) {
+            $cd->propertyWidths = [];
+            $cd->propertySigned = [];
+            $cd->propertyFloat32 = [];
+        }
+    }
+
+    /**
      * Give every class tree that has typed properties a constructor may leave unset its init bitmap
      * (`ClassDef::$initMapOffset` / `$initMapWords` / `$initMapProps`), as `EmitLlvm::grantInitMaps`
      * does: past the largest instance of the tree, one bit per word slot. Once per module.
@@ -74,6 +88,16 @@ final class ClassTable
         foreach ($classes as $cd) {
             if ($cd->initMapOffset >= 0) {
                 return;
+            }
+        }
+        // a typed property some `unset($o->p)` names is uninitialized again after it: tracked like one a constructor may
+        // leave unset (by name, every class declaring it)
+        $unset = self::unsetProps($m);
+        foreach ($classes as $cd) {
+            foreach ($unset as $pn => $_) {
+                if (($cd->propertyMeta[$pn]->typeHint ?? '') !== '' && $cd->propertyOffset($pn) >= 0 && !$cd->isPreludeClass && !$cd->isExternClass) {
+                    $cd->propertyMaybeUninit[$pn] = true;
+                }
             }
         }
         foreach ($classes as $cd) {
@@ -142,6 +166,30 @@ final class ClassTable
                 $cd->initMapProps = $set;
             }
         }
+    }
+
+    /** @return array<string, bool> property names an `unset($x->name)` in the module names */
+    private static function unsetProps(Module $m): array
+    {
+        $out = [];
+        foreach ($m->functions as $fd) {
+            /** @var \Compile\Mir\Node[] $stack */
+            $stack = [$fd->body];
+            while ($stack !== []) {
+                $n = \array_pop($stack);
+                if ($n instanceof \Compile\Mir\Unset_) {
+                    foreach ($n->targets as $t) {
+                        if ($t instanceof \Compile\Mir\PropertyAccess_) {
+                            $out[$t->property] = true;
+                        }
+                    }
+                }
+                foreach (\Compile\Mir\Walk::children($n) as $c) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        return $out;
     }
 
     public function has(string $c): bool

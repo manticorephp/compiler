@@ -65,6 +65,7 @@ final class Program
     {
         ObjectRuntime::$poison = \getenv('NBE_POOL_POISON') === '1';
         self::$check = \getenv('NBE_CHECK') === '1';
+        ClassTable::widenNarrowSlots($module);
         ClassTable::grantInitMaps($module);
         \Compile\Mir\DynPropBags::grant($module);
         MirFixups::run($module);
@@ -713,7 +714,7 @@ final class Program
     private static function cleanup(string $sym): bool
     {
         return \str_starts_with($sym, '__nrt_') || \str_starts_with($sym, 'nrt_drop_') || \str_starts_with($sym, 'nrt_new_')
-            || $sym === 'nrt_carr' || $sym === 'nrt_oview' || $sym === 'nrt_hview';
+            || $sym === 'nrt_oview' || $sym === 'nrt_hview' || $sym === 'nrt_carr';
     }
 
     /**

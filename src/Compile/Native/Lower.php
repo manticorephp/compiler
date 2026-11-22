@@ -415,6 +415,7 @@ final class Lower
             self::$refusals = [];
         }
         self::$reflUsed = false;
+        self::$undefinedFns = [];
         $propsReached = false;
         self::$exitUsed = false;
         self::$ccTargets = [];
@@ -642,7 +643,17 @@ final class Lower
                     }
                     if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
                         $callee = $n->function;
-                        if (!isset($byName[$callee])) {
+                        if (!isset($byName[$callee]) && !$collect && \Manticore\CompileArgs::$allowUndefinedTraps
+                            && !\in_array(\strtolower(\ltrim($callee, '\\')), \Compile\Mir\UndefinedFunctionScan::BUILTIN_NAMES, true)) {
+                            // `--allow-undefined-traps`: a function nothing defines (no unit, no stdlib body, no emitter
+                            // builtin) is php's run-time "Call to undefined function" ({@see userCall})
+                            self::$undefinedFns[$callee] = true;
+                            if ($n->type->kind === Type::KIND_UNKNOWN) {
+                                // (its value, never produced, typed so the consumer lowers)
+                                $n->type = Type::cell();
+                            }
+                        }
+                        if (!isset($byName[$callee]) && !isset(self::$undefinedFns[$callee])) {
                             if (!$collect && !self::refused($name, 'native: ' . $name . ': call to non-user function ' . $callee)) {
                                 throw new \RuntimeException('native: ' . $name . ': call to non-user function ' . $callee);
                             }
@@ -695,9 +706,16 @@ final class Lower
                         // byte-wise `& | ^ ~` of strings ({@see strBitop})
                         $extra[] = Routes::STR_BITOP;
                     }
+                    if (($n instanceof BitOp || $n instanceof BitNot_) && $n->type->kind === Type::KIND_CELL) {
+                        // over mixed values (prelude/native/strings.php)
+                        $extra[] = Routes::CELL_BITOP;
+                        $extra[] = '__nat_bitop_int';
+                        $extra[] = '__nat_cell_bitnot';
+                    }
                     if ($n instanceof Call && ($n->function === 'is_a' || $n->function === 'is_subclass_of') && \count($n->args) >= 2
-                        && !($n->args[1] instanceof \Compile\Mir\StringConst)) {
-                        // a runtime class: LowerBuiltins' registry walk
+                        && (!($n->args[1] instanceof \Compile\Mir\StringConst) || self::kind($n->args[0]->type) !== 'o'
+                            || (\count($n->args) === 3 && !($n->args[2] instanceof BoolConst)))) {
+                        // a runtime class, or a subject that may be a class name: LowerBuiltins' registry walk
                         $extra[] = self::IS_A_ANY;
                         $extra[] = '__nat_is_a_str';
                         $extra[] = '__nat_refl_find';
@@ -705,6 +723,11 @@ final class Lower
                     if ($n instanceof Call && $n->function === 'method_exists' && \count($n->args) === 2 && $n->args[0]->type->kind === Type::KIND_CELL) {
                         // a mixed subject may hold a class name ({@see methodExists})
                         $extra[] = self::METHOD_EXISTS_CLS;
+                    }
+                    if ($n instanceof Call && $n->function === 'method_exists' && \count($n->args) === 2
+                        && (!($n->args[1] instanceof \Compile\Mir\StringConst) || (self::kind($n->args[0]->type) === 's' && !($n->args[0] instanceof \Compile\Mir\StringConst)))) {
+                        // a run-time method name ({@see methodExistsDyn})
+                        $extra[] = self::METHOD_EXISTS_DYN;
                     }
                     if ($n instanceof \Compile\Mir\NewDynObj) {
                         // `new $c(...)`: the registry finds the class, its constructor trampoline builds it
@@ -762,13 +785,17 @@ final class Lower
                             $externs['__mc_finally_chain'] = true;
                         }
                     }
-                    if ($n instanceof Call && ($n->function === 'in_array' || (($n->function === 'max' || $n->function === 'min' || $n->function === 'array_sum') && \count($n->args) === 1))) {
-                        // forms the inline lowering does not take go to PHP's loops (prelude/native/arrays.php)
-                        $h = $n->function === 'in_array' ? self::IN_ARRAY_FN : '__nat_' . $n->function;
-                        if (isset($byName[$h])) {
-                            $extra[] = $h;
-                        } elseif ($collect) {
-                            $externs[$h] = true;
+                    if ($n instanceof Call && ($n->function === 'in_array' || $n->function === 'max' || $n->function === 'min' || ($n->function === 'array_sum' && \count($n->args) === 1))) {
+                        // forms the inline lowering does not take go to PHP's loops (prelude/native/arrays.php, the stdlib's
+                        // min / max bodies)
+                        $hs = $n->function === 'in_array' ? [self::IN_ARRAY_FN] : ($n->function === 'array_sum' ? ['__nat_array_sum']
+                            : ['__mc_minmax_of', '__mc_minmax2', '__mc_minmax_n']);
+                        foreach ($hs as $h) {
+                            if (isset($byName[$h])) {
+                                $extra[] = $h;
+                            } elseif ($collect) {
+                                $externs[$h] = true;
+                            }
                         }
                     }
                     if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
@@ -1343,6 +1370,10 @@ final class Lower
     /** An int operand of a bitwise operator: an int, or a cell (a `?int` the code tested) converted. */
     private function intOperand(Node $n): int
     {
+        if ($n instanceof StringConst && \preg_match('/^-?[0-9]{1,18}$/', $n->value) === 1) {
+            // an integer string literal (`"6" ^ 3`): its int
+            return $this->kInt((int)$n->value);
+        }
         if (self::kind($n->type) === 'c') {
             $c = $this->cellOf($n);
             $v = $this->call(CellRuntime::TO_INT, [$c], 'i');
@@ -1395,6 +1426,37 @@ final class Lower
         }
         $this->f->blocks[] = $b;
         $this->cur = $b;
+    }
+
+    /** @var array<string, LirBlock> the block of each label of the function being lowered */
+    private array $labels = [];
+    /** @var array<string, int>|null each label's loop / switch depth in the function being lowered */
+    private ?array $labelDepth = null;
+
+    private function gotoBlock(string $label): LirBlock
+    {
+        return $this->labels[$label] ??= $this->f->newBlock();
+    }
+
+    /**
+     * The loop / switch nesting depth of each label under `$n` (the length `breakTo` has there).
+     * @return array<string, int>
+     */
+    private static function labelDepths(Node $n, int $d): array
+    {
+        if ($n instanceof \Compile\Mir\Label_) {
+            return [$n->name => $d];
+        }
+        if ($n instanceof \Compile\Mir\Closure_) {
+            return [];
+        }
+        $in = $n instanceof \Compile\Mir\While_ || $n instanceof \Compile\Mir\DoWhile_ || $n instanceof \Compile\Mir\For_
+            || $n instanceof Foreach_ || $n instanceof \Compile\Mir\Switch_ ? 1 : 0;
+        $out = [];
+        foreach (\Compile\Mir\Walk::children($n) as $c) {
+            $out += self::labelDepths($c, $d + $in);
+        }
+        return $out;
     }
 
     private function br(LirBlock $b): void
@@ -1605,21 +1667,42 @@ final class Lower
             }
             for ($i = \count($stack) - 1; $i > $to; $i--) {
                 if ($this->loopCur[$i] === -2) {
-                    // ponytail: leaving an inner loop over an IteratorAggregate's iterator past its own exit
+                    // ponytail: an object loop past its own exit strands its iterator (held by the loop's temporaries)
                     $this->reject('break ' . (string)$n->level . ' out of a loop holding its subject', '');
                 }
             }
-            for ($i = \count($stack) - 1; $i > $to; $i--) {
-                // each inner loop's own exit work, run here since its exit block is skipped
-                if ($this->loopCur[$i] >= 0) {
-                    $this->call(Runtime::ARENA_RESTORE, [$this->loopCur[$i], $this->loopUsed[$i]], '');
-                }
-                if ($this->loopArr[$i] >= 0) {
-                    $this->arrRelease($this->loopArr[$i]);
-                }
-            }
+            // the inner loops left past their own exits give back their owned subjects / arena marks (the target loop's
+            // exit does its own)
+            $this->leaveLoops($to + 1);
             $this->leaveFinallys($this->loopFin[$to], false);
             $this->emit(new LirOp('br', -1, [], 0, false, '', '', $stack[$to]));
+            $this->start($this->f->newBlock());
+            return;
+        }
+        if ($n instanceof \Compile\Mir\Label_) {
+            $b = $this->gotoBlock($n->name);
+            $this->br($b);
+            $this->start($b);
+            return;
+        }
+        if ($n instanceof \Compile\Mir\Goto_) {
+            // a jump to a label of this function: the loops it leaves give back their subjects / arena marks (php
+            // forbids a jump into a loop or switch). ponytail: refused inside a try with a finally (the finally runs)
+            if ($this->finTry !== []) {
+                $this->rejectNode($n);
+            }
+            $this->labelDepth ??= self::labelDepths($this->fd->body, 0);
+            $to = $this->labelDepth[$n->label] ?? -1;
+            if ($to < 0 || $to > \count($this->breakTo)) {
+                $this->rejectNode($n);
+            }
+            for ($i = \count($this->breakTo) - 1; $i >= $to; $i--) {
+                if ($this->loopCur[$i] === -2) {
+                    $this->reject('goto out of a loop holding its subject', '');
+                }
+            }
+            $this->leaveLoops($to);
+            $this->br($this->gotoBlock($n->label));
             $this->start($this->f->newBlock());
             return;
         }
@@ -1884,6 +1967,11 @@ final class Lower
             return;
         }
         $v = $n->value;
+        if ($v instanceof Throw_) {
+            // `fn() => throw …`: the return is never reached
+            $this->throwStmt($v);
+            return;
+        }
         $main = $this->fn === '__main';
         if ($v === null) {
             if ($main) {
@@ -2034,7 +2122,9 @@ final class Lower
     private function ownDrops(Return_ $n, string $moved): void
     {
         $this->leaveFinallys(0, true);
-        if ($n->ownArms !== [] && $this->retWord < 0) {
+        // a float return moves no local's word to the caller: every arm drops
+        $arms = $this->retWord < 0 && self::kind($this->fd->returnType) === 'f' ? [] : $n->ownArms;
+        if ($arms !== [] && $this->retWord < 0) {
             $this->reject('conditional return arms', '');
         }
         // a destructor run by a return's drops throws out of the frame, past its own trys (php's leave helper)
@@ -2063,7 +2153,7 @@ final class Lower
                 }
             }
             $this->stmtLive = $rest;
-            if (!($d->target instanceof LoadLocal) || !isset($n->ownArms[$d->target->name]) || $this->ownSlot($d) < 0) {
+            if (!($d->target instanceof LoadLocal) || !isset($arms[$d->target->name]) || $this->ownSlot($d) < 0) {
                 $this->memoryOpNoZero($d);
                 continue;
             }
@@ -2302,6 +2392,13 @@ final class Lower
             $this->cond($n->stmts[$last], $t, $f);
             return;
         }
+        if ($n instanceof Throw_) {
+            // `$c ? $x : throw …` tested: the arm never completes
+            $this->throwStmt($n);
+            $this->start($this->f->newBlock());
+            $this->br($f);
+            return;
+        }
         $k = self::kind($n->type);
         if ($k === 'c') {
             $this->cellCond($n, $t, $f);
@@ -2391,17 +2488,27 @@ final class Lower
         if ($lk === 'a' && $rk === 'a') {
             return $this->arrayCmp($n, $dst, $t1, $t2);
         }
+        if (isset(self::CONDS[$n->op]) && (($lk === 'a' && \in_array($rk, ['s', 'i', 'f'], true)) || ($rk === 'a' && \in_array($lk, ['s', 'i', 'f'], true)))) {
+            // an array against a scalar: php's juggling (bool / null compare as bools, else the array is greater)
+            return $this->cellCmp($n, $dst, $t1, $t2);
+        }
         if (($lk === 's' || $rk === 's') && ($lk === 's' || $lk === 'i' || $lk === 'f' || self::isNull($n->left))
             && ($rk === 's' || $rk === 'i' || $rk === 'f' || self::isNull($n->right))) {
             // php 8's string comparisons (numeric strings numerically, else bytewise) are the cell helpers'
+            return $this->cellCmp($n, $dst, $t1, $t2);
+        }
+        if (isset(self::CONDS[$n->op]) && ((self::isNull($n->left) && ($rk === 'i' || $rk === 'f' || $rk === 'a')) || (self::isNull($n->right) && ($lk === 'i' || $lk === 'f' || $lk === 'a')))) {
+            // null against a number / bool / array: php's juggling in the cell helpers
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
         if ($lk === 's' || $rk === 's' || $lk === '' || $rk === '' || !isset(self::CONDS[$n->op])) {
             $this->reject('cmp ' . $n->op, $n->left->type->toString() . ', ' . $n->right->type->toString());
         }
         if ($lk === 'f' || $rk === 'f') {
-            if (($n->op === '===' || $n->op === '!==') && $lk !== $rk) {
-                $this->reject('strict cmp of int and float', '');
+            if ((($n->op === '===' || $n->op === '!==') && $lk !== $rk) || $n->left->type->kind === Type::KIND_BOOL || $n->right->type->kind === Type::KIND_BOOL) {
+                // an int against a float: never identical (the cell helpers compare kinds first); a bool beside a float
+                // compares as two bools
+                return $this->cellCmp($n, $dst, $t1, $t2);
             }
             /** @var int[] $srcs */
             $srcs = [$this->asF($n->left), $this->asF($n->right)];
@@ -2417,7 +2524,8 @@ final class Lower
         $ptrInt = ($n->left->type->class === 'Ffi\\Ptr' && $n->right->type->kind === Type::KIND_INT) || ($n->right->type->class === 'Ffi\\Ptr' && $n->left->type->kind === Type::KIND_INT);
         if ($n->left->type->kind !== $n->right->type->kind && !$ptrInt) {
             // (an `Ffi\Ptr` against an int compares the address, as the LLVM path's `ptrtoint`: `fgets(…) === 0`)
-            $this->reject('cmp ' . $n->op, $n->left->type->toString() . ', ' . $n->right->type->toString());
+            // int / bool / null of different kinds: php's juggling (bool and null compare as bools) in the cell helpers
+            return $this->cellCmp($n, $dst, $t1, $t2);
         }
         $cond = self::CONDS[$n->op];
         $left = $n->left;
@@ -2835,6 +2943,17 @@ final class Lower
         if (($n instanceof BitOp || $n instanceof BitNot_) && $n->type->kind === Type::KIND_STRING) {
             return $this->strBitop($n);
         }
+        if ($n instanceof BitNot_ && $n->type->kind === Type::KIND_CELL && isset($this->callees['__nat_cell_bitnot'])) {
+            $c = new Call('__nat_cell_bitnot', [$n->operand], Type::cell());
+            $c->line = $n->line;
+            return $this->userCall($c);
+        }
+        if ($n instanceof BitOp && $n->type->kind === Type::KIND_CELL && \in_array($n->op, ['and', 'or', 'xor'], true) && isset($this->callees[Routes::CELL_BITOP])) {
+            // over mixed values: byte-wise for two strings, else over ints (prelude/native/strings.php)
+            $c = new Call(Routes::CELL_BITOP, [$n->left, $n->right, new IntConst(['and' => 0, 'or' => 1, 'xor' => 2][$n->op], Type::int_())], Type::cell());
+            $c->line = $n->line;
+            return $this->userCall($c);
+        }
         if ($n instanceof BitOp) {
             $this->int($n);
             if ($n->op === 'shl' || $n->op === 'shr') {
@@ -2878,6 +2997,21 @@ final class Lower
             }
             $d = $this->f->newVreg();
             $this->emit(new LirOp('bnot', $d, [$a]));
+            return $d;
+        }
+        if ($n instanceof Not_ && \in_array(self::kind($n->operand->type), ['s', 'c'], true)) {
+            // php's truthiness of a string / mixed operand, negated
+            $d = $this->f->newVreg();
+            $yes = $this->f->newBlock();
+            $no = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->cond($n->operand, $yes, $no);
+            $this->start($yes);
+            $this->emit(new LirOp('const', $d, [], 0));
+            $this->br($join);
+            $this->start($no);
+            $this->emit(new LirOp('const', $d, [], 1));
+            $this->start($join);
             return $d;
         }
         if ($n instanceof Not_) {
@@ -2977,15 +3111,22 @@ final class Lower
     {
         $sk = self::kind($n->subject->type);
         $str = $sk === 's';
-        if (($sk !== 'i' || $n->subject->type->kind === Type::KIND_BOOL) && !$str) {
-            $this->reject('switch subject', $n->subject->type->toString());
-        }
+        $fast = ($sk === 'i' && $n->subject->type->kind !== Type::KIND_BOOL) || $str;
         foreach ($n->arms as $arm) {
             $v = $arm->value;
             if ($v !== null && ($str ? !($v instanceof StringConst) || \is_numeric($v->value) || $v->value === ''
                 : self::kind($v->type) !== 'i' || $v->type->kind === Type::KIND_BOOL)) {
-                $this->reject('switch case', $v->type->toString());
+                $fast = false;
             }
+        }
+        $pure = ($n->subject instanceof LoadLocal && !$this->isRef($n->subject->name)) || $n->subject instanceof BoolConst
+            || $n->subject instanceof IntConst || $n->subject instanceof StringConst;
+        if (!$fast && $pure) {
+            $this->switchLoose($n);
+            return;
+        }
+        if (!$fast) {
+            $this->reject('switch subject', $n->subject->type->toString());
         }
         $s = $this->expr($n->subject);
         // a fresh string subject (`switch (strtolower($x))`) is released on the way into the picked body
@@ -3033,6 +3174,46 @@ final class Lower
             $this->release($s);
             $this->br($rel[$rb->id]);
         }
+        $this->breakTo[] = $end->id;
+        $this->continueTo[] = $end->id;
+        $this->pushLoop(-1, -1, -1);
+        foreach ($n->arms as $i => $arm) {
+            $this->start($bodies[$i]);
+            foreach ($arm->body as $st) {
+                $this->stmt($st);
+            }
+        }
+        $this->popLoop();
+        \array_pop($this->breakTo);
+        \array_pop($this->continueTo);
+        $this->start($end);
+    }
+
+    /**
+     * `switch` over a side-effect-free subject (a local, a literal) of any class: php's loose `==` against each case in
+     * order (the subject re-read per case, as php compares its one evaluation), then the bodies fall through.
+     */
+    private function switchLoose(\Compile\Mir\Switch_ $n): void
+    {
+        $end = $this->f->newBlock();
+        /** @var LirBlock[] $bodies */
+        $bodies = [];
+        $default = $end;
+        foreach ($n->arms as $i => $arm) {
+            $bodies[$i] = $this->f->newBlock();
+            if ($arm->value === null) {
+                $default = $bodies[$i];
+            }
+        }
+        foreach ($n->arms as $i => $arm) {
+            if ($arm->value === null) {
+                continue;
+            }
+            $next = $this->f->newBlock();
+            $this->cond(new Cmp($n->subject, $arm->value, '=='), $bodies[$i], $next);
+            $this->start($next);
+        }
+        $this->br($default);
         $this->breakTo[] = $end->id;
         $this->continueTo[] = $end->id;
         $this->pushLoop(-1, -1, -1);
@@ -3683,7 +3864,8 @@ final class Lower
         if ($k === 'f') {
             return $this->call($arena ? Runtime::FTOA_A : Runtime::FTOA, [$this->expr($n)], 's');
         }
-        if ($k === 'c' || ($k === 'o' && $n->type->kind !== Type::KIND_UNION)) {
+        if ($k === 'c' || ($k === 'o' && $n->type->kind !== Type::KIND_UNION) || self::enumOf($n->type) !== null) {
+            // (an enum value is its ordinal natively: boxed, it raises php's "could not be converted")
             return $this->cellStrOf($n);
         }
         if ($k === 'a') {
@@ -3731,8 +3913,18 @@ final class Lower
     /** The next {@see invokeArr} reaches a by-ref parameter ({@see spreadByRef}). */
     private bool $spreadRef = false;
 
+    /** @var array<string, bool> functions nothing defines, called under `--allow-undefined-traps` ({@see walk}) */
+    public static array $undefinedFns = [];
+
     private function userCall(Call $n, bool $raw = false): int
     {
+        if (isset(self::$undefinedFns[$n->function])) {
+            // php raises before it evaluates the arguments
+            $this->raise('Error', $this->lit('Call to undefined function ' . \ltrim($n->function, '\\') . '()'), false);
+            $this->start($this->f->newBlock());
+            $k = self::kind($n->type);
+            return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
+        }
         if (isset($this->ffi[$n->function])) {
             return $this->ffiCall($n, $this->ffi[$n->function]);
         }
@@ -3878,6 +4070,16 @@ final class Lower
         $name = $n->function;
         $a = $n->args;
         $argc = \count($a);
+        if ($argc > 1 && \in_array($name, ['strlen', 'strtoupper', 'strtolower', 'ord', 'chr', 'array_key_first', 'array_key_last'], true) && !self::hasSpread($a)) {
+            // a one-parameter internal function written with more: php's ArgumentCountError once the arguments are evaluated
+            foreach ($a as $x) {
+                $this->stmt($x);
+            }
+            $this->raise('ArgumentCountError', $this->lit($name . '() expects exactly 1 argument, ' . (string)$argc . ' given'), false);
+            $this->start($this->f->newBlock());
+            $k = self::kind($n->type);
+            return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : ($k === 's' ? $this->lit('') : $this->kInt(0)));
+        }
         $r = $this->stdBuiltin($n);
         if ($r >= 0) {
             return $r;
@@ -3929,18 +4131,18 @@ final class Lower
         if ($argc === 1 && ($name === 'sqrt' || $name === 'floor' || $name === 'ceil')
             || ($name === 'abs' && $argc === 1 && self::kind($a[0]->type) === 'f')) {
             $op = ['sqrt' => 'fsqrt', 'floor' => 'frintm', 'ceil' => 'frintp', 'abs' => 'fabs'][$name];
-            $d = $this->f->newFvreg();
-            if (self::kind($a[0]->type) === 'c') {
-                // an int|float the front end left in a cell (`mctwin_ceil(int|float $num)`): php's coercion at the boundary
+            if (self::kind($a[0]->type) === 'c' && $name !== 'abs') {
+                // a mixed operand: php's int|float parameter coercion (its TypeError otherwise)
                 $c = $this->cellOf($a[0]);
-                $x = $this->unboxTo(Type::float_(), $c, $name . '(): Argument #1 ($num) must be of type int|float', ' given');
+                $x = $this->unboxTo(Type::float_(), $c, $name . '(): Argument #1 ($num) must be of type ' . ($name === 'sqrt' ? 'float' : 'int|float') . ', ', ' given');
                 if ($this->cellOwned($a[0])) {
                     $this->cellDrop($c);
                 }
-                $this->emit(new LirOp($op, $d, [$x]));
-                return $d;
+            } else {
+                $x = $this->asF($a[0]);
             }
-            $this->emit(new LirOp($op, $d, [$this->asF($a[0])]));
+            $d = $this->f->newFvreg();
+            $this->emit(new LirOp($op, $d, [$x]));
             return $d;
         }
         if ($name === 'abs' && $argc === 1 && self::kind($a[0]->type) === 'c') {
@@ -3981,11 +4183,17 @@ final class Lower
         if ($name === 'intdiv' && $argc === 2) {
             return $this->intDiv($a[0], $a[1]);
         }
-        if (($name === 'strtoupper' && $argc === 1 || $name === 'str_repeat' && $argc === 2) && self::kind($a[0]->type) === 's') {
+        if (($name === 'strtoupper' && $argc === 1 || $name === 'str_repeat' && $argc === 2) && \in_array(self::kind($a[0]->type), ['s', 'i', 'f'], true)) {
             $mark = \count($this->tmpV);
-            $s = $this->expr($a[0]);
-            $this->holdIfFresh($a[0], $s);
-            $this->nullStrArg($name, 1, 'string', $s);
+            // (an int / float / bool: its string form, the coercion of a non-strict call)
+            $conv = self::kind($a[0]->type) !== 's';
+            $s = $conv ? $this->strOperand($a[0]) : $this->expr($a[0]);
+            if ($conv) {
+                $this->pushTmp($s, 's');
+            } else {
+                $this->holdIfFresh($a[0], $s);
+                $this->nullStrArg($name, 1, 'string', $s);
+            }
             /** @var int[] $args */
             $args = [$s];
             if ($argc === 2) {
@@ -3996,7 +4204,7 @@ final class Lower
             }
             $this->truncTmp($mark);
             $d = $this->call($name === 'strtoupper' ? Runtime::UPPER : Runtime::REPEAT, $args, 's');
-            if ($this->freshStr($a[0])) {
+            if ($conv || $this->freshStr($a[0])) {
                 $this->release($s);
             }
             return $d;

@@ -139,6 +139,37 @@ final class MirFixups
                     $n->function = '__nat_' . $n->function . '_ref';
                     $n->type = Type::cell();
                 }
+                if ($n instanceof \Compile\Mir\Call && $n->function === 'array_unshift' && \count($n->args) >= 2
+                    && ($n->args[0]->type->kind === Type::KIND_CELL || $n->args[0]->type->kind === Type::KIND_NULL) && isset($fns['__nat_array_unshift_ref'])
+                    && ($n->args[0] instanceof LoadLocal || $n->args[0] instanceof \Compile\Mir\PropertyAccess_)) {
+                    // the same for array_unshift (its values a variadic pack)
+                    $n->function = '__nat_array_unshift_ref';
+                }
+                if (($n instanceof \Compile\Mir\ArrayAccess_ && $n->array->type->isArray()) || ($n instanceof \Compile\Mir\StoreElement && $n->array->type->isArray())) {
+                    // a float key of an array is truncated (php's key cast; a null index here is the append `[]`)
+                    $n->index = self::castKey($n->index, false);
+                }
+                if ($n instanceof \Compile\Mir\Call && !isset($fns[$n->function]) && \strtolower($n->function) !== $n->function
+                    && (isset($fns[\strtolower($n->function)]) || isset(Lower::BUILTIN_SET[\strtolower($n->function)])
+                        || \in_array(\strtolower($n->function), \Compile\Mir\UndefinedFunctionScan::BUILTIN_NAMES, true))) {
+                    // function names are case-insensitive (a folded `$f = 'STRTOUPPER'; $f(…)`)
+                    $n->function = \strtolower($n->function);
+                }
+                if ($n instanceof \Compile\Mir\Call && $n->function === 'array_key_exists' && \count($n->args) === 2 && $n->args[1]->type->isArray()) {
+                    $n->args[0] = self::castKey($n->args[0], true);
+                }
+                if ($n instanceof \Compile\Mir\ArrayLit) {
+                    foreach ($n->elements as $el) {
+                        if ($el->key !== null) {
+                            $el->key = self::castKey($el->key, true);
+                        }
+                    }
+                }
+                if ($n instanceof \Compile\Mir\Call && ($n->function === 'count' || $n->function === 'sizeof') && \count($n->args) === 2
+                    && $n->args[1] instanceof \Compile\Mir\IntConst && $n->args[1]->value === 0) {
+                    // `count($x, COUNT_NORMAL)`: the one-argument count (LowerExprs routes every other mode)
+                    $n->args = [$n->args[0]];
+                }
                 if ($n instanceof \Compile\Mir\NewDynObj && $n->type->kind === Type::KIND_UNKNOWN) {
                     // an untyped `new $c`: the object as a cell ({@see LowerRefl::newDyn})
                     $n->type = Type::cell();
@@ -155,7 +186,7 @@ final class MirFixups
                 if ($n instanceof \Compile\Mir\NewDynObj && !$user && $n->classExpr instanceof LoadLocal) {
                     // internal code naming its class in a local (`$cls = 'Filter\\FilterFailedException'; new $cls(…)`: the
                     // stdlib cannot spell a prelude class): that class is rooted in the registry ({@see ReflData::roots})
-                    foreach (self::stringStores($fd->body, $n->classExpr->name) as $lit) {
+                    foreach (self::stringStores($fd->body, $n->classExpr->name) ?: self::capturedStrings($m, $fd, $n->classExpr->name) as $lit) {
                         foreach ($m->classes as $cn => $_) {
                             if (\strcasecmp((string)$cn, \ltrim($lit, '\\')) === 0) {
                                 $m->reflectNames[(string)$cn] = true;
@@ -531,6 +562,18 @@ final class MirFixups
         }
     }
 
+    /** An array key as php casts it: a float truncated toward zero, a literal null the empty string (`$null`); any other key as it is. */
+    private static function castKey(Node $k, bool $null): Node
+    {
+        if ($k->type->kind === Type::KIND_FLOAT) {
+            return new \Compile\Mir\Cast('int', $k, Type::int_());
+        }
+        if ($null && $k instanceof \Compile\Mir\NullConst) {
+            return new \Compile\Mir\StringConst('', Type::string_());
+        }
+        return $k;
+    }
+
     /** @return array<string, bool> locals some store or loop binding in `$n` types as a cell (closures are their own functions) */
     private static function cellStores(Node $n): array
     {
@@ -746,6 +789,43 @@ final class MirFixups
     }
 
     /** @return string[] the string literals stored into local `$name` under `$n` */
+    /**
+     * The string literals a closure's capture `$name` holds: its creating function's stores into the captured local
+     * (`$cls = 'PDO'; function () use ($cls) { new $cls(…); }`).
+     * @return string[]
+     */
+    private static function capturedStrings(\Compile\Mir\Module $m, \Compile\Mir\FunctionDef $fd, string $name): array
+    {
+        if (!\str_starts_with($fd->name, '__closure_') || !\ctype_digit(\substr($fd->name, 10))) {
+            return [];
+        }
+        $id = (int)\substr($fd->name, 10);
+        $at = -1;
+        foreach ($fd->params as $i => $p) {
+            if ($p->name === $name) {
+                $at = $i;
+            }
+        }
+        if ($at < 0) {
+            return [];
+        }
+        foreach ($m->functions as $pf) {
+            /** @var Node[] $stack */
+            $stack = [$pf->body];
+            while ($stack !== []) {
+                $x = \array_pop($stack);
+                if ($x instanceof \Compile\Mir\Closure_ && $x->id === $id) {
+                    $cap = $x->captures[$at] ?? null;
+                    return $cap instanceof LoadLocal ? self::stringStores($pf->body, $cap->name) : [];
+                }
+                foreach (\Compile\Mir\Walk::children($x) as $c) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        return [];
+    }
+
     private static function stringStores(Node $n, string $name): array
     {
         /** @var string[] $out */

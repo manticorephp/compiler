@@ -1,0 +1,35 @@
+string(5) "1a2.5"
+string(2) "xy"
+int(2)
+int(7)
+int(7)
+'01''1'1.01.0truearray (  0 => 1,)5
+array (  0 => 1,)1
+max(): Argument #1 ($value) must be of type array, string given
+string(4) "0,10"
+string(3) "0,1"
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+array(1) {
+  [1]=>
+  string(1) "f"
+}
+array(2) {
+  [2]=>
+  string(1) "x"
+  [""]=>
+  string(1) "n"
+}
+bool(true)
+n=2 i=2
+oneaotherbigsmallnone
+ArgumentCountError
+0
+bool(false)
+bool(false)
+Typed property UpBox::$i must not be accessed before initialization
+int(4)
+01-1100
+42

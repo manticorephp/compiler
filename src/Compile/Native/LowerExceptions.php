@@ -119,6 +119,8 @@ trait LowerExceptions
         $this->loopArr = [];
         $this->loopFin = [];
         $this->finTry = [];
+        $this->labels = [];
+        $this->labelDepth = null;
         $this->finPf = [];
         $this->finPv = [];
         $this->finH = [];
