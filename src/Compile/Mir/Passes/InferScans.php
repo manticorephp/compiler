@@ -700,6 +700,13 @@ trait InferScans
             $cd = $this->classes[$cls] ?? null;
             if ($cd === null) { continue; }
             $cur = $cd->propertyTypes[$prop] ?? null;
+            // An element GUESSED from a list-literal default is no claim: a store
+            // of another kind (`$o->a[] = 5` into `= ['a']`) widens it to cells.
+            if (($cd->propertyElemGuessed[$prop] ?? false) && $cur !== null && $cur->isArray()
+                && $cur->element !== null && !$this->sameElemShape($cur->element, $elem)) {
+                if ($this->widenPropElemToCell($key)) { $changed = true; }
+                continue;
+            }
             // Only fill an ERASED slot — never override a concrete or cell element.
             $isErased = $cur === null
                 || $cur->kind === Type::KIND_UNKNOWN

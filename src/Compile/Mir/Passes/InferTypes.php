@@ -1956,6 +1956,15 @@ final class InferTypes implements Pass
             $se = $n;
             if ($se->array->kind === Node::KIND_PROPERTY_ACCESS) {
                 $owner = $this->propElemStoreOwner($se->array->object, $cls);
+                if ($owner === '' && $se->value->kind === Node::KIND_REF_CELL) {
+                    // a reference appended through a receiver of no known class (`$GLOBALS['h']->r[] = &$x`): every
+                    // class declaring the property may be it, and a reference lives in a cell element only
+                    foreach ($this->classes as $cn => $cd) {
+                        if (\in_array($se->array->property, $cd->propertyNames, true)) {
+                            $observed[$cn . '::' . $se->array->property] = Type::cell();
+                        }
+                    }
+                }
                 if ($owner !== '') {
                     $key = $owner . '::' . $se->array->property;
                     $vt = $se->value->type;

@@ -532,6 +532,8 @@ trait LowerClasses
         /** @var array<string, bool> $neverObj */
         $neverObj = [];
         $docList = [];
+        /** @var array<string, bool> $guessed */
+        $guessed = [];
         $roProps = [];
         // Single inheritance: prepend the parent's properties so the
         // subclass instance shares the parent's field offsets, then
@@ -551,6 +553,7 @@ trait LowerClasses
                 $arrHinted[$slot] = $pcd->propertyArrayHinted[$pn] ?? false;
                 $neverObj[$slot] = $pcd->propertyNeverObject[$pn] ?? false;
                 $docList[$slot] = $pcd->propertyDocList[$pn] ?? false;
+                if ($pcd->propertyElemGuessed[$pn] ?? false) { $guessed[$slot] = true; }
                 // readonly is NOT propagated: `readonlyDeclClass` walks the parent
                 // chain so the ORIGINAL declaring class drives the scope check
                 // (only it may write the slot).
@@ -600,9 +603,11 @@ trait LowerClasses
             // homogeneous list-literal default, else from how the class's methods
             // push into it (usage inference) — both keep reads typed instead of
             // erased. Static props keep the default-only recovery (no $this stores).
+            unset($guessed[$prop->name]);
             if ($this->isBareArrayHint($veff)) {
                 $this->propStoreStrKey = false;
                 $elem = $prop->default !== null ? $this->inferBareArrayPropElem($prop->default) : null;
+                if ($elem !== null && !$prop->isStatic) { $guessed[$prop->name] = true; }
                 if ($elem === null && !$prop->isStatic) {
                     $elem = $this->inferPropElemFromStores($decl, $prop->name);
                 }
@@ -930,6 +935,7 @@ trait LowerClasses
         $cd->propertyArrayHinted = $arrHinted;
         $cd->propertyNeverObject = $neverObj;
         $cd->propertyDocList = $docList;
+        $cd->propertyElemGuessed = $guessed;
         $cd->propertyReadonly = $roProps;
         $cd->propertyMeta = $propMeta;
         $cd->propertyMaybeUninit = $this->maybeUninitProps($decl, $parent, $propHooks);

@@ -351,7 +351,11 @@ final class OwnershipFlow implements Pass
                 $this->noteOwnKey($p->name, $k);
                 continue;
             }
-            if (!$p->variadic && $p->type->kind === Type::KIND_CELL && isset($mutatedAny[$p->name])) {
+            // A string param written by offset (`$s[0] = 'x'`) owns a +1 too: the
+            // write separates a shared buffer, and a borrowed one (rc 1 in the
+            // caller) was written in place — the caller's string changed (#805).
+            if (!$p->variadic && ($p->type->kind === Type::KIND_CELL || $p->type->kind === Type::KIND_STRING)
+                && isset($mutatedAny[$p->name])) {
                 $entry[$p->name] = $k;
                 $entryRetain[$p->name] = $k;
                 continue;
