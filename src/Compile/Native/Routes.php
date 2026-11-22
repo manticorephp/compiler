@@ -50,6 +50,8 @@ final class Routes
     public const DYN_CALL = '__nat_call_dyn';
     /** byte-wise `& | ^ ~` of strings (prelude/native/strings.php) */
     public const STR_BITOP = '__nat_str_bitop';
+    /** `$a ^ $b` over mixed values (prelude/native/strings.php). */
+    public const CELL_BITOP = '__nat_cell_bitop';
 
     /**
      * Helpers a name's native lowering reaches that no body names: trigger (a builtin, or a helper) → helpers.
@@ -93,7 +95,7 @@ final class Routes
         'is_subclass_of' => ['__nat_is_a_any', '__nat_is_a_str', '__nat_refl_find', '__nat_refl_fn_find', '__nat_refl_parent', '__nat_refl_mrow', '__nat_refl_prow',
             '__nat_refl_member', '__nat_refl_tramp', 'is_scalar'],
         'class_alias' => ['__nat_class_alias', '__nat_refl_find'],
-        'method_exists' => ['__nat_method_exists_cls'],
+        'method_exists' => ['__nat_method_exists_cls', '__nat_method_exists_dyn'],
         'class_exists' => ['__nat_class_exists', '__nat_refl_find'],
         'enum_exists' => ['__nat_class_exists', '__nat_refl_find'],
         'interface_exists' => ['__nat_class_exists', '__nat_refl_find'],
@@ -169,7 +171,7 @@ final class Routes
         if (\in_array($t->kind, [TokenKind::Caret, TokenKind::CaretEquals, TokenKind::Pipe, TokenKind::PipeEquals,
             TokenKind::AmpersandEquals, TokenKind::Tilde], true)) {
             // a bitwise operator may be byte-wise over strings
-            return [self::STR_BITOP];
+            return [self::STR_BITOP, self::CELL_BITOP, '__nat_bitop_int', '__nat_cell_bitnot'];
         }
         if ($t->kind === TokenKind::Identifier && $nk === TokenKind::OpenParen && $i + 2 < $n && $toks[$i + 2]->kind === TokenKind::StringLiteral
             && \strtolower(\ltrim($t->lexeme, '\\')) === 'fn_to_ptr') {
@@ -212,8 +214,7 @@ final class Routes
                 // a first-class callable `f(...)` of a computed callee
                 return self::DYN_ALL;
             }
-            return ($pk === TokenKind::OpenParen || $pk === TokenKind::Comma) && ($nk === TokenKind::Variable || $nk === TokenKind::OpenBracket)
-                ? self::DYN_ALL : [];
+            return $pk === TokenKind::OpenParen || $pk === TokenKind::Comma || $pk === TokenKind::OpenBracket ? self::DYN_ALL : [];
         }
         if ($t->kind === TokenKind::CloseParen && $nk === TokenKind::OpenParen) {
             // `(expr)(args)` / `f()(args)`: the result of an expression is invoked

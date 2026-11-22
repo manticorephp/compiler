@@ -82,9 +82,7 @@ trait LowerBuiltins
             /** @var \Compile\Mir\ArrayElement_[] $els */
             $els = [];
             for ($i = 1; $i < $argc; $i++) {
-                if ($n->args[$i]->kind === \Compile\Mir\Node::KIND_SPREAD) {
-                    $this->reject('builtin ' . $name . ' with a spread', '');
-                }
+                // a spread joins the pack as an array spread (`[$a, ...$xs]`)
                 $els[] = new \Compile\Mir\ArrayElement_(null, $n->args[$i]);
             }
             $c = $this->synth(self::ROUTES['sprintf'], [$n->args[0], new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], Type::string_(), $n);
@@ -283,6 +281,17 @@ trait LowerBuiltins
                 $this->reject('builtin ' . $name . ' (' . $fn . ' not loaded)', $a[0]->type->toString());
             }
             return $this->userCall($this->synth($fn, $a, Type::cell(), $n));
+        }
+        if (($name === 'max' || $name === 'min') && self::hasSpread($a) && !($a[0] instanceof \Compile\Mir\Spread_) && isset($this->callees['__nat_' . $name])) {
+            // `max($x, ...$ys)`: the one-array form over the packed operands (a leading positional keeps it two or more;
+            // ponytail: an empty spread makes php's one-argument form an error, here the max of one)
+            /** @var \Compile\Mir\ArrayElement_[] $els */
+            $els = [];
+            foreach ($a as $x) {
+                $els[] = new \Compile\Mir\ArrayElement_(null, $x);
+            }
+            $pack = new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()));
+            return $this->cellResult($n->type, $this->userCall($this->synth('__nat_' . $name, [$pack], Type::cell(), $n)));
         }
         if (($name === 'max' || $name === 'min') && $argc >= 2) {
             // ponytail: two or more int or float scalars (the result's class); the one-array form and mixed
@@ -930,7 +939,9 @@ trait LowerBuiltins
             $this->start($ob);
             $this->late[self::CARR] = true;
             $this->late[self::OVIEW] = true;
-            $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$this->call(self::CARR, [$c], 'i')], 'i')]));
+            $view = $this->call(self::CARR, [$c], 'i');
+            $this->checkExc($this->stmtLive);
+            $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$view], 'i')]));
             $this->br($sj);
             $this->start($ab);
             $this->emit(new LirOp('mov', $arr, [$this->cellArrayOr($c, 'foreach() argument must be of type array|object')]));
@@ -1372,7 +1383,27 @@ trait LowerBuiltins
             $nw = $this->call(ArrayRuntime::ALLOC, [$this->kInt(0), $this->kInt(0)], 'i');
             $slot = self::elemKind($base->type);
             $hint = -1;
-            for ($i = 1; $i < \count($n->args); $i++) {
+            $packed = self::hasSpread($n->args);
+            if ($packed) {
+                // `array_unshift($a, $x, ...$ys)`: the values packed by the array spread, as the base's element class
+                $el = $base->type->element !== null && $base->type->element->kind !== Type::KIND_UNKNOWN ? $base->type->element : null;
+                /** @var \Compile\Mir\ArrayElement_[] $els */
+                $els = [];
+                /** @var array<string, Type> $vts the values' classes, when the base's element class is unknown (`$a = []`) */
+                $vts = [];
+                foreach (\array_slice($n->args, 1) as $v) {
+                    $els[] = new \Compile\Mir\ArrayElement_(null, $v);
+                    $vt = $v instanceof \Compile\Mir\Spread_ ? ($v->operand->type->element ?? Type::cell()) : $v->type;
+                    $vts[$vt->toString()] = $vt;
+                }
+                if ($el === null) {
+                    $el = \count($vts) === 1 && \reset($vts)->kind !== Type::KIND_UNKNOWN ? \reset($vts) : Type::cell();
+                }
+                $this->arrRelease($nw);
+                $nw = $this->spreadLit(new \Compile\Mir\ArrayLit($els, Type::vec($el)));
+                $hint = $this->storeHint($base->type, $el);
+            }
+            for ($i = 1; $i < \count($n->args) && !$packed; $i++) {
                 $v = $n->args[$i];
                 $hint = $this->storeHint($base->type, $v->type);
                 $w = $this->slotWord($v, $slot);
@@ -1877,7 +1908,12 @@ trait LowerBuiltins
      */
     private function cellStrOffset(Node $k): int
     {
-        $c = $this->cellOf($k);
+        return $this->cellStrOffsetOf($this->cellOf($k));
+    }
+
+    /** {@see cellStrOffset} of an evaluated cell key. */
+    private function cellStrOffsetOf(int $c): int
+    {
         $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
         $bad = $this->f->newBlock();
         $ok = $this->f->newBlock();

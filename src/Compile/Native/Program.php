@@ -587,7 +587,8 @@ final class Program
      */
     private static function cleanup(string $sym): bool
     {
-        return \str_starts_with($sym, '__nrt_') || \str_starts_with($sym, 'nrt_drop_') || \str_starts_with($sym, 'nrt_new_');
+        return \str_starts_with($sym, '__nrt_') || \str_starts_with($sym, 'nrt_drop_') || \str_starts_with($sym, 'nrt_new_')
+            || $sym === 'nrt_oview' || $sym === 'nrt_hview' || $sym === 'nrt_carr';
     }
 
     /**

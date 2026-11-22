@@ -201,6 +201,45 @@ function __nat_str_bitop(string $a, string $b, int $op): string
     return $out;
 }
 
+/** php's int operand of a bitwise operator over mixed values: a numeric string / float / bool / null as an int, else its TypeError. */
+function __nat_bitop_int(mixed $v, string $sym, mixed $a, mixed $b): int
+{
+    if (\is_int($v)) {
+        return $v;
+    }
+    if (\is_float($v) || \is_bool($v) || $v === null || (\is_string($v) && \is_numeric($v))) {
+        return (int)$v;
+    }
+    throw new TypeError('Unsupported operand types: ' . \get_debug_type($a) . ' ' . $sym . ' ' . \get_debug_type($b));
+}
+
+/** `$a & | ^ $b` (0 1 2) over mixed values: byte-wise when both are strings, else over ints. */
+function __nat_cell_bitop(mixed $a, mixed $b, int $op): mixed
+{
+    if (\is_string($a) && \is_string($b)) {
+        return __nat_str_bitop($a, $b, $op);
+    }
+    $sym = $op === 0 ? '&' : ($op === 1 ? '|' : '^');
+    $x = __nat_bitop_int($a, $sym, $a, $b);
+    $y = __nat_bitop_int($b, $sym, $a, $b);
+    return $op === 0 ? $x & $y : ($op === 1 ? $x | $y : $x ^ $y);
+}
+
+/** `~$a` over a mixed value: byte-wise for a string, else of its int (php's TypeError for null / bool / array / object). */
+function __nat_cell_bitnot(mixed $a): mixed
+{
+    if (\is_string($a)) {
+        return __nat_str_bitop($a, '', 3);
+    }
+    if (\is_int($a)) {
+        return ~$a;
+    }
+    if (\is_float($a)) {
+        return ~(int)$a;
+    }
+    throw new TypeError('Cannot perform bitwise not on ' . (\is_bool($a) ? ($a ? 'true' : 'false') : \get_debug_type($a)));
+}
+
 /** The LLVM builtin that normalises an erased element to an owned string (preg_grep's elements): php's string conversion. */
 function __mir_untag_str(mixed $value): string
 {

@@ -1876,12 +1876,24 @@ trait LowerClosures
      */
     private static function reboundScan(Node $n, array $byName, ClassTable $ct): void
     {
+        $scope = null;
         if ($n instanceof \Compile\Mir\StaticCall_ && \strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0 && \strcasecmp($n->method, 'bind') === 0 && \count($n->args) >= 2) {
             [$f, $o] = [$n->args[0], $n->args[1]];
+            $scope = $n->args[2] ?? null;
         } elseif ($n instanceof \Compile\Mir\MethodCall_ && (\strcasecmp($n->method, 'bindTo') === 0 || \strcasecmp($n->method, 'call') === 0) && \count($n->args) >= 1) {
             [$f, $o] = [$n->object, $n->args[0]];
+            $scope = \strcasecmp($n->method, 'bindTo') === 0 ? ($n->args[1] ?? null) : null;
         } else {
             return;
+        }
+        if ($scope !== null && !self::isNull($scope)) {
+            // a new scope (a static closure too): its member access follows the run-time scope ({@see visibleFrom})
+            $fc0 = (string)($f->type->class ?? '');
+            foreach (\str_starts_with($fc0, '__closure_') ? [$fc0] : \array_keys($byName) as $fn) {
+                if (\str_starts_with((string)$fn, '__closure_')) {
+                    self::$bound[(string)$fn] = true;
+                }
+            }
         }
         if (self::isNull($o)) {
             return;

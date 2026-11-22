@@ -1880,7 +1880,8 @@ trait LowerCells
         $w = $this->cellElemWord($n->value);
         $this->raiseUsed['Error'] = true;
         $join = null;
-        if (!$append && $kk === 'i' && $base instanceof LoadLocal && !$this->isRef($base->name) && self::kind(self::under($n->value)->type) === 's') {
+        $vkS = self::kind(self::under($n->value)->type);
+        if (!$append && ($kk === 'i' || $kk === 'c') && $base instanceof LoadLocal && !$this->isRef($base->name) && ($vkS === 's' || $vkS === 'c')) {
             // `$b[$i] = $c` on a cell local holding a string at run time: php's string offset write (StdRuntime::STR_SET
             // on the payload, re-boxed), else the array write below
             $cur = $this->cellBaseRead($base);
@@ -1889,15 +1890,21 @@ trait LowerCells
             $join = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $cur, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $strB->id, $arrB->id));
             $this->start($strB);
-            $v = $this->aluK('andi', $w, MemoryAbi::CELL_PAYLOAD_MASK);
+            // (a mixed value: php's string conversion of it)
+            $v = $vkS === 'c' ? $this->call(CellRuntime::STR, [$w], 's') : $this->aluK('andi', $w, MemoryAbi::CELL_PAYLOAD_MASK);
             $vl = $this->f->newVreg();
             $this->emit(new LirOp('ld', $vl, [$v], MemoryAbi::STRING_LEN_OFFSET));
             $this->raiseIf('eq', $vl, 0, true, 'Error', 'Cannot assign an empty string to a string offset');
             $ch = $this->f->newVreg();
             $this->emit(new LirOp('ldb', $ch, [$v]));
-            $r = $this->call(StdRuntime::STR_SET, [$this->aluK('andi', $cur, MemoryAbi::CELL_PAYLOAD_MASK), $key, $ch], 's');
-            $this->offsetRaise($r, 'eq', $key, 'Illegal string offset ');
+            // (a mixed key: its int, php's TypeError for another class)
+            $ik = $kk === 'c' ? $this->cellStrOffsetOf($key) : $key;
+            $r = $this->call(StdRuntime::STR_SET, [$this->aluK('andi', $cur, MemoryAbi::CELL_PAYLOAD_MASK), $ik, $ch], 's');
+            $this->offsetRaise($r, 'eq', $ik, 'Illegal string offset ');
             $this->emit(new LirOp('mov', $this->local($base->name), [$this->boxPayload($r, MemoryAbi::CELL_TAG_PTR)]));
+            if ($vkS === 'c') {
+                $this->release($v);
+            }
             $this->cellDrop($w);
             $this->br($join);
             $this->start($arrB);
@@ -2150,6 +2157,10 @@ trait LowerCells
             && self::kind($this->slotType($this->objClass($base->object), $base->property)) === 'c') {
             return;
         }
+        if ($base instanceof \Compile\Mir\StaticProp_ && $this->staticKind($base->type, $base->global) === 'c' && !isset($this->globalBinding[$base->global])) {
+            // an untyped static (`static::$stack[] = $x`): its global slot, read and written back like a property slot
+            return;
+        }
         if ($base instanceof \Compile\Mir\ArrayAccess_) {
             // a cell element (`$q['a'][] = 3`): its slot, reached through the levels {@see elemBox} separates (the
             // root checked there), read and written back like a property slot
@@ -2170,6 +2181,9 @@ trait LowerCells
         if ($base instanceof \Compile\Mir\ArrayAccess_) {
             $this->nestSlot = $this->elemBox($base, $base, true);
             return $this->cellMark($this->ldw($this->nestSlot, 0));
+        }
+        if ($base instanceof \Compile\Mir\StaticProp_) {
+            return $this->ldw($this->cellStaticSlot($base), 0);
         }
         if (!($base instanceof \Compile\Mir\PropertyAccess_)) {
             throw new \LogicException('native: cell base ' . $base->kind);
@@ -2197,6 +2211,23 @@ trait LowerCells
         return $a;
     }
 
+    /** The slot of an untyped static an element write reads and writes back (a REF slot: its box's value word). */
+    private function cellStaticSlot(\Compile\Mir\StaticProp_ $p): int
+    {
+        $a = $this->f->newVreg();
+        $this->emit(new LirOp('mov', $a, [$this->staticSlot($p->global, 'c')]));
+        if (Program::$refCells) {
+            $w = $this->ldw($a, 0);
+            $ref = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->refTest($w, $ref, $go);
+            $this->start($ref);
+            $this->emit(new LirOp('mov', $a, [$this->refBoxOf($w)]));
+            $this->start($go);
+        }
+        return $a;
+    }
+
     private function cellBaseWrite(Node $base, int $cell): void
     {
         if ($base instanceof LoadLocal && $this->isRef($base->name)) {
@@ -2212,6 +2243,10 @@ trait LowerCells
             $st = $this->chainOpen;
             $this->chainOpen = null;
             $this->elemChainClose($st);
+            return;
+        }
+        if ($base instanceof \Compile\Mir\StaticProp_) {
+            $this->emit(new LirOp('st', -1, [$cell, $this->cellStaticSlot($base)], 0));
             return;
         }
         if (!($base instanceof \Compile\Mir\PropertyAccess_)) {

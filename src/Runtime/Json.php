@@ -611,6 +611,8 @@ function __mc_json_enc(mixed $v, int $flags = 0, int $maxDepth = 512, int $depth
         // A JsonSerializable object is encoded as what its method returns, in
         // its place (same depth); the same object back means it has none.
         $js = __mc_json_ser($v);
+        // `Manticore\Ds\JsonNumber` (prelude/ds.php): a number php's int cannot hold, its digits written bare
+        if (\is_string($js) && $js !== '' && \ctype_digit($js) && \get_class($v) === 'Manticore\\Ds\\JsonNumber') { return $js; }
         if ($js !== $v) { return __mc_json_enc($js, $flags, $maxDepth, $depth); }
         // an object already being encoded further up: php's JSON_ERROR_RECURSION, null in its place
         static $open = [];
