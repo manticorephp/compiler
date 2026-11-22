@@ -895,6 +895,8 @@ parse error). Debug knobs: `NBE_WALK_WHY=<substr>` prints how the walk reached e
   `nat_nullable_array_param`, `nat_str_offset_cell_idx`, `nat_array_union_shapes`, `nat_cell_recv_typed_prop`,
   `nat_refl_ctor_invoke_exact`, `nat_elem_obj_prop_store`, `nat_null_array_local_meth_arg` (the silent-wrong one),
   `nat_cb_int_key_str_param`, `nat_closure_prop_fcc_byref`. (Most fail on the base compiler: a refusal, or the wrong output of `nat_null_array_local_meth_arg`.)
+- **Fixed as a side effect**: #802 (`$o->$m(…)` of a method taking a typed-element array by reference: thunks bind it
+  through the scratch conversion; promoted to `tests/aot/cases/native_dyn_method_byref_typed_array`).
 - **Filed**: #804 `call_user_func_array($f, [&$m])` into an `array &$m` parameter raises "must be passed by reference"
   natively (repro `tests/aot/repro/wrong/native_cufa_ref_array_param.php`).
 - **Tally**: 143 → 33 refused functions. The self-compile now lowers almost everything: peak RSS of the probe ~10.5 GB
@@ -922,3 +924,6 @@ parse error). Debug knobs: `NBE_WALK_WHY=<substr>` prints how the walk reached e
   ref boxes and by-ref dispatch arms gone where prelude code or a Closure-typed property makes the dynamic call
   (VivifyRefArgs), plus the inherited `@return` element types. LLVM subsets `pdo_s` (18) and
   `native_dyn_method_prelude_class`: pass.
+- **Gates** (after `git merge spike/native-backend` @ 8708dfc99): `tests/native/run.sh` plain, `NBE_EH_ASSERT=1`,
+  `NBE_CHECK=1`, `--linux`: 463 / 463 each; `--arch x86_64`: 428 / 428 (OpenSSL cases skipped); `bin/build` twice:
+  byte-identical; `tests/aot/xfail.sh`: 91 XFAIL, 1 XPASS (#802, promoted), 3 skipped.
