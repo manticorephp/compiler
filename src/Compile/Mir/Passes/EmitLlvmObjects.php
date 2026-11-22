@@ -7731,7 +7731,14 @@ trait EmitLlvmObjects
                 if ($keyIsCell || $keyIsString) {
                     $out .= $this->keyTempRelease($aa->index, $key, $keyIsCell);
                 }
-                return $out . $this->lookupPresent($aa, $val);
+                $out .= $this->lookupPresent($aa, $val);
+                // the answer is a scalar: a fresh base (`isset(self::TABLE[$k])` builds the constant's
+                // array per evaluation) is dropped here, as the plain read drops it — it leaked per call
+                $set = $this->lastValue;
+                $out .= $this->baseTempRelease($aa->array, $arr, true, Type::bool_());
+                $this->lastValue = $set;
+                $this->lastValueType = 'i64';
+                return $out;
             }
             // String receiver: isset($s[$i]) — the binary-safe length lives in
             // the header (at ptr-16), NOT at ptr (that's the first data byte),
