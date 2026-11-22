@@ -1280,8 +1280,14 @@ trait LowerObjects
         if ($ctor !== '') {
             $this->faArgc = $n->srcArgc;
             $this->callMethod($ctor, $p, $n->args, $n->ownLive, $n->line);
-        } elseif (\count($n->args) > 0) {
-            $this->reject('new ' . $c . ' with arguments and no constructor', '');
+        } else {
+            // no constructor: php evaluates the arguments and drops them
+            foreach ($n->args as $a) {
+                if ($a instanceof \Compile\Mir\Spread_) {
+                    $this->reject('new ' . $c . ' with a spread and no constructor', '');
+                }
+                $this->stmt($a);
+            }
         }
         $this->truncTmp($mark);
         if ($this->ct->isA($c, 'Throwable')) {

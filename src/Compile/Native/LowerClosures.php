@@ -2108,7 +2108,9 @@ trait LowerClosures
                 $acc->line = $n->line;
                 continue;
             }
-            if ($acc !== null && $el->key !== null) {
+            if ($acc !== null && $el->key !== null && !($el->key instanceof \Compile\Mir\StringConst && !\is_numeric($el->key->value))) {
+                // (a string key after a spread is kept by the spread of the elements after it, as the literal keeps it; an
+                // integer key would be renumbered)
                 $this->reject('keyed element after a spread', '');
             }
             $cur[] = $el;
