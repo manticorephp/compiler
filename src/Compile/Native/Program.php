@@ -171,6 +171,13 @@ final class Program
         $rt->handlers = \implode(',', \array_keys($lower->handlers));
         $rt->messageOffset = $lower->messageOffset();
         self::$lowerUs = \intdiv(\hrtime(true) - $tl, 1000);
+        // every body is lowered: the MIR is garbage before optimization and selection grow the LIR
+        $void = \Compile\Mir\Type::void();
+        foreach ($module->functions as $fd) {
+            $fd->body = new \Compile\Mir\Block([], $void);
+        }
+        $fns = [];
+        \Compile\Stats::line('native MIR released');
         $p = self::link($lirs, $rt, $lower->data, \getenv('NBE_EH_ASSERT') === '1', $lower->ptrData, $lower->relocs, $lower->rwData);
         $p->debug->names = $lower->debugNames();
         $p->debug->unit = $module->sourceFile;
@@ -283,6 +290,10 @@ final class Program
         $put = [];
         /** @var array<string, int[]> $budgets the same, of a hit */
         $budgets = [];
+        /** @var array<string, string> $early symbol → machine code of a function selected as soon as it was optimized, encoded */
+        $early = [];
+        /** @var array<string, string[]> $refs symbol → the functions and data an early-selected function references ({@see live}) */
+        $refs = [];
         foreach ($inl->order() as $lf) {
             $t0 = \hrtime(true);
             $takes = $inline && $inl->takes($lf);
@@ -320,6 +331,13 @@ final class Program
             $us['inline'] += \intdiv($t1 - $t0 + \hrtime(true) - $t2, 1000);
             $us['opt'] += \intdiv($t2 - $t1, 1000);
             $cat[self::category($lf)] += \intdiv(\hrtime(true) - $t0, 1000);
+            if (self::$jobs <= 1 && !$inl->inlinable($lf->symbol, Inline::size($lf))) {
+                // no caller can inline it: selected now (selection depends on the function alone), its LIR released;
+                // what it references is kept for the liveness walk
+                $refs[$lf->symbol] = self::references($lf);
+                $early[$lf->symbol] = PartCache::encodeInsts(self::select($lf, $inl, $cache, $keys, $put, $us, $cat));
+                $lf->blocks = [];
+            }
         }
         if (\Compile\Stats::reporting()) {
             $ops = 0;
@@ -332,7 +350,7 @@ final class Program
         }
         if ($inline) {
             $all = $lirs;
-            $lirs = self::live($lirs, $relocs);
+            $lirs = self::live($lirs, $relocs, $refs);
             if ($cache !== null) {
                 // a function inlined everywhere is never selected: its entry holds the optimized LIR alone
                 /** @var array<string, bool> $kept */
@@ -341,7 +359,7 @@ final class Program
                     $kept[$lf->symbol] = true;
                 }
                 foreach ($all as $lf) {
-                    if (!isset($kept[$lf->symbol]) && isset($put[$lf->symbol])) {
+                    if (!isset($kept[$lf->symbol]) && isset($put[$lf->symbol]) && !isset($early[$lf->symbol])) {
                         self::queueEntry($lf, $lf->blocks[0]->ops ?? [], null, $keys[$lf->symbol], $put[$lf->symbol], $inl);
                     }
                     if (!isset($kept[$lf->symbol])) {
@@ -361,7 +379,7 @@ final class Program
             if ($lf->scopes !== []) {
                 $p->debug->scopes[$lf->symbol] = $lf->scopes;
             }
-            if (($sel[$lf->symbol] ?? PartCache::UNSELECTED) === PartCache::UNSELECTED) {
+            if (!isset($early[$lf->symbol]) && ($sel[$lf->symbol] ?? PartCache::UNSELECTED) === PartCache::UNSELECTED) {
                 if (isset($sel[$lf->symbol])) {
                     // selected now; its entry gains the machine code (same key, same budget range)
                     unset($sel[$lf->symbol]);
@@ -387,6 +405,9 @@ final class Program
             } elseif (isset($done[$sym])) {
                 $insts = PartCache::decodeInsts($done[$sym]);
                 unset($done[$sym]);
+            } elseif (isset($early[$sym])) {
+                $insts = PartCache::decodeInsts($early[$sym]);
+                unset($early[$sym]);
             } else {
                 $insts = self::select($lf, $inl, $cache, $keys, $put, $us, $cat);
             }
@@ -663,7 +684,8 @@ final class Program
      */
     private static function cleanup(string $sym): bool
     {
-        return \str_starts_with($sym, '__nrt_') || \str_starts_with($sym, 'nrt_drop_') || \str_starts_with($sym, 'nrt_new_');
+        return \str_starts_with($sym, '__nrt_') || \str_starts_with($sym, 'nrt_drop_') || \str_starts_with($sym, 'nrt_new_')
+            || $sym === 'nrt_carr' || $sym === 'nrt_oview' || $sym === 'nrt_hview';
     }
 
     /**
@@ -674,7 +696,7 @@ final class Program
      * @param array<string, array<int, string>> $relocs
      * @return LirFunc[]
      */
-    private static function live(array $lirs, array $relocs): array
+    private static function live(array $lirs, array $relocs, array $refs = []): array
     {
         /** @var array<string, LirFunc> $by */
         $by = [];
@@ -696,6 +718,9 @@ final class Program
                 continue;
             }
             $live[$s] = true;
+            foreach ($refs[$s] ?? [] as $r) {
+                $work[] = $r;
+            }
             foreach ($by[$s]->blocks as $b) {
                 foreach ($b->ops as $op) {
                     if ($op->op === 'adr') {
@@ -716,6 +741,25 @@ final class Program
             }
         }
         return $out;
+    }
+
+    /** The functions and data `$lf` names ({@see live}). @return string[] */
+    private static function references(LirFunc $lf): array
+    {
+        /** @var array<string, bool> $out */
+        $out = [];
+        foreach ($lf->blocks as $b) {
+            foreach ($b->ops as $op) {
+                if ($op->op === 'adr') {
+                    $out[$op->sym] = true;
+                } else {
+                    foreach (Inline::callees($op) as $c) {
+                        $out[$c] = true;
+                    }
+                }
+            }
+        }
+        return \array_keys($out);
     }
 
     /**
