@@ -100,7 +100,7 @@ final class Lower
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
         'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
         'array_key_first' => true, 'array_key_last' => true, 'int_to_ptr' => true, 'ptr_to_int' => true, 'ptr_offset' => true, 'fn_to_ptr' => true, 'current' => true, 'pos' => true, 'key' => true, 'next' => true, 'prev' => true, 'reset' => true, 'end' => true,
-        'str_bytes' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
+        'str_bytes' => true, 'manticore_raw_str_bytes' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
         'poke_i8' => true, 'poke_f64' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true,
         '__mir_obj_bag' => true, '__mir_fa_take' => true, '__mir_fa_takex' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true, '__mir_init_map_ptr' => true, '__mir_init_map_words' => true,
@@ -433,7 +433,7 @@ final class Lower
             throw new \RuntimeException('native: no __main');
         }
         $ct = new ClassTable($m);
-        /** @var array<string, bool> $seen */
+        /** @var array<string, bool|string> $seen → the function that reached it (NBE_WALK_WHY) */
         $seen = ['__main' => true];
         /** @var FunctionDef[] $out */
         $out = [];
@@ -464,6 +464,7 @@ final class Lower
                 $x = \array_pop($st);
                 if ($x instanceof \Compile\Mir\StringConst) {
                     self::$strLits[$x->value] = true;
+                    self::$litFrom[$x->value]['*'] = true;
                 }
                 foreach ($x->children() as $ch) {
                     $st[] = $ch;
@@ -476,7 +477,7 @@ final class Lower
             if (\count($work) === 0) {
                 foreach (self::callableRound($byName, $ct, $collect, $externs) as $cn) {
                     if (!isset($seen[$cn])) {
-                        $seen[$cn] = true;
+                        $seen[$cn] = '(callable round)';
                         $work[] = $cn;
                     }
                 }
@@ -543,13 +544,13 @@ final class Lower
             $out[] = $fd;
             foreach ($hookExtra as $callee) {
                 if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                    $seen[$callee] = true;
+                    $seen[$callee] = $name;
                     $work[] = $callee;
                 }
             }
             foreach ($genExtra as $callee) {
                 if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                    $seen[$callee] = true;
+                    $seen[$callee] = $name;
                     $work[] = $callee;
                 }
             }
@@ -581,7 +582,7 @@ final class Lower
                         } else {
                             self::$ccTargets[$cb] = true;
                             if (!isset($seen[$cb])) {
-                                $seen[$cb] = true;
+                                $seen[$cb] = $name;
                                 $work[] = $cb;
                             }
                         }
@@ -597,7 +598,7 @@ final class Lower
                     if ($n instanceof Foreach_ && ($n->array->type->isGenerator() || $n->iterClass === 'Generator')) {
                         foreach (self::genForeach($n, $ct) as $callee) {
                             if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                                $seen[$callee] = true;
+                                $seen[$callee] = $name;
                                 $work[] = $callee;
                             }
                         }
@@ -609,7 +610,7 @@ final class Lower
                         self::$reflUsed = true;
                         foreach (ReflData::roots($m) as $callee) {
                             if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                                $seen[$callee] = true;
+                                $seen[$callee] = $name;
                                 $work[] = $callee;
                             }
                         }
@@ -619,7 +620,7 @@ final class Lower
                         $propsReached = true;
                         foreach (ReflData::roots($m, true) as $callee) {
                             if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                                $seen[$callee] = true;
+                                $seen[$callee] = $name;
                                 $work[] = $callee;
                             }
                         }
@@ -633,7 +634,7 @@ final class Lower
                             $externs[$callee] = true;
                         }
                         if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                            $seen[$callee] = true;
+                            $seen[$callee] = $name;
                             $work[] = $callee;
                         }
                     }
@@ -781,7 +782,7 @@ final class Lower
                     }
                     foreach ($extra as $callee) {
                         if ($callee !== '' && isset($byName[$callee]) && !isset($seen[$callee])) {
-                            $seen[$callee] = true;
+                            $seen[$callee] = $name;
                             $work[] = $callee;
                         }
                     }
@@ -794,6 +795,20 @@ final class Lower
                 if ($collect || !self::refused($name, $e->getMessage())) {
                     throw $e;
                 }
+            }
+        }
+        $why = (string)\getenv('NBE_WALK_WHY');
+        if ($why !== '' && !$collect) {
+            // debug: the chain of functions through which the walk reached each function naming `$why` (debugging.md)
+            foreach ($seen as $fn => $_) {
+                if (!\str_contains((string)$fn, $why)) {
+                    continue;
+                }
+                $chain = [(string)$fn];
+                for ($x = $seen[$fn]; \is_string($x) && \count($chain) < 64 && !\in_array($x, $chain, true); $x = $seen[$x] ?? true) {
+                    $chain[] = $x;
+                }
+                \fwrite(\STDERR, 'walk: ' . \implode(' <- ', $chain) . "\n");
             }
         }
         self::$dead = \array_merge($arms, $uninitDead);
@@ -1179,17 +1194,17 @@ final class Lower
     private function bindKind(string $name, string $k): void
     {
         $old = $this->localKind[$name] ?? '';
-        if ($old === 'c' && \in_array($k, ['i', 'f', 's', 'o'], true)) {
+        if ($old === 'c' && \in_array($k, ['i', 'f', 's', 'o', 'a'], true)) {
             // a cell local elsewhere: the loop's typed element is boxed into it
             return;
         }
-        if ($old !== '' && $old !== $k && \in_array($old, ['i', 'f', 's', 'o'], true) && \in_array($k, ['i', 'f', 's', 'o'], true)
+        if ($old !== '' && $old !== $k && \in_array($old, ['i', 'f', 's', 'o', 'a'], true) && \in_array($k, ['i', 'f', 's', 'o', 'a'], true)
             && !isset($this->paramNames[$name])) {
             // two loops bind differently typed elements: a cell local
             $this->localKind[$name] = 'c';
             return;
         }
-        if ($k === 'c' && ($old === 'i' || $old === 'f' || $old === 's' || $old === 'o')) {
+        if ($k === 'c' && ($old === 'i' || $old === 'f' || $old === 's' || $old === 'o' || $old === 'a')) {
             // a loop binding cells to a local typed scalar / string / object elsewhere: a cell local (its typed stores box)
             $this->localKind[$name] = 'c';
             return;
@@ -1564,9 +1579,18 @@ final class Lower
                 $this->rejectNode($n);
             }
             for ($i = \count($stack) - 1; $i > $to; $i--) {
-                if ($this->loopArr[$i] >= 0 || $this->loopCur[$i] !== -1) {
-                    // ponytail: leaving an inner loop that owns its subject / arena mark past its own exit
+                if ($this->loopCur[$i] === -2) {
+                    // ponytail: leaving an inner loop over an IteratorAggregate's iterator past its own exit
                     $this->reject('break ' . (string)$n->level . ' out of a loop holding its subject', '');
+                }
+            }
+            for ($i = \count($stack) - 1; $i > $to; $i--) {
+                // each inner loop's own exit work, run here since its exit block is skipped
+                if ($this->loopCur[$i] >= 0) {
+                    $this->call(Runtime::ARENA_RESTORE, [$this->loopCur[$i], $this->loopUsed[$i]], '');
+                }
+                if ($this->loopArr[$i] >= 0) {
+                    $this->arrRelease($this->loopArr[$i]);
                 }
             }
             $this->leaveFinallys($this->loopFin[$to], false);
@@ -2851,7 +2875,8 @@ final class Lower
                 return $this->refIncDec($n, true);
             }
             if ($this->cellIncDecNode($n)) {
-                return $this->cellIncDec($n);
+                $c = $this->cellIncDec($n);
+                return $n->type->kind === Type::KIND_CELL ? $c : $this->call(CellRuntime::TO_INT, [$c], 'i');
             }
             $this->int($n);
             if ($this->isRef($n->name)) {
@@ -3850,6 +3875,16 @@ final class Lower
             || ($name === 'abs' && $argc === 1 && self::kind($a[0]->type) === 'f')) {
             $op = ['sqrt' => 'fsqrt', 'floor' => 'frintm', 'ceil' => 'frintp', 'abs' => 'fabs'][$name];
             $d = $this->f->newFvreg();
+            if (self::kind($a[0]->type) === 'c') {
+                // an int|float the front end left in a cell (`mctwin_ceil(int|float $num)`): php's coercion at the boundary
+                $c = $this->cellOf($a[0]);
+                $x = $this->unboxTo(Type::float_(), $c, $name . '(): Argument #1 ($num) must be of type int|float', ' given');
+                if ($this->cellOwned($a[0])) {
+                    $this->cellDrop($c);
+                }
+                $this->emit(new LirOp($op, $d, [$x]));
+                return $d;
+            }
             $this->emit(new LirOp($op, $d, [$this->asF($a[0])]));
             return $d;
         }

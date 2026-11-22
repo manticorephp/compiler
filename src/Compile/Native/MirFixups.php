@@ -94,6 +94,15 @@ final class MirFixups
                     // a method call on a cell receiver: per class at run time, its result boxed (LowerCellObjects::cellMethodCall)
                     $n->type = Type::cell();
                 }
+                if ($n instanceof \Compile\Mir\MethodCall_ && $n->direct === '' && $n->method === '__construct' && $n->object->type->kind === Type::KIND_OBJ
+                    && \str_ends_with($fd->name, '__' . \Compile\Mir\Passes\TrampolineSynth::CTOR_CALL)) {
+                    // `ReflectionMethod::invoke` of `C::__construct` (its trampoline) runs C's body on the object: the method
+                    // the reflector names, no dispatch over the subclasses' constructors
+                    $ctorFn = ($ct ??= new ClassTable($m))->methodFn(\ltrim((string)$n->object->type->class, '\\'), '__construct');
+                    if ($ctorFn !== '') {
+                        $n->direct = $ctorFn;
+                    }
+                }
                 if ($n instanceof \Compile\Mir\MethodCall_ && $n->type->kind === Type::KIND_UNKNOWN && $n->direct === ''
                     && self::noImpl($ct ??= new ClassTable($m), $n)) {
                     // a method no class the receiver can be has (nor `__call`): php's Error at the call (LowerObjects::methodCall),

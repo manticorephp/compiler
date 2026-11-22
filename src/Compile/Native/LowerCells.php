@@ -209,7 +209,7 @@ trait LowerCells
         if (self::enumOf($t) !== null) {
             return null;
         }
-        if ($tk === Type::KIND_INT) {
+        if ($tk === Type::KIND_INT || ($tk === Type::KIND_OBJ && $t->class === 'Ffi\\Ptr')) {
             return [$this->boxInt($v), $v];
         }
         if ($tk === Type::KIND_BOOL) {
@@ -894,14 +894,20 @@ trait LowerCells
 
     // ── ++ / -- ───────────────────────────────────────────────────────
 
-    /** Is `$n` a `++` / `--` of a cell local (typed cell by inference)? A cell local stepped as an int is refused. */
+    /**
+     * Is `$n` a `++` / `--` of a cell local (typed cell by inference, or a cell local the front end steps as an int:
+     * the value is then the stepped cell's int, {@see Lower::expr})?
+     */
     private function cellIncDecNode(IncDec $n): bool
     {
         if ($n->type->kind === Type::KIND_CELL) {
             return true;
         }
         if (($this->localKind[$n->name] ?? '') === 'c') {
-            $this->rejectNode($n);
+            if ($n->type->kind !== Type::KIND_INT) {
+                $this->rejectNode($n);
+            }
+            return true;
         }
         return false;
     }
@@ -1815,8 +1821,8 @@ trait LowerCells
      */
     private function cellElemCall(\Compile\Mir\ArrayAccess_ $n, int $flags, int $c = -1): int
     {
-        if ($c < 0 && $this->cellOwned($n->array)) {
-            $this->reject('element read off a fresh cell temp', '');
+        if ($c < 0) {
+            $n = $this->heldBase($n);
         }
         if ($c < 0) {
             $c = $this->cellOf($n->array);
@@ -1837,9 +1843,7 @@ trait LowerCells
     /** `$cell[$k]` read: the element (a borrow), `OutOfBoundsException` for an absent key (php's warning text, as for typed arrays). */
     private function cellBaseGet(\Compile\Mir\ArrayAccess_ $n): int
     {
-        if ($this->cellOwned($n->array)) {
-            $this->reject('element read off a fresh cell temp', '');
-        }
+        $n = $this->heldBase($n);
         $c = $this->cellOf($n->array);
         $kk = $this->keyKind($n->index);
         $key = $this->expr($n->index);

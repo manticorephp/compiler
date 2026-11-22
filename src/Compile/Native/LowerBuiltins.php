@@ -1508,7 +1508,7 @@ trait LowerBuiltins
         if (($name === 'int_to_ptr' || $name === 'ptr_to_int') && \count($a) === 1 && (self::kind($a[0]->type) === 'i' || self::kind($a[0]->type) === 'c')) {
             return $this->intVal($a[0]);
         }
-        if ($name === 'str_bytes' && \count($a) === 1 && self::kind($a[0]->type) === 's' && !$this->freshStr($a[0])) {
+        if (($name === 'str_bytes' || $name === 'manticore_raw_str_bytes') && \count($a) === 1 && self::kind($a[0]->type) === 's' && !$this->freshStr($a[0])) {
             return $this->expr($a[0]);
         }
         if ($name === 'str_bytes' && \count($a) === 1 && self::kind($a[0]->type) === 'c' && !$this->cellOwned($a[0])) {
@@ -1537,7 +1537,7 @@ trait LowerBuiltins
         if ($poke) {
             if ($ty === 'f64') {
                 $v = $this->f->newVreg();
-                $this->emit(new LirOp('fbits', $v, [$this->asF($a[2])]));
+                $this->emit(new LirOp('fbits', $v, [self::kind($a[2]->type) === 'c' ? $this->numOf($a[2], 'f') : $this->asF($a[2])]));
             } else {
                 $v = $this->intVal($a[2]);
             }
@@ -1759,8 +1759,11 @@ trait LowerBuiltins
             $ct = $fd->ffiParamCTypes[$i] ?? 'i64';
             $k = self::kind($a->type);
             $pk = $fd->params[$i]->type->kind;
-            if ($k === 'c' && $ct !== 'double' && $ct !== 'float' && ($pk === Type::KIND_STRING || $pk === Type::KIND_INT || $pk === Type::KIND_BOOL)) {
-                // a cell into a scalar parameter of the binding: php's coercion at the boundary, then the typed word
+            $ptr = $pk === Type::KIND_OBJ && $fd->params[$i]->type->class === 'Ffi\\Ptr';
+            if ($k === 'c' && $ct !== 'float' && ($ct === 'double' ? $pk === Type::KIND_FLOAT && !($vfix >= 0 && $i >= $vfix)
+                : ($pk === Type::KIND_STRING || $pk === Type::KIND_INT || $pk === Type::KIND_BOOL || $ptr))) {
+                // a cell into a scalar / `Ffi\Ptr` / double parameter of the binding (a dynamic call's thunk): php's coercion
+                // at the boundary, then the typed word
                 $this->internalArg = true;
                 $v = $this->cellArg($fd, $i, $a, 0);
                 $this->internalArg = false;

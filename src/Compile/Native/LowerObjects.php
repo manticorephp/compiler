@@ -1037,8 +1037,20 @@ trait LowerObjects
      */
     private function rcTernary(\Compile\Mir\Ternary $n, string $fk): int
     {
-        if (!$this->own->condOwnedTemp($n)) {
-            $this->rejectNode($n);
+        $fl = $this->own->condFlavor($n->type);
+        $borrowed = !$this->own->condOwnedTemp($n);
+        if ($borrowed) {
+            // a borrowed conditional: a borrowed arm (a local, a property, an element) is selected as it is, a fresh one is
+            // held by the site ({@see ternArm})
+            foreach ([$n->then ?? $n->cond, $n->else_] as $arm) {
+                if ($arm instanceof \Compile\Mir\Throw_ || self::isNull($arm) || $this->ternFresh($arm, $fl)) {
+                    continue;
+                }
+                if (!($arm instanceof \Compile\Mir\LoadLocal || $arm instanceof \Compile\Mir\PropertyAccess_
+                    || $arm instanceof \Compile\Mir\StaticProp_ || $arm instanceof \Compile\Mir\ArrayAccess_)) {
+                    $this->rejectNode($n);
+                }
+            }
         }
         if ($fk === 'a') {
             foreach ([$n->then, $n->else_] as $arm) {
@@ -1052,19 +1064,18 @@ trait LowerObjects
                 }
             }
         }
-        $fl = $this->own->condFlavor($n->type);
         $d = $this->f->newVreg();
         $join = $this->f->newBlock();
         $elseB = $this->f->newBlock();
         if ($n->then === null) {
-            if ($fk !== 'o') {
+            if ($fk !== 'o' || ($borrowed && $this->ternFresh($n->cond, $fl))) {
                 $this->rejectNode($n);
             }
             $this->emit(new LirOp('mov', $d, [$this->argFor($fk, $n->cond)]));
             $hold = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$d], 0, true, '', 'ne', $hold->id, $elseB->id));
             $this->start($hold);
-            if (!$this->armIsFresh($n->cond, $fl)) {
+            if (!$borrowed && !$this->armIsFresh($n->cond, $fl)) {
                 $this->retainFlavor($fl, $d, $n);
             }
             $this->br($join);
@@ -1072,11 +1083,11 @@ trait LowerObjects
             $thenB = $this->f->newBlock();
             $this->cond($n->cond, $thenB, $elseB);
             $this->start($thenB);
-            $this->ternArm($n->then, $fk, $fl, $d, $n->type);
+            $this->ternArm($n->then, $fk, $fl, $d, $n->type, $borrowed);
             $this->br($join);
         }
         $this->start($elseB);
-        $this->ternArm($n->else_, $fk, $fl, $d, $n->type);
+        $this->ternArm($n->else_, $fk, $fl, $d, $n->type, $borrowed);
         $this->start($join);
         return $d;
     }
@@ -1088,7 +1099,7 @@ trait LowerObjects
         return $el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL;
     }
 
-    private function ternArm(Node $arm, string $fk, string $fl, int $d, ?Type $rt = null): void
+    private function ternArm(Node $arm, string $fk, string $fl, int $d, ?Type $rt = null, bool $borrowed = false): void
     {
         if ($arm instanceof \Compile\Mir\Throw_) {
             // `$c ? $o : throw …`: the arm never completes; lowering goes on in a dead block
@@ -1096,14 +1107,31 @@ trait LowerObjects
             return;
         }
         $v = $this->argFor($fk, $arm);
-        if (!$this->armIsFresh($arm, $fl)) {
+        if (!$borrowed && !$this->armIsFresh($arm, $fl)) {
             $this->retainFlavor($fl, $v, $arm);
         }
+        if ($borrowed && $this->ternFresh($arm, $fl)) {
+            // a fresh arm of a borrowed conditional: the site holds its +1 (released when it runs again or at return)
+            $tag = ['a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ, 's' => MemoryAbi::CELL_TAG_PTR][$fk] ?? -1;
+            if ($tag < 0) {
+                $this->rejectNode($arm);
+            }
+            $this->holdCellResult($this->boxPayload($v, $tag));
+        }
         if ($rt !== null && $fk === 'a' && $rt->isArray() && self::cellElems($rt) && $arm->type->isArray() && !self::cellElems($arm->type)) {
+            if ($borrowed) {
+                $this->reject('typed array arm of a borrowed cell-element conditional', $arm->type->toString());
+            }
             // a typed-element arm of a cell-element conditional: its +1 becomes a boxed copy
             $v = $this->call(ArrayRuntime::CELLIFY, [$v], 'a');
         }
         $this->emit(new LirOp('mov', $d, [$v]));
+    }
+
+    /** A fresh (+1) arm of a conditional, a closure literal too; never null. */
+    private function ternFresh(Node $arm, string $fl): bool
+    {
+        return !self::isNull($arm) && $arm->type->kind !== Type::KIND_NULL && ($arm instanceof \Compile\Mir\Closure_ || $this->armIsFresh($arm, $fl));
     }
 
     /** `armIsFresh`: an arm that already hands over a +1 (literal, producer, user call, owned conditional). */
@@ -1499,10 +1527,19 @@ trait LowerObjects
     private function propertyRead(PropertyAccess_ $n, string $c, int $off, string $pk, int $o, bool $tref = false): int
     {
         $fresh = $this->freshObj($n->object);
+        $held = false;
         if ($fresh && $pk !== 'i' && $pk !== 'f') {
-            $this->reject('property read off a fresh object temp', '');
+            // `f()->p` of a string / array / object: the site holds the temp (released when it runs again or at return),
+            // so the slot read stays a borrow. Only when no class it can be has a destructor: php runs that at the statement
+            foreach ($this->ct->concreteOf($n->object->type) ?? [$c] as $k) {
+                if (!$this->ct->has($k) || $this->ct->methodFn($k, '__destruct') !== '') {
+                    $this->reject('property read off a fresh object temp', '');
+                }
+            }
+            $this->holdCellResult($this->boxPayload($o, MemoryAbi::CELL_TAG_OBJ));
+            $held = true;
         }
-        $this->initCheck($c, $n->property, $o, $fresh);
+        $this->initCheck($c, $n->property, $o, $fresh && !$held);
         if ($pk === 'f') {
             $d = $this->f->newFvreg();
             $this->emit(new LirOp('ldf', $d, [$o], $off));
@@ -1513,7 +1550,7 @@ trait LowerObjects
         } else {
             $d = $this->ldw($o, $off);
         }
-        if ($fresh) {
+        if ($fresh && !$held) {
             $this->objRelease($o);
         }
         return $d;
@@ -1600,6 +1637,9 @@ trait LowerObjects
             // a cell into a typed int / float slot (`$s->rpos = $end`, `$end` from strpos): php's coercion, else
             // TypeError "Cannot assign string to property C::$p of type int"
             $v = $this->cellToSlot($c, $n->property, $pt, self::under($n->value));
+        } elseif ($pk === 'i' && $pt->class === 'Ffi\\Ptr' && self::kind(self::under($n->value)->type) === 'c') {
+            // a cell into a `?Ffi\Ptr` slot (a reflection setter): the address word, null the null pointer
+            $v = $this->intVal(self::under($n->value));
         } else {
             $val = self::under($n->value);
             $v = $this->argFor($pk, $val);

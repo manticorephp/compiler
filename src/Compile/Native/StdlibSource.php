@@ -23,6 +23,8 @@ final class StdlibSource
 {
     /** @var array<string, bool> `f:name` (namespace-qualified, lowercased) of every function the last front end took from the stdlib / prelude/native: php's INTERNAL functions */
     public static array $internal = [];
+    /** @var array<string, bool> lowercased global functions the program defines itself that the stdlib defines too (`src/` defining its own `array_filter`): they ARE the internal ones */
+    public static array $ownStd = [];
 
     /** Is MIR function `$name` (a clone `f$mono$…` too) one the last front end took from the stdlib / prelude/native (a function, or a method of such a class)? */
     public static function owns(string $name): bool
@@ -494,6 +496,17 @@ final class StdlibSource
         return $out;
     }
 
+    /** Does a global-namespace unit define function `$lc` (lowercased)? */
+    public function definesFn(string $lc): bool
+    {
+        foreach ($this->byName['f:' . $lc] ?? [] as $u) {
+            if ($this->ns[$u] === '' && $this->kind[$u] === 'f') {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** No unit yet declares `$name` of `$kind` in namespace `$ns`: the first file read wins (stdlib before prelude/native). */
     private function fresh(string $ns, string $name, string $kind): bool
     {
@@ -676,6 +689,13 @@ final class StdlibSource
                     && \preg_match('/function\s+' . \preg_quote($fn, '/') . '\s*\([^)]*\)[^{;]*\{\s*return\s+\\\\?' . \preg_quote($fn, '/') . '\s*\(/i', $s) !== 1) {
                     $own[$fn] = true;
                 }
+            }
+        }
+        self::$ownStd = [];
+        foreach ($own as $fn => $_) {
+            $lc = \strtolower((string)$fn);
+            if (!\str_contains($lc, '\\') && $lib->definesFn($lc)) {
+                self::$ownStd[$lc] = true;
             }
         }
         \Compile\Stats::step('native stdlib index', $t, -1, -1);

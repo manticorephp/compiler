@@ -140,6 +140,8 @@ trait LowerClosures
     private static array $staticClasses = [];
     /** @var array<string, bool> string literals of the reachable code */
     private static array $strLits = [];
+    /** @var array<string, array<string, bool>> literal → the functions naming it (`*`: a static default): a private method is named only from its class */
+    private static array $litFrom = [];
     /** @var array<string, bool> string literals in a callable position: a call argument, a stored / returned value */
     private static array $fnLits = [];
     /** A dynamic call whose callee is a computed string / cell: any inline builtin may be the name ({@see namedInternals}). */
@@ -182,6 +184,7 @@ trait LowerClosures
         self::$methTab = [];
         self::$staticClasses = [];
         self::$strLits = [];
+        self::$litFrom = [];
         self::$fnLits = [];
         CallableFlow::reset();
         self::$strCallee = false;
@@ -267,6 +270,12 @@ trait LowerClosures
             }
             foreach ($fd->params as $i => $p) {
                 if (self::cellParam($p, $i, $capN[$fd->name] ?? 0)) {
+                    $p->type = Type::cell();
+                    $changed = true;
+                } elseif (!$p->byRef && !$p->variadic && $p->arrayHinted && $p->type->isArray() && $i >= ($capN[$fd->name] ?? 0)
+                    && ($p->nullHinted || $p->default instanceof NullConst)) {
+                    // a `?array` parameter (`?array $leaves = null` under `@param ?array<string, bool>`): only a cell keeps
+                    // its null apart from `[]`, as for the return
                     $p->type = Type::cell();
                     $changed = true;
                 } elseif ($p->byRef && $p->arrayHinted && $p->type->kind === Type::KIND_UNKNOWN) {
@@ -388,6 +397,7 @@ trait LowerClosures
         if ($n instanceof \Compile\Mir\StringConst) {
             if ($user) {
                 self::$strLits[$n->value] = true;
+                self::$litFrom[$n->value][$from] = true;
             }
             return [];
         }
@@ -479,6 +489,7 @@ trait LowerClosures
         if ($spreadM) {
             // a spread into a method call: through the method's thunk ({@see spreadMethod}), a table 1 row
             self::$strLits[$n->method] = true;
+            self::$litFrom[$n->method][$from] = true;
             if ($n instanceof \Compile\Mir\StaticCall_) {
                 self::$strLits[$n->class . '::' . $n->method] = true;
             }
@@ -669,7 +680,7 @@ trait LowerClosures
             $name = (string)$name;
             if (isset(self::$thunkOf[$name]) || $fd->isPrelude || $fd->isExtern || self::hasPrefix($name, $prefixes)
                 || \str_starts_with($name, '__') || \str_contains($name, '$')
-                || isset(StdlibSource::$internal['f:' . \strtolower($name)])) {
+                || isset(StdlibSource::$internal['f:' . \strtolower($name)]) || isset(StdlibSource::$ownStd[\strtolower($name)])) {
                 continue;
             }
             $t = self::makeThunk($fd, 0, null, $name, 'fn');
@@ -757,9 +768,12 @@ trait LowerClosures
                 if ($th === '') {
                     $t = self::makeThunk($mfd, $inst ? 1 : 0, $inst ? $mfd->params[0]->type : null,
                         \ltrim($ct->classes[$c]->display(), '\\') . '::' . $m, $inst ? 'method' : 'fn');
-                    if ($t === null && !$prelude && !self::internalFn($mfd) && isset($lcNames[\strtolower($m)])) {
+                    if ($t === null && !$prelude && !self::internalFn($mfd) && isset($lcNames[\strtolower($m)]) && self::nameable($ct, $c, $m)) {
                         // a user method a literal names that no thunk can take: refused, not php's "undefined method" at run time
-                        throw new \RuntimeException('native: ' . $c . '::' . $m . ': unsupported dynamic call target (its signature takes no cells)');
+                        if (!self::refused($mfn, 'native: ' . $mfn . ': unsupported dynamic call target (its signature takes no cells)')) {
+                            throw new \RuntimeException('native: ' . $c . '::' . $m . ': unsupported dynamic call target (its signature takes no cells)');
+                        }
+                        continue;
                     }
                     if ($t === null) {
                         continue;
@@ -803,7 +817,8 @@ trait LowerClosures
         foreach ($names as $lit => $_) {
             $lit = (string)$lit;
             $lc = \strtolower(\ltrim($lit, '\\'));
-            if ($lc === '' || isset(self::$fnTab[$lc]) || \str_contains($lc, '::') || \preg_match('/^[a-z_][a-z0-9_\\\\$]*$/', $lc) !== 1) {
+            // a `__` name only user DATA spells (the compiler's own `__mir_dump_object` tables) is no callable: php reserves the prefix
+            if ($lc === '' || isset(self::$fnTab[$lc]) || (\str_starts_with($lc, '__') && !isset(self::$fnLits[$lit])) || \str_contains($lc, '::') || \preg_match('/^[a-z_][a-z0-9_\\\\$]*$/', $lc) !== 1) {
                 continue;
             }
             $sig = self::BI_SIGS[$lc] ?? null;
@@ -874,6 +889,33 @@ trait LowerClosures
     }
 
     /** @param string[] $prefixes */
+    /**
+     * Can a literal name method `$m` of `$c` as a callable? A private method only from code of its declaring class
+     * (php's callable scope): a literal in a function of that class, a closure, or a static default.
+     */
+    private static function nameable(ClassTable $ct, string $c, string $m): bool
+    {
+        $meta = $ct->classes[$c]->methodMeta[$m] ?? null;
+        if ($meta === null || $meta->visibility !== 'private') {
+            return true;
+        }
+        $own = ($meta->declaringClass !== '' ? $meta->declaringClass : $c) . '__';
+        foreach (self::$litFrom as $lit => $froms) {
+            $lit = (string)$lit;
+            $p = \strpos($lit, '::');
+            if (\strcasecmp($p === false ? $lit : \substr($lit, $p + 2), $m) !== 0) {
+                continue;
+            }
+            foreach ($froms as $from => $_) {
+                $from = (string)$from;
+                if ($from === '*' || \str_starts_with($from, $own) || \str_starts_with($from, '__closure')) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static function hasPrefix(string $s, array $prefixes): bool
     {
         foreach ($prefixes as $p) {
@@ -922,7 +964,7 @@ trait LowerClosures
             if ($p->byRef) {
                 // the box holds a cell: a cell param binds it, a typed one converts through a scratch (LowerRefs::refConvert)
                 $pk = self::kind($p->type);
-                if (!($pk === 'c' || (!RefPlan::keeps($fd, $p) && ($pk === 'i' || $pk === 'f' || $pk === 's' || ($pk === 'a' && self::cellElems($p->type)))))) {
+                if (!($pk === 'c' || (!RefPlan::keeps($fd, $p) && ($pk === 'i' || $pk === 'f' || $pk === 's' || ($pk === 'a' && (self::cellElems($p->type) || (self::typedElems($p->type) && !$p->refOut))))))) {
                     return null;
                 }
                 $refs[$i] = true;
@@ -1196,7 +1238,8 @@ trait LowerClosures
     /** Prelude / stdlib code (a Monomorphize clone, a method of an internal class, a closure one of them creates). */
     private static function internalFn(FunctionDef $fd): bool
     {
-        return $fd->isPrelude || isset(self::$internalClo[\strtolower(\explode('$', $fd->name)[0])]) || StdlibSource::owns($fd->name);
+        $base = \strtolower(\explode('$', $fd->name)[0]);
+        return $fd->isPrelude || isset(self::$internalClo[$base]) || StdlibSource::owns($fd->name) || isset(StdlibSource::$ownStd[$base]);
     }
 
     /** Does a dynamic call of `$fns` hand a variable by reference ({@see dynRefPos})? Then the program has REF cells. @param FunctionDef[] $fns */
