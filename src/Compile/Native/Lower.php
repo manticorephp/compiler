@@ -846,7 +846,8 @@ final class Lower
             $ret = $s;
         }
         $v = $ret === null ? null : $ret->value;
-        if (!($v instanceof Call) || $v->function !== $fd->name || \count($v->args) !== \count($fd->params)) {
+        // (a prefix of them: `is_callable($value, $syntax_only, &$callable_name)` forwarding `$value` alone)
+        if (!($v instanceof Call) || $v->function !== $fd->name || ($v->args === [] && $fd->params !== []) || \count($v->args) > \count($fd->params)) {
             return false;
         }
         foreach ($v->args as $i => $a) {
@@ -1101,6 +1102,11 @@ final class Lower
         } elseif ($n instanceof StoreLocal) {
             $k = self::kind($n->type);
             $old = $this->localKind[$n->name] ?? '';
+            $sv = self::under($n->value);
+            if ($k === '' && $n->type->kind === Type::KIND_UNKNOWN && $sv instanceof LoadLocal && ($this->localKind[$sv->name] ?? '') === 'c') {
+                // an erased value copied from a cell local (`foreach ($cell->children() as $c)`: the loop binds a cell)
+                $k = 'c';
+            }
             if ($this->isRef($n->name) && isset($this->rp->cellBound[$n->name])) {
                 // bound to a cell slot (`$r = &$o->p`): a cell whatever the front end types this store; boxed by refStore
                 $k = 'c';
@@ -1119,6 +1125,9 @@ final class Lower
             } elseif ($k === 'c' && ($old === 's' || $old === 'a' || $old === 'o') && isset($this->paramNames[$n->name])) {
                 // a by-value param the front end widens to a cell (`$p = $p : cell`, passed to a retyped by-ref param):
                 // boxed once at entry ({@see boxWidenedParams})
+            } elseif ($old === 'c' && \in_array($k, ['i', 'f', 's', 'o', 'a'], true) && isset($this->paramNames[$n->name]) && !$this->isRef($n->name)) {
+                // a cell param (an untyped / bare `array` one) reassigned a typed value: the store boxes it
+                $k = 'c';
             } elseif ($k === '' || ($old !== '' && $old !== $k)) {
                 $this->reject('local $' . $n->name, $n->type->toString());
             }

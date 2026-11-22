@@ -98,6 +98,24 @@ final class VivifyRefArgs implements Pass
     /** Bit `i` ⟺ some user instance method declares its argument `i` by-ref: an array callable's (`[$o, 'm']`) slots. */
     private int $methRefUnion = 0;
 
+    /** The program turns a run-time callable value into a Closure (`__mc_closure_from`): a Closure may wrap any function. */
+    private bool $closureFromAny = false;
+
+    /** @var array<string, array<string, bool>> property → classes declaring it `Closure` / `?Closure` */
+    private array $closureProps = [];
+
+    /**
+     * A callee that can only hold a Closure: a property every receiver class declares `Closure` (a `callable` value, typed
+     * closure too, may be an array or a string naming any function).
+     */
+    private function closureTyped(Node $callee): bool
+    {
+        if ($callee->kind !== Node::KIND_PROPERTY_ACCESS) { return false; }
+        $pa = $this->asPropAccess($callee);
+        $cls = $pa->object->type->kind === Type::KIND_OBJ ? \ltrim((string)$pa->object->type->class, '\\') : '';
+        return $cls !== '' && isset($this->closureProps[$pa->property][$cls]);
+    }
+
     /** @var array<string, string> method name → some declaring fn (interface receivers) */
     private array $anyDeclarer = [];
 
@@ -223,7 +241,9 @@ final class VivifyRefArgs implements Pass
         } while ($grew);
         $this->fnRefUnion = 0;
         $this->methRefUnion = 0;
+        $this->closureFromAny = false;
         foreach ($module->functions as $fn) {
+            if ($fn->name === '__mc_closure_from') { $this->closureFromAny = true; }
             if ($this->internal($fn) || $fn->isExtern || isset($module->closureCaptures[$fn->name])) { continue; }
             $meth = $fn->params !== [] && $fn->params[0]->name === 'this';
             foreach ($fn->params as $pi => $p) {
@@ -232,8 +252,12 @@ final class VivifyRefArgs implements Pass
                 elseif ($pi <= 62) { $this->fnRefUnion = $this->fnRefUnion | (1 << $pi); }
             }
         }
+        $this->closureProps = [];
         $this->classParent = [];
         foreach ($module->classes as $cname => $cd) {
+            foreach ($cd->propertyMeta as $pn => $pm) {
+                if (\strtolower(\ltrim($pm->typeHint, '?\\')) === 'closure') { $this->closureProps[(string)$pn][(string)$cname] = true; }
+            }
             $this->classParent[$cname] = $cd->parent;
         }
 
@@ -392,7 +416,8 @@ final class VivifyRefArgs implements Pass
      */
     private function holdAnyStoring(array $args): void
     {
-        if ($this->storingAny === []) { return; }
+        // prelude / stdlib callers pass values (as {@see holdRefSlots})
+        if ($this->storingAny === [] || $this->internalFn) { return; }
         $n = \count($args);
         $ai = 0;
         foreach ($args as $a) {
@@ -776,7 +801,10 @@ final class VivifyRefArgs implements Pass
                 // unreachable: dynElemProps only records (an element of an array property a run-time target may bind)
             } elseif ($this->closureRefUnion !== 0 && $this->isErasedCallee($iv->callee)) {
                 $this->scanErasedArgs($iv->args);
-                $this->holdRefSlots($iv->args, $this->closureRefUnion | $this->fnRefUnion | $this->methRefUnion);
+                // a Closure-typed callee is a closure literal or a first-class callable (both in closureRefUnion); a named
+                // function / method only through a run-time `Closure::fromCallable` / `$c(...)` of a value
+                $named = $this->closureTyped($iv->callee) && !$this->closureFromAny ? 0 : ($this->fnRefUnion | $this->methRefUnion);
+                $this->holdRefSlots($iv->args, $this->closureRefUnion | $named);
                 $this->holdAnyStoring($iv->args);
             } elseif ($iv->callee->type->kind === Type::KIND_STRING) {
                 // A callee that is a function NAME in a variable —
@@ -798,7 +826,7 @@ final class VivifyRefArgs implements Pass
             } else {
                 // A dynamic method (`$o->$m($x)`), or an erased callee while no
                 // closure takes anything by-ref: the target is chosen at run time.
-                if ($this->isErasedCallee($iv->callee)) { $this->holdRefSlots($iv->args, $this->fnRefUnion | $this->methRefUnion); }
+                if ($this->isErasedCallee($iv->callee) && !($this->closureTyped($iv->callee) && !$this->closureFromAny)) { $this->holdRefSlots($iv->args, $this->fnRefUnion | $this->methRefUnion); }
                 // an array callable (`[$o, 'm']`, `['C', 'm']`): an instance or a static method
                 elseif ($iv->callee->type->kind === Type::KIND_ARRAY) { $this->holdRefSlots($iv->args, $this->fnRefUnion | $this->methRefUnion); }
                 $this->holdAnyStoring($iv->args);

@@ -109,6 +109,11 @@ trait LowerCells
             }
         }
         $k = self::kind($n->type);
+        if ($k === '' && $n instanceof LoadLocal && ($this->localKind[$n->name] ?? '') === 'c' && $n->type->kind === Type::KIND_UNKNOWN) {
+            // an erased read of a cell local (a loop variable bound to an erased list's element): the cell
+            $n = new LoadLocal($n->name, Type::cell());
+            $k = 'c';
+        }
         if ($n instanceof \Compile\Mir\PropertyAccess_ && $k !== 'c' && $k !== '' && $this->polyProp($n->object->type, $n->property, '__get') && !$this->freshObj($n->object)) {
             // a property only some subclasses declare: the class switch boxes the slot (null quietly under `??`)
             $c = $this->cellPropRead(new \Compile\Mir\PropertyAccess_($n->object, $n->property, Type::cell()));
@@ -1627,9 +1632,8 @@ trait LowerCells
     private function cellCoalesce(\Compile\Mir\NullCoalesce_ $n, bool $owned = false): int
     {
         // `$owned`: the caller takes the owned cell and converts it ({@see LowerArrays::coalesceViaCell})
-        if (!$owned && !$this->own->condOwnedTemp($n)) {
-            $this->rejectNode($n);
-        }
+        // a borrowed result (the plan drops nothing of it): built owned, then held by the site so the consumer borrows it
+        $hold = !$owned && !$this->own->condOwnedTemp($n);
         $l = $n->left;
         $d = $this->cellMark($this->f->newVreg());
         $yes = $this->f->newBlock();
@@ -1659,6 +1663,9 @@ trait LowerCells
         $this->start($no);
         $this->cellArm($n->right, $d);
         $this->start($join);
+        if ($hold) {
+            $this->holdCellResult($d);
+        }
         return $d;
     }
 
@@ -1805,6 +1812,13 @@ trait LowerCells
         }
         if ($t->kind === Type::KIND_INT) {
             return [$this->boxInt($w), $w];
+        }
+        if ($t->kind === Type::KIND_OBJ && self::enumOf($t) === null) {
+            // an object element: a null slot (the null object) is not set
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'eq', $no->id, $ok->id));
+            $this->start($ok);
+            return [$this->boxPayload($w, MemoryAbi::CELL_TAG_OBJ), $w];
         }
         $tag = $t->kind === Type::KIND_BOOL ? MemoryAbi::CELL_TAG_BOOL : ($t->kind === Type::KIND_STRING ? MemoryAbi::CELL_TAG_PTR
             : ($t->kind === Type::KIND_ARRAY ? MemoryAbi::CELL_TAG_ARRAY : -1));

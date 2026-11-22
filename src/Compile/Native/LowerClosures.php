@@ -680,7 +680,7 @@ trait LowerClosures
             $name = (string)$name;
             if (isset(self::$thunkOf[$name]) || $fd->isPrelude || $fd->isExtern || self::hasPrefix($name, $prefixes)
                 || \str_starts_with($name, '__') || \str_contains($name, '$')
-                || isset(StdlibSource::$internal['f:' . \strtolower($name)]) || isset(StdlibSource::$ownStd[\strtolower($name)])) {
+                || isset(StdlibSource::$internal['f:' . \strtolower($name)]) || isset(StdlibSource::$ownStd[\strtolower($name)]) || self::defersToBuiltin($fd)) {
                 continue;
             }
             $t = self::makeThunk($fd, 0, null, $name, 'fn');
@@ -847,7 +847,7 @@ trait LowerClosures
                     }
                     continue;
                 }
-                if ($fd->isExtern || $fd->ffiSymbol !== null || isset(self::BUILTIN_SET[$lc])) {
+                if ($fd->isExtern || $fd->ffiSymbol !== null || isset(self::BUILTIN_SET[$lc]) || isset(self::NAT[$lc]) || isset(self::GEN_NAT[$lc]) || isset(self::FIB_NAT[$lc]) || self::reflNat($lc)) {
                     continue;
                 }
             }
@@ -1209,24 +1209,25 @@ trait LowerClosures
      * The argument positions at which a user-code dynamic call `$f($x)` in `$fd` hands a variable by reference: some
      * thunk of the program takes that parameter by reference (php's ZEND_SEND_VAR_EX decides per target at run time).
      * An internal caller (prelude / stdlib, a thunk) passes values: none.
-     * @return array<int, bool>
+     * @return array<int, int> position → the fewest arguments a target taking it by reference requires
      */
     public static function dynRefPos(FunctionDef $fd): array
     {
         $base = \strtolower(\explode('$', $fd->name)[0]);
         if ($base === 'array_walk' || $base === 'array_walk_recursive') {
             // php's array_walk hands its callback the element by reference (the key and the extra by value)
-            return [0 => true];
+            return [0 => 0];
         }
         if (self::internalFn($fd) || \str_ends_with($fd->name, '$t')) {
             // other internal callers pass values
             return [];
         }
-        /** @var array<int, bool> $out */
+        // position → the fewest arguments a thunk taking it by reference requires: a call passing fewer has no such target
+        /** @var array<int, int> $out */
         $out = [];
         foreach (self::$thunks as $t) {
             foreach ($t[6] as $i => $_) {
-                $out[$i] = true;
+                $out[$i] = \min($out[$i] ?? \PHP_INT_MAX, (int)$t[0]);
             }
         }
         return $out;
@@ -1277,7 +1278,7 @@ trait LowerClosures
                 $n = \array_pop($st);
                 if ($n instanceof Invoke_ && $n->argNames === [] && !self::hasSpread($n->args)) {
                     foreach ($n->args as $i => $a) {
-                        if (isset($pos[$i]) && self::dynVar($a)) {
+                        if (isset($pos[$i]) && \count($n->args) >= $pos[$i] && self::dynVar($a)) {
                             return true;
                         }
                     }
@@ -1666,7 +1667,7 @@ trait LowerClosures
         /** @var int[] $vals */
         $vals = [];
         foreach ($n->args as $i => $a) {
-            $ref = isset($refPos[$i]) ? $this->dynRefArg($i, $a) : -1;
+            $ref = isset($refPos[$i]) && \count($n->args) >= $refPos[$i] ? $this->dynRefArg($i, $a) : -1;
             if ($ref >= 0) {
                 // php's run-time by-ref send: the REF cell's count is given back after the call
                 $this->pushTmp($ref, 'c');

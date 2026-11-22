@@ -264,6 +264,34 @@ trait LowerArrays
             // list): its payload; an owned cell hands its count over, a borrowed one is co-owned
             $own = $this->cellOwned($v);
             $c = $this->cellOf($v);
+            if ($slot === 's') {
+                // a string slot: a cell holding anything but a string or null (an int array key) is converted, +1
+                $w = $this->f->newVreg();
+                $conv = $this->f->newBlock();
+                $asIs = $this->f->newBlock();
+                $chk = $this->f->newBlock();
+                $join = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $asIs->id, $chk->id));
+                $this->start($chk);
+                $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $asIs->id, $conv->id));
+                $this->start($conv);
+                $this->emit(new LirOp('mov', $w, [$this->call(CellRuntime::STR, [$c], 's')]));
+                if ($own) {
+                    $this->cellDrop($c);
+                }
+                $this->br($join);
+                $this->start($asIs);
+                $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+                $this->emit(new LirOp('mov', $w, [$p]));
+                if (!$own) {
+                    $has = $this->f->newBlock();
+                    $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $has->id));
+                    $this->start($has);
+                    $this->call(Runtime::RETAIN, [$p], '');
+                }
+                $this->start($join);
+                return $w;
+            }
             $w = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
             if (!$own) {
                 // a null cell's payload is 0 (the null object / the empty array): nothing to count
@@ -1009,7 +1037,7 @@ trait LowerArrays
         if (self::kind($l->type) === 'c' && \in_array($fk, ['i', 'f', 's', 'a'], true)) {
             return $this->coalesceViaCell($n, $fk);
         }
-        if ($fk === 's' && !($l instanceof ArrayAccess_) && self::kind($l->type) === 's' && self::kind($n->right->type) === 's') {
+        if ($fk === 's' && !($l instanceof ArrayAccess_) && self::kind($l->type) === 's' && (self::kind($n->right->type) === 's' || self::isNull($n->right))) {
             return $this->coalesceStrValue($n);
         }
         $str = $fk === 's' && self::kind($l->type) === 's' && $this->own->condOwnedTemp($n);
@@ -1312,12 +1340,6 @@ trait LowerArrays
         if ($slot === '' && self::kind($n->value->type) === 'c' && self::cellElems($base->type)) {
             // an element type the front end left unknown holds cells (a typed store into it boxes, below)
             $slot = 'c';
-        }
-        if ($slot === 's' && self::kind($n->value->type) === 'c'
-            && self::kind($n->type) === 'c' && $base instanceof LoadLocal) {
-            // the front end re-kinds the buffer to cells at this store (the LLVM path converts it; later reads see
-            // `…[cell]`): one class per native local, and the cell's payload need not be a string
-            $this->reject('element store re-kinding a typed buffer to cells', $base->type->toString());
         }
         $w = $this->slotWord($n->value, $slot);
         $inner = $base->type->isArray() ? $base->type->element : null;

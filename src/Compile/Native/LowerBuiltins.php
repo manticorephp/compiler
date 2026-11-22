@@ -366,21 +366,21 @@ trait LowerBuiltins
                 $this->emit(new LirOp('ld', $d, [$this->alu('add', $env, $this->aluK('lsli', $this->expr($a[0]), 3))], 0));
                 return $d;
             }
-            $n = $this->f->newVreg();
-            $this->emit(new LirOp('const', $n, [], 0));
+            $cnt = $this->f->newVreg();
+            $this->emit(new LirOp('const', $cnt, [], 0));
             $loop = $this->f->newBlock();
             $more = $this->f->newBlock();
             $done = $this->f->newBlock();
             $this->br($loop);
             $this->start($loop);
             $w = $this->f->newVreg();
-            $this->emit(new LirOp('ld', $w, [$this->alu('add', $env, $this->aluK('lsli', $n, 3))], 0));
+            $this->emit(new LirOp('ld', $w, [$this->alu('add', $env, $this->aluK('lsli', $cnt, 3))], 0));
             $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'eq', $done->id, $more->id));
             $this->start($more);
-            $this->emit(new LirOp('mov', $n, [$this->aluK('addi', $n, 1)]));
+            $this->emit(new LirOp('mov', $cnt, [$this->aluK('addi', $cnt, 1)]));
             $this->br($loop);
             $this->start($done);
-            return $n;
+            return $cnt;
         }
         if ($name === '__mir_argc' && $argc === 0) {
             $d = $this->f->newVreg();
@@ -391,13 +391,13 @@ trait LowerBuiltins
             // the i-th raw C string, 0 past the end (prelude/cli.php copies it)
             $this->int($a[0]);
             $i = $this->expr($a[0]);
-            $n = $this->f->newVreg();
-            $this->emit(new LirOp('ld', $n, [$this->symAdr(StdRuntime::ARGC)], 0));
+            $cnt = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $cnt, [$this->symAdr(StdRuntime::ARGC)], 0));
             $d = $this->f->newVreg();
             $this->emit(new LirOp('const', $d, [], 0));
             $in = $this->f->newBlock();
             $out = $this->f->newBlock();
-            $this->emit(new LirOp('cbr', -1, [$i, $n], 0, false, '', 'lo', $in->id, $out->id));
+            $this->emit(new LirOp('cbr', -1, [$i, $cnt], 0, false, '', 'lo', $in->id, $out->id));
             $this->start($in);
             $v = $this->f->newVreg();
             $this->emit(new LirOp('ld', $v, [$this->symAdr(StdRuntime::ARGV)], 0));
@@ -1169,9 +1169,10 @@ trait LowerBuiltins
         }
         $this->br($join);
         $this->start($useR);
-        $r = $this->expr($n->right);
+        // (`$b->object->type->class ?? null`: a `?string` result, the null string)
+        $r = self::isNull($n->right) ? $this->nullStr() : $this->expr($n->right);
         $this->emit(new LirOp('mov', $d, [$r]));
-        if ($owned && !$freshR) {
+        if ($owned && !$freshR && !self::isNull($n->right)) {
             $this->call(Runtime::RETAIN, [$d], '');
         }
         $this->start($join);
