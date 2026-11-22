@@ -223,7 +223,20 @@ final class CycleRuntime
         $rec = $b->adr(self::ROOTS);
         // ponytail: past the slot field's range an object stays unbuffered (a leak, never a stale slot)
         self::retIf($b, 'ge', $b->ld($rec, 8), $b->k(MemoryAbi::CC_SLOT_NONE), false);
-        $i = $b->call(self::PUSH, [$rec, $p]);
+        // the push inline while the buffer has room
+        $i = $b->f->newVreg();
+        $b->mov($i, $b->ld($rec, 8));
+        $room = $b->block();
+        $full = $b->block();
+        $pushed = $b->block();
+        $b->cbr('lt', $i, $b->ld($rec, 16), false, $room, $full);
+        $b->at($room);
+        $b->st($p, $b->op('add', $b->ld($rec, 0), self::shl($b, $i, 3)), 0);
+        $b->st($b->addi($i, 1), $rec, 8);
+        $b->br($pushed);
+        $b->at($full);
+        $b->emit(new LirOp('call', $i, [$rec, $p], 0, false, self::PUSH));
+        $b->at($pushed);
         $w1 = $b->op('and', self::setCol($b, $w, self::PURPLE), $b->k(~MemoryAbi::CC_SLOT_MASK));
         $b->st($b->op('orr', $b->op('orr', $w1, self::shl($b, $i, MemoryAbi::CC_SLOT_SHIFT)), $b->k(MemoryAbi::BUFFERED_MASK)), $p, self::RCW);
         $due = $b->block();

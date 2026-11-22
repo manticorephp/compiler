@@ -70,4 +70,28 @@ buffers (natively a handle into a static PHP registry, so the elements are held 
 ## 3. Cost
 
 Off the cycle path: one `and` + branch on every object decrement that leaves rc > 0; one load + branch per pool
-refill. Measured in §5.
+refill. Measured 2026-11-21 (Apple M-series, load average 40–60, best of 7, base = `spike/native-backend` 810af9c38):
+
+| bench | base | collector | note |
+|---|---|---|---|
+| `share` (1e8 calls passing objects of an ACYCLIC class) | 0.56 s | 0.57 s | GREEN after the first decrement: noise |
+| `graph` (live cyclic-class graph walked through arrays) | 0.23 s | 0.24 s | |
+| `vec`, `dispatch` (tests/native/bench) | 0.07 / 0.08 s | 0.07 / 0.09 s | noise |
+| `list` (tests/native/bench ×5: 25M nodes of a self-typed class) | 0.54 s | 0.62 s | +15%: every node is rooted once (rc 2 → 1) and unrooted at its free |
+| `tree` (binary trees, 21M nodes, a recursive walk retains each node) | 0.35 s | 0.42 s | +20%, same cause; peak RSS 31 → 38 MB (root buffer) |
+
+The cost of the last two is the Bacon–Rajan root buffering php pays too (`gc_possible_root` on a decrement to non-zero,
+`GC_REMOVE_FROM_BUFFER` on the free), ≈3.5 ns per rooted object; with `gc_disable()` it is the same (no collection
+runs there). Generations (LLVM's old/young buffers) are not ported.
+
+## 4. Limits
+
+- **A cycle whose last external reference was an array or a shared buffer** is found only once one of its objects is
+  decremented again: arrays carry no colour bits, so an array decrement roots nothing (a REF box decrement roots its
+  object value). php buffers arrays as roots too.
+- `Manticore\Ds` / `SplFixedArray` cycles (`ds_vec_cycle_leak`, `ds_map_cycle_leak`, `splfixed_cycle_leak`): natively
+  the elements live in a static PHP registry (`Buf.php`, `HMap.php` twins), which is an external holder. The path is
+  native buffer builtins over the `MemoryAbi` `BUF_*` / `HMAP_*` blocks, then edge codes walking them as LLVM's
+  `__cc_nbuf_walk` / `__cc_hmap_walk` do.
+- `gc_collect_cycles()` counts freed objects (closures included); php also counts the arrays it frees.
+- `gc_status()` keeps the stdlib's static counters except `roots`.
