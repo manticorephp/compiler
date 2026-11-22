@@ -282,42 +282,40 @@ function __nat_call_arr(mixed $c, array $args): mixed
     }
     /** @var mixed[] $pos */
     $pos = [];
+    /** @var array<string, mixed> $extra */
+    $extra = [];
     $named = false;
+    /** @var string[] $names */
+    $names = [];
+    // in order, as php binds them: the first offending key raises
     foreach ($args as $k => $v) {
         if (is_int($k)) {
             if ($named) {
                 throw new Error('Cannot use positional argument after named argument during unpacking');
             }
             $pos[] = $v;
-        } else {
+            continue;
+        }
+        if (!$named) {
+            $names = explode(',', __nat_thunk_names($t));
             $named = true;
         }
-    }
-    /** @var array<string, mixed> $extra */
-    $extra = [];
-    if ($named) {
-        $names = explode(',', __nat_thunk_names($t));
-        foreach ($args as $k => $v) {
-            if (is_int($k)) {
+        $i = array_search((string)$k, $names, true);
+        if ($i === false) {
+            if ($names[count($names) - 1] === '...') {
+                // the variadic parameter collects it, keyed
+                $extra[(string)$k] = $v;
                 continue;
             }
-            $i = array_search((string)$k, $names, true);
-            if ($i === false) {
-                if ($names[count($names) - 1] === '...') {
-                    // the variadic parameter collects it, keyed
-                    $extra[(string)$k] = $v;
-                    continue;
-                }
-                throw new Error('Unknown named parameter $' . $k);
-            }
-            if ($i < count($pos) && !__nat_is_undef($pos[$i])) {
-                throw new Error('Named parameter $' . $k . ' overwrites previous argument');
-            }
-            while (count($pos) <= $i) {
-                $pos[] = __nat_undef();
-            }
-            $pos[$i] = $v;
+            throw new Error('Unknown named parameter $' . $k);
         }
+        if ($i < count($pos) && !__nat_is_undef($pos[$i])) {
+            throw new Error('Named parameter $' . $k . ' overwrites previous argument');
+        }
+        while (count($pos) <= $i) {
+            $pos[] = __nat_undef();
+        }
+        $pos[$i] = $v;
     }
     __NatDyn::$extra = $extra;
     return __nat_thunk_call($t, __nat_recv($c), count($pos), __nat_argv($pos));
