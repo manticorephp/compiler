@@ -58,26 +58,53 @@ final class Ranges
             $in[$i] = $use[$i];
             $out[$i] = [];
         }
-        $changed = true;
-        while ($changed) {
-            $changed = false;
-            for ($i = $nb - 1; $i >= 0; $i--) {
-                $o = [];
-                foreach ($f->blocks[$i]->successors() as $sid) {
-                    foreach ($in[$index[$sid]] as $v => $_) {
-                        $o[$v] = true;
-                    }
+        // a worklist, not sweeps of every block until nothing changes: a block is redone only when a successor's
+        // live-in grew (the self-compile's biggest bodies spent minutes re-copying unchanged sets)
+        /** @var array<int, int[]> $succ */
+        $succ = [];
+        /** @var array<int, int[]> $pred */
+        $pred = [];
+        for ($i = 0; $i < $nb; $i++) {
+            $succ[$i] = [];
+            $pred[$i] = [];
+        }
+        foreach ($f->blocks as $i => $b) {
+            foreach ($b->successors() as $sid) {
+                $succ[$i][] = $index[$sid];
+                $pred[$index[$sid]][] = $i;
+            }
+        }
+        /** @var int[] $work */
+        $work = [];
+        /** @var array<int, bool> $queued */
+        $queued = [];
+        for ($i = 0; $i < $nb; $i++) {
+            $work[] = $i;
+            $queued[$i] = true;
+        }
+        while ($work !== []) {
+            $i = \array_pop($work);
+            unset($queued[$i]);
+            $o = [];
+            foreach ($succ[$i] as $si) {
+                foreach ($in[$si] as $v => $_) {
+                    $o[$v] = true;
                 }
-                $out[$i] = $o;
-                $n = $use[$i];
-                foreach ($o as $v => $_) {
-                    if (!isset($def[$i][$v])) {
-                        $n[$v] = true;
-                    }
+            }
+            $out[$i] = $o;
+            $n = $use[$i];
+            foreach ($o as $v => $_) {
+                if (!isset($def[$i][$v])) {
+                    $n[$v] = true;
                 }
-                if (\count($n) !== \count($in[$i])) {
-                    $in[$i] = $n;
-                    $changed = true;
+            }
+            if (\count($n) !== \count($in[$i])) {
+                $in[$i] = $n;
+                foreach ($pred[$i] as $pi) {
+                    if (!isset($queued[$pi])) {
+                        $queued[$pi] = true;
+                        $work[] = $pi;
+                    }
                 }
             }
         }

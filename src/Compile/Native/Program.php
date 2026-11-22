@@ -282,6 +282,7 @@ final class Program
         /** @var array<string, int> $cat category (user / lib / rt) → microseconds of inline + opt + regalloc + isel */
         $cat = ['user' => 0, 'lib' => 0, 'rt' => 0];
         $cache = Inline::$trace ? null : PartCache::open();
+        self::$openCache = $cache;
         /** @var array<string, string> $keys symbol → cache key */
         $keys = [];
         /** @var array<string, string> $sel symbol → machine code of a cache hit, encoded */
@@ -531,7 +532,16 @@ final class Program
         if ($lf->blocks !== []) {
             $lf->blocks[0]->ops = $now;
         }
+        if (\count(self::$pending) >= self::FLUSH_ENTRIES && self::$openCache !== null) {
+            // a big program's queue of encoded entries is itself gigabytes: written as it fills
+            self::writeEntries(self::$openCache, false);
+        }
     }
+
+    /** Queued cache entries past which {@see queueEntry} writes them at once */
+    private const FLUSH_ENTRIES = 1024;
+    /** The compile cache of the link in progress ({@see queueEntry}) */
+    private static ?PartCache $openCache = null;
 
     /** Wait for the cache writer of the last compile ({@see writeEntries}). */
     public static function finish(): void

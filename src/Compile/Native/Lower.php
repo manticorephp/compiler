@@ -1292,7 +1292,8 @@ final class Lower
         if ($k === Type::KIND_OBJ || $k === Type::KIND_UNION) {
             return 'o';
         }
-        return $k === Type::KIND_CELL ? 'c' : '';
+        // a callable is a cell natively ({@see eraseCallables}); the stdlib rounds' extern walk meets it unerased
+        return $k === Type::KIND_CELL || $k === Type::KIND_CLOSURE ? 'c' : '';
     }
 
     private function reject(string $what, string $type): never
