@@ -2559,7 +2559,11 @@ final class LowerFromAst implements Pass
     {
         if ($literals) {
             if ($n->kind === \Compile\Mir\Node::KIND_STRING_CONST && $n instanceof \Compile\Mir\StringConst) {
-                $this->registerReflFn(\ltrim($n->value, '\\'), $module);
+                // a `__`-named function (php reserves the prefix: the compiler's runtime helpers, `__nat_str`) is
+                // never one a computed ReflectionFunction name means
+                if (!\str_starts_with(\ltrim($n->value, '\\'), '__')) {
+                    $this->registerReflFn(\ltrim($n->value, '\\'), $module);
+                }
                 return;
             }
         } elseif ($n instanceof \Compile\Mir\NewObj
@@ -3435,6 +3439,9 @@ final class LowerFromAst implements Pass
         $usesFuncArgs = $this->sawFuncArgs;
         $this->sawFuncArgs = $savedSawFuncArgs;
         $mretDoc = $this->docTagType($m->docComment, '@return', '');
+        if ($mretDoc === null && $this->isBareArrayHint($m->returnType)) {
+            $mretDoc = $this->inheritedReturnDoc($decl, $m->name);
+        }
         $mret = $this->lowerTypeHint($this->effectiveReturnHint($m->returnType, $mretDoc));
         // `@return T` on a generic class: the shared body must see the ERASED
         // type (exactly what it saw before generics), so keep the un-erased form
@@ -9044,6 +9051,38 @@ final class LowerFromAst implements Pass
         }
         $this->methodDeclClassCache[$key] = '';
         return '';
+    }
+
+    /**
+     * The element-typed `@return` of the nearest ancestor (parent chain, then interfaces) declaring `$method`
+     * with a bare `array` hint: an override `children(): array` keeps the abstract's `@return Node[]`. Only an
+     * ancestor of the same namespace: its doc's short names resolve against the current one.
+     */
+    private function inheritedReturnDoc(\Parser\Ast\ClassDecl $decl, string $method): ?string
+    {
+        $ns = static fn(string $c): string => \substr(\ltrim($c, '\\'), 0, (int)\strrpos('\\' . \ltrim($c, '\\'), '\\'));
+        $own = $ns($decl->name);
+        /** @var string[] $work */
+        $work = \array_merge($decl->extends, $decl->implements);
+        /** @var array<string, bool> $seen */
+        $seen = [];
+        while ($work !== []) {
+            $c = \ltrim((string)\array_shift($work), '\\');
+            if (isset($seen[$c]) || !isset($this->classDecls[$c])) { continue; }
+            $seen[$c] = true;
+            $pd = $this->classDecls[$c];
+            if ($ns($pd->name) === $own) {
+                foreach ($pd->methods as $pm) {
+                    if (\strcasecmp($this->methodDeclName($pm), $method) !== 0) { continue; }
+                    if (!$this->isBareArrayHint($pm->returnType)) { return null; }
+                    $doc = $this->docTagType($pm->docComment, '@return', '');
+                    if ($doc !== null && $this->looksLikeArrayElemType($doc)) { return $doc; }
+                    break;
+                }
+            }
+            foreach (\array_merge($pd->extends, $pd->implements) as $x) { $work[] = (string)$x; }
+        }
+        return null;
     }
 
     /** A class in the chain uses a trait or extends a class not declared here: its method set is not visible to lowering. */

@@ -157,7 +157,7 @@ trait LowerRefs
                     $n = \array_pop($ds);
                     if ($n instanceof \Compile\Mir\Invoke_) {
                         foreach ($n->args as $i => $a) {
-                            if (isset($dyn[$i]) && $a instanceof \Compile\Mir\PropertyAccess_) {
+                            if (isset($dyn[$i]) && \count($n->args) >= $dyn[$i] && $a instanceof \Compile\Mir\PropertyAccess_) {
                                 $this->trefMark($a);
                             }
                         }

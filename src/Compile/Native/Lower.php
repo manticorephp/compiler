@@ -81,6 +81,7 @@ final class Lower
     use LowerCellObjects;
     use LowerCells;
     use LowerClosures;
+    use LowerCycles;
     use LowerEnums;
     use LowerExceptions;
     use LowerFibers;
@@ -100,13 +101,13 @@ final class Lower
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
         'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
         'array_key_first' => true, 'array_key_last' => true, 'int_to_ptr' => true, 'ptr_to_int' => true, 'ptr_offset' => true, 'fn_to_ptr' => true, 'current' => true, 'pos' => true, 'key' => true, 'next' => true, 'prev' => true, 'reset' => true, 'end' => true,
-        'str_bytes' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
+        'str_bytes' => true, 'manticore_raw_str_bytes' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
         'poke_i8' => true, 'poke_f64' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true,
         '__mir_obj_bag' => true, '__mir_fa_take' => true, '__mir_fa_takex' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true, '__mir_init_map_ptr' => true, '__mir_init_map_words' => true,
         'method_exists' => true, '__mir_throw_error' => true, '__mir_throw_type_error' => true, '__mir_throw_argcount_error' => true, 'is_callable' => true, '__mir_to_cell' => true,
         '__mc_errno' => true, '__mir_stdin' => true, '__mir_stdout' => true, '__mir_stderr' => true,
-        'print' => true, 'flush' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'fmod' => true, 'atan2' => true, 'hypot' => true, 'sin' => true, 'cos' => true, 'tan' => true, 'asin' => true, 'acos' => true, 'atan' => true, 'sinh' => true, 'cosh' => true, 'tanh' => true, 'exp' => true, 'log10' => true, 'log1p' => true, 'expm1' => true, 'asinh' => true, 'acosh' => true, 'atanh' => true, 'log' => true, 'is_a' => true, 'is_subclass_of' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
+        'print' => true, 'flush' => true, 'gc_collect_cycles' => true, 'gc_enable' => true, 'gc_disable' => true, 'gc_enabled' => true, '__mc_gc_roots' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'fmod' => true, 'atan2' => true, 'hypot' => true, 'sin' => true, 'cos' => true, 'tan' => true, 'asin' => true, 'acos' => true, 'atan' => true, 'sinh' => true, 'cosh' => true, 'tanh' => true, 'exp' => true, 'log10' => true, 'log1p' => true, 'expm1' => true, 'asinh' => true, 'acosh' => true, 'atanh' => true, 'log' => true, 'is_a' => true, 'is_subclass_of' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
         '__mir_ob_push' => true, '__mir_ob_pop' => true, '__mir_ob_level' => true, '__mir_ob_len' => true, '__mir_ob_peek' => true, '__mir_ob_take' => true,
         '__mir_ob_clean' => true, '__mir_ob_inuse' => true, '__mir_ob_incb' => true, '__mir_ob_implicit' => true];
 
@@ -433,7 +434,7 @@ final class Lower
             throw new \RuntimeException('native: no __main');
         }
         $ct = new ClassTable($m);
-        /** @var array<string, bool> $seen */
+        /** @var array<string, bool|string> $seen → the function that reached it (NBE_WALK_WHY) */
         $seen = ['__main' => true];
         /** @var FunctionDef[] $out */
         $out = [];
@@ -464,6 +465,7 @@ final class Lower
                 $x = \array_pop($st);
                 if ($x instanceof \Compile\Mir\StringConst) {
                     self::$strLits[$x->value] = true;
+                    self::$litFrom[$x->value]['*'] = true;
                 }
                 foreach ($x->children() as $ch) {
                     $st[] = $ch;
@@ -476,7 +478,7 @@ final class Lower
             if (\count($work) === 0) {
                 foreach (self::callableRound($byName, $ct, $collect, $externs) as $cn) {
                     if (!isset($seen[$cn])) {
-                        $seen[$cn] = true;
+                        $seen[$cn] = '(callable round)';
                         $work[] = $cn;
                     }
                 }
@@ -543,13 +545,13 @@ final class Lower
             $out[] = $fd;
             foreach ($hookExtra as $callee) {
                 if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                    $seen[$callee] = true;
+                    $seen[$callee] = $name;
                     $work[] = $callee;
                 }
             }
             foreach ($genExtra as $callee) {
                 if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                    $seen[$callee] = true;
+                    $seen[$callee] = $name;
                     $work[] = $callee;
                 }
             }
@@ -581,7 +583,7 @@ final class Lower
                         } else {
                             self::$ccTargets[$cb] = true;
                             if (!isset($seen[$cb])) {
-                                $seen[$cb] = true;
+                                $seen[$cb] = $name;
                                 $work[] = $cb;
                             }
                         }
@@ -597,7 +599,7 @@ final class Lower
                     if ($n instanceof Foreach_ && ($n->array->type->isGenerator() || $n->iterClass === 'Generator')) {
                         foreach (self::genForeach($n, $ct) as $callee) {
                             if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                                $seen[$callee] = true;
+                                $seen[$callee] = $name;
                                 $work[] = $callee;
                             }
                         }
@@ -609,7 +611,7 @@ final class Lower
                         self::$reflUsed = true;
                         foreach (ReflData::roots($m) as $callee) {
                             if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                                $seen[$callee] = true;
+                                $seen[$callee] = $name;
                                 $work[] = $callee;
                             }
                         }
@@ -619,7 +621,7 @@ final class Lower
                         $propsReached = true;
                         foreach (ReflData::roots($m, true) as $callee) {
                             if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                                $seen[$callee] = true;
+                                $seen[$callee] = $name;
                                 $work[] = $callee;
                             }
                         }
@@ -633,7 +635,7 @@ final class Lower
                             $externs[$callee] = true;
                         }
                         if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                            $seen[$callee] = true;
+                            $seen[$callee] = $name;
                             $work[] = $callee;
                         }
                     }
@@ -792,7 +794,7 @@ final class Lower
                     }
                     foreach ($extra as $callee) {
                         if ($callee !== '' && isset($byName[$callee]) && !isset($seen[$callee])) {
-                            $seen[$callee] = true;
+                            $seen[$callee] = $name;
                             $work[] = $callee;
                         }
                     }
@@ -805,6 +807,20 @@ final class Lower
                 if ($collect || !self::refused($name, $e->getMessage())) {
                     throw $e;
                 }
+            }
+        }
+        $why = (string)\getenv('NBE_WALK_WHY');
+        if ($why !== '' && !$collect) {
+            // debug: the chain of functions through which the walk reached each function naming `$why` (debugging.md)
+            foreach ($seen as $fn => $_) {
+                if (!\str_contains((string)$fn, $why)) {
+                    continue;
+                }
+                $chain = [(string)$fn];
+                for ($x = $seen[$fn]; \is_string($x) && \count($chain) < 64 && !\in_array($x, $chain, true); $x = $seen[$x] ?? true) {
+                    $chain[] = $x;
+                }
+                \fwrite(\STDERR, 'walk: ' . \implode(' <- ', $chain) . "\n");
             }
         }
         self::$dead = \array_merge($arms, $uninitDead);
@@ -842,7 +858,8 @@ final class Lower
             $ret = $s;
         }
         $v = $ret === null ? null : $ret->value;
-        if (!($v instanceof Call) || $v->function !== $fd->name || \count($v->args) !== \count($fd->params)) {
+        // (a prefix of them: `is_callable($value, $syntax_only, &$callable_name)` forwarding `$value` alone)
+        if (!($v instanceof Call) || $v->function !== $fd->name || ($v->args === [] && $fd->params !== []) || \count($v->args) > \count($fd->params)) {
             return false;
         }
         foreach ($v->args as $i => $a) {
@@ -1097,6 +1114,11 @@ final class Lower
         } elseif ($n instanceof StoreLocal) {
             $k = self::kind($n->type);
             $old = $this->localKind[$n->name] ?? '';
+            $sv = self::under($n->value);
+            if ($k === '' && $n->type->kind === Type::KIND_UNKNOWN && $sv instanceof LoadLocal && ($this->localKind[$sv->name] ?? '') === 'c') {
+                // an erased value copied from a cell local (`foreach ($cell->children() as $c)`: the loop binds a cell)
+                $k = 'c';
+            }
             if ($this->isRef($n->name) && isset($this->rp->cellBound[$n->name])) {
                 // bound to a cell slot (`$r = &$o->p`): a cell whatever the front end types this store; boxed by refStore
                 $k = 'c';
@@ -1115,6 +1137,9 @@ final class Lower
             } elseif ($k === 'c' && ($old === 's' || $old === 'a' || $old === 'o') && isset($this->paramNames[$n->name])) {
                 // a by-value param the front end widens to a cell (`$p = $p : cell`, passed to a retyped by-ref param):
                 // boxed once at entry ({@see boxWidenedParams})
+            } elseif ($old === 'c' && \in_array($k, ['i', 'f', 's', 'o', 'a'], true) && isset($this->paramNames[$n->name]) && !$this->isRef($n->name)) {
+                // a cell param (an untyped / bare `array` one) reassigned a typed value: the store boxes it
+                $k = 'c';
             } elseif ($k === '' || ($old !== '' && $old !== $k)) {
                 $this->reject('local $' . $n->name, $n->type->toString());
             }
@@ -1190,17 +1215,17 @@ final class Lower
     private function bindKind(string $name, string $k): void
     {
         $old = $this->localKind[$name] ?? '';
-        if ($old === 'c' && \in_array($k, ['i', 'f', 's', 'o'], true)) {
+        if ($old === 'c' && \in_array($k, ['i', 'f', 's', 'o', 'a'], true)) {
             // a cell local elsewhere: the loop's typed element is boxed into it
             return;
         }
-        if ($old !== '' && $old !== $k && \in_array($old, ['i', 'f', 's', 'o'], true) && \in_array($k, ['i', 'f', 's', 'o'], true)
+        if ($old !== '' && $old !== $k && \in_array($old, ['i', 'f', 's', 'o', 'a'], true) && \in_array($k, ['i', 'f', 's', 'o', 'a'], true)
             && !isset($this->paramNames[$name])) {
             // two loops bind differently typed elements: a cell local
             $this->localKind[$name] = 'c';
             return;
         }
-        if ($k === 'c' && ($old === 'i' || $old === 'f' || $old === 's' || $old === 'o')) {
+        if ($k === 'c' && ($old === 'i' || $old === 'f' || $old === 's' || $old === 'o' || $old === 'a')) {
             // a loop binding cells to a local typed scalar / string / object elsewhere: a cell local (its typed stores box)
             $this->localKind[$name] = 'c';
             return;
@@ -1584,10 +1609,10 @@ final class Lower
                     $this->reject('break ' . (string)$n->level . ' out of a loop holding its subject', '');
                 }
             }
-            $this->leaveFinallys($this->loopFin[$to], false);
             // the inner loops left past their own exits give back their owned subjects / arena marks (the target loop's
             // exit does its own)
             $this->leaveLoops($to + 1);
+            $this->leaveFinallys($this->loopFin[$to], false);
             $this->emit(new LirOp('br', -1, [], 0, false, '', '', $stack[$to]));
             $this->start($this->f->newBlock());
             return;
@@ -2909,7 +2934,8 @@ final class Lower
                 return $this->refIncDec($n, true);
             }
             if ($this->cellIncDecNode($n)) {
-                return $this->cellIncDec($n);
+                $c = $this->cellIncDec($n);
+                return $n->type->kind === Type::KIND_CELL ? $c : $this->call(CellRuntime::TO_INT, [$c], 'i');
             }
             $this->int($n);
             if ($this->isRef($n->name)) {

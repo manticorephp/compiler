@@ -21,6 +21,9 @@ use Compile\Mir\Type;
  */
 final class MirFixups
 {
+    /** @var array<string, array<int, bool>> lowercased method name → argument positions some method of that name takes by reference */
+    private static array $methodRefArgs = [];
+
     /** Some code calls `Closure::bind` / `->bindTo` / `->call` (Lower's walk: a rebound `$this` may be any class). */
     public static bool $rebinds = false;
 
@@ -51,8 +54,19 @@ final class MirFixups
         }
         /** @var array<string, \Compile\Mir\FunctionDef> $fns */
         $fns = [];
+        self::$methodRefArgs = [];
         foreach ($m->functions as $fd) {
             $fns[$fd->name] = $fd;
+            $cut = \strpos($fd->name, '__', 1);
+            if ($cut !== false) {
+                // the argument positions any method of this name takes by reference (a leading `$this` skipped)
+                $skipThis = $fd->params !== [] && $fd->params[0]->name === 'this' ? 1 : 0;
+                foreach ($fd->params as $pi => $p) {
+                    if ($p->byRef && $pi >= $skipThis) {
+                        self::$methodRefArgs[\strtolower(\substr($fd->name, $cut + 2))][$pi - $skipThis] = true;
+                    }
+                }
+            }
         }
         foreach ($m->functions as $fd) {
             $cellStores = self::cellStores($fd->body);
@@ -93,6 +107,15 @@ final class MirFixups
                 if ($n instanceof \Compile\Mir\MethodCall_ && $n->type->kind === Type::KIND_UNKNOWN && $n->object->type->kind === Type::KIND_CELL) {
                     // a method call on a cell receiver: per class at run time, its result boxed (LowerCellObjects::cellMethodCall)
                     $n->type = Type::cell();
+                }
+                if ($n instanceof \Compile\Mir\MethodCall_ && $n->direct === '' && $n->method === '__construct' && $n->object->type->kind === Type::KIND_OBJ
+                    && \str_ends_with($fd->name, '__' . \Compile\Mir\Passes\TrampolineSynth::CTOR_CALL)) {
+                    // `ReflectionMethod::invoke` of `C::__construct` (its trampoline) runs C's body on the object: the method
+                    // the reflector names, no dispatch over the subclasses' constructors
+                    $ctorFn = ($ct ??= new ClassTable($m))->methodFn(\ltrim((string)$n->object->type->class, '\\'), '__construct');
+                    if ($ctorFn !== '') {
+                        $n->direct = $ctorFn;
+                    }
                 }
                 if ($n instanceof \Compile\Mir\MethodCall_ && $n->type->kind === Type::KIND_UNKNOWN && $n->direct === ''
                     && self::noImpl($ct ??= new ClassTable($m), $n)) {
@@ -563,9 +586,11 @@ final class MirFixups
                 // a variable argument a callee may take by reference (`$w = null; stream_select($r, $w, …)`, a
                 // `#[RefOut]` out array): its by-ref conversion owns the slot's representation
                 $callee = $x instanceof \Compile\Mir\Call ? ($fns[$x->function] ?? null) : null;
+                $meth = $x instanceof \Compile\Mir\MethodCall_ || $x instanceof \Compile\Mir\StaticCall_ ? \strtolower($x->method) : '';
                 foreach ($x->args as $i => $a) {
                     $byVal = $callee !== null ? ($callee->params[$i] ?? null)?->byRef === false
-                        : $x instanceof \Compile\Mir\Call && !\in_array(\strtolower($x->function), \Compile\Mir\Passes\NarrowScalarGuards::BYREF_BUILTINS, true);
+                        : ($x instanceof \Compile\Mir\Call && !\in_array(\strtolower($x->function), \Compile\Mir\Passes\NarrowScalarGuards::BYREF_BUILTINS, true))
+                            || ($meth !== '' && !isset(self::$methodRefArgs[$meth][$i]));
                     if ($a instanceof LoadLocal && !$byVal) {
                         $skip[$a->name] = true;
                     }

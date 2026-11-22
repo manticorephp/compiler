@@ -146,29 +146,43 @@ trait LowerArrays
             return $this->cellUnion($n);
         }
         $shapes = [self::unionShape($n->left), self::unionShape($n->right), $n->type->element === null ? '?' : $n->type->element->toString()];
-        foreach ($shapes as $sh) {
-            if ($sh === '?' || ($sh !== null && $sh !== $shapes[2])) {
-                $this->reject('array union of different element shapes', $n->type->toString());
-            }
+        if ($shapes[2] === '?') {
+            $this->reject('array union of different element shapes', $n->type->toString());
         }
         $mark = \count($this->tmpV);
-        $a = $this->expr($n->left);
-        $fa = self::freshArr($n->left);
-        if ($fa) {
-            $this->pushTmp($a, 'a');
+        /** @var int[] $rel */
+        $rel = [];
+        /** @var int[] $vals */
+        $vals = [];
+        foreach ([$n->left, $n->right] as $i => $op) {
+            $v = $this->expr($op);
+            if (self::freshArr($op)) {
+                $this->pushTmp($v, 'a');
+                $rel[] = $v;
+            }
+            $sh = $shapes[$i];
+            if ($sh !== null && $sh !== $shapes[2]) {
+                // an operand of another element shape (a cell list into a typed union, or the reverse): converted to the
+                // result's, a +1 copy released after (the buffers are copied word for word)
+                if (self::typedElems($n->type) && self::cellElems($op->type)) {
+                    $this->raiseUsed['TypeError'] = true;
+                    $v = $this->typedConv($v, $n->type, $this->lit('array union: element must be of type '), $this->lit(''));
+                    $this->checkExc($this->stmtLive);
+                } elseif (self::cellElems($n->type) && self::typedElems($op->type)) {
+                    $this->call(ArrayRuntime::RETAIN, [$v], '');
+                    $v = $this->call(ArrayRuntime::CELLIFY, [$v], 'a');
+                } else {
+                    $this->reject('array union of different element shapes', $n->type->toString());
+                }
+                $this->pushTmp($v, 'a');
+                $rel[] = $v;
+            }
+            $vals[] = $v;
         }
-        $b = $this->expr($n->right);
-        $fb = self::freshArr($n->right);
-        if ($fb) {
-            $this->pushTmp($b, 'a');
-        }
-        $d = $this->call(ArrayRuntime::UNION, [$a, $b], 'a');
+        $d = $this->call(ArrayRuntime::UNION, $vals, 'a');
         $this->truncTmp($mark);
-        if ($fb) {
-            $this->arrRelease($b);
-        }
-        if ($fa) {
-            $this->arrRelease($a);
+        foreach (\array_reverse($rel) as $v) {
+            $this->arrRelease($v);
         }
         return $d;
     }
@@ -303,6 +317,34 @@ trait LowerArrays
             // list): its payload; an owned cell hands its count over, a borrowed one is co-owned
             $own = $this->cellOwned($v);
             $c = $this->cellOf($v);
+            if ($slot === 's') {
+                // a string slot: a cell holding anything but a string or null (an int array key) is converted, +1
+                $w = $this->f->newVreg();
+                $conv = $this->f->newBlock();
+                $asIs = $this->f->newBlock();
+                $chk = $this->f->newBlock();
+                $join = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $asIs->id, $chk->id));
+                $this->start($chk);
+                $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $asIs->id, $conv->id));
+                $this->start($conv);
+                $this->emit(new LirOp('mov', $w, [$this->call(CellRuntime::STR, [$c], 's')]));
+                if ($own) {
+                    $this->cellDrop($c);
+                }
+                $this->br($join);
+                $this->start($asIs);
+                $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+                $this->emit(new LirOp('mov', $w, [$p]));
+                if (!$own) {
+                    $has = $this->f->newBlock();
+                    $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $has->id));
+                    $this->start($has);
+                    $this->call(Runtime::RETAIN, [$p], '');
+                }
+                $this->start($join);
+                return $w;
+            }
             $w = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
             if (!$own) {
                 // a null cell's payload is 0 (the null object / the empty array): nothing to count
@@ -893,6 +935,15 @@ trait LowerArrays
         return $i instanceof IntConst || $i instanceof StringConst || $i instanceof LoadLocal;
     }
 
+    /** A key evaluated twice to the same value: a constant, a local, `+ - *` over those. */
+    private static function pureArith(Node $i): bool
+    {
+        if ($i instanceof \Compile\Mir\Add || $i instanceof \Compile\Mir\Sub || $i instanceof \Compile\Mir\Mul) {
+            return self::pureArith($i->left) && self::pureArith($i->right);
+        }
+        return self::pureIndex($i);
+    }
+
     /** A receiver chain of locals and property reads (no call, no side effect). */
     private static function pureRecv(Node $o): bool
     {
@@ -1017,8 +1068,17 @@ trait LowerArrays
             $this->ternArm($n->right, $fk, $this->own->condOwnedTemp($n) ? $this->own->condFlavor($n->type) : '', $d);
             return $d;
         }
+        if ($fk === 's' && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 's' && $l->index->type->kind === Type::KIND_CELL
+            && !$this->freshStr($l->array) && self::pureArith($l->index) && self::kind($n->right->type) === 's') {
+            // an offset the front end left in a cell (`$i = $s->col - 1`): its int, then the typed probe below
+            $iv = $this->numOf($l->index, 'i');
+            $in = "\0sidx" . (string)$this->nCellRecv++;
+            $this->locals[$in] = $iv;
+            $this->localKind[$in] = 'i';
+            $l = new ArrayAccess_($l->array, new LoadLocal($in, Type::int_()), $l->type);
+        }
         if ($fk === 's' && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 's' && $l->index->type->kind === Type::KIND_INT
-            && !$this->freshStr($l->array) && self::pureIndex($l->index) && self::kind($n->right->type) === 's') {
+            && !$this->freshStr($l->array) && self::pureArith($l->index) && self::kind($n->right->type) === 's') {
             // `$s[$i] ?? d`: the byte (an immortal one-byte string) when the offset is inside the string, else the default
             $fl = $this->own->condOwnedTemp($n) ? $this->own->condFlavor($n->type) : '';
             $d = $this->f->newVreg();
@@ -1041,9 +1101,12 @@ trait LowerArrays
             // an int / float / bool value is never null (a nullable one is a cell): the left itself
             return $fk === 'f' ? $this->asF($l) : $this->expr($l);
         }
-        if ((\in_array($fk, ['i', 'f', 's'], true) || (\in_array($fk, ['a', 'o'], true) && $l instanceof \Compile\Mir\PropertyAccess_ && $this->polyProp($l->object->type, $l->property, '__get')))
+        if ((\in_array($fk, ['i', 'f', 's'], true) || (\in_array($fk, ['a', 'o'], true) && $l instanceof \Compile\Mir\PropertyAccess_ && $this->polyProp($l->object->type, $l->property, '__get'))
+            || ($fk === 'a' && $n->right instanceof \Compile\Mir\ArrayLit && $n->right->elements === []))
             && $l instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->type) === $fk
-            && $l->type->kind === $n->type->kind && self::pureRecv($l->object) && self::kind($l->object->type) === 'o') {
+            && $l->type->kind === $n->type->kind && self::kind($l->object->type) === 'o' && (self::pureRecv($l->object)
+            || ($l->object instanceof ArrayAccess_ && self::pureRecv($l->object->array) && self::pureArith($l->object->index)))) {
+            // (`$a[$k]->p ?? d`: the isset probes the element, the read takes it again: a pure key reads it twice)
             // (an array / object property only some subclasses declare too: the class decides isset, then the read)
             // `$o->p ?? d` over a typed property: php's isset (uninitialized, null, a null receiver), then the read
             $own = $this->own->condOwnedTemp($n);
@@ -1069,7 +1132,7 @@ trait LowerArrays
         if (self::kind($l->type) === 'c' && \in_array($fk, ['i', 'f', 's', 'a'], true)) {
             return $this->coalesceViaCell($n, $fk);
         }
-        if ($fk === 's' && !($l instanceof ArrayAccess_) && self::kind($l->type) === 's' && self::kind($n->right->type) === 's') {
+        if ($fk === 's' && !($l instanceof ArrayAccess_) && self::kind($l->type) === 's' && (self::kind($n->right->type) === 's' || self::isNull($n->right))) {
             return $this->coalesceStrValue($n);
         }
         $str = $fk === 's' && self::kind($l->type) === 's' && $this->own->condOwnedTemp($n);
@@ -1377,6 +1440,11 @@ trait LowerArrays
         if (self::kind($base->type) === 'c') {
             return $this->anyClassIs('ArrayAccess') ? $this->cellOffsetSet($n) : $this->cellStoreElement($n);
         }
+        if ($base instanceof \Compile\Mir\PropertyAccess_ && self::kind($base->object->type) === 'o' && !$this->freshObj($base->object)
+            && $this->polyProp($base->object->type, $base->property, '__get')) {
+            // `$site->args[$i] = v` over a receiver whose concrete classes disagree on the slot: the cell receiver's switch
+            return $this->cellRecvStoreElement($n);
+        }
         if ($base instanceof ArrayAccess_) {
             $this->pureKey($base->index);
         }
@@ -1389,12 +1457,6 @@ trait LowerArrays
         if ($slot === '' && self::kind($n->value->type) === 'c' && self::cellElems($base->type)) {
             // an element type the front end left unknown holds cells (a typed store into it boxes, below)
             $slot = 'c';
-        }
-        if ($slot === 's' && self::kind($n->value->type) === 'c'
-            && self::kind($n->type) === 'c' && $base instanceof LoadLocal) {
-            // the front end re-kinds the buffer to cells at this store (the LLVM path converts it; later reads see
-            // `…[cell]`): one class per native local, and the cell's payload need not be a string
-            $this->reject('element store re-kinding a typed buffer to cells', $base->type->toString());
         }
         $w = $this->slotWord($n->value, $slot);
         $inner = $base->type->isArray() ? $base->type->element : null;
@@ -1743,7 +1805,7 @@ trait LowerArrays
         }
         $vk = self::elemKind($fe->array->type);
         $lk = $this->localKind[$fe->valueVar] ?? '';
-        if ($vk === '' || ($lk !== $vk && !($lk === 'c' && \in_array($vk, ['i', 'f', 's', 'o'], true) && !$this->isRef($fe->valueVar)))) {
+        if ($vk === '' || ($lk !== $vk && !($lk === 'c' && \in_array($vk, ['i', 'f', 's', 'o', 'a'], true) && !$this->isRef($fe->valueVar)))) {
             $this->reject('foreach value $' . $fe->valueVar, $fe->array->type->toString());
         }
         $arr = $byRef ? $this->scopedSubject($fe) : $this->expr($fe->array);

@@ -69,10 +69,13 @@ final class Program
         self::$refCells = $module->hasRefCells || self::refForms($fns) || Lower::dynRefUsed($fns);
         $dump = (string)\getenv('NBE_MIR');
         if ($dump !== '') {
-            // debug: the final MIR of every reachable function whose name contains $dump (debugging.md)
+            // debug: the final MIR of every reachable function whose name contains $dump (`|` separates several; debugging.md)
             foreach ($fns as $fd) {
-                if (\str_contains($fd->name, $dump)) {
-                    \fwrite(\STDERR, \Compile\Mir\Dump::fn($fd) . "\n");
+                foreach (\explode('|', $dump) as $want) {
+                    if ($want !== '' && \str_contains($fd->name, $want)) {
+                        \fwrite(\STDERR, \Compile\Mir\Dump::fn($fd) . "\n");
+                        break;
+                    }
                 }
             }
         }

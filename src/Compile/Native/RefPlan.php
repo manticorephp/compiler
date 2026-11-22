@@ -80,7 +80,7 @@ final class RefPlan
      * @param array<string, FunctionDef> $callees
      * @param \Closure(Node): FunctionDef[] $targets the bodies a method / static / constructor call can reach
      */
-    /** @var array<int, bool> argument positions a dynamic call of this function hands by reference (LowerClosures::dynRefPos) */
+    /** @var array<int, int> argument position a dynamic call of this function may hand by reference → the fewest arguments such a target requires (LowerClosures::dynRefPos) */
     public static array $dynRef = [];
 
     /** @var array<string, bool> `$r = &f()` targets bound to a slot's box (Program::$cellRet): a cell whatever the call's type */
@@ -211,7 +211,7 @@ final class RefPlan
         if ($n instanceof \Compile\Mir\Invoke_ && self::$dynRef !== []) {
             // a dynamic call hands a variable some target takes by reference as a REF cell of its box (LowerClosures::dynRefArg)
             foreach ($n->args as $i => $a) {
-                if (isset(self::$dynRef[$i]) && $a instanceof LoadLocal && $a->type->kind === Type::KIND_CELL && $a->name !== 'this') {
+                if (isset(self::$dynRef[$i]) && \count($n->args) >= self::$dynRef[$i] && $a instanceof LoadLocal && $a->type->kind === Type::KIND_CELL && $a->name !== 'this') {
                     $this->addressed[$a->name] = true;
                     $this->mainAliased[$a->name] = true;
                     $this->refCellSrc[$a->name] = true;
@@ -222,7 +222,7 @@ final class RefPlan
                 while ($root instanceof ArrayAccess_) {
                     $root = $root->array;
                 }
-                if (isset(self::$dynRef[$i]) && $root !== $a && $root instanceof LoadLocal && $root->type->kind === Type::KIND_CELL
+                if (isset(self::$dynRef[$i]) && \count($n->args) >= self::$dynRef[$i] && $root !== $a && $root instanceof LoadLocal && $root->type->kind === Type::KIND_CELL
                     && $root->name !== 'this' && $this->byValueParam($root->name)) {
                     $this->addressed[$root->name] = true;
                     $this->mainAliased[$root->name] = true;

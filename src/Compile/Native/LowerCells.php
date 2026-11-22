@@ -109,6 +109,11 @@ trait LowerCells
             }
         }
         $k = self::kind($n->type);
+        if ($k === '' && $n instanceof LoadLocal && ($this->localKind[$n->name] ?? '') === 'c' && $n->type->kind === Type::KIND_UNKNOWN) {
+            // an erased read of a cell local (a loop variable bound to an erased list's element): the cell
+            $n = new LoadLocal($n->name, Type::cell());
+            $k = 'c';
+        }
         if ($n instanceof \Compile\Mir\PropertyAccess_ && $k !== 'c' && $k !== '' && $this->polyProp($n->object->type, $n->property, '__get') && !$this->freshObj($n->object)) {
             // a property only some subclasses declare: the class switch boxes the slot (null quietly under `??`)
             $c = $this->cellPropRead(new \Compile\Mir\PropertyAccess_($n->object, $n->property, Type::cell()));
@@ -209,7 +214,7 @@ trait LowerCells
         if (self::enumOf($t) !== null) {
             return null;
         }
-        if ($tk === Type::KIND_INT) {
+        if ($tk === Type::KIND_INT || ($tk === Type::KIND_OBJ && $t->class === 'Ffi\\Ptr')) {
             return [$this->boxInt($v), $v];
         }
         if ($tk === Type::KIND_BOOL) {
@@ -894,14 +899,20 @@ trait LowerCells
 
     // ── ++ / -- ───────────────────────────────────────────────────────
 
-    /** Is `$n` a `++` / `--` of a cell local (typed cell by inference)? A cell local stepped as an int is refused. */
+    /**
+     * Is `$n` a `++` / `--` of a cell local (typed cell by inference, or a cell local the front end steps as an int:
+     * the value is then the stepped cell's int, {@see Lower::expr})?
+     */
     private function cellIncDecNode(IncDec $n): bool
     {
         if ($n->type->kind === Type::KIND_CELL) {
             return true;
         }
         if (($this->localKind[$n->name] ?? '') === 'c') {
-            $this->rejectNode($n);
+            if ($n->type->kind !== Type::KIND_INT) {
+                $this->rejectNode($n);
+            }
+            return true;
         }
         return false;
     }
@@ -1621,9 +1632,8 @@ trait LowerCells
     private function cellCoalesce(\Compile\Mir\NullCoalesce_ $n, bool $owned = false): int
     {
         // `$owned`: the caller takes the owned cell and converts it ({@see LowerArrays::coalesceViaCell})
-        if (!$owned && !$this->own->condOwnedTemp($n)) {
-            $this->rejectNode($n);
-        }
+        // a borrowed result (the plan drops nothing of it): built owned, then held by the site so the consumer borrows it
+        $hold = !$owned && !$this->own->condOwnedTemp($n);
         $l = $n->left;
         $d = $this->cellMark($this->f->newVreg());
         $yes = $this->f->newBlock();
@@ -1657,6 +1667,9 @@ trait LowerCells
         $this->start($no);
         $this->cellArm($n->right, $d);
         $this->start($join);
+        if ($hold) {
+            $this->holdCellResult($d);
+        }
         return $d;
     }
 
@@ -1804,6 +1817,13 @@ trait LowerCells
         if ($t->kind === Type::KIND_INT) {
             return [$this->boxInt($w), $w];
         }
+        if ($t->kind === Type::KIND_OBJ && self::enumOf($t) === null) {
+            // an object element: a null slot (the null object) is not set
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'eq', $no->id, $ok->id));
+            $this->start($ok);
+            return [$this->boxPayload($w, MemoryAbi::CELL_TAG_OBJ), $w];
+        }
         $tag = $t->kind === Type::KIND_BOOL ? MemoryAbi::CELL_TAG_BOOL : ($t->kind === Type::KIND_STRING ? MemoryAbi::CELL_TAG_PTR
             : ($t->kind === Type::KIND_ARRAY ? MemoryAbi::CELL_TAG_ARRAY : -1));
         if ($tag < 0) {
@@ -1819,8 +1839,8 @@ trait LowerCells
      */
     private function cellElemCall(\Compile\Mir\ArrayAccess_ $n, int $flags, int $c = -1): int
     {
-        if ($c < 0 && $this->cellOwned($n->array)) {
-            $this->reject('element read off a fresh cell temp', '');
+        if ($c < 0) {
+            $n = $this->heldBase($n);
         }
         if ($c < 0) {
             $c = $this->cellOf($n->array);
@@ -1841,9 +1861,7 @@ trait LowerCells
     /** `$cell[$k]` read: the element (a borrow), `OutOfBoundsException` for an absent key (php's warning text, as for typed arrays). */
     private function cellBaseGet(\Compile\Mir\ArrayAccess_ $n): int
     {
-        if ($this->cellOwned($n->array)) {
-            $this->reject('element read off a fresh cell temp', '');
-        }
+        $n = $this->heldBase($n);
         $c = $this->cellOf($n->array);
         $kk = $this->keyKind($n->index);
         $key = $this->expr($n->index);

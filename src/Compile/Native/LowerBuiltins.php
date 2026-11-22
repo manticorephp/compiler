@@ -354,6 +354,27 @@ trait LowerBuiltins
         if (\str_starts_with($name, '__mir_ob_') && isset(self::OB_SYMS[$name])) {
             return $this->obBuiltin($name, $a);
         }
+        if ($name === 'gc_collect_cycles' && $argc === 0) {
+            // the cycle collector (cycles.md); an exception a destructor threw during it is raised after
+            $n = $this->call(CycleRuntime::COLLECT, [], 'i');
+            if ($this->rt !== null && $this->rt->dtorsThrow) {
+                $this->call(CycleRuntime::RAISE, [], '');
+            }
+            return $n;
+        }
+        if ($name === '__mc_gc_roots' && $argc === 0) {
+            return $this->call(CycleRuntime::NROOTS, [], 'i');
+        }
+        if (($name === 'gc_enable' || $name === 'gc_disable') && $argc === 0) {
+            // php's gc_disable() stops the automatic run only: roots are still buffered
+            $this->call(CycleRuntime::SET, [$this->kInt(CycleRuntime::ST_OFF), $this->kInt($name === 'gc_disable' ? 1 : 0)], '');
+            return $this->kInt(0);
+        }
+        if ($name === 'gc_enabled' && $argc === 0) {
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $d, [$this->call(CycleRuntime::STATE, [$this->kInt(CycleRuntime::ST_OFF)], 'i')], 0, true, '', 'eq'));
+            return $d;
+        }
         if ($name === 'flush' && $argc === 0) {
             $this->call(Runtime::FLUSH, [], '');
             return $this->kInt(0);
@@ -375,21 +396,21 @@ trait LowerBuiltins
                 $this->emit(new LirOp('ld', $d, [$this->alu('add', $env, $this->aluK('lsli', $this->expr($a[0]), 3))], 0));
                 return $d;
             }
-            $n = $this->f->newVreg();
-            $this->emit(new LirOp('const', $n, [], 0));
+            $cnt = $this->f->newVreg();
+            $this->emit(new LirOp('const', $cnt, [], 0));
             $loop = $this->f->newBlock();
             $more = $this->f->newBlock();
             $done = $this->f->newBlock();
             $this->br($loop);
             $this->start($loop);
             $w = $this->f->newVreg();
-            $this->emit(new LirOp('ld', $w, [$this->alu('add', $env, $this->aluK('lsli', $n, 3))], 0));
+            $this->emit(new LirOp('ld', $w, [$this->alu('add', $env, $this->aluK('lsli', $cnt, 3))], 0));
             $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'eq', $done->id, $more->id));
             $this->start($more);
-            $this->emit(new LirOp('mov', $n, [$this->aluK('addi', $n, 1)]));
+            $this->emit(new LirOp('mov', $cnt, [$this->aluK('addi', $cnt, 1)]));
             $this->br($loop);
             $this->start($done);
-            return $n;
+            return $cnt;
         }
         if ($name === '__mir_argc' && $argc === 0) {
             $d = $this->f->newVreg();
@@ -400,13 +421,13 @@ trait LowerBuiltins
             // the i-th raw C string, 0 past the end (prelude/cli.php copies it)
             $this->int($a[0]);
             $i = $this->expr($a[0]);
-            $n = $this->f->newVreg();
-            $this->emit(new LirOp('ld', $n, [$this->symAdr(StdRuntime::ARGC)], 0));
+            $cnt = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $cnt, [$this->symAdr(StdRuntime::ARGC)], 0));
             $d = $this->f->newVreg();
             $this->emit(new LirOp('const', $d, [], 0));
             $in = $this->f->newBlock();
             $out = $this->f->newBlock();
-            $this->emit(new LirOp('cbr', -1, [$i, $n], 0, false, '', 'lo', $in->id, $out->id));
+            $this->emit(new LirOp('cbr', -1, [$i, $cnt], 0, false, '', 'lo', $in->id, $out->id));
             $this->start($in);
             $v = $this->f->newVreg();
             $this->emit(new LirOp('ld', $v, [$this->symAdr(StdRuntime::ARGV)], 0));
@@ -1180,9 +1201,10 @@ trait LowerBuiltins
         }
         $this->br($join);
         $this->start($useR);
-        $r = $this->expr($n->right);
+        // (`$b->object->type->class ?? null`: a `?string` result, the null string)
+        $r = self::isNull($n->right) ? $this->nullStr() : $this->expr($n->right);
         $this->emit(new LirOp('mov', $d, [$r]));
-        if ($owned && !$freshR) {
+        if ($owned && !$freshR && !self::isNull($n->right)) {
             $this->call(Runtime::RETAIN, [$d], '');
         }
         $this->start($join);
@@ -1539,7 +1561,7 @@ trait LowerBuiltins
         if (($name === 'int_to_ptr' || $name === 'ptr_to_int') && \count($a) === 1 && (self::kind($a[0]->type) === 'i' || self::kind($a[0]->type) === 'c')) {
             return $this->intVal($a[0]);
         }
-        if ($name === 'str_bytes' && \count($a) === 1 && self::kind($a[0]->type) === 's' && !$this->freshStr($a[0])) {
+        if (($name === 'str_bytes' || $name === 'manticore_raw_str_bytes') && \count($a) === 1 && self::kind($a[0]->type) === 's' && !$this->freshStr($a[0])) {
             return $this->expr($a[0]);
         }
         if ($name === 'str_bytes' && \count($a) === 1 && self::kind($a[0]->type) === 'c' && !$this->cellOwned($a[0])) {
@@ -1568,7 +1590,7 @@ trait LowerBuiltins
         if ($poke) {
             if ($ty === 'f64') {
                 $v = $this->f->newVreg();
-                $this->emit(new LirOp('fbits', $v, [$this->asF($a[2])]));
+                $this->emit(new LirOp('fbits', $v, [self::kind($a[2]->type) === 'c' ? $this->numOf($a[2], 'f') : $this->asF($a[2])]));
             } else {
                 $v = $this->intVal($a[2]);
             }
@@ -1790,8 +1812,11 @@ trait LowerBuiltins
             $ct = $fd->ffiParamCTypes[$i] ?? 'i64';
             $k = self::kind($a->type);
             $pk = $fd->params[$i]->type->kind;
-            if ($k === 'c' && $ct !== 'double' && $ct !== 'float' && ($pk === Type::KIND_STRING || $pk === Type::KIND_INT || $pk === Type::KIND_BOOL)) {
-                // a cell into a scalar parameter of the binding: php's coercion at the boundary, then the typed word
+            $ptr = $pk === Type::KIND_OBJ && $fd->params[$i]->type->class === 'Ffi\\Ptr';
+            if ($k === 'c' && $ct !== 'float' && ($ct === 'double' ? $pk === Type::KIND_FLOAT && !($vfix >= 0 && $i >= $vfix)
+                : ($pk === Type::KIND_STRING || $pk === Type::KIND_INT || $pk === Type::KIND_BOOL || $ptr))) {
+                // a cell into a scalar / `Ffi\Ptr` / double parameter of the binding (a dynamic call's thunk): php's coercion
+                // at the boundary, then the typed word
                 $this->internalArg = true;
                 $v = $this->cellArg($fd, $i, $a, 0);
                 $this->internalArg = false;

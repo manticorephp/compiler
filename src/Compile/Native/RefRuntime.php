@@ -152,6 +152,10 @@ final class RefRuntime
         $b->cbr('ne', $n, 0, true, $keep, $free);
         $b->at($keep);
         $b->st($n, $d, MemoryAbi::REF_RC_OFFSET);
+        if ($k === '_o' || $k === '_c') {
+            // a box left alive may sit on a cycle (a closure capturing itself by reference): its object is a possible root
+            $b->call($k === '_o' ? CycleRuntime::ROOT_OBJ : CycleRuntime::ROOT_CELL, [$b->ld($d, MemoryAbi::REF_VALUE_OFFSET)], false);
+        }
         $b->ret();
         $b->at($free);
         $b->call(self::FREE . $k, [$d], false);

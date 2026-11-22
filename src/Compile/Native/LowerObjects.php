@@ -715,7 +715,31 @@ trait LowerObjects
             // only a `?Ffi\Ptr` slot is int-class and nullable (`?int` / `?bool` are cells): null is address 0
             return $this->kInt(0);
         }
-        if (self::kind($a->type) !== $pk) {
+        if (($pk === 'i' || $pk === 'f') && self::kind($a->type) === 'c') {
+            // a cell the front end left at an int / float parameter (`$r` after `is_int($r)`): php's boundary coercion
+            $c = $this->cellOf($a);
+            $v = $this->unboxTo($pk === 'i' ? Type::int_() : Type::float_(), $c, 'Argument must be of type ' . ($pk === 'i' ? 'int' : 'float'), ' given');
+            if ($this->cellOwned($a)) {
+                $this->cellDrop($c);
+            }
+            return $v;
+        }
+        $ak = self::kind($a->type);
+        if ($pk === 'o' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'a')
+            && ($a instanceof \Compile\Mir\LoadLocal || $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\StringConst)) {
+            // a scalar at an object parameter (a monomorphized callback's arm no run reaches: `$cb($k)` of a
+            // `fn(Location $l)`): php's TypeError when it runs
+            $this->raise('TypeError', $this->lit('Argument must be of type object, ' . $a->type->toString() . ' given'), false);
+            $this->start($this->f->newBlock());
+            return $this->kInt(0);
+        }
+        if ($pk === 's' && $ak === 'i' && $a->type->kind === Type::KIND_INT) {
+            // an int at a string parameter (`$cb($k)` of a `fn(string $s)`): php's coercion, the string held by the site
+            $str = $this->call(Runtime::ITOA, [$this->expr($a)], 's');
+            $this->holdCellResult($this->boxPayload($str, MemoryAbi::CELL_TAG_PTR));
+            return $str;
+        }
+        if ($ak !== $pk) {
             $this->rejectNode($a);
         }
         return $this->expr($a);
@@ -733,7 +757,9 @@ trait LowerObjects
             // an omitted trailing argument: the parameter's constant default (a method / constructor call)
             $dv = $fd->params[$i]->default;
             if (!($dv instanceof \Compile\Mir\IntConst || $dv instanceof \Compile\Mir\BoolConst || $dv instanceof \Compile\Mir\NullConst
-                || $dv instanceof \Compile\Mir\FloatConst || $dv instanceof \Compile\Mir\StringConst)) {
+                || $dv instanceof \Compile\Mir\FloatConst || $dv instanceof \Compile\Mir\StringConst
+                || ($dv instanceof \Compile\Mir\ArrayLit && $dv->elements === [])
+                || ($dv instanceof \Compile\Mir\Call && $dv->args === [] && \in_array($dv->function, ['__mir_stdin', '__mir_stdout', '__mir_stderr'], true)))) {
                 break;
             }
             $args[] = $dv;
@@ -1006,7 +1032,9 @@ trait LowerObjects
         for ($ob = $base->object; $ob instanceof PropertyAccess_; $ob = $ob->object) {
             // `$a->b->xs[] = v`: the chain is re-read for the write-back, so it must be loads only
         }
-        if (!($ob instanceof \Compile\Mir\LoadLocal)) {
+        // (`$classes[$k]->map[$p] = v`: an element of a pure base under a pure key reads the same object twice)
+        if (!($ob instanceof \Compile\Mir\LoadLocal || ($ob instanceof \Compile\Mir\ArrayAccess_ && self::pureRecv($ob->array) && self::pureArith($ob->index)
+            && self::kind($ob->type) === 'o'))) {
             $this->reject('array property write through a computed object', $base->object->kind);
         }
         $c = $this->objClass($base->object);
@@ -1040,26 +1068,38 @@ trait LowerObjects
      */
     private function rcTernary(\Compile\Mir\Ternary $n, string $fk): int
     {
-        if (!$this->own->condOwnedTemp($n)) {
-            $this->rejectNode($n);
+        $fl = $this->own->condFlavor($n->type);
+        $borrowed = !$this->own->condOwnedTemp($n);
+        if ($borrowed) {
+            // a borrowed conditional: a borrowed arm (a local, a property, an element) is selected as it is, a fresh one is
+            // held by the site ({@see ternArm})
+            foreach ([$n->then ?? $n->cond, $n->else_] as $arm) {
+                if ($arm instanceof \Compile\Mir\Throw_ || self::isNull($arm) || $this->ternFresh($arm, $fl)) {
+                    continue;
+                }
+                if (!($arm instanceof \Compile\Mir\LoadLocal || $arm instanceof \Compile\Mir\PropertyAccess_
+                    || $arm instanceof \Compile\Mir\StaticProp_ || $arm instanceof \Compile\Mir\ArrayAccess_)) {
+                    $this->rejectNode($n);
+                }
+            }
         }
         if ($fk === 'a') {
             foreach ([$n->then, $n->else_] as $arm) {
                 // an empty literal arm is the null buffer, whatever its element shape
                 if ($arm !== null && $arm->type->isArray() && self::cellElems($arm->type) !== self::cellElems($n->type)
                     && (self::cellElems($arm->type) || self::enumElems($arm->type))
-                    && !($arm instanceof \Compile\Mir\ArrayLit && $arm->elements === [])) {
+                    && !($arm instanceof \Compile\Mir\ArrayLit && $arm->elements === [])
+                    && !($borrowed === false && self::cellElems($arm->type) && self::typedElems($n->type))) {
                     // ponytail: a cell-element arm of a typed-element conditional needs the LLVM path's de-cellify
                     // rebuild; its raw words would be read as the other shape (a typed arm of a cell one is boxed: ternArm)
                     $this->reject('array arm of another element shape', $arm->type->toString() . ' in ' . $n->type->toString());
                 }
             }
         }
-        $fl = $this->own->condFlavor($n->type);
         $d = $this->f->newVreg();
         $join = $this->f->newBlock();
         $elseB = $this->f->newBlock();
-        if ($n->then === null && ($fk === 's' || $fk === 'a')) {
+        if ($n->then === null && ($fk === 's' || $fk === 'a') && !($borrowed && $this->ternFresh($n->cond, $fl))) {
             // `$x ?: $y` over a string / array: php's truthiness of the one evaluation; a fresh falsy value is released
             $this->emit(new LirOp('mov', $d, [$this->argFor($fk, $n->cond)]));
             $tmp = '__elv' . (string)$this->kfN++;
@@ -1074,19 +1114,19 @@ trait LowerObjects
             }
             $this->br($elseB);
             $this->start($hold);
-            if (!$this->armIsFresh($n->cond, $fl)) {
+            if (!$borrowed && !$this->armIsFresh($n->cond, $fl)) {
                 $this->retainFlavor($fl, $d, $n);
             }
             $this->br($join);
         } elseif ($n->then === null) {
-            if ($fk !== 'o') {
+            if ($fk !== 'o' || ($borrowed && $this->ternFresh($n->cond, $fl))) {
                 $this->rejectNode($n);
             }
             $this->emit(new LirOp('mov', $d, [$this->argFor($fk, $n->cond)]));
             $hold = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$d], 0, true, '', 'ne', $hold->id, $elseB->id));
             $this->start($hold);
-            if (!$this->armIsFresh($n->cond, $fl)) {
+            if (!$borrowed && !$this->armIsFresh($n->cond, $fl)) {
                 $this->retainFlavor($fl, $d, $n);
             }
             $this->br($join);
@@ -1094,11 +1134,11 @@ trait LowerObjects
             $thenB = $this->f->newBlock();
             $this->cond($n->cond, $thenB, $elseB);
             $this->start($thenB);
-            $this->ternArm($n->then, $fk, $fl, $d, $n->type);
+            $this->ternArm($n->then, $fk, $fl, $d, $n->type, $borrowed);
             $this->br($join);
         }
         $this->start($elseB);
-        $this->ternArm($n->else_, $fk, $fl, $d, $n->type);
+        $this->ternArm($n->else_, $fk, $fl, $d, $n->type, $borrowed);
         $this->start($join);
         return $d;
     }
@@ -1110,7 +1150,7 @@ trait LowerObjects
         return $el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL;
     }
 
-    private function ternArm(Node $arm, string $fk, string $fl, int $d, ?Type $rt = null): void
+    private function ternArm(Node $arm, string $fk, string $fl, int $d, ?Type $rt = null, bool $borrowed = false): void
     {
         if ($arm instanceof \Compile\Mir\Throw_) {
             // `$c ? $o : throw …`: the arm never completes; lowering goes on in a dead block
@@ -1118,14 +1158,39 @@ trait LowerObjects
             return;
         }
         $v = $this->argFor($fk, $arm);
-        if (!$this->armIsFresh($arm, $fl)) {
+        if (!$borrowed && !$this->armIsFresh($arm, $fl)) {
             $this->retainFlavor($fl, $v, $arm);
         }
+        if ($borrowed && $this->ternFresh($arm, $fl)) {
+            // a fresh arm of a borrowed conditional: the site holds its +1 (released when it runs again or at return)
+            $tag = ['a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ, 's' => MemoryAbi::CELL_TAG_PTR][$fk] ?? -1;
+            if ($tag < 0) {
+                $this->rejectNode($arm);
+            }
+            $this->holdCellResult($this->boxPayload($v, $tag));
+        }
         if ($rt !== null && $fk === 'a' && $rt->isArray() && self::cellElems($rt) && $arm->type->isArray() && !self::cellElems($arm->type)) {
+            if ($borrowed) {
+                $this->reject('typed array arm of a borrowed cell-element conditional', $arm->type->toString());
+            }
             // a typed-element arm of a cell-element conditional: its +1 becomes a boxed copy
             $v = $this->call(ArrayRuntime::CELLIFY, [$v], 'a');
+        } elseif ($rt !== null && $fk === 'a' && !$borrowed && self::typedElems($rt) && $arm->type->isArray() && self::cellElems($arm->type)
+            && !($arm instanceof \Compile\Mir\ArrayLit && $arm->elements === [])) {
+            // a cell-element arm of a typed-element conditional (an untyped producer): converted, its +1 given back
+            $this->raiseUsed['TypeError'] = true;
+            $t = $this->typedConv($v, $rt, $this->lit('Return value must be of type ' . $rt->toString() . ', '), $this->lit(' given'));
+            $this->checkExc($this->stmtLive);
+            $this->arrRelease($v);
+            $v = $t;
         }
         $this->emit(new LirOp('mov', $d, [$v]));
+    }
+
+    /** A fresh (+1) arm of a conditional, a closure literal too; never null. */
+    private function ternFresh(Node $arm, string $fl): bool
+    {
+        return !self::isNull($arm) && $arm->type->kind !== Type::KIND_NULL && ($arm instanceof \Compile\Mir\Closure_ || $this->armIsFresh($arm, $fl));
     }
 
     /** `armIsFresh`: an arm that already hands over a +1 (literal, producer, user call, owned conditional). */
@@ -1160,7 +1225,10 @@ trait LowerObjects
     {
         $c = $n->class;
         if (!$this->ct->has($c)) {
-            $this->reject('new ' . $c, '');
+            // a class this program does not have (prelude code behind a feature the program never enables: the lazy
+            // ghosts' WeakMap): php's Error at the site, as an undeclared class is
+            $this->raiseText('Class "' . \ltrim($c, '\\') . '" not found');
+            return $this->kInt(0);
         }
         $cd = $this->ct->classes[$c];
         if ($cd->isAbstract && !$cd->isStruct && !$cd->isExternClass) {
@@ -1522,10 +1590,19 @@ trait LowerObjects
     {
         $fresh = $this->freshObj($n->object);
         $bt = $this->slotType($c, $n->property);
+        $held = false;
         if ($fresh && $pk !== 'i' && $pk !== 'f' && ($tref || self::kind($bt) !== $pk || self::enumOf($bt) !== null)) {
-            $this->reject('property read off a fresh object temp', '');
+            // `f()->p` of a value the slot type cannot box: the site holds the temp (released when it runs again or at
+            // return), so the slot read stays a borrow. Only when no class it can be has a destructor: php runs that at once
+            foreach ($this->ct->concreteOf($n->object->type) ?? [$c] as $k) {
+                if (!$this->ct->has($k) || $this->ct->methodFn($k, '__destruct') !== '') {
+                    $this->reject('property read off a fresh object temp', '');
+                }
+            }
+            $this->holdCellResult($this->boxPayload($o, MemoryAbi::CELL_TAG_OBJ));
+            $held = true;
         }
-        $this->initCheck($c, $n->property, $o, $fresh);
+        $this->initCheck($c, $n->property, $o, $fresh && !$held);
         if ($pk === 'f') {
             $d = $this->f->newFvreg();
             $this->emit(new LirOp('ldf', $d, [$o], $off));
@@ -1536,7 +1613,7 @@ trait LowerObjects
         } else {
             $d = $this->ldw($o, $off);
         }
-        if ($fresh && $pk !== 'i' && $pk !== 'f') {
+        if ($fresh && !$held && $pk !== 'i' && $pk !== 'f') {
             // `f()->p`: the value outlives the temp object for the statement (a +1 held to its end, php's temporary)
             $bx = $this->boxTyped($d, $bt);
             if ($bx === null) {
@@ -1545,7 +1622,7 @@ trait LowerObjects
             $this->cellRetain($bx[0]);
             $this->holdCellResult($bx[0]);
         }
-        if ($fresh) {
+        if ($fresh && !$held) {
             $this->objRelease($o);
         }
         return $d;
@@ -1632,6 +1709,9 @@ trait LowerObjects
             // a cell into a typed int / float slot (`$s->rpos = $end`, `$end` from strpos): php's coercion, else
             // TypeError "Cannot assign string to property C::$p of type int"
             $v = $this->cellToSlot($c, $n->property, $pt, self::under($n->value));
+        } elseif ($pk === 'i' && $pt->class === 'Ffi\\Ptr' && self::kind(self::under($n->value)->type) === 'c') {
+            // a cell into a `?Ffi\Ptr` slot (a reflection setter): the address word, null the null pointer
+            $v = $this->intVal(self::under($n->value));
         } else {
             $val = self::under($n->value);
             $v = $this->argFor($pk, $val);
@@ -2435,7 +2515,7 @@ trait LowerObjects
                 $b->call(ArrayRuntime::RELEASE, [$b->ld($p, $cd->bagOffset())], false);
             }
             $desc = \pack('P', $cd->classId) . \str_repeat("\0", ClassTable::descriptorSize() - 8)
-                . \pack('P', ObjectRuntime::poolClass($cd->instanceSize())) . \pack('P', 0);
+                . \pack('P', ObjectRuntime::poolClass($cd->instanceSize())) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0);
             $sym = $this->ct->descSym($c);
             $this->ptrData[$sym] = $desc;
             if ($b !== null) {
@@ -2446,6 +2526,10 @@ trait LowerObjects
             $inv = $this->invokeThunk($c);
             if ($inv !== '') {
                 $this->relocs[$sym][self::thunkAt()] = $inv;
+            }
+            $cct = $this->ccTable($c, 'nrt_cct_' . (string)$cd->classId, $this->ccClassRows($c), $dtor !== '');
+            if ($cct !== '') {
+                $this->relocs[$sym][ClassTable::ccAt()] = $cct;
             }
         }
         foreach ($this->closureFunctions() as $cf) {
@@ -3569,6 +3653,21 @@ trait LowerObjects
                 // value raw: the cell as the result's class, php's TypeError when it is not one (null passes as null)
                 $cv = $this->cellReadArm($k, $recv, $cid, $p);
                 return $this->unboxTo($n->type, $cv, 'Property ' . $p . ' read must be of type ' . $n->type->toString(), ' given', true);
+            }
+            if ($cellish && $rk === 'a') {
+                // an array cell where the others hold the array raw: its payload; a typed-element result converts (a +1 copy
+                // the site holds, so the read stays a borrow)
+                $cv = $this->cellReadArm($k, $recv, $cid, $p);
+                $pre = 'Property ' . $p . ' read must be of type ' . $n->type->toString();
+                $arr = $this->unboxTo(Type::vec(Type::cell()), $cv, $pre, ' given');
+                if (!self::typedElems($n->type)) {
+                    return $arr;
+                }
+                $this->raiseUsed['TypeError'] = true;
+                $conv = $this->typedConv($arr, $n->type, $this->lit($pre), $this->lit(' given'));
+                $this->checkExc($this->stmtLive);
+                $this->holdCellResult($this->boxPayload($conv, MemoryAbi::CELL_TAG_ARRAY));
+                return $conv;
             }
             if ($cellish && $rk === 's') {
                 // a string cell's payload is the (borrowed) string; null is the null string; anything else php's TypeError

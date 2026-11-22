@@ -68,7 +68,8 @@ final class ReflData
                 $add(TrampolineSynth::symBase($cls->name, '__construct'));
                 continue;
             }
-            if ($cls->isStruct || !self::rooted($m, $cls)) {
+            if ($cls->isStruct || !self::rooted($m, $cls) || $cls->name === 'Ffi\\Ptr') {
+                // (`Ffi\Ptr` is an address word natively, no object: nothing to reflect)
                 continue;
             }
             foreach ($cls->methodMeta as $mn => $mm) {

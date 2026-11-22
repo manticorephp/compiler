@@ -25,6 +25,22 @@ trait LowerCellObjects
 {
     private int $nCellRecv = 0;
 
+    /**
+     * `$base[$k]` whose cell base is a fresh temp: the site holds the base ({@see holdCellResult}) and the access reads it
+     * through a synthetic local, so the element it answers stays a borrow; any other access is returned as it is.
+     */
+    private function heldBase(ArrayAccess_ $n): ArrayAccess_
+    {
+        if (!$this->cellOwned($n->array)) {
+            return $n;
+        }
+        $c = $this->cellOf($n->array);
+        $this->holdCellResult($c);
+        $a = new ArrayAccess_(new LoadLocal($this->bindCellRecv($c), $n->array->type), $n->index, $n->type);
+        $a->line = $n->line;
+        return $a;
+    }
+
     /** Bind cell vreg `$c` to a fresh synthetic cell local; its narrowed read is the payload ({@see Lower::exprOf}). */
     private function bindCellRecv(int $c): string
     {
@@ -476,7 +492,14 @@ trait LowerCellObjects
      */
     private function cellPropRead(PropertyAccess_ $n): int
     {
-        if (self::kind($n->type) !== 'c') {
+        $rk = self::kind($n->type);
+        if ($rk === 'o' || $rk === 's') {
+            // a typed read off a cell receiver (the front end's claim of the slot's class): the cell read, then its payload
+            // (a borrow, as the cell read is; null the null object / string)
+            $c = $this->cellPropRead(new PropertyAccess_($n->object, $n->property, Type::cell()));
+            return $this->unboxTo($n->type, $c, 'Cannot read property ' . $n->property . ' as ' . $n->type->toString(), '', true);
+        }
+        if ($rk !== 'c') {
             $this->rejectNode($n);
         }
         $p = $n->property;
@@ -942,9 +965,7 @@ trait LowerCellObjects
     /** `$c[$k]` on a cell holding an object: offsetGet (a borrowed cell), else "Cannot use object of type C as array". */
     private function cellOffsetGet(ArrayAccess_ $n): int
     {
-        if ($this->cellOwned($n->array)) {
-            $this->reject('element read off a fresh cell temp', '');
-        }
+        $n = $this->heldBase($n);
         return $this->cellObjFork($n->array, 'c', function (int $c) use ($n): int {
             return $this->cellObjSwitch($c, 'c', fn(string $k): string => $this->ct->isA($k, 'ArrayAccess') ? 'aa:' . $k : 'no',
                 function (string $k, Node $recv, int $cid) use ($n): int {
@@ -995,10 +1016,11 @@ trait LowerCellObjects
      */
     private function cellOffsetProbe(ArrayAccess_ $l, LirBlock $no): array
     {
-        if ($this->cellOwned($l->array)) {
-            $this->reject('?? off a fresh cell temp', '');
-        }
         $c = $this->cellOf($l->array);
+        if ($this->cellOwned($l->array)) {
+            // a fresh base (`($m[$k] ?? null)?->p[$i] ?? d`): the site holds it, so the element it answers stays a borrow
+            $this->holdCellResult($c);
+        }
         $name = $this->bindCellRecv($c);
         $d = $this->cellMark($this->f->newVreg());
         $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
