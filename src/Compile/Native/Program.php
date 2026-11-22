@@ -61,6 +61,7 @@ final class Program
     {
         ObjectRuntime::$poison = \getenv('NBE_POOL_POISON') === '1';
         self::$check = \getenv('NBE_CHECK') === '1';
+        ClassTable::widenNarrowSlots($module);
         ClassTable::grantInitMaps($module);
         \Compile\Mir\DynPropBags::grant($module);
         MirFixups::run($module);

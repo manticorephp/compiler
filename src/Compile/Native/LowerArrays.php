@@ -1403,7 +1403,8 @@ trait LowerArrays
             $ix = $n->index;
             $relKey = -1;
             if ($ix->kind !== Node::KIND_NULL_CONST && !($ix instanceof LoadLocal || $ix instanceof IntConst || $ix instanceof StringConst)) {
-                $kk = $this->keyKind($ix);
+                // (a float key reaches offsetSet as the float)
+                $kk = self::kind($ix->type) === 'f' ? 'f' : $this->keyKind($ix);
                 $kv = $this->expr($ix);
                 if ($kk === 's' && $this->freshStr($ix)) {
                     $relKey = $kv;

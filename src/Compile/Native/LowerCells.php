@@ -2813,7 +2813,9 @@ trait LowerCells
         if ($lk === 'a' && $rk === 'a') {
             return $this->arrayCmpValue('<=>', $n->left, $n->right, true);
         }
-        if (($lk === 'i' || $lk === 'f') && ($rk === 'i' || $rk === 'f')) {
+        if (($lk === 'i' || $lk === 'f') && ($rk === 'i' || $rk === 'f')
+            && ($n->left->type->kind === Type::KIND_BOOL) === ($n->right->type->kind === Type::KIND_BOOL)) {
+            // (a bool beside a number compares as two bools: the cell helper)
             $f = $lk === 'f' || $rk === 'f';
             $a = $f ? $this->asF($n->left) : $this->expr($n->left);
             $b = $f ? $this->asF($n->right) : $this->expr($n->right);

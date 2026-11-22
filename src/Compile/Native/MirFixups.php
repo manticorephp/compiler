@@ -135,6 +135,31 @@ final class MirFixups
                     $n->function = '__nat_' . $n->function . '_ref';
                     $n->type = Type::cell();
                 }
+                if ($n instanceof \Compile\Mir\Call && $n->function === 'array_unshift' && \count($n->args) >= 2
+                    && ($n->args[0]->type->kind === Type::KIND_CELL || $n->args[0]->type->kind === Type::KIND_NULL) && isset($fns['__nat_array_unshift_ref'])
+                    && ($n->args[0] instanceof LoadLocal || $n->args[0] instanceof \Compile\Mir\PropertyAccess_)) {
+                    // the same for array_unshift (its values a variadic pack)
+                    $n->function = '__nat_array_unshift_ref';
+                }
+                if (($n instanceof \Compile\Mir\ArrayAccess_ && $n->array->type->isArray()) || ($n instanceof \Compile\Mir\StoreElement && $n->array->type->isArray())) {
+                    // a float key of an array is truncated (php's key cast; a null index here is the append `[]`)
+                    $n->index = self::castKey($n->index, false);
+                }
+                if ($n instanceof \Compile\Mir\Call && $n->function === 'array_key_exists' && \count($n->args) === 2 && $n->args[1]->type->isArray()) {
+                    $n->args[0] = self::castKey($n->args[0], true);
+                }
+                if ($n instanceof \Compile\Mir\ArrayLit) {
+                    foreach ($n->elements as $el) {
+                        if ($el->key !== null) {
+                            $el->key = self::castKey($el->key, true);
+                        }
+                    }
+                }
+                if ($n instanceof \Compile\Mir\Call && ($n->function === 'count' || $n->function === 'sizeof') && \count($n->args) === 2
+                    && $n->args[1] instanceof \Compile\Mir\IntConst && $n->args[1]->value === 0) {
+                    // `count($x, COUNT_NORMAL)`: the one-argument count (LowerExprs routes every other mode)
+                    $n->args = [$n->args[0]];
+                }
                 if ($n instanceof \Compile\Mir\NewDynObj && $n->type->kind === Type::KIND_UNKNOWN) {
                     // an untyped `new $c`: the object as a cell ({@see LowerRefl::newDyn})
                     $n->type = Type::cell();
@@ -481,6 +506,18 @@ final class MirFixups
                 }
             }
         }
+    }
+
+    /** An array key as php casts it: a float truncated toward zero, a literal null the empty string (`$null`); any other key as it is. */
+    private static function castKey(Node $k, bool $null): Node
+    {
+        if ($k->type->kind === Type::KIND_FLOAT) {
+            return new \Compile\Mir\Cast('int', $k, Type::int_());
+        }
+        if ($null && $k instanceof \Compile\Mir\NullConst) {
+            return new \Compile\Mir\StringConst('', Type::string_());
+        }
+        return $k;
     }
 
     /** @return array<string, bool> locals some store or loop binding in `$n` types as a cell (closures are their own functions) */

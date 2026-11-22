@@ -759,13 +759,17 @@ final class Lower
                             $externs['__mc_finally_chain'] = true;
                         }
                     }
-                    if ($n instanceof Call && ($n->function === 'in_array' || (($n->function === 'max' || $n->function === 'min' || $n->function === 'array_sum') && \count($n->args) === 1))) {
-                        // forms the inline lowering does not take go to PHP's loops (prelude/native/arrays.php)
-                        $h = $n->function === 'in_array' ? self::IN_ARRAY_FN : '__nat_' . $n->function;
-                        if (isset($byName[$h])) {
-                            $extra[] = $h;
-                        } elseif ($collect) {
-                            $externs[$h] = true;
+                    if ($n instanceof Call && ($n->function === 'in_array' || $n->function === 'max' || $n->function === 'min' || ($n->function === 'array_sum' && \count($n->args) === 1))) {
+                        // forms the inline lowering does not take go to PHP's loops (prelude/native/arrays.php, the stdlib's
+                        // min / max bodies)
+                        $hs = $n->function === 'in_array' ? [self::IN_ARRAY_FN] : ($n->function === 'array_sum' ? ['__nat_array_sum']
+                            : ['__mc_minmax_of', '__mc_minmax2', '__mc_minmax_n']);
+                        foreach ($hs as $h) {
+                            if (isset($byName[$h])) {
+                                $extra[] = $h;
+                            } elseif ($collect) {
+                                $externs[$h] = true;
+                            }
                         }
                     }
                     if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
@@ -1397,6 +1401,37 @@ final class Lower
         $this->cur = $b;
     }
 
+    /** @var array<string, LirBlock> the block of each label of the function being lowered */
+    private array $labels = [];
+    /** @var array<string, int>|null each label's loop / switch depth in the function being lowered */
+    private ?array $labelDepth = null;
+
+    private function gotoBlock(string $label): LirBlock
+    {
+        return $this->labels[$label] ??= $this->f->newBlock();
+    }
+
+    /**
+     * The loop / switch nesting depth of each label under `$n` (the length `breakTo` has there).
+     * @return array<string, int>
+     */
+    private static function labelDepths(Node $n, int $d): array
+    {
+        if ($n instanceof \Compile\Mir\Label_) {
+            return [$n->name => $d];
+        }
+        if ($n instanceof \Compile\Mir\Closure_) {
+            return [];
+        }
+        $in = $n instanceof \Compile\Mir\While_ || $n instanceof \Compile\Mir\DoWhile_ || $n instanceof \Compile\Mir\For_
+            || $n instanceof Foreach_ || $n instanceof \Compile\Mir\Switch_ ? 1 : 0;
+        $out = [];
+        foreach (\Compile\Mir\Walk::children($n) as $c) {
+            $out += self::labelDepths($c, $d + $in);
+        }
+        return $out;
+    }
+
     private function br(LirBlock $b): void
     {
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $b->id));
@@ -1614,6 +1649,33 @@ final class Lower
             $this->leaveLoops($to + 1);
             $this->leaveFinallys($this->loopFin[$to], false);
             $this->emit(new LirOp('br', -1, [], 0, false, '', '', $stack[$to]));
+            $this->start($this->f->newBlock());
+            return;
+        }
+        if ($n instanceof \Compile\Mir\Label_) {
+            $b = $this->gotoBlock($n->name);
+            $this->br($b);
+            $this->start($b);
+            return;
+        }
+        if ($n instanceof \Compile\Mir\Goto_) {
+            // a jump to a label of this function: the loops it leaves give back their subjects / arena marks (php
+            // forbids a jump into a loop or switch). ponytail: refused inside a try with a finally (the finally runs)
+            if ($this->finTry !== []) {
+                $this->rejectNode($n);
+            }
+            $this->labelDepth ??= self::labelDepths($this->fd->body, 0);
+            $to = $this->labelDepth[$n->label] ?? -1;
+            if ($to < 0 || $to > \count($this->breakTo)) {
+                $this->rejectNode($n);
+            }
+            for ($i = \count($this->breakTo) - 1; $i >= $to; $i--) {
+                if ($this->loopCur[$i] === -2) {
+                    $this->reject('goto out of a loop holding its subject', '');
+                }
+            }
+            $this->leaveLoops($to);
+            $this->br($this->gotoBlock($n->label));
             $this->start($this->f->newBlock());
             return;
         }
@@ -2381,17 +2443,27 @@ final class Lower
         if ($lk === 'a' && $rk === 'a') {
             return $this->arrayCmp($n, $dst, $t1, $t2);
         }
+        if (isset(self::CONDS[$n->op]) && (($lk === 'a' && \in_array($rk, ['s', 'i', 'f'], true)) || ($rk === 'a' && \in_array($lk, ['s', 'i', 'f'], true)))) {
+            // an array against a scalar: php's juggling (bool / null compare as bools, else the array is greater)
+            return $this->cellCmp($n, $dst, $t1, $t2);
+        }
         if (($lk === 's' || $rk === 's') && ($lk === 's' || $lk === 'i' || $lk === 'f' || self::isNull($n->left))
             && ($rk === 's' || $rk === 'i' || $rk === 'f' || self::isNull($n->right))) {
             // php 8's string comparisons (numeric strings numerically, else bytewise) are the cell helpers'
+            return $this->cellCmp($n, $dst, $t1, $t2);
+        }
+        if (isset(self::CONDS[$n->op]) && ((self::isNull($n->left) && ($rk === 'i' || $rk === 'f' || $rk === 'a')) || (self::isNull($n->right) && ($lk === 'i' || $lk === 'f' || $lk === 'a')))) {
+            // null against a number / bool / array: php's juggling in the cell helpers
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
         if ($lk === 's' || $rk === 's' || $lk === '' || $rk === '' || !isset(self::CONDS[$n->op])) {
             $this->reject('cmp ' . $n->op, $n->left->type->toString() . ', ' . $n->right->type->toString());
         }
         if ($lk === 'f' || $rk === 'f') {
-            if (($n->op === '===' || $n->op === '!==') && $lk !== $rk) {
-                $this->reject('strict cmp of int and float', '');
+            if ((($n->op === '===' || $n->op === '!==') && $lk !== $rk) || $n->left->type->kind === Type::KIND_BOOL || $n->right->type->kind === Type::KIND_BOOL) {
+                // an int against a float: never identical (the cell helpers compare kinds first); a bool beside a float
+                // compares as two bools
+                return $this->cellCmp($n, $dst, $t1, $t2);
             }
             /** @var int[] $srcs */
             $srcs = [$this->asF($n->left), $this->asF($n->right)];
@@ -2407,7 +2479,8 @@ final class Lower
         $ptrInt = ($n->left->type->class === 'Ffi\\Ptr' && $n->right->type->kind === Type::KIND_INT) || ($n->right->type->class === 'Ffi\\Ptr' && $n->left->type->kind === Type::KIND_INT);
         if ($n->left->type->kind !== $n->right->type->kind && !$ptrInt) {
             // (an `Ffi\Ptr` against an int compares the address, as the LLVM path's `ptrtoint`: `fgets(…) === 0`)
-            $this->reject('cmp ' . $n->op, $n->left->type->toString() . ', ' . $n->right->type->toString());
+            // int / bool / null of different kinds: php's juggling (bool and null compare as bools) in the cell helpers
+            return $this->cellCmp($n, $dst, $t1, $t2);
         }
         $cond = self::CONDS[$n->op];
         $left = $n->left;
@@ -2981,15 +3054,22 @@ final class Lower
     {
         $sk = self::kind($n->subject->type);
         $str = $sk === 's';
-        if (($sk !== 'i' || $n->subject->type->kind === Type::KIND_BOOL) && !$str) {
-            $this->reject('switch subject', $n->subject->type->toString());
-        }
+        $fast = ($sk === 'i' && $n->subject->type->kind !== Type::KIND_BOOL) || $str;
         foreach ($n->arms as $arm) {
             $v = $arm->value;
             if ($v !== null && ($str ? !($v instanceof StringConst) || \is_numeric($v->value) || $v->value === ''
                 : self::kind($v->type) !== 'i' || $v->type->kind === Type::KIND_BOOL)) {
-                $this->reject('switch case', $v->type->toString());
+                $fast = false;
             }
+        }
+        $pure = ($n->subject instanceof LoadLocal && !$this->isRef($n->subject->name)) || $n->subject instanceof BoolConst
+            || $n->subject instanceof IntConst || $n->subject instanceof StringConst;
+        if (!$fast && $pure) {
+            $this->switchLoose($n);
+            return;
+        }
+        if (!$fast) {
+            $this->reject('switch subject', $n->subject->type->toString());
         }
         $s = $this->expr($n->subject);
         // a fresh string subject (`switch (strtolower($x))`) is released on the way into the picked body
@@ -3037,6 +3117,46 @@ final class Lower
             $this->release($s);
             $this->br($rel[$rb->id]);
         }
+        $this->breakTo[] = $end->id;
+        $this->continueTo[] = $end->id;
+        $this->pushLoop(-1, -1, -1);
+        foreach ($n->arms as $i => $arm) {
+            $this->start($bodies[$i]);
+            foreach ($arm->body as $st) {
+                $this->stmt($st);
+            }
+        }
+        $this->popLoop();
+        \array_pop($this->breakTo);
+        \array_pop($this->continueTo);
+        $this->start($end);
+    }
+
+    /**
+     * `switch` over a side-effect-free subject (a local, a literal) of any class: php's loose `==` against each case in
+     * order (the subject re-read per case, as php compares its one evaluation), then the bodies fall through.
+     */
+    private function switchLoose(\Compile\Mir\Switch_ $n): void
+    {
+        $end = $this->f->newBlock();
+        /** @var LirBlock[] $bodies */
+        $bodies = [];
+        $default = $end;
+        foreach ($n->arms as $i => $arm) {
+            $bodies[$i] = $this->f->newBlock();
+            if ($arm->value === null) {
+                $default = $bodies[$i];
+            }
+        }
+        foreach ($n->arms as $i => $arm) {
+            if ($arm->value === null) {
+                continue;
+            }
+            $next = $this->f->newBlock();
+            $this->cond(new Cmp($n->subject, $arm->value, '=='), $bodies[$i], $next);
+            $this->start($next);
+        }
+        $this->br($default);
         $this->breakTo[] = $end->id;
         $this->continueTo[] = $end->id;
         $this->pushLoop(-1, -1, -1);

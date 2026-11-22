@@ -72,12 +72,13 @@ final class Routes
         'forward_static_call_array' => ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_spread_ref', '__nat_call_arr_ref', '__nat_spread_bound'],
         'is_callable' => ['__nat_is_callable', '__nat_call_dyn'],
         'in_array' => ['__mc_search', '__nat_in_array', 'array_search'],
-        'max' => ['__nat_max'],
+        'max' => ['__mc_minmax_of', '__mc_minmax2', '__mc_minmax_n'],
         'array_sum' => ['__nat_array_sum'],
         // of a cell lvalue (MirFixups)
         'array_shift' => ['__nat_array_shift_ref'],
         'array_pop' => ['__nat_array_pop_ref'],
-        'min' => ['__nat_min'],
+        'array_unshift' => ['__nat_array_unshift_ref'],
+        'min' => ['__mc_minmax_of', '__mc_minmax2', '__mc_minmax_n'],
         'array_search' => ['__mc_search'],
         // the object drop of an SplFixedArray frees its buffer
         'splfixedarray' => ['__mc_nbuf_free', '__mc_nbuf_clone'],

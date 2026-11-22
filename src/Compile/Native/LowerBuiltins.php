@@ -274,37 +274,43 @@ trait LowerBuiltins
             }
             return $d;
         }
-        if (($name === 'max' || $name === 'min') && $argc === 1 && \in_array(self::kind($a[0]->type), ['a', 'c'], true) && self::kind($n->type) === 'c') {
-            // the one-array form: php's compare loop in PHP (prelude/native/arrays.php)
-            $fn = '__nat_' . $name;
+        if (($name === 'max' || $name === 'min') && $argc === 1 && !self::hasSpread($a) && self::kind($a[0]->type) !== '') {
+            // the one-array form: the stdlib's php body (zend_hash_minmax; a non-array its TypeError), converted to the result's class
+            $fn = '__mc_minmax_of';
             if (!isset($this->callees[$fn])) {
                 $this->reject('builtin ' . $name . ' (' . $fn . ' not loaded)', $a[0]->type->toString());
             }
-            return $this->userCall($this->synth($fn, $a, Type::cell(), $n));
+            return $this->cellResult($n->type, $this->userCall($this->synth($fn, [$a[0], new BoolConst($name === 'max', Type::bool_())], Type::cell(), $n)));
         }
-        if (($name === 'max' || $name === 'min') && self::hasSpread($a) && !($a[0] instanceof \Compile\Mir\Spread_) && isset($this->callees['__nat_' . $name])) {
-            // `max($x, ...$ys)`: the one-array form over the packed operands (a leading positional keeps it two or more;
+        if (($name === 'max' || $name === 'min') && ((self::hasSpread($a) && !($a[0] instanceof \Compile\Mir\Spread_))
+            || ($argc >= 2 && (self::kind($n->type) === 'c' || !$this->scalarMinMax($n))))) {
+            // operands other than int / float scalars (strings, arrays, objects, mixed ones) and `max($x, ...$ys)`: the
+            // stdlib's php bodies — two operands the two-argument one (its tie and uncomparable answers), more the
+            // variadic loop over the packed operands (a leading positional keeps it two or more;
             // ponytail: an empty spread makes php's one-argument form an error, here the max of one)
-            /** @var \Compile\Mir\ArrayElement_[] $els */
-            $els = [];
-            foreach ($a as $x) {
-                $els[] = new \Compile\Mir\ArrayElement_(null, $x);
+            $isMax = new BoolConst($name === 'max', Type::bool_());
+            if ($argc === 2 && !self::hasSpread($a)) {
+                $fn = '__mc_minmax2';
+                $args = [$a[0], $a[1], $isMax];
+            } else {
+                $fn = '__mc_minmax_n';
+                /** @var \Compile\Mir\ArrayElement_[] $els */
+                $els = [];
+                foreach ($a as $x) {
+                    $els[] = new \Compile\Mir\ArrayElement_(null, $x);
+                }
+                $args = [new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell())), $isMax];
             }
-            $pack = new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()));
-            return $this->cellResult($n->type, $this->userCall($this->synth('__nat_' . $name, [$pack], Type::cell(), $n)));
+            if (!isset($this->callees[$fn])) {
+                $this->reject('builtin ' . $name . ' (' . $fn . ' not loaded)', $n->type->toString());
+            }
+            return $this->cellResult($n->type, $this->userCall($this->synth($fn, $args, Type::cell(), $n)));
         }
         if (($name === 'max' || $name === 'min') && $argc >= 2) {
-            // ponytail: two or more int or float scalars (the result's class); the one-array form and mixed
-            // int / float operands typed as a cell are refused.
+            // two or more int or float scalars (the result's class), inline
             $rk = self::kind($n->type);
-            if ($rk === 'c') {
-                return $this->cellMinMax($n);
-            }
-            foreach ($a as $x) {
-                $xk = self::kind($x->type);
-                if (!($xk === $rk || $xk === 'c' || ($rk === 'f' && $xk === 'i')) || ($rk !== 'i' && $rk !== 'f') || $x->type->kind === Type::KIND_BOOL) {
-                    $this->reject('builtin ' . $name, $x->type->toString());
-                }
+            if (!$this->scalarMinMax($n)) {
+                $this->reject('builtin ' . $name, $n->type->toString());
             }
             $f = $rk === 'f';
             $d = $f ? $this->f->newFvreg() : $this->f->newVreg();
@@ -314,8 +320,14 @@ trait LowerBuiltins
                 $v = self::kind($a[$i]->type) === 'c' ? $this->numOf($a[$i], $rk) : ($f ? $this->asF($a[$i]) : $this->expr($a[$i]));
                 $take = $this->f->newBlock();
                 $keep = $this->f->newBlock();
-                // php keeps the earlier operand on a tie and when a NaN makes the comparison false
-                $this->emit(new LirOp('cbr', -1, [$v, $d], 0, false, '', $name === 'max' ? 'gt' : ($f ? 'mi' : 'lt'), $take->id, $keep->id));
+                if ($argc === 2) {
+                    // php's two-argument body: max keeps the left when `l >= r`, min when `l < r` (a tie or a NaN hands
+                    // back the right)
+                    $this->emit(new LirOp('cbr', -1, [$d, $v], 0, false, '', $name === 'max' ? 'ge' : ($f ? 'mi' : 'lt'), $keep->id, $take->id));
+                } else {
+                    // the variadic loop keeps the earlier operand on a tie and when a NaN makes the comparison false
+                    $this->emit(new LirOp('cbr', -1, [$v, $d], 0, false, '', $name === 'max' ? 'gt' : ($f ? 'mi' : 'lt'), $take->id, $keep->id));
+                }
                 $this->start($take);
                 $this->emit(new LirOp('mov', $d, [$v]));
                 $this->start($keep);
@@ -1140,34 +1152,17 @@ trait LowerBuiltins
         return $this->fromWord($n->type, $w);
     }
 
-    /**
-     * `max` / `min` typed as a cell (int and float operands mixed): php's comparison through the cell
-     * `CMP` helper, keeping the earlier operand on a tie or an uncomparable pair. ponytail: only int /
-     * float / cell operands; a BIGINT box made for a temp operand is not dropped.
-     */
-    private function cellMinMax(Call $n): int
+    /** Does the inline `max` / `min` of two or more operands take `$n` (int / float scalars, or cells the front end proved numbers of the result's class)? */
+    private function scalarMinMax(Call $n): bool
     {
-        $d = $this->f->newVreg();
-        $this->f->cellVregs[$d] = true;
-        foreach ($n->args as $i => $x) {
+        $rk = self::kind($n->type);
+        foreach ($n->args as $x) {
             $xk = self::kind($x->type);
-            if (($xk !== 'i' && $xk !== 'f' && $xk !== 'c') || $x->type->kind === Type::KIND_BOOL) {
-                $this->reject('builtin ' . $n->function, $x->type->toString());
+            if ($x->type->kind === Type::KIND_BOOL || !($xk === $rk || $xk === 'c' || ($rk === 'f' && $xk === 'i')) || ($rk !== 'i' && $rk !== 'f')) {
+                return false;
             }
-            $c = $this->cellOf($x);
-            if ($i === 0) {
-                $this->emit(new LirOp('mov', $d, [$c]));
-                continue;
-            }
-            $r = $this->call(CellRuntime::CMP, [$c, $d, $this->kInt(0)], 'i');
-            $take = $this->f->newBlock();
-            $keep = $this->f->newBlock();
-            $this->emit(new LirOp('cbr', -1, [$r], $n->function === 'max' ? 1 : -1, true, '', 'eq', $take->id, $keep->id));
-            $this->start($take);
-            $this->emit(new LirOp('mov', $d, [$c]));
-            $this->start($keep);
         }
-        return $d;
+        return true;
     }
 
     /**

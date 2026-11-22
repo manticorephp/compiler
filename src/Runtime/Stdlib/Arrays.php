@@ -364,6 +364,8 @@ function __mc_range_char(string $start, string $end, int $step): array
  */
 function __mc_count_recursive(mixed $arr): int
 {
+    // a Countable answers ->count() for every mode (the LLVM emitter intercepts it by name; the native backend runs this body)
+    if ($arr instanceof \Countable) { return $arr->count(); }
     $n = 0;
     foreach ($arr as $v) {
         $n = $n + 1;
@@ -384,6 +386,7 @@ function __mc_count_recursive(mixed $arr): int
  */
 function __mc_count_mode(mixed $arr, int $mode): int
 {
+    if ($arr instanceof \Countable) { return $arr->count(); }
     if ($mode === 0) { return \count($arr); }
     return __mc_count_recursive($arr);
 }

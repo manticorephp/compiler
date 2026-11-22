@@ -726,7 +726,7 @@ trait InferNodes
         // unknown sig otherwise, so a chained `create()->method()` reads the
         // result as a raw pointer. Narrow to that object type.
         if ($rk === Type::KIND_UNKNOWN && $u !== null
-            && $u->kind === Type::KIND_OBJ && $u->class !== null) {
+            && (($u->kind === Type::KIND_OBJ && $u->class !== null) || $u->kind === Type::KIND_CLOSURE)) {
             $fn->returnType = $u;
             $this->sigs[$fn->name] = $u;
         }

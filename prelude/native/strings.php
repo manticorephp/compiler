@@ -2,9 +2,19 @@
 
 // Native-backend runtime in PHP: string builtins without a stdlib twin (see math.php).
 
-/** `implode` over any element type (the native builtin covers string elements inline). */
-function __nat_implode(string $separator, mixed $array): string
+/** `implode` over any element type (the native builtin covers string elements inline); `implode($array)` too. */
+function __nat_implode(mixed $separator, mixed $array = null): string
 {
+    if ($array === null) {
+        if (!\is_array($separator)) {
+            throw new \TypeError('implode(): If argument #1 ($separator) is of type string, argument #2 ($array) must be of type array, null given');
+        }
+        $array = $separator;
+        $separator = '';
+    } elseif (!\is_array($array)) {
+        throw new \TypeError('implode(): Argument #2 ($array) must be of type ?array, ' . \get_debug_type($array) . ' given');
+    }
+    $separator = (string)$separator;
     $out = '';
     $first = true;
     foreach ($array as $v) {

@@ -753,7 +753,26 @@ trait LowerObjects
      */
     private function argVals(FunctionDef $fd, int $skip, array $args, int $line = 0, bool $refOk = false): array
     {
-        for ($i = \count($args) + $skip; $i < \count($fd->params); $i++) {
+        $passed = \count($args);
+        $req = 0;
+        $opt = false;
+        foreach ($fd->params as $i => $p) {
+            if ($i < $skip) {
+                continue;
+            }
+            if ($p->default === null && !$p->variadic) {
+                $req = $i - $skip + 1;
+            } else {
+                $opt = true;
+            }
+        }
+        $short = $passed < $req;
+        for ($i = \count($args) + $skip; $i < \count($fd->params) && !$short; $i++) {
+            if ($fd->params[$i]->variadic) {
+                // an omitted variadic pack: empty
+                $args[] = new \Compile\Mir\ArrayLit([], $fd->params[$i]->type);
+                continue;
+            }
             // an omitted trailing argument: the parameter's constant default (a method / constructor call)
             $dv = $fd->params[$i]->default;
             if (!($dv instanceof \Compile\Mir\IntConst || $dv instanceof \Compile\Mir\BoolConst || $dv instanceof \Compile\Mir\NullConst
@@ -764,7 +783,7 @@ trait LowerObjects
             }
             $args[] = $dv;
         }
-        if (\count($args) + $skip !== \count($fd->params)) {
+        if (\count($args) + $skip !== \count($fd->params) && !$short) {
             $miss = $fd->params[\count($args) + $skip] ?? null;
             $this->reject('call ' . $fd->name . ' with ' . (string)\count($args) . ' args', $miss === null ? '' : 'default of $' . $miss->name . ': ' . ($miss->default === null ? 'none' : $miss->default->kind));
         }
@@ -816,6 +835,17 @@ trait LowerObjects
                 $this->holdPropArg($a, $v);
             }
             $vals[] = $v;
+        }
+        if ($short) {
+            // a required parameter not passed: php's ArgumentCountError once the passed arguments are evaluated; the
+            // call after it never runs (its missing words are zeros)
+            $at = $this->fd->file !== '' && $line > 0 ? ' in ' . $this->fd->file . ' on line ' . (string)$line : '';
+            $this->raise('ArgumentCountError', $this->lit('Too few arguments to function ' . $this->fnDisplay($fd) . '(), ' . (string)$passed
+                . ' passed' . $at . ' and ' . ($opt ? 'at least ' : 'exactly ') . (string)$req . ' expected'), false);
+            $this->start($this->f->newBlock());
+            for ($i = \count($vals) + $skip; $i < \count($fd->params); $i++) {
+                $vals[] = self::kind($fd->params[$i]->type) === 'f' ? $this->fconst(0.0) : $this->kInt(0);
+            }
         }
         return $vals;
     }
@@ -972,6 +1002,16 @@ trait LowerObjects
         $this->emit(new LirOp('const', $c, [], $mode === ArrayRuntime::CMP_EQ ? 1 : 0));
         $this->br($join);
         $this->start($call);
+        foreach (self::mayBeNull($n->left) || self::mayBeNull($n->right) ? [$a, $b] : [] as $i => $side) {
+            // a null `?C` against an object: php compares them as bools (null is smaller, never equal)
+            $isNull = $this->f->newBlock();
+            $next = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$side], 0, true, '', 'eq', $isNull->id, $next->id));
+            $this->start($isNull);
+            $this->emit(new LirOp('const', $c, [], $mode === ArrayRuntime::CMP_EQ ? 0 : ($i === 0 ? -1 : 1)));
+            $this->br($join);
+            $this->start($next);
+        }
         $oc = $this->call(CellRuntime::OCMP, [$a, $b, $this->kInt($mode)], 'i');
         // a cycle raises php's nesting Error
         $this->checkExc($this->stmtLive);
@@ -3965,6 +4005,34 @@ trait LowerObjects
         if ($fn === '' && $this->bagProp($t->object->type, $t->property)) {
             $this->bagUnset($t);
             return;
+        }
+        if ($fn === '' && self::kind($t->object->type) === 'o' && !$this->freshObj($t->object)) {
+            $c = $this->objClass($t->object);
+            $cd = $this->ct->has($c) ? $this->ct->classes[$c] : null;
+            $bit = $cd === null ? -1 : $cd->initMapBit($t->property);
+            if ($cd !== null && $bit >= 0 && !($cd->propertyReadonly[$t->property] ?? false) && !isset(Program::$tref[$c . '::' . $t->property])) {
+                // a typed declared property: uninitialized again (its bit cleared, the slot's value released), so a read
+                // raises php's "must not be accessed before initialization" and isset answers false
+                $off = $this->slotOf($c, $t->property);
+                $pk = self::kind($this->slotType($c, $t->property));
+                $o = $this->expr($t->object);
+                $skip = $this->f->newBlock();
+                $go = $this->f->newBlock();
+                // (unset through a null receiver does nothing)
+                $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'eq', $skip->id, $go->id));
+                $this->start($go);
+                $old = $this->ldw($o, $off);
+                $this->emit(new LirOp('st', -1, [$pk === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0), $o], $off));
+                $boff = $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS);
+                $w = $this->aluK('andi', $this->ldw($o, $boff), ~(1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS)));
+                $this->emit(new LirOp('st', -1, [$w, $o], $boff));
+                if ($pk === 's' || $pk === 'a' || $pk === 'o' || $pk === 'c') {
+                    $this->releaseKind($pk, $old);
+                }
+                $this->br($skip);
+                $this->start($skip);
+                return;
+            }
         }
         if ($fn === '') {
             $this->reject('unset of property', $t->object->type->toString() . '::$' . $t->property);
