@@ -425,7 +425,12 @@ final class NarrowReturns implements Pass
                 $key = $key === null ? $k : Type::joinKey($key, $k);
             }
         }
-        if ($elem === null) { $elem = Type::unknown(); }
+        if ($elem === null) {
+            // only empty / unrefined literals (`return [];`): the body proves no shape, a declared array
+            // (`@return array<string, int>`) stands — rebuilt from `[]` it fell to `vec[unknown]`
+            if ($rt->isArray()) { return false; }
+            $elem = Type::unknown();
+        }
         $result = $isKeyed
             ? Type::assoc($key ?? Type::unknown(), $elem)
             : Type::vec($elem);

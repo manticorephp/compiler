@@ -77,8 +77,9 @@ final class VecCopyOnAssign
     {
         if ($fn->isGenerator) { return false; }
         if ($p->byRef || !$p->arrayHinted) { return false; }
+        // (a reflection trampoline binds its args' elements on purpose: a REF cell writes through, a value is a throwaway)
         return self::storesInto($fn->body, $p->name) || self::mutatedByBuiltin($fn->body, $p->name)
-            || self::refTaken($fn->body, $p->name);
+            || self::refTaken($fn->body, $p->name, !\str_starts_with($fn->name, '__mc_rtramp_'));
     }
 
     /**
@@ -87,7 +88,7 @@ final class VecCopyOnAssign
      * path rooted at it handed to a free function's by-ref parameter. Each writes through to the buffer,
      * so a by-value param must own a private copy first.
      */
-    private static function refTaken(Node $n, string $name): bool
+    private static function refTaken(Node $n, string $name, bool $statics = true): bool
     {
         if ($n instanceof Foreach_ && $n->byRef && self::rootedAt($n->array, $name)) { return true; }
         if ($n instanceof RefAddr_ && $n->lvalue->kind === Node::KIND_ARRAY_ACCESS && self::rootedAt($n->lvalue, $name)) { return true; }
@@ -103,8 +104,17 @@ final class VecCopyOnAssign
                 }
             }
         }
+        if ($statics && $n instanceof StaticCall_) {
+            // a static method's by-ref parameter (`U::bump($a[0])` of `bump(array &$x)`)
+            $mask = self::$refMasks[$n->class . '__' . $n->method] ?? null;
+            if ($mask !== null) {
+                foreach ($n->args as $i => $arg) {
+                    if (($mask[$i] ?? false) && self::rootedAt($arg, $name)) { return true; }
+                }
+            }
+        }
         foreach (Walk::children($n) as $ch) {
-            if (self::refTaken($ch, $name)) { return true; }
+            if (self::refTaken($ch, $name, $statics)) { return true; }
         }
         return false;
     }
