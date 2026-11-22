@@ -207,7 +207,7 @@ final class Runtime
         if (isset($this->throwMemo[$sym])) {
             return $this->throwMemo[$sym];
         }
-        if (!\str_starts_with($sym, '__nrt_')) {
+        if (!\str_starts_with($sym, '__nrt_') || CycleRuntime::nothrow($sym)) {
             return false;
         }
         /** @var array<string, bool> $seen */
@@ -225,7 +225,7 @@ final class Runtime
                 foreach ($b->ops as $op) {
                     if ($op->op === 'setexc' || $op->op === 'chkexc' || ($op->op === 'call' && $op->sym === CellRuntime::TOSTR)) {
                         $throws = true;
-                    } elseif ($op->op === 'call' && \str_starts_with($op->sym, '__nrt_')) {
+                    } elseif ($op->op === 'call' && \str_starts_with($op->sym, '__nrt_') && !CycleRuntime::nothrow($op->sym)) {
                         $work[] = $op->sym;
                     }
                 }
@@ -395,6 +395,8 @@ final class Runtime
             (new FiberRuntime($this))->gen($b, $name);
         } elseif (StdRuntime::owns($name)) {
             (new StdRuntime($this))->gen($b, $name);
+        } elseif (CycleRuntime::owns($name)) {
+            (new CycleRuntime($this))->gen($b, $name);
         } elseif (RefRuntime::owns($name)) {
             (new RefRuntime())->gen($b, $name);
         } else {

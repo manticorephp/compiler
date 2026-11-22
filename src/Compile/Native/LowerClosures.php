@@ -2514,7 +2514,7 @@ trait LowerClosures
             }
             $size = MemoryAbi::OBJECT_HEADER_SIZE + 8 * \count($caps);
             $this->ptrData[$sym] = \pack('P', $this->ct->closureId) . \str_repeat("\0", ClassTable::descriptorSize() - 8)
-                . \pack('P', ObjectRuntime::poolClass($size)) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0);
+                . \pack('P', ObjectRuntime::poolClass($size)) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0);
             /** @var array<int, string> $rel */
             $rel = [];
             if ($b !== null) {
@@ -2532,6 +2532,10 @@ trait LowerClosures
             if ($this->cloRebinds) {
                 $out[] = $this->cloRebindFn($id, $size);
                 $rel[self::thunkAt() + 16] = 'nrt_rebind_clo_' . (string)$id;
+            }
+            $cct = $this->ccTable('#' . (string)$id, 'nrt_cct_clo_' . (string)$id, $this->ccClosureRows($id), false);
+            if ($cct !== '') {
+                $rel[ClassTable::ccAt()] = $cct;
             }
             if ($rel !== []) {
                 $this->relocs[$sym] = $rel;

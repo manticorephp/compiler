@@ -196,6 +196,15 @@ final class ClassTable
         return MemoryAbi::DESCRIPTOR_VISIT_FN_OFFSET + 8;
     }
 
+    /**
+     * Byte offset of the cycle collector's edge-table word in a native descriptor (after the pool, thunk, closure view
+     * and rebind words): 0 = no edges and no destructor ({@see CycleRuntime}). Every descriptor is this long + 8.
+     */
+    public static function ccAt(): int
+    {
+        return self::descriptorSize() + 32;
+    }
+
     /** The class whose `$method` body `$class` runs ('' = none): `resolveMethodClass`. */
     public function resolve(string $class, string $method): string
     {

@@ -510,7 +510,7 @@ trait LowerGenerators
             $out[] = $b->f;
             $sym = 'nrt_cd_gen_' . (string)$i;
             $this->ptrData[$sym] = \pack('P', $cid) . \str_repeat("\0", ClassTable::descriptorSize() - 8)
-                . \pack('P', ObjectRuntime::poolClass($size)) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0);
+                . \pack('P', ObjectRuntime::poolClass($size)) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0);
             $this->relocs[$sym] = [MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET => $drop];
         }
         return $out;
@@ -522,7 +522,7 @@ trait LowerGenerators
         if (isset($this->rwData[self::KILL])) {
             return;
         }
-        $this->ptrData['nrt_gen_kill_desc'] = \pack('P', $this->ct->closureId + 2) . \str_repeat("\0", ClassTable::descriptorSize() - 8 + 32);
+        $this->ptrData['nrt_gen_kill_desc'] = \pack('P', $this->ct->closureId + 2) . \str_repeat("\0", ClassTable::descriptorSize() - 8 + 40);
         // the live tag word first (NBE_CHECK reads it before every release), the object at +8
         $this->rwData[self::KILL] = \pack('P', MemoryAbi::RC_TAG_MAGIC) . \pack('P', 0) . \pack('P', 1 << 30) . \pack('P', 0);
         $this->relocs[self::KILL] = [8 + MemoryAbi::OBJECT_DESCRIPTOR_OFFSET => 'nrt_gen_kill_desc'];

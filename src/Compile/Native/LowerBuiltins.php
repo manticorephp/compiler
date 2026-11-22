@@ -345,6 +345,27 @@ trait LowerBuiltins
         if (\str_starts_with($name, '__mir_ob_') && isset(self::OB_SYMS[$name])) {
             return $this->obBuiltin($name, $a);
         }
+        if ($name === 'gc_collect_cycles' && $argc === 0) {
+            // the cycle collector (cycles.md); an exception a destructor threw during it is raised after
+            $n = $this->call(CycleRuntime::COLLECT, [], 'i');
+            if ($this->rt !== null && $this->rt->dtorsThrow) {
+                $this->call(CycleRuntime::RAISE, [], '');
+            }
+            return $n;
+        }
+        if ($name === '__mc_gc_roots' && $argc === 0) {
+            return $this->call(CycleRuntime::NROOTS, [], 'i');
+        }
+        if (($name === 'gc_enable' || $name === 'gc_disable') && $argc === 0) {
+            // php's gc_disable() stops the automatic run only: roots are still buffered
+            $this->call(CycleRuntime::SET, [$this->kInt(CycleRuntime::ST_OFF), $this->kInt($name === 'gc_disable' ? 1 : 0)], '');
+            return $this->kInt(0);
+        }
+        if ($name === 'gc_enabled' && $argc === 0) {
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $d, [$this->call(CycleRuntime::STATE, [$this->kInt(CycleRuntime::ST_OFF)], 'i')], 0, true, '', 'eq'));
+            return $d;
+        }
         if ($name === 'flush' && $argc === 0) {
             $this->call(Runtime::FLUSH, [], '');
             return $this->kInt(0);
