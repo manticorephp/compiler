@@ -95,3 +95,18 @@ runs there). Generations (LLVM's old/young buffers) are not ported.
   `__cc_nbuf_walk` / `__cc_hmap_walk` do.
 - `gc_collect_cycles()` counts freed objects (closures included); php also counts the arrays it frees.
 - `gc_status()` keeps the stdlib's static counters except `roots`.
+
+## 5. Result (2026-11-22)
+
+- **Cases**: 15 of the 18 collector cases now pass (`gc_cycles`, `gc_cycles_flat`, `gc_disable_enable`,
+  `gc_generations_old_cycle`, `gc_acyclic_class_*`, `gc_buffered_root_freed`, `gc_root_dies_mid_collection`,
+  `gc_cycle_through_untyped_props`, `gc_cycle_cell_prop_free_order`, `cc_collected_cycle_skips_destruct`,
+  `cc_cycle_typed_array_buffer_leaks`, `closure_capture_cycle_collected`, `closure_cycle_collect_modes`,
+  `closure_cycle_union_prop`); the three Ds / SplFixedArray ones are §4. All 67 gc / destructor / cycle cases are clean under
+  `NBE_CHECK=1 NBE_POOL_POISON=1`. Native tests `nat_cc_basic`, `nat_cc_closure` (a closure capturing itself by reference,
+  #669's shape), `nat_cc_array`, `nat_cc_dtor` (order, resurrection, a throwing destructor), `nat_cc_auto`.
+- **Tally** (all `tests/aot`, macOS arm64, `--run`): 2963 cases, pass 2553, wrong 48. Every one of the 48 is wrong
+  with the base compiler too.
+- **Gates**: `tests/native/run.sh` 442/442 plain, `NBE_EH_ASSERT=1`, `NBE_CHECK=1`, `--linux`; `--arch x86_64` 408 + 34
+  OpenSSL skips; `bin/build` twice byte-identical; `xfail.sh` 91 XFAIL, 0 XPASS.
+- **LLVM impact**: none — only `src/Compile/Native`, native docs and native tests change.
