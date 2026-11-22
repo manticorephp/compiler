@@ -1,4 +1,5 @@
 <?php
+// @nbe-openssl
 class Base { public string $tag = ''; public function __construct(string $t) { $this->tag = 'base:' . $t; } }
 class Sub extends Base { public function __construct(int $n, int $m) { parent::__construct((string)($n + $m)); $this->tag .= '+sub'; } }
 class Other extends Base { public function __construct() { parent::__construct('o'); } }
