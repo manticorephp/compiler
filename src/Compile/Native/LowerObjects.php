@@ -806,7 +806,7 @@ trait LowerObjects
                 $vals[] = $this->cellArg($fd, $i + $skip, $ca, $line);
                 continue;
             }
-            if ($pk === 'a' && self::typedElems($p->type) && self::kind($a->type) === 'a' && self::cellElems($a->type)) {
+            if ($pk === 'a' && self::typedElems($p->type) && self::kind($a->type) === 'a' && self::cellsBelow($a->type, $p->type)) {
                 // a cell-element array into a typed-element parameter (`string[]`): a converted +1 copy, given back after
                 $v = $this->expr($a);
                 $mark = \count($this->tmpV);
@@ -850,6 +850,18 @@ trait LowerObjects
             }
         }
         return $vals;
+    }
+
+    /** Does array type `$a` hold cells at a level where `$p` names a class (`array<string, vec[cell]>` into `array<string, bool[]>`)? */
+    private static function cellsBelow(Type $a, Type $p): bool
+    {
+        if (!$a->isArray() || !$p->isArray() || $a->element === null || $p->element === null) {
+            return false;
+        }
+        if (self::cellElems($a)) {
+            return !self::cellElems($p);
+        }
+        return self::cellsBelow($a->element, $p->element);
     }
 
     /** Give back a receiver {@see holdPropArg} retained. */
@@ -2746,6 +2758,15 @@ trait LowerObjects
     /** Does class `$c` (or enum) have method `$m` (php: case-insensitive)? */
     private function hasMethod(string $c, string $m): bool
     {
+        $lm0 = \strtolower($m);
+        if ((\strcasecmp($c, 'Closure') === 0 || \str_starts_with($c, '__closure_')) && \in_array($lm0, ['bind', 'bindto', 'call', 'fromcallable', '__invoke'], true)) {
+            return true;
+        }
+        $en = self::enumNamed($c);
+        if ($en !== null && \in_array($lm0, $en->backing === '' ? ['cases'] : ['cases', 'from', 'tryfrom'], true)) {
+            // an enum's built-ins
+            return true;
+        }
         if (!$this->ct->has($c)) {
             return false;
         }

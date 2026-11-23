@@ -131,6 +131,12 @@ final class ClassDef
      *  @var array<string, bool> */
     public array $propertyDocList = [];
 
+    /** Names of bare-`array` properties whose element type was GUESSED from a
+     *  homogeneous list-literal default (`public array $a = ['a']`) — no claim:
+     *  a store of another kind widens the slot to cells instead of being ignored.
+     *  @var array<string, bool> */
+    public array $propertyElemGuessed = [];
+
     /** Names of `readonly` properties — a write from outside the declaring class
      *  scope is a fatal `Error` (Cannot modify readonly property).
      *  @var array<string, bool> */

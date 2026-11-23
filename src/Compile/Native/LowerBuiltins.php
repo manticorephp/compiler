@@ -575,6 +575,30 @@ trait LowerBuiltins
             }
             return $d;
         }
+        if ($name === '__mc_obj_addr' && $argc === 1 && \in_array(self::kind($a[0]->type), ['o', 'c'], true)) {
+            // (prelude/weak.php) the object's address, unretained: what a WeakMap / WeakReference keeps
+            if (self::kind($a[0]->type) === 'c') {
+                $c = $this->cellOf($a[0]);
+                $d = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+                if ($this->cellOwned($a[0])) {
+                    $this->cellDrop($c);
+                }
+                return $d;
+            }
+            $o = $this->expr($a[0]);
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $d, [$o]));
+            if ($this->freshObj($a[0])) {
+                $this->objRelease($o);
+            }
+            return $d;
+        }
+        if ($name === '__mc_obj_from_addr' && $argc === 1) {
+            // the live object at that address (the registry forgets it on the free path), retained and boxed
+            $p = $this->intOperand($a[0]);
+            $this->call(ObjectRuntime::RETAIN, [$p], '');
+            return $this->boxPayload($p, MemoryAbi::CELL_TAG_OBJ);
+        }
         if ($name === '__str_byte_at' && $argc === 2 && self::kind($a[0]->type) === 's') {
             $mark = \count($this->tmpV);
             $s = $this->expr($a[0]);

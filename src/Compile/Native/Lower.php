@@ -96,7 +96,7 @@ final class Lower
         'array_key_exists' => true, 'implode' => true, 'array_sum' => true, 'intdiv' => true, 'is_int' => true, 'is_float' => true,
         'is_string' => true, 'is_bool' => true, 'is_null' => true, 'is_array' => true, 'get_class' => true, 'is_object' => true,
         'ord' => true, 'chr' => true, 'strtolower' => true, 'substr' => true, '__ryu_msp' => true, 'intval' => true,
-        'floatval' => true, 'spl_object_id' => true, '__mc_array_id' => true, '__str_byte_at' => true, '__float_bits' => true,
+        'floatval' => true, 'spl_object_id' => true, '__mc_obj_addr' => true, '__mc_obj_from_addr' => true, '__mc_array_id' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
         'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
@@ -805,6 +805,8 @@ final class Lower
                         if ($ct->has($rc)) {
                             $extra[] = $rc . '____mc_defaults';
                             $extra[] = $ct->methodFn($rc, '__construct');
+                            // (a raised object is an object like any other: `nrt_tostr` names its __toString)
+                            $extra[] = $ct->userToString($rc);
                         }
                     }
                     if ($n instanceof TryCatch_ && $n->hasFinally) {
@@ -1825,6 +1827,11 @@ final class Lower
         } elseif (!($n instanceof StoreLocal) && !($n instanceof StoreProperty) && !($n instanceof \Compile\Mir\StoreStaticProp_)
             && $this->freshObj($n)) {
             $this->objRelease($v);
+        } elseif (($n instanceof \Compile\Mir\Invoke_ && self::kind($n->type) === 'o' && self::enumOf($n->type) === null)
+            || ($n instanceof Call && ($n->function === 'array_pop' || $n->function === 'array_shift') && \Compile\Mir\Ownership::isClosureValueType($n->type))) {
+            // (a popped closure: the element's count moved out to the discarded result)
+            // a discarded `$f()` object result: the callee's +1 (the call convention), php's temporary
+            $this->objRelease($v);
         } elseif (!($n instanceof StoreLocal) && $n->type->kind === Type::KIND_CELL && $this->own->tempCellOwned($n, false)) {
             $this->cellDrop($v);
         }
@@ -2046,6 +2053,29 @@ final class Lower
                 $this->call(ArrayRuntime::RETAIN, [$r], '');
             } elseif ($rk !== Ownership::RET_NONE) {
                 $this->reject('array return retain kind ' . (string)$rk, '');
+            }
+            if (self::cellElems($this->fd->returnType) && $v->type->isArray() && !self::cellElems($v->type) && self::typedElems($v->type)) {
+                // a typed buffer out of a cell-element return (`mixed[]` answering a `vec[int]` pack): its elements boxed,
+                // separated first when shared — a caller reads the words as cells
+                $c = $this->call(ArrayRuntime::COPY, [$r], 'a');
+                $this->arrRelease($r);
+                $go = $this->f->newBlock();
+                $un = $this->f->newBlock();
+                $box = $this->f->newBlock();
+                $done = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$c], 0, true, '', 'eq', $done->id, $go->id));
+                $this->start($go);
+                $h = $this->aluK('andi', $this->ldw($c, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+                $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'eq', $un->id, $box->id));
+                $this->start($un);
+                // an unstamped buffer (a literal): its class is the static element type
+                $this->stamp($c, self::hintOf($v->type->element ?? Type::cell()));
+                $this->br($box);
+                $this->start($box);
+                $this->call(StdRuntime::CELLIFY, [$c], '');
+                $this->br($done);
+                $this->start($done);
+                $r = $c;
             }
             $this->holdForDrops($r, 'a');
             $this->retWord = $r;
@@ -2528,6 +2558,33 @@ final class Lower
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
         $cond = self::CONDS[$n->op];
+        $le = self::enumOf($n->left->type);
+        $re = self::enumOf($n->right->type);
+        if ($le !== null && $re !== null && $le !== $re && \in_array($n->op, ['==', '===', '!=', '!==', '<>'], true)) {
+            // cases of two enums share ordinals natively: never the same case
+            $this->expr($n->left);
+            $this->expr($n->right);
+            $v = $this->kInt($n->op === '==' || $n->op === '===' ? 0 : 1);
+            if ($dst === '') {
+                $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $t1, $t2));
+                return -1;
+            }
+            return $v;
+        }
+        if (\in_array($n->op, ['<', '<=', '>', '>='], true) && $le !== null && $re !== null) {
+            // enum cases are uncomparable: `<` / `>` never hold, `<=` / `>=` only for the same case (php's enum handler)
+            $a = $this->expr($n->left);
+            $b = $this->expr($n->right);
+            /** @var int[] $srcs */
+            $srcs = $n->op === '<' || $n->op === '>' ? [$a, $a] : [$a, $b];
+            if ($dst === '') {
+                $this->emit(new LirOp('cbr', -1, $srcs, 0, false, '', $n->op === '<' || $n->op === '>' ? 'ne' : 'eq', $t1, $t2));
+                return -1;
+            }
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $d, $srcs, 0, false, '', $n->op === '<' || $n->op === '>' ? 'ne' : 'eq'));
+            return $d;
+        }
         $left = $n->left;
         $right = $n->right;
         if (self::imm12($left) && !self::imm12($right)) {
@@ -3994,12 +4051,14 @@ final class Lower
      * `intdiv(a, b)` / an int `/`: DivisionByZeroError on 0, ArithmeticError on PHP_INT_MIN / -1
      * (EmitLlvmBuiltins::intdiv), then a plain `sdiv`.
      */
-    private function intDiv(Node $l, Node $r): int
+    private function intDiv(Node $l, Node $r, string $frame = ''): int
     {
         $this->int($l);
         $this->int($r);
         $a = $this->expr($l);
         $b = $this->expr($r);
+        // (`intdiv()`: its raises carry the builtin's frame, {@see captureSite})
+        $this->raiseFrame = $frame;
         if (!($r instanceof IntConst) || $r->value === 0) {
             $this->raiseIf('eq', $b, 0, true, 'DivisionByZeroError', 'Division by zero');
         }
@@ -4011,6 +4070,7 @@ final class Lower
             $this->raiseIf('eq', $a, $this->kInt(\PHP_INT_MIN), false, 'ArithmeticError', 'Division of PHP_INT_MIN by -1 is not an integer');
             $this->start($ok);
         }
+        $this->raiseFrame = '';
         $d = $this->f->newVreg();
         $this->emit(new LirOp('div', $d, [$a, $b], 1));
         return $d;
@@ -4181,7 +4241,7 @@ final class Lower
             return $d;
         }
         if ($name === 'intdiv' && $argc === 2) {
-            return $this->intDiv($a[0], $a[1]);
+            return $this->intDiv($a[0], $a[1], 'intdiv');
         }
         if (($name === 'strtoupper' && $argc === 1 || $name === 'str_repeat' && $argc === 2) && \in_array(self::kind($a[0]->type), ['s', 'i', 'f'], true)) {
             $mark = \count($this->tmpV);

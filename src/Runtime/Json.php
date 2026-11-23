@@ -601,7 +601,8 @@ function __mc_json_enc(mixed $v, int $flags = 0, int $maxDepth = 512, int $depth
     // php stops at $depth and fails the WHOLE call; the caller turns a set slot
     // into `false`. Emitting "null" here and carrying on was this epic's own
     // divergence, introduced when the parameter was added.
-    if ($depth >= $maxDepth) { \__mc_json_err(1); return "null"; }
+    // Under JSON_PARTIAL_OUTPUT_ON_ERROR php sets the error and keeps encoding: `json_encode([[1]], PARTIAL, 1)` is "[[1]]".
+    if ($depth >= $maxDepth) { \__mc_json_err(1); if (($flags & 512) === 0) { return "null"; } }
     $pretty = ($flags & 128) !== 0;                 // JSON_PRETTY_PRINT
     $nl = $pretty ? "\n" : "";
     $pad = $pretty ? __mc_json_indent($depth + 1) : "";

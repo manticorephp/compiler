@@ -449,3 +449,18 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   (step 7); by-ref arguments through erased receivers; `__mc_require_value`; variadic constructors through a thunk;
   `#[Struct]`; untyped / readonly property unset.
 - Filed: #805, #806, #807. Tally: refused 394 → 187 (pass 2718, wrong 56).
+
+## Wrong-output round 3 (2026-11-22, `spike/native-wrong3`; detail: `stdlib.md` §25)
+
+- Closed: list-default property elements widened by foreign stores (shared), string params written by offset (#805,
+  shared), spread values into by-ref params (argc spread bit), typed property slots after erased by-ref calls, nested
+  cell lists into typed slots / params, `#[CompareKey]` and enum comparisons, silenced / inner-isset reads, `is_null` of
+  objects, `new $cls` roots from caller literals (PDO FETCH_OBJ), main-scope object unset, references through untyped
+  receivers (shared), `nrt_tostr` link failures (the FE case), private shadow slot classes, `get_exception_handler`,
+  arena chunk reuse, discarded invoke / popped closure results, typed returns from cell returns, rekinded foreach
+  bindings, json partial output (shared stdlib), enum / Closure built-ins in `method_exists`,
+  builtin trace frames, `?array` returns kept cells.
+- Ceilings kept: expected files vs project rule (#809), backtrace frame objects / hop lines, statement-end temporaries,
+  exception argument lifetimes, shapes (#783, #784), the cycle collector (#669), lazy ghosts, #806, #807, by-ref through
+  spreads / FCC (#781), TLS loopback.
+- Filed: #809. Tally: wrong 56 → 30 (pass 2747), front-end 1 → 0, refused 187 unchanged.

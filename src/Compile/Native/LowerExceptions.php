@@ -82,6 +82,8 @@ trait LowerExceptions
     private int $btEnt = -1;
     private int $btD = -1;
     private int $btD1 = -1;
+    /** The builtin a raise site sits in (`intdiv`): its frame heads the trace ({@see captureSite}). */
+    private string $raiseFrame = '';
     /** A dynamic call's hop (a thunk, `__nat_call_dyn` / `_arr`): no frame of its own, its target's name goes into the caller's entry */
     private bool $btPass = false;
     /** Source line of the node being lowered (call sites, `new` of a Throwable, raise sites) */
@@ -690,7 +692,13 @@ trait LowerExceptions
         $cd = $this->ct->classes[$class];
         $this->emit(new LirOp('st', -1, [$this->kInt($this->curLine), $e], $cd->propertyOffset('line')));
         $this->emit(new LirOp('st', -1, [$this->fileLit(), $e], $cd->propertyOffset('file')));
-        if ($this->btEnt >= 0) {
+        if ($this->btEnt >= 0 && $this->raiseFrame !== '' && !$this->btPass) {
+            // raised inside a builtin (intdiv): php's trace starts with the builtin's own frame, called from this line
+            $this->emit(new LirOp('st', -1, [$this->lit($this->raiseFrame), $this->btEnt], 0));
+            $this->emit(new LirOp('st', -1, [$this->kInt($this->curLine), $this->btEnt], 8));
+            $this->call(ObjectRuntime::BT_CAPTURE, [$e, $this->btD1, $this->kInt($cd->propertyOffset('traceNames')),
+                $this->kInt($cd->propertyOffset('traceLines'))], '');
+        } elseif ($this->btEnt >= 0) {
             $this->call(ObjectRuntime::BT_CAPTURE, [$e, $this->btD, $this->kInt($cd->propertyOffset('traceNames')),
                 $this->kInt($cd->propertyOffset('traceLines'))], '');
         }
@@ -738,7 +746,9 @@ trait LowerExceptions
             $this->userCall($this->synth(self::XH_STACK, [new \Compile\Mir\IntConst(1, Type::int_()), $n->args[0]], Type::cell(), $n));
             $fn = self::XH_DISPATCH;
         } elseif ($cells) {
-            $this->userCall($this->synth(self::XH_STACK, [new \Compile\Mir\IntConst(1, Type::int_()), new \Compile\Mir\NullConst(Type::null_())], Type::cell(), $n));
+            // the name as given: what get_exception_handler() answers
+            $h = \count($n->args) === 1 && $n->args[0] instanceof \Compile\Mir\StringConst ? $n->args[0] : new \Compile\Mir\NullConst(Type::null_());
+            $this->userCall($this->synth(self::XH_STACK, [new \Compile\Mir\IntConst(1, Type::int_()), $h], Type::cell(), $n));
         }
         if ($fn === '' || !isset($this->callees[$fn])) {
             $this->reject('set_exception_handler with a callable other than a function name', '');

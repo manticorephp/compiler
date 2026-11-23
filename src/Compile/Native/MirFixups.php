@@ -165,6 +165,11 @@ final class MirFixups
                         }
                     }
                 }
+                if ($n instanceof \Compile\Mir\Call && $n->function === 'get_exception_handler' && $n->args === []) {
+                    // natively set_exception_handler keeps its stack in __nat_xh_stack (LowerExceptions::exceptionHandler)
+                    $n->function = '__nat_xh_stack';
+                    $n->args = [new IntConst(0, Type::int_()), new \Compile\Mir\NullConst(Type::null_())];
+                }
                 if ($n instanceof \Compile\Mir\Call && ($n->function === 'count' || $n->function === 'sizeof') && \count($n->args) === 2
                     && $n->args[1] instanceof \Compile\Mir\IntConst && $n->args[1]->value === 0) {
                     // `count($x, COUNT_NORMAL)`: the one-argument count (LowerExprs routes every other mode)
@@ -186,7 +191,7 @@ final class MirFixups
                 if ($n instanceof \Compile\Mir\NewDynObj && !$user && $n->classExpr instanceof LoadLocal) {
                     // internal code naming its class in a local (`$cls = 'Filter\\FilterFailedException'; new $cls(…)`: the
                     // stdlib cannot spell a prelude class): that class is rooted in the registry ({@see ReflData::roots})
-                    foreach (self::stringStores($fd->body, $n->classExpr->name) ?: self::capturedStrings($m, $fd, $n->classExpr->name) as $lit) {
+                    foreach (self::stringStores($fd->body, $n->classExpr->name) ?: (self::capturedStrings($m, $fd, $n->classExpr->name) ?: self::paramStrings($m, $fd, $n->classExpr->name)) as $lit) {
                         foreach ($m->classes as $cn => $_) {
                             if (\strcasecmp((string)$cn, \ltrim($lit, '\\')) === 0) {
                                 $m->reflectNames[(string)$cn] = true;
@@ -270,6 +275,12 @@ final class MirFixups
                     $st = new StoreLocal($var, new LoadLocal($tmp, $n->array->type->element), $n->array->type->element);
                     $st->line = $n->body->line;
                     $st->ownOld = $n->ownDropValue;
+                    if (!$n->ownCoOwn) {
+                        // the plan co-owned the value by the body's re-box (`$v = $v` then own_retain $v): the store
+                        // below co-owns it now, so that retain would count it twice (the element leaked)
+                        $n->body->stmts = \array_values(\array_filter($n->body->stmts, fn(Node $s): bool => !($s instanceof \Compile\Mir\MemoryOp_
+                            && $s->op === 'own_retain' && $s->target instanceof LoadLocal && $s->target->name === $var)));
+                    }
                     $n->ownDropValue = null;
                     $n->ownCoOwn = false;
                     $n->ownBind = null;
@@ -824,6 +835,52 @@ final class MirFixups
             }
         }
         return [];
+    }
+
+    /**
+     * Literal strings the callers of `$fd` pass for its parameter `$name` (PDOStatement::makeObject('stdClass', …)): a
+     * direct / resolved-method call's argument, or an arm of a conditional there.
+     * @return string[]
+     */
+    private static function paramStrings(\Compile\Mir\Module $m, \Compile\Mir\FunctionDef $fd, string $name): array
+    {
+        $at = -1;
+        foreach ($fd->params as $i => $p) {
+            if ($p->name === $name) {
+                $at = $i;
+            }
+        }
+        if ($at < 0) {
+            return [];
+        }
+        $cut = \strrpos($fd->name, '__');
+        $meth = $cut !== false && $cut > 0 && ($fd->params[0]->name ?? '') === 'this' ? \substr($fd->name, $cut + 2) : '';
+        /** @var string[] $out */
+        $out = [];
+        foreach ($m->functions as $pf) {
+            /** @var Node[] $stack */
+            $stack = [$pf->body];
+            while ($stack !== []) {
+                $x = \array_pop($stack);
+                $arg = null;
+                if ($x instanceof \Compile\Mir\Call && $x->function === $fd->name) {
+                    $arg = $x->args[$at] ?? null;
+                } elseif ($meth !== '' && $x instanceof \Compile\Mir\MethodCall_ && \strcasecmp($x->method, $meth) === 0) {
+                    $arg = $x->args[$at - 1] ?? null;
+                }
+                foreach ($arg instanceof \Compile\Mir\Ternary ? [$arg->then, $arg->else_] : [$arg] as $v) {
+                    if ($v instanceof \Compile\Mir\StringConst) {
+                        $out[] = $v->value;
+                    }
+                }
+                foreach (\Compile\Mir\Walk::children($x) as $c) {
+                    if ($c !== null) {
+                        $stack[] = $c;
+                    }
+                }
+            }
+        }
+        return $out;
     }
 
     private static function stringStores(Node $n, string $name): array

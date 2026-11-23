@@ -641,10 +641,26 @@ trait LowerCells
             $tk = $a->type->kind;
             $want = ['is_int' => Type::KIND_INT, 'is_string' => Type::KIND_STRING, 'is_bool' => Type::KIND_BOOL,
                 'is_array' => Type::KIND_ARRAY, 'is_null' => Type::KIND_NULL, 'is_float' => Type::KIND_FLOAT];
-            if (!self::isNull($a)) {
-                $this->expr($a);
+            $ak = self::kind($a->type);
+            if (self::isNull($a)) {
+                return $this->kInt($tk === $want[$fn] ? 1 : 0);
             }
-            return $this->kInt($tk === $want[$fn] ? 1 : 0);
+            $v = $this->expr($a);
+            $r = $this->kInt($tk === $want[$fn] ? 1 : 0);
+            if ($fn === 'is_null' && $ak === 'o' && self::enumOf($a->type) === null) {
+                // a `?C` value is the null pointer when null
+                $r = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $r, [$v], 0, true, '', 'eq'));
+            }
+            // a fresh value read to a scalar is released once read (a call's result: php's temporary)
+            if ($ak === 'o' && $this->freshObj($a) && self::enumOf($a->type) === null) {
+                $this->objRelease($v);
+            } elseif ($ak === 's' && $this->freshStr($a)) {
+                $this->release($v);
+            } elseif ($ak === 'a' && self::freshArr($a)) {
+                $this->arrRelease($v);
+            }
+            return $r;
         }
         $c = $this->cellOf($a);
         $own = $this->cellOwned($a);
@@ -1875,8 +1891,14 @@ trait LowerCells
         $ok = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$r, $this->kInt(CellRuntime::MISSING)], 0, false, '', 'eq', $miss->id, $ok->id));
         $saved = $this->enterCold($miss);
-        $msg = $this->call($this->keyed($kk, ArrayRuntime::KEY_MSG, ArrayRuntime::KEY_MSG_S, ArrayRuntime::KEY_MSG_C), [$key], 's');
-        $this->raise('OutOfBoundsException', $msg, true);
+        if ($n->silenced || $n->probe) {
+            // `@$c[$k]`: php's warning silenced, the read answers null
+            $this->emit(new LirOp('mov', $r, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+            $this->br($ok);
+        } else {
+            $msg = $this->call($this->keyed($kk, ArrayRuntime::KEY_MSG, ArrayRuntime::KEY_MSG_S, ArrayRuntime::KEY_MSG_C), [$key], 's');
+            $this->raise('OutOfBoundsException', $msg, true);
+        }
         $this->cur = $saved;
         $this->start($ok);
         $this->truncTmp($mark);
@@ -2378,7 +2400,8 @@ trait LowerCells
         $cid = $b->ld($b->ld($o, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
         foreach ($this->usedClasses as $c => $_) {
             $m = $this->ct->userToString($c);
-            if ($m === '') {
+            if ($m === '' || !isset($this->callees[$m])) {
+                // (a class only a clone's arm names, never instantiated: its __toString was not reached, no object has it)
                 continue;
             }
             $y = $b->block();
@@ -2434,6 +2457,35 @@ trait LowerCells
         $diff = $b->block();
         $b->cbr('eq', $cx, $cy, false, $cls, $diff);
         $b->at($diff);
+        /** @var string[] $keyed */
+        $keyed = [];
+        foreach ($this->usedClasses as $c => $_) {
+            if ($this->cmpKeys((string)$c) !== []) {
+                $keyed[] = (string)$c;
+            }
+        }
+        if (\count($keyed) > 1) {
+            // two classes that both mark compare keys compare by them (php's DateTime handler across DateTimeImmutable)
+            foreach ($keyed as $kx) {
+                $hx = $b->block();
+                $nx = $b->block();
+                $b->cbr('eq', $cx, $b->k($this->ct->classId($kx)), false, $hx, $nx);
+                $b->at($hx);
+                foreach ($keyed as $ky) {
+                    if ($ky === $kx) {
+                        continue;
+                    }
+                    $hy = $b->block();
+                    $ny = $b->block();
+                    $b->cbr('eq', $cy, $b->k($this->ct->classId($ky)), false, $hy, $ny);
+                    $b->at($hy);
+                    $this->ocmpKeyed($b, $x, $y, $kx, $ky, $mode, $same);
+                    $b->at($ny);
+                }
+                $b->br($nx);
+                $b->at($nx);
+            }
+        }
         $two = $b->f->newVreg();
         $b->emit(new LirOp('lsli', $two, [$order], 1));
         $b->ret($two);
@@ -2482,6 +2534,11 @@ trait LowerCells
                 $b->at($n1);
                 continue;
             }
+            if ($this->cmpKeys((string)$c) !== []) {
+                $this->ocmpKeyed($b, $x, $y, (string)$c, (string)$c, $mode, $same);
+                $b->at($n1);
+                continue;
+            }
             foreach ($cd->propertyNames as $prop) {
                 $off = $this->slotOf($c, $prop);
                 $pt = $this->slotType($c, $prop);
@@ -2507,33 +2564,7 @@ trait LowerCells
                     $b->cbr('eq', $ix, 0, true, $after, $chk);
                     $b->at($chk);
                 }
-                $wx = $b->ld($x, $off);
-                $wy = $b->ld($y, $off);
-                [$ax, $kind] = $this->propOperand($b, $wx, $pt, $pk);
-                [$ay] = $this->propOperand($b, $wy, $pt, $pk);
-                $m = $b->k(($kind << 4) | ($kind << 8));
-                $isO = $b->block();
-                $isE = $b->block();
-                $next = $b->block();
-                $b->cbr('eq', $mode, ArrayRuntime::CMP_ORDER, true, $isO, $isE);
-                $b->at($isE);
-                $e = $b->call(CellRuntime::EQ, [$ax, $ay, $m]);
-                $this->ocmpLeave($b);
-                $eOk = $b->block();
-                $eBad = $b->block();
-                $b->cbr('ne', $e, 0, true, $eOk, $eBad);
-                $b->at($eBad);
-                $b->ret($b->k(0));
-                $b->at($eOk);
-                $b->br($next);
-                $b->at($isO);
-                $o = $b->call(CellRuntime::CMP, [$ax, $ay, $m]);
-                $this->ocmpLeave($b);
-                $oBad = $b->block();
-                $b->cbr('eq', $o, 0, true, $next, $oBad);
-                $b->at($oBad);
-                $b->ret($o);
-                $b->at($next);
+                $this->ocmpProp($b, $b->ld($x, $off), $b->ld($y, $off), $pt, $pk, $mode);
                 if ($after !== null) {
                     $b->br($after);
                     $b->at($after);
@@ -2553,6 +2584,64 @@ trait LowerCells
         $b->emit(new LirOp('lsli', $unc, [$order], 1));
         $b->ret($unc);
         return $b->f;
+    }
+
+    /** One property of {@see ocmpFunction}: words `$wx` / `$wy` of slot type `$pt` compared; a difference returns. */
+    private function ocmpProp(LirBuilder $b, int $wx, int $wy, Type $pt, string $pk, int $mode): void
+    {
+        [$ax, $kind] = $this->propOperand($b, $wx, $pt, $pk);
+        [$ay] = $this->propOperand($b, $wy, $pt, $pk);
+        $m = $b->k(($kind << 4) | ($kind << 8));
+        $isO = $b->block();
+        $isE = $b->block();
+        $next = $b->block();
+        $b->cbr('eq', $mode, ArrayRuntime::CMP_ORDER, true, $isO, $isE);
+        $b->at($isE);
+        $e = $b->call(CellRuntime::EQ, [$ax, $ay, $m]);
+        $this->ocmpLeave($b);
+        $eOk = $b->block();
+        $eBad = $b->block();
+        $b->cbr('ne', $e, 0, true, $eOk, $eBad);
+        $b->at($eBad);
+        $b->ret($b->k(0));
+        $b->at($eOk);
+        $b->br($next);
+        $b->at($isO);
+        $o = $b->call(CellRuntime::CMP, [$ax, $ay, $m]);
+        $this->ocmpLeave($b);
+        $oBad = $b->block();
+        $b->cbr('eq', $o, 0, true, $next, $oBad);
+        $b->at($oBad);
+        $b->ret($o);
+        $b->at($next);
+    }
+
+    /**
+     * The properties class `$c` marks `#[Manticore\Attr\CompareKey]` (EmitLlvm's cmpKeyProps): its compare view, which
+     * also compares against another keyed class (a DateTime against a DateTimeImmutable, by instant).
+     * @return string[]
+     */
+    private function cmpKeys(string $c): array
+    {
+        $out = [];
+        foreach ($this->ct->classes[$c]->propertyMeta as $pn => $pm) {
+            foreach ($pm->attributes as $an) {
+                if (\ltrim((string)$an, '\\') === 'Manticore\Attr\CompareKey') {
+                    $out[] = (string)$pn;
+                }
+            }
+        }
+        return $out;
+    }
+
+    /** The keys of `$cx` (x) against the same-named keys of `$cy` (y), then equal (`$same`). */
+    private function ocmpKeyed(LirBuilder $b, int $x, int $y, string $cx, string $cy, int $mode, int $same): void
+    {
+        foreach ($this->cmpKeys($cx) as $pn) {
+            $pt = $this->slotType($cx, $pn);
+            $this->ocmpProp($b, $b->ld($x, $this->slotOf($cx, $pn)), $b->ld($y, $this->slotOf($cy, $pn)), $pt, self::kind($pt), $mode);
+        }
+        $b->ret($same);
     }
 
     /**
@@ -2812,6 +2901,12 @@ trait LowerCells
         $rk = self::kind($n->right->type);
         if ($lk === 'a' && $rk === 'a') {
             return $this->arrayCmpValue('<=>', $n->left, $n->right, true);
+        }
+        if ($lk === 'i' && $rk === 'i' && self::enumOf($n->left->type) !== null && self::enumOf($n->right->type) !== null) {
+            // two enum cases: the same case is 0, any other pair uncomparable (php's enum handler answers 1)
+            $ne = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $ne, [$this->expr($n->left), $this->expr($n->right)], 0, false, '', 'ne'));
+            return $ne;
         }
         if (($lk === 'i' || $lk === 'f') && ($rk === 'i' || $rk === 'f')
             && ($n->left->type->kind === Type::KIND_BOOL) === ($n->right->type->kind === Type::KIND_BOOL)) {

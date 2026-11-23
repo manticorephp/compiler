@@ -558,8 +558,29 @@ trait LowerArrays
     {
         $kk = $this->keyKind($n->index);
         $key = $this->expr($n->index);
-        if ($n->probe && \in_array(self::kind($n->type), ['i', 'f', 'a', 'o', 'c', 's'], true) && self::enumOf($n->type) === null) {
+        if (($n->probe || $n->silenced) && \in_array(self::kind($n->type), ['i', 'f', 'a', 'o', 'c', 's'], true) && self::enumOf($n->type) === null) {
+            // (`@$a[$k]`: the silenced read answers null, as a probe)
             return $this->probeRead($n, $a, $kk, $key);
+        }
+        if ($n->probe || $n->silenced) {
+            // a probed level of no known class (a key a shape does not name: `isset($doc['m'][$k])`): a miss reads 0
+            $mark = \count($this->tmpV);
+            if ($kk === 's' && $this->freshStr($n->index)) {
+                $this->pushTmp($key, 's');
+            }
+            $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
+            $this->truncTmp($mark);
+            $this->freshKey($n->index, $kk, $key);
+            $d = $this->f->newVreg();
+            $hit = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('const', $d, [], 0));
+            $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $hit->id));
+            $this->start($hit);
+            $this->emit(new LirOp('mov', $d, [$this->erasedRead($n, $a, $this->ldw($p, 0))]));
+            $this->br($join);
+            $this->start($join);
+            return $d;
         }
         if ($kk === 'i') {
             return $this->erasedRead($n, $a, $this->getInt($a, $key));
@@ -821,6 +842,10 @@ trait LowerArrays
         $join = $this->f->newBlock();
         $this->emit(new LirOp('const', $d, [], 0));
         foreach ($n->targets as $t) {
+            for ($ib = $t instanceof ArrayAccess_ ? $t->array : null; $ib instanceof ArrayAccess_; $ib = $ib->array) {
+                // an inner level of `isset($a['m'][$k])` is probed too: a missing one makes the isset false, never raises
+                $ib->probe = true;
+            }
             $pe = null;
             $pb = $t instanceof ArrayAccess_ ? $t->array : null;
             while ($pb instanceof ArrayAccess_) {
@@ -1463,8 +1488,8 @@ trait LowerArrays
         $w = $this->slotWord($n->value, $slot);
         $inner = $base->type->isArray() ? $base->type->element : null;
         if ($slot === 'a' && $inner !== null && $inner->isArray() && $inner->element !== null && self::kind($n->value->type) === 'a'
-            && self::cellElems($n->value->type) && \in_array($inner->element->kind, [Type::KIND_INT, Type::KIND_BOOL, Type::KIND_FLOAT, Type::KIND_STRING], true)) {
-            // a cell list into a slot whose arrays hold one scalar class (`array<string, bool[]>`): converted, as a
+            && self::cellElems($n->value->type) && self::typedElems($inner)) {
+            // a cell list into a slot whose arrays hold one class (`array<string, bool[]>`, `T[][]`): converted, as a
             // typed parameter converts it, so a later typed read of the element is not a cell word
             $t = $this->typedConv($w, $inner, $this->lit(''), $this->lit(''));
             $this->arrRelease($w);
@@ -1767,7 +1792,7 @@ trait LowerArrays
             $this->rejectNode($n);
         }
         $r = $this->expr($v);
-        if (self::cellElems($v->type) && self::typedElems($n->type) && isset($this->ownLocals[$n->name])) {
+        if (self::cellElems($v->type) && self::typedElems($n->type) && isset($this->ownLocals[$n->name]) && !($v instanceof ArrayLit && $v->elements === [])) {
             // a cell-element array into a typed-element local (`/** @var string[] $t */ $t = mixed_array()`): the
             // elements converted into a fresh buffer of the local's class (php's values are typeless; LLVM rebuilds too)
             $t = $this->typedConv($r, $n->type, $this->lit(''), $this->lit(''));
@@ -1799,7 +1824,7 @@ trait LowerArrays
             $this->ownOp($n->ownNew);
             return $l;
         }
-        if (self::cellElems($v->type) && self::typedElems($n->type)) {
+        if (self::cellElems($v->type) && self::typedElems($n->type) && !($v instanceof ArrayLit && $v->elements === [])) {
             $this->reject('store of' . $v->type->toString() . ' into the borrowed typed-element local $' . $n->name, $n->type->toString());
         }
         $this->elemReadCoOwn($v, $n->name, $r);
