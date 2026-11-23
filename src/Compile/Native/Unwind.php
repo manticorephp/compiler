@@ -25,12 +25,13 @@ final class Unwind
         /** @var array<int, array{int, int}> $rel */
         $rel = [];
         foreach ($t->off as $sym => $base) {
-            if (!isset($t->marks[$sym])) {
+            if (!isset($t->markIn[$sym])) {
                 continue;
             }
             $ins = '';
             $at = 0;
-            foreach ($t->marks[$sym] as [$off, $in]) {
+            foreach ($t->markIn[$sym] as $i => $in) {
+                $off = $t->markOff[$sym][$i];
                 if ($in->op !== 'cfi' || $in->sym === 'compact') {
                     continue;
                 }
@@ -99,7 +100,7 @@ final class Unwind
         $out = '';
         $rel = [];
         foreach ($t->off as $sym => $_) {
-            foreach ($t->marks[$sym] ?? [] as [$off, $in]) {
+            foreach ($t->markIn[$sym] ?? [] as $in) {
                 if ($in->op === 'cfi' && $in->sym === 'compact') {
                     $rel[] = [\strlen($out), $sym];
                     $out .= \pack('PVVPP', 0, $t->size[$sym], $in->imm, 0, 0);

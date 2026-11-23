@@ -38,8 +38,9 @@ final class ObjectWriter
                                        ?Debug $dbg = null, ?Text $t = null): void
     {
         $t ??= Text::encode($functions);
+        // (the text is not copied to pad it: its padding is written with the next section's)
         $text = $t->bytes;
-        $text .= \str_repeat("\0", (-\strlen($text)) & 7);
+        $textPad = (-\strlen($text)) & 7;
         $csOff = self::blobOffsets($data);
         $cstr = self::blob($data);
         $pdOff = self::blobOffsets($ptrData);
@@ -77,7 +78,7 @@ final class ObjectWriter
         foreach ($secs as $i => [$_s, $_n, $bytes, $al, $_f]) {
             $a = ($a + (1 << $al) - 1) & ~((1 << $al) - 1);
             $addr[$i] = $a;
-            $a += \strlen($bytes);
+            $a += \strlen($bytes) + ($i === 0 ? $textPad : 0);
         }
         $extra = [];
         if ($cu !== '') {
@@ -132,21 +133,18 @@ final class ObjectWriter
             $symIdx[$name] = $n++;
             $bo += ($size + 15) & ~15;
         }
-        /** @var string[] $targets */
-        $targets = [];
-        foreach ($t->relocs as $rl) {
-            $targets[] = $rl->sym;
-        }
-        foreach ($relocs as $rows) {
-            foreach ($rows as $tg) {
-                $targets[] = $tg;
-            }
-        }
         /** @var array<string, bool> $undef */
         $undef = [];
-        foreach ($targets as $name) {
+        foreach ($t->relocSym as $name) {
             if (!isset($t->off[$name]) && !isset($symIdx[$name])) {
                 $undef[$name] = true;
+            }
+        }
+        foreach ($relocs as $rows) {
+            foreach ($rows as $name) {
+                if (!isset($t->off[$name]) && !isset($symIdx[$name])) {
+                    $undef[$name] = true;
+                }
             }
         }
         // functions: readable names, local (all but `main`) with a Debug; the mangled names, all external, without
@@ -178,8 +176,8 @@ final class ObjectWriter
         /** @var array<int, string> $rel section index → relocation entries */
         $rel = [];
         $r0 = '';
-        foreach ($t->relocs as $rl) {
-            $r0 .= \pack('VV', $rl->offset, $symIdx[$rl->sym] | (1 << 27) | Target::machoReloc($rl->type));
+        foreach ($t->relocOff as $i => $off) {
+            $r0 .= \pack('VV', $off, $symIdx[$t->relocSym[$i]] | (1 << 27) | Target::machoReloc($t->relocType[$i]));
         }
         $rel[0] = $r0;
         $rel[2] = self::dataRelocs($pdOff, $relocs, $symIdx);
@@ -224,7 +222,7 @@ final class ObjectWriter
             . \pack('PPPPVVVV', 0, $bssAddr + $bssLen, $textOff, $fileLen, 7, 7, $nsect, 0);
         foreach ($secs as $i => [$seg, $name, $bytes, $al, $flags]) {
             $nr = \intdiv(\strlen($rel[$i] ?? ''), 8);
-            $out .= self::sect($name, $seg, $addr[$i], \strlen($bytes), $textOff + $addr[$i], $al, $nr > 0 ? $relAt[$i] : 0, $nr, $flags);
+            $out .= self::sect($name, $seg, $addr[$i], \strlen($bytes) + ($i === 0 ? $textPad : 0), $textOff + $addr[$i], $al, $nr > 0 ? $relAt[$i] : 0, $nr, $flags);
             if ($i === 3) {
                 $out .= self::sect('__bss', '__DATA', $bssAddr, $bssLen, 0, 4, 0, 0, 0x1);
             }
@@ -233,13 +231,24 @@ final class ObjectWriter
         $out .= \pack('VVVVVV', 0x2, 24, $symOff, $n, $strOff, \strlen($strtab));
         $out .= \pack('VVVVVVVV', 0xB, 80, 0, $nLocal, $nLocal, $nExt, $nLocal + $nExt, $nUndef)
             . \str_repeat("\0", 48);
+        // streamed to the file piece by piece: the whole object as one string (and each section's padded copy on the way
+        // in) was a gigabyte of transient strings for the self-compile
+        $ok = \Manticore\write_file($path, $out);
+        $pos = \strlen($out);
+        unset($out);
         foreach ($secs as $i => [$_s, $_n, $bytes, $_a, $_f]) {
-            $out .= \str_repeat("\0", $textOff + $addr[$i] - \strlen($out)) . $bytes;
+            $ok = $ok && \Manticore\append_file_bytes($path, \str_repeat("\0", $textOff + $addr[$i] - $pos))
+                && \Manticore\append_file_bytes($path, $bytes);
+            $pos = $textOff + $addr[$i] + \strlen($bytes);
         }
-        $out .= \str_repeat("\0", $relOff - \strlen($out)) . \implode('', $rel);
-        $out .= \str_repeat("\0", $symOff - \strlen($out)) . \implode('', $nlist);
-        $out .= $strtab;
-        if (\file_put_contents($path, $out) === false) {
+        $ok = $ok && \Manticore\append_file_bytes($path, \str_repeat("\0", $relOff - $pos));
+        $pos = $relOff;
+        foreach ($rel as $bytes) {
+            $ok = $ok && \Manticore\append_file_bytes($path, $bytes);
+            $pos += \strlen($bytes);
+        }
+        $ok = $ok && \Manticore\append_file_bytes($path, \str_repeat("\0", $symOff - $pos) . \implode('', $nlist) . $strtab);
+        if (!$ok) {
             throw new \RuntimeException("cannot write $path");
         }
     }

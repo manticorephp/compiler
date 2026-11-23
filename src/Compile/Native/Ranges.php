@@ -82,7 +82,11 @@ final class Ranges
             }
         }
         $first[$nb] = $p;
-        foreach ($occ as $v => $ev) {
+        // each vreg's events are dropped once its ranges are built: the peak is one of the two, not both
+        foreach (\array_keys($occ) as $v) {
+            $ev = $occ[$v];
+            $ob = $occB[$v];
+            unset($occ[$v], $occB[$v]);
             // live-out blocks: predecessors of a block it is live into, walked back until a def
             /** @var array<int, bool> $in */
             $in = [];
@@ -95,6 +99,7 @@ final class Ranges
                 $work[] = $i;
             }
             $defs = $defB[$v] ?? [];
+            unset($defB[$v], $up[$v]);
             while ($work !== []) {
                 $i = \array_pop($work);
                 foreach ($pred[$i] as $q) {
@@ -106,7 +111,7 @@ final class Ranges
                 }
             }
             $bs = $out;
-            foreach ($occB[$v] as $i) {
+            foreach ($ob as $i) {
                 $bs[$i] = true;
             }
             \krsort($bs);
@@ -115,7 +120,6 @@ final class Ranges
             /** @var int[] $rs reverse-built: head = last pair */
             $rs = [];
             $j = \count($ev) - 1;
-            $ob = $occB[$v];
             foreach ($bs as $i => $_) {
                 $from = 2 * $first[$i];
                 if (isset($out[$i])) {

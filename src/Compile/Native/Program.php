@@ -111,18 +111,21 @@ final class Program
                 // (`__main` stays live: staticInits prepends to it)
                 self::park($lf);
             }
+            $lower->releaseMir($fd);
             $lirs[] = $lf;
         }
         if (\Compile\Stats::reporting()) {
             $ops = 0;
             $cv = 0;
             $bytes = 0;
+            $nb = 0;
             foreach ($lirs as $lf) {
                 $cv += \count($lf->cellVregs);
+                $nb += \count($lf->blocks);
                 $ops += Inline::size($lf);
                 $bytes += \strlen((string)$lf->parked);
             }
-            \Compile\Stats::line('native lowered: ' . (string)\count($lirs) . ' functions, ' . (string)$ops . ' ops, ' . (string)$cv . ' cell vregs, '
+            \Compile\Stats::line('native lowered: ' . (string)\count($lirs) . ' functions, ' . (string)$ops . ' ops, ' . (string)$nb . ' blocks, ' . (string)$cv . ' cell vregs, '
                 . (string)\intdiv($bytes, 1 << 20) . ' MB parked');
         }
         if (Lower::$refusals !== []) {
@@ -181,6 +184,8 @@ final class Program
         $void = \Compile\Mir\Type::void();
         foreach ($module->functions as $fd) {
             $fd->body = new \Compile\Mir\Block([], $void);
+            $fd->ownStmtNodes = [];
+            $fd->ownStmtDrops = [];
         }
         $fns = [];
         \Compile\Stats::line('native MIR released');
@@ -208,6 +213,7 @@ final class Program
             $n = \count($ops);
             /** @var list<LirOp> $keep */
             $keep = [];
+            $key = '';
             $w = 0;
             for ($i = 0; $i < $n; $i++) {
                 $o = $ops[$i];
@@ -215,38 +221,58 @@ final class Program
                 if ($o->op !== 'param' && !$term) {
                     $w++;
                 }
-                if ($term) {
-                    // (its targets; no operand is read)
-                    $keep[] = new LirOp($o->op, -1, [], 0, false, '', $o->cond, $o->t1, $o->t2);
-                } elseif ($o->isCall() || $o->op === 'adr' || $o->op === 'setexc' || $o->op === 'takeexc'
+                if ($term || $o->isCall() || $o->op === 'adr' || $o->op === 'setexc' || $o->op === 'takeexc'
                     || ($i + 1 < $n && $ops[$i + 1]->op === 'chkexc') || ($i > 0 && $ops[$i - 1]->isCall())) {
-                    $keep[] = self::skelOp($o);
+                    $k = self::skelKey($o);
+                    $keep[] = self::skelOp($o, $k);
+                    $key .= $k . "\x1e";
                 }
             }
-            $b->ops = $keep;
+            // blocks of the same shape share one list (a store into one, EhVerify::strip, separates it). (Not `??=`:
+            // the front end types that join a cell, and the cell store erased `LirBlock::$ops` to `vec[cell]` program-wide.)
+            if (!isset(self::$skelLists[$key])) {
+                self::$skelLists[$key] = $keep;
+            }
+            $b->ops = self::$skelLists[$key];
             $b->w = $w;
         }
     }
 
     /** @var array<string, LirOp> the shared skeleton ops ({@see skelOp}), for one link */
     private static array $skel = [];
+    /** @var array<string, list<LirOp>> the shared skeleton op lists ({@see park}), for one link */
+    private static array $skelLists = [];
+
+    /** {@see skelOp}'s sharing key: everything the skeleton keeps of `$o` */
+    private static function skelKey(LirOp $o): string
+    {
+        if ($o->isTerminator()) {
+            return $o->op . "\x1f" . $o->cond . "\x1f" . (string)$o->t1 . "\x1f" . (string)$o->t2;
+        }
+        return $o->op . "\x1f" . $o->sym . "\x1f" . $o->cond . "\x1f" . (string)($o->isCall() ? \count($o->srcs) : 0)
+            . "\x1f" . ($o->hasImm ? (string)$o->imm : '');
+    }
 
     /**
      * `$o` as the skeleton keeps it: what the passes over a parked body read — a call's symbol, argument count and
-     * variadic start, an `adr`'s symbol, a `setexc`'s cond, any op's name — and nothing per site, so one shared op
-     * stands for every call of a helper with as many arguments (most of the program's ops).
+     * variadic start, an `adr`'s symbol, a `setexc`'s cond, any op's name, a terminator's targets — and nothing per
+     * site, so one shared op stands for every call of a helper with as many arguments (most of the program's ops),
+     * and one for every `br` to the same block id.
      */
-    private static function skelOp(LirOp $o): LirOp
+    private static function skelOp(LirOp $o, string $k): LirOp
     {
-        $n = $o->isCall() ? \count($o->srcs) : 0;
-        $k = $o->op . "\x1f" . $o->sym . "\x1f" . $o->cond . "\x1f" . (string)$n . "\x1f" . ($o->hasImm ? (string)$o->imm : '');
         if (!isset(self::$skel[$k])) {
-            /** @var list<int> $srcs */
-            $srcs = [];
-            for ($i = 0; $i < $n; $i++) {
-                $srcs[] = 0;
+            if ($o->isTerminator()) {
+                self::$skel[$k] = new LirOp($o->op, -1, [], 0, false, '', $o->cond, $o->t1, $o->t2);
+            } else {
+                $n = $o->isCall() ? \count($o->srcs) : 0;
+                /** @var list<int> $srcs */
+                $srcs = [];
+                for ($i = 0; $i < $n; $i++) {
+                    $srcs[] = 0;
+                }
+                self::$skel[$k] = new LirOp($o->op, -1, $srcs, $o->hasImm ? $o->imm : 0, $o->hasImm, $o->sym, $o->cond);
             }
-            self::$skel[$k] = new LirOp($o->op, -1, $srcs, $o->hasImm ? $o->imm : 0, $o->hasImm, $o->sym, $o->cond);
         }
         return self::$skel[$k];
     }
@@ -363,6 +389,7 @@ final class Program
         }
         $inl = new Inline($lirs, $leaves, $relocs);
         self::$skel = [];
+        self::$skelLists = [];
         $inline = !isset(Optimize::$off['inline']);
         $time = \getenv('NBE_TIME') === '1';
         /** @var array<string, int> $us phase → microseconds (NBE_TIME=1) */
@@ -379,10 +406,12 @@ final class Program
         $put = [];
         /** @var array<string, int[]> $budgets the same, of a hit */
         $budgets = [];
-        /** @var array<string, string> $early symbol → machine code of a function selected as soon as it was optimized, encoded */
+        /** @var array<string, CodePiece> $early symbol → machine code of a function selected as soon as it was optimized */
         $early = [];
         /** @var array<string, string[]> $refs symbol → the functions and data an early-selected function references ({@see live}) */
         $refs = [];
+        // (before the inline loop: a function no caller can inline is encoded as soon as it is selected)
+        $p->text = self::$keepInsts ? null : new Text();
         foreach ($inl->order() as $lf) {
             $t0 = \hrtime(true);
             if ($lf->parked !== null) {
@@ -426,11 +455,11 @@ final class Program
                 self::slow($lf, 'inline+opt', \hrtime(true) - $t0);
             }
             $cat[self::category($lf)] += \intdiv(\hrtime(true) - $t0, 1000);
-            if (self::$jobs <= 1 && !$inl->inlinable($lf->symbol, Inline::size($lf))) {
+            if ($p->text !== null && self::$jobs <= 1 && !$inl->inlinable($lf->symbol, Inline::size($lf))) {
                 // no caller can inline it: selected now (selection depends on the function alone), its LIR released;
                 // what it references is kept for the liveness walk
                 $refs[$lf->symbol] = self::references($lf);
-                $early[$lf->symbol] = PartCache::encodeInsts(self::select($lf, $inl, $cache, $keys, $put, $us, $cat));
+                $early[$lf->symbol] = $p->text->piece($lf->symbol, self::relaxed(self::select($lf, $inl, $cache, $keys, $put, $us, $cat)));
                 $lf->blocks = [];
             }
         }
@@ -455,7 +484,7 @@ final class Program
                 }
                 foreach ($all as $lf) {
                     if (!isset($kept[$lf->symbol]) && isset($put[$lf->symbol]) && !isset($early[$lf->symbol])) {
-                        self::queueEntry($lf, self::entryOps($lf), null, $keys[$lf->symbol], $put[$lf->symbol], $inl);
+                        self::queueEntry($lf, self::entryBlock($lf), null, $keys[$lf->symbol], $put[$lf->symbol], $inl);
                     }
                     if (!isset($kept[$lf->symbol])) {
                         // inlined everywhere: its body is garbage now
@@ -489,7 +518,6 @@ final class Program
         $us['isel'] += \intdiv(\hrtime(true) - $t0, 1000);
         unset($todo);
         // layout order: each function selected (or decoded) and streamed into the text, its LIR released after
-        $p->text = self::$keepInsts ? null : new Text();
         foreach ($lirs as $lf) {
             $sym = $lf->symbol;
             if (isset($sel[$sym])) {
@@ -500,9 +528,10 @@ final class Program
             } elseif (isset($done[$sym])) {
                 $insts = PartCache::decodeInsts($done[$sym]);
                 unset($done[$sym]);
-            } elseif (isset($early[$sym])) {
-                $insts = PartCache::decodeInsts($early[$sym]);
+            } elseif (isset($early[$sym]) && $p->text !== null) {
+                $p->text->put($sym, $early[$sym]);
                 unset($early[$sym]);
+                continue;
             } else {
                 $insts = self::select($lf, $inl, $cache, $keys, $put, $us, $cat);
             }
@@ -565,14 +594,18 @@ final class Program
     /** One function's machine code into the program: streamed into the text, or kept ({@see $keepInsts}). @param Inst[] $insts */
     private static function emitCode(self $p, string $sym, array $insts): void
     {
-        if (!Target::$x64) {
-            $insts = Arm64\Encoder::relax($insts);
-        }
+        $insts = self::relaxed($insts);
         if ($p->text !== null) {
             $p->text->add($sym, $insts);
         } else {
             $p->functions[$sym] = $insts;
         }
+    }
+
+    /** `$insts` with every arm64 branch in range ({@see Arm64\Encoder::relax}). @param Inst[] $insts @return Inst[] */
+    private static function relaxed(array $insts): array
+    {
+        return Target::$x64 ? $insts : Arm64\Encoder::relax($insts);
     }
 
     /** `-j N` (N > 1): processes that select the functions without a cache hit (cache.md §4) */
@@ -609,18 +642,17 @@ final class Program
 
     /**
      * Queue `$lf`'s cache entry, encoded now so the function's LIR and machine code can be released: its entry block's
-     * optimized ops `$entry` (the range scan reorders them), machine code `$insts` (null: inlined everywhere, never selected).
-     * @param LirOp[] $entry
+     * optimized ops (`$entry`'s: the range scan reorders them), machine code `$insts` (null: inlined everywhere, never selected).
      * @param ?Inst[] $insts
      * @param int[] $budget
      */
-    private static function queueEntry(LirFunc $lf, array $entry, ?array $insts, string $key, array $budget, Inline $inl): void
+    private static function queueEntry(LirFunc $lf, LirBlock $entry, ?array $insts, string $key, array $budget, Inline $inl): void
     {
         /** @var LirOp[] $now */
         $now = [];
         if ($lf->blocks !== []) {
             $now = $lf->blocks[0]->ops;
-            $lf->blocks[0]->ops = $entry;
+            $lf->blocks[0]->ops = $entry->ops;
         }
         $size = Inline::size($lf);
         $full = $insts === null || $inl->inlinable($lf->symbol, $size);
@@ -636,16 +668,17 @@ final class Program
     }
 
     /**
-     * The entry block's ops, none for a released body. (Not `$lf->blocks[0]->ops ?? []`: the front end types that
-     * chain a cell, and the cell store erased `LirBlock::$ops` to `vec[cell]` program-wide.)
-     * @return LirOp[]
+     * A copy of the entry block's ops (none for a released body), held in a block: an array would travel as a method
+     * parameter, which takes every call site's element type and erased `LirBlock::$ops` ({@see LirBlock::$ops}). (Not
+     * `$lf->blocks[0]->ops ?? []` either: the front end types that chain a cell.)
      */
-    private static function entryOps(LirFunc $lf): array
+    private static function entryBlock(LirFunc $lf): LirBlock
     {
-        if ($lf->blocks === []) {
-            return [];
+        $b = new LirBlock(0);
+        if ($lf->blocks !== []) {
+            $b->ops = $lf->blocks[0]->ops;
         }
-        return $lf->blocks[0]->ops;
+        return $b;
     }
 
     /** Queued cache entries past which {@see queueEntry} writes them at once */
@@ -677,7 +710,7 @@ final class Program
     private static function select(LirFunc $lf, Inline $inl, ?PartCache $cache, array $keys, array $put, array &$us, array &$cat): array
     {
         // the range scan moves the entry block's params to its front: the entry keeps the ops as optimized
-        $entry = self::entryOps($lf);
+        $entry = self::entryBlock($lf);
         $t0 = \hrtime(true);
         $ra = RangeScan::run($lf);
         $t1 = \hrtime(true);

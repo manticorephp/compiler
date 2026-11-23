@@ -11,7 +11,7 @@ namespace Compile\Native;
  */
 final class PartCache
 {
-    private const FORMAT = 'npc4';
+    private const FORMAT = 'npc5';
     /** other compiler identities whose entries survive a new identity's first open, most recently written first */
     private const KEEP = 3;
     /** The machine code of an entry whose function was inlined everywhere and never selected */
@@ -133,7 +133,11 @@ final class PartCache
         }
     }
 
-    /** The function's LIR as text: every field a pass or Isel reads, in order. */
+    /**
+     * The function's LIR as text: every field a pass or Isel reads, in order. An op's symbol is its index in the
+     * function's symbol table (the header's last field): a call names one of a few hundred helpers, a third of the text
+     * that parks every lowered body ({@see Program::park}) when spelled out per op.
+     */
     public static function encodeLir(LirFunc $f): string
     {
         $inl = [];
@@ -147,17 +151,32 @@ final class PartCache
         $out = $f->name . "\x1f" . $f->symbol . "\x1f" . (string)$f->nextVreg . "\x1f" . (string)$f->nextBlock . "\x1f"
             . (string)$f->frameSlots . "\x1f" . $f->file . "\x1f" . \implode(',', \array_keys($f->fpr)) . "\x1f"
             . \implode(',', \array_keys($f->cellVregs)) . "\x1f" . \implode("\x1b", $inl) . "\x1f" . \implode("\x1b", $sc);
+        /** @var array<string, int> $st symbol → index */
+        $st = [];
+        $body = '';
         foreach ($f->blocks as $b) {
-            $out .= "\x1e" . (string)$b->id;
+            $body .= "\x1e" . (string)$b->id;
             foreach ($b->ops as $o) {
+                $sym = '';
+                if ($o->sym !== '') {
+                    if (!isset($st[$o->sym])) {
+                        $st[$o->sym] = \count($st);
+                    }
+                    $sym = (string)$st[$o->sym];
+                }
                 // a default field is empty, trailing empty fields are dropped (−1 for dst / t1 / t2, 0 otherwise)
-                $out .= "\n" . \rtrim($o->op . "\x1f" . ($o->dst === -1 ? '' : (string)$o->dst) . "\x1f" . \implode(',', $o->srcs)
-                    . "\x1f" . ($o->imm === 0 ? '' : (string)$o->imm) . "\x1f" . ($o->hasImm ? '1' : '') . "\x1f" . $o->sym
+                $body .= "\n" . \rtrim($o->op . "\x1f" . ($o->dst === -1 ? '' : (string)$o->dst) . "\x1f" . \implode(',', $o->srcs)
+                    . "\x1f" . ($o->imm === 0 ? '' : (string)$o->imm) . "\x1f" . ($o->hasImm ? '1' : '') . "\x1f" . $sym
                     . "\x1f" . $o->cond . "\x1f" . ($o->t1 === -1 ? '' : (string)$o->t1) . "\x1f" . ($o->t2 === -1 ? '' : (string)$o->t2)
                     . "\x1f" . ($o->line === 0 ? '' : (string)$o->line) . "\x1f" . ($o->scope === 0 ? '' : (string)$o->scope), "\x1f");
             }
         }
-        return $out;
+        /** @var string[] $syms */
+        $syms = [];
+        foreach ($st as $sym => $_) {
+            $syms[] = (string)$sym;
+        }
+        return $out . "\x1f" . \implode("\x1b", $syms) . $body;
     }
 
     /**
@@ -226,6 +245,8 @@ final class PartCache
                 $f->scopes[(int)$p[0]] = [$p[1], (int)$p[2], (int)$p[3]];
             }
         }
+        /** @var string[] $syms */
+        $syms = $h[10] !== '' ? \explode("\x1b", $h[10]) : [];
         /** @var LirBlock[] $blocks */
         $blocks = [];
         $n = \count($parts);
@@ -249,7 +270,7 @@ final class PartCache
                     $srcs,
                     $k > 3 ? (int)$x[3] : 0,
                     $k > 4 && $x[4] === '1',
-                    $k > 5 ? $x[5] : '',
+                    $k > 5 && $x[5] !== '' ? $syms[(int)$x[5]] : '',
                     $k > 6 ? $x[6] : '',
                     $k > 7 && $x[7] !== '' ? (int)$x[7] : -1,
                     $k > 8 && $x[8] !== '' ? (int)$x[8] : -1,

@@ -120,7 +120,11 @@ final class Isel
             $this->i('label', [], 0, self::l($this->trap));
             $this->i('ud2');
         }
-        return $this->out;
+        // (the selector outlives the function: it keeps neither its code nor its allocation)
+        $out = $this->out;
+        $this->out = [];
+        $this->ra = new Alloc();
+        return $out;
     }
 
     /** DWARF register numbers of the x86_64 GPRs (rax rdx rcx rbx rsi rdi rbp rsp r8–r15 order differs from the encoding). */

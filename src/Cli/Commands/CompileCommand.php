@@ -362,7 +362,14 @@ final class CompileCommand extends Command
             \Compile\Stats::step('native backend', $t, $prog->text !== null ? \count($prog->text->off) : \count($prog->functions), $prog->instCount);
             $t = \Compile\Stats::begin('native emit');
             $text = $prog->text ?? \Compile\Native\Text::encode($prog->functions);
-            \Compile\Stats::line('native text encoded');
+            if (\Compile\Stats::reporting()) {
+                $marks = 0;
+                foreach ($text->markOff as $m) {
+                    $marks += \count($m);
+                }
+                \Compile\Stats::line('native text encoded: ' . (string)\intdiv(\strlen($text->bytes), 1 << 20) . ' MB, '
+                    . (string)\count($text->relocOff) . ' relocs, ' . (string)$marks . ' marks');
+            }
             // the crash table's line rows need code offsets: exact for our objects and arm64 text, not for x86_64
             // text (the assembler relaxes branches), which keeps function granularity
             \Compile\Native\CrashTrace::finish($prog, $text, !$asm || !\Compile\Native\Target::$x64);
