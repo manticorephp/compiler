@@ -70,7 +70,10 @@ trait LowerObjects
                 $ops[] = new LirOp('adr', $a, [], -MemoryAbi::REF_MAGIC_OFFSET, false, $slot);
                 $ops[] = new LirOp('st', -1, [$w, $a], 0);
             }
-            $f->blocks[0]->ops = LirBlock::concat($ops, $f->blocks[0]->ops);
+            foreach ($f->blocks[0]->ops as $op) {
+                $ops[] = $op;
+            }
+            $f->blocks[0]->ops = $ops;
             return;
         }
     }
@@ -3884,7 +3887,10 @@ trait LowerObjects
             $ops[] = new LirOp('const', $h, [], MemoryAbi::CELL_NULL);
         }
         if ($ops !== []) {
-            $this->f->blocks[0]->ops = LirBlock::concat($ops, $this->f->blocks[0]->ops);
+            foreach ($this->f->blocks[0]->ops as $op) {
+                $ops[] = $op;
+            }
+            $this->f->blocks[0]->ops = $ops;
         }
     }
 

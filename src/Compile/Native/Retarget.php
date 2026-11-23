@@ -29,20 +29,20 @@ final class Retarget
         }
         self::forwardCopies($f, $defs, $uses);
         foreach ($f->blocks as $b) {
-            $ops = $b->ops;
-            $n = \count($ops);
+            // (in place: the block, not a copy of its ops, travels to clear — {@see LirBlock::$ops})
+            $n = \count($b->ops);
             /** @var array<int, int> $defAt temp → index of its def in this block */
             $defAt = [];
             for ($i = 0; $i < $n; $i++) {
-                $op = $ops[$i];
+                $op = $b->ops[$i];
                 if ($op->op === 'mov') {
                     $t = $op->srcs[0];
                     $d = $op->dst;
                     if ($t !== $d && ($defs[$t] ?? 0) === 1 && ($uses[$t] ?? 0) === 1 && isset($defAt[$t])
-                        && self::clear($ops, $defAt[$t] + 1, $i, $d)) {
-                        $p = $ops[$defAt[$t]];
-                        $ops[$defAt[$t]] = new LirOp($p->op, $d, $p->srcs, $p->imm, $p->hasImm, $p->sym, $p->cond, $p->t1, $p->t2);
-                        $ops[$i] = new LirOp('nop');
+                        && self::clear($b, $defAt[$t] + 1, $i, $d)) {
+                        $p = $b->ops[$defAt[$t]];
+                        $b->ops[$defAt[$t]] = new LirOp($p->op, $d, $p->srcs, $p->imm, $p->hasImm, $p->sym, $p->cond, $p->t1, $p->t2);
+                        $b->ops[$i] = new LirOp('nop');
                         unset($defAt[$t]);
                         continue;
                     }
@@ -53,7 +53,7 @@ final class Retarget
             }
             /** @var LirOp[] $kept */
             $kept = [];
-            foreach ($ops as $op) {
+            foreach ($b->ops as $op) {
                 if ($op->op !== 'nop') {
                     $kept[] = $op;
                 }
@@ -149,9 +149,9 @@ final class Retarget
             foreach ($c->ops as $i => $op) {
                 if ($op->op === 'mov' && $op->srcs[0] === $t) {
                     $d = $op->dst;
-                    if ($d !== $t && isset($f->fpr[$d]) === isset($f->fpr[$t]) && self::clear($c->ops, 0, $i, $d) && !self::liveIn($byId, $chk->t1, $d)) {
+                    if ($d !== $t && isset($f->fpr[$d]) === isset($f->fpr[$t]) && self::clear($c, 0, $i, $d) && !self::liveIn($byId, $chk->t1, $d)) {
                         $b->ops[$n - 2] = new LirOp($call->op, $d, $call->srcs, $call->imm, $call->hasImm, $call->sym, $call->cond, $call->t1, $call->t2);
-                        $c->ops = LirBlock::concat(LirBlock::slice($c->ops, 0, $i), LirBlock::slice($c->ops, $i + 1));
+                        $c->ops = $c->slice(0, -1, $i);
                     }
                     break;
                 }
@@ -198,11 +198,11 @@ final class Retarget
         return false;
     }
 
-    /** @param LirOp[] $ops */
-    private static function clear(array $ops, int $from, int $to, int $d): bool
+    /** (The block, not its ops: an array parameter takes every call site's element type, {@see LirBlock::$ops}.) */
+    private static function clear(LirBlock $b, int $from, int $to, int $d): bool
     {
         for ($j = $from; $j < $to; $j++) {
-            $o = $ops[$j];
+            $o = $b->ops[$j];
             if ($o->dst === $d || \in_array($d, $o->srcs, true)) {
                 return false;
             }

@@ -35,25 +35,23 @@ final class Sink
             }
         }
         foreach ($f->blocks as $b) {
-            $ops = $b->ops;
-            $n = \count($ops);
+            $n = \count($b->ops);
             /** @var array<int, int> $defAt */
             $defAt = [];
-            $moved = false;
             for ($i = 0; $i < $n; $i++) {
-                $op = $ops[$i];
+                $op = $b->ops[$i];
                 if ($op->op === 'mov') {
                     $t = $op->srcs[0];
                     $d = $op->dst;
                     $j = $defAt[$t] ?? -1;
                     if ($j >= 0 && $j < $i - 1 && $t !== $d && ($defs[$t] ?? 0) === 1 && ($uses[$t] ?? 0) === 1
-                        && isset(self::PURE[$ops[$j]->op]) && self::movable($ops, $j, $i, $d)) {
-                        $p = $ops[$j];
+                        && isset(self::PURE[$b->ops[$j]->op]) && self::movable($b, $j, $i, $d)) {
+                        // (in place: the block, not a copy of its ops, travels to movable — {@see LirBlock::$ops})
+                        $p = $b->ops[$j];
                         for ($k = $j; $k < $i - 1; $k++) {
-                            $ops[$k] = $ops[$k + 1];
+                            $b->ops[$k] = $b->ops[$k + 1];
                         }
-                        $ops[$i - 1] = $p;
-                        $moved = true;
+                        $b->ops[$i - 1] = $p;
                         foreach ($defAt as $v => $at) {
                             if ($at > $j && $at < $i) {
                                 $defAt[$v] = $at - 1;
@@ -67,19 +65,15 @@ final class Sink
                     $defAt[$op->dst] = $i;
                 }
             }
-            if ($moved) {
-                $b->ops = $ops;
-            }
         }
     }
 
-    /** @param LirOp[] $ops */
-    private static function movable(array $ops, int $j, int $i, int $d): bool
+    private static function movable(LirBlock $b, int $j, int $i, int $d): bool
     {
-        $p = $ops[$j];
+        $p = $b->ops[$j];
         $readsD = false;
         for ($k = $j + 1; $k < $i; $k++) {
-            $o = $ops[$k];
+            $o = $b->ops[$k];
             if ($o->isCall() || ($o->dst >= 0 && \in_array($o->dst, $p->srcs, true))) {
                 return false;
             }
