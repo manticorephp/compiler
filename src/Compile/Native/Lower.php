@@ -664,8 +664,16 @@ final class Lower
                             $work[] = $callee;
                         }
                     }
+                    // (appended, not array_merge'd: the erased array_merge takes its argument literal's elements buffer-only
+                    // — EmitLlvmArrays — so every call leaked the strings of the lists it merged, per node of the program)
                     /** @var string[] $extra */
-                    $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user, $name), self::fiberCallees($n));
+                    $extra = self::objCallees($n, $ct);
+                    foreach (self::closureCallees($n, $byName, $collect, $externs, $user, $name) as $xc) {
+                        $extra[] = $xc;
+                    }
+                    foreach (self::fiberCallees($n) as $xc) {
+                        $extra[] = $xc;
+                    }
                     self::reboundScan($n, $byName, $ct);
                     if (MirFixups::$rebinds && \str_starts_with($name, '__closure_')) {
                         // a closure a bind may hand another class's object (LowerClosures::reboundThis): every class's
@@ -801,7 +809,12 @@ final class Lower
                     if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
                         $extra[] = self::ARITY_ROUTES[$n->function];
                     }
-                    foreach (\array_merge(self::raiseClasses($n, $ct), self::cellRaiseClasses($n)) as $rc) {
+                    /** @var string[] $raised */
+                    $raised = self::raiseClasses($n, $ct);
+                    foreach (self::cellRaiseClasses($n) as $rc) {
+                        $raised[] = $rc;
+                    }
+                    foreach ($raised as $rc) {
                         if ($ct->has($rc)) {
                             $extra[] = $rc . '____mc_defaults';
                             $extra[] = $ct->methodFn($rc, '__construct');

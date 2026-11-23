@@ -188,13 +188,27 @@ final class Program
             $fd->ownStmtDrops = [];
         }
         $fns = [];
-        \Compile\Stats::line('native MIR released');
-        $p = self::link($lirs, $rt, $lower->data, \getenv('NBE_EH_ASSERT') === '1', $lower->ptrData, $lower->relocs, $lower->rwData);
-        $p->debug->names = $lower->debugNames();
-        $p->debug->unit = $module->sourceFile;
+        // what the program needs of the lowering, taken now: the lowering (its class table, callees, per-function state)
+        // and the front end's function and class tables are garbage before optimization and selection grow the LIR
+        $names = $lower->debugNames();
+        /** @var string[] $libs */
+        $libs = [];
         foreach ($lower->ffiLibs as $l => $_) {
-            $p->libs[] = (string)$l;
+            $libs[] = (string)$l;
         }
+        $data = $lower->data;
+        $ptrData = $lower->ptrData;
+        $relocs = $lower->relocs;
+        $rwData = $lower->rwData;
+        unset($lower);
+        $unit = $module->sourceFile;
+        $module->functions = [];
+        $module->classes = [];
+        \Compile\Stats::line('native MIR released');
+        $p = self::link($lirs, $rt, $data, \getenv('NBE_EH_ASSERT') === '1', $ptrData, $relocs, $rwData);
+        $p->debug->names = $names;
+        $p->debug->unit = $unit;
+        $p->libs = $libs;
         return $p;
     }
 
@@ -213,7 +227,7 @@ final class Program
             $n = \count($ops);
             /** @var list<LirOp> $keep */
             $keep = [];
-            $key = '';
+            $h = 0;
             $w = 0;
             for ($i = 0; $i < $n; $i++) {
                 $o = $ops[$i];
@@ -223,35 +237,42 @@ final class Program
                 }
                 if ($term || $o->isCall() || $o->op === 'adr' || $o->op === 'setexc' || $o->op === 'takeexc'
                     || ($i + 1 < $n && $ops[$i + 1]->op === 'chkexc') || ($i > 0 && $ops[$i - 1]->isCall())) {
-                    $k = self::skelKey($o);
-                    $keep[] = self::skelOp($o, $k);
-                    $key .= $k . "\x1e";
+                    $so = self::skelOp($o);
+                    $keep[] = $so;
+                    $h = ($h * 31337 + \spl_object_id($so)) % 2147483647;
                 }
             }
-            // blocks of the same shape share one list (a store into one, EhVerify::strip, separates it). (Not `??=`:
-            // the front end types that join a cell, and the cell store erased `LirBlock::$ops` to `vec[cell]` program-wide.)
-            if (!isset(self::$skelLists[$key])) {
-                self::$skelLists[$key] = $keep;
+            // blocks of the same shape share one list, found by a hash of its (shared) ops' identities — a key string
+            // per shape cost as much as the lists; a store into one (EhVerify::strip) separates it. (Compared op by op:
+            // `===` on two arrays compares the arrays.)
+            if (!isset(self::$skelLists[$h])) {
+                self::$skelLists[$h] = $keep;
+            } else {
+                $nk = \count($keep);
+                $same = \count(self::$skelLists[$h]) === $nk;
+                for ($j = 0; $same && $j < $nk; $j++) {
+                    $same = self::$skelLists[$h][$j] === $keep[$j];
+                }
+                if ($same) {
+                    $keep = self::$skelLists[$h];
+                }
             }
-            $b->ops = self::$skelLists[$key];
+            $b->ops = $keep;
             $b->w = $w;
         }
     }
 
-    /** @var array<string, LirOp> the shared skeleton ops ({@see skelOp}), for one link */
+    /** @var array<string, LirOp> the shared skeleton ops but terminators ({@see skelOp}), for one link */
     private static array $skel = [];
-    /** @var array<string, list<LirOp>> the shared skeleton op lists ({@see park}), for one link */
+    /** @var array<int, LirOp> the shared skeleton terminators by {@see skelOp}'s packed key, for one link */
+    private static array $skelTerm = [];
+    /** @var array<int, list<LirOp>> the shared skeleton op lists by {@see park}'s hash, for one link */
     private static array $skelLists = [];
-
-    /** {@see skelOp}'s sharing key: everything the skeleton keeps of `$o` */
-    private static function skelKey(LirOp $o): string
-    {
-        if ($o->isTerminator()) {
-            return $o->op . "\x1f" . $o->cond . "\x1f" . (string)$o->t1 . "\x1f" . (string)$o->t2;
-        }
-        return $o->op . "\x1f" . $o->sym . "\x1f" . $o->cond . "\x1f" . (string)($o->isCall() ? \count($o->srcs) : 0)
-            . "\x1f" . ($o->hasImm ? (string)$o->imm : '');
-    }
+    /** A terminator's op, packed into its sharing key */
+    private const TERMS = ['br' => 1, 'cbr' => 2, 'ret' => 3, 'trap' => 4, 'chkexc' => 5, 'ovf' => 6];
+    /** A terminator's condition, packed into its sharing key */
+    private const CONDS = ['' => 0, 'eq' => 1, 'ne' => 2, 'hs' => 3, 'lo' => 4, 'mi' => 5, 'pl' => 6, 'vs' => 7, 'vc' => 8,
+        'hi' => 9, 'ls' => 10, 'ge' => 11, 'lt' => 12, 'gt' => 13, 'le' => 14];
 
     /**
      * `$o` as the skeleton keeps it: what the passes over a parked body read — a call's symbol, argument count and
@@ -259,20 +280,31 @@ final class Program
      * site, so one shared op stands for every call of a helper with as many arguments (most of the program's ops),
      * and one for every `br` to the same block id.
      */
-    private static function skelOp(LirOp $o, string $k): LirOp
+    private static function skelOp(LirOp $o): LirOp
     {
-        if (!isset(self::$skel[$k])) {
-            if ($o->isTerminator()) {
-                self::$skel[$k] = new LirOp($o->op, -1, [], 0, false, '', $o->cond, $o->t1, $o->t2);
-            } else {
-                $n = $o->isCall() ? \count($o->srcs) : 0;
-                /** @var list<int> $srcs */
-                $srcs = [];
-                for ($i = 0; $i < $n; $i++) {
-                    $srcs[] = 0;
-                }
-                self::$skel[$k] = new LirOp($o->op, -1, $srcs, $o->hasImm ? $o->imm : 0, $o->hasImm, $o->sym, $o->cond);
+        if ($o->isTerminator()) {
+            // (an int key: a terminator's targets are nearly unique per block, so a key string each was as big as the op)
+            $t = self::TERMS[$o->op];
+            $c = self::CONDS[$o->cond] ?? -1;
+            if ($c < 0 || $o->t1 + 1 >= (1 << 26) || $o->t2 + 1 >= (1 << 26)) {
+                return new LirOp($o->op, -1, [], 0, false, '', $o->cond, $o->t1, $o->t2);
             }
+            $tk = $t | ($c << 3) | (($o->t1 + 1) << 8) | (($o->t2 + 1) << 34);
+            if (!isset(self::$skelTerm[$tk])) {
+                self::$skelTerm[$tk] = new LirOp($o->op, -1, [], 0, false, '', $o->cond, $o->t1, $o->t2);
+            }
+            return self::$skelTerm[$tk];
+        }
+        $k = $o->op . "\x1f" . $o->sym . "\x1f" . $o->cond . "\x1f" . (string)($o->isCall() ? \count($o->srcs) : 0)
+            . "\x1f" . ($o->hasImm ? (string)$o->imm : '');
+        if (!isset(self::$skel[$k])) {
+            $n = $o->isCall() ? \count($o->srcs) : 0;
+            /** @var list<int> $srcs */
+            $srcs = [];
+            for ($i = 0; $i < $n; $i++) {
+                $srcs[] = 0;
+            }
+            self::$skel[$k] = new LirOp($o->op, -1, $srcs, $o->hasImm ? $o->imm : 0, $o->hasImm, $o->sym, $o->cond);
         }
         return self::$skel[$k];
     }
@@ -389,6 +421,7 @@ final class Program
         }
         $inl = new Inline($lirs, $leaves, $relocs);
         self::$skel = [];
+        self::$skelTerm = [];
         self::$skelLists = [];
         $inline = !isset(Optimize::$off['inline']);
         $time = \getenv('NBE_TIME') === '1';
