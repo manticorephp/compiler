@@ -933,11 +933,52 @@ trait LowerCellObjects
     /**
      * Evaluate cell base `$base` once and fork: an object goes to `$obj($c)`, anything else to `$other` with the
      * base replaced by a synthetic local holding the same cell. Both yield class `$rk`.
+     * A nested level under `$write` (`$m[$k][] = v`, `isset($m[$k][$j])`) is probed, not read: php's FETCH_DIM_W / IS
+     * raise nothing for a missing level, so only an object found there takes the protocol call, and a missing / null /
+     * array level goes to `$other` with the base itself (its walk vivifies or probes the level). ponytail: for a write,
+     * an ArrayAccess object holding the level answers offsetExists before the offsetGet php alone calls.
      * @param callable(int): int $obj
      * @param callable(Node): int $other
      */
-    private function cellObjFork(Node $base, string $rk, callable $obj, callable $other): int
+    /** Can `$l` be evaluated twice (a probe, then the walk) with no visible effect: every key and the root plain? */
+    private static function pureChain(Node $l): bool
     {
+        while ($l instanceof ArrayAccess_) {
+            $ix = $l->index;
+            if (!($ix instanceof LoadLocal || $ix instanceof \Compile\Mir\IntConst || $ix instanceof \Compile\Mir\StringConst)) {
+                return false;
+            }
+            $l = $l->array;
+        }
+        if ($l instanceof \Compile\Mir\PropertyAccess_) {
+            $l = $l->object;
+        }
+        return $l instanceof LoadLocal || $l instanceof \Compile\Mir\StaticProp_;
+    }
+
+    private function cellObjFork(Node $base, string $rk, callable $obj, callable $other, bool $write = false): int
+    {
+        if ($write && $base instanceof ArrayAccess_ && self::pureChain($base)) {
+            $d = $this->cellJoinVreg($rk);
+            $ob = $this->f->newBlock();
+            $nb = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            [$c] = $this->probeElem($base, $nb);
+            $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $nb->id));
+            $this->start($ob);
+            $r = $obj($c);
+            if ($rk !== '') {
+                $this->emit(new LirOp('mov', $d, [$r]));
+            }
+            $this->br($join);
+            $this->start($nb);
+            $r = $other($base);
+            if ($rk !== '') {
+                $this->emit(new LirOp('mov', $d, [$r]));
+            }
+            $this->start($join);
+            return $d;
+        }
         $c = $this->cellOf($base);
         $name = $this->bindCellRecv($c);
         $d = $this->cellJoinVreg($rk);
@@ -1006,7 +1047,7 @@ trait LowerCellObjects
                 $a = new ArrayAccess_($base, $t->index, $t->type);
                 $a->line = $t->line;
                 return $this->cellElemSet($a);
-            });
+            }, true);
     }
 
     /**
@@ -1016,8 +1057,14 @@ trait LowerCellObjects
      */
     private function cellOffsetProbe(ArrayAccess_ $l, LirBlock $no): array
     {
-        $c = $this->cellOf($l->array);
-        if ($this->cellOwned($l->array)) {
+        $nested = $l->array instanceof ArrayAccess_;
+        if ($nested) {
+            // a nested probe (`isset($c['a']['b'])`, `$c['a']['b'] ?? d`): an absent / null outer level answers `$no`
+            [$c] = $this->probeElem($l->array, $no);
+        } else {
+            $c = $this->cellOf($l->array);
+        }
+        if (!$nested && $this->cellOwned($l->array)) {
             // a fresh base (`($m[$k] ?? null)?->p[$i] ?? d`): the site holds it, so the element it answers stays a borrow
             $this->holdCellResult($c);
         }
@@ -1108,7 +1155,7 @@ trait LowerCellObjects
             return $rk === '' ? 0 : $this->cellZero('c');
         }, function (Node $_) use ($n): int {
             return $this->cellStoreElement($n);
-        });
+        }, true);
     }
 
     /** `unset($c[$k])` on a cell: offsetUnset of an ArrayAccess object (php's Error for another), else the array's. */
