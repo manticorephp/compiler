@@ -519,13 +519,39 @@ final class Ownership
         // A union receiver that can be a hooked class, and an erased one when any class hooks the name: the emitter reads
         // through a class_id switch whose every arm then hands back a +1 (the hook's own, a retained slot otherwise).
         if ($ot->kind === Type::KIND_UNION) { return $this->unionReachesGetHook($ot, $v->property); }
-        if ($ot->kind === Type::KIND_CELL || $ot->kind === Type::KIND_UNKNOWN) { return $this->anyGetHook($v->property); }
+        // The same switch over an erased receiver copies a typed-array slot into a fresh cell array
+        // ({@see Passes\EmitLlvmBuiltins::boxRawValue}): that arm is a +1 too, so every arm hands one back.
+        if ($ot->kind === Type::KIND_CELL || $ot->kind === Type::KIND_UNKNOWN) { return $this->anyGetHook($v->property) || $this->anyCopiedSlot($v->property); }
         if ($ot->kind !== Type::KIND_OBJ) { return false; }
         $cls = $ot->class ?? '';
         if ($cls === '' || !isset($this->ctx->classes[$cls])) { return false; }
         $hk = $this->ctx->classes[$cls]->propHooks[$v->property] ?? null;
         if ($hk === null || $hk['get'] === '') { return false; }
         return !($this->fnName === $hk['get'] || ($hk['set'] !== '' && $this->fnName === $hk['set']));
+    }
+
+    /** @var array<string, bool> property name → {@see anyCopiedSlot} */
+    private array $copiedSlot = [];
+
+    /**
+     * Some class declares `$prop` as an array of a concrete element: an erased receiver's read of it boxes a cellified
+     * COPY, not the slot ({@see Passes\EmitLlvmBuiltins::boxRawValueBorrows} false).
+     */
+    public function anyCopiedSlot(string $prop): bool
+    {
+        if (isset($this->copiedSlot[$prop])) { return $this->copiedSlot[$prop]; }
+        $any = false;
+        foreach ($this->ctx->classes as $cd) {
+            $t = $cd->propertyTypes[$prop] ?? null;
+            if ($t === null || $t->kind !== Type::KIND_ARRAY || !\in_array($prop, $cd->propertyNames, true)) { continue; }
+            $el = $t->element;
+            if ($el !== null && $el->kind !== Type::KIND_CELL && $el->kind !== Type::KIND_UNKNOWN) {
+                $any = true;
+                break;
+            }
+        }
+        $this->copiedSlot[$prop] = $any;
+        return $any;
     }
 
     /** Some class declares (or inherits) a get hook for `$prop`. */

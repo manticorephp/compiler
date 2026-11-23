@@ -1847,7 +1847,8 @@ trait EmitLlvmObjects
             }
             $bodies .= $this->emitFixedPropLoad($obj, $cd, $prop);
             $fv = $this->lastValue;
-            if ($fresh) { $bodies .= $this->rcRetainReg($fv, 'cell'); }
+            // (a typed-array slot boxed a cellified copy: already the +1)
+            if ($fresh && $this->fixedPropLoadBorrows($cd, $prop)) { $bodies .= $this->rcRetainReg($fv, 'cell'); }
             $bodies .= '  store i64 ' . $fv . ', ptr ' . $res . "\n";
             $bodies .= '  br label %' . $end . "\n";
         }
@@ -1946,8 +1947,10 @@ trait EmitLlvmObjects
         // Runtime dispatch on the object's class_id. Fixed-slot-only reads are
         // extracted once per property: the caller keeps only the object coercion
         // and a normal call, while the helper owns the shared switch.
-        if (\count($fixed) + \count($enumArms) + \count($magic) > 1 || $hooked) {
-            $helper = $this->cellPropertyReadHelper($prop, $fixed, $enumArms, $magic, $hasBag, $this->own->hookFreshRead($pa), $pa->initCheck);
+        // (a fresh read too: its arms agree on a +1 only in the helper)
+        $freshRead = $this->own->hookFreshRead($pa);
+        if (\count($fixed) + \count($enumArms) + \count($magic) > 1 || $hooked || $freshRead) {
+            $helper = $this->cellPropertyReadHelper($prop, $fixed, $enumArms, $magic, $hasBag, $freshRead, $pa->initCheck);
             $r = $this->ssa->allocReg();
             $outChunks[] = '  ' . $r . ' = call i64 ' . $helper . '(ptr ' . $objPtr . ")\n";
             $this->lastValue = $r;
@@ -2155,6 +2158,15 @@ trait EmitLlvmObjects
      * cell by the slot's declared type (an untyped / cell slot already holds a
      * cell → passthrough). lastValue ← the cell.
      */
+    /** Does {@see emitFixedPropLoad} hand back a borrow of the slot (else a fresh cellified copy of a typed array)? */
+    private function fixedPropLoadBorrows(ClassDef $cd, string $prop): bool
+    {
+        $pt = $cd->propertyTypes[$prop] ?? null;
+        if ($pt !== null && $this->isEnumType($pt)) { return true; }
+        if (($cd->propertyArrayHinted[$prop] ?? false) && ($pt === null || $pt->kind === Type::KIND_UNKNOWN)) { return true; }
+        return $pt === null || $pt->kind !== Type::KIND_ARRAY || $this->boxRawValueBorrows($pt);
+    }
+
     private function emitFixedPropLoad(string $objPtr, ClassDef $cd, string $prop): string
     {
         $off = $cd->propertyOffset($prop);

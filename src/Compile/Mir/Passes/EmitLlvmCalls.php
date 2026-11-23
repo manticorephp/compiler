@@ -6971,6 +6971,15 @@ trait EmitLlvmCalls
             if ($fl !== '') { $out .= $this->rcRetainReg($this->lastValue, $fl); }
         } elseif (!$erasedProp || $seedIsCell) {
             $out .= $this->ownRefSeed($a, $this->lastValue);
+            if ($erasedProp && $this->own->hookFreshRead($a)) {
+                // a fresh read (a typed slot's cellified copy) is the temp's own count: the seed takes one more, as a
+                // borrowed read's does, because the write-back below gives one back
+                $keep = $this->lastValue;
+                $keepT = $this->lastValueType;
+                $out .= $this->rcRetainReg($keep, 'cell');
+                $this->lastValue = $keep;
+                $this->lastValueType = $keepT;
+            }
         }
         $seedCell = $this->lastValue;
         if ($seedIsCell) {
