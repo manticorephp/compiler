@@ -2058,7 +2058,11 @@ final class Lower
                 // a typed buffer out of a cell-element return (`mixed[]` answering a `vec[int]` pack): its elements boxed,
                 // separated first when shared — a caller reads the words as cells
                 $c = $this->call(ArrayRuntime::COPY, [$r], 'a');
-                $this->arrRelease($r);
+                if ($rk !== Ownership::RET_NONE || self::freshArr($v) || ($moved !== '' && isset($this->ownLocals[$moved]))) {
+                    // the source's count is ours (retained above, a fresh value, a moved local): the copy replaces it.
+                    // A borrow (`return $o->typedProp` — `needsCellify` answers RET_NONE: the copy is the +1) is not
+                    $this->arrRelease($r);
+                }
                 $go = $this->f->newBlock();
                 $un = $this->f->newBlock();
                 $box = $this->f->newBlock();
