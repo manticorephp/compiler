@@ -687,7 +687,11 @@ final class MirFixups
                 || $x instanceof \Compile\Mir\NewObj || $x instanceof \Compile\Mir\Invoke_) {
                 // a variable argument a callee may take by reference (`$w = null; stream_select($r, $w, …)`, a
                 // `#[RefOut]` out array): its by-ref conversion owns the slot's representation
-                $callee = $x instanceof \Compile\Mir\Call ? ($fns[$x->function] ?? null) : null;
+                // (a `new C(...)`: C's own constructor, when it declares one — `new MatchArm_($conds, …)` with `$conds = null`
+                // on the default arm kept the local an array slot, the null its empty buffer). ponytail: an inherited
+                // constructor is not looked up: its arguments stay skipped
+                $callee = $x instanceof \Compile\Mir\Call ? ($fns[$x->function] ?? null)
+                    : ($x instanceof \Compile\Mir\NewObj ? ($fns[\ltrim($x->class, '\\') . '____construct'] ?? null) : null);
                 $meth = $x instanceof \Compile\Mir\MethodCall_ || $x instanceof \Compile\Mir\StaticCall_ ? \strtolower($x->method) : '';
                 foreach ($x->args as $i => $a) {
                     $byVal = $callee !== null ? ($callee->params[$i] ?? null)?->byRef === false

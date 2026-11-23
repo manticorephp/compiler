@@ -1,0 +1,10 @@
+bool(false)
+array(1) {
+  [0]=>
+  string(2) "x!"
+}
+bool(true)
+NULL
+bool(false)
+array(0) {
+}
