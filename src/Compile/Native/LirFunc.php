@@ -29,6 +29,8 @@ final class LirFunc
      * skeleton the whole-program passes read; null once the body is live.
      */
     public ?string $parked = null;
+    /** @var ?list<int> a parked body's skeleton ({@see Skel}) until the whole-program passes have read it; its `blocks` are empty */
+    public ?array $skel = null;
 
     public function __construct(public readonly string $name, public readonly string $symbol)
     {

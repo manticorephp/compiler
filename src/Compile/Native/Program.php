@@ -121,7 +121,7 @@ final class Program
             $nb = 0;
             foreach ($lirs as $lf) {
                 $cv += \count($lf->cellVregs);
-                $nb += \count($lf->blocks);
+                $nb += $lf->skel !== null ? Skel::blockCount($lf) : \count($lf->blocks);
                 $ops += Inline::size($lf);
                 $bytes += \strlen((string)$lf->parked);
             }
@@ -214,99 +214,15 @@ final class Program
 
     /**
      * Park a lowered body until {@see link} reaches it in inline order: the full LIR is held as {@see PartCache::encodeLir}
-     * text (a tenth of the objects' memory), the blocks keep the skeleton the whole-program passes read before that —
-     * every call, `adr`, `setexc` / `takeexc` and terminator, the op after each call and before each `chkexc` (so
+     * text (a tenth of the objects' memory), with the skeleton the whole-program passes read before that ({@see Skel}:
+     * every call, `adr`, `setexc` / `takeexc` and terminator, the op after each call and before each `chkexc`, so
      * EhVerify's leaves / check / strip / tolerate and the inliner's call graph, references, hot blocks see exactly
-     * what the full body has), each block's full size in {@see LirBlock::$w}.
+     * what the full body has, and each block's full size).
      */
     private static function park(LirFunc $f): void
     {
         $f->parked = PartCache::encodeLir($f);
-        foreach ($f->blocks as $b) {
-            $ops = $b->ops;
-            $n = \count($ops);
-            /** @var list<LirOp> $keep */
-            $keep = [];
-            $h = 0;
-            $w = 0;
-            for ($i = 0; $i < $n; $i++) {
-                $o = $ops[$i];
-                $term = $o->isTerminator();
-                if ($o->op !== 'param' && !$term) {
-                    $w++;
-                }
-                if ($term || $o->isCall() || $o->op === 'adr' || $o->op === 'setexc' || $o->op === 'takeexc'
-                    || ($i + 1 < $n && $ops[$i + 1]->op === 'chkexc') || ($i > 0 && $ops[$i - 1]->isCall())) {
-                    $so = self::skelOp($o);
-                    $keep[] = $so;
-                    $h = ($h * 31337 + \spl_object_id($so)) % 2147483647;
-                }
-            }
-            // blocks of the same shape share one list, found by a hash of its (shared) ops' identities — a key string
-            // per shape cost as much as the lists; a store into one (EhVerify::strip) separates it. (Compared op by op:
-            // `===` on two arrays compares the arrays.)
-            if (!isset(self::$skelLists[$h])) {
-                self::$skelLists[$h] = $keep;
-            } else {
-                $nk = \count($keep);
-                $same = \count(self::$skelLists[$h]) === $nk;
-                for ($j = 0; $same && $j < $nk; $j++) {
-                    $same = self::$skelLists[$h][$j] === $keep[$j];
-                }
-                if ($same) {
-                    $keep = self::$skelLists[$h];
-                }
-            }
-            $b->ops = $keep;
-            $b->w = $w;
-        }
-    }
-
-    /** @var array<string, LirOp> the shared skeleton ops but terminators ({@see skelOp}), for one link */
-    private static array $skel = [];
-    /** @var array<int, LirOp> the shared skeleton terminators by {@see skelOp}'s packed key, for one link */
-    private static array $skelTerm = [];
-    /** @var array<int, list<LirOp>> the shared skeleton op lists by {@see park}'s hash, for one link */
-    private static array $skelLists = [];
-    /** A terminator's op, packed into its sharing key */
-    private const TERMS = ['br' => 1, 'cbr' => 2, 'ret' => 3, 'trap' => 4, 'chkexc' => 5, 'ovf' => 6];
-    /** A terminator's condition, packed into its sharing key */
-    private const CONDS = ['' => 0, 'eq' => 1, 'ne' => 2, 'hs' => 3, 'lo' => 4, 'mi' => 5, 'pl' => 6, 'vs' => 7, 'vc' => 8,
-        'hi' => 9, 'ls' => 10, 'ge' => 11, 'lt' => 12, 'gt' => 13, 'le' => 14];
-
-    /**
-     * `$o` as the skeleton keeps it: what the passes over a parked body read — a call's symbol, argument count and
-     * variadic start, an `adr`'s symbol, a `setexc`'s cond, any op's name, a terminator's targets — and nothing per
-     * site, so one shared op stands for every call of a helper with as many arguments (most of the program's ops),
-     * and one for every `br` to the same block id.
-     */
-    private static function skelOp(LirOp $o): LirOp
-    {
-        if ($o->isTerminator()) {
-            // (an int key: a terminator's targets are nearly unique per block, so a key string each was as big as the op)
-            $t = self::TERMS[$o->op];
-            $c = self::CONDS[$o->cond] ?? -1;
-            if ($c < 0 || $o->t1 + 1 >= (1 << 26) || $o->t2 + 1 >= (1 << 26)) {
-                return new LirOp($o->op, -1, [], 0, false, '', $o->cond, $o->t1, $o->t2);
-            }
-            $tk = $t | ($c << 3) | (($o->t1 + 1) << 8) | (($o->t2 + 1) << 34);
-            if (!isset(self::$skelTerm[$tk])) {
-                self::$skelTerm[$tk] = new LirOp($o->op, -1, [], 0, false, '', $o->cond, $o->t1, $o->t2);
-            }
-            return self::$skelTerm[$tk];
-        }
-        $k = $o->op . "\x1f" . $o->sym . "\x1f" . $o->cond . "\x1f" . (string)($o->isCall() ? \count($o->srcs) : 0)
-            . "\x1f" . ($o->hasImm ? (string)$o->imm : '');
-        if (!isset(self::$skel[$k])) {
-            $n = $o->isCall() ? \count($o->srcs) : 0;
-            /** @var list<int> $srcs */
-            $srcs = [];
-            for ($i = 0; $i < $n; $i++) {
-                $srcs[] = 0;
-            }
-            self::$skel[$k] = new LirOp($o->op, -1, $srcs, $o->hasImm ? $o->imm : 0, $o->hasImm, $o->sym, $o->cond);
-        }
-        return self::$skel[$k];
+        Skel::park($f, true);
     }
 
     /**
@@ -389,10 +305,18 @@ final class Program
         /** @var array<string, bool> $tolerant */
         $tolerant = [];
         foreach ($lirs as $lf) {
+            // a parked body: over its skeleton as blocks for the moment, kept compact again after
+            $skel = $lf->skel !== null;
+            if ($skel) {
+                $lf->blocks = Skel::view($lf);
+            }
             if (self::cleanup($lf->symbol) && EhVerify::tolerate($lf, $leaves)) {
                 $tolerant[$lf->symbol] = true;
             }
             EhVerify::strip($lf, $leaves);
+            if ($skel) {
+                Skel::park($lf, false);
+            }
         }
         // what a parked body replays when its turn comes ({@see unpark})
         $leaves0 = $leaves;
@@ -420,9 +344,8 @@ final class Program
             }
         }
         $inl = new Inline($lirs, $leaves, $relocs);
-        self::$skel = [];
-        self::$skelTerm = [];
-        self::$skelLists = [];
+        // the skeletons are read: each parked body is next read whole, from its text
+        Skel::release($lirs);
         $inline = !isset(Optimize::$off['inline']);
         $time = \getenv('NBE_TIME') === '1';
         /** @var array<string, int> $us phase → microseconds (NBE_TIME=1) */
@@ -969,7 +892,7 @@ final class Program
     private static function raises(array $lirs): bool
     {
         foreach ($lirs as $f) {
-            foreach ($f->blocks as $b) {
+            foreach (Skel::view($f) as $b) {
                 foreach ($b->ops as $op) {
                     if ($op->op === 'chkexc' || $op->op === 'setexc') {
                         return true;

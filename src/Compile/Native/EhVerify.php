@@ -48,7 +48,7 @@ final class EhVerify
         /** @var string[] $bad every violation (a big program meets several at once), the first 40 */
         $bad = [];
         foreach ($fns as $f) {
-            foreach ($f->blocks as $b) {
+            foreach (Skel::view($f) as $b) {
                 foreach ($b->ops as $i => $op) {
                     if ($op->isCall() && self::callLeaves($op, $leaves) === true && ($b->ops[$i + 1]->op ?? '') !== 'chkexc' && \count($bad) < 40) {
                         $bad[] = $f->symbol . ' calls ' . $op->sym;
@@ -238,9 +238,10 @@ final class EhVerify
      */
     public static function retStates(LirFunc $f, array $leaves): array
     {
+        $blocks = Skel::view($f);
         /** @var array<int, int> $index */
         $index = [];
-        foreach ($f->blocks as $i => $b) {
+        foreach ($blocks as $i => $b) {
             $index[$b->id] = $i;
         }
         /** @var array<int, int> $in block position → state on entry */
@@ -252,7 +253,7 @@ final class EhVerify
         while (\count($work) > 0) {
             $bi = \array_pop($work);
             $s = $in[$bi];
-            $b = $f->blocks[$bi];
+            $b = $blocks[$bi];
             foreach ($b->ops as $op) {
                 if ($op->op === 'setexc') {
                     // cond 'r' puts back what a takeexc saved: a function entered clear saved nothing (as in {@see exits})
@@ -296,9 +297,10 @@ final class EhVerify
     /** @param array<string, bool> $leaves */
     private static function exits(LirFunc $f, array $leaves): bool
     {
+        $blocks = Skel::view($f);
         /** @var array<int, int> $index */
         $index = [];
-        foreach ($f->blocks as $i => $b) {
+        foreach ($blocks as $i => $b) {
             $index[$b->id] = $i;
         }
         /** @var array<int, int> $pend block position → 1 when xexc may be nonzero on entry, 0 when not (set = reached); ints, not bools: a bool array element has no stable representation across the self-build */
@@ -309,7 +311,7 @@ final class EhVerify
             $bi = \array_pop($work);
             $p = $pend[$bi] === 1;
             $prev = null;
-            foreach ($f->blocks[$bi]->ops as $op) {
+            foreach ($blocks[$bi]->ops as $op) {
                 $last = $prev;
                 $prev = $op;
                 if ($op->op === 'setexc') {
@@ -332,7 +334,7 @@ final class EhVerify
                     continue 2;
                 }
             }
-            foreach ($f->blocks[$bi]->successors() as $s) {
+            foreach ($blocks[$bi]->successors() as $s) {
                 self::flow($pend, $work, $index[$s], $p);
             }
         }

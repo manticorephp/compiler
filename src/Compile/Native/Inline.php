@@ -40,7 +40,7 @@ final class Inline
         foreach ($fns as $f) {
             $this->bySym[$f->symbol] = $f;
             $total += self::size($f);
-            foreach ($f->blocks as $b) {
+            foreach (Skel::view($f) as $b) {
                 foreach ($b->ops as $op) {
                     if ($op->isCall() || $op->op === 'adr') {
                         foreach ($op->op === 'calli' ? self::callees($op) : [$op->sym] as $s) {
@@ -97,7 +97,7 @@ final class Inline
         $this->counter++;
         $this->stack[] = $v;
         $this->onStack[$v] = true;
-        foreach ($this->bySym[$v]->blocks as $b) {
+        foreach (Skel::view($this->bySym[$v]) as $b) {
             foreach ($b->ops as $op) {
                 foreach (self::callees($op) as $w) {
                     // an outlined slow half is never inlined, so a cycle through it (release → slow → drop fn →
@@ -210,7 +210,7 @@ final class Inline
             $this->hotFn[$sym] = true;
             $g = $this->bySym[$sym];
             $hot = self::hotBlocks($g);
-            foreach ($g->blocks as $b) {
+            foreach (Skel::view($g) as $b) {
                 if (!isset($hot[$b->id])) {
                     continue;
                 }
@@ -238,10 +238,7 @@ final class Inline
     {
         $n = 0;
         if ($f->parked !== null) {
-            foreach ($f->blocks as $b) {
-                $n += $b->w;
-            }
-            return $n;
+            return Skel::size($f);
         }
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
@@ -260,15 +257,16 @@ final class Inline
      */
     public static function hotBlocks(LirFunc $f): array
     {
+        $blocks = Skel::view($f);
         /** @var array<int, LirBlock> $byId */
         $byId = [];
-        foreach ($f->blocks as $b) {
+        foreach ($blocks as $b) {
             $byId[$b->id] = $b;
         }
         /** @var array<int, bool> $hot */
         $hot = [];
         /** @var int[] $work */
-        $work = [$f->blocks[0]->id];
+        $work = [$blocks[0]->id];
         while (\count($work) > 0) {
             $id = \array_pop($work);
             if (isset($hot[$id])) {

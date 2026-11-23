@@ -972,7 +972,7 @@ final class Lower
         /** @var array<string, bool> $set */
         $set = [Runtime::FLUSH => true];
         foreach ($fns as $f) {
-            foreach ($f->blocks as $b) {
+            foreach (Skel::view($f) as $b) {
                 foreach ($b->ops as $op) {
                     if ($op->op === 'call' && \str_starts_with($op->sym, '__nrt_')) {
                         $set[$op->sym] = true;
