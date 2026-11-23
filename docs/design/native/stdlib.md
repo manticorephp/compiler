@@ -1102,3 +1102,74 @@ by the `Text` — and the front end's MIR (1.5 GB) stays until all bodies are lo
 - **Tests**: `nat_foreach_fresh_cell`, `nat_cli_argv_ffi`; LLVM `cell_receiver_typed_array_prop_read`.
 - **Gates** (after the merge of 42e9a4fef): `tests/native/run.sh` 486 / 486; `tests/aot/run.sh -k` prop 267, erased 142, leak 114; before it hook 12, mixed 84,
   cell_ 132 — all pass; `bin/build` twice after the LLVM change.
+
+## 27. Self-compile round 4: the native-built compiler compiles (2026-11-23, `spike/native-m16`)
+
+Probe as §26 (`bin/manticore compile --backend=native --no-analyze src -o <out>`, ~20 min, 7.1 GB max RSS, 22 GB peak
+footprint), then `mc_native compile hello.php` with `MANTICORE_PRELUDE` pointing at the tree's `prelude/` (a binary
+outside the tree finds no prelude beside it: `prelude: cannot read filter.php`).
+
+Debugging recipe that worked: re-sign a copy with `get-task-allow`, then find the throw by descending the error-return
+chain — break at the function's entry, then set conditional breakpoints `-c '$x28 != 0'` at every `cbnz x28` of it
+(offsets from `disassemble --force`, set as `$pc + off` after the entry stop: addresses taken from the file do not
+resolve), and read the instruction before the site that fires; repeat in the callee. An inlined constructor never hits
+an `Exception::__construct` breakpoint; `__nrt_bt_capture` does (every inline `new Throwable`), a runtime raise
+(`__nrt_a_typed`'s TypeError) neither.
+
+| failure in `mc_native` | root cause | fix |
+|---|---|---|
+| `Undefined array key "__mc_scoped_object_vars#"` from `InferTypes::candPrefixIndex` (`$idx[$k][] = $ck`) | the program has an `ArrayAccess` class, so a store through a cell base goes `cellOffsetSet` → `cellObjFork`, which read the nested level `$idx[$k]` strictly (`cellOf`) to test for an object; `isset($c[$a][$b])` the same via `cellOffsetProbe` | `cellObjFork(..., write: true)` probes a nested level (`probeElem`): an object takes the protocol call, a missing / null / array level goes to the array path with the base itself, whose walk vivifies (keys pure: `pureChain`); `cellOffsetProbe` probes a nested base |
+| `compile failed (emit): , null` | `$this->sigs->paramDefaults[$fn->name] = $pdefs` — the slot is `array<string, array<int, ?Node>>`, which the front end types `vec[obj<Node>]`; the cell list is converted to an object buffer (`storeElement` → `typedConv`), and `__nrt_a_typed` refused the null element with a TypeError | a null cell converts into an object buffer as the null word 0 (php checks no element class) |
+| SIGSEGV in `Progress::redraw` (only on a tty) | `array_splice(self::$stack, $at, 1)`: a typed-element static (`string[]`) by reference into the prelude's erased `array &$input` came back CELL-hinted, then read as raw string pointers | `refArg`: a static root converts back after the call, as a property already did (`PROP_BACK`) |
+| `ehMark(): Argument #2 ($live) must be of type MemoryOp_, null given (in __mc_iter_any)` | `NothrowSummary::ownLive` returns `self::asMethodCall($n)->ownLive` (a typed `array<string, MemoryOp_>` property) from an `array<string, mixed>` function: `Ownership::returnRetain` answers RET_NONE (`needsCellify`: the boxed copy is the +1), and `Lower::ret` copied, then released the *borrowed* source — the node's array freed on the first call, read freed on the next | the source is released after the copy only when its count is ours (retained, fresh, a moved owned local) |
+| SIGSEGV in `Manticore\weak_undef_flags` (`__nrt_str_retain`) | `CompileArgs::$weakSyms = \array_keys($emit->weakSyms)` stored the cell-hinted `array_keys` result into a `string[]` static unconverted; `$weak[] = …` / `foreach` then read cell words as string pointers | `storeStaticProp` converts a cell-element array into a typed-element static (`typedConv`), as a typed local / property already did |
+
+**hello-world compiles and runs** with the native-built compiler after the five fixes above (`mc_native compile hello.php`
+3.3 s wall, 1.1 s user; the binary prints `hello`). Then a sample of `tests/aot/cases` (every 60th case, 40 cases) built
+by `mc_native` and run against `tests/aot/expected`:
+
+| failure | root cause | fix |
+|---|---|---|
+| 10 of 40: `Undefined property: Compile\Mir\Invoke_::$srcArgc` | a tree bug: `EmitLlvmObjects` sets `$iv->srcArgc = -2` on an `Invoke_` (a dynamic property) and `EmitLlvmCalls` reads it on every invoke; the LLVM-built compiler answers null silently, native raises php's warning as the project's exception | `Invoke_::$srcArgc` declared (last, `-1` as on `Call`) |
+| shape warnings with cut keys (`array{en?:string,debu?:bool}`) | `SourceType::OPT` is `"\0"`; the stdlib's `str_ends_with` / `str_starts_with` (native has no builtin for them) measured with libc `strlen`, so a NUL needle was empty and matched every key | the stdlib bodies use `\strlen` |
+| `Attempt to read property "kind" on null` (`unset(C::$s[$a][$b])`, curl's slist registry) and `NBE CHECK: use of a freed object (retain)` in `InferTypes::findRefElemProps` (mysqli) | one root: `$b = $acc; while ($b instanceof ArrayAccess_ && …) { $b = $b->array; }` — the front end types the loop-head read of `$b` from its entry value (`obj<ArrayAccess_>`; `localTypesWidened` re-infers the head only for int → float), and native folded `instanceof` on a final class to `$b !== null`, walking `->array` off a `PropertyAccess_` / `StaticProp_` | `instanceOf` always tests the class id against every class that is-a T (LLVM's test is a runtime one too); the front-end head typing stays (no observable LLVM failure, so no repro to file) |
+
+A second sample (every 25th case, 119 cases) with the next `mc_native`: 116 pass; `printf_basic` differs only by the
+newline the comparison script's `sed` added. The two real failures:
+
+| failure | root cause | fix |
+|---|---|---|
+| `erased_value_join`: `UnhandledMatchError` on a `match` with a `default` arm | the natively built `LowerFromAst::lowerMatch` lost the default: `$conds = null` (default) / `$conds = [...]` is an array local, which `MirFixups` turns into a null-or-array *cell* local (`nullArrayLocals`) — unless the local is an argument a callee may take by reference, and a `new C(...)` argument always counted as one; the null store then became `[]` | `nullArrayLocals` resolves a `new C(...)`'s own constructor and keeps by-value arguments in the rewrite (ponytail: an inherited constructor is still not looked up) |
+| `ds_map_inline`: SIGSEGV in `uksort$mono$p0_vec_obj_Compile_Mir_Type…` | `uksort($order, …)`: Monomorphize bound the call to a specialization for `Type[]` while `FunctionDef::$claimParams` was typed; the property later erased to `vec[cell]` (the program-wide erasure, §26), the call kept its target, and the by-ref argument handed a cell buffer to a body reading object words | `refArg`: a cell-element local into a typed-element by-ref param is converted for the call (`typedConv`) and boxed back after (`__nrt_a_cellify`) |
+
+A third sample (every 25th case, offset 11): 116 / 119, `deprecated_function` a path-normalisation artefact of the
+script. Two compile failures (`generics_reified_misfit_arg`: a null among `NewObj::$args` in `ConstFold::foldNewObj`;
+`spread_byref_array_param_writeback`: `Undefined array key 0` in `vdArmSpread`) — the second was one more
+null-or-array slot:
+
+| failure | root cause | fix |
+|---|---|---|
+| `[$fsym, $cnt] = $fill` on a cached null (`EmitLlvmObjects::spreadFillHelper`) | the cache is `array<string, array{0: string, …}|null>`; `LowerTypes` keeps `array<K,V>|null` a cell but not a *shape* `|null`, so the element is a raw array whose null is native's `[]` (LLVM keeps them apart: its empty array is a singleton, not 0) | **open**. Counting a shape in `isSourceArrayLike` fixes the case and kept AOT `-k shape / docblock / nullable / null_ / spread / cache` green, but the compiler it builds builds a compiler whose *native* lowering is wrong (`imm12 out of range` in the `ref_nested_*` cases: `LowerRefs::$chainOpen`, an `array{…}|null`, turns cell and the LLVM path mishandles it, two generations after the change). Withdrawn; the LLVM-path bug needs its own round |
+| the same function, first call: the cached array freed by the caller's drop | `$result = null; … $result = [...]; $cache[$k] = $result; return $result;` — `MirFixups` makes `$result` a cell local after OwnershipFlow planned `box.retain=veccell` sinks for an array; the native sink retained only a typed payload (`raw >= 0`) | `boxSinkRetain`: a planned sink retain on a cell value retains the cell (store, return, conditional arm) |
+| `mc_native build manifest.json`: `Undefined array key "exclude"` | a tree bug: `BuildCommand` read `$app["exclude"]` / `$app["extensions"]` unguarded (php warns and iterates null; the LLVM-built compiler is silent) | `?? []` |
+
+Sweep over all of `src`: `mc_native analyze src` prints byte-identical diagnostics to `bin/manticore analyze src`.
+
+| failure | root cause | fix |
+|---|---|---|
+| a foreach over `$frontier` crashing in `SplitModule::closePart` (`__nrt_str_retain`) | `$frontier = $mine; for (…) { $next = []; foreach ($frontier as $s) { … $next[] = $r; } $frontier = $next; }` — the front end types the loop-head reads of `$frontier` from the pre-loop store (`string[]`) while the body stores a cell list (`InferNodes` re-infers the head only for int → float widening); native's typed foreach read cell words as string pointers (LLVM decodes by the buffer hint) | `MirFixups::mixedElemLocals`: a foreach whose subject local is stored both a typed and a cell-element array walks cells, each decoded by the buffer's hint (ponytail: only a foreach subject) |
+
+**Stretch: `mc_native` building the compiler.** `mc_native build --apps-only` over a copy of `manticore.json` (output
+redirected to scratch) ran the analyzer, the whole front end and `EmitLlvm` over all of `src/` (158 s, 433 MB of IR,
+3.1 GB RSS) and reached the split assembler, where it crashed on the `$frontier` loop above (fixed after that run). Not
+yet re-run with every fix of the round; no LLVM-built compiler from `mc_native` to compare yet.
+
+Open after the round: `generics_reified_misfit_arg` (a null among `NewObj::$args` in `ConstFold::foldNewObj`, not
+reduced), the `array{…}|null` element row above, and the analyzer / emit paths not reached by the samples.
+
+- **Tests** (tests/native): `cell_nested_arrayaccess_vivify`, `arr_typed_obj_null_elem`, `ref_static_typed_splice`,
+  `ret_typed_prop_cell_array`, `static_typed_from_cell_array`, `str_edge_nul_needle`, `obj_instanceof_loop_carried`,
+  `null_array_local_ctor_arg`, `ref_cell_local_typed_param`, `cell_null_array_local_sink`, `arr_local_mixed_elem_loop`.
+- **Gates**: `bin/build` per commit (twice after a front-end change: the next generation is the one that shows it);
+  `tests/native/run.sh -P 4` 497 / 497; `tests/aot/run.sh -k` invoke 24, func_get_args 5, closure 122, callable 47,
+  str_ 29, shape 55, docblock 13, nullable 21, null_ 46, spread 89, cache 5 — all pass.
