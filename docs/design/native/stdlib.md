@@ -1039,3 +1039,66 @@ cause. Each fix is where every caller routes through; shared front-end changes a
   `string_param` 7/7, `cell_string` 4/4, `deadstore` 2/2, `json` 37/37, `ref_globals` 1/1; the #805 repro passes on
   LLVM too (promoted).
 - **Gates** (each commit): `bin/build` (self-host, stdlib by the new compiler), `tests/native/run.sh -P 4` 468 / 468.
+
+## 26. Self-compile round 3: refusals to 0, a linked native compiler, backend memory (2026-11-23, `spike/native-m15c`)
+
+Probe as §21 (`MANTICORE_PHASE_TRACE=1 NBE_TIME=1 NBE_REFUSE_ALL=1 /usr/bin/time -l bin/manticore compile --backend=native
+--no-analyze src -o <out>`, macOS arm64, cold part cache). The round merged the epic twice (f7563f9bd, then 42e9a4fef).
+
+**Refusals 33 → 0, the link.** The last refusals closed with the epic's round 3 merged in. Past them the self-compile
+stopped twice more: `branch to .L2 out of range (cbnz)` in `Sig::classDeclsFromJson` — a function past 1 MB of code —
+and two undefined symbols at the link, `manticore_cli_argc` / `manticore_cli_argv`, which the LLVM preamble defines and
+the compiler's `Manticore\argc()` / `argv()` bind through `#[Symbol]`.
+
+| problem | root cause | fix |
+|---|---|---|
+| `cbnz` / `b.cond` out of range | arm64 conditional branches reach ±1 MB | `Arm64\Encoder::relax` (from `Program::emitCode`, so the encoder and the `--emit-asm` text both see it): a far `bcond` / `cbz` / `cbnz` becomes the inverted branch over a `b`, iterated until every branch reaches; a function under 2^18 insts is returned untouched |
+| `manticore_cli_argc` / `_argv` undefined | native has no preamble symbols | `ffiCall` routes the two bindings to `__mir_argc` / `__mir_argv_at` (the words `StdRuntime::START` saves); a cell index (a dynamic call's thunk) converts |
+| 42 × `foreach over a fresh cell` (after the leak fix below) | an erased receiver's typed-array read is now a fresh +1 | `foreachCell` holds a fresh subject at the site (`holdCellResult`): every exit of the loop is covered |
+
+The native-built compiler (`mc_native`, 275 MB with symbols) links and runs: `mc_native --version` prints `manticore
+0.18.0`. Compiling a hello-world with it fails: with analysis, a SIGSEGV in `Analyze\Index::liveFirst`; with
+`--no-analyze`, `Undefined array key "__mc_scoped_object_vars#"` thrown from `InferTypes::candPrefixIndex`
+(`$idx[$k][] = $ck` on a missing key — the same function compiled standalone is right, so a whole-program typing of
+`$idx` decides it). Debugging recipe: `codesign -s - -f --entitlements <get-task-allow plist>` a copy, then
+`lldb -o "breakpoint set -n 'Exception::__construct'" -o run -o bt`.
+
+**Memory.** Before the round the self-compile peaked at 17.3 GB RSS (29 GB footprint) and was jetsam-killed once at 31
+GB. Three causes, measured with `heap -s` (node counts by malloc size; objects / arrays live in pools, strings and big
+arrays in malloc):
+
+1. **An LLVM leak in the compiler binary itself** (`c22e4f5c5`, shared): reading a typed-array property through an erased
+   receiver (`$o->srcs` with `$o` a cell) boxes a *cellified copy* of the array (`boxRawValue`), which no consumer
+   released — one 64–80-byte block per read. `PartCache::encodeLir` / `encodeInsts` did it for every op and every
+   instruction (31 M blocks for the parked text alone, ~150 M in the optimizer phase). Fix: `Ownership::hookFreshRead`
+   also answers for such a read (`anyCopiedSlot`): the class-id switch goes through the fresh reader helper, whose slot
+   arms retain only a borrowed box (`fixedPropLoadBorrows`), so every arm hands the consumer a +1 it drops; the
+   sort-family write-back path seeds its usual extra count. Test: `tests/aot/cases/cell_receiver_typed_array_prop_read`.
+2. **`LirBlock::$ops` erased to `vec[cell]` program-wide**, which made every op read a cell read (and fed the leak). Two
+   independent erasers, found by tracing `setPropType` / `scanCellElemProps` / `scanDocListKeyPromote`: a `T[]` doc slot
+   is re-keyed to cells by the first cell-keyed array stored into it (`array_reverse`, `array_slice`, `array_merge` —
+   prelude bodies that, in a program this big, answer cell-keyed cell arrays), and `$lf->blocks[0]->ops ?? []` types a
+   cell (the null-safe chain joins `null` with the array). Fix in the native tree: the slot is `list<LirOp>` (`LirOp::$srcs`,
+   `Inst::$r` `list<int>`), stores go through typed loops (`LirBlock::slice` / `concat`), `Program::entryOps`.
+3. **Every lowered body alive as objects until its inline turn** (30 M LirOps ≈ 8 GB). `Program::park`: a lowered body is
+   kept as `PartCache::encodeLir` text (869 MB for the whole compiler) and its blocks keep a *skeleton* — every call,
+   `adr`, `setexc` / `takeexc`, terminator, the op after each call and before each `chkexc`, each block's full size in
+   `LirBlock::$w` — which is exactly what the passes before the inline loop read (EhVerify leaves / check / strip /
+   tolerate, the inliner's call graph, references, hot blocks, budget). Skeleton ops are shared per call shape (op,
+   symbol, argument count, variadic start; `skelOp`), terminators keep only their targets. `unpark` decodes the body at
+   its turn and replays tolerate / strip over the leaves they read, then `NBE_EH_ASSERT`'s checks.
+
+| run (same tree) | lowering peak (stats) | max RSS | peak footprint | wall |
+|---|---|---|---|---|
+| before (full12, m15c start) | 8.1 GB | 17.3 GB | 29.1 GB | 755 s, encoder error |
+| parking only | 9.2 GB | killed (31 GB footprint) | — | — |
+| + leak fix + typed ops | 7.2 GB | 10.8 GB | 23.2 GB | 1163 s, link error |
+| + shared skeleton ops | 5.3 GB | **10.7 GB** | 22.7 GB | 1191 s, **linked** |
+
+What is left: the optimizer loop still climbs back to ~10 GB (`ps` samples: 3–4 GB right after lowering, 7 GB mid-loop)
+while `heap -s` counts ~80 M live 64/80-byte blocks there — another erased-receiver consumer that leaks, or marks held
+by the `Text` — and the front end's MIR (1.5 GB) stays until all bodies are lowered.
+
+- **Tests**: `nat_foreach_fresh_cell`, `nat_cli_argv_ffi`; LLVM `cell_receiver_typed_array_prop_read`.
+- **Gates** (after the merge of 42e9a4fef): `tests/native/run.sh` 486 / 486; `tests/aot/run.sh -k` prop 267, erased 142, leak 114; before it hook 12, mixed 84,
+  cell_ 132 — all pass; `bin/build` twice after the LLVM change.

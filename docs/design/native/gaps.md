@@ -464,3 +464,13 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   exception argument lifetimes, shapes (#783, #784), the cycle collector (#669), lazy ghosts, #806, #807, by-ref through
   spreads / FCC (#781), TLS loopback.
 - Filed: #809. Tally: wrong 56 → 30 (pass 2747), front-end 1 → 0, refused 187 unchanged.
+
+## Self-compile round 3 (2026-11-23, `spike/native-m15c`; detail: `stdlib.md` §26)
+
+- Closed: the last self-compile refusals (0 left), arm64 branch relaxation past 1 MB, the `manticore_cli_argc/argv`
+  bindings, foreach over a fresh cell subject; the native-built compiler links and runs `--version`.
+- Memory: max RSS 17.3 → 10.7 GB (parked bodies as text with shared skeleton ops; an LLVM leak of cellified copies on
+  erased-receiver reads, shared; `LirBlock::$ops` kept typed).
+- Open: the native-built compiler miscompiles `InferTypes::candPrefixIndex` (`$idx[$k][] =` on a missing key throws) and
+  SIGSEGVs in `Analyze\Index::liveFirst`; the optimizer loop's remaining ~80 M small live blocks; front-end typing gaps
+  that erase `T[]` slots (cell-keyed prelude array results, `$a[0]->p ?? []`).
