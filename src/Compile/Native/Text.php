@@ -16,15 +16,16 @@ final class Text
     /** @var array<string, int> symbol → size in bytes */
     public array $size = [];
     /**
-     * The relocations, offsets from the start of the section, as three parallel lists (one `Reloc` object each was
-     * the self-compile's 10 M relocations at ~70 bytes apiece): offset, target symbol, the encoder's type.
+     * The relocations as two parallel lists (one `Reloc` object each was the self-compile's 10 M relocations at ~70 bytes
+     * apiece): the offset from the start of the section with the encoder's type above it (`off | type << TYPE_SHIFT`),
+     * and the target symbol.
      * @var list<int>
      */
-    public array $relocOff = [];
+    public array $relocAt = [];
     /** @var list<string> */
     public array $relocSym = [];
-    /** @var list<int> */
-    public array $relocType = [];
+    public const TYPE_SHIFT = 40;
+    public const OFF_MASK = (1 << 40) - 1;
     /**
      * symbol → its `loc` / `cfi` marks: byte offsets from the function start, and the marks, interned (2.3 M marks of
      * the self-compile, each an `[offset, Inst]` pair with its own `Inst`, were half a gigabyte).
@@ -35,6 +36,11 @@ final class Text
     public array $markIn = [];
     /** @var array<string, Inst> mark key → the shared mark */
     private array $intern = [];
+    /**
+     * @var array<string, string> relocation target → the one string kept for it: each function decodes its own copies of
+     * the symbols it names, and its relocations would keep them for the whole link
+     */
+    private array $syms = [];
     /** machine instructions added (labels and marks excluded) */
     public int $insts = 0;
     private ?CodeEncoder $enc = null;
@@ -81,7 +87,18 @@ final class Text
             }
             $mi[] = $this->intern[$k];
         }
-        return new CodePiece($code, $enc->relocOff(), $enc->relocSym(), $enc->relocType(), $enc->markOff(), $mi, $n);
+        /** @var list<string> $rs */
+        $rs = [];
+        foreach ($enc->relocSym() as $s) {
+            $rs[] = $this->syms[$s] ??= $s;
+        }
+        /** @var list<int> $ra */
+        $ra = [];
+        $types = $enc->relocType();
+        foreach ($enc->relocOff() as $i => $o) {
+            $ra[] = $o | ($types[$i] << self::TYPE_SHIFT);
+        }
+        return new CodePiece($code, $ra, $rs, $enc->markOff(), $mi, $n);
     }
     /** Append function `$name`'s encoded machine code. */
     public function put(string $name, CodePiece $c): void
@@ -89,10 +106,9 @@ final class Text
         $at = \strlen($this->bytes);
         $this->off[$name] = $at;
         $this->size[$name] = \strlen($c->bytes);
-        foreach ($c->relocOff as $i => $o) {
-            $this->relocOff[] = $at + $o;
+        foreach ($c->relocAt as $i => $o) {
+            $this->relocAt[] = $at + $o;
             $this->relocSym[] = $c->relocSym[$i];
-            $this->relocType[] = $c->relocType[$i];
         }
         if ($c->markOff !== []) {
             $this->markOff[$name] = $c->markOff;

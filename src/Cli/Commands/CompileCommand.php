@@ -368,7 +368,7 @@ final class CompileCommand extends Command
                     $marks += \count($m);
                 }
                 \Compile\Stats::line('native text encoded: ' . (string)\intdiv(\strlen($text->bytes), 1 << 20) . ' MB, '
-                    . (string)\count($text->relocOff) . ' relocs, ' . (string)$marks . ' marks');
+                    . (string)\count($text->relocAt) . ' relocs, ' . (string)$marks . ' marks');
             }
             // the crash table's line rows need code offsets: exact for our objects and arm64 text, not for x86_64
             // text (the assembler relaxes branches), which keeps function granularity

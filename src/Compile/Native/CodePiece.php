@@ -9,17 +9,15 @@ namespace Compile\Native;
 final class CodePiece
 {
     /**
-     * @param list<int> $relocOff
+     * @param list<int> $relocAt offset from the function start | type << {@see Text::TYPE_SHIFT}
      * @param list<string> $relocSym
-     * @param list<int> $relocType
      * @param list<int> $markOff
      * @param list<Inst> $markIn
      */
     public function __construct(
         public readonly string $bytes,
-        public readonly array $relocOff,
+        public readonly array $relocAt,
         public readonly array $relocSym,
-        public readonly array $relocType,
         public readonly array $markOff,
         public readonly array $markIn,
         public readonly int $insts,

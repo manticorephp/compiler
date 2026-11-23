@@ -213,8 +213,13 @@ final class PartCache
     /** Refill `$f` (same name and symbol) from {@see encodeLir}'s text. */
     public static function decodeLir(string $s, LirFunc $f): void
     {
-        $parts = \explode("\x1e", $s);
-        $h = \explode("\x1f", $parts[0]);
+        // block by block (an exploded array of every block was a giant body's text again, in small strings the pool keeps)
+        $len = \strlen($s);
+        $cut = \strpos($s, "\x1e");
+        if ($cut === false) {
+            $cut = $len;
+        }
+        $h = \explode("\x1f", \substr($s, 0, $cut));
         $f->nextVreg = (int)$h[2];
         $f->nextBlock = (int)$h[3];
         $f->frameSlots = (int)$h[4];
@@ -249,9 +254,15 @@ final class PartCache
         $syms = $h[10] !== '' ? \explode("\x1b", $h[10]) : [];
         /** @var LirBlock[] $blocks */
         $blocks = [];
-        $n = \count($parts);
-        for ($i = 1; $i < $n; $i++) {
-            $lines = \explode("\n", $parts[$i]);
+        // op names and conditions shared, one string each: an exploded field is its own allocation per op
+        /** @var array<string, string> $names */
+        $names = [];
+        for ($q = $cut + 1; $q <= $len; $q = $cut + 1) {
+            $cut = \strpos($s, "\x1e", $q);
+            if ($cut === false) {
+                $cut = $len;
+            }
+            $lines = \explode("\n", \substr($s, $q, $cut - $q));
             $b = new LirBlock((int)$lines[0]);
             $m = \count($lines);
             for ($j = 1; $j < $m; $j++) {
@@ -264,14 +275,16 @@ final class PartCache
                         $srcs[] = (int)$v;
                     }
                 }
+                $name = $names[$x[0]] ??= $x[0];
+                $cond = $k > 6 ? ($names[$x[6]] ??= $x[6]) : '';
                 $op = new LirOp(
-                    $x[0],
+                    $name,
                     $k > 1 && $x[1] !== '' ? (int)$x[1] : -1,
                     $srcs,
                     $k > 3 ? (int)$x[3] : 0,
                     $k > 4 && $x[4] === '1',
                     $k > 5 && $x[5] !== '' ? $syms[(int)$x[5]] : '',
-                    $k > 6 ? $x[6] : '',
+                    $cond,
                     $k > 7 && $x[7] !== '' ? (int)$x[7] : -1,
                     $k > 8 && $x[8] !== '' ? (int)$x[8] : -1,
                 );
@@ -284,15 +297,16 @@ final class PartCache
         $f->blocks = $blocks;
     }
 
+    /** (one string grown in place: a line string each was a giant function's ~1 M small blocks, kept by the pool) */
     public static function encodeInsts(InstList $insts): string
     {
-        $out = [];
+        $out = '';
         $c = $insts->count();
         for ($i = 0; $i < $c; $i++) {
             $imm = $insts->imm[$i];
-            $out[] = \rtrim($insts->op[$i] . "\x1f" . \implode(',', $insts->regs($i)) . "\x1f" . ($imm === 0 ? '' : (string)$imm) . "\x1f" . $insts->sym[$i], "\x1f");
+            $out .= ($i > 0 ? "\n" : '') . \rtrim($insts->op[$i] . "\x1f" . \implode(',', $insts->regs($i)) . "\x1f" . ($imm === 0 ? '' : (string)$imm) . "\x1f" . $insts->sym[$i], "\x1f");
         }
-        return \implode("\n", $out);
+        return $out;
     }
 
     public static function decodeInsts(string $s): InstList
@@ -301,8 +315,16 @@ final class PartCache
         if ($s === '') {
             return $out;
         }
-        foreach (\explode("\n", $s) as $line) {
-            $x = \explode("\x1f", $line, 4);
+        // line by line, not one exploded array of every line; op names shared
+        /** @var array<string, string> $names */
+        $names = [];
+        $len = \strlen($s);
+        for ($p = 0; $p <= $len; $p = $e + 1) {
+            $e = \strpos($s, "\n", $p);
+            if ($e === false) {
+                $e = $len;
+            }
+            $x = \explode("\x1f", \substr($s, $p, $e - $p), 4);
             $k = \count($x);
             /** @var list<int> $r */
             $r = [];
@@ -311,7 +333,7 @@ final class PartCache
                     $r[] = (int)$v;
                 }
             }
-            $out->add($x[0], $r, $k > 2 ? (int)$x[2] : 0, $k > 3 ? $x[3] : '');
+            $out->add($names[$x[0]] ??= $x[0], $r, $k > 2 ? (int)$x[2] : 0, $k > 3 ? $x[3] : '');
         }
         return $out;
     }

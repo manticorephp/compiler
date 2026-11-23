@@ -214,14 +214,18 @@ final class Program
 
     /**
      * Park a lowered body until {@see link} reaches it in inline order: the full LIR is held as {@see PartCache::encodeLir}
-     * text (a tenth of the objects' memory), with the skeleton the whole-program passes read before that ({@see Skel}:
-     * every call, `adr`, `setexc` / `takeexc` and terminator, the op after each call and before each `chkexc`, so
-     * EhVerify's leaves / check / strip / tolerate and the inliner's call graph, references, hot blocks see exactly
-     * what the full body has, and each block's full size).
+     * text, deflated (zlib level 1: the self-compile's 787 MB of text to 214 MB), with the skeleton the whole-program
+     * passes read before that ({@see Skel}: every call, `adr`, `setexc` / `takeexc` and terminator, the op after each
+     * call and before each `chkexc`, so EhVerify's leaves / check / strip / tolerate and the inliner's call graph,
+     * references, hot blocks see exactly what the full body has, and each block's full size).
      */
     private static function park(LirFunc $f): void
     {
-        $f->parked = PartCache::encodeLir($f);
+        $z = \gzdeflate(PartCache::encodeLir($f), 1);
+        if (!\is_string($z)) {
+            throw new \RuntimeException('native: cannot deflate the body of ' . $f->symbol);
+        }
+        $f->parked = $z;
         Skel::park($f, true);
     }
 
@@ -234,7 +238,10 @@ final class Program
      */
     private static function unpark(LirFunc $f, array $leaves0, ?array $assert, array &$data): void
     {
-        $s = (string)$f->parked;
+        $s = \gzinflate((string)$f->parked);
+        if (!\is_string($s)) {
+            throw new \RuntimeException('native: cannot inflate the body of ' . $f->symbol);
+        }
         $f->parked = null;
         PartCache::decodeLir($s, $f);
         if (self::cleanup($f->symbol)) {
@@ -431,6 +438,8 @@ final class Program
         if ($inline) {
             $all = $lirs;
             $lirs = self::live($lirs, $relocs, $refs);
+            self::$names = [];
+            unset($refs);
             if ($cache !== null) {
                 // a function inlined everywhere is never selected: its entry holds the optimized LIR alone
                 /** @var array<string, bool> $kept */
@@ -865,6 +874,9 @@ final class Program
         return $out;
     }
 
+    /** @var array<string, string> {@see references}' shared names, for one link */
+    private static array $names = [];
+
     /** The functions and data `$lf` names ({@see live}). @return string[] */
     private static function references(LirFunc $lf): array
     {
@@ -881,7 +893,14 @@ final class Program
                 }
             }
         }
-        return \array_keys($out);
+        // (one string per name program-wide: the function's own decoded copies are kept until the liveness walk)
+        /** @var string[] $names */
+        $names = [];
+        foreach ($out as $s => $_) {
+            $s = (string)$s;
+            $names[] = self::$names[$s] ??= $s;
+        }
+        return $names;
     }
 
     /**

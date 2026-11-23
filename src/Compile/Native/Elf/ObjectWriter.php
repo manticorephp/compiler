@@ -169,8 +169,8 @@ final class ObjectWriter
         }
 
         $relaText = '';
-        foreach ($t->relocOff as $i => $off) {
-            $relaText .= \pack('PPP', $off, ($symIdx[$t->relocSym[$i]] << 32) | Target::elfReloc($t->relocType[$i]), Target::elfAddend());
+        foreach ($t->relocAt as $i => $at) {
+            $relaText .= \pack('PPP', $at & Text::OFF_MASK, ($symIdx[$t->relocSym[$i]] << 32) | Target::elfReloc($at >> Text::TYPE_SHIFT), Target::elfAddend());
         }
         $relaPd = '';
         $relaRw = '';

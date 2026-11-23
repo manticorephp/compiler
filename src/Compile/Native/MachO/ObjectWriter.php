@@ -176,8 +176,8 @@ final class ObjectWriter
         /** @var array<int, string> $rel section index → relocation entries */
         $rel = [];
         $r0 = '';
-        foreach ($t->relocOff as $i => $off) {
-            $r0 .= \pack('VV', $off, $symIdx[$t->relocSym[$i]] | (1 << 27) | Target::machoReloc($t->relocType[$i]));
+        foreach ($t->relocAt as $i => $at) {
+            $r0 .= \pack('VV', $at & Text::OFF_MASK, $symIdx[$t->relocSym[$i]] | (1 << 27) | Target::machoReloc($at >> Text::TYPE_SHIFT));
         }
         $rel[0] = $r0;
         $rel[2] = self::dataRelocs($pdOff, $relocs, $symIdx);
