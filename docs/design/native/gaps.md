@@ -513,3 +513,14 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - Open: the LIR op layer (`LirOp` 220–308 B with its `srcs`; a 1.1 M-op body is ~300 MB at unpark) — plan in
   `compact-ir.md` §6, after the lowering rework merges; the pool keeps every size class's high-water (memory-abi.md §7a),
   so a giant function's transient objects stay committed; the front end's ~1.3 GB lives through the backend.
+
+## Build-speed roadmap (2026-11-23)
+
+Self-compile after the memory rounds: 850–930 s wall, front end ~70 s, the rest of the backend on one core. Order:
+
+1. **Parallel backend** (`spike/native-speed`, `stdlib.md` §30): fork workers after the front end, with functions split by size; an inline growth budget and a fast regalloc path for giant functions. Output byte-identical to `-j 1`.
+2. **Per-module cache** (#814): PSR-4 module boundaries, keyed by the module's final MIR plus the signatures it references, so a one-class edit re-runs one module.
+3. **Prebuilt vendor** (#815): composer packages compiled once into `.o` + `.sig` libraries, so the front end skips `vendor/`. Needs trait and generic bodies across `.sig`.
+4. **Compact LirOp** (`compact-ir.md` §6): ~64 B/op instead of 220–308 B; brings the peak under 3 GB and speeds up the passes.
+
+Shared-memory threads are not on this list: the runtime has non-atomic rc, a per-process arena and exception slot (`docs/async.md`), so parallelism here means processes.
