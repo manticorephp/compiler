@@ -1939,7 +1939,11 @@ final class ArrayRuntime
                 $isO = $b->block();
                 $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_OBJ, true, $isO, $next);
                 $b->at($isO);
-                $b->cbr('eq', $tg, MemoryAbi::CELL_TAG_OBJ, true, $next, $bad);
+                // a null fits an object buffer as its null word 0 (php checks no element class: `?C` slots, `C[]` with a null)
+                $isNull = $b->block();
+                $b->cbr('eq', $tg, MemoryAbi::CELL_TAG_OBJ, true, $next, $isNull);
+                $b->at($isNull);
+                $b->cbr('eq', $tg, MemoryAbi::CELL_TAG_NULL, true, $next, $bad);
                 $b->at($bad);
                 $b->call(CellRuntime::ARG_FAIL, [$w, $site, $suffix], false);
                 $b->call(self::RELEASE, [$c], false);
