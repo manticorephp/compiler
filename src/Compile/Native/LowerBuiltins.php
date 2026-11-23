@@ -948,8 +948,9 @@ trait LowerBuiltins
         } else {
             $c = $this->cellOf($fe->array);
             if ($this->cellOwned($fe->array)) {
-                // ponytail: a fresh cell subject (a call's result) would need a drop on every exit of the loop.
-                $this->reject('foreach over a fresh cell', $fe->array->type->toString());
+                // a fresh cell subject (a call's result, an erased receiver's typed-array read): held by the site, so
+                // the loop walks a borrow and every exit of it is covered
+                $this->holdCellResult($c);
             }
             if ($this->anyClassIs('Iterator') || $this->anyClassIs('IteratorAggregate')) {
                 // an object subject walks its iterator ({@see LowerCellObjects::cellForeachObj})
