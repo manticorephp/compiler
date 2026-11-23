@@ -1397,7 +1397,13 @@ trait LowerRefs
             $root = $root->array;
         }
         if ($root instanceof \Compile\Mir\StaticProp_ && $levels === []) {
-            return $this->staticBox($root, $pk, $a);
+            $addr = $this->staticBox($root, $pk, $a);
+            if ($pk === 'a' && self::typedElems($root->type) && !self::typedElems($p->type)) {
+                // a typed-element static into an erased array param (`array_splice(self::$a, …)`): converted back, as
+                // a property ({@see PROP_BACK})
+                $this->postPush(self::PROP_BACK, -1, false, $addr, $root->type);
+            }
+            return $addr;
         }
         if ($root instanceof \Compile\Mir\PropertyAccess_ && !($root->object instanceof LoadLocal) && self::kind($root->object->type) === 'o') {
             // a property of a property (`$l->a->x`): the receiver object rides a temp that holds a count on it until
@@ -1562,6 +1568,16 @@ trait LowerRefs
         $el = $a->type->isArray() ? $a->type->element : null;
         $back = $levels === [] && $bk === 'a' && $el !== null
             && (($el->kind === Type::KIND_OBJ && self::enumOf($el) === null) || $el->kind === Type::KIND_STRING) ? $a->type : null;
+        if ($levels === [] && $bk === 'a' && !$conv && $a->type->isArray() && self::cellElems($a->type) && self::typedElems($p->type)) {
+            // a cell-element local into a typed-element by-ref param (`uksort($order, …)` bound to a specialization for
+            // `Type[]` while the local erased to cells): the callee reads words of its class, so the local's buffer is
+            // converted first and boxed back after the call (a cell-element marker in the post list)
+            $orig = $this->locals[$name];
+            $tv = $this->typedConv($orig, $p->type, $this->lit(''), $this->lit(''));
+            $this->arrRelease($orig);
+            $this->emit(new LirOp('mov', $orig, [$tv]));
+            $back = Type::vec(Type::cell());
+        }
         $this->postPush($name, $slot, $levels !== [] || $conv, -1, $back);
         $fs = $this->fslot($slot);
         $this->emit(new LirOp($bk === 'f' ? 'stf' : 'st', -1, [$this->locals[$name], $fs], 0));
@@ -1917,8 +1933,14 @@ trait LowerRefs
             }
             $fs = $this->fslot($this->postSlot[$i]);
             $this->emit(new LirOp($this->localKind[$name] === 'f' ? 'ldf' : 'ld', $this->locals[$name], [$fs], 0));
-            if ($normal && $this->postPt[$i]->isArray() && $this->postPt[$i]->element !== null) {
-                $this->cellHintBack($fs, $this->postPt[$i], $this->locals[$name]);
+            $pt = $this->postPt[$i];
+            if ($pt->isArray() && $pt->element !== null && $pt->element->kind === Type::KIND_CELL) {
+                // ({@see refArg}: a cell-element local that went in converted) boxed back, a fresh buffer of cells
+                $l = $this->locals[$name];
+                $this->emit(new LirOp('mov', $l, [$this->call(ArrayRuntime::CELLIFY, [$l], 'i')]));
+                $this->emit(new LirOp('st', -1, [$l, $fs], 0));
+            } elseif ($normal && $pt->isArray() && $pt->element !== null) {
+                $this->cellHintBack($fs, $pt, $this->locals[$name]);
             }
             if (isset($this->bkRel[$name])) {
                 // the box of an omitted by-ref default the callee keeps: the caller's count

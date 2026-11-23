@@ -1241,6 +1241,9 @@ final class Invoke_ extends Node
      * @var string[] */
     public array $argNames = [];
 
+    /** See {@see Call::$srcArgc}; -2: a known closure (EmitLlvm skips the erased-callee object arm). Declared LAST. */
+    public int $srcArgc = -1;
+
     public function accept(EmitVisitor $v): string
     {
         return $v->visitInvoke($this);

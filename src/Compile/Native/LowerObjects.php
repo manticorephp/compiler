@@ -371,6 +371,17 @@ trait LowerObjects
             if ($own) {
                 $this->cellDrop($cv);
             }
+        } elseif ($k === 'a' && self::typedElems($dt) && self::kind(self::under($n->value)->type) === 'a' && self::cellElems(self::under($n->value)->type)
+            && !(self::under($n->value) instanceof \Compile\Mir\ArrayLit && self::under($n->value)->elements === [])) {
+            // a cell-element array into a typed-element static (`C::$names = array_keys($m)` into `string[]`): converted into
+            // a fresh buffer of the slot's class (the slot's +1), as a typed local is
+            $val = self::under($n->value);
+            $r = $this->expr($val);
+            $v = $this->typedConv($r, $dt, $this->lit(''), $this->lit(''));
+            $this->checkExc($this->stmtLive);
+            if (self::freshArr($val)) {
+                $this->arrRelease($r);
+            }
         } else {
             $val = self::under($n->value);
             $v = $this->argFor($k, $val);
@@ -2419,21 +2430,17 @@ trait LowerObjects
         if ($strict && $this->ct->has($n->class) && !$this->ct->isInterface($n->class)) {
             unset($want[$this->ct->classId($n->class)]);
         }
+        // the class-id test against every class that is-a T, never `$x !== null` from the operand's static type: a
+        // loop-carried local is typed from its entry value at the loop head (`$b = $acc; while ($b instanceof Acc) {
+        // $b = $b->array; }` reads `$b` as Acc), so the static claim may name a class the object is not
         /** @var int[] $ids */
         $ids = [];
-        $all = $cands !== null;
-        foreach ($cands ?? $this->ct->concrete($n->class) as $k) {
+        foreach ($this->ct->concrete($n->class) as $k) {
             if (isset($want[$this->ct->classId($k)])) {
                 $ids[] = $this->ct->classId($k);
-            } else {
-                $all = false;
             }
         }
         \sort($ids);
-        if ($all) {
-            $this->emit(new LirOp('cset', $d, [$o], 0, true, '', 'ne'));
-            return $d;
-        }
         $this->emit(new LirOp('const', $d, [], 0));
         if (\count($ids) === 0) {
             return $d;

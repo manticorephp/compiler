@@ -417,6 +417,19 @@ trait LowerCells
         return '';
     }
 
+    /**
+     * A sink box's planned +1 (`box.retain=<flavor>`): on the typed payload under it, or — the boxed value a cell after
+     * all (`MirFixups` re-typed a null-or-array local after the plan was made) — on the cell itself.
+     */
+    private function boxSinkRetain(Box_ $b, int $c, int $raw): void
+    {
+        if ($raw >= 0) {
+            $this->retainFlavor($b->retain, $raw, $b->value);
+        } elseif ($b->retain !== '' && self::kind(self::under($b->value)->type) === 'c') {
+            $this->cellRetain($c);
+        }
+    }
+
     /** A cell slot (array element) takes `$v`: boxed, the slot co-owning what it holds. */
     private function cellElemWord(Node $v): int
     {
@@ -427,9 +440,7 @@ trait LowerCells
         [$c, $raw] = $this->boxNode($v);
         if ($v instanceof Box_) {
             // a sink box: the plan named the payload's co-owner retain
-            if ($raw >= 0) {
-                $this->retainFlavor($v->retain, $raw, $v->value);
-            }
+            $this->boxSinkRetain($v, $c, $raw);
         } elseif (self::kind($v->type) === 'c') {
             if (!$this->cellFresh($v)) {
                 $this->cellRetain($c);
@@ -1153,9 +1164,7 @@ trait LowerCells
         }
         if ($v instanceof Box_) {
             // a sink box: the plan named the payload's +1 for the caller
-            if ($raw >= 0) {
-                $this->retainFlavor($v->retain, $raw, $u);
-            }
+            $this->boxSinkRetain($v, $c, $raw);
         } elseif ($rk === Ownership::RET_CELL_TAG) {
             $this->cellRetain($c);
         } elseif ($rk === Ownership::RET_CELL_PAYLOAD && $raw >= 0) {
@@ -2328,9 +2337,7 @@ trait LowerCells
     {
         if ($arm instanceof Box_) {
             // a sink box: the plan named the +1 the conditional hands out
-            if ($raw >= 0) {
-                $this->retainFlavor($arm->retain, $raw, $arm->value);
-            }
+            $this->boxSinkRetain($arm, $c, $raw);
         } elseif (self::kind($arm->type) === 'c') {
             if (!$this->cellFresh($arm)) {
                 $this->cellRetain($c);

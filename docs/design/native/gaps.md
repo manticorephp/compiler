@@ -475,6 +475,22 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   SIGSEGVs in `Analyze\Index::liveFirst`; the optimizer loop's remaining ~80 M small live blocks; front-end typing gaps
   that erase `T[]` slots (cell-keyed prelude array results, `$a[0]->p ?? []`).
 
+## Self-compile round 4 (2026-11-23, `spike/native-m16`; detail: `stdlib.md` §27)
+
+- Closed: nested writes / isset through a cell base in a program with an `ArrayAccess` class (strict read of the
+  level), a null element converted into an object buffer (TypeError), a typed-element static by reference into an
+  erased array param (cells left behind).
+- The native-built compiler (`mc_native`) compiles hello-world and runs it; samples of `tests/aot/cases` built by it
+  pass (detail and the further fixes in `stdlib.md` §27: `Invoke_::$srcArgc` declared, binary-safe
+  `str_starts_with` / `str_ends_with`, `instanceof` never folded from the static type, a borrowed typed array returned
+  through a cell-element return keeps its count, a cell-element array into a typed static converted, null-or-array
+  locals passed to constructors, cell-element locals by reference into typed params).
+- Front-end typing inaccuracies native exposed and now tolerates: a loop-carried object local typed from its entry value
+  at the loop head; a specialization (`f$mono$…`) bound to argument types a later program-wide erasure changes.
+- Open: an `array{…}|null` element type stays a raw array (native `[]` is its null; withdrawn front-end fix exposed an
+  LLVM-path miscompile two generations on); `generics_reified_misfit_arg` built by `mc_native`; `mc_native` building the
+  compiler is DONE: it builds `src/` via LLVM and the result emits byte-identical IR on the sampled cases.
+
 ## Backend memory round (2026-11-23, `spike/native-mem2`; detail: `stdlib.md` §28)
 
 - Peak footprint 24.1 → 5.1–5.6 GB, max RSS 9.3 → 4.4–6.3 GB, wall 1447 → ~910 s.

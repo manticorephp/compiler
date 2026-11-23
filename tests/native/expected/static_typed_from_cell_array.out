@@ -1,0 +1,4 @@
+pcre2-8 ssl -U,_dlopen -U,_getauxval -U,___errno_location -U,_epoll_create1 -U,_signalfd
+pcre2-8 ssl -U,___errno_location -U,_epoll_create1 -U,_signalfd
+ a/1 bb/2 ccc/3
+24 8

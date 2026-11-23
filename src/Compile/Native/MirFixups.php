@@ -76,6 +76,7 @@ final class MirFixups
             $ptrLocals = [];
             $nullLocals = self::nullLocals($fd, $ptrLocals);
             $nullArrays = self::nullArrayLocals($fns, $fd, $arrayLocals);
+            $mixedElem = self::mixedElemLocals($fd->body);
             if ($fd->returnType->kind === Type::KIND_NULL && \str_starts_with($fd->name, '__closure_')) {
                 // a closure the front end typed `null` (its only return is `return null;`): called through the closure
                 // ABI, which answers a cell ({@see Lower::eraseCallables} types untyped closures so)
@@ -294,6 +295,15 @@ final class MirFixups
                 if ($n instanceof StoreLocal && isset($ptrLocals[$n->name]) && $n->type->kind === Type::KIND_NULL && $n->value->kind === Node::KIND_NULL_CONST) {
                     // `$v = null` into a local the other stores type as a string / object (`?string`): its null word
                     $n->type = $ptrLocals[$n->name];
+                }
+                if ($n instanceof Foreach_ && !$n->byRef && $n->iterClass === '' && $n->array instanceof LoadLocal && isset($mixedElem[$n->array->name])
+                    && $n->array->type->isArray() && !$n->array->type->isShape() && $n->array->type->element !== null
+                    && $n->array->type->element->kind !== Type::KIND_CELL && $n->array->type->element->kind !== Type::KIND_UNKNOWN) {
+                    // a loop over a local the front end typed from another of its stores (a loop head typed from the
+                    // pre-loop `$frontier = $mine`, while the body stores `$frontier = $next`, a cell list): the buffer may
+                    // hold either, so the loop walks cells, each element decoded by the buffer's hint. ponytail: only a
+                    // foreach subject; another read of such a local still trusts the front end's element class
+                    $n->array->type = $n->array->type->withElement(Type::cell());
                 }
                 if ($n instanceof LoadLocal && isset($nullLocals[$n->name]) && $n->type->kind === Type::KIND_NULL) {
                     $n->type = Type::cell();
@@ -585,6 +595,34 @@ final class MirFixups
         return $k;
     }
 
+    /** @return array<string, bool> locals some store in `$n` types as an array of cells and another as an array of one class */
+    private static function mixedElemLocals(Node $n): array
+    {
+        /** @var array<string, bool> $cellArr */
+        $cellArr = [];
+        /** @var array<string, bool> $typedArr */
+        $typedArr = [];
+        /** @var Node[] $stack */
+        $stack = [$n];
+        while ($stack !== []) {
+            $x = \array_pop($stack);
+            if ($x instanceof StoreLocal && $x->type->isArray() && !$x->type->isShape() && !($x->value instanceof ArrayLit && $x->value->elements === [])) {
+                $el = $x->type->element;
+                if ($el === null || $el->kind === Type::KIND_CELL || $el->kind === Type::KIND_UNKNOWN) {
+                    $cellArr[$x->name] = true;
+                } else {
+                    $typedArr[$x->name] = true;
+                }
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        return \array_intersect_key($cellArr, $typedArr);
+    }
+
     /** @return array<string, bool> locals some store or loop binding in `$n` types as a cell (closures are their own functions) */
     private static function cellStores(Node $n): array
     {
@@ -687,7 +725,11 @@ final class MirFixups
                 || $x instanceof \Compile\Mir\NewObj || $x instanceof \Compile\Mir\Invoke_) {
                 // a variable argument a callee may take by reference (`$w = null; stream_select($r, $w, …)`, a
                 // `#[RefOut]` out array): its by-ref conversion owns the slot's representation
-                $callee = $x instanceof \Compile\Mir\Call ? ($fns[$x->function] ?? null) : null;
+                // (a `new C(...)`: C's own constructor, when it declares one — `new MatchArm_($conds, …)` with `$conds = null`
+                // on the default arm kept the local an array slot, the null its empty buffer). ponytail: an inherited
+                // constructor is not looked up: its arguments stay skipped
+                $callee = $x instanceof \Compile\Mir\Call ? ($fns[$x->function] ?? null)
+                    : ($x instanceof \Compile\Mir\NewObj ? ($fns[\ltrim($x->class, '\\') . '____construct'] ?? null) : null);
                 $meth = $x instanceof \Compile\Mir\MethodCall_ || $x instanceof \Compile\Mir\StaticCall_ ? \strtolower($x->method) : '';
                 foreach ($x->args as $i => $a) {
                     $byVal = $callee !== null ? ($callee->params[$i] ?? null)?->byRef === false
