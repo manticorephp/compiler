@@ -114,7 +114,9 @@ final class Licm
             $b->ops = $kept;
         }
         $p = $f->blocks[$pre];
-        $term = \array_pop($p->ops);
+        // (an element read, not array_pop's answer: a cell stored back erased `LirBlock::$ops` program-wide)
+        $term = $p->ops[\count($p->ops) - 1];
+        \array_pop($p->ops);
         foreach ($moved as $op) {
             $p->ops[] = $op;
         }

@@ -95,7 +95,11 @@ final class Isel
             $this->i('label', [], 0, self::l($this->trap));
             $this->i('brk', [], 1);
         }
-        return $this->out;
+        // (the selector outlives the function: it keeps neither its code nor its allocation)
+        $out = $this->out;
+        $this->out = [];
+        $this->ra = new Alloc();
+        return $out;
     }
 
     /** The pending-exception register (docs/design/native/exceptions.md): callee-saved, never allocated, never scratch. */

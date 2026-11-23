@@ -537,7 +537,8 @@ final class CrashTrace
                 }
             }
             $flags = 0;
-            foreach ($t->marks[$sym] ?? [] as [$off, $in]) {
+            foreach ($t->markIn[$sym] ?? [] as $i => $in) {
+                $off = $t->markOff[$sym][$i];
                 if ($in->op === 'cfi' && $in->sym === 'compact' && ($in->imm >> 24) === (Target::$x64 ? 1 : 4)) {
                     $flags |= 1;
                 }

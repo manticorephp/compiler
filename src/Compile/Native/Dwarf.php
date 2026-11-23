@@ -112,9 +112,9 @@ final class Dwarf
     public static function rows(Text $t, string $sym): array
     {
         $rows = [];
-        foreach ($t->marks[$sym] ?? [] as [$off, $in]) {
+        foreach ($t->markIn[$sym] ?? [] as $i => $in) {
             if ($in->op === 'loc') {
-                $rows[] = [$off, $in->imm, $in->r[0] ?? 0];
+                $rows[] = [$t->markOff[$sym][$i], $in->imm, $in->r[0] ?? 0];
             }
         }
         if ($rows !== []) {

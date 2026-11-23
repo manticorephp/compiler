@@ -664,8 +664,16 @@ final class Lower
                             $work[] = $callee;
                         }
                     }
+                    // (appended, not array_merge'd: the erased array_merge takes its argument literal's elements buffer-only
+                    // — EmitLlvmArrays — so every call leaked the strings of the lists it merged, per node of the program)
                     /** @var string[] $extra */
-                    $extra = \array_merge(self::objCallees($n, $ct), self::closureCallees($n, $byName, $collect, $externs, $user, $name), self::fiberCallees($n));
+                    $extra = self::objCallees($n, $ct);
+                    foreach (self::closureCallees($n, $byName, $collect, $externs, $user, $name) as $xc) {
+                        $extra[] = $xc;
+                    }
+                    foreach (self::fiberCallees($n) as $xc) {
+                        $extra[] = $xc;
+                    }
                     self::reboundScan($n, $byName, $ct);
                     if (MirFixups::$rebinds && \str_starts_with($name, '__closure_')) {
                         // a closure a bind may hand another class's object (LowerClosures::reboundThis): every class's
@@ -801,7 +809,12 @@ final class Lower
                     if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
                         $extra[] = self::ARITY_ROUTES[$n->function];
                     }
-                    foreach (\array_merge(self::raiseClasses($n, $ct), self::cellRaiseClasses($n)) as $rc) {
+                    /** @var string[] $raised */
+                    $raised = self::raiseClasses($n, $ct);
+                    foreach (self::cellRaiseClasses($n) as $rc) {
+                        $raised[] = $rc;
+                    }
+                    foreach ($raised as $rc) {
                         if ($ct->has($rc)) {
                             $extra[] = $rc . '____mc_defaults';
                             $extra[] = $ct->methodFn($rc, '__construct');
@@ -1114,6 +1127,36 @@ final class Lower
         }
         $this->prune();
         return $this->f;
+    }
+
+    /** @var array<string, bool> name → its body held a `return <value>`, of an untyped function whose MIR {@see releaseMir} dropped */
+    private array $returned = [];
+
+    /**
+     * `$fd` is lowered: its MIR body and the statement lists OwnershipFlow hung on it are garbage, so the front end's
+     * MIR does not stay alive until the last body is lowered. What a later body reads of it stays: whether it returns
+     * a value ({@see bodyReturns}); an enum default initialiser (`new` reads it) keeps its body.
+     */
+    public function releaseMir(FunctionDef $fd): void
+    {
+        if (\str_ends_with($fd->name, '____mc_defaults')) {
+            return;
+        }
+        if ($fd->returnType->kind === Type::KIND_UNKNOWN) {
+            // (asked of an untyped callee only)
+            $this->returned[$fd->name] = self::returnsValue($fd->body);
+        }
+        $fd->body = new \Compile\Mir\Block([], Type::void());
+        $fd->ownStmtNodes = [];
+        $fd->ownStmtStart = [];
+        $fd->ownStmtEnd = [];
+        $fd->ownStmtDrops = [];
+    }
+
+    /** Does `$fd`'s body hold a `return <value>` ({@see returnsValue}), released or not? */
+    private function bodyReturns(FunctionDef $fd): bool
+    {
+        return $this->returned[$fd->name] ?? self::returnsValue($fd->body);
     }
 
     /** Does `$n` hold a `return <value>` (closures inside are their own functions)? */

@@ -431,7 +431,13 @@ final class Inline
             foreach ($b->ops as $k => $op) {
                 if ($op->op === 'calli' && $op->sym !== '' && !\str_contains($op->sym, ',') && isset($this->bySym[$op->sym])) {
                     // one possible target (inliner.md §3.4): a direct call, so it can inline
-                    $op = (new LirOp('call', $op->dst, \array_slice($op->srcs, 1), 0, false, $op->sym))->at($op);
+                    // (a typed loop, not array_slice: its prelude body answers a cell-keyed array, which re-keys `LirOp::$srcs`)
+                    /** @var list<int> $args */
+                    $args = [];
+                    for ($i = 1; $i < \count($op->srcs); $i++) {
+                        $args[] = $op->srcs[$i];
+                    }
+                    $op = (new LirOp('call', $op->dst, $args, 0, false, $op->sym))->at($op);
                     $b->ops[$k] = $op;
                 }
                 if ($op->op === 'call' && isset($this->final[$op->sym])) {
@@ -514,10 +520,21 @@ final class Inline
             $cur = $at[$bi];
             $start = 0;
             foreach ($ks as $k) {
-                $cur = $this->inlineAt($f, $cur, $ops[$k], LirBlock::slice($ops, $start, $k), $ops[$k + 1] ?? null);
+                /** @var list<LirOp> $pre */
+                $pre = [];
+                for ($i = $start; $i < $k; $i++) {
+                    $pre[] = $ops[$i];
+                }
+                $cur->ops = $pre;
+                $cur = $this->inlineAt($f, $cur, $ops[$k], $ops[$k + 1] ?? null);
                 $start = $k + 1;
             }
-            $cur->ops = LirBlock::slice($ops, $start);
+            /** @var list<LirOp> $rest */
+            $rest = [];
+            for ($i = $start; $i < \count($ops); $i++) {
+                $rest[] = $ops[$i];
+            }
+            $cur->ops = $rest;
         }
         /** @var LirBlock[] $out */
         $out = [];
@@ -541,11 +558,10 @@ final class Inline
     }
 
     /**
-     * `$b` becomes `$pre`, then a copy of `$call`'s callee (inliner.md §2.2); `$next` is the op after the call.
-     * Returns the empty continuation block, which the caller fills with the ops after the call.
-     * @param LirOp[] $pre
+     * `$b` (holding the ops before the call) goes on into a copy of `$call`'s callee (inliner.md §2.2); `$next` is the op
+     * after the call. Returns the empty continuation block, which the caller fills with the ops after the call.
      */
-    private function inlineAt(LirFunc $f, LirBlock $b, LirOp $call, array $pre, ?LirOp $next): LirBlock
+    private function inlineAt(LirFunc $f, LirBlock $b, LirOp $call, ?LirOp $next): LirBlock
     {
         $g = $this->bySym[$call->sym];
         $ov = $f->nextVreg;
@@ -607,7 +623,7 @@ final class Inline
                 if ($defs[$op->dst] === 1) {
                     $map[$op->dst] = $a;
                 } else {
-                    $pre[] = (new LirOp('mov', $op->dst + $ov, [$a]))->at($call);
+                    $b->ops[] = (new LirOp('mov', $op->dst + $ov, [$a]))->at($call);
                 }
             }
         }
@@ -618,8 +634,7 @@ final class Inline
             $cont = $next->t2;
         }
         $entry = $g->blocks[0]->id + $ob;
-        $pre[] = (new LirOp('br', -1, [], 0, false, '', '', $entry))->at($call);
-        $b->ops = $pre;
+        $b->ops[] = (new LirOp('br', -1, [], 0, false, '', '', $entry))->at($call);
         $f->inlined[$entry] = $g->symbol;
         $rets = $this->rets[$g->symbol] ??= EhVerify::retStates($g, $this->leaves);
         $ghot = $this->hot[$g->symbol] ??= self::hotBlocks($g);

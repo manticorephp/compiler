@@ -133,17 +133,14 @@ final class ObjectWriter
             $strtab .= 'l_' . $name . "\0";
             $symIdx[$name] = $n++;
         }
-        /** @var string[] $targets */
-        $targets = [];
-        foreach ($t->relocs as $rl) {
-            $targets[] = $rl->sym;
-        }
-        foreach ($drTarget as $tg) {
-            $targets[] = $tg;
-        }
         /** @var array<string, bool> $undef */
         $undef = [];
-        foreach ($targets as $name) {
+        foreach ($t->relocSym as $name) {
+            if (!isset($t->off[$name]) && !isset($symIdx[$name])) {
+                $undef[$name] = true;
+            }
+        }
+        foreach ($drTarget as $name) {
             if (!isset($t->off[$name]) && !isset($symIdx[$name])) {
                 $undef[$name] = true;
             }
@@ -172,8 +169,8 @@ final class ObjectWriter
         }
 
         $relaText = '';
-        foreach ($t->relocs as $rl) {
-            $relaText .= \pack('PPP', $rl->offset, ($symIdx[$rl->sym] << 32) | Target::elfReloc($rl->type), Target::elfAddend());
+        foreach ($t->relocOff as $i => $off) {
+            $relaText .= \pack('PPP', $off, ($symIdx[$t->relocSym[$i]] << 32) | Target::elfReloc($t->relocType[$i]), Target::elfAddend());
         }
         $relaPd = '';
         $relaRw = '';
@@ -240,7 +237,8 @@ final class ObjectWriter
         $body .= \str_repeat("\0", $shoff - $pos);
         $hdr = "\x7fELF\x02\x01\x01\0" . \str_repeat("\0", 8)
             . \pack('vvVPPPVvvvvvv', 1, Target::elfMachine(), 1, 0, 0, $shoff, 0, 64, 0, 0, 64, \count($all) + 1, $shstrIdx);
-        if (\file_put_contents($path, $hdr . $body . $shdrs) === false) {
+        // (three writes, not one joined string: the body is the whole object)
+        if (!\Manticore\write_file($path, $hdr) || !\Manticore\append_file_bytes($path, $body) || !\Manticore\append_file_bytes($path, $shdrs)) {
             throw new \RuntimeException("cannot write $path");
         }
     }

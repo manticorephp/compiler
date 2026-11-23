@@ -679,7 +679,11 @@ final class SpillFreshBases
             $this->loopDepth = $this->loopDepth - 1;
             $this->visit($fe->array);
             $this->loopDepth = $this->loopDepth + 1;
-            if (!$fe->byRef) {
+            if (!$fe->byRef && $fe->array->kind === Node::KIND_PROPERTY_ACCESS && $this->own !== null && $this->own->hookFreshRead($fe->array)) {
+                // a fresh property read (a get hook's value, an erased receiver's cellified copy of a typed array) is
+                // a +1 the loop never gave back — one copy leaked per loop: a spill owns it, released after the loop
+                $fe->array = $this->spill($fe->array);
+            } elseif (!$fe->byRef) {
                 $held = $this->heldKeys($fe->array);
                 if ($held !== [] && $this->esc->bodyMeets($fe->body, $held)) {
                     $fe->array = $this->coOwnHeld($fe->array);

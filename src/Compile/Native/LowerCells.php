@@ -137,7 +137,7 @@ trait LowerCells
             return [$this->boxPayload($this->enumCase($en, $this->expr($n)), MemoryAbi::CELL_TAG_OBJ), -1];
         }
         if ($n instanceof \Compile\Mir\Call && $n->type->kind === Type::KIND_UNKNOWN && isset($this->callees[$n->function])
-            && $this->callees[$n->function]->returnType->kind === Type::KIND_UNKNOWN && !self::returnsValue($this->callees[$n->function]->body)) {
+            && $this->callees[$n->function]->returnType->kind === Type::KIND_UNKNOWN && !$this->bodyReturns($this->callees[$n->function])) {
             // an untyped function that returns nothing (a reflection trampoline's `return f(...)`): null
             $this->expr($n);
             return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
@@ -146,7 +146,7 @@ trait LowerCells
             && $this->ct->resolve($n->class, $n->method) !== '') {
             // the same for a static method (`return Svc::d()` in a reflection trampoline)
             $sfd = $this->callees[$this->ct->methodFn($n->class, $n->method, $n->staticClass)] ?? null;
-            if ($sfd !== null && $sfd->returnType->kind === Type::KIND_UNKNOWN && !$sfd->isGenerator && !self::returnsValue($sfd->body)) {
+            if ($sfd !== null && $sfd->returnType->kind === Type::KIND_UNKNOWN && !$sfd->isGenerator && !$this->bodyReturns($sfd)) {
                 $this->expr($n);
                 return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
             }

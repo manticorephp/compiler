@@ -5,8 +5,10 @@ namespace Compile\Native;
 final class LirBlock
 {
     /**
-     * @var list<LirOp> Stored only from typed loops ({@see slice}, {@see concat}), never from a prelude array helper: in a
-     * program this big those answer a cell-element array, and one such store erased the slot to cells program-wide.
+     * @var list<LirOp> Stored only from typed loops over this slot ({@see slice}), never from a prelude array helper nor
+     * from a method's array parameter: in a program this big the helpers answer a cell-element array, a parameter takes
+     * the element type of every call site (a reflection trampoline's cell argument included), and one such store
+     * erased the slot to cells program-wide — every op read a cell read, every `$op->srcs` a fresh cellified copy.
      */
     public array $ops = [];
     /** Of a parked function's skeleton block ({@see LirFunc::$parked}): the full block's op count toward {@see Inline::size} */
@@ -17,32 +19,20 @@ final class LirBlock
     }
 
     /**
-     * `$ops[$from .. $to)` ($to < 0: to the end).
-     * @param list<LirOp> $ops
+     * The ops `[$from .. $to)` ($to < 0: to the end), op `$skip` left out.
      * @return list<LirOp>
      */
-    public static function slice(array $ops, int $from, int $to = -1): array
+    public function slice(int $from, int $to = -1, int $skip = -1): array
     {
-        $n = $to < 0 ? \count($ops) : $to;
+        $n = $to < 0 ? \count($this->ops) : $to;
         /** @var list<LirOp> $out */
         $out = [];
         for ($i = $from; $i < $n; $i++) {
-            $out[] = $ops[$i];
+            if ($i !== $skip) {
+                $out[] = $this->ops[$i];
+            }
         }
         return $out;
-    }
-
-    /**
-     * @param list<LirOp> $a
-     * @param list<LirOp> $b
-     * @return list<LirOp>
-     */
-    public static function concat(array $a, array $b): array
-    {
-        foreach ($b as $op) {
-            $a[] = $op;
-        }
-        return $a;
     }
 
     public function terminated(): bool

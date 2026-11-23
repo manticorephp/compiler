@@ -135,8 +135,8 @@ final class EhVerify
                 }
                 $any = true;
                 $next = $f->newBlock();
-                $next->ops = LirBlock::slice($cur->ops, $at + 1);
-                $cur->ops = LirBlock::slice($cur->ops, 0, $at + 1);
+                $next->ops = $cur->slice($at + 1);
+                $cur->ops = $cur->slice(0, $at + 1);
                 $cur->ops[] = new LirOp('chkexc', -1, [], 0, false, '', '', $next->id, $next->id);
                 $cur = $next;
             }
@@ -190,8 +190,8 @@ final class EhVerify
                 }
                 $trap = $fail[$callee];
                 $next = $f->newBlock();
-                $next->ops = LirBlock::slice($cur->ops, $at + 1);
-                $cur->ops = LirBlock::slice($cur->ops, 0, $at + 1);
+                $next->ops = $cur->slice($at + 1);
+                $cur->ops = $cur->slice(0, $at + 1);
                 $cur->ops[] = new LirOp('chkexc', -1, [], 0, false, '', '', $trap->id, $next->id);
                 $cur = $next;
             }

@@ -902,7 +902,9 @@ trait LowerGenerators
             if ($last < 0 || $b->ops[$last]->op !== 'ret') {
                 continue;
             }
-            $ret = \array_pop($b->ops);
+            // (an element read, not array_pop's answer: a cell stored back erased `LirBlock::$ops` program-wide)
+            $ret = $b->ops[$last];
+            \array_pop($b->ops);
             if (isset($resumeOf[$b->id])) {
                 foreach ($liveAt[$resumeOf[$b->id]] ?? [] as $r) {
                     $b->ops[] = new LirOp(isset($f->fpr[$r]) ? 'stf' : 'st', -1, [$r, $g], self::gw($word[$r]));
@@ -926,7 +928,10 @@ trait LowerGenerators
             foreach ($vs as $r) {
                 $loads[] = new LirOp(isset($f->fpr[$r]) ? 'ldf' : 'ld', $r, [$g], self::gw($word[$r]));
             }
-            $byId[$rid]->ops = LirBlock::concat($loads, $byId[$rid]->ops);
+            foreach ($byId[$rid]->ops as $op) {
+                $loads[] = $op;
+            }
+            $byId[$rid]->ops = $loads;
         }
     }
 
