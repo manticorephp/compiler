@@ -16,6 +16,7 @@
 });
 
 use Compile\Native\Inst;
+use Compile\Native\InstList;
 use Compile\Native\Target;
 use Compile\Native\X64\AsmText;
 use Compile\Native\X64\Encoder;
@@ -104,7 +105,7 @@ function textHex(string $obj): string
     return $have;
 }
 
-$want = \bin2hex((new Encoder())->encode($cross));
+$want = \bin2hex((new Encoder())->encode(InstList::of($cross)));
 \file_put_contents("$dir/x.s", AsmText::render(['f' => $cross], []));
 \exec('cc -arch x86_64 -c ' . \escapeshellarg("$dir/x.s") . ' -o ' . \escapeshellarg("$dir/x.o") . ' 2>&1', $err, $rc);
 $have = $rc === 0 ? textHex("$dir/x.o") : '';
@@ -113,7 +114,7 @@ if ($have !== $want) {
     $enc = new Encoder();
     $off = 0;
     foreach ($cross as $in) {
-        $h = \bin2hex($enc->encode([$in]));
+        $h = \bin2hex($enc->encode(InstList::of([$in])));
         if (\substr($have, $off, \strlen($h)) !== $h) {
             echo "FAIL: encoder vs assembler at " . $in->op . ' [' . \implode(',', $in->r) . '] ' . $in->imm
                 . "\n  enc $h\n  as  " . \substr($have, $off, \strlen($h) + 8) . "\n";

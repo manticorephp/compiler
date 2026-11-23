@@ -284,35 +284,34 @@ final class PartCache
         $f->blocks = $blocks;
     }
 
-    /** @param list<Inst> $insts */
-    public static function encodeInsts(array $insts): string
+    public static function encodeInsts(InstList $insts): string
     {
         $out = [];
-        foreach ($insts as $in) {
-            $out[] = \rtrim($in->op . "\x1f" . \implode(',', $in->r) . "\x1f" . ($in->imm === 0 ? '' : (string)$in->imm) . "\x1f" . $in->sym, "\x1f");
+        $c = $insts->count();
+        for ($i = 0; $i < $c; $i++) {
+            $imm = $insts->imm[$i];
+            $out[] = \rtrim($insts->op[$i] . "\x1f" . \implode(',', $insts->regs($i)) . "\x1f" . ($imm === 0 ? '' : (string)$imm) . "\x1f" . $insts->sym[$i], "\x1f");
         }
         return \implode("\n", $out);
     }
 
-    /** @return Inst[] */
-    public static function decodeInsts(string $s): array
+    public static function decodeInsts(string $s): InstList
     {
-        /** @var Inst[] $out */
-        $out = [];
+        $out = new InstList();
         if ($s === '') {
             return $out;
         }
         foreach (\explode("\n", $s) as $line) {
             $x = \explode("\x1f", $line, 4);
             $k = \count($x);
-            /** @var int[] $r */
+            /** @var list<int> $r */
             $r = [];
             if ($k > 1 && $x[1] !== '') {
                 foreach (\explode(',', $x[1]) as $v) {
                     $r[] = (int)$v;
                 }
             }
-            $out[] = new Inst($x[0], $r, $k > 2 ? (int)$x[2] : 0, $k > 3 ? $x[3] : '');
+            $out->add($x[0], $r, $k > 2 ? (int)$x[2] : 0, $k > 3 ? $x[3] : '');
         }
         return $out;
     }

@@ -2,15 +2,23 @@
 
 namespace Compile\Native;
 
-/** One target's machine-code encoder: a function's {@see Inst} list → bytes plus its relocations. */
+/** One target's machine-code encoder: a function's {@see InstList} → bytes plus its relocations and marks. */
 interface CodeEncoder
 {
-    /** @param Inst[] $insts */
-    public function encode(array $insts): string;
+    public function encode(InstList $insts): string;
 
-    /** @return Reloc[] relocations of the last {@see encode} */
-    public function relocs(): array;
+    /** @return list<int> byte offsets of the last {@see encode}'s relocations */
+    public function relocOff(): array;
 
-    /** @return array<int, array{int, Inst}> the `loc` / `cfi` marks of the last {@see encode}: byte offset, mark */
-    public function marks(): array;
+    /** @return list<string> their target symbols */
+    public function relocSym(): array;
+
+    /** @return list<int> their types ({@see Reloc}) */
+    public function relocType(): array;
+
+    /** @return list<int> byte offsets of the last {@see encode}'s `loc` / `cfi` marks */
+    public function markOff(): array;
+
+    /** @return list<Inst> the marks */
+    public function markIn(): array;
 }

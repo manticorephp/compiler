@@ -44,22 +44,22 @@ final class Text
     {
         $t = new self();
         foreach ($functions as $name => $insts) {
-            $t->add((string)$name, $insts);
+            $t->add((string)$name, InstList::of($insts));
         }
         return $t;
     }
 
-    /** Append function `$name`'s machine code. @param Inst[] $insts */
-    public function add(string $name, array $insts): void
+    /** Append function `$name`'s machine code. */
+    public function add(string $name, InstList $insts): void
     {
         $this->put($name, $this->piece($name, $insts));
     }
 
     /**
      * Function `$name`'s machine code encoded, for {@see put} to place later: `Program::link` encodes a function as soon
-     * as it is selected, so its `Inst`s are garbage at once. @param Inst[] $insts
+     * as it is selected, so its instructions are garbage at once.
      */
-    public function piece(string $name, array $insts): CodePiece
+    public function piece(string $name, InstList $insts): CodePiece
     {
         $enc = $this->enc ??= Target::encoder();
         try {
@@ -68,35 +68,21 @@ final class Text
             throw new \LogicException($e->getMessage() . ' (in function `' . $name . '`)');
         }
         $n = 0;
-        foreach ($insts as $in) {
-            $n += $in->op === 'label' || $in->op === 'note' || $in->isMark() ? 0 : 1;
+        $c = $insts->count();
+        for ($i = 0; $i < $c; $i++) {
+            $n += $insts->emitsNothing($i) ? 0 : 1;
         }
-        /** @var list<int> $ro */
-        $ro = [];
-        /** @var list<string> $rs */
-        $rs = [];
-        /** @var list<int> $rt */
-        $rt = [];
-        foreach ($enc->relocs() as $rl) {
-            $ro[] = $rl->offset;
-            $rs[] = $rl->sym;
-            $rt[] = $rl->type;
-        }
-        /** @var list<int> $mo */
-        $mo = [];
         /** @var list<Inst> $mi */
         $mi = [];
-        foreach ($enc->marks() as [$off, $in]) {
+        foreach ($enc->markIn() as $in) {
             $k = $in->op . "\x1f" . \implode(',', $in->r) . "\x1f" . (string)$in->imm . "\x1f" . $in->sym;
             if (!isset($this->intern[$k])) {
                 $this->intern[$k] = $in;
             }
-            $mo[] = $off;
             $mi[] = $this->intern[$k];
         }
-        return new CodePiece($code, $ro, $rs, $rt, $mo, $mi, $n);
+        return new CodePiece($code, $enc->relocOff(), $enc->relocSym(), $enc->relocType(), $enc->markOff(), $mi, $n);
     }
-
     /** Append function `$name`'s encoded machine code. */
     public function put(string $name, CodePiece $c): void
     {

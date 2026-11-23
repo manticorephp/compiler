@@ -3,6 +3,7 @@
 namespace Compile\Native\Arm64;
 
 use Compile\Native\Inst;
+use Compile\Native\InstList;
 use Compile\Native\Alloc;
 use Compile\Native\LirFunc;
 use Compile\Native\LirOp;
@@ -24,8 +25,12 @@ final class Isel
 {
     private const COND = ['eq' => 0, 'ne' => 1, 'hs' => 2, 'lo' => 3, 'mi' => 4, 'pl' => 5, 'vs' => 6, 'vc' => 7, 'hi' => 8, 'ls' => 9, 'ge' => 10, 'lt' => 11, 'gt' => 12, 'le' => 13];
 
-    /** @var Inst[] */
-    private array $out = [];
+    private InstList $out;
+
+    public function __construct()
+    {
+        $this->out = new InstList();
+    }
     private Alloc $ra;
     private LirFunc $f;
     private int $outArea = 0;
@@ -42,10 +47,10 @@ final class Isel
     private int $lastLine = 0;
     private int $lastScope = 0;
 
-    /** @return Inst[] */
-    public function select(LirFunc $f, Alloc $ra): array
+    /** @return InstList */
+    public function select(LirFunc $f, Alloc $ra): InstList
     {
-        $this->out = [];
+        $this->out = new InstList();
         $this->ra = $ra;
         $this->f = $f;
         $this->label = $f->nextBlock;
@@ -97,7 +102,7 @@ final class Isel
         }
         // (the selector outlives the function: it keeps neither its code nor its allocation)
         $out = $this->out;
-        $this->out = [];
+        $this->out = new InstList();
         $this->ra = new Alloc();
         return $out;
     }
@@ -161,7 +166,7 @@ final class Isel
     /** @param int[] $r */
     private function i(string $op, array $r = [], int $imm = 0, string $sym = ''): void
     {
-        $this->out[] = new Inst($op, $r, $imm, $sym);
+        $this->out->add($op, $r, $imm, $sym);
     }
 
     /**

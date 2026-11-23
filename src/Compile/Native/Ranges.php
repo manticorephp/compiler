@@ -7,16 +7,21 @@ namespace Compile\Native;
  * (walked back from its uses), then its events replayed last to first. Op i: uses at 2i, defs at 2i+1, ranges
  * inclusive — a value dying at op i and one born there share a register.
  * `crosses(v)`: live both before and after some call op (and not that call's own result).
+ * Flat int lists indexed by vreg (docs/design/native/compact-ir.md): no array per vreg, in the events nor in the result.
  */
 final class Ranges
 {
-    /** @var array<int, int[]> vreg → [s0, e0, s1, e1, …] ascending */
-    public array $r = [];
-    /** @var array<int, int> */
+    /** @var list<int> every vreg's segments `[s0, e0, s1, e1, …]` ascending, vreg after vreg ({@see $at}) */
+    public array $seg = [];
+    /** @var list<int> vreg → index of its first segment in {@see $seg}, -1 = no range (the vreg never occurs) */
+    public array $at = [];
+    /** @var list<int> vreg → index past its last segment */
+    public array $to = [];
+    /** @var list<int> vreg → first position (-1: no range) */
     public array $start = [];
-    /** @var array<int, int> */
+    /** @var list<int> vreg → last position */
     public array $end = [];
-    /** @var int[] use position (2i) of every call op, ascending */
+    /** @var list<int> use position (2i) of every call op, ascending */
     public array $calls = [];
     /** @var array<int, int> call use position → dst vreg (-1 none) */
     public array $callDst = [];
@@ -41,38 +46,63 @@ final class Ranges
             }
         }
         // Per vreg, not per block: block live sets are vregs × blocks, gigabytes for the self-compile's biggest
-        // bodies. Every op touching a vreg is noted once (2·pos a use, 2·pos+1 a def), with its block.
-        /** @var array<int, int[]> $occ vreg → its events, ascending */
-        $occ = [];
-        /** @var array<int, int[]> $occB vreg → the block of each event */
-        $occB = [];
-        /** @var array<int, int[]> $up vreg → blocks that use it before any def of their own (live on entry) */
-        $up = [];
-        /** @var array<int, array<int, bool>> $defB vreg → blocks that define it */
-        $defB = [];
+        // bodies. Every op touching a vreg is one event (2·pos a use, 2·pos+1 a def) with its block, in flat lists
+        // grouped by vreg (counted, then filled: an array per vreg was most of a big body's allocation peak).
+        $nv = 0;
+        foreach ($f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                foreach ($op->srcs as $s) {
+                    $nv = $s >= $nv ? $s + 1 : $nv;
+                }
+                $nv = $op->dst >= $nv ? $op->dst + 1 : $nv;
+            }
+        }
+        /** @var list<int> $cnt vreg → its events, then (prefix sums) the next free slot of its group */
+        $cnt = [];
+        for ($v = 0; $v <= $nv; $v++) {
+            $cnt[] = 0;
+        }
+        foreach ($f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                foreach ($op->srcs as $s) {
+                    $cnt[$s]++;
+                }
+                if ($op->dst >= 0) {
+                    $cnt[$op->dst]++;
+                }
+            }
+        }
+        /** @var list<int> $gat vreg → index of its first event */
+        $gat = [];
+        $sum = 0;
+        for ($v = 0; $v <= $nv; $v++) {
+            $gat[] = $sum;
+            $sum += $cnt[$v];
+            $cnt[$v] = $gat[$v];
+        }
+        /** @var list<int> $ev */
+        $ev = [];
+        /** @var list<int> $evB the block of each event */
+        $evB = [];
+        for ($k = 0; $k < $sum; $k++) {
+            $ev[] = 0;
+            $evB[] = 0;
+        }
         /** @var int[] $first op index of each block */
         $first = [];
         $p = 0;
         foreach ($f->blocks as $i => $b) {
             $first[$i] = $p;
-            /** @var array<int, bool> $d */
-            $d = [];
-            /** @var array<int, bool> $u */
-            $u = [];
             foreach ($b->ops as $op) {
                 foreach ($op->srcs as $s) {
-                    $occ[$s][] = 2 * $p;
-                    $occB[$s][] = $i;
-                    if (!isset($d[$s]) && !isset($u[$s])) {
-                        $u[$s] = true;
-                        $up[$s][] = $i;
-                    }
+                    $k = $cnt[$s]++;
+                    $ev[$k] = 2 * $p;
+                    $evB[$k] = $i;
                 }
                 if ($op->dst >= 0) {
-                    $occ[$op->dst][] = 2 * $p + 1;
-                    $occB[$op->dst][] = $i;
-                    $d[$op->dst] = true;
-                    $defB[$op->dst][$i] = true;
+                    $k = $cnt[$op->dst]++;
+                    $ev[$k] = 2 * $p + 1;
+                    $evB[$k] = $i;
                 }
                 if ($op->isCall()) {
                     $lv->calls[] = 2 * $p;
@@ -82,24 +112,41 @@ final class Ranges
             }
         }
         $first[$nb] = $p;
-        // each vreg's events are dropped once its ranges are built: the peak is one of the two, not both
-        foreach (\array_keys($occ) as $v) {
-            $ev = $occ[$v];
-            $ob = $occB[$v];
-            unset($occ[$v], $occB[$v]);
-            // live-out blocks: predecessors of a block it is live into, walked back until a def
+        unset($cnt);
+        for ($v = 0; $v < $nv; $v++) {
+            $lv->at[] = -1;
+            $lv->to[] = -1;
+            $lv->start[] = -1;
+            $lv->end[] = -1;
+        }
+        for ($v = 0; $v < $nv; $v++) {
+            $g0 = $gat[$v];
+            $g1 = $gat[$v + 1];
+            if ($g0 === $g1) {
+                continue;
+            }
+            // live on entry: a block whose first event of this vreg is a use (an op's uses come before its def);
+            // the blocks that define it
             /** @var array<int, bool> $in */
             $in = [];
-            /** @var array<int, bool> $out */
-            $out = [];
+            /** @var array<int, bool> $defs */
+            $defs = [];
             /** @var int[] $work */
             $work = [];
-            foreach ($up[$v] ?? [] as $i) {
-                $in[$i] = true;
-                $work[] = $i;
+            $last = -1;
+            for ($k = $g0; $k < $g1; $k++) {
+                $i = $evB[$k];
+                if (($ev[$k] & 1) === 1) {
+                    $defs[$i] = true;
+                } elseif ($i !== $last && !isset($in[$i])) {
+                    $in[$i] = true;
+                    $work[] = $i;
+                }
+                $last = $i;
             }
-            $defs = $defB[$v] ?? [];
-            unset($defB[$v], $up[$v]);
+            // live-out blocks: predecessors of a block it is live into, walked back until a def
+            /** @var array<int, bool> $out */
+            $out = [];
             while ($work !== []) {
                 $i = \array_pop($work);
                 foreach ($pred[$i] as $q) {
@@ -111,21 +158,21 @@ final class Ranges
                 }
             }
             $bs = $out;
-            foreach ($ob as $i) {
-                $bs[$i] = true;
+            for ($k = $g0; $k < $g1; $k++) {
+                $bs[$evB[$k]] = true;
             }
             \krsort($bs);
             // the same events in the same order as a backward walk of the whole function: blocks last to first,
             // in each its live-out span, then its ops last to first (an op's def before its uses)
             /** @var int[] $rs reverse-built: head = last pair */
             $rs = [];
-            $j = \count($ev) - 1;
+            $j = $g1 - 1;
             foreach ($bs as $i => $_) {
                 $from = 2 * $first[$i];
                 if (isset($out[$i])) {
                     self::add($rs, $from, 2 * $first[$i + 1] - 1);
                 }
-                while ($j >= 0 && $ob[$j] === $i) {
+                while ($j >= $g0 && $evB[$j] === $i) {
                     $e = $ev[$j];
                     if (($e & 1) === 1) {
                         $c = \count($rs);
@@ -140,14 +187,14 @@ final class Ranges
                     $j--;
                 }
             }
-            $asc = [];
+            $lv->at[$v] = \count($lv->seg);
             for ($k = \count($rs) - 2; $k >= 0; $k -= 2) {
-                $asc[] = $rs[$k];
-                $asc[] = $rs[$k + 1];
+                $lv->seg[] = $rs[$k];
+                $lv->seg[] = $rs[$k + 1];
             }
-            $lv->r[$v] = $asc;
-            $lv->start[$v] = $asc[0];
-            $lv->end[$v] = $asc[\count($asc) - 1];
+            $lv->to[$v] = \count($lv->seg);
+            $lv->start[$v] = $rs[\count($rs) - 2];
+            $lv->end[$v] = $rs[1];
         }
         return $lv;
     }
@@ -169,19 +216,30 @@ final class Ranges
         $rs[] = $b;
     }
 
+    /** @return list<int> the vregs that have a range, ascending */
+    public function vregs(): array
+    {
+        /** @var list<int> $out */
+        $out = [];
+        foreach ($this->start as $v => $s) {
+            if ($s >= 0) {
+                $out[] = $v;
+            }
+        }
+        return $out;
+    }
+
     public function overlaps(int $a, int $b): bool
     {
-        $x = $this->r[$a];
-        $y = $this->r[$b];
-        $nx = \count($x);
-        $ny = \count($y);
-        $i = 0;
-        $j = 0;
+        $i = $this->at[$a];
+        $nx = $this->to[$a];
+        $j = $this->at[$b];
+        $ny = $this->to[$b];
         while ($i < $nx && $j < $ny) {
-            if ($x[$i + 1] < $y[$j]) {
-                $i = self::skipTo($x, $i + 2, $nx, $y[$j]);
-            } elseif ($y[$j + 1] < $x[$i]) {
-                $j = self::skipTo($y, $j + 2, $ny, $x[$i]);
+            if ($this->seg[$i + 1] < $this->seg[$j]) {
+                $i = $this->skipTo($i + 2, $nx, $this->seg[$j]);
+            } elseif ($this->seg[$j + 1] < $this->seg[$i]) {
+                $j = $this->skipTo($j + 2, $ny, $this->seg[$i]);
             } else {
                 return true;
             }
@@ -190,17 +248,16 @@ final class Ranges
     }
 
     /**
-     * The first segment at or after `$from` (an even index) of `$r` that ends at or after `$p`, by binary search: a
+     * The first segment in `[$from, $n)` (even indices of {@see $seg}) that ends at or after `$p`, by binary search: a
      * long-lived vreg of a big function has thousands of segments, and the linear walk made allocation quadratic.
-     * @param int[] $r
      */
-    private static function skipTo(array $r, int $from, int $n, int $p): int
+    private function skipTo(int $from, int $n, int $p): int
     {
         $lo = $from >> 1;
         $hi = $n >> 1;
         while ($lo < $hi) {
             $mid = ($lo + $hi) >> 1;
-            if ($r[2 * $mid + 1] < $p) {
+            if ($this->seg[2 * $mid + 1] < $p) {
                 $lo = $mid + 1;
             } else {
                 $hi = $mid;
@@ -211,21 +268,20 @@ final class Ranges
 
     public function crosses(int $v): bool
     {
-        $x = $this->r[$v];
-        $n = \count($x);
+        $n = $this->to[$v];
         $nc = \count($this->calls);
-        for ($i = 0; $i < $n; $i += 2) {
+        for ($i = $this->at[$v]; $i < $n; $i += 2) {
             $lo = 0;
             $hi = $nc;
             while ($lo < $hi) {
                 $mid = ($lo + $hi) >> 1;
-                if ($this->calls[$mid] < $x[$i]) {
+                if ($this->calls[$mid] < $this->seg[$i]) {
                     $lo = $mid + 1;
                 } else {
                     $hi = $mid;
                 }
             }
-            for ($c = $lo; $c < $nc && $this->calls[$c] < $x[$i + 1]; $c++) {
+            for ($c = $lo; $c < $nc && $this->calls[$c] < $this->seg[$i + 1]; $c++) {
                 if ($this->callDst[$this->calls[$c]] !== $v) {
                     return true;
                 }

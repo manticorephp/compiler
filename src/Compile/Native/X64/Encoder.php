@@ -4,31 +4,62 @@ namespace Compile\Native\X64;
 
 use Compile\Native\CodeEncoder;
 use Compile\Native\Inst;
+use Compile\Native\InstList;
 use Compile\Native\Reloc;
 
 /**
- * Inst[] of one function → x86_64 machine code plus relocations. REX / ModRM / SIB by hand; every branch is
+ * One function's {@see InstList} → x86_64 machine code plus relocations. REX / ModRM / SIB by hand; every branch is
  * rel32 (no relaxation), resolved here; `call sym` and `lea r, [rip + sym]` leave a relocation with a zero
  * field (Mach-O: implicit addend 0; ELF: the writer's RELA addend -4). Op table: docs/design/native/amd64.md.
  */
 final class Encoder implements CodeEncoder
 {
-    /** @var Reloc[] */
-    public array $relocs = [];
+    /** @var list<int> relocations of the last {@see encode}: byte offset, target symbol, type (parallel lists) */
+    private array $relocOff = [];
+    /** @var list<string> */
+    private array $relocSym = [];
+    /** @var list<int> */
+    private array $relocType = [];
+    /** @var list<int> `loc` / `cfi` marks of the last {@see encode}: byte offset, mark */
+    private array $markOff = [];
+    /** @var list<Inst> */
+    private array $markIn = [];
 
-    /** @var array<int, array{int, Inst}> */
-    public array $marks = [];
-
-    /** @return Reloc[] */
-    public function relocs(): array
+    /** @return list<int> */
+    public function relocOff(): array
     {
-        return $this->relocs;
+        return $this->relocOff;
     }
 
-    /** @return array<int, array{int, Inst}> */
-    public function marks(): array
+    /** @return list<string> */
+    public function relocSym(): array
     {
-        return $this->marks;
+        return $this->relocSym;
+    }
+
+    /** @return list<int> */
+    public function relocType(): array
+    {
+        return $this->relocType;
+    }
+
+    /** @return list<int> */
+    public function markOff(): array
+    {
+        return $this->markOff;
+    }
+
+    /** @return list<Inst> */
+    public function markIn(): array
+    {
+        return $this->markIn;
+    }
+
+    private function reloc(int $off, string $sym, int $type): void
+    {
+        $this->relocOff[] = $off;
+        $this->relocSym[] = $sym;
+        $this->relocType[] = $type;
     }
 
     /** two-address GPR ALU: opcode of `op r/m64, r64` */
@@ -44,45 +75,50 @@ final class Encoder implements CodeEncoder
         'divsd' => "\xF2\x0F\x5E", 'sqrtsd' => "\xF2\x0F\x51", 'ucomisd' => "\x66\x0F\x2E", 'xorpd' => "\x66\x0F\x57",
         'movaps' => "\x0F\x28"];
 
-    /** @param Inst[] $insts */
-    public function encode(array $insts): string
+    public function encode(InstList $insts): string
     {
-        $this->relocs = [];
-        $this->marks = [];
+        $this->relocOff = [];
+        $this->relocSym = [];
+        $this->relocType = [];
+        $this->markOff = [];
+        $this->markIn = [];
         /** @var array<string, int> $labels */
         $labels = [];
         /** @var array<int, string> $fix byte offset of a rel32 field → label */
         $fix = [];
         $out = '';
-        foreach ($insts as $in) {
-            $op = $in->op;
+        $c = $insts->count();
+        for ($i = 0; $i < $c; $i++) {
+            $op = $insts->op[$i];
             if ($op === 'label') {
-                $labels[$in->sym] = \strlen($out);
+                $labels[$insts->sym[$i]] = \strlen($out);
                 continue;
             }
             if ($op === 'note') {
                 continue;
             }
-            if ($in->isMark()) {
-                $this->marks[] = [\strlen($out), $in];
-                continue;
-            }
             if ($op === 'jmp' || $op === 'jcc') {
-                $out .= $op === 'jmp' ? "\xE9" : "\x0F" . \chr(0x80 | $in->imm);
-                $fix[\strlen($out)] = $in->sym;
+                $out .= $op === 'jmp' ? "\xE9" : "\x0F" . \chr(0x80 | $insts->imm[$i]);
+                $fix[\strlen($out)] = $insts->sym[$i];
                 $out .= "\0\0\0\0";
                 continue;
             }
             if ($op === 'call') {
                 $out .= "\xE8";
-                $this->relocs[] = new Reloc(\strlen($out), $in->sym, Reloc::X64_BRANCH);
+                $this->reloc(\strlen($out), $insts->sym[$i], Reloc::X64_BRANCH);
                 $out .= "\0\0\0\0";
+                continue;
+            }
+            $in = $insts->at($i);
+            if ($op === 'loc' || $op === 'cfi') {
+                $this->markOff[] = \strlen($out);
+                $this->markIn[] = $in;
                 continue;
             }
             if ($op === 'learip') {
                 $d = $in->r[0];
                 $out .= \chr(0x48 | (($d >> 3) << 2)) . "\x8D" . \chr((($d & 7) << 3) | 5);
-                $this->relocs[] = new Reloc(\strlen($out), $in->sym, Reloc::X64_PCREL);
+                $this->reloc(\strlen($out), $in->sym, Reloc::X64_PCREL);
                 $out .= "\0\0\0\0";
                 continue;
             }

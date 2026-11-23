@@ -6,11 +6,11 @@ Hand-writing guide, part 4 of 5 ([backend.md](backend.md) index). Cited `file:li
 ## 1. The path
 
 ```
-LirFunc  --Isel (Arm64\Isel | X64\Isel)-->  Inst[]  per function   Program::$functions : array<symbol, Inst[]>
+LirFunc  --Isel (Arm64\Isel | X64\Isel)-->  InstList per function   Program::$functions : array<symbol, Inst[]>
                                                |
                 +------------------------------+--------------------------------+
                 v                                                               v
-   Target::encoder()->encode(Inst[]) : bytes + relocs()            Target::asm(...) : assembly text (AsmText)
+   Target::encoder()->encode(InstList) : bytes + reloc lists       Target::asm(...) : assembly text (AsmText)
    MachO\ObjectWriter | Elf\ObjectWriter  -> .o                      written to <out>.native.s, assembled by `cc`
                 |                                                               (--emit-asm)
                 v
@@ -40,11 +40,11 @@ Labels are function-local. Block `b` is `.L<b->id>`; Isel mints extra ones count
 ### 1.2 The encoder contract (`CodeEncoder.php`)
 
 ```php
-interface CodeEncoder { public function encode(array $insts): string; public function relocs(): array; }  // Reloc[] of the last encode()
+interface CodeEncoder { public function encode(InstList $insts): string; relocOff(); relocSym(); relocType(); markOff(); markIn(); }  // of the last encode()
 ```
 
-`encode` takes **one function's** `Inst[]` and returns its bytes; offsets of `Reloc`s are relative to that function's start (the writers add the function's
-text offset, `MachO\ObjectWriter.php:42-51`). It resolves every intra-function branch itself; only references to other symbols leave a `Reloc` with a **zero** field.
+`encode` takes **one function's** instructions (an `InstList`: parallel lists, compact-ir.md §2) and returns its bytes; relocation offsets are relative to that function's start (the writers add the function's
+text offset, `MachO\ObjectWriter.php:42-51`). It resolves every intra-function branch itself; only references to other symbols leave a relocation with a **zero** field.
 Both encoders throw `LogicException` on an unknown op, an out-of-range immediate or an undefined label; the message ends with the op (`(arm64 op `x`)` / `(x64 op `x`)`) and the writer or Isel adds `(in function `f`)`, and `CompileCommand` reports it as an internal compiler error (exit 70). Isel materializes out-of-range immediates and offsets before they reach an encoder; what is left to throw is shifts, bit indices and displacements past 32 bits (x64).
 
 ## 2. arm64 (`Arm64\Encoder`, fixed 4 bytes per instruction)
@@ -162,7 +162,7 @@ and `.o` of one program differ in size, not in behaviour.
 
 ## 5. Relocations
 
-`Reloc(offset, sym, type)` (`Reloc.php`): `BRANCH26 = 2`, `PAGE21 = 3`, `PAGEOFF12 = 4` (arm64), `X64_BRANCH = 10`, `X64_PCREL = 11`. The writers map the encoder's type through `Target`.
+A relocation is (offset, sym, type), kept as three parallel lists; the types are `Reloc`'s constants (`Reloc.php`): `BRANCH26 = 2`, `PAGE21 = 3`, `PAGEOFF12 = 4` (arm64), `X64_BRANCH = 10`, `X64_PCREL = 11`. The writers map the encoder's type through `Target`.
 
 ### 5.1 Text relocations
 

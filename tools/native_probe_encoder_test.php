@@ -12,6 +12,7 @@
 
 use Compile\Native\Arm64\Encoder;
 use Compile\Native\Inst;
+use Compile\Native\InstList;
 use Compile\Native\MachO\ObjectWriter;
 
 const SP = 31;
@@ -202,7 +203,7 @@ foreach ([
     [new Inst('movz', [1], 0x40000), 'wide'],
 ] as [$inst, $what]) {
     try {
-        (new Encoder())->encode([$inst]);
+        (new Encoder())->encode(InstList::of([$inst]));
         echo "FAIL: no throw for $what\n";
         $bad++;
     } catch (\LogicException $e) {
@@ -220,7 +221,7 @@ $cross = [
     i('ldur', [1, 2], -16), i('stur', [3, 4], -8), i('cset', [5], 4), i('cset', [6], 6), i('blr', [17]),
     i('umulh', [1, 2, 3]), i('lsrv', [4, 5, 6]), i('umulh', [30, 0, 17]), i('lsrv', [9, 31, 10]),
 ];
-$enc = (new Encoder())->encode($cross);
+$enc = (new Encoder())->encode(InstList::of($cross));
 $want = '';
 foreach (\str_split($enc, 4) as $w) {
     $want .= \sprintf('%08x', \unpack('V', $w)[1]);

@@ -75,7 +75,7 @@ final class RangeScan
             }
         }
         /** @var int[] $order */
-        $order = \array_keys($rg->start);
+        $order = $rg->vregs();
         // ponytail: a huge function allocates over whole intervals (an active vreg occupies its register up to its end):
         // the hole-aware test is a scan of every active vreg's segments per candidate, minutes on the self-compile's
         // biggest bodies. Precision there costs spills only; a smarter occupancy structure would keep the holes.

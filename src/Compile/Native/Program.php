@@ -595,10 +595,10 @@ final class Program
             \fwrite(\STDERR, $line . "\n");
         }
         $init = StdRuntime::START;
-        self::emitCode($p, 'main', Target::$x64 ? X64\Isel::mainStub($exc, $init) : Arm64\Isel::mainStub($exc, $init));
+        self::emitCode($p, 'main', InstList::of(Target::$x64 ? X64\Isel::mainStub($exc, $init) : Arm64\Isel::mainStub($exc, $init)));
         if ($rt->fibers) {
             foreach (FiberRuntime::code() as $sym => $code) {
-                self::emitCode($p, (string)$sym, $code);
+                self::emitCode($p, (string)$sym, InstList::of($code));
             }
         }
         $p->data = $data + $p->assertData;
@@ -624,19 +624,19 @@ final class Program
         return $p;
     }
 
-    /** One function's machine code into the program: streamed into the text, or kept ({@see $keepInsts}). @param Inst[] $insts */
-    private static function emitCode(self $p, string $sym, array $insts): void
+    /** One function's machine code into the program: streamed into the text, or kept ({@see $keepInsts}). */
+    private static function emitCode(self $p, string $sym, InstList $insts): void
     {
         $insts = self::relaxed($insts);
         if ($p->text !== null) {
             $p->text->add($sym, $insts);
         } else {
-            $p->functions[$sym] = $insts;
+            $p->functions[$sym] = $insts->toArray();
         }
     }
 
-    /** `$insts` with every arm64 branch in range ({@see Arm64\Encoder::relax}). @param Inst[] $insts @return Inst[] */
-    private static function relaxed(array $insts): array
+    /** `$insts` with every arm64 branch in range ({@see Arm64\Encoder::relax}). */
+    private static function relaxed(InstList $insts): InstList
     {
         return Target::$x64 ? $insts : Arm64\Encoder::relax($insts);
     }
@@ -676,10 +676,9 @@ final class Program
     /**
      * Queue `$lf`'s cache entry, encoded now so the function's LIR and machine code can be released: its entry block's
      * optimized ops (`$entry`'s: the range scan reorders them), machine code `$insts` (null: inlined everywhere, never selected).
-     * @param ?Inst[] $insts
      * @param int[] $budget
      */
-    private static function queueEntry(LirFunc $lf, LirBlock $entry, ?array $insts, string $key, array $budget, Inline $inl): void
+    private static function queueEntry(LirFunc $lf, LirBlock $entry, ?InstList $insts, string $key, array $budget, Inline $inl): void
     {
         /** @var LirOp[] $now */
         $now = [];
@@ -738,9 +737,8 @@ final class Program
      * @param array<string, int[]> $put
      * @param array<string, int> $us
      * @param array<string, int> $cat
-     * @return Inst[]
      */
-    private static function select(LirFunc $lf, Inline $inl, ?PartCache $cache, array $keys, array $put, array &$us, array &$cat): array
+    private static function select(LirFunc $lf, Inline $inl, ?PartCache $cache, array $keys, array $put, array &$us, array &$cat): InstList
     {
         // the range scan moves the entry block's params to its front: the entry keeps the ops as optimized
         $entry = self::entryBlock($lf);

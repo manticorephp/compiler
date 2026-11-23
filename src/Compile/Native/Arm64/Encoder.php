@@ -3,111 +3,158 @@
 namespace Compile\Native\Arm64;
 
 use Compile\Native\Inst;
+use Compile\Native\InstList;
 use Compile\Native\Reloc;
 use Compile\Native\CodeEncoder;
 
-/** Inst[] of one function -> little-endian code bytes plus relocations. */
+/** One function's {@see InstList} -> little-endian code bytes plus relocations. */
 final class Encoder implements CodeEncoder
 {
-    /** @var Reloc[] */
-    public array $relocs = [];
+    /** @var list<int> relocations of the last {@see encode}: byte offset, target symbol, type (parallel lists) */
+    private array $relocOff = [];
+    /** @var list<string> */
+    private array $relocSym = [];
+    /** @var list<int> */
+    private array $relocType = [];
+    /** @var list<int> `loc` / `cfi` marks of the last {@see encode}: byte offset, mark */
+    private array $markOff = [];
+    /** @var list<Inst> */
+    private array $markIn = [];
 
-    /** @var array<int, array{int, Inst}> */
-    public array $marks = [];
-
-    /** @return Reloc[] */
-    public function relocs(): array
+    /** @return list<int> */
+    public function relocOff(): array
     {
-        return $this->relocs;
+        return $this->relocOff;
     }
 
-    /** @return array<int, array{int, Inst}> */
-    public function marks(): array
+    /** @return list<string> */
+    public function relocSym(): array
     {
-        return $this->marks;
+        return $this->relocSym;
+    }
+
+    /** @return list<int> */
+    public function relocType(): array
+    {
+        return $this->relocType;
+    }
+
+    /** @return list<int> */
+    public function markOff(): array
+    {
+        return $this->markOff;
+    }
+
+    /** @return list<Inst> */
+    public function markIn(): array
+    {
+        return $this->markIn;
+    }
+
+    private function reloc(int $off, string $sym, int $type): void
+    {
+        $this->relocOff[] = $off;
+        $this->relocSym[] = $sym;
+        $this->relocType[] = $type;
     }
 
     /**
      * Branch relaxation: a `bcond` / `cbz` / `cbnz` (±1 MB) whose label is farther becomes the inverted branch over a
      * `b` (±128 MB) to it, until every branch reaches. Only a function past 1 MB of code can need it.
-     * @param Inst[] $insts
-     * @return Inst[]
      */
-    public static function relax(array $insts): array
+    public static function relax(InstList $insts): InstList
     {
-        if (\count($insts) < 1 << 18) {
+        if ($insts->count() < 1 << 18) {
             return $insts;
         }
         $n = 0;
-        do {
+        while (true) {
+            $c = $insts->count();
             /** @var array<string, int> $labels */
             $labels = [];
             $off = 0;
-            foreach ($insts as $in) {
-                if ($in->op === 'label') {
-                    $labels[$in->sym] = $off;
-                } elseif ($in->op !== 'note' && !$in->isMark()) {
+            for ($i = 0; $i < $c; $i++) {
+                if ($insts->op[$i] === 'label') {
+                    $labels[$insts->sym[$i]] = $off;
+                } elseif (!$insts->emitsNothing($i)) {
                     $off += 4;
                 }
             }
-            $changed = false;
-            /** @var Inst[] $out */
-            $out = [];
+            /** @var array<int, bool> $far index → a branch out of range */
+            $far = [];
             $off = 0;
-            foreach ($insts as $in) {
-                $far = ($in->op === 'bcond' || $in->op === 'cbz' || $in->op === 'cbnz') && isset($labels[$in->sym])
-                    && \abs($labels[$in->sym] - $off) >= (1 << 20) - (1 << 16);
-                if ($far) {
-                    $skip = '.Lrelax' . (string)$n++;
-                    $out[] = match ($in->op) {
-                        'bcond' => new Inst('bcond', $in->r, $in->imm ^ 1, $skip),
-                        'cbz' => new Inst('cbnz', $in->r, 0, $skip),
-                        default => new Inst('cbz', $in->r, 0, $skip),
-                    };
-                    $out[] = new Inst('b', [], 0, $in->sym);
-                    $out[] = new Inst('label', [], 0, $skip);
-                    $changed = true;
-                } else {
-                    $out[] = $in;
+            for ($i = 0; $i < $c; $i++) {
+                $op = $insts->op[$i];
+                if (($op === 'bcond' || $op === 'cbz' || $op === 'cbnz') && isset($labels[$insts->sym[$i]])
+                    && \abs($labels[$insts->sym[$i]] - $off) >= (1 << 20) - (1 << 16)) {
+                    $far[$i] = true;
                 }
-                if ($in->op !== 'label' && $in->op !== 'note' && !$in->isMark()) {
+                if (!$insts->emitsNothing($i)) {
                     $off += 4;
+                }
+            }
+            if ($far === []) {
+                // (no copy when every branch reaches: the list is the function's whole machine code)
+                return $insts;
+            }
+            unset($labels);
+            $out = new InstList();
+            for ($i = 0; $i < $c; $i++) {
+                $op = $insts->op[$i];
+                $sym = $insts->sym[$i];
+                if (isset($far[$i])) {
+                    $skip = '.Lrelax' . (string)$n++;
+                    $r = $insts->regs($i);
+                    if ($op === 'bcond') {
+                        $out->add('bcond', $r, $insts->imm[$i] ^ 1, $skip);
+                    } else {
+                        $out->add($op === 'cbz' ? 'cbnz' : 'cbz', $r, 0, $skip);
+                    }
+                    $out->add('b', [], 0, $sym);
+                    $out->add('label', [], 0, $skip);
+                } else {
+                    $out->add($op, $insts->regs($i), $insts->imm[$i], $sym);
                 }
             }
             $insts = $out;
-        } while ($changed);
-        return $insts;
+        }
     }
 
-    /** @param Inst[] $insts */
-    public function encode(array $insts): string
+    public function encode(InstList $insts): string
     {
-        $this->relocs = [];
-        $this->marks = [];
+        $this->relocOff = [];
+        $this->relocSym = [];
+        $this->relocType = [];
+        $this->markOff = [];
+        $this->markIn = [];
+        $c = $insts->count();
         /** @var array<string, int> $labels */
         $labels = [];
         $off = 0;
-        foreach ($insts as $in) {
-            if ($in->op === 'label') {
-                $labels[$in->sym] = $off;
-            } elseif ($in->op !== 'note' && !$in->isMark()) {
+        for ($i = 0; $i < $c; $i++) {
+            if ($insts->op[$i] === 'label') {
+                $labels[$insts->sym[$i]] = $off;
+            } elseif (!$insts->emitsNothing($i)) {
                 $off += 4;
             }
         }
         $out = '';
         $off = 0;
-        foreach ($insts as $in) {
-            if ($in->op === 'label' || $in->op === 'note') {
+        for ($i = 0; $i < $c; $i++) {
+            $op = $insts->op[$i];
+            if ($op === 'label' || $op === 'note') {
                 continue;
             }
-            if ($in->isMark()) {
-                $this->marks[] = [$off, $in];
+            $in = $insts->at($i);
+            if ($op === 'loc' || $op === 'cfi') {
+                $this->markOff[] = $off;
+                $this->markIn[] = $in;
                 continue;
             }
             try {
                 $word = $this->word($in, $off, $labels);
             } catch (\LogicException $e) {
-                throw new \LogicException($e->getMessage() . ' (arm64 op `' . $in->op . '`)');
+                throw new \LogicException($e->getMessage() . ' (arm64 op `' . $op . '`)');
             }
             $out .= \pack('V', $word);
             $off += 4;
@@ -205,7 +252,7 @@ final class Encoder implements CodeEncoder
             case 'cbnz':
                 return 0xB5000000 | ($this->branch($in->sym, $off, $labels, 19) << 5) | $this->reg($r, 0);
             case 'bl':
-                $this->relocs[] = new Reloc($off, $in->sym, Reloc::BRANCH26);
+                $this->reloc($off, $in->sym, Reloc::BRANCH26);
                 return 0x94000000;
             case 'ret':
                 return 0xD65F03C0;
@@ -232,10 +279,10 @@ final class Encoder implements CodeEncoder
             case 'ldpd':
                 return $this->pair(0x6D400000, $r, $imm);
             case 'adrp':
-                $this->relocs[] = new Reloc($off, $in->sym, Reloc::PAGE21);
+                $this->reloc($off, $in->sym, Reloc::PAGE21);
                 return 0x90000000 | $this->reg($r, 0);
             case 'addpo':
-                $this->relocs[] = new Reloc($off, $in->sym, Reloc::PAGEOFF12);
+                $this->reloc($off, $in->sym, Reloc::PAGEOFF12);
                 return 0x91000000 | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
             case 'fadd':
                 return $this->alu(0x1E602800, $r);

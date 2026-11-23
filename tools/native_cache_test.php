@@ -4,10 +4,10 @@
 // Always: the LIR / machine-code codec round-trips exactly. --e2e (needs bin/manticore): a few native cases compiled
 // without the cache, cold, warm, -j 4 cold and -j 4 warm give the same object bytes (ELF arm64 and x86_64, Mach-O);
 // a warm compile is all hits; --no-cache writes nothing.
-foreach (['LirFunc', 'LirBlock', 'LirOp', 'Inst', 'PartCache', 'Inline'] as $c) {
+foreach (['LirFunc', 'LirBlock', 'LirOp', 'Inst', 'InstList', 'PartCache', 'Inline'] as $c) {
     require __DIR__ . "/../src/Compile/Native/$c.php";
 }
-use Compile\Native\{LirFunc, LirBlock, LirOp, Inst, PartCache};
+use Compile\Native\{LirFunc, LirBlock, LirOp, Inst, InstList, PartCache};
 
 $bad = 0;
 $check = function (bool $ok, string $what) use (&$bad): void {
@@ -56,8 +56,8 @@ PartCache::decodeLir(PartCache::encodeLir($empty), $h);
 $check(serialize($empty) === serialize($h), 'empty LIR round trip');
 $insts = [new Inst('label', [], 0, '.L1'), new Inst('add', [1, 2, 3]), new Inst('movz', [0], -5), new Inst('loc', [2], 17),
     new Inst('cfi', [29, 30], 0, 'same'), new Inst('ret')];
-$check(serialize(PartCache::decodeInsts(PartCache::encodeInsts($insts))) === serialize($insts), 'machine code round trip');
-$check(PartCache::decodeInsts(PartCache::encodeInsts([])) === [], 'empty machine code');
+$check(serialize(PartCache::decodeInsts(PartCache::encodeInsts(InstList::of($insts)))->toArray()) === serialize($insts), 'machine code round trip');
+$check(PartCache::decodeInsts(PartCache::encodeInsts(new InstList()))->count() === 0, 'empty machine code');
 echo "codec: " . ($bad === 0 ? "PASS" : "FAIL") . "\n";
 
 if (in_array('--e2e', $argv, true)) {
