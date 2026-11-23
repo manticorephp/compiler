@@ -1397,7 +1397,13 @@ trait LowerRefs
             $root = $root->array;
         }
         if ($root instanceof \Compile\Mir\StaticProp_ && $levels === []) {
-            return $this->staticBox($root, $pk, $a);
+            $addr = $this->staticBox($root, $pk, $a);
+            if ($pk === 'a' && self::typedElems($root->type) && !self::typedElems($p->type)) {
+                // a typed-element static into an erased array param (`array_splice(self::$a, …)`): converted back, as
+                // a property ({@see PROP_BACK})
+                $this->postPush(self::PROP_BACK, -1, false, $addr, $root->type);
+            }
+            return $addr;
         }
         if ($root instanceof \Compile\Mir\PropertyAccess_ && !($root->object instanceof LoadLocal) && self::kind($root->object->type) === 'o') {
             // a property of a property (`$l->a->x`): the receiver object rides a temp that holds a count on it until
