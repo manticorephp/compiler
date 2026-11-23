@@ -269,6 +269,12 @@ final class MirFixups
                     $st = new StoreLocal($var, new LoadLocal($tmp, $n->array->type->element), $n->array->type->element);
                     $st->line = $n->body->line;
                     $st->ownOld = $n->ownDropValue;
+                    if (!$n->ownCoOwn) {
+                        // the plan co-owned the value by the body's re-box (`$v = $v` then own_retain $v): the store
+                        // below co-owns it now, so that retain would count it twice (the element leaked)
+                        $n->body->stmts = \array_values(\array_filter($n->body->stmts, fn(Node $s): bool => !($s instanceof \Compile\Mir\MemoryOp_
+                            && $s->op === 'own_retain' && $s->target instanceof LoadLocal && $s->target->name === $var)));
+                    }
                     $n->ownDropValue = null;
                     $n->ownCoOwn = false;
                     $n->ownBind = null;

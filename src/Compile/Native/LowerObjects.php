@@ -2756,6 +2756,15 @@ trait LowerObjects
     /** Does class `$c` (or enum) have method `$m` (php: case-insensitive)? */
     private function hasMethod(string $c, string $m): bool
     {
+        $lm0 = \strtolower($m);
+        if ((\strcasecmp($c, 'Closure') === 0 || \str_starts_with($c, '__closure_')) && \in_array($lm0, ['bind', 'bindto', 'call', 'fromcallable', '__invoke'], true)) {
+            return true;
+        }
+        $en = self::enumNamed($c);
+        if ($en !== null && \in_array($lm0, $en->backing === '' ? ['cases'] : ['cases', 'from', 'tryfrom'], true)) {
+            // an enum's built-ins
+            return true;
+        }
         if (!$this->ct->has($c)) {
             return false;
         }

@@ -562,6 +562,26 @@ trait LowerArrays
             // (`@$a[$k]`: the silenced read answers null, as a probe)
             return $this->probeRead($n, $a, $kk, $key);
         }
+        if ($n->probe || $n->silenced) {
+            // a probed level of no known class (a key a shape does not name: `isset($doc['m'][$k])`): a miss reads 0
+            $mark = \count($this->tmpV);
+            if ($kk === 's' && $this->freshStr($n->index)) {
+                $this->pushTmp($key, 's');
+            }
+            $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
+            $this->truncTmp($mark);
+            $this->freshKey($n->index, $kk, $key);
+            $d = $this->f->newVreg();
+            $hit = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('const', $d, [], 0));
+            $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $hit->id));
+            $this->start($hit);
+            $this->emit(new LirOp('mov', $d, [$this->erasedRead($n, $a, $this->ldw($p, 0))]));
+            $this->br($join);
+            $this->start($join);
+            return $d;
+        }
         if ($kk === 'i') {
             return $this->erasedRead($n, $a, $this->getInt($a, $key));
         }
@@ -822,6 +842,10 @@ trait LowerArrays
         $join = $this->f->newBlock();
         $this->emit(new LirOp('const', $d, [], 0));
         foreach ($n->targets as $t) {
+            for ($ib = $t instanceof ArrayAccess_ ? $t->array : null; $ib instanceof ArrayAccess_; $ib = $ib->array) {
+                // an inner level of `isset($a['m'][$k])` is probed too: a missing one makes the isset false, never raises
+                $ib->probe = true;
+            }
             $pe = null;
             $pb = $t instanceof ArrayAccess_ ? $t->array : null;
             while ($pb instanceof ArrayAccess_) {
