@@ -206,7 +206,7 @@ final class Program
         foreach ($f->blocks as $b) {
             $ops = $b->ops;
             $n = \count($ops);
-            /** @var LirOp[] $keep */
+            /** @var list<LirOp> $keep */
             $keep = [];
             $w = 0;
             for ($i = 0; $i < $n; $i++) {
@@ -215,14 +215,40 @@ final class Program
                 if ($o->op !== 'param' && !$term) {
                     $w++;
                 }
-                if ($term || $o->isCall() || $o->op === 'adr' || $o->op === 'setexc' || $o->op === 'takeexc'
+                if ($term) {
+                    // (its targets; no operand is read)
+                    $keep[] = new LirOp($o->op, -1, [], 0, false, '', $o->cond, $o->t1, $o->t2);
+                } elseif ($o->isCall() || $o->op === 'adr' || $o->op === 'setexc' || $o->op === 'takeexc'
                     || ($i + 1 < $n && $ops[$i + 1]->op === 'chkexc') || ($i > 0 && $ops[$i - 1]->isCall())) {
-                    $keep[] = $o;
+                    $keep[] = self::skelOp($o);
                 }
             }
             $b->ops = $keep;
             $b->w = $w;
         }
+    }
+
+    /** @var array<string, LirOp> the shared skeleton ops ({@see skelOp}), for one link */
+    private static array $skel = [];
+
+    /**
+     * `$o` as the skeleton keeps it: what the passes over a parked body read — a call's symbol, argument count and
+     * variadic start, an `adr`'s symbol, a `setexc`'s cond, any op's name — and nothing per site, so one shared op
+     * stands for every call of a helper with as many arguments (most of the program's ops).
+     */
+    private static function skelOp(LirOp $o): LirOp
+    {
+        $n = $o->isCall() ? \count($o->srcs) : 0;
+        $k = $o->op . "\x1f" . $o->sym . "\x1f" . $o->cond . "\x1f" . (string)$n . "\x1f" . ($o->hasImm ? (string)$o->imm : '');
+        if (!isset(self::$skel[$k])) {
+            /** @var list<int> $srcs */
+            $srcs = [];
+            for ($i = 0; $i < $n; $i++) {
+                $srcs[] = 0;
+            }
+            self::$skel[$k] = new LirOp($o->op, -1, $srcs, $o->hasImm ? $o->imm : 0, $o->hasImm, $o->sym, $o->cond);
+        }
+        return self::$skel[$k];
     }
 
     /**
@@ -336,6 +362,7 @@ final class Program
             }
         }
         $inl = new Inline($lirs, $leaves, $relocs);
+        self::$skel = [];
         $inline = !isset(Optimize::$off['inline']);
         $time = \getenv('NBE_TIME') === '1';
         /** @var array<string, int> $us phase → microseconds (NBE_TIME=1) */

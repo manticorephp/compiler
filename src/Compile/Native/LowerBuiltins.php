@@ -430,9 +430,13 @@ trait LowerBuiltins
             return $d;
         }
         if ($name === '__mir_argv_at' && $argc === 1) {
-            // the i-th raw C string, 0 past the end (prelude/cli.php copies it)
-            $this->int($a[0]);
-            $i = $this->expr($a[0]);
+            // the i-th raw C string, 0 past the end (prelude/cli.php copies it); a cell index (a dynamic call's thunk) converts
+            if (self::kind($a[0]->type) === 'c') {
+                $i = $this->numOf($a[0], 'i');
+            } else {
+                $this->int($a[0]);
+                $i = $this->expr($a[0]);
+            }
             $cnt = $this->f->newVreg();
             $this->emit(new LirOp('ld', $cnt, [$this->symAdr(StdRuntime::ARGC)], 0));
             $d = $this->f->newVreg();
