@@ -161,6 +161,11 @@ final class MirFixups
                         }
                     }
                 }
+                if ($n instanceof \Compile\Mir\Call && $n->function === 'get_exception_handler' && $n->args === []) {
+                    // natively set_exception_handler keeps its stack in __nat_xh_stack (LowerExceptions::exceptionHandler)
+                    $n->function = '__nat_xh_stack';
+                    $n->args = [new IntConst(0, Type::int_()), new \Compile\Mir\NullConst(Type::null_())];
+                }
                 if ($n instanceof \Compile\Mir\Call && ($n->function === 'count' || $n->function === 'sizeof') && \count($n->args) === 2
                     && $n->args[1] instanceof \Compile\Mir\IntConst && $n->args[1]->value === 0) {
                     // `count($x, COUNT_NORMAL)`: the one-argument count (LowerExprs routes every other mode)

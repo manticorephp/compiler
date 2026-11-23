@@ -1722,7 +1722,7 @@ trait LowerArrays
             $this->rejectNode($n);
         }
         $r = $this->expr($v);
-        if (self::cellElems($v->type) && self::typedElems($n->type) && isset($this->ownLocals[$n->name])) {
+        if (self::cellElems($v->type) && self::typedElems($n->type) && isset($this->ownLocals[$n->name]) && !($v instanceof ArrayLit && $v->elements === [])) {
             // a cell-element array into a typed-element local (`/** @var string[] $t */ $t = mixed_array()`): the
             // elements converted into a fresh buffer of the local's class (php's values are typeless; LLVM rebuilds too)
             $t = $this->typedConv($r, $n->type, $this->lit(''), $this->lit(''));
@@ -1754,7 +1754,7 @@ trait LowerArrays
             $this->ownOp($n->ownNew);
             return $l;
         }
-        if (self::cellElems($v->type) && self::typedElems($n->type)) {
+        if (self::cellElems($v->type) && self::typedElems($n->type) && !($v instanceof ArrayLit && $v->elements === [])) {
             $this->reject('store of' . $v->type->toString() . ' into the borrowed typed-element local $' . $n->name, $n->type->toString());
         }
         $this->elemReadCoOwn($v, $n->name, $r);

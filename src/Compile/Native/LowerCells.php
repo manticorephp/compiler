@@ -2400,7 +2400,8 @@ trait LowerCells
         $cid = $b->ld($b->ld($o, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
         foreach ($this->usedClasses as $c => $_) {
             $m = $this->ct->userToString($c);
-            if ($m === '') {
+            if ($m === '' || !isset($this->callees[$m])) {
+                // (a class only a clone's arm names, never instantiated: its __toString was not reached, no object has it)
                 continue;
             }
             $y = $b->block();

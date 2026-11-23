@@ -728,7 +728,9 @@ trait LowerExceptions
             $this->userCall($this->synth(self::XH_STACK, [new \Compile\Mir\IntConst(1, Type::int_()), $n->args[0]], Type::cell(), $n));
             $fn = self::XH_DISPATCH;
         } elseif ($cells) {
-            $this->userCall($this->synth(self::XH_STACK, [new \Compile\Mir\IntConst(1, Type::int_()), new \Compile\Mir\NullConst(Type::null_())], Type::cell(), $n));
+            // the name as given: what get_exception_handler() answers
+            $h = \count($n->args) === 1 && $n->args[0] instanceof \Compile\Mir\StringConst ? $n->args[0] : new \Compile\Mir\NullConst(Type::null_());
+            $this->userCall($this->synth(self::XH_STACK, [new \Compile\Mir\IntConst(1, Type::int_()), $h], Type::cell(), $n));
         }
         if ($fn === '' || !isset($this->callees[$fn])) {
             $this->reject('set_exception_handler with a callable other than a function name', '');

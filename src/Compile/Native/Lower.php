@@ -791,6 +791,8 @@ final class Lower
                         if ($ct->has($rc)) {
                             $extra[] = $rc . '____mc_defaults';
                             $extra[] = $ct->methodFn($rc, '__construct');
+                            // (a raised object is an object like any other: `nrt_tostr` names its __toString)
+                            $extra[] = $ct->userToString($rc);
                         }
                     }
                     if ($n instanceof TryCatch_ && $n->hasFinally) {
@@ -1809,6 +1811,11 @@ final class Lower
             $this->arrRelease($v);
         } elseif (!($n instanceof StoreLocal) && !($n instanceof StoreProperty) && !($n instanceof \Compile\Mir\StoreStaticProp_)
             && $this->freshObj($n)) {
+            $this->objRelease($v);
+        } elseif (($n instanceof \Compile\Mir\Invoke_ && self::kind($n->type) === 'o' && self::enumOf($n->type) === null)
+            || ($n instanceof Call && ($n->function === 'array_pop' || $n->function === 'array_shift') && \Compile\Mir\Ownership::isClosureValueType($n->type))) {
+            // (a popped closure: the element's count moved out to the discarded result)
+            // a discarded `$f()` object result: the callee's +1 (the call convention), php's temporary
             $this->objRelease($v);
         } elseif (!($n instanceof StoreLocal) && $n->type->kind === Type::KIND_CELL && $this->own->tempCellOwned($n, false)) {
             $this->cellDrop($v);

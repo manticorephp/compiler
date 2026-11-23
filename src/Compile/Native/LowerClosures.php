@@ -317,6 +317,12 @@ trait LowerClosures
                 $root = null;
                 for ($k = $cd->parent, $g = 0; $k !== '' && isset($m->classes[$k]) && $g < 64; $k = $m->classes[$k]->parent, $g++) {
                     if (isset($m->classes[$k]->propertyTypes[$pn])) {
+                        $pm = $m->classes[$k]->propertyMeta[$pn] ?? null;
+                        if ($pm !== null && $pm->visibility === 'private'
+                            && isset($cd->propertyTypes[\Compile\Mir\ClassDef::shadowSlot($pm->declaringClass !== '' ? $pm->declaringClass : $k, $pn)])) {
+                            // an ancestor's private the class redeclares is another slot (its shadow): not this one
+                            continue;
+                        }
                         $root = $m->classes[$k]->propertyTypes[$pn];
                     }
                 }

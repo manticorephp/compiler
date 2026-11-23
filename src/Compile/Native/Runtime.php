@@ -450,20 +450,31 @@ final class Runtime
         $b->st($end, $c, 16);
         $b->ret($b->op('add', $b->addi($c, self::CHUNK_HDR), $u));
         $nx = $b->f->newVreg();
+        $scan = $b->f->newVreg();
         $b->at($next);
         $b->mov($nx, $b->ld($c, 0));
         $b->br($tryNext);
         $b->at($headNext);
         $b->mov($nx, $b->ld($b->adr(self::AR_HEAD), 0));
         $b->at($tryNext);
-        $b->cbr('eq', $nx, 0, true, $fresh, $reuse);
+        // every chunk past the current one is free: the first big enough is reused (a chunk too small for a request
+        // is skipped, not answered with a fresh chunk ahead of the bigger ones, which grew the list on every scope)
+        $b->mov($scan, $nx);
+        $loop = $b->block();
+        $skip = $b->block();
+        $b->br($loop);
+        $b->at($loop);
+        $b->cbr('eq', $scan, 0, true, $fresh, $reuse);
         $b->at($reuse);
         $big = $b->block();
-        $b->cbr('lt', $b->ld($nx, 8), $n8, false, $fresh, $big);
+        $b->cbr('lt', $b->ld($scan, 8), $n8, false, $skip, $big);
+        $b->at($skip);
+        $b->mov($scan, $b->ld($scan, 0));
+        $b->br($loop);
         $b->at($big);
-        $b->st($n8, $nx, 16);
-        $b->st($nx, $curA, 0);
-        $b->ret($b->addi($nx, self::CHUNK_HDR));
+        $b->st($n8, $scan, 16);
+        $b->st($scan, $curA, 0);
+        $b->ret($b->addi($scan, self::CHUNK_HDR));
         $b->at($fresh);
         $sz = $b->k(self::CHUNK_MIN);
         $small = $b->block();
