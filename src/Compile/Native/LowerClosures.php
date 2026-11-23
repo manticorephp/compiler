@@ -271,7 +271,7 @@ trait LowerClosures
         $capN = self::captureCounts($m);
         $changed = false;
         foreach ($m->functions as $fd) {
-            if ($fd->returnNullHinted && $fd->returnArrayHinted && $fd->returnType->isArray() && !$fd->isGenerator && !$fd->returnsByRef) {
+            if ($fd->returnNullHinted && $fd->returnArrayHinted && $fd->returnType->kind !== Type::KIND_CELL && !$fd->isGenerator && !$fd->returnsByRef) {
                 // a `?array` return: native `[]` is the null buffer, so only a cell keeps its null apart from `[]` (#795)
                 $fd->returnType = Type::cell();
                 $changed = true;

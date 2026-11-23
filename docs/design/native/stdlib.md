@@ -987,3 +987,55 @@ a long tail of missing lowerings, each fixed where every caller routes through.
 - **Gates** (6f710cad6, epic c2609f1c6 merged): `tests/native/run.sh` plain, `NBE_EH_ASSERT=1`, `NBE_CHECK=1`,
   `--linux`: 468 / 468 each; `--arch x86_64`: 432 / 432 (OpenSSL cases skipped); `bin/build` twice: byte-identical;
   `tests/aot/xfail.sh`: 94 XFAIL, 0 XPASS, 3 skipped.
+
+## 25. Wrong-output round 3 (2026-11-22, `spike/native-wrong3`)
+
+The WRONG bucket (56 at the round start, base f7563f9bd; 2964 cases) plus the one front-end failure, clustered by root
+cause. Each fix is where every caller routes through; shared front-end changes are listed under LLVM impact.
+
+| cluster | cases | root cause | fix |
+|---|---|---|---|
+| list-default property elements | `base_evaluated_twice` (+ a SIGSEGV on LLVM too) | `public array $a = ['a']` typed the slot `vec[string]` from the default; `$o->a[] = 5` stored a raw int a later read took for a string pointer | shared: the element is a GUESS (`ClassDef::$propertyElemGuessed`), and `scanPropElemFromStores` widens it to cells on a store of another kind |
+| string params written by offset | `cell_string_offset_write`, #805 | `function b(string $s) { $s[0] = 'x'; }` wrote the caller's rc-1 buffer in place | shared: a string param with an element store owns a +1 at entry (OwnershipFlow `entryRetain`, as a mutated cell param); STR_SET then separates. Fixes #805 |
+| spreads into by-ref parameters | `dyn_method_spread_forward`, `erased_spread_*` (2) | a value reaching a by-ref parameter through a call site's `...$xs` raised "must be passed by reference" (php binds the unpacked element) | `__nat_call_arr(…, $spread)` sets argc bit 40 (`LowerClosures::SPREAD_ARGC`); every thunk masks it at entry and a by-ref parameter given a value binds a fresh box of it. `call_user_func_array` / internal callbacks keep the Error |
+| typed slots after erased by-ref calls | `deadstore_yield_array_operand` | `array_splice($this->a, …)`: the prelude's `array &$input` left a CELL buffer in a `string[]` property | a post-call entry (`PROP_BACK`) converts the slot back like a local's (`cellHintBack`) |
+| nested cell lists into typed slots / params | `decellify_ternary_prop_shared`, `nested_arg_conform_bool_masks` | `vec[cell]` stored into `array<int, array<string, T>>` / passed to `array<string, bool[]>`: only scalar inner classes were converted | the store converts any `typedElems` inner class; a param converts when cells sit at ANY level (`cellsBelow`) |
+| compare | `obj_compare_kinds` | `#[CompareKey]` ignored (DateTime across zones / against DateTimeImmutable); static enum `<` / `<=>` compared ordinals; `E::A == F::X` (same ordinal) was true | `nrt_ocmp` compares the keyed classes by their keys, across keyed classes too; enum orderings are uncomparable (`<=>` 1 unless the same case), cases of two enums never equal |
+| quiet reads | `array_numeric_string_key_reads`, `reflection_method_property_to_string` (part) | `@$a[$k]` raised the missing-key exception; an inner level of `isset($a['m'][$k])` raised | `ArrayAccess_::$silenced` / inner isset levels read as probes (cell bases too) |
+| is_null / temps | `temp_compare_no_leak`, `ternary_null_arm_objarray` | `is_null($o->m())` answered by the static type (a `?C` null pointer is null) and kept the fresh object | the pointer is tested; a fresh value read to a scalar is released at once |
+| class roots | `pdo_sqlite_fetch_obj`, `pdo_sqlite_bound_modes` | `makeObject('stdClass')` names its class through a parameter: not rooted, "Class stdClass not found" | MirFixups `paramStrings`: literal arguments the callers pass for a `new $cls` parameter root the class |
+| globals | `ref_globals_prop_array_append_ref_raw_elem` | `unset($h)` of a main-scope object global stored int 0 into an object slot (TypeError); `$GLOBALS['h']->r[] = &$x` left `r` typed `vec[int]` | the unset stores null; shared: a reference appended through a receiver of no known class cells that property in every class declaring it |
+| link failures | `spl_iterator_subclasses` (the FE case), `private_property_shadowing_views` | `nrt_tostr` named `__toString` bodies never compiled (a class only a clone's arms name; a raised Throwable) | raised classes reach their `__toString`; the dispatcher skips bodies not compiled |
+| private shadowing | `private_property_shadowing_views` | a child's untyped `private $previous` took the slot class of `Exception`'s private `?Throwable $previous` (the redeclared-slot rule matched by name) | an ancestor's private the class redeclares (its shadow slot exists) is skipped |
+| exception handlers | `error_handler_getters` | `get_exception_handler()` read the prelude's stack, which native `set_exception_handler` never fills | MirFixups routes it to `__nat_xh_stack(0)`; named handlers are pushed by name |
+| leaks | `invoke_result_temp_no_leak`, `foreach_mutated_typed_array_snapshot_leaks`, `http_no_compat_no_leak` | a discarded `$f()` object result and a popped closure were never released; `$a = []` into a `vec[int]` local converted the arena literal into a heap buffer nobody dropped; the arena allocator inserted a fresh chunk ahead of a bigger free one on every scope | the statement drops both; an empty literal needs no conversion; `arenaAlloc` reuses the first free chunk big enough |
+| returns | `spread_short_pack_enum_param` | `mixed[]` returning a `vec[int]` pack handed raw ints to a caller reading cells (a short pack read garbage instead of raising ArgumentCountError) | the return copies and boxes a typed buffer (stamping an unstamped literal by its static class) |
+| rekinded foreach bindings | `loop_rekind_foreach_binding` | MirFixups' typed-binding rewrite co-owned the value in its new store while the body's `own_retain` co-owned it again | the retain is dropped with the rewrite |
+| json | `json_decode_strict` | `json_encode([[1]], JSON_PARTIAL_OUTPUT_ON_ERROR, 1)` answered `[null]`; php sets the depth error and keeps encoding | shared stdlib (`src/Runtime/Json.php`) |
+| method_exists | `method_exists_enum_closure_builtin_methods` (part) | enum built-ins (`cases` / `from` / `tryFrom`) and Closure's methods were not methods | `hasMethod` knows them |
+| builtin frames | `trace_builtin_leaf_frame_missing` | a raise inside `intdiv()` had no `intdiv` frame in the trace | `captureSite` writes the builtin's frame first (`raiseFrame`) |
+| `?array` returns | `error_clear_last` (part) | NarrowReturns re-narrowed a `?array` return the backend had made a cell; a return still `unknown` at erasure was skipped | shared, native-gated: NarrowReturns keeps it; the erasure no longer needs an array-typed return |
+
+- **Tests**: `prop_list_default_widened_by_store` (new, both backends); `string_param_offset_write_shares_caller` moved from
+  `tests/aot/repro` (Fixes #805).
+- **Filed**: #809 — four `tests/aot` expected files encode LLVM behaviour that php and the project rule disagree with
+  (`assoc_missing`, `string_as_array`, `nullable_string_builtins` (#751), `var_dump_closure_nested`).
+- **Tally** (all `tests/aot`, macOS arm64, `--run`): round start (f7563f9bd, 2964 cases) pass 2718, wrong 56, refused 187,
+  front-end 1; at faaa6a06a (2966 cases): **pass 2744, wrong 33, refused 187, front-end 0**, skip 2; the last commit
+  closes `trace_builtin_leaf_frame_missing` and `error_clear_last` (the `?array` return): final **pass 2747, wrong 30, refused 187, front-end 0** (ds_push_pop passed this run).
+- **Remaining wrong**: expected files vs the project rule (#809: 4); backtrace frames (`debug_backtrace_object` (frame
+  objects), `debug_backtrace_limit_and_callee_temps`, `fiber_backtrace_depth`, `dyn_name_call_error_site` (a dispatch
+  hop's line)); temporaries php frees mid-statement (`doc_var_array_over_mixed_value`: the front end's `__fb_` spill drops
+  at the statement end); exception argument lifetimes (`leak_fresh_obj_arg_on_throw`); shapes (5, #783 / #784: native has
+  no shape checks); cycle collector (`ds_map_cycle_leak`, `ds_vec_cycle_leak`, `splfixed_cycle_leak`, #669) and
+  `splfixed_cell_ownership`; lazy ghosts (2: no init maps / lazy read hook natively); `instanceof Closure` of a callable
+  string (#806); by-ref through spreads / FCC forwarders (`spread_byref_array_writeback`, `fcc_implementers_disagree`,
+  #781); WeakMap / WeakReference death (#807: a free-path hook into the prelude crashed in the release slow path, left out); `get_class_methods` of a backed enum (BackedEnum not in the registry's interface rows); the docEntry isset in
+  `reflection_method_property_to_string`; TLS loopback (`ws_tls*`, 3); `ds_push_pop` (watchdog under load).
+- **LLVM impact**: shared changes are `ClassDef::$propertyElemGuessed` + `InferScans::scanPropElemFromStores` (guessed
+  list-default elements widen), `InferTypes::collectPropElemStores` (a reference through an untyped receiver),
+  `OwnershipFlow` (string params written by offset own a +1), `src/Runtime/Json.php` (partial-output depth) and the
+  native-gated NarrowReturns guard. LLVM subsets `offset` 16/16, `prop_elem` 9/9, `property` 74/74, `param_` 110/110,
+  `string_param` 7/7, `cell_string` 4/4, `deadstore` 2/2, `json` 37/37, `ref_globals` 1/1; the #805 repro passes on
+  LLVM too (promoted).
+- **Gates** (each commit): `bin/build` (self-host, stdlib by the new compiler), `tests/native/run.sh -P 4` 468 / 468.

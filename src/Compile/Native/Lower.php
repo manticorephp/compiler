@@ -96,7 +96,7 @@ final class Lower
         'array_key_exists' => true, 'implode' => true, 'array_sum' => true, 'intdiv' => true, 'is_int' => true, 'is_float' => true,
         'is_string' => true, 'is_bool' => true, 'is_null' => true, 'is_array' => true, 'get_class' => true, 'is_object' => true,
         'ord' => true, 'chr' => true, 'strtolower' => true, 'substr' => true, '__ryu_msp' => true, 'intval' => true,
-        'floatval' => true, 'spl_object_id' => true, '__mc_array_id' => true, '__str_byte_at' => true, '__float_bits' => true,
+        'floatval' => true, 'spl_object_id' => true, '__mc_obj_addr' => true, '__mc_obj_from_addr' => true, '__mc_array_id' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
         'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
@@ -4006,12 +4006,14 @@ final class Lower
      * `intdiv(a, b)` / an int `/`: DivisionByZeroError on 0, ArithmeticError on PHP_INT_MIN / -1
      * (EmitLlvmBuiltins::intdiv), then a plain `sdiv`.
      */
-    private function intDiv(Node $l, Node $r): int
+    private function intDiv(Node $l, Node $r, string $frame = ''): int
     {
         $this->int($l);
         $this->int($r);
         $a = $this->expr($l);
         $b = $this->expr($r);
+        // (`intdiv()`: its raises carry the builtin's frame, {@see captureSite})
+        $this->raiseFrame = $frame;
         if (!($r instanceof IntConst) || $r->value === 0) {
             $this->raiseIf('eq', $b, 0, true, 'DivisionByZeroError', 'Division by zero');
         }
@@ -4023,6 +4025,7 @@ final class Lower
             $this->raiseIf('eq', $a, $this->kInt(\PHP_INT_MIN), false, 'ArithmeticError', 'Division of PHP_INT_MIN by -1 is not an integer');
             $this->start($ok);
         }
+        $this->raiseFrame = '';
         $d = $this->f->newVreg();
         $this->emit(new LirOp('div', $d, [$a, $b], 1));
         return $d;
@@ -4193,7 +4196,7 @@ final class Lower
             return $d;
         }
         if ($name === 'intdiv' && $argc === 2) {
-            return $this->intDiv($a[0], $a[1]);
+            return $this->intDiv($a[0], $a[1], 'intdiv');
         }
         if (($name === 'strtoupper' && $argc === 1 || $name === 'str_repeat' && $argc === 2) && \in_array(self::kind($a[0]->type), ['s', 'i', 'f'], true)) {
             $mark = \count($this->tmpV);

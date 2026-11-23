@@ -320,6 +320,10 @@ final class NarrowReturns implements Pass
         // stop protecting anything the moment the pass grew a signature-level
         // rule.
         if ($fn->isExtern) { return false; }
+        // A `?array` return the native backend made a cell (its `[]` is the null buffer: only a cell keeps null apart,
+        // LowerClosures::eraseUnknownParams) stays one.
+        if ($fn->returnNullHinted && $fn->returnArrayHinted && $fn->returnType->kind === Type::KIND_CELL
+            && \Manticore\CompileArgs::$backend === 'native') { return false; }
         // Only un-resolved returns (bare `array` / no hint) are candidates —
         // EXCEPT the full pass may WIDEN an already-narrowed concrete scalar-element
         // array to a CELL element. The early (concreteOnly) pass can lock a
