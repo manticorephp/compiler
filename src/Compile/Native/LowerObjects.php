@@ -368,6 +368,17 @@ trait LowerObjects
             if ($own) {
                 $this->cellDrop($cv);
             }
+        } elseif ($k === 'a' && self::typedElems($dt) && self::kind(self::under($n->value)->type) === 'a' && self::cellElems(self::under($n->value)->type)
+            && !(self::under($n->value) instanceof \Compile\Mir\ArrayLit && self::under($n->value)->elements === [])) {
+            // a cell-element array into a typed-element static (`C::$names = array_keys($m)` into `string[]`): converted into
+            // a fresh buffer of the slot's class (the slot's +1), as a typed local is
+            $val = self::under($n->value);
+            $r = $this->expr($val);
+            $v = $this->typedConv($r, $dt, $this->lit(''), $this->lit(''));
+            $this->checkExc($this->stmtLive);
+            if (self::freshArr($val)) {
+                $this->arrRelease($r);
+            }
         } else {
             $val = self::under($n->value);
             $v = $this->argFor($k, $val);
