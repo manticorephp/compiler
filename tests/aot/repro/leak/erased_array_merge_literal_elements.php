@@ -1,5 +1,6 @@
 <?php
 // The erased (unspecialized) array_merge releases its argument literal's array elements buffer-only, leaking one reference per merged string per call.
+// issue: #813
 final class P
 {
 }
