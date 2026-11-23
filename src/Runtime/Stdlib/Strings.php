@@ -17,11 +17,11 @@
 
 function str_starts_with(string $haystack, string $needle): bool
 {
-    $nLen = \Runtime\Libc\strlen($needle);
+    $nLen = \strlen($needle);
     if ($nLen === 0) {
         return true;
     }
-    $hLen = \Runtime\Libc\strlen($haystack);
+    $hLen = \strlen($haystack);
     if ($nLen > $hLen) {
         return false;
     }
@@ -30,11 +30,11 @@ function str_starts_with(string $haystack, string $needle): bool
 
 function str_ends_with(string $haystack, string $needle): bool
 {
-    $nLen = \Runtime\Libc\strlen($needle);
+    $nLen = \strlen($needle);
     if ($nLen === 0) {
         return true;
     }
-    $hLen = \Runtime\Libc\strlen($haystack);
+    $hLen = \strlen($haystack);
     if ($nLen > $hLen) {
         return false;
     }
