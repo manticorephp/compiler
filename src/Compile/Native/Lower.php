@@ -2026,6 +2026,29 @@ final class Lower
             } elseif ($rk !== Ownership::RET_NONE) {
                 $this->reject('array return retain kind ' . (string)$rk, '');
             }
+            if (self::cellElems($this->fd->returnType) && $v->type->isArray() && !self::cellElems($v->type) && self::typedElems($v->type)) {
+                // a typed buffer out of a cell-element return (`mixed[]` answering a `vec[int]` pack): its elements boxed,
+                // separated first when shared — a caller reads the words as cells
+                $c = $this->call(ArrayRuntime::COPY, [$r], 'a');
+                $this->arrRelease($r);
+                $go = $this->f->newBlock();
+                $un = $this->f->newBlock();
+                $box = $this->f->newBlock();
+                $done = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$c], 0, true, '', 'eq', $done->id, $go->id));
+                $this->start($go);
+                $h = $this->aluK('andi', $this->ldw($c, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+                $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'eq', $un->id, $box->id));
+                $this->start($un);
+                // an unstamped buffer (a literal): its class is the static element type
+                $this->stamp($c, self::hintOf($v->type->element ?? Type::cell()));
+                $this->br($box);
+                $this->start($box);
+                $this->call(StdRuntime::CELLIFY, [$c], '');
+                $this->br($done);
+                $this->start($done);
+                $r = $c;
+            }
             $this->holdForDrops($r, 'a');
             $this->retWord = $r;
             $this->ownDrops($n, $moved);
