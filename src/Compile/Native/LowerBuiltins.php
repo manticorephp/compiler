@@ -1781,6 +1781,11 @@ trait LowerBuiltins
     private function ffiCall(Call $n, \Compile\Mir\FunctionDef $fd): int
     {
         $sym = (string)$fd->ffiSymbol;
+        if ($sym === 'manticore_cli_argc' || $sym === 'manticore_cli_argv') {
+            // the process argc / argv(i) the LLVM preamble defines (the compiler's own `Manticore\argc()` / `argv()`):
+            // the words main saved ({@see StdRuntime::START}), as `$argc` / `$argv` read them
+            return $this->stdBuiltin(new Call($sym === 'manticore_cli_argc' ? '__mir_argc' : '__mir_argv_at', $n->args, $n->type));
+        }
         if ($fd->ffiLibrary !== '') {
             $this->ffiLibs[$fd->ffiLibrary] = true;
         }
