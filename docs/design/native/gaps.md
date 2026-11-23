@@ -489,4 +489,4 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   at the loop head; a specialization (`f$mono$…`) bound to argument types a later program-wide erasure changes.
 - Open: an `array{…}|null` element type stays a raw array (native `[]` is its null; withdrawn front-end fix exposed an
   LLVM-path miscompile two generations on); `generics_reified_misfit_arg` built by `mc_native`; `mc_native` building the
-  compiler (reached the split assembler).
+  compiler is DONE: it builds `src/` via LLVM and the result emits byte-identical IR on the sampled cases.

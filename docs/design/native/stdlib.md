@@ -1160,9 +1160,11 @@ Sweep over all of `src`: `mc_native analyze src` prints byte-identical diagnosti
 | a foreach over `$frontier` crashing in `SplitModule::closePart` (`__nrt_str_retain`) | `$frontier = $mine; for (…) { $next = []; foreach ($frontier as $s) { … $next[] = $r; } $frontier = $next; }` — the front end types the loop-head reads of `$frontier` from the pre-loop store (`string[]`) while the body stores a cell list (`InferNodes` re-infers the head only for int → float widening); native's typed foreach read cell words as string pointers (LLVM decodes by the buffer hint) | `MirFixups::mixedElemLocals`: a foreach whose subject local is stored both a typed and a cell-element array walks cells, each decoded by the buffer's hint (ponytail: only a foreach subject) |
 
 **Stretch: `mc_native` building the compiler.** `mc_native build --apps-only` over a copy of `manticore.json` (output
-redirected to scratch) ran the analyzer, the whole front end and `EmitLlvm` over all of `src/` (158 s, 433 MB of IR,
-3.1 GB RSS) and reached the split assembler, where it crashed on the `$frontier` loop above (fixed after that run). Not
-yet re-run with every fix of the round; no LLVM-built compiler from `mc_native` to compare yet.
+redirected to scratch) runs the analyzer, the whole front end and `EmitLlvm` over all of `src/` (164 s, 433 MB of IR),
+the split assembler and clang, and links: **the native-built compiler builds the compiler** (253 s wall, 3.6 GB RSS; the
+first run crashed in the split assembler on the `$frontier` loop above). The compiler it built prints `--version`,
+compiles hello-world, and its `dump-llvm-mir` is byte-identical to `bin/manticore`'s on 22 `tests/aot/cases` (every
+150th case, plus `printf_basic`, `erased_value_join`).
 
 Open after the round: `generics_reified_misfit_arg` (a null among `NewObj::$args` in `ConstFold::foldNewObj`, not
 reduced), the `array{…}|null` element row above, and the analyzer / emit paths not reached by the samples.
