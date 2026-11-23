@@ -1102,3 +1102,74 @@ by the `Text` — and the front end's MIR (1.5 GB) stays until all bodies are lo
 - **Tests**: `nat_foreach_fresh_cell`, `nat_cli_argv_ffi`; LLVM `cell_receiver_typed_array_prop_read`.
 - **Gates** (after the merge of 42e9a4fef): `tests/native/run.sh` 486 / 486; `tests/aot/run.sh -k` prop 267, erased 142, leak 114; before it hook 12, mixed 84,
   cell_ 132 — all pass; `bin/build` twice after the LLVM change.
+
+## 28. Backend memory round (2026-11-23, `spike/native-mem2`)
+
+Probe as §26, cold part cache, macOS arm64: `MANTICORE_PHASE_TRACE=1 NBE_TIME=1 /usr/bin/time -l bin/manticore compile
+--backend=native --no-analyze src -o <out>`, with a 5 s sampler of RSS and of `top`'s MEM (the physical footprint). Another
+agent's self-compile ran beside most probes, so RSS is noisy (the compressor takes idle pages) and the **footprint is the
+number to read**: it counts compressed pages, and it is what the 23 GB of §26 really was.
+
+**What the 23 GB was.** Not the inline loop's working set: the loop *leaked*. A `leaks` run on a debuggable no-pool build
+(`MANTICORE_POOL=0 MANTICORE_FRAME_POINTERS=1 bin/build`, then `codesign --entitlements <get-task-allow>`; pooled objects are
+invisible to `leaks` / `heap` otherwise) over a 40-function, 2.2 M-op program (`MallocStackLogging=lite`, the process
+stopped 20 s into the loop) named the allocator: `__mc_prop_read_srcs__fresh__chk_mapp` → `__mc_cellify_*`, from `Dce`,
+`Retarget`, `Sink`, `Gcse`, `Ranges` — every `foreach ($op->srcs as $s)`.
+
+| cause | root | fix |
+|---|---|---|
+| a fresh cellified copy per `foreach ($op->srcs …)` never released (LLVM, shared) | §26's fix made an erased receiver's typed-array read a +1 (`Ownership::hookFreshRead`); `implode` consumed it, a `foreach` subject did not (only call / conditional subjects get an owner, `LowerStmts::hoistForeachSubject`, and that runs before typing) | `SpillFreshBases` spills a `foreach` subject that is a fresh property read (a get hook's value too): the spill local owns it, released after the loop. Test `cell_receiver_typed_array_prop_foreach` |
+| `$op` was a cell at all: `LirBlock::$ops` erased to `vec[cell]` again | `MANTICORE_PROP_TRACE`-style tracing (a temporary `setPropType` / `findCellElemStores` print) showed the first stores from `LirBlock::concat` / `slice` users; their parameters took a **cell floor** from the reflection trampolines `__mc_rtramp_Compile_1Native_1LirBlock__concat` (every method gets one, and its `mixed[]` arguments count as call sites, `InferScans::scanCallSiteArrayElems`), so the helpers answered `vec[cell]` | no ops list travels through a method's array parameter: `LirBlock::slice` is an instance method over `$this->ops`; `Sink` / `Retarget` work on the block in place; `Inline::inlineAt` appends to the block; `Program::queueEntry` takes the saved entry ops in a `LirBlock`; prepends are typed loops; `Licm` / `LowerGenerators` read the popped op as an element, not `array_pop`'s cell; `Inline` builds a direct call's args by a loop, not `array_slice` |
+| strings of every reachable call site leaked in `Lower::walk` (lowering, ~1.3 M blocks on the 40-function probe) | the erased (unspecialized: more than `Monomorphize::SPEC_CAP` argument shapes program-wide) `array_merge` takes its argument literal's elements buffer-only (`EmitLlvmArrays`, documented there as the safe direction) | the walk appends the callee lists instead of merging them |
+
+**Memory by design**, measured with `NBE_MEM`-style peak prints around each phase of a function (temporary) and the probe:
+
+1. *Skeleton blocks* (8.1 M of them): a terminator per block was its own `LirOp`, a list per block its own array. Terminators
+   are shared per (op, cond, targets) like call ops, and blocks of the same shape share one list (`Program::park`); a store
+   into one (EhVerify::strip) separates it. Lowering peak 5.3 → 3.7 GB.
+2. *MIR*: each function's body and OwnershipFlow's statement lists are dropped as soon as it is lowered
+   (`Lower::releaseMir`); a later body asks only whether an untyped callee returns a value (memoized), and an enum
+   default initialiser keeps its body.
+3. *Selection output*: a function no caller inlines is encoded to bytes as soon as it is selected (`Text::piece`, a
+   `CodePiece` placed in layout order by `Text::put`), not kept as `Inst` text and decoded again. `Text` keeps relocations
+   as three parallel lists (10 M `Reloc` objects before) and marks as offsets plus interned `Inst`s (2.3 M pairs before).
+   The selectors drop the last function's `Inst`s and allocation; `Ranges` drops each vreg's events once its ranges are
+   built.
+4. *Object writers*: Mach-O streams the object to the file piece by piece (it was built as one string, with a padded
+   copy of the text on the way); ELF writes header, body and section table separately; neither builds a list of every
+   relocation target.
+5. *Parked text*: an op's symbol is an index into the function's symbol table (`PartCache::encodeLir`, FORMAT `npc5`):
+   871 → 788 MB.
+
+Footprint (primary) / RSS per phase, sampled (lowering end, inline-loop peak, end of selection + emit); the totals are
+`/usr/bin/time -l`'s peak footprint and max RSS:
+
+| run | lowering end | loop peak | selection + emit | **peak footprint** | max RSS | wall |
+|---|---|---|---|---|---|---|
+| base (183d79080) | 5.6 / 5.4 GB | climbing, leak | — | **24.1 GB** | 9.3 GB | 1447 s |
+| + shared skeleton blocks, MIR release | 4.6 / 3.4 GB | 15 GB+ (leak) | — | **23.0 GB** | 6.7 GB | 1124 s |
+| + foreach spill, typed `LirBlock::$ops`, pieces | 4.3 / 3.7 GB | 6.4 / 4.0 GB | 6.9 GB RSS | **7.7 GB** | 7.3 GB | 909 s |
+| + compact relocs / marks, streamed writers, parked symbols | 4.1 / 4.2 GB | 5.2 / 5.0 GB | 5.5 GB RSS | **6.0 GB** | 5.8 GB | 965 s |
+| + int-keyed skeleton, lowering released before link, `walk` without `array_merge` (b341cc04e) | 4.1 / 3.2 GB | 5.3 / 3.0 GB | 3.8 / 4.2 GB | **5.1–5.6 GB** | 4.4–6.3 GB | 902–926 s |
+
+The last row is two runs (another self-compile beside each). Footprint above RSS is compressed dirty memory: what the
+process wrote and does not touch again, here the parked text (788 MB at lowering end, consumed as bodies unpark), the
+skeleton blocks, the front end's leftovers; before the round the same gap was the leak.
+
+**Where the rest is** (a `heap -s` snapshot of the no-pool build at lowering end, `MallocStackLogging=lite`, 4.4 GB in
+malloc): parked text 0.86 GB (`__mir_str_alloc`), growable arrays 0.79 GB (`__mir_realloc_tagged`: block op lists,
+per-function maps, front-end arrays), 8.1 M `LirBlock`s 0.62 GB, the skeleton sharing maps' string keys 0.5 GB (int
+keys since b341cc04e), 2 M unique skeleton terminators 0.3 GB (a `cbr` / `chkexc`'s target pair is nearly unique), the
+front end's AST still alive (`Parser\Ast` nodes, ~0.17 GB) and MIR nodes OwnershipFlow / LowerFromAst made that something
+still holds (~0.1 GB). The loop peak adds one giant function's working set: `BuildCommand::execute` and `lower_module`
+lower to ~1.1 M ops each (~1 KB / op through decode, passes, ranges and selection).
+
+- **Tests**: LLVM `cell_receiver_typed_array_prop_foreach`; repro `tests/aot/repro/leak/erased_array_merge_literal_elements`
+  (XFAIL, issue not filed yet).
+- **Gates** (b341cc04e): `tests/native/run.sh -P 4` 486 / 486; `tests/aot/run.sh -k` foreach 95, hook 12, cell_receiver 4,
+  leak 114, erased 142 — all pass; native output byte-identical to the base compiler on two synthetic programs (one byte
+  of the Mach-O differs between any two runs), ELF object identical; `bin/build` many times over the LLVM change.
+- **What remains toward ≤ 4 GB**: the front end's ~1.3 GB stays for the whole compile (AST and MIR leftovers, InferTypes
+  state — not the backend's to free); the skeleton (blocks, lists, terminators ≈ 1.4 GB) could become a per-function
+  summary of what EhVerify / Inline read; a giant function costs ~1 KB / op transient (`LirOp` + `srcs` ≈ 230 B, the
+  rest in pass / range / Isel structures); parked text could be compressed.

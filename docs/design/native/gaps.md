@@ -474,3 +474,16 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - Open: the native-built compiler miscompiles `InferTypes::candPrefixIndex` (`$idx[$k][] =` on a missing key throws) and
   SIGSEGVs in `Analyze\Index::liveFirst`; the optimizer loop's remaining ~80 M small live blocks; front-end typing gaps
   that erase `T[]` slots (cell-keyed prelude array results, `$a[0]->p ?? []`).
+
+## Backend memory round (2026-11-23, `spike/native-mem2`; detail: `stdlib.md` §28)
+
+- Peak footprint 24.1 → 5.1–5.6 GB, max RSS 9.3 → 4.4–6.3 GB, wall 1447 → ~910 s.
+- Closed: the self-compile's 23 GB footprint was a leak, not a working set — `foreach` over an erased receiver's
+  typed-array read (`$op->srcs`) never released the fresh copy (LLVM, shared; `SpillFreshBases`), and `LirBlock::$ops`
+  was erased again by reflection-trampoline call sites flooring the `LirBlock::concat` / `slice` parameters to cells.
+  Also: shared skeleton blocks, per-function MIR release, functions encoded as selected, compact relocations / marks,
+  streamed object writers, `Lower::walk` no longer merges callee lists through the erased `array_merge`.
+- Open: the erased `array_merge` (more than `Monomorphize::SPEC_CAP` argument shapes) releases its argument literal's
+  elements buffer-only — one leaked reference per merged element per call, documented in `EmitLlvmArrays` as the safe
+  direction until its double-free is named; any method's array parameter takes a cell floor from its reflection
+  trampoline, so a typed list handed through one is a cell list in the callee (and erases a slot it is stored into).
