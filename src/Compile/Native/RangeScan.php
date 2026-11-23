@@ -207,6 +207,6 @@ final class RangeScan
                 $rest[] = $op;
             }
         }
-        $entry->ops = \array_merge($params, $rest);
+        $entry->ops = LirBlock::concat($params, $rest);
     }
 }

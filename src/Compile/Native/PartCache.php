@@ -263,7 +263,7 @@ final class PartCache
         $f->blocks = $blocks;
     }
 
-    /** @param Inst[] $insts */
+    /** @param list<Inst> $insts */
     public static function encodeInsts(array $insts): string
     {
         $out = [];

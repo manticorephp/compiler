@@ -27,6 +27,58 @@ final class Encoder implements CodeEncoder
         return $this->marks;
     }
 
+    /**
+     * Branch relaxation: a `bcond` / `cbz` / `cbnz` (±1 MB) whose label is farther becomes the inverted branch over a
+     * `b` (±128 MB) to it, until every branch reaches. Only a function past 1 MB of code can need it.
+     * @param Inst[] $insts
+     * @return Inst[]
+     */
+    public static function relax(array $insts): array
+    {
+        if (\count($insts) < 1 << 18) {
+            return $insts;
+        }
+        $n = 0;
+        do {
+            /** @var array<string, int> $labels */
+            $labels = [];
+            $off = 0;
+            foreach ($insts as $in) {
+                if ($in->op === 'label') {
+                    $labels[$in->sym] = $off;
+                } elseif ($in->op !== 'note' && !$in->isMark()) {
+                    $off += 4;
+                }
+            }
+            $changed = false;
+            /** @var Inst[] $out */
+            $out = [];
+            $off = 0;
+            foreach ($insts as $in) {
+                $far = ($in->op === 'bcond' || $in->op === 'cbz' || $in->op === 'cbnz') && isset($labels[$in->sym])
+                    && \abs($labels[$in->sym] - $off) >= (1 << 20) - (1 << 16);
+                if ($far) {
+                    $skip = '.Lrelax' . (string)$n++;
+                    $out[] = match ($in->op) {
+                        'bcond' => new Inst('bcond', $in->r, $in->imm ^ 1, $skip),
+                        'cbz' => new Inst('cbnz', $in->r, 0, $skip),
+                        default => new Inst('cbz', $in->r, 0, $skip),
+                    };
+                    $out[] = new Inst('b', [], 0, $in->sym);
+                    $out[] = new Inst('label', [], 0, $skip);
+                    $changed = true;
+                } else {
+                    $out[] = $in;
+                }
+                if ($in->op !== 'label' && $in->op !== 'note' && !$in->isMark()) {
+                    $off += 4;
+                }
+            }
+            $insts = $out;
+        } while ($changed);
+        return $insts;
+    }
+
     /** @param Inst[] $insts */
     public function encode(array $insts): string
     {

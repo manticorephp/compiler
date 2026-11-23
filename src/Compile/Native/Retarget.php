@@ -151,7 +151,7 @@ final class Retarget
                     $d = $op->dst;
                     if ($d !== $t && isset($f->fpr[$d]) === isset($f->fpr[$t]) && self::clear($c->ops, 0, $i, $d) && !self::liveIn($byId, $chk->t1, $d)) {
                         $b->ops[$n - 2] = new LirOp($call->op, $d, $call->srcs, $call->imm, $call->hasImm, $call->sym, $call->cond, $call->t1, $call->t2);
-                        \array_splice($c->ops, $i, 1);
+                        $c->ops = LirBlock::concat(LirBlock::slice($c->ops, 0, $i), LirBlock::slice($c->ops, $i + 1));
                     }
                     break;
                 }

@@ -48,7 +48,14 @@ final class Dce
                     }
                     $kept[] = $op;
                 }
-                $b->ops = \array_reverse($kept);
+                // (not array_reverse: its prelude body answers a cell-keyed array, which re-keyed `LirBlock::$ops`
+                // program-wide — scanDocListKeyPromote — and erased every op read to a cell)
+                /** @var LirOp[] $ops */
+                $ops = [];
+                for ($i = \count($kept) - 1; $i >= 0; $i--) {
+                    $ops[] = $kept[$i];
+                }
+                $b->ops = $ops;
             }
         } while ($changed);
     }

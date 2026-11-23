@@ -237,6 +237,12 @@ final class Inline
     public static function size(LirFunc $f): int
     {
         $n = 0;
+        if ($f->parked !== null) {
+            foreach ($f->blocks as $b) {
+                $n += $b->w;
+            }
+            return $n;
+        }
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
                 if ($op->op !== 'param' && !$op->isTerminator()) {
@@ -508,10 +514,10 @@ final class Inline
             $cur = $at[$bi];
             $start = 0;
             foreach ($ks as $k) {
-                $cur = $this->inlineAt($f, $cur, $ops[$k], \array_slice($ops, $start, $k - $start), $ops[$k + 1] ?? null);
+                $cur = $this->inlineAt($f, $cur, $ops[$k], LirBlock::slice($ops, $start, $k), $ops[$k + 1] ?? null);
                 $start = $k + 1;
             }
-            $cur->ops = \array_slice($ops, $start);
+            $cur->ops = LirBlock::slice($ops, $start);
         }
         /** @var LirBlock[] $out */
         $out = [];

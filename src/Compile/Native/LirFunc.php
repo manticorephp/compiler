@@ -24,6 +24,11 @@ final class LirFunc
      * bodies {@see Inline} copied in, for DWARF inlined frames and the crash trace (docs/design/native/debuginfo.md)
      */
     public array $scopes = [];
+    /**
+     * Parked ({@see Program::park}): the full body as {@see PartCache::encodeLir} text while `blocks` hold only the
+     * skeleton the whole-program passes read; null once the body is live.
+     */
+    public ?string $parked = null;
 
     public function __construct(public readonly string $name, public readonly string $symbol)
     {

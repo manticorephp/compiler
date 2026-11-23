@@ -9,7 +9,7 @@ namespace Compile\Native;
  */
 final class Inst
 {
-    /** @param int[] $r */
+    /** @param list<int> $r */
     public function __construct(
         public readonly string $op,
         public readonly array $r = [],

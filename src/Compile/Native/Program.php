@@ -107,18 +107,23 @@ final class Program
                 }
                 continue;
             }
+            if ($fd->name !== '__main') {
+                // (`__main` stays live: staticInits prepends to it)
+                self::park($lf);
+            }
             $lirs[] = $lf;
         }
         if (\Compile\Stats::reporting()) {
             $ops = 0;
             $cv = 0;
+            $bytes = 0;
             foreach ($lirs as $lf) {
                 $cv += \count($lf->cellVregs);
-                foreach ($lf->blocks as $lb) {
-                    $ops += \count($lb->ops);
-                }
+                $ops += Inline::size($lf);
+                $bytes += \strlen((string)$lf->parked);
             }
-            \Compile\Stats::line('native lowered: ' . (string)\count($lirs) . ' functions, ' . (string)$ops . ' ops, ' . (string)$cv . ' cell vregs');
+            \Compile\Stats::line('native lowered: ' . (string)\count($lirs) . ' functions, ' . (string)$ops . ' ops, ' . (string)$cv . ' cell vregs, '
+                . (string)\intdiv($bytes, 1 << 20) . ' MB parked');
         }
         if (Lower::$refusals !== []) {
             \fwrite(\STDERR, Lower::refusalReport());
@@ -189,6 +194,59 @@ final class Program
     }
 
     /**
+     * Park a lowered body until {@see link} reaches it in inline order: the full LIR is held as {@see PartCache::encodeLir}
+     * text (a tenth of the objects' memory), the blocks keep the skeleton the whole-program passes read before that —
+     * every call, `adr`, `setexc` / `takeexc` and terminator, the op after each call and before each `chkexc` (so
+     * EhVerify's leaves / check / strip / tolerate and the inliner's call graph, references, hot blocks see exactly
+     * what the full body has), each block's full size in {@see LirBlock::$w}.
+     */
+    private static function park(LirFunc $f): void
+    {
+        $f->parked = PartCache::encodeLir($f);
+        foreach ($f->blocks as $b) {
+            $ops = $b->ops;
+            $n = \count($ops);
+            /** @var LirOp[] $keep */
+            $keep = [];
+            $w = 0;
+            for ($i = 0; $i < $n; $i++) {
+                $o = $ops[$i];
+                $term = $o->isTerminator();
+                if ($o->op !== 'param' && !$term) {
+                    $w++;
+                }
+                if ($term || $o->isCall() || $o->op === 'adr' || $o->op === 'setexc' || $o->op === 'takeexc'
+                    || ($i + 1 < $n && $ops[$i + 1]->op === 'chkexc') || ($i > 0 && $ops[$i - 1]->isCall())) {
+                    $keep[] = $o;
+                }
+            }
+            $b->ops = $keep;
+            $b->w = $w;
+        }
+    }
+
+    /**
+     * The full body of parked `$f` back, with what {@see link} did to its skeleton replayed: tolerate (a cleanup
+     * function) and strip over `$leaves0` (the answer they read), then NBE_EH_ASSERT's checks over `$assert`.
+     * @param array<string, bool> $leaves0
+     * @param ?array<string, bool> $assert
+     * @param array<string, string> $data
+     */
+    private static function unpark(LirFunc $f, array $leaves0, ?array $assert, array &$data): void
+    {
+        $s = (string)$f->parked;
+        $f->parked = null;
+        PartCache::decodeLir($s, $f);
+        if (self::cleanup($f->symbol)) {
+            EhVerify::tolerate($f, $leaves0);
+        }
+        EhVerify::strip($f, $leaves0);
+        if ($assert !== null) {
+            EhVerify::assertNothrow($f, $assert, $data);
+        }
+    }
+
+    /**
      * Does any of `$fns` store a reference into an element ({@see $refCells}) beyond what `Module::$hasRefCells` says?
      * @param \Compile\Mir\FunctionDef[] $fns
      */
@@ -252,6 +310,8 @@ final class Program
             }
             EhVerify::strip($lf, $leaves);
         }
+        // what a parked body replays when its turn comes ({@see unpark})
+        $leaves0 = $leaves;
         $exc = $assert || $rt->fibers || self::raises($lirs);
         if ($exc) {
             foreach ($rt->functions([Runtime::UNCAUGHT]) as $rf) {
@@ -264,7 +324,7 @@ final class Program
         EhVerify::check($lirs);
         if ($assert) {
             foreach ($lirs as $lf) {
-                if (!isset($tolerant[$lf->symbol])) {
+                if (!isset($tolerant[$lf->symbol]) && $lf->parked === null) {
                     EhVerify::assertNothrow($lf, $leaves, $p->assertData);
                 }
             }
@@ -298,6 +358,9 @@ final class Program
         $refs = [];
         foreach ($inl->order() as $lf) {
             $t0 = \hrtime(true);
+            if ($lf->parked !== null) {
+                self::unpark($lf, $leaves0, $assert && !isset($tolerant[$lf->symbol]) ? $leaves : null, $p->assertData);
+            }
             $takes = $inline && $inl->takes($lf);
             if ($cache !== null) {
                 $k = $cache->key(PartCache::encodeLir($lf), ($takes ? 'T' : 'N') . $inl->calleeState($lf, $keys, $takes));
@@ -365,7 +428,7 @@ final class Program
                 }
                 foreach ($all as $lf) {
                     if (!isset($kept[$lf->symbol]) && isset($put[$lf->symbol]) && !isset($early[$lf->symbol])) {
-                        self::queueEntry($lf, $lf->blocks[0]->ops ?? [], null, $keys[$lf->symbol], $put[$lf->symbol], $inl);
+                        self::queueEntry($lf, self::entryOps($lf), null, $keys[$lf->symbol], $put[$lf->symbol], $inl);
                     }
                     if (!isset($kept[$lf->symbol])) {
                         // inlined everywhere: its body is garbage now
@@ -475,6 +538,9 @@ final class Program
     /** One function's machine code into the program: streamed into the text, or kept ({@see $keepInsts}). @param Inst[] $insts */
     private static function emitCode(self $p, string $sym, array $insts): void
     {
+        if (!Target::$x64) {
+            $insts = Arm64\Encoder::relax($insts);
+        }
         if ($p->text !== null) {
             $p->text->add($sym, $insts);
         } else {
@@ -542,6 +608,19 @@ final class Program
         }
     }
 
+    /**
+     * The entry block's ops, none for a released body. (Not `$lf->blocks[0]->ops ?? []`: the front end types that
+     * chain a cell, and the cell store erased `LirBlock::$ops` to `vec[cell]` program-wide.)
+     * @return LirOp[]
+     */
+    private static function entryOps(LirFunc $lf): array
+    {
+        if ($lf->blocks === []) {
+            return [];
+        }
+        return $lf->blocks[0]->ops;
+    }
+
     /** Queued cache entries past which {@see queueEntry} writes them at once */
     private const FLUSH_ENTRIES = 1024;
     /** The compile cache of the link in progress ({@see queueEntry}) */
@@ -571,7 +650,7 @@ final class Program
     private static function select(LirFunc $lf, Inline $inl, ?PartCache $cache, array $keys, array $put, array &$us, array &$cat): array
     {
         // the range scan moves the entry block's params to its front: the entry keeps the ops as optimized
-        $entry = $lf->blocks[0]->ops ?? [];
+        $entry = self::entryOps($lf);
         $t0 = \hrtime(true);
         $ra = RangeScan::run($lf);
         $t1 = \hrtime(true);

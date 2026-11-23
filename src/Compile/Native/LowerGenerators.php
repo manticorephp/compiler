@@ -926,7 +926,7 @@ trait LowerGenerators
             foreach ($vs as $r) {
                 $loads[] = new LirOp(isset($f->fpr[$r]) ? 'ldf' : 'ld', $r, [$g], self::gw($word[$r]));
             }
-            $byId[$rid]->ops = \array_merge($loads, $byId[$rid]->ops);
+            $byId[$rid]->ops = LirBlock::concat($loads, $byId[$rid]->ops);
         }
     }
 

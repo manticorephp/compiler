@@ -34,7 +34,7 @@ namespace Compile\Native;
  */
 final class LirOp
 {
-    /** @param int[] $srcs */
+    /** @param list<int> $srcs */
     public function __construct(
         public readonly string $op,
         public readonly int $dst = -1,
