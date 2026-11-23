@@ -487,3 +487,13 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   elements buffer-only — one leaked reference per merged element per call, documented in `EmitLlvmArrays` as the safe
   direction until its double-free is named; any method's array parameter takes a cell floor from its reflection
   trampoline, so a typed list handed through one is a cell list in the callee (and erases a slot it is stored into).
+
+## Compact data round (2026-11-23, `spike/native-mem3`; detail: `stdlib.md` §29, design: `compact-ir.md`)
+
+- Peak footprint 5.1–5.6 → 3.2–3.9 GB, max RSS 4.4–6.3 → 3.1–4.6 GB, wall ~910 → 851–930 s (target ≤ 3 GB not reached).
+- Closed: machine instructions as parallel lists (`InstList`, ~186 → ~32 B each), live ranges in flat lists, the parked
+  skeleton as one int list per function (`Skel`, released after the `Inline` constructor), parked text deflated
+  (787 → 214 MB), relocation symbols interned, the LIR / machine-code codec streamed.
+- Open: the LIR op layer (`LirOp` 220–308 B with its `srcs`; a 1.1 M-op body is ~300 MB at unpark) — plan in
+  `compact-ir.md` §6, after the lowering rework merges; the pool keeps every size class's high-water (memory-abi.md §7a),
+  so a giant function's transient objects stay committed; the front end's ~1.3 GB lives through the backend.

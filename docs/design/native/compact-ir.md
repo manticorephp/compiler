@@ -68,7 +68,18 @@ which answers the live blocks or builds the skeleton's as transient objects for 
 run over such a view and `Skel::park($f, false)` stores it back. `Skel::release` drops every skeleton and the shared
 table right after the `Inline` constructor; a read after that throws.
 
-## 5. LIR ops: the plan (not done)
+## 5. Text that stays: parked bodies, the codec, relocations
+
+- **Parked bodies** are `PartCache::encodeLir` text deflated with zlib level 1 (`gzdeflate`, FFI libz): the
+  self-compile's 787 MB of parked text is 214 MB; inflate + decode at the body's turn costs nothing visible in the wall.
+- **The codec** decodes block by block and line by line (`strpos` walks, not one `explode` of the whole text — that
+  was the giant body's text a second time, in small strings the pool keeps), shares op names and conditions (an
+  exploded field is its own string per op), and `encodeInsts` grows one string.
+- **Relocations**: a function decodes its own copy of every symbol it names, and its relocations kept those copies for
+  the whole link (10 M relocations); `Text::piece` and `Program::references` intern them. A relocation's offset and
+  type share one int (`off | type << Text::TYPE_SHIFT`).
+
+## 6. LIR ops: the plan (not done)
 
 `LirOp` (220–308 B with its `srcs`, ≈ 1 KB / op of working set through decode, the passes, ranges and selection) is
 the remaining large consumer: a giant function's body (~1.1 M ops in the self-compile) at its unpark, and every

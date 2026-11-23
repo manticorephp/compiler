@@ -1173,3 +1173,48 @@ lower to ~1.1 M ops each (~1 KB / op through decode, passes, ranges and selectio
   state — not the backend's to free); the skeleton (blocks, lists, terminators ≈ 1.4 GB) could become a per-function
   summary of what EhVerify / Inline read; a giant function costs ~1 KB / op transient (`LirOp` + `srcs` ≈ 230 B, the
   rest in pass / range / Isel structures); parked text could be compressed.
+
+## 29. Compact data round (2026-11-23, `spike/native-mem3`)
+
+Probe as §28 (`MANTICORE_PHASE_TRACE=1 NBE_TIME=1 /usr/bin/time -l bin/manticore compile --backend=native --no-analyze
+src -o <out>`, macOS arm64, empty part cache), no other self-compile beside it, plus `top`'s MEM every 2 s. Design and
+representations: [compact-ir.md](compact-ir.md).
+
+**Bytes per item** (a compiled program creating 1 M of them, RSS delta): `LirOp` + 2-element `srcs` 220 B, `Inst` +
+3-element `r` 186 B, the same four fields as typed lists 20–32 B. On syn1 (one function of 772 k ops, 484 k vregs), RSS
+high-water added by each phase of that function: unpark +238 MB (≈ 308 B / op, unchanged: the LIR op layer), passes
++20 MB, `RangeScan` +184 → +69 MB, `Isel` +191 → +6 MB; syn1's peak footprint 1342 → 832 MB.
+
+| change | what it cut |
+|---|---|
+| `InstList`: selection output as parallel lists; the encoders build one `Inst` at a time; relax copies only when a branch is far; relocations / marks leave the encoder as lists | ~186 → ~32 B an instruction |
+| `Ranges`: events (CSR) and segments in flat lists indexed by vreg | 4–5 arrays per vreg |
+| `Skel`: a parked body's skeleton as one `list<int>`, transient blocks for the link-start passes, released after the `Inline` constructor | 8 M `LirBlock`s + op lists + terminators |
+| parked text deflated (zlib level 1, FFI libz) | 787 → 214 MB |
+| relocation targets and liveness names interned; a relocation's offset and type in one int | a decoded copy of every named symbol per function, kept by its 10 M relocations |
+| `PartCache`: op names / conditions shared on decode; LIR and machine code decoded block by block / line by line; machine code encoded into one growing string | per-op name strings; a giant body's text again as pooled small strings |
+
+| run | **peak footprint** | max RSS | wall |
+|---|---|---|---|
+| base (§28, b341cc04e) | **5.1–5.6 GB** | 4.4–6.3 GB | 902–926 s |
+| + `InstList`, flat ranges, `Skel` (64cb05998) | **5.0 GB** | 5.1 GB | 953 s |
+| + deflated text, interned symbols, streamed codec, packed relocations (eba1e9d5d), two runs | **3.2–3.9 GB** | 3.1–4.6 GB | 851–930 s |
+
+Lowering end (RSS) 3.2 → 2.8 GB. The footprint's shape now: the front end (~1.4 GB at the stdlib round) and the
+lowering's residue, the loop's retained machine code / relocations / inlinable LIR (to ~0.7 GB at the loop's end), and
+one giant function's working set on top — the samples peak at ~3.0 GB while `lower_module` / `BuildCommand::execute`
+(1.1 M ops each) go through unpark → passes → ranges → selection (3.0–3.7 GB in the two runs), and drop back after each
+(the big lists are `malloc` blocks, returned); the end of the link (text, object writer) sits at ~2.3 GB. The two runs of
+the same compiler differ by 0.7 GB in footprint and 1.4 GB in RSS (macOS keeps freed `malloc` pages resident as
+reusable, counted in RSS, not in the footprint; another agent's processes ran on the machine). `regalloc` (`RangeScan` over those bodies, coarse mode) is ~250 s of the wall.
+Two more runs with a temporary in-loop sampler (what the loop holds, every 2000 functions) read 3.5 / 4.1 GB; they are
+left out of the table, the sampler walked every live function and handed arrays through a method parameter (§28).
+
+- **Gates**: `tests/native/run.sh -P 4` 486 / 486; `--arch x86_64` 449 / 450 (`nat_cell_dispatch_std_default` cannot link
+  x86_64 libssl under Rosetta: it lacks the `@nbe-openssl` marker; its objects are byte-identical to the base);
+  `--asm -k arr_` 12 / 12; ELF objects of every native case (arm64 + x86_64, 1488) and of two synthetic programs
+  byte-identical to the base compiler after every commit; `tools/native_cache_test.php` codec PASS. The Linux VM run
+  was not repeated (objects identical). `tools/native_probe_encoder_test.php` / `native_x64_encoder_test.php` stop at
+  `Manticore\write_file` under Zend before and after the round.
+- **What remains toward ≤ 3 GB**: the LIR op layer (compact-ir.md §6) — a giant body's `LirOp`s at unpark (~300 MB for
+  1.1 M ops) and the optimized LIR kept for inlining through the loop; it waits for the lowering rework (m16) to merge.
