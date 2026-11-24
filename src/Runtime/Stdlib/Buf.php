@@ -55,6 +55,8 @@ function __mc_nbuf_op(int $op, int $h, int $a, int $b, int $c, mixed $v): mixed
         $zero = __mc_nbuf_zero($kinds[$h]);
         $n = count($data[$h]);
         // a shrink releases the cut elements first to last (php's order)
+        // one cut element (pop) stays O(1): array_slice copies the kept prefix
+        if ($n === $a + 1) { array_pop($data[$h]); $n = $a; }
         if ($n > $a) { $data[$h] = array_slice($data[$h], 0, $a); $n = $a; }
         while ($n < $a) { $data[$h][] = $zero; $n = $n + 1; }
         return null;

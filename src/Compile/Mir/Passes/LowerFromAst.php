@@ -2993,6 +2993,9 @@ final class LowerFromAst implements Pass
             if ($cd->isPreludeClass && \strncasecmp($cd->name, 'mysqli', 6) !== 0) { continue; }
             $targets[] = $cd->name;
         }
+        foreach ($module->enums as $en => $_) {
+            if (!isset($module->classes[$en])) { $targets[] = (string)$en; }
+        }
         // An interface has no ClassDef but does get a reflection row.
         foreach ($module->interfaceNames as $in => $_) {
             if (!isset($module->internalInterfaceNames[$in])) { $targets[] = $in; }
@@ -3034,6 +3037,11 @@ final class LowerFromAst implements Pass
         if (!$isIface && !\in_array('Stringable', $declared, true) && !\in_array('Stringable', $parent, true)
                 && isset($this->classDecls['Stringable']) && $this->declDeclaresToString($decl)) {
             $declared[] = 'Stringable';
+        }
+        if (($decl->kind ?? 'class') === 'enum') {
+            // php adds an enum's built-in interfaces after its declared ones (zend_enum_add_interfaces)
+            $declared[] = 'UnitEnum';
+            if ($decl->enumBackingType !== null) { $declared[] = 'BackedEnum'; }
         }
         if ($declared === []) { return \array_reverse($parent); }
         $out = $parent;
