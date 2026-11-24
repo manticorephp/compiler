@@ -170,12 +170,12 @@ final class ObjectWriter
 
         $relaText = '';
         foreach ($t->relocAt as $i => $at) {
-            $relaText .= \pack('PPP', $at & Text::OFF_MASK, ($symIdx[$t->relocSym[$i]] << 32) | Target::elfReloc($at >> Text::TYPE_SHIFT), Target::elfAddend());
+            $relaText .= Text::le64($at & Text::OFF_MASK) . Text::le64(($symIdx[$t->relocSym[$i]] << 32) | Target::elfReloc($at >> Text::TYPE_SHIFT)) . Text::le64(Target::elfAddend());
         }
         $relaPd = '';
         $relaRw = '';
         foreach ($drTarget as $i => $target) {
-            $e = \pack('PPP', $drOff[$i], ($symIdx[$target] << 32) | Target::elfAbs64(), $drAdd[$i]);
+            $e = Text::le64($drOff[$i]) . Text::le64(($symIdx[$target] << 32) | Target::elfAbs64()) . Text::le64($drAdd[$i]);
             if ($drSec[$i] === self::DATARELRO) {
                 $relaPd .= $e;
             } else {
@@ -189,7 +189,7 @@ final class ObjectWriter
             $e = '';
             foreach ($rows as [$at, $kind, $target, $add]) {
                 $type = $kind === -1 ? (Target::$x64 ? 2 : 261) : ($kind === 8 ? Target::elfAbs64() : (Target::$x64 ? 10 : 258));
-                $e .= \pack('PPP', $at, ($secSym[$target] << 32) | $type, $add);
+                $e .= Text::le64($at) . Text::le64(($secSym[$target] << 32) | $type) . Text::le64($add);
                 $bytes = \substr_replace($bytes, \str_repeat("\0", $kind === 8 ? 8 : 4), $at, $kind === 8 ? 8 : 4);
             }
             $extra[$sec - 6][3] = $bytes;

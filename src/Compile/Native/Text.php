@@ -26,6 +26,18 @@ final class Text
     public array $relocSym = [];
     public const TYPE_SHIFT = 40;
     public const OFF_MASK = (1 << 40) - 1;
+
+    /** `$v`'s low 32 bits, little-endian: pack('V') without its format parse (~7x cheaper per relocation) */
+    public static function le32(int $v): string
+    {
+        return \chr($v & 0xFF) . \chr(($v >> 8) & 0xFF) . \chr(($v >> 16) & 0xFF) . \chr(($v >> 24) & 0xFF);
+    }
+
+    /** `$v` as 8 little-endian bytes: pack('P') */
+    public static function le64(int $v): string
+    {
+        return self::le32($v) . self::le32($v >> 32);
+    }
     /**
      * symbol → its `loc` / `cfi` marks: byte offsets from the function start, and the marks, interned (2.3 M marks of
      * the self-compile, each an `[offset, Inst]` pair with its own `Inst`, were half a gigabyte).

@@ -177,7 +177,7 @@ final class ObjectWriter
         $rel = [];
         $r0 = '';
         foreach ($t->relocAt as $i => $at) {
-            $r0 .= \pack('VV', $at & Text::OFF_MASK, $symIdx[$t->relocSym[$i]] | (1 << 27) | Target::machoReloc($at >> Text::TYPE_SHIFT));
+            $r0 .= Text::le32($at & Text::OFF_MASK) . Text::le32($symIdx[$t->relocSym[$i]] | (1 << 27) | Target::machoReloc($at >> Text::TYPE_SHIFT));
         }
         $rel[0] = $r0;
         $rel[2] = self::dataRelocs($pdOff, $relocs, $symIdx);
@@ -185,7 +185,7 @@ final class ObjectWriter
         if ($cu !== '') {
             $rc = '';
             foreach ($cuRel as [$at, $sym]) {
-                $rc .= \pack('VV', $at, $symIdx[$sym] | (3 << 25) | (1 << 27));
+                $rc .= Text::le32($at) . Text::le32($symIdx[$sym] | (3 << 25) | (1 << 27));
             }
             $rel[4] = $rc;
         }
@@ -196,7 +196,7 @@ final class ObjectWriter
                 $rd = '';
                 foreach ($rows as [$at, $size, $target, $_a]) {
                     if ($target === 'text') {
-                        $rd .= \pack('VV', $at, 1 | (3 << 25));
+                        $rd .= Text::le32($at) . Text::le32(1 | (3 << 25));
                     }
                 }
                 if ($rd !== '') {
@@ -295,7 +295,7 @@ final class ObjectWriter
         $s = '';
         foreach ($off as $name => $base) {
             foreach ($relocs[$name] ?? [] as $at => $target) {
-                $s .= \pack('VV', $base + $at, $symIdx[$target] | (3 << 25) | (1 << 27));
+                $s .= Text::le32($base + $at) . Text::le32($symIdx[$target] | (3 << 25) | (1 << 27));
             }
         }
         return $s;
