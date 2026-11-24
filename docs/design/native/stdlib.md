@@ -1340,3 +1340,64 @@ loop commit); benches (`tests/native/bench`, best of 5) equal to the base compil
 and `LowerExceptions::pad`'s key building ~5 %; the link start ~18 s (tolerate + strip 7 s, inliner graph 6 s, leaves
 3 s); emit + link 9 s. Parallel lowering needs Lower's program-wide state (literal numbering, data, late functions) made
 order-independent; `NBE_RA_BENCH` / `NBE_DUMP_LIR` (debugging.md) are the tools for the next giant body.
+
+## 31. Corpus round m17: wrong answers and refusals (2026-11-24, `spike/native-m17`)
+
+Base: epic `004b494d6` (tally 2971 cases: pass 2759, wrong 34, refused 176, skip 2). The one wrong more than the round
+before (2760 / 33 → 2759 / 34) was **not** a flake: `ds_push_pop` ran 126 s (66 s CPU) and met the tally's 60 s
+watchdog. The native backend links the PHP twin of the `__mc_nbuf_*` builtins, whose resize sliced the whole block
+for a one-element shrink: `pop()` was O(n), 100 000 pops quadratic. Each cluster below is fixed where every caller
+routes through.
+
+| cluster | cases | root cause | fix |
+|---|---|---|---|
+| nbuf pop | `ds_push_pop` | `__mc_nbuf_op(3)` `array_slice`d the kept prefix on every pop | shared stdlib twin: a one-element shrink is `array_pop` |
+| `[]` local, two element classes | `dom_basic` | `$hits = []` read `vec[unknown]` in a loop and `vec[int]` after it; natively unknown is a cell, so a by-ref call cellified the buffer and the later read took cell words for ints | MirFixups `unknownElemLocals`: the local's unknown-element nodes take the one class the others agree on |
+| callable shims | `instanceof_closure_runtime` (#806) | `cb('strlen')` passes a shim closure; native answered `instanceof Closure` true | `Module::$callableShims` (as EmitLlvm): a shim is no Closure |
+| null-or-array local element read | `omitted_ref_default_no_leak` (SIGSEGV) | `new Box(4, $c)` made `$c` a cell local (MirFixups null-array rule) while `$c[0]` stayed typed `string`; the cell element was used as a string pointer | `arrayGet` of a cell base unboxes to the node's class |
+| method_exists / get_class_methods | `method_exists_enum_closure_builtin_methods` | closures had no `__invoke`; backed enums lost `from` / `tryFrom` (no BackedEnum row) | closure receivers answer by `Closure`; `RMETA_FLAG_BACKED` on native records; shared: enums list `UnitEnum` / `BackedEnum` in their interface factories (`class_implements` / `is_a` on both backends) |
+| surplus arguments | `call_surplus_args` | plain / static calls refused past the arity | `surplusSplit` / `dropSurplus` (as method calls) |
+| variadics without a known callee | `invoke_variadic_object`, `erased_receiver_variadic_method`, `erased_call_variadic_first_holder` | `$f(1, 2)` of an object, erased-receiver sites: the written arguments reached a packed signature | `packRaw` builds the pack (a front-end pack, an ArrayLit at the pack position, is kept) |
+| interface / undeclared property reads | `coalesce_undeclared_prop_on_iface`, `sibling_prop_join_via_base`, `instanceof_narrow_keeps_class`, `spl_observer_subject`, `undefined_prop_on_class_typed_reads_first_field` | `slotOf` of an interface / of a class without the slot | `polyProp` routes interfaces and nothing-answers reads to the class switch (null under `??` / isset; a nullsafe chain spilled under `??` and a spilled `isset($this->x[$k])` read quietly: `MirFixups::$quietReads`) |
+| by-ref properties of erased receivers | `byref_*_erased_receiver` (5), `erased_receiver_prop_*` | `propSlotAddr` took typed receivers only | a class switch hands each class's slot address; a typed-element array slot is converted back after the call (PROP_BACK) when every class holds that slot type |
+| by-ref dynamic properties | `closure_byref_stdclass_prop`, `closure_byref_arg_stdclass_prop_invalid_ir` | bag properties had no address | the bag element promoted to a REF box (`__nrt_a_ref_box_s` on the bag slot) |
+| include / require values | `require_*` (4), part of `extract_scope` | `__mc_require_value` has no native body (EmitLlvm builds the chain as IR) | Main synthesizes `__mc_incl_resolve` per program from the include-slot table; MirFixups points the calls at it; Routes demands `__mc_require_runtime` / `realpath` on the keywords |
+| isset of locals | `isset_zero`, `unset_binding`, `compact_runtime_names`, `superglobals` | int / float / array / static / global / cell static targets refused | EmitLlvm's rule (set unless the function unsets it or it is a null static); statics / globals carry an "unbound" flag set by `unset`, cleared by a store |
+| element references with `[]` | `ref_elem_append_nested`, `ref_elem_relocation`, `foreach_ref_var_captured_by_closure_ref` | `&$a['k'][]` key was the append | `refKey`: the array's next integer key |
+| cell references read narrowed | `pcntl_waitpid_no_child`, `ws_codec`, `intl_locale` | a `while (($r = f($st)) > 0)` body lowered before its condition read `$r` unallocated; cell refs read as int | the local is allocated at the read; a cell reference converts like a cell local |
+| scalar-bound globals | `globals_cell_repr`, `w4_globals_view_array` (part) | `$GLOBALS['n'] = $GLOBALS['n'] + 1` stored a cell into an int binding | converted as into a typed static |
+| dynamic property isset / unset / `??` | `dyn_prop_visibility`, `property_exists_stdclass_dynamic_prop`, `dyn_prop_ops`, `dyn_prop_dim_write_unset` | any object receiver refused (nullable); inaccessible names raised under `??`; `unset($o->$n)` refused; a REF rebinding of a bag entry wrote through the old box | a null test then the class switch; quiet arms; `dynPropUnset`; `BAG_SET` replaces when the value is a REF |
+| postfix step of a cell reference | `byref_untyped_via_closure` | value context refused | the old cell held to the statement end |
+| `break N` past IteratorAggregate loops | `foreach_aggregate_early_exit_released`, `foreach_erased_shared_body` | the iterator would be stranded | the crossed loops' iterators (and fresh subjects) released (`loopHeld`) |
+| enum arrays into cells / erased slots | `enum_case_in_array`, `var_export_enum`, `enum_array_erased_slots` | nested enum arrays refused; `array_values($enums)` / an erased static got raw ordinals | `ENUM_CELLS2` (one level down); `enumCellsOf` at erased parameters and statics |
+| cell / unknown joins | `static_local_null_init` (part), `closure_static_cell`, `arrowfn_assigns_own_local` (part) | `static $c; … $c = 10;` joined cell|int to `unknown`; an unknown-returning function whose returns are cells | `MirFixups::cellJoinedLocals` (after the callable erasure), `unknownReturns`, `nullStatics` |
+| misc | `dyn_spread_fallback_tableless`, `callable_array_dispatch`, `precedence_not_instanceof_pow`, `access_new`, `branch_join_rekind_local` (part), `spl_dll_family`, `serialize_object_generic` | a method answering another class than the site; `(!$x) instanceof C`; `new I` / `new E`; enum property writes; cell string offsets; `__debugInfo` mangled keys; unserialize through set hooks | converted / evaluated / php's Errors; `strSet` cell offsets; property-view keys; hooks skipped in `__mc_unser_set*` frames (EmitLlvm's rule) |
+| `?string` params of clones | `intl_locale` | Monomorphize clones dropped `Param::$nullHinted`: null raised TypeError | shared: the clone keeps the flag (read only natively) |
+
+- **Tests**: `nat_m17_wrong`, `nat_m17_refused`, `nat_m17_refused2`, `nat_m17_refused3` (tests/native).
+- **Filed**: #816 — an undefined variable passed to a typed by-ref `int` parameter raises no TypeError (both backends;
+  repro `tests/aot/repro/wrong/byref_typed_int_undefined_var_no_typeerror.php`).
+- **Tally** (all `tests/aot`, 2971 cases, macOS arm64, `--run`): base pass 2759, wrong 34, refused 176; after the
+  first commit pass 2796, wrong 36, refused 137; final (deacd88d2 + the literal-only array isset) **pass 2814, wrong
+  28, refused 127**, skip 2, front-end 0. 55 cases pass that did not; none that passed fails.
+- **Refusal classes** (before → after, message with names folded): `load_local` 24 → 22, `local $x` 11 → 5,
+  reference to a property of an erased receiver 7 → 0, `property C::$x` 6 → 0, `__mc_require_value` 5 → 0, surplus /
+  variadic `call … with N args` 3 → 0, `read of $x` 3 → 0, enum array into a cell 3 → 0, nested write with a computed
+  key 4 → 1, `property type stdClass::$p` 2 → 0, postfix `++` of a reference 2 → 0, `isset` of a dynamic property 2 → 0,
+  `global … stored as cell` 2 → 0, `dyn_prop` 2 → 0, `break 2` past a held subject 2 → 0, `method C::count into` 2 → 0;
+  unchanged: live / pinned-base by-ref references (step 7) 7, by-ref argument of another value class 6,
+  `property_access` 5, `array_access` 4, `cell vN defined by mov` 3, goto in a finally 2, `Ffi\Ptr` receivers 2.
+- **Remaining wrong** (28): expected files vs the project rule (#809 on `fix/issue-809`, not merged: `assoc_missing`,
+  `string_as_array`, `nullable_string_builtins`, `var_dump_closure_nested`); backtrace frames (4); shapes (5, #783 /
+  #784); cycle collector (3, #669) and `splfixed_cell_ownership`; lazy ghosts (2); WeakMap death (#807); TLS loopback
+  (3); by-ref through spreads / FCC (#781, 2); `doc_var_array_over_mixed_value`, `leak_fresh_obj_arg_on_throw`
+  (temporaries); `enum_array_erased_slots` (an enum literal returned through an erased `array` return).
+- **LLVM impact**: shared changes are the nbuf twin (`src/Runtime/Stdlib/Buf.php`), enum interface factories
+  (`LowerFromAst::orderedInterfaceNames` / `synthIfaceFactories`: `class_implements` / `is_a` of enum names now answer
+  php's list on LLVM too), `Param::$nullHinted` kept by Monomorphize clones (read by the native backend only),
+  `MemoryAbi::RMETA_FLAG_BACKED` (set by native records only) and Main's native-only `__mc_incl_resolve`. LLVM subsets
+  `enum` 45/45, `class_implements` 2/2, `reflection` 71/71, `intl` 19/19, `unserial` 4/4, `ds_` 92/92.
+- **Gates**: `bin/build` (self-host, stdlib by the new compiler) and `tests/native/run.sh -P 4` per commit (final
+  501 / 501); `--arch x86_64` 463 / 465 (`nat_cell_dispatch_std_default`, `nat_m17_refused`: no x86_64 libssl under
+  Rosetta — the include resolver's run-time reader pulls the stream layer); fixpoint: three `bin/build` generations,
+  gen2 and gen3 byte-identical (72 342 160 bytes).
