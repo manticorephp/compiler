@@ -1344,10 +1344,13 @@ trait LowerCells
         if (\str_starts_with($fd->name, '__nat_bi_')) {
             return \substr($fd->name, 9);
         }
+        // the longest class name `C` with the name `C__<method>`: the rightmost such `__`
+        $name = $fd->name;
         $best = '';
-        foreach ($this->ct->classes as $c => $cd) {
-            if (\strlen($c) > \strlen($best) && \str_starts_with($fd->name, $c . '__') && \strlen($fd->name) > \strlen($c) + 2) {
-                $best = $c;
+        for ($p = \strlen($name) - 3; $p > 0; $p--) {
+            if ($name[$p] === '_' && $name[$p + 1] === '_' && isset($this->ct->classes[\substr($name, 0, $p)])) {
+                $best = \substr($name, 0, $p);
+                break;
             }
         }
         if ($best === '') {
