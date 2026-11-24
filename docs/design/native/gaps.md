@@ -548,6 +548,7 @@ Self-compile after the memory rounds: 850–930 s wall, front end ~70 s, the res
 4. **Parallel lowering** (also unlocks caching lowered modules, #814 part 2): make the thunk table, closure / enum use sets, raise demand, data symbols, late functions and exception-pad keys order-independent, then lower in the workers (57 s serial now).
 5. **Prebuilt vendor** (#815): composer packages compiled once into `.o` + `.sig` libraries, so the front end skips `vendor/`. Needs trait and generic bodies across `.sig`.
 6. **Front end** (~70 s, the floor after 3–4): per-pass profile first (`MANTICORE_PHASE_TRACE`), then per-function passes into the workers, fewer or semi-naive `InferTypes` re-runs, later a per-module inference cache on #814's keys.
+7. **Self-host on native** (user decision 2026-11-24): after 3–4, `bin/build --native` (flag) once the natively built compiler reaches the fixpoint and passes all of tests/aot (blocker today: `generics_reified_misfit_arg`, `ConstFold::foldNewObj`); native becomes the default after the Linux gate and difftest, LLVM stays behind a flag. From-pin bootstrap goes native only after a release that ships the backend and a `BOOTSTRAP_VERSION` raise (two-step rule).
 
 Target: cold backend 20–30 s at `-j 9`, warm rebuild seconds.
 
