@@ -1,5 +1,6 @@
 <?php
 // array_pop of a one-element list literal holding an int local reads the element back as null (the write through it appends).
+// issue: #818
 final class F
 {
     /** @var ?list<int> */
