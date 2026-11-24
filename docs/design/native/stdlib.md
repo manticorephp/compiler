@@ -1472,3 +1472,43 @@ An earlier base run on the live tree (load 15) read 240.6 s / 562 s, footprint 4
   (`nat_cell_dispatch_std_default`, `nat_m17_refused`: no x86_64 libssl under Rosetta, as §31);
   `tools/native_cache_test.php --e2e` PASS (format `npc8`); `tools/native_refusals.sh --run` 2971 cases, 2814 pass /
   28 wrong (the base's tally); fixpoint: three `bin/build` generations byte-identical (72 438 944 bytes).
+
+## 33. Lowering-speed round: the profile's cheap fixes, the parallel-lowering audit (2026-11-24, `spike/native-lower-par`)
+
+Probe as §32: the frozen base tree (`238309c54`'s `src`) compiled by the base compiler and by this round's, `MANTICORE_PHASE_TRACE=1
+NBE_TIME=1 /usr/bin/time -l <compiler> compile --backend=native --no-analyze --no-cache -j 9 src`, macOS arm64, another
+agent on the machine (load 14–38), two runs each in alternating order. Fixes picked from `sample` self time of the main
+process and of workers (base: 139 k main samples).
+
+| fix | evidence |
+|---|---|
+| `CellVerify` opt-in (`NBE_CELL_VERIFY=1`; `tests/native/run.sh`, `tools/native_refusals.sh` set it) | 1579 main samples → 0 |
+| `ClassTable::concrete` / `idsOf` memoized (closed class table) | concrete + isA + ancestorSet 2425 → 71 |
+| `fnDisplay`: owning class from the name's rightmost `__`, not a scan of every class | 650 → 0 |
+| encoders: `switch` on an int op code (a string `switch` compares loosely, `strtod` in the worker profile); words with four `chr()` instead of `pack('V')` (181 → 26 ns a word, compiled microbench) | worker-side; within the noise of the loop's CPU |
+| `Ranges::hulls`: a dense touched set scanned in block order instead of the prelude sort over cells | worker-side, giant bodies only |
+| object writers: relocation entries via `Text::le32` / `le64`, not `pack()` (~10 M entries) | emit 9.7 / 8.9 → 4.1 / 4.2 s |
+| `runtimeRoots` over `Skel::ops` (three passes over every function built a block and a terminator object per skeleton block) | lowered → link start 8.9 / 9.1 → 2.1 / 2.1 s |
+
+| phase | base (2 runs) | after (2 runs) |
+|---|---|---|
+| front end | 75.4 / 79.7 s | 74.0 / 76.7 s |
+| lowering (of it parking) | 58.9 / 60.8 s (15.5 / 15.8) | **36.7 / 37.3 s** (14.0 / 13.8) |
+| lowered → link start (MIR release, runtime roots) | 8.9 / 9.1 s | 2.1 / 2.1 s |
+| link start → inline graph | 8.7 / 9.2 s | 8.6 / 9.1 s |
+| inline loop wall | 46.4 / 47.9 s | 22.0 / 36.7 s (load) |
+| emit + link | 9.7 / 8.9 s | 4.1 / 4.2 s |
+| **wall** | 217 / 224 s | **158 / 177 s** |
+| **CPU (user)** | 412 / 417 s | **308 / 318 s** |
+| peak footprint | 3.90 / 3.94 GB | 3.64 / 3.97 GB |
+
+Lowering lost more (−22 s) than the removed self samples account for: the class-table scans and the verifier also drove
+the hash lookups (`__mir_array_index_find`, `hash_str`) attributed to the runtime. Still in the main process: parking
+(`PartCache::encodeLir` + `uv` ~4 k samples, `pack` gone from it), `Lower::pad`'s string keys (~1 k), the link start's
+`Skel::view` in EhVerify / the inliner.
+
+Output byte-identical: ELF objects (arm64 + x86_64) of all 501 native cases against the base compiler after every fix;
+the self-compiled binaries differ only in `LC_UUID` and the code signature (49 bytes).
+
+Parallel lowering (roadmap row 4) was audited, not built: [parallel.md](parallel.md) §8 lists what blocks a chunked
+lowering merged in chunk order. Caching lowered functions (#814 part 2) waits on the same work.

@@ -88,3 +88,36 @@ locals set to the null cell or 0 in 36 k places, 4 k `mov` locals), so the walk 
   the link start.
 
 Only bodies over 20000 vregs can change code (whole-interval `crosses`, rematerialized constants).
+
+## 8. Remains: parallel lowering (audit 2026-11-24, `spike/native-lower-par`)
+
+Lowering (~55 s serial on the self-compile, parking ~14 s of it) still runs in one process. Plan: fork the workers before
+the lowering loop, each lowers a contiguous chunk of the function list from the fork-time `Lower` state and parks it,
+the parent merges in chunk order. A chunk-order merge of insert-if-absent maps reproduces the serial first-use order
+exactly, so the output can stay byte-identical for any N, provided no function's LIR reads what an earlier function
+wrote. The audit of `Lower` + traits (every property, static or not) found what breaks that:
+
+- **Already order-independent**: everything the reachability walk writes (thunks, closure statics, `$dead`,
+  `$exitUsed`, `$ccTargets`, …) is done before the loop, so `count(self::$thunks)` in `dynRefPos` is constant while
+  lowering (module-cache.md §4 assumed otherwise); literals are content-named; temp-local counters (`biTmp`, `kfN`,
+  `nCellRecv`, …) only name locals, never symbols.
+- **Counters in symbol names** (must become content- or function-named first): `nTables` → `nrt_isa_<n>` /
+  `nrt_shape_<n>` (LowerExceptions `classTest`, LowerObjects `instanceOf` / `methodExists` / `shapeTable`; one table
+  per site, no dedup), `count($genDescs)` → `nrt_cd_gen_<n>` / `nrt_drop_gen_<n>` (LowerGenerators `genCreate`).
+- **First-use ordered sets read after the loop** (merge in chunk order): `usedClasses`, `usedEnums`, `usedClosures`,
+  `raiseUsed`, `cloneClasses`, `ccTramps`, `handlers`, `ffiLibs`, `cellStrInits` (prepended to `__main`),
+  `genResumes`, `data` / `ptrData` / `rwData` / `relocs`, `Program::$tref` (new keys change later `isset`s);
+  OR-merge: `late`, `tablesUsed`, `cloViews`, `cloRebinds`, `$rt->needs*`, `fibers`, `exitUsed`.
+- **Runtime side effects during lowering**: `helperMayThrow` → `Runtime::mayThrow` generates helpers lazily
+  (`Runtime::$made`), and a helper's `gen()` writes `$rt->bss` / `data` / `raisedClasses` / `needs*`. A worker's writes
+  are lost and their first-write order is lowering order; the throw answers must be computed up front or merged.
+- **MIR mutated while lowering**: `lowerFunction` sets an untyped value-returning `__mc_*` function's return type to
+  cell, which callers lowered after it read (pre-apply before the fork); `releaseMir` (compensated by `$returned`).
+- **`spl_object_id` sets never reset** (`safeSteps`, `nonNullRecv`): stale ids after `releaseMir` can match new nodes;
+  make them per function.
+- **Transport**: parked body (`PartCache::encodeLir`) plus the skeleton, whose shared-op indices (`Skel::$ops`) are
+  per process: send the sharing keys and remap in the parent.
+
+Check for each step: lower in chunks with `NBE_PAR_MIN=0` and compare every native case's ELF objects and the
+self-compile's sections with `-j 1`. Then pipelining (lowered functions straight into the inline-loop workers) and
+caching lowered modules (module-cache.md §4) follow from the same order-independence.
