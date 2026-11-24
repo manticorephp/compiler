@@ -1150,7 +1150,10 @@ final class ArrayRuntime
         $b->ret();
     }
 
-    /** Add entry `j` to a built index; past a 0.7 load factor drop it for a bigger lazy rebuild. */
+    /**
+     * Add entry `j` to a built index; past a 0.7 load factor double the index in place first. Each bucket word
+     * carries its own home (h32), so the rehash walks the old side-array alone: no entry, key or hash is read.
+     */
     private function ixAdd(LirBuilder $b): void
     {
         $a = $b->param();
@@ -1165,11 +1168,42 @@ final class ArrayRuntime
         $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
         $b->cbr('ge', $b->op('mul', $len, $b->k(10)), $b->op('mul', $nb, $b->k(7)), false, $full, $go);
         $b->at($full);
-        $b->call(self::IX_DROP, [$a], false);
-        $b->ret();
+        $old = $b->ld($a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET);
+        $nb2 = $b->op('add', $nb, $nb);
+        $bytes = self::shl($b, $nb2, 3);
+        $nbk = $this->bucketsAlloc($b, $a, $bytes);
+        $b->call('memset', [$nbk, $b->k(0), $bytes], false);
+        $mask2 = $b->addi($nb2, -1);
+        $i = $b->k(0);
+        $head = $b->block();
+        $body = $b->block();
+        $mv = $b->block();
+        $next = $b->block();
+        $done = $b->block();
+        $b->at($head);
+        $b->cbr('ge', $i, $nb, false, $done, $body);
+        $b->at($body);
+        $w = $b->ld($b->op('add', $old, self::shl($b, $i, 3)), 0);
+        $b->cbr('eq', $w, 0, true, $next, $mv);
+        $b->at($mv);
+        self::place($b, $nbk, $mask2, self::lsr($b, $w, 32), $w);
+        $b->at($next);
+        $b->addi($i, 1, $i);
+        $b->br($head);
+        $b->at($done);
+        $fr = $b->block();
+        $swap = $b->block();
+        $b->cbr('eq', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_ARENA), false, $swap, $fr);
+        $b->at($fr);
+        $b->call('free', [$old], false);
+        $b->at($swap);
+        $b->st($nb2, $a, MemoryAbi::ARRAY_NBUCKETS_OFFSET);
+        $b->st($nbk, $a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET);
+        $b->br($go);
         $b->at($go);
+        $nbNow = $b->ld($a, MemoryAbi::ARRAY_NBUCKETS_OFFSET);
         $h = $this->entryHash($b, $a, $j);
-        self::place($b, $b->ld($a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET), $b->addi($nb, -1), $h, self::packBucket($b, $h, $j));
+        self::place($b, $b->ld($a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET), $b->addi($nbNow, -1), $h, self::packBucket($b, $h, $j));
         $b->at($ret);
         $b->ret();
     }
