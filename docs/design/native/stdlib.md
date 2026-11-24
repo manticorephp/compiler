@@ -1401,3 +1401,67 @@ routes through.
   501 / 501); `--arch x86_64` 463 / 465 (`nat_cell_dispatch_std_default`, `nat_m17_refused`: no x86_64 libssl under
   Rosetta — the include resolver's run-time reader pulls the stream layer); fixpoint: three `bin/build` generations,
   gen2 and gen3 byte-identical (72 342 160 bytes).
+
+## 32. Compact-IR round: the codec and the passes' per-op state (2026-11-24, `spike/native-lirop`)
+
+Probe as §30 over a frozen copy of the base tree (`git archive 6dd4c82bc src` + its generated files), so every row
+compiles the same input: `MANTICORE_PHASE_TRACE=1 NBE_TIME=1 /usr/bin/time -l <compiler> compile --backend=native
+--no-analyze --no-cache -j 9 <frozen src> -o <out>`, macOS arm64, 10 cores, other sessions on the machine (load 8–20).
+Design, measurements of a `LirOp` against an arena, and why the arena did not ship: [compact-ir.md](compact-ir.md) §6.
+
+**Measured first.** The plan (compact-ir.md §6: an int-list arena per function) assumed the per-op object and its
+refcounting were the largest cost. Per op the base spent ~7.5 µs through inline + opt and ~7 µs through range scan +
+selection, flat across function sizes (100 to 1 M ops) — far beyond what allocating an object costs (~120 ns). The
+samples named hash maps keyed by vreg and block id, malloc / free / memmove, the text codec's number parsing and
+deflate. A compiled micro-benchmark: counting uses into a vreg-keyed map 148 ns an op, into a vreg-indexed list 41,
+into an arena's lists 28; building objects 122 ns an op, an arena 137. So the round replaced the maps and the codec.
+
+| change | effect |
+|---|---|
+| binary LIR codec (LEB128 per field, line / scope only on change; npc8) for parking, the `-j` pipe and the cache; no deflate | parking 19.1 → 12.8 s; parked 222 MB deflated → 257 MB; decode without `explode` / `strtod` |
+| per-vreg / per-block state in lists (`LirFunc::vregZeros`, lists over `nextBlock`) in Dce, Sink, Retarget, LocalOpt, Gcse, CfgClean, EhVerify::strip, RangeScan, Ranges, the selectors | opt 96 → 60 CPU s |
+| range scan: lazy register probes in preference order, counting sort by start, no copy-on-write of a register's list (a local still held it) | scan 3007 → 447 ns/op (bench) |
+| Ranges: one-def single-block vregs in one step, block sets stamped, ordered without the prelude sort | ranges 1327 → 995 ns/op |
+| Gcse: pairs per vreg as linked lists, flat gen / kill / in / out words updated in place | 675 → 555 ns/op |
+| LocalOpt: switch on small ints (a string `switch` compares loosely per case), per-block state stamped, CSE hits packed in an int | 1208 → 622 ns/op |
+| link start: `Skel::strip` on the int list, `Skel::ops` for the call graph (no transient skeleton blocks) | tolerate + strip 7.6 → 1.2 s, inline graph 7.7 → 4.2 s |
+
+**Per pass** (`NBE_OPT_BENCH`, one thread, 10 296 functions / 6.72 M ops dumped from the self-compile, ns an op;
+digest of every optimized body and its instructions identical in every row; before = the codec commit, whose passes are the base's):
+
+| pass | before | after |
+|---|---|---|
+| CfgClean (×2) | 376 | 227 |
+| LocalOpt | 1208 | 622 |
+| Dce (×2) | 412 | 207 |
+| Gcse | 675 | 555 |
+| Sink | 181 | 134 |
+| Retarget | 308 | 259 |
+| Licm | 116 | 108 |
+| Ranges | 1327 | 995 |
+| range scan | 3007 | 447 |
+| arm64 selection | 655 | 593 |
+| **sum** | **8265** | **4147** |
+
+**Self-compile, `-j 9`** (base 6dd4c82bc vs this round's final tree, the same frozen input; both produce the same
+sections — 15 bytes differ outside the code signature, all in LC_UUID):
+
+| | base | this round |
+|---|---|---|
+| wall / user CPU | 210.7 s / 519.8 s | **182.0 s / 382.1 s** |
+| front end | 71.1 s | 71.9 s |
+| lowering (wall; CPU of it parking) | 59.0 s (19.1 s) | 53.3 s (12.8 s) |
+| link start (MIR release, leaves, tolerate + strip, inline graph) | 26.8 s (5.7 / 3.2 / 7.6 / 7.7) | 16.2 s (5.9 / 2.6 / 1.2 / 4.2) |
+| inline loop wall | 41.9 s | 27.9 s |
+| workers' CPU: inline (of it unpark) / opt / regalloc (of it ranges) / isel | 41.9 / 96.2 / 113.7 / 16.0 s | 22.5 (10.5) / 59.9 / 45.3 (32.4) / 14.6 s |
+| per lowered op (22.28 M): lowering w/o parking / parking / inline + unpark | 1589 / 857 / 1880 ns | 1625 / 574 / 1011 ns |
+| per final op (24.1 M): opt / regalloc | 3990 / 4718 ns | 2485 / 1880 ns |
+| emit + link | 9.0 s | 9.5 s |
+| peak footprint / max RSS | 3.40 GB / 3.92 GB | 3.94 GB / 3.03 GB |
+
+An earlier base run on the live tree (load 15) read 240.6 s / 562 s, footprint 4.02 GB; this round's runs read
+3.94–4.07 GB — the footprint moves by ±0.6 GB between runs of one compiler here (§29), the parked bodies grew 35 MB.
+
+- **Found on the way**: a one-element list literal holding an int local, popped with `array_pop`, read its element back
+  as null in the compiled compiler (the write through it appended to a list): repro
+  `tests/aot/repro/wrong/array_pop_literal_int_local_null` (XFAIL, not filed); the walks use an append-only queue.

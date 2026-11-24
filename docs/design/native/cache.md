@@ -53,9 +53,10 @@ Decided by measurement: across the native cases 60–90 % of a program's functio
 earlier, different program (stdlib bodies, runtime helpers, class functions of the same shape); a per-closure or
 per-chunk unit would hit only for the same program. Entry = file `<cache>/native-parts/<id>/<sha1>`:
 
-    npc7 \x1d size \x1d optimized LIR \x1d machine code (CodePiece::wire, or \x00: never selected)
+    npc8 \x1d size \x1d LIR byte length \x1d optimized LIR (binary) machine code (CodePiece::wire, or \x00: never selected)
 
-(`npc7`, 2026-11-24, [module-cache.md](module-cache.md): the machine code is the encoded piece — bytes, relocations,
+(`npc8`, 2026-11-24, [compact-ir.md](compact-ir.md) §5: the LIR is the binary codec's, so its length is stored and the
+machine code follows it directly. `npc7`, 2026-11-24, [module-cache.md](module-cache.md): the machine code is the encoded piece — bytes, relocations,
 marks — that a hit places as it is; `npc6` kept `Inst` text, decoded and re-encoded serially after the loop: 121 s of a
 307 s warm self-compile.)
 
