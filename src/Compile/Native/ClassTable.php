@@ -23,6 +23,10 @@ final class ClassTable
     private array $ifaceAncestors = [];
     /** @var array<string, array<string, bool>> */
     private array $ancestors = [];
+    /** @var array<string, string[]> {@see concrete}'s answers (the class table is closed once built) */
+    private array $concreteOf = [];
+    /** @var array<string, int[]> {@see idsOf}'s answers */
+    private array $idsOf = [];
     /** @var array<string, bool> module function names (late-static-binding clones are looked up here) */
     private array $fns = [];
     /** @var array<string, array<string, string>> method → class → the class whose body it runs */
@@ -341,6 +345,9 @@ final class ClassTable
      */
     public function idsOf(string $target): array
     {
+        if (isset($this->idsOf[$target])) {
+            return $this->idsOf[$target];
+        }
         /** @var int[] $ids */
         $ids = [];
         foreach ($this->classes as $name => $cd) {
@@ -349,6 +356,7 @@ final class ClassTable
             }
         }
         \sort($ids);
+        $this->idsOf[$target] = $ids;
         return $ids;
     }
 
@@ -390,6 +398,9 @@ final class ClassTable
      */
     public function concrete(string $c): array
     {
+        if (isset($this->concreteOf[$c])) {
+            return $this->concreteOf[$c];
+        }
         /** @var string[] $out */
         $out = [];
         foreach ($this->classes as $name => $cd) {
@@ -397,6 +408,7 @@ final class ClassTable
                 $out[] = $name;
             }
         }
+        $this->concreteOf[$c] = $out;
         return $out;
     }
 }
