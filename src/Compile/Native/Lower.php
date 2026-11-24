@@ -1152,6 +1152,42 @@ final class Lower
         $fd->ownStmtDrops = [];
     }
 
+    /**
+     * Every body is lowered: the program-wide sets the loop filled (data symbols, used classes / enums / closures,
+     * raise and clone demand, late helpers, trampolines, generator descriptors and resume bodies, the runtime's data
+     * and raised classes) in key order. What the code and data after the loop emit from them then does not depend on
+     * which function used an entry first, so bodies lowered in any order or in separate processes give one program
+     * (docs/design/native/parallel.md §8).
+     */
+    public function settle(Runtime $rt): void
+    {
+        \ksort($this->data);
+        \ksort($this->ptrData);
+        \ksort($this->rwData);
+        \ksort($this->relocs);
+        \ksort($this->usedClasses);
+        \ksort($this->usedEnums);
+        \ksort($this->usedClosures);
+        \ksort($this->raiseUsed);
+        \ksort($this->cloneClasses);
+        \ksort($this->ccTramps);
+        \ksort($this->handlers);
+        \ksort($this->ffiLibs);
+        \ksort($this->cellStrInits);
+        \ksort($this->late);
+        \ksort($this->genDescs);
+        /** @var array<string, LirFunc> $res */
+        $res = [];
+        foreach ($this->genResumes as $rf) {
+            $res[$rf->symbol] = $rf;
+        }
+        \ksort($res);
+        $this->genResumes = \array_values($res);
+        \ksort($rt->data);
+        \ksort($rt->bss);
+        \ksort($rt->raisedClasses);
+    }
+
     /** Does `$fd`'s body hold a `return <value>` ({@see returnsValue}), released or not? */
     private function bodyReturns(FunctionDef $fd): bool
     {

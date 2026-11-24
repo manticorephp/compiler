@@ -32,7 +32,6 @@ trait LowerObjects
     public array $ptrData = [];
     /** @var array<string, array<int, string>> data symbol → byte offset → symbol whose address goes there */
     public array $relocs = [];
-    private int $nTables = 0;
     /** @var array<string, string> initialised writable data (static properties) → __DATA,__data */
     public array $rwData = [];
     /** @var array<string, Node> module global cell → its constant default */
@@ -2413,6 +2412,20 @@ trait LowerObjects
     }
 
     /**
+     * A class-id table's name suffix: 16 hex digits of the sha1 of its bytes (content-named, so independent of lowering
+     * order; from the packed words, not the ids as text: issue #820)
+     * @param int[] $ids
+     */
+    private static function tabHash(array $ids): string
+    {
+        $k = '';
+        foreach ($ids as $id) {
+            $k .= \pack('P', $id);
+        }
+        return \substr(\sha1($k), 0, 16);
+    }
+
+    /**
      * `{i64 cid, ptr fn}` rows sorted by class id, in __DATA,__const.
      * @param array<string, int[]> $byFn
      */
@@ -2426,7 +2439,6 @@ trait LowerObjects
             }
         }
         \ksort($rows);
-        $sym = 'nrt_shape_' . (string)$this->nTables++;
         $bytes = '';
         /** @var array<int, string> $rel */
         $rel = [];
@@ -2434,6 +2446,9 @@ trait LowerObjects
             $rel[\strlen($bytes) + 8] = $fsym;
             $bytes .= \pack('P', $id) . \str_repeat("\0", 8);
         }
+        // named by content (the words and the functions they point at): equal tables share one symbol, and the name
+        // does not depend on what was lowered before
+        $sym = 'nrt_shape_' . \substr(\sha1($bytes . "\x1e" . \implode("\x1f", $rel)), 0, 16);
         $this->ptrData[$sym] = $bytes;
         $this->relocs[$sym] = $rel;
         return $this->adrSym($sym);
@@ -2581,7 +2596,7 @@ trait LowerObjects
             }
             $this->br($join);
         } else {
-            $sym = 'nrt_isa_' . (string)$this->nTables++;
+            $sym = 'nrt_isa_' . self::tabHash($ids);
             $bytes = '';
             foreach ($ids as $id) {
                 $bytes .= \pack('P', $id);
@@ -3002,7 +3017,7 @@ trait LowerObjects
             $this->start($test);
             $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
             \sort($ids);
-            $sym = 'nrt_isa_' . (string)$this->nTables++;
+            $sym = 'nrt_isa_' . self::tabHash($ids);
             $bytes = '';
             foreach ($ids as $id) {
                 $bytes .= \pack('P', $id);

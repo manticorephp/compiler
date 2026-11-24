@@ -133,6 +133,7 @@ final class Program
             $lower->releaseMir($fd);
             $lirs[] = $lf;
         }
+        $lower->settle($rt);
         if (\Compile\Stats::reporting()) {
             $ops = 0;
             $cv = 0;

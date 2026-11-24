@@ -17,7 +17,7 @@ use Compile\Mir\Yield_;
  * Generators (M8b, docs/design/native/generators.md): a heap frame and a resume function per generator.
  *
  * A generator function lowers to two LIR functions. The creator, under the function's own symbol and calling
- * convention, allocates a pooled object of class `Generator` (descriptor `nrt_cd_gen_<i>`, one per generator
+ * convention, allocates a pooled object of class `Generator` (descriptor `nrt_cd_gen_<resume>`, one per generator
  * function: its size and drop fn) and stores the parameters into frame words (a +1 each: the frame outlives the
  * call). The resume function `<fn>$gen(gen)` is the body, lowered by the ordinary `Lower` with each `yield` as a
  * suspend point: the yield stores current / key / state and returns, its resume block is entered from a dispatch
@@ -69,7 +69,7 @@ trait LowerGenerators
     private array $genRefIter = [];
     /** @var LirFunc[] resume bodies of the program */
     public array $genResumes = [];
-    /** @var array<int, array{0: string, 1: int, 2: array<int, string>}> descriptor index → [resume symbol, object size, pin word → its release] */
+    /** @var array<string, array{0: int, 1: array<int, string>}> resume symbol → [object size, pin word → its release] */
     private array $genDescs = [];
 
     private static function gw(int $i): int
@@ -372,7 +372,7 @@ trait LowerGenerators
      */
     private function genCreate(FunctionDef $fd): void
     {
-        $idx = \count($this->genDescs);
+        $resume = self::symbol($fd->name . '$gen');
         $this->usedClasses['Generator'] = true;
         /** @var array<int, string> $pins */
         $pins = [];
@@ -409,10 +409,9 @@ trait LowerGenerators
         }
         $size = self::gw($next);
         $new = ObjectRuntime::newSym($size);
-        $desc = $this->adrSym('nrt_cd_gen_' . (string)$idx);
+        $desc = $this->adrSym('nrt_cd_gen_' . $resume);
         $g = $this->call($new, $new === ObjectRuntime::NEW ? [$this->kInt($size), $desc] : [$desc], 'i');
-        $resume = self::symbol($fd->name . '$gen');
-        $this->genDescs[$idx] = [$resume, $size, $pins];
+        $this->genDescs[$resume] = [$size, $pins];
         $null = $this->kInt(MemoryAbi::CELL_NULL);
         $zero = $this->kInt(0);
         $this->emit(new LirOp('st', -1, [$this->adrSym($resume), $g], self::gw(self::G_FN)));
@@ -459,8 +458,8 @@ trait LowerGenerators
         }
         $cid = $this->ct->classId('Generator');
         $this->genKillData();
-        foreach ($this->genDescs as $i => [$resume, $size, $pins]) {
-            $drop = 'nrt_drop_gen_' . (string)$i;
+        foreach ($this->genDescs as $resume => [$size, $pins]) {
+            $drop = 'nrt_drop_gen_' . $resume;
             $b = new LirBuilder($drop);
             $p = $b->param();
             $st = $b->ld($p, self::gw(self::G_STATE));
@@ -508,7 +507,7 @@ trait LowerGenerators
             }
             $b->ret();
             $out[] = $b->f;
-            $sym = 'nrt_cd_gen_' . (string)$i;
+            $sym = 'nrt_cd_gen_' . $resume;
             $this->ptrData[$sym] = \pack('P', $cid) . \str_repeat("\0", ClassTable::descriptorSize() - 8)
                 . \pack('P', ObjectRuntime::poolClass($size)) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0);
             $this->relocs[$sym] = [MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET => $drop];
