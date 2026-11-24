@@ -384,18 +384,17 @@ trait LowerObjects
             if (self::freshArr($val)) {
                 $this->arrRelease($r);
             }
-        } elseif ($k === 'a' && self::kind(self::under($n->value)->type) === 'a' && self::under($n->value)->type->element !== null
-            && self::enumOf(self::under($n->value)->type->element) !== null && ($dt->element === null || self::enumOf($dt->element) === null)) {
+        } elseif ($k === 'a' && self::kind(self::under($n->value)->type) === 'a' && self::enumCellsOf(self::under($n->value)->type, $dt) !== null) {
             // an enum array (ordinals under an INT hint) into an erased / cell-element static: the case singletons, a fresh
             // buffer (the slot's +1)
             $val = self::under($n->value);
-            $en = self::enumOf($val->type->element);
+            [$fn, $en] = self::enumCellsOf($val->type, $dt);
             $this->usedEnums[$en->name] = true;
             $r = $this->expr($val);
             if (!self::freshArr($val)) {
                 $this->call(ArrayRuntime::RETAIN, [$r], '');
             }
-            $v = $this->call(ArrayRuntime::ENUM_CELLS, [$r, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a');
+            $v = $this->call($fn, [$r, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a');
         } else {
             $val = self::under($n->value);
             $v = $this->argFor($k, $val);
@@ -864,16 +863,17 @@ trait LowerObjects
                 // convert into (`vec[vec[int]]`): reading cells as raw words would be garbage
                 $this->reject('cell-element array ' . $a->type->toString() . ' into ' . $fd->name . '($' . $p->name . ': ' . $p->type->toString() . ')', $a->kind);
             }
-            $aen = $pk === 'a' && self::kind($a->type) === 'a' && $a->type->element !== null ? self::enumOf($a->type->element) : null;
-            if ($aen !== null && $p->type->isArray() && ($p->type->element === null || self::enumOf($p->type->element) === null)) {
+            $aec = $pk === 'a' && self::kind($a->type) === 'a' && $p->type->isArray() ? self::enumCellsOf($a->type, $p->type) : null;
+            if ($aec !== null) {
                 // an enum array (ordinals under an INT hint) into a parameter of erased / cell elements (`array_values`):
                 // the case singletons, a converted +1 copy given back after the call
+                [$fn, $aen] = $aec;
                 $this->usedEnums[$aen->name] = true;
                 $v = $this->expr($a);
                 if (!self::freshArr($a)) {
                     $this->call(ArrayRuntime::RETAIN, [$v], '');
                 }
-                $t = $this->call(ArrayRuntime::ENUM_CELLS, [$v, $this->adrSym('nrt_enum_' . (string)$aen->classId)], 'a');
+                $t = $this->call($fn, [$v, $this->adrSym('nrt_enum_' . (string)$aen->classId)], 'a');
                 $this->holdArg($t, 'a', $t);
                 $vals[] = $t;
                 continue;
@@ -896,6 +896,28 @@ trait LowerObjects
             }
         }
         return $vals;
+    }
+
+    /**
+     * An enum array `$a` (one or two levels down) going where `$want` holds no enum at that level: the runtime that turns
+     * its ordinals into the case singletons, and the enum. Null for anything else.
+     * @return array{0: string, 1: \Compile\Mir\EnumDef}|null
+     */
+    private static function enumCellsOf(Type $a, Type $want): ?array
+    {
+        $el = $a->element;
+        if ($el === null) {
+            return null;
+        }
+        $en = self::enumOf($el);
+        if ($en !== null) {
+            return $want->element === null || self::enumOf($want->element) === null ? [ArrayRuntime::ENUM_CELLS, $en] : null;
+        }
+        if ($el->kind === Type::KIND_ARRAY && $el->element !== null && ($en = self::enumOf($el->element)) !== null) {
+            $we = $want->element;
+            return $we === null || !$we->isArray() || $we->element === null || self::enumOf($we->element) === null ? [ArrayRuntime::ENUM_CELLS2, $en] : null;
+        }
+        return null;
     }
 
     /** Does array type `$a` hold cells at a level where `$p` names a class (`array<string, vec[cell]>` into `array<string, bool[]>`)? */
@@ -1326,8 +1348,9 @@ trait LowerObjects
         $c = $n->class;
         if (!$this->ct->has($c)) {
             // a class this program does not have (prelude code behind a feature the program never enables: the lazy
-            // ghosts' WeakMap): php's Error at the site, as an undeclared class is
-            $this->raiseText('Class "' . \ltrim($c, '\\') . '" not found');
+            // ghosts' WeakMap): php's Error at the site, as an undeclared class is; an interface / enum: php's own Error
+            $kind = $this->ct->isInterface($c) ? 'interface' : (self::enumOf(Type::obj($c)) !== null ? 'enum' : '');
+            $this->raiseText($kind !== '' ? 'Cannot instantiate ' . $kind . ' ' . \ltrim($c, '\\') : 'Class "' . \ltrim($c, '\\') . '" not found');
             return $this->kInt(0);
         }
         $cd = $this->ct->classes[$c];
@@ -1866,6 +1889,17 @@ trait LowerObjects
         } elseif ($pk === 'i' && $pt->class === 'Ffi\\Ptr' && self::kind(self::under($n->value)->type) === 'c') {
             // a cell into a `?Ffi\Ptr` slot (a reflection setter): the address word, null the null pointer
             $v = $this->intVal(self::under($n->value));
+        } elseif ($pk === 'a' && self::kind(self::under($n->value)->type) === 'a' && self::enumCellsOf(self::under($n->value)->type, $pt) !== null) {
+            // an enum array (ordinals under an INT hint) into an erased / cell-element slot: the case singletons, a fresh
+            // buffer (the slot's +1), as into a static
+            $val = self::under($n->value);
+            [$efn, $een] = self::enumCellsOf($val->type, $pt);
+            $this->usedEnums[$een->name] = true;
+            $r = $this->expr($val);
+            if (!self::freshArr($val)) {
+                $this->call(ArrayRuntime::RETAIN, [$r], '');
+            }
+            $v = $this->call($efn, [$r, $this->adrSym('nrt_enum_' . (string)$een->classId)], 'a');
         } else {
             $val = self::under($n->value);
             $v = $this->argFor($pk, $val);
