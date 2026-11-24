@@ -429,7 +429,17 @@ final class Ranges
                 }
             }
             // each vreg's lowest and highest live-out block: one pass up and one down, a bit settled once
-            \sort($touched);
+            if (\count($touched) * 4 >= $nb) {
+                // most blocks touched: a scan in block order beats sorting them (a touched block has a mask set)
+                $touched = [];
+                for ($i = 0; $i < $nb; $i++) {
+                    if (($inM[$i] | $defM[$i] | $outM[$i]) !== 0) {
+                        $touched[] = $i;
+                    }
+                }
+            } else {
+                \sort($touched);
+            }
             /** @var list<int> $lo */
             $lo = [];
             /** @var list<int> $hi */
