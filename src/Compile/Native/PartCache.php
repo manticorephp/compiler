@@ -11,7 +11,7 @@ namespace Compile\Native;
  */
 final class PartCache
 {
-    private const FORMAT = 'npc6';
+    private const FORMAT = 'npc7';
     /** other compiler identities whose entries survive a new identity's first open, most recently written first */
     private const KEEP = 3;
     /** The machine code of an entry whose function was inlined everywhere and never selected */
@@ -28,7 +28,8 @@ final class PartCache
     /** null when the compiler has no stable identity (run under Zend) or the cache directory cannot be made */
     public static function open(): ?self
     {
-        if (!self::$on) {
+        if (!self::$on || Program::$keepInsts) {
+            // (--emit-asm keeps instructions; an entry holds encoded machine code)
             return null;
         }
         try {
@@ -294,46 +295,5 @@ final class PartCache
             $blocks[] = $b;
         }
         $f->blocks = $blocks;
-    }
-
-    /** (one string grown in place: a line string each was a giant function's ~1 M small blocks, kept by the pool) */
-    public static function encodeInsts(InstList $insts): string
-    {
-        $out = '';
-        $c = $insts->count();
-        for ($i = 0; $i < $c; $i++) {
-            $imm = $insts->imm[$i];
-            $out .= ($i > 0 ? "\n" : '') . \rtrim($insts->op[$i] . "\x1f" . \implode(',', $insts->regs($i)) . "\x1f" . ($imm === 0 ? '' : (string)$imm) . "\x1f" . $insts->sym[$i], "\x1f");
-        }
-        return $out;
-    }
-
-    public static function decodeInsts(string $s): InstList
-    {
-        $out = new InstList();
-        if ($s === '') {
-            return $out;
-        }
-        // line by line, not one exploded array of every line; op names shared
-        /** @var array<string, string> $names */
-        $names = [];
-        $len = \strlen($s);
-        for ($p = 0; $p <= $len; $p = $e + 1) {
-            $e = \strpos($s, "\n", $p);
-            if ($e === false) {
-                $e = $len;
-            }
-            $x = \explode("\x1f", \substr($s, $p, $e - $p), 4);
-            $k = \count($x);
-            /** @var list<int> $r */
-            $r = [];
-            if ($k > 1 && $x[1] !== '') {
-                foreach (\explode(',', $x[1]) as $v) {
-                    $r[] = (int)$v;
-                }
-            }
-            $out->add($names[$x[0]] ??= $x[0], $r, $k > 2 ? (int)$x[2] : 0, $k > 3 ? $x[3] : '');
-        }
-        return $out;
     }
 }

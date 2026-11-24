@@ -450,29 +450,34 @@ final class Program
         }
         $t0 = \hrtime(true);
         /** @var array<string, string> $done symbol → machine code a worker selected, encoded */
-        $done = self::$jobs > 1 ? self::selectParallel($todo) : [];
+        $done = self::$jobs > 1 && $p->text !== null ? self::selectParallel($todo, $p->text) : [];
         self::$us['isel'] += \intdiv(\hrtime(true) - $t0, 1000);
         unset($todo);
         // layout order: each function selected (or decoded) and streamed into the text, its LIR released after
         foreach ($lirs as $lf) {
             $sym = $lf->symbol;
+            if ($p->text === null) {
+                // --emit-asm: no cache, no workers, every function selected here
+                $insts = self::select($lf);
+                $lf->blocks = [];
+                self::emitCode($p, $sym, $insts);
+                continue;
+            }
             if (isset(self::$sel[$sym])) {
                 $t0 = \hrtime(true);
-                $insts = PartCache::decodeInsts(self::$sel[$sym]);
+                $p->text->put($sym, $p->text->fromWire(self::$sel[$sym]));
                 unset(self::$sel[$sym]);
                 self::$us['cache'] += \intdiv(\hrtime(true) - $t0, 1000);
             } elseif (isset($done[$sym])) {
-                $insts = PartCache::decodeInsts($done[$sym]);
+                $p->text->put($sym, $p->text->fromWire($done[$sym]));
                 unset($done[$sym]);
-            } elseif (isset(self::$early[$sym]) && $p->text !== null) {
+            } elseif (isset(self::$early[$sym])) {
                 $p->text->put($sym, self::$early[$sym]);
                 unset(self::$early[$sym]);
-                continue;
             } else {
-                $insts = self::select($lf);
+                $p->text->put($sym, self::code($lf, $p->text));
             }
             $lf->blocks = [];
-            self::emitCode($p, $sym, $insts);
         }
         unset($lirs);
         \Compile\Stats::line('native selected');
@@ -621,9 +626,9 @@ final class Program
 
     /**
      * Queue `$lf`'s cache entry, encoded now so the function's LIR and machine code can be released: its entry block's
-     * optimized ops (`$entry`'s: the range scan reorders them), machine code `$insts` (null: inlined everywhere, never selected).
+     * optimized ops (`$entry`'s: the range scan reorders them), machine code `$code` ({@see CodePiece::wire}; null: inlined everywhere, never selected).
      */
-    private static function queueEntry(LirFunc $lf, LirBlock $entry, ?InstList $insts, string $key, Inline $inl): void
+    private static function queueEntry(LirFunc $lf, LirBlock $entry, ?string $code, string $key, Inline $inl): void
     {
         /** @var LirOp[] $now */
         $now = [];
@@ -632,9 +637,9 @@ final class Program
             $lf->blocks[0]->ops = $entry->ops;
         }
         $size = Inline::size($lf);
-        $full = $insts === null || $inl->inlinable($lf->symbol, $size);
+        $full = $code === null || $inl->inlinable($lf->symbol, $size);
         self::$pending[] = [$key, $full ? $size : -$size, $full ? PartCache::encodeLir($lf) : PartCache::encodeStub($lf),
-            $insts === null ? PartCache::UNSELECTED : PartCache::encodeInsts($insts)];
+            $code ?? PartCache::UNSELECTED];
         if ($lf->blocks !== []) {
             $lf->blocks[0]->ops = $now;
         }
@@ -676,13 +681,23 @@ final class Program
     private static ?X64\Isel $xsel = null;
 
     /**
-     * Range scan and selection of one function; a miss with a cache key writes its entry (the optimized LIR, encoded
-     * before the range scan reorders the entry block's params, and the machine code).
+     * One function's machine code, selected and encoded ({@see select}); a miss with a cache key writes its entry: the
+     * optimized LIR, taken before the range scan reorders the entry block's params, and the encoded piece, which a hit
+     * places as it is ({@see Text::fromWire}: no decoding of instructions, no second encoding).
      */
+    private static function code(LirFunc $lf, Text $text): CodePiece
+    {
+        $entry = self::entryBlock($lf);
+        $piece = $text->piece($lf->symbol, self::relaxed(self::select($lf)));
+        if (self::$openCache !== null && isset(self::$put[$lf->symbol]) && self::$inl !== null) {
+            self::queueEntry($lf, $entry, $piece->wire(), self::$keys[$lf->symbol], self::$inl);
+        }
+        return $piece;
+    }
+
+    /** Range scan and selection of one function. */
     private static function select(LirFunc $lf): InstList
     {
-        // the range scan moves the entry block's params to its front: the entry keeps the ops as optimized
-        $entry = self::entryBlock($lf);
         $dump = (string)\getenv('NBE_DUMP_LIR');
         if ($dump !== '' && \str_starts_with($dump, $lf->symbol . '=')) {
             // debug: the optimized LIR of one function as selection receives it, for NBE_RA_BENCH (debugging.md)
@@ -704,9 +719,6 @@ final class Program
         }
         $c = self::category($lf);
         self::$cat[$c] = (self::$cat[$c] ?? 0) + \intdiv(\hrtime(true) - $t0, 1000);
-        if (self::$openCache !== null && isset(self::$put[$lf->symbol]) && self::$inl !== null) {
-            self::queueEntry($lf, $entry, $insts, self::$keys[$lf->symbol], self::$inl);
-        }
         return $insts;
     }
 
@@ -757,6 +769,11 @@ final class Program
             }
             self::$us['cache'] = (self::$us['cache'] ?? 0) + \intdiv(\hrtime(true) - $t0, 1000);
             $t0 = \hrtime(true);
+            $tr = (string)\getenv('NBE_CACHE_TRACE');
+            if ($tr !== '') {
+                // debug: a miss's key input, one file per function (compare two compiles: debugging.md)
+                \file_put_contents($tr . '/' . \str_replace('/', '_', $sym), PartCache::encodeLir($lf) . "\n--\n" . ($takes ? 'T' : 'N') . $inl->calleeState($lf, self::$keys, $takes));
+            }
         }
         if (self::$inline && $inl->into($lf)) {
             EhVerify::check([$lf], self::$leaves);
@@ -786,7 +803,7 @@ final class Program
             } else {
                 self::$refs[$sym] = self::references($lf);
             }
-            self::$early[$sym] = $p->text->piece($sym, self::relaxed(self::select($lf)));
+            self::$early[$sym] = self::code($lf, $p->text);
             $lf->blocks = [];
             return 'E';
         }
@@ -1249,9 +1266,9 @@ final class Program
      * so the bytes do not depend on who selected them. A function a worker did not return (it failed) is left to
      * the caller, which selects it in process and so reports the same error.
      * @param LirFunc[] $todo
-     * @return array<string, string> symbol → machine code, encoded
+     * @return array<string, string> symbol → machine code, {@see CodePiece::wire}
      */
-    private static function selectParallel(array $todo): array
+    private static function selectParallel(array $todo, Text $text): array
     {
         /** @var array<string, string> $out */
         $out = [];
@@ -1291,11 +1308,13 @@ final class Program
             if ($pid === 0) {
                 // the parent writes what it queued before the fork; this worker writes what it selects
                 self::$pending = [];
-                $res = '';
+                /** @var list<string> $res */
+                $res = [];
                 try {
                     foreach ($share[$w] ?? [] as $i) {
                         $lf = $todo[$i];
-                        $res .= $lf->symbol . "\x1d" . PartCache::encodeInsts(self::select($lf)) . "\x1e";
+                        $res[] = $lf->symbol;
+                        $res[] = self::code($lf, $text)->wire();
                         $lf->blocks = [];
                     }
                     if (self::$openCache !== null) {
@@ -1304,7 +1323,7 @@ final class Program
                 } catch (\Throwable $e) {
                     // the parent selects what is missing and reports the error itself
                 }
-                \file_put_contents($base . (string)$w, $res);
+                \file_put_contents($base . (string)$w, $res === [] ? '' : Wire::pack($res));
                 \Runtime\Libc\sys_exit_raw(0);
             }
             $pids[$w] = $pid;
@@ -1320,11 +1339,9 @@ final class Program
             if (!\is_string($res) || $res === '') {
                 continue;
             }
-            foreach (\explode("\x1e", \substr($res, 0, -1)) as $rec) {
-                $cut = \strpos($rec, "\x1d");
-                if ($cut !== false) {
-                    $out[\substr($rec, 0, $cut)] = \substr($rec, $cut + 1);
-                }
+            $f = Wire::unpack($res);
+            for ($k = 0; $k + 1 < \count($f); $k += 2) {
+                $out[$f[$k]] = $f[$k + 1];
             }
         }
         return $out;

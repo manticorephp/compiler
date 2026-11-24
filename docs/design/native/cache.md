@@ -53,7 +53,11 @@ Decided by measurement: across the native cases 60–90 % of a program's functio
 earlier, different program (stdlib bodies, runtime helpers, class functions of the same shape); a per-closure or
 per-chunk unit would hit only for the same program. Entry = file `<cache>/native-parts/<id>/<sha1>`:
 
-    npc6 \x1d size \x1d optimized LIR \x1d machine code (Inst list, or \x00: never selected)
+    npc7 \x1d size \x1d optimized LIR \x1d machine code (CodePiece::wire, or \x00: never selected)
+
+(`npc7`, 2026-11-24, [module-cache.md](module-cache.md): the machine code is the encoded piece — bytes, relocations,
+marks — that a hit places as it is; `npc6` kept `Inst` text, decoded and re-encoded serially after the loop: 121 s of a
+307 s warm self-compile.)
 
 **Key** = sha1 of: the target and every knob that changes optimization or selection (arch, os, `NBE_OFF`,
 `Isel::$noLeaf`, `NBE_CHECK`, `NBE_POOL_POISON`, crash trace, `-g`, the `Inline` thresholds incl. `NBE_INLINE`);
@@ -84,9 +88,11 @@ else crosses: data symbols, descriptors, class tables, the crash table, DWARF, u
 built per program from the `Inst` stream and `Program` data exactly as without a cache (the `loc` / `cfi` marks are
 part of the cached code), so they are correct by construction.
 
-**What misses across programs.** String literal symbols are numbered in first-use order (`s0`, `s1`, …), but the
-stdlib unit is lowered before the program, so a stdlib body's numbers rarely move: content-named literals were tried
-and changed no hit on the sample (§7), and were dropped. The misses are genuine program facts in the LIR: the drop-fn
+**What misses across programs.** String literal symbols are named by content (`s` + 16 hex digits of the literal's
+sha1, `Lower::litSym`, since [module-cache.md](module-cache.md)). Across different programs that changed no hit on
+the sample (§7: the stdlib unit is lowered first, so first-use numbers of stdlib bodies rarely moved); for an EDITED
+program it is what keeps the misses to the edited functions — with first-use numbers one new literal renumbered every
+later one, and a one-literal edit of `__main` missed 45–177 functions instead of 1. The misses are genuine program facts in the LIR: the drop-fn
 lists of `__nrt_obj_release_slow` / `__nrt_dtor_sweep`, class defaults and constructors whose shape follows the
 program's classes, `__main`.
 
