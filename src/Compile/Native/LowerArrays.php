@@ -847,6 +847,25 @@ trait LowerArrays
     private array $unsetNames = [];
     private string $unsetFn = '';
 
+    /** Is every store into local `$name` of the function being lowered an array literal? */
+    private function literalArrayLocal(string $name): bool
+    {
+        /** @var Node[] $st */
+        $st = [$this->fd->body];
+        while ($st !== []) {
+            $x = \array_pop($st);
+            if ($x instanceof StoreLocal && $x->name === $name && !($x->value instanceof ArrayLit)) {
+                return false;
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
+                    $st[] = $c;
+                }
+            }
+        }
+        return true;
+    }
+
     /** Is `$name` a static the function declares null (`static $d = null;`, typed by its stores)? */
     private function nullStatic(string $name): bool
     {
@@ -937,8 +956,9 @@ trait LowerArrays
                     $h = $this->alu('and', $h, $h3);
                 }
             } elseif ($t instanceof LoadLocal && !$this->isRef($t->name) && isset($this->locals[$t->name]) && self::kind($t->type) === 'a'
-                && ($this->localKind[$t->name] ?? '') === 'a' && !$this->unsetsLocal($t->name)) {
-                // an array local never holds null natively (a null-or-array local is a cell, MirFixups): set
+                && ($this->localKind[$t->name] ?? '') === 'a' && !$this->unsetsLocal($t->name) && $this->literalArrayLocal($t->name)) {
+                // an array local every store of which is a literal (compact()'s isset over `$pieces = [...]`): set. One
+                // a call fills may be a null the front end typed as its array (native `[]` is the null buffer): refused
                 $h = $this->kInt(1);
             } elseif ($t instanceof LoadLocal && ($this->isRef($t->name) || isset($this->locals[$t->name])) && self::enumOf($t->type) === null
                 && \in_array(self::kind($t->type), ['i', 'f'], true) && ($this->localKind[$t->name] ?? '') === self::kind($t->type)) {
