@@ -68,6 +68,10 @@ final class Program
         if ($bench !== '') {
             self::raBench($bench);
         }
+        $bench = (string)\getenv('NBE_OPT_BENCH');
+        if ($bench !== '') {
+            self::optBench($bench);
+        }
         ObjectRuntime::$poison = \getenv('NBE_POOL_POISON') === '1';
         self::$check = \getenv('NBE_CHECK') === '1';
         ClassTable::widenNarrowSlots($module);
@@ -227,19 +231,15 @@ final class Program
     }
 
     /**
-     * Park a lowered body until {@see link} reaches it in inline order: the full LIR is held as {@see PartCache::encodeLir}
-     * text, deflated (zlib level 1: the self-compile's 787 MB of text to 214 MB), with the skeleton the whole-program
-     * passes read before that ({@see Skel}: every call, `adr`, `setexc` / `takeexc` and terminator, the op after each
-     * call and before each `chkexc`, so EhVerify's leaves / check / strip / tolerate and the inliner's call graph,
-     * references, hot blocks see exactly what the full body has, and each block's full size).
+     * Park a lowered body until {@see link} reaches it in inline order: the full LIR is held as {@see PartCache::encodeLir}'s
+     * binary form (~10 bytes an op, as small as the deflated text it replaced and ~10× cheaper to write and read), with
+     * the skeleton the whole-program passes read before that ({@see Skel}: every call, `adr`, `setexc` / `takeexc` and
+     * terminator, the op after each call and before each `chkexc`, so EhVerify's leaves / check / strip / tolerate and
+     * the inliner's call graph, references, hot blocks see exactly what the full body has, and each block's full size).
      */
     private static function park(LirFunc $f): void
     {
-        $z = \gzdeflate(PartCache::encodeLir($f), 1);
-        if (!\is_string($z)) {
-            throw new \RuntimeException('native: cannot deflate the body of ' . $f->symbol);
-        }
-        $f->parked = $z;
+        $f->parked = PartCache::encodeLir($f);
         Skel::park($f, true);
     }
 
@@ -252,10 +252,7 @@ final class Program
      */
     private static function unpark(LirFunc $f, array $leaves0, ?array $assert, array &$data): void
     {
-        $s = \gzinflate((string)$f->parked);
-        if (!\is_string($s)) {
-            throw new \RuntimeException('native: cannot inflate the body of ' . $f->symbol);
-        }
+        $s = (string)$f->parked;
         $f->parked = null;
         PartCache::decodeLir($s, $f);
         if (self::cleanup($f->symbol)) {
@@ -328,8 +325,13 @@ final class Program
         /** @var array<string, bool> $tolerant */
         $tolerant = [];
         foreach ($lirs as $lf) {
-            // a parked body: over its skeleton as blocks for the moment, kept compact again after
+            // a parked body: stripped on its skeleton; a cleanup function's over the skeleton as blocks for the
+            // moment (tolerate inserts checks), kept compact again after
             $skel = $lf->skel !== null;
+            if ($skel && !self::cleanup($lf->symbol)) {
+                Skel::strip($lf, $leaves);
+                continue;
+            }
             if ($skel) {
                 $lf->blocks = Skel::view($lf);
             }
@@ -381,7 +383,8 @@ final class Program
         self::$leaves = $leaves;
         self::$assertLeaves = $assert ? $leaves : null;
         self::$tolerant = $tolerant;
-        self::$us = ['lower' => self::$lowerUs, 'inline' => 0, 'opt' => 0, 'regalloc' => 0, 'isel' => 0, 'cache' => 0];
+        self::$us = ['lower' => self::$lowerUs, 'park' => self::$parkUs, 'inline' => 0, 'opt' => 0, 'regalloc' => 0, 'isel' => 0, 'cache' => 0];
+        Optimize::$time = $time;
         self::$cat = ['user' => 0, 'lib' => 0, 'rt' => 0];
         self::$keys = [];
         self::$sel = [];
@@ -596,6 +599,13 @@ final class Program
     private static array $refs = [];
     /** @var array<string, int> phase → microseconds (NBE_TIME=1) */
     private static array $us = [];
+
+    /** NBE_TIME: `$us` microseconds more under `$k` (summed over the workers like the phase times) */
+    public static function addUs(string $k, int $us): void
+    {
+        self::$us[$k] = (self::$us[$k] ?? 0) + $us;
+    }
+
     /** @var array<string, int> category (user / lib / rt) → microseconds of inline + opt + regalloc + isel */
     private static array $cat = [];
     /** In a `-j` worker: an early-selected function's {@see PartCache::encodeStub} goes to the parent ({@see $stub}) */
@@ -717,6 +727,7 @@ final class Program
             throw new \LogicException($e->getMessage() . ' (in function `' . $lf->symbol . '`)');
         }
         self::$us['regalloc'] = (self::$us['regalloc'] ?? 0) + \intdiv($t1 - $t0, 1000);
+        self::$us['ranges'] = (self::$us['ranges'] ?? 0) + \intdiv(RangeScan::$rangesNs, 1000);
         self::$us['isel'] = (self::$us['isel'] ?? 0) + \intdiv(\hrtime(true) - $t1, 1000);
         self::slow($lf, 'isel ' . (string)\intdiv(\hrtime(true) - $t1, 1000000) . ' ms (ranges ' . (string)\intdiv(RangeScan::$rangesNs, 1000000) . ' ms), regalloc', $t1 - $t0);
         if (isset(self::$prof[$lf->symbol])) {
@@ -749,6 +760,7 @@ final class Program
         if ($lf->parked !== null) {
             $al = self::$assertLeaves;
             self::unpark($lf, self::$leaves0, $al !== null && !isset(self::$tolerant[$sym]) ? $al : null, $p->assertData);
+            self::$us['unpark'] = (self::$us['unpark'] ?? 0) + \intdiv(\hrtime(true) - $t0, 1000);
         }
         // every call that may leave an exception pending is checked (EhVerify) here, per function, once its body is whole:
         // the skeleton holds each call and the op after it, so this is the check the link start once ran over every skeleton
@@ -784,6 +796,13 @@ final class Program
             EhVerify::check([$lf], self::$leaves);
         }
         $t1 = \hrtime(true);
+        $pre = (string)\getenv('NBE_DUMP_PRE');
+        if ($pre !== '' && \crc32($lf->symbol) % 8 === 0) {
+            // debug: one function in eight as Optimize receives it, for NBE_OPT_BENCH (debugging.md)
+            $t = PartCache::encodeLir($lf);
+            \file_put_contents($pre . '.' . (string)\getmypid(), (string)\strlen($t) . "\n" . $t, \FILE_APPEND);
+            $t1 = \hrtime(true);
+        }
         Optimize::run($lf);
         $t2 = \hrtime(true);
         $inl->done($lf);
@@ -1353,6 +1372,89 @@ final class Program
     }
 
     /** NBE_RA_BENCH=<file>: time the range scan of one NBE_DUMP_LIR body, print, exit (debugging.md) */
+    /**
+     * NBE_OPT_BENCH=<prefix>: the bodies NBE_DUMP_PRE wrote (`<prefix>.*`) through Optimize (per pass), range scan and
+     * arm64 selection, timed; prints the times, ns per op, and a digest of every optimized body and its instructions
+     * (two compilers that agree on it produce the same code for those bodies), then exits.
+     */
+    private static function optBench(string $prefix): void
+    {
+        /** @var list<string> $bodies */
+        $bodies = [];
+        foreach ((array)\glob($prefix . '.*') as $file) {
+            $t = (string)\file_get_contents((string)$file);
+            $p = 0;
+            $n = \strlen($t);
+            while ($p < $n) {
+                $nl = (int)\strpos($t, "\n", $p);
+                $len = (int)\substr($t, $p, $nl - $p);
+                $bodies[] = \substr($t, $nl + 1, $len);
+                $p = $nl + 1 + $len;
+            }
+        }
+        Optimize::$time = true;
+        self::$us = [];
+        // the codec alone, every body decoded first and then encoded (no pass between them)
+        /** @var list<LirFunc> $all */
+        $all = [];
+        $t0 = \hrtime(true);
+        foreach ($bodies as $body) {
+            $h = \explode("\x1f", \substr($body, 0, (int)\strpos($body, "\x1e")));
+            $lf = new LirFunc($h[0], $h[1]);
+            PartCache::decodeLir($body, $lf);
+            $all[] = $lf;
+        }
+        $t1 = \hrtime(true);
+        foreach ($all as $lf) {
+            PartCache::encodeLir($lf);
+        }
+        self::addUs('codec.decode', \intdiv($t1 - $t0, 1000));
+        self::addUs('codec.encode', \intdiv(\hrtime(true) - $t1, 1000));
+        $all = [];
+        $ops = 0;
+        $dig = '';
+        $isel = new Arm64\Isel();
+        foreach ($bodies as $body) {
+            $h = \explode("\x1f", \substr($body, 0, (int)\strpos($body, "\x1e")));
+            $lf = new LirFunc($h[0], $h[1]);
+            $t0 = \hrtime(true);
+            PartCache::decodeLir($body, $lf);
+            self::addUs('decode', \intdiv(\hrtime(true) - $t0, 1000));
+            $ops += Inline::size($lf);
+            // what parking a lowered body costs: its encoding and its skeleton (over a second copy: the skeleton drops the blocks)
+            $t0 = \hrtime(true);
+            PartCache::encodeLir($lf);
+            $t1 = \hrtime(true);
+            self::addUs('park.encode', \intdiv($t1 - $t0, 1000));
+            PartCache::encodeLir($lf);
+            self::addUs('park.encode2', \intdiv(\hrtime(true) - $t1, 1000));
+            $sk = new LirFunc($h[0], $h[1]);
+            PartCache::decodeLir($body, $sk);
+            $t0 = \hrtime(true);
+            Skel::park($sk, true);
+            self::addUs('park.skel', \intdiv(\hrtime(true) - $t0, 1000));
+            Optimize::run($lf);
+            $dig = \md5($dig . PartCache::encodeLir($lf));
+            $t0 = \hrtime(true);
+            $ra = RangeScan::run($lf);
+            $t1 = \hrtime(true);
+            $insts = $isel->select($lf, $ra);
+            $t2 = \hrtime(true);
+            self::addUs('ranges', \intdiv(RangeScan::$rangesNs, 1000));
+            self::addUs('scan', \intdiv($t1 - $t0 - RangeScan::$rangesNs, 1000));
+            self::addUs('isel', \intdiv($t2 - $t1, 1000));
+            $dig = \md5($dig . \implode(',', $insts->op) . \implode(',', $insts->r) . \implode(',', $insts->imm) . \implode(',', $insts->sym));
+        }
+        $total = 0;
+        $line = 'opt bench: ' . (string)\count($bodies) . ' functions, ' . (string)$ops . " ops\n";
+        foreach (self::$us as $k => $v) {
+            $total += $k === 'decode' ? 0 : $v;
+            $line .= \sprintf("  %-14s %8d ms %7d ns/op\n", $k, \intdiv($v, 1000), $ops > 0 ? \intdiv($v * 1000, $ops) : 0);
+        }
+        \fwrite(\STDERR, $line . '  total (no decode) ' . (string)\intdiv($total, 1000) . ' ms, digest ' . $dig . "\n");
+        exit(0);
+    }
+
     private static function raBench(string $file): void
     {
         $t = (string)\file_get_contents($file);

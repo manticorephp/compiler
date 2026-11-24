@@ -13,17 +13,15 @@ final class Retarget
 {
     public static function run(LirFunc $f): void
     {
-        /** @var array<int, int> $defs */
-        $defs = [];
-        /** @var array<int, int> $uses */
-        $uses = [];
+        $defs = $f->vregZeros();
+        $uses = $f->vregZeros();
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
                 if ($op->dst >= 0) {
-                    $defs[$op->dst] = ($defs[$op->dst] ?? 0) + 1;
+                    $defs[$op->dst]++;
                 }
                 foreach ($op->srcs as $s) {
-                    $uses[$s] = ($uses[$s] ?? 0) + 1;
+                    $uses[$s]++;
                 }
             }
         }
@@ -38,7 +36,7 @@ final class Retarget
                 if ($op->op === 'mov') {
                     $t = $op->srcs[0];
                     $d = $op->dst;
-                    if ($t !== $d && ($defs[$t] ?? 0) === 1 && ($uses[$t] ?? 0) === 1 && isset($defAt[$t])
+                    if ($t !== $d && $defs[$t] === 1 && $uses[$t] === 1 && isset($defAt[$t])
                         && self::clear($b, $defAt[$t] + 1, $i, $d)) {
                         $p = $b->ops[$defAt[$t]];
                         $b->ops[$defAt[$t]] = new LirOp($p->op, $d, $p->srcs, $p->imm, $p->hasImm, $p->sym, $p->cond, $p->t1, $p->t2);
@@ -66,8 +64,8 @@ final class Retarget
     /**
      * `x = mov s` with x single-def single-use, read later in the same block with no def of `s` between:
      * the reader takes `s` and the copy goes (the copies SlotPromote leaves around an inlined by-ref body).
-     * @param array<int, int> $defs
-     * @param array<int, int> $uses
+     * @param list<int> $defs
+     * @param list<int> $uses
      */
     private static function forwardCopies(LirFunc $f, array &$defs, array &$uses): void
     {
@@ -82,12 +80,12 @@ final class Retarget
                 }
                 $x = $op->dst;
                 $src = $op->srcs[0];
-                if ($x === $src || ($defs[$x] ?? 0) !== 1 || ($uses[$x] ?? 0) !== 1 || isset($f->fpr[$x]) !== isset($f->fpr[$src])) {
+                if ($x === $src || $defs[$x] !== 1 || $uses[$x] !== 1 || isset($f->fpr[$x]) !== isset($f->fpr[$src])) {
                     continue;
                 }
                 for ($j = $i + 1; $j < $n; $j++) {
                     $o = $ops[$j];
-                    if (\in_array($x, $o->srcs, true)) {
+                    if ($o->reads($x)) {
                         /** @var int[] $srcs */
                         $srcs = [];
                         foreach ($o->srcs as $v) {
@@ -119,8 +117,8 @@ final class Retarget
     }
 
     /**
-     * @param array<int, int> $defs
-     * @param array<int, int> $uses
+     * @param list<int> $defs
+     * @param list<int> $uses
      */
     private static function acrossChecks(LirFunc $f, array $defs, array $uses): void
     {
@@ -143,7 +141,7 @@ final class Retarget
             $call = $b->ops[$n - 2];
             $t = $call->dst;
             $c = $byId[$chk->t2] ?? null;
-            if ($t < 0 || $c === null || ($preds[$c->id] ?? 0) !== 1 || ($defs[$t] ?? 0) !== 1 || ($uses[$t] ?? 0) !== 1) {
+            if ($t < 0 || $c === null || ($preds[$c->id] ?? 0) !== 1 || $defs[$t] !== 1 || $uses[$t] !== 1) {
                 continue;
             }
             foreach ($c->ops as $i => $op) {
@@ -155,7 +153,7 @@ final class Retarget
                     }
                     break;
                 }
-                if (\in_array($t, $op->srcs, true)) {
+                if ($op->reads($t)) {
                     break;
                 }
             }
@@ -181,7 +179,7 @@ final class Retarget
             $b = $byId[$id];
             $killed = false;
             foreach ($b->ops as $op) {
-                if (\in_array($v, $op->srcs, true)) {
+                if ($op->reads($v)) {
                     return true;
                 }
                 if ($op->dst === $v) {
@@ -203,7 +201,7 @@ final class Retarget
     {
         for ($j = $from; $j < $to; $j++) {
             $o = $b->ops[$j];
-            if ($o->dst === $d || \in_array($d, $o->srcs, true)) {
+            if ($o->dst === $d || $o->reads($d)) {
                 return false;
             }
         }

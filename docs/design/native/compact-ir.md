@@ -1,8 +1,8 @@
 # Native backend: compact IR
 
 The backend's own data — LIR ops, the parked skeleton, machine instructions, live ranges — was one PHP object per
-item, compiled by Manticore. This note says what each costs, what replaced it, and the plan for the layer still made
-of objects (LIR ops). History and measurements: [stdlib.md §29](stdlib.md); memory model: §28.
+item, compiled by Manticore. This note says what each costs, what replaced it, and why the layer still made of
+objects (LIR ops) stayed objects (§6). History and measurements: [stdlib.md §29](stdlib.md), §32; memory model: §28.
 
 ## 1. What an object costs
 
@@ -64,56 +64,80 @@ after the `Inline` constructor.
 `Skel` (`src/Compile/Native/Skel.php`) keeps it as one `list<int>` per function, `LirFunc::$skel`, with `blocks`
 empty: per block `[id | w << 32, n, op × n]`, an op either a terminator packed whole (op, cond, two 26-bit targets)
 or `-1 - k`, the k-th op of a per-link table of shared call / `adr` / `setexc` shapes. Readers call `Skel::view($f)`,
-which answers the live blocks or builds the skeleton's as transient objects for one function; `tolerate` / `strip`
-run over such a view and `Skel::park($f, false)` stores it back. `Skel::release` drops every skeleton and the shared
+which answers the live blocks or builds the skeleton's as transient objects for one function; `tolerate` (cleanup
+functions) runs over such a view and `Skel::park($f, false)` stores it back. `Skel::strip` strips every other parked
+body on its list in place, and `Skel::ops` hands the inliner's call graph the shared ops without blocks (§6). `Skel::release` drops every skeleton and the shared
 table right after the `Inline` constructor; a read after that throws.
 
-## 5. Text that stays: parked bodies, the codec, relocations
+## 5. Parked bodies, the codec, relocations
 
-- **Parked bodies** are `PartCache::encodeLir` text deflated with zlib level 1 (`gzdeflate`, FFI libz): the
-  self-compile's 787 MB of parked text is 214 MB; inflate + decode at the body's turn costs nothing visible in the wall.
-- **The codec** decodes block by block and line by line (`strpos` walks, not one `explode` of the whole text — that
-  was the giant body's text a second time, in small strings the pool keeps), shares op names and conditions (an
-  exploded field is its own string per op), and `encodeInsts` grows one string.
+- **Parked bodies** are `PartCache::encodeLir`'s binary form (since 2026-11-24, §6): a short text header (counters,
+  file, float / cell vregs, inline notes, scopes, the symbol table, the table of op names and conditions), then per
+  block its id and op count, per op the name's index, a flag byte (source count, which fields follow; a second byte
+  for cond / targets / scope) and those fields as LEB128 varints (an immediate zigzagged); an op's line and scope only
+  when they change. 11.5 bytes an op, 257 MB for the self-compile (the deflated text it replaced was 222 MB, the text
+  787 MB), no deflate. The same form crosses the `-j` pipe and sits in cache entries (`npc8`, cache.md §2).
+- **The codec** encodes one string per block and joins them once; it decodes with `ord()` and an inline one-byte
+  fast path per varint (no `explode`, no number parsing), and maps decoded op names back to their literals.
+  `encodeInsts` grows one string.
 - **Relocations**: a function decodes its own copy of every symbol it names, and its relocations kept those copies for
   the whole link (10 M relocations); `Text::piece` and `Program::references` intern them. A relocation's offset and
   type share one int (`off | type << Text::TYPE_SHIFT`).
 
-## 6. LIR ops: the plan (not done)
+## 6. LIR ops: measured first, then what shipped (2026-11-24, `spike/native-lirop`)
 
-`LirOp` (220–308 B with its `srcs`, ≈ 1 KB / op of working set through decode, the passes, ranges and selection) is
-the remaining large consumer: a giant function's body (~1.1 M ops in the self-compile) at its unpark, and every
-function's body while it is lowered. The conversion waits until the lowering's current rework (`Lower*.php`) has
-merged: every producer there writes `new LirOp(...)` into `$block->ops`.
+The plan this section held — every function's ops in a per-function arena of int lists (`code`, `dst`, `a`, `b`,
+`imm`, `aux`, `pos`, `args`), blocks as lists of op indices, ~64 B an op instead of the 220–308 B of a `LirOp` with
+its `srcs` — rested on the belief that the per-op object and its refcounting were the largest cost of the cold
+backend. Measured before building it, they are not.
 
-Target representation — a per-function op arena, LLVM-like, in `LirFunc`:
+**Where the time was** (self-compile `-j 9`, base 6dd4c82bc; [stdlib.md](stdlib.md) §32 has the table): of 520 CPU
+s, inline + optimize 138 s and range scan + selection 130 s ran in the workers; serially, lowering 59 s (of it parking
+19 s) and the link start 27 s. Per op that is 7–8 µs through inline + opt and as much through ranges and selection —
+thousands of cycles an op, far beyond any object cost. Sampled (`sample` on a worker; a frame-pointer build,
+`MANTICORE_FRAME_POINTERS=1`, for call stacks) the top was hash-map work (`__mir_array_index_find`, `set_int`,
+`index_build`), malloc / free and memmove, `strtod` / `explode` under the text codec, and deflate.
 
-| list | content |
-|---|---|
-| `code` | op id (a small table: `const` = 1, `add` = 2, …) \| `hasImm` \| cond (4 bits) |
-| `dst`, `a`, `b` | dst vreg, first two sources (-1 none) |
-| `imm` | immediate |
-| `aux` | symbol index into the function's symbol table (`sym`), or terminator targets `t1 \| t2 << 32` |
-| `more` | index into `args` of sources past the second (calls), with the count |
-| `pos` | `line \| scope << 32` |
-| `args` | overflow sources, flat |
+**What a `LirOp` costs against an arena**, a compiled program over 2 M ops (ns an op):
 
-Blocks become `LirBlock { id, list<int> ops }`: op indices into the arena. Removing an op drops its index;
-inserting one appends to the arena and splices the index; the arena is compacted (renumbered in layout order) after
-`Optimize::run` and before `RangeScan`, and released wholesale after selection. ~8 ints (64 B) an op plus its index,
-against 220–308 B and an allocation each.
+| | objects + `srcs` | arena (int lists) |
+|---|---|---|
+| build | 122 | 137 (seven list appends) |
+| count uses into a map keyed by vreg | 148 | — |
+| count uses into a list indexed by vreg | 41 | 28 |
+| rewrite a third of the ops | 48 (a new object each) | 15 (in place) |
 
-Steps, each byte-identical on tests/native and the self-compile object:
+The map → list change is 3.6×; the arena adds 1.5× on top of it, and building one costs no less. So the round
+changed what the passes keep per vreg / block, and the codec, and left `LirOp` as it is:
 
-1. **Arena + accessors.** `LirFunc` gains the lists and `op(i)` / `srcs(i)` / setters; `LirOp` stays as the
-   *builder value* producers create, absorbed into the arena by `LirBlock::add(LirOp)` (the only change to producers:
-   `$b->ops[] = new LirOp(...)` → `$b->add(new LirOp(...))`, mechanical, done after m16 merges).
-2. **Codec.** `PartCache::decodeLir` / `encodeLir` read and write the arena directly — the unpark spike (≈ 300 B / op
-   on syn1's 772 k-op body) goes first, with no pass changed (passes read through `op(i)` materialising a `LirOp`
-   until converted).
-3. **Passes**, hottest first: `Ranges` / `RangeScan` (read only), `Isel` (read only), `Dce`, `Gcse`, `LocalOpt`,
-   `Sink`, `Retarget`, `CfgClean`, `SlotPromote`, `Licm`, `Inline::inlineAt` (copies a callee's arena with vreg and
-   block offsets — a list copy instead of an object per op), `EhVerify`. Each converted pass reads fields from the
-   lists; the `LirOp` materialisation path is deleted when the last reader is gone.
-4. **Producers** (`Lower*`, `*Runtime`, `LirBuilder`): `$b->add(...)` then direct `LirBuilder` emitters that write the
-   lists without the transient `LirOp`.
+1. **Binary codec** (`PartCache::encodeLir` / `decodeLir`, §5): parking, the `-j` pipe and the cache read and write
+   LEB128 varints, not text — no number formatting, no `explode`, no `strtod`, no deflate. 222 MB deflated text →
+   257 MB binary for the self-compile's 22.3 M lowered ops (11.5 B an op); parking 19 → 12.8 s.
+2. **Per-vreg / per-block state in lists** (`LirFunc::vregZeros`, lists over `nextBlock`): `Dce`, `Sink`,
+   `Retarget`, `LocalOpt` (state stamped with the block's turn instead of a map per block), `Gcse` (pairs per vreg
+   as linked lists; gen / kill / in / out as flat word lists updated in place), `CfgClean`, `EhVerify::strip`,
+   `RangeScan` (`Alloc::$reg` / `$slot` lists, hint / partner / pool probed lazily, a counting sort by start),
+   `Ranges` (stamped block sets; a one-def single-block vreg in one step), the selectors' float marks.
+3. **This program's own traps**, each found by the profile: `sort` / `rsort` / `in_array` / `array_fill` are
+   prelude PHP monomorphized to cell vectors here (`sort$mono$p0_vec_cell`), so a typed list through them pays
+   cells — the passes use typed loops (`LirOp::reads`, a typed merge sort, `words()`); a list still referenced by a
+   local is copied by the next append to it (the range scan's register lists: scan 3007 → 627 ns/op from that alone);
+   a `switch` over strings compares loosely case by case (`LocalOpt` switches on small ints); decoded op names map
+   back to their literals so `$op->op === 'add'` is a pointer compare; a one-element list literal popped with
+   `array_pop` read its element back as null (repro `tests/aot/repro/wrong/array_pop_literal_int_local_null`) — the
+   walks use an append-only queue.
+4. **Link start without transient skeleton blocks**: `Skel::strip` strips a parked body on its int list,
+   `Skel::ops` feeds the inliner's call graph from the shared skeleton ops.
+
+`NBE_OPT_BENCH` over a corpus dumped by `NBE_DUMP_PRE` (debugging.md) measures each pass in ns per op, with a digest
+of the selected code; every change above kept the digest, the ELF objects of every native case (arm64 + x86_64) and
+the self-compile's sections byte-identical.
+
+**What is left of the op layer.** Decoding a body is ~160 ns an op, nearly all of it `LirOp` + `srcs` construction;
+the passes after this round run at 100–620 ns an op each (bench, single thread): `LocalOpt` 622 (CSE keys built as
+strings), `Gcse` 555, selection 593, `Ranges` 995, the scan 447. An arena would take the decode and the rewrite cost
+(and ~150 B an op of working set) but not these; the next steps by measured size are the string keys of
+`LocalOpt` / `Gcse`, `Ranges`' per-vreg walk, selection's string dispatch on op names (an int op code in `LirOp`
+would turn every `$op->op === '…'` into an int compare), and the serial lowering (~36 s outside parking), which is
+not op-layer work at all. The arena stays a candidate for memory (a giant body's ~1 KB / op working set), not for
+speed.

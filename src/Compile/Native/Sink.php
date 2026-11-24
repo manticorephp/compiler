@@ -20,17 +20,15 @@ final class Sink
 
     public static function run(LirFunc $f): void
     {
-        /** @var array<int, int> $defs */
-        $defs = [];
-        /** @var array<int, int> $uses */
-        $uses = [];
+        $defs = $f->vregZeros();
+        $uses = $f->vregZeros();
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
                 if ($op->dst >= 0) {
-                    $defs[$op->dst] = ($defs[$op->dst] ?? 0) + 1;
+                    $defs[$op->dst]++;
                 }
                 foreach ($op->srcs as $s) {
-                    $uses[$s] = ($uses[$s] ?? 0) + 1;
+                    $uses[$s]++;
                 }
             }
         }
@@ -44,7 +42,7 @@ final class Sink
                     $t = $op->srcs[0];
                     $d = $op->dst;
                     $j = $defAt[$t] ?? -1;
-                    if ($j >= 0 && $j < $i - 1 && $t !== $d && ($defs[$t] ?? 0) === 1 && ($uses[$t] ?? 0) === 1
+                    if ($j >= 0 && $j < $i - 1 && $t !== $d && $defs[$t] === 1 && $uses[$t] === 1
                         && isset(self::PURE[$b->ops[$j]->op]) && self::movable($b, $j, $i, $d)) {
                         // (in place: the block, not a copy of its ops, travels to movable — {@see LirBlock::$ops})
                         $p = $b->ops[$j];
@@ -74,13 +72,13 @@ final class Sink
         $readsD = false;
         for ($k = $j + 1; $k < $i; $k++) {
             $o = $b->ops[$k];
-            if ($o->isCall() || ($o->dst >= 0 && \in_array($o->dst, $p->srcs, true))) {
+            if ($o->isCall() || ($o->dst >= 0 && $p->reads($o->dst))) {
                 return false;
             }
             if ($o->dst === $d) {
                 return false;
             }
-            if (\in_array($d, $o->srcs, true)) {
+            if ($o->reads($d)) {
                 $readsD = true;
             }
         }

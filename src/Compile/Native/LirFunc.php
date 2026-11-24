@@ -48,6 +48,22 @@ final class LirFunc
         return $v;
     }
 
+    /**
+     * One 0 per vreg: a pass's per-vreg counts and marks are lists indexed by vreg, not maps (a map lookup per operand
+     * was most of the time of the passes that keep them).
+     * @return list<int>
+     */
+    public function vregZeros(): array
+    {
+        /** @var list<int> $z */
+        $z = [];
+        $n = $this->nextVreg;
+        for ($v = 0; $v < $n; $v++) {
+            $z[] = 0;
+        }
+        return $z;
+    }
+
     public function newBlock(): LirBlock
     {
         return new LirBlock($this->nextBlock++);

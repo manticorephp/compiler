@@ -6,7 +6,7 @@ Status: as built, 2026-11-23, branch `spike/native-speed`. Code: `Program::linkP
 
 ## 1. What runs in parallel
 
-The backend after the front end is: lowering (MIR → LIR, every function, parked as deflated text), the link start
+The backend after the front end is: lowering (MIR → LIR, every function, parked in the binary LIR codec, compact-ir.md §5), the link start
 (EhVerify leaves / tolerate / strip / check over the skeletons, the inliner's call graph), then **the inline loop**:
 per function, in call-graph order, unpark → compile cache → inline → optimize → (a function no caller can inline)
 range scan + selection + encoding. Then liveness, selection of the copyable functions that stayed, layout, object

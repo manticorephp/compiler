@@ -75,6 +75,14 @@ final class Isel
         $this->out = new InstList();
         $this->ra = $ra;
         $this->f = $f;
+        // (a list, not the map `fpr`: one lookup per operand)
+        $this->fl = [];
+        for ($v = $f->nextVreg; $v > 0; $v--) {
+            $this->fl[] = false;
+        }
+        foreach ($f->fpr as $v => $_) {
+            $this->fl[$v] = true;
+        }
         $this->label = $f->nextBlock;
         $this->trap = -1;
         $this->outArea = 0;
@@ -339,15 +347,18 @@ final class Isel
         return self::l($this->trap);
     }
 
+    /** @var list<bool> vreg → of class float ({@see LirFunc::$fpr}) */
+    private array $fl = [];
+
     private function isF(int $v): bool
     {
-        return isset($this->f->fpr[$v]);
+        return $this->fl[$v] ?? false;
     }
 
     /** Register holding `$v` (its class); a spilled value is loaded into `$scratch`. */
     private function src(int $v, int $scratch): int
     {
-        if (isset($this->ra->reg[$v])) {
+        if (($this->ra->reg[$v] ?? -1) >= 0) {
             return $this->ra->reg[$v];
         }
         $this->i($this->isF($v) ? 'ldsd' : 'ld', [$scratch, self::RSP], $this->slotOff($v));
@@ -356,12 +367,13 @@ final class Isel
 
     private function dstReg(int $v): int
     {
-        return $this->ra->reg[$v] ?? ($this->isF($v) ? 2 : self::RAX);
+        $r = $this->ra->reg[$v] ?? -1;
+        return $r >= 0 ? $r : ($this->isF($v) ? 2 : self::RAX);
     }
 
     private function writeBack(int $v, int $r): void
     {
-        if (!isset($this->ra->reg[$v])) {
+        if (($this->ra->reg[$v] ?? -1) < 0) {
             $this->i($this->isF($v) ? 'stsd' : 'st', [$r, self::RSP], $this->slotOff($v));
         }
     }
@@ -369,7 +381,7 @@ final class Isel
     /** `$v` := register `$r` of `$v`'s class. */
     private function setFrom(int $v, int $r): void
     {
-        if (!isset($this->ra->reg[$v])) {
+        if (($this->ra->reg[$v] ?? -1) < 0) {
             $this->writeBack($v, $r);
         } elseif ($this->ra->reg[$v] !== $r) {
             $this->i($this->isF($v) ? 'movaps' : 'mov', [$this->ra->reg[$v], $r]);
@@ -960,7 +972,7 @@ final class Isel
                 }
                 $t = self::ARGS[$ng++];
             }
-            if (!isset($this->ra->reg[$v])) {
+            if (($this->ra->reg[$v] ?? -1) < 0) {
                 if ($f) {
                     $floads[$t] = $v;
                 } else {
@@ -1011,19 +1023,19 @@ final class Isel
                 continue;
             }
             $in = $f ? $p->imm : self::ARGS[$p->imm];
-            if (isset($this->ra->reg[$p->dst])) {
+            if (($this->ra->reg[$p->dst] ?? -1) >= 0) {
                 if ($f) {
                     $this->i('movaps', [$this->ra->reg[$p->dst], $in]);
                 } else {
                     $moves[$this->ra->reg[$p->dst]] = $in;
                 }
-            } elseif (isset($this->ra->slot[$p->dst])) {
+            } elseif (($this->ra->slot[$p->dst] ?? -1) >= 0) {
                 $this->i($f ? 'stsd' : 'st', [$in, self::RSP], $this->slotOff($p->dst));
             }
         }
         $this->parallelMove($moves);
         foreach ($stack as $j => $p) {
-            if (!isset($this->ra->reg[$p->dst]) && !isset($this->ra->slot[$p->dst])) {
+            if (($this->ra->reg[$p->dst] ?? -1) < 0 && ($this->ra->slot[$p->dst] ?? -1) < 0) {
                 continue;
             }
             $off = $this->frame + 8 * \count($this->ra->usedCallee) + ($this->record ? 16 : 8) + 8 * $j;

@@ -11,7 +11,7 @@ namespace Compile\Native;
  */
 final class PartCache
 {
-    private const FORMAT = 'npc7';
+    private const FORMAT = 'npc8';
     /** other compiler identities whose entries survive a new identity's first open, most recently written first */
     private const KEEP = 3;
     /** The machine code of an entry whose function was inlined everywhere and never selected */
@@ -110,19 +110,21 @@ final class PartCache
             $this->misses++;
             return null;
         }
+        // FORMAT, size, the LIR's byte length, then the LIR (binary) and the machine code
         $f = \explode("\x1d", $s, 4);
-        if (\count($f) !== 4 || $f[0] !== self::FORMAT) {
+        if (\count($f) !== 4 || $f[0] !== self::FORMAT || \strlen($f[3]) < (int)$f[2]) {
             $this->misses++;
             return null;
         }
         $this->hits++;
         $this->bytesIn += \strlen($s);
-        return [(int)$f[1], $f[2], $f[3]];
+        $n = (int)$f[2];
+        return [(int)$f[1], \substr($f[3], 0, $n), \substr($f[3], $n)];
     }
 
     public function put(string $key, int $size, string $lir, string $insts): void
     {
-        $s = self::FORMAT . "\x1d" . (string)$size . "\x1d" . $lir . "\x1d" . $insts;
+        $s = self::FORMAT . "\x1d" . (string)$size . "\x1d" . (string)\strlen($lir) . "\x1d" . $lir . $insts;
         $p = $this->dir . '/' . $key;
         $tmp = $p . '.tmp' . (string)\getmypid();
         if (@\file_put_contents($tmp, $s) === \strlen($s)) {
@@ -133,10 +135,44 @@ final class PartCache
         }
     }
 
+    /** op names and conditions as literals ({@see decodeLir} maps a decoded name to its literal) */
+    private const NAMES = [
+        'param' => 'param', 'const' => 'const', 'mov' => 'mov', 'add' => 'add', 'sub' => 'sub', 'mul' => 'mul',
+        'and' => 'and', 'orr' => 'orr', 'eor' => 'eor', 'addi' => 'addi', 'subi' => 'subi', 'lsli' => 'lsli',
+        'lsri' => 'lsri', 'asri' => 'asri', 'andi' => 'andi', 'orri' => 'orri', 'eori' => 'eori', 'smulh' => 'smulh',
+        'umulh' => 'umulh', 'msub' => 'msub', 'shr' => 'shr', 'smod2' => 'smod2', 'shl' => 'shl', 'sar' => 'sar',
+        'div' => 'div', 'mod' => 'mod', 'neg' => 'neg', 'not' => 'not', 'bnot' => 'bnot', 'cset' => 'cset',
+        'fconst' => 'fconst', 'fadd' => 'fadd', 'fsub' => 'fsub', 'fmul' => 'fmul', 'fdiv' => 'fdiv',
+        'fneg' => 'fneg', 'fabs' => 'fabs', 'fsqrt' => 'fsqrt', 'frintm' => 'frintm', 'frintp' => 'frintp',
+        'i2f' => 'i2f', 'f2i' => 'f2i', 'bitsf' => 'bitsf', 'fbits' => 'fbits', 'ld' => 'ld', 'st' => 'st',
+        'ldb' => 'ldb', 'stb' => 'stb', 'ldf' => 'ldf', 'stf' => 'stf', 'ldh' => 'ldh', 'adr' => 'adr',
+        'fslot' => 'fslot', 'fp' => 'fp', 'call' => 'call', 'calli' => 'calli', 'br' => 'br', 'cbr' => 'cbr',
+        'ret' => 'ret', 'trap' => 'trap', 'ovf' => 'ovf', 'chkexc' => 'chkexc', 'setexc' => 'setexc',
+        'takeexc' => 'takeexc', 'nop' => 'nop', 'eq' => 'eq', 'ne' => 'ne', 'hs' => 'hs', 'lo' => 'lo', 'mi' => 'mi',
+        'pl' => 'pl', 'vs' => 'vs', 'vc' => 'vc', 'hi' => 'hi', 'ls' => 'ls', 'ge' => 'ge', 'lt' => 'lt',
+        'gt' => 'gt', 'le' => 'le'];
+
+    /** {@see encodeLir}'s op flags: the source count (3: a count follows), then which fields follow */
+    private const F_NSRC = 3;
+    private const F_DST = 4;
+    private const F_HASIMM = 8;
+    private const F_IMM = 16;
+    private const F_SYM = 32;
+    private const F_LINE = 64;
+    private const F_EXT = 128;
+    /** the second flag byte (present with F_EXT) */
+    private const X_COND = 1;
+    private const X_T1 = 2;
+    private const X_T2 = 4;
+    private const X_SCOPE = 8;
+
     /**
-     * The function's LIR as text: every field a pass or Isel reads, in order. An op's symbol is its index in the
-     * function's symbol table (the header's last field): a call names one of a few hundred helpers, a third of the text
-     * that parks every lowered body ({@see Program::park}) when spelled out per op.
+     * The function's LIR: a text header (name, symbol, counters, file, float / cell vregs, inline notes, scopes, the
+     * symbol table, the name table of op names and conditions), `\x1e`, then the blocks in binary — per block its id
+     * and op count, per op its name's index, a flag byte (source count, which fields follow; a second one for the rare
+     * fields) and those fields, every number a LEB128 varint (an immediate zigzagged). An op's line and scope are
+     * written only when they differ from the op before it. ~9 bytes an op: what parks every lowered body
+     * ({@see Program::park}) and crosses a `-j` pipe, with no deflate and no number parsing.
      */
     public static function encodeLir(LirFunc $f): string
     {
@@ -148,36 +184,184 @@ final class PartCache
         foreach ($f->scopes as $id => $s) {
             $sc[] = (string)$id . "\x1c" . $s[0] . "\x1c" . (string)$s[1] . "\x1c" . (string)$s[2];
         }
-        $out = $f->name . "\x1f" . $f->symbol . "\x1f" . (string)$f->nextVreg . "\x1f" . (string)$f->nextBlock . "\x1f"
-            . (string)$f->frameSlots . "\x1f" . $f->file . "\x1f" . \implode(',', \array_keys($f->fpr)) . "\x1f"
-            . \implode(',', \array_keys($f->cellVregs)) . "\x1f" . \implode("\x1b", $inl) . "\x1f" . \implode("\x1b", $sc);
         /** @var array<string, int> $st symbol → index */
         $st = [];
-        $body = '';
+        /** @var array<string, int> $nt op name / condition → index */
+        $nt = [];
+        $line = 0;
+        $scope = 0;
+        // one string per block, joined once at the end (no body-sized string grown and moved append by append)
+        /** @var list<string> $parts */
+        $parts = [];
         foreach ($f->blocks as $b) {
-            $body .= "\x1e" . (string)$b->id;
+            $body = '';
+            $v = $b->id;
+            $body .= $v >= 0 && $v < 0x80 ? \chr($v) : self::uv($v);
+            $v = \count($b->ops);
+            $body .= $v < 0x80 ? \chr($v) : self::uv($v);
             foreach ($b->ops as $o) {
-                $sym = '';
-                if ($o->sym !== '') {
-                    if (!isset($st[$o->sym])) {
-                        $st[$o->sym] = \count($st);
-                    }
-                    $sym = (string)$st[$o->sym];
+                $name = $o->op;
+                $v = $nt[$name] ?? -1;
+                if ($v < 0) {
+                    $v = \count($nt);
+                    $nt[$name] = $v;
                 }
-                // a default field is empty, trailing empty fields are dropped (−1 for dst / t1 / t2, 0 otherwise)
-                $body .= "\n" . \rtrim($o->op . "\x1f" . ($o->dst === -1 ? '' : (string)$o->dst) . "\x1f" . \implode(',', $o->srcs)
-                    . "\x1f" . ($o->imm === 0 ? '' : (string)$o->imm) . "\x1f" . ($o->hasImm ? '1' : '') . "\x1f" . $sym
-                    . "\x1f" . $o->cond . "\x1f" . ($o->t1 === -1 ? '' : (string)$o->t1) . "\x1f" . ($o->t2 === -1 ? '' : (string)$o->t2)
-                    . "\x1f" . ($o->line === 0 ? '' : (string)$o->line) . "\x1f" . ($o->scope === 0 ? '' : (string)$o->scope), "\x1f");
+                $body .= $v < 0x80 ? \chr($v) : self::uv($v);
+                $srcs = $o->srcs;
+                $ns = \count($srcs);
+                $fl = $ns < 3 ? $ns : 3;
+                $x = 0;
+                if ($o->dst !== -1) {
+                    $fl |= self::F_DST;
+                }
+                if ($o->hasImm) {
+                    $fl |= self::F_HASIMM;
+                }
+                if ($o->imm !== 0) {
+                    $fl |= self::F_IMM;
+                }
+                if ($o->sym !== '') {
+                    $fl |= self::F_SYM;
+                }
+                if ($o->line !== $line) {
+                    $fl |= self::F_LINE;
+                }
+                if ($o->cond !== '') {
+                    $x |= self::X_COND;
+                }
+                if ($o->t1 !== -1) {
+                    $x |= self::X_T1;
+                }
+                if ($o->t2 !== -1) {
+                    $x |= self::X_T2;
+                }
+                if ($o->scope !== $scope) {
+                    $x |= self::X_SCOPE;
+                }
+                if ($x !== 0) {
+                    $body .= \chr($fl | self::F_EXT) . \chr($x);
+                } else {
+                    $body .= \chr($fl);
+                }
+                if ($ns >= 3) {
+                    $body .= $ns < 0x80 ? \chr($ns) : self::uv($ns);
+                }
+                // (vregs: one or two bytes inline, with no temporary string)
+                if ($o->dst !== -1) {
+                    $v = $o->dst;
+                    if ($v >= 0 && $v < 0x80) {
+                        $body .= \chr($v);
+                    } elseif ($v >= 0 && $v < 0x4000) {
+                        $body .= \chr(($v & 0x7F) | 0x80);
+                        $body .= \chr($v >> 7);
+                    } else {
+                        $body .= self::uv($v);
+                    }
+                }
+                for ($i = 0; $i < $ns; $i++) {
+                    $v = $srcs[$i];
+                    if ($v >= 0 && $v < 0x80) {
+                        $body .= \chr($v);
+                    } elseif ($v >= 0 && $v < 0x4000) {
+                        $body .= \chr(($v & 0x7F) | 0x80);
+                        $body .= \chr($v >> 7);
+                    } else {
+                        $body .= self::uv($v);
+                    }
+                }
+                if ($o->imm !== 0) {
+                    $body .= self::uv(($o->imm << 1) ^ ($o->imm >> 63));
+                }
+                if ($o->sym !== '') {
+                    $v = $st[$o->sym] ?? -1;
+                    if ($v < 0) {
+                        $v = \count($st);
+                        $st[$o->sym] = $v;
+                    }
+                    $body .= $v < 0x80 ? \chr($v) : self::uv($v);
+                }
+                if ($o->line !== $line) {
+                    $line = $o->line;
+                    $body .= self::uv($line);
+                }
+                if ($x !== 0) {
+                    if ($o->cond !== '') {
+                        $v = $nt[$o->cond] ?? -1;
+                        if ($v < 0) {
+                            $v = \count($nt);
+                            $nt[$o->cond] = $v;
+                        }
+                        $body .= $v < 0x80 ? \chr($v) : self::uv($v);
+                    }
+                    if ($o->t1 !== -1) {
+                        $body .= self::uv($o->t1);
+                    }
+                    if ($o->t2 !== -1) {
+                        $body .= self::uv($o->t2);
+                    }
+                    if ($o->scope !== $scope) {
+                        $scope = $o->scope;
+                        $body .= self::uv($scope);
+                    }
+                }
             }
+            $parts[] = $body;
         }
         /** @var string[] $syms */
         $syms = [];
         foreach ($st as $sym => $_) {
             $syms[] = (string)$sym;
         }
-        return $out . "\x1f" . \implode("\x1b", $syms) . $body;
+        /** @var string[] $names */
+        $names = [];
+        foreach ($nt as $nm => $_) {
+            $names[] = (string)$nm;
+        }
+        return $f->name . "\x1f" . $f->symbol . "\x1f" . (string)$f->nextVreg . "\x1f" . (string)$f->nextBlock . "\x1f"
+            . (string)$f->frameSlots . "\x1f" . $f->file . "\x1f" . \implode(',', \array_keys($f->fpr)) . "\x1f"
+            . \implode(',', \array_keys($f->cellVregs)) . "\x1f" . \implode("\x1b", $inl) . "\x1f" . \implode("\x1b", $sc)
+            . "\x1f" . \implode("\x1b", $syms) . "\x1f" . \implode("\x1b", $names) . "\x1e" . \implode('', $parts);
     }
+
+    /** `$v` as an unsigned LEB128 varint: a negative int (a zigzagged immediate's top bit) takes ten bytes, its bits exact */
+    private static function uv(int $v): string
+    {
+        if ($v >= 0) {
+            if ($v < 0x80) {
+                return \chr($v);
+            }
+            if ($v < 0x4000) {
+                return \chr(($v & 0x7F) | 0x80) . \chr($v >> 7);
+            }
+            if ($v < 0x200000) {
+                return \chr(($v & 0x7F) | 0x80) . \chr((($v >> 7) & 0x7F) | 0x80) . \chr($v >> 14);
+            }
+        }
+        $s = '';
+        while ($v < 0 || $v >= 0x80) {
+            $s .= \chr(($v & 0x7F) | 0x80);
+            $v = ($v >> 7) & 0x01FFFFFFFFFFFFFF;
+        }
+        return $s . \chr($v);
+    }
+
+    /** The varint at {@see $at} of `$s` (its first byte, `$c`, already read and ≥ 0x80); {@see $at} moves past it */
+    private static function uvRest(string $s, int $c): int
+    {
+        $v = $c & 0x7F;
+        $sh = 7;
+        $p = self::$at;
+        do {
+            $c = \ord($s[$p++]);
+            $v |= ($c & 0x7F) << $sh;
+            $sh += 7;
+        } while ($c >= 0x80);
+        self::$at = $p;
+        return $v;
+    }
+
+    /** {@see decodeLir}'s read position, past the last varint {@see uvRest} read */
+    private static int $at = 0;
 
     /**
      * What a hit of a body no caller can inline needs ({@see Inline::inlinable}): the header (debug file, inline
@@ -210,14 +394,13 @@ final class PartCache
         return self::encodeLir($g);
     }
 
-    /** Refill `$f` (same name and symbol) from {@see encodeLir}'s text. */
+    /** Refill `$f` (same name and symbol) from {@see encodeLir}'s form. */
     public static function decodeLir(string $s, LirFunc $f): void
     {
-        // block by block (an exploded array of every block was a giant body's text again, in small strings the pool keeps)
         $len = \strlen($s);
         $cut = \strpos($s, "\x1e");
         if ($cut === false) {
-            $cut = $len;
+            throw new \LogicException('native: LIR of `' . $f->symbol . '` has no body');
         }
         $h = \explode("\x1f", \substr($s, 0, $cut));
         $f->nextVreg = (int)$h[2];
@@ -252,44 +435,91 @@ final class PartCache
         }
         /** @var string[] $syms */
         $syms = $h[10] !== '' ? \explode("\x1b", $h[10]) : [];
+        /** @var string[] $names */
+        $names = [];
+        if ($h[11] !== '') {
+            foreach (\explode("\x1b", $h[11]) as $nm) {
+                // the literal itself, so `$op->op === 'add'` downstream is a pointer compare
+                $names[] = self::NAMES[$nm] ?? $nm;
+            }
+        }
         /** @var LirBlock[] $blocks */
         $blocks = [];
-        // op names and conditions shared, one string each: an exploded field is its own allocation per op
-        /** @var array<string, string> $names */
-        $names = [];
-        for ($q = $cut + 1; $q <= $len; $q = $cut + 1) {
-            $cut = \strpos($s, "\x1e", $q);
-            if ($cut === false) {
-                $cut = $len;
-            }
-            $lines = \explode("\n", \substr($s, $q, $cut - $q));
-            $b = new LirBlock((int)$lines[0]);
-            $m = \count($lines);
-            for ($j = 1; $j < $m; $j++) {
-                $x = \explode("\x1f", $lines[$j]);
-                $k = \count($x);
+        $line = 0;
+        $scope = 0;
+        $p = $cut + 1;
+        while ($p < $len) {
+            // (each varint inline when it is one byte, the common case; uvRest otherwise)
+            $c = \ord($s[$p++]);
+            if ($c >= 0x80) { self::$at = $p; $c = self::uvRest($s, $c); $p = self::$at; }
+            $b = new LirBlock($c);
+            $c = \ord($s[$p++]);
+            if ($c >= 0x80) { self::$at = $p; $c = self::uvRest($s, $c); $p = self::$at; }
+            $m = $c;
+            for ($j = 0; $j < $m; $j++) {
+                $c = \ord($s[$p++]);
+                if ($c >= 0x80) { self::$at = $p; $c = self::uvRest($s, $c); $p = self::$at; }
+                $name = $names[$c];
+                $fl = \ord($s[$p++]);
+                $x = ($fl & self::F_EXT) !== 0 ? \ord($s[$p++]) : 0;
+                $ns = $fl & self::F_NSRC;
+                if ($ns === 3) {
+                    $ns = \ord($s[$p++]);
+                    if ($ns >= 0x80) { self::$at = $p; $ns = self::uvRest($s, $ns); $p = self::$at; }
+                }
+                $dst = -1;
+                if (($fl & self::F_DST) !== 0) {
+                    $dst = \ord($s[$p++]);
+                    if ($dst >= 0x80) { self::$at = $p; $dst = self::uvRest($s, $dst); $p = self::$at; }
+                }
                 /** @var int[] $srcs */
                 $srcs = [];
-                if ($k > 2 && $x[2] !== '') {
-                    foreach (\explode(',', $x[2]) as $v) {
-                        $srcs[] = (int)$v;
+                for ($i = 0; $i < $ns; $i++) {
+                    $c = \ord($s[$p++]);
+                    if ($c >= 0x80) { self::$at = $p; $c = self::uvRest($s, $c); $p = self::$at; }
+                    $srcs[] = $c;
+                }
+                $imm = 0;
+                if (($fl & self::F_IMM) !== 0) {
+                    $c = \ord($s[$p++]);
+                    if ($c >= 0x80) { self::$at = $p; $c = self::uvRest($s, $c); $p = self::$at; }
+                    $imm = (($c >> 1) & \PHP_INT_MAX) ^ -($c & 1);
+                }
+                $sym = '';
+                if (($fl & self::F_SYM) !== 0) {
+                    $c = \ord($s[$p++]);
+                    if ($c >= 0x80) { self::$at = $p; $c = self::uvRest($s, $c); $p = self::$at; }
+                    $sym = $syms[$c];
+                }
+                if (($fl & self::F_LINE) !== 0) {
+                    $line = \ord($s[$p++]);
+                    if ($line >= 0x80) { self::$at = $p; $line = self::uvRest($s, $line); $p = self::$at; }
+                }
+                $cond = '';
+                $t1 = -1;
+                $t2 = -1;
+                if ($x !== 0) {
+                    if (($x & self::X_COND) !== 0) {
+                        $c = \ord($s[$p++]);
+                        if ($c >= 0x80) { self::$at = $p; $c = self::uvRest($s, $c); $p = self::$at; }
+                        $cond = $names[$c];
+                    }
+                    if (($x & self::X_T1) !== 0) {
+                        $t1 = \ord($s[$p++]);
+                        if ($t1 >= 0x80) { self::$at = $p; $t1 = self::uvRest($s, $t1); $p = self::$at; }
+                    }
+                    if (($x & self::X_T2) !== 0) {
+                        $t2 = \ord($s[$p++]);
+                        if ($t2 >= 0x80) { self::$at = $p; $t2 = self::uvRest($s, $t2); $p = self::$at; }
+                    }
+                    if (($x & self::X_SCOPE) !== 0) {
+                        $scope = \ord($s[$p++]);
+                        if ($scope >= 0x80) { self::$at = $p; $scope = self::uvRest($s, $scope); $p = self::$at; }
                     }
                 }
-                $name = $names[$x[0]] ??= $x[0];
-                $cond = $k > 6 ? ($names[$x[6]] ??= $x[6]) : '';
-                $op = new LirOp(
-                    $name,
-                    $k > 1 && $x[1] !== '' ? (int)$x[1] : -1,
-                    $srcs,
-                    $k > 3 ? (int)$x[3] : 0,
-                    $k > 4 && $x[4] === '1',
-                    $k > 5 && $x[5] !== '' ? $syms[(int)$x[5]] : '',
-                    $cond,
-                    $k > 7 && $x[7] !== '' ? (int)$x[7] : -1,
-                    $k > 8 && $x[8] !== '' ? (int)$x[8] : -1,
-                );
-                $op->line = $k > 9 ? (int)$x[9] : 0;
-                $op->scope = $k > 10 ? (int)$x[10] : 0;
+                $op = new LirOp($name, $dst, $srcs, $imm, ($fl & self::F_HASIMM) !== 0, $sym, $cond, $t1, $t2);
+                $op->line = $line;
+                $op->scope = $scope;
                 $b->ops[] = $op;
             }
             $blocks[] = $b;
