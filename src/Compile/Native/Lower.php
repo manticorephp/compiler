@@ -982,6 +982,22 @@ final class Lower
         return \array_keys($set);
     }
 
+    /**
+     * A synthesized function returning a value no inference reached (a reflection factory, called only indirectly
+     * through a record) returns the LLVM ABI's boxed cell. Set on every body before the lowering loop, so no body's
+     * lowering depends on whether that function was lowered before it.
+     * @param FunctionDef[] $fns
+     */
+    public static function cellReturns(array $fns): void
+    {
+        foreach ($fns as $fd) {
+            if ($fd->returnType->kind === Type::KIND_UNKNOWN && !$fd->isGenerator && !$fd->returnsByRef && \str_starts_with($fd->name, '__mc_')
+                && !isset(self::$refusals[$fd->name]) && self::returnsValue($fd->body)) {
+                $fd->returnType = Type::cell();
+            }
+        }
+    }
+
     public function lowerFunction(FunctionDef $fd): LirFunc
     {
         if ($fd->isGenerator && $this->genPhase === 0) {
@@ -1008,17 +1024,14 @@ final class Lower
         $this->iterOwned = [];
         $this->iterObjOwned = [];
         $this->magicHeld = [];
+        // keyed by `spl_object_id`: a released body's node ids are reused by later bodies
+        $this->safeSteps = [];
+        $this->nonNullRecv = [];
         // a property read inside its own hook is the backing slot ({@see Ownership::hookFreshRead})
         $this->own->fnName = $fd->name;
         $this->cellArgRel = [];
         $this->cellArgRaw = [];
         $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
-        if ($fd->returnType->kind === Type::KIND_UNKNOWN && !$fd->isGenerator && !$fd->returnsByRef && \str_starts_with($fd->name, '__mc_')
-            && self::returnsValue($fd->body)) {
-            // a synthesized function returning a value no inference reached (a reflection factory, called only
-            // indirectly through a record): the LLVM ABI's boxed cell
-            $fd->returnType = Type::cell();
-        }
         $rk = self::kind($fd->returnType);
         $ctor = (\str_ends_with($fd->name, '____construct') || \str_contains($fd->name, '____construct__lsb')
                 || \str_ends_with($fd->name, '____destruct') || \str_ends_with($fd->name, '____clone') || \str_contains($fd->name, '____hook_'))
@@ -1186,6 +1199,8 @@ final class Lower
         \ksort($rt->data);
         \ksort($rt->bss);
         \ksort($rt->raisedClasses);
+        // the functions built after the loop (record wrappers, late helpers) carry no line, whichever body was lowered last
+        $this->curLine = 0;
     }
 
     /** Does `$fd`'s body hold a `return <value>` ({@see returnsValue}), released or not? */

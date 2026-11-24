@@ -123,8 +123,8 @@ trait LowerObjects
         } elseif ($def instanceof \Compile\Mir\FloatConst) {
             $w = \__float_bits($def->value);
         } elseif ($def instanceof \Compile\Mir\StringConst) {
-            $this->lit($def->value);
-            $this->relocs[$sym] = [-MemoryAbi::REF_MAGIC_OFFSET => $this->strNames[$def->value]];
+            // (the literal's data only: an `adr` here would land, dead, in whichever body first named the slot)
+            $this->relocs[$sym] = [-MemoryAbi::REF_MAGIC_OFFSET => $this->litSym($def->value)];
             $w = MemoryAbi::STRING_HEADER_SIZE;
         }
         $this->rwData[$sym] = \pack('P', MemoryAbi::REF_TAG_MAGIC) . \pack('P', $w) . \pack('P', MemoryAbi::REF_RC_STATIC)
@@ -160,8 +160,7 @@ trait LowerObjects
         }
         if ($def instanceof \Compile\Mir\StringConst) {
             // a data reloc cannot carry the tag bits (chained fixups keep 8 high bits): `staticInits` stores the word at start
-            $this->lit($def->value);
-            $this->cellStrInits[$sym] = $this->strNames[$def->value];
+            $this->cellStrInits[$sym] = $this->litSym($def->value);
             return MemoryAbi::CELL_NULL;
         }
         if ($def instanceof \Compile\Mir\ArrayLit && \count($def->elements) === 0) {

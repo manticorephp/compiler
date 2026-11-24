@@ -107,6 +107,7 @@ final class Program
         /** @var LirFunc[] $lirs */
         $lirs = [];
         $tl = \hrtime(true);
+        Lower::cellReturns($fns);
         $verify = \getenv('NBE_CELL_VERIFY') === '1';
         foreach ($fns as $fd) {
             if (isset(Lower::$refusals[$fd->name])) {
