@@ -1465,3 +1465,10 @@ An earlier base run on the live tree (load 15) read 240.6 s / 562 s, footprint 4
 - **Found on the way**: a one-element list literal holding an int local, popped with `array_pop`, read its element back
   as null in the compiled compiler (the write through it appended to a list): repro
   `tests/aot/repro/wrong/array_pop_literal_int_local_null` (XFAIL, not filed); the walks use an append-only queue.
+- **Gates** (final tree): `tests/native/run.sh -P 4` 501 / 501 after every commit (suite wall 242 → 244 s, CPU 884 →
+  797 s: small programs are front end and link); ELF objects of every native case, arm64 + x86_64 (1002), byte-identical
+  to the base after every commit, and with `-j 4` + `NBE_PAR_MIN=0` (parallel loop forced) against the base's `-j 1`;
+  the self-compile's sections identical to the base's; `NBE_OPT_BENCH` digest unchanged; `--arch x86_64` 463 / 465
+  (`nat_cell_dispatch_std_default`, `nat_m17_refused`: no x86_64 libssl under Rosetta, as §31);
+  `tools/native_cache_test.php --e2e` PASS (format `npc8`); `tools/native_refusals.sh --run` 2971 cases, 2814 pass /
+  28 wrong (the base's tally); fixpoint: three `bin/build` generations byte-identical (72 438 944 bytes).
