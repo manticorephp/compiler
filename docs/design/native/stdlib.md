@@ -1512,3 +1512,22 @@ the self-compiled binaries differ only in `LC_UUID` and the code signature (49 b
 
 Parallel lowering (roadmap row 4) was audited, not built: [parallel.md](parallel.md) §8 lists what blocks a chunked
 lowering merged in chunk order. Caching lowered functions (#814 part 2) waits on the same work.
+
+## 34. Runtime port of PR #819 (2026-11-24, `spike/native-rt-port`)
+
+Three LLVM-runtime fixes from `perf/runtime-hot`, checked against the native helpers (layouts come from `MemoryAbi`;
+no offset is hard-coded):
+
+| Fix | Native state |
+|---|---|
+| Bucket index: double in place (`6f1dc58ed`) | **Ported** (`ArrayRuntime::ixAdd`). Past 0.7 load the new side-array (2x, `bucketsAlloc`: arena or malloc) is filled by rehashing the old bucket words alone (each carries its home, `h32`); the old one is freed unless the array is an arena array. No entry, key or hash is read. Before: `IX_DROP`, then `ixBuild` re-read every entry on the next lookup. |
+| `rc_release` skips `cc_add_root` for PURPLE / GREEN (`40c361cee`) | **Already so.** `ObjectRuntime::release` calls `CycleRuntime::ROOT` only when the colour bits of the just-decremented word are 0 (BLACK), a stricter test than LLVM's PURPLE/GREEN mask; `RefRuntime` reaches `ROOT_*` through the same helpers. |
+| `php_strtod`: no libc call for a non-number (`1e3a4b509`) | **Already so.** `CellRuntime::strNum` is a hand parser (whitespace, sign, digits); libc `strtod` runs only over an already validated fraction / exponent / overflow prefix, never for a word. `strStr` reads `y` only when `x` is numeric. No `localeconv`. |
+
+Measured (`--backend=native`, 1.2 M `isset`+insert of string keys into 1 M-key arrays x4, user CPU, 5 runs each):
+0.75-0.78 s before, 0.72-0.76 s after (about 3 %). A pure append-and-lookup loop has only log2(n) doublings, so the
+gain is small; the LLVM figure (15 M -> 6.7 M index rebuilds) comes from many mid-size arrays under churn.
+
+Tests: `nat_rt_index_grow` (several doublings with interleaved lookups, unset, copy, order, int keys),
+`nat_rt_cycle_purple` (repeated release of a shared object, cycles, destructor order), `nat_rt_str_loose_eq`
+(leading-byte edge cases of `==`, `<=>`, `is_numeric`, casts).

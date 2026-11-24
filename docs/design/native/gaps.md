@@ -550,6 +550,8 @@ Self-compile after the memory rounds: 850–930 s wall, front end ~70 s, the res
 6. **Front end** (~70 s, the floor after 3–4): per-pass profile first (`MANTICORE_PHASE_TRACE`), then per-function passes into the workers, fewer or semi-naive `InferTypes` re-runs, later per-module inference with summaries, cache and parallel workers (#817).
 7. **Self-host on native** (user decision 2026-11-24): after 3–4, `bin/build --native` (flag) once the natively built compiler reaches the fixpoint and passes all of tests/aot (blocker today: `generics_reified_misfit_arg`, `ConstFold::foldNewObj`); native becomes the default after the Linux gate and difftest, LLVM stays behind a flag. From-pin bootstrap goes native only after a release that ships the backend and a `BOOTSTRAP_VERSION` raise (two-step rule).
 
+8. **Runtime hot-path fixes of PR #819** — DONE (`spike/native-rt-port`, `stdlib.md` §34): bucket-index in-place doubling ported (~3 % on a 1 M-key insert+isset loop); PURPLE/GREEN root skip and the no-libc `strtod` for non-numbers were already native.
+
 Target: cold backend 20–30 s at `-j 9`, warm rebuild seconds.
 
 Shared-memory threads are not on this list: the runtime has non-atomic rc, a per-process arena and exception slot (`docs/async.md`), so parallelism here means processes.
