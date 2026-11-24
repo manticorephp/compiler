@@ -653,6 +653,7 @@ final class Monomorphize implements Pass
             $np->elemGuessed = $p->elemGuessed;
             $np->elemGuessWithdrawn = $p->elemGuessWithdrawn;
             $np->refKept = $p->refKept;
+            $np->nullHinted = $p->nullHinted;
             // (a dimension keyed off a spread is a run-time split, not the site's repr: the scan may still withdraw it)
             $np->monoDim = isset($isDim[$idx]) && !$spread;
             $np->docElemClaim = $p->docElemClaim && !isset($isDim[$idx]);
@@ -1031,6 +1032,7 @@ final class Monomorphize implements Pass
             $np->elemGuessed = $p->elemGuessed;
             $np->elemGuessWithdrawn = $p->elemGuessWithdrawn;
             $np->refKept = $p->refKept;
+            $np->nullHinted = $p->nullHinted;
             $np->monoDim = $p->monoDim;
             $np->docElemClaim = $p->docElemClaim;
             $np->docClaim = $p->docClaim;

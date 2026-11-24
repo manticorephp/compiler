@@ -399,6 +399,11 @@ trait LowerCellObjects
             if ($tk === 'c' && ($rk === 'i' || $rk === 'f')) {
                 return $this->typedResult($n->type, $this->cellMark($r));
             }
+            if ($tk !== $rk && ($rk === 'i' || $rk === 'f') && $tk !== '') {
+                // a class whose method answers another class than the site reads (`count($c)` of a Countable whose
+                // `count()` is untyped): boxed, then php's conversion to the site's class
+                return $this->typedResult($n->type, $this->cellMark($this->ownedCell($r, $rt)));
+            }
             if ($tk !== $rk) {
                 $this->reject('method ' . $k . '::' . $m . ' into', $n->type->toString());
             }
@@ -442,6 +447,16 @@ trait LowerCellObjects
         /** @var Node[] $out */
         $out = [];
         $variadic = $np > 0 && $fd->params[\count($fd->params) - 1]->variadic;
+        if ($variadic) {
+            // the site knew no callee (an erased receiver): its trailing arguments become the variadic pack
+            $packed = $this->packRaw($fd, $skip, $n->args);
+            if ($packed !== $n->args) {
+                $pm = new MethodCall_($n->object, $n->method, $packed, $n->type);
+                $pm->line = $n->line;
+                $n = $pm;
+                $variadic = false;
+            }
+        }
         foreach ($n->args as $i => $a) {
             $p = $fd->params[$i + $skip] ?? null;
             if ($p === null && !$variadic) {
@@ -580,7 +595,8 @@ trait LowerCellObjects
     private function cellReadArm(string $k, Node $recv, int $cid, string $p, bool $fresh = false): int
     {
         $g = $this->propKeyOf($k, $p, '__get');
-        if ($g === 'none' && $this->quietProp) {
+        if (($g === 'none' || \str_starts_with($g, 'vis:')) && $this->quietProp) {
+            // (`??` / isset: an undefined or inaccessible property is not set)
             return $this->cellConst(MemoryAbi::CELL_NULL);
         }
         if ($g === 'none') {
@@ -631,6 +647,36 @@ trait LowerCellObjects
         }
         $mark = \count($this->tmpV);
         [$c, $owned] = $this->cellRecv($n->object);
+        /** @var int[] $ecids */
+        $ecids = [];
+        foreach (self::$enumDefs as $en) {
+            if (!$this->ct->has($en->name)) {
+                $ecids[] = $en->classId;
+            }
+        }
+        if ($ecids !== []) {
+            // an enum case (no arm of the class switch) is immutable: php's Error before any arm
+            $go = $this->f->newBlock();
+            $isObj = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $go->id, $isObj->id));
+            $this->start($isObj);
+            $cid = $this->cellCid($c);
+            foreach ($ecids as $ec) {
+                $bad = $this->f->newBlock();
+                $next = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($ec)], 0, false, '', 'eq', $bad->id, $next->id));
+                $saved = $this->enterCold($bad);
+                $this->rt->needsCname = true;
+                $m1 = $this->call(Runtime::CONCAT, [$this->lit($p === 'name' || $p === 'value' ? 'Cannot modify readonly property ' : 'Cannot create dynamic property '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
+                $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::$' . $p)], 's');
+                $this->release($m1);
+                $this->raise('Error', $m2, true);
+                $this->cur = $saved;
+                $this->start($next);
+            }
+            $this->br($go);
+            $this->start($go);
+        }
         $key = fn(string $k): string => $this->propKeyOf($k, $p, '__set');
         $arm = fn(string $k, Node $recv, int $cid): int => $this->cellStoreArm($k, $recv, $cid, $n, $p, $rk);
         $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Attempt to assign property "' . $p . '" on ');
@@ -644,6 +690,13 @@ trait LowerCellObjects
     /** One class arm of a property store on a cell receiver ({@see cellPropStore}); `$p` names the property (`$n`'s, or a dynamic name's candidate). */
     private function cellStoreArm(string $k, Node $recv, int $cid, StoreProperty $n, string $p, string $rk): int
     {
+        $sen = self::enumOf(Type::obj($k));
+        if ($sen !== null) {
+            // an enum case is immutable ({@see storeProperty})
+            $ro = $p === 'name' || ($p === 'value' && $sen->backing !== '');
+            $this->raiseText(($ro ? 'Cannot modify readonly property ' : 'Cannot create dynamic property ') . \ltrim($sen->name, '\\') . '::$' . $p);
+            return $this->cellZero($rk);
+        }
         $g = $this->propKeyOf($k, $p, '__set');
         if ($g === 'none') {
             $ro = $this->readonlyChain($k);

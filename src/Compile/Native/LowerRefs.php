@@ -562,8 +562,20 @@ trait LowerRefs
     }
 
     /** Function entry, after the parameters: module cells, frame boxes, the `own` vregs. */
+    /** @var array<string, int> a scalar / string / object reference the function unsets → its "unbound" flag vreg (1 after `unset`, 0 after a store) */
+    private array $unboundFlag = [];
+
     private function refEntry(): void
     {
+        $this->unboundFlag = [];
+        foreach ($this->rp->addressed as $name => $_) {
+            if (\in_array($this->localKind[$name] ?? '', ['i', 'f', 's', 'o'], true) && $this->unsetsLocal((string)$name)) {
+                // `unset($n)` of a static / global int breaks the binding: isset answers false until the next store
+                $fv = $this->f->newVreg();
+                $this->emit(new LirOp('const', $fv, [], 0));
+                $this->unboundFlag[(string)$name] = $fv;
+            }
+        }
         foreach ($this->rp->addressed as $name => $_) {
             if (isset($this->rp->kept[$name])) {
                 // the box the caller handed (a kept by-ref param, a thunk's by-ref `__aN` bound in thunkEntry): never
@@ -738,6 +750,9 @@ trait LowerRefs
     /** `$name = value` through `addr` (§4): the new value co-owned unless fresh, the displaced one released after the store. */
     private function refStore(StoreLocal $n): int
     {
+        if (isset($this->unboundFlag[$n->name])) {
+            $this->emit(new LirOp('const', $this->unboundFlag[$n->name], [], 0));
+        }
         $name = $n->name;
         $k = $this->localKind[$name];
         $val = $n->value;
@@ -900,15 +915,18 @@ trait LowerRefs
     private function refIncDec(IncDec $n, bool $value): int
     {
         if ($this->localKind[$n->name] === 'c') {
-            if ($value && !$n->prefix) {
-                $this->reject('postfix ' . $n->op . $n->op . ' of reference $' . $n->name . ' in value context', 'cell');
-            }
-            // the step's result is fresh (+1 for a string / big step); the slot drops what it displaced
+            // the step's result is fresh (+1 for a string / big step); the slot drops what it displaced — or, for a
+            // postfix value (`$x++` of a by-ref untyped param in an arrow fn's return), the site holds it to the
+            // statement's end as the expression's value
             $old = $this->refLoad($n->name);
             $this->raiseUsed['TypeError'] = true;
             $d = $this->call(CellRuntime::INCDEC, [$old, $this->kInt($n->op === '-' ? 1 : 0)], 'c');
             $this->trefCheck($this->boxAt($n->name), $d, self::TREF_STEP);
             $this->refPut($n->name, $d);
+            if ($value && !$n->prefix) {
+                $this->holdCellResult($old);
+                return $old;
+            }
             $this->cellDrop($old);
             return $d;
         }
@@ -1063,9 +1081,7 @@ trait LowerRefs
                 $e = $this->refElemAny($e, $l);
                 continue;
             }
-            $this->pureKey($l->index);
-            $kk = $this->keyKind($l->index);
-            $key = $this->expr($l->index);
+            [$kk, $key] = $this->refKey($e, $l->index);
             $box = $this->call($this->keyed($kk, RefRuntime::BOX, RefRuntime::BOX . '_s', RefRuntime::BOX . '_c'), [$e, $key], 'i');
             $this->freshKey($l->index, $kk, $key);
             $this->stamp($this->ldw($e, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
@@ -1118,9 +1134,72 @@ trait LowerRefs
      * as class `$k` ('' = the slot's own); a cell slot holding a REF answers its box's value word. Null receivers
      * raise php's Error.
      */
-    private function propSlotAddr(\Compile\Mir\PropertyAccess_ $p, Node $at, string $k = ''): int
+    private function propSlotAddr(\Compile\Mir\PropertyAccess_ $p, Node $at, string $k = '', ?Type $want = null): int
     {
         $obj = $p->object;
+        if ($obj instanceof LoadLocal && self::kind($obj->type) === 'c' && $k !== '' && $k !== 'c' && $this->ct->classes !== []) {
+            // an erased receiver (`$o->i` of a `mixed $o`): a switch on its class, each class whose slot is of the
+            // parameter's class hands that slot's address; any other class raises (php would bind a dynamic / magic one)
+            $prop = $p->property;
+            $key = function (string $cls) use ($prop, $k): string {
+                $cd = $this->ct->classes[$cls];
+                $meta = $cd->propertyMeta[$prop] ?? null;
+                if ($cd->propertyOffset($prop) < 0 || $cd->propertyWidth($prop) !== 8 || ($cd->propertyReadonly[$prop] ?? false)
+                    || ($cd->propHooks[$prop] ?? null) !== null || isset(Program::$tref[$cls . '::' . $prop])
+                    || self::kind($this->slotType($cls, $prop)) !== $k
+                    || ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass))) {
+                    return 'no';
+                }
+                return 'slot:' . (string)$cd->propertyOffset($prop);
+            };
+            // a typed-element array slot into an erased array param: the buffer the callee leaves CELL-hinted is converted
+            // back after the call (PROP_BACK, as for a typed receiver) — by one class, so every class answering the name
+            // must hold that same slot type
+            /** @var array<string, Type> $slotTypes */
+            $slotTypes = [];
+            foreach ($this->ct->classes as $cls => $_) {
+                if ($k === 'a' && $key((string)$cls) !== 'no') {
+                    $st = $this->slotType((string)$cls, $prop);
+                    $slotTypes[$st->toString()] = $st;
+                }
+            }
+            $back = null;
+            foreach ($slotTypes as $st) {
+                if (self::typedElems($st) && ($want === null || $want->toString() !== $st->toString())) {
+                    if (\count($slotTypes) !== 1) {
+                        $this->reject('reference to property ' . $prop . ' of ' . $obj->kind, $at->kind);
+                    }
+                    $back = $st;
+                }
+            }
+            $addr = $this->cellObjSwitch($this->cellOf($obj), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop): int {
+                if ($key($cls) === 'no') {
+                    $this->raiseClassMsg($cid, 'Cannot pass property ', '::$' . $prop . ' by reference');
+                    return $this->kInt(0);
+                }
+                $o = $this->expr($recv);
+                $this->initCheck($cls, $prop, $o, false);
+                $a = $this->f->newVreg();
+                $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($cls, $prop), true));
+                return $a;
+            }, null, 'Attempt to modify property "' . $prop . '" on ');
+            if ($back !== null) {
+                $this->postPush(self::PROP_BACK, -1, false, $addr, $back);
+            }
+            return $addr;
+        }
+        $bc = $obj instanceof LoadLocal && self::kind($obj->type) === 'o' ? $this->objClass($obj) : '';
+        if ($bc !== '' && $this->ct->has($bc) && $this->ct->classes[$bc]->propertyOffset($p->property) < 0 && $this->ct->classes[$bc]->hasBag
+            && ($k === '' || $k === 'c') && $this->magicFn($obj->type, $p->property, '__get') === '' && !$this->freshObj($obj)) {
+            // a dynamic property (`$inc($std->p)`): its bag element promoted to a REF box, whose value word is the slot
+            $o = $this->expr($obj);
+            $this->nullGuard($obj, $o, 'Attempt to modify property "' . $p->property . '" on null');
+            $this->late[self::BAGSLOT] = true;
+            $s = $this->call(self::BAGSLOT, [$o], 'i');
+            $box = $this->call(RefRuntime::BOX . '_s', [$s, $this->lit($p->property)], 'i');
+            $this->stamp($this->ldw($s, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
+            return $box;
+        }
         if (!($obj instanceof LoadLocal) || self::kind($obj->type) !== 'o' || $this->freshObj($obj)
             || $this->magicFn($obj->type, $p->property, '__get') !== '' || $this->hookFn($obj->type, $p->property, 'get') !== ''
             || $this->hookFn($obj->type, $p->property, 'set') !== '') {
@@ -1335,6 +1414,9 @@ trait LowerRefs
     /** `unset($x)` of an A name: the binding is broken, the name is a fresh variable (a scoped foreach var: nothing). */
     private function refUnset(string $name): void
     {
+        if (isset($this->unboundFlag[$name])) {
+            $this->emit(new LirOp('const', $this->unboundFlag[$name], [], 1));
+        }
         if (isset($this->rp->scopedVar[$name]) && !isset($this->refOwn[$name])) {
             return;
         }
@@ -1493,7 +1575,7 @@ trait LowerRefs
                 $bx = $this->propBox($root, $a);
                 return $pk === 'c' ? $bx : $this->refConvert($bx, $p, $ctx, $pi, $line);
             }
-            $addr = $this->propSlotAddr($root, $a, $pk);
+            $addr = $this->propSlotAddr($root, $a, $pk, $p->type);
             if ($pk === 'a' && self::typedElems($pt) && !self::typedElems($p->type)) {
                 // a typed-element property into an erased array param (`array_splice($this->a, …)`): a buffer the
                 // callee leaves CELL-hinted is converted back to the slot's class after the call, as for a local
@@ -1815,10 +1897,33 @@ trait LowerRefs
             . ', null given' . ($this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
     }
 
+    /**
+     * Key class and value of a reference level's index: a pure key, or the append `[]` (php binds the element appended
+     * at the array's next integer key; an empty array's null buffer starts at 0).
+     * @return array{0: string, 1: int}
+     */
+    private function refKey(int $slot, Node $idx): array
+    {
+        if ($idx->kind !== Node::KIND_NULL_CONST) {
+            $this->pureKey($idx);
+            return [$this->keyKind($idx), $this->expr($idx)];
+        }
+        $buf = $this->ldw($slot, 0);
+        $d = $this->f->newVreg();
+        $has = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('const', $d, [], 0));
+        $this->emit(new LirOp('cbr', -1, [$buf], 0, true, '', 'eq', $join->id, $has->id));
+        $this->start($has);
+        $this->emit(new LirOp('mov', $d, [$this->ldw($buf, MemoryAbi::ARRAY_NEXT_INT_OFFSET)]));
+        $this->br($join);
+        $this->start($join);
+        return ['i', $d];
+    }
+
     /** An outer level of {@see elemBox}: its element is an array ('a') or a cell holding one ('c', REF-deref'd by the slot helper). */
     private function refElemAny(int $slot, ArrayAccess_ $lv): int
     {
-        $this->pureKey($lv->index);
         if (self::kind($lv->array->type) === 'c') {
             return $this->refElemRaw($slot, $lv, 'c', MemoryAbi::ARRAY_ELEM_HINT_CELL);
         }
@@ -1832,8 +1937,7 @@ trait LowerRefs
     /** `a_ref_slot` of one level with the element's null word `$ek`, the buffer stamped `$hint`. */
     private function refElemRaw(int $slot, ArrayAccess_ $lv, string $ek, int $hint): int
     {
-        $kk = $this->keyKind($lv->index);
-        $key = $this->expr($lv->index);
+        [$kk, $key] = $this->refKey($slot, $lv->index);
         $e = $this->call($this->keyed($kk, RefRuntime::SLOT, RefRuntime::SLOT . '_s', RefRuntime::SLOT . '_c'), [$slot, $key, $this->nullOf($ek)], 'i');
         $this->freshKey($lv->index, $kk, $key);
         if ($hint === MemoryAbi::ARRAY_ELEM_HINT_CELL) {

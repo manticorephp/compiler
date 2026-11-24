@@ -320,10 +320,85 @@ trait LowerBags
      * undeclared one asks `__isset(name)` when the class has it, else the bag (undeclared) or false; a non-object
      * (or null) receiver is not set. Nothing raises.
      */
+    /**
+     * `unset($o->$name)`: per class, a declared name visible from the scope is the slot's unset, an inaccessible or
+     * undeclared one asks `__unset(name)` when the class has it, else the bag (undeclared) or nothing. A non-object
+     * receiver does nothing (php).
+     */
+    private function dynPropUnset(\Compile\Mir\DynProp_ $t): void
+    {
+        $mark = \count($this->tmpV);
+        [$c, $owned, $base] = $this->dynRecv($t->object, 'Attempt to modify property on ');
+        [$nm, $nmFresh] = $this->dynName($t->name);
+        $magic = function (string $k, Node $recv) use ($nm): int {
+            $this->callMethod($this->ct->methodFn($k, '__unset'), $this->expr($recv), [$this->strLocal($nm)], $this->stmtLive);
+            return $this->kInt(0);
+        };
+        $arm = function (string $k, Node $recv, int $cid) use ($nm, $magic): int {
+            $cd = $this->ct->classes[$k];
+            return $this->nameSwitch($k, $nm, 'i', function (string $p) use ($k, $recv, $magic, $cid): int {
+                $g = $this->propKeyOf($k, $p, '__unset');
+                if (\str_starts_with($g, 'magic:')) {
+                    return $magic($k, $recv);
+                }
+                if (\str_starts_with($g, 'vis:')) {
+                    $this->raiseText($this->propVisText($g, $p));
+                    return $this->kInt(0);
+                }
+                if ($g === 'none') {
+                    return $this->kInt(0);
+                }
+                $this->propUnset(new PropertyAccess_($recv, $p, Type::cell()));
+                return $this->kInt(0);
+            }, function () use ($cd, $k, $recv, $nm, $magic): int {
+                if ($this->ct->methodFn($k, '__unset') !== '') {
+                    return $magic($k, $recv);
+                }
+                if ($cd->hasBag) {
+                    $this->late[self::BAGSLOT] = true;
+                    $this->late[self::BAG_UNSET] = true;
+                    $this->call(self::BAG_UNSET, [$this->expr($recv), $nm], '');
+                    $this->checkExc($this->stmtLive);
+                }
+                return $this->kInt(0);
+            });
+        };
+        $this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '', $base);
+        $this->truncTmp($mark);
+        if ($nmFresh) {
+            $this->release($nm);
+        }
+        if ($owned) {
+            $this->cellDrop($c);
+        }
+    }
+
+    /** @var array<int, bool> DynProp_ nodes (spl_object_id) whose receiver {@see dynPropIsset} already tested for null */
+    private array $nonNullRecv = [];
+
     private function dynPropIsset(\Compile\Mir\DynProp_ $t): int
     {
-        if (self::kind($t->object->type) === 'o' && self::mayBeNull($t->object)) {
-            $this->reject('isset of a dynamic property of a nullable object', $t->object->type->toString());
+        if (self::kind($t->object->type) === 'o' && self::mayBeNull($t->object) && !isset($this->nonNullRecv[\spl_object_id($t)])) {
+            if ($this->freshObj($t->object)) {
+                $this->reject('isset of a dynamic property of a nullable object', $t->object->type->toString());
+            }
+            // a null receiver is not set; any other object goes through the switch below
+            $o = $this->expr($t->object);
+            $tmp = '__dn' . (string)$this->kfN++;
+            $this->localKind[$tmp] = 'o';
+            $this->locals[$tmp] = $o;
+            $d = $this->f->newVreg();
+            $nz = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('const', $d, [], 0));
+            $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'eq', $join->id, $nz->id));
+            $this->start($nz);
+            $inner = new \Compile\Mir\DynProp_(new \Compile\Mir\LoadLocal($tmp, $t->object->type), $t->name, $t->type);
+            $this->nonNullRecv[\spl_object_id($inner)] = true;
+            $this->emit(new LirOp('mov', $d, [$this->dynPropIsset($inner)]));
+            $this->br($join);
+            $this->start($join);
+            return $d;
         }
         $mark = \count($this->tmpV);
         [$c, $owned, $base] = $this->dynRecv($t->object, '');
@@ -639,9 +714,15 @@ trait LowerBags
         $b->at($repl);
         $old = $b->ld($e, 0);
         if (Program::$refCells) {
-            // a property bound by reference (`$o->$k = &$x`): the store writes through the box
+            // a property bound by reference (`$o->$k = &$x`): the store writes through the box — unless the value is a
+            // REF itself, a new binding (`$o->$k = &$z` after `&$y`), which replaces the old one
             $thru = $b->block();
             $plain = $b->block();
+            $chk = $b->block();
+            $vt = $b->f->newVreg();
+            $b->emit(new LirOp('asri', $vt, [$v], MemoryAbi::CELL_TAG_SHIFT));
+            $b->cbr('eq', $vt, MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_REF) >> MemoryAbi::CELL_TAG_SHIFT, true, $plain, $chk);
+            $b->at($chk);
             $tg = $b->f->newVreg();
             $b->emit(new LirOp('asri', $tg, [$old], MemoryAbi::CELL_TAG_SHIFT));
             $b->cbr('eq', $tg, MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_REF) >> MemoryAbi::CELL_TAG_SHIFT, true, $thru, $plain);

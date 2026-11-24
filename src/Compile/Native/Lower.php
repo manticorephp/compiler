@@ -1727,8 +1727,13 @@ final class Lower
             }
             for ($i = \count($stack) - 1; $i > $to; $i--) {
                 if ($this->loopCur[$i] === -2) {
-                    // ponytail: an object loop past its own exit strands its iterator (held by the loop's temporaries)
-                    $this->reject('break ' . (string)$n->level . ' out of a loop holding its subject', '');
+                    if (!isset($this->loopHeld[$i])) {
+                        $this->reject('break ' . (string)$n->level . ' out of a loop holding its subject', '');
+                    }
+                    // an IteratorAggregate loop left past its own exit gives back its iterator (and a fresh subject)
+                    foreach ($this->loopHeld[$i] as $held) {
+                        $this->objRelease($held);
+                    }
                 }
             }
             // the inner loops left past their own exits give back their owned subjects / arena marks (the target loop's
@@ -2845,6 +2850,17 @@ final class Lower
                 }
             }
         }
+        if ($n instanceof LoadLocal && $this->isRef($n->name) && $this->localKind[$n->name] === 'c' && self::enumOf($n->type) === null
+            && $n->type->class !== 'Ffi\\Ptr' && \in_array(self::kind($n->type), ['i', 'f', 'o', 'a', 's'], true)) {
+            // a cell reference the front end narrowed at this read (a by-ref out param, `while (($r = f($st)) > 0)`):
+            // php's int / float of the cell, a pointer payload borrowed — as a cell local's read below
+            $k = self::kind($n->type);
+            $c = $this->refLoad($n->name);
+            if ($k === 'i' || $k === 'f') {
+                return $this->call($k === 'f' ? CellRuntime::TO_FLOAT : CellRuntime::TO_INT, [$c], $k);
+            }
+            return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        }
         if ($n instanceof LoadLocal && $this->isRef($n->name)) {
             if (self::kind($n->type) !== $this->localKind[$n->name]) {
                 $this->reject('read of $' . $n->name, $n->type->toString());
@@ -2869,6 +2885,10 @@ final class Lower
             return $this->call($f ? CellRuntime::TO_FLOAT : CellRuntime::TO_INT, [$this->locals[$n->name]], $f ? 'f' : 'i');
         }
         if ($n instanceof LoadLocal) {
+            if (!isset($this->locals[$n->name]) && self::kind($n->type) !== '' && self::kind($n->type) === ($this->localKind[$n->name] ?? '')) {
+                // a loop body lowered before the condition that stores the local (`while (($r = f()) > 0) { … $r … }`)
+                $this->local($n->name);
+            }
             if (!isset($this->locals[$n->name]) || self::kind($n->type) !== ($this->localKind[$n->name] ?? '')) {
                 $this->reject('read of $' . $n->name, $n->type->toString());
             }
@@ -4035,6 +4055,9 @@ final class Lower
     /** @var array<string, bool> functions nothing defines, called under `--allow-undefined-traps` ({@see walk}) */
     public static array $undefinedFns = [];
 
+    /** @var array<int, int[]> loop depth → the objects an IteratorAggregate foreach at that depth owns (released by a `break N` past it) */
+    private array $loopHeld = [];
+
     private function userCall(Call $n, bool $raw = false): int
     {
         if (isset(self::$undefinedFns[$n->function])) {
@@ -4056,9 +4079,12 @@ final class Lower
             return $this->overArity($n);
         }
         $over = [];
+        $drop = [];
         if ($fd !== null) {
             [$fargs, $over] = $this->faSplit($fd, 0, $n->args);
-            if ($over !== []) {
+            // surplus arguments nothing reads: evaluated after the bound ones and dropped (php)
+            [$fargs, $drop] = $this->surplusSplit($fd, 0, $fargs);
+            if ($over !== [] || \count($fargs) !== \count($n->args)) {
                 $m = new Call($n->function, $fargs, $n->type);
                 $m->line = $n->line;
                 $m->ownLive = $n->ownLive;
@@ -4076,6 +4102,7 @@ final class Lower
         $post = \count($this->postName);
         $top = $this->slotTop;
         $args = $this->argVals($fd, 0, $n->args, $n->line, true);
+        $this->dropSurplus($drop);
         $this->nullArgChecks($fd, $n, $args);
         $this->faPush($fd, $n->srcArgc, $over);
         $rk = RefPlan::retBox($fd) ? 'i' : self::kind($fd->returnType);

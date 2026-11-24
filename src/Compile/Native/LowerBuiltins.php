@@ -2010,9 +2010,13 @@ trait LowerBuiltins
             || self::kind($n->value->type) !== 's') {
             $this->reject('string offset write', $base->type->toString());
         }
-        $this->int($n->index);
+        // a cell offset (a local re-kinded at a join): php's offset rules, as a read's ({@see strAt})
+        $cellKey = $n->index->type->kind === Type::KIND_CELL;
+        if (!$cellKey) {
+            $this->int($n->index);
+        }
         $mark = \count($this->tmpV);
-        $i = $this->expr($n->index);
+        $i = $cellKey ? $this->cellStrOffset($n->index) : $this->expr($n->index);
         $v = $this->expr($n->value);
         $this->holdIfFresh($n->value, $v);
         $this->truncTmp($mark);

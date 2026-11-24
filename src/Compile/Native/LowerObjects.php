@@ -319,7 +319,9 @@ trait LowerObjects
         $bt = $this->globalBinding[$n->global] ?? null;
         if ($bt !== null && self::kind($bt) !== $k) {
             // `$GLOBALS['x'] = v` into the module cell `global $x` binds: the binding's representation wins
-            if (self::kind(self::under($n->value)->type) !== self::kind($bt)) {
+            // (a cell into a scalar binding converts below, as into a typed static: `$GLOBALS['n'] = $GLOBALS['n'] + 1`)
+            $vk = self::kind(self::under($n->value)->type);
+            if ($vk !== self::kind($bt) && !($vk === 'c' && \in_array(self::kind($bt), ['i', 'f', 's'], true) && $bt->class !== 'Ffi\\Ptr')) {
                 $this->reject('global ' . $n->global . ' stored as ' . $n->value->type->toString() . ', bound as ' . $bt->toString(), '');
             }
             $dt = $bt;
@@ -382,6 +384,17 @@ trait LowerObjects
             if (self::freshArr($val)) {
                 $this->arrRelease($r);
             }
+        } elseif ($k === 'a' && self::kind(self::under($n->value)->type) === 'a' && self::enumCellsOf(self::under($n->value)->type, $dt) !== null) {
+            // an enum array (ordinals under an INT hint) into an erased / cell-element static: the case singletons, a fresh
+            // buffer (the slot's +1)
+            $val = self::under($n->value);
+            [$fn, $en] = self::enumCellsOf($val->type, $dt);
+            $this->usedEnums[$en->name] = true;
+            $r = $this->expr($val);
+            if (!self::freshArr($val)) {
+                $this->call(ArrayRuntime::RETAIN, [$r], '');
+            }
+            $v = $this->call($fn, [$r, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a');
         } else {
             $val = self::under($n->value);
             $v = $this->argFor($k, $val);
@@ -725,6 +738,10 @@ trait LowerObjects
         if ($pk === 'c' && $a->kind === Node::KIND_NULL_CONST) {
             return $this->cellConst(MemoryAbi::CELL_NULL);
         }
+        if ($pk === 'a' && $a->kind === Node::KIND_NULL_CONST) {
+            // null into an array slot: native `[]` is the null buffer (cells.md lead decision 2)
+            return $this->kInt(0);
+        }
         if ($pk === 'i' && $a->kind === Node::KIND_NULL_CONST) {
             // only a `?Ffi\Ptr` slot is int-class and nullable (`?int` / `?bool` are cells): null is address 0
             return $this->kInt(0);
@@ -846,6 +863,21 @@ trait LowerObjects
                 // convert into (`vec[vec[int]]`): reading cells as raw words would be garbage
                 $this->reject('cell-element array ' . $a->type->toString() . ' into ' . $fd->name . '($' . $p->name . ': ' . $p->type->toString() . ')', $a->kind);
             }
+            $aec = $pk === 'a' && self::kind($a->type) === 'a' && $p->type->isArray() ? self::enumCellsOf($a->type, $p->type) : null;
+            if ($aec !== null) {
+                // an enum array (ordinals under an INT hint) into a parameter of erased / cell elements (`array_values`):
+                // the case singletons, a converted +1 copy given back after the call
+                [$fn, $aen] = $aec;
+                $this->usedEnums[$aen->name] = true;
+                $v = $this->expr($a);
+                if (!self::freshArr($a)) {
+                    $this->call(ArrayRuntime::RETAIN, [$v], '');
+                }
+                $t = $this->call($fn, [$v, $this->adrSym('nrt_enum_' . (string)$aen->classId)], 'a');
+                $this->holdArg($t, 'a', $t);
+                $vals[] = $t;
+                continue;
+            }
             $v = $this->argFor($pk, $a);
             if (!$this->holdIfFresh($a, $v)) {
                 $this->holdPropArg($a, $v);
@@ -864,6 +896,28 @@ trait LowerObjects
             }
         }
         return $vals;
+    }
+
+    /**
+     * An enum array `$a` (one or two levels down) going where `$want` holds no enum at that level: the runtime that turns
+     * its ordinals into the case singletons, and the enum. Null for anything else.
+     * @return array{0: string, 1: \Compile\Mir\EnumDef}|null
+     */
+    private static function enumCellsOf(Type $a, Type $want): ?array
+    {
+        $el = $a->element;
+        if ($el === null) {
+            return null;
+        }
+        $en = self::enumOf($el);
+        if ($en !== null) {
+            return $want->element === null || self::enumOf($want->element) === null ? [ArrayRuntime::ENUM_CELLS, $en] : null;
+        }
+        if ($el->kind === Type::KIND_ARRAY && $el->element !== null && ($en = self::enumOf($el->element)) !== null) {
+            $we = $want->element;
+            return $we === null || !$we->isArray() || $we->element === null || self::enumOf($we->element) === null ? [ArrayRuntime::ENUM_CELLS2, $en] : null;
+        }
+        return null;
     }
 
     /** Does array type `$a` hold cells at a level where `$p` names a class (`array<string, vec[cell]>` into `array<string, bool[]>`)? */
@@ -1294,8 +1348,9 @@ trait LowerObjects
         $c = $n->class;
         if (!$this->ct->has($c)) {
             // a class this program does not have (prelude code behind a feature the program never enables: the lazy
-            // ghosts' WeakMap): php's Error at the site, as an undeclared class is
-            $this->raiseText('Class "' . \ltrim($c, '\\') . '" not found');
+            // ghosts' WeakMap): php's Error at the site, as an undeclared class is; an interface / enum: php's own Error
+            $kind = $this->ct->isInterface($c) ? 'interface' : (self::enumOf(Type::obj($c)) !== null ? 'enum' : '');
+            $this->raiseText($kind !== '' ? 'Cannot instantiate ' . $kind . ' ' . \ltrim($c, '\\') : 'Class "' . \ltrim($c, '\\') . '" not found');
             return $this->kInt(0);
         }
         $cd = $this->ct->classes[$c];
@@ -1391,6 +1446,33 @@ trait LowerObjects
             return [$args, []];
         }
         return [\array_slice($args, 0, \max(0, $n)), \array_slice($args, \max(0, $n))];
+    }
+
+    /**
+     * Arguments as written (an invoke of an object, an erased receiver's site) for a variadic `$fd`: the trailing ones
+     * become the pack the body reads. Unchanged for a non-variadic body, a spread, or too few to reach the pack.
+     * @param Node[] $args
+     * @return Node[]
+     */
+    private function packRaw(FunctionDef $fd, int $skip, array $args): array
+    {
+        $np = \count($fd->params) - $skip;
+        if ($np < 1 || !$fd->params[\count($fd->params) - 1]->variadic || $fd->params[\count($fd->params) - 1]->byRef
+            || self::hasSpread($args) || \count($args) < $np - 1) {
+            return $args;
+        }
+        $vp = $fd->params[\count($fd->params) - 1];
+        if (\count($args) === $np && $args[$np - 1] instanceof \Compile\Mir\ArrayLit) {
+            // (already packed by the front end)
+            return $args;
+        }
+        $el = $vp->type->element ?? Type::cell();
+        /** @var \Compile\Mir\ArrayElement_[] $els */
+        $els = [];
+        foreach (\array_slice($args, $np - 1) as $a) {
+            $els[] = new \Compile\Mir\ArrayElement_(null, self::kind($el) === 'c' && self::kind($a->type) !== 'c' ? new \Compile\Mir\Box_($a, Type::cell()) : $a);
+        }
+        return \array_merge(\array_slice($args, 0, $np - 1), [new \Compile\Mir\ArrayLit($els, $vp->type->isArray() ? $vp->type : Type::vec(Type::cell()))]);
     }
 
     /**
@@ -1594,6 +1676,15 @@ trait LowerObjects
     /** `$o->p` read: a BORROW of the slot's word (a fresh scalar-yielding base is released after). */
     private function propertyAccess(PropertyAccess_ $n): int
     {
+        if (isset(MirFixups::$quietReads[\spl_object_id($n)]) && !$this->quietProp) {
+            // the end of a nullsafe chain under `??` ({@see MirFixups::quietNullsafe})
+            $this->quietProp = true;
+            try {
+                return $this->propertyAccess($n);
+            } finally {
+                $this->quietProp = false;
+            }
+        }
         $td = $n->object->type->typeDefClass();
         if ($td !== null && isset($this->typeDefs[$td]) && $n->property === $this->typeDefs[$td]->typeDefProp) {
             // `$email->address` on a `#[TypeDef]`: the value is the property
@@ -1724,6 +1815,14 @@ trait LowerObjects
         if (self::scalarRecv($n->object)) {
             return $this->scalarRecvError($n->object, 'Attempt to assign property "' . $n->property . '" on ', $n->type);
         }
+        $sen = self::enumOf($n->object->type);
+        if ($sen !== null && !$this->freshObj($n->object)) {
+            // an enum case is immutable: its `name` / `value` are readonly, nothing else can be created (php's Error)
+            $ro = $n->property === 'name' || ($n->property === 'value' && $sen->backing !== '');
+            $this->raiseText(($ro ? 'Cannot modify readonly property ' : 'Cannot create dynamic property ') . \ltrim($sen->name, '\\') . '::$' . $n->property);
+            $k = self::kind($n->type);
+            return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : ($k === 's' ? $this->nullStr() : $this->kInt(0)));
+        }
         if ($this->polyProp($n->object->type, $n->property, '__set') && !$this->freshObj($n->object)) {
             // the object's class decides (a subclass's slot, its `__set`, …): the cell receiver's class switch
             return $this->cellPropStore($n);
@@ -1790,6 +1889,17 @@ trait LowerObjects
         } elseif ($pk === 'i' && $pt->class === 'Ffi\\Ptr' && self::kind(self::under($n->value)->type) === 'c') {
             // a cell into a `?Ffi\Ptr` slot (a reflection setter): the address word, null the null pointer
             $v = $this->intVal(self::under($n->value));
+        } elseif ($pk === 'a' && self::kind(self::under($n->value)->type) === 'a' && self::enumCellsOf(self::under($n->value)->type, $pt) !== null) {
+            // an enum array (ordinals under an INT hint) into an erased / cell-element slot: the case singletons, a fresh
+            // buffer (the slot's +1), as into a static
+            $val = self::under($n->value);
+            [$efn, $een] = self::enumCellsOf($val->type, $pt);
+            $this->usedEnums[$een->name] = true;
+            $r = $this->expr($val);
+            if (!self::freshArr($val)) {
+                $this->call(ArrayRuntime::RETAIN, [$r], '');
+            }
+            $v = $this->call($efn, [$r, $this->adrSym('nrt_enum_' . (string)$een->classId)], 'a');
         } else {
             $val = self::under($n->value);
             $v = $this->argFor($pk, $val);
@@ -2375,7 +2485,9 @@ trait LowerObjects
         $post = \count($this->postName);
         $top = $this->slotTop;
         [$sargs, $over] = $this->faSplit($fd, 0, $n->args);
+        [$sargs, $drop] = $this->surplusSplit($fd, 0, $sargs);
         $vals = $this->argVals($fd, 0, $sargs, $n->line, true);
+        $this->dropSurplus($drop);
         $this->faPush($fd, $n->srcArgc, $over);
         $d = $this->call(self::symbol($fn), $vals, self::methodRetKind($fd) === 'f' ? 'f' : 'i');
         $this->refCheck($post, $top, $n->ownLive);
@@ -2403,12 +2515,19 @@ trait LowerObjects
             // a scalar / array local or literal (a Monomorphize clone's dead arm): never an instance
             return $this->kInt(0);
         }
+        if ((self::kind($op->type) === 'i' || self::kind($op->type) === 'f') && $op->type->class !== 'Ffi\\Ptr' && self::enumOf($op->type) === null) {
+            // a computed scalar (`!$x instanceof C` is `(!$x) instanceof C`): evaluated, never an instance
+            $this->expr($op);
+            return $this->kInt(0);
+        }
         if (Type::isClosureLike($op->type)) {
             $o = $this->expr($op);
             if ($this->freshObj($op)) {
                 $this->objRelease($o);
             }
-            return $this->kInt(\strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0 ? 1 : 0);
+            // a call-site shim of a callable literal (`cb('strlen')`, `cb([$o, 'm'])`) is a string / array in php (#806)
+            $shim = isset($this->module->callableShims[(string)$op->type->class]);
+            return $this->kInt(!$shim && \strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0 ? 1 : 0);
         }
         if ($op instanceof \Compile\Mir\LoadLocal && $op->type->kind === Type::KIND_CELL
             && ($this->localKind[$op->name] ?? '') === 'o' && isset($this->locals[$op->name])) {
@@ -2807,6 +2926,13 @@ trait LowerObjects
         if ($e !== null) {
             $this->expr($x);
             return $this->kInt($this->hasMethod($e->name, $m) || \in_array(\strtolower($m), $e->backing === '' ? ['cases'] : ['cases', 'from', 'tryfrom'], true) ? 1 : 0);
+        }
+        if (Type::isClosureLike($x->type)) {
+            $o = $this->expr($x);
+            if ($this->freshObj($x)) {
+                $this->objRelease($o);
+            }
+            return $this->kInt($this->hasMethod('Closure', $m) ? 1 : 0);
         }
         $k = self::kind($x->type);
         if ($k !== 'o' && $k !== 'c') {
@@ -3644,7 +3770,8 @@ trait LowerObjects
     private function hookFn(Type $t, string $prop, string $which): string
     {
         $c = $t->kind === Type::KIND_OBJ ? \ltrim($t->class ?? '', '\\') : '';
-        if ($c === '' || !$this->ct->has($c)) {
+        if ($c === '' || !$this->ct->has($c) || ($which === 'set' && \str_starts_with($this->fn, '__mc_unser_set'))) {
+            // (unserialize writes the backing store, as php: no set hook — EmitLlvm's frame rule)
             return '';
         }
         $hk = $this->ct->classes[$c]->propHooks[$prop] ?? null;
@@ -3672,16 +3799,24 @@ trait LowerObjects
             return $this->ct->concreteOf($t) !== null;
         }
         $c = $t->kind === Type::KIND_OBJ ? \ltrim($t->class ?? '', '\\') : '';
+        if ($c !== '' && !$this->ct->has($c) && $this->ct->isInterface($c)) {
+            // an interface declares no property: every implementer answers by its own layout (or raises)
+            return $this->ct->concreteOf($t) !== null;
+        }
         if ($c === '' || !$this->ct->has($c) || $this->ct->classes[$c]->propertyOffset($prop) >= 0) {
             return false;
         }
         $fn = $this->ct->methodFn($c, $magic);
+        $bag = $this->ct->classes[$c]->hasBag;
         foreach ($this->ct->concreteOf($t) ?? [] as $k) {
             if ($this->ct->methodFn($k, $magic) !== $fn || $this->ct->classes[$k]->propertyOffset($prop) >= 0) {
                 return true;
             }
+            $bag = $bag || $this->ct->classes[$k]->hasBag;
         }
-        return false;
+        // a read / isset nothing answers (no slot, no magic, no dynamic bag): the arms raise php's "Undefined property"
+        // (null under `??` / isset)
+        return $fn === '' && !$bag && ($magic === '__get' || $magic === '__isset') && $this->ct->concreteOf($t) !== null;
     }
 
     /**
@@ -4108,7 +4243,8 @@ trait LowerObjects
         $r = $this->expr($n->callee);
         $this->holdIfFresh($n->callee, $r);
         $this->faArgc = self::hasSpread($n->args) ? -1 : \count($n->args);
-        $d = \count($byFn) === 1 ? $this->callMethod((string)\array_key_first($byFn), $r, $n->args, $n->ownLive, $n->line)
+        $iargs = \count($byFn) === 1 ? $this->packRaw($this->callee((string)\array_key_first($byFn)), 1, $n->args) : $n->args;
+        $d = \count($byFn) === 1 ? $this->callMethod((string)\array_key_first($byFn), $r, $iargs, $n->ownLive, $n->line)
             : $this->dispatch($byFn, $r, $n->args, '__invoke', $n->ownLive, $n->line);
         $this->truncTmp($mark);
         if ($this->freshObj($n->callee)) {
@@ -4334,6 +4470,10 @@ trait LowerObjects
         $this->continueTo[] = $step->id;
         // -2: a loop that owns an object a `break N` past it would strand
         $this->pushLoop($fe->iterAggregate ? -2 : -1, -1, -1);
+        if ($fe->iterAggregate) {
+            // what a `break N` / `continue N` past this loop gives back ({@see Lower} Break_)
+            $this->loopHeld[\count($this->loopCur) - 1] = $this->freshObj($fe->array) ? [$iter, $subj] : [$iter];
+        }
         if ($fe->bindRef) {
             $this->genRefIter[] = $iter;
         }
@@ -4341,6 +4481,7 @@ trait LowerObjects
         if ($fe->bindRef) {
             \array_pop($this->genRefIter);
         }
+        unset($this->loopHeld[\count($this->loopCur) - 1]);
         $this->popLoop();
         \array_pop($this->breakTo);
         \array_pop($this->continueTo);

@@ -105,6 +105,10 @@ final class ReflData
             $add(ReflectSynth::fileFn($cls->name));
             $add(ReflectSynth::docFn($cls->name));
         }
+        foreach ($m->enums as $ename => $_) {
+            // an enum's UnitEnum / BackedEnum (LowerFromAst::orderedInterfaceNames): is_a / class_implements of its name
+            $add(ReflectSynth::ifacesFn((string)$ename));
+        }
         foreach ($m->interfaceNames as $iname => $_) {
             if (self::wants($m, (string)$iname)) {
                 $add(ReflectSynth::ifacesFn((string)$iname));
@@ -263,7 +267,7 @@ final class ReflData
         }
         foreach ($this->m->enums as $ename => $_) {
             if (!isset($this->m->classes[$ename])) {
-                $this->nameOnly((string)$ename, MemoryAbi::RMETA_FLAG_ENUM, $tab, $seen);
+                $this->nameOnly((string)$ename, MemoryAbi::RMETA_FLAG_ENUM | ($this->m->enums[$ename]->backing !== '' ? MemoryAbi::RMETA_FLAG_BACKED : 0), $tab, $seen);
             }
         }
         foreach ($this->m->interfaceNames as $iname => $_) {
@@ -387,7 +391,7 @@ final class ReflData
             // (a class the stdlib source declares: `stdClass`, which the LLVM path takes from the stdlib `.sig`)
             $flags |= MemoryAbi::RMETA_FLAG_INTERNAL;
         }
-        if (isset($this->m->enums[$cls->name])) { $flags |= MemoryAbi::RMETA_FLAG_ENUM; }
+        if (isset($this->m->enums[$cls->name])) { $flags |= MemoryAbi::RMETA_FLAG_ENUM | ($this->m->enums[$cls->name]->backing !== '' ? MemoryAbi::RMETA_FLAG_BACKED : 0); }
         $classes = $this->m->classes;
         $pcd = ($cls->parent !== '' && isset($classes[$cls->parent])) ? $classes[$cls->parent] : null;
         $hops = 0;

@@ -4465,6 +4465,42 @@ function __mc_expr_is_pure(\Parser\Ast\Expr $e): bool
 }
 
 /**
+ * The native backend's `require` / `include` value (EmitLlvm builds the same chain as IR: `biRequireValue`):
+ * `__mc_incl_resolve($path, $required)` compares the resolved path with every compile unit — a unit with no
+ * top-level return answers int(1), a lazy unit runs its function, a returning one reads its value slot — and hands
+ * any other path to the run-time data-file reader. MirFixups points the parser's `__mc_require_value` at it.
+ *
+ * @param array<string, string> $slots resolved path → value-slot global ('' = no return)
+ * @param array<string, string> $units resolved path → the function running that file on its first `require`
+ */
+function __mc_native_incl_resolve(array $slots, array $units): \Parser\Ast\Stmt
+{
+    $sp = new \Parser\Ast\Span(0, 0);
+    $k = \Parser\Ast\Expr::variable('k', $sp);
+    $s = \Parser\Ast\Expr::variable('s', $sp);
+    $v = \Parser\Ast\Expr::call('__mc_require_runtime', [$s, \Parser\Ast\Expr::variable('req', $sp)], $sp, true);
+    foreach (\array_reverse($slots, true) as $abs => $slot) {
+        $abs = (string)$abs;
+        $hit = $slot === '' ? \Parser\Ast\Expr::call('__mir_to_cell', [\Parser\Ast\Expr::int(1, $sp)], $sp)
+            : (isset($units[$abs]) ? \Parser\Ast\Expr::call($units[$abs], [], $sp, true)
+                : \Parser\Ast\Expr::arrayAccess(\Parser\Ast\Expr::variable('GLOBALS', $sp), \Parser\Ast\Expr::string($slot, $sp), $sp));
+        $v = \Parser\Ast\Expr::ternary(\Parser\Ast\Expr::binary('===', $k, \Parser\Ast\Expr::string($abs, $sp), $sp), $hit, $v, $sp);
+    }
+    $body = new \Parser\Ast\Block([
+        \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign($s, \Parser\Ast\Expr::cast('string', \Parser\Ast\Expr::variable('p', $sp), $sp), $sp), $sp),
+        \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign(\Parser\Ast\Expr::variable('r', $sp), \Parser\Ast\Expr::call('realpath', [$s], $sp, true), $sp), $sp),
+        \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign($k, \Parser\Ast\Expr::ternary(\Parser\Ast\Expr::binary('===', \Parser\Ast\Expr::variable('r', $sp),
+            \Parser\Ast\Expr::bool(false, $sp), $sp), $s, \Parser\Ast\Expr::variable('r', $sp), $sp), $sp), $sp),
+        \Parser\Ast\Stmt::return_($v, $sp),
+    ]);
+    $params = [
+        new \Parser\Ast\Param('p', 'mixed', null, false, false, '', false, [], $sp),
+        new \Parser\Ast\Param('req', 'int', null, false, false, '', false, [], $sp),
+    ];
+    return \Parser\Ast\Stmt::function_(new \Parser\Ast\FunctionDecl('__mc_incl_resolve', $params, 'mixed', $body, $sp), $sp);
+}
+
+/**
  * Rewrite every top-level `return` of a NON-ENTRY file into "store the value,
  * then jump past the rest of this file".
  *
@@ -5888,6 +5924,9 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     if ($useDateTime && $dateTimeSrc === "") {
         dprint("compile failed: prelude: cannot read datetime.php");
         return null;
+    }
+    if (CompileArgs::$backend === 'native') {
+        $stmts[] = __mc_native_incl_resolve($includeSlots, $includeUnits);
     }
     $program = new \Parser\Ast\Program($stmts, '', $aliases, $docs);
     // The pipeline throws RuntimeException on an unsupported construct.

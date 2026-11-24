@@ -533,7 +533,14 @@ trait LowerArrays
             return $this->offsetCall($n->array, 'offsetGet', $n->index, null, $n->type);
         }
         if (self::kind($n->array->type) === 'c') {
-            return $this->anyClassIs('ArrayAccess') ? $this->cellOffsetGet($n) : $this->cellBaseGet($n);
+            $r = $this->anyClassIs('ArrayAccess') ? $this->cellOffsetGet($n) : $this->cellBaseGet($n);
+            $rk = self::kind($n->type);
+            if ($rk !== 'c' && $rk !== '' && $n->type->kind !== Type::KIND_UNION) {
+                // a read the front end typed from the array's doc type (`?string[]`) over a local native keeps as a cell
+                // (a null-or-array local, MirFixups): the element is a cell, unboxed to the node's class
+                return $this->unboxTo($n->type, $r, '', '', true);
+            }
+            return $r;
         }
         if (self::freshArr($n->array)) {
             $rk = self::kind($n->type);
@@ -836,6 +843,66 @@ trait LowerArrays
         return $h;
     }
 
+    /** @var array<string, bool> `fn:name` of locals the function being lowered names in an `unset` ({@see unsetsLocal}) */
+    private array $unsetNames = [];
+    private string $unsetFn = '';
+
+    /** Is every store into local `$name` of the function being lowered an array literal? */
+    private function literalArrayLocal(string $name): bool
+    {
+        /** @var Node[] $st */
+        $st = [$this->fd->body];
+        while ($st !== []) {
+            $x = \array_pop($st);
+            if ($x instanceof StoreLocal && $x->name === $name && !($x->value instanceof ArrayLit)) {
+                return false;
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
+                    $st[] = $c;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Is `$name` a static the function declares null (`static $d = null;`, typed by its stores)? */
+    private function nullStatic(string $name): bool
+    {
+        $this->unsetsLocal($name);
+        return isset($this->unsetNames['static:' . $name]);
+    }
+
+    /** Does the function being lowered `unset($name)` anywhere? */
+    private function unsetsLocal(string $name): bool
+    {
+        if ($this->unsetFn !== $this->fn) {
+            $this->unsetFn = $this->fn;
+            $this->unsetNames = [];
+            /** @var Node[] $st */
+            $st = [$this->fd->body];
+            while ($st !== []) {
+                $x = \array_pop($st);
+                if ($x instanceof Unset_) {
+                    foreach ($x->targets as $u) {
+                        if ($u instanceof LoadLocal) {
+                            $this->unsetNames[$u->name] = true;
+                        }
+                    }
+                }
+                if ($x instanceof \Compile\Mir\StaticLocalDecl_ && ($x->init === null || $x->init->kind === Node::KIND_NULL_CONST)) {
+                    $this->unsetNames['static:' . $x->name] = true;
+                }
+                foreach ($x->children() as $c) {
+                    if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
+                        $st[] = $c;
+                    }
+                }
+            }
+        }
+        return isset($this->unsetNames[$name]);
+    }
+
     private function issetExpr(Isset_ $n): int
     {
         $d = $this->f->newVreg();
@@ -861,20 +928,67 @@ trait LowerArrays
                 $this->locals[$tmp] = $o[0];
                 $pe[1]->object = new LoadLocal($tmp, $pe[2]->type);
             }
+            // `isset($this->undeclared[$k])`: the property level reads quietly (php's isset raises nothing)
+            $q0 = $this->quietProp;
+            if ($t instanceof ArrayAccess_ && $pb instanceof \Compile\Mir\PropertyAccess_) {
+                $this->quietProp = true;
+            }
             if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'o') {
                 $h = $this->offsetCall($t->array, 'offsetExists', $t->index, null, Type::bool_());
             } elseif ($t instanceof LoadLocal && self::kind($t->type) === 'c') {
                 $h = $this->cellSet($t);
-            } elseif ($t instanceof LoadLocal && !$this->isRef($t->name) && isset($this->locals[$t->name]) && self::enumOf($t->type) === null
+            } elseif ($t instanceof LoadLocal && ($this->isRef($t->name) || isset($this->locals[$t->name])) && self::enumOf($t->type) === null
                 && \in_array(self::kind($t->type), ['s', 'o'], true) && ($this->localKind[$t->name] ?? '') === self::kind($t->type)) {
-                // a string / object local: set unless it holds null (0, or the null string `unset` leaves)
-                $v = $this->locals[$t->name];
+                // a string / object local (a static / global one through its box): set unless it holds null (0, or the
+                // null string `unset` leaves)
+                $v = $this->isRef($t->name) ? $this->ldw($this->boxAt($t->name), 0) : $this->locals[$t->name];
                 $h = $this->f->newVreg();
                 $this->emit(new LirOp('cset', $h, [$v], 0, true, '', 'ne'));
                 if (self::kind($t->type) === 's') {
                     $h2 = $this->f->newVreg();
                     $this->emit(new LirOp('cset', $h2, [$v, $this->nullStr()], 0, false, '', 'ne'));
                     $h = $this->alu('and', $h, $h2);
+                }
+                if ($this->isRef($t->name) && isset($this->unboundFlag[$t->name])) {
+                    // an unset static / global binding (its fresh box holds the empty string, not null)
+                    $h3 = $this->f->newVreg();
+                    $this->emit(new LirOp('cset', $h3, [$this->unboundFlag[$t->name]], 0, true, '', 'eq'));
+                    $h = $this->alu('and', $h, $h3);
+                }
+            } elseif ($t instanceof LoadLocal && !$this->isRef($t->name) && isset($this->locals[$t->name]) && self::kind($t->type) === 'a'
+                && ($this->localKind[$t->name] ?? '') === 'a' && !$this->unsetsLocal($t->name) && $this->literalArrayLocal($t->name)) {
+                // an array local every store of which is a literal (compact()'s isset over `$pieces = [...]`): set. One
+                // a call fills may be a null the front end typed as its array (native `[]` is the null buffer): refused
+                $h = $this->kInt(1);
+            } elseif ($t instanceof LoadLocal && ($this->isRef($t->name) || isset($this->locals[$t->name])) && self::enumOf($t->type) === null
+                && \in_array(self::kind($t->type), ['i', 'f'], true) && ($this->localKind[$t->name] ?? '') === self::kind($t->type)) {
+                // a raw int / float / bool local holds a value (0 and false are set) unless the function unsets it (`unset`
+                // zeroes the slot / binds a fresh zero box) or it is a static declared null: then the word is the test
+                // (EmitLlvm's rule)
+                if ($this->isRef($t->name) && ($this->nullStatic($t->name) || isset($this->unboundFlag[$t->name]))) {
+                    // a static declared null: its zero word; an unset binding: the flag
+                    $h = $this->kInt(1);
+                    if ($this->nullStatic($t->name)) {
+                        $h = $this->f->newVreg();
+                        $this->emit(new LirOp('cset', $h, [$this->ldw($this->boxAt($t->name), 0)], 0, true, '', 'ne'));
+                    }
+                    if (isset($this->unboundFlag[$t->name])) {
+                        $b2 = $this->f->newVreg();
+                        $this->emit(new LirOp('cset', $b2, [$this->unboundFlag[$t->name]], 0, true, '', 'eq'));
+                        $h = $this->alu('and', $h, $b2);
+                    }
+                } elseif ($this->isRef($t->name)) {
+                    $h = $this->kInt(1);
+                } elseif ($this->unsetsLocal($t->name)) {
+                    $w = $this->locals[$t->name];
+                    if (self::kind($t->type) === 'f') {
+                        $w = $this->f->newVreg();
+                        $this->emit(new LirOp('fbits', $w, [$this->locals[$t->name]]));
+                    }
+                    $h = $this->f->newVreg();
+                    $this->emit(new LirOp('cset', $h, [$w], 0, true, '', 'ne'));
+                } else {
+                    $h = $this->kInt(1);
                 }
             } elseif ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'c' && $this->anyClassIs('ArrayAccess')) {
                 $h = $this->cellOffsetExists($t);
@@ -891,9 +1005,14 @@ trait LowerArrays
                 $h = $this->propIsset($t);
             } elseif ($t instanceof \Compile\Mir\DynProp_) {
                 $h = $this->dynPropIsset($t);
+            } elseif ($t instanceof \Compile\Mir\StaticProp_ && self::kind($t->type) === 'c') {
+                // a cell static / `$GLOBALS['x']`: set unless it holds null
+                $h = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $h, [$this->expr($t), $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
             } else {
                 $this->rejectNode($t);
             }
+            $this->quietProp = $q0;
             if ($pe !== null) {
                 $pe[1]->object = $pe[2];
                 $hv = $this->f->newVreg();
@@ -1686,6 +1805,10 @@ trait LowerArrays
             }
             if ($t instanceof \Compile\Mir\PropertyAccess_) {
                 $this->propUnset($t);
+                continue;
+            }
+            if ($t instanceof \Compile\Mir\DynProp_) {
+                $this->dynPropUnset($t);
                 continue;
             }
             if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'o') {

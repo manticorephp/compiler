@@ -514,6 +514,30 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   `compact-ir.md` §6, after the lowering rework merges; the pool keeps every size class's high-water (memory-abi.md §7a),
   so a giant function's transient objects stay committed; the front end's ~1.3 GB lives through the backend.
 
+## Corpus round m17 (2026-11-24, `spike/native-m17`; detail: `stdlib.md` §31)
+
+- The extra wrong of the last epic tally (`ds_push_pop`) was a real O(n²): the PHP twin of `__mc_nbuf_*` sliced the whole
+  block on every pop (shared stdlib fix), not a flake.
+- Closed wrong answers: a `[]` local read with two element classes (`dom_basic`), callable shims and `instanceof
+  Closure` (#806), a null-or-array cell local's element read (a SIGSEGV), method_exists / get_class_methods of closures
+  and backed enums, enum arrays into erased parameters / properties / statics, unserialize through set hooks,
+  `__debugInfo` mangled keys, `?string` params of Monomorphize clones (shared).
+- Closed refusals: surplus arguments, variadics without a known callee, interface / undeclared property reads (quiet
+  under `??` / isset, nullsafe and spilled forms included), by-ref erased-receiver and dynamic properties, include /
+  require values (a per-program `__mc_incl_resolve`), isset of scalar / array / static / global locals (unset breaks a
+  binding), `&$a['k'][]`, narrowed reads of cell references, scalar-bound globals stored from cells, `$o->$n` isset /
+  unset / `??`, postfix steps of cell references, `break N` past IteratorAggregate loops, nested enum arrays into cells,
+  cell|unknown joins (statics, erased closure stores, unknown-returning functions), enum immutability, `new` of an
+  interface / enum.
+- Shared: `class_implements` / `is_a` of an enum name list `UnitEnum` / `BackedEnum` on both backends.
+- Filed: #816 (an undefined variable into a typed by-ref param raises no TypeError, both backends).
+- Tally (all `tests/aot`, 2971 cases, macOS arm64, `--run`): base `004b494d6` pass 2759, wrong 34, refused 176; final
+  **pass 2814, wrong 28, refused 127**, skip 2, front-end 0. No case that passed fails now; one that was refused
+  compiles and is wrong (`enum_array_erased_slots`: an enum literal returned through an erased `array` return reads
+  as its ordinal). Largest
+  refusal classes left: front-end typing gaps read by `load_local` (22) and `local` (5), by-ref arguments of another
+  value class (6), pinned-base / live by-ref foreach references (step 7, 7), `property_access` of erased shapes (5).
+
 ## Build-speed roadmap (2026-11-23)
 
 Self-compile after the memory rounds: 850–930 s wall, front end ~70 s, the rest of the backend on one core. Order:
