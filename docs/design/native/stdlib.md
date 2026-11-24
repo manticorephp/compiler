@@ -1291,3 +1291,52 @@ left out of the table, the sampler walked every live function and handed arrays 
   `Manticore\write_file` under Zend before and after the round.
 - **What remains toward ≤ 3 GB**: the LIR op layer (compact-ir.md §6) — a giant body's `LirOp`s at unpark (~300 MB for
   1.1 M ops) and the optimized LIR kept for inlining through the loop; it waits for the lowering rework (m16) to merge.
+
+## 30. Speed round: the parallel inline loop (2026-11-24, `spike/native-speed`)
+
+Probe: `MANTICORE_PHASE_TRACE=1 NBE_TIME=1 [NBE_PROFILE=<tsv>] /usr/bin/time -l bin/manticore compile --backend=native
+--no-analyze --no-cache [-j 9] src -o <out>`, macOS arm64 (10 cores, other sessions on the machine, load 6–13).
+Design and mechanics: [parallel.md](parallel.md).
+
+**Where the time went** (`-j 1`, per-caller budget, before the giant-function work): front end ~75 s, lowering 65 s
+(of it parking 21 s), link start 30 s (EhVerify leaves / tolerate + strip / check, the inliner's call graph), inline loop
+~477 s (inline + opt 117 s, range scan + selection 258 s, encoding and bookkeeping the rest), emit + link 10 s. `regalloc`
+was 244 s, a third of it in three bodies: `Sig::classMetaFromJson`, `BuildCommand::execute`, `PreludeIndex::fromArray`.
+
+| change | what it does |
+|---|---|
+| parallel inline loop (`Program::linkParallel`) | `-j N` forks N workers after the link start (≥ 200000 lowered ops, `NBE_PAR_MIN`); a function goes to a worker once its `Inline::deps` are final, highest caller chain first; copyable bodies travel as LIR text, selected code as `CodePiece::wire` |
+| per-caller inline budget (`Inline::$growPct` 40, `$growAdd` 100) | replaces the program-wide budget, the one order-dependent input; output byte-identical for any `-j`; cache format `npc6` |
+| hull-only liveness (`Ranges::hulls`) | bodies past `COARSE_VREGS` get start / end from the exact live-out blocks, long-lived vregs walked 62 at a time as bits; `classMetaFromJson` 50 s → 3 s, every start / end identical |
+| rematerialized constants (`RangeScan::rematConsts`) | the same bodies re-emit each single-def integer constant beside its use |
+| EhVerify check per function (`step`) | out of the serial link start, into the workers |
+| one skeleton view for the inliner's graph, `hotBlocksOf` | link start |
+
+The long-lived values of `classMetaFromJson` are not hoisted constants (no pass moves them): 3.6 k multi-def locals set
+to the null cell or 0 in 36 k places and 4 k `mov` locals, each live across the body's one big `foreach`. They are
+what the code is; the fix is in the liveness, not in a producer.
+
+**Measured** (self-compile; the produced compiler prints `--version` in every row):
+
+| run | wall | user | lowering | link start | inline loop | regalloc (CPU) | peak footprint (parent) |
+|---|---|---|---|---|---|---|---|
+| base (§29) | 851–930 s | | | | | ~250 s | 3.2–3.9 GB |
+| `-j 1`, per-caller budget | 670 s | 662 s | 65 s | 30 s | ~477 s | 244 s | 3.6 GB |
+| `-j 9`, parallel loop | 265 s | 736 s | 59 s | 29 s | 83 s | 326 s | 4.1 GB |
+| `-j 9`, + hulls, remat, check per function | **214 s** | 528 s | 60 s | 18 s | **43 s** | 116 s | 4.2 GB |
+| `-j 1`, same | 722 s (machine contended) | 521 s | 61 s | | | 103 s | 3.4 GB |
+
+Backend (wall − front end ~71 s): ~800 s (base) / 598 s (`-j 1`) → **143 s** at `-j 9`: 5.6× against the base, 4.2×
+against `-j 1` of the same tree (whose CPU time fell 662 → 521 s with the giant-function work). The RSS of all processes summed peaked at ~9.8 GB (shared copy-on-write pages
+counted once per process). The loop is no longer bound by one function (critical path ~10 s: `BuildCommand::execute`).
+
+**Checks**: `tests/native/run.sh -P 4` 497 / 497; `NBE_PAR_MIN=0 … -j 4` (parallel loop on every case) 497 / 497;
+`--linux` (lima VM) 497 / 497; `--arch x86_64` 460 / 461 (`nat_cell_dispatch_std_default`: no x86_64 libssl under
+Rosetta, as in §29); ELF objects `-j 1` vs `-j 4` forced, every case, byte-identical (arm64 on the final tree, x86_64 on the parallel
+loop commit); benches (`tests/native/bench`, best of 5) equal to the base compiler (acc 0.13, concat 0.12, dispatch
+0.09 / 0.08, fib 0.17, list 0.12, mandel 0.43, vec 0.07 s), binaries within 50 bytes.
+
+**Remains** (the serial ~150 s): the front end (~71 s); lowering ~57 s, of it parking (`encodeLir` + deflate) ~19 s
+and `LowerExceptions::pad`'s key building ~5 %; the link start ~18 s (tolerate + strip 7 s, inliner graph 6 s, leaves
+3 s); emit + link 9 s. Parallel lowering needs Lower's program-wide state (literal numbering, data, late functions) made
+order-independent; `NBE_RA_BENCH` / `NBE_DUMP_LIR` (debugging.md) are the tools for the next giant body.

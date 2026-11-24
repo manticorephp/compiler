@@ -196,7 +196,7 @@ What the inliner relies on:
    blocks are not touched (`Inline::hotFns`). Put the unusual case in a block that contains `setexc` / `takeexc` or behind a `chkexc`
    landing and it is cold for free.
 6. **Never inlined**: `php___main`, `__nrt_uncaught` (`Inline::NEVER`, `Inline.php:138`), self calls, recursive SCCs, variadic calls (`hasImm`),
-   and any call in a caller whose growth would pass `min(3000, max(2*orig, orig+300))` or the module budget `0.4 * total + 500`.
+   and any call in a caller whose growth would pass `min(3000, max(2*orig, orig+300))` or its own budget `orig + 0.4 * orig + 100` (a program-wide budget until the parallel inline loop, parallel.md §2).
 7. **No inlining into `__nrt_*` callers** (`Inline.php:340`): a helper that calls another helper keeps a `call`.
 
 A slow half should be callable with the *same registers' worth of state* the fast half has: it gets only the arguments you pass, so pass

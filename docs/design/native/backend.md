@@ -22,7 +22,8 @@ Reference for writing or debugging backend code by hand (LIR, runtime helpers, e
 | [abi.md](abi.md) | per target (arm64 / x86_64, Darwin / Linux): registers and pools, the pending-exception register, frames, calling convention, the memory layouts (string, array, object + descriptor + pool-class word, cell, ref box) |
 | [encoding.md](encoding.md) | `Inst` to bytes: both encoders' complete op tables, adding an instruction, relocations to Mach-O / ELF, the object writers, the `--asm` / encoder-test cross-checks |
 | [debugging.md](debugging.md) | every `NBE_*` knob, flag and tool that exists today, and recipes |
-| [cache.md](cache.md) | the compile cache (one entry per function: optimized LIR + machine code, Merkle keys over callees, budget replay), the stdlib rounds hint, `-j`, determinism (M12) |
+| [parallel.md](parallel.md) | the parallel inline loop: `-j N` workers forked before optimization, a per-caller inline budget, scheduling by call-graph height, determinism |
+| [cache.md](cache.md) | the compile cache (one entry per function: optimized LIR + machine code, Merkle keys over callees), the stdlib rounds hint, `-j`, determinism (M12) |
 
 ## Scope (phase 4)
 

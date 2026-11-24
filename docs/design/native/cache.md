@@ -53,23 +53,23 @@ Decided by measurement: across the native cases 60–90 % of a program's functio
 earlier, different program (stdlib bodies, runtime helpers, class functions of the same shape); a per-closure or
 per-chunk unit would hit only for the same program. Entry = file `<cache>/native-parts/<id>/<sha1>`:
 
-    npc4 \x1d spent \x1d lo \x1d hi \x1d size \x1d optimized LIR \x1d machine code (Inst list, or \x00: never selected)
+    npc6 \x1d size \x1d optimized LIR \x1d machine code (Inst list, or \x00: never selected)
 
 **Key** = sha1 of: the target and every knob that changes optimization or selection (arch, os, `NBE_OFF`,
 `Isel::$noLeaf`, `NBE_CHECK`, `NBE_POOL_POISON`, crash trace, `-g`, the `Inline` thresholds incl. `NBE_INLINE`);
 the function's LIR as the inliner receives it (after Lower, runtime-root expansion, `EhVerify::strip` /
 `assertNothrow` — so `NBE_EH_ASSERT` is in the text); and **what `Inline::into` reads outside the function**
 (`Inline::calleeState`): for every callee, sorted, its own cache key once final (Merkle: a callee's key determines
-its optimized body), `~` when it is in the program but not final yet (same SCC), `?` when absent, whether it has
+its optimized body), `~` when it is in the program but in the function's own SCC or outlined (never copied, so
+whether it is done does not matter: the state is the same in any order), `?` when absent, whether it has
 exactly one reference (`single` tier), is recursive, leaves an exception (`EhVerify::retStates`). A function the
 inliner does not consider (runtime helpers, cold functions: `Inline::takes`) gets only its callees' leaf bits.
 The compiler identity selects the directory (§5), so it is in every key too.
 
-**The program-wide inline budget** (`Inline::$budget`, 40 % of the program's size, spent in call-graph order) is the
-one input that depends on everything before the function. It is not in the key: `into` records the budget it
-spent and the range of *starting* budgets that make every decision the same — at least `lo` (each accepted site
-still fits), below `hi` (each site refused for the budget alone is still refused). A hit replays only when the
-budget left is in `[lo, hi)`, and spends the same amount (`Inline::charge`); otherwise it is a miss.
+**No program-wide budget** (since the parallel inline loop, [parallel.md](parallel.md) §2): until then a 40 %-of-the-
+program budget spent in call-graph order was the one input that depended on everything before the function, and
+entries carried its replay range (`npc5`: spent, lo, hi). Each caller now has its own growth cap (`Inline::$growPct`,
+`$growAdd`, in the key with the other thresholds), so a function's entry depends on its key alone.
 
 **What crosses a function boundary.** The inliner copies a callee's *optimized LIR* into its callers, so an entry
 keeps that LIR, not only machine code: a hit refills the `LirFunc` in place and marks it final, and later callers
@@ -110,6 +110,8 @@ fallback for what the registry still misses; `NBE_ROUNDS=1` ignores it and fails
 
 ## 4. `-j N`
 
+Superseded for big programs (over 200000 lowered ops) by the parallel inline loop ([parallel.md](parallel.md)): workers
+forked before optimization run inlining, optimization and selection. Below that size, as before:
 `-j N` (N ≥ 2; `0` = cores − 1, capped at 8, as the LLVM path) forks N workers after optimization; each range-scans
 and selects its share of the functions without a hit (largest first to the least-loaded worker), writes their code
 and their cache entries, and exits with `_exit`; the parent reads the code back in function order. Selection
@@ -117,9 +119,8 @@ depends on the function alone, so the bytes do not depend on the worker. A worke
 to the parent, which selects them in process and reports the error itself. Below 20000 LIR ops of selection work no
 fork is made (a fork of a 100–400 MB compiler costs 10–30 ms).
 
-Not parallel: inlining + optimization. `into(f)` needs every callee optimized, and the budget makes each decision
-depend on all earlier functions in call-graph order; a parallel optimizer would need a different inliner (per-SCC
-budgets) and so a different output — not worth it while the cache removes that work for every function seen before.
+Inlining + optimization became parallel with a per-caller budget (parallel.md §2): `into(f)` needs only `f`'s callees
+optimized, and nothing order-dependent is left.
 
 Measured (ms, best of 3, same machine and load as §1; cache off, then cold):
 
