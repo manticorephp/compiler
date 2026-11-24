@@ -59,7 +59,14 @@ function __nat_dump_object(mixed $v, int $indent): void
         $dbg = __nat_debug_info($v);
         echo 'object(', get_class($v), ')#', spl_object_id($v), ' (', count($dbg), ") {\n";
         foreach ($dbg as $k => $e) {
-            echo $pad, '  [', is_int($k) ? $k : '"' . $k . '"', "]=>\n", $pad, '  ';
+            if (is_string($k) && $k !== '' && $k[0] === "\0" && ($z = strpos($k, "\0", 1)) !== false) {
+                // a mangled key (`\0C\0p` private, `\0*\0p` protected) prints as php's property view
+                $cls = substr($k, 1, $z - 1);
+                $k = '"' . substr($k, $z + 1) . '"' . ($cls === '*' ? ':protected' : ':"' . $cls . '":private');
+            } elseif (!is_int($k)) {
+                $k = '"' . $k . '"';
+            }
+            echo $pad, '  [', $k, "]=>\n", $pad, '  ';
             __nat_var_dump_r($e, $indent + 1, []);
         }
         echo $pad, "}\n";

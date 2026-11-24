@@ -416,6 +416,7 @@ function __nat_get_class_methods(mixed $object_or_class): array
     }
     $name = \is_string($object_or_class) ? \ltrim($object_or_class, '\\') : \get_class($object_or_class);
     $h = __nat_refl_find($name);
+    $h0 = $h;
     $enum = $h !== 0 && (__mc_refl_flags($h) & 8) !== 0;
     $out = [];
     $seen = [];
@@ -437,7 +438,7 @@ function __nat_get_class_methods(mixed $object_or_class): array
     if ($enum) {
         // an enum's built-in methods, after its own
         $out[] = 'cases';
-        if (__nat_is_a_str($name, 'BackedEnum', false)) {
+        if ((__mc_refl_flags($h0) & 64) !== 0) {
             $out[] = 'from';
             $out[] = 'tryFrom';
         }

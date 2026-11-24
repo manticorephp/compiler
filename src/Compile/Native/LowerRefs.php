@@ -562,14 +562,14 @@ trait LowerRefs
     }
 
     /** Function entry, after the parameters: module cells, frame boxes, the `own` vregs. */
-    /** @var array<string, int> an int / float reference the function unsets → its "unbound" flag vreg (1 after `unset`, 0 after a store) */
+    /** @var array<string, int> a scalar / string / object reference the function unsets → its "unbound" flag vreg (1 after `unset`, 0 after a store) */
     private array $unboundFlag = [];
 
     private function refEntry(): void
     {
         $this->unboundFlag = [];
         foreach ($this->rp->addressed as $name => $_) {
-            if (\in_array($this->localKind[$name] ?? '', ['i', 'f'], true) && $this->unsetsLocal((string)$name)) {
+            if (\in_array($this->localKind[$name] ?? '', ['i', 'f', 's', 'o'], true) && $this->unsetsLocal((string)$name)) {
                 // `unset($n)` of a static / global int breaks the binding: isset answers false until the next store
                 $fv = $this->f->newVreg();
                 $this->emit(new LirOp('const', $fv, [], 0));
@@ -1134,7 +1134,7 @@ trait LowerRefs
      * as class `$k` ('' = the slot's own); a cell slot holding a REF answers its box's value word. Null receivers
      * raise php's Error.
      */
-    private function propSlotAddr(\Compile\Mir\PropertyAccess_ $p, Node $at, string $k = ''): int
+    private function propSlotAddr(\Compile\Mir\PropertyAccess_ $p, Node $at, string $k = '', ?Type $want = null): int
     {
         $obj = $p->object;
         if ($obj instanceof LoadLocal && self::kind($obj->type) === 'c' && $k !== '' && $k !== 'c' && $this->ct->classes !== []) {
@@ -1152,7 +1152,27 @@ trait LowerRefs
                 }
                 return 'slot:' . (string)$cd->propertyOffset($prop);
             };
-            return $this->cellObjSwitch($this->cellOf($obj), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop): int {
+            // a typed-element array slot into an erased array param: the buffer the callee leaves CELL-hinted is converted
+            // back after the call (PROP_BACK, as for a typed receiver) — by one class, so every class answering the name
+            // must hold that same slot type
+            /** @var array<string, Type> $slotTypes */
+            $slotTypes = [];
+            foreach ($this->ct->classes as $cls => $_) {
+                if ($k === 'a' && $key((string)$cls) !== 'no') {
+                    $st = $this->slotType((string)$cls, $prop);
+                    $slotTypes[$st->toString()] = $st;
+                }
+            }
+            $back = null;
+            foreach ($slotTypes as $st) {
+                if (self::typedElems($st) && ($want === null || $want->toString() !== $st->toString())) {
+                    if (\count($slotTypes) !== 1) {
+                        $this->reject('reference to property ' . $prop . ' of ' . $obj->kind, $at->kind);
+                    }
+                    $back = $st;
+                }
+            }
+            $addr = $this->cellObjSwitch($this->cellOf($obj), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop): int {
                 if ($key($cls) === 'no') {
                     $this->raiseClassMsg($cid, 'Cannot pass property ', '::$' . $prop . ' by reference');
                     return $this->kInt(0);
@@ -1163,6 +1183,10 @@ trait LowerRefs
                 $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($cls, $prop), true));
                 return $a;
             }, null, 'Attempt to modify property "' . $prop . '" on ');
+            if ($back !== null) {
+                $this->postPush(self::PROP_BACK, -1, false, $addr, $back);
+            }
+            return $addr;
         }
         $bc = $obj instanceof LoadLocal && self::kind($obj->type) === 'o' ? $this->objClass($obj) : '';
         if ($bc !== '' && $this->ct->has($bc) && $this->ct->classes[$bc]->propertyOffset($p->property) < 0 && $this->ct->classes[$bc]->hasBag
@@ -1551,7 +1575,7 @@ trait LowerRefs
                 $bx = $this->propBox($root, $a);
                 return $pk === 'c' ? $bx : $this->refConvert($bx, $p, $ctx, $pi, $line);
             }
-            $addr = $this->propSlotAddr($root, $a, $pk);
+            $addr = $this->propSlotAddr($root, $a, $pk, $p->type);
             if ($pk === 'a' && self::typedElems($pt) && !self::typedElems($p->type)) {
                 // a typed-element property into an erased array param (`array_splice($this->a, …)`): a buffer the
                 // callee leaves CELL-hinted is converted back to the slot's class after the call, as for a local

@@ -75,6 +75,7 @@ final class Program
         \Compile\Mir\DynPropBags::grant($module);
         MirFixups::run($module);
         Lower::eraseCallables($module);
+        MirFixups::unknownReturns($module);
         foreach ($module->functions as $efd) {
             // (the erasure leaves `unknown` stores of erased closure values: cells)
             MirFixups::cellJoinedLocals($efd);

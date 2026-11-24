@@ -792,6 +792,8 @@ final class MemoryAbi
     public const RMETA_FLAG_TRAIT     = 16;
     /** php's own class (prelude / runtime library): ReflectionClass::isInternal(). */
     public const RMETA_FLAG_INTERNAL  = 32;
+    /** a backed enum (native records only: get_class_methods lists from / tryFrom). */
+    public const RMETA_FLAG_BACKED    = 64;
 
     // Member flags — a row's `flags` word. Visibility is an enum, not a
     // bitfield: PHP has exactly one per member, and three bits that could

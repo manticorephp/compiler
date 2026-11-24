@@ -320,6 +320,59 @@ trait LowerBags
      * undeclared one asks `__isset(name)` when the class has it, else the bag (undeclared) or false; a non-object
      * (or null) receiver is not set. Nothing raises.
      */
+    /**
+     * `unset($o->$name)`: per class, a declared name visible from the scope is the slot's unset, an inaccessible or
+     * undeclared one asks `__unset(name)` when the class has it, else the bag (undeclared) or nothing. A non-object
+     * receiver does nothing (php).
+     */
+    private function dynPropUnset(\Compile\Mir\DynProp_ $t): void
+    {
+        $mark = \count($this->tmpV);
+        [$c, $owned, $base] = $this->dynRecv($t->object, 'Attempt to modify property on ');
+        [$nm, $nmFresh] = $this->dynName($t->name);
+        $magic = function (string $k, Node $recv) use ($nm): int {
+            $this->callMethod($this->ct->methodFn($k, '__unset'), $this->expr($recv), [$this->strLocal($nm)], $this->stmtLive);
+            return $this->kInt(0);
+        };
+        $arm = function (string $k, Node $recv, int $cid) use ($nm, $magic): int {
+            $cd = $this->ct->classes[$k];
+            return $this->nameSwitch($k, $nm, 'i', function (string $p) use ($k, $recv, $magic, $cid): int {
+                $g = $this->propKeyOf($k, $p, '__unset');
+                if (\str_starts_with($g, 'magic:')) {
+                    return $magic($k, $recv);
+                }
+                if (\str_starts_with($g, 'vis:')) {
+                    $this->raiseText($this->propVisText($g, $p));
+                    return $this->kInt(0);
+                }
+                if ($g === 'none') {
+                    return $this->kInt(0);
+                }
+                $this->propUnset(new PropertyAccess_($recv, $p, Type::cell()));
+                return $this->kInt(0);
+            }, function () use ($cd, $k, $recv, $nm, $magic): int {
+                if ($this->ct->methodFn($k, '__unset') !== '') {
+                    return $magic($k, $recv);
+                }
+                if ($cd->hasBag) {
+                    $this->late[self::BAGSLOT] = true;
+                    $this->late[self::BAG_UNSET] = true;
+                    $this->call(self::BAG_UNSET, [$this->expr($recv), $nm], '');
+                    $this->checkExc($this->stmtLive);
+                }
+                return $this->kInt(0);
+            });
+        };
+        $this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '', $base);
+        $this->truncTmp($mark);
+        if ($nmFresh) {
+            $this->release($nm);
+        }
+        if ($owned) {
+            $this->cellDrop($c);
+        }
+    }
+
     /** @var array<int, bool> DynProp_ nodes (spl_object_id) whose receiver {@see dynPropIsset} already tested for null */
     private array $nonNullRecv = [];
 

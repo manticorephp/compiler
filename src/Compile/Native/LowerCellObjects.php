@@ -399,6 +399,11 @@ trait LowerCellObjects
             if ($tk === 'c' && ($rk === 'i' || $rk === 'f')) {
                 return $this->typedResult($n->type, $this->cellMark($r));
             }
+            if ($tk !== $rk && ($rk === 'i' || $rk === 'f') && $tk !== '') {
+                // a class whose method answers another class than the site reads (`count($c)` of a Countable whose
+                // `count()` is untyped): boxed, then php's conversion to the site's class
+                return $this->typedResult($n->type, $this->cellMark($this->ownedCell($r, $rt)));
+            }
             if ($tk !== $rk) {
                 $this->reject('method ' . $k . '::' . $m . ' into', $n->type->toString());
             }

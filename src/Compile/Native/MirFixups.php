@@ -76,6 +76,7 @@ final class MirFixups
             self::cellForeachValues($fd->body);
             self::unknownElemLocals($fd);
             self::quietNullsafe($fd->body);
+            self::nullStatics($fd->body);
             $cellStores = self::cellStores($fd->body);
             $arrayLocals = self::arrayLocals($fd->body);
             /** @var array<string, Type> $ptrLocals */
@@ -606,6 +607,63 @@ final class MirFixups
     }
 
     /**
+     * A function the front end left returning `unknown` whose every return is a cell or null (`static $held; …
+     * return $held;`): it returns a cell, and so do the calls to it (their `unknown` had no representation natively).
+     */
+    public static function unknownReturns(Module $m): void
+    {
+        /** @var array<string, bool> $cell */
+        $cell = [];
+        foreach ($m->functions as $fd) {
+            if ($fd->returnType->kind !== Type::KIND_UNKNOWN || $fd->isGenerator || $fd->isExtern) {
+                continue;
+            }
+            $ok = false;
+            /** @var Node[] $st */
+            $st = [$fd->body];
+            while ($st !== []) {
+                $x = \array_pop($st);
+                if ($x instanceof Return_ && $x->value !== null) {
+                    $k = $x->value->type->kind;
+                    if ($k === Type::KIND_CELL) {
+                        $ok = true;
+                    } elseif ($k !== Type::KIND_NULL) {
+                        $ok = false;
+                        break;
+                    }
+                }
+                foreach ($x->children() as $c) {
+                    if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
+                        $st[] = $c;
+                    }
+                }
+            }
+            if ($ok && $st === []) {
+                $fd->returnType = Type::cell();
+                $cell[$fd->name] = true;
+            }
+        }
+        if ($cell === []) {
+            return;
+        }
+        foreach ($m->functions as $fd) {
+            /** @var Node[] $st */
+            $st = [$fd->body];
+            while ($st !== []) {
+                $x = \array_pop($st);
+                if ($x instanceof \Compile\Mir\Call && isset($cell[$x->function]) && $x->type->kind === Type::KIND_UNKNOWN) {
+                    $x->type = Type::cell();
+                }
+                foreach ($x->children() as $c) {
+                    if ($c !== null) {
+                        $st[] = $c;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * A local the front end types `cell` at some nodes and `unknown` at others: `Type::unionWith` keeps a cell joined
      * with a scalar `unknown` (`static $c; if (!isset($c)) { $c = 10; } $c = $c + 1;`). Natively an unknown value has
      * no representation, the cell one does: the local's unknown nodes take the cell, and so do the arithmetic nodes
@@ -653,12 +711,58 @@ final class MirFixups
             $n->type = Type::cell();
             return true;
         }
-        if ($n instanceof StoreLocal && $n->value->type->kind === Type::KIND_CELL) {
+        if ($n instanceof StoreLocal && ($n->value->type->kind === Type::KIND_CELL || $n->value->kind === Node::KIND_NULL_CONST)) {
+            // (a null into an `unknown` local: the null cell)
             $n->type = Type::cell();
             $names[$n->name] = true;
             return true;
         }
         return $changed;
+    }
+
+    /**
+     * `static $t;` / `static $t = null;` the front end types `int` (the null rides the slot's zero) while every store
+     * puts one object / array class in it: the static, and its reads, take the stores' class — an object /
+     * array slot holds null as its zero word (a string static stays: 0 is no string).
+     */
+    private static function nullStatics(Node $body): void
+    {
+        /** @var array<string, \Compile\Mir\StaticLocalDecl_> $decls */
+        $decls = [];
+        /** @var array<string, ?Type> $stored */
+        $stored = [];
+        /** @var LoadLocal[] $loads */
+        $loads = [];
+        /** @var Node[] $st */
+        $st = [$body];
+        while ($st !== []) {
+            $x = \array_pop($st);
+            if ($x instanceof \Compile\Mir\StaticLocalDecl_ && $x->type->kind === Type::KIND_INT && ($x->init === null || $x->init->kind === Node::KIND_NULL_CONST)) {
+                $decls[$x->name] = $x;
+            } elseif ($x instanceof StoreLocal) {
+                $prev = $stored[$x->name] ?? false;
+                $stored[$x->name] = $prev === false || ($prev !== null && $prev->toString() === $x->type->toString()) ? $x->type : null;
+            } elseif ($x instanceof LoadLocal) {
+                $loads[] = $x;
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
+                    $st[] = $c;
+                }
+            }
+        }
+        foreach ($decls as $name => $d) {
+            $t = $stored[$name] ?? null;
+            if ($t === null || !\in_array($t->kind, [Type::KIND_OBJ, Type::KIND_ARRAY], true) || $t->isShape()) {
+                continue;
+            }
+            $d->type = $t;
+            foreach ($loads as $l) {
+                if ($l->name === $name && $l->type->kind === Type::KIND_INT) {
+                    $l->type = $t;
+                }
+            }
+        }
     }
 
     /**
@@ -677,12 +781,18 @@ final class MirFixups
         while ($stack !== []) {
             $x = \array_pop($stack);
             if (($x instanceof \Compile\Mir\NullCoalesce_ || $x instanceof \Compile\Mir\Isset_) && $x->children() !== []) {
-                $l = $x->children()[0];
-                if (($l instanceof LoadLocal || $l instanceof StoreLocal) && \str_starts_with($l->name, '__fb_')) {
-                    $fb[$l->name] = true;
+                foreach ($x instanceof \Compile\Mir\Isset_ ? $x->children() : [$x->children()[0]] as $l) {
+                    // (the root of an element chain: `isset($this->undeclared[$k])` spilled the property to a `__fb_`)
+                    while ($l instanceof \Compile\Mir\ArrayAccess_) {
+                        $l = $l->array;
+                    }
+                    if (($l instanceof LoadLocal || $l instanceof StoreLocal) && \str_starts_with($l->name, '__fb_')) {
+                        $fb[$l->name] = true;
+                    }
                 }
             }
-            if ($x instanceof StoreLocal && \str_starts_with($x->name, '__fb_') && $x->value instanceof \Compile\Mir\Ternary) {
+            if ($x instanceof StoreLocal && \str_starts_with($x->name, '__fb_')
+                && ($x->value instanceof \Compile\Mir\Ternary || $x->value instanceof \Compile\Mir\PropertyAccess_)) {
                 $stores[] = $x;
             }
             foreach ($x->children() as $c) {
@@ -704,7 +814,7 @@ final class MirFixups
                     if ($t->then !== null) {
                         $arms[] = $t->then;
                     }
-                } elseif ($t instanceof \Compile\Mir\PropertyAccess_ && $t->object instanceof LoadLocal && \str_starts_with($t->object->name, '__ns_')) {
+                } elseif ($t instanceof \Compile\Mir\PropertyAccess_ && ($t === $st->value || ($t->object instanceof LoadLocal && \str_starts_with($t->object->name, '__ns_')))) {
                     self::$quietReads[\spl_object_id($t)] = true;
                 }
             }

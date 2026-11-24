@@ -909,6 +909,11 @@ trait LowerArrays
                 $this->locals[$tmp] = $o[0];
                 $pe[1]->object = new LoadLocal($tmp, $pe[2]->type);
             }
+            // `isset($this->undeclared[$k])`: the property level reads quietly (php's isset raises nothing)
+            $q0 = $this->quietProp;
+            if ($t instanceof ArrayAccess_ && $pb instanceof \Compile\Mir\PropertyAccess_) {
+                $this->quietProp = true;
+            }
             if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'o') {
                 $h = $this->offsetCall($t->array, 'offsetExists', $t->index, null, Type::bool_());
             } elseif ($t instanceof LoadLocal && self::kind($t->type) === 'c') {
@@ -925,6 +930,16 @@ trait LowerArrays
                     $this->emit(new LirOp('cset', $h2, [$v, $this->nullStr()], 0, false, '', 'ne'));
                     $h = $this->alu('and', $h, $h2);
                 }
+                if ($this->isRef($t->name) && isset($this->unboundFlag[$t->name])) {
+                    // an unset static / global binding (its fresh box holds the empty string, not null)
+                    $h3 = $this->f->newVreg();
+                    $this->emit(new LirOp('cset', $h3, [$this->unboundFlag[$t->name]], 0, true, '', 'eq'));
+                    $h = $this->alu('and', $h, $h3);
+                }
+            } elseif ($t instanceof LoadLocal && !$this->isRef($t->name) && isset($this->locals[$t->name]) && self::kind($t->type) === 'a'
+                && ($this->localKind[$t->name] ?? '') === 'a' && !$this->unsetsLocal($t->name)) {
+                // an array local never holds null natively (a null-or-array local is a cell, MirFixups): set
+                $h = $this->kInt(1);
             } elseif ($t instanceof LoadLocal && ($this->isRef($t->name) || isset($this->locals[$t->name])) && self::enumOf($t->type) === null
                 && \in_array(self::kind($t->type), ['i', 'f'], true) && ($this->localKind[$t->name] ?? '') === self::kind($t->type)) {
                 // a raw int / float / bool local holds a value (0 and false are set) unless the function unsets it (`unset`
@@ -970,9 +985,14 @@ trait LowerArrays
                 $h = $this->propIsset($t);
             } elseif ($t instanceof \Compile\Mir\DynProp_) {
                 $h = $this->dynPropIsset($t);
+            } elseif ($t instanceof \Compile\Mir\StaticProp_ && self::kind($t->type) === 'c') {
+                // a cell static / `$GLOBALS['x']`: set unless it holds null
+                $h = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $h, [$this->expr($t), $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
             } else {
                 $this->rejectNode($t);
             }
+            $this->quietProp = $q0;
             if ($pe !== null) {
                 $pe[1]->object = $pe[2];
                 $hv = $this->f->newVreg();
@@ -1765,6 +1785,10 @@ trait LowerArrays
             }
             if ($t instanceof \Compile\Mir\PropertyAccess_) {
                 $this->propUnset($t);
+                continue;
+            }
+            if ($t instanceof \Compile\Mir\DynProp_) {
+                $this->dynPropUnset($t);
                 continue;
             }
             if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'o') {
