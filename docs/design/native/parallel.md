@@ -53,7 +53,7 @@ the output. Two changes make a function's result a function of its own LIR and i
 Runs `Program::step` (the same code as `-j 1`) over each function of a batch after taking its deps in
 (`decodeLir` into its own copy of the function, `Inline::done`). Answer per function: symbol, kind (`H` cache hit,
 `E` selected, `I` copyable), final size, cache key, LIR text (the hit's, the copyable body, or for `E` a stub:
-debug scopes + references for `live`), machine code (the hit's encoded `Inst`s, or `CodePiece::wire`), and the
+debug scopes + references for `live`), machine code (`CodePiece::wire`: the hit's cached piece or the one just selected), and the
 NBE_PROFILE times; then the job's phase times. On quit it writes its cache entries and answers its hit counts.
 
 ## 5. Determinism
