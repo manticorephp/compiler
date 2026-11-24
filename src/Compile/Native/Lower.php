@@ -1543,14 +1543,29 @@ final class Lower
 
     private function lit(string $s): int
     {
-        if (!isset($this->strNames[$s])) {
-            $name = 's' . \count($this->strNames);
-            $this->strNames[$s] = $name;
-            $this->data[$name] = Runtime::literal($s);
-        }
         $d = $this->f->newVreg();
-        $this->emit(new LirOp('adr', $d, [], MemoryAbi::STRING_HEADER_SIZE, false, $this->strNames[$s]));
+        $this->emit(new LirOp('adr', $d, [], MemoryAbi::STRING_HEADER_SIZE, false, $this->litSym($s)));
         return $d;
+    }
+
+    /**
+     * The data symbol of immortal literal `$s`, named by its content, not by first use: a function's LIR then does not
+     * depend on what was lowered before it, so an edit elsewhere leaves its compile-cache key alone (module-cache.md).
+     */
+    private function litSym(string $s): string
+    {
+        if (isset($this->strNames[$s])) {
+            return $this->strNames[$s];
+        }
+        $h = \sha1($s);
+        $name = 's' . \substr($h, 0, 16);
+        if (isset($this->data[$name])) {
+            // ponytail: a 64-bit prefix collision takes the full hash; which literal gets it follows lowering order
+            $name = 's' . $h;
+        }
+        $this->strNames[$s] = $name;
+        $this->data[$name] = Runtime::literal($s);
+        return $name;
     }
 
     private function release(int $v): void

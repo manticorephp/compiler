@@ -3260,12 +3260,7 @@ trait LowerObjects
     /** An immortal literal's data pointer inside a generated helper. */
     private function litB(LirBuilder $b, string $s): int
     {
-        if (!isset($this->strNames[$s])) {
-            $name = 's' . \count($this->strNames);
-            $this->strNames[$s] = $name;
-            $this->data[$name] = Runtime::literal($s);
-        }
-        return $b->adr($this->strNames[$s], MemoryAbi::STRING_HEADER_SIZE);
+        return $b->adr($this->litSym($s), MemoryAbi::STRING_HEADER_SIZE);
     }
 
     /** Int `$w` as a cell (a BIGINT box past 48 bits). */

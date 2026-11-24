@@ -151,12 +151,7 @@ trait LowerEnums
         $rel = [];
         foreach ($e->caseNames as $i => $cn) {
             $s = $prop === 'name' ? (string)$cn : ($prop === 'fqn' ? \ltrim($e->name, '\\') . '::' . (string)$cn : (string)($e->strValues[$i] ?? ''));
-            if (!isset($this->strNames[$s])) {
-                $name = 's' . \count($this->strNames);
-                $this->strNames[$s] = $name;
-                $this->data[$name] = Runtime::literal($s);
-            }
-            $rel[\strlen($bytes)] = $this->strNames[$s];
+            $rel[\strlen($bytes)] = $this->litSym($s);
             $bytes .= \pack('P', MemoryAbi::STRING_HEADER_SIZE);
         }
         $this->ptrData[$sym] = $bytes;
