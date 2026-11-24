@@ -23,4 +23,24 @@ final class CodePiece
         public readonly int $insts,
     ) {
     }
+
+    /** As one string for a `-j` worker's parent ({@see Text::fromWire}). */
+    public function wire(): string
+    {
+        $marks = '';
+        foreach ($this->markIn as $i => $in) {
+            $marks .= ($i > 0 ? "\x1b" : '') . $in->op . "\x1f" . \implode(',', $in->r) . "\x1f" . (string)$in->imm . "\x1f" . $in->sym;
+        }
+        /** @var list<string> $ra */
+        $ra = [];
+        foreach ($this->relocAt as $o) {
+            $ra[] = (string)$o;
+        }
+        /** @var list<string> $mo */
+        $mo = [];
+        foreach ($this->markOff as $o) {
+            $mo[] = (string)$o;
+        }
+        return Wire::pack([$this->bytes, \implode(',', $ra), \implode("\x1b", $this->relocSym), \implode(',', $mo), $marks, (string)$this->insts]);
+    }
 }

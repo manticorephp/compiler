@@ -11,7 +11,7 @@ namespace Compile\Native;
  */
 final class PartCache
 {
-    private const FORMAT = 'npc5';
+    private const FORMAT = 'npc6';
     /** other compiler identities whose entries survive a new identity's first open, most recently written first */
     private const KEEP = 3;
     /** The machine code of an entry whose function was inlined everywhere and never selected */
@@ -56,7 +56,7 @@ final class PartCache
             Arm64\Isel::$noLeaf ? 'noleaf' : '', Program::$check ? 'check' : '', ObjectRuntime::$poison ? 'poison' : '',
             CrashTrace::$on ? 'ct' : '', Debug::$full ? 'g' : '',
             (string)Inline::$always, (string)Inline::$loopPer, (string)Inline::$loopMax, (string)Inline::$single,
-            (string)Inline::$callerMax, (string)Inline::$maxFrameSlots,
+            (string)Inline::$callerMax, (string)Inline::$maxFrameSlots, (string)Inline::$growPct, (string)Inline::$growAdd,
         ]) . "\x1e";
         return $c;
     }
@@ -98,8 +98,8 @@ final class PartCache
     }
 
     /**
-     * @return array{int, int, int, int, string, string}|null [budget the inliner spent, its valid range lo, hi, the
-     *     optimized body's size (negative: the LIR is a stub, {@see encodeStub}), its LIR, machine code]
+     * @return array{int, string, string}|null [the optimized body's size (negative: the LIR is a stub,
+     *     {@see encodeStub}), its LIR, machine code]
      */
     public function get(string $key): ?array
     {
@@ -109,20 +109,19 @@ final class PartCache
             $this->misses++;
             return null;
         }
-        $f = \explode("\x1d", $s, 7);
-        if (\count($f) !== 7 || $f[0] !== self::FORMAT) {
+        $f = \explode("\x1d", $s, 4);
+        if (\count($f) !== 4 || $f[0] !== self::FORMAT) {
             $this->misses++;
             return null;
         }
         $this->hits++;
         $this->bytesIn += \strlen($s);
-        return [(int)$f[1], (int)$f[2], (int)$f[3], (int)$f[4], $f[5], $f[6]];
+        return [(int)$f[1], $f[2], $f[3]];
     }
 
-    /** @param int[] $budget [spent, lo, hi] ({@see Inline::charge}) */
-    public function put(string $key, array $budget, int $size, string $lir, string $insts): void
+    public function put(string $key, int $size, string $lir, string $insts): void
     {
-        $s = self::FORMAT . "\x1d" . \implode("\x1d", $budget) . "\x1d" . (string)$size . "\x1d" . $lir . "\x1d" . $insts;
+        $s = self::FORMAT . "\x1d" . (string)$size . "\x1d" . $lir . "\x1d" . $insts;
         $p = $this->dir . '/' . $key;
         $tmp = $p . '.tmp' . (string)\getmypid();
         if (@\file_put_contents($tmp, $s) === \strlen($s)) {

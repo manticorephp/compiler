@@ -100,6 +100,52 @@ final class Text
         }
         return new CodePiece($code, $ra, $rs, $enc->markOff(), $mi, $n);
     }
+    /** A piece a `-j` worker encoded ({@see CodePiece::wire}), its symbols and marks interned as {@see piece} does. */
+    public function fromWire(string $s): CodePiece
+    {
+        $f = Wire::unpack($s);
+        /** @var list<int> $ra */
+        $ra = [];
+        if ($f[1] !== '') {
+            foreach (\explode(',', $f[1]) as $v) {
+                $ra[] = (int)$v;
+            }
+        }
+        /** @var list<string> $rs */
+        $rs = [];
+        if ($f[2] !== '') {
+            foreach (\explode("\x1b", $f[2]) as $sym) {
+                $rs[] = $this->syms[$sym] ??= $sym;
+            }
+        }
+        /** @var list<int> $mo */
+        $mo = [];
+        if ($f[3] !== '') {
+            foreach (\explode(',', $f[3]) as $v) {
+                $mo[] = (int)$v;
+            }
+        }
+        /** @var list<Inst> $mi */
+        $mi = [];
+        if ($f[4] !== '') {
+            foreach (\explode("\x1b", $f[4]) as $k) {
+                if (!isset($this->intern[$k])) {
+                    $x = \explode("\x1f", $k, 4);
+                    /** @var list<int> $r */
+                    $r = [];
+                    if ($x[1] !== '') {
+                        foreach (\explode(',', $x[1]) as $v) {
+                            $r[] = (int)$v;
+                        }
+                    }
+                    $this->intern[$k] = new Inst($x[0], $r, (int)$x[2], $x[3]);
+                }
+                $mi[] = $this->intern[$k];
+            }
+        }
+        return new CodePiece($f[0], $ra, $rs, $mo, $mi, (int)$f[5]);
+    }
+
     /** Append function `$name`'s encoded machine code. */
     public function put(string $name, CodePiece $c): void
     {

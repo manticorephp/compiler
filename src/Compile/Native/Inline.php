@@ -36,12 +36,15 @@ final class Inline
     public function __construct(array $fns, array $leaves = [], array $relocs = [])
     {
         $this->leaves = $leaves;
-        $total = 0;
         foreach ($fns as $f) {
             $this->bySym[$f->symbol] = $f;
-            $total += self::size($f);
+            /** @var array<string, bool> $cs */
+            $cs = [];
             foreach (Skel::view($f) as $b) {
                 foreach ($b->ops as $op) {
+                    foreach (self::callees($op) as $w) {
+                        $cs[$w] = true;
+                    }
                     if ($op->isCall() || $op->op === 'adr') {
                         foreach ($op->op === 'calli' ? self::callees($op) : [$op->sym] as $s) {
                             $this->refs[$s] = ($this->refs[$s] ?? 0) + 1;
@@ -52,20 +55,80 @@ final class Inline
                     }
                 }
             }
+            /** @var list<string> $cl */
+            $cl = [];
+            foreach ($cs as $w => $_) {
+                $cl[] = (string)$w;
+            }
+            $this->calls[$f->symbol] = $cl;
         }
         foreach ($relocs as $at) {
             foreach ($at as $s) {
                 $this->refs[$s] = ($this->refs[$s] ?? 0) + 1;
             }
         }
-        $this->budget = \intdiv(4 * $total, 10) + 500;
         $this->hotFns($relocs);
         foreach ($fns as $f) {
             if (!isset($this->index[$f->symbol])) {
                 $this->strong($f->symbol);
             }
         }
+        foreach ($fns as $f) {
+            $this->size0[$f->symbol] = self::size($f);
+            $sc = $this->scc[$f->symbol];
+            /** @var array<string, bool> $ds */
+            $ds = [];
+            foreach ($this->calls[$f->symbol] as $w) {
+                if (isset($this->bySym[$w]) && $this->scc[$w] !== $sc && !self::outlined($w)) {
+                    $ds[$w] = true;
+                }
+            }
+            /** @var string[] $dl */
+            $dl = [];
+            foreach ($ds as $w => $_) {
+                $dl[] = (string)$w;
+            }
+            $this->deps[$f->symbol] = $dl;
+        }
+        $this->calls = [];
     }
+
+    /** @var array<string, list<string>> symbol → the functions it may call, first use first (the constructor's call graph) */
+    private array $calls = [];
+
+    /** @var array<string, int> symbol → size as lowered ({@see size} before optimization) */
+    private array $size0 = [];
+
+    /** `$sym`'s size as lowered: the scheduling estimate of its cost (`Program::linkParallel`). */
+    public function size0(string $sym): int
+    {
+        return $this->size0[$sym] ?? 0;
+    }
+
+    /** `$sym`'s size once final ({@see done}), 0 before. */
+    public function finalSize(string $sym): int
+    {
+        return $this->size[$sym] ?? 0;
+    }
+
+    public function func(string $sym): ?LirFunc
+    {
+        return $this->bySym[$sym] ?? null;
+    }
+
+    /**
+     * The program functions `$f` calls that {@see into} could copy, outside its own SCC (a member never copies another,
+     * {@see isRecursive}): what must be final before `$f` is optimized. Each function's result depends on them alone,
+     * so `Program::linkParallel` may optimize any functions whose deps are final, in any order and process.
+     * @return string[]
+     */
+    public function deps(LirFunc $f): array
+    {
+        return $this->deps[$f->symbol] ?? [];
+    }
+
+    /** @var array<string, string[]> symbol → {@see deps}, taken from the skeletons by the constructor */
+    private array $deps = [];
 
     /** @return LirFunc[] every function, callees before callers (an SCC's members together) */
     public function order(): array
@@ -97,24 +160,20 @@ final class Inline
         $this->counter++;
         $this->stack[] = $v;
         $this->onStack[$v] = true;
-        foreach (Skel::view($this->bySym[$v]) as $b) {
-            foreach ($b->ops as $op) {
-                foreach (self::callees($op) as $w) {
-                    // an outlined slow half is never inlined, so a cycle through it (release → slow → drop fn →
-                    // release) makes nothing recursive: the fast half above it still inlines
-                    if (!isset($this->bySym[$w]) || self::outlined($w)) {
-                        continue;
-                    }
-                    if ($w === $v) {
-                        $this->recursive[$v] = true;
-                    }
-                    if (!isset($this->index[$w])) {
-                        $this->strong($w);
-                        $this->low[$v] = \min($this->low[$v], $this->low[$w]);
-                    } elseif ($this->onStack[$w] ?? false) {
-                        $this->low[$v] = \min($this->low[$v], $this->index[$w]);
-                    }
-                }
+        foreach ($this->calls[$v] as $w) {
+            // an outlined slow half is never inlined, so a cycle through it (release → slow → drop fn →
+            // release) makes nothing recursive: the fast half above it still inlines
+            if (!isset($this->bySym[$w]) || self::outlined($w)) {
+                continue;
+            }
+            if ($w === $v) {
+                $this->recursive[$v] = true;
+            }
+            if (!isset($this->index[$w])) {
+                $this->strong($w);
+                $this->low[$v] = \min($this->low[$v], $this->low[$w]);
+            } elseif ($this->onStack[$w] ?? false) {
+                $this->low[$v] = \min($this->low[$v], $this->index[$w]);
             }
         }
         if ($this->low[$v] !== $this->index[$v]) {
@@ -145,6 +204,9 @@ final class Inline
     public static int $loopMax = 48;
     public static int $single = 120;
     public static int $callerMax = 3000;
+    /** A caller grows by at most this percentage of its own size plus {@see $growAdd} (one function's budget, independent of the rest of the program) */
+    public static int $growPct = 40;
+    public static int $growAdd = 100;
     public static int $maxFrameSlots = 128;
     /** NBE_INLINE_TRACE=1: one stderr line per considered site */
     public static bool $trace = false;
@@ -161,7 +223,7 @@ final class Inline
     private array $refs = [];
     /** @var array<string, bool> */
     private array $leaves;
-    private int $budget = 0;
+
     /** @var array<string, bool> functions that run on a hot path ({@see hotFns}) */
     private array $hotFn = [];
     /** @var array<string, array<int, int>> callee → vreg → number of defs */
@@ -209,8 +271,9 @@ final class Inline
             }
             $this->hotFn[$sym] = true;
             $g = $this->bySym[$sym];
-            $hot = self::hotBlocks($g);
-            foreach (Skel::view($g) as $b) {
+            $gb = Skel::view($g);
+            $hot = self::hotBlocksOf($gb);
+            foreach ($gb as $b) {
                 if (!isset($hot[$b->id])) {
                     continue;
                 }
@@ -257,7 +320,16 @@ final class Inline
      */
     public static function hotBlocks(LirFunc $f): array
     {
-        $blocks = Skel::view($f);
+        return self::hotBlocksOf(Skel::view($f));
+    }
+
+    /**
+     * {@see hotBlocks} over blocks already in hand.
+     * @param list<LirBlock> $blocks
+     * @return array<int, bool>
+     */
+    public static function hotBlocksOf(array $blocks): array
+    {
         /** @var array<int, LirBlock> $byId */
         $byId = [];
         foreach ($blocks as $b) {
@@ -327,14 +399,6 @@ final class Inline
         return $out;
     }
 
-    /** Program-wide budget the last {@see into} spent */
-    public int $grown = 0;
-    /**
-     * The starting budgets for which the last {@see into} decides every site the same way: at least `lo` (each
-     * accepted site still fits) and below `hi` (each site refused for the budget is still refused).
-     */
-    public int $lo = 0;
-    public int $hi = \PHP_INT_MAX;
 
     /** Whether {@see into} considers `$f` at all. */
     public function takes(LirFunc $f): bool
@@ -346,8 +410,8 @@ final class Inline
     /**
      * Everything outside `$f` that {@see into} reads, for the compile cache (cache.md §2): per callee, sorted, its
      * cache key once final (else `~` in the program, `?` absent), whether it has one reference, is recursive, a leaf.
-     * The program-wide budget is not in it: an entry records what it spent ({@see $grown}) and the range of
-     * starting budgets that make the same decisions ({@see $lo}, {@see $hi}); {@see charge} replays it.
+     * A callee in `$f`'s own SCC is never copied and reads `~` whether done or not, so the state does not depend on
+     * the order the SCC's members are optimized in.
      * A function {@see into} does not consider (`$full` false) gets the leaf bits alone: a caller that inlines it
      * reads its ret states ({@see EhVerify::retStates}), which follow them.
      * @param array<string, string> $keys symbol → cache key of the functions done so far
@@ -371,22 +435,13 @@ final class Inline
                 $out .= $c . (($this->leaves[$c] ?? false) ? ':l' : '') . "\n";
                 continue;
             }
-            $st = isset($this->final[$c]) ? ($keys[$c] ?? '!') : (isset($this->bySym[$c]) ? '~' : '?');
+            $st = isset($this->final[$c]) && $this->scc[$c] !== $this->scc[$f->symbol] ? ($keys[$c] ?? '!') : (isset($this->bySym[$c]) ? '~' : '?');
             $out .= $c . ':' . $st . (($this->refs[$c] ?? 0) === 1 ? '1' : '') . ($this->isRecursive($c) ? 'r' : '')
                 . (($this->leaves[$c] ?? false) ? 'l' : '') . "\n";
         }
         return $out;
     }
 
-    /** Spend `$n` of the program-wide budget for a cached body; false when the budget left is outside `[$lo, $hi)` (the entry cannot replay). */
-    public function charge(int $n, int $lo, int $hi): bool
-    {
-        if ($this->budget < $lo || $this->budget >= $hi) {
-            return false;
-        }
-        $this->budget -= $n;
-        return true;
-    }
 
     /**
      * Mark `$f` final once optimized: a copy carries this body. Its ret states and hot blocks are computed
@@ -418,9 +473,6 @@ final class Inline
      */
     public function into(LirFunc $f): bool
     {
-        $this->grown = 0;
-        $this->lo = 0;
-        $this->hi = \PHP_INT_MAX;
         if (!$this->takes($f)) {
             return false;
         }
@@ -447,7 +499,7 @@ final class Inline
             return false;
         }
         $orig = self::size($f);
-        $cap = \min(self::$callerMax, \max(2 * $orig, $orig + 300));
+        $cap = \min(self::$callerMax, \max(2 * $orig, $orig + 300), $orig + \intdiv(self::$growPct * $orig, 100) + self::$growAdd);
         $cur = $orig;
         $hot = self::hotBlocks($f);
         $depth = self::depths($f, $hot);
@@ -484,20 +536,10 @@ final class Inline
             $sym = $f->blocks[$bi]->ops[$k]->sym;
             $grow = $sz - 1;
             $fs = $this->bySym[$sym]->frameSlots;
-            if ($cur + $grow <= $cap && $grow > 0) {
-                // the budget test's outcome holds for a starting budget at least / below this much
-                if ($grow > $this->budget) {
-                    $this->hi = \min($this->hi, $this->grown + $grow);
-                } elseif ($slots + $fs <= self::$maxFrameSlots) {
-                    $this->lo = \max($this->lo, $this->grown + $grow);
-                }
-            }
-            if ($cur + $grow > $cap || $grow > $this->budget || $slots + $fs > self::$maxFrameSlots) {
+            if ($cur + $grow > $cap || $slots + $fs > self::$maxFrameSlots) {
                 continue;
             }
             $cur += $grow;
-            $this->budget -= \max(0, $grow);
-            $this->grown += \max(0, $grow);
             $slots += $fs;
             $chosen[$bi][] = $k;
         }

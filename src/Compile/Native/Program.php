@@ -60,9 +60,14 @@ final class Program
     public static array $cellRet = [];
     /** NBE_TIME: microseconds spent in Lower (MIR → LIR, runtime roots, class functions) */
     private static int $lowerUs = 0;
+    private static int $parkUs = 0;
 
     public static function build(Module $module): self
     {
+        $bench = (string)\getenv('NBE_RA_BENCH');
+        if ($bench !== '') {
+            self::raBench($bench);
+        }
         ObjectRuntime::$poison = \getenv('NBE_POOL_POISON') === '1';
         self::$check = \getenv('NBE_CHECK') === '1';
         ClassTable::widenNarrowSlots($module);
@@ -109,7 +114,9 @@ final class Program
             }
             if ($fd->name !== '__main') {
                 // (`__main` stays live: staticInits prepends to it)
+                $tp = \hrtime(true);
                 self::park($lf);
+                self::$parkUs += \intdiv(\hrtime(true) - $tp, 1000);
             }
             $lower->releaseMir($fd);
             $lirs[] = $lf;
@@ -126,7 +133,7 @@ final class Program
                 $bytes += \strlen((string)$lf->parked);
             }
             \Compile\Stats::line('native lowered: ' . (string)\count($lirs) . ' functions, ' . (string)$ops . ' ops, ' . (string)$nb . ' blocks, ' . (string)$cv . ' cell vregs, '
-                . (string)\intdiv($bytes, 1 << 20) . ' MB parked');
+                . (string)\intdiv($bytes, 1 << 20) . ' MB parked (park ' . (string)\intdiv(self::$parkUs, 1000) . ' ms)');
         }
         if (Lower::$refusals !== []) {
             \fwrite(\STDERR, Lower::refusalReport());
@@ -175,6 +182,8 @@ final class Program
             Inline::$always = (int)$k[0];
             Inline::$loopMax = (int)($k[1] ?? Inline::$loopMax);
             Inline::$single = (int)($k[2] ?? Inline::$single);
+            Inline::$growPct = (int)($k[3] ?? Inline::$growPct);
+            Inline::$growAdd = (int)($k[4] ?? Inline::$growAdd);
         }
         $rt->throwables = $lower->throwableNames();
         $rt->handlers = \implode(',', \array_keys($lower->handlers));
@@ -308,7 +317,9 @@ final class Program
                 $lirs[] = $cf;
             }
         }
+        \Compile\Stats::line('native link start');
         $leaves = EhVerify::leaves($lirs);
+        \Compile\Stats::line('native eh leaves');
         /** @var array<string, bool> $tolerant */
         $tolerant = [];
         foreach ($lirs as $lf) {
@@ -336,7 +347,7 @@ final class Program
                 }
             }
         }
-        EhVerify::check($lirs);
+        \Compile\Stats::line('native eh tolerate + strip');
         if ($assert) {
             foreach ($lirs as $lf) {
                 if (!isset($tolerant[$lf->symbol]) && $lf->parked === null) {
@@ -353,77 +364,37 @@ final class Program
         $inl = new Inline($lirs, $leaves, $relocs);
         // the skeletons are read: each parked body is next read whole, from its text
         Skel::release($lirs);
+        \Compile\Stats::line('native inline graph');
         $inline = !isset(Optimize::$off['inline']);
         $time = \getenv('NBE_TIME') === '1';
-        /** @var array<string, int> $us phase → microseconds (NBE_TIME=1) */
-        $us = ['lower' => self::$lowerUs, 'inline' => 0, 'opt' => 0, 'regalloc' => 0, 'isel' => 0, 'cache' => 0];
-        /** @var array<string, int> $cat category (user / lib / rt) → microseconds of inline + opt + regalloc + isel */
-        $cat = ['user' => 0, 'lib' => 0, 'rt' => 0];
         $cache = Inline::$trace ? null : PartCache::open();
         self::$openCache = $cache;
-        /** @var array<string, string> $keys symbol → cache key */
-        $keys = [];
-        /** @var array<string, string> $sel symbol → machine code of a cache hit, encoded */
-        $sel = [];
-        /** @var array<string, int[]> $put symbol → [budget spent, lo, hi] of a miss, whose entry is written after selection */
-        $put = [];
-        /** @var array<string, int[]> $budgets the same, of a hit */
-        $budgets = [];
-        /** @var array<string, CodePiece> $early symbol → machine code of a function selected as soon as it was optimized */
-        $early = [];
-        /** @var array<string, string[]> $refs symbol → the functions and data an early-selected function references ({@see live}) */
-        $refs = [];
+        self::$inl = $inl;
+        self::$cur = $p;
+        self::$inline = $inline;
+        self::$leaves0 = $leaves0;
+        self::$leaves = $leaves;
+        self::$assertLeaves = $assert ? $leaves : null;
+        self::$tolerant = $tolerant;
+        self::$us = ['lower' => self::$lowerUs, 'inline' => 0, 'opt' => 0, 'regalloc' => 0, 'isel' => 0, 'cache' => 0];
+        self::$cat = ['user' => 0, 'lib' => 0, 'rt' => 0];
+        self::$keys = [];
+        self::$sel = [];
+        self::$put = [];
+        self::$early = [];
+        self::$refs = [];
         // (before the inline loop: a function no caller can inline is encoded as soon as it is selected)
         $p->text = self::$keepInsts ? null : new Text();
-        foreach ($inl->order() as $lf) {
-            $t0 = \hrtime(true);
-            if ($lf->parked !== null) {
-                self::unpark($lf, $leaves0, $assert && !isset($tolerant[$lf->symbol]) ? $leaves : null, $p->assertData);
-            }
-            $takes = $inline && $inl->takes($lf);
-            if ($cache !== null) {
-                $k = $cache->key(PartCache::encodeLir($lf), ($takes ? 'T' : 'N') . $inl->calleeState($lf, $keys, $takes));
-                $keys[$lf->symbol] = $k;
-                $hit = $cache->get($k);
-                // a stub replays only where no call site of this program could inline the body
-                if ($hit !== null && $hit[3] < 0 && $inl->inlinable($lf->symbol, -$hit[3])) {
-                    $cache->hits--;
-                    $cache->misses++;
-                    $hit = null;
-                }
-                if ($hit !== null && (!$takes || $inl->charge($hit[0], $hit[1], $hit[2]))) {
-                    PartCache::decodeLir($hit[4], $lf);
-                    $sel[$lf->symbol] = $hit[5];
-                    $budgets[$lf->symbol] = [$hit[0], $hit[1], $hit[2]];
-                    $inl->done($lf, \abs($hit[3]));
-                    $us['cache'] += \intdiv(\hrtime(true) - $t0, 1000);
-                    continue;
-                }
-                $us['cache'] += \intdiv(\hrtime(true) - $t0, 1000);
-                $t0 = \hrtime(true);
-            }
-            if ($inline && $inl->into($lf)) {
-                EhVerify::check([$lf], $leaves);
-            }
-            $t1 = \hrtime(true);
-            Optimize::run($lf);
-            $t2 = \hrtime(true);
-            $inl->done($lf);
-            if ($cache !== null) {
-                $put[$lf->symbol] = $inline ? [$inl->grown, $inl->lo, $inl->hi] : [0, 0, \PHP_INT_MAX];
-            }
-            $us['inline'] += \intdiv($t1 - $t0 + \hrtime(true) - $t2, 1000);
-            $us['opt'] += \intdiv($t2 - $t1, 1000);
-            if ($time) {
-                self::slow($lf, 'inline+opt', \hrtime(true) - $t0);
-            }
-            $cat[self::category($lf)] += \intdiv(\hrtime(true) - $t0, 1000);
-            if ($p->text !== null && self::$jobs <= 1 && !$inl->inlinable($lf->symbol, Inline::size($lf))) {
-                // no caller can inline it: selected now (selection depends on the function alone), its LIR released;
-                // what it references is kept for the liveness walk
-                $refs[$lf->symbol] = self::references($lf);
-                $early[$lf->symbol] = $p->text->piece($lf->symbol, self::relaxed(self::select($lf, $inl, $cache, $keys, $put, $us, $cat)));
-                $lf->blocks = [];
+        $prof = (string)\getenv('NBE_PROFILE');
+        self::$prof = [];
+        self::$profOn = $prof !== '';
+        $par = self::$jobs > 1 && $p->text !== null && !$assert && !Inline::$trace
+            && self::parallelWorth($lirs, $inl);
+        if ($par) {
+            self::linkParallel($inl);
+        } else {
+            foreach ($inl->order() as $lf) {
+                self::step($lf);
             }
         }
         if (\Compile\Stats::reporting()) {
@@ -437,9 +408,9 @@ final class Program
         }
         if ($inline) {
             $all = $lirs;
-            $lirs = self::live($lirs, $relocs, $refs);
+            $lirs = self::live($lirs, $relocs, self::$refs);
             self::$names = [];
-            unset($refs);
+            self::$refs = [];
             if ($cache !== null) {
                 // a function inlined everywhere is never selected: its entry holds the optimized LIR alone
                 /** @var array<string, bool> $kept */
@@ -448,8 +419,8 @@ final class Program
                     $kept[$lf->symbol] = true;
                 }
                 foreach ($all as $lf) {
-                    if (!isset($kept[$lf->symbol]) && isset($put[$lf->symbol]) && !isset($early[$lf->symbol])) {
-                        self::queueEntry($lf, self::entryBlock($lf), null, $keys[$lf->symbol], $put[$lf->symbol], $inl);
+                    if (!isset($kept[$lf->symbol]) && isset(self::$put[$lf->symbol]) && !isset(self::$early[$lf->symbol])) {
+                        self::queueEntry($lf, self::entryBlock($lf), null, self::$keys[$lf->symbol], $inl);
                     }
                     if (!isset($kept[$lf->symbol])) {
                         // inlined everywhere: its body is garbage now
@@ -468,43 +439,51 @@ final class Program
             if ($lf->scopes !== []) {
                 $p->debug->scopes[$lf->symbol] = $lf->scopes;
             }
-            if (!isset($early[$lf->symbol]) && ($sel[$lf->symbol] ?? PartCache::UNSELECTED) === PartCache::UNSELECTED) {
-                if (isset($sel[$lf->symbol])) {
+            if (!isset(self::$early[$lf->symbol]) && (self::$sel[$lf->symbol] ?? PartCache::UNSELECTED) === PartCache::UNSELECTED) {
+                if (isset(self::$sel[$lf->symbol])) {
                     // selected now; its entry gains the machine code (same key, same budget range)
-                    unset($sel[$lf->symbol]);
-                    $put[$lf->symbol] = $budgets[$lf->symbol];
+                    unset(self::$sel[$lf->symbol]);
+                    self::$put[$lf->symbol] = true;
                 }
                 $todo[] = $lf;
             }
         }
         $t0 = \hrtime(true);
         /** @var array<string, string> $done symbol → machine code a worker selected, encoded */
-        $done = self::$jobs > 1 ? self::selectParallel($todo, $inl, $cache, $keys, $put) : [];
-        $us['isel'] += \intdiv(\hrtime(true) - $t0, 1000);
+        $done = self::$jobs > 1 ? self::selectParallel($todo) : [];
+        self::$us['isel'] += \intdiv(\hrtime(true) - $t0, 1000);
         unset($todo);
         // layout order: each function selected (or decoded) and streamed into the text, its LIR released after
         foreach ($lirs as $lf) {
             $sym = $lf->symbol;
-            if (isset($sel[$sym])) {
+            if (isset(self::$sel[$sym])) {
                 $t0 = \hrtime(true);
-                $insts = PartCache::decodeInsts($sel[$sym]);
-                unset($sel[$sym]);
-                $us['cache'] += \intdiv(\hrtime(true) - $t0, 1000);
+                $insts = PartCache::decodeInsts(self::$sel[$sym]);
+                unset(self::$sel[$sym]);
+                self::$us['cache'] += \intdiv(\hrtime(true) - $t0, 1000);
             } elseif (isset($done[$sym])) {
                 $insts = PartCache::decodeInsts($done[$sym]);
                 unset($done[$sym]);
-            } elseif (isset($early[$sym]) && $p->text !== null) {
-                $p->text->put($sym, $early[$sym]);
-                unset($early[$sym]);
+            } elseif (isset(self::$early[$sym]) && $p->text !== null) {
+                $p->text->put($sym, self::$early[$sym]);
+                unset(self::$early[$sym]);
                 continue;
             } else {
-                $insts = self::select($lf, $inl, $cache, $keys, $put, $us, $cat);
+                $insts = self::select($lf);
             }
             $lf->blocks = [];
             self::emitCode($p, $sym, $insts);
         }
         unset($lirs);
         \Compile\Stats::line('native selected');
+        if ($prof !== '') {
+            $out = '';
+            foreach (self::$prof as $sym => [$s0, $s1, $io, $sl, $ds]) {
+                $out .= $sym . "\t" . (string)$s0 . "\t" . (string)$s1 . "\t" . (string)$io . "\t" . (string)$sl . "\t" . $ds . "\n";
+            }
+            \file_put_contents($prof, $out);
+            self::$prof = [];
+        }
         if ($cache !== null) {
             self::writeEntries($cache, \count(self::$pending) > 16);
         }
@@ -518,10 +497,10 @@ final class Program
         }
         if ($time) {
             $line = 'native time (us):';
-            foreach ($us as $k => $v) {
+            foreach (self::$us as $k => $v) {
                 $line .= ' ' . $k . '=' . (string)$v;
             }
-            foreach ($cat as $k => $v) {
+            foreach (self::$cat as $k => $v) {
                 $line .= ' ' . $k . '=' . (string)$v;
             }
             \fwrite(\STDERR, $line . "\n");
@@ -575,10 +554,45 @@ final class Program
 
     /** `-j N` (N > 1): processes that select the functions without a cache hit (cache.md §4) */
     public static int $jobs = 1;
-    /** @var array<int, array{string, int[], int, string, string}> cache entries to write, encoded: key, budget, size (negative: a stub), LIR, machine code */
+    /** @var array<string, array{int, int, int, int, string}> NBE_PROFILE=<file>: symbol → lowered size, final size, inline+opt us, select us, deps */
+    private static array $prof = [];
+    private static bool $profOn = false;
+    /** @var array<int, array{string, int, string, string}> cache entries to write, encoded: key, size (negative: a stub), LIR, machine code */
     private static array $pending = [];
     /** pid of the process writing the cache entries ({@see writeEntries}), 0 when none */
     private static int $writer = 0;
+
+    // The inline loop's state ({@see step}), in this process and in each `-j` worker ({@see linkParallel}).
+    private static ?Inline $inl = null;
+    private static ?self $cur = null;
+    private static bool $inline = true;
+    /** @var array<string, bool> */
+    private static array $leaves0 = [];
+    /** @var array<string, bool> */
+    private static array $leaves = [];
+    /** @var ?array<string, bool> NBE_EH_ASSERT's leaves (null: off) */
+    private static ?array $assertLeaves = null;
+    /** @var array<string, bool> */
+    private static array $tolerant = [];
+    /** @var array<string, string> symbol → cache key */
+    private static array $keys = [];
+    /** @var array<string, string> symbol → machine code of a cache hit, encoded */
+    private static array $sel = [];
+    /** @var array<string, bool> symbols of misses whose entry is written once selected (or inlined everywhere) */
+    private static array $put = [];
+    /** @var array<string, CodePiece> symbol → machine code of a function selected as soon as it was optimized */
+    private static array $early = [];
+    /** @var array<string, string[]> symbol → the functions and data an early-selected function references ({@see live}) */
+    private static array $refs = [];
+    /** @var array<string, int> phase → microseconds (NBE_TIME=1) */
+    private static array $us = [];
+    /** @var array<string, int> category (user / lib / rt) → microseconds of inline + opt + regalloc + isel */
+    private static array $cat = [];
+    /** In a `-j` worker: an early-selected function's {@see PartCache::encodeStub} goes to the parent ({@see $stub}) */
+    private static bool $worker = false;
+    private static string $stub = '';
+    /** The LIR text of the last cache hit {@see step} took */
+    private static string $hitLir = '';
 
     /**
      * Write the pending cache entries. `$detach` (more than a handful): in a forked process, which encodes and
@@ -596,8 +610,8 @@ final class Program
             self::$pending = [];
             return;
         }
-        foreach (self::$pending as [$key, $budget, $size, $lir, $insts]) {
-            $cache->put($key, $budget, $size, $lir, $insts);
+        foreach (self::$pending as [$key, $size, $lir, $insts]) {
+            $cache->put($key, $size, $lir, $insts);
         }
         self::$pending = [];
         if ($pid === 0) {
@@ -608,9 +622,8 @@ final class Program
     /**
      * Queue `$lf`'s cache entry, encoded now so the function's LIR and machine code can be released: its entry block's
      * optimized ops (`$entry`'s: the range scan reorders them), machine code `$insts` (null: inlined everywhere, never selected).
-     * @param int[] $budget
      */
-    private static function queueEntry(LirFunc $lf, LirBlock $entry, ?InstList $insts, string $key, array $budget, Inline $inl): void
+    private static function queueEntry(LirFunc $lf, LirBlock $entry, ?InstList $insts, string $key, Inline $inl): void
     {
         /** @var LirOp[] $now */
         $now = [];
@@ -620,7 +633,7 @@ final class Program
         }
         $size = Inline::size($lf);
         $full = $insts === null || $inl->inlinable($lf->symbol, $size);
-        self::$pending[] = [$key, $budget, $full ? $size : -$size, $full ? PartCache::encodeLir($lf) : PartCache::encodeStub($lf),
+        self::$pending[] = [$key, $full ? $size : -$size, $full ? PartCache::encodeLir($lf) : PartCache::encodeStub($lf),
             $insts === null ? PartCache::UNSELECTED : PartCache::encodeInsts($insts)];
         if ($lf->blocks !== []) {
             $lf->blocks[0]->ops = $now;
@@ -665,15 +678,16 @@ final class Program
     /**
      * Range scan and selection of one function; a miss with a cache key writes its entry (the optimized LIR, encoded
      * before the range scan reorders the entry block's params, and the machine code).
-     * @param array<string, string> $keys
-     * @param array<string, int[]> $put
-     * @param array<string, int> $us
-     * @param array<string, int> $cat
      */
-    private static function select(LirFunc $lf, Inline $inl, ?PartCache $cache, array $keys, array $put, array &$us, array &$cat): InstList
+    private static function select(LirFunc $lf): InstList
     {
         // the range scan moves the entry block's params to its front: the entry keeps the ops as optimized
         $entry = self::entryBlock($lf);
+        $dump = (string)\getenv('NBE_DUMP_LIR');
+        if ($dump !== '' && \str_starts_with($dump, $lf->symbol . '=')) {
+            // debug: the optimized LIR of one function as selection receives it, for NBE_RA_BENCH (debugging.md)
+            \file_put_contents(\substr($dump, \strlen($lf->symbol) + 1), PartCache::encodeLir($lf));
+        }
         $t0 = \hrtime(true);
         $ra = RangeScan::run($lf);
         $t1 = \hrtime(true);
@@ -682,26 +696,539 @@ final class Program
         } catch (\LogicException $e) {
             throw new \LogicException($e->getMessage() . ' (in function `' . $lf->symbol . '`)');
         }
-        $us['regalloc'] += \intdiv($t1 - $t0, 1000);
-        $us['isel'] += \intdiv(\hrtime(true) - $t1, 1000);
-        self::slow($lf, 'regalloc ' . (string)\intdiv($t1 - $t0, 1000000) . ' ms, isel', \hrtime(true) - $t1);
-        $cat[self::category($lf)] += \intdiv(\hrtime(true) - $t0, 1000);
-        if ($cache !== null && isset($put[$lf->symbol])) {
-            self::queueEntry($lf, $entry, $insts, $keys[$lf->symbol], $put[$lf->symbol], $inl);
+        self::$us['regalloc'] = (self::$us['regalloc'] ?? 0) + \intdiv($t1 - $t0, 1000);
+        self::$us['isel'] = (self::$us['isel'] ?? 0) + \intdiv(\hrtime(true) - $t1, 1000);
+        self::slow($lf, 'isel ' . (string)\intdiv(\hrtime(true) - $t1, 1000000) . ' ms (ranges ' . (string)\intdiv(RangeScan::$rangesNs, 1000000) . ' ms), regalloc', $t1 - $t0);
+        if (isset(self::$prof[$lf->symbol])) {
+            self::$prof[$lf->symbol][3] = \intdiv(\hrtime(true) - $t0, 1000);
+        }
+        $c = self::category($lf);
+        self::$cat[$c] = (self::$cat[$c] ?? 0) + \intdiv(\hrtime(true) - $t0, 1000);
+        if (self::$openCache !== null && isset(self::$put[$lf->symbol]) && self::$inl !== null) {
+            self::queueEntry($lf, $entry, $insts, self::$keys[$lf->symbol], self::$inl);
         }
         return $insts;
     }
 
     /**
-     * Selection of `$todo` by {@see $jobs} forked workers, the functions dealt largest first to the least loaded
-     * worker. Each writes its machine code to a file the parent reads back; selection depends on the function alone,
-     * so the bytes do not depend on who selected them. A function a worker did not return (it failed) is left to
-     * the caller, which selects it in process and so reports the same error.
-     * @param LirFunc[] $todo
-     * @param array<string, string> $keys
-     * @param array<string, int[]> $put
-     * @return array<string, string> symbol → machine code, encoded
+     * One function through the inline loop (in call-graph order, or in a `-j` worker once its {@see Inline::deps} are
+     * final): unpark, the compile cache, inline, optimize; a function no caller can inline is selected at once.
+     * Returns 'H' (a cache hit: its LIR refilled, its machine code in {@see $sel}), 'E' (selected, {@see $early}) or
+     * 'I' (optimized, kept for its callers to copy).
      */
+    private static function step(LirFunc $lf): string
+    {
+        $inl = self::$inl;
+        $p = self::$cur;
+        if ($inl === null || $p === null) {
+            throw new \LogicException('native: inline loop without a link');
+        }
+        $cache = self::$openCache;
+        $sym = $lf->symbol;
+        $t0 = \hrtime(true);
+        if (self::$profOn) {
+            self::$prof[$sym] = [$inl->size0($sym), 0, 0, 0, \implode(',', $inl->deps($lf))];
+        }
+        if ($lf->parked !== null) {
+            $al = self::$assertLeaves;
+            self::unpark($lf, self::$leaves0, $al !== null && !isset(self::$tolerant[$sym]) ? $al : null, $p->assertData);
+        }
+        // every call that may leave an exception pending is checked (EhVerify) here, per function, once its body is whole:
+        // the skeleton holds each call and the op after it, so this is the check the link start once ran over every skeleton
+        EhVerify::check([$lf], self::$leaves);
+        $takes = self::$inline && $inl->takes($lf);
+        if ($cache !== null) {
+            $k = $cache->key(PartCache::encodeLir($lf), ($takes ? 'T' : 'N') . $inl->calleeState($lf, self::$keys, $takes));
+            self::$keys[$sym] = $k;
+            $hit = $cache->get($k);
+            // a stub replays only where no call site of this program could inline the body
+            if ($hit !== null && $hit[0] < 0 && $inl->inlinable($sym, -$hit[0])) {
+                $cache->hits--;
+                $cache->misses++;
+                $hit = null;
+            }
+            if ($hit !== null) {
+                PartCache::decodeLir($hit[1], $lf);
+                self::$sel[$sym] = $hit[2];
+                self::$hitLir = $hit[1];
+                $inl->done($lf, \abs($hit[0]));
+                self::$us['cache'] = (self::$us['cache'] ?? 0) + \intdiv(\hrtime(true) - $t0, 1000);
+                return 'H';
+            }
+            self::$us['cache'] = (self::$us['cache'] ?? 0) + \intdiv(\hrtime(true) - $t0, 1000);
+            $t0 = \hrtime(true);
+        }
+        if (self::$inline && $inl->into($lf)) {
+            EhVerify::check([$lf], self::$leaves);
+        }
+        $t1 = \hrtime(true);
+        Optimize::run($lf);
+        $t2 = \hrtime(true);
+        $inl->done($lf);
+        if ($cache !== null) {
+            self::$put[$sym] = true;
+        }
+        self::$us['inline'] = (self::$us['inline'] ?? 0) + \intdiv($t1 - $t0 + \hrtime(true) - $t2, 1000);
+        self::$us['opt'] = (self::$us['opt'] ?? 0) + \intdiv($t2 - $t1, 1000);
+        self::slow($lf, 'inline+opt', \hrtime(true) - $t0);
+        $size = Inline::size($lf);
+        if (self::$profOn) {
+            self::$prof[$sym][1] = $size;
+            self::$prof[$sym][2] = \intdiv(\hrtime(true) - $t0, 1000);
+        }
+        $c = self::category($lf);
+        self::$cat[$c] = (self::$cat[$c] ?? 0) + \intdiv(\hrtime(true) - $t0, 1000);
+        if ($p->text !== null && !$inl->inlinable($sym, $size)) {
+            // no caller can inline it: selected now (selection depends on the function alone), its LIR released;
+            // what it references is kept for the liveness walk
+            if (self::$worker) {
+                self::$stub = PartCache::encodeStub($lf);
+            } else {
+                self::$refs[$sym] = self::references($lf);
+            }
+            self::$early[$sym] = $p->text->piece($sym, self::relaxed(self::select($lf)));
+            $lf->blocks = [];
+            return 'E';
+        }
+        return 'I';
+    }
+
+    /** Lowered ops below which {@see linkParallel} is not worth its forks (NBE_PAR_MIN overrides, for tests) */
+    private const PAR_MIN = 200000;
+
+    /** @param LirFunc[] $lirs */
+    private static function parallelWorth(array $lirs, Inline $inl): bool
+    {
+        $env = \getenv('NBE_PAR_MIN');
+        $min = \is_string($env) && $env !== '' ? (int)$env : self::PAR_MIN;
+        $total = 0;
+        foreach ($lirs as $lf) {
+            $total += $inl->size0($lf->symbol);
+            if ($total >= $min) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @var array<int, array<string, bool>> {@see linkParallel}: worker (-1: this process) → final bodies it holds */
+    private static array $has = [];
+    /** @var array<string, int> {@see linkParallel}: symbol → final size */
+    private static array $fsize = [];
+    /** @var array<string, string> {@see linkParallel}: symbol → the LIR its callers copy (or a hit's), decoded when the loop ends */
+    private static array $bodies = [];
+
+    /**
+     * The inline loop in {@see $jobs} forked workers (docs/design/native/parallel.md). A function is ready once its
+     * {@see Inline::deps} are final; ready functions go, highest first (the longest chain of callers above them), in
+     * batches to idle workers, with the final bodies of the deps the worker has not seen yet. A worker runs {@see step}
+     * over each and answers per function: its final size, cache key, the LIR its callers copy (or a stub: scopes and
+     * references), and the machine code of an early-selected function. Each function's result depends on its deps
+     * alone, so the output is the same for any `-j` and any schedule. A worker that dies or throws leaves its batch to
+     * this process, which runs it in process and so reports the same error.
+     */
+    private static function linkParallel(Inline $inl): void
+    {
+        $order = $inl->order();
+        $m = \count($order);
+        /** @var array<string, int> $idx */
+        $idx = [];
+        foreach ($order as $i => $lf) {
+            $idx[$lf->symbol] = $i;
+        }
+        /** @var array<int, list<int>> $callers */
+        $callers = [];
+        /** @var list<int> $pend */
+        $pend = [];
+        foreach ($order as $i => $lf) {
+            $c = 0;
+            foreach ($inl->deps($lf) as $d) {
+                $callers[$idx[$d]][] = $i;
+                $c++;
+            }
+            $pend[] = $c;
+        }
+        // priority: the lowered size of the longest chain of callers above (callers come later in the order)
+        /** @var list<int> $height */
+        $height = \array_fill(0, $m, 0);
+        for ($i = $m - 1; $i >= 0; $i--) {
+            $mx = 0;
+            foreach ($callers[$i] ?? [] as $c) {
+                if ($height[$c] > $mx) {
+                    $mx = $height[$c];
+                }
+            }
+            $height[$i] = $mx + $inl->size0($order[$i]->symbol) + 20;
+        }
+        $heap = new ReadyHeap($height);
+        foreach ($pend as $i => $c) {
+            if ($c === 0) {
+                $heap->push($i);
+            }
+        }
+        $n = self::$jobs;
+        /** @var list<int> $jobFd parent → worker */
+        $jobFd = [];
+        /** @var list<int> $resFd worker → parent */
+        $resFd = [];
+        /** @var list<int> $pids */
+        $pids = [];
+        for ($w = 0; $w < $n; $w++) {
+            $jp = Wire::pipe();
+            $rp = Wire::pipe();
+            if ($jp === [] || $rp === []) {
+                break;
+            }
+            $pid = \pcntl_fork();
+            if ($pid === 0) {
+                Wire::close($jp[1]);
+                Wire::close($rp[0]);
+                foreach ($jobFd as $fd) {
+                    Wire::close($fd);
+                }
+                foreach ($resFd as $fd) {
+                    Wire::close($fd);
+                }
+                self::workerLoop($jp[0], $rp[1]);
+                \Runtime\Libc\sys_exit_raw(0);
+            }
+            Wire::close($jp[0]);
+            Wire::close($rp[1]);
+            if ($pid < 0) {
+                Wire::close($jp[1]);
+                Wire::close($rp[0]);
+                break;
+            }
+            $jobFd[] = $jp[1];
+            $resFd[] = $rp[0];
+            $pids[] = $pid;
+        }
+        $n = \count($pids);
+        self::$has = [-1 => []];
+        /** @var array<int, list<int>> $busy worker → the batch it runs */
+        $busy = [];
+        /** @var array<int, bool> $dead */
+        $dead = [];
+        self::$fsize = [];
+        self::$bodies = [];
+        $done = 0;
+        $tw = \hrtime(true);
+        while ($done < $m) {
+            for ($w = 0; $w < $n; $w++) {
+                if (isset($busy[$w]) || isset($dead[$w]) || $heap->empty()) {
+                    continue;
+                }
+                $batch = self::batch($heap, $inl, $order);
+                self::$has[$w] ??= [];
+                if (Wire::send($jobFd[$w], self::job($batch, $order, $inl, $w))) {
+                    $busy[$w] = $batch;
+                } else {
+                    $dead[$w] = true;
+                    foreach ($batch as $i) {
+                        $heap->push($i);
+                    }
+                }
+            }
+            if ($busy === []) {
+                if ($heap->empty()) {
+                    throw new \LogicException('native: parallel inline loop stalled with ' . (string)($m - $done) . ' functions left');
+                }
+                // no worker left: this process runs the rest
+                $batch = self::batch($heap, $inl, $order);
+                $res = self::runJob(self::job($batch, $order, $inl, -1), false);
+            } else {
+                /** @var list<int> $ws */
+                $ws = [];
+                /** @var list<int> $fds */
+                $fds = [];
+                foreach ($busy as $w => $_) {
+                    $ws[] = $w;
+                    $fds[] = $resFd[$w];
+                }
+                $w = $ws[Wire::ready($fds)];
+                $batch = $busy[$w];
+                unset($busy[$w]);
+                $res = Wire::recv($resFd[$w]);
+                if ($res === null || !\str_starts_with($res, '1:R')) {
+                    // died or threw: its batch runs here (the same error, reported by this process)
+                    $dead[$w] = true;
+                    $res = self::runJob(self::job($batch, $order, $inl, -1), false);
+                }
+            }
+            foreach (self::absorb($res) as $sym) {
+                $done++;
+                foreach ($callers[$idx[$sym]] ?? [] as $c) {
+                    if (--$pend[$c] === 0) {
+                        $heap->push($c);
+                    }
+                }
+            }
+        }
+        $cache = self::$openCache;
+        for ($w = 0; $w < $n; $w++) {
+            if (!isset($dead[$w]) && Wire::send($jobFd[$w], Wire::pack(['Q']))) {
+                $counts = Wire::recv($resFd[$w]);
+                if ($counts !== null && $cache !== null) {
+                    $f = Wire::unpack($counts);
+                    if (\count($f) === 5) {
+                        $cache->hits += (int)$f[1];
+                        $cache->misses += (int)$f[2];
+                        $cache->bytesIn += (int)$f[3];
+                        $cache->bytesOut += (int)$f[4];
+                    }
+                }
+            }
+            Wire::close($jobFd[$w]);
+            Wire::close($resFd[$w]);
+            $st = 0;
+            \pcntl_waitpid($pids[$w], $st);
+        }
+        self::$us['loop wall'] = \intdiv(\hrtime(true) - $tw, 1000);
+        // the bodies callers copied, and the hits: back as LIR for the liveness walk and selection
+        $text = self::$bodies;
+        self::$bodies = [];
+        self::$fsize = [];
+        self::$has = [];
+        foreach ($text as $sym => $t) {
+            $lf = $inl->func((string)$sym);
+            if ($lf !== null) {
+                $lf->parked = null;
+                PartCache::decodeLir($t, $lf);
+            }
+        }
+    }
+
+    /**
+     * Ready functions for one worker: at least one, up to {@see BATCH_OPS} lowered ops or {@see BATCH_FNS} functions.
+     * @param LirFunc[] $order
+     * @return list<int>
+     */
+    private static function batch(ReadyHeap $heap, Inline $inl, array $order): array
+    {
+        /** @var list<int> $out */
+        $out = [];
+        $ops = 0;
+        while (!$heap->empty() && $ops < self::BATCH_OPS && \count($out) < self::BATCH_FNS) {
+            $i = $heap->pop();
+            $out[] = $i;
+            $ops += $inl->size0($order[$i]->symbol) + 20;
+        }
+        return $out;
+    }
+
+    private const BATCH_OPS = 4000;
+    private const BATCH_FNS = 64;
+
+    /**
+     * A job message: for each dep of the batch the worker does not hold yet, its final size, cache key and (when a
+     * caller may copy it) its LIR; then the batch's symbols.
+     * @param list<int> $batch
+     * @param LirFunc[] $order
+     */
+    private static function job(array $batch, array $order, Inline $inl, int $w): string
+    {
+        /** @var list<string> $f */
+        $f = ['J'];
+        /** @var list<string> $fns */
+        $fns = [];
+        $nd = 0;
+        $deps = '';
+        foreach ($batch as $i) {
+            $lf = $order[$i];
+            $fns[] = $lf->symbol;
+            foreach ($inl->deps($lf) as $d) {
+                if (isset(self::$has[$w][$d])) {
+                    continue;
+                }
+                self::$has[$w][$d] = true;
+                $sz = self::$fsize[$d];
+                $deps .= Wire::pack([$d, (string)$sz, self::$keys[$d] ?? '', $inl->inlinable($d, $sz) ? (self::$bodies[$d] ?? '') : '']);
+                $nd++;
+            }
+        }
+        foreach ($fns as $s) {
+            // a function of this batch is final in the worker once it ran
+            self::$has[$w][$s] = true;
+        }
+        $f[] = (string)$nd;
+        $f[] = $deps;
+        foreach ($fns as $s) {
+            $f[] = $s;
+        }
+        return Wire::pack($f);
+    }
+
+    /** A `-j` worker: runs jobs until the parent says quit, then writes its cache entries and answers its counts. */
+    private static function workerLoop(int $in, int $out): void
+    {
+        self::$worker = true;
+        self::$pending = [];
+        self::$writer = 0;
+        while (true) {
+            $msg = Wire::recv($in);
+            if ($msg === null) {
+                return;
+            }
+            if ($msg === Wire::pack(['Q'])) {
+                $cache = self::$openCache;
+                if ($cache !== null) {
+                    self::writeEntries($cache, false);
+                    Wire::send($out, Wire::pack(['S', (string)$cache->hits, (string)$cache->misses, (string)$cache->bytesIn, (string)$cache->bytesOut]));
+                } else {
+                    Wire::send($out, Wire::pack(['S', '0', '0', '0', '0']));
+                }
+                return;
+            }
+            try {
+                $res = self::runJob($msg, true);
+            } catch (\Throwable $e) {
+                // the parent runs this batch itself and reports the error
+                Wire::send($out, Wire::pack(['X', $e->getMessage()]));
+                return;
+            }
+            if (!Wire::send($out, $res)) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * Run one job ({@see job}) through {@see step}; the answer per function: symbol, kind, final size, cache key,
+     * LIR text (a hit's, a copyable body, or an early-selected function's stub), machine code (a hit's encoded
+     * `Inst`s, an early function's {@see CodePiece::wire}), final size, and its NBE_PROFILE times. The phase times
+     * of the job close the answer.
+     */
+    private static function runJob(string $msg, bool $inWorker): string
+    {
+        $inl = self::$inl;
+        if ($inl === null) {
+            throw new \LogicException('native: inline loop without a link');
+        }
+        $f = Wire::unpack($msg);
+        $d = Wire::unpack($f[2]);
+        for ($k = 0; $k + 3 < \count($d); $k += 4) {
+            $g = $inl->func($d[$k]);
+            if ($g === null) {
+                continue;
+            }
+            if ($d[$k + 3] !== '') {
+                $g->parked = null;
+                PartCache::decodeLir($d[$k + 3], $g);
+            }
+            if ($d[$k + 2] !== '') {
+                self::$keys[$d[$k]] = $d[$k + 2];
+            }
+            $inl->done($g, (int)$d[$k + 1]);
+        }
+        $us0 = self::$us;
+        $cat0 = self::$cat;
+        /** @var list<string> $out */
+        $out = ['R'];
+        for ($k = 3; $k < \count($f); $k++) {
+            $lf = $inl->func($f[$k]);
+            if ($lf === null) {
+                throw new \LogicException('native: worker has no function ' . $f[$k]);
+            }
+            $sym = $lf->symbol;
+            $kind = self::step($lf);
+            $lir = '';
+            $code = '';
+            if ($kind === 'H') {
+                $lir = self::$hitLir;
+                $code = self::$sel[$sym];
+                unset(self::$sel[$sym]);
+                self::$hitLir = '';
+            } elseif ($kind === 'E') {
+                $lir = $inWorker ? self::$stub : PartCache::encodeStub($lf);
+                self::$stub = '';
+                $code = self::$early[$sym]->wire();
+                unset(self::$early[$sym]);
+                unset(self::$refs[$sym]);
+            } else {
+                $lir = PartCache::encodeLir($lf);
+            }
+            $size = $inl->finalSize($sym);
+            $pr = self::$prof[$sym] ?? [0, 0, 0, 0, ''];
+            unset(self::$prof[$sym]);
+            \array_push($out, $sym, $kind, (string)$size, self::$keys[$sym] ?? '', $lir, $code, (string)$pr[1], (string)$pr[2], (string)$pr[3]);
+        }
+        $t = '';
+        foreach (self::$us as $k => $v) {
+            $t .= $k . '=' . (string)($v - ($us0[$k] ?? 0)) . ',';
+        }
+        foreach (self::$cat as $k => $v) {
+            $t .= $k . '=' . (string)($v - ($cat0[$k] ?? 0)) . ',';
+        }
+        $out[] = $t;
+        if (!$inWorker) {
+            // ({@see absorb} adds the job's times back)
+            self::$us = $us0;
+            self::$cat = $cat0;
+        }
+        return Wire::pack($out);
+    }
+
+    /**
+     * Take a worker's answer ({@see runJob}) into this process: keys, sizes, the hits' machine code, the early pieces
+     * (their stubs decoded: scopes and references), the copyable bodies as text, the phase times.
+     * @return list<string> the functions now final
+     */
+    private static function absorb(string $res): array
+    {
+        $inl = self::$inl;
+        $p = self::$cur;
+        if ($inl === null || $p === null || $p->text === null) {
+            throw new \LogicException('native: inline loop without a link');
+        }
+        $f = Wire::unpack($res);
+        /** @var list<string> $out */
+        $out = [];
+        $n = \count($f);
+        for ($k = 1; $k + 9 < $n; $k += 9) {
+            $sym = $f[$k];
+            $kind = $f[$k + 1];
+            self::$fsize[$sym] = (int)$f[$k + 2];
+            if ($f[$k + 3] !== '') {
+                self::$keys[$sym] = $f[$k + 3];
+            }
+            $lf = $inl->func($sym);
+            if ($lf === null) {
+                throw new \LogicException('native: worker answered for an unknown function ' . $sym);
+            }
+            if ($kind === 'H') {
+                self::$sel[$sym] = $f[$k + 5];
+                self::$bodies[$sym] = $f[$k + 4];
+            } elseif ($kind === 'E') {
+                self::$early[$sym] = $p->text->fromWire($f[$k + 5]);
+                $lf->parked = null;
+                PartCache::decodeLir($f[$k + 4], $lf);
+            } else {
+                if (self::$openCache !== null) {
+                    self::$put[$sym] = true;
+                }
+                self::$bodies[$sym] = $f[$k + 4];
+            }
+            if (self::$profOn) {
+                self::$prof[$sym] = [$inl->size0($sym), (int)$f[$k + 6], (int)$f[$k + 7], (int)$f[$k + 8], \implode(',', $inl->deps($lf))];
+            }
+            $out[] = $sym;
+        }
+        foreach (\explode(',', $f[$n - 1]) as $kv) {
+            $eq = \strpos($kv, '=');
+            if ($eq === false) {
+                continue;
+            }
+            $key = \substr($kv, 0, $eq);
+            $v = (int)\substr($kv, $eq + 1);
+            if (isset(self::$cat[$key])) {
+                self::$cat[$key] += $v;
+            } else {
+                self::$us[$key] = (self::$us[$key] ?? 0) + $v;
+            }
+        }
+        return $out;
+    }
+
     /** NBE_TIME: a function whose phase took over a second, with its size (a huge body is a compile-time and memory hazard) */
     private static function slow(LirFunc $lf, string $what, int $ns): void
     {
@@ -716,7 +1243,15 @@ final class Program
             . (string)\count($lf->blocks) . ' blocks, ' . (string)$lf->nextVreg . " vregs)\n");
     }
 
-    private static function selectParallel(array $todo, Inline $inl, ?PartCache $cache, array $keys, array $put): array
+    /**
+     * Selection of `$todo` by {@see $jobs} forked workers, the functions dealt largest first to the least loaded
+     * worker. Each writes its machine code to a file the parent reads back; selection depends on the function alone,
+     * so the bytes do not depend on who selected them. A function a worker did not return (it failed) is left to
+     * the caller, which selects it in process and so reports the same error.
+     * @param LirFunc[] $todo
+     * @return array<string, string> symbol → machine code, encoded
+     */
+    private static function selectParallel(array $todo): array
     {
         /** @var array<string, string> $out */
         $out = [];
@@ -757,18 +1292,14 @@ final class Program
                 // the parent writes what it queued before the fork; this worker writes what it selects
                 self::$pending = [];
                 $res = '';
-                /** @var array<string, int> $us */
-                $us = ['regalloc' => 0, 'isel' => 0];
-                /** @var array<string, int> $cat */
-                $cat = ['user' => 0, 'lib' => 0, 'rt' => 0];
                 try {
                     foreach ($share[$w] ?? [] as $i) {
                         $lf = $todo[$i];
-                        $res .= $lf->symbol . "\x1d" . PartCache::encodeInsts(self::select($lf, $inl, $cache, $keys, $put, $us, $cat)) . "\x1e";
+                        $res .= $lf->symbol . "\x1d" . PartCache::encodeInsts(self::select($lf)) . "\x1e";
                         $lf->blocks = [];
                     }
-                    if ($cache !== null) {
-                        self::writeEntries($cache, false);
+                    if (self::$openCache !== null) {
+                        self::writeEntries(self::$openCache, false);
                     }
                 } catch (\Throwable $e) {
                     // the parent selects what is missing and reports the error itself
@@ -799,6 +1330,93 @@ final class Program
         return $out;
     }
 
+    /** NBE_RA_BENCH=<file>: time the range scan of one NBE_DUMP_LIR body, print, exit (debugging.md) */
+    private static function raBench(string $file): void
+    {
+        $t = (string)\file_get_contents($file);
+        $h = \explode("\x1f", \substr($t, 0, (int)\strpos($t, "\x1e")));
+        $lf = new LirFunc($h[0], $h[1]);
+        PartCache::decodeLir($t, $lf);
+        RangeScan::rematConsts($lf);
+        $t0 = \hrtime(true);
+        $rg = Ranges::compute($lf);
+        $t1 = \hrtime(true);
+        $hl = Ranges::compute($lf, 0);
+        $t2 = \hrtime(true);
+        $diff = 0;
+        foreach ($rg->start as $v => $sv) {
+            if ($sv !== $hl->start[$v] || $rg->end[$v] !== $hl->end[$v]) {
+                $diff++;
+            }
+        }
+        $lf2 = new LirFunc($h[0], $h[1]);
+        PartCache::decodeLir($t, $lf2);
+        $t3 = \hrtime(true);
+        $ra = RangeScan::run($lf2);
+        $t4 = \hrtime(true);
+        \fwrite(\STDERR, 'ra bench ' . $lf->symbol . ': ' . (string)\count($lf->blocks) . ' blocks, ' . (string)$lf->nextVreg . ' vregs (after remat), '
+            . (string)\count($rg->seg) . ' segment ints; exact ranges ' . (string)\intdiv($t1 - $t0, 1000000) . ' ms, hulls ' . (string)\intdiv($t2 - $t1, 1000000)
+            . ' ms (' . (string)$diff . ' differ), scan ' . (string)\intdiv($t4 - $t3, 1000000) . ' ms, ' . (string)$ra->nSlots . " slots\n");
+        // the long-lived vregs (spanning over half the body) by their defining op
+        $span = 0;
+        foreach ($rg->end as $e) {
+            $span = $e > $span ? $e : $span;
+        }
+        /** @var array<string, int> $by */
+        $by = [];
+        foreach ($lf->blocks as $b) {
+            foreach ($b->ops as $op) {
+                if ($op->dst >= 0 && $rg->start[$op->dst] >= 0 && 2 * ($rg->end[$op->dst] - $rg->start[$op->dst]) > $span) {
+                    $k = $op->op . ($op->op === 'call' ? ' ' . $op->sym : '');
+                    $by[$k] = ($by[$k] ?? 0) + 1;
+                }
+            }
+        }
+        // the long-lived constants: their def's block, their uses, values
+        /** @var array<int, int> $bpos vreg → index of its def's block */
+        $bpos = [];
+        /** @var array<int, int> $uses */
+        $uses = [];
+        /** @var array<string, int> $imms */
+        $imms = [];
+        foreach ($lf->blocks as $bi => $b) {
+            foreach ($b->ops as $op) {
+                foreach ($op->srcs as $s) {
+                    $uses[$s] = ($uses[$s] ?? 0) + 1;
+                }
+                if ($op->op === 'const' && $rg->start[$op->dst] >= 0 && 2 * ($rg->end[$op->dst] - $rg->start[$op->dst]) > $span) {
+                    $bpos[$op->dst] = $bi;
+                    $imms[(string)$op->imm] = ($imms[(string)$op->imm] ?? 0) + 1;
+                }
+            }
+        }
+        $entry = 0;
+        $one = 0;
+        foreach ($bpos as $v => $bi) {
+            $entry += $bi === 0 ? 1 : 0;
+            $one += ($uses[$v] ?? 0) === 1 ? 1 : 0;
+        }
+        \arsort($imms);
+        $vals = '';
+        $nv = 0;
+        foreach ($imms as $iv => $ic) {
+            $vals .= ' ' . (string)$iv . 'x' . (string)$ic;
+            if (++$nv >= 8) {
+                break;
+            }
+        }
+        \fwrite(\STDERR, '  long-lived consts: ' . (string)\count($bpos) . ', in the entry block ' . (string)$entry . ', single use ' . (string)$one
+            . ', values' . $vals . "\n");
+        \arsort($by);
+        $n = 0;
+        foreach ($by as $k => $c) {
+            \fwrite(\STDERR, '  long-lived defs: ' . (string)$c . ' x ' . (string)$k . "\n");
+            if (++$n >= 15) {
+                break;
+            }
+        }
+        exit(0);
+    }
     /** NBE_TIME's split: generated runtime helpers, stdlib / prelude / other generated code, the program's own functions */
     private static function category(LirFunc $lf): string
     {

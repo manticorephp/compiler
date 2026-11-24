@@ -25,8 +25,14 @@ final class Ranges
     public array $calls = [];
     /** @var array<int, int> call use position → dst vreg (-1 none) */
     public array $callDst = [];
+    /** Hulls only ({@see hulls}): no segments; {@see crosses} reads the hull */
+    public bool $coarse = false;
 
-    public static function compute(LirFunc $f): self
+    /**
+     * `$coarseAbove`: past this many vregs with a range, only each vreg's hull (start, end) is computed ({@see hulls}),
+     * which is all the coarse scan reads ({@see $coarse}).
+     */
+    public static function compute(LirFunc $f, int $coarseAbove = \PHP_INT_MAX): self
     {
         $lv = new self();
         $nb = \count($f->blocks);
@@ -119,6 +125,15 @@ final class Ranges
             $lv->start[] = -1;
             $lv->end[] = -1;
         }
+        $ranged = 0;
+        for ($v = 0; $v < $nv; $v++) {
+            $ranged += $gat[$v + 1] > $gat[$v] ? 1 : 0;
+        }
+        if ($ranged > $coarseAbove) {
+            $lv->coarse = true;
+            self::hulls($lv, $nb, $pred, $nv, $gat, $ev, $evB, $first);
+            return $lv;
+        }
         for ($v = 0; $v < $nv; $v++) {
             $g0 = $gat[$v];
             $g1 = $gat[$v + 1];
@@ -199,6 +214,250 @@ final class Ranges
         return $lv;
     }
 
+    /** Blocks one vreg's walk may visit before it joins the batched walk ({@see hulls}) */
+    private const WALK_CAP = 4096;
+    /** Vregs per batched walk: one bit each in an int */
+    private const BATCH = 62;
+
+    /**
+     * The hull of every vreg's exact live range — the same live-out blocks as {@see compute}, without the segments.
+     * A vreg's walk back from its uses stops at its defs; one that visits more than {@see WALK_CAP} blocks (a value live
+     * across most of a giant body) joins a batch, whose up to {@see BATCH} vregs walk together as bits of one int per
+     * block: the per-vreg walk crossed the same 100 k+ blocks once per such vreg (minutes on the self-compile's biggest
+     * bodies). Start: the lowest live-out or event block — its start when the vreg is live into it, else its first def.
+     * End: the highest — its end when live out, else its last event.
+     * @param array<int, int[]> $pred
+     * @param list<int> $gat
+     * @param list<int> $ev
+     * @param list<int> $evB
+     * @param int[] $first
+     */
+    private static function hulls(self $lv, int $nb, array $pred, int $nv, array $gat, array $ev, array $evB, array $first): void
+    {
+        /** @var list<int> $inS */
+        $inS = [];
+        /** @var list<int> $defS */
+        $defS = [];
+        /** @var list<int> $outS */
+        $outS = [];
+        for ($i = 0; $i < $nb; $i++) {
+            $inS[] = 0;
+            $defS[] = 0;
+            $outS[] = 0;
+        }
+        /** @var list<int> $long */
+        $long = [];
+        for ($v = 0; $v < $nv; $v++) {
+            $g0 = $gat[$v];
+            $g1 = $gat[$v + 1];
+            if ($g0 === $g1) {
+                continue;
+            }
+            $stamp = $v + 1;
+            /** @var list<int> $work */
+            $work = [];
+            $last = -1;
+            for ($k = $g0; $k < $g1; $k++) {
+                $i = $evB[$k];
+                if (($ev[$k] & 1) === 1) {
+                    $defS[$i] = $stamp;
+                } elseif ($i !== $last && $inS[$i] !== $stamp) {
+                    $inS[$i] = $stamp;
+                    $work[] = $i;
+                }
+                $last = $i;
+            }
+            $lo = \PHP_INT_MAX;
+            $hi = -1;
+            $steps = 0;
+            while ($work !== [] && $steps <= self::WALK_CAP) {
+                $i = \array_pop($work);
+                $steps++;
+                foreach ($pred[$i] as $q) {
+                    if ($outS[$q] !== $stamp) {
+                        $outS[$q] = $stamp;
+                        $lo = $q < $lo ? $q : $lo;
+                        $hi = $q > $hi ? $q : $hi;
+                    }
+                    if ($inS[$q] !== $stamp && $defS[$q] !== $stamp) {
+                        $inS[$q] = $stamp;
+                        $work[] = $q;
+                    }
+                }
+            }
+            if ($work !== []) {
+                $long[] = $v;
+                continue;
+            }
+            self::hull($lv, $v, $lo, $hi, $gat, $ev, $evB, $first);
+        }
+        $nl = \count($long);
+        if ($nl === 0) {
+            return;
+        }
+        /** @var list<int> $inM */
+        $inM = [];
+        /** @var list<int> $defM */
+        $defM = [];
+        /** @var list<int> $outM */
+        $outM = [];
+        /** @var list<int> $pend bits live into the block not yet passed to its predecessors */
+        $pend = [];
+        for ($i = 0; $i < $nb; $i++) {
+            $inM[] = 0;
+            $defM[] = 0;
+            $outM[] = 0;
+            $pend[] = 0;
+        }
+        for ($c = 0; $c < $nl; $c += self::BATCH) {
+            $n = $nl - $c < self::BATCH ? $nl - $c : self::BATCH;
+            /** @var list<int> $touched every block whose masks this batch set */
+            $touched = [];
+            /** @var list<int> $work */
+            $work = [];
+            for ($j = 0; $j < $n; $j++) {
+                $v = $long[$c + $j];
+                $bit = 1 << $j;
+                $last = -1;
+                for ($k = $gat[$v]; $k < $gat[$v + 1]; $k++) {
+                    $i = $evB[$k];
+                    if ($inM[$i] === 0 && $defM[$i] === 0 && $outM[$i] === 0) {
+                        $touched[] = $i;
+                    }
+                    if (($ev[$k] & 1) === 1) {
+                        $defM[$i] |= $bit;
+                    } elseif ($i !== $last && ($inM[$i] & $bit) === 0) {
+                        $inM[$i] |= $bit;
+                        if ($pend[$i] === 0) {
+                            $work[] = $i;
+                        }
+                        $pend[$i] |= $bit;
+                    }
+                    $last = $i;
+                }
+            }
+            while ($work !== []) {
+                $i = \array_pop($work);
+                $m = $pend[$i];
+                $pend[$i] = 0;
+                foreach ($pred[$i] as $q) {
+                    if ($inM[$q] === 0 && $defM[$q] === 0 && $outM[$q] === 0) {
+                        $touched[] = $q;
+                    }
+                    $outM[$q] |= $m;
+                    $ni = $m & ~$defM[$q] & ~$inM[$q];
+                    if ($ni !== 0) {
+                        $inM[$q] |= $ni;
+                        if ($pend[$q] === 0) {
+                            $work[] = $q;
+                        }
+                        $pend[$q] |= $ni;
+                    }
+                }
+            }
+            // each vreg's lowest and highest live-out block: one pass up and one down, a bit settled once
+            \sort($touched);
+            /** @var list<int> $lo */
+            $lo = [];
+            /** @var list<int> $hi */
+            $hi = [];
+            for ($j = 0; $j < $n; $j++) {
+                $lo[] = \PHP_INT_MAX;
+                $hi[] = -1;
+            }
+            $seen = 0;
+            $all = $n === 63 ? -1 : (1 << $n) - 1;
+            foreach ($touched as $i) {
+                $nw = $outM[$i] & ~$seen;
+                if ($nw !== 0) {
+                    for ($j = 0; $j < $n; $j++) {
+                        if (($nw >> $j & 1) === 1) {
+                            $lo[$j] = $i;
+                        }
+                    }
+                    $seen |= $nw;
+                    if ($seen === $all) {
+                        break;
+                    }
+                }
+            }
+            $seen = 0;
+            for ($t = \count($touched) - 1; $t >= 0; $t--) {
+                $i = $touched[$t];
+                $nw = $outM[$i] & ~$seen;
+                if ($nw !== 0) {
+                    for ($j = 0; $j < $n; $j++) {
+                        if (($nw >> $j & 1) === 1) {
+                            $hi[$j] = $i;
+                        }
+                    }
+                    $seen |= $nw;
+                    if ($seen === $all) {
+                        break;
+                    }
+                }
+            }
+            for ($j = 0; $j < $n; $j++) {
+                self::hull($lv, $long[$c + $j], $lo[$j], $hi[$j], $gat, $ev, $evB, $first);
+            }
+            foreach ($touched as $i) {
+                $inM[$i] = 0;
+                $defM[$i] = 0;
+                $outM[$i] = 0;
+                $pend[$i] = 0;
+            }
+        }
+    }
+
+    /**
+     * `$v`'s start and end from its events and its lowest / highest live-out block (`$lo` > `$hi`: none).
+     * @param list<int> $gat
+     * @param list<int> $ev
+     * @param list<int> $evB
+     * @param int[] $first
+     */
+    private static function hull(self $lv, int $v, int $lo, int $hi, array $gat, array $ev, array $evB, array $first): void
+    {
+        $g0 = $gat[$v];
+        $g1 = $gat[$v + 1];
+        $fb = $evB[$g0];
+        $lb = $evB[$g1 - 1];
+        if ($lo < $fb) {
+            $lv->start[$v] = 2 * $first[$lo];
+        } else {
+            $lv->start[$v] = ($ev[$g0] & 1) === 0 ? 2 * $first[$fb] : $ev[$g0];
+        }
+        if ($hi >= $lb) {
+            $lv->end[$v] = 2 * $first[$hi + 1] - 1;
+        } else {
+            $lv->end[$v] = $ev[$g1 - 1];
+        }
+    }
+
+    /** {@see crosses} over the hull: a call strictly inside it that does not define the vreg. */
+    private function hullCrosses(int $v): bool
+    {
+        $s = $this->start[$v];
+        $e = $this->end[$v];
+        $nc = \count($this->calls);
+        $lo = 0;
+        $hi = $nc;
+        while ($lo < $hi) {
+            $mid = ($lo + $hi) >> 1;
+            if ($this->calls[$mid] < $s) {
+                $lo = $mid + 1;
+            } else {
+                $hi = $mid;
+            }
+        }
+        for ($c = $lo; $c < $nc && $this->calls[$c] < $e; $c++) {
+            if ($this->callDst[$this->calls[$c]] !== $v) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** @param int[] $rs */
     private static function add(array &$rs, int $a, int $b): void
     {
@@ -268,6 +527,9 @@ final class Ranges
 
     public function crosses(int $v): bool
     {
+        if ($this->coarse) {
+            return $this->hullCrosses($v);
+        }
         $n = $this->to[$v];
         $nc = \count($this->calls);
         for ($i = $this->at[$v]; $i < $n; $i += 2) {

@@ -23,6 +23,8 @@ final class RangeScan
     private const ARGS = [0, 1, 2, 3, 4, 5, 6, 7];
     /** Vregs past which a function allocates over whole intervals ({@see run}) */
     private const COARSE_VREGS = 20000;
+    /** NBE_TIME: nanoseconds the last {@see run} spent in {@see Ranges::compute} */
+    public static int $rangesNs = 0;
     /** x9–x15, then x7…x0, then CALLEE. A literal, not array_merge() under a ternary: compilers before the #753 fix
      *  (BOOTSTRAP_VERSION ≤ v0.18) read that join as int[] and spill every value. Two-step rule: fold back after the pin rises. */
     private const POOL = [9, 10, 11, 12, 13, 14, 15, 7, 6, 5, 4, 3, 2, 1, 0, 19, 20, 21, 22, 23, 24, 25, 26, 27];
@@ -40,8 +42,13 @@ final class RangeScan
         $calleeX = $x64 ? X64\Isel::CALLEE : self::CALLEE;
         /** @var int[] $calleeF */
         $calleeF = $x64 ? X64\Isel::CALLEE_F : self::CALLEE_F;
+        if ($f->nextVreg > self::COARSE_VREGS) {
+            self::rematConsts($f);
+        }
         self::paramsFirst($f);
-        $rg = Ranges::compute($f);
+        $tr = \hrtime(true);
+        $rg = Ranges::compute($f, self::COARSE_VREGS);
+        self::$rangesNs = \hrtime(true) - $tr;
         $fpr = $f->fpr;
         $ra = new Alloc();
         /** @var array<int, int> $phys */
@@ -79,7 +86,7 @@ final class RangeScan
         // ponytail: a huge function allocates over whole intervals (an active vreg occupies its register up to its end):
         // the hole-aware test is a scan of every active vreg's segments per candidate, minutes on the self-compile's
         // biggest bodies. Precision there costs spills only; a smarter occupancy structure would keep the holes.
-        $coarse = \count($order) > self::COARSE_VREGS;
+        $coarse = $rg->coarse;
         \usort($order, static fn(int $a, int $b): int => $rg->start[$a] <=> $rg->start[$b] ?: $a <=> $b);
         /** @var array<int, int[]> $active register key (X: r, d: 32 + r) → vregs still possibly live */
         $active = [];
@@ -193,6 +200,67 @@ final class RangeScan
      * Entry `param` ops first, as one run: Isel reads every incoming argument
      * register in one parallel move, before any allocated value can land in x0–x7.
      */
+    /**
+     * A huge body (over {@see COARSE_VREGS}): every single-def integer constant is rematerialized right before each op
+     * that reads it, and its one def dropped. Such a body defines tens of thousands of constants far from their uses
+     * (the self-compile's `Sig::classMetaFromJson`: 36 k of them live over half its 135 k blocks): each was a whole-body
+     * live range, which the coarse scan spilled (10 k slots) and whose exact liveness took minutes. A `movz` beside
+     * the use costs one instruction, the reload it replaces one too.
+     */
+    public static function rematConsts(LirFunc $f): void
+    {
+        /** @var array<int, int> $defs */
+        $defs = [];
+        /** @var array<int, LirOp> $k single-def constant vreg → its def */
+        $k = [];
+        foreach ($f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                if ($op->dst >= 0) {
+                    $defs[$op->dst] = ($defs[$op->dst] ?? 0) + 1;
+                    if ($op->op === 'const') {
+                        $k[$op->dst] = $op;
+                    }
+                }
+            }
+        }
+        foreach ($k as $v => $_) {
+            if ($defs[$v] !== 1 || isset($f->fpr[$v])) {
+                unset($k[$v]);
+            }
+        }
+        if ($k === []) {
+            return;
+        }
+        foreach ($f->blocks as $b) {
+            /** @var list<LirOp> $out */
+            $out = [];
+            foreach ($b->ops as $op) {
+                if ($op->op === 'const' && isset($k[$op->dst])) {
+                    continue;
+                }
+                $any = false;
+                /** @var list<int> $srcs */
+                $srcs = [];
+                foreach ($op->srcs as $s) {
+                    if (isset($k[$s])) {
+                        $c = $k[$s];
+                        $n = $f->newVreg();
+                        if (isset($f->cellVregs[$s])) {
+                            $f->cellVregs[$n] = true;
+                        }
+                        $out[] = (new LirOp('const', $n, [], $c->imm, $c->hasImm, $c->sym, $c->cond))->at($op);
+                        $srcs[] = $n;
+                        $any = true;
+                    } else {
+                        $srcs[] = $s;
+                    }
+                }
+                $out[] = $any ? (new LirOp($op->op, $op->dst, $srcs, $op->imm, $op->hasImm, $op->sym, $op->cond, $op->t1, $op->t2))->at($op) : $op;
+            }
+            $b->ops = $out;
+        }
+    }
+
     private static function paramsFirst(LirFunc $f): void
     {
         $entry = $f->blocks[0];
