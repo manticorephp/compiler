@@ -33,38 +33,49 @@ final class Gcse
         foreach ($f->blocks as $i => $b) {
             $idx[$b->id] = $i;
         }
-        /** @var array<int, int> $defs */
-        $defs = [];
+        $defs = $f->vregZeros();
+        /** @var list<int> $at block position → its first op's number (ops numbered in layout order) */
+        $at = [];
+        /** @var list<int> $pairOf op number → pair id, -1 none */
+        $pairOf = [];
         foreach ($f->blocks as $b) {
+            $at[] = \count($pairOf);
             foreach ($b->ops as $op) {
                 if ($op->dst >= 0) {
-                    $defs[$op->dst] = ($defs[$op->dst] ?? 0) + 1;
+                    $defs[$op->dst]++;
                 }
+                $pairOf[] = -1;
             }
         }
-        /** @var array<int, array<int, int>> $pairOf block position -> op index -> pair id */
-        $pairOf = [];
         /** @var array<int, int> $holder */
         $holder = [];
         /** @var array<string, int[]> $byKey */
         $byKey = [];
         /** @var array<int, string> $keyOf */
         $keyOf = [];
-        /** @var array<int, int[]> $usedBy */
-        $usedBy = [];
+        // the pairs reading each vreg, as linked lists (lists, not a map of arrays): `$ubHead[v]` = 1 + its first
+        // entry (0: none), `$ubNext[e]` = 1 + the next, `$ubPair[e]` its pair. The order is free: each entry only
+        // sets or clears a pair's bit.
+        $ubHead = $f->vregZeros();
+        /** @var list<int> $ubNext */
+        $ubNext = [];
+        /** @var list<int> $ubPair */
+        $ubPair = [];
         $p = 0;
         foreach ($f->blocks as $bi => $b) {
             foreach ($b->ops as $oi => $op) {
-                if (!isset(self::PURE[$op->op]) || $op->dst < 0 || $defs[$op->dst] !== 1 || \in_array($op->dst, $op->srcs, true)) {
+                if (!isset(self::PURE[$op->op]) || $op->dst < 0 || $defs[$op->dst] !== 1 || $op->reads($op->dst)) {
                     continue;
                 }
                 $k = self::key($op);
-                $pairOf[$bi][$oi] = $p;
+                $pairOf[$at[$bi] + $oi] = $p;
                 $holder[$p] = $op->dst;
                 $keyOf[$p] = $k;
                 $byKey[$k][] = $p;
                 foreach ($op->srcs as $s) {
-                    $usedBy[$s][] = $p;
+                    $ubNext[] = $ubHead[$s];
+                    $ubPair[] = $p;
+                    $ubHead[$s] = \count($ubPair);
                 }
                 $p++;
             }
@@ -113,15 +124,16 @@ final class Gcse
         /** @var array<int, int[]> $kill */
         $kill = [];
         foreach ($rpo as $bi) {
-            $g = \array_fill(0, $w, 0);
-            $kl = \array_fill(0, $w, 0);
+            $g = self::words($w, 0);
+            $kl = $g;
             foreach ($f->blocks[$bi]->ops as $oi => $op) {
                 if ($op->dst >= 0) {
-                    foreach ($usedBy[$op->dst] ?? [] as $q) {
+                    for ($e = $ubHead[$op->dst]; $e > 0; $e = $ubNext[$e - 1]) {
+                        $q = $ubPair[$e - 1];
                         $g[$q >> 6] &= ~(1 << ($q & 63));
                         $kl[$q >> 6] |= 1 << ($q & 63);
                     }
-                    $q = $pairOf[$bi][$oi] ?? -1;
+                    $q = $pairOf[$at[$bi] + $oi];
                     if ($q >= 0) {
                         $g[$q >> 6] |= 1 << ($q & 63);
                         $kl[$q >> 6] &= ~(1 << ($q & 63));
@@ -132,7 +144,8 @@ final class Gcse
             $kill[$bi] = $kl;
         }
 
-        $full = \array_fill(0, $w, -1);
+        $full = self::words($w, -1);
+        $none = self::words($w, 0);
         /** @var array<int, int[]> $out */
         $out = [];
         foreach ($rpo as $bi) {
@@ -143,7 +156,7 @@ final class Gcse
         do {
             $changed = false;
             foreach ($rpo as $bi) {
-                $cur = $bi === 0 ? \array_fill(0, $w, 0) : $full;
+                $cur = $bi === 0 ? $none : $full;
                 if ($bi !== 0) {
                     foreach ($preds[$bi] ?? [] as $pr) {
                         $o = $out[$pr];
@@ -172,7 +185,7 @@ final class Gcse
             /** @var LirOp[] $ops */
             $ops = [];
             foreach ($b->ops as $oi => $op) {
-                $q = $pairOf[$bi][$oi] ?? -1;
+                $q = $pairOf[$at[$bi] + $oi];
                 if ($q >= 0) {
                     foreach ($byKey[$keyOf[$q]] as $h) {
                         if ($h !== $q && ($cur[$h >> 6] >> ($h & 63) & 1) === 1) {
@@ -183,7 +196,8 @@ final class Gcse
                 }
                 $ops[] = $op;
                 if ($op->dst >= 0) {
-                    foreach ($usedBy[$op->dst] ?? [] as $x) {
+                    for ($e = $ubHead[$op->dst]; $e > 0; $e = $ubNext[$e - 1]) {
+                        $x = $ubPair[$e - 1];
                         $cur[$x >> 6] &= ~(1 << ($x & 63));
                     }
                     if ($q >= 0) {
@@ -193,6 +207,20 @@ final class Gcse
             }
             $b->ops = $ops;
         }
+    }
+
+    /**
+     * `$w` words of `$v` (a typed loop, not `array_fill`: the prelude helper answers a cell-element array)
+     * @return list<int>
+     */
+    private static function words(int $w, int $v): array
+    {
+        /** @var list<int> $a */
+        $a = [];
+        for ($i = 0; $i < $w; $i++) {
+            $a[] = $v;
+        }
+        return $a;
     }
 
     private static function key(LirOp $op): string

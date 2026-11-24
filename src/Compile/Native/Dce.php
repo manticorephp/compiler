@@ -19,12 +19,11 @@ final class Dce
 
     public static function run(LirFunc $f): void
     {
-        /** @var array<int, int> $uses */
-        $uses = [];
+        $uses = $f->vregZeros();
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
                 foreach ($op->srcs as $s) {
-                    $uses[$s] = ($uses[$s] ?? 0) + 1;
+                    $uses[$s]++;
                 }
             }
         }
@@ -33,9 +32,10 @@ final class Dce
             foreach ($f->blocks as $b) {
                 /** @var LirOp[] $kept */
                 $kept = [];
+                $gone = false;
                 for ($i = \count($b->ops) - 1; $i >= 0; $i--) {
                     $op = $b->ops[$i];
-                    $dead = $op->dst >= 0 && ($uses[$op->dst] ?? 0) === 0
+                    $dead = $op->dst >= 0 && $uses[$op->dst] === 0
                         && (isset(self::PURE[$op->op])
                             || (($op->op === 'div' || $op->op === 'mod' || $op->op === 'fdiv') && $op->imm === 1)
                             || (($op->op === 'shl' || $op->op === 'sar') && $op->imm !== 0));
@@ -44,9 +44,14 @@ final class Dce
                             $uses[$s]--;
                         }
                         $changed = true;
+                        $gone = true;
                         continue;
                     }
                     $kept[] = $op;
+                }
+                if (!$gone) {
+                    // (a block that lost nothing keeps its list)
+                    continue;
                 }
                 // (not array_reverse: its prelude body answers a cell-keyed array, which re-keyed `LirBlock::$ops`
                 // program-wide — scanDocListKeyPromote — and erased every op read to a cell)

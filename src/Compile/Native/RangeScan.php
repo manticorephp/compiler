@@ -51,112 +51,196 @@ final class RangeScan
         self::$rangesNs = \hrtime(true) - $tr;
         $fpr = $f->fpr;
         $ra = new Alloc();
-        /** @var array<int, int> $phys */
+        $nv = $f->nextVreg;
+        // (vreg-indexed lists, not maps: a map lookup per operand was most of the scan)
+        /** @var list<int> $phys vreg → hinted register, -1 none */
         $phys = [];
+        for ($v = 0; $v < $nv; $v++) {
+            $phys[] = -1;
+            $ra->reg[] = -1;
+            $ra->slot[] = -1;
+        }
         /** @var array<int, int[]> $partner */
         $partner = [];
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
                 if ($op->op === 'param' && $op->imm < $nArgRegs && !isset($fpr[$op->dst])) {
-                    $phys[$op->dst] ??= $argRegs[$op->imm];
+                    if ($phys[$op->dst] < 0) {
+                        $phys[$op->dst] = $argRegs[$op->imm];
+                    }
                 } elseif ($op->op === 'call') {
                     $fixed = $op->hasImm ? $op->imm : \count($op->srcs);
                     $ng = 0;
                     foreach ($op->srcs as $k => $v) {
                         if ($k < $fixed && !isset($fpr[$v])) {
-                            if ($ng < $nArgRegs) {
-                                $phys[$v] ??= $argRegs[$ng];
+                            if ($ng < $nArgRegs && $phys[$v] < 0) {
+                                $phys[$v] = $argRegs[$ng];
                             }
                             $ng++;
                         }
                     }
-                    if ($op->dst >= 0 && !isset($fpr[$op->dst])) {
-                        $phys[$op->dst] ??= $retReg;
+                    if ($op->dst >= 0 && !isset($fpr[$op->dst]) && $phys[$op->dst] < 0) {
+                        $phys[$op->dst] = $retReg;
                     }
                 } elseif ($op->op === 'ret' && \count($op->srcs) > 0 && !isset($fpr[$op->srcs[0]])) {
-                    $phys[$op->srcs[0]] ??= $retReg;
+                    if ($phys[$op->srcs[0]] < 0) {
+                        $phys[$op->srcs[0]] = $retReg;
+                    }
                 } elseif ($op->op === 'mov') {
                     $partner[$op->dst][] = $op->srcs[0];
                     $partner[$op->srcs[0]][] = $op->dst;
                 }
             }
         }
-        /** @var int[] $order */
-        $order = $rg->vregs();
+        // in start order (ties: vreg), by a counting sort over the start positions: usort with a closure was a
+        // PHP-level merge sort calling back per comparison, and `sort` itself takes cells in this program
+        $start = $rg->start;
+        $vs = $rg->vregs();
+        $top = 0;
+        foreach ($vs as $v) {
+            $top = $start[$v] > $top ? $start[$v] : $top;
+        }
+        /** @var list<int> $slot start → its first index in `$order` */
+        $slot = [];
+        for ($i = 0; $i <= $top + 1; $i++) {
+            $slot[] = 0;
+        }
+        foreach ($vs as $v) {
+            $slot[$start[$v] + 1]++;
+        }
+        for ($i = 1; $i <= $top + 1; $i++) {
+            $slot[$i] += $slot[$i - 1];
+        }
+        /** @var list<int> $order */
+        $order = [];
+        foreach ($vs as $_) {
+            $order[] = 0;
+        }
+        foreach ($vs as $v) {
+            $order[$slot[$start[$v]]++] = $v;
+        }
+        unset($slot);
         // ponytail: a huge function allocates over whole intervals (an active vreg occupies its register up to its end):
         // the hole-aware test is a scan of every active vreg's segments per candidate, minutes on the self-compile's
         // biggest bodies. Precision there costs spills only; a smarter occupancy structure would keep the holes.
         $coarse = $rg->coarse;
-        \usort($order, static fn(int $a, int $b): int => $rg->start[$a] <=> $rg->start[$b] ?: $a <=> $b);
-        /** @var array<int, int[]> $active register key (X: r, d: 32 + r) → vregs still possibly live */
+        $end = $rg->end;
+        /** @var list<list<int>> $active register key (X: r, d: 32 + r) → vregs still possibly live */
         $active = [];
-        /** @var array<int, bool> $callee register key → handed out */
+        /** @var list<bool> $isCallee register key → callee-saved */
+        $isCallee = [];
+        /** @var list<bool> $callee register key → handed out */
         $callee = [];
+        for ($k = 0; $k < 64; $k++) {
+            $active[] = [];
+            $isCallee[] = false;
+            $callee[] = false;
+        }
+        foreach ($calleeX as $r) {
+            $isCallee[$r] = true;
+        }
+        foreach ($calleeF as $r) {
+            $isCallee[32 + $r] = true;
+        }
+        // per register: the turn it was last probed in, and that probe's answer (-1 free, else its sole conflicting
+        // vreg, -2 several)
+        /** @var list<int> $probedAt */
+        $probedAt = [];
+        /** @var list<int> $vict */
+        $vict = [];
+        for ($r = 0; $r < 32; $r++) {
+            $probedAt[] = -1;
+            $vict[] = 0;
+        }
         $poolX = $x64 ? X64\Isel::POOL : self::POOL;
         $poolF = $x64 ? X64\Isel::POOL_F : self::POOL_F;
+        // register → in that pool
+        $inPoolX = self::members($poolX);
+        $inPoolF = self::members($poolF);
+        $inCalleeX = self::members($calleeX);
+        $inCalleeF = self::members($calleeF);
+        $it = -1;
         foreach ($order as $v) {
-            $s = $rg->start[$v];
+            $it++;
+            $s = $start[$v];
             $isF = isset($fpr[$v]);
             $base = $isF ? 32 : 0;
+            $crosses = $rg->crosses($v);
             if ($isF) {
-                $pool = $rg->crosses($v) ? $calleeF : $poolF;
+                $pool = $crosses ? $calleeF : $poolF;
+                $in = $crosses ? $inCalleeF : $inPoolF;
             } else {
-                $pool = $rg->crosses($v) ? $calleeX : $poolX;
+                $pool = $crosses ? $calleeX : $poolX;
+                $in = $crosses ? $inCalleeX : $inPoolX;
             }
-            /** @var array<int, bool> $free */
-            $free = [];
-            /** @var array<int, int> $victim reg → sole conflicting vreg, -2 = several */
-            $victim = [];
-            foreach ($pool as $r) {
-                $hit = -1;
-                $n = 0;
-                if (isset($active[$base + $r])) {
-                    // (the vregs whose range ended before this start leave the register's list when it is next asked)
-                    /** @var int[] $keep */
-                    $keep = [];
-                    foreach ($active[$base + $r] as $u) {
-                        if ($rg->end[$u] >= $s) {
-                            $keep[] = $u;
+            // registers are probed lazily, in the order of preference: the hint, each `mov` partner's register, the
+            // pool in order; the first free one is taken. When none is, every register of the pool has been probed and
+            // one is evicted. (A probe prunes the vregs whose range ended from its register's list first, which the
+            // next probe of that register would do as well: the answer does not depend on which registers were asked.)
+            /** @var list<int> $cand the hint and the partners' registers that are in the pool */
+            $cand = [];
+            $pv = $phys[$v];
+            if ($pv >= 0 && $in[$pv]) {
+                $cand[] = $pv;
+            }
+            foreach ($partner[$v] ?? [] as $u) {
+                $ru = $ra->reg[$u];
+                if ($ru >= 0 && $in[$ru]) {
+                    $cand[] = $ru;
+                }
+            }
+            $nc = \count($cand);
+            $np = \count($pool);
+            $got = -1;
+            for ($ci = 0; $ci < $nc + $np; $ci++) {
+                $r = $ci < $nc ? $cand[$ci] : $pool[$ci - $nc];
+                if ($probedAt[$r] !== $it) {
+                    $probedAt[$r] = $it;
+                    $k = $base + $r;
+                    $act = $active[$k];
+                    $m = \count($act);
+                    if ($m > 0) {
+                        $gone = false;
+                        for ($i = 0; $i < $m; $i++) {
+                            if ($end[$act[$i]] < $s) {
+                                $gone = true;
+                                break;
+                            }
+                        }
+                        if ($gone) {
+                            /** @var list<int> $keep */
+                            $keep = [];
+                            for ($i = 0; $i < $m; $i++) {
+                                if ($end[$act[$i]] >= $s) {
+                                    $keep[] = $act[$i];
+                                }
+                            }
+                            $active[$k] = $keep;
+                            $act = $keep;
+                            $m = \count($keep);
                         }
                     }
-                    $active[$base + $r] = $keep;
-                }
-                foreach ($active[$base + $r] ?? [] as $u) {
-                    if ($coarse || $rg->overlaps($v, $u)) {
-                        $hit = $u;
-                        $n++;
+                    $hit = -1;
+                    $n = 0;
+                    for ($i = 0; $i < $m; $i++) {
+                        $u = $act[$i];
+                        if ($coarse || $rg->overlaps($v, $u)) {
+                            $hit = $u;
+                            $n++;
+                        }
                     }
+                    $vict[$r] = $n === 0 ? -1 : ($n === 1 ? $hit : -2);
                 }
-                if ($n === 0) {
-                    $free[$r] = true;
-                } else {
-                    $victim[$r] = $n === 1 ? $hit : -2;
-                }
-            }
-            $got = -1;
-            if (isset($phys[$v]) && isset($free[$phys[$v]])) {
-                $got = $phys[$v];
-            }
-            if ($got < 0) {
-                foreach ($partner[$v] ?? [] as $u) {
-                    if (isset($ra->reg[$u]) && isset($free[$ra->reg[$u]])) {
-                        $got = $ra->reg[$u];
-                        break;
-                    }
-                }
-            }
-            if ($got < 0) {
-                foreach ($pool as $r) {
-                    if (isset($free[$r])) {
-                        $got = $r;
-                        break;
-                    }
+                if ($vict[$r] === -1) {
+                    $got = $r;
+                    break;
                 }
             }
             if ($got < 0) {
                 $best = -1;
-                foreach ($victim as $r => $u) {
-                    if ($u >= 0 && $rg->end[$u] > $rg->end[$v] && ($best < 0 || $rg->end[$u] > $rg->end[$victim[$best]])) {
+                foreach ($pool as $r) {
+                    $u = $vict[$r];
+                    if ($u >= 0 && $end[$u] > $end[$v] && ($best < 0 || $end[$u] > $end[$vict[$best]])) {
                         $best = $r;
                     }
                 }
@@ -164,11 +248,11 @@ final class RangeScan
                     $ra->slot[$v] = $ra->nSlots++;
                     continue;
                 }
-                $u = $victim[$best];
+                $u = $vict[$best];
                 $got = $best;
-                unset($ra->reg[$u]);
+                $ra->reg[$u] = -1;
                 $ra->slot[$u] = $ra->nSlots++;
-                /** @var int[] $rest */
+                /** @var list<int> $rest */
                 $rest = [];
                 foreach ($active[$base + $best] as $w) {
                     if ($w !== $u) {
@@ -177,23 +261,44 @@ final class RangeScan
                 }
                 $active[$base + $best] = $rest;
             }
+            // (no other holder of the register's list left, so the append below does not copy it)
+            $act = [];
+            $keep = [];
+            $rest = [];
             $ra->reg[$v] = $got;
             $active[$base + $got][] = $v;
-            if (\in_array($got, $isF ? $calleeF : $calleeX, true)) {
+            if ($isCallee[$base + $got]) {
                 $callee[$base + $got] = true;
             }
         }
         foreach ($calleeX as $r) {
-            if (isset($callee[$r])) {
+            if ($callee[$r]) {
                 $ra->usedCallee[] = $r;
             }
         }
         foreach ($calleeF as $r) {
-            if (isset($callee[32 + $r])) {
+            if ($callee[32 + $r]) {
                 $ra->usedCalleeF[] = $r;
             }
         }
         return $ra;
+    }
+
+    /**
+     * @param int[] $regs
+     * @return list<bool> register (0..31) → one of `$regs`
+     */
+    private static function members(array $regs): array
+    {
+        /** @var list<bool> $in */
+        $in = [];
+        for ($r = 0; $r < 32; $r++) {
+            $in[] = false;
+        }
+        foreach ($regs as $r) {
+            $in[$r] = true;
+        }
+        return $in;
     }
 
     /**

@@ -134,57 +134,130 @@ final class Ranges
             self::hulls($lv, $nb, $pred, $nv, $gat, $ev, $evB, $first);
             return $lv;
         }
+        // per block, stamped with the vreg being walked (lists, not a map per vreg): live into it, defines it there,
+        // live out of it, in the vreg's block set
+        /** @var list<int> $inAt */
+        $inAt = [];
+        /** @var list<int> $defAt */
+        $defAt = [];
+        /** @var list<int> $outAt */
+        $outAt = [];
+        /** @var list<int> $bsAt */
+        $bsAt = [];
+        for ($i = 0; $i < $nb; $i++) {
+            $inAt[] = -1;
+            $defAt[] = -1;
+            $outAt[] = -1;
+            $bsAt[] = -1;
+        }
         for ($v = 0; $v < $nv; $v++) {
             $g0 = $gat[$v];
             $g1 = $gat[$v + 1];
             if ($g0 === $g1) {
                 continue;
             }
+            // most vregs: one def, then only uses, all in one block (events ascend by position, blocks with it) — live
+            // into no block and out of none, so the walk below would answer one segment, def to last use
+            $e0 = $ev[$g0];
+            if (($e0 & 1) === 1 && $evB[$g0] === $evB[$g1 - 1]) {
+                $one = true;
+                for ($k = $g0 + 1; $k < $g1; $k++) {
+                    if (($ev[$k] & 1) === 1) {
+                        $one = false;
+                        break;
+                    }
+                }
+                if ($one) {
+                    $e1 = $ev[$g1 - 1];
+                    $lv->at[$v] = \count($lv->seg);
+                    $lv->seg[] = $e0;
+                    $lv->seg[] = $e1;
+                    $lv->to[$v] = \count($lv->seg);
+                    $lv->start[$v] = $e0;
+                    $lv->end[$v] = $e1;
+                    continue;
+                }
+            }
             // live on entry: a block whose first event of this vreg is a use (an op's uses come before its def);
             // the blocks that define it
-            /** @var array<int, bool> $in */
-            $in = [];
-            /** @var array<int, bool> $defs */
-            $defs = [];
             /** @var int[] $work */
             $work = [];
             $last = -1;
             for ($k = $g0; $k < $g1; $k++) {
                 $i = $evB[$k];
                 if (($ev[$k] & 1) === 1) {
-                    $defs[$i] = true;
-                } elseif ($i !== $last && !isset($in[$i])) {
-                    $in[$i] = true;
+                    $defAt[$i] = $v;
+                } elseif ($i !== $last && $inAt[$i] !== $v) {
+                    $inAt[$i] = $v;
                     $work[] = $i;
                 }
                 $last = $i;
             }
             // live-out blocks: predecessors of a block it is live into, walked back until a def
-            /** @var array<int, bool> $out */
-            $out = [];
+            /** @var list<int> $bl the blocks it is live out of or has events in */
+            $bl = [];
             while ($work !== []) {
                 $i = \array_pop($work);
                 foreach ($pred[$i] as $q) {
-                    $out[$q] = true;
-                    if (!isset($in[$q]) && !isset($defs[$q])) {
-                        $in[$q] = true;
+                    if ($outAt[$q] !== $v) {
+                        $outAt[$q] = $v;
+                        $bsAt[$q] = $v;
+                        $bl[] = $q;
+                    }
+                    if ($inAt[$q] !== $v && $defAt[$q] !== $v) {
+                        $inAt[$q] = $v;
                         $work[] = $q;
                     }
                 }
             }
-            $bs = $out;
             for ($k = $g0; $k < $g1; $k++) {
-                $bs[$evB[$k]] = true;
+                $i = $evB[$k];
+                if ($bsAt[$i] !== $v) {
+                    $bsAt[$i] = $v;
+                    $bl[] = $i;
+                }
             }
-            \krsort($bs);
+            $nbl = \count($bl);
+            if ($nbl > 16) {
+                $lo = $bl[0];
+                $hi = $lo;
+                foreach ($bl as $i) {
+                    $lo = $i < $lo ? $i : $lo;
+                    $hi = $i > $hi ? $i : $hi;
+                }
+                if ($hi - $lo <= 32 * $nbl) {
+                    // a dense set (a value live across a stretch of the body): its blocks read off the stamps in order
+                    /** @var list<int> $bl */
+                    $bl = [];
+                    for ($i = $lo; $i <= $hi; $i++) {
+                        if ($bsAt[$i] === $v) {
+                            $bl[] = $i;
+                        }
+                    }
+                } else {
+                    $bl = self::sorted($bl);
+                }
+            } else {
+                // (most vregs live in a block or two: an insertion sort, not a call into the sort per vreg)
+                for ($q = 1; $q < $nbl; $q++) {
+                    $x = $bl[$q];
+                    $y = $q - 1;
+                    while ($y >= 0 && $bl[$y] > $x) {
+                        $bl[$y + 1] = $bl[$y];
+                        $y--;
+                    }
+                    $bl[$y + 1] = $x;
+                }
+            }
             // the same events in the same order as a backward walk of the whole function: blocks last to first,
             // in each its live-out span, then its ops last to first (an op's def before its uses)
             /** @var int[] $rs reverse-built: head = last pair */
             $rs = [];
             $j = $g1 - 1;
-            foreach ($bs as $i => $_) {
+            for ($q = \count($bl) - 1; $q >= 0; $q--) {
+                $i = $bl[$q];
                 $from = 2 * $first[$i];
-                if (isset($out[$i])) {
+                if ($outAt[$i] === $v) {
                     self::add($rs, $from, 2 * $first[$i + 1] - 1);
                 }
                 while ($j >= $g0 && $evB[$j] === $i) {
@@ -473,6 +546,42 @@ final class Ranges
         }
         $rs[] = $a;
         $rs[] = $b;
+    }
+
+    /**
+     * `$a` ascending, by a bottom-up merge sort over typed lists (`sort` takes cells in this program).
+     * @param list<int> $a
+     * @return list<int>
+     */
+    private static function sorted(array $a): array
+    {
+        $n = \count($a);
+        /** @var list<int> $b */
+        $b = [];
+        for ($i = 0; $i < $n; $i++) {
+            $b[] = 0;
+        }
+        for ($w = 1; $w < $n; $w *= 2) {
+            for ($lo = 0; $lo < $n; $lo += 2 * $w) {
+                $mid = \min($lo + $w, $n);
+                $hi = \min($lo + 2 * $w, $n);
+                $l = $lo;
+                $r = $mid;
+                for ($k = $lo; $k < $hi; $k++) {
+                    if ($l < $mid && ($r >= $hi || $a[$l] <= $a[$r])) {
+                        $b[$k] = $a[$l++];
+                    } else {
+                        $b[$k] = $a[$r++];
+                    }
+                }
+            }
+            $t = $a;
+            $a = $b;
+            $b = $t;
+            // (else `$t` shares the buffer `$b` is written next, and every write would copy it)
+            $t = [];
+        }
+        return $a;
     }
 
     /** @return list<int> the vregs that have a range, ascending */

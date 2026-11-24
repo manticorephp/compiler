@@ -67,6 +67,17 @@ final class LirOp
             || $this->op === 'chkexc' || $this->op === 'ovf';
     }
 
+    /** Is `$v` one of the sources? (a loop, not `in_array`: the prelude helper takes cells in this program) */
+    public function reads(int $v): bool
+    {
+        foreach ($this->srcs as $s) {
+            if ($s === $v) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public function isCall(): bool
     {
         return $this->op === 'call' || $this->op === 'calli';
