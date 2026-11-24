@@ -113,4 +113,40 @@ first three do not shrink with the edit:
 
 ## 5. Measurements
 
-See §6 (filled from the runs of this round).
+Self-compile of the tree (`MANTICORE_PHASE_TRACE=1 NBE_TIME=1 /usr/bin/time -l bin/manticore compile --backend=native
+--no-analyze -j 9 src -o <out>`, cache on, a fresh cache directory per series), macOS arm64, other sessions on the
+machine (load 12–25 for the "after" series; the "before" cold ran at load ~260, its front end took 160 s instead of
+~74 s). Edit = one string literal changed in one method (`Program::runJob`'s error message), same line count.
+
+| run | wall | front end | lowering (park) | link start | inline loop | loop end → selected | emit + link | cache hits / misses | peak footprint |
+|---|---|---|---|---|---|---|---|---|---|
+| before, cold | 401 s | 160 s | 122 s (38 s) | 17 s | 74 s | 8 s | 9 s | 0 / 41222 | 4.2 GB |
+| before, warm | 307 s | 73 s | 65 s (21 s) | 17 s | 11 s | **121 s** | 8 s | 41222 / 0 | 4.7 GB |
+| **after, cold** | 228 s | 74 s | 60 s (20 s) | 17 s | 53 s | 4 s | 12 s | 0 / 41222 | 3.8 GB |
+| **after, warm** | **180 s** | 74 s | 59 s (19 s) | 16 s | 9 s | 2 s | 11 s | 41222 / 0 | 3.9 GB |
+| **after, warm after the edit** | **180 s** | 75 s | 58 s (19 s) | 16 s | 11 s | 2 s | 10 s | 41221 / **1** | 3.8 GB |
+
+- The cache is 587 MB for the self-compile (952 MB with `Inst` text): a wire piece is smaller than the instruction text.
+- The backend of a warm build is now lowering + link start (~75 s, whole-program, §4) + ~20 s; the edit adds the one
+  miss (16 ms of inline + opt + selection).
+- Target "front end + one module" (~75 s) is not met: the remaining ~105 s are lowering, the link start and emit, which
+  do not depend on the edit. §4 is the path.
+
+Byte identity:
+
+- Self-compile: the cold and warm binaries differ only in `LC_UUID` (16 bytes at offset 1208) and the code signature
+  that hashes it (ld stamps both from the object's mtime); every section is identical. Both print `--version`.
+- `tools/native_cache_test.php --e2e` (four cases × Mach-O arm64, ELF arm64, ELF x86_64): `--no-cache`, cold, warm,
+  `-j 4` cold / warm with the parallel loop forced (`NBE_PAR_MIN=0`), and **warm after an in-place edit against a
+  `--no-cache` compile of the edited source** — objects byte-identical; the edit misses exactly `__main`.
+- `tests/native/run.sh -P 4`: 497 / 497; `--arch x86_64` 460 / 461 (`nat_cell_dispatch_std_default`: no x86_64 libssl
+  under Rosetta, as in stdlib.md §29 / §30). Fixpoint: three `bin/build` generations bit-identical.
+
+Inlining policy, measured (`tests/native/bench`, best of 5): inlining off (`NBE_OFF=inline`, the upper bound of
+"inline only within a module": in these programs most copied bodies are stdlib / runtime helpers) costs dispatch
+0.10 → 0.16 s, vec 0.07 → 0.10 s, concat 0.13 → 0.15 s; acc, fib, mandel unchanged; `list` crashes without inlining
+(its recursive release chain overflows the stack with three frames a level). Program-wide inlining stays.
+
+Apps: `examples/symfony-app` does not pass the front end today (two `array KEY repr conflict` errors in
+`symfony/dependency-injection`), and the native `compile` does not take a composer manifest (`build` has no native
+path), so the self-compile — 38 k functions, 22 M lowered ops — is the measured program.
