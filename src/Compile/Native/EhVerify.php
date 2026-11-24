@@ -79,29 +79,42 @@ final class EhVerify
                 $b->ops[$n - 1] = new LirOp('br', -1, [], 0, false, '', '', $t->t2);
             }
         }
-        /** @var array<int, LirBlock> $byId */
-        $byId = [];
-        foreach ($f->blocks as $b) {
-            $byId[$b->id] = $b;
-        }
-        /** @var array<int, bool> $live */
+        // (block id → position and liveness as lists over the ids, not maps: this runs over every body twice)
+        $nb = $f->nextBlock;
+        /** @var list<int> $pos */
+        $pos = [];
+        /** @var list<int> $live (ints, not bools: see {@see exits}) */
         $live = [];
-        /** @var int[] $work */
-        $work = [$f->blocks[0]->id];
-        while (\count($work) > 0) {
-            $id = \array_pop($work);
-            if (isset($live[$id])) {
+        for ($i = 0; $i < $nb; $i++) {
+            $pos[] = -1;
+            $live[] = 0;
+        }
+        foreach ($f->blocks as $i => $b) {
+            $pos[$b->id] = $i;
+        }
+        // (a queue read front to back: only the set reached counts; see Skel::strip on `[$x]` with array_pop)
+        /** @var list<int> $work */
+        $work = [];
+        $work[] = $f->blocks[0]->id;
+        $n = 0;
+        for ($h = 0; $h < \count($work); $h++) {
+            $id = $work[$h];
+            if ($live[$id] === 1) {
                 continue;
             }
-            $live[$id] = true;
-            foreach ($byId[$id]->successors() as $s) {
+            $live[$id] = 1;
+            $n++;
+            foreach ($f->blocks[$pos[$id]]->successors() as $s) {
                 $work[] = $s;
             }
+        }
+        if ($n === \count($f->blocks)) {
+            return;
         }
         /** @var LirBlock[] $kept */
         $kept = [];
         foreach ($f->blocks as $b) {
-            if (isset($live[$b->id])) {
+            if ($live[$b->id] === 1) {
                 $kept[] = $b;
             }
         }
@@ -208,7 +221,7 @@ final class EhVerify
      * or an indirect call with no target list.
      * @param array<string, bool> $leaves
      */
-    private static function callLeaves(LirOp $op, array $leaves): ?bool
+    public static function callLeaves(LirOp $op, array $leaves): ?bool
     {
         if ($op->sym === '') {
             return null;

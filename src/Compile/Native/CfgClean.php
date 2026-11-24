@@ -100,9 +100,12 @@ final class CfgClean
         for ($i = 0; $i < $nb; $i++) {
             $live[] = false;
         }
-        $work = [$f->blocks[0]->id];
-        while (\count($work) > 0) {
-            $id = \array_pop($work);
+        // (a queue read front to back: only the set reached counts; see Skel::strip on `[$x]` with array_pop)
+        /** @var list<int> $work */
+        $work = [];
+        $work[] = $f->blocks[0]->id;
+        for ($h = 0; $h < \count($work); $h++) {
+            $id = $work[$h];
             if ($live[$id]) {
                 continue;
             }

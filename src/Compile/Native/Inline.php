@@ -40,17 +40,16 @@ final class Inline
             $this->bySym[$f->symbol] = $f;
             /** @var array<string, bool> $cs */
             $cs = [];
-            foreach (Skel::view($f) as $b) {
-                foreach ($b->ops as $op) {
-                    foreach (self::callees($op) as $w) {
-                        $cs[$w] = true;
-                    }
-                    if ($op->isCall() || $op->op === 'adr') {
-                        foreach ($op->op === 'calli' ? self::callees($op) : [$op->sym] as $s) {
-                            $this->refs[$s] = ($this->refs[$s] ?? 0) + 1;
-                            if ($op->isCall()) {
-                                $this->maxArgs[$s] = \max($this->maxArgs[$s] ?? 0, \count($op->srcs));
-                            }
+            // (the ops but terminators, which call nothing: no transient skeleton blocks)
+            foreach (Skel::ops($f) as $op) {
+                foreach (self::callees($op) as $w) {
+                    $cs[$w] = true;
+                }
+                if ($op->isCall() || $op->op === 'adr') {
+                    foreach ($op->op === 'calli' ? self::callees($op) : [$op->sym] as $s) {
+                        $this->refs[$s] = ($this->refs[$s] ?? 0) + 1;
+                        if ($op->isCall()) {
+                            $this->maxArgs[$s] = \max($this->maxArgs[$s] ?? 0, \count($op->srcs));
                         }
                     }
                 }

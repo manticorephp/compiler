@@ -150,6 +150,132 @@ final class Skel
         return $n;
     }
 
+    /**
+     * `$f`'s ops but its terminators, in order: the shared skeleton ops of a parked body (no transient blocks), or the
+     * live body's. What the inliner's call graph reads.
+     * @return list<LirOp>
+     */
+    public static function ops(LirFunc $f): array
+    {
+        /** @var list<LirOp> $out */
+        $out = [];
+        if ($f->skel === null) {
+            foreach (self::view($f) as $b) {
+                foreach ($b->ops as $op) {
+                    $out[] = $op;
+                }
+            }
+            return $out;
+        }
+        $s = $f->skel;
+        $len = \count($s);
+        $p = 0;
+        while ($p < $len) {
+            $n = $s[$p + 1];
+            for ($i = $p + 2; $i < $p + 2 + $n; $i++) {
+                if ($s[$i] < 0) {
+                    $out[] = self::$ops[-1 - $s[$i]];
+                }
+            }
+            $p += 2 + $n;
+        }
+        return $out;
+    }
+
+    /**
+     * {@see EhVerify::strip} of a parked body, on its skeleton in place: a `chkexc` after a call that cannot leave an
+     * exception pending becomes `br` to the continuation, and the blocks that are no longer reached go. The same list
+     * as a {@see view}, the strip and a {@see park} back produce, without a transient block or op.
+     * @param array<string, bool> $leaves
+     */
+    public static function strip(LirFunc $f, array $leaves): void
+    {
+        $s = $f->skel;
+        if ($s === null) {
+            throw new \LogicException('native: skeleton of `' . $f->symbol . '` read after its release');
+        }
+        $len = \count($s);
+        $nb = $f->nextBlock;
+        /** @var list<int> $at block id → its header's index in the list, -1 none */
+        $at = [];
+        for ($i = 0; $i < $nb; $i++) {
+            $at[] = -1;
+        }
+        $first = -1;
+        $blocks = 0;
+        $p = 0;
+        while ($p < $len) {
+            $id = $s[$p] & 0xFFFFFFFF;
+            $at[$id] = $p;
+            $first = $first < 0 ? $id : $first;
+            $blocks++;
+            $n = $s[$p + 1];
+            if ($n >= 2) {
+                $t = $s[$p + 1 + $n];
+                $c = $s[$p + $n];
+                if ($t >= 0 && ($t & 7) === self::TERMS['chkexc'] && $c < 0 && self::$ops[-1 - $c]->isCall()
+                    && EhVerify::callLeaves(self::$ops[-1 - $c], $leaves) === false) {
+                    // br to the old second target: its `t2 + 1` field becomes the `t1 + 1` field
+                    $s[$p + 1 + $n] = self::TERMS['br'] | ((($t >> 34) & 0x3FFFFFF) << 8);
+                }
+            }
+            $p += 2 + $n;
+        }
+        if ($first < 0) {
+            $f->skel = $s;
+            return;
+        }
+        /** @var list<int> $live (ints, not bools: see {@see exits}) */
+        $live = [];
+        for ($i = 0; $i < $nb; $i++) {
+            $live[] = 0;
+        }
+        $reached = 0;
+        // (a queue read front to back: the set reached is what counts, not the order. Not `[$first]` and array_pop:
+        // that pair read the first element back as a null word in this program, which appended to `$live`)
+        /** @var list<int> $work */
+        $work = [];
+        $work[] = $first;
+        for ($h = 0; $h < \count($work); $h++) {
+            $id = $work[$h];
+            if ($live[$id] === 1) {
+                continue;
+            }
+            $live[$id] = 1;
+            $reached++;
+            $q = $at[$id];
+            $n = $s[$q + 1];
+            $t = $n > 0 ? $s[$q + 1 + $n] : -1;
+            if ($t < 0) {
+                continue;
+            }
+            $k = $t & 7;
+            if ($k === self::TERMS['br'] || $k === self::TERMS['cbr'] || $k === self::TERMS['chkexc'] || $k === self::TERMS['ovf']) {
+                $work[] = (($t >> 8) & 0x3FFFFFF) - 1;
+                if ($k !== self::TERMS['br']) {
+                    $work[] = (($t >> 34) & 0x3FFFFFF) - 1;
+                }
+            }
+        }
+        if ($reached === $blocks) {
+            $f->skel = $s;
+            return;
+        }
+        /** @var list<int> $kept */
+        $kept = [];
+        $p = 0;
+        while ($p < $len) {
+            $n = $s[$p + 1];
+            if ($live[$s[$p] & 0xFFFFFFFF] === 1) {
+                for ($i = $p; $i < $p + 2 + $n; $i++) {
+                    $kept[] = $s[$i];
+                }
+            }
+            $p += 2 + $n;
+        }
+        $f->skel = $kept;
+    }
+
     /** Every skeleton is read: release them and the shared ops (a parked body is next read whole, from its text). @param LirFunc[] $fns */
     public static function release(array $fns): void
     {

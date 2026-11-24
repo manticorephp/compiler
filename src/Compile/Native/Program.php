@@ -325,8 +325,13 @@ final class Program
         /** @var array<string, bool> $tolerant */
         $tolerant = [];
         foreach ($lirs as $lf) {
-            // a parked body: over its skeleton as blocks for the moment, kept compact again after
+            // a parked body: stripped on its skeleton; a cleanup function's over the skeleton as blocks for the
+            // moment (tolerate inserts checks), kept compact again after
             $skel = $lf->skel !== null;
+            if ($skel && !self::cleanup($lf->symbol)) {
+                Skel::strip($lf, $leaves);
+                continue;
+            }
             if ($skel) {
                 $lf->blocks = Skel::view($lf);
             }

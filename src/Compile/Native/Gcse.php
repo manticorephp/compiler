@@ -119,69 +119,58 @@ final class Gcse
             }
         }
 
-        /** @var array<int, int[]> $gen */
-        $gen = [];
-        /** @var array<int, int[]> $kill */
-        $kill = [];
+        // gen / kill / in / out: one flat word list each, block position bi's words at bi * w (no array per block, no
+        // new array per round, updated in place word by word — the words are independent)
+        $nw = $nb * $w;
+        $gen = self::words($nw, 0);
+        $kill = $gen;
         foreach ($rpo as $bi) {
-            $g = self::words($w, 0);
-            $kl = $g;
+            $base = $bi * $w;
             foreach ($f->blocks[$bi]->ops as $oi => $op) {
                 if ($op->dst >= 0) {
                     for ($e = $ubHead[$op->dst]; $e > 0; $e = $ubNext[$e - 1]) {
                         $q = $ubPair[$e - 1];
-                        $g[$q >> 6] &= ~(1 << ($q & 63));
-                        $kl[$q >> 6] |= 1 << ($q & 63);
+                        $gen[$base + ($q >> 6)] &= ~(1 << ($q & 63));
+                        $kill[$base + ($q >> 6)] |= 1 << ($q & 63);
                     }
                     $q = $pairOf[$at[$bi] + $oi];
                     if ($q >= 0) {
-                        $g[$q >> 6] |= 1 << ($q & 63);
-                        $kl[$q >> 6] &= ~(1 << ($q & 63));
+                        $gen[$base + ($q >> 6)] |= 1 << ($q & 63);
+                        $kill[$base + ($q >> 6)] &= ~(1 << ($q & 63));
                     }
                 }
             }
-            $gen[$bi] = $g;
-            $kill[$bi] = $kl;
         }
 
-        $full = self::words($w, -1);
-        $none = self::words($w, 0);
-        /** @var array<int, int[]> $out */
-        $out = [];
-        foreach ($rpo as $bi) {
-            $out[$bi] = $full;
-        }
-        /** @var array<int, int[]> $in */
-        $in = [];
+        $out = self::words($nw, -1);
+        $in = self::words($nw, 0);
         do {
             $changed = false;
             foreach ($rpo as $bi) {
-                $cur = $bi === 0 ? $none : $full;
-                if ($bi !== 0) {
-                    foreach ($preds[$bi] ?? [] as $pr) {
-                        $o = $out[$pr];
-                        for ($i = 0; $i < $w; $i++) {
-                            $cur[$i] &= $o[$i];
-                        }
-                    }
-                }
-                $in[$bi] = $cur;
-                $g = $gen[$bi];
-                $kl = $kill[$bi];
-                $n = [];
+                $base = $bi * $w;
+                $ps = $bi !== 0 ? $preds[$bi] ?? [] : [];
                 for ($i = 0; $i < $w; $i++) {
-                    $n[$i] = $g[$i] | ($cur[$i] & ~$kl[$i]);
-                }
-                if ($n !== $out[$bi]) {
-                    $out[$bi] = $n;
-                    $changed = true;
+                    $cw = $bi === 0 ? 0 : -1;
+                    foreach ($ps as $pr) {
+                        $cw &= $out[$pr * $w + $i];
+                    }
+                    $in[$base + $i] = $cw;
+                    $word = $gen[$base + $i] | ($cw & ~$kill[$base + $i]);
+                    if ($word !== $out[$base + $i]) {
+                        $out[$base + $i] = $word;
+                        $changed = true;
+                    }
                 }
             }
         } while ($changed);
 
         foreach ($rpo as $bi) {
             $b = $f->blocks[$bi];
-            $cur = $in[$bi];
+            /** @var list<int> $cur */
+            $cur = [];
+            for ($i = 0; $i < $w; $i++) {
+                $cur[] = $in[$bi * $w + $i];
+            }
             /** @var LirOp[] $ops */
             $ops = [];
             foreach ($b->ops as $oi => $op) {
