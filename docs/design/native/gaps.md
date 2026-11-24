@@ -519,8 +519,12 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 Self-compile after the memory rounds: 850–930 s wall, front end ~70 s, the rest of the backend on one core. Order:
 
 1. **Parallel backend** — DONE in its first form (`spike/native-speed`, `stdlib.md` §30, [parallel.md](parallel.md)): `-j N` runs the inline loop (inline, optimize, select, encode) in forked workers scheduled over the call graph, with a per-caller inline budget so the output is byte-identical for any N; giant bodies get hull-only liveness and rematerialized constants. Self-compile 670 s (`-j 1`) → 214 s (`-j 9`), backend 598 → 143 s. Left: lowering (~57 s) and the link start (~18 s) stay serial; the front end (~70 s) is the next floor.
-2. **Per-module cache** (#814): PSR-4 module boundaries, keyed by the module's final MIR plus the signatures it references, so a one-class edit re-runs one module.
-3. **Prebuilt vendor** (#815): composer packages compiled once into `.o` + `.sig` libraries, so the front end skips `vendor/`. Needs trait and generic bodies across `.sig`.
-4. **Compact LirOp** (`compact-ir.md` §6): ~64 B/op instead of 220–308 B; brings the peak under 3 GB and speeds up the passes.
+2. **Per-module cache** (#814, in progress on `spike/native-cache`): PSR-4 module boundaries, keyed by the module's final MIR plus the signatures it references, so a one-class edit re-runs one module.
+3. **Compact LirOp** (`compact-ir.md` §6) — NEXT (reordered 2026-11-24): ~64 B/op instead of 220–308 B. The cold backend runs at ~850 source lines/s per core against Go's tens of thousands; per-op object and refcount cost is the largest factor, and the compressed-text packing it makes unnecessary is ~19 s of lowering. Brings the peak under 3 GB.
+4. **Parallel lowering**: make literal numbering, data symbols, late functions and exception-pad keys order-independent, then lower in the workers (57 s serial now).
+5. **Prebuilt vendor** (#815): composer packages compiled once into `.o` + `.sig` libraries, so the front end skips `vendor/`. Needs trait and generic bodies across `.sig`.
+6. **Front end** (~70 s, the floor after 3–4): per-pass profile first (`MANTICORE_PHASE_TRACE`), then per-function passes into the workers, fewer or semi-naive `InferTypes` re-runs, later a per-module inference cache on #814's keys.
+
+Target: cold backend 20–30 s at `-j 9`, warm rebuild seconds.
 
 Shared-memory threads are not on this list: the runtime has non-atomic rc, a per-process arena and exception slot (`docs/async.md`), so parallelism here means processes.
