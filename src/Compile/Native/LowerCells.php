@@ -175,8 +175,13 @@ trait LowerCells
         if ($n->type->kind === Type::KIND_ARRAY && self::enumElems($n->type)) {
             // a typed enum array holds ordinals under an INT hint: a fresh one converts to the case singletons
             $en = $n->type->element === null ? null : self::enumOf($n->type->element);
+            $inner = $n->type->element;
+            $nested = $en === null && $inner !== null && $inner->kind === Type::KIND_ARRAY && $inner->element !== null && self::enumOf($inner->element) !== null;
+            if ($nested) {
+                $en = self::enumOf($inner->element);
+            }
             if ($en === null) {
-                // ponytail: a nested enum array stays refused
+                // ponytail: an enum array three levels down stays refused
                 $this->reject('enum array into a cell', $n->type->toString());
             }
             $this->usedEnums[$en->name] = true;
@@ -186,7 +191,7 @@ trait LowerCells
                 // a borrowed one: the copy is the site's, held until the statement runs again or the frame ends
                 $this->call(ArrayRuntime::RETAIN, [$src], '');
             }
-            $a = $this->call(ArrayRuntime::ENUM_CELLS, [$src, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a');
+            $a = $this->call($nested ? ArrayRuntime::ENUM_CELLS2 : ArrayRuntime::ENUM_CELLS, [$src, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a');
             $c = $this->boxTyped($a, Type::vec(Type::cell()))[0];
             if (!$fresh) {
                 $this->holdCellResult($c);

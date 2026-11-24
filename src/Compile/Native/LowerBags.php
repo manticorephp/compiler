@@ -320,10 +320,32 @@ trait LowerBags
      * undeclared one asks `__isset(name)` when the class has it, else the bag (undeclared) or false; a non-object
      * (or null) receiver is not set. Nothing raises.
      */
+    /** @var array<int, bool> DynProp_ nodes (spl_object_id) whose receiver {@see dynPropIsset} already tested for null */
+    private array $nonNullRecv = [];
+
     private function dynPropIsset(\Compile\Mir\DynProp_ $t): int
     {
-        if (self::kind($t->object->type) === 'o' && self::mayBeNull($t->object)) {
-            $this->reject('isset of a dynamic property of a nullable object', $t->object->type->toString());
+        if (self::kind($t->object->type) === 'o' && self::mayBeNull($t->object) && !isset($this->nonNullRecv[\spl_object_id($t)])) {
+            if ($this->freshObj($t->object)) {
+                $this->reject('isset of a dynamic property of a nullable object', $t->object->type->toString());
+            }
+            // a null receiver is not set; any other object goes through the switch below
+            $o = $this->expr($t->object);
+            $tmp = '__dn' . (string)$this->kfN++;
+            $this->localKind[$tmp] = 'o';
+            $this->locals[$tmp] = $o;
+            $d = $this->f->newVreg();
+            $nz = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('const', $d, [], 0));
+            $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'eq', $join->id, $nz->id));
+            $this->start($nz);
+            $inner = new \Compile\Mir\DynProp_(new \Compile\Mir\LoadLocal($tmp, $t->object->type), $t->name, $t->type);
+            $this->nonNullRecv[\spl_object_id($inner)] = true;
+            $this->emit(new LirOp('mov', $d, [$this->dynPropIsset($inner)]));
+            $this->br($join);
+            $this->start($join);
+            return $d;
         }
         $mark = \count($this->tmpV);
         [$c, $owned, $base] = $this->dynRecv($t->object, '');

@@ -225,6 +225,10 @@ final class Routes
             }
             return $pk === TokenKind::OpenParen || $pk === TokenKind::Comma || $pk === TokenKind::OpenBracket ? self::DYN_ALL : [];
         }
+        if ($t->kind === TokenKind::Keyword && \in_array(\strtolower($t->lexeme), ['require', 'require_once', 'include', 'include_once'], true)) {
+            // a path no compile unit names: the run-time data-file reader (Main's `__mc_native_incl_resolve`)
+            return ['__mc_require_runtime', 'realpath'];
+        }
         if ($t->kind === TokenKind::Keyword && \strtolower($t->lexeme) === 'instanceof' && $nk !== TokenKind::Identifier) {
             // `$x instanceof $cls` / `static::$cls`: the front end's `is_a` with a run-time class (LowerBuiltins)
             return self::REACH['is_a'];

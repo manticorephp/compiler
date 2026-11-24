@@ -67,6 +67,8 @@ final class ArrayRuntime
     public const CELLIFY = '__nrt_a_cellify';
     /** `(a, cases)` → a fresh cell-hinted array of `a`'s keys whose elements are the enum case singletons (`cases` + ordinal * `ENUM_REC` + 8) its ordinals name; consumes `a`. */
     public const ENUM_CELLS = '__nrt_a_enum_cells';
+    /** `enum_cells2(a, cases)`: {@see ENUM_CELLS} one level down — an array of typed enum arrays as a cell array of cell arrays. */
+    public const ENUM_CELLS2 = '__nrt_a_enum_cells2';
     /** `(a, hint, site, suffix)`: `a` (borrowed) as a buffer of element class `hint` (+1), or 0 and php's TypeError. */
     public const TYPED = '__nrt_a_typed';
     /** `(a, desc, site, suffix)`: {@see TYPED} through nested arrays (`array<string, int[]>`): `desc` points at the level hints, outer first (ARR … the leaf class), 0xFF-terminated. */
@@ -229,6 +231,8 @@ final class ArrayRuntime
             $this->cellify($b);
         } elseif ($name === self::ENUM_CELLS) {
             $this->enumCells($b);
+        } elseif ($name === self::ENUM_CELLS2) {
+            $this->enumCells($b, true);
         } elseif ($name === self::CLAIM) {
             $this->claim($b);
         } elseif ($name === self::TYPED) {
@@ -1795,7 +1799,7 @@ final class ArrayRuntime
     }
 
     /** {@see ENUM_CELLS}: the ordinals of a typed enum array as OBJ cells of the case singletons (LowerEnums::enumCase). */
-    private function enumCells(LirBuilder $b): void
+    private function enumCells(LirBuilder $b, bool $nested = false): void
     {
         $a = $b->param();
         $cases = $b->param();
@@ -1828,9 +1832,15 @@ final class ArrayRuntime
         $b->at($hs);
         $b->mov($addr, $b->op('add', self::entry($b, $c, $i), $b->k(self::H + self::V_OFF)));
         $b->at($go);
-        $p = $b->op('add', $cases, $b->op('mul', $b->ld($addr, 0), $b->k(Lower::ENUM_REC)));
-        $p = $b->addi($p, 8);
-        $b->st($b->op('orr', self::andk($b, $p, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ))), $addr, 0);
+        if ($nested) {
+            // the copy holds a count on each inner array: ENUM_CELLS consumes it for the converted copy
+            $in = $b->call(self::ENUM_CELLS, [$b->ld($addr, 0), $cases]);
+            $b->st($b->op('orr', self::andk($b, $in, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY))), $addr, 0);
+        } else {
+            $p = $b->op('add', $cases, $b->op('mul', $b->ld($addr, 0), $b->k(Lower::ENUM_REC)));
+            $p = $b->addi($p, 8);
+            $b->st($b->op('orr', self::andk($b, $p, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ))), $addr, 0);
+        }
         $b->addi($i, 1, $i);
         $b->br($loop);
         $b->at($fin);

@@ -75,6 +75,10 @@ final class Program
         \Compile\Mir\DynPropBags::grant($module);
         MirFixups::run($module);
         Lower::eraseCallables($module);
+        foreach ($module->functions as $efd) {
+            // (the erasure leaves `unknown` stores of erased closure values: cells)
+            MirFixups::cellJoinedLocals($efd);
+        }
         $fns = Lower::reachable($module);
         self::$refCells = $module->hasRefCells || self::refForms($fns) || Lower::dynRefUsed($fns);
         $dump = (string)\getenv('NBE_MIR');

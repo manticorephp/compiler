@@ -319,7 +319,9 @@ trait LowerObjects
         $bt = $this->globalBinding[$n->global] ?? null;
         if ($bt !== null && self::kind($bt) !== $k) {
             // `$GLOBALS['x'] = v` into the module cell `global $x` binds: the binding's representation wins
-            if (self::kind(self::under($n->value)->type) !== self::kind($bt)) {
+            // (a cell into a scalar binding converts below, as into a typed static: `$GLOBALS['n'] = $GLOBALS['n'] + 1`)
+            $vk = self::kind(self::under($n->value)->type);
+            if ($vk !== self::kind($bt) && !($vk === 'c' && \in_array(self::kind($bt), ['i', 'f', 's'], true) && $bt->class !== 'Ffi\\Ptr')) {
                 $this->reject('global ' . $n->global . ' stored as ' . $n->value->type->toString() . ', bound as ' . $bt->toString(), '');
             }
             $dt = $bt;
@@ -1394,6 +1396,33 @@ trait LowerObjects
     }
 
     /**
+     * Arguments as written (an invoke of an object, an erased receiver's site) for a variadic `$fd`: the trailing ones
+     * become the pack the body reads. Unchanged for a non-variadic body, a spread, or too few to reach the pack.
+     * @param Node[] $args
+     * @return Node[]
+     */
+    private function packRaw(FunctionDef $fd, int $skip, array $args): array
+    {
+        $np = \count($fd->params) - $skip;
+        if ($np < 1 || !$fd->params[\count($fd->params) - 1]->variadic || $fd->params[\count($fd->params) - 1]->byRef
+            || self::hasSpread($args) || \count($args) < $np - 1) {
+            return $args;
+        }
+        $vp = $fd->params[\count($fd->params) - 1];
+        if (\count($args) === $np && $args[$np - 1] instanceof \Compile\Mir\ArrayLit) {
+            // (already packed by the front end)
+            return $args;
+        }
+        $el = $vp->type->element ?? Type::cell();
+        /** @var \Compile\Mir\ArrayElement_[] $els */
+        $els = [];
+        foreach (\array_slice($args, $np - 1) as $a) {
+            $els[] = new \Compile\Mir\ArrayElement_(null, self::kind($el) === 'c' && self::kind($a->type) !== 'c' ? new \Compile\Mir\Box_($a, Type::cell()) : $a);
+        }
+        return \array_merge(\array_slice($args, 0, $np - 1), [new \Compile\Mir\ArrayLit($els, $vp->type->isArray() ? $vp->type : Type::vec(Type::cell()))]);
+    }
+
+    /**
      * `$args` past `$fd`'s parameters when nothing reads them (no func-args, no variadic): php evaluates such an
      * argument and drops it. A literal or a local needs no evaluation and is left out of the surplus.
      * @param Node[] $args
@@ -1594,6 +1623,15 @@ trait LowerObjects
     /** `$o->p` read: a BORROW of the slot's word (a fresh scalar-yielding base is released after). */
     private function propertyAccess(PropertyAccess_ $n): int
     {
+        if (isset(MirFixups::$quietReads[\spl_object_id($n)]) && !$this->quietProp) {
+            // the end of a nullsafe chain under `??` ({@see MirFixups::quietNullsafe})
+            $this->quietProp = true;
+            try {
+                return $this->propertyAccess($n);
+            } finally {
+                $this->quietProp = false;
+            }
+        }
         $td = $n->object->type->typeDefClass();
         if ($td !== null && isset($this->typeDefs[$td]) && $n->property === $this->typeDefs[$td]->typeDefProp) {
             // `$email->address` on a `#[TypeDef]`: the value is the property
@@ -2375,7 +2413,9 @@ trait LowerObjects
         $post = \count($this->postName);
         $top = $this->slotTop;
         [$sargs, $over] = $this->faSplit($fd, 0, $n->args);
+        [$sargs, $drop] = $this->surplusSplit($fd, 0, $sargs);
         $vals = $this->argVals($fd, 0, $sargs, $n->line, true);
+        $this->dropSurplus($drop);
         $this->faPush($fd, $n->srcArgc, $over);
         $d = $this->call(self::symbol($fn), $vals, self::methodRetKind($fd) === 'f' ? 'f' : 'i');
         $this->refCheck($post, $top, $n->ownLive);
@@ -2408,7 +2448,9 @@ trait LowerObjects
             if ($this->freshObj($op)) {
                 $this->objRelease($o);
             }
-            return $this->kInt(\strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0 ? 1 : 0);
+            // a call-site shim of a callable literal (`cb('strlen')`, `cb([$o, 'm'])`) is a string / array in php (#806)
+            $shim = isset($this->module->callableShims[(string)$op->type->class]);
+            return $this->kInt(!$shim && \strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0 ? 1 : 0);
         }
         if ($op instanceof \Compile\Mir\LoadLocal && $op->type->kind === Type::KIND_CELL
             && ($this->localKind[$op->name] ?? '') === 'o' && isset($this->locals[$op->name])) {
@@ -2807,6 +2849,13 @@ trait LowerObjects
         if ($e !== null) {
             $this->expr($x);
             return $this->kInt($this->hasMethod($e->name, $m) || \in_array(\strtolower($m), $e->backing === '' ? ['cases'] : ['cases', 'from', 'tryfrom'], true) ? 1 : 0);
+        }
+        if (Type::isClosureLike($x->type)) {
+            $o = $this->expr($x);
+            if ($this->freshObj($x)) {
+                $this->objRelease($o);
+            }
+            return $this->kInt($this->hasMethod('Closure', $m) ? 1 : 0);
         }
         $k = self::kind($x->type);
         if ($k !== 'o' && $k !== 'c') {
@@ -3677,16 +3726,24 @@ trait LowerObjects
             return $this->ct->concreteOf($t) !== null;
         }
         $c = $t->kind === Type::KIND_OBJ ? \ltrim($t->class ?? '', '\\') : '';
+        if ($c !== '' && !$this->ct->has($c) && $this->ct->isInterface($c)) {
+            // an interface declares no property: every implementer answers by its own layout (or raises)
+            return $this->ct->concreteOf($t) !== null;
+        }
         if ($c === '' || !$this->ct->has($c) || $this->ct->classes[$c]->propertyOffset($prop) >= 0) {
             return false;
         }
         $fn = $this->ct->methodFn($c, $magic);
+        $bag = $this->ct->classes[$c]->hasBag;
         foreach ($this->ct->concreteOf($t) ?? [] as $k) {
             if ($this->ct->methodFn($k, $magic) !== $fn || $this->ct->classes[$k]->propertyOffset($prop) >= 0) {
                 return true;
             }
+            $bag = $bag || $this->ct->classes[$k]->hasBag;
         }
-        return false;
+        // a read / isset nothing answers (no slot, no magic, no dynamic bag): the arms raise php's "Undefined property"
+        // (null under `??` / isset)
+        return $fn === '' && !$bag && ($magic === '__get' || $magic === '__isset') && $this->ct->concreteOf($t) !== null;
     }
 
     /**
@@ -4113,7 +4170,8 @@ trait LowerObjects
         $r = $this->expr($n->callee);
         $this->holdIfFresh($n->callee, $r);
         $this->faArgc = self::hasSpread($n->args) ? -1 : \count($n->args);
-        $d = \count($byFn) === 1 ? $this->callMethod((string)\array_key_first($byFn), $r, $n->args, $n->ownLive, $n->line)
+        $iargs = \count($byFn) === 1 ? $this->packRaw($this->callee((string)\array_key_first($byFn)), 1, $n->args) : $n->args;
+        $d = \count($byFn) === 1 ? $this->callMethod((string)\array_key_first($byFn), $r, $iargs, $n->ownLive, $n->line)
             : $this->dispatch($byFn, $r, $n->args, '__invoke', $n->ownLive, $n->line);
         $this->truncTmp($mark);
         if ($this->freshObj($n->callee)) {
@@ -4339,6 +4397,10 @@ trait LowerObjects
         $this->continueTo[] = $step->id;
         // -2: a loop that owns an object a `break N` past it would strand
         $this->pushLoop($fe->iterAggregate ? -2 : -1, -1, -1);
+        if ($fe->iterAggregate) {
+            // what a `break N` / `continue N` past this loop gives back ({@see Lower} Break_)
+            $this->loopHeld[\count($this->loopCur) - 1] = $this->freshObj($fe->array) ? [$iter, $subj] : [$iter];
+        }
         if ($fe->bindRef) {
             $this->genRefIter[] = $iter;
         }
@@ -4346,6 +4408,7 @@ trait LowerObjects
         if ($fe->bindRef) {
             \array_pop($this->genRefIter);
         }
+        unset($this->loopHeld[\count($this->loopCur) - 1]);
         $this->popLoop();
         \array_pop($this->breakTo);
         \array_pop($this->continueTo);

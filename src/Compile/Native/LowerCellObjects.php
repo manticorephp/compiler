@@ -442,6 +442,16 @@ trait LowerCellObjects
         /** @var Node[] $out */
         $out = [];
         $variadic = $np > 0 && $fd->params[\count($fd->params) - 1]->variadic;
+        if ($variadic) {
+            // the site knew no callee (an erased receiver): its trailing arguments become the variadic pack
+            $packed = $this->packRaw($fd, $skip, $n->args);
+            if ($packed !== $n->args) {
+                $pm = new MethodCall_($n->object, $n->method, $packed, $n->type);
+                $pm->line = $n->line;
+                $n = $pm;
+                $variadic = false;
+            }
+        }
         foreach ($n->args as $i => $a) {
             $p = $fd->params[$i + $skip] ?? null;
             if ($p === null && !$variadic) {
@@ -580,7 +590,8 @@ trait LowerCellObjects
     private function cellReadArm(string $k, Node $recv, int $cid, string $p, bool $fresh = false): int
     {
         $g = $this->propKeyOf($k, $p, '__get');
-        if ($g === 'none' && $this->quietProp) {
+        if (($g === 'none' || \str_starts_with($g, 'vis:')) && $this->quietProp) {
+            // (`??` / isset: an undefined or inaccessible property is not set)
             return $this->cellConst(MemoryAbi::CELL_NULL);
         }
         if ($g === 'none') {
