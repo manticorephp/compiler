@@ -972,11 +972,10 @@ final class Lower
         /** @var array<string, bool> $set */
         $set = [Runtime::FLUSH => true];
         foreach ($fns as $f) {
-            foreach (Skel::view($f) as $b) {
-                foreach ($b->ops as $op) {
-                    if ($op->op === 'call' && \str_starts_with($op->sym, '__nrt_')) {
-                        $set[$op->sym] = true;
-                    }
+            // (the skeleton's shared ops, in order: no transient blocks for the terminators)
+            foreach (Skel::ops($f) as $op) {
+                if ($op->op === 'call' && \str_starts_with($op->sym, '__nrt_')) {
+                    $set[$op->sym] = true;
                 }
             }
         }
