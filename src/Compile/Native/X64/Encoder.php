@@ -14,6 +14,8 @@ use Compile\Native\Reloc;
  */
 final class Encoder implements CodeEncoder
 {
+    /** the op names the encoder's switch dispatches on, as small ints (a switch over strings compares loosely, case by case) */
+    private const OPS = ['mov' => 1, 'movi' => 2, 'zero' => 3, 'imul' => 4, 'cqo' => 5, 'setcc' => 6, 'movzxb' => 7, 'cmov' => 8, 'btc' => 9, 'btr' => 10, 'calli' => 11, 'ret' => 12, 'ud2' => 13, 'push' => 14, 'pop' => 15, 'ld' => 16, 'st' => 17, 'lea' => 18, 'ldb' => 19, 'stb' => 20, 'ldsd' => 21, 'stsd' => 22, 'cvtsi2sd' => 23, 'cvttsd2si' => 24, 'movq_xr' => 25, 'movq_rx' => 26, 'roundsd' => 27];
     /** @var list<int> relocations of the last {@see encode}: byte offset, target symbol, type (parallel lists) */
     private array $relocOff = [];
     /** @var list<string> */
@@ -198,10 +200,10 @@ final class Encoder implements CodeEncoder
             $n = $op === 'movaps' ? 0 : 1;
             return self::e(\substr($o, 0, $n), false, \substr($o, $n), $r[0], $r[1]);
         }
-        switch ($op) {
-            case 'mov':
+        switch (self::OPS[$op] ?? 0) {
+            case 1:
                 return self::e('', true, "\x89", $r[1], $r[0]);
-            case 'movi':
+            case 2:
                 $d = $r[0];
                 if ($imm >= 0 && $imm <= 0xFFFFFFFF) {
                     return ($d >= 8 ? "\x41" : '') . \chr(0xB8 | ($d & 7)) . \pack('V', $imm);
@@ -210,57 +212,57 @@ final class Encoder implements CodeEncoder
                     return self::e('', true, "\xC7", 0, $d) . \pack('V', $imm & 0xFFFFFFFF);
                 }
                 return \chr(0x48 | ($d >> 3)) . \chr(0xB8 | ($d & 7)) . \pack('P', $imm);
-            case 'zero':
+            case 3:
                 return self::e('', false, "\x31", $r[0], $r[0]);
-            case 'imul':
+            case 4:
                 return self::e('', true, "\x0F\xAF", $r[0], $r[1]);
-            case 'cqo':
+            case 5:
                 return "\x48\x99";
-            case 'setcc':
+            case 6:
                 return self::e('', false, "\x0F" . \chr(0x90 | $imm), 0, $r[0], false, 0, 1);
-            case 'movzxb':
+            case 7:
                 return self::e('', false, "\x0F\xB6", $r[0], $r[1], false, 0, 1);
-            case 'cmov':
+            case 8:
                 return self::e('', true, "\x0F" . \chr(0x40 | $imm), $r[0], $r[1]);
-            case 'btc':
-            case 'btr':
+            case 9:
+            case 10:
                 if ($imm < 0 || $imm > 63) {
                     throw new \LogicException("bit index out of range: $imm");
                 }
                 return self::e('', true, "\x0F\xBA", $op === 'btc' ? 7 : 6, $r[0]) . \chr($imm & 63);
-            case 'calli':
+            case 11:
                 return self::e('', false, "\xFF", 2, $r[0]);
-            case 'ret':
+            case 12:
                 return "\xC3";
-            case 'ud2':
+            case 13:
                 return "\x0F\x0B";
-            case 'push':
+            case 14:
                 return ($r[0] >= 8 ? "\x41" : '') . \chr(0x50 | ($r[0] & 7));
-            case 'pop':
+            case 15:
                 return ($r[0] >= 8 ? "\x41" : '') . \chr(0x58 | ($r[0] & 7));
-            case 'ld':
+            case 16:
                 return self::e('', true, "\x8B", $r[0], $r[1], true, $imm);
-            case 'st':
+            case 17:
                 return self::e('', true, "\x89", $r[0], $r[1], true, $imm);
-            case 'lea':
+            case 18:
                 return self::e('', true, "\x8D", $r[0], $r[1], true, $imm);
-            case 'ldb':
+            case 19:
                 return self::e('', false, "\x0F\xB6", $r[0], $r[1], true, $imm);
-            case 'stb':
+            case 20:
                 return self::e('', false, "\x88", $r[0], $r[1], true, $imm, 2);
-            case 'ldsd':
+            case 21:
                 return self::e("\xF2", false, "\x0F\x10", $r[0], $r[1], true, $imm);
-            case 'stsd':
+            case 22:
                 return self::e("\xF2", false, "\x0F\x11", $r[0], $r[1], true, $imm);
-            case 'cvtsi2sd':
+            case 23:
                 return self::e("\xF2", true, "\x0F\x2A", $r[0], $r[1]);
-            case 'cvttsd2si':
+            case 24:
                 return self::e("\xF2", true, "\x0F\x2C", $r[0], $r[1]);
-            case 'movq_xr':
+            case 25:
                 return self::e("\x66", true, "\x0F\x6E", $r[0], $r[1]);
-            case 'movq_rx':
+            case 26:
                 return self::e("\x66", true, "\x0F\x7E", $r[1], $r[0]);
-            case 'roundsd':
+            case 27:
                 return self::e("\x66", false, "\x0F\x3A\x0B", $r[0], $r[1]) . \chr($imm);
         }
         throw new \LogicException('x64 encoder: unknown op ' . $op);

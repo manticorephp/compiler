@@ -10,6 +10,8 @@ use Compile\Native\CodeEncoder;
 /** One function's {@see InstList} -> little-endian code bytes plus relocations. */
 final class Encoder implements CodeEncoder
 {
+    /** the op names the encoder's switch dispatches on, as small ints (a switch over strings compares loosely, case by case) */
+    private const OPS = ['movz' => 1, 'movk' => 2, 'movn' => 3, 'mov' => 4, 'movsp' => 5, 'add' => 6, 'sub' => 7, 'adds' => 8, 'subs' => 9, 'and' => 10, 'orr' => 11, 'eor' => 12, 'mul' => 13, 'sdiv' => 14, 'lslv' => 15, 'asrv' => 16, 'lsrv' => 17, 'umulh' => 18, 'msub' => 19, 'addi' => 20, 'subi' => 21, 'addi12' => 22, 'subi12' => 23, 'addx' => 24, 'lsli' => 25, 'lsri' => 26, 'asri' => 27, 'smulh' => 28, 'cmni' => 29, 'andi' => 30, 'orri' => 31, 'eori' => 32, 'negs' => 33, 'csneg' => 34, 'cmp' => 35, 'cmpi' => 36, 'cset' => 37, 'b' => 38, 'bcond' => 39, 'cbz' => 40, 'cbnz' => 41, 'bl' => 42, 'ret' => 43, 'blr' => 44, 'ldr' => 45, 'str' => 46, 'ldur' => 47, 'stur' => 48, 'stp_pre' => 49, 'ldp_post' => 50, 'stp' => 51, 'ldp' => 52, 'stpd' => 53, 'ldpd' => 54, 'adrp' => 55, 'addpo' => 56, 'fadd' => 57, 'fsub' => 58, 'fmul' => 59, 'fdiv' => 60, 'fmovd' => 61, 'fabs' => 62, 'fneg' => 63, 'fsqrt' => 64, 'frintm' => 65, 'frintp' => 66, 'fmov_dx' => 67, 'fmov_xd' => 68, 'scvtf' => 69, 'fcvtzs' => 70, 'fcmp' => 71, 'fcmpz' => 72, 'ldrb' => 73, 'strb' => 74, 'ldrd' => 75, 'strd' => 76, 'brk' => 77];
     /** @var list<int> relocations of the last {@see encode}: byte offset, target symbol, type (parallel lists) */
     private array $relocOff = [];
     /** @var list<string> */
@@ -156,7 +158,8 @@ final class Encoder implements CodeEncoder
             } catch (\LogicException $e) {
                 throw new \LogicException($e->getMessage() . ' (arm64 op `' . $op . '`)');
             }
-            $out .= \pack('V', $word);
+            // (four chr()s: ~7x cheaper than pack('V') per word)
+            $out .= \chr($word & 0xFF) . \chr(($word >> 8) & 0xFF) . \chr(($word >> 16) & 0xFF) . \chr(($word >> 24) & 0xFF);
             $off += 4;
         }
         return $out;
@@ -167,164 +170,164 @@ final class Encoder implements CodeEncoder
     {
         $r = $in->r;
         $imm = $in->imm;
-        switch ($in->op) {
-            case 'movz':
+        switch (self::OPS[$in->op] ?? 0) {
+            case 1:
                 return $this->wide(0xD2800000, $in);
-            case 'movk':
+            case 2:
                 return $this->wide(0xF2800000, $in);
-            case 'movn':
+            case 3:
                 return $this->wide(0x92800000, $in);
-            case 'mov':
+            case 4:
                 return 0xAA0003E0 | ($this->reg($r, 1) << 16) | $this->reg($r, 0);
-            case 'movsp':
+            case 5:
                 return 0x91000000 | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'add':
+            case 6:
                 return $this->alu(0x8B000000, $r);
-            case 'sub':
+            case 7:
                 return $this->alu(0xCB000000, $r);
-            case 'adds':
+            case 8:
                 return $this->alu(0xAB000000, $r);
-            case 'subs':
+            case 9:
                 return $this->alu(0xEB000000, $r);
-            case 'and':
+            case 10:
                 return $this->alu(0x8A000000, $r);
-            case 'orr':
+            case 11:
                 return $this->alu(0xAA000000, $r);
-            case 'eor':
+            case 12:
                 return $this->alu(0xCA000000, $r);
-            case 'mul':
+            case 13:
                 return $this->alu(0x9B007C00, $r);
-            case 'sdiv':
+            case 14:
                 return $this->alu(0x9AC00C00, $r);
-            case 'lslv':
+            case 15:
                 return $this->alu(0x9AC02000, $r);
-            case 'asrv':
+            case 16:
                 return $this->alu(0x9AC02800, $r);
-            case 'lsrv':
+            case 17:
                 return $this->alu(0x9AC02400, $r);
-            case 'umulh':
+            case 18:
                 return $this->alu(0x9BC07C00, $r);
-            case 'msub':
+            case 19:
                 return 0x9B008000 | ($this->reg($r, 2) << 16) | ($this->reg($r, 3) << 10)
                     | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'addi':
+            case 20:
                 return 0x91000000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'subi':
+            case 21:
                 return 0xD1000000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'addi12':
+            case 22:
                 return 0x91400000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'subi12':
+            case 23:
                 return 0xD1400000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'addx':
+            case 24:
                 return 0x8B206000 | ($this->reg($r, 2) << 16) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'lsli':
+            case 25:
                 return 0xD3400000 | ((-$this->shift($imm) & 63) << 16) | ((63 - $imm) << 10) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'lsri':
+            case 26:
                 return 0xD3400000 | ($this->shift($imm) << 16) | (63 << 10) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'asri':
+            case 27:
                 return 0x93400000 | ($this->shift($imm) << 16) | (63 << 10) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'smulh':
+            case 28:
                 return $this->alu(0x9B407C00, $r);
-            case 'cmni':
+            case 29:
                 return 0xB100001F | $this->imm12($imm) | ($this->reg($r, 0) << 5);
-            case 'andi':
+            case 30:
                 return 0x92000000 | $this->logical($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'orri':
+            case 31:
                 return 0xB2000000 | $this->logical($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'eori':
+            case 32:
                 return 0xD2000000 | $this->logical($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'negs':
+            case 33:
                 return 0xEB0003E0 | ($this->reg($r, 1) << 16) | $this->reg($r, 0);
-            case 'csneg':
+            case 34:
                 return 0xDA800400 | ($this->reg($r, 2) << 16) | ($this->cond($imm) << 12) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'cmp':
+            case 35:
                 return 0xEB00001F | ($this->reg($r, 1) << 16) | ($this->reg($r, 0) << 5);
-            case 'cmpi':
+            case 36:
                 return 0xF100001F | $this->imm12($imm) | ($this->reg($r, 0) << 5);
-            case 'cset':
+            case 37:
                 return 0x9A9F07E0 | (($this->cond($imm) ^ 1) << 12) | $this->reg($r, 0);
-            case 'b':
+            case 38:
                 return 0x14000000 | $this->branch($in->sym, $off, $labels, 26);
-            case 'bcond':
+            case 39:
                 return 0x54000000 | ($this->branch($in->sym, $off, $labels, 19) << 5) | $this->cond($imm);
-            case 'cbz':
+            case 40:
                 return 0xB4000000 | ($this->branch($in->sym, $off, $labels, 19) << 5) | $this->reg($r, 0);
-            case 'cbnz':
+            case 41:
                 return 0xB5000000 | ($this->branch($in->sym, $off, $labels, 19) << 5) | $this->reg($r, 0);
-            case 'bl':
+            case 42:
                 $this->reloc($off, $in->sym, Reloc::BRANCH26);
                 return 0x94000000;
-            case 'ret':
+            case 43:
                 return 0xD65F03C0;
-            case 'blr':
+            case 44:
                 return 0xD63F0000 | ($this->reg($r, 0) << 5);
-            case 'ldr':
+            case 45:
                 return 0xF9400000 | $this->scaled($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'str':
+            case 46:
                 return 0xF9000000 | $this->scaled($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'ldur':
+            case 47:
                 return 0xF8400000 | $this->unscaled($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'stur':
+            case 48:
                 return 0xF8000000 | $this->unscaled($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'stp_pre':
+            case 49:
                 return $this->pair(0xA9800000, $r, $imm);
-            case 'ldp_post':
+            case 50:
                 return $this->pair(0xA8C00000, $r, $imm);
-            case 'stp':
+            case 51:
                 return $this->pair(0xA9000000, $r, $imm);
-            case 'ldp':
+            case 52:
                 return $this->pair(0xA9400000, $r, $imm);
-            case 'stpd':
+            case 53:
                 return $this->pair(0x6D000000, $r, $imm);
-            case 'ldpd':
+            case 54:
                 return $this->pair(0x6D400000, $r, $imm);
-            case 'adrp':
+            case 55:
                 $this->reloc($off, $in->sym, Reloc::PAGE21);
                 return 0x90000000 | $this->reg($r, 0);
-            case 'addpo':
+            case 56:
                 $this->reloc($off, $in->sym, Reloc::PAGEOFF12);
                 return 0x91000000 | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'fadd':
+            case 57:
                 return $this->alu(0x1E602800, $r);
-            case 'fsub':
+            case 58:
                 return $this->alu(0x1E603800, $r);
-            case 'fmul':
+            case 59:
                 return $this->alu(0x1E600800, $r);
-            case 'fdiv':
+            case 60:
                 return $this->alu(0x1E601800, $r);
-            case 'fmovd':
+            case 61:
                 return $this->unary(0x1E604000, $r);
-            case 'fabs':
+            case 62:
                 return $this->unary(0x1E60C000, $r);
-            case 'fneg':
+            case 63:
                 return $this->unary(0x1E614000, $r);
-            case 'fsqrt':
+            case 64:
                 return $this->unary(0x1E61C000, $r);
-            case 'frintm':
+            case 65:
                 return $this->unary(0x1E654000, $r);
-            case 'frintp':
+            case 66:
                 return $this->unary(0x1E64C000, $r);
-            case 'fmov_dx':
+            case 67:
                 return $this->unary(0x9E670000, $r);
-            case 'fmov_xd':
+            case 68:
                 return $this->unary(0x9E660000, $r);
-            case 'scvtf':
+            case 69:
                 return $this->unary(0x9E620000, $r);
-            case 'fcvtzs':
+            case 70:
                 return $this->unary(0x9E780000, $r);
-            case 'fcmp':
+            case 71:
                 return 0x1E602000 | ($this->reg($r, 1) << 16) | ($this->reg($r, 0) << 5);
-            case 'fcmpz':
+            case 72:
                 return 0x1E602008 | ($this->reg($r, 0) << 5);
-            case 'ldrb':
+            case 73:
                 return 0x39400000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'strb':
+            case 74:
                 return 0x39000000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'ldrd':
+            case 75:
                 return 0xFD400000 | $this->scaled($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'strd':
+            case 76:
                 return 0xFD000000 | $this->scaled($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
-            case 'brk':
+            case 77:
                 if ($imm < 0 || $imm > 0xFFFF) {
                     throw new \LogicException("brk imm out of range: $imm");
                 }
