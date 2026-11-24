@@ -11,6 +11,7 @@
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 export NR_MC=${MC:-$root/bin/manticore} NR_ROOT=$root NR_RUN=0 NR_KEEP=
+export NBE_CELL_VERIFY=${NBE_CELL_VERIFY:-1}
 filters=(); max=0; verbose=0; par=$(sysctl -n hw.ncpu 2>/dev/null || nproc)
 while [ $# -gt 0 ]; do
   case $1 in -k) filters+=("$2"); shift ;; -n) max=$2; shift ;; -P) par=$2; shift ;; --run) NR_RUN=1 ;; -v) verbose=1 ;;

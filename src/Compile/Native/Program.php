@@ -107,13 +107,16 @@ final class Program
         /** @var LirFunc[] $lirs */
         $lirs = [];
         $tl = \hrtime(true);
+        $verify = \getenv('NBE_CELL_VERIFY') === '1';
         foreach ($fns as $fd) {
             if (isset(Lower::$refusals[$fd->name])) {
                 continue;
             }
             try {
                 $lf = $lower->lowerFunction($fd);
-                CellVerify::check($lf);
+                if ($verify) {
+                    CellVerify::check($lf);
+                }
             } catch (\RuntimeException | \LogicException $e) {
                 // NBE_REFUSE_ALL: note the refusal, lower the next function (debugging.md)
                 if (!Lower::refused($fd->name, ($e instanceof \LogicException ? 'native: ' . $fd->name . ': LogicException ' : '') . $e->getMessage())) {

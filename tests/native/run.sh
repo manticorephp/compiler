@@ -20,6 +20,8 @@
 set -u
 # one front-end round: a helper the static stdlib demand (Compile\Native\Routes) misses fails the compile (stdlib.md §1)
 export NBE_ROUNDS=${NBE_ROUNDS:-1}
+# the cell soundness net (CellVerify) is opt-in for normal compiles; every test compile runs it
+export NBE_CELL_VERIFY=${NBE_CELL_VERIFY:-1}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mc=${MC:-$root/bin/manticore}
 asm=; linux=; filter=; arch=; jobs=; par=$(sysctl -n hw.ncpu 2>/dev/null || nproc)

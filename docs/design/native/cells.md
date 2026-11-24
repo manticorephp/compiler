@@ -176,6 +176,8 @@ Memory: "`cell` is a static CLAIM, not a runtime GUARANTEE — fix at producers"
 3. **`CellVerify`** (new, after Lower, before Optimize, next to `EhVerify`): walks every op whose
    dst is in `$cellVregs` and fails the compile, naming function and op, when the producer is
    not in the list above. Closed world makes this complete: every caller and callee is native.
+   Opt-in since 2026-11-24 (`NBE_CELL_VERIFY=1`, ~1.6 s of the self-compile's serial lowering): `tests/native/run.sh`
+   and `tools/native_refusals.sh` turn it on for every compile they run.
 4. Consequence: helpers dereference a payload only by its tag. Two guards stay because they
    are about VALUES, not provenance: `p == 0` for string / array payloads, and
    `payload > CELL_OBJ_MIN_PAYLOAD` before reading an object header (enum ordinals).
