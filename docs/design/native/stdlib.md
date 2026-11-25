@@ -1512,3 +1512,49 @@ the self-compiled binaries differ only in `LC_UUID` and the code signature (49 b
 
 Parallel lowering (roadmap row 4) was audited, not built: [parallel.md](parallel.md) §8 lists what blocks a chunked
 lowering merged in chunk order. Caching lowered functions (#814 part 2) waits on the same work.
+
+## 35. Parallel lowering (2026-11-25, `spike/native-lower-par2`)
+
+Design and mechanics: [parallel.md](parallel.md) §8. Probe: a frozen copy of the tree's `src` (same path every run),
+`MANTICORE_PHASE_TRACE=1 NBE_TIME=1 /usr/bin/time -l bin/manticore compile --backend=native --no-analyze --no-cache -j 9
+<src-copy>`, macOS arm64, another session on the machine.
+
+| commit | what |
+|---|---|
+| `2b44cd614` | class-id / shape tables and generator descriptors named by content; the program-wide sets the loop fills settled in key order (`Lower::settle`) — output changes once (names, data and late-function order) |
+| `288990371` | no lowered body depends on the one lowered before it: a static default's literal by symbol only (no dead `adr`), post-loop functions at line 0, `__mc_*` cell returns set before the loop, per-function `spl_object_id` sets |
+| literal-map key | the literal → symbol map keyed `"\0" . literal`: a numeric literal was an int key, the map mixed int and string keys, and the natively compiled compiler read them back wrong when the merge iterated it (found by the merge's conflict check) |
+| forked lowering | `-j N` lowers in workers after `__main` over content-derived chunks, the parent unions the workers' additions to the program-wide sets |
+
+**Measured** (self-compile, `-j 9`; serial = `NBE_LOWER_PAR=0`; the produced compiler prints `--version`):
+
+| phase | serial lowering | parallel lowering (2 runs) |
+|---|---|---|
+| front end (to stdlib rounds) | 69.6 s | 68.6 / 68.7 s |
+| lowering (stdlib rounds → lowered) | 41.9 s | **15.2 / 15.0 s** |
+| of it `Lower` from the loop on (`lower=`) | 35.8 s | 9.1 / 8.7 s |
+| workers: lowering CPU / parking CPU (summed) | — / 13.2 s | 26.7 / 14.4 s, 26.1 / 13.8 s |
+| lowered → inline graph (MIR release, link start) | 10.5 s | 9.8 / 10.0 s |
+| inline loop | 23.0 s | 22.4 / 23.2 s |
+| emit + link | 6.3 s | 6.4 / 6.3 s |
+| **wall** | 151.4 s | **122.6 / 123.3 s** |
+| **CPU (user)** | 316.0 s | 318.2 / 321.4 s |
+| peak footprint (parent) | 4.73 GB | 4.57 / 4.52 GB |
+
+Lowering is 2.8× faster; the wall falls by the same 27 s. Workers' CPU (~41 s summed) is the serial loop's plus the
+fork's page copies; the rest of the 15 s is serial: the work before the loop (`eraseCallables`, reachability, the
+`Lower` constructor, ~6 s), the post-loop functions, the merge. The peak falls a little: the parent no longer builds
+the LIR of the bodies it parks.
+
+**Byte identity**: the self-compiled binaries of both parallel runs and of the serial run have identical sections (the
+files differ only in `LC_UUID` and the code signature, whose size follows the output name); ELF objects of all 501
+native cases, arm64 and x86_64 (2 × 501), byte-identical three ways: serial, `NBE_PAR_MIN=0 -j 4` (forked lowering on
+every case), and the compiler of `288990371`, all with `NBE_CACHE=0`. (A first arm64 pass with the compile cache on,
+run while the base tree's `bin/build` ran, differed from the base on every case and matched neither a later cached nor
+an uncached run of the same compiler; not reproduced since. Object comparisons now run without the cache.)
+
+**Not built**: pipelining lowered chunks into the inline-loop workers. The inline loop starts from whole-program
+answers (the EhVerify leaves fixpoint, every function's callers, `Inline::deps`); overlapping it with lowering means
+making those incremental, which roadmap row 4b (an object per chunk) replaces with per-chunk summaries.
+
+**Checks**: `tests/native/run.sh -P 4` 501 / 501; `--arch x86_64` 463 / 465 (`nat_cell_dispatch_std_default`, `nat_m17_refused`: no x86_64 libssl under Rosetta) + OpenSSL skips; `bin/build` three times, byte-identical binaries; `native_cache_test.php --e2e` PASS; `native_refusals.sh --run` 2814 pass / 28 wrong (unchanged). The `var_export(PHP_INT_MIN)` repro the WIP carried passes on both backends (XPASS): dropped, not filed.

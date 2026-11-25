@@ -1,6 +1,6 @@
 # Native backend: the parallel inline loop (`-j N`)
 
-Status: as built, 2026-11-23, branch `spike/native-speed`. Code: `Program::linkParallel` / `step` / `runJob` /
+Status: as built, 2026-11-23, branch `spike/native-speed`; parallel lowering 2026-11-25 (§8). Code: `Program::linkParallel` / `step` / `runJob` /
 `absorb` / `workerLoop`, `Inline::deps`, `Wire`, `ReadyHeap`, `CodePiece::wire` / `Text::fromWire`. Measurements:
 [stdlib.md](stdlib.md) §30.
 
@@ -11,8 +11,8 @@ The backend after the front end is: lowering (MIR → LIR, every function, parke
 per function, in call-graph order, unpark → compile cache → inline → optimize → (a function no caller can inline)
 range scan + selection + encoding. Then liveness, selection of the copyable functions that stayed, layout, object
 writer, link. The inline loop is ~70 % of the backend on the self-compile; it is what `-j N` spreads over N forked
-processes. Lowering and the link start stay in one process (their state is program-wide: literal numbering, data
-symbols, late functions, class tables).
+processes. Lowering is forked too, chunk by chunk, since 2026-11-25 (§8); the link start stays in one process (its
+answers — EhVerify leaves, the call graph — are whole-program).
 
 Manticore has no shared-memory threads for PHP code (`docs/async.md`), so the workers are `fork`ed processes: the
 parked bodies, the call graph and every table are shared copy-on-write, and only small things cross a pipe.
@@ -89,35 +89,55 @@ locals set to the null cell or 0 in 36 k places, 4 k `mov` locals), so the walk 
 
 Only bodies over 20000 vregs can change code (whole-interval `crosses`, rematerialized constants).
 
-## 8. Remains: parallel lowering (audit 2026-11-24, `spike/native-lower-par`)
+## 8. Parallel lowering (as built 2026-11-25, `spike/native-lower-par2`)
 
-Lowering (~55 s serial on the self-compile, parking ~14 s of it) still runs in one process. Plan: fork the workers before
-the lowering loop, each lowers a contiguous chunk of the function list from the fork-time `Lower` state and parks it,
-the parent merges in chunk order. A chunk-order merge of insert-if-absent maps reproduces the serial first-use order
-exactly, so the output can stay byte-identical for any N, provided no function's LIR reads what an earlier function
-wrote. The audit of `Lower` + traits (every property, static or not) found what breaks that:
+Code: `Program::lowerParallel` / `lowerWorker` / `lowerChunks`, `LowerMerge` (`parFork` / `parDelta` / `parMerge`),
+`Skel::wire` / `unwire`, `PartCache::parkedHead`, `Lower::settle`. Measurements: [stdlib.md](stdlib.md) §35.
 
-- **Already order-independent**: everything the reachability walk writes (thunks, closure statics, `$dead`,
-  `$exitUsed`, `$ccTargets`, …) is done before the loop, so `count(self::$thunks)` in `dynRefPos` is constant while
-  lowering (module-cache.md §4 assumed otherwise); literals are content-named; temp-local counters (`biTmp`, `kfN`,
-  `nCellRecv`, …) only name locals, never symbols.
-- **Counters in symbol names** (must become content- or function-named first): `nTables` → `nrt_isa_<n>` /
-  `nrt_shape_<n>` (LowerExceptions `classTest`, LowerObjects `instanceOf` / `methodExists` / `shapeTable`; one table
-  per site, no dedup), `count($genDescs)` → `nrt_cd_gen_<n>` / `nrt_drop_gen_<n>` (LowerGenerators `genCreate`).
-- **First-use ordered sets read after the loop** (merge in chunk order): `usedClasses`, `usedEnums`, `usedClosures`,
-  `raiseUsed`, `cloneClasses`, `ccTramps`, `handlers`, `ffiLibs`, `cellStrInits` (prepended to `__main`),
-  `genResumes`, `data` / `ptrData` / `rwData` / `relocs`, `Program::$tref` (new keys change later `isset`s);
-  OR-merge: `late`, `tablesUsed`, `cloViews`, `cloRebinds`, `$rt->needs*`, `fibers`, `exitUsed`.
-- **Runtime side effects during lowering**: `helperMayThrow` → `Runtime::mayThrow` generates helpers lazily
-  (`Runtime::$made`), and a helper's `gen()` writes `$rt->bss` / `data` / `raisedClasses` / `needs*`. A worker's writes
-  are lost and their first-write order is lowering order; the throw answers must be computed up front or merged.
-- **MIR mutated while lowering**: `lowerFunction` sets an untyped value-returning `__mc_*` function's return type to
-  cell, which callers lowered after it read (pre-apply before the fork); `releaseMir` (compensated by `$returned`).
-- **`spl_object_id` sets never reset** (`safeSteps`, `nonNullRecv`): stale ids after `releaseMir` can match new nodes;
-  make them per function.
-- **Transport**: parked body (`PartCache::encodeLir`) plus the skeleton, whose shared-op indices (`Skel::$ops`) are
-  per process: send the sharing keys and remap in the parent.
+**What made it possible** (2026-11-24 audit, fixed before the fork): no lowered body depends on which body was lowered
+before it. Tables are named by content (`nrt_isa_` / `nrt_shape_` by the sha1 of their rows, generator descriptors by
+the resume symbol); the program-wide sets the loop fills (data, used classes / enums / closures, raise / clone demand,
+late helpers, trampolines, generator descriptors and resumes, the runtime's data / bss / raised classes) are ordered by
+key once lowering ends (`Lower::settle`), so their order no longer records first use; the cell return types of untyped
+`__mc_*` functions are set for every body before the loop (`Lower::cellReturns`); `safeSteps` / `nonNullRecv` are per
+function; a static default's literal no longer emits a dead `adr` into whichever body named it first. With that, the
+merge needs no order: a set union.
 
-Check for each step: lower in chunks with `NBE_PAR_MIN=0` and compare every native case's ELF objects and the
-self-compile's sections with `-j 1`. Then pipelining (lowered functions straight into the inline-loop workers) and
-caching lowered modules (module-cache.md §4) follow from the same order-independence.
+**Chunks** (`lowerChunks`): the reachable functions but `__main` grouped by source file; a file-less body (prelude,
+generated, stdlib) by its class, else its namespace; a group past 256 functions split into `ceil(n / 256)` parts by
+`crc32(name) % k`. Membership follows from the program's content alone — not from sizes, `-j` or the schedule.
+Chunks are handed out largest first, one at a time, to whichever worker is idle.
+
+**Flow**: `__main` is lowered in process first (its static initialisation decides what later bodies read), then
+`-j N` workers are forked (`PAR_MIN` against reachable functions × 500, `NBE_PAR_MIN=0` forces it,
+`NBE_LOWER_PAR=0` keeps lowering in process). Per chunk a worker lowers, CellVerifies (when on) and parks every body
+and answers: the skeletons (`Skel::wire`: the shared-op sharing keys it created since its last answer, then each
+skeleton as zigzag varints; the parent maps the worker's shared-op indices onto its own, `unwire`), park / lowering
+µs, per body its position, name, symbol and parked form (the parent restores the header fields only,
+`PartCache::parkedHead`; the body stays parked), then the generator resume bodies the chunk made. On quit a worker
+answers its additions to the program-wide sets against a copy taken at the fork (`parDelta`); the parent unions them
+(`parMerge`). An entry two workers made with different contents is an order dependence the lowering must not have: it
+throws (that is how the mixed int|string-keyed literal map was found — its keys read back wrong in the natively
+compiled compiler). A worker that dies or answers `X` (a refusal, any error) makes the parent lower everything in
+process, so the error is reported as `-j 1` reports it.
+
+**Determinism**: the program after `settle` is the serial one for any `-j`. Checked: ELF objects of every native case
+(arm64 + x86_64), `-j 1` against `NBE_PAR_MIN=0 -j 4`, and against the compiler before the fork (`288990371`),
+byte-identical; the self-compile's sections with parallel lowering twice and with `NBE_LOWER_PAR=0` once,
+byte-identical (only `LC_UUID` and the code signature differ).
+
+**Still serial** (self-compile, stdlib.md §35): the pre-loop work (`eraseCallables`, reachability, the `Lower`
+constructor, ~6 s), the post-loop functions (static inits, raise / late / class functions, runtime roots), the MIR
+release, and the link start (EhVerify leaves fixpoint, tolerate + strip, the inliner's call graph, ~9 s). Pipelining
+lowered chunks into the inline-loop workers was not built: the inline loop needs whole-program answers before its
+first function (the EhVerify leaves fixpoint, every function's callers for "no caller can inline it", `Inline::deps`),
+so overlapping it with lowering means making those incremental — work that roadmap row 4b (object per chunk) removes
+instead of speeding up.
+
+**How chunks map onto row 4b** (each worker runs its chunk end to end and writes its own `.o`): the chunk is already
+the unit — stable, content-derived, scheduled dynamically, with no lowered body depending on another chunk's. What
+4b adds: the program-wide outputs `parMerge` unions today (data, late helpers, trampolines, class / raise functions,
+runtime helpers) go to one program object built after the merge; cross-chunk inlining reads exported compact bodies
+of small callees (part of the chunk's cache key) instead of the whole program's skeletons; the link-start answers
+(leaves, callers) become per-chunk summaries exchanged before the inline step. A chunk's cache key = its functions'
+MIR keys + the imported bodies' keys, so an unchanged chunk reuses its `.o` without lowering (#814 part 2).
