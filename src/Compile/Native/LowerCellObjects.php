@@ -371,6 +371,10 @@ trait LowerCellObjects
                 }
             }
             $rt = $this->callee($fn)->returnType;
+            if ($rt->kind === Type::KIND_UNKNOWN && !$this->callee($fn)->isGenerator && !self::returnsValue($this->callee($fn)->body)) {
+                // an untyped method that returns no value (`$o->__construct()`): php's null, not its return register
+                $rt = Type::void();
+            }
             if ($static) {
                 // `$o->m()` of a static method: php calls it without the object (surplus pure arguments dropped, as php does)
                 $sfd = $this->callee($fn);
