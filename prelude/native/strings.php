@@ -22,7 +22,14 @@ function __nat_implode(mixed $separator, mixed $array = null): string
             $out .= $separator;
         }
         $first = false;
-        $out .= (string)$v;
+        // an int / float appends its digits in place (no temp string per element)
+        if (\is_int($v)) {
+            $out .= $v;
+        } elseif (\is_float($v)) {
+            $out .= $v;
+        } else {
+            $out .= (string)$v;
+        }
     }
     return $out;
 }
