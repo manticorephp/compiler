@@ -1,7 +1,7 @@
 # The stdlib written once, in PHP, on an unsafe surface (#821)
 
-Status: round 2 as built, 2026-11-25, branch `spike/native-unsafe2` (round 1: `spike/native-unsafe`). Plan row:
-`gaps.md` §8 item 7b. Numbers: `stdlib.md` §38 (round 1), §40 (round 2). Inventory of the LLVM emitters: [unsafe-inventory.md](unsafe-inventory.md).
+Status: round 3 as built, 2026-11-25, branch `spike/native-unsafe3` (round 2: `spike/native-unsafe2`, round 1: `spike/native-unsafe`).
+Plan row: `gaps.md` §8 item 7b. Numbers: `stdlib.md` §38 (round 1), §40 (round 2), §41 (round 3). Inventory of the LLVM emitters: [unsafe-inventory.md](unsafe-inventory.md).
 
 ## 1. Problem
 
@@ -187,6 +187,11 @@ the same one. Round 1 extracted two plain helpers that three functions share: `_
 over a byte range: `substr_count`, `str_replace__s3`, `__mir_str_replace_one`) and `__mc_replace_hits` (the
 exact-size two-pass replace). They are functions, not objects: an object helper is zero-cost only after native gets
 small-method inlining plus scalar replacement of a non-escaping object (round 2+).
+
+Round 3: the json encoder's writer is a by-ref `string &$out` appended with `.=` (in place on both backends), not a
+`ByteWriter` object: natively `$obj->buf .= …` copies the buffer per append (quadratic, `stdlib.md` §41), so an object
+writer waits for that fix plus scalar replacement. The escaper is the exact-size two-pass shape (`__mc_json_esc_size` /
+`__mc_json_esc_fill`, the latter also feeding `__mc_json_esc_into`, which appends `"…"` straight into the writer).
 
 ## 7. Bootstrap
 
