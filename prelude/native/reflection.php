@@ -33,11 +33,11 @@ function __nat_refl_find(string $name): int
     if ($h === 0) {
         return __NatAlias::$m[$l] ?? 0;
     }
-    // ponytail: dropped whole past 4096 names, as callables.php's lookups
+    // ponytail: dropped whole past 4096 names; the key copied, as in callables.php (loop-arena names)
     if (count($memo) >= 4096) {
         $memo = [];
     }
-    $memo[$name] = $h;
+    $memo[\Runtime\Unsafe\str_from(\Runtime\Unsafe\addr($name), \strlen($name))] = $h;
     return $h;
 }
 
