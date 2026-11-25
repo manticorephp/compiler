@@ -17,6 +17,9 @@ Columns:
   both backends; `round 1 pilot`; `P1` (bench) / `P2` (a PHP body exists: measure it on native, port it onto the
   surface) / `P3` (no PHP body yet).
 
+Round 2 (`stdlib.md` §40): surface typed as `Ffi\Ptr`, native strtoupper / strtolower on the body (helpers deleted), crc32 body
+slicing-by-8 on the surface, `wrapping_*` lowered natively.
+
 Round 1 pilots, result (`stdlib.md` §38): `strpos`, `substr_count`, `__mir_str_replace_one` and `explode`
 (`__nat_explode`) bodies rewritten on the surface, `str_replace__s3` added; native str_replace at parity, explode
 1.56× (the array allocator, not the body); no emitter deleted (the LLVM build on the PHP bodies is slower: §38).
@@ -72,7 +75,7 @@ Round 1 pilots, result (`stdlib.md` §38): `strpos`, `substr_count`, `__mir_str_
 | biArrayIsList | array_is_list | stdlib | body |  | P2 (body exists: measure, port to Unsafe) |
 | biListRangeInto | __mc_list_range_into | stdlib | lowered |  | P2 (body exists: measure, port to Unsafe) |
 | biRangeInt | range | stdlib | body |  | P2 (body exists: measure, port to Unsafe) |
-| biSortNative | __mc_sort_native, __mc_sort_assoc | stdlib | body |  | P2 (body exists: measure, port to Unsafe) |
+| biSortNative | __mc_sort_native, __mc_sort_assoc | stdlib | body |  | P1 (round 3: sort 8×) |
 | biIntSeq | __mc_int_seq | stdlib | body |  | P2 (body exists: measure, port to Unsafe) |
 | biFastList | __mc_fast_list | stdlib | lowered |  | P2 (body exists: measure, port to Unsafe) |
 | biFastCat | __mc_fast_cat | stdlib | lowered |  | P2 (body exists: measure, port to Unsafe) |
@@ -84,7 +87,7 @@ Round 1 pilots, result (`stdlib.md` §38): `strpos`, `substr_count`, `__mir_str_
 | biArrayValues |  |  |  |  | P2 (body exists: measure, port to Unsafe) |
 | biOrd | ord | stdlib | lowered |  | P2 (body exists: measure, port to Unsafe) |
 | biChr | chr | stdlib | lowered |  | P2 (body exists: measure, port to Unsafe) |
-| biWrapping |  |  |  |  | P2 (body exists: measure, port to Unsafe) |
+| biWrapping | Manticore\wrapping_add, _sub, _mul | stdlib | lowered |  | primitive: native lowers it as the plain op since round 2 (was a call into the 32-bit-limb body) |
 | biAbs | abs | - | lowered |  | P3 (needs a PHP body) |
 | biIntdiv | intdiv | stdlib | lowered |  | P2 (body exists: measure, port to Unsafe) |
 | biPow | pow | - | lowered |  | P3 (needs a PHP body) |
@@ -107,11 +110,11 @@ Round 1 pilots, result (`stdlib.md` §38): `strpos`, `substr_count`, `__mir_str_
 | biDechex | dechex | native-prelude | body |  | P2 (body exists: measure, port to Unsafe) |
 | biSubstr | substr | - | lowered |  | round 1 pilot |
 | biStrRepeat | str_repeat | stdlib | lowered | yes | P1 (bench) |
-| biCaseConv | strtolower, strtoupper | stdlib | lowered | yes | round 1 pilot |
+| biCaseConv | strtolower, strtoupper | stdlib | body | yes | round 2: native on the PHP body (`__mc_ascii_case`, SWAR), LIR helpers deleted; LLVM emitter stays (body over the `.o` boundary is slower) |
 | biStrpos | strpos, stripos | stdlib | body |  | round 1 pilot |
 | biStrcspn | strcspn | native-prelude | body |  | P2 (body exists: measure, port to Unsafe) |
 | biStrtrBytes | strtr__bytes | stdlib | body |  | P2 (body exists: measure, port to Unsafe) |
-| biCrc32b | __mc_crc32b | stdlib | body |  | P2 (body exists: measure, port to Unsafe) |
+| biCrc32b | __mc_crc32b | stdlib | body |  | round 2: body on Unsafe, slicing-by-8 (bench 1.16×); LLVM emitter stays |
 | biCodec |  |  |  |  | P2 (body exists: measure, port to Unsafe) |
 | biFloatBits | __float_bits | - | lowered |  | primitive: keep on both backends |
 | biUgt | __ugt | - | - |  | primitive: keep on both backends |

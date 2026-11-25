@@ -516,8 +516,9 @@ The Linux gate is not optional for anything touching `src/Runtime/`, syscalls or
 
 ## Limitations
 
-- **Integer overflow wraps** (two's-complement) instead of promoting to float —
-  `PHP_INT_MAX + 1` gives `PHP_INT_MIN`.
+- **Integer overflow throws `ArithmeticError`** instead of promoting to float —
+  `PHP_INT_MAX + 1` at run time on `int` operands ([details](docs/differences.md#integer-overflow-throws));
+  `Manticore\wrapping_add/sub/mul` wrap on request.
 - **`goto` into a loop body** is unsupported (plain forward/backward `goto` works).
 - **Cycle collector** is linked in only by a program that references `gc_collect_cycles()`; without that, cycles leak.
 - **`trait`s and generic classes do not cross a compiled-library boundary.**

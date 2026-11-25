@@ -1,7 +1,7 @@
 # The stdlib written once, in PHP, on an unsafe surface (#821)
 
-Status: round 1 as built, 2026-11-25, branch `spike/native-unsafe` (from `spike/native-backend` `344d922b3`). Plan row:
-`gaps.md` §8 item 7b. Numbers: `stdlib.md` §38. Inventory of the LLVM emitters: [unsafe-inventory.md](unsafe-inventory.md).
+Status: round 2 as built, 2026-11-25, branch `spike/native-unsafe2` (round 1: `spike/native-unsafe`). Plan row:
+`gaps.md` §8 item 7b. Numbers: `stdlib.md` §38 (round 1), §40 (round 2). Inventory of the LLVM emitters: [unsafe-inventory.md](unsafe-inventory.md).
 
 ## 1. Problem
 
@@ -19,8 +19,8 @@ parameter turns every use into cell helpers).
 
 ## 2. The unsafe surface
 
-`src/Runtime/Unsafe.php`, namespace `Runtime\Unsafe`. In round 1 an address is a plain `int` and pointer arithmetic
-is `+`; round 2 types it as `Ffi\Ptr` (§2.1).
+`src/Runtime/Unsafe.php`, namespace `Runtime\Unsafe`. Since round 2 an address is an `Ffi\Ptr` (§2.1) and an access is
+base + offset; the table below is the round 1 int form, the round 2 signatures are in §2.1.
 
 | op | meaning | LLVM lowering | native lowering |
 |---|---|---|---|
@@ -48,7 +48,8 @@ Added when a function needs them, not before (each is the same one-liner pattern
 Raw `int` addresses are what round 1 shipped. The typed surface replaces them; requirement: zero cost, i.e. a
 compiler-known value in registers, no heap object, no refcount.
 
-- **`Ffi\Ptr` as the address type: adopted for round 2.** It is already an i64 at run time on both backends (LLVM:
+- **`Ffi\Ptr` as the address type: done in round 2** (`stdlib.md` §40; native lowers a one-byte `peek` / `poke` at a run-time
+  offset as an indexed `ldrb` / `strb`). It is already an i64 at run time on both backends (LLVM:
   `emitFfiPtrArg` strips a cell and `inttoptr`s; native: an int-class word, `ptrBuiltin` reads it with `intVal`), the
   pinned compiler knows it, and `peek_*` / `poke_*` / `ptr_offset` / `str_from_buffer` already take it. An address can
   then not be mixed up with a length or an index. Signatures become `addr(string): Ptr`, `load_u8(Ptr $p, int $off = 0)`,
@@ -75,9 +76,10 @@ compiler-known value in registers, no heap object, no refcount.
 
 **Who may call it.** Recommendation, adopted: `src/Runtime` and `prelude/` only. A user program that wants raw memory
 already has FFI (`Ffi\Ptr`, `#[Symbol]` bindings). Opening it to user code is a superset feature to decide later; when
-it happens it comes with the `#[Unsafe]` opt-in of §3. Enforcement (round 2): an analyzer rule that refuses a call into
-`Runtime\Unsafe\` from a file outside `src/Runtime` / `prelude`, and the library stubs (`bin/manticore stubs`) leave the
-namespace out so the LSP does not offer it.
+it happens it comes with the `#[Unsafe]` opt-in of §3. Enforcement (built in round 2): the analyzer rule
+`unsafe.outside-runtime` (`src/Analyze/Rules/UnsafeOutsideRuntime.php`, case `tests/analyze/cases/unsafe_outside_runtime.php`)
+refuses a call into, or a `use` of, `Runtime\Unsafe\` from a file outside `src/Runtime` / `prelude` (by path segment), and
+the library stubs (`bin/manticore stubs --library`) leave `Runtime/Unsafe.php` out so the LSP does not offer it.
 
 ## 3. `#[Unsafe]`: not adopted now
 
@@ -90,8 +92,15 @@ the surface: then `#[Unsafe]` on the calling function is the opt-in, the analyze
 
 ## 4. The checked debug build
 
-Unchecked by default. `MANTICORE_UNSAFE_CHECK=1` (round 2) compiles the bodies of `Runtime\Unsafe` with a bounds check:
-the ops are PHP, so the check is PHP too and the same on both backends.
+Unchecked by default. `MANTICORE_UNSAFE_CHECK=1` compiles the bodies of `Runtime\Unsafe` with a bounds check: the ops are
+PHP, so the check is PHP too and the same on both backends. **As built (round 2):** each op tests `__unsafe_checked()`, a
+codegen builtin both backends fold to the constant of `Debug::$unsafeCheck` (native also under `NBE_CHECK`; twin: `false`),
+so a normal build carries nothing; under the flag it calls `Runtime\Unsafe\check()`, a PHP side table (start → end, writable
+bit). A trap prints `UNSAFE CHECK: read|write of N bytes at 0x… is outside every [writable] string range` and `_exit`s 134
+(no PHP trace: a throw would make every op may-throw). LLVM needs the stdlib rebuilt under the flag too
+(`MANTICORE_UNSAFE_CHECK=1 bin/manticore build --libs-only`); native compiles the stdlib with the program. Not built yet: dropping a
+range when its string is released (ranges are keyed by start and replaced by a new `addr` at the same address), so a use
+after free inside a stale range passes. Design as written:
 
 - `addr($s)` records `[s, s + len]` in a small side table (the string's address range, keyed by address);
   `str_alloc` records its fresh range as writable, every other range read-only.
@@ -183,7 +192,7 @@ small-method inlining plus scalar replacement of a non-escaping object (round 2+
 
 The pinned release compiles `src/` (the compiler application includes `src/Runtime`) before the new compiler builds
 the stdlib `.o`. Every op of §2 but `str_alloc` is built from builtins the pin knows, so each body is its own fallback.
-`__unsafe_str_alloc` is new: its stdlib twin (`src/Runtime/Stdlib/BuiltinTwins.php`) is `str_repeat("\0", $len)`,
+`__unsafe_str_alloc` (round 1) and `__unsafe_checked` (round 2) are new: `__unsafe_checked`'s twin returns false; `__unsafe_str_alloc`'s stdlib twin (`src/Runtime/Stdlib/BuiltinTwins.php`) is `str_repeat("\0", $len)`,
 which the old compiler links and the new one shadows. Writing into that result is fine on the old compiler too: the
 twin's string is a fresh heap string there as well.
 
@@ -202,7 +211,10 @@ rule inside the branch: generation 1 knows the builtin and passes the case, gene
   `__mir_strpool0/1` (`MemoryAbi::STRING_POOL{0,1}_CAP`, at most `STRING_POOL_MAX` blocks each). A block is recognised by
   its cap word, so any heap string of that cap may enter a list (every heap string's block holds at least `HDR + cap`
   bytes). `NBE_CHECK` keeps its quarantine instead.
-- Native has no small-object pool for arrays (LLVM's `__mir_pool_alloc`): §38 measures it as the rest of the explode gap.
+- Native array block pool (round 2, `ArrayRuntime::blockAlloc` / `blockFree` / `blockRealloc`): LLVM's classes (`MemoryAbi::POOL_GRAIN`
+  multiples up to `POOL_MAX_SMALL`), a free list of malloc blocks per class (at most `STRING_POOL_MAX` each). A block's class
+  follows from its header (capacity × entry size), so it needs no span table, and a pooled block stays a malloc chunk.
+  `NBE_CHECK` bypasses it.
 
 ## 9. Migration rule
 

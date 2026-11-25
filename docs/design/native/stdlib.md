@@ -1780,3 +1780,140 @@ tails off substituted IR templates (clang: `expected instruction opcode`). Recov
 explode, str, substr, strpos, strtoupper, strtolower, implode, upper, lower, unsafe, replace, count, case, json: all pass
 (311 under `str`); `bin/build` three times, `bin/manticore` and `lib/manticore_stdlib.o` identical (`e76afd72` /
 `53c996c7`); `native_refusals.sh --run` 2816 pass / 28 wrong (base 2815 / 28; +1 = the new case).
+
+## 40. The stdlib on an unsafe surface, round 2 (2026-11-25, `spike/native-unsafe2`)
+
+Design: [unsafe-stdlib.md](unsafe-stdlib.md) (updated as built); inventory: [unsafe-inventory.md](unsafe-inventory.md); plan row:
+`gaps.md` §8 item 7b (#821). Host: macOS arm64 (shared, loaded), best of 3, LLVM and native run back to back; outputs
+compared to `php -d xdebug.mode=off` (timing lines dropped). "native before" is the compiler one step earlier (kept as a
+copy), so each row isolates one commit.
+
+**1. Native array block pool** (`ArrayRuntime::blockAlloc` / `blockFree` / `blockRealloc`). LLVM's size classes
+(`MemoryAbi::POOL_GRAIN` multiples up to `POOL_MAX_SMALL`), one free list of malloc blocks per class, capped at
+`STRING_POOL_MAX`. The class follows from the header (capacity × entry size), so free needs no span table and a pooled
+block stays a malloc chunk (libc `realloc` stays valid; a small-to-small resize moves between lists). `NBE_CHECK`
+bypasses it. Buckets (the hash index) still use malloc.
+
+| case | LLVM | native before | native after | after / LLVM |
+|---|---|---|---|---|
+| micro: `mk($i)` returns a 9-element list, 30 M | 0.18 s | 0.54 s | 0.23 s | 1.31× |
+| micro: explode only, 2 M calls | 0.28 s | 0.43 s | 0.30 s | 1.07× |
+| `bench/cases/nested_array_local` | 0.014 s | 0.028 s | 0.016 s | 1.14× |
+| `bench/cases/explode` (10×) | 0.45 s | 0.71 s | 0.71 s | 1.58× |
+
+`bench/cases/explode` does not move: natively `implode("|", explode(",", $s))` is fused (FuseSplitJoin) into a
+`str_replace`, so no array is built; its profile is `__mc_replace_hits` + `__mc_count_hits` + one `memchr` call per hit
+(short subjects, a hit every ~6 bytes). `assoc_small` / `alloc_churn` (2.2× / 2.9×) are hash-lookup bound
+(`__nrt_a_find_str`, `__nrt_str_eq`), not allocator bound.
+
+**2. Byte loops.** (a) A one-byte `peek` / `poke` at a run-time offset lowers to an indexed `ldb` / `stb` (arm64
+`ldrb` / `strb [xn, xm]`; x86_64 adds into rdx, the encoder has no SIB form); (b) `while ($i < N) { …; $i = $i + 1; }`
+(also `$i++`, `++$i`, `$i += 1`) with no other store to `$i` in the body steps without an overflow check, like the
+existing `for` rule; (c) `Manticore\wrapping_add / _sub / _mul` lower to the plain op: natively they were calls into
+the 32-bit-limb PHP twins, which is what made round 1's SWAR strtoupper slow. The byte loop of a strtoupper is now
+`ldrb; cmp; b; cmp; b; eor; strb; add; cmp; b.lt` with no overflow branch. Range / induction-variable analysis over LIR
+was not needed for the shapes the surface produces: with `Ffi\Ptr` (step 3) the address add is not a PHP `+` at all, and
+the remaining index step is covered by (b).
+
+| micro (12 M calls, 19–27 bytes) | LLVM | native before | native after |
+|---|---|---|---|
+| byte loop, branchy ternary | 0.10 s (vectorized) | 0.28 s | 0.28 s (mispredicts, not checks) |
+| byte loop, branch-free with `wrapping_sub` | 0.14–0.15 s | 1.02 s | 0.21 s |
+| SWAR `__mc_ascii_case` called directly | 0.11–0.13 s | 0.25 s | 0.14 s → 0.13 s with step 3 |
+
+**Int overflow: what each path does** (same answers on LLVM and native, checked case by case): `+ - *`, `++ --`, unary
+`-`, `abs()` on int operands throw `ArithmeticError: Integer overflow`; a result consumed as a float (float return /
+parameter / cast / float arithmetic) is computed in double like php; constant expressions fold to float;
+`Manticore\wrapping_*` wraps. php promotes all of these to float. That is the documented rule (`docs/differences.md`
+"Integer overflow throws", ROADMAP); README "Limitations" and AGENTS.md still said "wraps" and are corrected here. One
+disagreement between the backends: `int ** int` wraps on LLVM and promotes to float on native and php — repro
+`tests/aot/repro/wrong/int_pow_overflow_wraps.php`, issue #823. No semantics changed in this round.
+
+**3. `Ffi\Ptr` surface, checked mode, gate.** `Runtime\Unsafe` takes and returns `Ffi\Ptr` (`addr`, `offset`, `diff`,
+`load_u8 / load_i64 (Ptr, off = 0)`, `store_* (Ptr, off, v)`, `find_byte`, `find`, `copy`, `str_from`); the five bodies
+moved mechanically. `MANTICORE_UNSAFE_CHECK=1`: each op tests `__unsafe_checked()` (new codegen builtin, constant on both
+backends, twin `false`; landed and tested one generation before `Unsafe.php` used it) and then `Runtime\Unsafe\check()`,
+a PHP side table of string ranges (writable for `str_alloc` results); an access outside every range prints `UNSAFE CHECK:
+read|write of N bytes at 0x… is outside every [writable] string range` and exits 134. Checked natively: the whole native
+suite passes under the flag (507 / 507), a deliberate read at `[len]` and a write into a literal trap. Analyzer rule
+`unsafe.outside-runtime` and stubs without the surface (unsafe-stdlib.md §2.1). Then native `strtoupper` / `strtolower`
+switched to the PHP body and the `__nrt_strtoupper` / `__nrt_x_strtolower` LIR helpers were deleted; a stdlib body's
+TypeError no longer gets php's user-function ", called in" suffix (`LowerCells`), which the switch exposed.
+
+| case | LLVM | native before (LIR helper) | native after (PHP body) | after / LLVM |
+|---|---|---|---|---|
+| micro: `strtoupper`, 12 M calls | 0.106 s | 0.205 s | 0.131 s | 1.24× |
+| micro: `strtolower`, 12 M calls | 0.105 s | — | 0.127 s | 1.21× |
+| `bench/cases/strops` (10×) | 0.19 s | 0.27 s | 0.23 s | 1.21× |
+
+At the edge of the 1.2× rule; switched because the helper it replaces was 1.9×. What is left in the body's code: the
+three string-identity tests on entry (`addr` of a possibly empty literal), the `str_alloc` call, and 8-byte `ld` / `st`
+still computing `base + i` in a register (the indexed form exists for bytes only).
+
+**4. Next functions.** crc32: slicing-by-8 on the surface (eight 256-entry tables in one 16 KiB string, built on first
+use; LLVM builtin's shape).
+
+| case | LLVM | native before | native after | after / LLVM |
+|---|---|---|---|---|
+| `bench/cases/crc32` | 0.032 s | 0.115 s | 0.037 s | 1.16× |
+| micro: short keys only, 3 M | 0.035 s | 0.104 s | 0.055 s | 1.57× |
+
+Not done: json escape / encode, in_array_int, implode_int, sort (round 3 plan below). No `StringBuilder` / `ByteWriter`
+yet: no second function needed it in this round. `#[Consumed]` / `#[Fresh]`: not landed (nothing measured needs them yet).
+
+**Full `bench/cases` table, after** (default size, native / LLVM; geomean **1.70×** over 57 cases, was 2.11× before round 1):
+
+| case | LLVM | native | × | case | LLVM | native | × |
+|---|---|---|---|---|---|---|---|
+| alloc_churn | 0.032 | 0.092 | 2.88 | json_records | 0.224 | 1.578 | 7.04 |
+| array | 0.092 | 0.060 | 0.65 | json_utf8 | 0.068 | 0.854 | 12.56 |
+| assoc_small | 0.043 | 0.093 | 2.16 | json | 0.056 | 0.328 | 5.86 |
+| assoc | 0.079 | 0.084 | 1.06 | ksort_asort | 0.019 | 0.020 | 1.05 |
+| bcmath_big | 0.010 | 0.008 | 0.80 | loop | 0.077 | 0.100 | 1.30 |
+| bcmath_money | 0.134 | 0.498 | 3.72 | mandelbrot | 0.044 | 0.044 | 1.00 |
+| bcmath_number | 0.184 | 0.533 | 2.90 | mathf | 0.026 | 0.024 | 0.92 |
+| closures | 0.038 | 0.013 | 0.34 | matmul | 0.016 | 0.013 | 0.81 |
+| crc32 | 0.035 | 0.040 | 1.14 | nbody | 0.056 | 0.040 | 0.71 |
+| dijkstra | 0.030 | 0.019 | 0.63 | nested_array_local | 0.020 | 0.021 | 1.05 |
+| dyn_dispatch | 0.646 | 3.769 | 5.83 | net_bulk | 0.031 | 0.038 | 1.23 |
+| explode | 0.053 | 0.075 | 1.42 | net_lines | 0.109 | 0.115 | 1.06 |
+| fib | 0.142 | 0.162 | 1.14 | oop | 0.066 | 0.052 | 0.79 |
+| fiber_pingpong | 0.042 | 0.056 | 1.33 | refslot | 0.015 | 0.010 | 0.67 |
+| fiber_switch | 0.069 | 0.089 | 1.29 | sieve | 0.047 | 0.039 | 0.83 |
+| foreach_assoc | 0.032 | 0.031 | 0.97 | sort | 0.018 | 0.083 | 4.61 |
+| funcarr | 0.046 | 0.057 | 1.24 | spectralnorm | 0.024 | 0.031 | 1.29 |
+| generator_yield | 0.030 | 0.047 | 1.57 | sprintf | 0.085 | 0.254 | 2.99 |
+| htmlspecialchars | 0.100 | 0.133 | 1.33 | strcat | 0.113 | 0.081 | 0.72 |
+| http_parse ¹ | 1.021 | 2.253 | 2.21 | strops | 0.027 | 0.027 | 1.00 |
+| http_scale ¹ | 1.143 | 3.025 | 2.65 | throw_catch | 0.033 | 0.023 | 0.70 |
+| implode_int | 0.027 | 0.082 | 3.04 | tokenize ¹ | 0.049 | 0.045 | 0.92 |
+| in_array_int | 0.030 | 0.129 | 4.30 | typed_coerce | 0.753 | 0.897 | 1.19 |
+| in_array | 0.077 | 0.090 | 1.17 | unset_churn | 0.009 | 0.006 | 0.67 |
+| json_decode_object | 0.020 | 0.109 | 5.45 | variadic_pack | 0.052 | 0.062 | 1.19 |
+| json_decode_records | 0.075 | 0.572 | 7.63 | wordcount | 0.024 | 0.034 | 1.42 |
+| json_decode | 0.116 | 0.735 | 6.34 | json_escape_heavy | 0.029 | 0.143 | 4.93 |
+| json_deep | 0.030 | 0.060 | 2.00 | json_objects | 0.094 | 1.051 | 11.18 |
+| json_pretty | 0.023 | 0.116 | 5.04 | | | | |
+
+¹ `@php-skip` (prelude-only classes / own timing lines): no php parity check; both backends agree.
+
+**Round 3 plan, by expected gain.**
+1. *json* (json_utf8 12.6×, json_objects 11×, json_records 7×, json_decode* 5–8×, json_escape_heavy 4.9×): the escaper
+   is a per-byte `$out = $out . …` loop with `ord($s[$i])` reads; encode builds through string concatenation. Port
+   `__mc_json_escape` to a two-pass exact-size writer on the surface (scan → size → `str_alloc` → fill), then the encoder
+   onto a `ByteWriter` (reserved capacity, append without copy) — that is the second user that justifies extracting it,
+   with `#[Consumed]` on the builder if the measurement shows the copy. Decode: the parser's byte reads onto `load_u8`.
+2. *in_array_int* (4.3×), *sort* (4.6×), *implode_int* (3.0×): LLVM vectorizes / unrolls the scans; native's LIR loop
+   is scalar. Needs native optimizer work (unrolling, 8-byte indexed `ld` / `st` with scaled index, LICM of the
+   array header loads), not a body; implode_int needs a native int → string join (sized once) like the string one.
+3. *dyn_dispatch* (5.8×), *bcmath_money / number* (3–3.7×), *sprintf* (3×), *alloc_churn / assoc_small* (2.2–2.9×,
+   string-key lookup): profile first; outside the stdlib-body scope for the first.
+4. *Byte loops, rest*: indexed 8-byte `ld` / `st`, `bic` for `& ~x`, the empty-string identity tests `addr` pays on
+   entry, the str_replace residual (explode bench 1.4×: a `memchr` call per hit on short subjects; a byte loop below
+   ~16 bytes).
+5. *Checked mode*: drop a range on string release (lifetime-exact table), run the LLVM stdlib under it in CI.
+
+**Checks**: `tests/native/run.sh -P 4` 507 / 507 (+ `byte_loop_ptr`, `unsafe_checked_builtin`), also 507 / 507 with
+`MANTICORE_UNSAFE_CHECK=1`; `tests/native/run.sh --arch x86_64` `-k byte_loop_ptr` and `-k str` (29) and `--asm -k byte_loop_ptr` pass; `tests/aot/run.sh -j 0 -k`
+str (311), upper, lower, case, explode, replace, unsafe, implode, hash: all pass; `tests/analyze/run.sh` 31 / 32 (the
+miss, `ds_element_width`, is a line-number drift unrelated to this round); `bin/build` three times, `bin/manticore` and `lib/manticore_stdlib.o` identical (`04ee35cb` / `f18666a1`); `native_refusals.sh --run` 2817 pass / 28 wrong (base 2816 / 28; +1 = the new `unsafe_checked_builtin` case).
