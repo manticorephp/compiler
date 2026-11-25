@@ -1052,7 +1052,7 @@ trait LowerArrays
             if (self::cellElems($t)) {
                 // the cell's count moves to the result
                 if ($hold) {
-                    $this->holdCellResult($c);
+                    $this->holdFrameResult($c);
                 }
                 return $p;
             }
@@ -1061,14 +1061,14 @@ trait LowerArrays
             $this->checkExc($this->stmtLive);
             $this->cellDrop($c);
             if ($hold) {
-                $this->holdCellResult($this->boxPayload($v, MemoryAbi::CELL_TAG_ARRAY));
+                $this->holdFrameResult($this->boxPayload($v, MemoryAbi::CELL_TAG_ARRAY));
             }
             return $v;
         }
         $v = $this->unboxTo($t, $c, $pre, ' given');
         $this->cellDrop($c);
         if ($hold) {
-            $this->holdCellResult($this->boxPayload($v, MemoryAbi::CELL_TAG_PTR));
+            $this->holdFrameResult($this->boxPayload($v, MemoryAbi::CELL_TAG_PTR));
         }
         return $v;
     }

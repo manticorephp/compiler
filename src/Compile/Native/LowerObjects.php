@@ -1320,7 +1320,7 @@ trait LowerObjects
             if ($tag < 0) {
                 $this->rejectNode($arm);
             }
-            $this->holdCellResult($this->boxPayload($v, $tag));
+            $this->holdFrameResult($this->boxPayload($v, $tag));
         }
         if ($rt !== null && $fk === 'a' && $rt->isArray() && self::cellElems($rt) && $arm->type->isArray() && !self::cellElems($arm->type)) {
             if ($borrowed) {
@@ -3809,6 +3809,8 @@ trait LowerObjects
 
     /** @var int[] vregs holding the last `__get` result of each site ({@see magicGet}), dropped at every exit */
     private array $magicHeld = [];
+    /** @var array<int, bool> the {@see magicHeld} slots that live to the frame's exit, not the statement's end ({@see holdFrameResult}) */
+    private array $frameHeld = [];
 
     /**
      * The hook function (8.4 `get` / `set`) of `$prop` on a receiver of static type `$t`, '' when the property
@@ -4057,9 +4059,22 @@ trait LowerObjects
     {
         for ($i = $from; $i < \count($this->magicHeld); $i++) {
             $h = $this->magicHeld[$i];
+            if (isset($this->frameHeld[$h])) {
+                continue;
+            }
             $this->cellDrop($h);
             $this->emit(new LirOp('const', $h, [], MemoryAbi::CELL_NULL));
         }
+    }
+
+    /**
+     * {@see holdCellResult} to the frame's exit: a fresh arm of a borrowed conditional (`$q = $on ? fn() => 1 : null`, the
+     * local a borrow) must outlive its statement; the slot drops it when the site runs again or at return.
+     */
+    private function holdFrameResult(int $c): void
+    {
+        $this->holdCellResult($c);
+        $this->frameHeld[$this->magicHeld[\count($this->magicHeld) - 1]] = true;
     }
 
     /** Start every held `__get` slot as the null cell (prepended to the entry block once the body is lowered). */

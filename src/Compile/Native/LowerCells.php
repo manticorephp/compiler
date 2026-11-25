@@ -1705,7 +1705,7 @@ trait LowerCells
         $this->cellArm($n->right, $d);
         $this->start($join);
         if ($hold) {
-            $this->holdCellResult($d);
+            $this->holdFrameResult($d);
         }
         return $d;
     }
