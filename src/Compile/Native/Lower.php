@@ -142,7 +142,7 @@ final class Lower
 
     /** @var array<string, string> data symbol → bytes, shared by every function */
     public array $data = [];
-    /** @var array<string, string> literal → data symbol */
+    /** @var array<string, string> "\0" . literal → data symbol ({@see litSym}) */
     private array $strNames = [];
     /** @var array<string, FunctionDef> PHP name → callee, the compiled set */
     private array $callees = [];
@@ -1604,8 +1604,11 @@ final class Lower
      */
     private function litSym(string $s): string
     {
-        if (isset($this->strNames[$s])) {
-            return $this->strNames[$s];
+        // keyed with a prefix: a numeric literal ('123') would be an int key, and a map of mixed int and string keys
+        // reads its keys back wrong in the compiled compiler (AGENTS.md: no mixed int|string-keyed array in src/)
+        $k = "\0" . $s;
+        if (isset($this->strNames[$k])) {
+            return $this->strNames[$k];
         }
         $h = \sha1($s);
         $name = 's' . \substr($h, 0, 16);
@@ -1613,7 +1616,7 @@ final class Lower
             // ponytail: a 64-bit prefix collision takes the full hash; which literal gets it follows lowering order
             $name = 's' . $h;
         }
-        $this->strNames[$s] = $name;
+        $this->strNames[$k] = $name;
         $this->data[$name] = Runtime::literal($s);
         return $name;
     }
