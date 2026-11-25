@@ -2795,37 +2795,58 @@ final class ArrayRuntime
     // ── builtins over one walk ───────────────────────────────────────
 
     /**
-     * Walk the live elements of `a` in order: `$body($b, $word)` per element.
+     * Walk the live elements of `a` in order: `$body($b, $word)` per element. One loop per layout (packed words,
+     * hashed entries), each four elements per trip with constant offsets plus a one-element tail, so the scan pays
+     * one bound test and one pointer step per four elements (bench `in_array_int`: LLVM vectorizes this).
      * @param callable(LirBuilder, int): void $body
      */
     private function walk(LirBuilder $b, int $a, callable $body): void
     {
         $len = $b->call(self::LIVE_LEN, [$a]);
-        $i = $b->k(0);
-        $l = $b->block();
         $go = $b->block();
         $done = $b->block();
-        $off = $b->k(self::H);
-        $esz = $b->k(8);
         $hs = $b->block();
-        $loop = $b->block();
+        $packed = $b->block();
         $b->cbr('eq', $len, 0, true, $done, $go);
         $b->at($go);
-        $b->cbr('ne', self::hashed($b, $a), 0, true, $hs, $loop);
+        $b->cbr('ne', self::hashed($b, $a), 0, true, $hs, $packed);
+        $b->at($packed);
+        $this->walkLoop($b, $b->addi($a, self::H), $len, 8, $body, $done);
         $b->at($hs);
-        $b->mov($off, $b->k(self::H + self::V_OFF));
-        $b->mov($esz, $b->k(self::ESZ));
-        $b->at($loop);
-        $p = $b->op('add', $a, $off);
-        $b->at($l);
-        $next = $b->block();
-        $b->cbr('ge', $i, $len, false, $done, $next);
-        $b->at($next);
-        $body($b, $b->ld($p, 0));
-        $b->op('add', $p, $esz, $p);
-        $b->addi($i, 1, $i);
-        $b->br($l);
+        $this->walkLoop($b, $b->addi($a, self::H + self::V_OFF), $len, self::ESZ, $body, $done);
         $b->at($done);
+    }
+
+    /**
+     * `$len` (> 0) elements of `$esz` bytes from `$p`, unrolled by four, then `br $done`.
+     * @param callable(LirBuilder, int): void $body
+     */
+    private function walkLoop(LirBuilder $b, int $p0, int $len, int $esz, callable $body, LirBlock $done): void
+    {
+        $p = $b->f->newVreg();
+        $b->mov($p, $p0);
+        $i = $b->k(0);
+        $l4 = $b->block();
+        $quad = $b->block();
+        $l1 = $b->block();
+        $one = $b->block();
+        $b->br($l4);
+        $b->at($l4);
+        $b->cbr('gt', $b->addi($i, 4), $len, false, $l1, $quad);
+        $b->at($quad);
+        for ($k = 0; $k < 4; $k++) {
+            $body($b, $b->ld($p, $k * $esz));
+        }
+        $b->addi($p, 4 * $esz, $p);
+        $b->addi($i, 4, $i);
+        $b->br($l4);
+        $b->at($l1);
+        $b->cbr('ge', $i, $len, false, $done, $one);
+        $b->at($one);
+        $body($b, $b->ld($p, 0));
+        $b->addi($p, $esz, $p);
+        $b->addi($i, 1, $i);
+        $b->br($l1);
     }
 
     /** `in_array(v, a)` strict over raw words (int / bool), or by string bytes (`$str`). */
