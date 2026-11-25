@@ -70,21 +70,96 @@ final class Skel
             }
             return self::TERMS[$o->op] | ($c << 3) | (($o->t1 + 1) << 8) | (($o->t2 + 1) << 34);
         }
-        $call = $o->isCall();
-        $k = $o->op . "\x1f" . $o->sym . "\x1f" . $o->cond . "\x1f" . (string)($call ? \count($o->srcs) : 0)
+        $k = $o->op . "\x1f" . $o->sym . "\x1f" . $o->cond . "\x1f" . (string)($o->isCall() ? \count($o->srcs) : 0)
             . "\x1f" . ($o->hasImm ? (string)$o->imm : '');
-        if (!isset(self::$index[$k])) {
-            $n = $call ? \count($o->srcs) : 0;
-            /** @var list<int> $srcs */
-            $srcs = [];
-            for ($i = 0; $i < $n; $i++) {
-                $srcs[] = 0;
-            }
-            self::$index[$k] = \count(self::$ops);
-            self::$ops[] = new LirOp($o->op, -1, $srcs, $o->hasImm ? $o->imm : 0, $o->hasImm, $o->sym, $o->cond);
-        }
-        return -1 - self::$index[$k];
+        return -1 - (self::$index[$k] ?? self::intern($k));
     }
+
+    /** The shared op of sharing key `$k` ({@see code}) added to {@see $ops}: its index */
+    private static function intern(string $k): int
+    {
+        $p = \explode("\x1f", $k);
+        $n = (int)$p[3];
+        /** @var list<int> $srcs */
+        $srcs = [];
+        for ($i = 0; $i < $n; $i++) {
+            $srcs[] = 0;
+        }
+        $at = \count(self::$ops);
+        self::$index[$k] = $at;
+        self::$keys[] = $k;
+        self::$ops[] = new LirOp($p[0], -1, $srcs, $p[4] !== '' ? (int)$p[4] : 0, $p[4] !== '', $p[1], $p[2]);
+        return $at;
+    }
+
+    /** @var list<string> sharing key of each op of {@see $ops}, in index order (what a `-j` lowering worker sends) */
+    private static array $keys = [];
+    /** How many of {@see $keys} this worker has sent ({@see wire}) */
+    private static int $sent = 0;
+
+    /**
+     * A `-j` lowering worker's parked skeletons for its parent (parallel.md §8): the sharing keys of the shared ops
+     * created since the last message, then per function its list as varints (zigzagged). The parent maps the worker's
+     * op indices onto its own ({@see unwire}), so the shared table stays one per process.
+     * @param list<LirFunc> $fns
+     */
+    public static function wire(array $fns): string
+    {
+        $n = \count(self::$keys);
+        /** @var list<string> $fields */
+        $fields = [\implode("\x1e", \array_slice(self::$keys, self::$sent))];
+        self::$sent = $n;
+        foreach ($fns as $f) {
+            $out = '';
+            foreach ($f->skel ?? [] as $v) {
+                $out .= PartCache::uv($v >= 0 ? $v << 1 : ((-1 - $v) << 1) | 1);
+            }
+            $fields[] = $out;
+        }
+        return Wire::pack($fields);
+    }
+
+    /**
+     * {@see wire}'s message back: each function's skeleton with the worker's shared-op indices mapped onto this
+     * process's (worker `$w`'s index → index here, extended by the message's new keys).
+     * @return list<list<int>>
+     */
+    public static function unwire(string $msg, int $w): array
+    {
+        $remap = self::$remaps[$w] ?? [];
+        $fields = Wire::unpack($msg);
+        if ($fields[0] !== '') {
+            foreach (\explode("\x1e", $fields[0]) as $k) {
+                $remap[] = self::$index[$k] ?? self::intern($k);
+            }
+        }
+        /** @var list<list<int>> $out */
+        $out = [];
+        $nf = \count($fields);
+        for ($i = 1; $i < $nf; $i++) {
+            $s = $fields[$i];
+            $len = \strlen($s);
+            /** @var list<int> $sk */
+            $sk = [];
+            $p = 0;
+            while ($p < $len) {
+                $v = 0;
+                $sh = 0;
+                do {
+                    $c = \ord($s[$p++]);
+                    $v |= ($c & 0x7F) << $sh;
+                    $sh += 7;
+                } while ($c >= 0x80);
+                $sk[] = ($v & 1) === 0 ? ($v >> 1) & 0x7FFFFFFFFFFFFFFF : -1 - $remap[($v >> 1) & 0x7FFFFFFFFFFFFFFF];
+            }
+            $out[] = $sk;
+        }
+        self::$remaps[$w] = $remap;
+        return $out;
+    }
+
+    /** @var array<int, list<int>> {@see unwire}: worker → its shared-op index → this process's */
+    private static array $remaps = [];
 
     /**
      * `$f`'s blocks: the live ones, or a parked body's skeleton as transient blocks (a store into one changes nothing
@@ -284,5 +359,8 @@ final class Skel
         }
         self::$ops = [];
         self::$index = [];
+        self::$keys = [];
+        self::$sent = 0;
+        self::$remaps = [];
     }
 }

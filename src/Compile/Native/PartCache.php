@@ -324,7 +324,7 @@ final class PartCache
     }
 
     /** `$v` as an unsigned LEB128 varint: a negative int (a zigzagged immediate's top bit) takes ten bytes, its bits exact */
-    private static function uv(int $v): string
+    public static function uv(int $v): string
     {
         if ($v >= 0) {
             if ($v < 0x80) {
@@ -394,15 +394,22 @@ final class PartCache
         return self::encodeLir($g);
     }
 
-    /** Refill `$f` (same name and symbol) from {@see encodeLir}'s form. */
-    public static function decodeLir(string $s, LirFunc $f): void
+    /**
+     * The header fields of {@see encodeLir}'s form into `$f` (counters, file, float / cell vregs, inline notes, scopes),
+     * the body left parked: what a body lowered in a `-j` worker carries before its turn ({@see Program::build}).
+     */
+    public static function parkedHead(string $s, LirFunc $f): void
     {
-        $len = \strlen($s);
         $cut = \strpos($s, "\x1e");
         if ($cut === false) {
             throw new \LogicException('native: LIR of `' . $f->symbol . '` has no body');
         }
-        $h = \explode("\x1f", \substr($s, 0, $cut));
+        self::head(\explode("\x1f", \substr($s, 0, $cut)), $f);
+    }
+
+    /** @param list<string> $h */
+    private static function head(array $h, LirFunc $f): void
+    {
         $f->nextVreg = (int)$h[2];
         $f->nextBlock = (int)$h[3];
         $f->frameSlots = (int)$h[4];
@@ -433,6 +440,18 @@ final class PartCache
                 $f->scopes[(int)$p[0]] = [$p[1], (int)$p[2], (int)$p[3]];
             }
         }
+    }
+
+    /** Refill `$f` (same name and symbol) from {@see encodeLir}'s form. */
+    public static function decodeLir(string $s, LirFunc $f): void
+    {
+        $len = \strlen($s);
+        $cut = \strpos($s, "\x1e");
+        if ($cut === false) {
+            throw new \LogicException('native: LIR of `' . $f->symbol . '` has no body');
+        }
+        $h = \explode("\x1f", \substr($s, 0, $cut));
+        self::head($h, $f);
         /** @var string[] $syms */
         $syms = $h[10] !== '' ? \explode("\x1b", $h[10]) : [];
         /** @var string[] $names */

@@ -85,6 +85,7 @@ final class Lower
     use LowerEnums;
     use LowerExceptions;
     use LowerFibers;
+    use LowerMerge;
     use LowerGenerators;
     use LowerObjects;
     use LowerRefl;
