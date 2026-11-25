@@ -1599,6 +1599,10 @@ trait LowerBuiltins
                 'TypeError', 'str_bytes(): Argument #1 ($s) must be of type string');
             return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
         }
+        if (($name === 'Manticore\\wrapping_add' || $name === 'Manticore\\wrapping_sub' || $name === 'Manticore\\wrapping_mul') && \count($a) === 2) {
+            // two's-complement `+ - *` (EmitLlvmBuiltins::biWrapping): the plain LIR op, no overflow branch
+            return $this->alu(\substr($name, 19, 3), $this->intVal($a[0]), $this->intVal($a[1]));
+        }
         if ($name === 'ptr_offset' && \count($a) === 2) {
             return $this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]));
         }
@@ -1610,11 +1614,23 @@ trait LowerBuiltins
             return -1;
         }
         $ty = \substr($name, 5);
-        $p = $this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]));
         $bytes = ['i64' => 8, 'f64' => 8, 'i32' => 4, 'u32' => 4, 'i16' => 2, 'u16' => 2, 'i8' => 1, 'u8' => 1][$ty] ?? 0;
         if ($bytes === 0) {
             return -1;
         }
+        if ($bytes === 1 && !($a[1] instanceof \Compile\Mir\IntConst)) {
+            // one byte at [ptr + off]: the indexed ldb / stb (the add folds into the addressing mode)
+            $base = $this->intVal($a[0]);
+            $off = $this->intVal($a[1]);
+            if ($poke) {
+                $this->emit(new LirOp('stb', -1, [$this->intVal($a[2]), $base, $off]));
+                return $this->kInt(0);
+            }
+            $w = $this->f->newVreg();
+            $this->emit(new LirOp('ldb', $w, [$base, $off]));
+            return $ty === 'i8' ? $this->aluK('asri', $this->aluK('lsli', $w, 56), 56) : $w;
+        }
+        $p = $this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]));
         if ($poke) {
             if ($ty === 'f64') {
                 $v = $this->f->newVreg();

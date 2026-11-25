@@ -196,6 +196,9 @@ final class AsmText
             case 'ldrb':
             case 'strb':
                 return "\t" . $op . ' w' . $r[0] . ', [' . self::xs($r[1]) . ', #' . $in->imm . ']';
+            case 'ldrbx':
+            case 'strbx':
+                return "\t" . \substr($op, 0, 4) . ' w' . $r[0] . ', [' . self::xs($r[1]) . ', ' . $x(2) . ']';
             case 'ldrd':
             case 'strd':
                 return "\t" . \substr($op, 0, 3) . ' d' . $r[0] . ', [' . self::xs($r[1]) . ', #' . $in->imm . ']';

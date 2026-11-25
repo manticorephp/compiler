@@ -402,6 +402,19 @@ final class Isel
         }
     }
 
+    /** `base + index` (an indexed `ldb` / `stb`) into rdx; ponytail: no SIB form in the encoder, so one add. */
+    private function indexed(int $base, int $idx): int
+    {
+        $x = $this->src($idx, self::RDX);
+        if ($x !== self::RDX) {
+            $this->mov(self::RDX, $base);
+            $this->i('add', [self::RDX, $x]);
+        } else {
+            $this->i('add', [self::RDX, $base]);
+        }
+        return self::RDX;
+    }
+
     /** `[base + off]` as an encodable (base, disp) pair: an offset past 32 bits goes through rdx. @return int[] */
     private function addr(int $base, int $off): array
     {
@@ -611,12 +624,20 @@ final class Isel
         }
         if ($o === 'ldb') {
             $a = $this->src($op->srcs[0], self::RAX);
+            if (\count($op->srcs) === 2) {
+                $a = $this->indexed($a, $op->srcs[1]);
+            }
             $d = $this->dstReg($op->dst);
             $this->i('ldb', [$d, $a], 0);
             $this->writeBack($op->dst, $d);
             return;
         }
         if ($o === 'stb') {
+            if (\count($op->srcs) === 3) {
+                $a = $this->indexed($this->src($op->srcs[1], self::R11), $op->srcs[2]);
+                $this->i('stb', [$this->src($op->srcs[0], self::RAX), $a], 0);
+                return;
+            }
             $this->i('stb', [$this->src($op->srcs[0], self::RAX), $this->src($op->srcs[1], self::R11)], 0);
             return;
         }

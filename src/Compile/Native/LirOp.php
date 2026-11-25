@@ -12,7 +12,7 @@ namespace Compile\Native;
  *      shl sar (imm=1: amount proven 0..63, imm=2: proven ≥ 0) div mod (imm=1: divisor proven ≠ 0, and for div ≠ -1 or the dividend ≠ PHP_INT_MIN) neg not bnot cset(cond)
  *      fconst(imm = IEEE bits) fadd fsub fmul fdiv (imm=1: divisor proven ≠ 0) fneg fabs fsqrt frintm frintp
  *      i2f f2i (int → double; double → int toward zero, saturating, NaN → 0) bitsf fbits (raw bits X → d / d → X: an array element word)
- *      ld st (srcs [value, base]) at [base + imm]; ldb stb: one byte at [base]
+ *      ld st (srcs [value, base]) at [base + imm]; ldb stb: one byte at [base] (a second / third source: at [base + index])
  *      ldf stf: a float (d vreg) at [base + imm]; ldh: ld of an IMMUTABLE header word (an object's
  *      descriptor, a descriptor's class id) — pure: CSE'd and DCE'd like arithmetic
  *      adr(sym: data symbol, imm: added offset — a string literal's data pointer is +header)

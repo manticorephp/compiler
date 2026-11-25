@@ -568,11 +568,19 @@ final class Isel
         if ($o === 'ldb') {
             $a = $this->src($op->srcs[0], 16);
             $d = $this->dstReg($op->dst);
-            $this->i('ldrb', [$d, $a], 0);
+            if (\count($op->srcs) === 2) {
+                $this->i('ldrbx', [$d, $a, $this->src($op->srcs[1], 17)]);
+            } else {
+                $this->i('ldrb', [$d, $a], 0);
+            }
             $this->writeBack($op->dst, $d);
             return;
         }
         if ($o === 'stb') {
+            if (\count($op->srcs) === 3) {
+                $this->i('strbx', [$this->src($op->srcs[0], 16), $this->src($op->srcs[1], 17), $this->src($op->srcs[2], 8)]);
+                return;
+            }
             $this->i('strb', [$this->src($op->srcs[0], 16), $this->src($op->srcs[1], 17)], 0);
             return;
         }

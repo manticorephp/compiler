@@ -92,7 +92,7 @@ final class Lower
     use LowerRefs;
 
     /** @var array<string, bool> codegen builtins the native backend lowers itself (their stdlib twins are not compiled) */
-    public const BUILTIN_SET = ['strlen' => true, 'strtoupper' => true, 'str_repeat' => true, 'abs' => true, 'sqrt' => true,
+    public const BUILTIN_SET = ['Manticore\\wrapping_add' => true, 'Manticore\\wrapping_sub' => true, 'Manticore\\wrapping_mul' => true, 'strlen' => true, 'strtoupper' => true, 'str_repeat' => true, 'abs' => true, 'sqrt' => true,
         'floor' => true, 'ceil' => true, 'memory_get_peak_usage' => true, 'count' => true, 'sizeof' => true, 'in_array' => true,
         'array_key_exists' => true, 'implode' => true, 'array_sum' => true, 'intdiv' => true, 'is_int' => true, 'is_float' => true,
         'is_string' => true, 'is_bool' => true, 'is_null' => true, 'is_array' => true, 'get_class' => true, 'is_object' => true,
@@ -2371,7 +2371,11 @@ final class Lower
         if (!$bodyFirst) {
             $this->br($testB);
         }
-        $this->markSafeStep($cond, $step, $body);
+        if ($step !== null) {
+            $this->markSafeStep($cond, $step, $body);
+        } elseif (!$bodyFirst) {
+            $this->markSafeWhileStep($cond, $body);
+        }
         $this->start($bodyB);
         if ($reset && $bodyFirst) {
             $this->call(Runtime::ARENA_RESTORE, [$cur, $used], '');
@@ -2423,6 +2427,44 @@ final class Lower
             : ($cond->op === '>' || ($cond->op === '>=' && $cond->right instanceof IntConst && $cond->right->value > \PHP_INT_MIN));
         if ($ok && !self::stores($body, $step->name)) {
             $this->safeSteps[\spl_object_id($step)] = true;
+        }
+    }
+
+    /**
+     * `while ($i < N) { …; $i = $i + 1; … }` (or `$i++` / `++$i` / `$i += 1`): the one top-level statement of the
+     * body that stores int `$i` steps it by one and nothing else in the body stores it, so the step cannot overflow
+     * (the test held and `$i` is unchanged since). The step's add stays plain, as {@see markSafeStep}'s.
+     */
+    private function markSafeWhileStep(?Node $cond, Node $body): void
+    {
+        if (!($cond instanceof Cmp) || $cond->op !== '<' || !($cond->left instanceof LoadLocal)
+            || $cond->left->type->kind !== Type::KIND_INT || $this->isRef($cond->left->name)) {
+            return;
+        }
+        $name = $cond->left->name;
+        $stmts = $body instanceof Block ? $body->stmts : [$body];
+        $mark = null;
+        foreach ($stmts as $s) {
+            $m = null;
+            if ($s instanceof IncDec && $s->name === $name && $s->op === '+' && $s->type->kind === Type::KIND_INT) {
+                $m = $s;
+            } elseif ($s instanceof StoreLocal && $s->name === $name && $s->value instanceof Add && $s->value->type->kind === Type::KIND_INT) {
+                [$l, $r] = [$s->value->left, $s->value->right];
+                if ($l instanceof IntConst) {
+                    [$l, $r] = [$r, $l];
+                }
+                if ($l instanceof LoadLocal && $l->name === $name && $r instanceof IntConst && $r->value === 1) {
+                    $m = $s->value;
+                }
+            }
+            if ($m !== null && $mark === null) {
+                $mark = $m;
+            } elseif (self::stores($s, $name)) {
+                return;
+            }
+        }
+        if ($mark !== null) {
+            $this->safeSteps[\spl_object_id($mark)] = true;
         }
     }
 
@@ -3106,6 +3148,9 @@ final class Lower
             }
             if ($right instanceof IntConst && $right->value > -4096 && $right->value < 4096) {
                 $a = $this->expr($left);
+                if (isset($this->safeSteps[\spl_object_id($n)])) {
+                    return $this->aluK('addi', $a, $right->value);
+                }
                 return $this->checkedInt($isAdd ? 'add' : 'sub', $a, $this->kInt($right->value));
             }
             $a = $this->expr($left);
