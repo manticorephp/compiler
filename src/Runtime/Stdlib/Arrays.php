@@ -194,8 +194,74 @@ function __mc_int_seq(int $from, int $step, int $n): array
     return $out;
 }
 
-/** @param mixed[] $a */
-function __mc_sort_native(array &$a): bool { return false; }
+/**
+ * `sort($a)` (default flags, `$a` a list) when every element is an int: true and `$a` sorted, else false (the caller's
+ * merge sort). A codegen builtin on LLVM; this body is the native path and the bootstrap twin: the ints go into a raw
+ * buffer, are sorted there (insertion-sorted runs of 16, then bottom-up merges between two buffers) and written back.
+ * @param mixed[] $a
+ */
+function __mc_sort_native(array &$a): bool
+{
+    $n = \count($a);
+    foreach ($a as $x) {
+        if (!\is_int($x)) { return false; }
+    }
+    $bs = \Runtime\Unsafe\str_alloc(8 * $n);
+    $ts = \Runtime\Unsafe\str_alloc(8 * $n);
+    $src = \Runtime\Unsafe\addr($bs);
+    $dst = \Runtime\Unsafe\addr($ts);
+    $i = 0;
+    foreach ($a as $x) {
+        \Runtime\Unsafe\store_i64($src, $i, (int)$x);
+        $i = $i + 8;
+    }
+    $end = 8 * $n;
+    for ($lo = 0; $lo < $end; $lo = $lo + 128) {
+        $hi = $lo + 128 < $end ? $lo + 128 : $end;
+        for ($j = $lo + 8; $j < $hi; $j = $j + 8) {
+            $v = \Runtime\Unsafe\load_i64($src, $j);
+            $k = $j;
+            while ($k > $lo) {
+                $u = \Runtime\Unsafe\load_i64($src, $k - 8);
+                if ($u <= $v) { break; }
+                \Runtime\Unsafe\store_i64($src, $k, $u);
+                $k = $k - 8;
+            }
+            \Runtime\Unsafe\store_i64($src, $k, $v);
+        }
+    }
+    for ($w = 128; $w < $end; $w = $w * 2) {
+        for ($lo = 0; $lo < $end; $lo = $lo + 2 * $w) {
+            $mid = $lo + $w < $end ? $lo + $w : $end;
+            $hi = $mid + $w < $end ? $mid + $w : $end;
+            $l = $lo;
+            $r = $mid;
+            $k = $lo;
+            while ($l < $mid && $r < $hi) {
+                $x1 = \Runtime\Unsafe\load_i64($src, $l);
+                $x2 = \Runtime\Unsafe\load_i64($src, $r);
+                if ($x1 <= $x2) {
+                    \Runtime\Unsafe\store_i64($dst, $k, $x1);
+                    $l = $l + 8;
+                } else {
+                    \Runtime\Unsafe\store_i64($dst, $k, $x2);
+                    $r = $r + 8;
+                }
+                $k = $k + 8;
+            }
+            \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($dst, $k), \Runtime\Unsafe\offset($src, $l), $mid - $l);
+            $k = $k + $mid - $l;
+            \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($dst, $k), \Runtime\Unsafe\offset($src, $r), $hi - $r);
+        }
+        $t = $src;
+        $src = $dst;
+        $dst = $t;
+    }
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $a[$i] = \Runtime\Unsafe\load_i64($src, 8 * $i);
+    }
+    return true;
+}
 
 /** @param mixed[] $a */
 function __mc_sort_assoc(array &$a, int $byValue, int $reverse): bool { return false; }

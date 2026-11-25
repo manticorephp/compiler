@@ -41,41 +41,80 @@ function __nat_thunk_names(int $t): string
 /** Thunk of the function `$name` names, case-insensitively; 0 when none. */
 function __nat_fn_find(string $name): int
 {
+    /** @var array<string, int> $memo the tables are fixed per program: a name's answer never changes */
+    static $memo = [];
+    $hit = $memo[$name] ?? -1;
+    if ($hit >= 0) {
+        return $hit;
+    }
     $l = strtolower(ltrim($name, '\\'));
     $n = __nat_word(0, 0);
+    $t = 0;
     for ($i = 0; $i < $n; $i++) {
         if (__nat_str(0, 1 + 2 * $i) === $l) {
-            return __nat_word(0, 2 + 2 * $i);
+            $t = __nat_word(0, 2 + 2 * $i);
+            break;
         }
     }
-    return 0;
+    // ponytail: dropped whole past 4096 names (names built from input); an LRU if a program shows the churn
+    // The key is a copy: a caller's name may be loop-arena memory (`"K$i"` in a loop), which a store into this static
+    // does not take a count of natively; kept as is, the reused block answered the next name with this row (stdlib.md §41).
+    if (count($memo) >= 4096) {
+        $memo = [];
+    }
+    $memo[\Runtime\Unsafe\str_from(\Runtime\Unsafe\addr($name), \strlen($name))] = $t;
+    return $t;
 }
 
 /** Class id of the class `$name` names; 0 when none. */
 function __nat_class_find(string $name): int
 {
+    /** @var array<string, int> $memo as {@see __nat_fn_find}'s */
+    static $memo = [];
+    $hit = $memo[$name] ?? -1;
+    if ($hit >= 0) {
+        return $hit;
+    }
     $l = strtolower(ltrim($name, '\\'));
     $n = __nat_word(2, 0);
+    $c = 0;
     for ($i = 0; $i < $n; $i++) {
         if (__nat_str(2, 1 + 3 * $i) === $l) {
-            return __nat_word(2, 2 + 3 * $i);
+            $c = __nat_word(2, 2 + 3 * $i);
+            break;
         }
     }
-    return 0;
+    if (count($memo) >= 4096) {
+        $memo = [];
+    }
+    $memo[\Runtime\Unsafe\str_from(\Runtime\Unsafe\addr($name), \strlen($name))] = $c;
+    return $c;
 }
 
 /** Row (its first word's index) of method `$m` of class id `$cid`; 0 when none. */
 function __nat_meth_find(int $cid, string $m): int
 {
+    /** @var array<int, array<string, int>> $memo as {@see __nat_fn_find}'s, per class id (the stored name a copy, as there) */
+    static $memo = [];
+    $hit = $memo[$cid][$m] ?? -1;
+    if ($hit >= 0) {
+        return $hit;
+    }
     $l = strtolower($m);
     $n = __nat_word(1, 0);
+    $row = 0;
     for ($i = 0; $i < $n; $i++) {
         $r = 1 + 6 * $i;
         if (__nat_word(1, $r) === $cid && __nat_str(1, $r + 1) === $l) {
-            return $r;
+            $row = $r;
+            break;
         }
     }
-    return 0;
+    if (count($memo) >= 4096) {
+        $memo = [];
+    }
+    $memo[$cid][\Runtime\Unsafe\str_from(\Runtime\Unsafe\addr($m), \strlen($m))] = $row;
+    return $row;
 }
 
 /** `$c` is `$t` or descends from it (table 4). */

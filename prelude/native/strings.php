@@ -22,7 +22,14 @@ function __nat_implode(mixed $separator, mixed $array = null): string
             $out .= $separator;
         }
         $first = false;
-        $out .= (string)$v;
+        // an int / float appends its digits in place (no temp string per element)
+        if (\is_int($v)) {
+            $out .= $v;
+        } elseif (\is_float($v)) {
+            $out .= $v;
+        } else {
+            $out .= (string)$v;
+        }
     }
     return $out;
 }
@@ -80,12 +87,7 @@ function strcspn(string $string, string $characters, int $offset = 0, ?int $leng
         if ($end < $offset) { $end = $offset; }
         if ($end < $n) { $n = $end; }
     }
-    $i = $offset;
-    while ($i < $n) {
-        if (__mask_has_byte($characters, \ord($string[$i]))) { break; }
-        $i = $i + 1;
-    }
-    return $i - $offset;
+    return __mc_span($string, $characters, $offset, $n, false) - $offset;
 }
 
 /**

@@ -17,6 +17,11 @@ Columns:
   both backends; `round 1 pilot`; `P1` (bench) / `P2` (a PHP body exists: measure it on native, port it onto the
   surface) / `P3` (no PHP body yet).
 
+Round 3 (`stdlib.md` §41): json escape (two-pass exact size), encoder (one by-ref buffer) and decoder byte reads on the
+surface; `__mc_sort_native`'s body sorts all-int lists natively on the surface; strspn / strcspn one span scan; trim
+one-byte masks; native dynamic-dispatch lookups memoized; native array walk unrolled by four. No emitter deleted: the LLVM
+emitters of json / sort / sprintf / strcspn still beat the bodies over the `.o` boundary.
+
 Round 2 (`stdlib.md` §40): surface typed as `Ffi\Ptr`, native strtoupper / strtolower on the body (helpers deleted), crc32 body
 slicing-by-8 on the surface, `wrapping_*` lowered natively.
 
@@ -75,7 +80,7 @@ Round 1 pilots, result (`stdlib.md` §38): `strpos`, `substr_count`, `__mir_str_
 | biArrayIsList | array_is_list | stdlib | body |  | P2 (body exists: measure, port to Unsafe) |
 | biListRangeInto | __mc_list_range_into | stdlib | lowered |  | P2 (body exists: measure, port to Unsafe) |
 | biRangeInt | range | stdlib | body |  | P2 (body exists: measure, port to Unsafe) |
-| biSortNative | __mc_sort_native, __mc_sort_assoc | stdlib | body |  | P1 (round 3: sort 8×) |
+| biSortNative | __mc_sort_native, __mc_sort_assoc | stdlib | body |  | round 3: `__mc_sort_native` body = raw-word merge sort on Unsafe for all-int lists (native sort 4.6× → 1.6×); `__mc_sort_assoc` P1 |
 | biIntSeq | __mc_int_seq | stdlib | body |  | P2 (body exists: measure, port to Unsafe) |
 | biFastList | __mc_fast_list | stdlib | lowered |  | P2 (body exists: measure, port to Unsafe) |
 | biFastCat | __mc_fast_cat | stdlib | lowered |  | P2 (body exists: measure, port to Unsafe) |
@@ -112,7 +117,7 @@ Round 1 pilots, result (`stdlib.md` §38): `strpos`, `substr_count`, `__mir_str_
 | biStrRepeat | str_repeat | stdlib | lowered | yes | P1 (bench) |
 | biCaseConv | strtolower, strtoupper | stdlib | body | yes | round 2: native on the PHP body (`__mc_ascii_case`, SWAR), LIR helpers deleted; LLVM emitter stays (body over the `.o` boundary is slower) |
 | biStrpos | strpos, stripos | stdlib | body |  | round 1 pilot |
-| biStrcspn | strcspn | native-prelude | body |  | P2 (body exists: measure, port to Unsafe) |
+| biStrcspn | strcspn | native-prelude | body |  | round 3: native body = `__mc_span` (256-bit mask set, memchr for one byte), shared with strspn; LLVM emitter stays (#825: its explicit-null length) |
 | biStrtrBytes | strtr__bytes | stdlib | body |  | P2 (body exists: measure, port to Unsafe) |
 | biCrc32b | __mc_crc32b | stdlib | body |  | round 2: body on Unsafe, slicing-by-8 (bench 1.16×); LLVM emitter stays |
 | biCodec |  |  |  |  | P2 (body exists: measure, port to Unsafe) |
@@ -192,13 +197,13 @@ Round 1 pilots, result (`stdlib.md` §38): `strpos`, `substr_count`, `__mir_str_
 | biVarExport | var_export | - | lowered |  | P3 (needs a PHP body) |
 | biStrrev | strrev | stdlib | body |  | P2 (body exists: measure, port to Unsafe) |
 | biAddslashes | addslashes | native-prelude | body |  | P2 (body exists: measure, port to Unsafe) |
-| biJsonEscape | __mc_json_escape | stdlib | body |  | P2 (body exists: measure, port to Unsafe) |
+| biJsonEscape | __mc_json_escape | stdlib | body |  | round 3: body two-pass exact size on Unsafe (escape_heavy 4.8× → 1.6×); LLVM emitter stays |
 | biJsonEncode | json_encode | stdlib | body | yes | P1 (bench) |
-| biJsonEncodeNative | __mc_json_encode_native | stdlib | body |  | P2 (body exists: measure, port to Unsafe) |
+| biJsonEncodeNative | __mc_json_encode_native | stdlib | body |  | round 3: native walker on one by-ref buffer (`__mc_json_put`); 3.3–6.7×: cell traffic of the generic walk, not bytes |
 | biSerNative | __mc_ser_native | stdlib | body |  | P2 (body exists: measure, port to Unsafe) |
 | biUnserNative | __mc_unser_native | native-prelude | lowered |  | P2 (body exists: measure, port to Unsafe) |
 | biUnserOk | __mc_unser_ok | native-prelude | lowered |  | P2 (body exists: measure, port to Unsafe) |
-| biJsonDecode |  |  |  |  | P2 (body exists: measure, port to Unsafe) |
+| biJsonDecode |  |  |  |  | round 3: `Runtime\Json\Parser` byte reads on Unsafe (decode 6–7.6× → ~2.4–3×) |
 | biJsonValidate |  |  |  |  | P2 (body exists: measure, port to Unsafe) |
 | biJsonSer | __mc_json_ser | native-prelude | body |  | P2 (body exists: measure, port to Unsafe) |
 | biStrReplaceOne | __mc_str_ireplace_one, __mir_str_replace_one | stdlib | body, lowered |  | round 1 pilot |

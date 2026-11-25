@@ -58,14 +58,16 @@ final class Parser
 
     private function skipWs(): void
     {
-        while ($this->pos < $this->len) {
-            $b = \ord($this->src[$this->pos]);
-            if ($b === 32 || $b === 9 || $b === 10 || $b === 13) {
-                $this->pos = $this->pos + 1;
-            } else {
-                break;
-            }
+        $src = $this->src;
+        $p = \Runtime\Unsafe\addr($src);
+        $i = $this->pos;
+        $n = $this->len;
+        while ($i < $n) {
+            $b = \Runtime\Unsafe\load_u8($p, $i);
+            if ($b !== 32 && $b !== 9 && $b !== 10 && $b !== 13) { break; }
+            $i = $i + 1;
         }
+        $this->pos = $i;
     }
 
     /** The literal `$w` at the cursor (php's literals are lower-case only). */
@@ -204,22 +206,30 @@ final class Parser
     }
 
     /**
-     * Scan a string literal by RUNS: `strcspn` walks to the next byte that
-     * needs a look (`"`, `\`, a control character, a non-ASCII byte) and the
-     * run is taken with one `substr`. An unescaped ASCII literal is one substr.
+     * Scan a string literal: a plain ASCII literal (no `\`, control or non-ASCII byte before its closing `"`, the
+     * common case) is one byte loop and one copy; anything else goes by RUNS, `strcspn` walking to the next byte
+     * that needs a look and the run validated as UTF-8.
      */
     private function parseString(): string
     {
         $this->pos = $this->pos + 1; // skip opening '"'
+        $start = $this->pos;
+        $src = $this->src;
+        $sp = \Runtime\Unsafe\addr($src);
+        $len = $this->len;
+        $i = $start;
+        $b = 0;
+        while ($i < $len) {
+            $b = \Runtime\Unsafe\load_u8($sp, $i);
+            if ($b === 0x22 || $b === 0x5c || $b < 0x20 || $b >= 0x80) { break; }
+            $i = $i + 1;
+        }
+        if ($i < $len && $b === 0x22) {
+            $this->pos = $i + 1;
+            return \Runtime\Unsafe\str_from(\Runtime\Unsafe\offset($sp, $start), $i - $start);
+        }
         $stop = "\"\\\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f"
             . "\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f";
-        $start = $this->pos;
-        $n = \strcspn($this->src, $stop, $start);
-        $p = $start + $n;
-        if ($p < $this->len && $this->src[$p] === '"' && $this->ascii($start, $n)) {
-            $this->pos = $p + 1;
-            return \substr($this->src, $start, $n);
-        }
         $out = '';
         while (true) {
             $r = \strcspn($this->src, $stop, $this->pos);
@@ -282,9 +292,11 @@ final class Parser
 
     private function ascii(int $start, int $n): bool
     {
+        $src = $this->src;
+        $p = \Runtime\Unsafe\addr($src);
         $end = $start + $n;
         for ($i = $start; $i < $end; $i++) {
-            if (\ord($this->src[$i]) >= 128) { return false; }
+            if (\Runtime\Unsafe\load_u8($p, $i) >= 128) { return false; }
         }
         return true;
     }

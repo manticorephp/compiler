@@ -2035,3 +2035,135 @@ yet: no second function needed it in this round. `#[Consumed]` / `#[Fresh]`: not
 `MANTICORE_UNSAFE_CHECK=1`; `tests/native/run.sh --arch x86_64` `-k byte_loop_ptr` and `-k str` (29) and `--asm -k byte_loop_ptr` pass; `tests/aot/run.sh -j 0 -k`
 str (311), upper, lower, case, explode, replace, unsafe, implode, hash: all pass; `tests/analyze/run.sh` 31 / 32 (the
 miss, `ds_element_width`, is a line-number drift unrelated to this round); `bin/build` three times, `bin/manticore` and `lib/manticore_stdlib.o` identical (`04ee35cb` / `f18666a1`); `native_refusals.sh --run` 2817 pass / 28 wrong (base 2816 / 28; +1 = the new `unsafe_checked_builtin` case).
+
+## 41. The stdlib on an unsafe surface, round 3 (2026-11-25, `spike/native-unsafe3`)
+
+Design: [unsafe-stdlib.md](unsafe-stdlib.md); inventory: [unsafe-inventory.md](unsafe-inventory.md); plan row: `gaps.md` §8 item
+7b (#821). Method as §40 (macOS arm64, shared host, best of 3, outputs checked against `php -d xdebug.mode=off`). "before" /
+"after" are native, one commit apart; LLVM is unchanged unless noted (its json / sort / sprintf / strcspn are emitters).
+
+**Profile first.** The round 2 guesses held only for json_utf8 / json_escape_heavy (the escaper). The other big gaps had
+causes nobody had looked at: json_decode* spent 60 % in the stdlib `strcspn` (a mask walk per byte), bcmath_* 75 % in
+`__trim_table` (a `str_repeat` + 256 offset writes per `ltrim($x, '0')`), dyn_dispatch's `new $c` / `$c::$f()` in a
+linear scan of the reflection / callable tables per call (each compare through `__nrt_cell_same`).
+
+| step (commit) | case | LLVM | native before | native after |
+|---|---|---|---|---|
+| 1. json escape: two-pass exact-size writer on the surface (256-byte class table, size pass, `str_alloc`, fill pass; UTF-8 fast path for well-formed sequences) | json_utf8 | 0.066 | 0.840 | 0.288 |
+| | json_escape_heavy | 0.030 | 0.145 | 0.046 |
+| 2. json encode: one by-ref `string &$out` for the document (`__mc_json_put`), escapes appended in place, one Ryu run per float (packed form; the core called it twice), JsonSerializable identity by object id, `__mc_public_object_vars` returns the cast when no key is mangled, the default class table a literal | json_objects | 0.090 | 0.937 | 0.578 |
+| | json_records | 0.216 | 1.483 | 0.958 |
+| | json | 0.055 | 0.310 | 0.233 |
+| 3. json decode: `Runtime\Json\Parser` byte reads on `load_u8` (plain-ASCII string literal = one loop + one copy, `skipWs`, `ascii`) | json_decode_records | 0.082 | 0.611 | 0.263 |
+| | json_decode | 0.116 | 0.735 | 0.279 |
+| | json_decode_object | 0.020 | 0.109 | 0.047 |
+| 4. strspn / strcspn: one `__mc_span` scan over a 256-bit mask set (memchr for a one-byte strcspn mask) | json_decode_records | 0.082 | 0.263 | 0.218 |
+| 5. trim: a one-byte mask scans without a table; the table built on the surface (stdlib: LLVM gains too) | bcmath_money | 0.134 → 0.089 | 0.482 | 0.099 |
+| | bcmath_number | 0.184 → 0.136 | 0.514 | 0.195 |
+| 6. native dynamic dispatch: the function / class / method / reflection-record lookups memoized by name | dyn_dispatch | 0.646 | 3.609 (2.881 after 5) | 1.493 |
+| 7. sprintf: format scanned by byte codes, literal runs appended whole | sprintf (200 k) | 0.085 | 0.254 | 0.241 |
+| 8. native `implode` of non-string elements: an int / float appends its digits in place | implode_int | 0.027 | 0.079 | 0.061 |
+| 9. native array walk (`in_array`, `array_sum`, string `implode`): one loop per layout, four elements per trip with constant offsets | in_array_int | 0.024 | 0.129 | 0.075 |
+| 10. `__mc_sort_native` body: all-int list → raw-word merge sort on the surface (runs of 16 insertion-sorted, then bottom-up merges between two `str_alloc` buffers); LLVM keeps its builtin | sort | 0.018 | 0.083 | 0.029 |
+
+dyn_dispatch by phase (ms, LLVM / native before / after): method-name mono 37 / 401 / 308, static-name 265 / 1523 / 219,
+new-cls poly 16 / 777 / 97, callable-array 68 / 197 / 160.
+
+Not done: a `ByteWriter` object. The by-ref string is the writer: `$out .= …` on a by-ref local string appends in place on
+both backends (micro, 4 M appends: 82 ms LLVM, 88 ms native), while `$w->buf .= …` on an object property **copies the
+whole buffer per append natively** (quadratic; did not finish in 2 min where LLVM takes 81 ms) — round 4 item. No
+`#[Consumed]` / `#[Fresh]`: no measured copy needed one. A memo of escaped object keys (`array<string,string>` static)
+was measured and dropped: slower than re-escaping 4-byte keys (a static array lookup natively costs more than the scan).
+A string `===` against a literal still goes through `__nrt_cell_same` when the front end types one side as a cell (a
+`?string` local, a native builtin's result): ~10 % of json_objects and most of the remaining dyn_dispatch compare cost;
+the fixes above avoid it in the bodies, the root cause is native `Lower::cmp` (round 4).
+
+**Where the rest is (profiles after).** json_objects 6.5×: the generic walker's cell traffic per member (`mixed` param
+retain / drop, foreach key cells, `is_*` dispatch on a cell), `__mc_dtoa_scal` (Ryu in PHP, ~15 %), `__mc_public_object_vars`
+building an array per object; LLVM's encoder is one IR pass with a tag switch. json_records / json 4.4–4.5×: the same
+walk over assoc arrays. json_pretty 3.5×: the same. in_array_int 3.1×: four compares per trip, LLVM compares four lanes
+per instruction (NEON); next is `ldp` pairs + vector compare, or a `memchr`-like word scan. implode_int 2.5×: the float
+half (`__nrt_dtoa14` via snprintf-style formatting). sprintf 2.4×: libc `snprintf` per conversion plus the C format string
+built per conversion; LLVM builds it at compile time. assoc_small / alloc_churn 2.5–2.9×: a string-keyed literal array is
+built by `a_set_s` (hash insert) per key each iteration; LLVM copies a prebuilt hash template — ArrayRuntime / Lower work.
+
+**Full `bench/cases` table, after** (default size; geomean **1.36×** over 57 cases, was 1.70× after round 2):
+
+| case | LLVM | native | × | case | LLVM | native | × |
+|---|---|---|---|---|---|---|---|
+| alloc_churn | 0.032 | 0.092 | 2.88 | json_records | 0.209 | 0.947 | 4.53 |
+| array | 0.091 | 0.060 | 0.66 | json_utf8 | 0.065 | 0.211 | 3.25 |
+| assoc_small | 0.037 | 0.093 | 2.51 | json | 0.052 | 0.226 | 4.35 |
+| assoc | 0.079 | 0.085 | 1.08 | ksort_asort | 0.017 | 0.017 | 1.00 |
+| bcmath_big | 0.011 | 0.007 | 0.64 | loop | 0.070 | 0.095 | 1.36 |
+| bcmath_money | 0.089 | 0.103 | 1.16 | mandelbrot | 0.040 | 0.040 | 1.00 |
+| bcmath_number | 0.136 | 0.187 | 1.38 | mathf | 0.022 | 0.020 | 0.91 |
+| closures | 0.035 | 0.015 | 0.43 | matmul | 0.015 | 0.009 | 0.60 |
+| crc32 | 0.033 | 0.039 | 1.18 | nbody | 0.047 | 0.035 | 0.74 |
+| dijkstra | 0.027 | 0.019 | 0.70 | nested_array_local | 0.014 | 0.016 | 1.14 |
+| dyn_dispatch | 0.523 | 1.339 | 2.56 | net_bulk | 0.019 | 0.018 | 0.95 |
+| explode | 0.052 | 0.076 | 1.46 | net_lines | 0.027 | 0.025 | 0.93 |
+| fib | 0.142 | 0.156 | 1.10 | oop | 0.061 | 0.046 | 0.75 |
+| fiber_pingpong | 0.037 | 0.051 | 1.38 | refslot | 0.010 | 0.006 | 0.60 |
+| fiber_switch | 0.067 | 0.086 | 1.28 | sieve | 0.042 | 0.029 | 0.69 |
+| foreach_assoc | 0.032 | 0.031 | 0.97 | sort | 0.017 | 0.028 | 1.65 |
+| funcarr | 0.046 | 0.058 | 1.26 | spectralnorm | 0.023 | 0.029 | 1.26 |
+| generator_yield | 0.030 | 0.046 | 1.53 | sprintf | 0.079 | 0.192 | 2.43 |
+| htmlspecialchars | 0.101 | 0.136 | 1.35 | strcat | 0.106 | 0.074 | 0.70 |
+| http_parse ¹ | 0.996 | 1.392 | 1.40 | strops | 0.025 | 0.027 | 1.08 |
+| http_scale ¹ | 1.048 | 1.426 | 1.36 | throw_catch | 0.031 | 0.022 | 0.71 |
+| implode_int | 0.025 | 0.063 | 2.52 | tokenize ¹ | 0.044 | 0.043 | 0.98 |
+| in_array_int | 0.025 | 0.078 | 3.12 | typed_coerce | 0.718 | 0.843 | 1.17 |
+| in_array | 0.073 | 0.079 | 1.08 | unset_churn | 0.008 | 0.006 | 0.75 |
+| json_decode_object | 0.020 | 0.047 | 2.35 | variadic_pack | 0.050 | 0.059 | 1.18 |
+| json_decode_records | 0.066 | 0.215 | 3.26 | wordcount | 0.022 | 0.032 | 1.45 |
+| json_decode | 0.109 | 0.273 | 2.50 | json_escape_heavy | 0.026 | 0.041 | 1.58 |
+| json_deep | 0.027 | 0.058 | 2.15 | json_objects | 0.089 | 0.575 | 6.46 |
+| json_pretty | 0.021 | 0.073 | 3.48 | | | | |
+
+¹ `@php-skip` (prelude-only classes / own timing lines): no php parity check; both backends agree. LLVM moved on some rows
+since §40 (bcmath: trim is stdlib on both; net_*: host noise), so compare the × columns with care.
+
+Migration rule: no function crossed it this round on both backends; none of the LLVM emitters can be deleted yet (json,
+sort, sprintf, strcspn emitters beat the bodies over the `.o` boundary). Native switched bodies where it had none faster.
+
+Found on the way, not filed (no user-level repro yet): a prelude function that stores its `string` parameter as a key
+of a static array keeps memory it does not own natively when the caller's string is a loop temp (`new ("K$i")()` in a
+loop): the block is reused for the next name, which then hits the stale row (four `native_refusals` cases went wrong with
+the first version of step 6: `uninit_by_name_many_classes`, `dyn_method_leading_spread`, `dump_dispatch_many_classes`,
+`erased_spread_method_call`). The memos now store a copy of the name (`str_from`); the same store from user code passes
+(tried three shapes), so the root cause is in how the native caller hands a loop-arena / borrowed string to a prelude
+callee — round 4 item 0.
+
+Bug filed on the way: LLVM `strcspn($s, $m, $o, null)` answers 0 (the emitter reads an explicit null length as 0) —
+repro `tests/aot/repro/wrong/strcspn_explicit_null_length.php`, issue #825.
+
+**Round 4 plan, by expected gain.**
+0. *Ownership of a string a native caller passes to a prelude callee that keeps it* (above): find the minimal repro, file
+   it, fix it at the producer, then drop the `str_from` copies in `callables.php` / `reflection.php`.
+1. *Native string `===` without cells*: `Lower::cmp` sends a string compare through `__nrt_cell_same` whenever one side is a
+   cell-kinded string (`?string` local, builtin result); a nullable-string compare against a non-null literal is a null
+   test + `strictStrCmp`. Shows in json, dyn_dispatch, sprintf profiles.
+2. *Native property `.=` in place* (quadratic today): reserve on the property slot like a local; then a `ByteWriter` object
+   becomes possible.
+3. *json walker without cells*: split `__mc_json_put` by static type where the front end knows it (typed object properties:
+   json_objects), a native `__mc_dtoa` (Ryu in LIR or the `__nrt_ftoa` path with shortest digits), object members read
+   from the class layout instead of `(array)` + filter.
+4. *in_array_int*: `ldp` + a 2-lane compare (or NEON) in the walk; *implode_int*: shortest-float digits in place.
+5. *assoc_small / alloc_churn*: a string-keyed literal array copied from a prebuilt index template (LLVM's shape).
+6. *sprintf*: parse the format once per call site when it is a literal (compile-time spec list), integer / `%.Nf`
+   conversions without libc.
+7. *dyn_dispatch method-name*: resolve `$o->$m()` to a thunk by (class id, name) directly instead of building `[$o, $m]`
+   and re-parsing it (`__nat_dyn_vis` → `__nat_call_dyn` → `__nat_thunk_of`).
+8. Leftovers from round 3's list not reached: indexed 8-byte `ld` / `st`, `bic`, the empty-string identity test `addr`
+   pays, str_replace byte loop for short subjects, checked mode dropping a range on release; the native regalloc spilling
+   loop-carried values when a call sits in the loop body (seen in the one-function escaper; split into size / fill as
+   the workaround in PHP, the allocator is the root).
+
+**Checks**: `tests/native/run.sh -P 4` 511 / 511 (+ `strspn_mask`, `trim_masks`, `walk_unroll`, `sort_int_raw`), also 511 / 511
+with `MANTICORE_UNSAFE_CHECK=1`; `--arch x86_64 -k walk_unroll` passes; `tests/aot/run.sh -j 0 -k` json (37), sort (23), trim,
+strspn, strcspn, printf (18), implode, in_array, bcmath, object_vars, float (65): all pass on LLVM; the AOT json / float /
+trim / bcmath / callable / reflection cases also compiled natively and compared (no new failure). `bin/build` three times:
+`bin/manticore` and `lib/manticore_stdlib.o` identical (`d89c24c0` / `c0c78041`). `native_refusals.sh --run` (on a host at load
+~600–900 from another agent's runs): 2813 pass / 34 wrong of 2975; each wrong case rerun alone against the base sources:
+four were this round's (the memo above, fixed after the run), the rest wrong on the base too.
