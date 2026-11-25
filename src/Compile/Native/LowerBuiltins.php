@@ -1155,11 +1155,21 @@ trait LowerBuiltins
             if ($want === 'f') {
                 return $this->call(CellRuntime::TO_FLOAT, [$c], 'f');
             }
+            if ($want === 'a' && self::typedElems($n->type)) {
+                // a typed array out of a cell buffer (`$r[2]` a `string[]` in a `vec[cell]` row) may be a cell-hinted
+                // one: converted to the claim's class (the same buffer, retained, when its hint already is), held to
+                // the end of the statement as the borrow the read answers
+                $this->raiseUsed['TypeError'] = true;
+                $v = $this->typedConv($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK), $n->type, $this->lit(''), $this->lit(''));
+                $this->checkExc($this->stmtLive);
+                $this->holdCellResult($this->boxPayload($v, MemoryAbi::CELL_TAG_ARRAY));
+                return $v;
+            }
             return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
         }
-        if ($want === 'c' && $erased) {
-            // a `cell` element type does not prove a CELL buffer: a typed array passed where the front end
-            // erased (a bare `array` parameter typed vec[cell]) keeps its raw words; the hint decides
+        if ($want === 'c' && ($erased || self::enumOf($el) === null)) {
+            // a `cell` element type does not prove a CELL buffer (a typed array passed where the front end erased keeps
+            // its raw words), nor does a typed one a raw read (`$byName[$k]->p` typed cell over FunctionDef words): the hint decides
             $fl = $this->f->newVreg();
             $this->emit(new LirOp('ld', $fl, [$a], MemoryAbi::ARRAY_FLAGS_OFFSET));
             $h = $this->aluK('andi', $fl, MemoryAbi::ARRAY_ELEM_HINT_MASK);
