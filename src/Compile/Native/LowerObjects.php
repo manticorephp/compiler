@@ -270,6 +270,25 @@ trait LowerObjects
      * module cell, the static box `global $x` binds ({@see cellSym}); a static property its own static box
      * ({@see globalSym}). Either way the value word is at symbol + 8.
      */
+    /** Does static property global `$g` (`C__sp_p`) declare a nullable type (`?array`)? */
+    private function staticAllowsNull(string $g): bool
+    {
+        $at = \strrpos($g, '__sp_');
+        if ($at === false) {
+            return false;
+        }
+        // the symbol is `'@' . sanitizeSym($class . '__sp_' . $prop)`: `\` became `_` (ponytail: a class name with a byte
+        // >= 0x80, escaped there, is not matched)
+        $sym = \ltrim(\substr($g, 0, $at), '@');
+        foreach ($this->ct->classes as $name => $cd) {
+            if (\str_replace('\\', '_', (string)$name) === $sym) {
+                $meta = $cd->propertyMeta[\substr($g, $at + 5)] ?? null;
+                return $meta !== null && $meta->allowsNull();
+            }
+        }
+        return false;
+    }
+
     private function staticSlot(string $g, string $k): int
     {
         if (\str_starts_with($g, '@g_')) {
@@ -357,6 +376,14 @@ trait LowerObjects
                 $this->pushTmp($cv, 'c');
             }
             $suffix = ' to property ' . $where . ' of type ' . $dt->toString();
+            $nullArr = null;
+            if ($k === 'a' && $this->staticAllowsNull($n->global)) {
+                // a `?array` static: a null cell is the null buffer (native's empty array, as a `?array` local's null)
+                $nullArr = [$this->f->newVreg(), $this->f->newBlock(), $this->f->newBlock()];
+                $this->emit(new LirOp('const', $nullArr[0], [], 0));
+                $this->emit(new LirOp('cbr', -1, [$cv, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $nullArr[2]->id, $nullArr[1]->id));
+                $this->start($nullArr[1]);
+            }
             $v = $this->unboxTo($k === 'a' ? Type::vec(Type::cell()) : $dt, $cv, 'Cannot assign ', $suffix, $k === 'o');
             if ($k === 'a' && self::typedElems($dt)) {
                 $this->raiseUsed['TypeError'] = true;
@@ -366,6 +393,12 @@ trait LowerObjects
                 $this->call(ArrayRuntime::RETAIN, [$v], '');
             } else {
                 $this->call(ObjectRuntime::RETAIN, [$v], '');
+            }
+            if ($nullArr !== null) {
+                $this->emit(new LirOp('mov', $nullArr[0], [$v]));
+                $this->br($nullArr[2]);
+                $this->start($nullArr[2]);
+                $v = $nullArr[0];
             }
             $this->truncTmp($mark);
             if ($own) {
