@@ -2014,6 +2014,18 @@ trait LowerArrays
             $arr = $this->call(ArrayRuntime::COPY, [$arr], 'i');
             $owned = true;
         }
+        if (!$byRef && self::typedElems($fe->array->type) && self::kind($fe->array->type->element) !== 'a') {
+            // a typed claim is not a typed buffer (`array<string, int>` built from cell stores comes CELL-hinted): the
+            // loop walks the buffer converted to its class — the same one, retained, when its hint already is
+            $this->raiseUsed['TypeError'] = true;
+            $tv = $this->typedConv($arr, $fe->array->type, $this->lit(''), $this->lit(''));
+            $this->checkExc($this->stmtLive);
+            if ($owned) {
+                $this->arrRelease($arr);
+            }
+            $arr = $tv;
+            $owned = true;
+        }
         if ($owned) {
             $this->iterOwned[] = $arr;
         }
