@@ -168,6 +168,8 @@ trait LowerGenerators
         }
         $size = MemoryAbi::OBJECT_HEADER_SIZE;
         $new = ObjectRuntime::newSym($size);
+        // (a program may iterate a generator it never creates: a reached prelude helper taking one)
+        $this->usedClasses['Generator'] = true;
         $desc = $this->adrSym($this->ct->descSym('Generator'));
         $h = $this->call($new, $new === ObjectRuntime::NEW ? [$this->kInt($size), $desc] : [$desc], 'i');
         $this->pushTmp($h, 'o');

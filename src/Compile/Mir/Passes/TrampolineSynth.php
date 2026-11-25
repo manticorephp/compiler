@@ -53,6 +53,9 @@ final class TrampolineSynth
      *  `$a[0]` argument still counted as a call site of the method's parameters. */
     public static bool $byRefMethods = false;
 
+    /** The class registry already synthesized every constructor trampoline ({@see ctorSourceFor}): {@see sourceFor} skips them. */
+    public static bool $noCtor = false;
+
     /** @var array<string, bool> names of the synthesized parameter-default factories (`__mc_pdef_*`) */
     public static array $defaultFactories = [];
     /** @var array<string, bool> lower-cased `class::method` whose body counts its arguments ({@see \Parser\Ast\MethodDecl::$countsArgs}) */
@@ -158,6 +161,12 @@ final class TrampolineSynth
         return true;
     }
 
+    /** The class registry's trampoline of class `$cls`: its constructor only ('' for a struct or an abstract class). */
+    public static function ctorSourceFor(ClassDef $cls): string
+    {
+        return $cls->isStruct || $cls->isAbstract ? '' : self::ctorTramp($cls->name, $cls->methodMeta['__construct'] ?? null);
+    }
+
     /**
      * PHP source (no `<?php`) for every trampoline this class contributes: its
      * constructor (unless abstract) plus its OWN invokable methods. '' when it
@@ -170,10 +179,10 @@ final class TrampolineSynth
         // ReflectionClass::newInstance*, so it gets its constructor trampoline; its
         // methods stay un-reflected.
         if ($cls->isPreludeClass) {
-            return $cls->isAbstract ? '' : self::ctorTramp($cls->name, $cls->methodMeta['__construct'] ?? null);
+            return $cls->isAbstract || self::$noCtor ? '' : self::ctorTramp($cls->name, $cls->methodMeta['__construct'] ?? null);
         }
         $out = '';
-        if (!$cls->isAbstract) {
+        if (!$cls->isAbstract && !self::$noCtor) {
             $ctor = $cls->methodMeta['__construct'] ?? null;
             $out .= self::ctorTramp($cls->name, $ctor);
         }

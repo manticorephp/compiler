@@ -5460,9 +5460,10 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
             'get_defined_constants',
         ])
         // mysqli's fetch_object builds an object of the class the program names, through ReflectionClass in the prelude.
-        || $fetchObjectClass
-        // the native backend builds `new $cls` through the reflection registry's constructor trampolines
-        || (CompileArgs::$backend === 'native' && ($demand->dynClassLookup() || $demand->dynInstanceof()) && !CompileArgs::$emitLibrary);
+        || $fetchObjectClass;
+    // The native backend answers `new $cls`, `instanceof $t`, is_a / class_exists of a run-time name from the class
+    // registry: constructor trampolines and interface lists, none of the reflection API's per-member functions.
+    $useClassRegistry = !$useReflection && CompileArgs::$backend === 'native' && ($demand->dynClassLookup() || $demand->dynInstanceof()) && !CompileArgs::$emitLibrary;
     // PHP's reserved attribute classes. Their SEMANTICS (#[Override] checking,
     // #[Deprecated] / #[NoDiscard] diagnostics, target validation) are entirely
     // compiler-side — the declarations matter only so reflection can hand back a
@@ -5959,6 +5960,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $lower->includeArrayClasses = $useArrayClasses;
         $lower->includeClassUses = $useClassUses;
         $lower->includeReflection = $useReflection;
+        $lower->includeClassRegistry = $useClassRegistry;
         $lower->includeDocFactories = $useReflection && $useReflDocs;
         $lower->includeAttributes = $useAttributes;
         $lower->includeDateTime = $useDateTime;
