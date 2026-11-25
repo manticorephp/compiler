@@ -99,8 +99,8 @@ instead of per worker) and its skeletons for the link start (§2.1), or a summar
 
 ### 2.5 Linking
 
-`cc` over N objects; macOS `ld` links ~150 objects of the self-compile in about the same time as one (§4). lld on
-Linux when present; measured in the Lima VM (§4).
+`cc` over N objects; macOS `ld` links the self-compile's 1074 objects in 0.5–0.8 s (one object: 0.8–1.2 s). lld on
+Linux when `ld.lld` is on the PATH (not installed in the measured VM; GNU ld: 3.0 s, §4).
 
 ## 3. Determinism
 
@@ -112,7 +112,10 @@ names); byte identity of the binary to the old layout is not a goal.
 
 ## 4. Measurements
 
-See [stdlib.md](stdlib.md) §36.
+[stdlib.md](stdlib.md) §36. Self-compile `-j 9`, base → new: cold 129.9 → 125.2 s, warm 104.0 → 97.3 s, warm after a
+one-method edit 104.7 → 97.6 s (backend after the front end 35 → 28.5 s warm), parent peak 4.5 → 3.85 GB cold; runtime
+of the benches equal; chunk objects byte-identical for any `-j`. Linux: the chunk objects link (3.0 s, GNU ld) where the
+single 224 MB object no longer does (`R_AARCH64_CALL26` out of range).
 
 ## 5. What remains
 

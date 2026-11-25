@@ -1577,3 +1577,49 @@ answers (the EhVerify leaves fixpoint, every function's callers, `Inline::deps`)
 making those incremental, which roadmap row 4b (an object per chunk) replaces with per-chunk summaries.
 
 **Checks**: `tests/native/run.sh -P 4` 501 / 501; `--arch x86_64` 463 / 465 (`nat_cell_dispatch_std_default`, `nat_m17_refused`: no x86_64 libssl under Rosetta) + OpenSSL skips; `bin/build` three times, byte-identical binaries; `native_cache_test.php --e2e` PASS; `native_refusals.sh --run` 2814 pass / 28 wrong (unchanged). The `var_export(PHP_INT_MIN)` repro the WIP carried passes on both backends (XPASS): dropped, not filed.
+
+## 36. Objects per chunk (2026-11-25, `spike/native-objchunk`)
+
+Design: [object-chunks.md](object-chunks.md). Probe: the frozen `src` copy of §35, `MANTICORE_PHASE_TRACE=1 NBE_TIME=1
+/usr/bin/time -l bin/manticore compile --backend=native --no-analyze -j 9 <src-copy>`, cache on, a fresh cache directory
+per series; edit = one string literal in one method (`Program::runJob`), same line count. macOS arm64, load 4–6, base
+(ee666e893) and new back to back. Every produced compiler prints `--version`.
+
+| run | wall | user CPU | front end | lowering | link start (+ chunk keys) | inline loop | objects + emit + link | parent peak |
+|---|---|---|---|---|---|---|---|---|
+| base, cold | 129.9 s | 330 s | 70.3 s | 16.1 s | 10.1 s | 28.3 s | 5.1 s | 4.50 GB |
+| **new, cold** | **125.2 s** | 325 s | 69.4 s | 14.7 s | 10.9 s (1.1 s) | 25.5 s | 3.6 s | **3.85 GB** |
+| base, warm | 104.0 s | 152 s | 68.8 s | 14.8 s | 9.8 s | 6.0 s | 4.6 s | 4.29 GB |
+| **new, warm** | **97.3 s** | 130 s | 68.9 s | 14.8 s | 10.9 s (1.2 s) | 0.6 s | 2.0 s | **3.58 GB** |
+| base, warm after the edit | 104.7 s | 153 s | 69.5 s | 14.7 s | 9.8 s | 6.0 s | 4.6 s | 4.32 GB |
+| **new, warm after the edit** | **97.6 s** | 130 s | 68.9 s | 14.7 s | 11.1 s (1.2 s) | 0.6 s | 2.2 s | **3.54 GB** |
+
+- The self-compile is 1073 chunks (+ the program object). Warm: all 1073 hit, 38713 functions final before the loop;
+  the loop runs the program object's 2779 functions (all per-function hits). After the edit: 1071 of 1073 hit (the
+  edited file's chunk and one file-less group), 1 function misses the per-function cache.
+- The backend after the front end: cold 59.6 → 55.8 s, warm 35.2 → 28.4 s, after the edit 35.1 → 28.6 s. What is left
+  of a warm build is lowering (14.8 s) and the link start (9.7 s + 1.2 s of chunk keys): both still whole-program
+  (object-chunks.md §2.1, §2.4) — the target "front end + one chunk + link" (~72 s) needs them.
+- Parent peak footprint −15 % cold, −17 % warm: no liveness walk, no copyable body decoded back, no whole-program text
+  (the program object's text is 2 MB of the 224 MB).
+- Every function selected (object-chunks.md §2.2): `__TEXT` 263.96 → 264.09 MB (+0.05 %); the file 274.2 → 280.8 MB
+  (the private-extern symbols' table). The cache holds 1.1 GB for the self-compile (per-function entries + chunk
+  objects + bundles).
+- Linux (Lima VM, arm64, GNU ld): the self-compile's chunk objects link in 3.0 s; the single object no longer links at
+  all (`relocation truncated to fit: R_AARCH64_CALL26` — one 224 MB `.text` exceeds a branch's ±128 MB and ld.bfd places
+  veneers only between input sections; several objects give it the room). lld is not installed in the VM, so `-fuse-ld=lld`
+  was not measured; the driver uses it when `ld.lld` is on the PATH.
+
+**Runtime** (`tests/native/bench`, best of 5, then dispatch / vec best of 7 twice): equal — acc 0.13, concat 0.13,
+dispatch 0.08, fib 0.17, list 0.12, mandel 0.43–0.44, vec 0.07 s both; each function's code is the cold one (same keys),
+only the layout across objects differs. Binaries 3–19 KB larger (functions inlined everywhere now kept).
+
+**Determinism**: ELF objects (program + chunk objects, 5711 files) of all 504 native cases, `--no-cache` `-j 1` against
+`NBE_PAR_MIN=0 -j 4`, byte-identical, arm64 and x86_64; `tools/native_cache_test.php --e2e` (now comparing every object:
+`--no-cache`, cold, warm, `-j 4` cold / warm, warm after an edit against `--no-cache` of the edited source; Mach-O arm64,
+ELF arm64, ELF x86_64) PASS.
+
+**Checks**: `tests/native/run.sh -P 4` 504 / 504 (also `NBE_PAR_MIN=0 -j 4` cold and warm: 504 / 504 each, warm with
+every chunk a hit); `--arch x86_64` 466 / 468 (`nat_cell_dispatch_std_default`, `nat_m17_refused`: no x86_64 libssl under
+Rosetta); `--linux` 504 / 504; `bin/build` three times, binaries identical; `native_refusals.sh --run` 2814 pass / 28
+wrong (unchanged).
