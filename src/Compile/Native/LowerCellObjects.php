@@ -785,6 +785,11 @@ trait LowerCellObjects
     {
         $sk = $pt->kind;
         $vk = $v->type->kind;
+        if ($sk === Type::KIND_ARRAY && $vk === Type::KIND_ARRAY && self::typedElems($pt) && self::cellElems($v->type)
+            && !(self::under($v) instanceof \Compile\Mir\ArrayLit && self::under($v)->elements === [])) {
+            // a cell-element array into a typed-element slot (`$f->blocks[0]->ops = $ops` over an erased `$f`): converted
+            return true;
+        }
         if (self::kind($pt) === 'c' || $sk === $vk || ($sk === Type::KIND_FLOAT && $vk === Type::KIND_INT)) {
             return false;
         }
