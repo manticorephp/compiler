@@ -35,7 +35,6 @@ final class Runtime
     public const OUT_FLOAT = '__nrt_out_float';
     public const FLUSH = '__nrt_flush';
     public const WRITE_ALL = '__nrt_write_all';
-    public const UPPER = '__nrt_strtoupper';
     public const REPEAT = '__nrt_str_repeat';
     public const PEAK = '__nrt_peak';
     public const UNCAUGHT = '__nrt_uncaught';
@@ -348,8 +347,6 @@ final class Runtime
             $b->ret();
         } elseif ($name === self::WRITE_ALL) {
             $this->writeAll($b);
-        } elseif ($name === self::UPPER) {
-            $this->upper($b);
         } elseif ($name === self::REPEAT) {
             $this->repeat($b);
         } elseif ($name === self::PEAK) {
@@ -1108,32 +1105,6 @@ final class Runtime
         $b->br($loop);
         $b->at($done);
         $b->ret();
-    }
-
-    private function upper(LirBuilder $b): void
-    {
-        $s = $b->param();
-        $l = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
-        $d = $b->call(self::ALLOC, [$l]);
-        $i = $b->k(0);
-        $loop = $b->block();
-        $body = $b->block();
-        $up = $b->block();
-        $put = $b->block();
-        $done = $b->block();
-        $b->at($loop);
-        $b->cbr('ge', $i, $l, false, $done, $body);
-        $b->at($body);
-        $c = $b->ldb($b->op('add', $s, $i));
-        $b->cbr('hi', $b->addi($c, -97), 25, true, $put, $up);
-        $b->at($up);
-        $b->addi($c, -32, $c);
-        $b->at($put);
-        $b->stb($c, $b->op('add', $d, $i));
-        $b->addi($i, 1, $i);
-        $b->br($loop);
-        $b->at($done);
-        $b->ret($d);
     }
 
     /**

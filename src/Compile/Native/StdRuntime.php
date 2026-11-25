@@ -13,7 +13,6 @@ final class StdRuntime
 {
     /** `substr(s, start, len, hasLen)` → a fresh string (php 8 clamping; `hasLen` 0 = `null` length). */
     public const SUBSTR = '__nrt_x_substr';
-    public const LOWER = '__nrt_x_strtolower';
     /** `pop(a)`: remove the last element of a non-empty unshared buffer and hand back its word (its +1 moves); php's next-index rule. */
     public const POP = '__nrt_x_pop';
     /** `key_end(a, last)`: the first / last key as a +1 cell, CELL_NULL for an empty array. */
@@ -110,8 +109,6 @@ final class StdRuntime
         }
         if ($name === self::SUBSTR) {
             $this->substr($b);
-        } elseif ($name === self::LOWER) {
-            $this->lower($b);
         } elseif ($name === self::POP) {
             $this->pop($b);
         } elseif ($name === self::KEY_END) {
@@ -569,32 +566,6 @@ final class StdRuntime
         $b->br($loop);
         $b->at($done);
         $b->ret($new);
-    }
-
-    private function lower(LirBuilder $b): void
-    {
-        $s = $b->param();
-        $l = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
-        $d = $b->call(Runtime::ALLOC, [$l]);
-        $i = $b->k(0);
-        $loop = $b->block();
-        $body = $b->block();
-        $dn = $b->block();
-        $put = $b->block();
-        $done = $b->block();
-        $b->at($loop);
-        $b->cbr('ge', $i, $l, false, $done, $body);
-        $b->at($body);
-        $c = $b->ldb($b->op('add', $s, $i));
-        $b->cbr('hi', $b->addi($c, -65), 25, true, $put, $dn);
-        $b->at($dn);
-        $b->addi($c, 32, $c);
-        $b->at($put);
-        $b->stb($c, $b->op('add', $d, $i));
-        $b->addi($i, 1, $i);
-        $b->br($loop);
-        $b->at($done);
-        $b->ret($d);
     }
 
     private function cellify(LirBuilder $b): void

@@ -178,7 +178,7 @@ trait LowerBuiltins
     }
 
     /** Builtins whose first parameter is a non-nullable string: name → its php parameter name. */
-    private const NULL_STR_FNS = ['strlen' => 'string', 'strtoupper' => 'string', 'strtolower' => 'string', 'substr' => 'string', 'str_repeat' => 'string', 'ord' => 'character'];
+    private const NULL_STR_FNS = ['strlen' => 'string', 'substr' => 'string', 'str_repeat' => 'string', 'ord' => 'character'];
 
     /** The output-buffer primitives (prelude/ob.php): builtin → the runtime helper it calls. */
     private const OB_SYMS = [
@@ -715,18 +715,6 @@ trait LowerBuiltins
             $d = $this->f->newVreg();
             $this->emit(new LirOp('add', $d, [$t, $off]));
             return $this->aluK('addi', $d, MemoryAbi::STRING_HEADER_SIZE);
-        }
-        if ($name === 'strtolower' && $argc === 1 && self::kind($a[0]->type) === 's') {
-            $mark = \count($this->tmpV);
-            $s = $this->expr($a[0]);
-            $this->holdIfFresh($a[0], $s);
-            $this->nullStrArg('strtolower', 1, 'string', $s);
-            $this->truncTmp($mark);
-            $d = $this->call(StdRuntime::LOWER, [$s], 's');
-            if ($this->freshStr($a[0])) {
-                $this->release($s);
-            }
-            return $d;
         }
         if ($name === 'substr' && ($argc === 2 || $argc === 3) && (self::kind($a[0]->type) === 's' || self::kind($a[0]->type) === 'c')
             && (self::kind($a[1]->type) === 'i' || self::kind($a[1]->type) === 'c') && ($argc === 2 || self::kind($a[2]->type) === 'i' || self::kind($a[2]->type) === 'c'

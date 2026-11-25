@@ -1386,7 +1386,10 @@ trait LowerCells
         if ($rel !== '') {
             $this->pushTmp($raw, $rel);
         }
-        $suffix = ' given' . ($this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
+        // php names the call site only for a user function: not for a stdlib / prelude body (an internal function)
+        $cut = \strpos($fd->name, '$');
+        $internal = $fd->isPrelude || isset(StdlibSource::$internal['f:' . \strtolower($cut === false ? $fd->name : \substr($fd->name, 0, $cut))]);
+        $suffix = ' given' . (!$internal && $this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
         $nul = $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
         if (self::typedElems($p->type)) {
             // a typed-element array parameter (`int[]`): the array's elements converted to that class, a +1

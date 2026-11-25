@@ -92,11 +92,11 @@ final class Lower
     use LowerRefs;
 
     /** @var array<string, bool> codegen builtins the native backend lowers itself (their stdlib twins are not compiled) */
-    public const BUILTIN_SET = ['Manticore\\wrapping_add' => true, 'Manticore\\wrapping_sub' => true, 'Manticore\\wrapping_mul' => true, 'strlen' => true, 'strtoupper' => true, 'str_repeat' => true, 'abs' => true, 'sqrt' => true,
+    public const BUILTIN_SET = ['Manticore\\wrapping_add' => true, 'Manticore\\wrapping_sub' => true, 'Manticore\\wrapping_mul' => true, 'strlen' => true, 'str_repeat' => true, 'abs' => true, 'sqrt' => true,
         'floor' => true, 'ceil' => true, 'memory_get_peak_usage' => true, 'count' => true, 'sizeof' => true, 'in_array' => true,
         'array_key_exists' => true, 'implode' => true, 'array_sum' => true, 'intdiv' => true, 'is_int' => true, 'is_float' => true,
         'is_string' => true, 'is_bool' => true, 'is_null' => true, 'is_array' => true, 'get_class' => true, 'is_object' => true,
-        'ord' => true, 'chr' => true, 'strtolower' => true, 'substr' => true, '__ryu_msp' => true, 'intval' => true,
+        'ord' => true, 'chr' => true, 'substr' => true, '__ryu_msp' => true, 'intval' => true,
         'floatval' => true, 'spl_object_id' => true, '__mc_obj_addr' => true, '__mc_obj_from_addr' => true, '__mc_array_id' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
@@ -164,7 +164,7 @@ final class Lower
     /** {@see cellArg} for an internal function's parameter: php coerces null to a string param (""). */
     private bool $internalArg = false;
     /** Scalar / array parameters of the native builtins no declaration reaches the module for (php's names). */
-    private const BI_PARAMS = ['strlen' => [['string', 's']], 'strtoupper' => [['string', 's']], 'strtolower' => [['string', 's']],
+    private const BI_PARAMS = ['strlen' => [['string', 's']],
         'str_repeat' => [['string', 's'], ['times', 'i']], 'ord' => [['character', 's']], 'chr' => [['codepoint', 'i']],
         'substr' => [['string', 's'], ['offset', 'i']], 'intdiv' => [['num1', 'i'], ['num2', 'i']], 'sqrt' => [['num', 'f']],
         'array_key_first' => [['array', 'a']], 'array_key_last' => [['array', 'a']], 'current' => [['array', 'a']], 'pos' => [['array', 'a']], 'key' => [['array', 'a']],
@@ -4318,7 +4318,7 @@ final class Lower
         $name = $n->function;
         $a = $n->args;
         $argc = \count($a);
-        if ($argc > 1 && \in_array($name, ['strlen', 'strtoupper', 'strtolower', 'ord', 'chr', 'array_key_first', 'array_key_last'], true) && !self::hasSpread($a)) {
+        if ($argc > 1 && \in_array($name, ['strlen', 'ord', 'chr', 'array_key_first', 'array_key_last'], true) && !self::hasSpread($a)) {
             // a one-parameter internal function written with more: php's ArgumentCountError once the arguments are evaluated
             foreach ($a as $x) {
                 $this->stmt($x);
@@ -4431,7 +4431,7 @@ final class Lower
         if ($name === 'intdiv' && $argc === 2) {
             return $this->intDiv($a[0], $a[1], 'intdiv');
         }
-        if (($name === 'strtoupper' && $argc === 1 || $name === 'str_repeat' && $argc === 2) && \in_array(self::kind($a[0]->type), ['s', 'i', 'f'], true)) {
+        if ($name === 'str_repeat' && $argc === 2 && \in_array(self::kind($a[0]->type), ['s', 'i', 'f'], true)) {
             $mark = \count($this->tmpV);
             // (an int / float / bool: its string form, the coercion of a non-strict call)
             $conv = self::kind($a[0]->type) !== 's';
@@ -4444,14 +4444,12 @@ final class Lower
             }
             /** @var int[] $args */
             $args = [$s];
-            if ($argc === 2) {
-                $this->int($a[1]);
-                $t = $this->expr($a[1]);
-                $args[] = $t;
-                $this->raiseIf('lt', $t, 0, true, 'ValueError', 'str_repeat(): Argument #2 ($times) must be greater than or equal to 0');
-            }
+            $this->int($a[1]);
+            $t = $this->expr($a[1]);
+            $args[] = $t;
+            $this->raiseIf('lt', $t, 0, true, 'ValueError', 'str_repeat(): Argument #2 ($times) must be greater than or equal to 0');
             $this->truncTmp($mark);
-            $d = $this->call($name === 'strtoupper' ? Runtime::UPPER : Runtime::REPEAT, $args, 's');
+            $d = $this->call(Runtime::REPEAT, $args, 's');
             if ($conv || $this->freshStr($a[0])) {
                 $this->release($s);
             }
