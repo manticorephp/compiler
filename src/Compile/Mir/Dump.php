@@ -62,9 +62,9 @@ final class Dump implements EmitVisitor
     }
 
     /** One function's MIR — what a failing verify prints for `MANTICORE_DUMP_FN`. */
-    public static function fn(FunctionDef $fn): string
+    public static function fn(FunctionDef $fn, bool $showEffects = false): string
     {
-        return self::function_($fn, false);
+        return self::function_($fn, $showEffects);
     }
 
     private static function function_(FunctionDef $fn, bool $showEffects): string
