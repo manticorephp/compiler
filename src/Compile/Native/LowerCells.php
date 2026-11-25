@@ -1146,6 +1146,10 @@ trait LowerCells
             }
         } elseif (isset($this->ownLocals[$n->name]) && $raw >= 0) {
             $this->cellCoOwn($v, $c, $raw);
+        } elseif (isset($this->ownLocals[$n->name]) && self::under($v) instanceof \Compile\Mir\PropertyAccess_ && !$this->cellOwned($v)) {
+            // a property only some subclasses declare (`$r = $n->right` over a `Node`), boxed by the class switch
+            // ({@see boxNode}): a borrowed cell, no payload under it, which the owned local takes a count of
+            $this->cellRetain($c);
         }
         $this->ownOp($n->ownOld);
         $l = $this->local($n->name);
