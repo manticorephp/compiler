@@ -97,7 +97,12 @@ later one, and a one-literal edit of `__main` missed 45–177 functions instead 
 lists of `__nrt_obj_release_slow` / `__nrt_dtor_sweep`, class defaults and constructors whose shape follows the
 program's classes, `__main`.
 
-**No object parts, no weak symbols.** The alternative — compile parts to separate `.o` files and let the linker
+**Object parts** (2026-11-25, [object-chunks.md](object-chunks.md)): a big program is now written as one object per
+lowering chunk plus a program object, and a chunk whose functions' keys all match reuses its cached object (`c-<key>.o`
+beside its bundle `c-<key>`, format `ncb1`, in this directory); the per-function entries stay the unit below it. The
+paragraph that follows is the reasoning of the one-object design it replaced.
+
+**No object parts, no weak symbols** (until 2026-11-25). The alternative — compile parts to separate `.o` files and let the linker
 coalesce duplicate bodies (`weak_definition` / `STB_WEAK`) — was not built: reuse at the machine-code level needs no
 second object, no cross-part relocations, no per-part DWARF / unwind / crash table, and keeps one `cc` input per
 program (the link is already 50–120 ms). The writers are unchanged; one object per program means no duplicate

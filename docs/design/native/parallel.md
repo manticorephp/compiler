@@ -141,3 +141,20 @@ runtime helpers) go to one program object built after the merge; cross-chunk inl
 of small callees (part of the chunk's cache key) instead of the whole program's skeletons; the link-start answers
 (leaves, callers) become per-chunk summaries exchanged before the inline step. A chunk's cache key = its functions'
 MIR keys + the imported bodies' keys, so an unchanged chunk reuses its `.o` without lowering (#814 part 2).
+
+## 9. Objects per chunk (as built 2026-11-25, `spike/native-objchunk`)
+
+Design: [object-chunks.md](object-chunks.md). The chunks of §8 are now also the unit of the output: each lowering chunk
+becomes an object of its own, the rest (data, generated functions, runtime helpers, `main`) the program object. What
+changed in the loop of §3–§4:
+
+- **Every function is selected** in the worker that optimizes it — a copyable one too, from a copy of its optimized LIR
+  (callers still copy the unselected body). The answer of an `I` function carries its machine code; the parent runs no
+  liveness walk, no selection after the loop and decodes no copyable body back (only its header, for the debug scopes).
+- **Chunk-cache hits** (object-chunks.md §2.3) are final before the loop: never scheduled, their bodies, sizes and keys
+  sent to the workers with the jobs like any final dep.
+- **Objects are written by forked writers** once the debug names are known (`Program::emitObjects`), largest first; the
+  parent places only the program object's functions, and indexes every function (size, marks) for the crash table.
+
+The scheduling, the whole-program answers of the link start and the determinism argument of §5 are unchanged; the
+chunk objects of every native case are byte-identical `-j 1` against `NBE_PAR_MIN=0 -j 4` (stdlib.md §36).

@@ -1742,6 +1742,8 @@ final class Program
         /** @var array<string, list<string>> $out */
         $out = [];
         $hits = 0;
+        /** @var list<string> $missed */
+        $missed = [];
         foreach ($members as $cn => $syms) {
             $cn = (string)$cn;
             $in = $cn . "\n";
@@ -1751,11 +1753,9 @@ final class Program
             $ck = $cache->key($ctx, $in);
             self::$chunkKey[$cn] = $ck;
             $b = $cache->getChunk($ck);
-            if ($b === null) {
-                continue;
-            }
-            $f = Wire::unpack($b);
+            $f = $b === null ? [] : Wire::unpack($b);
             if (\count($f) !== self::BUNDLE_FIELDS * \count($syms)) {
+                $missed[] = $cn;
                 continue;
             }
             /** @var array<string, list<string>> $ent */
@@ -1774,6 +1774,7 @@ final class Program
                 $ent[$sym] = $e;
             }
             if (!$ok) {
+                $missed[] = $cn;
                 continue;
             }
             $hits++;
@@ -1784,7 +1785,8 @@ final class Program
         }
         self::$hitEnt = $out;
         $line = 'native chunk cache: ' . (string)$hits . ' of ' . (string)\count($members) . ' chunks hit, ' . (string)\count($out)
-            . ' functions final (' . (string)\intdiv(\hrtime(true) - $t0, 1000000) . ' ms)';
+            . ' functions final (' . (string)\intdiv(\hrtime(true) - $t0, 1000000) . ' ms)'
+            . ($hits > 0 && \count($missed) <= 8 ? ' missed: ' . \implode(', ', $missed) : '');
         \Compile\Stats::line($line);
         if (\getenv('NBE_TIME') === '1') {
             \fwrite(\STDERR, $line . "\n");
