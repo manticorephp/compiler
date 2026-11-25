@@ -1703,3 +1703,80 @@ quality, which a prebuilt object would freeze behind a call boundary).
 **Checks**: `tests/native/run.sh -P 4` 504 / 504; `bin/build` three times, binaries identical; `native_refusals.sh --run`
 2815 pass / 28 wrong (base 2814 / 28; the first run of the registry change alone was 2814 / 29: `dyn_ctor_defaults`, fixed
 by `cdd7b6618`). The compile cache is untouched (no `native_cache_test.php`).
+
+## 38. The stdlib on an unsafe surface, round 1 (2026-11-25, `spike/native-unsafe`)
+
+Design, decisions and rules: [unsafe-stdlib.md](unsafe-stdlib.md); emitter inventory: [unsafe-inventory.md](unsafe-inventory.md);
+plan row: `gaps.md` §8 item 7b (#821). Host: macOS arm64, best of 3, `/usr/bin/time`; outputs compared to
+`php -d xdebug.mode=off` (timing lines dropped). Bench cases run with nine extra arguments (10× their loop).
+
+**Why native was slow.** Profiles (`sample`) of the explode and str_replace micros: `strpos`'s stdlib body allocated a
+`substr` per haystack position to `memcmp` it (malloc / free / memcmp were 60 % of explode), and `explode`,
+`str_replace` (`__mir_str_replace_one`) and `substr_count` all search through `strpos`. Then: native string allocation
+went straight to malloc (LLVM has two size-class free lists), and `str_replace__str`'s `array|string` parameters made
+every use a cell helper (`__nrt_cell_same` / `__nrt_cell_str`, ~25 % of str_replace after the search fix).
+
+**Changes.** `Runtime\Unsafe` (addr, load/store u8 / i64, find_byte = memchr, find = memmem, copy = memcpy, str_from,
+str_alloc); `strpos`, `substr_count`, `__mir_str_replace_one`, `__nat_explode` on it; shared `__mc_count_hits` /
+`__mc_replace_hits`; a typed `str_replace__s3` overload; `__unsafe_str_alloc` builtin on both backends (+ twin);
+native string free lists (`Runtime::poolPop` / `reclaim`, LLVM's classes and cap); `strtoupper` / `strtolower`
+bodies on the surface (`__mc_ascii_case`, SWAR) for calls by run-time name.
+
+| case | LLVM | native before | native after | after / LLVM |
+|---|---|---|---|---|
+| `bench/cases/explode` (10×) | 0.44–0.45 s | 6.61 s | 0.69–0.70 s | 1.57× |
+| `bench/cases/strops` (10×) | 0.17–0.18 s | 3.30 s | 0.24–0.26 s | 1.33–1.44× |
+| micro: explode only, 2 M calls | 0.27 s | 2.67 s | 0.42 s | 1.56× |
+| micro: str_replace only, 3 M calls | 0.14–0.16 s | 3.24 s | 0.15–0.19 s | ~1.0–1.19× |
+| micro: implode only | 0.10 s | 0.11 s | 0.09 s | 0.9× |
+
+Steps (explode micro / str_replace micro, native): the new `strpos` body alone 2.67 → 0.57 s / 3.24 → 0.25 s; the
+string free lists → 0.41 / 0.25 s; the typed overload with the two-pass replace in PHP → 0.14 s for str_replace. The
+shipped `str_replace__s3` calls `__mir_str_replace_one` (LLVM builtin, PHP body natively) plus a count pass when the
+sizes are equal (0.15–0.19 s natively), because the all-PHP version cost LLVM 0.14 → 0.18 s (next paragraph).
+
+**LLVM on the PHP bodies (the deletion test, unsafe-stdlib.md §9).** Not at parity, so no emitter is deleted:
+
+| | LLVM emitter | LLVM on the PHP body |
+|---|---|---|
+| explode micro (`my_explode` = `__nat_explode` over `Runtime\Unsafe`) | 0.27 s | 0.47 s (1.74×) |
+| str_replace micro (`str_replace__s3` all PHP) | 0.14 s | 0.18 s (1.29×) |
+| strtoupper byte loop over `Runtime\Unsafe` / the same loop over `peek_u8` in one module | 0.16 s (builtin) | 0.60 s / 0.17 s |
+
+The last row is the cause: the ops are free, the call into the stdlib object is not. A user program calls stdlib
+functions across the `.o` boundary and LLVM does not inline `Runtime\Unsafe\load_u8` & co. into it; inside one module
+the same loop is at the builtin's speed. Native compiles the stdlib with the program and inlines.
+
+**What native still lacks, with evidence.**
+
+1. *Array small-object pool* (runtime, not optimizer): LLVM allocates array blocks through `__mir_pool_alloc`, native
+   through malloc / realloc / free. Micro "build a 9-element list per iteration": LLVM 0.18–0.19 s, native 0.29 s
+   (1.6×). It is the whole explode residual: 0.42 vs 0.27 s, the same 0.11–0.15 s gap; after the fixes ~40 % of the
+   explode profile is malloc / realloc / free / `malloc_zone_size` of array blocks.
+2. *Byte loops.* A PHP strtoupper over `Runtime\Unsafe` natively, 12 M calls of 19–27 bytes (LLVM builtin 0.16 s):
+   byte loop 0.38 s (2.4×), SWAR 8 bytes a step 0.25 s (1.56×); the existing native LIR helper 0.21 s (1.31×), so the
+   helper stays (migration rule: route only at 1.2×). Causes visible in the code: every `+` on an int is checked
+   (native raises `ArithmeticError` on overflow — the SWAR needed `Manticore\wrapping_add`), so `$i + 8`, `$p + $i`
+   and the increment each carry a branch; one `ldb` / `stb` per byte, no unrolling, no vectorization. Needed: range /
+   induction-variable analysis that drops the overflow check of a bounded index (`$i < $n` with `$n` a string length),
+   and the add folded into the addressing mode.
+3. *Inlining of the search helper*: `Runtime\Unsafe\find` stays a call in explode's loop (`php_Runtime$5cUnsafe$5cfind`
+   in the profile, ~4 %); minor.
+4. *Ownership / in place*: `#[Consumed]` on str_replace's subject would let strops replace in place (its subject is
+   strtoupper's fresh result, last use). Upper bound: one alloc + copy of ~20 bytes, measured as `substr($u, 1)` added
+   to the strtoupper loop: +8 ns of the 68–80 ns strtoupper + str_replace iteration natively (~10 %). Explode gains
+   nothing (subject is an array element, parts are fresh anyway).
+
+**Other bench cases, for round 2** (default size, LLVM / native): implode_int 0.02 / 0.07, json_utf8 0.06 / 0.79
+(was 21×, now 13×), json 0.05 / 0.31, crc32 0.03 / 0.11, in_array_int 0.02 / 0.11, sort 0.01 / 0.08,
+htmlspecialchars 0.09 / 0.13, sprintf 0.08 / 0.24, strcat 0.11 / 0.07.
+
+**Bootstrap incident.** The first LLVM `__unsafe_str_alloc` passed `len` where `__mir_str_alloc` counts the NUL.
+A compiler that knew it compiled the tree's `str_replace` into the next compiler, whose library build then cut the
+tails off substituted IR templates (clang: `expected instruction opcode`). Recovered with one generation calling
+`str_repeat` instead of the builtin; rule recorded in unsafe-stdlib.md §7.
+
+**Checks**: `tests/native/run.sh -P 4` 505 / 505 (504 + `str_search_unsafe`, also in tests/aot); `tests/aot/run.sh -j 0 -k`
+explode, str, substr, strpos, strtoupper, strtolower, implode, upper, lower, unsafe, replace, count, case, json: all pass
+(311 under `str`); `bin/build` three times, `bin/manticore` and `lib/manticore_stdlib.o` identical (`e76afd72` /
+`53c996c7`); `native_refusals.sh --run` 2816 pass / 28 wrong (base 2815 / 28; +1 = the new case).
