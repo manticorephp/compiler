@@ -586,6 +586,10 @@ final class LowerFromAst implements Pass
      *  PreludeDemand cannot see a name hidden in a string literal. */
     public bool $includeReflection = false;
 
+    /** Native, no reflection API: `new $c` / `instanceof $t` / class_exists of a run-time name read the class registry,
+     *  so each class gets its constructor trampoline (its constructor's parameter defaults) and interface list only. */
+    public bool $includeClassRegistry = false;
+
     /** The program asks a reflector for a doc comment or a start line, so every class gets its `__mc_cdoc_` factory. */
     public bool $includeDocFactories = false;
     /** Reflection prelude source, read by Main from `prelude/reflection.php`. */
@@ -1415,14 +1419,16 @@ final class LowerFromAst implements Pass
         // reflectable set here (no ClassDef graph closure yet) — the emit gate
         // ({@see EmitLlvmRuntime::reflectWants}) prunes a non-reflectable class's
         // trampoline before clang, and dead-strip drops the rest.
-        if ($this->includeReflection) {
+        $fullRefl = $this->includeReflection;
+        if ($fullRefl || $this->includeClassRegistry) {
             // The constructor-less allocator hydration needs. Emitted even for a
             // module with no classes — the prelude's
             // newInstanceWithoutConstructor() calls it unconditionally, and an
             // undefined symbol here does not fail the link, it silently stubs to
             // `return 0`.
+            // (the class registry builds by constructor only: no allocator, no enum case tables)
             $allocProg = \Parser\Parser::parseSource(
-                "<?php\n" . $this->reflAllocSrc() . $this->reflEnumMetaSrc());
+                "<?php\n" . ($fullRefl ? $this->reflAllocSrc() . $this->reflEnumMetaSrc() : ''));
             foreach ($allocProg->statements as $astmt) {
                 if ($astmt->kind !== 'Function') { continue; }
                 $this->declareFn($astmt->decl->name, $astmt->decl);
@@ -1431,14 +1437,15 @@ final class LowerFromAst implements Pass
                 $module->addFunction($afn);
             }
             \Compile\Mir\Passes\TrampolineSynth::$bindByName = $module->namedSpread;
-            \Compile\Mir\Passes\TrampolineSynth::$ctorCall = true;
-            \Compile\Mir\Passes\TrampolineSynth::$byRefMethods = true;
+            \Compile\Mir\Passes\TrampolineSynth::$ctorCall = $fullRefl;
+            \Compile\Mir\Passes\TrampolineSynth::$byRefMethods = $fullRefl;
+            \Compile\Mir\Passes\TrampolineSynth::$noCtor = false;
             // The parameter-default factories come first: a trampoline whose callee
             // can take its defaults explicitly calls them instead of carrying an arm
             // per arity ({@see TrampolineSynth::arms}). Declared now, lowered with
             // the other factories once the constant tables are complete (below).
             $defaultFactories = [];
-            foreach ($this->synthParamDefaultFactories($module) as $decl) {
+            foreach ($this->synthParamDefaultFactories($module, !$fullRefl) as $decl) {
                 $this->declareFn($decl->name, $decl);
                 $this->pendingSynthFns[] = $decl;
                 $defaultFactories[$decl->name] = true;
@@ -1481,6 +1488,10 @@ final class LowerFromAst implements Pass
             \Compile\Mir\Passes\TrampolineSynth::$countsArgs = $countsArgs;
             $trampSrc = '';
             foreach ($module->classes as $cd) {
+                if (!$fullRefl) {
+                    $trampSrc .= \Compile\Mir\Passes\TrampolineSynth::ctorSourceFor($cd);
+                    continue;
+                }
                 $trampSrc .= \Compile\Mir\Passes\TrampolineSynth::sourceFor($cd);
                 $trampSrc .= \Compile\Mir\Passes\ReflectSynth::sourceFor($cd);
             }
@@ -1506,24 +1517,30 @@ final class LowerFromAst implements Pass
             // factory raised `Undefined constant "DEFAULT_LABEL"` at runtime.
             // The declaration still has to be registered NOW: the params pre-pass
             // right below reads `$this->fnDecls`.
-            foreach ($this->synthAttrFactories($module) as $decl) {
-                $this->declareFn($decl->name, $decl);
-                $this->pendingSynthFns[] = $decl;
+            if ($fullRefl) {
+                foreach ($this->synthAttrFactories($module) as $decl) {
+                    $this->declareFn($decl->name, $decl);
+                    $this->pendingSynthFns[] = $decl;
+                }
             }
             // Ф5: a class-constants factory per class with any constant, built as
             // AST that references each constant by `\C::NAME` — reusing the
             // existing class-const resolution (self:: / inherited all resolve).
-            foreach ($this->synthConstFactories($module) as $decl) {
-                $this->declareFn($decl->name, $decl);
-                $this->pendingSynthFns[] = $decl;
+            if ($fullRefl) {
+                foreach ($this->synthConstFactories($module) as $decl) {
+                    $this->declareFn($decl->name, $decl);
+                    $this->pendingSynthFns[] = $decl;
+                }
             }
             foreach ($this->synthIfaceFactories($module) as $decl) {
                 $this->declareFn($decl->name, $decl);
                 $this->pendingSynthFns[] = $decl;
             }
-            foreach ($this->synthFileFactories($module) as $decl) {
-                $this->declareFn($decl->name, $decl);
-                $this->pendingSynthFns[] = $decl;
+            if ($fullRefl) {
+                foreach ($this->synthFileFactories($module) as $decl) {
+                    $this->declareFn($decl->name, $decl);
+                    $this->pendingSynthFns[] = $decl;
+                }
             }
             if ($this->includeDocFactories) {
                 foreach ($this->synthDocFactories($module) as $decl) {
@@ -1917,6 +1934,8 @@ final class LowerFromAst implements Pass
             // here would define every constructor/method twice. Non-reflection
             // modules still need the dynamic ABI trampolines here.
             if (!$this->includeReflection) {
+                // (the class registry synthesized the constructor trampolines above)
+                \Compile\Mir\Passes\TrampolineSynth::$noCtor = $this->includeClassRegistry;
                 \Compile\Mir\Passes\TrampolineSynth::$bindByName = $module->namedSpread;
                 \Compile\Mir\Passes\TrampolineSynth::$ctorCall = false;
                 \Compile\Mir\Passes\TrampolineSynth::$byRefMethods = false;
@@ -2678,7 +2697,7 @@ final class LowerFromAst implements Pass
      *
      * @return \Parser\Ast\FunctionDecl[]
      */
-    private function synthParamDefaultFactories(Module $module): array
+    private function synthParamDefaultFactories(Module $module, bool $ctorOnly = false): array
     {
         $out = [];
         foreach ($module->classes as $cd) {
@@ -2688,6 +2707,7 @@ final class LowerFromAst implements Pass
             $seen = [];
             foreach ($decl->methods as $m) {
                 $seen[$m->name] = true;
+                if ($ctorOnly && \strcasecmp($m->name, '__construct') !== 0) { continue; }
                 $this->paramDefaultFactoriesFor($cd->name, $m->name, $m, $out);
             }
             if ($cd->isPreludeClass) { continue; }
@@ -2699,11 +2719,12 @@ final class LowerFromAst implements Pass
                 foreach ($td->methods as $tm) {
                     if (isset($seen[$tm->name]) || isset($excluded[$tn . '::' . $tm->name])) { continue; }
                     $seen[$tm->name] = true;
+                    if ($ctorOnly && \strcasecmp($tm->name, '__construct') !== 0) { continue; }
                     $this->paramDefaultFactoriesFor($cd->name, $tm->name, $tm, $out);
                 }
             }
             foreach ($this->effectiveAdaptations($decl) as $a) {
-                if ($a->kind !== 'as' || $a->alias === '' || isset($seen[$a->alias])) { continue; }
+                if ($a->kind !== 'as' || $a->alias === '' || isset($seen[$a->alias]) || ($ctorOnly && \strcasecmp($a->alias, '__construct') !== 0)) { continue; }
                 $src = $this->traitAliasSource($this->adaptScope[\spl_object_id($a)] ?? $decl, $a);
                 if ($src === null) { continue; }
                 $seen[$a->alias] = true;
@@ -2711,6 +2732,7 @@ final class LowerFromAst implements Pass
             }
         }
         foreach ($module->interfaceNames as $iname => $_) {
+            if ($ctorOnly) { break; }
             $idecl = $this->classDecls[$iname] ?? null;
             if ($idecl === null) { continue; }
             foreach ($idecl->methods as $m) {
