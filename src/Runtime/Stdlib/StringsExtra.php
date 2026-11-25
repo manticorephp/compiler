@@ -288,12 +288,7 @@ function strspn(string $string, string $characters, int $offset = 0, ?int $lengt
         if ($end < $offset) { $end = $offset; }
         if ($end < $n) { $n = $end; }
     }
-    $i = $offset;
-    while ($i < $n) {
-        if (!__mask_has_byte($mask, \ord($subject[$i]))) { break; }
-        $i = $i + 1;
-    }
-    return $i - $offset;
+    return __mc_span($subject, $mask, $offset, $n, true) - $offset;
 }
 
 /**

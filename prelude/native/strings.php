@@ -80,12 +80,7 @@ function strcspn(string $string, string $characters, int $offset = 0, ?int $leng
         if ($end < $offset) { $end = $offset; }
         if ($end < $n) { $n = $end; }
     }
-    $i = $offset;
-    while ($i < $n) {
-        if (__mask_has_byte($characters, \ord($string[$i]))) { break; }
-        $i = $i + 1;
-    }
-    return $i - $offset;
+    return __mc_span($string, $characters, $offset, $n, false) - $offset;
 }
 
 /**
