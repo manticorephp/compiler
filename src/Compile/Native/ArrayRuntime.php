@@ -330,7 +330,7 @@ final class ArrayRuntime
         $b->at($packed);
         $b->at($mk);
         $bytes = $b->addi($b->op('mul', $cap, $esz), self::H + 8);
-        $base = $b->call($arena ? Runtime::ARENA_ALLOC : 'malloc', [$bytes]);
+        $base = $arena ? $b->call(Runtime::ARENA_ALLOC, [$bytes]) : $this->blockAlloc($b, $bytes);
         $b->st($b->k($arena ? MemoryAbi::ARRAY_TAG_ARENA : MemoryAbi::ARRAY_TAG_MAGIC), $base, 0);
         $a = $b->addi($base, 8);
         $z = $b->k(0);
@@ -354,13 +354,137 @@ final class ArrayRuntime
         $base = $b->addi($a, -8);
         $b->cbr('eq', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_ARENA), false, $ar, $hp);
         $b->at($hp);
-        $b->ret($b->addi($b->call('realloc', [$base, $b->addi($bytes, 8)]), 8));
+        $b->ret($b->addi($this->blockRealloc($b, $a, $b->addi($bytes, 8)), 8));
         $b->at($ar);
         $esz = $b->addi(self::shl($b, self::hashed($b, $a), 4), 8);
         $old = $b->addi($b->op('mul', $b->ld($a, MemoryAbi::ARRAY_CAPACITY_OFFSET), $esz), self::H + 8);
         $nb = $b->call(Runtime::ARENA_ALLOC, [$b->addi($bytes, 8)]);
         $b->call('memcpy', [$nb, $base, $old], false);
         $b->ret($b->addi($nb, 8));
+    }
+
+    /**
+     * The array block pool: LLVM's `__mir_pool_alloc` size classes (multiples of `POOL_GRAIN` up to `POOL_MAX_SMALL`),
+     * one free list of malloc blocks per class. A block's class follows from its header (capacity × entry size), so
+     * free needs no span lookup, and a pooled block stays a malloc chunk (libc `realloc` / `free` remain valid on it).
+     * At most {@see APOOL_MAX} blocks wait per class; `NBE_CHECK` bypasses the pool.
+     */
+    private const APOOL = 'nrt_apool';
+    private const APOOL_N = 'nrt_apool_n';
+    private const APOOL_MAX = MemoryAbi::STRING_POOL_MAX;
+
+    /** `$bytes` (tag word included) → a block base: off its class list, else malloc of the class size; big → malloc. */
+    private function blockAlloc(LirBuilder $b, int $bytes): int
+    {
+        if (Program::$check) {
+            return $b->call('malloc', [$bytes]);
+        }
+        $this->poolSyms();
+        $r = $b->f->newVreg();
+        $small = $b->block();
+        $big = $b->block();
+        $pop = $b->block();
+        $mal = $b->block();
+        $done = $b->block();
+        $b->cbr('gt', $bytes, MemoryAbi::POOL_MAX_SMALL, true, $big, $small);
+        $b->at($small);
+        $off = self::shl($b, self::lsr($b, $b->addi($bytes, MemoryAbi::POOL_GRAIN - 1), 4), 3);
+        $hp = $b->op('add', $b->adr(self::APOOL), $off);
+        $h = $b->ld($hp, 0);
+        $b->cbr('eq', $h, 0, true, $mal, $pop);
+        $b->at($pop);
+        $b->st($b->ld($h, 0), $hp, 0);
+        $cp = $b->op('add', $b->adr(self::APOOL_N), $off);
+        $b->st($b->addi($b->ld($cp, 0), -1), $cp, 0);
+        $b->mov($r, $h);
+        $b->br($done);
+        $b->at($mal);
+        $b->mov($r, $b->call('malloc', [self::shl($b, $off, 1)]));
+        $b->br($done);
+        $b->at($big);
+        $b->mov($r, $b->call('malloc', [$bytes]));
+        $b->at($done);
+        return $r;
+    }
+
+    private function poolSyms(): void
+    {
+        $this->rt->bss[self::APOOL] = 8 * MemoryAbi::POOL_CLASSES;
+        $this->rt->bss[self::APOOL_N] = 8 * MemoryAbi::POOL_CLASSES;
+    }
+
+    /** Bytes of `$a`'s block, tag word included: what {@see blockAlloc} was asked for at its capacity. */
+    private static function blockBytes(LirBuilder $b, int $a): int
+    {
+        $esz = $b->addi(self::shl($b, self::hashed($b, $a), 4), 8);
+        return $b->addi($b->op('mul', $b->ld($a, MemoryAbi::ARRAY_CAPACITY_OFFSET), $esz), self::H + 8);
+    }
+
+    /** `$a`'s block back to its class list (or libc when big / the list is full). */
+    private function blockFree(LirBuilder $b, int $a): void
+    {
+        $base = $b->addi($a, -8);
+        if (Program::$check) {
+            $b->call('free', [$base], false);
+            return;
+        }
+        $this->poolSyms();
+        $bytes = self::blockBytes($b, $a);
+        $small = $b->block();
+        $lib = $b->block();
+        $push = $b->block();
+        $done = $b->block();
+        $b->cbr('gt', $bytes, MemoryAbi::POOL_MAX_SMALL, true, $lib, $small);
+        $b->at($small);
+        $off = self::shl($b, self::lsr($b, $b->addi($bytes, MemoryAbi::POOL_GRAIN - 1), 4), 3);
+        $cp = $b->op('add', $b->adr(self::APOOL_N), $off);
+        $n = $b->ld($cp, 0);
+        $b->cbr('ge', $n, self::APOOL_MAX, true, $lib, $push);
+        $b->at($push);
+        $hp = $b->op('add', $b->adr(self::APOOL), $off);
+        $b->st($b->ld($hp, 0), $base, 0);
+        $b->st($base, $hp, 0);
+        $b->st($b->addi($n, 1), $cp, 0);
+        $b->br($done);
+        $b->at($lib);
+        $b->call('free', [$base], false);
+        $b->at($done);
+    }
+
+    /** Heap `$a`'s block resized to `$nbytes` (tag included) → the new base; two big blocks go through libc realloc. */
+    private function blockRealloc(LirBuilder $b, int $a, int $nbytes): int
+    {
+        $base = $b->addi($a, -8);
+        if (Program::$check) {
+            return $b->call('realloc', [$base, $nbytes]);
+        }
+        $r = $b->f->newVreg();
+        $old = self::blockBytes($b, $a);
+        $lib = $b->block();
+        $chk = $b->block();
+        $mv = $b->block();
+        $done = $b->block();
+        $b->cbr('gt', $nbytes, MemoryAbi::POOL_MAX_SMALL, true, $chk, $mv);
+        $b->at($chk);
+        $b->cbr('gt', $old, MemoryAbi::POOL_MAX_SMALL, true, $lib, $mv);
+        $b->at($lib);
+        $b->mov($r, $b->call('realloc', [$base, $nbytes]));
+        $b->br($done);
+        $b->at($mv);
+        $n = $b->f->newVreg();
+        $b->mov($n, $old);
+        $shrink = $b->block();
+        $cp = $b->block();
+        $b->cbr('gt', $old, $nbytes, false, $shrink, $cp);
+        $b->at($shrink);
+        $b->mov($n, $nbytes);
+        $b->at($cp);
+        $nb = $this->blockAlloc($b, $nbytes);
+        $b->call('memcpy', [$nb, $base, $n], false);
+        $this->blockFree($b, $a);
+        $b->mov($r, $nb);
+        $b->at($done);
+        return $r;
     }
 
     private function retain(LirBuilder $b): void
@@ -475,7 +599,7 @@ final class ArrayRuntime
         $b->at($fbk);
         $b->call('free', [$bk], false);
         $b->at($fin);
-        $b->call('free', [$b->addi($a, -8)], false);
+        $this->blockFree($b, $a);
         $b->ret();
     }
 
@@ -528,7 +652,7 @@ final class ArrayRuntime
         $isH = self::andk($b, $flags, MemoryAbi::ARRAY_FLAG_HASHED);
         $esz = $b->addi(self::shl($b, $isH, 4), 8);
         $bytes = $b->addi($b->op('mul', $b->ld($a, MemoryAbi::ARRAY_CAPACITY_OFFSET), $esz), self::H);
-        $base = $b->call('malloc', [$b->addi($bytes, 8)]);
+        $base = $this->blockAlloc($b, $b->addi($bytes, 8));
         $b->st($b->k(MemoryAbi::ARRAY_TAG_MAGIC), $base, 0);
         $c = $b->addi($base, 8);
         $b->call('memcpy', [$c, $a, $bytes], false);
@@ -931,7 +1055,7 @@ final class ArrayRuntime
         $ret = $b->block();
         $b->cbr('ne', $arena, 0, true, $ret, $fr);
         $b->at($fr);
-        $b->call('free', [$b->addi($a, -8)], false);
+        $this->blockFree($b, $a);
         $b->at($ret);
         $b->ret($n);
     }
