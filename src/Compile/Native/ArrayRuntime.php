@@ -524,6 +524,9 @@ final class ArrayRuntime
     {
         $a = $b->param();
         self::nullRet($b, $a, $a);
+        if (Program::$check) {
+            $this->rt->checkIf($b, 'gt', $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET), $b->ld($a, MemoryAbi::ARRAY_CAPACITY_OFFSET), 'array length past its capacity (copy)');
+        }
         $flags = $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $isH = self::andk($b, $flags, MemoryAbi::ARRAY_FLAG_HASHED);
         $esz = $b->addi(self::shl($b, $isH, 4), 8);
@@ -817,6 +820,9 @@ final class ArrayRuntime
         $v = $b->param();
         $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
         $cap = $b->ld($a, MemoryAbi::ARRAY_CAPACITY_OFFSET);
+        if (Program::$check) {
+            $this->rt->checkIf($b, 'gt', $len, $cap, 'array length past its capacity (push)');
+        }
         $full = $b->block();
         $grow = $b->block();
         $comp = $b->block();
@@ -848,6 +854,9 @@ final class ArrayRuntime
         $b->mov($a, $b->call(self::REALLOC, [$a, $b->addi($b->op('mul', $nc, $b->k(self::ESZ)), self::H)]));
         $b->st($nc, $a, MemoryAbi::ARRAY_CAPACITY_OFFSET);
         $b->at($put);
+        if (Program::$check) {
+            $this->rt->checkIf($b, 'ge', $len, $b->ld($a, MemoryAbi::ARRAY_CAPACITY_OFFSET), 'array push past its capacity');
+        }
         $e = self::entry($b, $a, $len);
         $b->st($kind, $e, self::H);
         $b->st($key, $e, self::H + self::K_OFF);
@@ -1563,6 +1572,9 @@ final class ArrayRuntime
         $b->at($prom);
         $b->mov($a, $b->call(self::PROMOTE, [$a]));
         $b->at($hs);
+        if (Program::$check) {
+            $this->rt->checkIf($b, 'gt', $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET), $b->ld($a, MemoryAbi::ARRAY_CAPACITY_OFFSET), 'array length past its capacity (set_s)');
+        }
         $j = $b->call(self::FIND_STR, [$a, $k]);
         $upd = $b->block();
         $app = $b->block();
@@ -1826,7 +1838,7 @@ final class ArrayRuntime
         $b->addi($i, 1, $i);
         $b->br($loop);
         $b->at($fin);
-        $keep = self::andk($b, $flags, ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $keep = self::andk($b, $b->ld($c, MemoryAbi::ARRAY_FLAGS_OFFSET), ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
         $b->st($b->op('orr', $keep, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)), $c, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $b->call(self::RELEASE, [$a], false);
         $b->ret($c);
@@ -1878,7 +1890,7 @@ final class ArrayRuntime
         $b->addi($i, 1, $i);
         $b->br($loop);
         $b->at($fin);
-        $keep = self::andk($b, $flags, ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $keep = self::andk($b, $b->ld($c, MemoryAbi::ARRAY_FLAGS_OFFSET), ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
         $b->st($b->op('orr', $keep, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)), $c, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $b->call(self::RELEASE, [$a], false);
         $b->ret($c);
@@ -2044,7 +2056,7 @@ final class ArrayRuntime
             $b->br($loop);
             $b->at($fin);
         }
-        $keep = self::andk($b, $flags, ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $keep = self::andk($b, $b->ld($c, MemoryAbi::ARRAY_FLAGS_OFFSET), ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
         $b->st($b->op('orr', $keep, $hint), $c, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $b->ret($c);
     }
