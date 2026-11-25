@@ -601,7 +601,7 @@ final class StdRuntime
         $b->addi($i, 1, $i);
         $b->br($loop);
         $b->at($stamp);
-        $b->st($b->op('orr', $b->op('and', $fl, $b->k(~MemoryAbi::ARRAY_ELEM_HINT_MASK)), $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)), $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->st($b->op('orr', $b->op('and', $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(~MemoryAbi::ARRAY_ELEM_HINT_MASK)), $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)), $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $b->at($done);
         $b->ret();
     }

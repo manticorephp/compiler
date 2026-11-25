@@ -1025,6 +1025,7 @@ final class Lower
         $this->iterOwned = [];
         $this->iterObjOwned = [];
         $this->magicHeld = [];
+        $this->frameHeld = [];
         // keyed by `spl_object_id`: a released body's node ids are reused by later bodies
         $this->safeSteps = [];
         $this->nonNullRecv = [];

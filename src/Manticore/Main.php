@@ -6437,7 +6437,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         if (\count($diag->items) > 0) {
             dprint($diag->render());
         }
-        dprint("compile failed: " . $e->getMessage());
+        dprint("compile failed: " . $e->getMessage()
+            . (\getenv('MANTICORE_FE_TRACE') === '1' ? "\n" . $e->getTraceAsString() : ''));
         return null;
     }
 }
@@ -6516,7 +6517,8 @@ function compile_via_mir(array $sources, array $paths = []): ?string
         $module = null;
         return $ir;
     } catch (\Throwable $e) {
-        dprint("compile failed (emit): " . $e->getMessage() . " ({$e->getFile()}:{$e->getLine()})");
+        dprint("compile failed (emit): " . $e->getMessage() . " ({$e->getFile()}:{$e->getLine()})"
+            . (\getenv('MANTICORE_FE_TRACE') === '1' ? "\n" . $e->getTraceAsString() : ''));
         return null;
     }
 }

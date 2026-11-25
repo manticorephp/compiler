@@ -1052,7 +1052,7 @@ trait LowerArrays
             if (self::cellElems($t)) {
                 // the cell's count moves to the result
                 if ($hold) {
-                    $this->holdCellResult($c);
+                    $this->holdFrameResult($c);
                 }
                 return $p;
             }
@@ -1061,14 +1061,14 @@ trait LowerArrays
             $this->checkExc($this->stmtLive);
             $this->cellDrop($c);
             if ($hold) {
-                $this->holdCellResult($this->boxPayload($v, MemoryAbi::CELL_TAG_ARRAY));
+                $this->holdFrameResult($this->boxPayload($v, MemoryAbi::CELL_TAG_ARRAY));
             }
             return $v;
         }
         $v = $this->unboxTo($t, $c, $pre, ' given');
         $this->cellDrop($c);
         if ($hold) {
-            $this->holdCellResult($this->boxPayload($v, MemoryAbi::CELL_TAG_PTR));
+            $this->holdFrameResult($this->boxPayload($v, MemoryAbi::CELL_TAG_PTR));
         }
         return $v;
     }
@@ -2012,6 +2012,18 @@ trait LowerArrays
         }
         if (!$byRef && !$owned && $this->bodyMutates($fe)) {
             $arr = $this->call(ArrayRuntime::COPY, [$arr], 'i');
+            $owned = true;
+        }
+        if (!$byRef && self::typedElems($fe->array->type) && self::kind($fe->array->type->element) !== 'a') {
+            // a typed claim is not a typed buffer (`array<string, int>` built from cell stores comes CELL-hinted): the
+            // loop walks the buffer converted to its class — the same one, retained, when its hint already is
+            $this->raiseUsed['TypeError'] = true;
+            $tv = $this->typedConv($arr, $fe->array->type, $this->lit(''), $this->lit(''));
+            $this->checkExc($this->stmtLive);
+            if ($owned) {
+                $this->arrRelease($arr);
+            }
+            $arr = $tv;
             $owned = true;
         }
         if ($owned) {

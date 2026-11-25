@@ -98,7 +98,7 @@ final class Program
             foreach ($fns as $fd) {
                 foreach (\explode('|', $dump) as $want) {
                     if ($want !== '' && \str_contains($fd->name, $want)) {
-                        \fwrite(\STDERR, \Compile\Mir\Dump::fn($fd) . "\n");
+                        \fwrite(\STDERR, \Compile\Mir\Dump::fn($fd, \getenv('NBE_MIR_EFFECTS') === '1') . "\n");
                         break;
                     }
                 }

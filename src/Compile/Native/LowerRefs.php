@@ -1644,12 +1644,12 @@ trait LowerRefs
         }
         $slot = $this->slotTop++;
         $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
-        // a typed object / string list into a by-ref array param may come back cells (InferNodes types an object list
+        // a typed object / string / array list (`usort($pairs)` of rows the erased body writes back as cells) into a by-ref array param may come back cells (InferNodes types an object list
         // stored into it cell-elemented, and the callee cellifies, as LLVM's refStoreNeedsCellify): a CELL-hinted
         // buffer is converted back to the caller's class after the call
         $el = $a->type->isArray() ? $a->type->element : null;
         $back = $levels === [] && $bk === 'a' && $el !== null
-            && (($el->kind === Type::KIND_OBJ && self::enumOf($el) === null) || $el->kind === Type::KIND_STRING) ? $a->type : null;
+            && (($el->kind === Type::KIND_OBJ && self::enumOf($el) === null) || $el->kind === Type::KIND_STRING || $el->kind === Type::KIND_ARRAY) ? $a->type : null;
         if ($levels === [] && $bk === 'a' && !$conv && $a->type->isArray() && self::cellElems($a->type) && self::typedElems($p->type)) {
             // a cell-element local into a typed-element by-ref param (`uksort($order, …)` bound to a specialization for
             // `Type[]` while the local erased to cells): the callee reads words of its class, so the local's buffer is

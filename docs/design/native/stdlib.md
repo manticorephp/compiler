@@ -1781,6 +1781,124 @@ explode, str, substr, strpos, strtoupper, strtolower, implode, upper, lower, uns
 (311 under `str`); `bin/build` three times, `bin/manticore` and `lib/manticore_stdlib.o` identical (`e76afd72` /
 `53c996c7`); `native_refusals.sh --run` 2816 pass / 28 wrong (base 2815 / 28; +1 = the new case).
 
+## 39. Native self-host: the loop closes (2026-11-25, `spike/native-selfhost`)
+
+Question: does the compiler the native backend builds (`mc1` = `bin/manticore compile --backend=native --no-analyze
+-j 9 src`) build itself with `--backend=native` (`mc2`), and that one again (`mc3`), with gen2 == gen3? A compiler
+under `bin/` finds `prelude/`, `src/Runtime` (the native stdlib source) and `lib/` beside it, so `bin/mc1` needs no
+environment; the probes ran under a 10 GB RSS watchdog.
+
+**Answer: yes.** `mc2` and `mc3` (`mc2 compile --backend=native --no-cache -j 9 src`) have identical sections
+(`__text` 114 774 816 B, `__TEXT,__const` 21 563 917 B, `__DATA*`, `__unwind_info`); the files differ in 47 bytes: the
+16 of `LC_UUID` and 31 in the code signature (its identifier names the output file, and the hash of the page holding
+the UUID). As compilers, `mc1` and `mc2` give byte-identical ELF objects (program + chunk objects) for all 510
+`tests/native` cases. `mc1` itself differs from `mc2` in 528 bytes of `__TEXT,__const`: cycle-collector edge tables of
+closures that capture another closure, which the LLVM-built `bin/manticore` leaves out — an LLVM-path miscompile,
+filed as #824 (a null `?array` compares `!== []` as equal; `LowerCycles::ccTargets` answers null for a closure class,
+the LLVM-built compiler reads it as `[]`). Commit of the fixpoint: `94b83a823`.
+
+`generics_reified_misfit_arg` (the m16 blocker) passes when built by `mc1`.
+
+### What the native-built compiler got wrong, and the fixes
+
+Each found by running `mc1` on hello-world, the `tests/native` suite (`MC=bin/mc1 bash tests/native/run.sh`) and the
+self-compile; located with `MANTICORE_FE_TRACE`, `NBE_CHECK`, `NBE_MIR(_EFFECTS)`, lldb on a `get-task-allow` copy and
+temporary prints in the compiler's own source.
+
+| symptom in `mc1` | root cause | fix |
+|---|---|---|
+| `count(): … float given` in `InferTypes::buildForeignElemMap` (`\count($map[$key] ?? [])`) | `probeElem` (`??` / isset of `$a[$k]`) read an element of a typed array-of-arrays (`assoc[string, assoc[…]]`) the front end typed `cell` as if the slot held a cell: a raw array word read as a float | a cell-typed probe always goes through `__nrt_x_elem_cell` (the buffer's hint decides) |
+| `, float` TypeError, then a len > capacity buffer, in `scanCallSiteArrayElems` | `__nrt_a_cellify` / `__nrt_a_typed` / `__nrt_a_enum_cells` / `StdRuntime`'s cellify loaded the flags word before `LIVE_LEN` compacted the copy, then stamped the hint on the stale word: the tombstone count came back, the next append compacted nothing and wrote past the capacity | the hint is stamped on the flags read after the compaction; `NBE_CHECK` now asserts length ≤ capacity in `push`, `set_s`, `copy` |
+| `Attempt to read property "isExtern" on float` in `Lower::walk` (`$byName[$fd->name]->isExtern`) | `erasedRead` returned the raw word of a typed element (`obj<FunctionDef>`) the front end typed `cell` | a cell-typed read of any non-enum element is made by the buffer's hint |
+| `__nrt_str_retain` crash in `Lower::ccCyclic` (`foreach ($r[2] as $tc)`) | `$r[2]`, a `?string[]` row field of a `vec[cell]` row, unboxed to the payload of a cell-hinted array and walked as strings | a typed array read out of a cell buffer is converted to its class (`__nrt_a_typed`, the same buffer when the hint already fits) and held to the statement's end |
+| `Cannot assign , null to property Program::$assertLeaves` | `self::$s = $c ? $a : null` into a `?array` static raised on the null cell | a nullable array static stores the null buffer (`staticAllowsNull` reads the property meta) |
+| `use of a freed object` (`NBE_CHECK`) releasing a MIR node, from `Lower::exprOf` | `$r = $n->right` where only some `Node` subclasses declare `right` (the class switch boxes the slot, a borrow) into `$r`, a cell local (int elsewhere in the function): the store took no count, the exit dropped one | `storeCell` retains such a polymorphic property read for an owned local |
+| `uasort` crash in `Lower::cellObjSwitch` (103 of the 111 `tests/native` failures under `mc1`) | `uasort`'s `$pairs` (`vec[assoc[…]]`) handed to the erased, non-specialized `usort(array &$arr)` came back cell-hinted; `refArg` converted back only object / string lists | an array-element list converts back too (`cellHintBack`) |
+| `Object of type object is not callable` (`$quiet = $on ? fn() => … : null`, then `$nonObj()`); the reified `generics_reified_misfit_arg` failure (`$arm = $c ? [...] : [...]` in `LowerReify`) | the fresh arm of a conditional the ownership plan leaves borrowed was held by the site and dropped at the statement's end, while the local it was stored into still pointed at it | `holdFrameResult`: such a hold lives to the frame's exit (dropped when the site runs again or at return); also for `??` results the consumer borrows |
+| `Skel::ops` crash: an OBJ cell in a `LirBlock::$ops` list | `$f->blocks[0]->ops = $ops` in `Lower::staticInits` (an erased `$f`): a cell-element array stored through a cell receiver into a typed-element slot, unconverted | `needsCoerce` routes it through the converting store |
+| `leak_box_sinks` leaked under `mc1` | `OwnLattice::join` saw a cell-boxed int: `foreach ($a as $n => $x)` over an `array<string, int>` whose buffer came cell-hinted read raw words; every match arm "mismatched", the flow gave up and left the function's locals unowned | a typed foreach over a scalar / string / object list walks the buffer converted to its class (`__nrt_a_typed`, a retain when the hint already fits) |
+
+Tests (`tests/native`): `coalesce_typed_nested_elem`, `ref_typed_conv_tombstones`, `cell_row_typed_list_read`,
+`static_nullable_array_null_cell`, `cell_local_poly_prop_store`, `tern_fresh_arm_borrowed_local`. The erasedRead,
+`refArg` array-list, cell-receiver store and typed-foreach fixes have no small repro: the shapes that trigger them
+in the compiler (a property the front end keeps typed while a cell array reaches it through a cell receiver, a prelude
+`usort` left unspecialized) did not form in reduced programs; the self-host is their test.
+
+Debug knobs added (debugging.md): `MANTICORE_FE_TRACE=1` (a front-end failure prints its trace), `NBE_MIR_EFFECTS=1`
+(the `NBE_MIR` dump shows allocation kinds), `NBE_CC_TRACE=1` (the cycle-collector graph and verdicts); the AOT runner
+takes `MANTICORE=<compiler>`.
+
+Ceilings seen on the way: the trace of a native-built program names, for every frame, the file of the throwing
+function (no per-frame file); a trait method's line table and trace frames name the host class's file.
+
+### Speed and memory of the native-built compiler
+
+macOS arm64, `/usr/bin/time -l`, the two compilers back to back. The host carried other agents' gates (load 160–340
+during the pairs), so absolute times are noisy; ratios of user CPU are the signal.
+
+| workload | `bin/manticore` (LLVM-built) | `mc1` (native-built) | user CPU ratio |
+|---|---|---|---|
+| hello, `--backend=native --no-cache` | 2.3 s wall, 1.7 s user, 109 MB | 3.6–7.2 s, 2.9–4.0 s, 152 MB | 1.7–2.4× |
+| hello, LLVM backend | 0.4–0.6 s, 0.25–0.30 s, 97 MB | 0.9–1.2 s, 0.73–0.80 s, 103 MB | 2.7× |
+| `tests/aot/cases/dead_path_rekind_local.php` (528 lines), native | 3.0–3.2 s, 2.4 s, 125 MB | 5.7–6.3 s, 4.4–4.5 s, 172 MB | 1.8× |
+| the same, LLVM backend (object cache warm) | 0.6 s, 0.43 s, 121 MB | 1.6 s, 1.24 s, 125 MB | 2.9× |
+| self-compile, `--backend=native --no-cache -j 9` | 159 s, 232 s, 2.50 GB | 779 s, 1969 s, 2.42 GB | 8.5× |
+| self-compile, quieter host (`mc2` → `mc3`) | 106 s, 214 s, 2.70 GB (round start) | 529 s, 2121 s, 3.56 GB | 9.9× |
+
+Self-compile phases (`NBE_TIME`, `MANTICORE_PHASE_TRACE`): front end to the stdlib rounds 95 → 379 s; lowering CPU
+12.5 → 16.3 s; the inline loop 42 → 2715 s CPU (summed over the workers; 344 s wall). The slowdown is not the stdlib
+bodies (#821): `sample` of the parent in the front end and of an inline-loop worker shows conversion at the boundary
+between erased and typed arrays.
+
+- Front end (top of stack): `__nrt_cell_same` (`Type::unionWith`, `InferTypes::unionTypes` comparing cells),
+  `__nrt_a_typed` (`Walk::children` converting each `children()` result, a cell-hinted list, into its typed `Node[]`
+  return: a copy per call), `__nrt_a_cellify` / `__nrt_a_copy` / `__nrt_a_elem_dup`, string retain / release, `memmove`.
+- Inline loop: `EhVerify::check` → `callLeaves($op, $leaves)` hands a cell-held `?array $leaves` (the whole program's
+  leaves map, `$leaves ??= self::leaves($fns)`) to a typed `array<string, bool>` parameter: `__nrt_a_claim` +
+  `__nrt_a_cellify` + `__nrt_a_copy` of the whole map per call op — quadratic in the program. Then `__nrt_cell_drop`,
+  string rc and `memmove` of those copies.
+
+Both have one remedy: convert once, not per use — a cell local converted for a typed parameter keeps the converted
+buffer (its hint then fits and the next call is a retain), and a producer whose declared element type is typed should
+build a typed buffer instead of a cell-hinted one.
+
+### `tests/aot` under `mc1`
+
+`MANTICORE=bin/mc1 bash tests/aot/run.sh -j 0` (the runner now takes `MANTICORE=`; the default LLVM backend, so it
+exercises `mc1`'s front end and LLVM emitter) was stopped by user decision at 1 877 of 2 907 cases (the host carried
+three all-core gates; CI covers the LLVM path): 1 861 pass, 16 fail. Each failure, rerun alone, is one root cause:
+`compile failed (emit): Undefined array key 0` in `EmitLlvmObjects` (`[$fsym, $cnt] = $fill` after
+`spreadFillHelper` returned a cached null) — the open `array{…}|null` element row of §27. The cache
+`$spreadFillSyms` is `array<string, array{0: string, …}|null>`; `LowerTypes` keeps `array<K, V>|null` a cell element
+but not a shape `|null`, so the element is a raw array and a stored null reads back as native's `[]`. Native repro
+(passes on the LLVM backend, so not an xfail case): a class caching `?array{0: string, 1: int, 2: string, 3: string}`
+results by key, `$result = null; if (…) { $result = [...]; } $this->syms[$key] = $result; return $result;`, read
+back through `array_key_exists`. Cases: `async_pool_basic`, `byref_erased_receiver_disagreeing_holders`,
+`dyn_method_{arm_helpers, inline_fallback_shared, leading_spread, spread_forward, spread_result_owned}`,
+`erased_spread_{method_typed_pack, ctor_with_byref_class}`, `mysqli_{fq_probe, stubs, fq_reflection, string_probe,
+surface}`, `native_dyn_method_prelude_class`, `new_dynamic_name_sorted_table` — every program that reaches a
+dynamic call with a spread. `tools/native_refusals.sh` was not run this round (stopped with the suite, same reason).
+
+**Checks**: `tests/native/run.sh -P 6` 510 / 510 with `bin/manticore`, and 510 / 510 with `MC=bin/mc1`; ELF objects of
+all 510 cases byte-identical from `mc1` and `mc2`; `bin/build` three times after the last compiler change (below).
+
+### Before native self-host can be the default
+
+1. The `array{…}|null` element row (above, §27): the 16 `tests/aot` failures under `mc1`. The front-end fix tried in
+   §27 exposed an LLVM-path bug two generations on; it needs that bug found first, or a native-side representation of a
+   nullable shape element.
+2. The rest of `tests/aot` under `mc1` (stopped at 1 877) and the native tally with `mc1` as the compiler.
+3. Speed: the native-built compiler is ~2× slower on small programs and ~9× on the self-compile (conversion at
+   erased / typed boundaries, above); `bin/build --native` is ~2 min while the installed compiler is LLVM-built, ~10 min
+   once it is native-built.
+4. #824 on the LLVM path (the closure edge tables) — harmless to the native loop, which drops the LLVM-built
+   generation after one step.
+5. The Linux gate (amd64 and arm64 self-host) and difftest, then the `BOOTSTRAP_VERSION` two-step for the from-pin
+   bootstrap.
+
+`bin/build --native` (prototype, `94b83a823`): pass 1 is `bin/manticore compile --backend=native --no-analyze -j 0 src`;
+smoke test, pass 2 (`lib/*.o` through the new binary's LLVM path) and the stubs are unchanged; refuses `--fast` /
+`--pgo`. Not run end to end this round (the host was saturated); its pass 1 is the command the fixpoint used.
 ## 40. The stdlib on an unsafe surface, round 2 (2026-11-25, `spike/native-unsafe2`)
 
 Design: [unsafe-stdlib.md](unsafe-stdlib.md) (updated as built); inventory: [unsafe-inventory.md](unsafe-inventory.md); plan row:

@@ -75,6 +75,10 @@ trait LowerCycles
             } elseif ($k === 'a') {
                 $rows[] = [$off, CycleRuntime::E_ARR, null];
             }
+            if (\getenv('NBE_CC_TRACE') === '1') {
+                \fwrite(\STDERR, 'cc: #' . (string)$id . ' capture ' . (string)$i . ' ' . $t->toString() . ' kind ' . $k
+                    . ($this->cloRef($id, $i) ? ' by-ref' : '') . "\n");
+            }
         }
         return $rows;
     }
@@ -209,6 +213,16 @@ trait LowerCycles
         for ($v = 1; $v < $n; $v++) {
             if ($size[$comp[$v]] > 1 || isset($self[$v])) {
                 $out[$names[$v]] = true;
+            }
+        }
+        if (\getenv('NBE_CC_TRACE') === '1') {
+            // debug: every node, the nodes its edge rows reach (0 = any object), and the verdict
+            for ($v = 1; $v < $n; $v++) {
+                $to = [];
+                foreach ($adj[$v] as $w) {
+                    $to[] = $w === 0 ? '*' : $names[$w];
+                }
+                \fwrite(\STDERR, 'cc: ' . $names[$v] . ' -> [' . \implode(',', $to) . ']' . (isset($out[$names[$v]]) ? ' cyclic' : '') . "\n");
             }
         }
         return $this->ccCyc = $out;
