@@ -1,0 +1,105 @@
+int(2)
+int(5)
+int(2)
+int(6)
+int(4)
+bool(false)
+bool(false)
+int(1)
+int(3)
+int(2)
+strpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)
+int(3)
+int(2)
+int(1)
+int(1)
+int(1)
+string(7) "F00 B00"
+int(4)
+string(11) "xyzcxyzcxyz"
+int(3)
+string(3) "bnn"
+int(3)
+string(10) "baNANANANA"
+int(2)
+string(6) "banana"
+int(0)
+string(1) "x"
+int(1)
+string(5) "short"
+int(0)
+string(3) "abc"
+int(0)
+string(4) "a-b-"
+int(2)
+string(2) "cc"
+int(3)
+array(2) {
+  ["x"]=>
+  string(2) "bb"
+  ["y"]=>
+  string(2) "bb"
+}
+int(3)
+string(5) "heLLo"
+array(4) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+  [2]=>
+  string(0) ""
+  [3]=>
+  string(1) "c"
+}
+array(1) {
+  [0]=>
+  string(0) ""
+}
+array(2) {
+  [0]=>
+  string(0) ""
+  [1]=>
+  string(0) ""
+}
+array(3) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+  [2]=>
+  string(1) "c"
+}
+array(3) {
+  [0]=>
+  string(0) ""
+  [1]=>
+  string(0) ""
+  [2]=>
+  string(0) ""
+}
+array(1) {
+  [0]=>
+  string(12) "no-separator"
+}
+array(2) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(5) "b,c,d"
+}
+array(2) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+}
+array(1) {
+  [0]=>
+  string(7) "a,b,c,d"
+}
+array(0) {
+}
+int(1001)
+int(2000)
+int(999)

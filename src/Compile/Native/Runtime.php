@@ -46,6 +46,9 @@ final class Runtime
     private const STR_QUAR = 'nrt_chk_sq';
     private const STR_QI = 'nrt_chk_si';
     private const STR_QN = 4096;
+    /** The small-string free lists ({@see poolPop}); each has its `_n` count word. */
+    private const STR_POOL0 = 'nrt_spool0';
+    private const STR_POOL1 = 'nrt_spool1';
     /** The set_exception_handler stack: push a function pointer, pop one. */
     public const XH_SET = '__nrt_xh_set';
     /** `(e)`: hand `e` to the current exception handler (1), or 0 when none is set (a shutdown function's throw). */
@@ -537,7 +540,27 @@ final class Runtime
     {
         $len = $b->param();
         $cap = $b->addi($len, 1);
-        $base = $b->call($arena ? self::ARENA_ALLOC : 'malloc', [$b->addi($cap, self::HDR)]);
+        if ($arena) {
+            $base = $b->call(self::ARENA_ALLOC, [$b->addi($cap, self::HDR)]);
+        } else {
+            $base = $b->f->newVreg();
+            $c0 = $b->block();
+            $n0 = $b->block();
+            $c1 = $b->block();
+            $big = $b->block();
+            $fill = $b->block();
+            $b->cbr('gt', $cap, MemoryAbi::STRING_POOL0_CAP, true, $n0, $c0);
+            $b->at($c0);
+            $this->poolPop($b, self::STR_POOL0, MemoryAbi::STRING_POOL0_CAP, $base, $cap, $fill);
+            $b->at($n0);
+            $b->cbr('gt', $cap, MemoryAbi::STRING_POOL1_CAP, true, $big, $c1);
+            $b->at($c1);
+            $this->poolPop($b, self::STR_POOL1, MemoryAbi::STRING_POOL1_CAP, $base, $cap, $fill);
+            $b->at($big);
+            $b->mov($base, $b->call('malloc', [$b->addi($cap, self::HDR)]));
+            $b->br($fill);
+            $b->at($fill);
+        }
         $zero = $b->k(0);
         $b->st($zero, $base, MemoryAbi::STRING_HASH_AT);
         $b->st($cap, $base, MemoryAbi::STRING_CAP_AT);
@@ -580,11 +603,67 @@ final class Runtime
             if (Program::$check) {
                 $this->quarantineStr($b, $s);
             } else {
-                $b->call('free', [$b->addi($s, -self::HDR)], false);
+                $this->reclaim($b, $s, $done);
             }
         }
         $b->at($done);
         $b->ret();
+    }
+
+    /**
+     * The small-string free lists (LLVM's `__mir_strpool0/1`): a block of class `$cls` comes off list `$sym` when
+     * one is there, else from malloc; either way its cap word becomes the class cap. Leaves `$base` set, jumps to `$fill`.
+     */
+    private function poolPop(LirBuilder $b, string $sym, int $cls, int $base, int $cap, LirBlock $fill): void
+    {
+        $this->bss[$sym] = 8;
+        $this->bss[$sym . '_n'] = 8;
+        $pop = $b->block();
+        $mal = $b->block();
+        $head = $b->adr($sym);
+        $h = $b->ld($head, 0);
+        $b->mov($cap, $b->k($cls));
+        $b->cbr('eq', $h, 0, true, $mal, $pop);
+        $b->at($pop);
+        $b->st($b->ld($h, 0), $head, 0);
+        $cnt = $b->adr($sym . '_n');
+        $b->st($b->addi($b->ld($cnt, 0), -1), $cnt, 0);
+        $b->mov($base, $h);
+        $b->br($fill);
+        $b->at($mal);
+        $b->mov($base, $b->call('malloc', [$b->k($cls + self::HDR)]));
+        $b->br($fill);
+    }
+
+    /** A dead heap string's block back to its class list (recognised by the cap word, below the list cap), else to libc. */
+    private function reclaim(LirBuilder $b, int $s, LirBlock $done): void
+    {
+        $base = $b->addi($s, -self::HDR);
+        $cap = $b->ld($s, MemoryAbi::STRING_CAP_OFFSET);
+        $free = $b->block();
+        foreach ([self::STR_POOL0 => MemoryAbi::STRING_POOL0_CAP, self::STR_POOL1 => MemoryAbi::STRING_POOL1_CAP] as $sym => $cls) {
+            $this->bss[$sym] = 8;
+            $this->bss[$sym . '_n'] = 8;
+            $is = $b->block();
+            $next = $b->block();
+            $push = $b->block();
+            $b->cbr('eq', $cap, $cls, true, $is, $next);
+            $b->at($is);
+            $cnt = $b->adr($sym . '_n');
+            $n = $b->ld($cnt, 0);
+            $b->cbr('ge', $n, MemoryAbi::STRING_POOL_MAX, true, $free, $push);
+            $b->at($push);
+            $head = $b->adr($sym);
+            $b->st($b->ld($head, 0), $base, 0);
+            $b->st($base, $head, 0);
+            $b->st($b->addi($n, 1), $cnt, 0);
+            $b->br($done);
+            $b->at($next);
+        }
+        $b->br($free);
+        $b->at($free);
+        $b->call('free', [$base], false);
+        $b->br($done);
     }
 
     /** NBE_CHECK: if (`$a` cond `$c`) print `$msg` and trap. */

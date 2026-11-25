@@ -653,6 +653,10 @@ trait LowerBuiltins
             }
             return $s;
         }
+        if ($name === '__unsafe_str_alloc' && $argc === 1) {
+            $this->intLike($a[0]);
+            return $this->call(Runtime::ALLOC, [$this->expr($a[0])], 's');
+        }
         if (($name === 'cstr_to_str' && $argc === 1) || ($name === 'str_from_buffer' && $argc === 2)) {
             // a C string / buffer copied into a fresh php string (`Ffi\Ptr` is an int-class value here)
             $this->intLike($a[0]);

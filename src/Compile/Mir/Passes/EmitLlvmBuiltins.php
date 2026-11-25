@@ -285,6 +285,7 @@ trait EmitLlvmBuiltins
         if ($name === 'strlen')                       { return $this->biStrlen($args); }
         if ($name === '__str_byte_at')                { return $this->biStrByteAt($args); }
         if ($name === 'str_from_buffer')              { return $this->biStrFromBuffer($args); }
+        if ($name === '__unsafe_str_alloc')           { return $this->biUnsafeStrAlloc($args); }
         if ($name === 'str_bytes')                    { return $this->biStrBytes($args); }
         if ($name === 'manticore_str_bytes')                    { return $this->biStrBytes($args); }
         if ($name === 'manticore_raw_str_bytes')     { return $this->biRawStrBytes($args); }
@@ -2395,6 +2396,27 @@ trait EmitLlvmBuiltins
         $n = $this->lastValue;
         $r = $this->ssa->allocReg();
         $out .= '  ' . $r . ' = call ptr @__mir_str_new(ptr ' . $p . ', i64 ' . $n . ")\n";
+        $this->lastValue = $r;
+        $this->lastValueType = 'ptr';
+        return $out;
+    }
+
+    /**
+     * `__unsafe_str_alloc(int $len): string` — a fresh rc-1 string of `$len`
+     * unspecified bytes, filled through its address (docs/design/native/unsafe-stdlib.md).
+     * @param Node[] $args
+     */
+    private function biUnsafeStrAlloc(array $args): string
+    {
+        $out = $this->emitIntArg($args[0]);
+        // __mir_str_alloc counts the NUL: len = n - 1
+        $n = $this->ssa->allocReg();
+        $out .= '  ' . $n . ' = add i64 ' . $this->lastValue . ", 1\n";
+        $r = $this->ssa->allocReg();
+        $out .= '  ' . $r . ' = call ptr @__mir_str_alloc(i64 ' . $n . ")\n";
+        $e = $this->ssa->allocReg();
+        $out .= '  ' . $e . ' = getelementptr i8, ptr ' . $r . ', i64 ' . $this->lastValue . "\n";
+        $out .= '  store i8 0, ptr ' . $e . "\n";
         $this->lastValue = $r;
         $this->lastValueType = 'ptr';
         return $out;

@@ -600,7 +600,7 @@ trait InferCalls
             || $n === 'addslashes' || $n === 'strrev' || $n === 'var_export' || $n === '__mc_json_escape'
             || $n === '__mc_b64_enc' || $n === '__mc_b64_dec' || $n === '__mc_bin2hex' || $n === '__mc_hex2bin'
             || $n === '__mir_str_replace_one' || $n === '__mc_url_encode' || $n === '__mc_url_decode' || $n === '__mc_str_ireplace_one'
-            || $n === 'str_from_buffer' || $n === 'cstr_to_str'
+            || $n === 'str_from_buffer' || $n === 'cstr_to_str' || $n === '__unsafe_str_alloc'
             || $n === 'gettype' || $n === 'get_debug_type'
             || $n === '__mir_float_repr') {
             return Type::string_();

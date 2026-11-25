@@ -39,18 +39,22 @@ function __nat_explode(string $separator, string $string, int $limit = PHP_INT_M
     /** @var string[] $parts */
     $parts = [];
     $sl = \strlen($separator);
+    $n = \strlen($string);
+    $p = \Runtime\Unsafe\addr($string);
+    $q = \Runtime\Unsafe\addr($separator);
+    $left = ($limit > 0 ? $limit : ($limit === 0 ? 1 : PHP_INT_MAX)) - 1;
     $pos = 0;
-    $max = $limit > 0 ? $limit : ($limit === 0 ? 1 : PHP_INT_MAX);
-    while (\count($parts) < $max - 1) {
-        $hit = \strpos($string, $separator, $pos);
-        if ($hit === false) {
+    $byte = $sl === 1 ? \Runtime\Unsafe\load_u8($q) : -1;
+    while ($left > 0) {
+        $h = $byte >= 0 ? \Runtime\Unsafe\find_byte($p + $pos, $n - $pos, $byte) : \Runtime\Unsafe\find($p + $pos, $n - $pos, $q, $sl);
+        if ($h < 0) {
             break;
         }
-        $h = (int)$hit;
-        $parts[] = \substr($string, $pos, $h - $pos);
-        $pos = $h + $sl;
+        $parts[] = \Runtime\Unsafe\str_from($p + $pos, $h);
+        $pos = $pos + $h + $sl;
+        $left = $left - 1;
     }
-    $parts[] = \substr($string, $pos);
+    $parts[] = \Runtime\Unsafe\str_from($p + $pos, $n - $pos);
     if ($limit >= 0) {
         return $parts;
     }

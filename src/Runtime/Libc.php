@@ -54,6 +54,9 @@ function memcmp(string $a, string $b, #[CType('size_t')] int $n): int {}
 #[Library('c'), Symbol('memchr')]
 function memchr(Ptr $hay, #[CType('int')] int $byte, #[CType('size_t')] int $n): Ptr {}
 
+#[Library('c'), Symbol('memmem')]
+function memmem(Ptr $hay, #[CType('size_t')] int $hn, Ptr $needle, #[CType('size_t')] int $nn): Ptr {}
+
 // ── Strings (NUL-terminated) ───────────────────────────────────────────
 
 #[Library('c'), Symbol('strlen')]

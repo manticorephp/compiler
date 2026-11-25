@@ -295,6 +295,7 @@ final class UndefinedFunctionScan
         'sqrt',
         'str_bytes',
         'str_from_buffer',
+        '__unsafe_str_alloc',
         'str_repeat',
         'strcspn',
         'stripos',

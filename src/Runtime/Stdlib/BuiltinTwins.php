@@ -51,12 +51,42 @@ function str_repeat(string $string, int $times): string
 
 function strtolower(string $string): string
 {
-    return \strtolower($string);
+    return \__mc_ascii_case($string, 0x3F3F3F3F3F3F3F3F, 0x2525252525252525, 65);
 }
 
 function strtoupper(string $string): string
 {
-    return \strtoupper($string);
+    return \__mc_ascii_case($string, 0x1F1F1F1F1F1F1F1F, 0x0505050505050505, 97);
+}
+
+/**
+ * The ASCII case flip of the bytes in `[$lo, $lo + 25]` (php's locale-independent strtoupper / strtolower), on the
+ * unsafe surface: eight bytes a step (SWAR: per byte, `$addLo` = 0x80 - lo and `$addHi` = 0x80 - (lo + 26) set the
+ * high bit of a byte at or past each bound; a byte in range has exactly one of them, and only a byte < 0x80 counts),
+ * then a byte loop for the tail. The body behind a call by run-time name; a direct call is the LLVM builtin / the
+ * native LIR helper, which stays until this body reaches it (docs/design/native/stdlib.md §38).
+ */
+function __mc_ascii_case(string $s, int $addLo, int $addHi, int $lo): string
+{
+    $n = \strlen($s);
+    $out = \Runtime\Unsafe\str_alloc($n);
+    $p = \Runtime\Unsafe\addr($s);
+    $o = \Runtime\Unsafe\addr($out);
+    $i = 0;
+    while ($i + 8 <= $n) {
+        $w = \Runtime\Unsafe\load_i64($p + $i);
+        $h = $w & 0x7F7F7F7F7F7F7F7F;
+        $m = (\Manticore\wrapping_add($h, $addLo) ^ \Manticore\wrapping_add($h, $addHi)) & ~$w & ~0x7F7F7F7F7F7F7F7F;
+        \Runtime\Unsafe\store_i64($o + $i, $w ^ (($m >> 2) & 0x2020202020202020));
+        $i = $i + 8;
+    }
+    $hi = $lo + 25;
+    while ($i < $n) {
+        $c = \Runtime\Unsafe\load_u8($p + $i);
+        \Runtime\Unsafe\store_u8($o + $i, $c >= $lo && $c <= $hi ? $c ^ 32 : $c);
+        $i = $i + 1;
+    }
+    return $out;
 }
 
 function spl_object_id(object $object): int
@@ -72,6 +102,12 @@ function addslashes(string $string): string
 function strlen(string $string): int
 {
     return \strlen($string);
+}
+
+/** The bootstrap twin of the `__unsafe_str_alloc` builtin (src/Runtime/Unsafe.php): a fresh string of `$len` bytes. */
+function __unsafe_str_alloc(int $len): string
+{
+    return \str_repeat("\0", $len);
 }
 
 
