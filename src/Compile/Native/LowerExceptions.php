@@ -1051,7 +1051,7 @@ trait LowerExceptions
             $this->br($no);
             return;
         }
-        $sym = 'nrt_isa_' . (string)$this->nTables++;
+        $sym = 'nrt_isa_' . self::tabHash($ids);
         $bytes = '';
         foreach ($ids as $id) {
             $bytes .= \pack('P', $id);

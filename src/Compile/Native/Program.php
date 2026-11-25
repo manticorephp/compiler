@@ -107,9 +107,26 @@ final class Program
         /** @var LirFunc[] $lirs */
         $lirs = [];
         $tl = \hrtime(true);
+        Lower::cellReturns($fns);
         $verify = \getenv('NBE_CELL_VERIFY') === '1';
-        foreach ($fns as $fd) {
+        // `-j N`: the bodies but `__main` lowered and parked by forked workers, chunk by chunk ({@see lowerParallel});
+        // `__main` comes first and is lowered here before the fork, as in the serial order (later bodies read what
+        // its static initialisation decided)
+        $par = self::$jobs > 1 && \getenv('NBE_REFUSE_ALL') !== '1' && \getenv('NBE_LOWER_PAR') !== '0' && self::lowerWorth($fns);
+        /** @var array<int, LirFunc> $byWorker */
+        $byWorker = [];
+        foreach ($fns as $i => $fd) {
+            if ($par && $fd->name !== '__main') {
+                $par = false;
+                $byWorker = self::lowerParallel($lower, $fns, $rt, $verify);
+            }
             if (isset(Lower::$refusals[$fd->name])) {
+                continue;
+            }
+            if (isset($byWorker[$i])) {
+                $lower->releaseMir($fd);
+                $lirs[] = $byWorker[$i];
+                unset($byWorker[$i]);
                 continue;
             }
             try {
@@ -133,6 +150,7 @@ final class Program
             $lower->releaseMir($fd);
             $lirs[] = $lf;
         }
+        $lower->settle($rt);
         if (\Compile\Stats::reporting()) {
             $ops = 0;
             $cv = 0;
@@ -231,6 +249,289 @@ final class Program
         $p->debug->unit = $unit;
         $p->libs = $libs;
         return $p;
+    }
+
+    /** Functions per lowering chunk at most: a bigger source group is split by name hash ({@see lowerChunks}) */
+    private const CHUNK_FNS = 256;
+    /** Lowered ops a function is reckoned at when deciding whether forked lowering pays ({@see PAR_MIN}) */
+    private const OPS_PER_FN = 500;
+    /** NBE_TIME: microseconds the `-j` lowering workers spent lowering (without parking), summed */
+    private static int $lowerCpuUs = 0;
+
+    /** @param \Compile\Mir\FunctionDef[] $fns */
+    private static function lowerWorth(array $fns): bool
+    {
+        $env = \getenv('NBE_PAR_MIN');
+        $min = \is_string($env) && $env !== '' ? (int)$env : self::PAR_MIN;
+        return \count($fns) * self::OPS_PER_FN >= $min;
+    }
+
+    /**
+     * The lowering chunks (docs/design/native/parallel.md §8): the functions but `__main` grouped by source file (a
+     * file-less body — prelude, generated — by its class or namespace), a group past {@see CHUNK_FNS} split by the
+     * hash of the function name. A chunk's members follow from the program's content alone, not from sizes or `-j`;
+     * each lists its functions in lowering order. Largest first, for the dynamic schedule.
+     * @param \Compile\Mir\FunctionDef[] $fns
+     * @return list<list<int>>
+     */
+    private static function lowerChunks(array $fns): array
+    {
+        /** @var array<string, list<int>> $groups */
+        $groups = [];
+        foreach ($fns as $i => $fd) {
+            if ($fd->name === '__main' || isset(Lower::$refusals[$fd->name])) {
+                continue;
+            }
+            $key = $fd->file;
+            if ($key === '') {
+                $cut = \strpos($fd->name, '__');
+                $ns = \strrpos($fd->name, '\\');
+                $key = '#' . ($cut !== false && $cut > 0 ? \substr($fd->name, 0, $cut) : ($ns !== false ? \substr($fd->name, 0, $ns) : ''));
+            }
+            $groups[$key][] = (int)$i;
+        }
+        /** @var list<list<int>> $out */
+        $out = [];
+        foreach ($groups as $ids) {
+            $n = \count($ids);
+            if ($n <= self::CHUNK_FNS) {
+                $out[] = $ids;
+                continue;
+            }
+            $k = \intdiv($n + self::CHUNK_FNS - 1, self::CHUNK_FNS);
+            /** @var array<int, list<int>> $parts */
+            $parts = [];
+            foreach ($ids as $i) {
+                $parts[\abs(\crc32($fns[$i]->name)) % $k][] = $i;
+            }
+            \ksort($parts);
+            foreach ($parts as $p) {
+                $out[] = $p;
+            }
+        }
+        \usort($out, fn(array $a, array $b): int => \count($b) <=> \count($a));
+        return $out;
+    }
+
+    /**
+     * Lowering in {@see $jobs} forked workers (docs/design/native/parallel.md §8). Each worker takes chunks
+     * ({@see lowerChunks}) as they come, lowers and parks every body of one, and answers the parked bodies with their
+     * skeletons ({@see Skel::wire}) and the generator resume bodies the chunk made; at the end it answers what it added
+     * to the program-wide sets ({@see Lower::parDelta}), merged here. A body's LIR depends on the body and the tables
+     * computed before the loop only, and the sets are ordered by key once lowering ends ({@see Lower::settle}), so the
+     * program is the serial one for any `-j`. A worker that dies or throws (a refusal) makes this answer nothing: the
+     * caller lowers everything in process and reports the error as `-j 1` does.
+     * @param \Compile\Mir\FunctionDef[] $fns
+     * @return array<int, LirFunc> position in `$fns` → its parked body
+     */
+    private static function lowerParallel(Lower $lower, array $fns, Runtime $rt, bool $verify): array
+    {
+        $chunks = self::lowerChunks($fns);
+        if ($chunks === []) {
+            return [];
+        }
+        $n = \min(self::$jobs, \count($chunks));
+        /** @var list<int> $jobFd */
+        $jobFd = [];
+        /** @var list<int> $resFd */
+        $resFd = [];
+        /** @var list<int> $pids */
+        $pids = [];
+        for ($w = 0; $w < $n; $w++) {
+            $jp = Wire::pipe();
+            $rp = Wire::pipe();
+            if ($jp === [] || $rp === []) {
+                break;
+            }
+            $pid = \pcntl_fork();
+            if ($pid === 0) {
+                Wire::close($jp[1]);
+                Wire::close($rp[0]);
+                foreach ($jobFd as $fd) {
+                    Wire::close($fd);
+                }
+                foreach ($resFd as $fd) {
+                    Wire::close($fd);
+                }
+                self::lowerWorker($lower, $fns, $chunks, $rt, $verify, $jp[0], $rp[1]);
+                \Runtime\Libc\sys_exit_raw(0);
+            }
+            Wire::close($jp[0]);
+            Wire::close($rp[1]);
+            if ($pid < 0) {
+                Wire::close($jp[1]);
+                Wire::close($rp[0]);
+                break;
+            }
+            $jobFd[] = $jp[1];
+            $resFd[] = $rp[0];
+            $pids[] = $pid;
+        }
+        $n = \count($pids);
+        /** @var array<int, LirFunc> $out */
+        $out = [];
+        /** @var list<LirFunc> $resumes */
+        $resumes = [];
+        /** @var array<int, bool> $busy */
+        $busy = [];
+        $next = 0;
+        $ok = $n > 0;
+        $left = \count($chunks);
+        while ($ok && $left > 0) {
+            for ($w = 0; $w < $n && $next < \count($chunks); $w++) {
+                if (isset($busy[$w])) {
+                    continue;
+                }
+                if (!Wire::send($jobFd[$w], Wire::pack(['C', (string)$next]))) {
+                    $ok = false;
+                    break;
+                }
+                $busy[$w] = true;
+                $next++;
+            }
+            if (!$ok || $busy === []) {
+                $ok = false;
+                break;
+            }
+            /** @var list<int> $ws */
+            $ws = [];
+            /** @var list<int> $fds */
+            $fds = [];
+            foreach ($busy as $w => $_) {
+                $ws[] = $w;
+                $fds[] = $resFd[$w];
+            }
+            $w = $ws[Wire::ready($fds)];
+            unset($busy[$w]);
+            $res = Wire::recv($resFd[$w]);
+            if ($res === null || !\str_starts_with($res, '1:R')) {
+                if ($res !== null && \getenv('NBE_TIME') === '1') {
+                    \fwrite(\STDERR, 'native: lowering worker failed (lowering in process): ' . (Wire::unpack($res)[1] ?? '') . "\n");
+                }
+                $ok = false;
+                break;
+            }
+            $f = Wire::unpack($res);
+            $skels = Skel::unwire($f[1], $w);
+            self::$parkUs += (int)$f[2];
+            self::$lowerCpuUs += (int)$f[3];
+            $nf = (int)$f[4];
+            $at = 5;
+            for ($k = 0; $k < $nf; $k++) {
+                $lf = new LirFunc($f[$at + 1], $f[$at + 2]);
+                $lf->parked = $f[$at + 3];
+                PartCache::parkedHead($lf->parked, $lf);
+                $lf->skel = $skels[$k];
+                $out[(int)$f[$at]] = $lf;
+                $at += 4;
+            }
+            $nr = \count($f);
+            for (; $at + 2 < $nr; $at += 3) {
+                $g = new LirFunc($f[$at], $f[$at + 1]);
+                PartCache::decodeLir($f[$at + 2], $g);
+                $resumes[] = $g;
+            }
+            $left--;
+        }
+        /** @var list<string> $deltas */
+        $deltas = [];
+        for ($w = 0; $w < $n; $w++) {
+            if ($ok && Wire::send($jobFd[$w], Wire::pack(['Q']))) {
+                $d = Wire::recv($resFd[$w]);
+                if ($d === null || !\str_starts_with($d, '1:D')) {
+                    $ok = false;
+                } else {
+                    $deltas[] = $d;
+                }
+            }
+            Wire::close($jobFd[$w]);
+            Wire::close($resFd[$w]);
+        }
+        foreach ($pids as $pid) {
+            $st = 0;
+            \pcntl_waitpid($pid, $st);
+        }
+        if (!$ok) {
+            // a worker died or refused a body: everything is lowered in process (the same error, reported here)
+            self::$parkUs = 0;
+            self::$lowerCpuUs = 0;
+            Skel::release([]);
+            return [];
+        }
+        foreach ($deltas as $d) {
+            try {
+                $lower->parMerge(Wire::unpack($d)[1], $rt);
+            } catch (\LogicException $e) {
+                \fwrite(\STDERR, $e->getMessage() . "\n");
+                throw $e;
+            }
+        }
+        foreach ($resumes as $g) {
+            $lower->genResumes[] = $g;
+        }
+        return $out;
+    }
+
+    /**
+     * A `-j` lowering worker: per chunk `C <index>` its bodies lowered and parked, answered as `R`, skeletons, park
+     * and lowering microseconds, then per body its position, name, symbol and parked form, then per generator resume
+     * body its name, symbol and LIR; on `Q` its additions to the program-wide sets (`D`); a refusal or any other
+     * error answers `X`.
+     * @param \Compile\Mir\FunctionDef[] $fns
+     * @param list<list<int>> $chunks
+     */
+    private static function lowerWorker(Lower $lower, array $fns, array $chunks, Runtime $rt, bool $verify, int $in, int $out): void
+    {
+        $lower->parFork($rt);
+        $lower->genResumes = [];
+        while (true) {
+            $msg = Wire::recv($in);
+            if ($msg === null) {
+                return;
+            }
+            $f = Wire::unpack($msg);
+            if ($f[0] === 'Q') {
+                Wire::send($out, Wire::pack(['D', $lower->parDelta($rt)]));
+                return;
+            }
+            try {
+                /** @var list<LirFunc> $done */
+                $done = [];
+                /** @var list<string> $fields */
+                $fields = [];
+                $park = 0;
+                $t0 = \hrtime(true);
+                foreach ($chunks[(int)$f[1]] as $i) {
+                    $lf = $lower->lowerFunction($fns[$i]);
+                    if ($verify) {
+                        CellVerify::check($lf);
+                    }
+                    $tp = \hrtime(true);
+                    self::park($lf);
+                    $park += \hrtime(true) - $tp;
+                    $done[] = $lf;
+                    $fields[] = (string)$i;
+                    $fields[] = $lf->name;
+                    $fields[] = $lf->symbol;
+                    $fields[] = (string)$lf->parked;
+                }
+                $all = \hrtime(true) - $t0;
+                foreach ($lower->genResumes as $g) {
+                    $fields[] = $g->name;
+                    $fields[] = $g->symbol;
+                    $fields[] = PartCache::encodeLir($g);
+                }
+                $lower->genResumes = [];
+                $head = ['R', Skel::wire($done), (string)\intdiv($park, 1000), (string)\intdiv($all - $park, 1000), (string)\count($done)];
+                $res = Wire::pack(\array_merge($head, $fields));
+            } catch (\Throwable $e) {
+                Wire::send($out, Wire::pack(['X', $e->getMessage()]));
+                return;
+            }
+            if (!Wire::send($out, $res)) {
+                return;
+            }
+        }
     }
 
     /**
@@ -386,7 +687,7 @@ final class Program
         self::$leaves = $leaves;
         self::$assertLeaves = $assert ? $leaves : null;
         self::$tolerant = $tolerant;
-        self::$us = ['lower' => self::$lowerUs, 'park' => self::$parkUs, 'inline' => 0, 'opt' => 0, 'regalloc' => 0, 'isel' => 0, 'cache' => 0];
+        self::$us = ['lower' => self::$lowerUs, 'park' => self::$parkUs, 'lowerw' => self::$lowerCpuUs, 'inline' => 0, 'opt' => 0, 'regalloc' => 0, 'isel' => 0, 'cache' => 0];
         Optimize::$time = $time;
         self::$cat = ['user' => 0, 'lib' => 0, 'rt' => 0];
         self::$keys = [];
