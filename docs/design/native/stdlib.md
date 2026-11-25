@@ -1623,3 +1623,83 @@ ELF arm64, ELF x86_64) PASS.
 every chunk a hit); `--arch x86_64` 466 / 468 (`nat_cell_dispatch_std_default`, `nat_m17_refused`: no x86_64 libssl under
 Rosetta); `--linux` 504 / 504; `bin/build` three times, binaries identical; `native_refusals.sh --run` 2814 pass / 28
 wrong (unchanged).
+
+## 37. Front end: the reflection API a `new $c` turned on (2026-11-25, `spike/native-fe`)
+
+Question: the native self-compile's front end cost ~69 s against ~35 s CPU quoted for the LLVM path (#817 step 1,
+`docs/design/front-end-modules.md`). Leading hypothesis: the stdlib compiled from source (§1) doubles what the front end
+infers. **Rejected.** Probe: the frozen `src` copy of §35, `MANTICORE_PHASE_TRACE=1`; the LLVM side through `build
+--apps-only` of a manifest with the application redirected (a plain `compile src` refuses: the stdlib classes are
+declared twice); macOS arm64, a loaded host (load 6–60), so pairs run back to back.
+
+**What enters the passes** (functions after `LowerFromAst`, top-level statements of their bodies):
+
+| | functions | statements |
+|---|---|---|
+| LLVM path | 11 853 | 84 216 |
+| native, base | 32 239 | 122 870 |
+| of the native surplus: reflection functions the front end synthesized | 19 659 | 39 329 |
+| of it: stdlib / `prelude/native` unit (one round, 5 124 lines, 586 declarations) | ~470 | |
+| of it: `Reflection*` prelude classes | ~270 | |
+
+The synthesized ones: `__mc_rtramp_*` 8 681 (an invoke trampoline per method), `__mc_pget_*` / `__mc_pset_*` 3 583 each
+(property accessors), `__mc_pdef_*` 1 158 (parameter defaults), `__mc_uninit_*` 651, `__mc_cdoc_*` 517, `__mc_cfile_*`
+508, `__mc_fntramp_*` 360, `__mc_consts_*` 191, attributes, interface lists. Cause: `PreludeDemand::dynClassLookup`
+(`new $cls`, `new (…)`) / `dynInstanceof` turned `$useReflection` on for every native program, because the native
+backend builds `new $c` through the reflection registry's constructor trampolines. The compiler's own source does
+`new $cls`, so its native front end synthesized, inferred and narrowed the whole reflection API for 651 classes, and the
+backend lowered most of it (38 800 functions lowered, against ~12 000 bodies of program). The stdlib unit is ~2 % of
+the input.
+
+**Fix** (`297f81c88`, `cdd7b6618`): `new $c` / `instanceof $t` / is_a / class_exists of a run-time name read only the registry's
+class rows (`__nat_new_dyn`, `__nat_is_a_str`, `__nat_class_exists`: flags, name, parent, the constructor's row and
+trampoline, the interface list; `__nat_bind_named` the constructor's parameter defaults). Without a reflection API
+mention the front end now synthesizes the class registry only (`LowerFromAst::$includeClassRegistry`): a constructor
+trampoline per class (`TrampolineSynth::ctorSourceFor`), the constructor's `__mc_pdef_*`, the interface lists. No method
+trampolines, accessors, allocator, enum case tables, constant / file / doc / attribute factories, closure reflection
+metadata, `Reflection*` prelude. The dynamic-method table's own trampolines still come from `sourceFor`, minus the
+constructor ones (`TrampolineSynth::$noCtor`). The records point at the absent functions with a 0 field, as before for
+non-rooted ones. A program that mentions a `Reflection*` class keeps the full set. Found on the way: `foreach` over a
+generator a program never creates (a reached prelude helper taking a `Generator`) referenced the `Generator`
+descriptor without marking the class used (`LowerGenerators::genIterHandle`); the reflection roots had hidden it. And
+(`cdd7b6618`, found by the tally: `dyn_ctor_defaults` crashed) `$o->__construct()` on a cell receiver boxed the
+constructor's return register as the call's cell (an untyped method returning no value is `unknown`), and the site's
+drop released garbage; it is php's null now (`LowerCellObjects::cellMethodCall`). It passed before on what the register happened to hold.
+
+**Front-end CPU** (run killed after `native stdlib rounds` / the LLVM `precision:` line; two interleaved series):
+
+| | CPU s | functions at `Verify` |
+|---|---|---|
+| LLVM path | 54.6 / 51.5 | 12 005 |
+| native, base | 73.6 / 70.2 | 32 523 |
+| **native, new** | **63.4 / 60.6** | 21 335 |
+
+Per pass, the base surplus over the LLVM path (one pair): every full `InferTypes` run +1–2.5 s (×12), `LowerFromAst`
++1.6 s, `SpillFreshBases` / `OwnershipFlow` +1.3 s; native-only: `InferTypes native` (after `eraseUnknownParams`)
+4.6 s, `Lower::externCallees` after `Verify` 6.0 s, the stdlib index 1.4 s (`--no-cache` only; on disk otherwise).
+After the fix the gap to the LLVM path is ~9 s CPU: `InferTypes native` ~4.5 s, the `externCallees` walk ~3.5 s, the
+index, the unit. The ~35 s of #817 is an idle-host figure; on this host the LLVM front end takes 51–55 s CPU.
+
+**Whole self-compile** (`NBE_TIME=1 /usr/bin/time -l … --backend=native --no-cache -j 9`, two back-to-back pairs, load
+16–18 and 6–33; base = `48d1e2c02` built in a scratch worktree; every produced compiler prints `--version`):
+
+| | wall | user CPU | front end (to `rounds`) | lowered | backend after it | parent peak |
+|---|---|---|---|---|---|---|
+| base | 138.3 / 124.5 s | 330 / 320 s | 75.0 / 70.0 s | 38 800 fns, 23.0 M ops | 57.6 / 52.4 s | 4.28 / 3.97 GB |
+| **new** | **101.9 / 91.6 s** | **210 / 201 s** | 66.5 / 61.1 s | 18 580 fns, 17.2 M ops | 33.9 / 29.2 s | **2.94 / 2.92 GB** |
+
+The backend win is larger than the front-end one: the reflection functions were reachable (the registry roots every
+rooted class's members), so lowering, inlining and selection ran them too.
+
+**Prebuilt native stdlib**: not built. The unit is ~470 functions per self-compile, its share of the front end ~2 %,
+and native inlines stdlib bodies into callers (the slow bench cases — `json_*`, `explode`, `strops` — are stdlib-body
+quality, which a prebuilt object would freeze behind a call boundary).
+
+**Runtime** (best of 5, base = `48d1e2c02`): every program without a run-time class name compiles to the same text
+(`otool -t` identical): acc 0.13, concat 0.13, dispatch 0.09, fib 0.17, list 0.12, mandel 0.43, vec 0.07, explode
+0.64, json_decode 0.69, strops 0.32, json_utf8 1.43–1.45 s both. `bench/cases/dyn_dispatch` (`new $c`) changes code:
+3.88 → 3.77 s.
+
+**Checks**: `tests/native/run.sh -P 4` 504 / 504; `bin/build` three times, binaries identical; `native_refusals.sh --run`
+2815 pass / 28 wrong (base 2814 / 28; the first run of the registry change alone was 2814 / 29: `dyn_ctor_defaults`, fixed
+by `cdd7b6618`). The compile cache is untouched (no `native_cache_test.php`).
