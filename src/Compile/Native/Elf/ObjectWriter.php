@@ -37,10 +37,12 @@ final class ObjectWriter
      */
     public static function writeObject(string $path, array $functions, array $data, array $bss = [],
                                        array $ptrData = [], array $rwData = [], array $relocs = [],
-                                       ?Debug $dbg = null, ?Text $t = null): void
+                                       ?Debug $dbg = null, ?Text $t = null, bool $shared = false): void
     {
         $t ??= Text::encode($functions);
         $text = $t->bytes;
+        // `$shared` (docs/design/native/object-chunks.md): one of several objects of one program — every data and function
+        // symbol is a hidden global under its own name, so the other objects reference it and the binary exports none
 
         $roOff = self::blobOffsets($data);
         $ro = self::blob($data);
@@ -48,6 +50,7 @@ final class ObjectWriter
         $pd = self::blob($ptrData);
         $rwOff = self::blobOffsets($rwData);
         $rw = self::blob($rwData);
+        /** @var array<string, int> $bssOff */
         $bssOff = [];
         $bssLen = 0;
         foreach ($bss as $name => $size) {
@@ -125,28 +128,37 @@ final class ObjectWriter
             $syms[] = \pack('VCCvPP', 0, 0x03, 0, $sec, 0, 0);
             $secSym[$k] = $n++;
         }
-        $n = self::localSyms($roOff, $data, self::RODATA, $strtab, $syms, $symIdx, $n);
-        $n = self::localSyms($pdOff, $ptrData, self::DATARELRO, $strtab, $syms, $symIdx, $n);
-        $n = self::localSyms($rwOff, $rwData, self::DATA, $strtab, $syms, $symIdx, $n);
-        foreach ($bssOff as $name => $o) {
-            $syms[] = \pack('VCCvPP', \strlen($strtab), 0x01, 0, self::BSS, $o, $bss[$name]);
-            $strtab .= 'l_' . $name . "\0";
-            $symIdx[$name] = $n++;
+        /** @var array<string, bool> $isData */
+        $isData = [];
+        foreach ($roOff as $name => $_) {
+            $isData[$name] = true;
+        }
+        foreach ($pdOff as $name => $_) {
+            $isData[$name] = true;
+        }
+        foreach ($rwOff as $name => $_) {
+            $isData[$name] = true;
+        }
+        foreach ($bssOff as $name => $_) {
+            $isData[$name] = true;
+        }
+        if (!$shared) {
+            $n = self::dataSyms($roOff, $data, $pdOff, $ptrData, $rwOff, $rwData, $bssOff, $bss, false, $strtab, $syms, $symIdx, $n);
         }
         /** @var array<string, bool> $undef */
         $undef = [];
         foreach ($t->relocSym as $name) {
-            if (!isset($t->off[$name]) && !isset($symIdx[$name])) {
+            if (!isset($t->off[$name]) && !isset($isData[$name])) {
                 $undef[$name] = true;
             }
         }
         foreach ($drTarget as $name) {
-            if (!isset($t->off[$name]) && !isset($symIdx[$name])) {
+            if (!isset($t->off[$name]) && !isset($isData[$name])) {
                 $undef[$name] = true;
             }
         }
-        $local = $dbg !== null;
-        $names = $dbg !== null ? $dbg->symbolNames(\array_keys($t->off), $undef + ['main' => true]) : [];
+        $local = $dbg !== null && !$shared;
+        $names = $local ? $dbg->symbolNames(\array_keys($t->off), $undef + ['main' => true]) : [];
         foreach ($t->off as $name => $o) {
             if ($local && $name !== 'main') {
                 $syms[] = \pack('VCCvPP', \strlen($strtab), 0x02, 0, self::TEXT, $o, $t->size[$name]);
@@ -155,9 +167,12 @@ final class ObjectWriter
             }
         }
         $firstGlobal = $n;
+        if ($shared) {
+            $n = self::dataSyms($roOff, $data, $pdOff, $ptrData, $rwOff, $rwData, $bssOff, $bss, true, $strtab, $syms, $symIdx, $n);
+        }
         foreach ($t->off as $name => $o) {
             if (!$local || $name === 'main') {
-                $syms[] = \pack('VCCvPP', \strlen($strtab), 0x12, 0, self::TEXT, $o, $t->size[$name]);
+                $syms[] = \pack('VCCvPP', \strlen($strtab), 0x12, $shared && $name !== 'main' ? 2 : 0, self::TEXT, $o, $t->size[$name]);
                 $strtab .= $name . "\0";
                 $symIdx[$name] = $n++;
             }
@@ -250,11 +265,39 @@ final class ObjectWriter
      * @param string[] $syms
      * @param array<string, int> $symIdx
      */
-    private static function localSyms(array $offs, array $blobs, int $sec, string &$strtab, array &$syms, array &$symIdx, int $n): int
+    private static function localSyms(array $offs, array $blobs, int $sec, string &$strtab, array &$syms, array &$symIdx, int $n, bool $shared = false): int
     {
         foreach ($offs as $name => $o) {
-            $syms[] = \pack('VCCvPP', \strlen($strtab), 0x01, 0, $sec, $o, \strlen($blobs[$name]));
-            $strtab .= 'l_' . $name . "\0";
+            // (shared: a hidden global object symbol under its own name)
+            $syms[] = \pack('VCCvPP', \strlen($strtab), $shared ? 0x11 : 0x01, $shared ? 2 : 0, $sec, $o, \strlen($blobs[$name]));
+            $strtab .= ($shared ? '' : 'l_') . $name . "\0";
+            $symIdx[$name] = $n++;
+        }
+        return $n;
+    }
+
+    /**
+     * The data symbols of the four data sections: local `l_<name>`, or (`$shared`) hidden globals `<name>`.
+     * @param array<string, int> $roOff
+     * @param array<string, string> $data
+     * @param array<string, int> $pdOff
+     * @param array<string, string> $ptrData
+     * @param array<string, int> $rwOff
+     * @param array<string, string> $rwData
+     * @param array<string, int> $bssOff
+     * @param array<string, int> $bss
+     * @param string[] $syms
+     * @param array<string, int> $symIdx
+     */
+    private static function dataSyms(array $roOff, array $data, array $pdOff, array $ptrData, array $rwOff, array $rwData, array $bssOff, array $bss,
+                                     bool $shared, string &$strtab, array &$syms, array &$symIdx, int $n): int
+    {
+        $n = self::localSyms($roOff, $data, self::RODATA, $strtab, $syms, $symIdx, $n, $shared);
+        $n = self::localSyms($pdOff, $ptrData, self::DATARELRO, $strtab, $syms, $symIdx, $n, $shared);
+        $n = self::localSyms($rwOff, $rwData, self::DATA, $strtab, $syms, $symIdx, $n, $shared);
+        foreach ($bssOff as $name => $o) {
+            $syms[] = \pack('VCCvPP', \strlen($strtab), $shared ? 0x11 : 0x01, $shared ? 2 : 0, self::BSS, $o, $bss[$name]);
+            $strtab .= ($shared ? '' : 'l_') . $name . "\0";
             $symIdx[$name] = $n++;
         }
         return $n;

@@ -158,6 +158,43 @@ final class Text
         return new CodePiece($f[0], $ra, $rs, $mo, $mi, (int)$f[5]);
     }
 
+    /**
+     * Function `$name` of another object as an index entry only (docs/design/native/object-chunks.md): its size and
+     * marks at the next offset, no bytes, no relocations — what the crash table of the program object reads of
+     * every function of the program. `$marks` = {@see CodePiece::wire}'s mark fields (`markOff` list, `markIn` keys).
+     */
+    public function index(string $name, int $size, string $markOff, string $markIn): void
+    {
+        $at = $this->end;
+        $this->off[$name] = $at;
+        $this->size[$name] = $size;
+        $this->end += $size;
+        if ($markOff === '') {
+            return;
+        }
+        $piece = $this->fromWire(Wire::pack(['', '', '', $markOff, $markIn, '0']));
+        $this->markOff[$name] = $piece->markOff;
+        $this->markIn[$name] = $piece->markIn;
+    }
+
+    /** {@see index}'s next offset */
+    private int $end = 0;
+
+    /** Every function of `$t` as index entries ({@see index}), in its order. */
+    public function indexAll(self $t): void
+    {
+        foreach ($t->off as $name => $_) {
+            $name = (string)$name;
+            $this->off[$name] = $this->end;
+            $this->size[$name] = $t->size[$name];
+            $this->end += $t->size[$name];
+            if (isset($t->markOff[$name])) {
+                $this->markOff[$name] = $t->markOff[$name];
+                $this->markIn[$name] = $t->markIn[$name];
+            }
+        }
+    }
+
     /** Append function `$name`'s encoded machine code. */
     public function put(string $name, CodePiece $c): void
     {

@@ -35,9 +35,14 @@ final class ObjectWriter
      */
     public static function writeObject(string $path, array $functions, array $data, array $bss = [],
                                        array $ptrData = [], array $rwData = [], array $relocs = [],
-                                       ?Debug $dbg = null, ?Text $t = null): void
+                                       ?Debug $dbg = null, ?Text $t = null, bool $shared = false): void
     {
         $t ??= Text::encode($functions);
+        // `$shared` (docs/design/native/object-chunks.md): one of several objects of one program — every data and function
+        // symbol is a private external (N_PEXT) under its own name, so the other objects reference it and the binary
+        // exports none of them
+        $dk = $shared ? 0x1F : 0x0E;
+        $dp = $shared ? '_' : 'l_';
         // (the text is not copied to pad it: its padding is written with the next section's)
         $text = $t->bytes;
         $textPad = (-\strlen($text)) & 7;
@@ -112,24 +117,24 @@ final class ObjectWriter
         $symIdx = [];
         $n = 0;
         foreach ($csOff as $name => $o) {
-            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 2, 0, $tLen + $o);
-            $strtab .= 'l_' . $name . "\0";
+            $nlist[] = \pack('VCCvP', \strlen($strtab), $dk, 2, 0, $tLen + $o);
+            $strtab .= $dp . $name . "\0";
             $symIdx[$name] = $n++;
         }
         foreach ($pdOff as $name => $o) {
-            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 3, 0, $pAddr + $o);
-            $strtab .= 'l_' . $name . "\0";
+            $nlist[] = \pack('VCCvP', \strlen($strtab), $dk, 3, 0, $pAddr + $o);
+            $strtab .= $dp . $name . "\0";
             $symIdx[$name] = $n++;
         }
         foreach ($rwOff as $name => $o) {
-            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 4, 0, $rAddr + $o);
-            $strtab .= 'l_' . $name . "\0";
+            $nlist[] = \pack('VCCvP', \strlen($strtab), $dk, 4, 0, $rAddr + $o);
+            $strtab .= $dp . $name . "\0";
             $symIdx[$name] = $n++;
         }
         $bo = 0;
         foreach ($bss as $name => $size) {
-            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 5, 0, $bssAddr + $bo);
-            $strtab .= 'l_' . $name . "\0";
+            $nlist[] = \pack('VCCvP', \strlen($strtab), $dk, 5, 0, $bssAddr + $bo);
+            $strtab .= $dp . $name . "\0";
             $symIdx[$name] = $n++;
             $bo += ($size + 15) & ~15;
         }
@@ -148,8 +153,8 @@ final class ObjectWriter
             }
         }
         // functions: readable names, local (all but `main`) with a Debug; the mangled names, all external, without
-        $local = $dbg !== null;
-        $names = $dbg !== null ? $dbg->symbolNames(\array_keys($t->off), $undef + ['main' => true]) : [];
+        $local = $dbg !== null && !$shared;
+        $names = $local ? $dbg->symbolNames(\array_keys($t->off), $undef + ['main' => true]) : [];
         foreach ($t->off as $name => $o) {
             if ($local && $name !== 'main') {
                 $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 1, 0, $o);
@@ -157,10 +162,11 @@ final class ObjectWriter
                 $symIdx[$name] = $n++;
             }
         }
-        $nLocal = $n;
+        // (shared: the data symbols above are external too, so no symbol is local)
+        $nLocal = $shared ? 0 : $n;
         foreach ($t->off as $name => $o) {
             if (!$local || $name === 'main') {
-                $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0F, 1, 0, $o);
+                $nlist[] = \pack('VCCvP', \strlen($strtab), $shared && $name !== 'main' ? 0x1F : 0x0F, 1, 0, $o);
                 $strtab .= '_' . $name . "\0";
                 $symIdx[$name] = $n++;
             }

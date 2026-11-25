@@ -135,6 +135,40 @@ final class PartCache
         }
     }
 
+    /** A chunk object's bundle format (docs/design/native/object-chunks.md) */
+    private const CHUNK_FORMAT = 'ncb1';
+
+    /** Where the object of chunk key `$key` lives (beside its bundle) */
+    public function chunkObject(string $key): string
+    {
+        return $this->dir . '/c-' . $key . '.o';
+    }
+
+    /** A chunk's bundle (`Program::chunkHits`), null when it or its object is missing */
+    public function getChunk(string $key): ?string
+    {
+        $s = @\file_get_contents($this->dir . '/c-' . $key);
+        if (!\is_string($s) || !\str_starts_with($s, self::CHUNK_FORMAT . "\x1d") || !\is_file($this->chunkObject($key))) {
+            return null;
+        }
+        $this->bytesIn += \strlen($s);
+        return \substr($s, \strlen(self::CHUNK_FORMAT) + 1);
+    }
+
+    /** Write a chunk's bundle; its object is already in place ({@see chunkObject}) */
+    public function putChunk(string $key, string $bundle): void
+    {
+        $s = self::CHUNK_FORMAT . "\x1d" . $bundle;
+        $p = $this->dir . '/c-' . $key;
+        $tmp = $p . '.tmp' . (string)\getmypid();
+        if (@\file_put_contents($tmp, $s) === \strlen($s)) {
+            @\rename($tmp, $p);
+            $this->bytesOut += \strlen($s);
+        } else {
+            @\unlink($tmp);
+        }
+    }
+
     /** op names and conditions as literals ({@see decodeLir} maps a decoded name to its literal) */
     private const NAMES = [
         'param' => 'param', 'const' => 'const', 'mov' => 'mov', 'add' => 'add', 'sub' => 'sub', 'mul' => 'mul',

@@ -30,6 +30,12 @@ final class Program
     public array $assertData = [];
     /** Names, files and inline scopes for the symbol table, DWARF and the crash trace (docs/design/native/debuginfo.md) */
     public Debug $debug;
+    /** @var list<string> objects mode (docs/design/native/object-chunks.md): the chunk objects, linked after the program object in this order */
+    public array $objectPaths = [];
+    /** objects mode: every function of every object in link order, size and marks only: the crash table's input */
+    public ?Text $index = null;
+    /** objects mode: the program object is one of several, its symbols private externals ({@see MachO\ObjectWriter::writeObject}) */
+    public bool $shared = false;
 
     public function __construct()
     {
@@ -98,6 +104,7 @@ final class Program
                 }
             }
         }
+        self::$unit = $module->sourceFile;
         $rt = new Runtime();
         $lower = new Lower($fns, $module);
         $lower->useExceptions($rt);
@@ -115,6 +122,17 @@ final class Program
         $par = self::$jobs > 1 && \getenv('NBE_REFUSE_ALL') !== '1' && \getenv('NBE_LOWER_PAR') !== '0' && self::lowerWorth($fns);
         /** @var array<int, LirFunc> $byWorker */
         $byWorker = [];
+        // each lowering chunk is an object of its own (docs/design/native/object-chunks.md); the rest is the program object's
+        /** @var array<int, string> $posChunk position in `$fns` → its chunk's name */
+        $posChunk = [];
+        self::$chunkOf = [];
+        if (self::$objects && !self::$keepInsts) {
+            foreach (self::lowerChunks($fns) as $cn => $ids) {
+                foreach ($ids as $i) {
+                    $posChunk[$i] = (string)$cn;
+                }
+            }
+        }
         foreach ($fns as $i => $fd) {
             if ($par && $fd->name !== '__main') {
                 $par = false;
@@ -125,6 +143,9 @@ final class Program
             }
             if (isset($byWorker[$i])) {
                 $lower->releaseMir($fd);
+                if (isset($posChunk[$i])) {
+                    self::$chunkOf[$byWorker[$i]->symbol] = $posChunk[$i];
+                }
                 $lirs[] = $byWorker[$i];
                 unset($byWorker[$i]);
                 continue;
@@ -148,6 +169,9 @@ final class Program
                 self::$parkUs += \intdiv(\hrtime(true) - $tp, 1000);
             }
             $lower->releaseMir($fd);
+            if (isset($posChunk[$i])) {
+                self::$chunkOf[$lf->symbol] = $posChunk[$i];
+            }
             $lirs[] = $lf;
         }
         $lower->settle($rt);
@@ -248,6 +272,7 @@ final class Program
         $p->debug->names = $names;
         $p->debug->unit = $unit;
         $p->libs = $libs;
+        self::emitObjects($p);
         return $p;
     }
 
@@ -270,9 +295,10 @@ final class Program
      * The lowering chunks (docs/design/native/parallel.md §8): the functions but `__main` grouped by source file (a
      * file-less body — prelude, generated — by its class or namespace), a group past {@see CHUNK_FNS} split by the
      * hash of the function name. A chunk's members follow from the program's content alone, not from sizes or `-j`;
-     * each lists its functions in lowering order. Largest first, for the dynamic schedule.
+     * each lists its functions in lowering order. Keyed by the chunk's name (the group, `#<part>` when split): the
+     * unit of an object of its own (docs/design/native/object-chunks.md).
      * @param \Compile\Mir\FunctionDef[] $fns
-     * @return list<list<int>>
+     * @return array<string, list<int>>
      */
     private static function lowerChunks(array $fns): array
     {
@@ -290,12 +316,12 @@ final class Program
             }
             $groups[$key][] = (int)$i;
         }
-        /** @var list<list<int>> $out */
+        /** @var array<string, list<int>> $out */
         $out = [];
-        foreach ($groups as $ids) {
+        foreach ($groups as $gk => $ids) {
             $n = \count($ids);
             if ($n <= self::CHUNK_FNS) {
-                $out[] = $ids;
+                $out[(string)$gk] = $ids;
                 continue;
             }
             $k = \intdiv($n + self::CHUNK_FNS - 1, self::CHUNK_FNS);
@@ -305,11 +331,10 @@ final class Program
                 $parts[\abs(\crc32($fns[$i]->name)) % $k][] = $i;
             }
             \ksort($parts);
-            foreach ($parts as $p) {
-                $out[] = $p;
+            foreach ($parts as $pk => $p) {
+                $out[(string)$gk . '#' . (string)$pk] = $p;
             }
         }
-        \usort($out, fn(array $a, array $b): int => \count($b) <=> \count($a));
         return $out;
     }
 
@@ -326,7 +351,12 @@ final class Program
      */
     private static function lowerParallel(Lower $lower, array $fns, Runtime $rt, bool $verify): array
     {
-        $chunks = self::lowerChunks($fns);
+        /** @var list<list<int>> $chunks largest first, for the dynamic schedule */
+        $chunks = [];
+        foreach (self::lowerChunks($fns) as $ids) {
+            $chunks[] = $ids;
+        }
+        \usort($chunks, fn(array $a, array $b): int => \count($b) <=> \count($a));
         if ($chunks === []) {
             return [];
         }
@@ -673,12 +703,22 @@ final class Program
             }
         }
         $inl = new Inline($lirs, $leaves, $relocs);
+        $time = \getenv('NBE_TIME') === '1';
+        $cache = Inline::$trace ? null : PartCache::open();
+        // objects mode (docs/design/native/object-chunks.md): every function selected, one object per lowering chunk;
+        // a chunk whose functions' keys all match a cached object takes it, its functions final from the start
+        self::$objOn = self::$objects && !self::$keepInsts;
+        self::$wire = [];
+        self::$exports = [];
+        self::$members = [];
+        self::$chunkHit = [];
+        self::$chunkKey = [];
+        /** @var array<string, list<string>> $pre chunk-cache hits: symbol → its bundle entry */
+        $pre = self::$objOn && $cache !== null && self::$chunkOf !== [] ? self::chunkHits($lirs, $inl, $cache, $assert) : [];
         // the skeletons are read: each parked body is next read whole, from its text
         Skel::release($lirs);
         \Compile\Stats::line('native inline graph');
         $inline = !isset(Optimize::$off['inline']);
-        $time = \getenv('NBE_TIME') === '1';
-        $cache = Inline::$trace ? null : PartCache::open();
         self::$openCache = $cache;
         self::$inl = $inl;
         self::$cur = $p;
@@ -703,10 +743,18 @@ final class Program
         $par = self::$jobs > 1 && $p->text !== null && !$assert && !Inline::$trace
             && self::parallelWorth($lirs, $inl);
         if ($par) {
-            self::linkParallel($inl);
+            self::linkParallel($inl, $pre);
         } else {
+            foreach ($pre as $sym => $e) {
+                $lf = $inl->func((string)$sym);
+                if ($lf !== null) {
+                    self::preFinal($lf, $e, $inl, false);
+                }
+            }
             foreach ($inl->order() as $lf) {
-                self::step($lf);
+                if (!isset($pre[$lf->symbol])) {
+                    self::step($lf);
+                }
             }
         }
         if (\Compile\Stats::reporting()) {
@@ -718,7 +766,11 @@ final class Program
             }
             \Compile\Stats::line('native optimized: ' . (string)$ops . ' ops');
         }
-        if ($inline) {
+        if (self::$objOn) {
+            self::layoutObjects($p, $lirs, $pre, $inl, $cache !== null);
+            $lirs = [];
+        }
+        if ($inline && !self::$objOn) {
             $all = $lirs;
             $lirs = self::live($lirs, $relocs, self::$refs);
             self::$names = [];
@@ -1085,6 +1137,12 @@ final class Program
                 self::$sel[$sym] = $hit[2];
                 self::$hitLir = $hit[1];
                 $inl->done($lf, \abs($hit[0]));
+                if (self::$objOn && $hit[2] === PartCache::UNSELECTED && $p->text !== null) {
+                    // every function is selected in its object: an entry that was inlined everywhere gains its code now
+                    self::$put[$sym] = true;
+                    self::$sel[$sym] = self::code($lf, $p->text)->wire();
+                    PartCache::decodeLir($hit[1], $lf);
+                }
                 self::$us['cache'] = (self::$us['cache'] ?? 0) + \intdiv(\hrtime(true) - $t0, 1000);
                 return 'H';
             }
@@ -1128,12 +1186,23 @@ final class Program
             // what it references is kept for the liveness walk
             if (self::$worker) {
                 self::$stub = PartCache::encodeStub($lf);
-            } else {
+            } elseif (!self::$objOn) {
                 self::$refs[$sym] = self::references($lf);
             }
-            self::$early[$sym] = self::code($lf, $p->text);
+            if (self::$objOn) {
+                self::$wire[$sym] = self::code($lf, $p->text)->wire();
+            } else {
+                self::$early[$sym] = self::code($lf, $p->text);
+            }
             $lf->blocks = [];
             return 'E';
+        }
+        if (self::$objOn && $p->text !== null) {
+            // objects mode: selected too (its object holds every function of its chunk), from a copy: selection
+            // reorders the entry block, and callers copy the optimized body
+            self::$snap = PartCache::encodeLir($lf);
+            self::$wire[$sym] = self::code($lf, $p->text)->wire();
+            PartCache::decodeLir(self::$snap, $lf);
         }
         return 'I';
     }
@@ -1172,7 +1241,8 @@ final class Program
      * alone, so the output is the same for any `-j` and any schedule. A worker that dies or throws leaves its batch to
      * this process, which runs it in process and so reports the same error.
      */
-    private static function linkParallel(Inline $inl): void
+    /** @param array<string, list<string>> $pre chunk-cache hits ({@see chunkHits}): final from the start, never scheduled */
+    private static function linkParallel(Inline $inl, array $pre = []): void
     {
         $order = $inl->order();
         $m = \count($order);
@@ -1187,9 +1257,14 @@ final class Program
         $pend = [];
         foreach ($order as $i => $lf) {
             $c = 0;
-            foreach ($inl->deps($lf) as $d) {
-                $callers[$idx[$d]][] = $i;
-                $c++;
+            if (!isset($pre[$lf->symbol])) {
+                foreach ($inl->deps($lf) as $d) {
+                    if (isset($pre[$d])) {
+                        continue;
+                    }
+                    $callers[$idx[$d]][] = $i;
+                    $c++;
+                }
             }
             $pend[] = $c;
         }
@@ -1207,7 +1282,7 @@ final class Program
         }
         $heap = new ReadyHeap($height);
         foreach ($pend as $i => $c) {
-            if ($c === 0) {
+            if ($c === 0 && !isset($pre[$order[$i]->symbol])) {
                 $heap->push($i);
             }
         }
@@ -1256,7 +1331,13 @@ final class Program
         $dead = [];
         self::$fsize = [];
         self::$bodies = [];
-        $done = 0;
+        foreach ($pre as $sym => $e) {
+            $lf = $inl->func((string)$sym);
+            if ($lf !== null) {
+                self::preFinal($lf, $e, $inl, true);
+            }
+        }
+        $done = \count($pre);
         $tw = \hrtime(true);
         while ($done < $m) {
             for ($w = 0; $w < $n; $w++) {
@@ -1332,8 +1413,21 @@ final class Program
         // the bodies callers copied, and the hits: back as LIR for the liveness walk and selection
         $text = self::$bodies;
         self::$bodies = [];
-        self::$fsize = [];
         self::$has = [];
+        if (self::$objOn) {
+            // objects mode: no liveness walk, no selection after the loop; a body's header carries its debug scopes, and
+            // the copyable bodies are what a chunk's cache entry exports ({@see writeChunk}); the final sizes stay
+            foreach ($text as $sym => $t) {
+                $lf = $inl->func((string)$sym);
+                if ($lf !== null && !isset($pre[$sym])) {
+                    $lf->parked = null;
+                    PartCache::parkedHead($t, $lf);
+                }
+            }
+            self::$exports = $text;
+            return;
+        }
+        self::$fsize = [];
         foreach ($text as $sym => $t) {
             $lf = $inl->func((string)$sym);
             if ($lf !== null) {
@@ -1486,12 +1580,20 @@ final class Program
             } elseif ($kind === 'E') {
                 $lir = $inWorker ? self::$stub : PartCache::encodeStub($lf);
                 self::$stub = '';
-                $code = self::$early[$sym]->wire();
-                unset(self::$early[$sym]);
+                if (self::$objOn) {
+                    $code = self::$wire[$sym];
+                    unset(self::$wire[$sym]);
+                } else {
+                    $code = self::$early[$sym]->wire();
+                    unset(self::$early[$sym]);
+                }
                 unset(self::$refs[$sym]);
             } else {
-                $lir = PartCache::encodeLir($lf);
+                $lir = self::$snap !== '' ? self::$snap : PartCache::encodeLir($lf);
+                $code = self::$wire[$sym] ?? '';
+                unset(self::$wire[$sym]);
             }
+            self::$snap = '';
             $size = $inl->finalSize($sym);
             $pr = self::$prof[$sym] ?? [0, 0, 0, 0, ''];
             unset(self::$prof[$sym]);
@@ -1543,6 +1645,11 @@ final class Program
             if ($kind === 'H') {
                 self::$sel[$sym] = $f[$k + 5];
                 self::$bodies[$sym] = $f[$k + 4];
+            } elseif ($kind === 'E' && self::$objOn) {
+                // (objects mode: the code goes to its object as it is; of the stub only the header: the debug scopes)
+                self::$wire[$sym] = $f[$k + 5];
+                $lf->parked = null;
+                PartCache::parkedHead($f[$k + 4], $lf);
             } elseif ($kind === 'E') {
                 self::$early[$sym] = $p->text->fromWire($f[$k + 5]);
                 $lf->parked = null;
@@ -1552,6 +1659,9 @@ final class Program
                     self::$put[$sym] = true;
                 }
                 self::$bodies[$sym] = $f[$k + 4];
+                if ($f[$k + 5] !== '') {
+                    self::$wire[$sym] = $f[$k + 5];
+                }
             }
             if (self::$profOn) {
                 self::$prof[$sym] = [$inl->size0($sym), (int)$f[$k + 6], (int)$f[$k + 7], (int)$f[$k + 8], \implode(',', $inl->deps($lf))];
@@ -1570,6 +1680,404 @@ final class Program
             } else {
                 self::$us[$key] = (self::$us[$key] ?? 0) + $v;
             }
+        }
+        return $out;
+    }
+
+    // Objects mode (docs/design/native/object-chunks.md): one object per lowering chunk, the rest in the program object.
+    /** Write one object per lowering chunk plus the program object; set by the driver (not under `--emit-asm`) */
+    public static bool $objects = false;
+    /** Path prefix of the chunk objects not linked from the cache: `<prefix><n>.o`, n in link order */
+    public static string $objPrefix = '';
+    /** Every chunk object at its prefix path, cached ones copied (a cross build: the link happens elsewhere) */
+    public static bool $objCopy = false;
+    /** objects mode in the link in progress */
+    private static bool $objOn = false;
+    /** The program's main source file (the DWARF unit name): part of a chunk object's key */
+    private static string $unit = '';
+    /** @var array<string, string> symbol → its lowering chunk's name; absent: the program object's */
+    private static array $chunkOf = [];
+    /** @var array<string, string> objects mode: symbol → machine code ({@see CodePiece::wire}) of a function of a chunk object */
+    private static array $wire = [];
+    /** @var array<string, string> objects mode: symbol → the optimized LIR its callers copy, for a chunk's cache entry */
+    private static array $exports = [];
+    /** @var array<string, list<string>> chunk name → its functions in layout order */
+    private static array $members = [];
+    /** @var array<string, string> chunk name → its cached object (a hit) */
+    private static array $chunkHit = [];
+    /** @var array<string, string> chunk name → its cache key */
+    private static array $chunkKey = [];
+    /** @var array<string, list<string>> symbol → its entry in a hit chunk's bundle ({@see chunkHits}) */
+    private static array $hitEnt = [];
+    /** The optimized LIR {@see step} copied before selecting a copyable function (objects mode), for its answer */
+    private static string $snap = '';
+
+    /**
+     * Objects mode: the chunk-cache lookup. Each function's key = its LIR as lowered (the parked form, or the live body of
+     * a generated function), whether the inliner takes it, and its callees' state ({@see Inline::chunkState}: their keys,
+     * Merkle-style, and the whole-program bits the inliner reads), in call-graph order; a chunk's key = its name, its
+     * functions' symbols and keys in layout order, the target and knobs ({@see PartCache::key}), the DWARF switch,
+     * NBE_EH_ASSERT and the unit. A hit holds per function what its callers and the program object need (final size,
+     * function cache key, the copyable body, code size, marks, scopes); a copyable body it lacks makes it a miss.
+     * @param LirFunc[] $lirs
+     * @return array<string, list<string>> symbol → bundle entry, for every function of a hit chunk
+     */
+    private static function chunkHits(array $lirs, Inline $inl, PartCache $cache, bool $assert): array
+    {
+        $t0 = \hrtime(true);
+        /** @var array<string, string> $k */
+        $k = [];
+        foreach ($inl->order() as $lf) {
+            $body = $lf->parked ?? PartCache::encodeLir($lf);
+            $k[$lf->symbol] = \sha1($body . "\x1e" . ($inl->takes($lf) ? 'T' : 'N') . $inl->chunkState($lf, $k));
+        }
+        /** @var array<string, list<string>> $members */
+        $members = [];
+        foreach ($lirs as $lf) {
+            if (isset(self::$chunkOf[$lf->symbol])) {
+                $members[self::$chunkOf[$lf->symbol]][] = $lf->symbol;
+            }
+        }
+        $ctx = "chunk\x1f" . (Debug::$machoDwarf ? 'dw' : '') . "\x1f" . ($assert ? 'assert' : '') . "\x1f" . self::$unit;
+        /** @var array<string, list<string>> $out */
+        $out = [];
+        $hits = 0;
+        foreach ($members as $cn => $syms) {
+            $cn = (string)$cn;
+            $in = $cn . "\n";
+            foreach ($syms as $sym) {
+                $in .= $sym . "\x1f" . $k[$sym] . "\n";
+            }
+            $ck = $cache->key($ctx, $in);
+            self::$chunkKey[$cn] = $ck;
+            $b = $cache->getChunk($ck);
+            if ($b === null) {
+                continue;
+            }
+            $f = Wire::unpack($b);
+            if (\count($f) !== self::BUNDLE_FIELDS * \count($syms)) {
+                continue;
+            }
+            /** @var array<string, list<string>> $ent */
+            $ent = [];
+            $ok = true;
+            foreach ($syms as $j => $sym) {
+                /** @var list<string> $e */
+                $e = [];
+                for ($x = 0; $x < self::BUNDLE_FIELDS; $x++) {
+                    $e[] = $f[$j * self::BUNDLE_FIELDS + $x];
+                }
+                if ($e[0] !== $sym || ($e[3] === '' && $inl->inlinable($sym, (int)$e[1]))) {
+                    $ok = false;
+                    break;
+                }
+                $ent[$sym] = $e;
+            }
+            if (!$ok) {
+                continue;
+            }
+            $hits++;
+            self::$chunkHit[$cn] = $cache->chunkObject($ck);
+            foreach ($ent as $sym => $e) {
+                $out[(string)$sym] = $e;
+            }
+        }
+        self::$hitEnt = $out;
+        $line = 'native chunk cache: ' . (string)$hits . ' of ' . (string)\count($members) . ' chunks hit, ' . (string)\count($out)
+            . ' functions final (' . (string)\intdiv(\hrtime(true) - $t0, 1000000) . ' ms)';
+        \Compile\Stats::line($line);
+        if (\getenv('NBE_TIME') === '1') {
+            \fwrite(\STDERR, $line . "\n");
+        }
+        return $out;
+    }
+
+    /** Fields of one function in a chunk's bundle: symbol, final size, function cache key, copyable LIR, code size, mark offsets, marks, scopes, instructions */
+    private const BUNDLE_FIELDS = 9;
+
+    /**
+     * A function of a hit chunk made final without running {@see step}: its copyable body (decoded here, or kept as text
+     * for the `-j` workers' jobs), final size, function cache key and debug scopes from the bundle.
+     * @param list<string> $e
+     */
+    private static function preFinal(LirFunc $lf, array $e, Inline $inl, bool $par): void
+    {
+        $sym = $lf->symbol;
+        $lf->parked = null;
+        $size = (int)$e[1];
+        if ($e[3] !== '' && $par) {
+            self::$bodies[$sym] = $e[3];
+        } elseif ($e[3] !== '') {
+            PartCache::decodeLir($e[3], $lf);
+        } else {
+            $lf->blocks = [];
+        }
+        $lf->scopes = self::unscopes($e[7]);
+        if ($e[2] !== '') {
+            self::$keys[$sym] = $e[2];
+        }
+        if ($par) {
+            self::$fsize[$sym] = $size;
+        } else {
+            $inl->done($lf, $size);
+        }
+    }
+
+    /**
+     * Objects mode, after the inline loop: debug files and scopes of every function; the program object's functions placed
+     * in its text in layout order; a chunk function's code kept for its object ({@see emitObjects}) with, when cached, its
+     * copyable body.
+     * @param LirFunc[] $lirs
+     * @param array<string, list<string>> $pre
+     */
+    private static function layoutObjects(self $p, array $lirs, array $pre, Inline $inl, bool $cached): void
+    {
+        $text = $p->text;
+        if ($text === null) {
+            throw new \LogicException('native: objects mode without a text');
+        }
+        foreach ($lirs as $lf) {
+            $sym = $lf->symbol;
+            if ($lf->file !== '') {
+                $p->debug->files[$sym] = $lf->file;
+            }
+            if ($lf->scopes !== []) {
+                $p->debug->scopes[$sym] = $lf->scopes;
+            }
+            $cn = self::$chunkOf[$sym] ?? null;
+            if ($cn !== null) {
+                self::$members[$cn][] = $sym;
+            }
+            if (isset($pre[$sym])) {
+                $lf->blocks = [];
+                continue;
+            }
+            $w = self::$wire[$sym] ?? self::$sel[$sym] ?? null;
+            unset(self::$sel[$sym]);
+            if ($w === null || $w === PartCache::UNSELECTED) {
+                throw new \LogicException('native: objects mode: no machine code for ' . $sym);
+            }
+            if ($cn === null) {
+                unset(self::$wire[$sym]);
+                $text->put($sym, $text->fromWire($w));
+            } else {
+                self::$wire[$sym] = $w;
+                if ($cached && !isset(self::$exports[$sym]) && $lf->blocks !== [] && $inl->inlinable($sym, self::finalSize($sym, $inl))) {
+                    self::$exports[$sym] = PartCache::encodeLir($lf);
+                }
+            }
+            $lf->blocks = [];
+        }
+    }
+
+    /** A function's final size: the `-j` loop's answer, or the inliner's (in process) */
+    private static function finalSize(string $sym, Inline $inl): int
+    {
+        return self::$fsize[$sym] ?? $inl->finalSize($sym);
+    }
+
+    /**
+     * Objects mode, once the program's debug names are known: write every chunk object that is not cached (in forked
+     * writers under `-j`), and index every function of every object in link order — the program object's first, then the
+     * chunks by name — for the crash table ({@see $index}).
+     */
+    private static function emitObjects(self $p): void
+    {
+        if (!self::$objOn) {
+            return;
+        }
+        self::$objOn = false;
+        $text = $p->text;
+        if ($text === null) {
+            return;
+        }
+        $p->shared = true;
+        $index = new Text();
+        $index->indexAll($text);
+        $members = self::$members;
+        \ksort($members, \SORT_STRING);
+        $cache = self::$openCache;
+        $prefix = self::$objPrefix !== '' ? self::$objPrefix : \sys_get_temp_dir() . '/nbe-obj-' . (string)\getmypid() . '-';
+        /** @var list<array{string, string}> $todo chunk, object path */
+        $todo = [];
+        /** @var list<string> $paths */
+        $paths = [];
+        $n = 0;
+        foreach ($members as $cn => $syms) {
+            $cn = (string)$cn;
+            $own = $prefix . (string)$n . '.o';
+            $n++;
+            if (isset(self::$chunkHit[$cn])) {
+                $path = self::$chunkHit[$cn];
+                if (self::$objCopy) {
+                    if (!@\copy($path, $own)) {
+                        throw new \RuntimeException('cannot write ' . $own);
+                    }
+                    $path = $own;
+                }
+                foreach ($syms as $sym) {
+                    $e = self::$hitEnt[$sym];
+                    $index->index($sym, (int)$e[4], $e[5], $e[6]);
+                    $p->instCount += (int)$e[8];
+                }
+            } else {
+                $path = $cache !== null && isset(self::$chunkKey[$cn]) && !self::$objCopy ? $cache->chunkObject(self::$chunkKey[$cn]) : $own;
+                foreach ($syms as $sym) {
+                    $w = Wire::unpack(self::$wire[$sym]);
+                    $index->index($sym, \strlen($w[0]), $w[3], $w[4]);
+                    $p->instCount += (int)$w[5];
+                }
+                $todo[] = [$cn, $path];
+            }
+            $paths[] = $path;
+        }
+        self::writeChunks($p, $todo, $members);
+        $p->objectPaths = $paths;
+        $p->index = $index;
+        self::$wire = [];
+        self::$exports = [];
+        self::$members = [];
+        self::$hitEnt = [];
+        self::$fsize = [];
+    }
+
+    /**
+     * Write the chunk objects `$todo` (chunk, path): in up to {@see $jobs} forked writers, largest first to the least
+     * loaded; a chunk a writer did not write (it failed) is written here, which reports the error.
+     * @param list<array{string, string}> $todo
+     * @param array<string, list<string>> $members
+     */
+    private static function writeChunks(self $p, array $todo, array $members): void
+    {
+        foreach ($todo as [$cn, $path]) {
+            if (!isset(self::$chunkKey[$cn]) || self::$openCache === null || $path !== self::$openCache->chunkObject(self::$chunkKey[$cn])) {
+                // (a stale file at a prefix path must not pass for a written one)
+                @\unlink($path);
+            }
+        }
+        $n = \min(self::$jobs, \count($todo));
+        if ($n >= 2) {
+            /** @var array<int, int> $size */
+            $size = [];
+            foreach ($todo as $i => [$cn, $_p]) {
+                $sz = 0;
+                foreach ($members[$cn] as $sym) {
+                    $sz += \strlen(self::$wire[$sym]);
+                }
+                $size[$i] = $sz;
+            }
+            \arsort($size);
+            /** @var array<int, list<int>> $share */
+            $share = [];
+            /** @var list<int> $load */
+            $load = \array_fill(0, $n, 0);
+            foreach ($size as $i => $sz) {
+                $w = 0;
+                for ($j = 1; $j < $n; $j++) {
+                    if ($load[$j] < $load[$w]) {
+                        $w = $j;
+                    }
+                }
+                $share[$w][] = $i;
+                $load[$w] += $sz;
+            }
+            /** @var list<int> $pids */
+            $pids = [];
+            for ($w = 0; $w < $n; $w++) {
+                $pid = \pcntl_fork();
+                if ($pid === 0) {
+                    try {
+                        foreach ($share[$w] ?? [] as $i) {
+                            self::writeChunk($p, $todo[$i][0], $members[$todo[$i][0]], $todo[$i][1]);
+                        }
+                    } catch (\Throwable $e) {
+                        // the parent writes what is missing and reports the error itself
+                    }
+                    \Runtime\Libc\sys_exit_raw(0);
+                }
+                if ($pid > 0) {
+                    $pids[] = $pid;
+                }
+            }
+            foreach ($pids as $pid) {
+                $st = 0;
+                \pcntl_waitpid($pid, $st);
+            }
+        }
+        foreach ($todo as [$cn, $path]) {
+            if (!\is_file($path)) {
+                self::writeChunk($p, $cn, $members[$cn], $path);
+            }
+        }
+    }
+
+    /**
+     * One chunk object from its functions' code, and with the cache on its bundle ({@see chunkHits}) beside the object in
+     * the cache directory.
+     * @param list<string> $syms
+     */
+    private static function writeChunk(self $p, string $cn, array $syms, string $path): void
+    {
+        $t = new Text();
+        foreach ($syms as $sym) {
+            $t->put($sym, $t->fromWire(self::$wire[$sym]));
+        }
+        $tmp = $path . '.tmp' . (string)\getmypid();
+        if (Target::$linux) {
+            Elf\ObjectWriter::writeObject($tmp, [], [], [], [], [], [], $p->debug, $t, true);
+        } else {
+            MachO\ObjectWriter::writeObject($tmp, [], [], [], [], [], [], $p->debug, $t, true);
+        }
+        if (!@\rename($tmp, $path)) {
+            @\unlink($tmp);
+            throw new \RuntimeException('cannot write ' . $path);
+        }
+        $cache = self::$openCache;
+        $inl = self::$inl;
+        $ck = self::$chunkKey[$cn] ?? '';
+        if ($cache === null || $inl === null || $ck === '') {
+            return;
+        }
+        $obj = $cache->chunkObject($ck);
+        if ($obj !== $path) {
+            $ot = $obj . '.tmp' . (string)\getmypid();
+            if (!@\copy($path, $ot) || !@\rename($ot, $obj)) {
+                @\unlink($ot);
+                return;
+            }
+        }
+        /** @var list<string> $f */
+        $f = [];
+        foreach ($syms as $sym) {
+            $w = Wire::unpack(self::$wire[$sym]);
+            $fs = self::finalSize($sym, $inl);
+            \array_push($f, $sym, (string)$fs, self::$keys[$sym] ?? '', $inl->inlinable($sym, $fs) ? (self::$exports[$sym] ?? '') : '',
+                (string)\strlen($w[0]), $w[3], $w[4], self::scopesText($p->debug->scopes[$sym] ?? []), $w[5]);
+        }
+        $cache->putChunk($ck, Wire::pack($f));
+    }
+
+    /** @param array<int, array{string, int, int}> $sc */
+    private static function scopesText(array $sc): string
+    {
+        $s = '';
+        foreach ($sc as $id => [$callee, $parent, $line]) {
+            $s .= ($s === '' ? '' : "\x1b") . (string)$id . "\x1c" . $callee . "\x1c" . (string)$parent . "\x1c" . (string)$line;
+        }
+        return $s;
+    }
+
+    /** @return array<int, array{string, int, int}> */
+    private static function unscopes(string $s): array
+    {
+        /** @var array<int, array{string, int, int}> $out */
+        $out = [];
+        if ($s === '') {
+            return $out;
+        }
+        foreach (\explode("\x1b", $s) as $e) {
+            $p = \explode("\x1c", $e);
+            $out[(int)$p[0]] = [$p[1], (int)$p[2], (int)$p[3]];
         }
         return $out;
     }

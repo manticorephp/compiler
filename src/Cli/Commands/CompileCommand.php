@@ -358,6 +358,12 @@ final class CompileCommand extends Command
             $t = \Compile\Stats::begin('native backend');
             // the assembly text writer reads `Inst`s; the object writers the text streamed during selection
             \Compile\Native\Program::$keepInsts = $asm;
+            // one object per lowering chunk plus the program object (docs/design/native/object-chunks.md); a cross build
+            // writes them beside its output, `<out>.c<n>.o`, named in `<out>.ldflags`
+            \Compile\Native\Program::$objects = !$asm && \getenv('NBE_OBJ_CHUNKS') !== '0';
+            \Compile\Native\Program::$objPrefix = ($cross ? $output : $objPath) . '.c';
+            // (--keep-ir: kept beside the object, cached ones copied)
+            \Compile\Native\Program::$objCopy = $cross || \Manticore\CompileArgs::$keepIr;
             $prog = \Compile\Native\Program::build($module);
             \Compile\Stats::step('native backend', $t, $prog->text !== null ? \count($prog->text->off) : \count($prog->functions), $prog->instCount);
             $t = \Compile\Stats::begin('native emit');
@@ -372,7 +378,7 @@ final class CompileCommand extends Command
             }
             // the crash table's line rows need code offsets: exact for our objects and arm64 text, not for x86_64
             // text (the assembler relaxes branches), which keeps function granularity
-            \Compile\Native\CrashTrace::finish($prog, $text, !$asm || !\Compile\Native\Target::$x64);
+            \Compile\Native\CrashTrace::finish($prog, $prog->index ?? $text, !$asm || !\Compile\Native\Target::$x64);
             if ($asm) {
                 if (!\Manticore\write_file($objPath, \Compile\Native\Target::asm($prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs))) {
                     \Manticore\dprint('compile: cannot write ' . $objPath . ' (rc=73)');
@@ -380,9 +386,9 @@ final class CompileCommand extends Command
                 }
             } else {
                 if (\Compile\Native\Target::$linux) {
-                    \Compile\Native\Elf\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs, $prog->debug, $text);
+                    \Compile\Native\Elf\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs, $prog->debug, $text, $prog->shared);
                 } else {
-                    \Compile\Native\MachO\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs, $prog->debug, $text);
+                    \Compile\Native\MachO\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs, $prog->debug, $text, $prog->shared);
                 }
             }
             \Compile\Stats::step('native emit', $t, -1, -1);
@@ -400,8 +406,12 @@ final class CompileCommand extends Command
         }
         if ($cross) {
             \Compile\Native\Program::finish();
-            // the link happens elsewhere: the libraries it needs ride beside the object
+            // the link happens elsewhere: the chunk objects (by name, linked from the output's directory) and the
+            // libraries it needs ride beside the object
             $ld = '';
+            foreach ($prog->objectPaths as $o) {
+                $ld .= \basename($o) . "\n";
+            }
             foreach ($prog->libs as $l) {
                 $ld .= '-l' . $l . "\n";
             }
@@ -415,7 +425,13 @@ final class CompileCommand extends Command
         $strip = \Manticore\CompileArgs::$strip ? ' -Wl,-S -Wl,-x' : '';
         // the host's probed library paths are its own arch's: a foreign arch (Rosetta) links the SDK's by name
         $libFlags = $prog->libs === [] ? '' : ($arch !== $hostArch ? ' -l' . \implode(' -l', $prog->libs) : \Manticore\ffi_link_flags($prog->libs));
-        $rc = \Manticore\system('cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . $libFlags . ' -o ' . $output . $strip);
+        $objs = '';
+        foreach ($prog->objectPaths as $o) {
+            $objs .= ' ' . \escapeshellarg($o);
+        }
+        // several objects on Linux: lld links them in parallel when it is there
+        $lld = $prog->objectPaths !== [] && $os === 'linux' && \Manticore\system('command -v ld.lld >/dev/null 2>&1') === 0 ? ' -fuse-ld=lld' : '';
+        $rc = \Manticore\system('cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . $objs . $libFlags . $lld . ' -o ' . $output . $strip);
         \Compile\Stats::step('link', $t, -1, -1);
         \Compile\Native\Program::finish();
         // macOS keeps DWARF in the object (the binary's debug map points at it): -g copies it into <out>.dSYM
@@ -428,6 +444,12 @@ final class CompileCommand extends Command
             \Manticore\dprint('compile: kept ' . ($asm ? 'assembly ' : 'object ') . $objPath);
         } else {
             \Manticore\system('rm -f ' . $objPath);
+            foreach ($prog->objectPaths as $o) {
+                // (a cached chunk object stays in the cache)
+                if (\str_starts_with($o, $objPath . '.c')) {
+                    @\unlink($o);
+                }
+            }
         }
         if ($rc !== 0) {
             \Manticore\dprint("compile: cc link failed (rc=" . (string)$rc . ")");

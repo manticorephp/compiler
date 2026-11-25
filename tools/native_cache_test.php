@@ -65,9 +65,20 @@ if (in_array('--e2e', $argv, true)) {
         $cmd = $env . ' NBE_TIME=1 ' . escapeshellarg($mc) . ' compile --backend=native --quiet --keep-ir ' . $args . ' '
             . escapeshellarg($src) . ' -o ' . escapeshellarg($out) . ' 2>&1';
         $log = (string)shell_exec($cmd);
-        return preg_match('/native cache: (\d+) hits, (\d+) misses/', $log, $m) === 1 ? $m[1] . '/' . $m[2] : '-';
+        $ch = preg_match('/native chunk cache: (\d+) of (\d+) chunks hit/', $log, $m) === 1 ? ' chunks ' . $m[1] . '/' . $m[2] : '';
+        return (preg_match('/native cache: (\d+) hits, (\d+) misses/', $log, $m) === 1 ? $m[1] . '/' . $m[2] : '-') . $ch;
     };
-    $obj = fn(string $out, string $args): string => str_contains($args, '--os linux') ? (string)@file_get_contents($out) : (string)@file_get_contents($out . '.native.o');
+    // the program object, then every chunk object (object-chunks.md; --keep-ir leaves them at `<object>.c<n>.o`), each removed once read
+    $obj = function (string $out, string $args): string {
+        $o = str_contains($args, '--os linux') ? $out : $out . '.native.o';
+        $all = (string)@file_get_contents($o);
+        for ($n = 0; is_file("$o.c$n.o"); $n++) {
+            $all .= "\0chunk $n\0" . file_get_contents("$o.c$n.o");
+            unlink("$o.c$n.o");
+        }
+        return $all;
+    };
+    $whole = fn(string $r): bool => preg_match('/^\d+\/0( chunks (\d+)\/\2)?$/', $r) === 1;
     foreach (['clo_stdlib', 'exc_nested_try', 'obj_enums', 'float_str'] as $case) {
         $src = "$root/tests/native/cases/$case.php";
         foreach (['', '--os linux', '--os linux --arch x86_64'] as $tgt) {
@@ -84,7 +95,7 @@ if (in_array('--e2e', $argv, true)) {
             foreach (['b' => 'cold', 'c' => 'warm', 'd' => '-j 4 cold', 'e' => '-j 4 warm'] as $x => $what) {
                 $check($obj("$w/$x", $tgt) === $base, "$case $tgt: $what differs from --no-cache");
             }
-            $check(str_ends_with($warm, '/0') && str_ends_with($warmJ, '/0'), "$case $tgt: warm compile missed ($warm, $warmJ; cold $cold)");
+            $check($whole($warm) && $whole($warmJ), "$case $tgt: warm compile missed ($warm, $warmJ; cold $cold)");
             // an edit that adds a literal to the main script: only `__main` misses (literals are named by content,
             // module-cache.md), and the warm object is the cold one
             // (in place: the script's path is itself a literal of the program)
@@ -95,7 +106,7 @@ if (in_array('--e2e', $argv, true)) {
             $run("MANTICORE_OBJ_CACHE_DIR=$w/c0/obj", "--no-cache $tgt", $ed, "$w/f");
             $edit = $run($c1, $tgt, $ed, "$w/g");
             $check($obj("$w/g", $tgt) === $obj("$w/f", $tgt), "$case $tgt: warm after an edit differs from --no-cache");
-            $check(str_ends_with($edit, '/1'), "$case $tgt: an edit of __main missed more than __main ($edit)");
+            $check(preg_match('/^\d+\/1( chunks (\d+)\/\2)?$/', $edit) === 1, "$case $tgt: an edit of __main missed more than __main ($edit)");
             shell_exec('rm -rf ' . escapeshellarg($w) . '/c0 ' . escapeshellarg($w) . '/c1 ' . escapeshellarg($w) . '/c2 ' . escapeshellarg($w) . '/?*');
         }
     }

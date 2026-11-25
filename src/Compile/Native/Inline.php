@@ -443,6 +443,33 @@ final class Inline
 
 
     /**
+     * Objects mode's key input for `$f` beyond its own LIR (docs/design/native/object-chunks.md), before anything is
+     * optimized: per callee, sorted, its key (`$keys`, callees first in {@see order}) when {@see into} may copy it — in
+     * the program, outside `$f`'s SCC, not outlined — else `~` in the program, `?` absent; whether it has one reference,
+     * is recursive, leaves. Read from the skeleton: before {@see Skel::release}.
+     * @param array<string, string> $keys
+     */
+    public function chunkState(LirFunc $f, array $keys): string
+    {
+        /** @var array<string, bool> $seen */
+        $seen = [];
+        foreach (Skel::ops($f) as $op) {
+            foreach (self::callees($op) as $c) {
+                $seen[$c] = true;
+            }
+        }
+        \ksort($seen, \SORT_STRING);
+        $out = '';
+        foreach ($seen as $c => $_) {
+            $c = (string)$c;
+            $st = isset($this->bySym[$c]) ? ($this->scc[$c] !== $this->scc[$f->symbol] && !self::outlined($c) ? ($keys[$c] ?? '!') : '~') : '?';
+            $out .= $c . ':' . $st . (($this->refs[$c] ?? 0) === 1 ? '1' : '') . ($this->isRecursive($c) ? 'r' : '')
+                . (($this->leaves[$c] ?? false) ? 'l' : '') . "\n";
+        }
+        return $out;
+    }
+
+    /**
      * Mark `$f` final once optimized: a copy carries this body. Its ret states and hot blocks are computed
      * on its first inlining.
      */
