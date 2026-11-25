@@ -1827,18 +1827,11 @@ trait LowerCells
         $w = $this->f->newVreg();
         $this->emit(new LirOp('ld', $w, [$p], 0));
         $t = $l->type;
-        $el = $l->array->type->element;
-        if ($t->kind === Type::KIND_CELL && ($el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL)) {
-            // an erased array's element: a cell made by the buffer's hint (a typed buffer holds raw words; a `cell` element
-            // type does not prove a CELL buffer either, {@see erasedRead})
-            $c = $this->call(StdRuntime::ELEM_CELL, [$w, $this->ldw($a, MemoryAbi::ARRAY_FLAGS_OFFSET)], 'c');
-            $ok = $this->f->newBlock();
-            $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $ok->id));
-            $this->start($ok);
-            return [$c, -1];
-        }
         if ($t->kind === Type::KIND_CELL) {
-            $c = $this->cellElemRead($w);
+            // a cell read: made by the buffer's hint — an erased array's element, and a typed one read as a cell (an
+            // `assoc[string, assoc[…]]` holds raw array words; a `cell` element type does not prove a CELL buffer either,
+            // {@see erasedRead})
+            $c = $this->call(StdRuntime::ELEM_CELL, [$w, $this->ldw($a, MemoryAbi::ARRAY_FLAGS_OFFSET)], 'c');
             $ok = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $ok->id));
             $this->start($ok);

@@ -1,0 +1,26 @@
+a0 0
+b0 0
+a1 1
+b1 1
+a2 2
+b2 2
+array(2) {
+  ["a"]=>
+  array(3) {
+    ["k0"]=>
+    bool(true)
+    ["k1"]=>
+    bool(true)
+    ["k2"]=>
+    bool(true)
+  }
+  ["b"]=>
+  array(3) {
+    ["k0"]=>
+    bool(true)
+    ["k1"]=>
+    bool(true)
+    ["k2"]=>
+    bool(true)
+  }
+}
