@@ -628,6 +628,8 @@ final class Debug
      * use with `-O 0`.
      */
     public static bool $asan = false;
+    /** `MANTICORE_UNSAFE_CHECK=1`: `__unsafe_checked()` answers true, so `Runtime\Unsafe` checks every access range (docs/design/native/unsafe-stdlib.md §4). */
+    public static bool $unsafeCheck = false;
 
     /**
      * `MANTICORE_REF_QUARANTINE=1` — `__mir_ref_free` poisons a reference box's value word and never
@@ -761,6 +763,10 @@ final class Debug
         $env = \getenv('MANTICORE_POOL_POISON');
         if ($env !== false && $env !== '0' && $env !== '') {
             self::$poolPoison = true;
+        }
+        $env = \getenv('MANTICORE_UNSAFE_CHECK');
+        if ($env !== false && $env !== '0' && $env !== '') {
+            self::$unsafeCheck = true;
         }
         $env = \getenv('MANTICORE_ASAN');
         if ($env !== false && $env !== '0' && $env !== '') {

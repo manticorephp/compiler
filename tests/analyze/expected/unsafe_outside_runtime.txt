@@ -1,0 +1,5 @@
+tests/analyze/cases/unsafe_outside_runtime.php:3:1: error: Runtime\Unsafe\addr is the stdlib's unsafe surface: callable from src/Runtime and prelude only (use FFI for raw memory)
+tests/analyze/cases/unsafe_outside_runtime.php:5:6: error: Runtime\Unsafe\load_u8 is the stdlib's unsafe surface: callable from src/Runtime and prelude only (use FFI for raw memory)
+tests/analyze/cases/unsafe_outside_runtime.php:5:30: error: Runtime\Unsafe\addr is the stdlib's unsafe surface: callable from src/Runtime and prelude only (use FFI for raw memory)
+
+Found 3 error(s), 0 warning(s).

@@ -2,78 +2,164 @@
 
 namespace Runtime\Unsafe;
 
-// The unsafe surface of the stdlib (docs/design/native/unsafe-stdlib.md). Addresses are plain
-// `int`s; nothing here checks a bound, a lifetime or a NUL. Callers: src/Runtime and prelude only.
-// Every body is one step over a raw-memory builtin both backends and the pinned compiler already
-// lower (str_bytes, peek_*/poke_*, int_to_ptr, str_from_buffer) or a direct libc call, so each body
-// is its own bootstrap fallback; the one new codegen builtin is `__unsafe_str_alloc`.
+// The unsafe surface of the stdlib (docs/design/native/unsafe-stdlib.md). An address is an `Ffi\Ptr`
+// (an i64 at run time on both backends); an access is base + offset, no `+` on a Ptr. Nothing here
+// checks a bound, a lifetime or a NUL. Callers: src/Runtime and prelude only (analyzer rule
+// `unsafe.outside-runtime`). Every body is one step over a raw-memory builtin both backends and the
+// pinned compiler already lower (str_bytes, peek_*/poke_*, int_to_ptr, ptr_offset, str_from_buffer)
+// or a direct libc call, so each body is its own bootstrap fallback; the new codegen builtins are
+// `__unsafe_str_alloc` and `__unsafe_checked` (each with a twin in Stdlib/BuiltinTwins.php).
+// `MANTICORE_UNSAFE_CHECK=1` turns on the range check of every op ({@see check}).
 
+use Ffi\Ptr;
 use Runtime\Libc;
 
 /** The address of `$s`'s first byte. A borrow: valid while `$s` lives; write through it only into a string from {@see str_alloc}. */
-function addr(string $s): int
+function addr(string $s): Ptr
 {
-    return \str_bytes($s);
+    $p = \int_to_ptr(\str_bytes($s));
+    if (\__unsafe_checked()) {
+        check(0, \ptr_to_int($p), 0, \strlen($s));
+    }
+    return $p;
 }
 
-function load_u8(int $p): int
+/** `$p + $off`. */
+function offset(Ptr $p, int $off): Ptr
 {
-    return \peek_u8(\int_to_ptr($p), 0);
+    return \ptr_offset($p, $off);
 }
 
-function store_u8(int $p, int $v): void
+/** `$a - $b` in bytes. */
+function diff(Ptr $a, Ptr $b): int
 {
-    \poke_i8(\int_to_ptr($p), 0, $v);
+    return \ptr_to_int($a) - \ptr_to_int($b);
 }
 
-function load_i64(int $p): int
+function load_u8(Ptr $p, int $off = 0): int
 {
-    return \peek_i64(\int_to_ptr($p), 0);
+    if (\__unsafe_checked()) {
+        check(2, \ptr_to_int($p), $off, 1);
+    }
+    return \peek_u8($p, $off);
 }
 
-function store_i64(int $p, int $v): void
+function store_u8(Ptr $p, int $off, int $v): void
 {
-    \poke_i64(\int_to_ptr($p), 0, $v);
+    if (\__unsafe_checked()) {
+        check(3, \ptr_to_int($p), $off, 1);
+    }
+    \poke_i8($p, $off, $v);
+}
+
+function load_i64(Ptr $p, int $off = 0): int
+{
+    if (\__unsafe_checked()) {
+        check(2, \ptr_to_int($p), $off, 8);
+    }
+    return \peek_i64($p, $off);
+}
+
+function store_i64(Ptr $p, int $off, int $v): void
+{
+    if (\__unsafe_checked()) {
+        check(3, \ptr_to_int($p), $off, 8);
+    }
+    \poke_i64($p, $off, $v);
 }
 
 /** The offset of the first byte `$byte` in `[$p, $p + $n)`, or -1. */
-function find_byte(int $p, int $n, int $byte): int
+function find_byte(Ptr $p, int $n, int $byte): int
 {
     if ($n <= 0) {
         return -1;
     }
-    $r = \ptr_to_int(Libc\memchr(\int_to_ptr($p), $byte, $n));
-    return $r === 0 ? -1 : $r - $p;
+    if (\__unsafe_checked()) {
+        check(2, \ptr_to_int($p), 0, $n);
+    }
+    $r = \ptr_to_int(Libc\memchr($p, $byte, $n));
+    return $r === 0 ? -1 : $r - \ptr_to_int($p);
 }
 
 /** The offset of the first `[$q, $q + $m)` in `[$p, $p + $n)`, or -1 (`$m` > 0). */
-function find(int $p, int $n, int $q, int $m): int
+function find(Ptr $p, int $n, Ptr $q, int $m): int
 {
     if ($m === 1) {
-        return find_byte($p, $n, load_u8($q));
+        return find_byte($p, $n, \peek_u8($q, 0));
     }
     if ($m > $n) {
         return -1;
     }
-    $r = \ptr_to_int(Libc\memmem(\int_to_ptr($p), $n, \int_to_ptr($q), $m));
-    return $r === 0 ? -1 : $r - $p;
+    if (\__unsafe_checked()) {
+        check(2, \ptr_to_int($p), 0, $n);
+        check(2, \ptr_to_int($q), 0, $m);
+    }
+    $r = \ptr_to_int(Libc\memmem($p, $n, $q, $m));
+    return $r === 0 ? -1 : $r - \ptr_to_int($p);
 }
 
-function copy(int $dst, int $src, int $n): void
+function copy(Ptr $dst, Ptr $src, int $n): void
 {
     if ($n > 0) {
-        Libc\memcpy(\int_to_ptr($dst), \int_to_ptr($src), $n);
+        if (\__unsafe_checked()) {
+            check(3, \ptr_to_int($dst), 0, $n);
+            check(2, \ptr_to_int($src), 0, $n);
+        }
+        Libc\memcpy($dst, $src, $n);
     }
 }
 
 /** A fresh string holding a copy of `[$p, $p + $n)`. */
-function str_from(int $p, int $n): string
+function str_from(Ptr $p, int $n): string
 {
-    return \str_from_buffer(\int_to_ptr($p), $n);
+    if (\__unsafe_checked() && $n > 0) {
+        check(2, \ptr_to_int($p), 0, $n);
+    }
+    return \str_from_buffer($p, $n);
 }
 
 /** A fresh, unshared string of `$len` bytes (contents unspecified, NUL past the end), to fill through {@see addr}. */
 function str_alloc(int $len): string
 {
-    return \__unsafe_str_alloc($len);
+    $s = \__unsafe_str_alloc($len);
+    if (\__unsafe_checked()) {
+        check(1, \str_bytes($s), 0, $len);
+    }
+    return $s;
+}
+
+/**
+ * `MANTICORE_UNSAFE_CHECK=1` (unsafe-stdlib.md §4): `$op` 0 / 1 records `[$p, $p + $n)` read-only / writable (a
+ * string's bytes, from {@see addr} / {@see str_alloc}); 2 / 3 checks that the read / write `[$p + $off, … + $n)`
+ * lies inside one recorded range, else prints `UNSAFE CHECK: …` and exits 134. Called only under `__unsafe_checked()`,
+ * which is a constant false in a normal build, so the unchecked ops carry none of it.
+ * ponytail: ranges are keyed by start and never dropped (a freed string's range stays valid until an `addr` of a new
+ * string at the same address replaces it), and an access off a derived pointer scans every range; a lifetime-exact
+ * table needs a hook in the string release.
+ */
+function check(int $op, int $p, int $off, int $n): void
+{
+    /** @var array<int, int> $ranges start → end * 2 + writable */
+    static $ranges = [];
+    if ($op < 2) {
+        $old = $ranges[$p] ?? -1;
+        $w = $op === 1 || ($old >= 0 && ($old >> 1) === $p + $n && ($old & 1) === 1) ? 1 : 0;
+        $ranges[$p] = (($p + $n) << 1) | $w;
+        return;
+    }
+    $a = $p + $off;
+    $e = $ranges[$p] ?? -1;
+    if ($off >= 0 && $n >= 0 && $e >= 0 && $a + $n <= ($e >> 1) && ($op === 2 || ($e & 1) === 1)) {
+        return;
+    }
+    foreach ($ranges as $s => $v) {
+        if ($s <= $a && $n >= 0 && $a + $n <= ($v >> 1) && ($op === 2 || ($v & 1) === 1)) {
+            return;
+        }
+    }
+    $msg = 'UNSAFE CHECK: ' . ($op === 2 ? 'read' : 'write') . ' of ' . $n . ' bytes at 0x' . \dechex($a) . ' is outside every '
+        . ($op === 2 ? '' : 'writable ') . "string range\n";
+    \flush();
+    Libc\write(2, $msg, \strlen($msg));
+    Libc\sys_exit_raw(134);
 }

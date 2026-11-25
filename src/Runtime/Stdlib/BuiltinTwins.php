@@ -63,8 +63,8 @@ function strtoupper(string $string): string
  * The ASCII case flip of the bytes in `[$lo, $lo + 25]` (php's locale-independent strtoupper / strtolower), on the
  * unsafe surface: eight bytes a step (SWAR: per byte, `$addLo` = 0x80 - lo and `$addHi` = 0x80 - (lo + 26) set the
  * high bit of a byte at or past each bound; a byte in range has exactly one of them, and only a byte < 0x80 counts),
- * then a byte loop for the tail. The body behind a call by run-time name; a direct call is the LLVM builtin / the
- * native LIR helper, which stays until this body reaches it (docs/design/native/stdlib.md §38).
+ * then a byte loop for the tail. Native calls this body for every
+ * strtoupper / strtolower; LLVM keeps its builtin and calls the body by run-time name (docs/design/native/stdlib.md §40).
  */
 function __mc_ascii_case(string $s, int $addLo, int $addHi, int $lo): string
 {
@@ -73,17 +73,18 @@ function __mc_ascii_case(string $s, int $addLo, int $addHi, int $lo): string
     $p = \Runtime\Unsafe\addr($s);
     $o = \Runtime\Unsafe\addr($out);
     $i = 0;
-    while ($i + 8 <= $n) {
-        $w = \Runtime\Unsafe\load_i64($p + $i);
+    $lim = $n - 7;
+    while ($i < $lim) {
+        $w = \Runtime\Unsafe\load_i64($p, $i);
         $h = $w & 0x7F7F7F7F7F7F7F7F;
         $m = (\Manticore\wrapping_add($h, $addLo) ^ \Manticore\wrapping_add($h, $addHi)) & ~$w & ~0x7F7F7F7F7F7F7F7F;
-        \Runtime\Unsafe\store_i64($o + $i, $w ^ (($m >> 2) & 0x2020202020202020));
-        $i = $i + 8;
+        \Runtime\Unsafe\store_i64($o, $i, $w ^ (($m >> 2) & 0x2020202020202020));
+        $i = \Manticore\wrapping_add($i, 8);
     }
     $hi = $lo + 25;
     while ($i < $n) {
-        $c = \Runtime\Unsafe\load_u8($p + $i);
-        \Runtime\Unsafe\store_u8($o + $i, $c >= $lo && $c <= $hi ? $c ^ 32 : $c);
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        \Runtime\Unsafe\store_u8($o, $i, $c >= $lo && $c <= $hi ? $c ^ 32 : $c);
         $i = $i + 1;
     }
     return $out;
@@ -108,6 +109,12 @@ function strlen(string $string): int
 function __unsafe_str_alloc(int $len): string
 {
     return \str_repeat("\0", $len);
+}
+
+/** The bootstrap twin of the `__unsafe_checked` builtin: an older compiler builds the unchecked `Runtime\Unsafe`. */
+function __unsafe_checked(): bool
+{
+    return false;
 }
 
 

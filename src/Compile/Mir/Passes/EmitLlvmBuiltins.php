@@ -286,6 +286,7 @@ trait EmitLlvmBuiltins
         if ($name === '__str_byte_at')                { return $this->biStrByteAt($args); }
         if ($name === 'str_from_buffer')              { return $this->biStrFromBuffer($args); }
         if ($name === '__unsafe_str_alloc')           { return $this->biUnsafeStrAlloc($args); }
+        if ($name === '__unsafe_checked')             { return $this->finishI64('', \Compile\Debug::$unsafeCheck ? '1' : '0'); }
         if ($name === 'str_bytes')                    { return $this->biStrBytes($args); }
         if ($name === 'manticore_str_bytes')                    { return $this->biStrBytes($args); }
         if ($name === 'manticore_raw_str_bytes')     { return $this->biRawStrBytes($args); }

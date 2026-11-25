@@ -48,6 +48,10 @@ final class StubsCommand extends Command
                     $prefix = \rtrim($root, '/') . '/';
                     foreach ($files as $sf) {
                         $p = \Manticore\__mc_source_path($sf);
+                        if (\str_ends_with($p, 'Runtime/Unsafe.php')) {
+                            // the stdlib's own unsafe surface (unsafe-stdlib.md §2): not offered to user code
+                            continue;
+                        }
                         $std[\str_starts_with($p, $prefix) ? \substr($p, \strlen($prefix)) : \basename($p)] = \Manticore\__mc_source_contents($sf);
                     }
                 }

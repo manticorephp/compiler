@@ -653,6 +653,9 @@ trait LowerBuiltins
             }
             return $s;
         }
+        if ($name === '__unsafe_checked' && $argc === 0) {
+            return $this->kInt(\Compile\Debug::$unsafeCheck || Program::$check ? 1 : 0);
+        }
         if ($name === '__unsafe_str_alloc' && $argc === 1) {
             $this->intLike($a[0]);
             return $this->call(Runtime::ALLOC, [$this->expr($a[0])], 's');

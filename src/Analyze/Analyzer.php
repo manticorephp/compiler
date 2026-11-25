@@ -92,6 +92,9 @@ final class Analyzer
 
         // Method existence self-gates on a fully-known hierarchy, so it is
         // safe even in single-file mode.
+        $unsafe = new \Analyze\Rules\UnsafeOutsideRuntime();
+        foreach ($unsafe->run($pf) as $d) { $out[] = $d; }
+
         $undefMethod = new \Analyze\Rules\UndefinedMethod();
         foreach ($undefMethod->run($pf, $index) as $d) { $out[] = $d; }
 

@@ -374,7 +374,7 @@ trait InferCalls
             || $n === 'array_unshift' || $n === '__str_byte_at') {
             return Type::int_();
         }
-        if ($n === '__ugt') { return Type::bool_(); }
+        if ($n === '__ugt' || $n === '__unsafe_checked') { return Type::bool_(); }
         if ($n === 'min' || $n === 'max') {
             // Mirrors {@see EmitLlvmBuiltins::biMinMax}: one argument is the
             // array form (an erased element); all ints / all floats / all

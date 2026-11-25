@@ -193,7 +193,7 @@ function strpos(string $haystack, string $needle, int $offset = 0): int|false
     if ($offset < 0) { $offset = $hLen + $offset; }
     $nLen = \strlen($needle);
     if ($nLen === 0) { return $offset; }
-    $r = \Runtime\Unsafe\find(\Runtime\Unsafe\addr($haystack) + $offset, $hLen - $offset, \Runtime\Unsafe\addr($needle), $nLen);
+    $r = \Runtime\Unsafe\find(\Runtime\Unsafe\offset(\Runtime\Unsafe\addr($haystack), $offset), $hLen - $offset, \Runtime\Unsafe\addr($needle), $nLen);
     return $r < 0 ? false : $r + $offset;
 }
 
@@ -312,7 +312,7 @@ function __mc_count_hits(string $haystack, int $from, int $to, string $needle): 
     $count = 0;
     $pos = $from;
     while (true) {
-        $h = \Runtime\Unsafe\find($p + $pos, $to - $pos, $q, $m);
+        $h = \Runtime\Unsafe\find(\Runtime\Unsafe\offset($p, $pos), $to - $pos, $q, $m);
         if ($h < 0) { break; }
         $count = $count + 1;
         $pos = $pos + $h + $m;
@@ -332,15 +332,17 @@ function __mc_replace_hits(string $search, string $replace, string $subject, int
     $out = \Runtime\Unsafe\str_alloc($n + $hits * ($rLen - $sLen));
     $o = \Runtime\Unsafe\addr($out);
     $pos = 0;
+    $w = 0;
     while ($hits > 0) {
-        $h = \Runtime\Unsafe\find($p + $pos, $n - $pos, $q, $sLen);
-        \Runtime\Unsafe\copy($o, $p + $pos, $h);
-        \Runtime\Unsafe\copy($o + $h, $r, $rLen);
-        $o = $o + $h + $rLen;
+        $at = \Runtime\Unsafe\offset($p, $pos);
+        $h = \Runtime\Unsafe\find($at, $n - $pos, $q, $sLen);
+        \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $w), $at, $h);
+        \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $w + $h), $r, $rLen);
+        $w = $w + $h + $rLen;
         $pos = $pos + $h + $sLen;
         $hits = $hits - 1;
     }
-    \Runtime\Unsafe\copy($o, $p + $pos, $n - $pos);
+    \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $w), \Runtime\Unsafe\offset($p, $pos), $n - $pos);
     return $out;
 }
 
