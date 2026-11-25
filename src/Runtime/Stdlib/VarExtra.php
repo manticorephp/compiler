@@ -15,8 +15,15 @@
  */
 function __mc_public_object_vars(object $o): array
 {
+    $all = (array)$o;
+    // all public (the common case): the cast itself, no second array
+    $mangled = false;
+    foreach ($all as $k => $_) {
+        if (\is_string($k) && $k !== '' && $k[0] === "\0") { $mangled = true; break; }
+    }
+    if (!$mangled) { return $all; }
     $out = [];
-    foreach ((array)$o as $k => $v) {
+    foreach ($all as $k => $v) {
         if (\is_string($k) && $k !== '' && $k[0] === "\0") { continue; }
         $out[(string)$k] = $v;
     }
