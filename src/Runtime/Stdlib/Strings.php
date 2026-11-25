@@ -111,16 +111,18 @@ function __mc_span(string $s, string $mask, int $from, int $to, bool $in): int
  */
 function __trim_table(string $mask): string
 {
-    $t = \str_repeat("\0", 256);
+    $t = \Runtime\Unsafe\str_alloc(256);
+    $tp = \Runtime\Unsafe\addr($t);
+    for ($k = 0; $k < 256; $k = $k + 8) { \Runtime\Unsafe\store_i64($tp, $k, 0); }
     $m = \strlen($mask);
     for ($k = 0; $k < $m; $k = $k + 1) {
         $c = \ord($mask[$k]);
         if ($k + 3 < $m && \ord($mask[$k + 1]) === 46 && \ord($mask[$k + 2]) === 46 && \ord($mask[$k + 3]) >= $c) {
             $e = \ord($mask[$k + 3]);
-            for (; $c <= $e; $c = $c + 1) { $t[$c] = "\1"; }
+            for (; $c <= $e; $c = $c + 1) { \Runtime\Unsafe\store_u8($tp, $c, 1); }
             $k = $k + 3;
         } else {
-            $t[$c] = "\1";
+            \Runtime\Unsafe\store_u8($tp, $c, 1);
         }
     }
     return $t;
@@ -146,6 +148,15 @@ function __trim_impl(string $s, string $mask, int $mode): string
                 if ($c !== 32 && $c !== 10 && $c !== 13 && $c !== 9 && $c !== 11 && $c !== 0) { break; }
                 $j = $j - 1;
             }
+        }
+    } elseif (\strlen($mask) === 1) {
+        // one byte (`ltrim($name, '\\')`, `rtrim($path, '/')`): no table
+        $c0 = \ord($mask);
+        if (($mode & 1) !== 0) {
+            while ($i < $j && \ord($s[$i]) === $c0) { $i = $i + 1; }
+        }
+        if (($mode & 2) !== 0) {
+            while ($j > $i && \ord($s[$j - 1]) === $c0) { $j = $j - 1; }
         }
     } else {
         $t = __trim_table($mask);
