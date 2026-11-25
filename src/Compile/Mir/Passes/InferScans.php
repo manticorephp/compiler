@@ -2678,6 +2678,7 @@ trait InferScans
             // A locally-CONSTRUCTED `[]` is ours to retype; a param only where
             // its representation is converted ({@see widenElemParam}).
             $found = [];
+            $this->byRefAdoptFound = [];
             foreach ($this->bodyNodesOf($fn, 'byref') as $bn) { $this->collectByRefWidenArgs($bn, $foreign, $found, false); }
             if ($this->scanVerifyOn()) {
                 $vFound = [];
@@ -2690,7 +2691,7 @@ trait InferScans
             }
             // The literal walk only answers for a candidate — most bodies have
             // none, and this scan runs twice per InferTypes run.
-            if ($found === []) { continue; }
+            if ($found === [] && $this->byRefAdoptFound === []) { continue; }
             $skip = [];
             foreach ($fn->params as $prm) { $skip[$prm->name] = true; }
             $lits = [];
@@ -2699,6 +2700,17 @@ trait InferScans
                 if (isset($this->byRefCellElemLocals[$fn->name][$name])) { continue; }
                 if (!$this->ownsElemRepr($fn, $name, $skip, $lits)) { continue; }
                 $this->byRefCellElemLocals[$fn->name][$name] = true;
+                $this->rescanTouched[$fn->name] = true;
+                $changed = true;
+            }
+            // A `[]`-built local handed by reference to a param of a concrete element (no clone: the callee writes that
+            // representation) takes the param's type, as a `@var` would: widened to cells instead, it was converted into
+            // the call and back out of it, per call
+            foreach ($this->byRefAdoptFound as $name => $pt) {
+                $ak = $fn->name . "\0" . $name;
+                if (isset($found[$name]) || isset($this->byRefCellElemLocals[$fn->name][$name]) || isset($this->byRefAdoptLocals[$ak])
+                    || isset($skip[$name]) || !isset($lits[$name])) { continue; }
+                $this->byRefAdoptLocals[$ak] = $pt;
                 $this->rescanTouched[$fn->name] = true;
                 $changed = true;
             }
@@ -3143,6 +3155,21 @@ trait InferScans
         $el = $t->element;
         if ($el === null) { return; }
         $ek = $el->kind;
+        // A param of a concrete element (a docblock `array<string, Type>`: no clone, Monomorphize specializes only
+        // erased params) is the buffer the callee writes, each store converted to that element: a caller array of the
+        // same element already speaks it. Widened, it went through a typed copy into the call and a cell copy out of
+        // it, per call — `callArgElemsAt(…, $observed, …)` storing a `?Type` into its `array<string, Type>` param
+        $cut = \strrpos($key, '#');
+        $pt = $cut === false ? null : (($this->fnByName[\substr($key, 0, $cut)] ?? null)?->params[(int)\substr($key, $cut + 1)]->type ?? null);
+        if ($pt !== null && $pt->isArray() && !$pt->hasShape() && $pt->element !== null && $pt->element->kind !== Type::KIND_CELL
+            && $pt->element->kind !== Type::KIND_UNKNOWN) {
+            if ($pt->element->exactString() === $el->exactString()) { return; }
+            // a `$x = []` local (erased element) takes the param's type instead ({@see scanByRefElemWiden})
+            if ($ek === Type::KIND_UNKNOWN) {
+                $this->byRefAdoptFound[$a->name] ??= $pt;
+                return;
+            }
+        }
         // A CELL element boxes anything — nothing to widen.
         if ($ek === Type::KIND_CELL) { return; }
         // An ERASED element used to be skipped here, deferring to

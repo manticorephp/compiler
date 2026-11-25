@@ -1191,6 +1191,18 @@ trait InferNodes
             $node->type = Type::cell();
             return $node->type;
         }
+        // A `[]` handed by reference to a concrete-element param takes that param's type
+        // ({@see InferScans::scanByRefElemWiden}) — the `@var` the binding does not spell.
+        if ($node->declaredType === null && $node->value instanceof \Compile\Mir\ArrayLit && $node->value->elements === []
+            && !isset($this->cellElemLocals[$node->name])) {
+            $at = $this->byRefAdoptLocals[$this->inferFnName . "\0" . $node->name] ?? null;
+            if ($at !== null) {
+                $node->value->type = $at;
+                $this->localTypes[$node->name] = $at;
+                $node->type = $at;
+                return $at;
+            }
+        }
         // An inline `/** @var T $x */` on the binding is authoritative: seed the
         // slot with the declared type (retyping an array-literal init to match
         // its shape) so later element reads resolve. Wins over the heuristics.
