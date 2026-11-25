@@ -15,14 +15,30 @@ function __nat_refl_str(int $h, int $off): string { return (string)($h + $off); 
 /** A class / interface / trait / enum record by name (case-insensitive), 0 when the program has none. */
 function __nat_refl_find(string $name): int
 {
+    /** @var array<string, int> $memo found records only: the registry is fixed, a miss may become an alias later */
+    static $memo = [];
+    $hit = $memo[$name] ?? 0;
+    if ($hit !== 0) {
+        return $hit;
+    }
     $l = strtolower($name);
     $n = __mc_refl_cap();
+    $h = 0;
     for ($i = 0; $i < $n; $i++) {
         if (__nat_refl_lcname($i) === $l) {
-            return __mc_refl_slot($i);
+            $h = __mc_refl_slot($i);
+            break;
         }
     }
-    return __NatAlias::$m[$l] ?? 0;
+    if ($h === 0) {
+        return __NatAlias::$m[$l] ?? 0;
+    }
+    // ponytail: dropped whole past 4096 names, as callables.php's lookups
+    if (count($memo) >= 4096) {
+        $memo = [];
+    }
+    $memo[$name] = $h;
+    return $h;
 }
 
 /** The names `class_alias()` registered (lower-cased) → the target's record. */
