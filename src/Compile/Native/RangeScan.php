@@ -62,8 +62,32 @@ final class RangeScan
         }
         /** @var array<int, int[]> $partner */
         $partner = [];
-        foreach ($f->blocks as $b) {
+        // (measurement switches, NBE_OFF: `spillw` evicts by end alone, as before the weights; `split` spills a
+        // value live across calls that finds no callee-saved register)
+        $byEnd = isset(Optimize::$off['spillw']);
+        $noSplit = isset(Optimize::$off['split']);
+        $mult = self::loopWeights($f);
+        /** @var list<int> $wt vreg → spill cost: its uses and defs, each 8^(loop depth of its block) */
+        $wt = [];
+        for ($v = 0; $v < $nv; $v++) {
+            $wt[] = 0;
+        }
+        /** @var array<int, int> $callMult call use position → its block's loop weight */
+        $callMult = [];
+        $pos = 0;
+        foreach ($f->blocks as $bi => $b) {
+            $m = $mult[$bi];
             foreach ($b->ops as $op) {
+                if ($op->isCall()) {
+                    $callMult[2 * $pos] = $m;
+                }
+                $pos++;
+                foreach ($op->srcs as $s) {
+                    $wt[$s] += $m;
+                }
+                if ($op->dst >= 0) {
+                    $wt[$op->dst] += $m;
+                }
                 if ($op->op === 'param' && $op->imm < $nArgRegs && !isset($fpr[$op->dst])) {
                     if ($phys[$op->dst] < 0) {
                         $phys[$op->dst] = $argRegs[$op->imm];
@@ -159,6 +183,21 @@ final class RangeScan
         $inPoolF = self::members($poolF);
         $inCalleeX = self::members($calleeX);
         $inCalleeF = self::members($calleeF);
+        // the caller-saved part of each pool ({@see split})
+        /** @var list<int> $splitX */
+        $splitX = [];
+        foreach ($poolX as $r) {
+            if (!$inCalleeX[$r]) {
+                $splitX[] = $r;
+            }
+        }
+        /** @var list<int> $splitF */
+        $splitF = [];
+        foreach ($poolF as $r) {
+            if (!$inCalleeF[$r]) {
+                $splitF[] = $r;
+            }
+        }
         $it = -1;
         foreach ($order as $v) {
             $it++;
@@ -237,21 +276,33 @@ final class RangeScan
                 }
             }
             if ($got < 0) {
+                // evict the cheapest sole holder when it costs less than this vreg (ties: the one ending last, when
+                // it outlives this one), else spill this one: a loop-carried value keeps its register over a value
+                // live across the loop but not used in it
                 $best = -1;
+                $bw = $wt[$v];
+                $be = $end[$v];
                 foreach ($pool as $r) {
                     $u = $vict[$r];
-                    if ($u >= 0 && $end[$u] > $end[$v] && ($best < 0 || $end[$u] > $end[$vict[$best]])) {
+                    if ($u >= 0 && ($byEnd ? $end[$u] > $be : ($wt[$u] < $bw || ($wt[$u] === $bw && $end[$u] > $be)))) {
                         $best = $r;
+                        $bw = $wt[$u];
+                        $be = $end[$u];
                     }
                 }
                 if ($best < 0) {
                     $ra->slot[$v] = $ra->nSlots++;
+                    if ($crosses && !$coarse && !$noSplit) {
+                        self::split($v, $rg, $wt[$v], $callMult, $isF ? $splitF : $splitX, $pv, $active, $base, $end, $s, $ra);
+                    }
                     continue;
                 }
                 $u = $vict[$best];
                 $got = $best;
                 $ra->reg[$u] = -1;
-                $ra->slot[$u] = $ra->nSlots++;
+                if ($ra->slot[$u] < 0) {
+                    $ra->slot[$u] = $ra->nSlots++;
+                }
                 /** @var list<int> $rest */
                 $rest = [];
                 foreach ($active[$base + $best] as $w) {
@@ -282,6 +333,95 @@ final class RangeScan
             }
         }
         return $ra;
+    }
+
+    /**
+     * `$v` (live across calls, its slot already given) found no callee-saved register: a caller-saved one is free
+     * over its whole range (the hint first), and the calls it crosses cost less than a reload per use (a store before
+     * and a reload after each, weighted like the uses) → it takes that register, and {@see Alloc::$save} lists it at
+     * each of those calls (Isel stores it to its slot before the call and reloads it after). Typical: a value live
+     * across a slow-path or error-path call only.
+     * @param array<int, int> $callMult
+     * @param list<int> $regs
+     * @param list<list<int>> $active
+     * @param list<int> $end
+     */
+    private static function split(int $v, Ranges $rg, int $weight, array $callMult, array $regs, int $hint, array &$active, int $base, array $end, int $s, Alloc $ra): void
+    {
+        $calls = $rg->crossedCalls($v);
+        $cost = 0;
+        foreach ($calls as $c) {
+            $cost += 2 * $callMult[$c];
+        }
+        if ($cost >= $weight) {
+            return;
+        }
+        /** @var list<int> $cand */
+        $cand = [];
+        foreach ($regs as $r) {
+            if ($r === $hint) {
+                $cand[] = $r;
+            }
+        }
+        foreach ($regs as $r) {
+            if ($r !== $hint) {
+                $cand[] = $r;
+            }
+        }
+        foreach ($cand as $r) {
+            $free = true;
+            foreach ($active[$base + $r] as $u) {
+                if ($end[$u] >= $s && $rg->overlaps($v, $u)) {
+                    $free = false;
+                    break;
+                }
+            }
+            if ($free) {
+                $ra->reg[$v] = $r;
+                $active[$base + $r][] = $v;
+                foreach ($calls as $c) {
+                    $ra->save[$c >> 1][] = $v;
+                }
+                return;
+            }
+        }
+    }
+
+    /**
+     * Block index → 8^(number of layout loops around it, at most 4): a back edge j → s (s laid out at or before j)
+     * spans the blocks s..j (Lower and CfgClean keep a loop's blocks contiguous, as {@see Licm} reads them).
+     * @return list<int>
+     */
+    private static function loopWeights(LirFunc $f): array
+    {
+        $nb = \count($f->blocks);
+        /** @var array<int, int> $index */
+        $index = [];
+        foreach ($f->blocks as $i => $b) {
+            $index[$b->id] = $i;
+        }
+        /** @var list<int> $d depth deltas, then depths */
+        $d = [];
+        for ($i = 0; $i <= $nb; $i++) {
+            $d[] = 0;
+        }
+        foreach ($f->blocks as $j => $b) {
+            foreach ($b->successors() as $sid) {
+                $s = $index[$sid];
+                if ($s <= $j) {
+                    $d[$s]++;
+                    $d[$j + 1]--;
+                }
+            }
+        }
+        /** @var list<int> $m */
+        $m = [];
+        $depth = 0;
+        for ($i = 0; $i < $nb; $i++) {
+            $depth += $d[$i];
+            $m[] = 1 << (3 * ($depth > 4 ? 4 : $depth));
+        }
+        return $m;
     }
 
     /**

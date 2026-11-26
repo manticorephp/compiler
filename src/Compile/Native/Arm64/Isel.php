@@ -40,6 +40,8 @@ final class Isel
     public static bool $noLeaf = false;
     private int $label = 0;
     private int $trap = -1;
+    /** Position of the op being selected, counted as {@see \Compile\Native\Ranges} counts it */
+    private int $pos = 0;
     /** Frame record (x29 / x30 pushed, x29 = the frame base): every function that calls, saves registers or has a frame past 4095 bytes */
     private bool $record = false;
     /** @var array<int, array{int, int}> callee-saved pairs in compact-unwind order: [first, second]; d registers as 64 + n */
@@ -82,6 +84,7 @@ final class Isel
         $this->lastScope = 0;
         $this->prologue();
         $nb = \count($f->blocks);
+        $this->pos = 0;
         foreach ($f->blocks as $bi => $b) {
             $next = $bi + 1 < $nb ? $f->blocks[$bi + 1]->id : -1;
             if (isset($f->inlined[$b->id])) {
@@ -98,10 +101,12 @@ final class Isel
                     }
                     $k--;
                     $this->params($run);
+                    $this->pos += \count($run);
                     continue;
                 }
                 $this->loc($ops[$k]);
                 $this->op($ops[$k], $next);
+                $this->pos++;
             }
         }
         if ($this->trap >= 0) {
@@ -867,6 +872,15 @@ final class Isel
      */
     private function call(LirOp $op): void
     {
+        /** @var list<int> $saved caller-saved registers held across this call ({@see Alloc::$save}) */
+        $saved = [];
+        foreach ($this->ra->save[$this->pos] ?? [] as $v) {
+            if (($this->ra->reg[$v] ?? -1) >= 0) {
+                $saved[] = $v;
+                $f = $this->isF($v);
+                $this->spMem($f ? 'strd' : 'str', $this->ra->reg[$v], $this->slotOff($v), 17);
+            }
+        }
         $onStack = $this->stackArgs($op);
         $srcs = $op->srcs;
         if ($op->op === 'calli') {
@@ -925,6 +939,10 @@ final class Isel
         }
         if ($op->dst >= 0) {
             $this->setFrom($op->dst, 0);
+        }
+        foreach ($saved as $v) {
+            $f = $this->isF($v);
+            $this->spMem($f ? 'ldrd' : 'ldr', $this->ra->reg[$v], $this->slotOff($v), $f ? 16 : $this->ra->reg[$v]);
         }
     }
 

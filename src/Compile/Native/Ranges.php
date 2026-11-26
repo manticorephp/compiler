@@ -644,6 +644,36 @@ final class Ranges
         return 2 * $lo;
     }
 
+    /**
+     * The use positions of the calls `$v` is live across ({@see crosses}; exact ranges only).
+     * @return list<int>
+     */
+    public function crossedCalls(int $v): array
+    {
+        /** @var list<int> $out */
+        $out = [];
+        $n = $this->to[$v];
+        $nc = \count($this->calls);
+        for ($i = $this->at[$v]; $i < $n; $i += 2) {
+            $lo = 0;
+            $hi = $nc;
+            while ($lo < $hi) {
+                $mid = ($lo + $hi) >> 1;
+                if ($this->calls[$mid] < $this->seg[$i]) {
+                    $lo = $mid + 1;
+                } else {
+                    $hi = $mid;
+                }
+            }
+            for ($c = $lo; $c < $nc && $this->calls[$c] < $this->seg[$i + 1]; $c++) {
+                if ($this->callDst[$this->calls[$c]] !== $v) {
+                    $out[] = $this->calls[$c];
+                }
+            }
+        }
+        return $out;
+    }
+
     public function crosses(int $v): bool
     {
         if ($this->coarse) {
