@@ -2724,3 +2724,122 @@ strcspn (2), strspn (1), dyn_method_ under `mc1` (27): all pass; the full suite 
 **What remains** for native as the default compiler: the Linux gate (amd64 and arm64 self-host, `mc1` included) and
 difftest over the shared LLVM emitter changes above; then the `BOOTSTRAP_VERSION` two-step. `$x ** <const int>`
 still types `int` and wraps on overflow (both backends).
+
+## 48. Runtime round 8: vector scans, inline caches, runtime tails (2026-11-26, `spike/native-simd`)
+
+Plan: gaps.md items 8 / 9 (native runtime about equal to or better than LLVM `-O2` on every bench case, not only the
+geomean), §46's list: SIMD in the encoder for the scans, dyn_dispatch, sort / generator_yield / explode, json_objects'
+per-object view, json_deep's per-level free. Base: the epic at `eb3f12a7a`. Method as §45 (macOS arm64, shared host,
+best of 5 wall per case through a PHP `hrtime` wrapper, native vs LLVM `-O2` built by the same compiler, outputs
+compared); the base re-measured the same day with the epic's compiler (geomean 1.010×; §46 quoted 1.03× on its host).
+
+### What was measured first
+
+- **explode** is not explode: FuseSplitJoin turns `implode('|', explode(',', $s))` into a one-byte `str_replace`, which
+  natively was a `memchr` (through the `find` PHP wrapper and a dyld stub) per hit in `__mc_count_hits` and again in
+  `__mc_replace_hits`, plus a `memcpy` stub per run: ~45-byte strings, ~7 hits, all call overhead.
+- **in_array_int**: the four-word `eqany` loop of §45 at ~4.4 words / ns; LLVM's vectorized loop ~7.
+- **dyn_dispatch** (per row, ms, native / LLVM): method-name 124 / 72 and 126 / 47, callable-array 216 / 91,
+  call_user_func 320 / 157, static-name 281 / 200, new-cls 104 / 21. Every dynamic call went through the prelude
+  resolvers (`__nat_call_meth`, `__nat_call_dyn` → `__nat_thunk_of`: `is_*` tests, the callable array's elements as
+  cells, two-level memo lookups, `__nat_recv` repeating them); `new $c` ran `ltrim`, the record lookup, a linear
+  method-table scan for `__construct` and the parent chain on every call.
+- **sort**: the sort itself was not on the profile — `array_is_list` (the stdlib body behind `__mc_array_reindex`,
+  a foreach with key cells) and `__mc_sort_native`'s PHP path (`foreach` + `is_int` over cells, `$a[$i] = …` per
+  element) were. The int list reaches `sort(array &$arr)` cellified (a by-ref `mixed[]` boundary).
+- **json_objects**: ~40 % building, walking and dropping each object's `(array)` view (`nrt_hview`, `__mc_json_props`,
+  `__mc_json_ser`, `is_resource`, the view's alloc / element drops / release).
+- **json_deep**: half the time in the release chain: `a_release` → `a_elem_drop` → `cell_drop` → `a_release` per level.
+- **generator_yield**: three calls per iteration (`Generator::current`, `next` → `__nat_gen_go` → resume); the
+  value's cell conversion and the `%` stay in `main`.
+
+### Changes
+
+| step (commit) | measure | LLVM | native before | native after |
+|---|---|---|---|---|
+| 1. Vector scan ops in the encoders, isels and LIR (`e8de5b722`): `veqw` (eight words against a needle), `vfindb` (first byte c in 16), `vcntb` (count of byte c in 16), `vrepb` (16 bytes with c replaced by r). Each expands inside one LIR op over scratch vector registers that are never allocated (arm64 v0–v7, x86_64 xmm0–xmm7), so the allocator gains no vector class. arm64 NEON: `dup`, `ldr q` / `ldp q` / `str q`, `cmeq` .2d / .16b, `orr`, `bsl`, `addp d`, `addv b`, `shrn #4` (a 4-bit mask per byte lane), `rbit` / `clz`. x86_64 SSE2 only (the baseline): `movdqu`, `pcmpeqb`, `pcmpeqd` + `pshufd` + `pand` (no `pcmpeqq` before SSE4.1), `por` / `pand` / `pandn` / `pxor`, `punpckl*` + `pshufd` broadcasts (no `pshufb`), `pmovmskb` + `bsf` (bit 16 forced: no match answers 16), `psubb` + `psadbw` for the count. Every new instruction is cross-checked against the system assembler (`tools/native_probe_encoder_test.php`, `tools/native_x64_encoder_test.php`; both Zend-hosted tests were broken by the libc-FFI file helpers and get `tools/lib/zend_shims.php`). in_array over a packed list: eight words per `veqw` before the §45 four-word / one-word tail | in_array_int | 23 | 37 | 25 |
+| 2. The unsafe surface's byte scans as vector loops (`6d1e45ab1`): `Runtime\Unsafe\find_byte` (16 bytes per `vfindb`, libc `memchr` past 64), new `count_byte` and `replace_byte` (PHP bodies over `find_byte`: the LLVM path and the bootstrap) lowered natively to StdRuntime helpers (`vcntb` / `vrepb`, the last block once more overlapping); `__mc_count_hits` / `__mc_replace_hits` of one byte for one byte call them | explode / strops | 48 / 23 | 70 / 24 | **14** / 16 |
+| 3. Dynamic calls through a per-site inline cache (`8c0879ccc`): `$o->$m()` keyed by (class id, name address), `[$o, 'm']` and `['C', 'm']` (a cell list or a string list) by (class id or the class name's cell word, name address), a string callable by (−1, its address); four entries per site in bss, filled round-robin by `__nat_call_meth` / `__nat_call_dyn` (`__nat_ic_put`), each entry `(k0, k1, thunk, receiver mask)`. A hit calls the thunk with no prelude call at all. The key strings are held (`__NatDyn::$icKeep`, per entry) while an entry names their address, so an address cannot come back as another string; only public methods are cached for `$o->$m()` (visibility depends on the scope), never `__call` / `__callStatic`. Both arms meet at one `calli` (target and argument registers set per arm: a thunk ignores the extra ones) so the caller's `chkexc` follows the call (EhVerify). `__nat_new_dyn` memoizes the constructor row of a class instantiable from any scope | dyn_dispatch | 492 | 821 | **313** |
+| 4. sort() of an int list in LIR (`528bc2372`): `__mc_sort_ints_raw` (stdlib twin: false) sorts a packed raw-int or inline-int-cell list in its separated buffer (runs of 16 by insertion, bottom-up merges through one malloc'd buffer; cells sorted as `w << 16` and boxed back); `__mc_sort_native` tries it first. `array_is_list` over a typed array is a buffer scan (ArrayRuntime::IS_LIST; any other argument keeps the stdlib body) | sort | 16 | 26 | **15** |
+| 5. json_encode writes a plain user object from its slots (`9415f3e99`): a late per-class writer (`JsonRuntime::viewFunction`, `nrt_jview`) for user classes without JsonSerializable, hooks, a bag, virtual or enum-typed properties — public properties in order, uninitialized ones skipped, identifier keys as literal text, values through the walker's word writer by the slot's element hint, JSON_PRETTY_PRINT's layout; any other class answers 0 and takes `__mc_json_props` | json_objects | 86 | 140 | **54** |
+| 6. Array destruction by hint (`512fe8567`): packed buffers get one loop per counted hint calling the release directly, a cell's nested array released without `cell_drop`, scalars skipped inline; hashed values the same per entry | json_deep / json_decode_records | 25 / 62 | 41 / 84 | 31 / 81 |
+| 7. foreach over a generator reads the current word (+1) instead of calling `Generator::current()` (`3145e6e7d`) | generator_yield | 27 | 42 | 40 |
+
+**Bugs found on the way.** Filed: #830 (a class with two methods of one name reaches clang: `invalid redefinition`;
+php: Cannot redeclare), #831 (native `new $c(...)` passes named arguments positionally, so a class without a constructor
+accepts `x: 1`). Seen, already filed: #589 (json_encode of an ArrayObject is `{}`, both backends). Pre-existing, not
+new: `dyn_name_call_error_site` (native: the error's line is the prelude throw's) is one of the 28 wrong.
+
+dyn_dispatch per row (ms, native after / LLVM, the final binaries on a quieter host): method-name mono 26 / 35, poly
+28 / 36, callable-array 17 / 67, call_user_func poly 49 / 118, static-name 33 / 142, prop-read mono 21 / 7, poly 27 / 5,
+prop-write 5 / 5, new-cls 35 / 15 (native before: 104). Property reads by a run-time name and `new $c` are the rows left.
+
+**Full `bench/cases`, after** (geomean **0.919×** over 57 cases; base re-measured back to back **1.009×**):
+
+| case | LLVM | native | × | case | LLVM | native | × |
+|---|---|---|---|---|---|---|---|
+| alloc_churn | 0.030 | 0.040 | 1.33 | json_escape_heavy | 0.025 | 0.013 | 0.53 |
+| array | 0.086 | 0.056 | 0.65 | json_objects | 0.086 | 0.054 | 0.63 |
+| assoc | 0.068 | 0.082 | 1.21 | json_pretty | 0.020 | 0.017 | 0.85 |
+| assoc_small | 0.038 | 0.037 | 0.99 | json_records | 0.206 | 0.199 | 0.97 |
+| bcmath_big | 0.009 | 0.006 | 0.70 | json_utf8 | 0.061 | 0.059 | 0.96 |
+| bcmath_money | 0.083 | 0.077 | 0.93 | ksort_asort | 0.015 | 0.015 | 1.00 |
+| bcmath_number | 0.128 | 0.134 | 1.05 | loop | 0.068 | 0.082 | 1.20 |
+| closures | 0.032 | 0.011 | 0.35 | mandelbrot | 0.039 | 0.038 | 0.97 |
+| crc32 | 0.031 | 0.036 | 1.18 | mathf | 0.020 | 0.019 | 0.94 |
+| dijkstra | 0.024 | 0.017 | 0.69 | matmul | 0.013 | 0.007 | 0.52 |
+| dyn_dispatch | 0.499 | 0.313 | 0.63 | nbody | 0.046 | 0.033 | 0.71 |
+| explode | 0.048 | 0.014 | 0.29 | nested_array_local | 0.013 | 0.014 | 1.06 |
+| fib | 0.132 | 0.146 | 1.11 | net_bulk | 0.012 | 0.011 | 0.94 |
+| fiber_pingpong | 0.035 | 0.046 | 1.29 | net_lines | 0.023 | 0.023 | 1.04 |
+| fiber_switch | 0.063 | 0.080 | 1.28 | oop | 0.059 | 0.042 | 0.72 |
+| foreach_assoc | 0.029 | 0.027 | 0.96 | refslot | 0.009 | 0.005 | 0.55 |
+| funcarr | 0.042 | 0.052 | 1.23 | sieve | 0.040 | 0.027 | 0.70 |
+| generator_yield | 0.027 | 0.040 | 1.49 | sort | 0.016 | 0.015 | 0.93 |
+| htmlspecialchars | 0.094 | 0.115 | 1.22 | spectralnorm | 0.021 | 0.028 | 1.32 |
+| http_parse ¹ | 0.948 | 1.190 | 1.26 | sprintf | 0.077 | 0.061 | 0.80 |
+| http_scale ¹ | 0.989 | 1.193 | 1.21 | strcat | 0.103 | 0.072 | 0.70 |
+| implode_int | 0.021 | 0.024 | 1.10 | strops | 0.022 | 0.016 | 0.75 |
+| in_array | 0.068 | 0.073 | 1.07 | throw_catch | 0.030 | 0.020 | 0.68 |
+| in_array_int | 0.022 | 0.025 | 1.11 | tokenize ¹ | 0.043 | 0.039 | 0.89 |
+| json | 0.050 | 0.055 | 1.10 | typed_coerce | 0.702 | 0.846 | 1.21 |
+| json_decode | 0.101 | 0.136 | 1.35 | unset_churn | 0.008 | 0.005 | 0.63 |
+| json_decode_object | 0.017 | 0.021 | 1.19 | variadic_pack | 0.048 | 0.054 | 1.13 |
+| json_decode_records | 0.062 | 0.081 | 1.32 | wordcount | 0.021 | 0.024 | 1.14 |
+| json_deep | 0.025 | 0.031 | 1.26 | | | | |
+
+¹ own timing lines: no php parity check; both backends agree.
+
+**Self-compile** (gaps.md 7c; `--backend=native --no-analyze --no-cache -j 9 src`, `/usr/bin/time -l`, back to back,
+two runs each, final tree):
+
+| compiler | wall | user | peak RSS | footprint |
+|---|---|---|---|---|
+| LLVM-built (`bin/manticore`) | 97.2 / 96.5 s | 213.7 / 212.2 s | 2.90 / 2.95 GB | 2.57 / 2.63 GB |
+| `mc1` (built by it, native) | 108.9 / 104.2 s | 225.5 / 221.4 s | 2.53 / 2.55 GB | 2.40 / 2.41 GB |
+
+`mc1` / LLVM-built: **wall 1.10×** (§45: 1.09×), user 1.05×, footprint 0.92× (§47 measured 2.27 GB for `mc1`; the host
+was loaded by other sessions through this round, load 10–30). The compiler's own hot paths are not dynamic calls or
+byte scans, so this round was not expected to move the pair.
+
+**Checks** (HEAD `3145e6e7d` + these docs): `bin/build` three times after the last compiler change, gen1 == gen2 == gen3
+(`1c1e5523`, stdlib `81e38e59`); `tests/native/run.sh -P 4` **540 / 540**, scaling ok (2.58 / 2.00 on a loaded host;
+2.40 / 2.04 on the mid-round run); new cases `simd_in_array_int`, `simd_byte_scans`, `dyn_call_inline_cache`,
+`new_dyn_ctor_cache`, `sort_int_raw`, `json_obj_slots`, `gen_foreach_current_inline`; `MC=bin/mc1 tests/native/run.sh -P 4`
+**540 / 540**, scaling ok (2.23 / 2.26); x86_64 under Rosetta (`--arch x86_64 -k`): simd_ (2), sort (1), json (6), gen_ (9), new_dyn (1), str_ (14),
+in_array (2), arr_ (15) pass, dyn_ 26 / 27 — `leak_clo_dyn_args` prints another sum under Rosetta with the epic's
+compiler too (pre-existing, x86_64 only); the encoder cross-checks (`tools/native_probe_encoder_test.php`,
+`tools/native_x64_encoder_test.php`, 6 652 x86_64 instructions) pass. `tests/aot/run.sh -j 4 -k` (LLVM) str_replace (3),
+substr (4), explode (3), strpos (7), implode (6), str_ (30), string (178), callable (47), dyn (184), call_user (2),
+new_ (28), refl (88), sort (23), is_list (1): all pass. `native_refusals.sh --run` alone: **2 825 pass / 28 wrong**
+(baseline 2 825 / 28).
+
+**Linux gate owed**: the x86_64 SSE2 expansions ran only under Rosetta on macOS and in the encoder cross-check; the
+Linux amd64 / arm64 native gates (`tests/native/run.sh --linux [--arch x86_64]`) and the stdlib change on the LLVM path
+(`Runtime\Unsafe\count_byte` / `replace_byte`, `__mc_sort_ints_raw`'s twin) need the Linux run.
+
+**What remains** (by expected gain): json_decode / json_decode_records (1.32–1.35×: string allocations past the small pool, `find_str` per key),
+alloc_churn (1.33×), spectralnorm (1.32×), fibers (1.28–1.29×: untouched this round), json_deep (1.26×: the per-level
+list alloc), http_parse / http_scale (1.21–1.26×), funcarr / htmlspecialchars / assoc / typed_coerce (1.21–1.23×),
+loop (1.20×), dyn_dispatch's property reads by a run-time name (3–5× per row) and `new $c` (2.3×), generator_yield (1.49×: the value's cell conversion and `%` in the loop, three calls became two), and
+the self-compile wall (1.10×). "Every case at or under ~1.1×" is not reached: 14 cases are above 1.2×, 22 above 1.1×.
