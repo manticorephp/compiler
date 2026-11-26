@@ -567,17 +567,54 @@ final class ArrayRuntime
         $pk = $b->block();
         $fin = $b->block();
         $b->cbr('ne', self::andk($b, $flags, MemoryAbi::ARRAY_FLAG_HASHED), 0, true, $hs, $pk);
-        // packed
+        // packed: one loop per counted hint, each element released directly (no elem_drop hop; a cell's scalar or
+        // nested array without the cell_drop one)
+        $drops = [
+            MemoryAbi::ARRAY_ELEM_HINT_STR => static fn(LirBuilder $b, int $w) => $b->call(Runtime::RELEASE, [$w], false),
+            MemoryAbi::ARRAY_ELEM_HINT_ARR => static fn(LirBuilder $b, int $w) => $b->call(self::RELEASE, [$w], false),
+            MemoryAbi::ARRAY_ELEM_HINT_OBJ => static fn(LirBuilder $b, int $w) => $b->call(ObjectRuntime::RELEASE, [$w], false),
+            MemoryAbi::ARRAY_ELEM_HINT_CELL => static function (LirBuilder $b, int $w): void {
+                $tg = $b->block();
+                $arr = $b->block();
+                $other = $b->block();
+                $rc = $b->block();
+                $skip = $b->block();
+                $b->cbr('ls', $w, $b->k(MemoryAbi::CELL_TAGGED_MIN), false, $skip, $tg);
+                $b->at($tg);
+                $t = self::andk($b, self::lsr($b, $w, MemoryAbi::CELL_TAG_SHIFT), MemoryAbi::CELL_TAG_MASK);
+                $b->cbr('eq', $t, MemoryAbi::CELL_TAG_ARRAY, true, $arr, $other);
+                $b->at($arr);
+                $b->call(self::RELEASE, [self::andk($b, $w, MemoryAbi::CELL_PAYLOAD_MASK)], false);
+                $b->br($skip);
+                $b->at($other);
+                // ints, bools and null hold nothing
+                $b->cbr('le', $t, MemoryAbi::CELL_TAG_NULL, true, $skip, $rc);
+                $b->at($rc);
+                $b->call(CellRuntime::DROP, [$w], false);
+                $b->at($skip);
+            },
+        ];
         $b->at($pk);
-        $pl = $b->block();
-        $pb = $b->block();
-        $b->cbr('eq', $rcEl, 0, true, $fin, $pl);
-        $b->at($pl);
-        $b->cbr('ge', $i, $len, false, $fin, $pb);
-        $b->at($pb);
-        $b->call(self::ELEM_DROP, [$b->ld(self::slot($b, $a, $i), self::H), $flags], false);
-        $b->addi($i, 1, $i);
-        $b->br($pl);
+        $pd = $b->block();
+        $b->cbr('eq', $rcEl, 0, true, $fin, $pd);
+        $b->at($pd);
+        foreach ($drops as $h => $drop) {
+            $loop = $b->block();
+            $next = $b->block();
+            $b->cbr('eq', $hint, $h, true, $loop, $next);
+            $b->at($loop);
+            $pl = $b->block();
+            $pb = $b->block();
+            $b->br($pl);
+            $b->at($pl);
+            $b->cbr('ge', $i, $len, false, $fin, $pb);
+            $b->at($pb);
+            $drop($b, $b->ld(self::slot($b, $a, $i), self::H));
+            $b->addi($i, 1, $i);
+            $b->br($pl);
+            $b->at($next);
+        }
+        $b->br($fin);
         // hashed
         $b->at($hs);
         $hl = $b->block();
@@ -601,7 +638,16 @@ final class ArrayRuntime
         $b->at($hval);
         $b->cbr('eq', $rcEl, 0, true, $hnext, $hdrop);
         $b->at($hdrop);
-        $b->call(self::ELEM_DROP, [$b->ld($e, self::H + self::V_OFF), $flags], false);
+        $hw = $b->ld($e, self::H + self::V_OFF);
+        foreach ($drops as $h => $drop) {
+            $one = $b->block();
+            $other = $b->block();
+            $b->cbr('eq', $hint, $h, true, $one, $other);
+            $b->at($one);
+            $drop($b, $hw);
+            $b->br($hnext);
+            $b->at($other);
+        }
         $b->at($hnext);
         $b->addi($i, 1, $i);
         $b->br($hl);
