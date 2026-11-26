@@ -755,6 +755,24 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'eqany') {
+            // per word: cmp, sete, or-ed into rcx (no conditional compare on x86)
+            $x = $this->src($op->srcs[0], self::R11);
+            $n = \count($op->srcs);
+            for ($k = 1; $k < $n; $k++) {
+                $this->i('cmp', [$this->src($op->srcs[$k], self::RAX), $x]);
+                $t = $k === 1 ? self::RCX : self::RDX;
+                $this->i('setcc', [$t], self::ICOND['eq']);
+                $this->i('movzxb', [$t, $t]);
+                if ($k > 1) {
+                    $this->i('or', [self::RCX, self::RDX]);
+                }
+            }
+            $d = $this->dstReg($op->dst);
+            $this->mov($d, self::RCX);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
         if ($o === 'cset') {
             $cc = $this->compare($op);
             $d = $this->dstReg($op->dst);

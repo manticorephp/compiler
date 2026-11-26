@@ -2828,7 +2828,7 @@ final class ArrayRuntime
      * one bound test and one pointer step per four elements (bench `in_array_int`: LLVM vectorizes this).
      * @param callable(LirBuilder, int): void $body
      */
-    private function walk(LirBuilder $b, int $a, callable $body): void
+    private function walk(LirBuilder $b, int $a, callable $body, ?callable $quad = null): void
     {
         $len = $b->call(self::LIVE_LEN, [$a]);
         $go = $b->block();
@@ -2839,21 +2839,24 @@ final class ArrayRuntime
         $b->at($go);
         $b->cbr('ne', self::hashed($b, $a), 0, true, $hs, $packed);
         $b->at($packed);
-        $this->walkLoop($b, $b->addi($a, self::H), $len, 8, $body, $done);
+        $this->walkLoop($b, $b->addi($a, self::H), $len, 8, $body, $done, $quad);
         $b->at($hs);
-        $this->walkLoop($b, $b->addi($a, self::H + self::V_OFF), $len, self::ESZ, $body, $done);
+        $this->walkLoop($b, $b->addi($a, self::H + self::V_OFF), $len, self::ESZ, $body, $done, $quad);
         $b->at($done);
     }
 
     /**
-     * `$len` (> 0) elements of `$esz` bytes from `$p`, unrolled by four, then `br $done`.
+     * `$len` (> 0) elements of `$esz` bytes from `$p`, unrolled by four, then `br $done`. `$quad`, when given, takes the
+     * four words of an unrolled trip at once (`$body` still takes the tail one by one).
      * @param callable(LirBuilder, int): void $body
+     * @param ?callable(LirBuilder, list<int>): void $quad
      */
-    private function walkLoop(LirBuilder $b, int $p0, int $len, int $esz, callable $body, LirBlock $done): void
+    private function walkLoop(LirBuilder $b, int $p0, int $len, int $esz, callable $body, LirBlock $done, ?callable $quad = null): void
     {
         $p = $b->f->newVreg();
         $b->mov($p, $p0);
         $i = $b->k(0);
+        $four = $quad;
         $l4 = $b->block();
         $quad = $b->block();
         $l1 = $b->block();
@@ -2862,8 +2865,17 @@ final class ArrayRuntime
         $b->at($l4);
         $b->cbr('gt', $b->addi($i, 4), $len, false, $l1, $quad);
         $b->at($quad);
-        for ($k = 0; $k < 4; $k++) {
-            $body($b, $b->ld($p, $k * $esz));
+        if ($four !== null) {
+            /** @var list<int> $ws */
+            $ws = [];
+            for ($k = 0; $k < 4; $k++) {
+                $ws[] = $b->ld($p, $k * $esz);
+            }
+            $four($b, $ws);
+        } else {
+            for ($k = 0; $k < 4; $k++) {
+                $body($b, $b->ld($p, $k * $esz));
+            }
         }
         $b->addi($p, 4 * $esz, $p);
         $b->addi($i, 4, $i);
@@ -2890,6 +2902,21 @@ final class ArrayRuntime
             } else {
                 $b->cbr('eq', $w, $v, false, $yes, $no);
             }
+            $b->at($yes);
+            $b->ret($b->k(1));
+            $b->at($no);
+        }, $str ? null : function (LirBuilder $b, array $ws) use ($v): void {
+            // four raw words against the needle in one test (arm64: cmp + three ccmp)
+            /** @var list<int> $srcs (a typed list: a cell-element literal here floors `LirOp::$srcs` program-wide) */
+            $srcs = [$v];
+            foreach ($ws as $w) {
+                $srcs[] = (int)$w;
+            }
+            $hit = $b->f->newVreg();
+            $b->emit(new LirOp('eqany', $hit, $srcs));
+            $yes = $b->block();
+            $no = $b->block();
+            $b->cbr('ne', $hit, 0, true, $yes, $no);
             $b->at($yes);
             $b->ret($b->k(1));
             $b->at($no);

@@ -725,6 +725,19 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'eqany') {
+            // cmp w0, x; ccmp wk, x, #4, ne …; cset d, eq
+            $x = $this->src($op->srcs[0], 17);
+            $n = \count($op->srcs);
+            for ($k = 1; $k < $n; $k++) {
+                $w = $this->src($op->srcs[$k], 16);
+                $this->i($k === 1 ? 'cmp' : 'ccmpz', [$w, $x], $k === 1 ? 0 : self::COND['ne']);
+            }
+            $d = $this->dstReg($op->dst);
+            $this->i('cset', [$d], self::COND['eq']);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
         if ($o === 'cset') {
             $this->compare($op);
             $d = $this->dstReg($op->dst);

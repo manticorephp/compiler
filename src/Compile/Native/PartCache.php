@@ -175,7 +175,7 @@ final class PartCache
         'and' => 'and', 'orr' => 'orr', 'eor' => 'eor', 'addi' => 'addi', 'subi' => 'subi', 'lsli' => 'lsli',
         'lsri' => 'lsri', 'asri' => 'asri', 'andi' => 'andi', 'orri' => 'orri', 'eori' => 'eori', 'smulh' => 'smulh',
         'umulh' => 'umulh', 'msub' => 'msub', 'shr' => 'shr', 'smod2' => 'smod2', 'shl' => 'shl', 'sar' => 'sar',
-        'div' => 'div', 'mod' => 'mod', 'neg' => 'neg', 'not' => 'not', 'bnot' => 'bnot', 'cset' => 'cset',
+        'div' => 'div', 'mod' => 'mod', 'neg' => 'neg', 'not' => 'not', 'bnot' => 'bnot', 'cset' => 'cset', 'eqany' => 'eqany',
         'fconst' => 'fconst', 'fadd' => 'fadd', 'fsub' => 'fsub', 'fmul' => 'fmul', 'fdiv' => 'fdiv',
         'fneg' => 'fneg', 'fabs' => 'fabs', 'fsqrt' => 'fsqrt', 'frintm' => 'frintm', 'frintp' => 'frintp',
         'i2f' => 'i2f', 'f2i' => 'f2i', 'bitsf' => 'bitsf', 'fbits' => 'fbits', 'ld' => 'ld', 'st' => 'st',
