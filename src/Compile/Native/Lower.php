@@ -2669,7 +2669,7 @@ final class Lower
         if ($lk === 'c' || $rk === 'c' || ($n->left->type->kind === Type::KIND_NULL && $n->right->type->kind === Type::KIND_NULL)) {
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
-        if (($n->op === '===' || $n->op === '!==') && (($lk === 's' && ($rk === 's' || $rk === 'i' || $rk === 'f')) || ($rk === 's' && ($lk === 'i' || $lk === 'f'))) && !self::isNull($n->left) && !self::isNull($n->right)) {
+        if (($n->op === '===' || $n->op === '!==') && (($lk === 's' && ($rk === 'i' || $rk === 'f')) || ($rk === 's' && ($lk === 'i' || $lk === 'f'))) && !self::isNull($n->left) && !self::isNull($n->right)) {
             return $this->strictStrCmp($n, $dst, $t1, $t2);
         }
         if (($lk === 'o' && $rk === 's') || ($lk === 's' && $rk === 'o') || ($lk === 's' && $rk === 's')) {

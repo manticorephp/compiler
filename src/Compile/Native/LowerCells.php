@@ -2948,8 +2948,31 @@ trait LowerCells
         $strict = $op === '===' || $op === '!==';
         $intable = ($ka === CellRuntime::K_CELL || $ka === CellRuntime::K_INT) && ($kb === CellRuntime::K_CELL || $kb === CellRuntime::K_INT)
             && !self::isNull($n->left) && !self::isNull($n->right);
+        $strable = $strict && ($ka === CellRuntime::K_STR || $kb === CellRuntime::K_STR)
+            && ($ka === CellRuntime::K_STR || $ka === CellRuntime::K_CELL) && ($kb === CellRuntime::K_STR || $kb === CellRuntime::K_CELL)
+            && !self::isNull($n->left) && !self::isNull($n->right);
         $join = $this->f->newBlock();
-        if ($intable) {
+        if ($strable && $ka === CellRuntime::K_STR && $kb === CellRuntime::K_STR) {
+            // two strings (neither may be null): bytes over the header lengths
+            $s = $this->call(ArrayRuntime::STR_EQ, [$a, $b], 'i');
+            $this->emit(new LirOp('cset', $res, [$s], 0, true, '', $op === '===' ? 'ne' : 'eq'));
+        } elseif ($strable) {
+            // a string against a cell: a string cell (tag PTR) compares its payload's bytes; any other cell (a
+            // reference, another kind) through the helper
+            $slow = $this->f->newBlock();
+            $c = $ka === CellRuntime::K_CELL ? $a : $b;
+            $s = $ka === CellRuntime::K_CELL ? $b : $a;
+            $yes = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $slow->id, $yes->id));
+            $this->start($yes);
+            $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+            $e = $this->call(ArrayRuntime::STR_EQ, [$p, $s], 'i');
+            $this->emit(new LirOp('cset', $res, [$e], 0, true, '', $op === '===' ? 'ne' : 'eq'));
+            $saved = $this->enterCold($slow);
+            $this->cmpHelper($op, $a, $b, $mode, $res);
+            $this->br($join);
+            $this->cur = $saved;
+        } elseif ($intable) {
             $slow = $this->f->newBlock();
             $ia = $ka === CellRuntime::K_INT ? $a : $this->intPayloadOr($a, $slow);
             $ib = $kb === CellRuntime::K_INT ? $b : $this->intPayloadOr($b, $slow);
