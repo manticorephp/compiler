@@ -173,6 +173,11 @@ trait LowerTypes
             }
             if ($this->isSourceArrayLike($core) || \str_contains($core->toString(), '(')) { return Type::cell(); }
         }
+        if ($core->kind === \Semantic\SourceType::SHAPE && \Manticore\CompileArgs::$backend === 'native') {
+            // native `[]` is the null buffer: only a cell keeps a nullable shape's null apart from `[]` (an element of
+            // `array<K, array{…}|null>` above all). LLVM's empty array is a buffer, its null pointer the null
+            return Type::cell();
+        }
         return $this->lowerSourceCore($core, true);
     }
 
