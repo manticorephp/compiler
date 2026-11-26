@@ -118,6 +118,23 @@ function __mc_format(string $fmt, array $args): string
         if ($cv === 98) {
             // binary — no C conversion; width/pad applies to the digit string
             $piece = \decbin((int)$arg);
+        } elseif ($cv === 115 && !$custom && !$hasPrec && !$zero && \is_string($arg)) {
+            // a string with at most a width: padded here, no C format built
+            $piece = $width > \strlen($arg) ? \__mc_pad($arg, $width, ' ', $left) : $arg;
+        } elseif (($cv === 100 || $cv === 105) && !$custom && !$hasPrec && !($left && $zero)) {
+            // %d with at most a sign, a width and a zero / space pad: the digits, then the pad (C's output for these)
+            $iv = \is_int($arg) ? $arg : (int)$arg;
+            $piece = $plus && $iv >= 0 ? '+' . (string)$iv : (string)$iv;
+            $len = \strlen($piece);
+            if ($width > $len) {
+                if ($left || !$zero) {
+                    $piece = \__mc_pad($piece, $width, ' ', $left);
+                } elseif ($iv < 0 || $plus) {
+                    $piece = $piece[0] . \str_repeat('0', $width - $len) . \substr($piece, 1);
+                } else {
+                    $piece = \str_repeat('0', $width - $len) . $piece;
+                }
+            }
         } elseif ($cv === 115) {
             $cfmt = $custom ? ('%' . $precPart . 's') : ('%' . ($left ? '-' : '') . $width . $precPart . 's');
             $piece = \__mc_fmt_str($cfmt, $arg);
