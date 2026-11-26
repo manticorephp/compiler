@@ -2724,3 +2724,5 @@ strcspn (2), strspn (1), dyn_method_ under `mc1` (27): all pass; the full suite 
 **What remains** for native as the default compiler: the Linux gate (amd64 and arm64 self-host, `mc1` included) and
 difftest over the shared LLVM emitter changes above; then the `BOOTSTRAP_VERSION` two-step. `$x ** <const int>`
 still types `int` and wraps on overflow (both backends).
+
+**Rounds 6 + 7 merged into the epic** (`eb3f12a7a`, 2026-11-26): `bin/build` five times from the older installed compiler: gen1 `71601a3f`, gen2 `6671efd9`, gen3 == gen4 == gen5 `4670f784` (stdlib `33da3b4b` from gen1 on). One extra generation is expected: round 7 fixed LLVM-emitter bugs (#824 `=== []`, library static `[]`) that changed how the compiler itself runs, so gen1 (new source, old codegen) still behaves like the old compiler. `tests/native/run.sh -P 4` 534 / 534, scaling ok (×2.42 cpu, ×2.29 rss); `native_refusals.sh --run` 2825 pass / 28 wrong of 2982.
