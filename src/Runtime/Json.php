@@ -424,6 +424,15 @@ function json_decode(string $json, ?bool $associative = null, int $depth = 512,
     // DEFAULT) and JSON_OBJECT_AS_ARRAY is set. Otherwise stdClass.
     $assoc = $associative === true
         || ($associative === null && ($flags & 1) !== 0);
+    // the native decoder (`Compile\Native\JsonRuntime`, a codegen builtin of the native backend) under no flag but
+    // JSON_OBJECT_AS_ARRAY / JSON_THROW_ON_ERROR; the parser below takes whatever it does not decode, errors included
+    if (($flags & ~4194305) === 0) {
+        $v = \__mc_json_dec($json, $assoc, $depth);
+        if (\__mc_json_dec_ok() === 1) {
+            if (($flags & 4194304) === 0) { \__mc_json_err(0); }
+            return $v;
+        }
+    }
     \__mc_json_err(-2);
     \__mc_json_err(0);
     $parser = new \Runtime\Json\Parser($json, $assoc, $depth, $flags);
@@ -433,6 +442,21 @@ function json_decode(string $json, ?bool $associative = null, int $depth = 512,
     if ($e !== 0) { return null; }
     return $v;
 }
+
+/**
+ * The native decoder's value of `$json` (objects as assoc arrays when `$assoc`, else stdClass), meaningful only when
+ * {@see __mc_json_dec_ok} answers 1 right after; codegen builtins of the native backend. These bodies are the twins
+ * for a compiler without them (and LLVM): never decoded.
+ */
+function __mc_json_dec(string $json, bool $assoc, int $depth): mixed { return null; }
+
+function __mc_json_dec_ok(): int { return 0; }
+
+/**
+ * The stdClass the native decoder makes of a decoded JSON object (`(object)`: the array becomes its property bag).
+ * @param array<string, mixed> $a
+ */
+function __mc_json_object(array $a): object { return (object)$a; }
 
 /**
  * json_validate() (php 8.3+). Parses without keeping the result and reports
@@ -761,8 +785,31 @@ function __mc_json_ser(mixed $v): mixed { return $v; }
  */
 function __mc_array_id(mixed $v): int { return 0; }
 
+/**
+ * The JSON text of array `$v` from the native walker (`Compile\Native\JsonRuntime`: a codegen builtin of the native
+ * backend), or "" when it does not walk it; this body is the twin for a compiler without the builtin (and LLVM, whose
+ * own encoder is a builtin of `json_encode`).
+ */
+function __mc_json_walk(mixed $v, int $flags, int $maxDepth, int $depth): string { return ''; }
+
+/**
+ * For the native walker, object `$v` at `$depth` (< 32, no JSON_PARTIAL_OUTPUT_ON_ERROR: no recursion bookkeeping): its
+ * property view (`(array)`, read through the get hooks) the walker writes as `{…}` without the non-public members, or, when json encodes it as
+ * something else (a JsonSerializable's result, `Ds\JsonNumber`'s digits), that JSON text — {@see __mc_json_put}'s
+ * object arm, split at the point where the walk can go on natively.
+ */
+function __mc_json_props(mixed $v, int $flags, int $maxDepth, int $depth): mixed {
+    // a resource (an object natively): php's JSON_ERROR_UNSUPPORTED_TYPE, null in its place
+    if (\is_resource($v)) { \__mc_json_err(8); return "null"; }
+    $js = __mc_json_ser($v);
+    if (\is_string($js) && $js !== '' && \ctype_digit($js) && \get_class($v) === 'Manticore\\Ds\\JsonNumber') { return $js; }
+    if (!\is_object($js) || \spl_object_id($js) !== \spl_object_id($v)) { return __mc_json_enc($js, $flags, $maxDepth, $depth); }
+    return (array)$v;
+}
+
 function __mc_json_enc(mixed $v, int $flags = 0, int $maxDepth = 512, int $depth = 0): string {
-    $out = '';
+    $out = \__mc_json_walk($v, $flags, $maxDepth, $depth);
+    if ($out !== '') { return $out; }
     __mc_json_put($out, $v, $flags, $maxDepth, $depth);
     return $out;
 }

@@ -352,6 +352,9 @@ trait InferCalls
         if ($n === '__mc_refl_invoke' || $n === '__mc_refl_call1'
             || $n === '__mc_refl_call0' || $n === '__mc_refl_clo_this' || $n === '__mc_refl_clo_cap') { return Type::cell(); }
         if ($n === '__mc_refl_prop_set') { return Type::void(); }
+        // the native json decoder's builtins (Compile\Native\JsonRuntime)
+        if ($n === '__mc_json_dec') { return Type::cell(); }
+        if ($n === '__mc_json_dec_ok') { return Type::int_(); }
         // ptr_to_int: a Ptr's raw address (the mirror of int_to_ptr above).
         if ($n === 'ptr_to_int') { return Type::int_(); }
         // str_bytes: the raw address of a headered string's DATA bytes (i.e. the
@@ -597,7 +600,7 @@ trait InferCalls
             || $n === 'str_repeat' || $n === 'strtolower' || $n === 'strtoupper'
             || $n === 'sprintf' || $n === 'implode' || $n === 'join'
             || $n === '__mc_fmt_int' || $n === '__mc_fmt_float' || $n === '__mc_fmt_str'
-            || $n === 'addslashes' || $n === 'strrev' || $n === 'var_export' || $n === '__mc_json_escape'
+            || $n === 'addslashes' || $n === 'strrev' || $n === 'var_export' || $n === '__mc_json_escape' || $n === '__mc_json_walk'
             || $n === '__mc_b64_enc' || $n === '__mc_b64_dec' || $n === '__mc_bin2hex' || $n === '__mc_hex2bin'
             || $n === '__mir_str_replace_one' || $n === '__mc_url_encode' || $n === '__mc_url_decode' || $n === '__mc_str_ireplace_one'
             || $n === 'str_from_buffer' || $n === 'cstr_to_str' || $n === '__unsafe_str_alloc'

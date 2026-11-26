@@ -74,6 +74,10 @@ final class Routes
         'in_array' => ['__mc_search', '__nat_in_array', 'array_search'],
         'max' => ['__mc_minmax_of', '__mc_minmax2', '__mc_minmax_n'],
         'array_sum' => ['__nat_array_sum'],
+        // the native json walker (JsonRuntime) calls these stdlib bodies
+        '__mc_json_walk' => ['__mc_json_escape', '__mc_json_float', '__mc_json_enc', '__mc_json_props'],
+        // the native json decoder makes a stdClass through this one
+        '__mc_json_dec' => ['__mc_json_object'],
         // a literal format's conversions ({@see LowerBuiltins::formatSite})
         'sprintf' => ['__mc_fmt_d', '__mc_fmt_f'],
         'printf' => ['__mc_fmt_d', '__mc_fmt_f'],

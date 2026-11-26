@@ -2918,7 +2918,7 @@ trait LowerObjects
     /** `nrt_hview(p)`: {@see OVIEW} read through the get hooks (virtual hooked properties included): get_object_vars / foreach */
     private const HVIEW = 'nrt_hview';
     /** The functions whose `(array)` of an object is php's get_object_vars / json walk: through the hooks */
-    private const HOOKED_VIEWS = ['__mc_public_object_vars', '__mc_scoped_object_vars', '__nat_object_vars'];
+    private const HOOKED_VIEWS = ['__mc_public_object_vars', '__mc_scoped_object_vars', '__nat_object_vars', '__mc_json_props'];
     /** The `(array)` cast {@see objPropsView} builds: php's walk reads it through the hooks */
     private ?\Compile\Mir\Cast $hookedCast = null;
     private const ENAME = 'nrt_ename';

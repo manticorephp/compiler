@@ -91,8 +91,12 @@ final class ArrayRuntime
     private const PROMOTE = '__nrt_a_promote';
     private const HINSERT = '__nrt_a_hinsert';
     private const PUSH = '__nrt_a_push';
+    /** `push(a, kind, key, v)` → a: a new last entry of a hashed buffer (key and v consumed; the key must be absent) */
+    public const PUSH_PUB = self::PUSH;
     private const FIND_INT = '__nrt_a_find_int';
     private const FIND_STR = '__nrt_a_find_str';
+    /** `find_str(a, key)` of a hashed buffer: the entry index of string key `key` (taken as is: no int-key rule), -1 when absent */
+    public const FIND_STR_PUB = self::FIND_STR;
     private const IX_BUILD = '__nrt_a_ix_build';
     private const IX_ADD = '__nrt_a_ix_add';
     private const IX_REMOVE = '__nrt_a_ix_remove';

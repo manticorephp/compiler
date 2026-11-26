@@ -393,6 +393,8 @@ final class Runtime
             (new ObjectRuntime($this))->gen($b, $name);
         } elseif (FiberRuntime::owns($name)) {
             (new FiberRuntime($this))->gen($b, $name);
+        } elseif (JsonRuntime::owns($name)) {
+            (new JsonRuntime($this))->gen($b, $name);
         } elseif (StdRuntime::owns($name)) {
             (new StdRuntime($this))->gen($b, $name);
         } elseif (CycleRuntime::owns($name)) {
