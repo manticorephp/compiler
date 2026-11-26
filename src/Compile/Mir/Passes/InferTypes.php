@@ -932,6 +932,10 @@ final class InferTypes implements Pass
      *  the record has no slot repr for. {@see scanByRefElemWiden}
      *  @var array<string, array<string, bool>> */
     private array $byRefCellElemLocals = [];
+    /** @var array<string, Type> {@see Module::$inferByRefAdoptLocals} */
+    private array $byRefAdoptLocals = [];
+    /** @var array<string, Type> local => the param type it is handed to, the current body's ({@see InferScans::widenIfForeign}) */
+    private array $byRefAdoptFound = [];
     /** @var array<string, bool> {@see Module::$inferByRefElemRetyped} */
     private array $byRefElemRetyped = [];
     /** @var array<string, array<string, bool>> the {@see $forcedCellElemLocals} entries a by-ref CAPTURE proved; kept on the module across runs */
@@ -1316,6 +1320,7 @@ final class InferTypes implements Pass
         }
         $this->declaredReturns = $module->declaredReturnTypes;
         $this->byRefCellElemLocals = $module->inferByRefCellElemLocals;
+        $this->byRefAdoptLocals = $module->inferByRefAdoptLocals;
         $this->byRefElemRetyped = $module->inferByRefElemRetyped;
         $this->byRefCaptureCellLocals = $module->inferByRefCaptureCellLocals;
         $this->globalVarTypes = $module->inferGlobalVarTypes;
@@ -1710,6 +1715,7 @@ final class InferTypes implements Pass
         }
         if ($this->ctx !== null && $this->scopeNames === null) { $this->ctx->seeded = true; }
         $module->inferByRefCellElemLocals = $this->byRefCellElemLocals;
+        $module->inferByRefAdoptLocals = $this->byRefAdoptLocals;
         $module->inferByRefElemRetyped = $this->byRefElemRetyped;
         $module->inferByRefCaptureCellLocals = $this->byRefCaptureCellLocals;
         $module->inferGlobalVarTypes = $this->globalVarTypes;

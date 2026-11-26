@@ -1431,16 +1431,22 @@ trait LowerCells
             $join = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $join->id, $chk->id));
             $this->start($chk);
-            $h = $this->aluK('andi', $this->ldw($v, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
-            $chk2 = $this->f->newBlock();
-            $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $keep->id, $chk2->id));
-            $this->start($chk2);
-            $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'eq', $keep->id, $conv->id));
-            $this->start($conv);
-            $this->call(ArrayRuntime::RETAIN, [$v], '');
-            $this->emit(new LirOp('call', $d, [$v], 0, false, ArrayRuntime::CELLIFY));
-            $this->checkExc($this->stmtLive);
-            $this->br($join);
+            if ($this->readsOnly($fd, $p->name)) {
+                // a callee that only reads the param (element reads, isset, count, a by-value foreach) reads by the
+                // buffer's hint: the typed buffer itself, no copy per call ({@see readsOnly})
+                $this->br($keep);
+            } else {
+                $h = $this->aluK('andi', $this->ldw($v, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+                $chk2 = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $keep->id, $chk2->id));
+                $this->start($chk2);
+                $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'eq', $keep->id, $conv->id));
+                $this->start($conv);
+                $this->call(ArrayRuntime::RETAIN, [$v], '');
+                $this->emit(new LirOp('call', $d, [$v], 0, false, ArrayRuntime::CELLIFY));
+                $this->checkExc($this->stmtLive);
+                $this->br($join);
+            }
             $this->start($keep);
             $this->call(ArrayRuntime::RETAIN, [$v], '');
             $this->br($join);
@@ -1469,6 +1475,93 @@ trait LowerCells
             $this->holdArg($v, 's', $v);
         }
         return $v;
+    }
+
+    /** @var array<string, bool> {@see readsOnly}, by callee and param name */
+    private array $readsOnlyMemo = [];
+
+    /**
+     * Does `$fd` only read its param `$name`: element reads, isset, count, a by-value foreach — never a write, a store
+     * into another place, an argument, a return, a reference or a capture? Such a callee reads a cell-element param by
+     * the buffer's hint, so a typed buffer is handed over as it is.
+     */
+    private function readsOnly(FunctionDef $fd, string $name): bool
+    {
+        return $this->readsOnlyMemo[$fd->name . '$' . $name] ??= $fd->body !== null && self::roWalk($fd->body, $name, 0);
+    }
+
+    /**
+     * {@see readsOnly} over `$n`. `$ctx`: 0 a value position (a bare read of the param escapes), 1 the base of a read
+     * (an element read, a foreach subject, count), 2 a write or argument position (an element chain rooted there may
+     * be written).
+     */
+    private static function roWalk(Node $n, string $name, int $ctx): bool
+    {
+        if ($n instanceof LoadLocal) {
+            return $n->name !== $name || $ctx === 1;
+        }
+        if ($n instanceof \Compile\Mir\MemoryOp_) {
+            // the ownership plan's bookkeeping (`mem_own_local_b`, `mem_drop`): names the local, uses no value
+            return true;
+        }
+        if ($n instanceof \Compile\Mir\ArrayAccess_) {
+            return self::roWalk($n->array, $name, $ctx === 2 ? 2 : 1) && self::roWalk($n->index, $name, 0);
+        }
+        if ($n instanceof StoreLocal) {
+            // the foreach lowering's subject temp is read only as the loop's subject
+            return $n->name !== $name && self::roWalk($n->value, $name, \str_starts_with($n->name, '__fe_subj_') ? 1 : 0);
+        }
+        if ($n instanceof \Compile\Mir\StoreElement) {
+            return self::roWalk($n->array, $name, 2) && self::roWalk($n->index, $name, 0) && self::roWalk($n->value, $name, 0);
+        }
+        if ($n instanceof \Compile\Mir\Unset_) {
+            foreach ($n->targets as $t) {
+                if (!self::roWalk($t, $name, 2)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if ($n instanceof \Compile\Mir\Foreach_) {
+            return $n->keyVar !== $name && $n->valueVar !== $name && self::roWalk($n->array, $name, $n->byRef ? 2 : 1)
+                && self::roWalk($n->body, $name, 0);
+        }
+        if (($n instanceof IncDec && $n->name === $name) || ($n instanceof \Compile\Mir\MirCatch && $n->var === $name)
+            || ($n instanceof \Compile\Mir\StaticLocalDecl_ && $n->name === $name)) {
+            return false;
+        }
+        if ($n instanceof \Compile\Mir\RefAlias_ || $n instanceof \Compile\Mir\RefBind_ || $n instanceof \Compile\Mir\RefAddr_
+            || $n instanceof \Compile\Mir\RefCell_ || $n instanceof \Compile\Mir\Closure_) {
+            return false;
+        }
+        $args = null;
+        if ($n instanceof \Compile\Mir\Call) {
+            $fn = \strtolower($n->function);
+            if (($fn === 'count' || $fn === 'sizeof') && \count($n->args) === 1) {
+                return self::roWalk($n->args[0], $name, 1);
+            }
+            if ($fn === 'get_defined_vars' || $fn === 'func_get_args' || $fn === 'compact' || $fn === 'extract') {
+                return false;
+            }
+            $args = $n->args;
+        } elseif ($n instanceof \Compile\Mir\MethodCall_ || $n instanceof StaticCall_ || $n instanceof \Compile\Mir\NewObj || $n instanceof \Compile\Mir\Invoke_) {
+            $args = $n->args;
+        }
+        foreach ($n->children() as $ch) {
+            $inArgs = false;
+            if ($args !== null) {
+                foreach ($args as $a) {
+                    if ($a === $ch) {
+                        $inArgs = true;
+                        break;
+                    }
+                }
+            }
+            if (!self::roWalk($ch, $name, $inArgs ? 2 : 0)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

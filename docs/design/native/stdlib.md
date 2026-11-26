@@ -2167,3 +2167,84 @@ trim / bcmath / callable / reflection cases also compiled natively and compared 
 `bin/manticore` and `lib/manticore_stdlib.o` identical (`d89c24c0` / `c0c78041`). `native_refusals.sh --run` (on a host at load
 ~600–900 from another agent's runs): 2813 pass / 34 wrong of 2975; each wrong case rerun alone against the base sources:
 four were this round's (the memo above, fixed after the run), the rest wrong on the base too.
+## 42. The native-built compiler at LLVM speed: convert once, not per use (2026-11-25, `spike/native-conv`)
+
+Question: why is the self-compile with `mc1` (§39) ~10× the user CPU of the LLVM-built compiler, and can it come within
+~2×? Base: the merge `7f0494fd3` (`spike/native-selfhost` into `spike/native-backend`), verified first: `bin/build`
+three times, gen1 == gen2 == gen3 (`72f2b870`), `tests/native/run.sh -P 4` 513 / 513.
+
+**Answer: yes, 1.6×.** Two root causes, both an erased (cell-element) array meeting a typed one on every call; fixed
+in the native lowering and in the shared front end, not at `src/` call sites.
+
+### Measurements
+
+macOS arm64, `--backend=native --no-cache -j 9 src`, `/usr/bin/time -l`, `NBE_TIME=1`, `MANTICORE_PHASE_TRACE=1`
+(front end = the `native stdlib rounds` stamp); the host carried another agent's `-P 4` run part of the time, so user
+CPU is the signal.
+
+| compiler | wall | user | RSS | front end (wall) | inline loop (CPU, summed) |
+|---|---|---|---|---|---|
+| LLVM-built, base tree | 107 s | 220 s | 2.90 GB | 69 s | 25.6 s |
+| `mc1`, base tree | 554 s | 2 149 s | 3.83 GB | 240 s | 2 300 s |
+| LLVM-built, this tree | 93 s | 205 s | 2.96 GB | 63 s | 19.1 s |
+| `mc1`, this tree | 147 s | 325 s | 3.99 GB | 97 s | 20.2 s |
+
+`mc1` / LLVM-built on this tree: 1.59× user, 1.58× wall, 1.55× front end; the inline loop is at parity. One
+intermediate run (the read-only fix below without its `MemoryOp_` case, which made it miss every real callee) measured
+2 358 s user: no change, so the two fixes were measured together; the profiles attribute them.
+
+### Profile (`sample`, before)
+
+- Inline loop (a worker, 15 031 samples): 86 % under `EhVerify::check` — `__nrt_a_cellify` + `__nrt_a_copy` called from
+  `check` (6 471 + 5 444) and `__nrt_a_claim` from `callLeaves` (915). `check(array $fns, ?array $leaves)` holds the
+  whole program's leaves map in a cell (a `?array` param); handing it on to `callLeaves(LirOp, array $leaves)` was a
+  bare-cell call site, which floors the param to `vec[cell]` (`InferTypes::callArgElemsAt`); every call op then
+  cellified the typed `bool` map into a fresh cell-hinted copy (`LowerCells::cellArg`: "the callee reads its elements
+  as cells") and the entry claim check walked that copy. Quadratic in the program.
+- Front end (the parent, 30 s window in InferTypes #1, 23 165 samples): ~78 % in `InferTypes::scanCallSiteArrayElems`
+  — `__nrt_a_typed` (8 535) and `__nrt_a_cellify` (6 169) called from it directly. It passes six maps by reference to
+  `callArgElemsAt` per call site; the callee's params are docblock-typed (`array<string, bool>`, `array<string, Type>`)
+  while the caller's locals were `vec[cell]` / `assoc[string, cell]`, so each call converted all six maps in
+  (`refArg`: `__nrt_a_typed`) and back out (`refLoadBack`: `__nrt_a_cellify`). `scanByRefElemWiden` had widened the
+  locals: the callee stores "foreign" elements (`true`, a `?Type` out of `$a->type->element`), and the rule assumed
+  the callee is cloned to the caller's type — but a concrete-element param is never a Monomorphize dimension.
+  The rest: `__nrt_cell_same` from `Type::unionWith` / `InferTypes::unionTypes` (5 %), `Walk::children`' typed
+  conversion of each `children()` result (< 1 %).
+
+### Fixes
+
+| # | where | change |
+|---|---|---|
+| 1 | `LowerCells::cellArg`, `readsOnly` / `roWalk` | A cell argument into a user function's cell-element param no longer gets a cell-hinted copy when the callee only reads the param — element reads, isset, count, a by-value foreach (through its `__fe_subj_` temp); no write, no store elsewhere, no argument, return, reference, capture, `get_defined_vars` / `func_get_args` / `compact` / `extract`; the ownership plan's `MemoryOp_` bookkeeping is neutral. Native reads of a cell-element array go by the buffer's hint (§39), so the typed buffer is retained and passed; the entry claim check of a typed buffer is O(1). Memoized per callee and param. |
+| 2 | `InferScans::widenIfForeign` | A by-ref argument to a param of a concrete element (not cell, not unknown, no shape) is not widened when the caller's element already equals the param's: the callee writes that representation (each store converted to the element), so the caller's buffer already speaks it. |
+| 3 | `InferScans::scanByRefElemWiden`, `InferNodes::inferStoreLocal`, `Module::$inferByRefAdoptLocals` | A `[]`-built local (no param, no `@var`) handed by reference to such a param takes the param's type at its empty literal — the `@var` the binding does not spell — instead of cell elements. Kept on the module across InferTypes runs like `inferByRefCellElemLocals`. |
+
+2 and 3 change the LLVM path's types too (the same locals are typed there); `tests/aot -k ref` (347) passes. A
+repro's MIR (`byref_empty_local_adopts_param_type`): `$observed` (`@var array<string, T>`, the callee storing a
+`?T`) `assoc[string, cell]` → `assoc[string, obj<T>]`; `$conflict = []` `vec[cell]` → `assoc[string, bool]`.
+
+Tests: `tests/native` `cell_param_read_only_typed_buffer` (the `check` / `callLeaves` shape: 10.9 s → 5.6 s at 20 000
+keys, php 5.5 s; the leaves-map repro 14 s → 3 ms), `byref_empty_local_adopts_param_type` (also in `tests/aot`).
+
+### What remains
+
+- Front end 1.55×: `__nrt_cell_same` (~24 % of the front end's samples after the fixes: `===` with a cell operand in
+  `InferTypes::inferNode`, `InferAllocKind::traverse`, `Type::unionWith`, `walkLocalFacts`, `fpCallTypes`),
+  `Flow\Forward::expr` converting its `assoc[string, cell]` result per node and `Walk::children` converting each
+  `children()` (`vec[unknown]` from the overrides, which carry no `@return Node[]`), string-key lookups
+  (`__nrt_a_find_str`).
+- Fix 1 is a callee-side analysis; a callee that writes its param still gets the copy. The general remedy (cell-element
+  writes that cellify a typed-hinted buffer lazily, so no boundary copies eagerly) needs every consumer that assumes a
+  CELL hint audited.
+- Fix 3 adopts the first concrete param a local is handed to; a local handed to two params of different element types
+  converts at the other one, as before.
+
+**Checks** (HEAD `78ee2406d` + these docs): `bin/build` three times, gen2 == gen3 (`afc5c88f`); `tests/native/run.sh -P 4`
+515 / 515, and 515 / 515 with `MC=bin/mc1` (the compiler `mc1` builds); `tests/aot/run.sh -j 4 -k` ref (347), sort (23),
+splice (8), push (4): all pass. **Not run**: `tools/native_refusals.sh --run` (started, stopped by the coordinator's
+end-of-day call before its summary; baseline 2 817 pass / 28 wrong) — run it first next round, alone on the machine.
+
+**Next**: the refusals tally; then the front end's `__nrt_cell_same` (find why those `===` operands are cells — NBE_MIR
+of `InferAllocKind::traverse` shows `$k` a string, so the cell side is elsewhere in the body), `Flow\Forward::expr`'s
+per-node `assoc[string, cell]` conversion, `@return` inheritance for `children()` overrides; the `array{…}|null`
+element row (§27 / §39) was not attempted.

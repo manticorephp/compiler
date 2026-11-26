@@ -316,6 +316,13 @@ final class Module
     public array $inferByRefCellElemLocals = [];
 
     /**
+     * `fn . "\0" . local` => the type of the concrete-element by-ref param a `[]`-built local is handed to
+     * ({@see Passes\InferScans::scanByRefElemWiden}): the local's `[]` takes it, as a `@var` would say.
+     * @var array<string, Type>
+     */
+    public array $inferByRefAdoptLocals = [];
+
+    /**
      * Function => body digest at which re-inference last left it unmoved, for the
      * element-as-key re-inference, across {@see Passes\InferTypes} runs.
      * @var array<string, int>
