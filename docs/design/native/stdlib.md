@@ -2168,7 +2168,6 @@ trim / bcmath / callable / reflection cases also compiled natively and compared 
 ~600–900 from another agent's runs): 2813 pass / 34 wrong of 2975; each wrong case rerun alone against the base sources:
 four were this round's (the memo above, fixed after the run), the rest wrong on the base too.
 
-
 ## 42. The native-built compiler at LLVM speed: convert once, not per use (2026-11-25, `spike/native-conv`)
 
 Question: why is the self-compile with `mc1` (§39) ~10× the user CPU of the LLVM-built compiler, and can it come within
