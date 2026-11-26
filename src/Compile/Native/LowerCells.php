@@ -2948,28 +2948,46 @@ trait LowerCells
         $strict = $op === '===' || $op === '!==';
         $intable = ($ka === CellRuntime::K_CELL || $ka === CellRuntime::K_INT) && ($kb === CellRuntime::K_CELL || $kb === CellRuntime::K_INT)
             && !self::isNull($n->left) && !self::isNull($n->right);
+        $la = self::under($n->left) instanceof \Compile\Mir\StringConst;
+        $lb = self::under($n->right) instanceof \Compile\Mir\StringConst;
+        // (two non-literal strings stay with the helper: either may be php's null, Runtime::NULL_STR or a never-written 0)
         $strable = $strict && ($ka === CellRuntime::K_STR || $kb === CellRuntime::K_STR)
             && ($ka === CellRuntime::K_STR || $ka === CellRuntime::K_CELL) && ($kb === CellRuntime::K_STR || $kb === CellRuntime::K_CELL)
+            && ($ka !== CellRuntime::K_STR || $kb !== CellRuntime::K_STR || $la || $lb)
             && !self::isNull($n->left) && !self::isNull($n->right);
         $join = $this->f->newBlock();
-        if ($strable && $ka === CellRuntime::K_STR && $kb === CellRuntime::K_STR) {
-            // two strings (neither may be null): bytes over the header lengths
-            $s = $this->call(ArrayRuntime::STR_EQ, [$a, $b], 'i');
-            $this->emit(new LirOp('cset', $res, [$s], 0, true, '', $op === '===' ? 'ne' : 'eq'));
-        } elseif ($strable) {
-            // a string against a cell: a string cell (tag PTR) compares its payload's bytes; any other cell (a
-            // reference, another kind) through the helper
+        if ($strable) {
+            // a string against a literal, or against a cell holding a string (tag PTR): the bytes over the header lengths;
+            // a null string, a reference cell, another kind: the helper
             $slow = $this->f->newBlock();
-            $c = $ka === CellRuntime::K_CELL ? $a : $b;
-            $s = $ka === CellRuntime::K_CELL ? $b : $a;
-            $yes = $this->f->newBlock();
-            $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $slow->id, $yes->id));
-            $this->start($yes);
-            $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
-            $e = $this->call(ArrayRuntime::STR_EQ, [$p, $s], 'i');
+            if ($ka === CellRuntime::K_STR && $kb === CellRuntime::K_STR) {
+                [$p, $q, $ql] = $la ? [$a, $b, $lb] : [$b, $a, $la];
+            } else {
+                $c = $ka === CellRuntime::K_CELL ? $a : $b;
+                $q = $ka === CellRuntime::K_CELL ? $b : $a;
+                $ql = $ka === CellRuntime::K_CELL ? $lb : $la;
+                $yes = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $slow->id, $yes->id));
+                $this->start($yes);
+                $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+            }
+            if (!$ql) {
+                $chk = $this->f->newBlock();
+                $go = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$q], 0, true, '', 'eq', $slow->id, $chk->id));
+                $this->start($chk);
+                $this->emit(new LirOp('cbr', -1, [$q, $this->nullStr()], 0, false, '', 'eq', $slow->id, $go->id));
+                $this->start($go);
+            }
+            $e = $this->call(ArrayRuntime::STR_EQ, [$p, $q], 'i');
             $this->emit(new LirOp('cset', $res, [$e], 0, true, '', $op === '===' ? 'ne' : 'eq'));
             $saved = $this->enterCold($slow);
-            $this->cmpHelper($op, $a, $b, $mode, $res);
+            // (a non-literal string goes to the helper boxed: a null one, either representation, as php's null)
+            $sa = $ka === CellRuntime::K_STR && !$la ? ($this->boxTyped($a, Type::string_()) ?? [$a])[0] : $a;
+            $sb = $kb === CellRuntime::K_STR && !$lb ? ($this->boxTyped($b, Type::string_()) ?? [$b])[0] : $b;
+            $ma = $ka === CellRuntime::K_STR && !$la ? CellRuntime::K_CELL : $ka;
+            $mb = $kb === CellRuntime::K_STR && !$lb ? CellRuntime::K_CELL : $kb;
+            $this->cmpHelper($op, $sa, $sb, ($ma << 4) | ($mb << 8), $res);
             $this->br($join);
             $this->cur = $saved;
         } elseif ($intable) {
