@@ -4717,7 +4717,13 @@ trait LowerObjects
         $v = $this->protoCall($it, $iter, 'valid', [], $live);
         $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $body->id, $exit->id));
         $this->start($body);
-        if (!$fe->byRef) {
+        if (!$fe->byRef && self::genRewind($fe) === '__nat_fe') {
+            // a generator `valid()` just found suspended at a yield (rewind started it): Generator::current() without the
+            // call — its current word, +1 (prelude/native/generators.php; a by-value generator's word is a plain cell)
+            $c = $this->cellMark($this->ldw($iter, self::gw(3)));
+            $this->cellRetain($c);
+            $this->iterStore($fe->valueVar, $this->iterBind($it, 'current', $c, $fe->valueVar), $fe->ownDropValue);
+        } elseif (!$fe->byRef) {
             $cur = $this->iterBind($it, 'current', $this->protoCall($it, $iter, 'current', [], $live), $fe->valueVar);
             $this->iterStore($fe->valueVar, $cur, $fe->ownDropValue);
         } elseif (!$fe->bindRef) {
