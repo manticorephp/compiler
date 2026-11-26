@@ -352,11 +352,10 @@ final class InferAllocKind implements Pass
             foreach ($n->args as $a) { $this->traverse($a, true, $collecting); }
             return;
         }
-        // `new $c(...)`: the constructor may keep an argument, and the class name may be kept by the
-        // resolver (the native one memoizes it in a static; a loop-arena `"K$i"` kept there was reused
-        // for the next name, which then hit the stale row).
+        // `new $c(...)`: the constructor may keep an argument; the native resolver keeps the class name ({@see nameKept})
         if ($k === Node::KIND_NEW_DYN_OBJ) {
-            foreach (Walk::children($n) as $c) { $this->traverse($c, true, $collecting); }
+            $this->traverse($n->classExpr, $escCtx || self::nameKept(), $collecting);
+            foreach ($n->args as $a) { $this->traverse($a, true, $collecting); }
             return;
         }
         if ($k === Node::KIND_CLONE) {
@@ -373,7 +372,13 @@ final class InferAllocKind implements Pass
         }
         if ($k === Node::KIND_INVOKE) {
             $iv = $n;
-            $this->traverse($iv->callee, true, $collecting);
+            if ($iv->callee instanceof \Compile\Mir\DynProp_ && self::nameKept()) {
+                // `$o->{'set' . $k}()`: the method name is kept by the resolver ({@see nameKept})
+                $this->traverse($iv->callee->object, true, $collecting);
+                $this->traverse($iv->callee->name, true, $collecting);
+            } else {
+                $this->traverse($iv->callee, true, $collecting);
+            }
             foreach ($iv->args as $a) { $this->traverse($a, true, $collecting); }
             return;
         }
@@ -443,6 +448,16 @@ final class InferAllocKind implements Pass
 
         // ── default: children are non-escaping reads ──
         foreach (Walk::children($n) as $c) { $this->traverse($c, false, $collecting); }
+    }
+
+    /**
+     * The native backend resolves a dynamic class / method name through tables memoized by name (prelude/native/
+     * callables.php, reflection.php): the name outlives the call, so a loop-arena `"K$i"` there was reused for the next
+     * name, which then hit the stale row. The LLVM path's lookups keep nothing.
+     */
+    private static function nameKept(): bool
+    {
+        return \Manticore\CompileArgs::$backend === 'native';
     }
 
     /**
