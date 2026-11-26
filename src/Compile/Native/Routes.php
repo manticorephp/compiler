@@ -175,7 +175,7 @@ final class Routes
         $nk = $i + 1 < $n ? $toks[$i + 1]->kind : '';
         if ($t->kind === TokenKind::OpenBrace && $i > 0 && ($toks[$i - 1]->kind === TokenKind::Arrow || $toks[$i - 1]->kind === TokenKind::NullsafeArrow)) {
             // `$o->{expr}(args)` / `$o->{expr}`: a dynamic member, the call through the visibility check (MirFixups)
-            return \array_merge(self::DYN, ['__nat_dyn_vis']);
+            return \array_merge(self::DYN, ['__nat_dyn_vis', '__nat_call_meth']);
         }
         if (\in_array($t->kind, [TokenKind::Caret, TokenKind::CaretEquals, TokenKind::Pipe, TokenKind::PipeEquals,
             TokenKind::AmpersandEquals, TokenKind::Tilde], true)) {
@@ -205,7 +205,7 @@ final class Routes
             }
             if ($nk === TokenKind::OpenParen && $i > 0 && ($toks[$i - 1]->kind === TokenKind::Arrow || $toks[$i - 1]->kind === TokenKind::NullsafeArrow)) {
                 // `$o->$m(args)`: the callee goes through the visibility check (MirFixups)
-                return \array_merge(self::DYN, ['__nat_dyn_vis']);
+                return \array_merge(self::DYN, ['__nat_dyn_vis', '__nat_call_meth']);
             }
             return $nk === TokenKind::OpenParen ? self::DYN_VAR : [];
         }

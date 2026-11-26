@@ -491,6 +491,10 @@ trait LowerClosures
             }
             self::$dynCalls = true;
             $need[] = self::DYN;
+            if ($n->callee instanceof Call && $n->callee->function === '__nat_dyn_vis' && isset($byName['__nat_call_meth'])) {
+                // {@see invokeDyn}: the call goes through `__nat_call_meth`
+                $need[] = '__nat_call_meth';
+            }
         }
         if ($n instanceof \Compile\Mir\ArrayLit) {
             foreach ($n->elements as $el) {
@@ -1822,15 +1826,26 @@ trait LowerClosures
         $post = \count($this->postName);
         $top = $this->slotTop;
         $mark = \count($this->tmpV);
-        [$c, $craw] = $this->boxNode($n->callee);
         /** @var array<int, array{0: string, 1: int}> $rel */
         $rel = [];
-        if ($this->cellOwned($n->callee)) {
-            $this->pushTmp($c, 'c');
-            $rel[] = ['c', $c];
-        } elseif ($craw >= 0 && $this->rawRel($n->callee) !== '') {
-            $this->pushTmp($craw, $this->rawRel($n->callee));
-            $rel[] = [$this->rawRel($n->callee), $craw];
+        // `$o->$m(args)` (MirFixups' `__nat_dyn_vis` callee): the object and the name go to `__nat_call_meth`, which calls a
+        // public method by its row without building the callable array
+        $meth = $n->callee instanceof Call && $n->callee->function === '__nat_dyn_vis' && \count($n->callee->args) === 3
+            && $n->callee->args[2] instanceof \Compile\Mir\StringConst && isset($this->callees['__nat_call_meth']);
+        /** @var Node[] $heads */
+        $heads = $meth && $n->callee instanceof Call ? [$n->callee->args[0], $n->callee->args[1]] : [$n->callee];
+        /** @var int[] $hv */
+        $hv = [];
+        foreach ($heads as $h) {
+            [$c, $craw] = $this->boxNode($h);
+            if ($this->cellOwned($h)) {
+                $this->pushTmp($c, 'c');
+                $rel[] = ['c', $c];
+            } elseif ($craw >= 0 && $this->rawRel($h) !== '') {
+                $this->pushTmp($craw, $this->rawRel($h));
+                $rel[] = [$this->rawRel($h), $craw];
+            }
+            $hv[] = $c;
         }
         /** @var int[] $vals */
         $vals = [];
@@ -1866,7 +1881,10 @@ trait LowerClosures
             }
         }
         $this->dynSite($n->line);
-        $r = $this->cellMark($this->call(self::symbol(self::DYN), [$c, $this->kInt($argc), $argv], 'i'));
+        $scope = $meth && $n->callee instanceof Call && $n->callee->args[2] instanceof \Compile\Mir\StringConst ? $n->callee->args[2]->value : '';
+        $r = $this->cellMark($meth
+            ? $this->call(self::symbol('__nat_call_meth'), [$hv[0], $hv[1], $this->lit($scope), $this->kInt($argc), $argv], 'i')
+            : $this->call(self::symbol(self::DYN), [$hv[0], $this->kInt($argc), $argv], 'i'));
         $this->slotTop = $base;
         $back = $this->dynBack;
         $this->dynBack = [];

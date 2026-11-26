@@ -163,6 +163,22 @@ function __nat_dyn_vis(mixed $o, mixed $m, string $scope): mixed
     return [$o, $m];
 }
 
+/**
+ * `$o->$m(args)` with the `$argc` cells at `$argv`: a public method of the object's class straight through its row's thunk
+ * (one lookup, no callable array); anything else (a non-public method, `__call`, a non-object) as
+ * {@see __nat_dyn_vis} + {@see __nat_call_dyn} do it.
+ */
+function __nat_call_meth(mixed $o, mixed $m, string $scope, int $argc, int $argv): mixed
+{
+    if (is_object($o) && is_string($m)) {
+        $r = __nat_meth_find(__mir_object_class_id($o), $m);
+        if ($r !== 0 && (__nat_word(1, $r + 5) & 3) === 0) {
+            return __nat_thunk_call(__nat_word(1, $r + 3), __nat_word(1, $r + 4) !== 0 ? null : $o, $argc, $argv);
+        }
+    }
+    return __nat_call_dyn(__nat_dyn_vis($o, $m, $scope), $argc, $argv);
+}
+
 /** Display name of class id `$cid` (table 2, else the class-name table). */
 function __nat_class_disp(int $cid): string
 {
