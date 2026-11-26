@@ -2572,3 +2572,64 @@ log gap); value ranges on loop-carried ints (overflow checks: loop 1.34×); the 
 self-compile wall (1.09×) — profile `mc1`'s front end phase by phase again now that the two compilers compute the
 same thing; #824 (null `?array` vs `[]` natively; the last `mc1` / LLVM-built output difference); implode_int's
 floats; dyn_dispatch's callable-array / static-name rows.
+
+## 47. The native-built compiler as the compiler (2026-11-26, `spike/native-mc1`)
+
+Question (gaps.md item 7): is `mc1` (`bin/manticore compile --backend=native --no-analyze -j 9 src`, §39) good enough
+to be the default compiler: all of `tests/aot`, output identical to the LLVM-built compiler's, `bin/build --native`
+with no LLVM step?
+
+**Answer: yes, on macOS arm64.** `MANTICORE=bin/mc1 bash tests/aot/run.sh -j 4` (the whole suite, `mc1`'s front end
+and LLVM emitter): **2 991 pass / 0 fail** of 2 993 (two cases without an expected output skip, as under
+`bin/manticore`); §39 stopped at 1 877 with 16 failures. `mc1`'s self-compile equals the LLVM-built compiler's
+byte for byte except `LC_UUID` (16 B at 1209) and the code signature (33 B past `dataoff`): 49 differing bytes in
+145 926 864, `cmp -l`, all sections identical. Self-compile, `--no-cache -j 9`: LLVM-built 101 s wall / 228 s user /
+2.63 GB; `mc1` 109 s / 221 s / 2.27 GB.
+
+### Root causes and fixes
+
+| symptom | root cause | fix |
+|---|---|---|
+| 16 `tests/aot` cases under `mc1` (every dynamic call with a spread): `Undefined array key 0` after `spreadFillHelper` returned a cached null | `$spreadFillSyms` is `array<string, array{…}\|null>`; `LowerTypes` lowered `array{…}\|null` (and `?array{…}`) to the bare shape — the null is not in the type at all — so natively the element was a raw array word and a stored null read back as `[]` (native `[]` is the null buffer) | under `--backend=native` a nullable shape lowers to a cell, as `array<K,V>\|null` already does on both backends and as `eraseUnknownParams` does for `?array` params / returns. Native only: LLVM's empty array is a buffer and its null pointer the null, so its shape stays typed (§27's attempt changed both backends and exposed an LLVM-path bug two generations on) |
+| #824: `$tg !== []` false for a null `?array` (LLVM); `mc1`'s closure cycle-collector tables had rows the LLVM-built compiler dropped (`LowerCycles`: `ccTargets()` null `!== []`) — the last +528 B of `__TEXT,__const` | the empty-literal fold compared the live count only, and the count of a null pointer is 0 | a strict `===` / `!==` against `[]` also tests the pointer: null is not identical to `[]`. That exposed a second null word: a library's `static array $x = []` (stdlib `__McHtmlTables::$dec`) was the zero word, because a library runs no runtime initialiser — it now starts as the immortal empty singleton, a link-time constant (`globalInit`) |
+| #825: `strcspn($s, $c, 0, null)` answered 0 (LLVM) | the builtin passed "length given" for any fourth argument | a null-typed length is no length; a cell length tests for the null cell at run time |
+| #823: `int ** int` wrapped (LLVM) | `__mir_ipow` multiplied without an overflow check | `__mir_ipow_ovf` (`llvm.smul.with.overflow`) on the run-time exponent paths (`biPowIntRuntime`, `biPowCell`): an overflow branches to the float arm. Ceiling: `$x ** 2` with a constant exponent is typed `int` by InferCalls and still wraps (AGENTS.md: int overflow wraps without value ranges) |
+
+Tests: `tests/native/arr_shape_null_elem_cache`; promoted `tests/aot/cases/nullable_array_null_not_identical_empty`
+(#824), `strcspn_explicit_null_length` (#825), `int_pow_overflow_wraps` (#823).
+
+Shared LLVM emitter changes (Linux gate owed): `EmitLlvmExpr` (the `[]` strict fold), `EmitLlvmObjects`
+(`globalInit` of an empty array literal), `EmitLlvmBuiltins` (`biStrcspn`, `biPow*` + `ipowOvfIr`),
+`RuntimeLibrary::ipow` (`__mir_ipow_ovf`).
+
+### `bin/build --native`
+
+The native backend end to end: pass 1 is `bin/manticore compile --backend=native --no-analyze -j 0 src`, the smoke
+test compiles hello with `--backend=native`, and there is no pass 2 and no stubs refresh — no LLVM IR, no clang. A
+native program compiles the stdlib it needs from source (`src/Runtime` beside the compiler) and never links
+`lib/*.o`; those stay what the last plain `bin/build` wrote, and the binary's LLVM backend (still its default)
+reads them, so run a plain `bin/build` before relying on that backend. Usage:
+
+```bash
+bin/build --native     # from an LLVM-built bin/manticore: gen1, a native-built compiler
+bin/build --native     # gen2: built by a native-built compiler
+bin/build --native     # gen3: byte-identical to gen1 and gen2
+bin/build              # back to an LLVM-built compiler and fresh lib/*.o
+```
+
+Run three times from the LLVM-built compiler (`bin/build --native` ×3, 108 / 129 / 117 s wall, 228–235 s user):
+gen1 (built by the LLVM-built compiler), gen2 and gen3 are **byte-identical files** (`cmp`), `LC_UUID` and signature
+included — the UUID is a hash of the content, and the signature's identifier names the output file, which
+`bin/build` always writes as `manticore_new` (the 49 bytes above are `bin/mc1` vs `bin/mc2`, two names).
+
+**Checks**: `bin/build` three times from the native-built compiler after the last compiler change: `bin/manticore`
+and `lib/manticore_stdlib.o` identical in all three (`e4d8c6cc` / `26f4f29d`) — the LLVM-built generation a
+native-built compiler produces equals the next; `tests/native/run.sh -P 4` 529 / 529 with `bin/manticore` and with
+`MC=bin/mc1`, scaling ok; `tests/aot/run.sh -j 4 -k` (LLVM) nullable_array (8), identical (2), empty (18),
+null_ (47), shape (55), spread (89), static (108), compare (28), cache (5), str_ (30), preg (14), html_ (4), pow (5),
+strcspn (2), strspn (1), dyn_method_ under `mc1` (27): all pass; the full suite under `mc1` above;
+`native_refusals.sh --run` **2 825 pass / 28 wrong** (baseline 2 822 / 28; +3 = the promoted cases).
+
+**What remains** for native as the default compiler: the Linux gate (amd64 and arm64 self-host, `mc1` included) and
+difftest over the shared LLVM emitter changes above; then the `BOOTSTRAP_VERSION` two-step. `$x ** <const int>`
+still types `int` and wraps on overflow (both backends).
