@@ -48,6 +48,11 @@ final class JsonRuntime
     private const CAT = '__nrt_json_cat';
     /** `(s, c, flags, maxDepth, depth)` → s: object cell `c` — its public properties through the walk, or the stdlib's text for it. */
     private const OBJ = '__nrt_json_obj';
+    /**
+     * `(s, p, flags, maxDepth, depth)` → s with `{…}` of object `p` written from its class's slots, or 0 (nothing written)
+     * for a class it does not cover: a late function of the lowering ({@see viewFunction}, LowerObjects::jviewClasses).
+     */
+    public const VIEW = 'nrt_jview';
     /** A flags bit of the walk's own: the array at this level is an object's property view (always `{…}`). */
     private const OBJ_VIEW = 1 << 40;
     private const EMPTY = 'nrt_json_empty';
@@ -892,6 +897,20 @@ final class JsonRuntime
         $b->at($deep);
         $b->ret($b->call(self::ENC, [$s, $c, $flags, $maxd, $depth]));
         $b->at($go);
+        // a plain user class: its public slots straight into the buffer, no `(array)` view built and dropped
+        $v = $b->call(self::VIEW, [$s, $b->op('and', $c, $b->k(self::PM)), $flags, $maxd, $depth]);
+        $vexc = $b->block();
+        $vok = $b->block();
+        $b->chkexc($vexc, $vok);
+        $b->at($vexc);
+        $b->ret($v);
+        $b->at($vok);
+        $done = $b->block();
+        $none = $b->block();
+        $b->cbr('eq', $v, 0, true, $none, $done);
+        $b->at($done);
+        $b->ret($v);
+        $b->at($none);
         $r = $b->call(Lower::symbol('__mc_json_props'), [$c, $flags, $maxd, $depth]);
         $exc = $b->block();
         $ok = $b->block();
@@ -912,6 +931,113 @@ final class JsonRuntime
         // (an exception from the view's walk stays pending through the drop: the caller's chkexc sees it)
         $b->call(CellRuntime::DROP, [$r], false);
         $b->ret($s);
+    }
+
+    /**
+     * {@see VIEW}: one arm per class (by class id) writing `{"key":value,…}` as the `(array)` view's walk does — public
+     * properties in declaration order, an uninitialized typed one skipped, JSON_PRETTY_PRINT's layout, `{}` for none; a
+     * key of identifier bytes is written as literal text (no flag escapes it), any other through the string escaper.
+     * @param list<array{0: int, 1: list<array{0: string, 1: int, 2: int, 3: int, 4: int}>}> $classes class id, then per
+     *        property: key, slot offset, element hint of the slot word, init-map word offset (-1: always set), init bit
+     */
+    public function viewFunction(array $classes): LirFunc
+    {
+        $b = new LirBuilder(self::VIEW);
+        $s = $b->f->newVreg();
+        $b->mov($s, $b->param());
+        $p = $b->param();
+        $flags = $b->param();
+        $maxd = $b->param();
+        $depth = $b->param();
+        $cid = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        $pretty = self::andk($b, $flags, 128);
+        $d1 = $b->addi($depth, 1);
+        foreach ($classes as [$id, $props]) {
+            $arm = $b->block();
+            $next = $b->block();
+            $b->cbr('eq', $cid, $b->k($id), false, $arm, $next);
+            $b->at($arm);
+            $b->mov($s, $this->lit($b, $s, '{'));
+            $first = $b->k(1);
+            foreach ($props as [$key, $off, $hint, $iw, $bit]) {
+                $skip = $b->block();
+                if ($iw >= 0) {
+                    $set = $b->block();
+                    $b->cbr('eq', self::andk($b, $b->ld($p, $iw), $bit), 0, true, $skip, $set);
+                    $b->at($set);
+                }
+                $sep = $b->block();
+                $key0 = $b->block();
+                $b->cbr('ne', $first, 0, true, $key0, $sep);
+                $b->at($sep);
+                $b->mov($s, $this->lit($b, $s, ','));
+                $b->at($key0);
+                $b->mov($first, $b->k(0));
+                $pk = $b->block();
+                $ck = $b->block();
+                $val = $b->block();
+                $b->cbr('ne', $pretty, 0, true, $pk, $ck);
+                foreach ([$pk, $ck] as $i => $blk) {
+                    $b->at($blk);
+                    if ($i === 0) {
+                        $b->mov($s, $b->call(self::NL, [$s, $d1]));
+                    }
+                    $colon = $i === 0 ? ': ' : ':';
+                    if (\preg_match('/^[A-Za-z0-9_]*$/', $key) === 1) {
+                        $b->mov($s, $this->text($b, $s, '"' . $key . '"' . $colon));
+                    } else {
+                        // (the call writes `s` itself: EhVerify wants the chkexc right after a call that may throw)
+                        $b->emit(new LirOp('call', $s, [$s, $this->textPtr($b, $key), $flags, $b->k(1)], 0, false, self::STR));
+                        $kx = $b->block();
+                        $kok = $b->block();
+                        $b->chkexc($kx, $kok);
+                        $b->at($kx);
+                        $b->ret($s);
+                        $b->at($kok);
+                        $b->mov($s, $this->lit($b, $s, $colon));
+                    }
+                    $b->br($val);
+                }
+                $b->at($val);
+                $w = $b->ld($p, $off);
+                $b->emit(new LirOp('call', $s, [$s, $w, $b->k($hint), $flags, $maxd, $d1], 0, false, self::WORD));
+                $exc = $b->block();
+                $ok = $b->block();
+                $b->chkexc($exc, $ok);
+                $b->at($exc);
+                $b->ret($s);
+                $b->at($ok);
+                $b->br($skip);
+                $b->at($skip);
+            }
+            $nl = $b->block();
+            $close = $b->block();
+            $cl0 = $b->block();
+            $b->cbr('ne', $first, 0, true, $close, $cl0);
+            $b->at($cl0);
+            $b->cbr('ne', $pretty, 0, true, $nl, $close);
+            $b->at($nl);
+            $b->mov($s, $b->call(self::NL, [$s, $depth]));
+            $b->at($close);
+            $b->ret($this->lit($b, $s, '}'));
+            $b->at($next);
+        }
+        $b->ret($b->k(0));
+        return $b->f;
+    }
+
+    /** The data pointer of an immortal literal `$text` in the runtime's data. */
+    private function textPtr(LirBuilder $b, string $text): int
+    {
+        $sym = 'nrt_jtxt_' . \sha1($text);
+        $this->rt->data[$sym] = Runtime::literal($text);
+        return $b->adr($sym, MemoryAbi::STRING_HEADER_SIZE);
+    }
+
+    /** `$text` appended: one word store up to 8 bytes, else a copy of the literal. */
+    private function text(LirBuilder $b, int $s, string $text): int
+    {
+        return \strlen($text) <= 8 ? $this->lit($b, $s, $text) : $b->call(self::CAT, [$s, $this->textPtr($b, $text)]);
     }
 
     /** A value the walker does not encode: the stdlib's walker writes it (a JsonSerializable may throw: `s` back as is). */

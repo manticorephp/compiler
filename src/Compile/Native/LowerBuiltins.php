@@ -681,6 +681,7 @@ trait LowerBuiltins
         }
         if ($name === '__mc_json_walk' && $argc === 4) {
             // the native json walker over an array (JsonRuntime): "" when the stdlib walks
+            $this->late[self::JVIEW] = true;
             $c = $this->cellOf($a[0]);
             $d = $this->call(JsonRuntime::WALK, [$c, $this->expr($a[1]), $this->expr($a[2]), $this->expr($a[3])], 's');
             if ($this->cellOwned($a[0])) {
