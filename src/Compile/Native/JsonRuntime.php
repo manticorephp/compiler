@@ -807,9 +807,9 @@ final class JsonRuntime
         $b->mov($neg, $b->k(1));
         $b->op('sub', $b->k(0), $v, $n);
         $b->at($pos);
-        $total = $b->op('add', $this->digitCount($b, $n), $neg);
+        $total = $b->op('add', FloatRuntime::digitCount($b, $n), $neg);
         $at = $b->op('add', $s, $len);
-        $this->digits($b, $b->op('add', $at, $total), $n, $b->k(0));
+        FloatRuntime::digits($b, $b->op('add', $at, $total), $n, $b->k(0));
         $sign = $b->block();
         $done = $b->block();
         $b->cbr('ne', $neg, 0, true, $sign, $done);
@@ -820,74 +820,9 @@ final class JsonRuntime
         $b->ret($s);
     }
 
-    /** Decimal digits of `$n` (0 <= n < 2^63): 1..19. */
-    private function digitCount(LirBuilder $b, int $n): int
-    {
-        $cnt = $b->k(1);
-        $p = $b->k(10);
-        $loop = $b->block();
-        $more = $b->block();
-        $done = $b->block();
-        $step = $b->block();
-        $b->br($loop);
-        $b->at($loop);
-        $b->cbr('ge', $cnt, 19, true, $done, $more);
-        $b->at($more);
-        $b->cbr('lt', $n, $p, false, $done, $step);
-        $b->at($step);
-        $b->op('mul', $p, $b->k(10), $p);
-        $b->addi($cnt, 1, $cnt);
-        $b->br($loop);
-        $b->at($done);
-        return $cnt;
-    }
-
     /**
-     * The digits of `$n` (>= 0) written backwards, ending just before `$end`, with a `.` before the last `$k` of them
-     * (and a leading `0.` / zeros when `$n` has no more than `$k` digits). `$n` is consumed.
-     */
-    private function digits(LirBuilder $b, int $end, int $n, int $k): void
-    {
-        $q = $b->f->newVreg();
-        $b->mov($q, $end);
-        $w = $b->k(0);
-        $ten = $b->k(10);
-        $loop = $b->block();
-        $dot = $b->block();
-        $dig = $b->block();
-        $more = $b->block();
-        $tail = $b->block();
-        $done = $b->block();
-        $b->br($loop);
-        $b->at($loop);
-        $b->cbr('eq', $w, $k, false, $dot, $dig);
-        $b->at($dot);
-        $nodot = $b->block();
-        $put = $b->block();
-        $b->cbr('eq', $k, 0, true, $nodot, $put);
-        $b->at($put);
-        $b->addi($q, -1, $q);
-        $b->stb($b->k(0x2e), $q);
-        $b->at($nodot);
-        $b->at($dig);
-        $d = $b->f->newVreg();
-        $b->emit(new LirOp('div', $d, [$n, $ten], 1));
-        $b->addi($q, -1, $q);
-        $b->stb($b->addi($b->op('sub', $n, $b->op('mul', $d, $ten)), 0x30), $q);
-        $b->mov($n, $d);
-        $b->addi($w, 1, $w);
-        $b->cbr('ne', $n, 0, true, $loop, $more);
-        $b->at($more);
-        // out of digits: zeros until the `.` and one before it
-        $b->cbr('gt', $w, $k, false, $done, $tail);
-        $b->at($tail);
-        $b->br($loop);
-        $b->at($done);
-    }
-
-    /**
-     * A float: a short decimal (`m / 10^k` exactly, m < 2^52, 1e-4 <= |f| < 1e15, the `__mc_dtoa` fast path, fuzzed
-     * against php there) is written here; anything else is `__mc_json_float`'s (Ryu, INF / NAN's error).
+     * A float: a short decimal ({@see FloatRuntime::SHORT_J}) is written in place; anything else is `__mc_json_float`'s
+     * (Ryu, INF / NAN's error).
      */
     private function flt(LirBuilder $b): void
     {
@@ -897,111 +832,23 @@ final class JsonRuntime
         $flags = $b->param();
         $d = $b->f->newFvreg();
         $b->emit(new LirOp('bitsf', $d, [$bits]));
-        $a = $b->f->newFvreg();
-        $b->emit(new LirOp('fabs', $a, [$d]));
         $slow = $b->block();
-        $r1 = $b->block();
-        $r2 = $b->block();
-        $b->cbr('ge', $a, $this->fk($b, 0.0001), false, $r1, $slow);
-        $b->at($r1);
-        $b->cbr('ge', $a, $this->fk($b, 1.0e15), false, $slow, $r2);
-        $b->at($r2);
-        $p = $b->f->newFvreg();
-        $b->emit(new LirOp('fconst', $p, [], \__float_bits(1.0)));
-        $ten = $this->fk($b, 10.0);
-        $half = $this->fk($b, 0.5);
-        $lim = $this->fk($b, 4503599627370496.0);
-        $k = $b->k(0);
-        $m = $b->f->newVreg();
-        $loop = $b->block();
-        $l1 = $b->block();
-        $l2 = $b->block();
-        $l3 = $b->block();
-        $next = $b->block();
-        $found = $b->block();
-        $b->br($loop);
-        $b->at($loop);
-        $b->cbr('gt', $k, 15, true, $slow, $l1);
-        $b->at($l1);
-        $t = $b->f->newFvreg();
-        $b->emit(new LirOp('fmul', $t, [$a, $p]));
-        $b->cbr('ge', $t, $lim, false, $slow, $l2);
-        $b->at($l2);
-        $th = $b->f->newFvreg();
-        $b->emit(new LirOp('fadd', $th, [$t, $half]));
-        $b->emit(new LirOp('f2i', $m, [$th]));
-        $mf = $b->f->newFvreg();
-        $b->emit(new LirOp('i2f', $mf, [$m]));
-        $b->cbr('eq', $mf, $t, false, $l3, $next);
-        $b->at($l3);
-        $back = $b->f->newFvreg();
-        $b->emit(new LirOp('fdiv', $back, [$mf, $p], 1));
-        $b->cbr('eq', $back, $a, false, $found, $next);
-        $b->at($next);
-        $b->emit(new LirOp('fmul', $p, [$p, $ten]));
-        $b->addi($k, 1, $k);
-        $b->br($loop);
-        $b->at($found);
-        // trailing zeros of the fraction dropped
-        $strip = $b->block();
-        $s1 = $b->block();
-        $s2 = $b->block();
-        $emit = $b->block();
-        $tenI = $b->k(10);
-        $b->br($strip);
-        $b->at($strip);
-        $b->cbr('eq', $k, 0, true, $emit, $s1);
-        $b->at($s1);
-        $q = $b->f->newVreg();
-        $b->emit(new LirOp('div', $q, [$m, $tenI], 1));
-        $b->cbr('ne', $b->op('sub', $m, $b->op('mul', $q, $tenI)), 0, true, $emit, $s2);
-        $b->at($s2);
-        $b->mov($m, $q);
-        $b->addi($k, -1, $k);
-        $b->br($strip);
-        $b->at($emit);
-        $neg = self::lsr($b, $bits, 63);
-        $L = $this->digitCount($b, $m);
-        $body = $b->f->newVreg();
-        $int = $b->block();
-        $frac = $b->block();
-        $sized = $b->block();
-        $b->cbr('eq', $k, 0, true, $int, $frac);
-        $b->at($int);
-        $b->mov($body, $L);
-        $b->br($sized);
-        $b->at($frac);
-        // `L + 1` digits and a dot, or `0.` and k digits
-        $big = $b->block();
-        $small = $b->block();
-        $b->cbr('gt', $L, $k, false, $big, $small);
-        $b->at($big);
-        $b->mov($body, $b->addi($L, 1));
-        $b->br($sized);
-        $b->at($small);
-        $b->mov($body, $b->addi($k, 2));
-        $b->at($sized);
         $len = $this->room($b, $s, $b->k(24));
-        $at = $b->op('add', $s, $len);
-        $start = $b->op('add', $at, $neg);
-        $this->digits($b, $b->op('add', $start, $body), $m, $k);
+        $r = $b->call(FloatRuntime::SHORT_J, [$bits, $b->op('add', $s, $len)]);
+        $ok = $b->block();
+        $b->cbr('lt', $r, 0, true, $slow, $ok);
+        $b->at($ok);
         $total = $b->f->newVreg();
-        $b->mov($total, $b->op('add', $body, $neg));
-        $sgn = $b->block();
-        $zf = $b->block();
-        $b->cbr('ne', $neg, 0, true, $sgn, $zf);
-        $b->at($sgn);
-        $b->stb($b->k(0x2d), $at);
-        $b->at($zf);
+        $b->mov($total, self::andk($b, $r, 255));
         // JSON_PRESERVE_ZERO_FRACTION: an integral value gets `.0`
         $pz = $b->block();
         $fin = $b->block();
         $chk = $b->block();
-        $b->cbr('eq', $k, 0, true, $chk, $fin);
+        $b->cbr('ne', self::andk($b, $r, 256), 0, true, $fin, $chk);
         $b->at($chk);
         $b->cbr('ne', self::andk($b, $flags, 1024), 0, true, $pz, $fin);
         $b->at($pz);
-        $e = $b->op('add', $at, $total);
+        $e = $b->op('add', $b->op('add', $s, $len), $total);
         $b->stb($b->k(0x2e), $e);
         $b->stb($b->k(0x30), $b->addi($e, 1));
         $b->addi($total, 2, $total);
@@ -1981,12 +1828,6 @@ final class JsonRuntime
         $b->at($done);
     }
 
-    private function fk(LirBuilder $b, float $v): int
-    {
-        $d = $b->f->newFvreg();
-        $b->emit(new LirOp('fconst', $d, [], \__float_bits($v)));
-        return $d;
-    }
 
     private static function lsr(LirBuilder $b, int $v, int $k): int
     {

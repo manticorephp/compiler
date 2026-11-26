@@ -27,6 +27,9 @@ namespace Compile\Native;
 final class FloatRuntime
 {
     public const FTOA_BUF = '__nrt_ftoa_buf';
+    /** `short_*(bits, buf)` ({@see short}): a short decimal written, or -1 */
+    public const SHORT_J = '__nrt_fshort_j';
+    public const SHORT_P = '__nrt_fshort_p';
     public const DTOA14 = '__nrt_dtoa14';
     public const DTOA_SLOW = '__nrt_dtoa_slow';
     public const BIG_MUL = '__nrt_big_mul';
@@ -49,13 +52,15 @@ final class FloatRuntime
 
     public static function owns(string $name): bool
     {
-        return $name === self::FTOA_BUF || $name === self::DTOA14 || $name === self::DTOA_SLOW
+        return $name === self::FTOA_BUF || $name === self::SHORT_J || $name === self::SHORT_P || $name === self::DTOA14 || $name === self::DTOA_SLOW
             || $name === self::BIG_MUL || $name === self::BIG_CMP || $name === self::BIG_SUB;
     }
 
     public function gen(LirBuilder $b, string $name): void
     {
-        if ($name === self::FTOA_BUF) {
+        if ($name === self::SHORT_J || $name === self::SHORT_P) {
+            $this->short($b, $name === self::SHORT_P);
+        } elseif ($name === self::FTOA_BUF) {
             $this->rt->bss[self::SCRATCH] = self::SLOT * self::SLOTS;
             $this->ftoaBuf($b);
         } elseif ($name === self::DTOA14) {
@@ -527,12 +532,214 @@ final class FloatRuntime
 
     // ── ftoa_buf ──────────────────────────────────────────────────────
 
+    /**
+     * `short_*(bits, buf)`: a double that is a short decimal (`m / 10^k` exactly, m < 2^52: the fewest fraction digits k
+     * with `(float)m / 10^k` the double, the `__mc_dtoa` fast path, fuzzed against php's json_encode there) written at
+     * `buf` as `[-]digits[.digits]` (at most 18 bytes): the length, | 256 when a fraction was written; -1 for anything
+     * else. `_J`: json / var_export's shortest form, 1e-4 <= |x| < 1e15. `_P`: echo's precision 14, 1e-4 <= |x| < 1e14 and
+     * at most 14 digits (the 14-digit rounding of such a double is m itself, trailing zeros stripped).
+     */
+    private function short(LirBuilder $b, bool $p14): void
+    {
+        $bits = $b->param();
+        $buf = $b->param();
+        $d = $b->f->newFvreg();
+        $b->emit(new LirOp('bitsf', $d, [$bits]));
+        $a = $b->f->newFvreg();
+        $b->emit(new LirOp('fabs', $a, [$d]));
+        $slow = $b->block();
+        $r1 = $b->block();
+        $r2 = $b->block();
+        $b->cbr('ge', $a, $this->fk($b, 0.0001), false, $r1, $slow);
+        $b->at($r1);
+        $b->cbr('ge', $a, $this->fk($b, $p14 ? 1.0e14 : 1.0e15), false, $slow, $r2);
+        $b->at($r2);
+        $p = $b->f->newFvreg();
+        $b->emit(new LirOp('fconst', $p, [], \__float_bits(1.0)));
+        $ten = $this->fk($b, 10.0);
+        $half = $this->fk($b, 0.5);
+        $lim = $this->fk($b, 4503599627370496.0);
+        $k = $b->k(0);
+        $m = $b->f->newVreg();
+        $loop = $b->block();
+        $l1 = $b->block();
+        $l2 = $b->block();
+        $l3 = $b->block();
+        $next = $b->block();
+        $found = $b->block();
+        $b->br($loop);
+        $b->at($loop);
+        $b->cbr('gt', $k, 15, true, $slow, $l1);
+        $b->at($l1);
+        $t = $b->f->newFvreg();
+        $b->emit(new LirOp('fmul', $t, [$a, $p]));
+        $b->cbr('ge', $t, $lim, false, $slow, $l2);
+        $b->at($l2);
+        $th = $b->f->newFvreg();
+        $b->emit(new LirOp('fadd', $th, [$t, $half]));
+        $b->emit(new LirOp('f2i', $m, [$th]));
+        $mf = $b->f->newFvreg();
+        $b->emit(new LirOp('i2f', $mf, [$m]));
+        $b->cbr('eq', $mf, $t, false, $l3, $next);
+        $b->at($l3);
+        $back = $b->f->newFvreg();
+        $b->emit(new LirOp('fdiv', $back, [$mf, $p], 1));
+        $b->cbr('eq', $back, $a, false, $found, $next);
+        $b->at($next);
+        $b->emit(new LirOp('fmul', $p, [$p, $ten]));
+        $b->addi($k, 1, $k);
+        $b->br($loop);
+        $b->at($found);
+        // trailing zeros of the fraction dropped
+        $strip = $b->block();
+        $s1 = $b->block();
+        $s2 = $b->block();
+        $emit = $b->block();
+        $tenI = $b->k(10);
+        $b->br($strip);
+        $b->at($strip);
+        $b->cbr('eq', $k, 0, true, $emit, $s1);
+        $b->at($s1);
+        $q = $b->f->newVreg();
+        $b->emit(new LirOp('div', $q, [$m, $tenI], 1));
+        $b->cbr('ne', $b->op('sub', $m, $b->op('mul', $q, $tenI)), 0, true, $emit, $s2);
+        $b->at($s2);
+        $b->mov($m, $q);
+        $b->addi($k, -1, $k);
+        $b->br($strip);
+        $b->at($emit);
+        $neg = self::lsr($b, $bits, 63);
+        $L = self::digitCount($b, $m);
+        $body = $b->f->newVreg();
+        $int = $b->block();
+        $frac = $b->block();
+        $sized = $b->block();
+        $b->cbr('eq', $k, 0, true, $int, $frac);
+        $b->at($int);
+        $b->mov($body, $L);
+        $b->br($sized);
+        $b->at($frac);
+        // `L + 1` digits and a dot, or `0.` and k digits
+        $big = $b->block();
+        $small = $b->block();
+        $b->cbr('gt', $L, $k, false, $big, $small);
+        $b->at($big);
+        $b->mov($body, $b->addi($L, 1));
+        $b->br($sized);
+        $b->at($small);
+        $b->mov($body, $b->addi($k, 2));
+        $b->at($sized);
+        if ($p14) {
+            $fits = $b->block();
+            $b->cbr('gt', $L, 14, true, $slow, $fits);
+            $b->at($fits);
+        }
+        $start = $b->op('add', $buf, $neg);
+        self::digits($b, $b->op('add', $start, $body), $m, $k);
+        $sgn = $b->block();
+        $tail = $b->block();
+        $b->cbr('ne', $neg, 0, true, $sgn, $tail);
+        $b->at($sgn);
+        $b->stb($b->k(0x2d), $buf);
+        $b->at($tail);
+        $total = $b->op('add', $body, $neg);
+        $int = $b->block();
+        $frac2 = $b->block();
+        $b->cbr('eq', $k, 0, true, $int, $frac2);
+        $b->at($int);
+        $b->ret($total);
+        $b->at($frac2);
+        $b->ret($b->op('orr', $total, $b->k(256)));
+        $b->at($slow);
+        $b->ret($b->k(-1));
+    }
+
+    private function fk(LirBuilder $b, float $v): int
+    {
+        $d = $b->f->newFvreg();
+        $b->emit(new LirOp('fconst', $d, [], \__float_bits($v)));
+        return $d;
+    }
+
+    /** Decimal digits of `$n` (0 <= n < 2^63): 1..19. */
+    public static function digitCount(LirBuilder $b, int $n): int
+    {
+        $cnt = $b->k(1);
+        $p = $b->k(10);
+        $loop = $b->block();
+        $more = $b->block();
+        $done = $b->block();
+        $step = $b->block();
+        $b->br($loop);
+        $b->at($loop);
+        $b->cbr('ge', $cnt, 19, true, $done, $more);
+        $b->at($more);
+        $b->cbr('lt', $n, $p, false, $done, $step);
+        $b->at($step);
+        $b->op('mul', $p, $b->k(10), $p);
+        $b->addi($cnt, 1, $cnt);
+        $b->br($loop);
+        $b->at($done);
+        return $cnt;
+    }
+
+    /**
+     * The digits of `$n` (>= 0) written backwards, ending just before `$end`, with a `.` before the last `$k` of them
+     * (and a leading `0.` / zeros when `$n` has no more than `$k` digits). `$n` is consumed.
+     */
+    public static function digits(LirBuilder $b, int $end, int $n, int $k): void
+    {
+        $q = $b->f->newVreg();
+        $b->mov($q, $end);
+        $w = $b->k(0);
+        $ten = $b->k(10);
+        $loop = $b->block();
+        $dot = $b->block();
+        $dig = $b->block();
+        $more = $b->block();
+        $tail = $b->block();
+        $done = $b->block();
+        $b->br($loop);
+        $b->at($loop);
+        $b->cbr('eq', $w, $k, false, $dot, $dig);
+        $b->at($dot);
+        $nodot = $b->block();
+        $put = $b->block();
+        $b->cbr('eq', $k, 0, true, $nodot, $put);
+        $b->at($put);
+        $b->addi($q, -1, $q);
+        $b->stb($b->k(0x2e), $q);
+        $b->at($nodot);
+        $b->at($dig);
+        $d = $b->f->newVreg();
+        $b->emit(new LirOp('div', $d, [$n, $ten], 1));
+        $b->addi($q, -1, $q);
+        $b->stb($b->addi($b->op('sub', $n, $b->op('mul', $d, $ten)), 0x30), $q);
+        $b->mov($n, $d);
+        $b->addi($w, 1, $w);
+        $b->cbr('ne', $n, 0, true, $loop, $more);
+        $b->at($more);
+        // out of digits: zeros until the `.` and one before it
+        $b->cbr('gt', $w, $k, false, $done, $tail);
+        $b->at($tail);
+        $b->br($loop);
+        $b->at($done);
+    }
+
     private function ftoaBuf(LirBuilder $b): void
     {
         $x = $b->fparam();
         $buf = $b->param();
         $bits = $b->f->newVreg();
         $b->emit(new LirOp('fbits', $bits, [$x]));
+        // a short decimal (`0.5`, `1999.99`) without the 14-digit rounding
+        $sh = $b->call(self::SHORT_P, [$bits, $buf]);
+        $isShort = $b->block();
+        $gen = $b->block();
+        $b->cbr('ge', $sh, 0, true, $isShort, $gen);
+        $b->at($isShort);
+        $b->ret($b->op('and', $sh, $b->k(255)));
+        $b->at($gen);
         $neg = self::lsr($b, $bits, 63);
         $ab = $b->op('and', $bits, $b->k(\PHP_INT_MAX));
         $ef = self::lsr($b, $ab, 52);

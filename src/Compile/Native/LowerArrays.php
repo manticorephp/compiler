@@ -52,6 +52,13 @@ trait LowerArrays
         return self::kind($t->element);
     }
 
+    /** An array of plain ints or floats (no enum: its elements are ordinals): `implode` writes their digits natively. */
+    private static function numElems(Type $t): bool
+    {
+        $el = $t->isArray() ? $t->element : null;
+        return $el !== null && ($el->kind === Type::KIND_INT || $el->kind === Type::KIND_FLOAT) && self::enumOf($el) === null;
+    }
+
     /** MemoryAbi element hint for a value class. */
     private static function hintOf(Type $t): int
     {
@@ -2372,6 +2379,15 @@ trait LowerArrays
             $sep = $this->expr($a[0]);
             $arr = $this->arrBase($a[1]);
             $r = $this->call(ArrayRuntime::IMPLODE, [$sep, $arr], 's');
+            if ($this->freshStr($a[0])) {
+                $this->release($sep);
+            }
+            return $this->doneWith($a[1], $arr, $r);
+        }
+        if ($name === 'implode' && $argc === 2 && self::kind($a[0]->type) === 's' && self::numElems($a[1]->type)) {
+            $sep = $this->expr($a[0]);
+            $arr = $this->arrBase($a[1]);
+            $r = $this->call(ArrayRuntime::IMPLODE_N, [$sep, $arr], 's');
             if ($this->freshStr($a[0])) {
                 $this->release($sep);
             }

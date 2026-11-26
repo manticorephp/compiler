@@ -66,7 +66,7 @@ trait LowerBuiltins
             return $this->invokeResult($n, $fd->returnType, $d);
         }
         if (($name === 'implode' || $name === 'join') && $argc === 2 && self::kind($n->args[0]->type) === 's') {
-            if (self::elemKind($n->args[1]->type) === 's' || self::emptyLit($n->args[1])) {
+            if (self::elemKind($n->args[1]->type) === 's' || self::emptyLit($n->args[1]) || self::numElems($n->args[1]->type)) {
                 return $this->arrayBuiltin(new Call('implode', $n->args, $n->type));
             }
             return $this->userCall($this->synth(self::ROUTES['implode'], $n->args, Type::string_(), $n));
