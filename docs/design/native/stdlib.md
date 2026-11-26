@@ -2249,3 +2249,5 @@ end-of-day call before its summary; baseline 2 817 pass / 28 wrong) — run it f
 of `InferAllocKind::traverse` shows `$k` a string, so the cell side is elsewhere in the body), `Flow\Forward::expr`'s
 per-node `assoc[string, cell]` conversion, `@return` inheritance for `children()` overrides; the `array{…}|null`
 element row (§27 / §39) was not attempted.
+
+**Merged into the epic** (`8bc6a82ca`, 2026-11-26): `bin/build` three times, gen2 == gen3 (`545f1b47`, stdlib `585c760d`); `tests/native/run.sh -P 4` 519 / 519; `native_refusals.sh --run` alone on the host: 2819 pass / 28 wrong (base 2817 / 28).
