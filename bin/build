@@ -24,11 +24,14 @@
 #   --pgo          after rebuilding, rebuild the compiler once more with a
 #                  profile from its own self-build (~15% less CPU in every
 #                  later compile; ~4 more minutes). Needs llvm-profdata.
-#   --native       EXPERIMENTAL: pass 1 through the native backend (`compile
-#                  --backend=native src`); pass 2 and the stubs as usual. The
-#                  natively built compiler reaches the fixpoint (stdlib.md §39)
-#                  but compiles ~5x slower than the LLVM-built one; LLVM stays
-#                  the default.
+#   --native       the native backend end to end: pass 1 is `compile
+#                  --backend=native src`, the smoke test compiles natively, and
+#                  there is no pass 2 (no clang, no LLVM IR; lib/*.o untouched:
+#                  a native program compiles the stdlib from source). Run it
+#                  twice from an LLVM-built bin/manticore and the second
+#                  generation is built by a native-built compiler; a third
+#                  run reproduces it byte for byte (stdlib.md §47). LLVM
+#                  stays the default backend.
 #   output         target path (default bin/manticore)
 #
 # The self build goes to a temp path, is smoke-tested (compile+run a
@@ -328,7 +331,10 @@ fi
 
 echo "── smoke test the self build ──"
 echo '<?php echo "selfhost-ok\n";' > "$TMP.smoke.php"
-if ! "$TMP" compile "$TMP.smoke.php" -o "$TMP.smoke" >/dev/null 2>&1; then
+SMOKE_BACKEND=()
+# --native: the smoke test runs the native backend too: no clang, no lib/*.o
+if [[ $NATIVE -eq 1 ]]; then SMOKE_BACKEND=(--backend=native); fi
+if ! "$TMP" compile ${SMOKE_BACKEND[@]+"${SMOKE_BACKEND[@]}"} "$TMP.smoke.php" -o "$TMP.smoke" >/dev/null 2>&1; then
     bootstrap_gap "the compiler it produced cannot compile hello world"
 fi
 OUTPUT="$("$TMP.smoke" || true)"
@@ -347,6 +353,15 @@ if [[ $FAST -eq 0 ]]; then echo "ok: $OUT (self-built via manifest, smoke-tested
 if [[ $FAST -eq 1 ]]; then
     echo "ok: $OUT (--fast, -O1, apps only). lib/*.o untouched — this binary links"
     echo "    the stdlib bin/manticore built. Promote with a plain \`bin/build\`."
+    exit 0
+fi
+
+if [[ $NATIVE -eq 1 ]]; then
+    # No pass 2 and no stubs refresh: a native program compiles the stdlib it needs from source (src/Runtime beside
+    # the compiler) and never links lib/*.o. lib/*.o stay what the last plain bin/build wrote; the LLVM backend of
+    # this binary reads them, so run a plain bin/build before relying on it.
+    echo "ok: $OUT (native backend end to end; lib/*.o untouched — native programs compile the stdlib from source)"
+    rm -f "$TMP.smoke.php" "$TMP.smoke"
     exit 0
 fi
 
