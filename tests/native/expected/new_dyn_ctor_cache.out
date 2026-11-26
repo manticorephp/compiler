@@ -1,0 +1,22 @@
+Kid:{"a":7,"b":9}
+Kid:{"a":7,"b":9}
+Plain:{"x":5}
+Plain:{"x":5}
+Kid:{"a":7,"b":9}
+Kid:{"a":7,"b":9}
+Kid:{"a":7,"b":9}
+Kid:{"a":7,"b":9}
+Call to private Priv::__construct() from global scope
+Call to private Priv::__construct() from global scope
+Cannot instantiate abstract class Abs
+Cannot instantiate abstract class Abs
+Cannot instantiate interface Ifc
+Cannot instantiate interface Ifc
+Class "Nope" not found
+Class "Nope" not found
+Kid:{"a":7,"b":9}
+Kid:{"a":7,"b":9}
+Call to private Priv::__construct() from global scope
+Call to private Priv::__construct() from global scope
+Priv
+Priv

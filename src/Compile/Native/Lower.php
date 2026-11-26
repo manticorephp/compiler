@@ -1569,13 +1569,19 @@ final class Lower
             $this->f->cellVregs[$d] = true;
         }
         if ($this->helperMayThrow($sym)) {
-            if ($this->mergeX >= 0) {
-                $this->mergeExc($this->mergeX);
-            } else {
-                $this->checkExc($this->stmtLive);
-            }
+            $this->excAfterCall();
         }
         return $d;
+    }
+
+    /** The pending-exception test after a call that may throw, as {@see call} emits it. */
+    private function excAfterCall(): void
+    {
+        if ($this->mergeX >= 0) {
+            $this->mergeExc($this->mergeX);
+        } else {
+            $this->checkExc($this->stmtLive);
+        }
     }
 
     /** abs of int `$v`; abs(PHP_INT_MIN): ArithmeticError `Integer overflow` (the LLVM path's checked negate) */

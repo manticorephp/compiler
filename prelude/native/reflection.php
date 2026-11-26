@@ -21,7 +21,7 @@ function __nat_refl_find(string $name): int
     if ($hit !== 0) {
         return $hit;
     }
-    $l = strtolower($name);
+    $l = strtolower(ltrim($name, '\\'));
     $n = __mc_refl_cap();
     $h = 0;
     for ($i = 0; $i < $n; $i++) {
@@ -183,14 +183,20 @@ function __nat_refl_fn_exists(string $name): bool
  */
 function __nat_new_dyn(mixed $name, array $args, string $scope): object
 {
+    /** @var array<int, int> $ready record → constructor row (0: none) of a class instantiable from any scope */
+    static $ready = [];
     if (is_object($name)) {
         $name = get_class($name);
     } elseif (!is_string($name)) {
         throw new Error('Class name must be a valid object or a string');
     }
-    $h = __nat_refl_find(ltrim($name, '\\'));
+    $h = __nat_refl_find($name);
     if ($h === 0) {
         throw new Error('Class "' . $name . '" not found');
+    }
+    $r = $ready[$h] ?? -1;
+    if ($r >= 0) {
+        return __mc_refl_invoke(__mc_refl_ctor($h), 0, __nat_bind_named($r, $args, $h));
     }
     $f = __mc_refl_flags($h);
     $cn = __mc_refl_name($h);
@@ -219,22 +225,27 @@ function __nat_new_dyn(mixed $name, array $args, string $scope): object
     if ($t === 0) {
         throw new Error('Cannot instantiate ' . $cn);
     }
+    $public = $r === 0 || (__mc_refl_row_flags($r) & 3) === 0;
     if ($r === 0) {
         for ($p = __nat_refl_parent($h); $p !== 0 && $r === 0; $p = __nat_refl_parent($p)) {
             $r = __nat_refl_mrow($p, '__construct');
         }
     }
-    return __mc_refl_invoke($t, 0, __nat_bind_named($r, $args, $cn));
+    if ($public) {
+        // the registry is fixed: the next `new` of this class skips the checks and the row search
+        $ready[$h] = $r;
+    }
+    return __mc_refl_invoke($t, 0, __nat_bind_named($r, $args, $h));
 }
 
 /**
  * Arguments `$args` (integer keys positional, string keys named) bound to the parameters of method row `$r` in
  * order, php's way: a named argument takes its parameter's slot, a skipped parameter its default (an Error naming it
- * when it has none), a name no parameter has is an Error. `$cn`: the class for the messages.
+ * when it has none), a name no parameter has is an Error. `$h`: the class record, named in the messages.
  * @param mixed[] $args
  * @return mixed[]
  */
-function __nat_bind_named(int $r, array $args, string $cn): array
+function __nat_bind_named(int $r, array $args, int $h): array
 {
     $named = false;
     foreach ($args as $k => $_) {
@@ -245,6 +256,7 @@ function __nat_bind_named(int $r, array $args, string $cn): array
     if (!$named) {
         return $args;
     }
+    $cn = __mc_refl_name($h);
     $base = $r === 0 ? 0 : __mc_refl_row_params($r);
     $n = $r === 0 ? 0 : __mc_refl_row_nparams($r);
     /** @var mixed[] $pos */
