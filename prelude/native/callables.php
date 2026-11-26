@@ -165,18 +165,42 @@ function __nat_dyn_vis(mixed $o, mixed $m, string $scope): mixed
 
 /**
  * `$o->$m(args)` with the `$argc` cells at `$argv`: a public method of the object's class straight through its row's thunk
- * (one lookup, no callable array); anything else (a non-public method, `__call`, a non-object) as
- * {@see __nat_dyn_vis} + {@see __nat_call_dyn} do it.
+ * (one lookup, no callable array), filling the site's inline-cache entry `$ic` under keys `$k0`, `$k1` (LowerClosures::dynCallIc;
+ * `$k0` 0: none); anything else (a non-public method, `__call`, a non-object) as {@see __nat_dyn_vis} + {@see __nat_call_dyn} do it.
  */
-function __nat_call_meth(mixed $o, mixed $m, string $scope, int $argc, int $argv): mixed
+function __nat_call_meth(mixed $o, mixed $m, string $scope, int $argc, int $argv, int $ic = 0, int $k0 = 0, int $k1 = 0): mixed
 {
     if (is_object($o) && is_string($m)) {
         $r = __nat_meth_find(__mir_object_class_id($o), $m);
         if ($r !== 0 && (__nat_word(1, $r + 5) & 3) === 0) {
-            return __nat_thunk_call(__nat_word(1, $r + 3), __nat_word(1, $r + 4) !== 0 ? null : $o, $argc, $argv);
+            $t = __nat_word(1, $r + 3);
+            $st = __nat_word(1, $r + 4);
+            if ($k0 !== 0) {
+                __nat_ic_put($ic, $k0, $k1, $t, $st, $m);
+            }
+            return __nat_thunk_call($t, $st !== 0 ? null : $o, $argc, $argv);
         }
     }
     return __nat_call_dyn(__nat_dyn_vis($o, $m, $scope), $argc, $argv);
+}
+
+/**
+ * Fill the next entry of inline cache `$ic` (four entries of four words: keys `$k0`, `$k1`, thunk `$t`, receiver mask:
+ * 0 when the thunk takes no receiver; then the next entry's index, round-robin). `$keep` holds the strings whose
+ * addresses are keys for as long as the entry names them: an address of a string still held cannot be another string's.
+ */
+function __nat_ic_put(int $ic, int $k0, int $k1, int $t, int $noRecv, mixed $keep): void
+{
+    $q = int_to_ptr($ic);
+    $j = peek_i64($q, 128);
+    poke_i64($q, 128, ($j + 1) & 3);
+    $e = $ic + 32 * $j;
+    __NatDyn::$icKeep[$e] = $keep;
+    $p = int_to_ptr($e);
+    poke_i64($p, 0, $k0);
+    poke_i64($p, 8, $k1);
+    poke_i64($p, 16, $t);
+    poke_i64($p, 24, $noRecv !== 0 ? 0 : -1);
 }
 
 /** Display name of class id `$cid` (table 2, else the class-name table). */
@@ -221,6 +245,8 @@ final class __NatDyn
     public static array $extra = [];
     /** The method name {@see __nat_thunk_of} resolved to `__call` / `__callStatic` (the thunk takes `(name, args)`); null when none. */
     public static ?string $magic = null;
+    /** @var array<int, mixed> inline-cache entry address → the key strings it names ({@see __nat_ic_put}) */
+    public static array $icKeep = [];
 }
 
 /** A variadic thunk's rest array, with the named extras {@see __nat_call_arr} left for it (string keys, after the positional ones). */
@@ -305,8 +331,11 @@ function __nat_recv(mixed $c): mixed
     return is_object($c) ? $c : ($c[0] ?? null);
 }
 
-/** Call callable `$c` with the `$argc` cells at address `$argv` (the caller's frame). */
-function __nat_call_dyn(mixed $c, int $argc, int $argv): mixed
+/**
+ * Call callable `$c` with the `$argc` cells at address `$argv` (the caller's frame); a string or a `[x, 'm']` callable
+ * fills the site's inline-cache entry `$ic` under keys `$k0`, `$k1` (LowerClosures::dynCallIc; `$k0` 0: none).
+ */
+function __nat_call_dyn(mixed $c, int $argc, int $argv, int $ic = 0, int $k0 = 0, int $k1 = 0): mixed
 {
     $t = __nat_thunk_of($c);
     if (__NatDyn::$magic !== null) {
@@ -314,6 +343,9 @@ function __nat_call_dyn(mixed $c, int $argc, int $argv): mixed
         __NatDyn::$magic = null;
         $pos = [$m, __nat_argv_rest($argc, $argv, 0)];
         return __nat_thunk_call($t, __nat_recv($c), 2, __nat_argv($pos));
+    }
+    if ($k0 !== 0) {
+        __nat_ic_put($ic, $k0, $k1, $t, __NatDyn::$noRecv, is_string($c) ? $c : [is_string($c[0]) ? $c[0] : null, $c[1]]);
     }
     return __nat_thunk_call($t, __nat_recv($c), $argc, $argv);
 }

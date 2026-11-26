@@ -81,6 +81,39 @@ function find_byte(Ptr $p, int $n, int $byte): int
     return $r === 0 ? -1 : $r - \ptr_to_int($p);
 }
 
+/** How many bytes of `[$p, $p + $n)` are `$byte`. (Native: a vector loop, StdRuntime::COUNT_BYTE.) */
+function count_byte(Ptr $p, int $n, int $byte): int
+{
+    $count = 0;
+    $pos = 0;
+    while (true) {
+        $h = find_byte(offset($p, $pos), $n - $pos, $byte);
+        if ($h < 0) {
+            return $count;
+        }
+        $count = $count + 1;
+        $pos = $pos + $h + 1;
+    }
+}
+
+/**
+ * `[$dst, $dst + $n)` := `[$src, $src + $n)` with every byte `$from` written as `$to`; the two ranges do not overlap.
+ * (Native: a vector loop, StdRuntime::REPLACE_BYTE.)
+ */
+function replace_byte(Ptr $dst, Ptr $src, int $n, int $from, int $to): void
+{
+    copy($dst, $src, $n);
+    $pos = 0;
+    while (true) {
+        $h = find_byte(offset($src, $pos), $n - $pos, $from);
+        if ($h < 0) {
+            return;
+        }
+        store_u8($dst, $pos + $h, $to);
+        $pos = $pos + $h + 1;
+    }
+}
+
 /** The offset of the first `[$q, $q + $m)` in `[$p, $p + $n)`, or -1 (`$m` > 0). */
 function find(Ptr $p, int $n, Ptr $q, int $m): int
 {

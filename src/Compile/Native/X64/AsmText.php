@@ -24,7 +24,9 @@ final class AsmText
     private const R1 = ['neg' => 'neg', 'not' => 'not', 'imul1' => 'imul', 'mul1' => 'mul', 'idiv' => 'idiv',
         'push' => 'push', 'pop' => 'pop'];
     private const XX = ['movaps' => 'movaps', 'addsd' => 'addsd', 'subsd' => 'subsd', 'mulsd' => 'mulsd', 'divsd' => 'divsd',
-        'sqrtsd' => 'sqrtsd', 'ucomisd' => 'ucomisd', 'xorpd' => 'xorpd'];
+        'sqrtsd' => 'sqrtsd', 'ucomisd' => 'ucomisd', 'xorpd' => 'xorpd', 'pcmpeqb' => 'pcmpeqb', 'pcmpeqd' => 'pcmpeqd',
+        'pand' => 'pand', 'pandn' => 'pandn', 'por' => 'por', 'pxor' => 'pxor', 'punpcklbw' => 'punpcklbw', 'punpcklwd' => 'punpcklwd',
+        'punpcklqdq' => 'punpcklqdq', 'psubb' => 'psubb', 'psadbw' => 'psadbw'];
 
     private AsmData $ad;
     private string $fnTag = '';
@@ -144,6 +146,16 @@ final class AsmText
                 return "\tmovq " . self::R64[$r[0]] . ', xmm' . $r[1];
             case 'roundsd':
                 return "\troundsd xmm" . $r[0] . ', xmm' . $r[1] . ', ' . (string)$in->imm;
+            case 'pmovmskb':
+                return "\tpmovmskb " . self::R32[$r[0]] . ', xmm' . $r[1];
+            case 'pshufd':
+                return "\tpshufd xmm" . $r[0] . ', xmm' . $r[1] . ', ' . (string)$in->imm;
+            case 'movdqu_ld':
+                return "\tmovdqu xmm" . $r[0] . ', ' . self::mem('xmmword', $r[1], $in->imm);
+            case 'movdqu_st':
+                return "\tmovdqu " . self::mem('xmmword', $r[1], $in->imm) . ', xmm' . $r[0];
+            case 'bsf':
+                return "\tbsf " . self::R64[$r[0]] . ', ' . self::R64[$r[1]];
         }
         throw new \LogicException('x64 asm: unknown op ' . $op);
     }

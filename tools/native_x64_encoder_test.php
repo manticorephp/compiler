@@ -14,6 +14,7 @@
         require $f;
     }
 });
+require __DIR__ . '/lib/zend_shims.php';
 
 use Compile\Native\Inst;
 use Compile\Native\InstList;
@@ -75,6 +76,18 @@ foreach ($regs as $d) {
         $cross[] = i('ldsd', [$x, $d], 24);
         $cross[] = i('stsd', [$x, $d], -300);
     }
+    foreach ($xmm as $x) {
+        $cross[] = i('pmovmskb', [$d, $x]);
+        foreach ([0, 4, 5, 12, 13] as $base) {
+            foreach ([0, 16, -16, 4096] as $disp) {
+                $cross[] = i('movdqu_ld', [$x, $base], $disp);
+                $cross[] = i('movdqu_st', [$x, $base], $disp);
+            }
+        }
+    }
+    foreach ([0, 4, 9, 13] as $s) {
+        $cross[] = i('bsf', [$d, $s]);
+    }
 }
 foreach ($xmm as $a) {
     foreach ($xmm as $b) {
@@ -82,6 +95,10 @@ foreach ($xmm as $a) {
             $cross[] = i($op, [$a, $b]);
         }
         $cross[] = i('roundsd', [$a, $b], 9);
+        foreach (['pcmpeqb', 'pcmpeqd', 'pand', 'pandn', 'por', 'pxor', 'punpcklbw', 'punpcklwd', 'punpcklqdq', 'psubb', 'psadbw'] as $op) {
+            $cross[] = i($op, [$a, $b]);
+        }
+        $cross[] = i('pshufd', [$a, $b], 0xB1);
     }
 }
 $cross[] = i('cqo');

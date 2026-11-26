@@ -206,6 +206,30 @@ final class AsmText
                 return "\t" . \substr($op, 0, 3) . ' d' . $r[0] . ', [' . self::xs($r[1]) . ', #' . $in->imm . ']';
             case 'brk':
                 return "\tbrk #" . $in->imm;
+            case 'vdup2d':
+                return "\tdup v" . $r[0] . '.2d, ' . $x(1);
+            case 'vdup16b':
+                return "\tdup v" . $r[0] . '.16b, w' . $r[1];
+            case 'vldq':
+            case 'vstq':
+                return "\t" . ($op === 'vldq' ? 'ldr' : 'str') . ' q' . $r[0] . ', [' . self::xs($r[1]) . ', #' . $in->imm . ']';
+            case 'vldpq':
+                return "\tldp q" . $r[0] . ', q' . $r[1] . ', [' . self::xs($r[2]) . ', #' . $in->imm . ']';
+            case 'vcmeq2d':
+                return "\tcmeq v" . $r[0] . '.2d, v' . $r[1] . '.2d, v' . $r[2] . '.2d';
+            case 'vcmeq16b':
+            case 'vorr':
+            case 'vbsl':
+                return "\t" . \substr($op, 1, 4) . ' v' . $r[0] . '.16b, v' . $r[1] . '.16b, v' . $r[2] . '.16b';
+            case 'vaddpd':
+                return "\taddp d" . $r[0] . ', v' . $r[1] . '.2d';
+            case 'vaddv16b':
+                return "\taddv b" . $r[0] . ', v' . $r[1] . '.16b';
+            case 'vshrn4':
+                return "\tshrn v" . $r[0] . '.8b, v' . $r[1] . '.8h, #4';
+            case 'rbit':
+            case 'clz':
+                return "\t" . $op . ' ' . $x(0) . ', ' . $x(1);
         }
         throw new \LogicException('asm: unknown op ' . $op);
     }

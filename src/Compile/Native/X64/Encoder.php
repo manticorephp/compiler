@@ -15,7 +15,7 @@ use Compile\Native\Reloc;
 final class Encoder implements CodeEncoder
 {
     /** the op names the encoder's switch dispatches on, as small ints (a switch over strings compares loosely, case by case) */
-    private const OPS = ['mov' => 1, 'movi' => 2, 'zero' => 3, 'imul' => 4, 'cqo' => 5, 'setcc' => 6, 'movzxb' => 7, 'cmov' => 8, 'btc' => 9, 'btr' => 10, 'calli' => 11, 'ret' => 12, 'ud2' => 13, 'push' => 14, 'pop' => 15, 'ld' => 16, 'st' => 17, 'lea' => 18, 'ldb' => 19, 'stb' => 20, 'ldsd' => 21, 'stsd' => 22, 'cvtsi2sd' => 23, 'cvttsd2si' => 24, 'movq_xr' => 25, 'movq_rx' => 26, 'roundsd' => 27];
+    private const OPS = ['mov' => 1, 'movi' => 2, 'zero' => 3, 'imul' => 4, 'cqo' => 5, 'setcc' => 6, 'movzxb' => 7, 'cmov' => 8, 'btc' => 9, 'btr' => 10, 'calli' => 11, 'ret' => 12, 'ud2' => 13, 'push' => 14, 'pop' => 15, 'ld' => 16, 'st' => 17, 'lea' => 18, 'ldb' => 19, 'stb' => 20, 'ldsd' => 21, 'stsd' => 22, 'cvtsi2sd' => 23, 'cvttsd2si' => 24, 'movq_xr' => 25, 'movq_rx' => 26, 'roundsd' => 27, 'pmovmskb' => 28, 'pshufd' => 29, 'movdqu_ld' => 30, 'movdqu_st' => 31, 'bsf' => 32];
     /** @var list<int> relocations of the last {@see encode}: byte offset, target symbol, type (parallel lists) */
     private array $relocOff = [];
     /** @var list<string> */
@@ -75,7 +75,11 @@ final class Encoder implements CodeEncoder
     /** scalar double ops `op xmm, xmm/m64` with their prefix */
     private const SSE = ['addsd' => "\xF2\x0F\x58", 'mulsd' => "\xF2\x0F\x59", 'subsd' => "\xF2\x0F\x5C",
         'divsd' => "\xF2\x0F\x5E", 'sqrtsd' => "\xF2\x0F\x51", 'ucomisd' => "\x66\x0F\x2E", 'xorpd' => "\x66\x0F\x57",
-        'movaps' => "\x0F\x28"];
+        'movaps' => "\x0F\x28",
+        // SSE2 packed integer (two-address: `op xmm, xmm`)
+        'pcmpeqb' => "\x66\x0F\x74", 'pcmpeqd' => "\x66\x0F\x76", 'pand' => "\x66\x0F\xDB", 'pandn' => "\x66\x0F\xDF",
+        'por' => "\x66\x0F\xEB", 'pxor' => "\x66\x0F\xEF", 'punpcklbw' => "\x66\x0F\x60", 'punpcklwd' => "\x66\x0F\x61",
+        'punpcklqdq' => "\x66\x0F\x6C", 'psubb' => "\x66\x0F\xF8", 'psadbw' => "\x66\x0F\xF6"];
 
     public function encode(InstList $insts): string
     {
@@ -264,6 +268,17 @@ final class Encoder implements CodeEncoder
                 return self::e("\x66", true, "\x0F\x7E", $r[1], $r[0]);
             case 27:
                 return self::e("\x66", false, "\x0F\x3A\x0B", $r[0], $r[1]) . \chr($imm);
+            case 28:
+                // pmovmskb r32, xmm (the 32-bit write zero-extends)
+                return self::e("\x66", false, "\x0F\xD7", $r[0], $r[1]);
+            case 29:
+                return self::e("\x66", false, "\x0F\x70", $r[0], $r[1]) . \chr($imm & 0xFF);
+            case 30:
+                return self::e("\xF3", false, "\x0F\x6F", $r[0], $r[1], true, $imm);
+            case 31:
+                return self::e("\xF3", false, "\x0F\x7F", $r[0], $r[1], true, $imm);
+            case 32:
+                return self::e('', true, "\x0F\xBC", $r[0], $r[1]);
         }
         throw new \LogicException('x64 encoder: unknown op ' . $op);
     }

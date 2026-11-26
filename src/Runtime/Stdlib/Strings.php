@@ -357,6 +357,9 @@ function __mc_count_hits(string $haystack, int $from, int $to, string $needle): 
     $p = \Runtime\Unsafe\addr($haystack);
     $q = \Runtime\Unsafe\addr($needle);
     $m = \strlen($needle);
+    if ($m === 1) {
+        return \Runtime\Unsafe\count_byte(\Runtime\Unsafe\offset($p, $from), $to - $from, \ord($needle));
+    }
     $count = 0;
     $pos = $from;
     while (true) {
@@ -379,6 +382,11 @@ function __mc_replace_hits(string $search, string $replace, string $subject, int
     $r = \Runtime\Unsafe\addr($replace);
     $out = \Runtime\Unsafe\str_alloc($n + $hits * ($rLen - $sLen));
     $o = \Runtime\Unsafe\addr($out);
+    if ($sLen === 1 && $rLen === 1) {
+        // one byte for another: every match ($hits counted them all), no runs to copy
+        \Runtime\Unsafe\replace_byte($o, $p, $n, \ord($search), \ord($replace));
+        return $out;
+    }
     $pos = 0;
     $w = 0;
     while ($hits > 0) {

@@ -202,6 +202,7 @@ function __mc_int_seq(int $from, int $step, int $n): array
  */
 function __mc_sort_native(array &$a): bool
 {
+    if (\__mc_sort_ints_raw($a)) { return true; }
     $n = \count($a);
     foreach ($a as $x) {
         if (!\is_int($x)) { return false; }
@@ -262,6 +263,13 @@ function __mc_sort_native(array &$a): bool
     }
     return true;
 }
+
+/**
+ * `$a` sorted in place and true when its buffer is a packed list of raw ints, else false and `$a` untouched. A native
+ * builtin (ArrayRuntime::SORT_INT); this body is the twin for LLVM and the bootstrap.
+ * @param mixed[] $a
+ */
+function __mc_sort_ints_raw(array &$a): bool { return false; }
 
 /** @param mixed[] $a */
 function __mc_sort_assoc(array &$a, int $byValue, int $reverse): bool { return false; }

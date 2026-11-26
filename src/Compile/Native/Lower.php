@@ -100,7 +100,7 @@ final class Lower
         'floatval' => true, 'spl_object_id' => true, '__mc_obj_addr' => true, '__mc_obj_from_addr' => true, '__mc_array_id' => true, '__mc_json_walk' => true, '__mc_json_dec' => true, '__mc_json_dec_ok' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
-        'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, '__unsafe_str_alloc' => true, '__unsafe_checked' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
+        'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, '__unsafe_str_alloc' => true, '__unsafe_checked' => true, 'Runtime\\Unsafe\\find_byte' => true, 'Runtime\\Unsafe\\count_byte' => true, 'Runtime\\Unsafe\\replace_byte' => true, '__mc_sort_ints_raw' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
         'array_key_first' => true, 'array_key_last' => true, 'int_to_ptr' => true, 'ptr_to_int' => true, 'ptr_offset' => true, 'fn_to_ptr' => true, 'current' => true, 'pos' => true, 'key' => true, 'next' => true, 'prev' => true, 'reset' => true, 'end' => true,
         'str_bytes' => true, 'manticore_raw_str_bytes' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
@@ -1569,13 +1569,19 @@ final class Lower
             $this->f->cellVregs[$d] = true;
         }
         if ($this->helperMayThrow($sym)) {
-            if ($this->mergeX >= 0) {
-                $this->mergeExc($this->mergeX);
-            } else {
-                $this->checkExc($this->stmtLive);
-            }
+            $this->excAfterCall();
         }
         return $d;
+    }
+
+    /** The pending-exception test after a call that may throw, as {@see call} emits it. */
+    private function excAfterCall(): void
+    {
+        if ($this->mergeX >= 0) {
+            $this->mergeExc($this->mergeX);
+        } else {
+            $this->checkExc($this->stmtLive);
+        }
     }
 
     /** abs of int `$v`; abs(PHP_INT_MIN): ArithmeticError `Integer overflow` (the LLVM path's checked negate) */
@@ -3333,6 +3339,13 @@ final class Lower
             }
             if (isset(self::BUILTIN_SET[$n->function]) || self::reflNat($n->function) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function]) || isset(self::FIB_NAT[$n->function])) {
                 return $this->builtin($n);
+            }
+            if ($n->function === 'array_is_list' && \count($n->args) === 1 && self::kind($n->args[0]->type) === 'a') {
+                // over a typed array: the buffer scan (ArrayRuntime::IS_LIST); any other argument takes the stdlib body
+                $arr = $this->arrBase($n->args[0]);
+                $r = $this->call(ArrayRuntime::IS_LIST, [$arr], 'i');
+                $this->doneWith($n->args[0], $arr, $r);
+                return $r;
             }
             $this->callDiag($n, false);
             return $this->userCall($n);

@@ -681,6 +681,7 @@ trait LowerBuiltins
         }
         if ($name === '__mc_json_walk' && $argc === 4) {
             // the native json walker over an array (JsonRuntime): "" when the stdlib walks
+            $this->late[self::JVIEW] = true;
             $c = $this->cellOf($a[0]);
             $d = $this->call(JsonRuntime::WALK, [$c, $this->expr($a[1]), $this->expr($a[2]), $this->expr($a[3])], 's');
             if ($this->cellOwned($a[0])) {
@@ -1753,6 +1754,19 @@ trait LowerBuiltins
         }
         if ($name === 'ptr_offset' && \count($a) === 2) {
             return $this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]));
+        }
+        // the byte scans of the unsafe surface: vector loops (StdRuntime; the PHP bodies are the LLVM path's)
+        if (($name === 'Runtime\\Unsafe\\find_byte' || $name === 'Runtime\\Unsafe\\count_byte') && \count($a) === 3) {
+            return $this->call($name === 'Runtime\\Unsafe\\find_byte' ? StdRuntime::FIND_BYTE : StdRuntime::COUNT_BYTE,
+                [$this->intVal($a[0]), $this->intVal($a[1]), $this->intVal($a[2])], 'i');
+        }
+        if ($name === '__mc_sort_ints_raw' && \count($a) === 1 && self::kind($a[0]->type) === 'a') {
+            // sort() of a raw-int list: in place in the separated buffer (ArrayRuntime::SORT_INT)
+            return $this->call(ArrayRuntime::SORT_INT, [$this->separated($a[0])], 'i');
+        }
+        if ($name === 'Runtime\\Unsafe\\replace_byte' && \count($a) === 5) {
+            $this->call(StdRuntime::REPLACE_BYTE, [$this->intVal($a[0]), $this->intVal($a[1]), $this->intVal($a[2]), $this->intVal($a[3]), $this->intVal($a[4])], '');
+            return $this->kInt(0);
         }
         if (!\str_starts_with($name, 'peek_') && !\str_starts_with($name, 'poke_')) {
             return -1;

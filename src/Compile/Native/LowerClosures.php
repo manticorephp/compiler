@@ -1882,9 +1882,7 @@ trait LowerClosures
         }
         $this->dynSite($n->line);
         $scope = $meth && $n->callee instanceof Call && $n->callee->args[2] instanceof \Compile\Mir\StringConst ? $n->callee->args[2]->value : '';
-        $r = $this->cellMark($meth
-            ? $this->call(self::symbol('__nat_call_meth'), [$hv[0], $hv[1], $this->lit($scope), $this->kInt($argc), $argv], 'i')
-            : $this->call(self::symbol(self::DYN), [$hv[0], $this->kInt($argc), $argv], 'i'));
+        $r = $this->cellMark($this->dynCallIc($meth, $hv, $scope, $argc, $argv));
         $this->slotTop = $base;
         $back = $this->dynBack;
         $this->dynBack = [];
@@ -1909,6 +1907,158 @@ trait LowerClosures
             $this->releaseKind($k, $v);
         }
         return $this->cellResult($n->type, $r);
+    }
+
+    /** Words per inline-cache entry (k0, k1, thunk, receiver mask) and entries per site. */
+    private const IC_ENTRY = 32;
+    private const IC_WAYS = 4;
+
+    /**
+     * A dynamic call through a per-site inline cache (bss, {@see IC_WAYS} entries): `$o->$m()`
+     * keyed by (class id, name address), a callable `[$o, 'm']` / `['C', 'm']` by (class id or the class-name cell, name
+     * address), a string callable by (-1, its address). A hit calls the cached thunk directly; a miss (or a shape the
+     * cache does not take) calls `__nat_call_meth` / `__nat_call_dyn`, which resolve as before and fill the entry
+     * ({@see __nat_ic_put}: the key strings are held while the entry names them, so an address cannot be reused).
+     * @param int[] $hv the callee cell (`$o`, `$m` for a method site)
+     * @return int the counted result cell
+     */
+    private function dynCallIc(bool $meth, array $hv, string $scope, int $argc, int $argv): int
+    {
+        $sym = 'nrt_ic_' . $this->f->symbol . '_' . (string)$this->f->nextVreg;
+        // the entries, then the next entry to fill
+        $this->rt->bss[$sym] = self::IC_ENTRY * self::IC_WAYS + 8;
+        $k0 = $this->kInt(0);
+        $k1 = $this->kInt(0);
+        $rp = $this->kInt(0);
+        // the call's target and argument registers, set by each arm
+        $tgt = $this->kInt(0);
+        /** @var int[] $av */
+        $av = [];
+        for ($i = 0; $i < ($meth ? 8 : 6); $i++) {
+            $av[] = $this->kInt(0);
+        }
+        $r = $this->f->newVreg();
+        $probe = $this->f->newBlock();
+        $slow = $this->f->newBlock();
+        $tagOf = fn(int $c): int => $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+        $tag = static fn(int $t): int => MemoryAbi::cellHeader($t) >> MemoryAbi::CELL_TAG_SHIFT;
+        $ifTag = function (int $c, int $t, LirBlock $yes, LirBlock $no) use ($tagOf, $tag): void {
+            $this->emit(new LirOp('cbr', -1, [$tagOf($c)], $tag($t), true, '', 'eq', $yes->id, $no->id));
+        };
+        $objKey = function (int $c) use ($k0, $rp): void {
+            $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+            $this->emit(new LirOp('mov', $rp, [$p]));
+            $this->emit(new LirOp('mov', $k0, [$this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET)]));
+        };
+        $nameKey = function (int $c) use ($k1, $probe): void {
+            $this->emit(new LirOp('mov', $k1, [$this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK)]));
+            $this->br($probe);
+        };
+        $c = $hv[0];
+        if ($meth) {
+            $ok1 = $this->f->newBlock();
+            $ok2 = $this->f->newBlock();
+            $ifTag($c, MemoryAbi::CELL_TAG_OBJ, $ok1, $slow);
+            $this->start($ok1);
+            $ifTag($hv[1], MemoryAbi::CELL_TAG_PTR, $ok2, $slow);
+            $this->start($ok2);
+            $objKey($c);
+            $nameKey($hv[1]);
+        } else {
+            $notStr = $this->f->newBlock();
+            $str = $this->f->newBlock();
+            $arr = $this->f->newBlock();
+            $ifTag($c, MemoryAbi::CELL_TAG_PTR, $str, $notStr);
+            $this->start($str);
+            $this->emit(new LirOp('const', $k0, [], -1));
+            $nameKey($c);
+            $this->start($notStr);
+            $ifTag($c, MemoryAbi::CELL_TAG_ARRAY, $arr, $slow);
+            $this->start($arr);
+            // a packed two-element cell list: [object or class name, method name]
+            $a = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+            $fl = $this->alu('and', $this->ldw($a, MemoryAbi::ARRAY_FLAGS_OFFSET),
+                $this->kInt(MemoryAbi::ARRAY_FLAG_HASHED | MemoryAbi::ARRAY_TOMB_FIELD_MASK | MemoryAbi::ARRAY_ELEM_HINT_MASK));
+            $two = $this->f->newBlock();
+            $notCell = $this->f->newBlock();
+            $strs = $this->f->newBlock();
+            $cell = $this->f->newBlock();
+            $nm = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->ldw($a, MemoryAbi::ARRAY_LENGTH_OFFSET)], 2, true, '', 'eq', $two->id, $slow->id));
+            $this->start($two);
+            $w0 = $this->ldw($a, MemoryAbi::ARRAY_HEADER_SIZE);
+            $w1 = $this->ldw($a, MemoryAbi::ARRAY_HEADER_SIZE + 8);
+            $this->emit(new LirOp('cbr', -1, [$fl], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $cell->id, $notCell->id));
+            $this->start($notCell);
+            // `[$class, $method]` of two strings: a string list (raw pointers); k0 as the class name's cell word
+            $this->emit(new LirOp('cbr', -1, [$fl], MemoryAbi::ARRAY_ELEM_HINT_STR, true, '', 'eq', $strs->id, $slow->id));
+            $this->start($strs);
+            $this->emit(new LirOp('mov', $k0, [$this->alu('orr', $w0, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR)))]));
+            $this->emit(new LirOp('mov', $k1, [$w1]));
+            $this->br($probe);
+            $this->start($cell);
+            $ifTag($w1, MemoryAbi::CELL_TAG_PTR, $nm, $slow);
+            $this->start($nm);
+            $obj = $this->f->newBlock();
+            $notObj = $this->f->newBlock();
+            $cls = $this->f->newBlock();
+            $ifTag($w0, MemoryAbi::CELL_TAG_OBJ, $obj, $notObj);
+            $this->start($obj);
+            $objKey($w0);
+            $nameKey($w1);
+            $this->start($notObj);
+            $ifTag($w0, MemoryAbi::CELL_TAG_PTR, $cls, $slow);
+            $this->start($cls);
+            $this->emit(new LirOp('mov', $k0, [$w0]));
+            $nameKey($w1);
+        }
+        // every entry tested in turn (filled round-robin by __nat_ic_put: up to IC_WAYS receivers stay cached)
+        $this->start($probe);
+        $ic = $this->adrSym($sym);
+        $e = $this->f->newVreg();
+        $fast = $this->f->newBlock();
+        for ($j = 0; $j < self::IC_WAYS; $j++) {
+            $k1Ok = $this->f->newBlock();
+            $hit = $this->f->newBlock();
+            $next = $j + 1 < self::IC_WAYS ? $this->f->newBlock() : $slow;
+            $this->emit(new LirOp('cbr', -1, [$this->ldw($ic, self::IC_ENTRY * $j), $k0], 0, false, '', 'eq', $k1Ok->id, $next->id));
+            $this->start($k1Ok);
+            $this->emit(new LirOp('cbr', -1, [$this->ldw($ic, self::IC_ENTRY * $j + 8), $k1], 0, false, '', 'eq', $hit->id, $next->id));
+            $this->start($hit);
+            $this->emit(new LirOp('addi', $e, [$ic], self::IC_ENTRY * $j, true));
+            $this->br($fast);
+            if ($j + 1 < self::IC_WAYS) {
+                $this->start($next);
+            }
+        }
+        // one call site for both arms (EhVerify wants the caller's chkexc right after it): a hit calls the thunk
+        // (env, argc, argv), a miss the resolver with its own arguments; a thunk ignores the extra argument registers
+        $go = $this->f->newBlock();
+        $this->start($fast);
+        $this->emit(new LirOp('mov', $tgt, [$this->ldw($e, 16)]));
+        foreach ([$this->alu('and', $rp, $this->ldw($e, 24)), $this->kInt($argc), $argv] as $i => $v) {
+            $this->emit(new LirOp('mov', $av[$i], [$v]));
+        }
+        $this->br($go);
+        $this->start($slow);
+        // the cache to fill (k0 0: the callee's shape is not cached)
+        $e2 = $this->adrSym($sym);
+        $res = self::symbol($meth ? '__nat_call_meth' : self::DYN);
+        $this->emit(new LirOp('mov', $tgt, [$this->symAdr($res)]));
+        $vals = $meth ? [$hv[0], $hv[1], $this->lit($scope), $this->kInt($argc), $argv, $e2, $k0, $k1] : [$hv[0], $this->kInt($argc), $argv, $e2, $k0, $k1];
+        foreach ($vals as $i => $v) {
+            $this->emit(new LirOp('mov', $av[$i], [$v]));
+        }
+        $this->start($go);
+        /** @var string[] $targets */
+        $targets = [$res];
+        foreach (self::$thunks as $t => $_) {
+            if (isset($this->callees[$t])) {
+                $targets[] = self::symbol($t);
+            }
+        }
+        $this->emit(new LirOp('calli', $r, \array_merge([$tgt], $av), 0, false, \implode(',', $targets)));
+        return $r;
     }
 
     /**

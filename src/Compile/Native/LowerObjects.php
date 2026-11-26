@@ -2917,6 +2917,8 @@ trait LowerObjects
     private const CARR = 'nrt_carr';
     /** `nrt_hview(p)`: {@see OVIEW} read through the get hooks (virtual hooked properties included): get_object_vars / foreach */
     private const HVIEW = 'nrt_hview';
+    /** the json walker's object writer ({@see JsonRuntime::viewFunction}): asked for by `__mc_json_walk` */
+    private const JVIEW = JsonRuntime::VIEW;
     /** The functions whose `(array)` of an object is php's get_object_vars / json walk: through the hooks */
     private const HOOKED_VIEWS = ['__mc_public_object_vars', '__mc_scoped_object_vars', '__nat_object_vars', '__mc_json_props'];
     /** The `(array)` cast {@see objPropsView} builds: php's walk reads it through the hooks */
@@ -3381,6 +3383,9 @@ trait LowerObjects
         if (isset($this->late[self::HVIEW])) {
             $out[] = $this->oviewFunction(true);
         }
+        if (isset($this->late[self::JVIEW])) {
+            $out[] = (new JsonRuntime($this->rt))->viewFunction($this->jviewClasses());
+        }
         if (isset($this->late[self::ENAME])) {
             $out[] = $this->enameFunction();
         }
@@ -3392,6 +3397,55 @@ trait LowerObjects
         }
         foreach ($this->genResumes as $rf) {
             $out[] = $rf;
+        }
+        return $out;
+    }
+
+    /**
+     * The classes the json walker writes from their slots ({@see JsonRuntime::viewFunction}): user classes whose json is
+     * their public properties as stored — no JsonSerializable, enum, dynamic-property bag, property hook, virtual or
+     * enum-typed property, at least one public property. Every other class takes `__mc_json_props`.
+     * @return list<array{0: int, 1: list<array{0: string, 1: int, 2: int, 3: int, 4: int}>}>
+     */
+    private function jviewClasses(): array
+    {
+        $out = [];
+        foreach ($this->usedClasses as $c => $_) {
+            $cd = $this->ct->classes[$c];
+            if ($cd->isPreludeClass || $cd->hasBag || $cd->propHooks !== [] || $cd->virtualProps !== [] || $this->ct->isA($c, 'JsonSerializable')
+                || $this->ct->isA($c, 'UnitEnum') || $this->ct->isA($c, 'Throwable') || $this->ct->resolve($c, '__mcJson') !== '') {
+                continue;
+            }
+            /** @var list<array{0: string, 1: int, 2: int, 3: int, 4: int}> $props */
+            $props = [];
+            $ok = true;
+            foreach ($cd->propertyNames as $prop) {
+                $pm = $cd->propertyMeta[$prop] ?? null;
+                if ($pm !== null && $pm->visibility !== 'public' && $pm->visibility !== '') {
+                    continue;
+                }
+                $pt = $this->slotType($c, $prop);
+                $k = self::kind($pt);
+                if (self::enumOf($pt) !== null || $cd->propertyOffset($prop) < 0 || $cd->propertyWidth($prop) !== 8) {
+                    $ok = false;
+                    break;
+                }
+                $hint = match ($k) {
+                    'i' => $pt->kind === Type::KIND_BOOL ? MemoryAbi::ARRAY_ELEM_HINT_BOOL : MemoryAbi::ARRAY_ELEM_HINT_INT,
+                    'f' => MemoryAbi::ARRAY_ELEM_HINT_FLOAT,
+                    's' => MemoryAbi::ARRAY_ELEM_HINT_STR,
+                    'a' => MemoryAbi::ARRAY_ELEM_HINT_ARR,
+                    'o' => MemoryAbi::ARRAY_ELEM_HINT_OBJ,
+                    default => MemoryAbi::ARRAY_ELEM_HINT_CELL,
+                };
+                $bit = $cd->initMapBit($prop);
+                $props[] = [$cd->propDisplayName($prop), $cd->propertyOffset($prop), $hint,
+                    $bit >= 0 ? $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS) : -1,
+                    $bit >= 0 ? 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS) : 0];
+            }
+            if ($ok && $props !== []) {
+                $out[] = [$cd->classId, $props];
+            }
         }
         return $out;
     }
@@ -4663,7 +4717,13 @@ trait LowerObjects
         $v = $this->protoCall($it, $iter, 'valid', [], $live);
         $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $body->id, $exit->id));
         $this->start($body);
-        if (!$fe->byRef) {
+        if (!$fe->byRef && self::genRewind($fe) === '__nat_fe') {
+            // a generator `valid()` just found suspended at a yield (rewind started it): Generator::current() without the
+            // call — its current word, +1 (prelude/native/generators.php; a by-value generator's word is a plain cell)
+            $c = $this->cellMark($this->ldw($iter, self::gw(3)));
+            $this->cellRetain($c);
+            $this->iterStore($fe->valueVar, $this->iterBind($it, 'current', $c, $fe->valueVar), $fe->ownDropValue);
+        } elseif (!$fe->byRef) {
             $cur = $this->iterBind($it, 'current', $this->protoCall($it, $iter, 'current', [], $live), $fe->valueVar);
             $this->iterStore($fe->valueVar, $cur, $fe->ownDropValue);
         } elseif (!$fe->bindRef) {
