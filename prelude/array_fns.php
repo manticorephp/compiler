@@ -38,20 +38,46 @@
  * addition is INLINE (no closure), so a float sum never round-trips through a
  * cell box (which would truncate the mantissa). A `0` seed keeps an all-int sum
  * integral; PHP promotes to float on the first float element.
+ * An int sum that overflows goes on in float from that element, as php's `+`
+ * does (the checked int `+` throws ArithmeticError here: caught, the result is
+ * `(float)` of the sum so far plus the rest; the catch keeps the declared
+ * `int|float`, so no caller reads a float through an int).
  *
  * @param int[]|float[] $a
  */
 function array_sum(array $a): int|float
 {
     $sum = 0;
-    foreach ($a as $v) { $sum = $sum + $v; }
+    $i = 0;
+    try {
+        foreach ($a as $v) { $sum = $sum + $v; $i++; }
+    } catch (\ArithmeticError) {
+        $f = (float)$sum;
+        $j = 0;
+        foreach ($a as $v) {
+            if ($j >= $i) { $f = $f + $v; }
+            $j++;
+        }
+        return $f;
+    }
     return $sum;
 }
 
 function array_product(array $a): int|float
 {
     $p = 1;
-    foreach ($a as $v) { $p = $p * $v; }
+    $i = 0;
+    try {
+        foreach ($a as $v) { $p = $p * $v; $i++; }
+    } catch (\ArithmeticError) {
+        $f = (float)$p;
+        $j = 0;
+        foreach ($a as $v) {
+            if ($j >= $i) { $f = $f * $v; }
+            $j++;
+        }
+        return $f;
+    }
     return $p;
 }
 

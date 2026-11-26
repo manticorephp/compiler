@@ -54,7 +54,6 @@ final class ArrayRuntime
     public const STR_EQ = '__nrt_str_eq';
     public const IN_ARRAY = '__nrt_a_in';
     public const IN_ARRAY_S = '__nrt_a_in_s';
-    public const SUM = '__nrt_a_sum';
     public const SUM_F = '__nrt_a_sum_f';
     public const IMPLODE = '__nrt_a_implode';
     /** `key_msg*(key)` → php's `Undefined array key 5` / `Undefined array key "y"`, +1 (the missing-key raise). */
@@ -215,10 +214,8 @@ final class ArrayRuntime
             $this->inArray($b, false);
         } elseif ($name === self::IN_ARRAY_S) {
             $this->inArray($b, true);
-        } elseif ($name === self::SUM) {
-            $this->sum($b, false);
         } elseif ($name === self::SUM_F) {
-            $this->sum($b, true);
+            $this->sumF($b);
         } elseif ($name === self::IMPLODE) {
             $this->implode($b);
         } elseif ($name === self::KEY_MSG || $name === self::KEY_MSG_S || $name === self::KEY_MSG_C) {
@@ -2900,24 +2897,16 @@ final class ArrayRuntime
         $b->ret($b->k(0));
     }
 
-    /** `array_sum`: wrapping int sum, or a float sum over double bits (`$float`). */
-    private function sum(LirBuilder $b, bool $float): void
+    /** `array_sum` of a float list: a float sum over double bits. (An int list's sum is `int|float`, the prelude body's.) */
+    private function sumF(LirBuilder $b): void
     {
         $a = $b->param();
-        if ($float) {
-            $acc = $b->f->newFvreg();
-            $b->emit(new LirOp('fconst', $acc, [], 0));
-            $this->walk($b, $a, function (LirBuilder $b, int $w) use ($acc): void {
-                $d = $b->f->newFvreg();
-                $b->emit(new LirOp('bitsf', $d, [$w]));
-                $b->emit(new LirOp('fadd', $acc, [$acc, $d]));
-            });
-            $b->ret($acc);
-            return;
-        }
-        $acc = $b->k(0);
+        $acc = $b->f->newFvreg();
+        $b->emit(new LirOp('fconst', $acc, [], 0));
         $this->walk($b, $a, function (LirBuilder $b, int $w) use ($acc): void {
-            $b->op('add', $acc, $w, $acc);
+            $d = $b->f->newFvreg();
+            $b->emit(new LirOp('bitsf', $d, [$w]));
+            $b->emit(new LirOp('fadd', $acc, [$acc, $d]));
         });
         $b->ret($acc);
     }
