@@ -1640,6 +1640,21 @@ final class ArrayRuntime
         $b->ret($z);
     }
 
+    /**
+     * To `$ci` when `$k` is a canonical int string (its value then in `canonValue`), else to `$str`. A key that is
+     * empty or opens with a byte above '9' (an identifier) is a string key without the call.
+     */
+    private static function canonBranch(LirBuilder $b, int $k, LirBlock $ci, LirBlock $str): void
+    {
+        $byte = $b->block();
+        $call = $b->block();
+        $b->cbr('le', $b->ld($k, MemoryAbi::STRING_LEN_OFFSET), 0, true, $str, $byte);
+        $b->at($byte);
+        $b->cbr('hi', $b->ldb($k), 57, true, $str, $call);
+        $b->at($call);
+        $b->cbr('ne', $b->call(self::CANON, [$k]), 0, true, $ci, $str);
+    }
+
     private function canonValue(LirBuilder $b): int
     {
         return $b->ld($b->adr(self::CANON_V), 0);
@@ -1654,7 +1669,7 @@ final class ArrayRuntime
         self::nullRet($b, $a, $z);
         $ci = $b->block();
         $str = $b->block();
-        $b->cbr('ne', $b->call(self::CANON, [$k]), 0, true, $ci, $str);
+        self::canonBranch($b, $k, $ci, $str);
         $b->at($ci);
         $b->ret($b->call($mode === 1 ? self::HAS : ($mode === 2 ? self::LOOKUP : self::GET), [$a, $this->canonValue($b)]));
         $b->at($str);
@@ -1686,7 +1701,7 @@ final class ArrayRuntime
         $b->at($go);
         $ci = $b->block();
         $str = $b->block();
-        $b->cbr('ne', $b->call(self::CANON, [$k]), 0, true, $ci, $str);
+        self::canonBranch($b, $k, $ci, $str);
         $b->at($ci);
         $b->ret($b->call(self::SET, [$a, $this->canonValue($b), $v]));
         $b->at($str);
@@ -1719,7 +1734,7 @@ final class ArrayRuntime
         self::nullRet($b, $a, $a);
         $ci = $b->block();
         $str = $b->block();
-        $b->cbr('ne', $b->call(self::CANON, [$k]), 0, true, $ci, $str);
+        self::canonBranch($b, $k, $ci, $str);
         $b->at($ci);
         $b->ret($b->call(self::UNSET, [$a, $this->canonValue($b)]));
         $b->at($str);
@@ -1757,6 +1772,10 @@ final class ArrayRuntime
             $ek = $b->ld($e, self::H + self::K_OFF);
             $b->cbr('eq', $ek, $key, false, $hit, $cmp);
             $b->at($cmp);
+            // lengths first: most keys of a small table differ there, and the byte compare is a call + memcmp
+            $bytes = $b->block();
+            $b->cbr('ne', $b->ld($ek, MemoryAbi::STRING_LEN_OFFSET), $b->ld($key, MemoryAbi::STRING_LEN_OFFSET), false, $next, $bytes);
+            $b->at($bytes);
             $b->cbr('ne', $b->call(self::STR_EQ, [$ek, $key]), 0, true, $hit, $next);
         };
         $b->cbr('lt', $len, self::INDEX_THRESHOLD, true, $lin, $idx);

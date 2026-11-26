@@ -2337,3 +2337,107 @@ str (312), object_vars (10), hook (12), cast (45), uninit_by_name (1): all pass;
 (LLVM was wrong on the constructor argument). `native_refusals.sh --run` alone on the host: **2820 pass / 28 wrong** of
 2977 (baseline 2819 / 28); every wrong case seen in the subsets this round was rerun against the base compiler and is
 wrong there too.
+
+## 44. The native-built compiler's memory and wall (2026-11-26, `spike/native-mem`)
+
+Question: why does `mc1` (the compiler the native backend builds) need 1.38× the memory and 1.22× the wall of the
+LLVM-built compiler at ~equal CPU on the self-compile (§43), and can both come within ~1.10? Base: the epic at
+`c873a5838`.
+
+### Measurements
+
+macOS arm64, `--backend=native --no-analyze --no-cache -j 9 src`, `/usr/bin/time -l`, `MANTICORE_PHASE_TRACE=1`, the
+two compilers back to back on a shared host (load 6–14). "RSS" is `maximum resident set size`, "footprint" the
+`peak memory footprint` (dirty memory, compressed pages included; under memory pressure the RSS of a process that
+dirtied more than the other can read the same, so the footprint is the honest memory figure). Per-process RSS was
+sampled every second over the tree (parent + forked workers).
+
+| tree | compiler | wall | user | RSS | footprint | front end (wall) |
+|---|---|---|---|---|---|---|
+| base | LLVM-built | 87.9 s | 201.6 s | 2.74 GB | 2.96 GB | 53.0 s |
+| base | `mc1` | 106.4 s | 216.1 s | 2.73 GB | 3.76 GB | 63.6 s |
+| final | LLVM-built (2 runs) | 93.9 / 93.9 s | 206.8 / 210.0 s | 2.57 / 2.84 GB | 2.94 / 2.96 GB | 59.6 / 59.0 s |
+| final | `mc1` (2 runs) | 106.5 / 103.3 s | 215.2 / 212.9 s | 2.25 / 2.25 GB | 2.12 / 2.13 GB | 65.4 / 63.3 s |
+| final | `mc2` (built by `mc1`) | 105.5 s | 214.0 s | 2.26 GB | 2.13 GB | 64.7 s |
+
+`mc1` / LLVM-built, final tree (best of two each): **footprint 0.72×**, RSS 0.79×, user CPU 1.03×, **wall 1.10×**
+(1.13× on the first pair). Base: footprint 1.27×, wall 1.21×. The forked workers are equal on both (9 × 0.35–0.65 GB,
+copy-on-write of the parent; the inline loop's user CPU 86 s vs 92 s); the gap was the parent.
+
+### Memory: one nullable array re-typed a recursive group, and every node kept a converted copy
+
+The parent's RSS by phase showed it: `OwnershipFlow` added 1.57 GB in `mc1` (0.17 GB LLVM-built), which the lowering
+then reused. `malloc_history` (`MallocStackLogging=lite`) snapshots before and after the pass: 1.40 GB of live blocks
+allocated by `Flow\Forward::expr`, 1.23 GB of them by `__nrt_a_typed`. `Forward::expr`, `ternary`, `seq`, `stmt`,
+`ifStmt`, … (`@param` / `@return array<string, int>`) were typed `assoc[string, cell]` in `mc1`'s source: `tryCatch`
+does `$catchIn = \array_pop($this->thrAcc)` (a list of states), which is a CELL natively (an empty pop answers php's
+NULL and natively `[]` is the null buffer, so `InferCalls` keeps it boxed); `$cin` (a state or that cell) handed to
+`seq` was a bare-cell call site, and `InferTypes::callArgElemsAt` floors the parameter to cell elements for one; the
+floor ran around the recursion. Each typed caller then converted its `assoc[string, int]` state into a cell copy per
+call, and `note()` kept one copy per MIR node (`$this->before[id] = $s`) where the LLVM-built compiler shares one
+buffer. The LLVM backend types `array_pop` of an array element as the element, so the LLVM-built compiler never saw
+the floor.
+
+Fix (`2ec556aab`): natively a bare cell argument does not floor a docblock element claim (`Param::$docElemClaim`, by
+value): the native call converts the cell's array to the claimed class at the site (`LowerCells::cellArg`, a TypeError
+when it breaks the claim, php's on null), so the claim stands for every typed site. Test `claim_cell_site_keeps_typed`
+(the shape above, 5 000 keys × 2 000 recorded states): 267 MB → flat (< 1 MB growth), TypeError on null.
+
+### Wall: the serial parts, ~1.1–1.5× slower code
+
+With memory settled the wall gap is the parent's serial code, spread over every phase (front end +5.8 s of 59.6 s; the
+stdlib index 2.1 → 3.3 s, stdlib rounds 3.4 → 4.8 s, `eh tolerate + strip` 0.9 → 1.9 s, `eh leaves` 1.4 → 2.0 s, the
+inline graph 2.2 → 3.0 s). Profiles of the front end (`sample`, 40 s, both compilers) agree on the shape; the native
+excess was:
+
+| what | share before | fix (`00d0672d0`) |
+|---|---|---|
+| virtual dispatch over > 4 classes: an inline binary search over the sorted shape table (`Walk::children` over 72 `Node` classes, 2 801 self samples against 1 690 for LLVM's table) | 9 % | a table indexed by `cid - min` when the ids are dense (span ≤ 4n + 16), 0 in a hole as a search miss answers; the sorted table and `__nrt_find` otherwise |
+| `__nrt_a_find_str` calling `__nrt_str_eq` (+ `memcmp`) for every string entry of a small (< 8) table | ~4 % | the lengths compared inline first |
+| `__nrt_canon_int` called by every string-key get / set / has / unset | 2 % | an empty key or one opening with a byte above `'9'` (an identifier) skips the call |
+
+Left: `__nrt_a_typed` from `Walk::children` (3.7 %): four `children()` overrides return `vec[cell]` because the
+`Node[]` properties they read (`Block::$stmts`, the arms' bodies, `TryCatch_`'s) are cell-element in the compiler's own
+types (both backends): `InferScans::scanCellElemProps` widens `Block::$stmts` from a whole-property store of a
+cell-element list in `OwnershipFlow::finish` (`$body->stmts = $list`); renaming the reused locals there (`$op` as a
+`MemoryOp_` and as a string, foreach variables) did not remove it, and its first-scan source was not found this round.
+A native `array_values` that keeps the element type (Monomorphize clones the stdlib body natively instead of the LLVM
+builtin's cell list) was tried and dropped: it did not reach `Block::$stmts` and exposed #826 in `sort_int_raw`.
+
+### Scaling guard (gaps.md 7c b)
+
+`tests/native/scaling.sh` (run at the end of a full host `tests/native/run.sh`; `NBE_SCALING=0` skips it,
+`SCALE_N` sizes it): a generated program of N/2, N and 2N classes + functions (props, constructor, array / string
+methods, a call each), `--backend=native --no-cache`, best of two per size; growth = (cost(2N) − cost(N)) / (cost(N) −
+cost(N/2)), 2 for a linear compile, 4 for a quadratic one; fails above 2.6 for CPU time or peak RSS. N = 240: ~35 s,
+measured 2.15–2.45 CPU, 2.07–2.16 RSS (N = 480: 2.05 / 1.99). Checked with a fake compiler adding CPU quadratic in
+the input lines: 3.31, FAIL. N = 120 was too small for RSS (allocator steps: 2.54–2.72).
+
+### Bugs filed
+
+- #826 (native): `array_sum` over an int list whose sum overflows wraps instead of promoting to float
+  (`tests/aot/repro/wrong/native_array_sum_int_overflow_wraps.php`).
+- #827 (native self-host): the LLVM-built compiler and `mc1` disagree on `LirOp::__construct`'s `@param list<int> $srcs`
+  on the self-compile (`vec[int]` vs `vec[cell]`, from lowering on; small programs agree) — the whole `mc1` / `mc2`
+  difference below. Present at the base `c873a5838` too.
+
+### The full `mc1` check (final tree, `2062c1647` + these docs)
+
+- (a) **Fixpoint**: `mc2` (built by `mc1`) and `mc3` (built by `mc2`) have identical sections; the files differ in 49
+  bytes: the 16 of `LC_UUID` and 33 in the code signature (its identifier is the output name).
+- (b) `MC=bin/mc1 bash tests/native/run.sh -P 4`: **524 / 524**, scaling ok (CPU 2.58, RSS 2.22: the CPU figure is near the 2.6 bar under `mc1`; N = 480 reads 2.05 on the LLVM-built compiler, so a flaky red there is the small N, not a quadratic).
+- (c) `mc1`'s self-compile output (`mc2`) against the LLVM-built compiler's (`mc1`): 614 functions of 19 717 differ in
+  size, `__text` −147 168 B, `__TEXT,__const` +22 032 B, `__unwind_info` +72 B, all in `Compile\Native\*`. Not only
+  §39's #824 bytes: the cause is #827 (`LirOp::$srcs` cell-typed under `mc1`; every `new LirOp(…, [], …)` lowers
+  differently). Both outputs are deterministic (two runs each, per-function sizes identical) and work (`mc2` passes as
+  a compiler, (a)); the same 614-function difference reproduces at the base. Filed, not fixed (out of this round's
+  scope; the type differs from lowering on, its source not found).
+- (d) The self-compile pair: the table above (wall 1.10–1.13×, user 1.03×, footprint 0.72×, RSS 0.79×).
+
+**Checks**: `bin/build` four times after the last compiler change, gen1 == gen2 == gen3 == gen4 (`7ddf3576`, stdlib
+`33f822e6`); `tests/native/run.sh -P 4` 524 / 524 + scaling ok (2.41 / 2.16); `native_refusals.sh --run` alone on the host: **2820 pass / 28 wrong** of 2977 (baseline 2820 / 28; a first run read 2819 / 29, the second with `--keep` 2820 / 28: one timing-sensitive case under host load). tests/aot (LLVM) was
+not run: every change is native-only (`CompileArgs::$backend === 'native'` in the front end, `Compile\Native\*`).
+
+**Next** (by expected gain): the serial native code of the parent (~10 % of wall: the stdlib index, stdlib rounds,
+eh strip, inline graph run 1.3–2× slower than LLVM's code — the optimizer / allocator rounds of gaps.md item 8);
+`Block::$stmts`' cell elements (find the first-scan store in `OwnershipFlow::finish`); #827; #826.

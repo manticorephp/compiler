@@ -16,6 +16,7 @@
 # and expected/<name>.err (the binary's stderr, verbatim — the uncaught-exception line is the LLVM binary's, not php's).
 # Paths: the case directory is rewritten to CASES/ in the output (a var_dump string length before it to N); store expected/ that way.
 # A case with a `// @nbe-check` line compiles with NBE_CHECK=1 (the runtime asserts it exercises) in every mode.
+# A full host run (no -k / --linux / --arch) ends with tests/native/scaling.sh, the compile-scaling guard (NBE_SCALING=0 skips it).
 # A case with a `// @nbe-openssl` line (its reach links OpenSSL: fwrite, sockets) is skipped by `--arch x86_64` on macOS.
 set -u
 # one front-end round: a helper the static stdlib demand (Compile\Native\Routes) misses fails the compile (stdlib.md §1)
@@ -105,4 +106,9 @@ for name in ${names[@]+"${names[@]}"}; do
   fi
 done
 echo "native: $pass passed, $fail failed"
-[ $fail -eq 0 ]
+# the compile-scaling guard (scaling.sh, ~35 s): a full host run only — not with -k, --linux, a foreign arch or NBE_SCALING=0
+scal=0
+if [ -z "$filter" ] && [ -z "$linux" ] && [ -z "$arch" ] && [ "${NBE_SCALING:-1}" != 0 ]; then
+  MC="$mc" bash "$root/tests/native/scaling.sh" || scal=1
+fi
+[ $fail -eq 0 ] && [ $scal -eq 0 ]
