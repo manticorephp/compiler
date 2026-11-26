@@ -755,6 +755,10 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vrepb') {
+            $this->vector($op);
+            return;
+        }
         if ($o === 'eqany') {
             // per word: cmp, sete, or-ed into rcx (no conditional compare on x86)
             $x = $this->src($op->srcs[0], self::R11);
@@ -923,6 +927,78 @@ final class Isel
      * Set flags for `$op` (cset / cbr) and answer the x86 condition to test. Floats: ucomisd, with `<` / `<=`
      * swapped into `>` / `>=` so every ordered test is false on NaN; `==` / `!=` need PF too (FEQ / FNE).
      */
+    /** xmm`$x` := the low byte of GPR `$r` in all 16 lanes (SSE2: no pshufb). */
+    private function bcastByte(int $x, int $r): void
+    {
+        $this->i('movq_xr', [$x, $r]);
+        $this->i('punpcklbw', [$x, $x]);
+        $this->i('punpcklwd', [$x, $x]);
+        $this->i('pshufd', [$x, $x], 0);
+    }
+
+    /** The SSE2 scans ({@see LirOp}): xmm0–xmm7 are never allocated; rax / rcx / rdx / r11 are scratch. */
+    private function vector(LirOp $op): void
+    {
+        $o = $op->op;
+        if ($o === 'vrepb') {
+            $this->bcastByte(0, $this->src($op->srcs[2], self::RCX));
+            $this->bcastByte(2, $this->src($op->srcs[3], self::RCX));
+            $d = $this->src($op->srcs[0], self::R11);
+            $this->i('movdqu_ld', [1, $this->src($op->srcs[1], self::RAX)], 0);
+            // xmm3 = mask; (mask & to) | (~mask & byte)
+            $this->i('movaps', [3, 1]);
+            $this->i('pcmpeqb', [3, 0]);
+            $this->i('movaps', [4, 3]);
+            $this->i('pand', [4, 2]);
+            $this->i('pandn', [3, 1]);
+            $this->i('por', [3, 4]);
+            $this->i('movdqu_st', [3, $d], 0);
+            return;
+        }
+        if ($o === 'veqw') {
+            $p = $this->src($op->srcs[1], self::RAX);
+            $this->i('movq_xr', [0, $this->src($op->srcs[0], self::R11)]);
+            $this->i('punpcklqdq', [0, 0]);
+            for ($k = 1; $k <= 4; $k++) {
+                // a qword lane is equal when both its dwords are (no pcmpeqq in SSE2)
+                $this->i('movdqu_ld', [$k, $p], 16 * ($k - 1));
+                $this->i('pcmpeqd', [$k, 0]);
+                $this->i('pshufd', [5, $k], 0xB1);
+                $this->i('pand', [$k, 5]);
+            }
+            $this->i('por', [1, 2]);
+            $this->i('por', [3, 4]);
+            $this->i('por', [1, 3]);
+            $d = $this->dstReg($op->dst);
+            $this->i('pmovmskb', [$d, 1]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        $p = $this->src($op->srcs[0], self::RAX);
+        $this->bcastByte(0, $this->src($op->srcs[1], self::RCX));
+        $this->i('movdqu_ld', [1, $p], 0);
+        $this->i('pcmpeqb', [1, 0]);
+        $d = $this->dstReg($op->dst);
+        if ($o === 'vfindb') {
+            // bit 16 set: no match answers 16
+            $this->i('pmovmskb', [self::RCX, 1]);
+            $this->i('ori', [self::RCX], 0x10000);
+            $this->i('bsf', [$d, self::RCX]);
+        } else {
+            // 1 per matching lane, summed by psadbw against zero into the two qwords
+            $this->i('pxor', [2, 2]);
+            $this->i('psubb', [2, 1]);
+            $this->i('pxor', [3, 3]);
+            $this->i('psadbw', [2, 3]);
+            $this->i('pshufd', [3, 2], 0x4E);
+            $this->i('movq_rx', [self::RCX, 2]);
+            $this->i('movq_rx', [self::RDX, 3]);
+            $this->i('add', [self::RCX, self::RDX]);
+            $this->mov($d, self::RCX);
+        }
+        $this->writeBack($op->dst, $d);
+    }
+
     private function compare(LirOp $op): int
     {
         $v = $op->srcs[0];

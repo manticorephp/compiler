@@ -175,7 +175,7 @@ final class ValueRange
                 if ($d < 0) {
                     continue;
                 }
-                if ($o === 'const' || $o === 'ldb' || $o === 'cset' || $o === 'eqany' || $o === 'andi' || $o === 'lsri' || $o === 'ld') {
+                if ($o === 'const' || $o === 'ldb' || $o === 'cset' || $o === 'eqany' || $o === 'andi' || $o === 'lsri' || $o === 'ld' || $o === 'vfindb' || $o === 'vcntb') {
                     $source[$d] = true;
                 }
                 if ($o === 'mov' || $o === 'add' || $o === 'sub' || $o === 'mul' || $o === 'and' || $o === 'andi' || $o === 'lsri' || $o === 'asri'
@@ -289,6 +289,9 @@ final class ValueRange
             } elseif ($o === 'cset' || $o === 'eqany') {
                 $known = true;
                 $hi = 1;
+            } elseif ($o === 'vfindb' || $o === 'vcntb') {
+                $known = true;
+                $hi = 16;
             } elseif ($o === 'andi' || $o === 'and') {
                 // a non-negative operand bounds the result from above
                 $a = 2 * $s[0];

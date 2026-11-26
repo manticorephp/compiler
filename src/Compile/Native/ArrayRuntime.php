@@ -2833,10 +2833,13 @@ final class ArrayRuntime
     /**
      * Walk the live elements of `a` in order: `$body($b, $word)` per element. One loop per layout (packed words,
      * hashed entries), each four elements per trip with constant offsets plus a one-element tail, so the scan pays
-     * one bound test and one pointer step per four elements (bench `in_array_int`: LLVM vectorizes this).
+     * one bound test and one pointer step per four elements (bench `in_array_int`: LLVM vectorizes this). `$oct`, when
+     * given, first takes the packed words eight at a time by their address (a vector test).
      * @param callable(LirBuilder, int): void $body
+     * @param ?callable(LirBuilder, list<int>): void $quad
+     * @param ?callable(LirBuilder, int): void $oct
      */
-    private function walk(LirBuilder $b, int $a, callable $body, ?callable $quad = null): void
+    private function walk(LirBuilder $b, int $a, callable $body, ?callable $quad = null, ?callable $oct = null): void
     {
         $len = $b->call(self::LIVE_LEN, [$a]);
         $go = $b->block();
@@ -2847,7 +2850,7 @@ final class ArrayRuntime
         $b->at($go);
         $b->cbr('ne', self::hashed($b, $a), 0, true, $hs, $packed);
         $b->at($packed);
-        $this->walkLoop($b, $b->addi($a, self::H), $len, 8, $body, $done, $quad);
+        $this->walkLoop($b, $b->addi($a, self::H), $len, 8, $body, $done, $quad, $oct);
         $b->at($hs);
         $this->walkLoop($b, $b->addi($a, self::H + self::V_OFF), $len, self::ESZ, $body, $done, $quad);
         $b->at($done);
@@ -2855,21 +2858,36 @@ final class ArrayRuntime
 
     /**
      * `$len` (> 0) elements of `$esz` bytes from `$p`, unrolled by four, then `br $done`. `$quad`, when given, takes the
-     * four words of an unrolled trip at once (`$body` still takes the tail one by one).
+     * four words of an unrolled trip at once (`$body` still takes the tail one by one); `$oct` (8-byte elements only)
+     * takes eight elements by their address before that.
      * @param callable(LirBuilder, int): void $body
      * @param ?callable(LirBuilder, list<int>): void $quad
+     * @param ?callable(LirBuilder, int): void $oct
      */
-    private function walkLoop(LirBuilder $b, int $p0, int $len, int $esz, callable $body, LirBlock $done, ?callable $quad = null): void
+    private function walkLoop(LirBuilder $b, int $p0, int $len, int $esz, callable $body, LirBlock $done, ?callable $quad = null, ?callable $oct = null): void
     {
         $p = $b->f->newVreg();
         $b->mov($p, $p0);
         $i = $b->k(0);
         $four = $quad;
+        $l8 = $oct !== null ? $b->block() : null;
+        $eight = $oct !== null ? $b->block() : null;
         $l4 = $b->block();
         $quad = $b->block();
         $l1 = $b->block();
         $one = $b->block();
-        $b->br($l4);
+        if ($oct !== null && $l8 !== null && $eight !== null) {
+            $b->br($l8);
+            $b->at($l8);
+            $b->cbr('gt', $b->addi($i, 8), $len, false, $l4, $eight);
+            $b->at($eight);
+            $oct($b, $p);
+            $b->addi($p, 64, $p);
+            $b->addi($i, 8, $i);
+            $b->br($l8);
+        } else {
+            $b->br($l4);
+        }
         $b->at($l4);
         $b->cbr('gt', $b->addi($i, 4), $len, false, $l1, $quad);
         $b->at($quad);
@@ -2922,6 +2940,16 @@ final class ArrayRuntime
             }
             $hit = $b->f->newVreg();
             $b->emit(new LirOp('eqany', $hit, $srcs));
+            $yes = $b->block();
+            $no = $b->block();
+            $b->cbr('ne', $hit, 0, true, $yes, $no);
+            $b->at($yes);
+            $b->ret($b->k(1));
+            $b->at($no);
+        }, $str ? null : function (LirBuilder $b, int $p) use ($v): void {
+            // eight packed words against the needle in one vector test
+            $hit = $b->f->newVreg();
+            $b->emit(new LirOp('veqw', $hit, [$v, $p]));
             $yes = $b->block();
             $no = $b->block();
             $b->cbr('ne', $hit, 0, true, $yes, $no);

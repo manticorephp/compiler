@@ -11,6 +11,11 @@ namespace Compile\Native;
  *      smod2(imm = k: signed x mod 2^k)
  *      shl sar (imm=1: amount proven 0..63, imm=2: proven ≥ 0) div mod (imm=1: divisor proven ≠ 0, and for div ≠ -1 or the dividend ≠ PHP_INT_MIN) neg not bnot cset(cond)
  *      eqany(srcs [x, w1, …, wn], n ≥ 1: dst = 1 when some wk === x, else 0; arm64 cmp + ccmp chain + cset)
+ *      vector scans (arm64 NEON / x86_64 SSE2 inside the op; v0–v7 / xmm0–xmm7 scratch, no vector vregs), unaligned:
+ *      veqw(srcs [x, p]: dst ≠ 0 when one of the 8 words at [p, p + 64) is x, else 0)
+ *      vfindb(srcs [p, c]: dst = offset of the first byte c (low 8 bits) in [p, p + 16), 16 when none)
+ *      vcntb(srcs [p, c]: dst = how many bytes of [p, p + 16) are c)
+ *      vrepb(srcs [d, s, c, r]: the 16 bytes at [d] := those at [s] with every byte c replaced by r; no dst)
  *      fconst(imm = IEEE bits) fadd fsub fmul fdiv (imm=1: divisor proven ≠ 0) fneg fabs fsqrt frintm frintp
  *      i2f f2i (int → double; double → int toward zero, saturating, NaN → 0) bitsf fbits (raw bits X → d / d → X: an array element word)
  *      ld st (srcs [value, base]) at [base + imm]; ldb stb: one byte at [base] (a second / third source: at [base + index])

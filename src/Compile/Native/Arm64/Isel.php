@@ -738,6 +738,10 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vrepb') {
+            $this->vector($op);
+            return;
+        }
         if ($o === 'cset') {
             $this->compare($op);
             $d = $this->dstReg($op->dst);
@@ -1030,6 +1034,60 @@ final class Isel
             }
             $todo = $next;
         }
+    }
+
+    /** The NEON scans ({@see LirOp}): v0–v7 are float scratch here, never allocated. */
+    private function vector(LirOp $op): void
+    {
+        $o = $op->op;
+        if ($o === 'vrepb') {
+            $this->i('vdup16b', [0, $this->src($op->srcs[2], 8)]);
+            $this->i('vdup16b', [2, $this->src($op->srcs[3], 8)]);
+            $d = $this->src($op->srcs[0], 16);
+            $this->i('vldq', [1, $this->src($op->srcs[1], 17)], 0);
+            $this->i('vcmeq16b', [3, 1, 0]);
+            // v3 = mask ? to : byte
+            $this->i('vbsl', [3, 2, 1]);
+            $this->i('vstq', [3, $d], 0);
+            return;
+        }
+        if ($o === 'veqw') {
+            $p = $this->src($op->srcs[1], 17);
+            $this->i('vdup2d', [0, $this->src($op->srcs[0], 16)]);
+            $this->i('vldpq', [1, 2, $p], 0);
+            $this->i('vldpq', [3, 4, $p], 32);
+            for ($k = 1; $k <= 4; $k++) {
+                $this->i('vcmeq2d', [$k, $k, 0]);
+            }
+            $this->i('vorr', [1, 1, 2]);
+            $this->i('vorr', [3, 3, 4]);
+            $this->i('vorr', [1, 1, 3]);
+            $this->i('vaddpd', [1, 1]);
+            $d = $this->dstReg($op->dst);
+            $this->i('fmov_xd', [$d, 1]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        $p = $this->src($op->srcs[0], 16);
+        $this->i('vdup16b', [0, $this->src($op->srcs[1], 17)]);
+        $this->i('vldq', [1, $p], 0);
+        $this->i('vcmeq16b', [1, 1, 0]);
+        $d = $this->dstReg($op->dst);
+        if ($o === 'vfindb') {
+            // four mask bits per byte: the first set bit / 4 (no bit: clz 64 → 16)
+            $this->i('vshrn4', [1, 1]);
+            $this->i('fmov_xd', [$d, 1]);
+            $this->i('rbit', [$d, $d]);
+            $this->i('clz', [$d, $d]);
+            $this->i('lsri', [$d, $d], 2);
+        } else {
+            // the lanes sum to -count (mod 256)
+            $this->i('vaddv16b', [1, 1]);
+            $this->i('fmov_xd', [$d, 1]);
+            $this->i('sub', [$d, 31, $d]);
+            $this->i('andi', [$d, $d], 0xFF);
+        }
+        $this->writeBack($op->dst, $d);
     }
 
     private function compare(LirOp $op): void
