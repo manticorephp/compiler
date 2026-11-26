@@ -66,7 +66,7 @@ trait LowerBuiltins
             return $this->invokeResult($n, $fd->returnType, $d);
         }
         if (($name === 'implode' || $name === 'join') && $argc === 2 && self::kind($n->args[0]->type) === 's') {
-            if (self::elemKind($n->args[1]->type) === 's' || self::emptyLit($n->args[1])) {
+            if (self::elemKind($n->args[1]->type) === 's' || self::emptyLit($n->args[1]) || self::numElems($n->args[1]->type)) {
                 return $this->arrayBuiltin(new Call('implode', $n->args, $n->type));
             }
             return $this->userCall($this->synth(self::ROUTES['implode'], $n->args, Type::string_(), $n));
@@ -669,6 +669,24 @@ trait LowerBuiltins
         }
         if (($name === 'intval' || $name === 'floatval') && $argc === 1) {
             return $this->numOf($a[0], $name === 'floatval' ? 'f' : 'i');
+        }
+        if ($name === '__mc_json_dec' && $argc === 3) {
+            // the native json decoder (JsonRuntime): meaningful when `__mc_json_dec_ok()` answers 1 right after
+            return $this->call(JsonRuntime::DEC, [$this->expr($a[0]), $this->expr($a[1]), $this->expr($a[2])], 'c');
+        }
+        if ($name === '__mc_json_dec_ok' && $argc === 0) {
+            $p = $this->f->newVreg();
+            $this->emit(new LirOp('adr', $p, [], 0, false, JsonRuntime::DOK));
+            return $this->ldw($p, 0);
+        }
+        if ($name === '__mc_json_walk' && $argc === 4) {
+            // the native json walker over an array (JsonRuntime): "" when the stdlib walks
+            $c = $this->cellOf($a[0]);
+            $d = $this->call(JsonRuntime::WALK, [$c, $this->expr($a[1]), $this->expr($a[2]), $this->expr($a[3])], 's');
+            if ($this->cellOwned($a[0])) {
+                $this->cellDrop($c);
+            }
+            return $d;
         }
         if ($name === '__mc_array_id' && $argc === 1) {
             // an array's buffer address (its identity while held), 0 for anything else (stdlib json_encode's recursion check)

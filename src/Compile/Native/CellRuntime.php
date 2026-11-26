@@ -226,7 +226,7 @@ final class CellRuntime
     }
 
     /** The double bits of a raw-double word: a boxed risky denormal decodes to its low 48 bits. */
-    private static function floatBits(LirBuilder $b, int $w): int
+    public static function floatBits(LirBuilder $b, int $w): int
     {
         $x = $b->f->newVreg();
         $b->mov($x, $w);

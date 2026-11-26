@@ -2573,6 +2573,97 @@ self-compile wall (1.09×) — profile `mc1`'s front end phase by phase again no
 same thing; #824 (null `?array` vs `[]` natively; the last `mc1` / LLVM-built output difference); implode_int's
 floats; dyn_dispatch's callable-array / static-name rows.
 
+## 46. Runtime round 6: json in LIR, value ranges, short floats (2026-11-26, `spike/native-json`)
+
+Plan: gaps.md items 8 / 9 (native runtime within ~10 % of LLVM `-O2`), §45's list: json first (≈ 80 % of the log gap),
+value ranges for the overflow checks (`loop`), implode_int's floats, dyn_dispatch. Base: the epic at `8614b1df2`. Method
+as §45 (macOS arm64, shared host, best of 5 wall per case through a PHP `hrtime` wrapper, native vs LLVM `-O2` built by
+the same compiler, outputs compared); "base" re-measured the same day with the epic's compiler.
+
+### What was measured first
+
+json_records natively (profile of the base): flat over the PHP walker — `__mc_json_obj` (key loop),
+`__mc_json_esc_into` / `esc_size` per key and value, memmove stubs for short appends, `__mc_dtoa_dec` (a `(string)$m`,
+`substr`, concat per float), cell retain / drop per member, loop-arena enter / leave per call, `array_is_list`. No local
+fix reaches LLVM's encoder (one IR pass with a tag switch); the walk itself had to leave PHP. The decoder (json_decode*)
+spent its time in `$this->src[$this->pos]` one-byte strings (their release was the top symbol), property traffic for
+`pos`, `skipWs`, and the per-key `set_s`.
+
+### Changes
+
+| step (commit) | measure | LLVM | native before | native after |
+|---|---|---|---|---|
+| 1. json_encode: a LIR walker (`JsonRuntime`, builtin `__mc_json_walk` from `__mc_json_enc`): one buffer passed and handed back by every helper (`reserve` on growth, length in its header), dispatch by element hint / cell tag, ints written in place, `true` / `false` / `null` / punctuation as one word store, list-or-object decided on the buffer (packed, or keys 0..n-1), JSON_PRETTY_PRINT / FORCE_OBJECT in LIR; strings: 8 bytes per trip (SWAR: no control, no byte >= 0x7F, no `"` `/` `\`), else one pass with `\x` / `\u00xx` / well-formed UTF-8 → `\uXXXX` or raw (UNESCAPED_UNICODE / LINE_TERMINATORS / SLASHES), malformed UTF-8 and the JSON_HEX_* flags to the stdlib escaper; floats: the short-decimal path in LIR, the rest `__mc_json_float`; objects: `__mc_json_props` answers the `(array)` view (read through the hooks) or the JsonSerializable / `Ds\JsonNumber` text, the view walked as `{…}` with its NUL-led (non-public) keys skipped; a big int, a reference past depth 32 and every container at depth >= 32 go to `__mc_json_enc` (its recursion check); no walk under NUMERIC_CHECK, PARTIAL_OUTPUT_ON_ERROR or a depth limit <= 64 (`916edd063`) | json_records / json_objects / json / json_pretty / json_utf8 / json_escape_heavy | 210 / 89 / 54 / 22 / 65 / 28 ms | 793 / 424 / 172 / 62 / 190 / 42 | 206 / 144 / 62 / 22 / 63 / 17 |
+| 2. json_decode: a LIR decoder (builtins `__mc_json_dec` / `__mc_json_dec_ok`, flags 0 / OBJECT_AS_ARRAY / THROW_ON_ERROR): position in a bss word between helpers, whitespace by a 4-way `eqany`, string literals scanned once for the closing quote (no escape and no byte >= 0x80: one `memcpy`), escapes and `\uXXXX` / surrogate pairs decoded, raw UTF-8 checked by php's strict rules, ints up to 18 digits accumulated, floats by libc `strtod` over the checked span, lists by `append`, object keys found / pushed directly (a key php reads as an int through `lookup_s` / `set_s`; a repeated key keeps its slot and drops the old value), stdClass through `__mc_json_object` (`(object)`); anything else (an error, the depth limit, 19+ digits, a NUL-led property name, a control byte) bails and the PHP parser decodes from the start, so php's error codes stay the parser's (`916edd063`) | json_decode / json_decode_records / json_decode_object / json_deep | 105 / 65 / 21 / 28 | 249 / 191 / 43 / 60 | 141 / 85 / 24 / 45 |
+| 3. value ranges on LIR (`ValueRange`, after `LocalOpt`): a forward dataflow of int intervals over blocks (non-SSA; join at entry, a range still changing after 4 visits of a block becomes unknown); sources: constants, non-negative masks, logical shifts, byte loads, `cset` / `eqany`, the argc word; `+ - *` on known ranges within ±2^62; an `ovf` whose operands cannot overflow becomes the plain op and a branch to its no-overflow arm (`e5025d41e`); only the vregs that can reach an `ovf` operand are tracked — tracking every constant in every block was quadratic in a big `__main` and failed the compile-scaling guard (2.63×, 2.47× after) (`5c2763d6f`) | loop (50 M iterations; the body is 7 instructions, was 11 with two checks) | 72 | 97 | 85 |
+| 4. short-decimal floats shared (`FloatRuntime::short`, `SHORT_J` / `SHORT_P`): json and echo / string casts (`ftoa_buf`: precision 14, \|x\| in [1e-4, 1e14), at most 14 digits) write `m / 10^k` directly; `implode` of an int / float array in place (`ArrayRuntime::IMPLODE_N`: digits, `ftoa_buf` into the buffer; any other hint through the cell's string form) (`bea5127c7`) | implode_int | 26 | 62 | 28 |
+
+**Parity.** Every encoder / decoder step fuzzed against php 8.5 (`-d xdebug.mode=off`): random nested values (ints,
+short and random-bit floats, strings over a pool of escapes / UTF-8 / malformed bytes, assoc and list arrays, stdClass)
+under 13 flag sets, 10 seeds × 3000 documents: identical; 3 M floats through json (with and without
+PRESERVE_ZERO_FRACTION) and 300 k through echo / implode / json: identical; 20 000 UTF-8 strings (well-formed, truncated,
+overlong, surrogates, > U+10FFFF, U+2028 / U+2029) under 8 flag sets: identical; decode over 450 documents (random
+encodes, their truncations, 50 fixed edge inputs) × 7 option sets: identical but for #829 (below, both backends, the
+parser's). Native cases `json_walk`, `json_dec_native`, `value_range_ovf`, `implode_num`, `float_short_str`.
+
+**Bugs found on the way.** Filed: #828 (an exact division of two int locals yields float on both backends;
+`tests/aot/repro/wrong/int_div_exact_locals.php`), #829 (json_decode of an unterminated string reports
+JSON_ERROR_CTRL_CHAR where php reports JSON_ERROR_SYNTAX, both backends; `…/json_decode_unterminated_string_code.php`).
+Fixed: a risky-denormal float cell (`FLOAT_DENORM_TAG`) read as raw bits is a NaN (the walker decodes it through
+`CellRuntime::floatBits`, now public); a resource is an object natively and must not take the object view (error 8 as
+php). Not filed (no small repro): the first `ValueRange` kept intervals as `?array` elements of `array<int, int[]>`
+states (`$r = $st[$k] ?? null; … $st[$d] = $r;`, by-value array params mutated, `foreach` over an array it unset from):
+the LLVM-built compiler over-released in `__mir_array_release` (heap corruption, a SIGTRAP in libmalloc); a small user
+program of the same shape passes; the pass now keeps one flat int map per state. A class with two methods of one name
+(`word` twice in `JsonRuntime` during the work) passes the front end and fails at clang (`invalid redefinition`).
+
+**Full `bench/cases`, after** (geomean **1.03×** over 57 cases; §45: 1.22× on the base tree, whose numbers this round's morning re-run of the 13 target cases matched within noise — the epic worktree's installed compiler was older than its tree and read 1.33×, so it is not quoted as the base):
+
+| case | LLVM | native | × | case | LLVM | native | × |
+|---|---|---|---|---|---|---|---|
+| alloc_churn | 0.033 | 0.043 | 1.30 | json_objects | 0.090 | 0.144 | 1.60 |
+| array | 0.090 | 0.060 | 0.67 | json_pretty | 0.025 | 0.022 | 0.88 |
+| assoc_small | 0.042 | 0.044 | 1.06 | json_records | 0.213 | 0.206 | 0.97 |
+| assoc | 0.073 | 0.087 | 1.20 | json_utf8 | 0.066 | 0.063 | 0.96 |
+| bcmath_big | 0.012 | 0.010 | 0.86 | json | 0.055 | 0.062 | 1.13 |
+| bcmath_money | 0.089 | 0.087 | 0.98 | ksort_asort | 0.021 | 0.020 | 0.92 |
+| bcmath_number | 0.132 | 0.147 | 1.11 | loop | 0.072 | 0.085 | 1.18 |
+| closures | 0.035 | 0.015 | 0.42 | mandelbrot | 0.043 | 0.042 | 0.97 |
+| crc32 | 0.034 | 0.039 | 1.15 | mathf | 0.025 | 0.024 | 0.96 |
+| dijkstra | 0.027 | 0.020 | 0.74 | matmul | 0.019 | 0.012 | 0.63 |
+| dyn_dispatch | 0.500 | 0.831 | 1.66 | nbody | 0.050 | 0.037 | 0.74 |
+| explode | 0.052 | 0.075 | 1.44 | nested_array_local | 0.017 | 0.019 | 1.07 |
+| fib | 0.138 | 0.153 | 1.11 | net_bulk | 0.017 | 0.017 | 0.99 |
+| fiber_pingpong | 0.039 | 0.052 | 1.32 | net_lines | 0.031 | 0.029 | 0.94 |
+| fiber_switch | 0.067 | 0.084 | 1.26 | oop | 0.062 | 0.048 | 0.76 |
+| foreach_assoc | 0.032 | 0.031 | 0.99 | refslot | 0.013 | 0.011 | 0.84 |
+| funcarr | 0.046 | 0.058 | 1.25 | sieve | 0.044 | 0.033 | 0.74 |
+| generator_yield | 0.031 | 0.046 | 1.47 | sort | 0.020 | 0.030 | 1.49 |
+| htmlspecialchars | 0.100 | 0.122 | 1.22 | spectralnorm | 0.027 | 0.033 | 1.24 |
+| http_parse ¹ | 0.958 | 1.204 | 1.26 | sprintf | 0.084 | 0.067 | 0.80 |
+| http_scale ¹ | 0.997 | 1.219 | 1.22 | strcat | 0.108 | 0.076 | 0.71 |
+| implode_int | 0.026 | 0.028 | 1.07 | strops | 0.028 | 0.029 | 1.04 |
+| in_array_int | 0.026 | 0.041 | 1.55 | throw_catch | 0.035 | 0.025 | 0.71 |
+| in_array | 0.072 | 0.077 | 1.07 | tokenize ¹ | 0.048 | 0.046 | 0.97 |
+| json_decode_object | 0.023 | 0.024 | 1.07 | typed_coerce | 0.710 | 0.861 | 1.21 |
+| json_decode_records | 0.065 | 0.085 | 1.30 | unset_churn | 0.013 | 0.010 | 0.83 |
+| json_decode | 0.104 | 0.141 | 1.35 | variadic_pack | 0.053 | 0.059 | 1.11 |
+| json_deep | 0.030 | 0.045 | 1.47 | wordcount | 0.026 | 0.029 | 1.13 |
+| json_escape_heavy | 0.028 | 0.017 | 0.61 | | | | |
+
+¹ own timing lines: no php parity check; both backends agree.
+
+**What remains** (by expected gain): dyn_dispatch (1.66×: callable-array / call_user_func / static-name rows through the
+prelude dispatch helpers; prop-read and `new $c` rows 3–4×), in_array_int (1.55×: NEON), sort / generator_yield / explode
+(1.45–1.5×), json_objects (1.6×: the `(array)` view built per object and dropped; a LIR walk over the class's property
+table would skip it), json_deep / json_decode_records (1.3–1.5×: per-level `alloc` / `release` of one-element lists),
+fiber_* (1.3×), the self-compile wall (not measured this round).
+
+**Checks** (HEAD `bea5127c7` + these docs): `bin/build` three times, gen1 == gen2 == gen3 (`f97edda2` / stdlib
+`87fced5b`); `tests/native/run.sh -P 4` 533 / 533, scaling ok (2.47 / 2.07); `tests/aot/run.sh -j 4 -k` (LLVM) json (37),
+float (65), implode (6), overflow (7), arith (15): all pass; the AOT json / object_vars cases compiled natively: 45 pass,
+`json_encode_enum_shapes` refused and `shape_nested_raw_json` wrong on the base too. `native_refusals.sh --run` alone on the host: **2822 pass / 28 wrong** (baseline 2822 / 28).
+
 ## 47. The native-built compiler as the compiler (2026-11-26, `spike/native-mc1`)
 
 Question (gaps.md item 7): is `mc1` (`bin/manticore compile --backend=native --no-analyze -j 9 src`, §39) good enough

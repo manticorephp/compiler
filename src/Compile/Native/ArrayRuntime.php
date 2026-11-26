@@ -56,6 +56,8 @@ final class ArrayRuntime
     public const IN_ARRAY_S = '__nrt_a_in_s';
     public const SUM_F = '__nrt_a_sum_f';
     public const IMPLODE = '__nrt_a_implode';
+    /** `implode_n(sep, a)` of an int / float array: the digits appended in place (an int straight, a float by `ftoa_buf`) */
+    public const IMPLODE_N = '__nrt_a_implode_n';
     /** `key_msg*(key)` → php's `Undefined array key 5` / `Undefined array key "y"`, +1 (the missing-key raise). */
     public const KEY_MSG = '__nrt_key_msg';
     public const KEY_MSG_S = '__nrt_key_msg_s';
@@ -91,8 +93,12 @@ final class ArrayRuntime
     private const PROMOTE = '__nrt_a_promote';
     private const HINSERT = '__nrt_a_hinsert';
     private const PUSH = '__nrt_a_push';
+    /** `push(a, kind, key, v)` → a: a new last entry of a hashed buffer (key and v consumed; the key must be absent) */
+    public const PUSH_PUB = self::PUSH;
     private const FIND_INT = '__nrt_a_find_int';
     private const FIND_STR = '__nrt_a_find_str';
+    /** `find_str(a, key)` of a hashed buffer: the entry index of string key `key` (taken as is: no int-key rule), -1 when absent */
+    public const FIND_STR_PUB = self::FIND_STR;
     private const IX_BUILD = '__nrt_a_ix_build';
     private const IX_ADD = '__nrt_a_ix_add';
     private const IX_REMOVE = '__nrt_a_ix_remove';
@@ -218,6 +224,8 @@ final class ArrayRuntime
             $this->sumF($b);
         } elseif ($name === self::IMPLODE) {
             $this->implode($b);
+        } elseif ($name === self::IMPLODE_N) {
+            $this->implodeN($b);
         } elseif ($name === self::KEY_MSG || $name === self::KEY_MSG_S || $name === self::KEY_MSG_C) {
             $this->keyMsg($b, $name);
         } elseif ($name === self::UNION) {
@@ -2936,6 +2944,109 @@ final class ArrayRuntime
             $b->emit(new LirOp('fadd', $acc, [$acc, $d]));
         });
         $b->ret($acc);
+    }
+
+    /**
+     * `implode(sep, a)` of an int / float array into one buffer grown by `reserve`: an int's digits, a float's echo text
+     * (`ftoa_buf`, precision 14) written in place; an element of any other hint (a cell) through its string form.
+     */
+    private function implodeN(LirBuilder $b): void
+    {
+        $sep = $b->param();
+        $a = $b->param();
+        $sl = $b->ld($sep, MemoryAbi::STRING_LEN_OFFSET);
+        $len = $b->call(self::LIVE_LEN, [$a]);
+        $s = $b->f->newVreg();
+        $b->mov($s, $b->call(Runtime::ALLOC, [$b->addi(self::shl($b, $len, 3), 16)]));
+        $b->st($b->k(0), $s, MemoryAbi::STRING_LEN_OFFSET);
+        $done = $b->block();
+        $go = $b->block();
+        $b->cbr('eq', $len, 0, true, $done, $go);
+        $b->at($go);
+        $fl = $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $hint = self::andk($b, $fl, MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $p = $b->f->newVreg();
+        $b->mov($p, $b->addi($a, self::H));
+        $esz = $b->f->newVreg();
+        $b->mov($esz, $b->k(8));
+        $hs = $b->block();
+        $loop = $b->block();
+        $b->cbr('ne', self::hashed($b, $a), 0, true, $hs, $loop);
+        $b->at($hs);
+        $b->mov($esz, $b->k(self::ESZ));
+        $b->addi($p, self::V_OFF, $p);
+        $b->br($loop);
+        $b->at($loop);
+        $j = $b->k(0);
+        $head = $b->block();
+        $body = $b->block();
+        $b->br($head);
+        $b->at($head);
+        $b->cbr('ge', $j, $len, false, $done, $body);
+        $b->at($body);
+        $put = $b->block();
+        $sepb = $b->block();
+        $b->cbr('eq', $j, 0, true, $put, $sepb);
+        $b->at($sepb);
+        $l0 = $this->strRoom($b, $s, $sl);
+        $b->call('memcpy', [$b->op('add', $s, $l0), $sep, $sl], false);
+        $b->st($b->op('add', $l0, $sl), $s, MemoryAbi::STRING_LEN_OFFSET);
+        $b->at($put);
+        $w = $b->ld($p, 0);
+        $flt = $b->block();
+        $nf = $b->block();
+        $int = $b->block();
+        $other = $b->block();
+        $next = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_FLOAT, true, $flt, $nf);
+        $b->at($flt);
+        // (ftoa_buf may use 64 bytes of its buffer as scratch)
+        $l1 = $this->strRoom($b, $s, $b->k(64));
+        $d = $b->f->newFvreg();
+        $b->emit(new LirOp('bitsf', $d, [$w]));
+        $n1 = $b->call(FloatRuntime::FTOA_BUF, [$d, $b->op('add', $s, $l1)]);
+        $b->st($b->op('add', $l1, $n1), $s, MemoryAbi::STRING_LEN_OFFSET);
+        $b->br($next);
+        $b->at($nf);
+        $i2 = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_INT, true, $int, $i2);
+        $b->at($i2);
+        $b->cbr('eq', $hint, 0, true, $int, $other);
+        $b->at($int);
+        $l2 = $this->strRoom($b, $s, $b->k(20));
+        $n2 = $b->call(Runtime::INT_LEN, [$w]);
+        $b->call(Runtime::PUT_INT, [$b->op('add', $s, $l2), $w, $n2], false);
+        $b->st($b->op('add', $l2, $n2), $s, MemoryAbi::STRING_LEN_OFFSET);
+        $b->br($next);
+        $b->at($other);
+        $str = $b->call(CellRuntime::STR, [$b->call(StdRuntime::ELEM_CELL, [$w, $fl])]);
+        $ol = $b->ld($str, MemoryAbi::STRING_LEN_OFFSET);
+        $l3 = $this->strRoom($b, $s, $ol);
+        $b->call('memcpy', [$b->op('add', $s, $l3), $str, $ol], false);
+        $b->st($b->op('add', $l3, $ol), $s, MemoryAbi::STRING_LEN_OFFSET);
+        $b->call(Runtime::RELEASE, [$str], false);
+        $b->at($next);
+        $b->addi($j, 1, $j);
+        $b->op('add', $p, $esz, $p);
+        $b->br($head);
+        $b->at($done);
+        $fin = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
+        $b->stb($b->k(0), $b->op('add', $s, $fin));
+        $b->st($b->k(0), $s, MemoryAbi::STRING_HASH_OFFSET);
+        $b->ret($s);
+    }
+
+    /** Room for `$n` more bytes (and the NUL) in string `$s` (a mutable vreg `reserve` may move): its length before. */
+    private function strRoom(LirBuilder $b, int $s, int $n): int
+    {
+        $len = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
+        $grow = $b->block();
+        $ok = $b->block();
+        $b->cbr('gt', $b->addi($b->op('add', $len, $n), 1), $b->ld($s, MemoryAbi::STRING_CAP_OFFSET), false, $grow, $ok);
+        $b->at($grow);
+        $b->mov($s, $b->call(Runtime::RESERVE, [$s, $n]));
+        $b->at($ok);
+        return $len;
     }
 
     /** `implode(sep, a)` over string elements: sized once, then copied. */
