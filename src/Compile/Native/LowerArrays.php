@@ -468,6 +468,28 @@ trait LowerArrays
             }
         }
         $a = $this->callK($arena ? ArrayRuntime::ALLOC_A : ArrayRuntime::ALLOC, [$cnt, $strKey ? 1 : 0]);
+        if ($strKey && !$dense && self::distinctStrLitKeys($n)) {
+            // every key a distinct non-numeric string literal (`['id' => $i, 'name' => …]`): the entries written in
+            // order, as the hashed layout holds them (the immortal key needs no count; the index is built by the
+            // first lookup that wants one), instead of a find-then-push per key
+            $hint = -2;
+            foreach ($n->elements as $i => $el) {
+                $h = $this->storeHint($n->type, $el->value->type);
+                $hint = ($hint === -2 || $hint === $h) ? $h : -1;
+                $w = $this->slotWord($el->value, self::elemKind($n->type));
+                $e = MemoryAbi::ARRAY_HEADER_SIZE + $i * MemoryAbi::ARRAY_ENTRY_SIZE;
+                $this->emit(new LirOp('st', -1, [$this->kInt(MemoryAbi::ARRAY_KIND_STRING), $a], $e + MemoryAbi::ARRAY_ENTRY_KIND_OFFSET));
+                $this->emit(new LirOp('st', -1, [$this->lit($el->key instanceof StringConst ? $el->key->value : ''), $a], $e + MemoryAbi::ARRAY_ENTRY_KEY_OFFSET));
+                $this->emit(new LirOp('st', -1, [$w, $a], $e + MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET));
+                // (counted per entry: a later value that throws leaves the entries so far for the cleanup to drop)
+                $this->emit(new LirOp('st', -1, [$this->kInt($i + 1), $a], MemoryAbi::ARRAY_LENGTH_OFFSET));
+            }
+            if ($hint < 0) {
+                $this->reject('array literal of mixed element kinds', $n->type->toString());
+            }
+            $this->stamp($a, $hint);
+            return $a;
+        }
         $hint = -2;
         foreach ($n->elements as $i => $el) {
             $h = $this->storeHint($n->type, $el->value->type);
@@ -499,6 +521,21 @@ trait LowerArrays
         }
         $this->stamp($a, $hint);
         return $a;
+    }
+
+    /** Every key of literal `$n` a string literal php keeps as a string (not `"12"`), no two alike. */
+    private static function distinctStrLitKeys(ArrayLit $n): bool
+    {
+        /** @var array<string, bool> $seen */
+        $seen = [];
+        foreach ($n->elements as $el) {
+            $k = $el->key;
+            if (!($k instanceof StringConst) || \Compile\Mir\Type::isIntKey($k->value) || isset($seen["\0" . $k->value])) {
+                return false;
+            }
+            $seen["\0" . $k->value] = true;
+        }
+        return true;
     }
 
     /** @param int[] $consts */
