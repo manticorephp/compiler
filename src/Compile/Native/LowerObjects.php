@@ -3430,6 +3430,17 @@ trait LowerObjects
             }
             $a = $b->f->newVreg();
             $b->mov($a, $b->call(ArrayRuntime::ALLOC, [$b->k(\count($props)), $b->k(1)]));
+            // no key php reads as an int (`"0"`): each entry written in place, the next slot after the last one set (an
+            // unset typed property is skipped), instead of a find-then-push per key; the keys are distinct immortal literals
+            $direct = true;
+            foreach ($props as $prop) {
+                if (\Compile\Mir\Type::isIntKey($this->propKey($cd, $c, $prop))) {
+                    $direct = false;
+                }
+            }
+            $q = $b->f->newVreg();
+            $b->mov($q, $b->addi($a, MemoryAbi::ARRAY_HEADER_SIZE));
+            $j = $b->k(0);
             foreach ($props as $prop) {
                 $skip = null;
                 $bit = $cd->initMapBit($prop);
@@ -3444,7 +3455,16 @@ trait LowerObjects
                 $get = $hooked ? ($cd->propHooks[$prop]['get'] ?? '') : '';
                 $v = $get !== '' ? $this->hookCell($b, $get, $p, $a) : $this->slotCell($b, $b->ld($p, $this->slotOf($c, $prop)), $this->slotType($c, $prop));
                 $key = $this->litB($b, $this->propKey($cd, $c, $prop));
-                $b->mov($a, $b->call(ArrayRuntime::SET_S, [$a, $key, $v]));
+                if ($direct) {
+                    $b->st($b->k(MemoryAbi::ARRAY_KIND_STRING), $q, MemoryAbi::ARRAY_ENTRY_KIND_OFFSET);
+                    $b->st($key, $q, MemoryAbi::ARRAY_ENTRY_KEY_OFFSET);
+                    $b->st($v, $q, MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET);
+                    $b->addi($q, MemoryAbi::ARRAY_ENTRY_SIZE, $q);
+                    $b->addi($j, 1, $j);
+                    $b->st($j, $a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+                } else {
+                    $b->mov($a, $b->call(ArrayRuntime::SET_S, [$a, $key, $v]));
+                }
                 if ($skip !== null) {
                     $b->br($skip);
                     $b->at($skip);
