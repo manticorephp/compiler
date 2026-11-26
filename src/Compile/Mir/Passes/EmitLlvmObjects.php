@@ -4029,7 +4029,16 @@ trait EmitLlvmObjects
     {
         $k = $def->kind;
         return $k === Node::KIND_INT_CONST || $k === Node::KIND_BOOL_CONST
-            || $k === Node::KIND_STRING_CONST || $k === Node::KIND_FLOAT_CONST;
+            || $k === Node::KIND_STRING_CONST || $k === Node::KIND_FLOAT_CONST || self::globalInitEmptyArray($def);
+    }
+
+    /**
+     * `static array $xs = []`: the immortal empty singleton as a link-time constant, not the zero word — a library
+     * runs no runtime initialiser, and a null array pointer is a `?array`'s null (#824).
+     */
+    private static function globalInitEmptyArray(Node $def): bool
+    {
+        return $def instanceof \Compile\Mir\ArrayLit && $def->elements === [] && \Compile\Debug::$emptyArraySingleton;
     }
 
     /**
@@ -4049,6 +4058,7 @@ trait EmitLlvmObjects
         if ($k === Node::KIND_FLOAT_CONST) {
             return 'bitcast (double ' . $this->formatFloat($def->value) . ' to i64)';
         }
+        if (self::globalInitEmptyArray($def)) { return 'ptrtoint (ptr ' . $this->emptyArraySingletonPtr() . ' to i64)'; }
         return '0';
     }
 

@@ -5893,12 +5893,23 @@ trait EmitLlvmExpr
             if ($ak === Type::KIND_ARRAY || $ak === Type::KIND_UNKNOWN) {
                 $chunks = [$this->emitNode($arrNode)];
                 $chunks[] = $this->coerceToPtr();
+                $ptr = $this->lastValue;
                 // The LIVE count: the length word still counts unset entries.
-                $chunks[] = $this->arrayCountFromPtrIr($this->lastValue);
+                $chunks[] = $this->arrayCountFromPtrIr($ptr);
                 $len = $this->lastValue;
                 $cmpReg = $this->ssa->allocReg();
                 $chunks[] = '  ' . $cmpReg . ' = icmp ' . ($isEq ? 'eq' : 'ne')
                       . ' i64 ' . $len . ", 0\n";
+                if (($op === '===' || $op === '!==') && $ak === Type::KIND_ARRAY) {
+                    // a null pointer is a `?array`'s null (the empty array is a buffer): `null === []` is false (#824)
+                    $nul = $this->ssa->allocReg();
+                    $chunks[] = '  ' . $nul . ' = icmp eq ptr ' . $ptr . ", null\n";
+                    $both = $this->ssa->allocReg();
+                    $chunks[] = $isEq
+                        ? '  ' . $both . ' = select i1 ' . $nul . ', i1 false, i1 ' . $cmpReg . "\n"
+                        : '  ' . $both . ' = or i1 ' . $nul . ', ' . $cmpReg . "\n";
+                    $cmpReg = $both;
+                }
                 $extReg = $this->ssa->allocReg();
                 $chunks[] = '  ' . $extReg . ' = zext i1 ' . $cmpReg . " to i64\n";
                 $this->lastValue = $extReg;
