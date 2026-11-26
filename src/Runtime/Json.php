@@ -461,7 +461,34 @@ function json_validate(string $json, int $depth = 512, int $flags = 0): bool {
  * codegen builtin; everything here is 64-bit and reads as the reference d2s.c.
  */
 function __mc_dtoa(float $value): string {
+    $a = \abs($value);
+    if ($a >= 0.0001 && $a < 1.0e15) {
+        // a short decimal (`3.25`, `0.1`, `1999.99`): the fewest fraction digits k with m / 10^k == the double (m < 2^52,
+        // so one ulp is under 10^-k and no other m of that k reads back the same) is the shortest round-trip
+        // representation Ryu finds; anything else (or a product that misses by rounding) takes Ryu
+        $p = 1.0;
+        for ($k = 0; $k <= 15; $k++) {
+            $t = $a * $p;
+            if ($t >= 4503599627370496.0) { break; }
+            $m = (int)($t + 0.5);
+            if ((float)$m === $t && (float)$m / $p === $a) {
+                return __mc_dtoa_dec($value < 0.0, $m, $k);
+            }
+            $p *= 10.0;
+        }
+    }
     return \__mc_dtoa_bits(\__float_bits($value));
+}
+
+/** `[-]m / 10^k` written plainly (no exponent: the caller keeps it in [1e-4, 1e15)), trailing zeros dropped. */
+function __mc_dtoa_dec(bool $neg, int $m, int $k): string {
+    while ($k > 0 && $m % 10 === 0) { $m = \intdiv($m, 10); $k--; }
+    $digits = (string)$m;
+    $sign = $neg ? "-" : "";
+    if ($k === 0) { return $sign . $digits; }
+    $dp = \strlen($digits) - $k;
+    if ($dp <= 0) { return $sign . "0." . \str_repeat("0", -$dp) . $digits; }
+    return $sign . \substr($digits, 0, $dp) . "." . \substr($digits, $dp);
 }
 
 /** As {@see __mc_dtoa} but from the raw IEEE-754 i64 bit pattern — the json
@@ -765,11 +792,16 @@ function __mc_json_put(string &$out, mixed $v, int $flags, int $maxDepth, int $d
         // (compared by id: `!==` on two mixed is a generic cell compare)
         $id = \spl_object_id($v);
         if (!\is_object($js) || \spl_object_id($js) !== $id) { __mc_json_put($out, $js, $flags, $maxDepth, $depth); return; }
+        // its public properties (read through their get hooks), not the `(array)` view's mangled non-public keys
+        if (!__mc_json_track($flags, $maxDepth, $depth)) {
+            $all = \__mc_public_object_vars($v);
+            if (!__mc_json_obj_keyed($out, $all, \get_class($v), $flags, $maxDepth, $depth)) { __mc_json_obj($out, $all, $flags, $maxDepth, $depth); }
+            return;
+        }
         // an object already being encoded further up: php's JSON_ERROR_RECURSION, null in its place
         static $open = [];
         if (isset($open[$id])) { \__mc_json_err(6); $out .= "null"; return; }
         $open[$id] = true;
-        // its public properties (read through their get hooks), not the `(array)` view's mangled non-public keys
         __mc_json_obj($out, \__mc_public_object_vars($v), $flags, $maxDepth, $depth);
         unset($open[$id]);
         return;
@@ -777,6 +809,7 @@ function __mc_json_put(string &$out, mixed $v, int $flags, int $maxDepth, int $d
     // an array already being encoded further up (reached through a reference to itself): php's
     // JSON_ERROR_RECURSION, null in its place. Arrays have no identity in php; the buffer address
     // is one while the array is open (a by-value copy shares it, a cycle needs a reference).
+    if (!__mc_json_track($flags, $maxDepth, $depth)) { __mc_json_arr($out, $v, $flags, $maxDepth, $depth); return; }
     static $openA = [];
     $aid = \__mc_array_id($v);
     if ($aid !== 0) {
@@ -785,6 +818,66 @@ function __mc_json_put(string &$out, mixed $v, int $flags, int $maxDepth, int $d
     }
     __mc_json_arr($out, $v, $flags, $maxDepth, $depth);
     if ($aid !== 0) { unset($openA[$aid]); }
+}
+
+/**
+ * An object's public properties `$all` ({@see __mc_public_object_vars}) written with class `$cls`'s keys escaped once:
+ * `"k":` / `,"k":` per class, kept while the escaping flags are the defaults and pretty print is off. The object's keys are
+ * checked against the class's first (an unset or a dynamic property changes them); false, nothing written, when the
+ * object does not fit (the generic {@see __mc_json_obj} writes it).
+ *
+ * @param array<mixed> $all
+ */
+function __mc_json_obj_keyed(string &$out, array $all, string $cls, int $flags, int $maxDepth, int $depth): bool {
+    // HEX_* 15, UNESCAPED_SLASHES 64, PRETTY_PRINT 128, UNESCAPED_UNICODE 256, UNESCAPED_LINE_TERMINATORS 2048,
+    // INVALID_UTF8_IGNORE / _SUBSTITUTE 3145728
+    if (($flags & 3148239) !== 0) { return false; }
+    /** @var array<string, string[]> $cache class → its n raw keys, then their n escaped fragments; ["\0"]: not cacheable */
+    static $cache = [];
+    $n = \count($all);
+    /** @var string[] $c */
+    $c = $cache[$cls] ?? [];
+    if (\count($c) === 1) { return false; }
+    if (\count($c) !== 2 * $n || $n === 0) {
+        $c = [];
+        foreach ($all as $k => $_) {
+            if (!\is_string($k) || ($k !== '' && $k[0] === "\0")) { $cache[$cls] = ["\0"]; return false; }
+            $c[] = $k;
+        }
+        for ($i = 0; $i < $n; $i++) {
+            $e = $i === 0 ? '' : ',';
+            if (!__mc_json_esc_into($e, $c[$i], $flags)) { return false; }
+            $c[] = $e . ':';
+        }
+        // ponytail: one row per class, never evicted (classes are fixed per program; anonymous classes are classes too)
+        $cache[$cls] = $c;
+    }
+    $i = 0;
+    foreach ($all as $k => $_) {
+        if ($k !== $c[$i]) { return false; }
+        $i++;
+    }
+    if ($n === 0) { $out .= "{}"; return true; }
+    $out .= "{";
+    $i = $n;
+    foreach ($all as $val) {
+        $out .= $c[$i];
+        $i++;
+        __mc_json_put($out, $val, $flags, $maxDepth, $depth + 1);
+    }
+    $out .= "}";
+    return true;
+}
+
+/**
+ * Whether a container at `$depth` joins the recursion check. A cycle recurses without end, so without
+ * JSON_PARTIAL_OUTPUT_ON_ERROR it is still found (the same error, the call still answers false) once it passes depth 32:
+ * the shallow containers of every document skip the bookkeeping. Under the partial flag the text around the cycle is
+ * the answer, so every level joins; a depth limit at or under 64 could fire before a late check would, so it does too.
+ */
+// ponytail: a cycle longer than $maxDepth - 32 levels reports the depth error where php reports the recursion; a per-call open set if one shows
+function __mc_json_track(int $flags, int $maxDepth, int $depth): bool {
+    return $depth >= 32 || ($flags & 512) !== 0 || $maxDepth <= 64;
 }
 
 /**
