@@ -57,12 +57,10 @@ function __nat_fn_find(string $name): int
         }
     }
     // ponytail: dropped whole past 4096 names (names built from input); an LRU if a program shows the churn
-    // The key is a copy: a caller's name may be loop-arena memory (`"K$i"` in a loop), which a store into this static
-    // does not take a count of natively; kept as is, the reused block answered the next name with this row (stdlib.md §41).
     if (count($memo) >= 4096) {
         $memo = [];
     }
-    $memo[\Runtime\Unsafe\str_from(\Runtime\Unsafe\addr($name), \strlen($name))] = $t;
+    $memo[$name] = $t;
     return $t;
 }
 
@@ -87,14 +85,14 @@ function __nat_class_find(string $name): int
     if (count($memo) >= 4096) {
         $memo = [];
     }
-    $memo[\Runtime\Unsafe\str_from(\Runtime\Unsafe\addr($name), \strlen($name))] = $c;
+    $memo[$name] = $c;
     return $c;
 }
 
 /** Row (its first word's index) of method `$m` of class id `$cid`; 0 when none. */
 function __nat_meth_find(int $cid, string $m): int
 {
-    /** @var array<int, array<string, int>> $memo as {@see __nat_fn_find}'s, per class id (the stored name a copy, as there) */
+    /** @var array<int, array<string, int>> $memo as {@see __nat_fn_find}'s, per class id */
     static $memo = [];
     $hit = $memo[$cid][$m] ?? -1;
     if ($hit >= 0) {
@@ -113,7 +111,7 @@ function __nat_meth_find(int $cid, string $m): int
     if (count($memo) >= 4096) {
         $memo = [];
     }
-    $memo[$cid][\Runtime\Unsafe\str_from(\Runtime\Unsafe\addr($m), \strlen($m))] = $row;
+    $memo[$cid][$m] = $row;
     return $row;
 }
 
@@ -163,6 +161,22 @@ function __nat_dyn_vis(mixed $o, mixed $m, string $scope): mixed
         }
     }
     return [$o, $m];
+}
+
+/**
+ * `$o->$m(args)` with the `$argc` cells at `$argv`: a public method of the object's class straight through its row's thunk
+ * (one lookup, no callable array); anything else (a non-public method, `__call`, a non-object) as
+ * {@see __nat_dyn_vis} + {@see __nat_call_dyn} do it.
+ */
+function __nat_call_meth(mixed $o, mixed $m, string $scope, int $argc, int $argv): mixed
+{
+    if (is_object($o) && is_string($m)) {
+        $r = __nat_meth_find(__mir_object_class_id($o), $m);
+        if ($r !== 0 && (__nat_word(1, $r + 5) & 3) === 0) {
+            return __nat_thunk_call(__nat_word(1, $r + 3), __nat_word(1, $r + 4) !== 0 ? null : $o, $argc, $argv);
+        }
+    }
+    return __nat_call_dyn(__nat_dyn_vis($o, $m, $scope), $argc, $argv);
 }
 
 /** Display name of class id `$cid` (table 2, else the class-name table). */

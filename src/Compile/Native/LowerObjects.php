@@ -1906,6 +1906,12 @@ trait LowerObjects
         if ($this->freshObj($n->object)) {
             $this->reject('property store into a fresh object temp', '');
         }
+        if ($pk === 's' && $pt->class !== 'Ffi\\Ptr') {
+            $app = $this->propSelfAppend($n, $c, $off);
+            if ($app >= 0) {
+                return $app;
+            }
+        }
         $o = $this->expr($n->object);
         $this->nullGuard($n->object, $o, 'Attempt to assign property "' . $n->property . '" on null');
         if ($pk === 'c') {
@@ -2008,6 +2014,78 @@ trait LowerObjects
         $shown = $this->ct->has($decl) ? $this->ct->classes[$decl]->display() : $cd->display();
         $this->raiseIf('eq', $t, 0, true, 'Error', 'Typed property ' . \ltrim($shown, '\\') . '::$' . $prop . ' must not be accessed before initialization');
         $this->truncTmp($mark);
+    }
+
+    /**
+     * `$o->s = $o->s . a . b …` (`.=` on a plain string slot of `$c` at `$off`) in place, as {@see selfAppend} does for
+     * a local (without it each append copied the whole buffer: quadratic): the parts are evaluated first (php reads the
+     * slot after the right-hand side), `reserve` consumes the slot's reference and grows the buffer while it is unique,
+     * each part is written after the old bytes. A borrowed part that IS the slot's string (a caller's
+     * `$w->put($w->buf)`) is counted for the append, so `reserve` copies it instead of moving it under the part.
+     * -1 when the store is not that shape.
+     */
+    private function propSelfAppend(StoreProperty $n, string $c, int $off): int
+    {
+        $obj = $n->object;
+        if (!($n->value instanceof \Compile\Mir\Concat) || !($obj instanceof \Compile\Mir\LoadLocal) || $this->isRef($obj->name) || self::kind($obj->type) !== 'o') {
+            return -1;
+        }
+        /** @var Node[] $ops */
+        $ops = [];
+        $this->flatten($n->value, $ops);
+        $ops = self::mergeLits($ops);
+        $op0 = $ops[0];
+        if (\count($ops) < 2 || !($op0 instanceof PropertyAccess_) || $op0->property !== $n->property || self::kind($op0->type) !== 's'
+            || !($op0->object instanceof \Compile\Mir\LoadLocal) || $op0->object->name !== $obj->name) {
+            return -1;
+        }
+        $cnt = \count($ops);
+        for ($j = 1; $j < $cnt; $j++) {
+            if ($ops[$j] instanceof PropertyAccess_ && $ops[$j]->property === $n->property) {
+                // the slot itself (through any receiver) as a part: the general store
+                return -1;
+            }
+        }
+        $o = $this->expr($obj);
+        $this->nullGuard($obj, $o, 'Attempt to assign property "' . $n->property . '" on null');
+        $extra = $this->evalParts(\array_slice($ops, 1), false);
+        $this->initCheck($c, $n->property, $o, false);
+        $this->readonlyGuard($c, $n->property, $o);
+        $cur = $this->ldw($o, $off);
+        /** @var int[] $held */
+        $held = [];
+        foreach ($this->cpKind as $i => $kd) {
+            if ($kd === 0 && !$this->cpFresh[$i] && $this->cpLit[$i] === '') {
+                $yes = $this->f->newBlock();
+                $go = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$this->cpVal[$i], $cur], 0, false, '', 'eq', $yes->id, $go->id));
+                $this->start($yes);
+                $this->call(Runtime::RETAIN, [$cur], '');
+                $this->start($go);
+                $held[] = $i;
+            }
+        }
+        $s = $this->call(Runtime::RESERVE, [$cur, $extra], 's');
+        $ls = $this->ldw($s, MemoryAbi::STRING_LEN_OFFSET);
+        $p = $this->f->newVreg();
+        $this->emit(new LirOp('add', $p, [$s, $ls]));
+        $this->emitParts($p);
+        $nl = $this->alu('add', $ls, $extra);
+        $this->emit(new LirOp('st', -1, [$nl, $s], MemoryAbi::STRING_LEN_OFFSET));
+        $this->emit(new LirOp('stb', -1, [$this->kInt(0), $this->alu('add', $s, $nl)]));
+        $this->emit(new LirOp('st', -1, [$this->kInt(0), $s], MemoryAbi::STRING_HASH_OFFSET));
+        foreach ($held as $i) {
+            $yes = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->cpVal[$i], $cur], 0, false, '', 'eq', $yes->id, $go->id));
+            $this->start($yes);
+            $this->release($this->cpVal[$i]);
+            $this->start($go);
+        }
+        $this->releaseParts();
+        $this->emit(new LirOp('st', -1, [$s, $o], $off));
+        $this->initMark($c, $n->property, $o);
+        return $s;
     }
 
     /**
@@ -3352,6 +3430,17 @@ trait LowerObjects
             }
             $a = $b->f->newVreg();
             $b->mov($a, $b->call(ArrayRuntime::ALLOC, [$b->k(\count($props)), $b->k(1)]));
+            // no key php reads as an int (`"0"`): each entry written in place, the next slot after the last one set (an
+            // unset typed property is skipped), instead of a find-then-push per key; the keys are distinct immortal literals
+            $direct = true;
+            foreach ($props as $prop) {
+                if (\Compile\Mir\Type::isIntKey($this->propKey($cd, $c, $prop))) {
+                    $direct = false;
+                }
+            }
+            $q = $b->f->newVreg();
+            $b->mov($q, $b->addi($a, MemoryAbi::ARRAY_HEADER_SIZE));
+            $j = $b->k(0);
             foreach ($props as $prop) {
                 $skip = null;
                 $bit = $cd->initMapBit($prop);
@@ -3366,7 +3455,16 @@ trait LowerObjects
                 $get = $hooked ? ($cd->propHooks[$prop]['get'] ?? '') : '';
                 $v = $get !== '' ? $this->hookCell($b, $get, $p, $a) : $this->slotCell($b, $b->ld($p, $this->slotOf($c, $prop)), $this->slotType($c, $prop));
                 $key = $this->litB($b, $this->propKey($cd, $c, $prop));
-                $b->mov($a, $b->call(ArrayRuntime::SET_S, [$a, $key, $v]));
+                if ($direct) {
+                    $b->st($b->k(MemoryAbi::ARRAY_KIND_STRING), $q, MemoryAbi::ARRAY_ENTRY_KIND_OFFSET);
+                    $b->st($key, $q, MemoryAbi::ARRAY_ENTRY_KEY_OFFSET);
+                    $b->st($v, $q, MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET);
+                    $b->addi($q, MemoryAbi::ARRAY_ENTRY_SIZE, $q);
+                    $b->addi($j, 1, $j);
+                    $b->st($j, $a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+                } else {
+                    $b->mov($a, $b->call(ArrayRuntime::SET_S, [$a, $key, $v]));
+                }
                 if ($skip !== null) {
                     $b->br($skip);
                     $b->at($skip);
