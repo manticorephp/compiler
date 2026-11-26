@@ -2441,3 +2441,134 @@ not run: every change is native-only (`CompileArgs::$backend === 'native'` in th
 **Next** (by expected gain): the serial native code of the parent (~10 % of wall: the stdlib index, stdlib rounds,
 eh strip, inline graph run 1.3–2× slower than LLVM's code — the optimizer / allocator rounds of gaps.md item 8);
 `Block::$stmts`' cell elements (find the first-scan store in `OwnershipFlow::finish`); #827; #826.
+
+## 45. Codegen quality and runtime tails, round 5 (2026-11-26, `spike/native-codegen`)
+
+Plan: gaps.md items 8 / 9 (native within ~10 % of LLVM `-O2` on runtime and on the self-compile wall), the
+round-4 leftovers, #826, #827. Base: the epic at `1c4dc0392`. Method as §43 (macOS arm64, shared host, best of 5
+wall per case through a PHP `hrtime` wrapper — `/usr/bin/time -p` rounds to 10 ms, too coarse for these cases —
+native vs LLVM `-O2` built by the same compiler, outputs compared; the cases printing their own timing lines differ
+by those lines only). Host noise between two runs of the same binaries: ±3 % per case, ~1 % on the geomean.
+
+### What was measured first
+
+- **Allocator.** `RangeScan` already was a linear scan over exact live ranges with lifetime holes; a value live
+  across a call could only take x19–x27 (x86_64: rbx, r12–r14; no callee-saved xmm), and with none free the
+  interval ending last was evicted or the value spilled whole-interval. The bench cases' hot loops hold few
+  values: a static count of `sp`-relative loads / stores in the native binaries was 0.1–5 % of the instructions,
+  mostly prologue / outgoing-argument traffic. The fix below measured within noise on `bench/cases` (native
+  geomean 0.976× of before while the LLVM column moved 0.968× on the same re-run: no signal).
+- **loop (1.35×)** is not the allocator: the body is 11 instructions, the excess is the overflow checks on
+  `$acc * 3 + ($i & 7)` that LLVM drops by value range (it knows `$argc` is an int32 and `& 0x3FFFFFFF` bounds the
+  loop-carried value; it also strength-reduces `* 3`). Native has no range analysis on loop-carried values.
+- **The json family is most of the geomean gap**: by log ratio the ten json cases sum to ~9.8 of the ~12.2 total
+  (57 cases at 1.24×). A json_records profile is flat — `__mc_json_obj` (key loop), `memmove` / `memcpy` stubs
+  (short appends), key escaping per record (`__mc_json_esc_into` + `esc_size`), cell retain / drop per member,
+  loop-arena enter / leave per call. LLVM's encoder is an IR emitter with a tag switch; the PHP walker cannot
+  reach it by local fixes. A native LIR encoder (the `ArrayRuntime` walk with a tag switch, ints / floats
+  formatted into the buffer, object members through the class's key cache) is the next lever — not built here.
+- **sprintf** (200 k `"%05d-%.2f-%s"`): 21 % `__mc_format`'s own scan, ~15 % the argument pack (cell drop / string
+  release per argument), the rest libc's `snprintf` for `%.2f` (LLVM pays it too).
+
+### Changes
+
+| step (commit) | measure | LLVM | native before | native after |
+|---|---|---|---|---|
+| 1. regalloc: spill choice by cost (uses + defs, 8^loop depth from layout back edges) instead of furthest end; a value live across calls with no callee-saved register free takes a free caller-saved one, stored to its slot before each call it crosses and reloaded after, when those calls cost less than a reload per use (`Alloc::$save`, both Isels) (`cfa150cf5`) | `bench/cases` native geomean | — | 1.000 | 0.976 (noise: LLVM column 0.968 on the same re-run) |
+| 2. #826: `array_sum` / `array_product` over an int list go on in float after an overflow (the prelude body catches the checked op's `ArithmeticError`, then `(float)` partial + the rest); native's wrapping inline int sum dropped (`123c47f1c`) | repro | ArithmeticError | `int(-67000202)` | `float(-66998272)` (php) |
+| 3. #827: no LLVM prologue copy of a cell-typed array param (`VecCopyOnAssign::paramCopiedOnEntry`) (`d29f7444d`) | `mc1` vs LLVM-built output | | 614 functions differ | see the `mc1` check |
+| 4. sprintf / printf with a literal format parsed at compile time (`LowerBuiltins::formatSite`: literal runs + `__mc_fmt_d` / `__mc_fmt_f` / the string / the engine on one spec) (`4dd34db08`) | sprintf | 0.082 | 0.151 | **0.066** |
+| 5. LIR `eqany` (arm64 `cmp` + `ccmp #4, ne` chain + `cset`; x86_64 `cmp` / `sete` / `or`): the int-list walk tests four words per branch (`8f065b953`) | in_array_int | 0.026 | 0.077 | **0.041** |
+
+**#827, the root cause.** Hashes of every function's MIR after each pass, under the LLVM-built compiler and under
+`mc1`, first differ after `InferTypes #1` (70 functions; `LowerFromAst` .. `DeadStore` identical). `MANTICORE_STATS`
+named the step: `rescan byref_elem_second fns=0` under the LLVM-built compiler, `fns=21181` under `mc1`. The call
+is `inferFunctionsForScope($module, 'byref_elem_second')` — `?array $only = null` omitted, with an
+`@param array<string, bool>|null $only` docblock and `$only[$u] = true` in the body. The param lowers to a cell; the
+LLVM prologue copied it anyway as an array param the body writes (`paramCopiedOnEntry`): the null cell's payload
+became an empty array stored back untagged, `$only !== null` held, and the rescan selected nothing. `mc1` ran the
+source as written. Small form (`tests/aot/cases/nullable_array_param_doc_default_null.php`): the LLVM build printed
+`r1:arr1 … other:arr1 r3:arr1`, php `r1:null … other:null r3:null`. A cell param's writes already separate
+through the cell COW after the entry retain (OwnershipFlow never owned a cell copy, so the copy also leaked).
+With the rescan running under both compilers, the one `vec[cell]` literal handed to `LirOp::__construct`'s
+`list<int> $srcs` (the new `eqany` sources, built from a closure's untyped `array $ws`) floored the param for the
+whole compiler; that literal is typed `list<int>` now. The fix needs a generation to take effect in the compiler
+itself (a compiler built by a buggy one still skips the rescan): `bin/build` twice.
+
+**Not done:** general LICM / GVN / SCCP beyond the existing `LocalOpt` (const-prop, local CSE, strength), `Gcse`,
+`Licm` (constants / addresses in call-free loops): no profile pointed at a missing redundancy elimination; the
+measurable code-quality gaps were the overflow checks (needs value ranges on loop-carried values), the json walker
+and libc formatting. NEON was not added: the `ccmp` chain took in_array_int from 2.87× to 1.54× without vector
+registers in the encoder. implode_int's float half (2.4×) and json decode are untouched.
+
+**Full `bench/cases`, after** (geomean **1.22×** over 57 cases; base re-measured the same day **1.24×**):
+
+| case | LLVM | native | × | case | LLVM | native | × |
+|---|---|---|---|---|---|---|---|
+| alloc_churn | 0.035 | 0.046 | 1.30 | json_decode_records | 0.066 | 0.190 | 2.90 |
+| array | 0.094 | 0.063 | 0.67 | json_decode | 0.105 | 0.249 | 2.36 |
+| assoc_small | 0.044 | 0.046 | 1.06 | json_deep | 0.029 | 0.061 | 2.12 |
+| assoc | 0.075 | 0.081 | 1.09 | json_escape_heavy | 0.029 | 0.043 | 1.49 |
+| bcmath_big | 0.012 | 0.010 | 0.79 | json_objects | 0.090 | 0.429 | 4.77 |
+| bcmath_money | 0.091 | 0.088 | 0.96 | json_pretty | 0.025 | 0.065 | 2.56 |
+| bcmath_number | 0.134 | 0.152 | 1.13 | json_records | 0.212 | 0.785 | 3.70 |
+| closures | 0.036 | 0.015 | 0.41 | json_utf8 | 0.065 | 0.190 | 2.91 |
+| crc32 | 0.035 | 0.040 | 1.15 | json | 0.054 | 0.172 | 3.21 |
+| dijkstra | 0.028 | 0.020 | 0.71 | ksort_asort | 0.019 | 0.019 | 0.99 |
+| dyn_dispatch | 0.498 | 0.832 | 1.67 | loop | 0.076 | 0.102 | 1.34 |
+| explode | 0.053 | 0.075 | 1.42 | mandelbrot | 0.043 | 0.041 | 0.97 |
+| fib | 0.139 | 0.153 | 1.11 | mathf | 0.025 | 0.023 | 0.94 |
+| fiber_pingpong | 0.040 | 0.052 | 1.32 | matmul | 0.018 | 0.011 | 0.63 |
+| fiber_switch | 0.067 | 0.083 | 1.24 | nbody | 0.050 | 0.039 | 0.78 |
+| foreach_assoc | 0.033 | 0.032 | 0.99 | nested_array_local | 0.018 | 0.020 | 1.09 |
+| funcarr | 0.046 | 0.058 | 1.25 | net_bulk | 0.020 | 0.020 | 1.03 |
+| generator_yield | 0.031 | 0.048 | 1.54 | net_lines | 0.031 | 0.028 | 0.92 |
+| htmlspecialchars | 0.100 | 0.121 | 1.21 | oop | 0.064 | 0.048 | 0.75 |
+| http_parse ¹ | 0.958 | 1.204 | 1.26 | refslot | 0.013 | 0.010 | 0.75 |
+| http_scale ¹ | 1.001 | 1.228 | 1.23 | sieve | 0.044 | 0.033 | 0.75 |
+| implode_int | 0.026 | 0.062 | 2.42 | sort | 0.020 | 0.030 | 1.51 |
+| in_array_int | 0.026 | 0.041 | 1.54 | spectralnorm | 0.026 | 0.032 | 1.22 |
+| in_array | 0.073 | 0.078 | 1.06 | sprintf | 0.082 | 0.066 | 0.80 |
+| json_decode_object | 0.021 | 0.043 | 2.01 | strcat | 0.108 | 0.076 | 0.70 |
+| strops | 0.026 | 0.028 | 1.05 | throw_catch | 0.037 | 0.025 | 0.69 |
+| tokenize ¹ | 0.046 | 0.045 | 0.96 | typed_coerce | 0.720 | 0.856 | 1.19 |
+| unset_churn | 0.011 | 0.010 | 0.84 | variadic_pack | 0.054 | 0.061 | 1.13 |
+| wordcount | 0.025 | 0.028 | 1.10 | | | | |
+
+¹ own timing lines: no php parity check; both backends agree.
+
+**Self-compile** (gaps.md 7c; `--backend=native --no-analyze --no-cache -j 9 src`, `/usr/bin/time -l`, back to back,
+two runs each, final tree `8f065b953`):
+
+| compiler | wall | user | peak RSS | footprint |
+|---|---|---|---|---|
+| LLVM-built (`bin/manticore`) | 95.5 / 94.3 s | 213.3 / 211.2 s | 2.57 / 2.83 GB | 2.78 / 2.71 GB |
+| `mc1` (built by it, native) | 105.0 / 102.6 s | 216.6 / 212.6 s | 2.26 / 2.26 GB | 2.13 / 2.13 GB |
+
+`mc1` / LLVM-built: **wall 1.09×** (§44: 1.10–1.13×), user 1.01×, footprint 0.77×. Both front ends now run the
+`byref_elem_second` rescan over the whole module (~0.9 s: the LLVM-built compiler skipped it before #827's fix,
+which also costs it that second). The parent's serial code is still the wall gap; the allocator change did not
+move it measurably.
+
+**The `mc1` check** (final tree): (a) `mc2` (built by `mc1`) and `mc3` (built by `mc2`) differ in 49 bytes
+(`LC_UUID` and the signature). (c) `mc1`'s output (`mc2`) against the LLVM-built compiler's (`mc1`): `__text`
+identical in size (116 347 728 B; §44: 614 functions differed, −147 KB) — #827 is gone. `__TEXT,__const` differs
+by +528 B (= 33 rows of 16 B), the first difference in a closure's cycle-collector table (`nrt_cct_clo_25`: 1 row
+under the LLVM-built compiler, 2 under `mc1`). `LowerCycles::ccClosureRows` adds an object row when `ccTargets()`
+(`?string[]`, null = any class) `!== []` — the shape of #824 (natively a null `?array` and `[]` compare equal),
+open; not confirmed nor fixed this round. (b) `MC=bin/mc1 tests/native/run.sh -P 4`: see Checks.
+
+**Checks** (HEAD `8f065b953` + these docs): `bin/build` three times after the last compiler change, gen1 == gen2 ==
+gen3 (`b6eb252e`, stdlib `5fa050da`); `tests/native/run.sh -P 4` 528 / 528 + scaling ok (2.41 / 1.85; new cases
+`regalloc_split_calls`, `sprintf_literal_site`, `in_array_quad`, `array_sum_int_overflow_promotes`);
+`MC=bin/mc1 tests/native/run.sh -P 4` 528 / 528, scaling ok (2.17 / 2.26); `tests/aot/run.sh -j 4..6 -k` (LLVM)
+array_sum (2), sprintf (13), printf (18), format (10), in_array (7), nullable (22), default_null (2), param (171),
+copy (14), cow (10), mixed (84), cell_ (133): all pass; new `nullable_array_param_doc_default_null` (LLVM printed
+`arr1` for the omitted / null arguments before the fix). `native_refusals.sh --run` alone on the host: **2822 pass /
+28 wrong** (baseline 2820 / 28).
+
+**What remains** (by expected gain): a native LIR json encoder and decoder (json ≈ 80 % of the remaining runtime
+log gap); value ranges on loop-carried ints (overflow checks: loop 1.34×); the parent's serial code for the
+self-compile wall (1.09×) — profile `mc1`'s front end phase by phase again now that the two compilers compute the
+same thing; #824 (null `?array` vs `[]` natively; the last `mc1` / LLVM-built output difference); implode_int's
+floats; dyn_dispatch's callable-array / static-name rows.

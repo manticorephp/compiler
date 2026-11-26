@@ -74,6 +74,9 @@ final class Routes
         'in_array' => ['__mc_search', '__nat_in_array', 'array_search'],
         'max' => ['__mc_minmax_of', '__mc_minmax2', '__mc_minmax_n'],
         'array_sum' => ['__nat_array_sum'],
+        // a literal format's conversions ({@see LowerBuiltins::formatSite})
+        'sprintf' => ['__mc_fmt_d', '__mc_fmt_f'],
+        'printf' => ['__mc_fmt_d', '__mc_fmt_f'],
         // of a cell lvalue (MirFixups)
         'array_shift' => ['__nat_array_shift_ref'],
         'array_pop' => ['__nat_array_pop_ref'],

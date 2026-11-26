@@ -137,6 +137,8 @@ final class AsmText
                 return "\tcmp " . $x(0) . ', #' . $in->imm;
             case 'cset':
                 return "\tcset " . $x(0) . ', ' . self::CONDS[$in->imm];
+            case 'ccmpz':
+                return "\tccmp " . $x(0) . ', ' . $x(1) . ', #4, ' . self::CONDS[$in->imm];
             case 'b':
                 return "\tb " . $this->label($in->sym);
             case 'bcond':

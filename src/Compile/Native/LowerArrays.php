@@ -2381,10 +2381,9 @@ trait LowerArrays
             $el = $a[0]->type->element;
             $ek = $el === null ? '' : $el->kind;
             $rk = $n->type->kind;
-            if (($ek === Type::KIND_INT && $rk === Type::KIND_INT) || ($ek === Type::KIND_FLOAT && $rk === Type::KIND_FLOAT)) {
+            if ($ek === Type::KIND_FLOAT && $rk === Type::KIND_FLOAT) {
                 $arr = $this->arrBase($a[0]);
-                $f = $ek === Type::KIND_FLOAT;
-                return $this->doneWith($a[0], $arr, $this->call($f ? ArrayRuntime::SUM_F : ArrayRuntime::SUM, [$arr], $f ? 'f' : 'i'));
+                return $this->doneWith($a[0], $arr, $this->call(ArrayRuntime::SUM_F, [$arr], 'f'));
             }
             $rkk = self::kind($n->type);
             if (!isset($this->callees['__nat_array_sum']) || !\in_array($rkk, ['i', 'f', 'c'], true) || !\in_array(self::kind($a[0]->type), ['a', 'c'], true)) {

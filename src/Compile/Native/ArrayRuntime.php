@@ -54,7 +54,6 @@ final class ArrayRuntime
     public const STR_EQ = '__nrt_str_eq';
     public const IN_ARRAY = '__nrt_a_in';
     public const IN_ARRAY_S = '__nrt_a_in_s';
-    public const SUM = '__nrt_a_sum';
     public const SUM_F = '__nrt_a_sum_f';
     public const IMPLODE = '__nrt_a_implode';
     /** `key_msg*(key)` → php's `Undefined array key 5` / `Undefined array key "y"`, +1 (the missing-key raise). */
@@ -215,10 +214,8 @@ final class ArrayRuntime
             $this->inArray($b, false);
         } elseif ($name === self::IN_ARRAY_S) {
             $this->inArray($b, true);
-        } elseif ($name === self::SUM) {
-            $this->sum($b, false);
         } elseif ($name === self::SUM_F) {
-            $this->sum($b, true);
+            $this->sumF($b);
         } elseif ($name === self::IMPLODE) {
             $this->implode($b);
         } elseif ($name === self::KEY_MSG || $name === self::KEY_MSG_S || $name === self::KEY_MSG_C) {
@@ -2831,7 +2828,7 @@ final class ArrayRuntime
      * one bound test and one pointer step per four elements (bench `in_array_int`: LLVM vectorizes this).
      * @param callable(LirBuilder, int): void $body
      */
-    private function walk(LirBuilder $b, int $a, callable $body): void
+    private function walk(LirBuilder $b, int $a, callable $body, ?callable $quad = null): void
     {
         $len = $b->call(self::LIVE_LEN, [$a]);
         $go = $b->block();
@@ -2842,21 +2839,24 @@ final class ArrayRuntime
         $b->at($go);
         $b->cbr('ne', self::hashed($b, $a), 0, true, $hs, $packed);
         $b->at($packed);
-        $this->walkLoop($b, $b->addi($a, self::H), $len, 8, $body, $done);
+        $this->walkLoop($b, $b->addi($a, self::H), $len, 8, $body, $done, $quad);
         $b->at($hs);
-        $this->walkLoop($b, $b->addi($a, self::H + self::V_OFF), $len, self::ESZ, $body, $done);
+        $this->walkLoop($b, $b->addi($a, self::H + self::V_OFF), $len, self::ESZ, $body, $done, $quad);
         $b->at($done);
     }
 
     /**
-     * `$len` (> 0) elements of `$esz` bytes from `$p`, unrolled by four, then `br $done`.
+     * `$len` (> 0) elements of `$esz` bytes from `$p`, unrolled by four, then `br $done`. `$quad`, when given, takes the
+     * four words of an unrolled trip at once (`$body` still takes the tail one by one).
      * @param callable(LirBuilder, int): void $body
+     * @param ?callable(LirBuilder, list<int>): void $quad
      */
-    private function walkLoop(LirBuilder $b, int $p0, int $len, int $esz, callable $body, LirBlock $done): void
+    private function walkLoop(LirBuilder $b, int $p0, int $len, int $esz, callable $body, LirBlock $done, ?callable $quad = null): void
     {
         $p = $b->f->newVreg();
         $b->mov($p, $p0);
         $i = $b->k(0);
+        $four = $quad;
         $l4 = $b->block();
         $quad = $b->block();
         $l1 = $b->block();
@@ -2865,8 +2865,17 @@ final class ArrayRuntime
         $b->at($l4);
         $b->cbr('gt', $b->addi($i, 4), $len, false, $l1, $quad);
         $b->at($quad);
-        for ($k = 0; $k < 4; $k++) {
-            $body($b, $b->ld($p, $k * $esz));
+        if ($four !== null) {
+            /** @var list<int> $ws */
+            $ws = [];
+            for ($k = 0; $k < 4; $k++) {
+                $ws[] = $b->ld($p, $k * $esz);
+            }
+            $four($b, $ws);
+        } else {
+            for ($k = 0; $k < 4; $k++) {
+                $body($b, $b->ld($p, $k * $esz));
+            }
         }
         $b->addi($p, 4 * $esz, $p);
         $b->addi($i, 4, $i);
@@ -2896,28 +2905,35 @@ final class ArrayRuntime
             $b->at($yes);
             $b->ret($b->k(1));
             $b->at($no);
+        }, $str ? null : function (LirBuilder $b, array $ws) use ($v): void {
+            // four raw words against the needle in one test (arm64: cmp + three ccmp)
+            /** @var list<int> $srcs (a typed list: a cell-element literal here floors `LirOp::$srcs` program-wide) */
+            $srcs = [$v];
+            foreach ($ws as $w) {
+                $srcs[] = (int)$w;
+            }
+            $hit = $b->f->newVreg();
+            $b->emit(new LirOp('eqany', $hit, $srcs));
+            $yes = $b->block();
+            $no = $b->block();
+            $b->cbr('ne', $hit, 0, true, $yes, $no);
+            $b->at($yes);
+            $b->ret($b->k(1));
+            $b->at($no);
         });
         $b->ret($b->k(0));
     }
 
-    /** `array_sum`: wrapping int sum, or a float sum over double bits (`$float`). */
-    private function sum(LirBuilder $b, bool $float): void
+    /** `array_sum` of a float list: a float sum over double bits. (An int list's sum is `int|float`, the prelude body's.) */
+    private function sumF(LirBuilder $b): void
     {
         $a = $b->param();
-        if ($float) {
-            $acc = $b->f->newFvreg();
-            $b->emit(new LirOp('fconst', $acc, [], 0));
-            $this->walk($b, $a, function (LirBuilder $b, int $w) use ($acc): void {
-                $d = $b->f->newFvreg();
-                $b->emit(new LirOp('bitsf', $d, [$w]));
-                $b->emit(new LirOp('fadd', $acc, [$acc, $d]));
-            });
-            $b->ret($acc);
-            return;
-        }
-        $acc = $b->k(0);
+        $acc = $b->f->newFvreg();
+        $b->emit(new LirOp('fconst', $acc, [], 0));
         $this->walk($b, $a, function (LirBuilder $b, int $w) use ($acc): void {
-            $b->op('add', $acc, $w, $acc);
+            $d = $b->f->newFvreg();
+            $b->emit(new LirOp('bitsf', $d, [$w]));
+            $b->emit(new LirOp('fadd', $acc, [$acc, $d]));
         });
         $b->ret($acc);
     }

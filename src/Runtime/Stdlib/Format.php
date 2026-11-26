@@ -24,6 +24,38 @@ function __mc_pad(string $s, int $width, string $pad, bool $left): string
 }
 
 /**
+ * `%d` with at most a sign, a width and a zero / space pad (not both `-` and `0`): the digits, then the pad (C's output
+ * for these). Also what the native backend calls for such a conversion of a literal format ({@see \Compile\Native\LowerBuiltins}).
+ */
+function __mc_fmt_d(int $iv, int $width, bool $zero, bool $left, bool $plus): string
+{
+    $piece = $plus && $iv >= 0 ? '+' . (string)$iv : (string)$iv;
+    $len = \strlen($piece);
+    if ($width <= $len) {
+        return $piece;
+    }
+    if ($left || !$zero) {
+        return \__mc_pad($piece, $width, ' ', $left);
+    }
+    if ($iv < 0 || $plus) {
+        return $piece[0] . \str_repeat('0', $width - $len) . \substr($piece, 1);
+    }
+    return \str_repeat('0', $width - $len) . $piece;
+}
+
+/**
+ * `%f` / `%F` by the C format `$core` (flags, width, precision, conversion; no custom pad). PHP prints negative zero
+ * as `0` (C's snprintf keeps the sign bit), and a non-finite float as NaN / INF / -INF, ignoring width, sign and precision.
+ */
+function __mc_fmt_f(string $core, float $fv): string
+{
+    if ($fv === 0.0) { $fv = 0.0; }
+    return ($fv !== $fv || $fv - $fv !== 0.0)
+        ? ($fv !== $fv ? 'NaN' : ($fv < 0.0 ? '-INF' : 'INF'))
+        : \__mc_fmt_float($core, $fv);
+}
+
+/**
  * Format $args against the PHP printf spec $fmt.
  * @param array<int,mixed> $args
  */
@@ -122,34 +154,17 @@ function __mc_format(string $fmt, array $args): string
             // a string with at most a width: padded here, no C format built
             $piece = $width > \strlen($arg) ? \__mc_pad($arg, $width, ' ', $left) : $arg;
         } elseif (($cv === 100 || $cv === 105) && !$custom && !$hasPrec && !($left && $zero)) {
-            // %d with at most a sign, a width and a zero / space pad: the digits, then the pad (C's output for these)
-            $iv = \is_int($arg) ? $arg : (int)$arg;
-            $piece = $plus && $iv >= 0 ? '+' . (string)$iv : (string)$iv;
-            $len = \strlen($piece);
-            if ($width > $len) {
-                if ($left || !$zero) {
-                    $piece = \__mc_pad($piece, $width, ' ', $left);
-                } elseif ($iv < 0 || $plus) {
-                    $piece = $piece[0] . \str_repeat('0', $width - $len) . \substr($piece, 1);
-                } else {
-                    $piece = \str_repeat('0', $width - $len) . $piece;
-                }
-            }
+            $piece = \__mc_fmt_d(\is_int($arg) ? $arg : (int)$arg, $width, $zero, $left, $plus);
         } elseif ($cv === 115) {
             $cfmt = $custom ? ('%' . $precPart . 's') : ('%' . ($left ? '-' : '') . $width . $precPart . 's');
             $piece = \__mc_fmt_str($cfmt, $arg);
         } elseif ($cv === 102 || $cv === 70) {
             // PHP prints negative zero as `0` (C's snprintf keeps the sign bit) —
             // normalise -0.0 to +0.0 before formatting.
-            $fv = (float)$arg;
-            if ($fv === 0.0) { $fv = 0.0; }
             $core = $custom
                 ? ('%' . $signPart . $precPart . $conv)
                 : ('%' . ($left ? '-' : '') . $signPart . ($zero ? '0' : '') . $width . $precPart . $conv);
-            // php prints a non-finite float as NaN / INF / -INF and ignores width, sign and precision.
-            $piece = ($fv !== $fv || $fv - $fv !== 0.0)
-                ? ($fv !== $fv ? 'NaN' : ($fv < 0.0 ? '-INF' : 'INF'))
-                : \__mc_fmt_float($core, $fv);
+            $piece = \__mc_fmt_f($core, (float)$arg);
         } elseif ($cv === 101 || $cv === 69 || $cv === 103 || $cv === 71) {
             // Exponent conversions: snprintf gives C's 2-digit exponent (`e+04`),
             // which __mc_fix_exp shrinks to PHP's minimum (`e+4`). That changes the

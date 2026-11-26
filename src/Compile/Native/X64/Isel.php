@@ -64,6 +64,8 @@ final class Isel
     public static bool $noLeaf = false;
     private int $label = 0;
     private int $trap = -1;
+    /** Position of the op being selected, counted as {@see \Compile\Native\Ranges} counts it */
+    private int $pos = 0;
     /** rbp frame: every function but an empty leaf */
     private bool $record = false;
     private int $lastLine = 0;
@@ -107,6 +109,7 @@ final class Isel
         $this->lastScope = 0;
         $this->prologue();
         $nb = \count($f->blocks);
+        $this->pos = 0;
         foreach ($f->blocks as $bi => $b) {
             $next = $bi + 1 < $nb ? $f->blocks[$bi + 1]->id : -1;
             if (isset($f->inlined[$b->id])) {
@@ -123,10 +126,12 @@ final class Isel
                     }
                     $k--;
                     $this->params($run);
+                    $this->pos += \count($run);
                     continue;
                 }
                 $this->loc($ops[$k]);
                 $this->op($ops[$k], $next);
+                $this->pos++;
             }
         }
         if ($this->trap >= 0) {
@@ -750,6 +755,24 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'eqany') {
+            // per word: cmp, sete, or-ed into rcx (no conditional compare on x86)
+            $x = $this->src($op->srcs[0], self::R11);
+            $n = \count($op->srcs);
+            for ($k = 1; $k < $n; $k++) {
+                $this->i('cmp', [$this->src($op->srcs[$k], self::RAX), $x]);
+                $t = $k === 1 ? self::RCX : self::RDX;
+                $this->i('setcc', [$t], self::ICOND['eq']);
+                $this->i('movzxb', [$t, $t]);
+                if ($k > 1) {
+                    $this->i('or', [self::RCX, self::RDX]);
+                }
+            }
+            $d = $this->dstReg($op->dst);
+            $this->mov($d, self::RCX);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
         if ($o === 'cset') {
             $cc = $this->compare($op);
             $d = $this->dstReg($op->dst);
@@ -958,6 +981,14 @@ final class Isel
      */
     private function call(LirOp $op): void
     {
+        /** @var list<int> $saved caller-saved registers held across this call ({@see \Compile\Native\Alloc::$save}) */
+        $saved = [];
+        foreach ($this->ra->save[$this->pos] ?? [] as $v) {
+            if (($this->ra->reg[$v] ?? -1) >= 0) {
+                $saved[] = $v;
+                $this->i($this->isF($v) ? 'stsd' : 'st', [$this->ra->reg[$v], self::RSP], $this->slotOff($v));
+            }
+        }
         $srcs = $op->srcs;
         if ($op->op === 'calli') {
             $fp = \array_shift($srcs);
@@ -1022,6 +1053,9 @@ final class Isel
         }
         if ($op->dst >= 0) {
             $this->setFrom($op->dst, $this->isF($op->dst) ? 0 : self::RAX);
+        }
+        foreach ($saved as $v) {
+            $this->i($this->isF($v) ? 'ldsd' : 'ld', [$this->ra->reg[$v], self::RSP], $this->slotOff($v));
         }
     }
 

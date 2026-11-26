@@ -1,0 +1,8 @@
+r1:null r2:arr2 other:null r3:null caller:1
+NULL
+NULL
+array(1) {
+  ["n"]=>
+  int(5)
+}
+1 2

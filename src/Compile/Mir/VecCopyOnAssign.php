@@ -77,6 +77,11 @@ final class VecCopyOnAssign
     {
         if ($fn->isGenerator) { return false; }
         if ($p->byRef || !$p->arrayHinted) { return false; }
+        // A param typed CELL (`?array` with an `array<K, V>|null` docblock) is not an array buffer: it may hold the null
+        // an omitted `?array` defaults to, and its element writes separate through the cell COW
+        // (`__mir_array_cow_cell`, after the entry retain). Copied, the null came back an empty array — `$only !== null`
+        // held for an omitted argument (#827) — and the copy was never released (OwnershipFlow owns no cell copy).
+        if ($p->type->kind === \Compile\Mir\Type::KIND_CELL) { return false; }
         // (a reflection trampoline binds its args' elements on purpose: a REF cell writes through, a value is a throwaway)
         return self::storesInto($fn->body, $p->name) || self::mutatedByBuiltin($fn->body, $p->name)
             || self::refTaken($fn->body, $p->name, !\str_starts_with($fn->name, '__mc_rtramp_'));
