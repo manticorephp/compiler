@@ -2275,6 +2275,17 @@ final class InferTypes implements Pass
         return $p !== null && $p->byRef;
     }
 
+    /** `fn#idx` names a by-value docblock element claim ({@see \Compile\Mir\Param::$docElemClaim}) on the native backend. */
+    private function nativeClaimStands(string $key): bool
+    {
+        if (\Manticore\CompileArgs::$backend !== 'native') { return false; }
+        $cut = \strrpos($key, '#');
+        if ($cut === false) { return false; }
+        $fn = $this->fnByName[\substr($key, 0, $cut)] ?? null;
+        $p = $fn === null ? null : ($fn->params[(int)\substr($key, $cut + 1)] ?? null);
+        return $p !== null && $p->docElemClaim && !$p->byRef && !$p->variadic;
+    }
+
     private function declaringFn(string $class, string $method): string
     {
         $owner = $this->resolveMethodClass($class, $method);
@@ -2452,7 +2463,14 @@ final class InferTypes implements Pass
                     // shape a specialized caller produces when it forwards its
                     // own erased element (`wrap$mono$…(assoc[string,cell])`
                     // calling `build($v)`).
-                    if ($a->type->kind === Type::KIND_CELL) { $sawCell[$key] = true; }
+                    //
+                    // Natively a docblock element claim is not floored by a bare cell: the call converts the cell's
+                    // array to the claimed class at the site ({@see \Compile\Native\LowerCells::cellArg}, a TypeError
+                    // when it breaks the claim), so the claim stands for every typed site. Floored, one nullable
+                    // array (`array_pop` of a list of arrays is a cell natively) re-typed a whole recursive group of
+                    // `array<string, int>` signatures to cell elements, and each typed caller then converted its
+                    // buffer at every call (Flow\Forward: 1.4 GB of per-node copies in the native-built compiler).
+                    if ($a->type->kind === Type::KIND_CELL && !$this->nativeClaimStands($key)) { $sawCell[$key] = true; }
                     $conflict[$key] = true; continue;
                 }
                 // All call sites must agree on the shape (all vec, or all assoc
