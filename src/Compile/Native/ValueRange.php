@@ -71,6 +71,10 @@ final class ValueRange
         foreach ($other as $v => $_) {
             unset($argc[$v]);
         }
+        $rel = self::relevant($f);
+        if (\count($rel) === 0) {
+            return;
+        }
         /** @var array<int, array<int, int>> $out block index → its exit state */
         $out = [];
         /** @var array<int, bool> $done blocks with an exit state */
@@ -88,7 +92,7 @@ final class ValueRange
         while (\count($work) > 0) {
             $i = \array_pop($work);
             unset($queued[$i]);
-            $st = self::transfer($f->blocks[$i], self::entry($i, $preds[$i], $out, $done), $argc, -1);
+            $st = self::transfer($f->blocks[$i], self::entry($i, $preds[$i], $out, $done), $argc, $rel, -1);
             $v = ($visits[$i] ?? 0) + 1;
             $visits[$i] = $v;
             if (isset($done[$i])) {
@@ -121,7 +125,7 @@ final class ValueRange
                 continue;
             }
             // the state before the terminator: the block replayed up to it
-            $st = self::transfer($b, self::entry($i, $preds[$i], $out, $done), $argc, $n - 1);
+            $st = self::transfer($b, self::entry($i, $preds[$i], $out, $done), $argc, $rel, $n - 1);
             $a = $t->srcs[0];
             $c = $t->srcs[1];
             $lo = 0;
@@ -138,6 +142,72 @@ final class ValueRange
             $b->ops[$n - 1] = $plain;
             $b->ops[] = $br;
         }
+    }
+
+    /**
+     * The vregs whose range can reach an `ovf` operand: the operands, then the sources of the range-carrying ops that
+     * define them, transitively. Only these are tracked (a state of every constant in every block was quadratic in a
+     * big `__main`). Empty when no such chain starts at a range source (a constant, a mask, a byte load, …).
+     * @return array<int, bool>
+     */
+    private static function relevant(LirFunc $f): array
+    {
+        /** @var array<int, int[]> $srcsOf vreg → the sources of the range-carrying ops defining it */
+        $srcsOf = [];
+        /** @var array<int, bool> $source vregs some op defines with a range of its own */
+        $source = [];
+        /** @var int[] $work */
+        $work = [];
+        /** @var array<int, bool> $rel */
+        $rel = [];
+        foreach ($f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                $o = $op->op;
+                $d = $op->dst;
+                if ($o === 'ovf') {
+                    foreach ($op->srcs as $s) {
+                        if (!isset($rel[$s])) {
+                            $rel[$s] = true;
+                            $work[] = $s;
+                        }
+                    }
+                }
+                if ($d < 0) {
+                    continue;
+                }
+                if ($o === 'const' || $o === 'ldb' || $o === 'cset' || $o === 'eqany' || $o === 'andi' || $o === 'lsri' || $o === 'ld') {
+                    $source[$d] = true;
+                }
+                if ($o === 'mov' || $o === 'add' || $o === 'sub' || $o === 'mul' || $o === 'and' || $o === 'andi' || $o === 'lsri' || $o === 'asri'
+                    || $o === 'addi' || $o === 'subi' || $o === 'ovf') {
+                    if (!isset($srcsOf[$d])) {
+                        $srcsOf[$d] = [];
+                    }
+                    foreach ($op->srcs as $s) {
+                        $srcsOf[$d][] = $s;
+                    }
+                }
+            }
+        }
+        $any = false;
+        while (\count($work) > 0) {
+            $v = \array_pop($work);
+            if (isset($source[$v])) {
+                $any = true;
+            }
+            foreach ($srcsOf[$v] ?? [] as $s) {
+                if (!isset($rel[$s])) {
+                    $rel[$s] = true;
+                    $work[] = $s;
+                }
+            }
+        }
+        if (!$any) {
+            /** @var array<int, bool> $none */
+            $none = [];
+            return $none;
+        }
+        return $rel;
     }
 
     /**
@@ -181,15 +251,16 @@ final class ValueRange
     /**
      * @param array<int, int> $st
      * @param array<int, bool> $argc
+     * @param array<int, bool> $rel
      * @return array<int, int>
      */
-    private static function transfer(LirBlock $b, array $st, array $argc, int $upTo): array
+    private static function transfer(LirBlock $b, array $st, array $argc, array $rel, int $upTo): array
     {
         $n = $upTo < 0 ? \count($b->ops) : $upTo;
         for ($k = 0; $k < $n; $k++) {
             $op = $b->ops[$k];
             $d = $op->dst;
-            if ($d < 0) {
+            if ($d < 0 || !isset($rel[$d])) {
                 continue;
             }
             $known = false;
