@@ -2481,7 +2481,7 @@ trait LowerObjects
             }
             $this->start($join);
         } else {
-            $fp = $this->call(ObjectRuntime::FIND, [$this->shapeTable($byFn), $this->kInt($ncand), $cid], 'i');
+            $fp = $this->dispatchFp($byFn, $ncand, $cid);
             /** @var string[] $targets */
             $targets = [];
             foreach ($byFn as $fn => $_) {
@@ -2533,6 +2533,53 @@ trait LowerObjects
             $k .= \pack('P', $id);
         }
         return \substr(\sha1($k), 0, 16);
+    }
+
+    /**
+     * The target of a dispatch over more than four classes: a load from a table indexed by `cid - min` when the ids
+     * are dense enough (span <= 4n + 16 words; a hole holds 0, as a binary-search miss answers), else the binary
+     * search of the sorted shape table (`__nrt_find`).
+     * @param array<string, int[]> $byFn
+     */
+    private function dispatchFp(array $byFn, int $ncand, int $cid): int
+    {
+        /** @var array<int, string> $rows */
+        $rows = [];
+        foreach ($byFn as $fn => $ids) {
+            foreach ($ids as $id) {
+                $rows[$id] = self::symbol((string)$fn);
+            }
+        }
+        \ksort($rows);
+        $lo = (int)\array_key_first($rows);
+        $span = (int)\array_key_last($rows) - $lo + 1;
+        if ($span > 4 * $ncand + 16) {
+            return $this->call(ObjectRuntime::FIND, [$this->shapeTable($byFn), $this->kInt($ncand), $cid], 'i');
+        }
+        $bytes = \str_repeat("\0", 8 * $span);
+        /** @var array<int, string> $rel */
+        $rel = [];
+        foreach ($rows as $id => $fsym) {
+            $rel[8 * ($id - $lo)] = $fsym;
+        }
+        $sym = 'nrt_dshape_' . \substr(\sha1((string)$lo . "\x1e" . (string)$span . "\x1e" . \implode("\x1f", \array_map(
+            static fn(int $o, string $s): string => (string)$o . '=' . $s, \array_keys($rel), $rel))), 0, 16);
+        $this->ptrData[$sym] = $bytes;
+        $this->relocs[$sym] = $rel;
+        $fp = $this->f->newVreg();
+        $idx = $this->alu('sub', $cid, $this->kInt($lo));
+        $in = $this->f->newBlock();
+        $out = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$idx, $this->kInt($span)], 0, false, '', 'lo', $in->id, $out->id));
+        $this->start($in);
+        $this->emit(new LirOp('ld', $fp, [$this->alu('add', $this->adrSym($sym), $this->aluK('lsli', $idx, 3))], 0));
+        $this->br($join);
+        $this->start($out);
+        $this->emit(new LirOp('const', $fp, [], 0));
+        $this->br($join);
+        $this->start($join);
+        return $fp;
     }
 
     /**
