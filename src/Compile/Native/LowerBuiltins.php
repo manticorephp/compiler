@@ -77,6 +77,20 @@ trait LowerBuiltins
             $fd = $this->callees[self::ROUTES['explode']] ?? null;
             return $this->userCall($fd === null ? $c : $this->withDefaults($c, $fd));
         }
+        if (($name === 'sprintf' || $name === 'printf') && $argc >= 2 && $n->args[0] instanceof \Compile\Mir\StringConst) {
+            $site = $this->formatSite($n->args[0]->value, \array_slice($n->args, 1));
+            if ($site !== null) {
+                $s = $this->expr($site);
+                if ($name === 'sprintf') {
+                    return $s;
+                }
+                $this->call(Runtime::OUT_STR, [$s], '');
+                $len = $this->f->newVreg();
+                $this->emit(new LirOp('ld', $len, [$s], MemoryAbi::STRING_LEN_OFFSET));
+                $this->release($s);
+                return $len;
+            }
+        }
         if (($name === 'sprintf' || $name === 'printf') && $argc >= 1) {
             // the stdlib's runtime format engine over the arguments packed as a list of cells
             /** @var \Compile\Mir\ArrayElement_[] $els */
@@ -169,6 +183,121 @@ trait LowerBuiltins
      * unwind through it must drop.
      * @param \Compile\Mir\Node[] $args
      */
+    /**
+     * A literal sprintf format parsed here, once, into a concat of its literal runs and one conversion per argument:
+     * `%d` of an int with at most a sign / width / zero or space pad → `__mc_fmt_d`, `%f` of an int or float with flags,
+     * width and precision → `__mc_fmt_f` (C's snprintf by a format built here), `%s` alone of a string → the string; any
+     * other conversion → the runtime engine over that one spec and its argument. Each conversion depends on its own
+     * argument's value only (no `__toString`: a `%s` needs a string-typed argument for the bare arm), so converting
+     * argument i before argument i + 1 is evaluated is not observable. null — the runtime engine over the whole call —
+     * for a positional or custom-pad spec, a spread, an argument count the specs do not consume exactly, or a lone
+     * borrowed piece (the call's result is a fresh string).
+     * @param Node[] $args
+     */
+    private function formatSite(string $fmt, array $args): ?Node
+    {
+        foreach ($args as $a) {
+            if ($a instanceof \Compile\Mir\Spread_) {
+                return null;
+            }
+        }
+        /** @var Node[] $parts */
+        $parts = [];
+        $lit = '';
+        $n = \strlen($fmt);
+        $i = 0;
+        $seq = 0;
+        $fresh = false;
+        while ($i < $n) {
+            $c = $fmt[$i];
+            if ($c !== '%') {
+                $lit .= $c;
+                $i++;
+                continue;
+            }
+            if ($i + 1 < $n && $fmt[$i + 1] === '%') {
+                $lit .= '%';
+                $i += 2;
+                continue;
+            }
+            $j = $i + 1;
+            $left = false;
+            $plus = false;
+            $zero = false;
+            while ($j < $n && ($fmt[$j] === '-' || $fmt[$j] === '+' || $fmt[$j] === ' ' || $fmt[$j] === '0')) {
+                $left = $left || $fmt[$j] === '-';
+                $plus = $plus || $fmt[$j] === '+';
+                $zero = $zero || $fmt[$j] === '0';
+                $j++;
+            }
+            $width = 0;
+            $wd = '';
+            while ($j < $n && \ctype_digit($fmt[$j])) {
+                $wd .= $fmt[$j];
+                $j++;
+            }
+            if ($wd !== '') {
+                if (\strlen($wd) > 6) {
+                    return null;
+                }
+                $width = (int)$wd;
+            }
+            $prec = '';
+            $hasPrec = false;
+            if ($j < $n && $fmt[$j] === '.') {
+                $hasPrec = true;
+                $j++;
+                while ($j < $n && \ctype_digit($fmt[$j])) {
+                    $prec .= $fmt[$j];
+                    $j++;
+                }
+            }
+            // `N$` (positional), `'x` (custom pad), a trailing `%`: the runtime engine
+            if ($j >= $n || $fmt[$j] === '$' || $fmt[$j] === "'" || $seq >= \count($args)) {
+                return null;
+            }
+            $conv = $fmt[$j];
+            $spec = \substr($fmt, $i, $j + 1 - $i);
+            $i = $j + 1;
+            $arg = $args[$seq++];
+            $k = $arg->type->kind;
+            $piece = null;
+            if ($conv === 's' && $spec === '%s' && $k === Type::KIND_STRING) {
+                $piece = $arg;
+            } elseif (($conv === 'd' || $conv === 'i') && !$hasPrec && !($left && $zero) && $k === Type::KIND_INT) {
+                $piece = new Call('__mc_fmt_d', [$arg, new IntConst($width, Type::int_()), new BoolConst($zero, Type::bool_()),
+                    new BoolConst($left, Type::bool_()), new BoolConst($plus, Type::bool_())], Type::string_());
+            } elseif (($conv === 'f' || $conv === 'F') && ($k === Type::KIND_INT || $k === Type::KIND_FLOAT)) {
+                $core = '%' . ($left ? '-' : '') . ($plus ? '+' : '') . ($zero ? '0' : '') . (string)$width . ($hasPrec ? '.' . $prec : '') . $conv;
+                $fv = $k === Type::KIND_FLOAT ? $arg : new \Compile\Mir\Cast('float', $arg, Type::float_());
+                $piece = new Call('__mc_fmt_f', [new \Compile\Mir\StringConst($core, Type::string_()), $fv], Type::string_());
+            } else {
+                $piece = new Call(Routes::ROUTES['sprintf'], [new \Compile\Mir\StringConst($spec, Type::string_()),
+                    new \Compile\Mir\ArrayLit([new \Compile\Mir\ArrayElement_(null, $arg)], Type::vec(Type::cell()))], Type::string_());
+            }
+            if ($lit !== '') {
+                $parts[] = new \Compile\Mir\StringConst($lit, Type::string_());
+                $lit = '';
+            }
+            $fresh = $fresh || $piece instanceof Call;
+            $parts[] = $piece;
+        }
+        if ($seq !== \count($args)) {
+            return null;
+        }
+        if ($lit !== '') {
+            $parts[] = new \Compile\Mir\StringConst($lit, Type::string_());
+        }
+        if (\count($parts) === 1 && !$fresh) {
+            return null;
+        }
+        $out = $parts[0];
+        for ($p = 1; $p < \count($parts); $p++) {
+            $out = new \Compile\Mir\Concat($out, $parts[$p]);
+        }
+        return $out;
+    }
+
     private function synth(string $fn, array $args, Type $t, Call $n): Call
     {
         $c = new Call($fn, $args, $t);
