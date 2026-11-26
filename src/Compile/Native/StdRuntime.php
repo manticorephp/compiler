@@ -72,6 +72,12 @@ final class StdRuntime
     public const ARGV = 'nrt_argv';
     /** `clock_ns(logical)` → nanoseconds of the wall clock (0) or the monotonic one (else: {@see Target::clockMonotonic}). */
     public const CLOCK_NS = '__nrt_x_clock_ns';
+    /** `find_byte(p, n, c)` → offset of the first byte c in [p, p + n), -1 when none (Runtime\Unsafe\find_byte: 16 bytes per vector test, libc memchr past 64) */
+    public const FIND_BYTE = '__nrt_x_find_byte';
+    /** `count_byte(p, n, c)` → how many bytes of [p, p + n) are c (Runtime\Unsafe\count_byte) */
+    public const COUNT_BYTE = '__nrt_x_count_byte';
+    /** `replace_byte(d, s, n, c, r)`: [d, d + n) := [s, s + n) with every byte c as r; the ranges do not overlap (Runtime\Unsafe\replace_byte) */
+    public const REPLACE_BYTE = '__nrt_x_replace_byte';
 
     private const PM = MemoryAbi::CELL_PAYLOAD_MASK;
 
@@ -179,6 +185,8 @@ final class StdRuntime
             $this->fmt($b, $name === self::FMT_F);
         } elseif ($name === self::STR_AT) {
             $this->strAt($b);
+        } elseif ($name === self::FIND_BYTE || $name === self::COUNT_BYTE || $name === self::REPLACE_BYTE) {
+            $this->byteScan($b, $name);
         } elseif ($name === self::STR_SET) {
             $this->strSet($b);
         } elseif ($name === self::ELEM_CELL) {
@@ -299,6 +307,105 @@ final class StdRuntime
         $d = $b->call(Runtime::ALLOC, [$n]);
         $b->call('memcpy', [$d, $b->op('add', $s, $st), $n], false);
         $b->ret($d);
+    }
+
+    /** {@see FIND_BYTE} / {@see COUNT_BYTE} / {@see REPLACE_BYTE}: whole 16-byte blocks through the vector ops, then byte by byte. */
+    private function byteScan(LirBuilder $b, string $name): void
+    {
+        $rep = $name === self::REPLACE_BYTE;
+        $d = $rep ? $b->param() : -1;
+        $p = $b->param();
+        $n = $b->param();
+        $c = $b->f->newVreg();
+        $b->emit(new LirOp('andi', $c, [$b->param()], 0xFF, true));
+        $r = $rep ? $b->param() : -1;
+        $i = $b->k(0);
+        $acc = $b->k(0);
+        $vhead = $b->block();
+        $vbody = $b->block();
+        $tail = $b->block();
+        $tbody = $b->block();
+        $end = $b->block();
+        $b->br($vhead);
+        $b->at($vhead);
+        $b->cbr('gt', $b->addi($i, 16), $n, false, $tail, $vbody);
+        $b->at($vbody);
+        $at = $b->op('add', $p, $i);
+        if ($name === self::FIND_BYTE) {
+            // past 64 bytes without a hit the rest goes to libc (wider loops than one vector per trip)
+            $far = $b->block();
+            $test = $b->block();
+            $b->cbr('ge', $i, 64, true, $far, $test);
+            $b->at($far);
+            $q = $b->call('memchr', [$at, $c, $b->op('sub', $n, $i)]);
+            $none = $b->block();
+            $hit = $b->block();
+            $b->cbr('eq', $q, 0, true, $none, $hit);
+            $b->at($none);
+            $b->ret($b->k(-1));
+            $b->at($hit);
+            $b->ret($b->op('sub', $q, $p));
+            $b->at($test);
+            $k = $b->f->newVreg();
+            $b->emit(new LirOp('vfindb', $k, [$at, $c]));
+            $found = $b->block();
+            $next = $b->block();
+            $b->cbr('ne', $k, 16, true, $found, $next);
+            $b->at($found);
+            $b->ret($b->op('add', $i, $k));
+            $b->at($next);
+        } elseif ($name === self::COUNT_BYTE) {
+            $k = $b->f->newVreg();
+            $b->emit(new LirOp('vcntb', $k, [$at, $c]));
+            $b->op('add', $acc, $k, $acc);
+        } else {
+            $b->emit(new LirOp('vrepb', -1, [$b->op('add', $d, $i), $at, $c, $r]));
+        }
+        $b->addi($i, 16, $i);
+        $b->br($vhead);
+        $b->at($tail);
+        if ($rep) {
+            // n >= 16: the last 16 bytes once more, overlapping (the source is unchanged, so the bytes rewritten agree)
+            $short = $b->block();
+            $last = $b->block();
+            $b->cbr('lt', $n, 16, true, $short, $last);
+            $b->at($last);
+            $o = $b->addi($n, -16);
+            $b->emit(new LirOp('vrepb', -1, [$b->op('add', $d, $o), $b->op('add', $p, $o), $c, $r]));
+            $b->br($end);
+            $b->at($short);
+        }
+        $th = $b->block();
+        $b->br($th);
+        $b->at($th);
+        $b->cbr('ge', $i, $n, false, $end, $tbody);
+        $b->at($tbody);
+        $x = $b->ldb($b->op('add', $p, $i));
+        $eq = $b->block();
+        $ne = $b->block();
+        $b->cbr('eq', $x, $c, false, $eq, $ne);
+        $b->at($eq);
+        if ($name === self::FIND_BYTE) {
+            $b->ret($i);
+        } elseif ($name === self::COUNT_BYTE) {
+            $b->addi($acc, 1, $acc);
+        } else {
+            $b->mov($x, $r);
+        }
+        $b->at($ne);
+        if ($rep) {
+            $b->stb($x, $b->op('add', $d, $i));
+        }
+        $b->addi($i, 1, $i);
+        $b->br($th);
+        $b->at($end);
+        if ($name === self::FIND_BYTE) {
+            $b->ret($b->k(-1));
+        } elseif ($name === self::COUNT_BYTE) {
+            $b->ret($acc);
+        } else {
+            $b->ret();
+        }
     }
 
     private function strAt(LirBuilder $b): void

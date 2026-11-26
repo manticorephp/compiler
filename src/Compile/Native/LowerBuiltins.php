@@ -1754,6 +1754,15 @@ trait LowerBuiltins
         if ($name === 'ptr_offset' && \count($a) === 2) {
             return $this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]));
         }
+        // the byte scans of the unsafe surface: vector loops (StdRuntime; the PHP bodies are the LLVM path's)
+        if (($name === 'Runtime\\Unsafe\\find_byte' || $name === 'Runtime\\Unsafe\\count_byte') && \count($a) === 3) {
+            return $this->call($name === 'Runtime\\Unsafe\\find_byte' ? StdRuntime::FIND_BYTE : StdRuntime::COUNT_BYTE,
+                [$this->intVal($a[0]), $this->intVal($a[1]), $this->intVal($a[2])], 'i');
+        }
+        if ($name === 'Runtime\\Unsafe\\replace_byte' && \count($a) === 5) {
+            $this->call(StdRuntime::REPLACE_BYTE, [$this->intVal($a[0]), $this->intVal($a[1]), $this->intVal($a[2]), $this->intVal($a[3]), $this->intVal($a[4])], '');
+            return $this->kInt(0);
+        }
         if (!\str_starts_with($name, 'peek_') && !\str_starts_with($name, 'poke_')) {
             return -1;
         }
