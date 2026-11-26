@@ -352,6 +352,13 @@ final class InferAllocKind implements Pass
             foreach ($n->args as $a) { $this->traverse($a, true, $collecting); }
             return;
         }
+        // `new $c(...)`: the constructor may keep an argument, and the class name may be kept by the
+        // resolver (the native one memoizes it in a static; a loop-arena `"K$i"` kept there was reused
+        // for the next name, which then hit the stale row).
+        if ($k === Node::KIND_NEW_DYN_OBJ) {
+            foreach (Walk::children($n) as $c) { $this->traverse($c, true, $collecting); }
+            return;
+        }
         if ($k === Node::KIND_CLONE) {
             $cl = $n;
             $this->traverse($cl->object, true, $collecting);
