@@ -1759,6 +1759,10 @@ trait LowerBuiltins
             return $this->call($name === 'Runtime\\Unsafe\\find_byte' ? StdRuntime::FIND_BYTE : StdRuntime::COUNT_BYTE,
                 [$this->intVal($a[0]), $this->intVal($a[1]), $this->intVal($a[2])], 'i');
         }
+        if ($name === '__mc_sort_ints_raw' && \count($a) === 1 && self::kind($a[0]->type) === 'a') {
+            // sort() of a raw-int list: in place in the separated buffer (ArrayRuntime::SORT_INT)
+            return $this->call(ArrayRuntime::SORT_INT, [$this->separated($a[0])], 'i');
+        }
         if ($name === 'Runtime\\Unsafe\\replace_byte' && \count($a) === 5) {
             $this->call(StdRuntime::REPLACE_BYTE, [$this->intVal($a[0]), $this->intVal($a[1]), $this->intVal($a[2]), $this->intVal($a[3]), $this->intVal($a[4])], '');
             return $this->kInt(0);
