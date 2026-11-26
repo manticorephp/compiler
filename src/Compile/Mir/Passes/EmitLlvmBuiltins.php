@@ -4706,6 +4706,7 @@ trait EmitLlvmBuiltins
         if ($bothInt && !\Compile\Mir\IntConst::isConstInt($args[1])) { return $this->biPowIntRuntime($args); }
         if ($bothInt && \Compile\Mir\IntConst::valueOf($args[1]) >= 0) {
             $this->rt->needsIpow = true;
+            $this->libcExtra['llvm.smul.with.overflow.i64'] = 'declare {i64, i1} @llvm.smul.with.overflow.i64(i64, i64)';
             $out = $this->emitNode($args[0]); $out .= $this->coerceIntArg($args[0]); $b = $this->lastValue;
             $out .= $this->emitNode($args[1]); $out .= $this->coerceIntArg($args[1]); $e = $this->lastValue;
             $reg = $this->ssa->allocReg();
@@ -4778,7 +4779,7 @@ trait EmitLlvmBuiltins
         $out .= $lInt . ":\n";
         $ri = $this->ssa->allocReg();
         $bi = $this->ssa->allocReg();
-        $out .= '  ' . $ri . ' = call i64 @__mir_ipow(i64 ' . $ia . ', i64 ' . $ib . ")\n";
+        $out .= $this->ipowOvfIr($ia, $ib, $ri, $lFlt, 'powc.ok');
         $out .= '  ' . $bi . ' = call i64 @__manticore_box_int(i64 ' . $ri . ")\n";
         $out .= '  br label %' . $lEnd . "\n";
         $out .= $lFlt . ":\n";
@@ -4793,7 +4794,7 @@ trait EmitLlvmBuiltins
         $out .= '  br label %' . $lEnd . "\n";
         $out .= $lEnd . ":\n";
         $res = $this->ssa->allocReg();
-        $out .= '  ' . $res . ' = phi i64 [ ' . $bi . ', %' . $lInt . ' ], [ ' . $bf . ', %' . $lFlt . " ]\n";
+        $out .= '  ' . $res . ' = phi i64 [ ' . $bi . ', %' . $this->ipowOkLbl . ' ], [ ' . $bf . ', %' . $lFlt . " ]\n";
         $out .= $this->dropOperandCell($args[0], $l);
         $out .= $this->dropOperandCell($args[1], $r);
         $ret = $this->finishI64($out, $res);
@@ -4824,7 +4825,7 @@ trait EmitLlvmBuiltins
         $out .= $lInt . ":\n";
         $ri = $this->ssa->allocReg();
         $bi = $this->ssa->allocReg();
-        $out .= '  ' . $ri . ' = call i64 @__mir_ipow(i64 ' . $b . ', i64 ' . $e . ")\n";
+        $out .= $this->ipowOvfIr($b, $e, $ri, $lFlt, 'pow.ok');
         $out .= '  ' . $bi . ' = call i64 @__manticore_box_int(i64 ' . $ri . ")\n";
         $out .= '  br label %' . $lEnd . "\n";
         $out .= $lFlt . ":\n";
@@ -4839,10 +4840,31 @@ trait EmitLlvmBuiltins
         $out .= '  br label %' . $lEnd . "\n";
         $out .= $lEnd . ":\n";
         $r = $this->ssa->allocReg();
-        $out .= '  ' . $r . ' = phi i64 [ ' . $bi . ', %' . $lInt . ' ], [ ' . $bf . ', %' . $lFlt . " ]\n";
+        $out .= '  ' . $r . ' = phi i64 [ ' . $bi . ', %' . $this->ipowOkLbl . ' ], [ ' . $bf . ', %' . $lFlt . " ]\n";
         $ret = $this->finishI64($out, $r);
         $this->markCellBoxed($this->lastValue);
         return $ret;
+    }
+
+    private string $ipowOkLbl = '';
+
+    /**
+     * `$dst = $b ** $e` (exp >= 0) through `__mir_ipow_ovf`; an overflow branches to `$flt`, php's float answer
+     * (#823). Leaves the block `ipowOkLbl` names open.
+     */
+    private function ipowOvfIr(string $b, string $e, string $dst, string $flt, string $okName): string
+    {
+        $this->libcExtra['llvm.smul.with.overflow.i64'] = 'declare {i64, i1} @llvm.smul.with.overflow.i64(i64, i64)';
+        $pr = $this->ssa->allocReg();
+        $ov = $this->ssa->allocReg();
+        $ok = $this->ssa->allocLabel($okName);
+        $out = '  ' . $pr . ' = call {i64, i1} @__mir_ipow_ovf(i64 ' . $b . ', i64 ' . $e . ")\n";
+        $out .= '  ' . $dst . ' = extractvalue {i64, i1} ' . $pr . ", 0\n";
+        $out .= '  ' . $ov . ' = extractvalue {i64, i1} ' . $pr . ", 1\n";
+        $out .= '  br i1 ' . $ov . ', label %' . $flt . ', label %' . $ok . "\n";
+        $out .= $ok . ":\n";
+        $this->ipowOkLbl = $ok;
+        return $out;
     }
 
     /** A unary float→float math builtin via an LLVM intrinsic (floor / ceil /
@@ -5991,11 +6013,23 @@ trait EmitLlvmBuiltins
         }
         $len = '0';
         $haveLen = '0';
-        if (\count($args) >= 4) {
+        if (\count($args) >= 4 && $args[3]->type->kind === Type::KIND_NULL) {
+            // `strcspn($s, $c, 0, null)`: no length, to the end (#825)
             $out .= $this->emitNode($args[3]);
+        } elseif (\count($args) >= 4) {
+            $out .= $this->emitNode($args[3]);
+            if ($args[3]->type->kind === Type::KIND_CELL) {
+                // a `?int` length: a null cell is no length (#825)
+                $out .= $this->coerceToI64();
+                $nn = $this->ssa->allocReg();
+                $out .= '  ' . $nn . ' = icmp ne i64 ' . $this->lastValue . ', ' . (string)\Compile\MemoryAbi::CELL_NULL . "\n";
+                $haveLen = $this->ssa->allocReg();
+                $out .= '  ' . $haveLen . ' = zext i1 ' . $nn . " to i64\n";
+            } else {
+                $haveLen = '1';
+            }
             $out .= $this->coerceIntArg($args[3]);
             $len = $this->lastValue;
-            $haveLen = '1';
         }
         $reg = $this->ssa->allocReg();
         $out .= '  ' . $reg . ' = call i64 @__mir_strcspn(ptr ' . $s . ', ptr ' . $cs
