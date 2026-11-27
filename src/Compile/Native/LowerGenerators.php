@@ -964,7 +964,9 @@ trait LowerGenerators
                     $targets[] = self::symbol($name . '$gen');
                 }
             }
-            $fp = $this->ldw($g, self::gw(self::G_FN));
+            // the resume function never changes: a pure load, gone once the call is direct (one generator function)
+            $fp = $this->f->newVreg();
+            $this->emit(new LirOp('ldh', $fp, [$g], self::gw(self::G_FN)));
             $this->emit(new LirOp('calli', -1, [$fp, $g], 0, false, \implode(',', $targets)));
             $this->checkExc($n->ownLive !== [] ? $n->ownLive : $this->stmtLive);
             return $this->kInt(0);
