@@ -6084,12 +6084,15 @@ trait EmitLlvmBuiltins
     }
 
     /** `__mc_crc32b(string): int` — the reflected CRC-32 (php's crc32()) as a
-     *  table-driven byte loop with no per-byte bounds or element checks
-     *  ({@see EmitLlvmRuntime}); the PHP body in Runtime/Stdlib/Hash.php is the
+     *  call of `__mir_crc32b` (CRC32 instructions on arm64, zlib on x86_64:
+     *  {@see EmitLlvmRuntime}); the PHP body in Runtime/Stdlib/Hash.php is the
      *  builder's fallback. @param Node[] $args */
     private function biCrc32b(array $args): string
     {
         $this->rt->needsCrc32 = true;
+        if (\Manticore\host_arch() !== 'arm64') {
+            $this->ffiLibs['z'] = true;   // __mir_crc32b calls zlib's crc32()
+        }
         $this->rt->needsConcat = true;   // __mir_strlen
         $out = $this->emitPtrArg($args[0]);
         $s = $this->lastValue;

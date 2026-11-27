@@ -16,6 +16,7 @@ namespace Compile\Native;
  *      vfindb(srcs [p, c]: dst = offset of the first byte c (low 8 bits) in [p, p + 16), 16 when none)
  *      vcntb(srcs [p, c]: dst = how many bytes of [p, p + 16) are c)
  *      vrepb(srcs [d, s, c, r]: the 16 bytes at [d] := those at [s] with every byte c replaced by r; no dst)
+ *      crc32(srcs [crc, data], imm = bytes 1|2|4|8: dst = the low 32 bits of crc with that many low bytes of data folded in, zlib's reflected polynomial; arm64 CRC32B/H/W/X, the arm64 isel only)
  *      fconst(imm = IEEE bits) fadd fsub fmul fdiv (imm=1: divisor proven ≠ 0) fneg fabs fsqrt frintm frintp
  *      i2f f2i (int → double; double → int toward zero, saturating, NaN → 0) bitsf fbits (raw bits X → d / d → X: an array element word)
  *      ld st (srcs [value, base]) at [base + imm]; ldb stb: one byte at [base] (a second / third source: at [base + index])

@@ -230,6 +230,11 @@ final class AsmText
             case 'rbit':
             case 'clz':
                 return "\t" . $op . ' ' . $x(0) . ', ' . $x(1);
+            case 'crc32b':
+            case 'crc32h':
+            case 'crc32w':
+            case 'crc32x':
+                return "\t" . $op . ' w' . $r[0] . ', w' . $r[1] . ', ' . ($op === 'crc32x' ? $x(2) : 'w' . $r[2]);
         }
         throw new \LogicException('asm: unknown op ' . $op);
     }

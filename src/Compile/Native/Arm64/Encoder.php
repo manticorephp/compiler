@@ -11,7 +11,7 @@ use Compile\Native\CodeEncoder;
 final class Encoder implements CodeEncoder
 {
     /** the op names the encoder's switch dispatches on, as small ints (a switch over strings compares loosely, case by case) */
-    private const OPS = ['movz' => 1, 'movk' => 2, 'movn' => 3, 'mov' => 4, 'movsp' => 5, 'add' => 6, 'sub' => 7, 'adds' => 8, 'subs' => 9, 'and' => 10, 'orr' => 11, 'eor' => 12, 'mul' => 13, 'sdiv' => 14, 'lslv' => 15, 'asrv' => 16, 'lsrv' => 17, 'umulh' => 18, 'msub' => 19, 'addi' => 20, 'subi' => 21, 'addi12' => 22, 'subi12' => 23, 'addx' => 24, 'lsli' => 25, 'lsri' => 26, 'asri' => 27, 'smulh' => 28, 'cmni' => 29, 'andi' => 30, 'orri' => 31, 'eori' => 32, 'negs' => 33, 'csneg' => 34, 'cmp' => 35, 'cmpi' => 36, 'cset' => 37, 'b' => 38, 'bcond' => 39, 'cbz' => 40, 'cbnz' => 41, 'bl' => 42, 'ret' => 43, 'blr' => 44, 'ldr' => 45, 'str' => 46, 'ldur' => 47, 'stur' => 48, 'stp_pre' => 49, 'ldp_post' => 50, 'stp' => 51, 'ldp' => 52, 'stpd' => 53, 'ldpd' => 54, 'adrp' => 55, 'addpo' => 56, 'fadd' => 57, 'fsub' => 58, 'fmul' => 59, 'fdiv' => 60, 'fmovd' => 61, 'fabs' => 62, 'fneg' => 63, 'fsqrt' => 64, 'frintm' => 65, 'frintp' => 66, 'fmov_dx' => 67, 'fmov_xd' => 68, 'scvtf' => 69, 'fcvtzs' => 70, 'fcmp' => 71, 'fcmpz' => 72, 'ldrb' => 73, 'strb' => 74, 'ldrd' => 75, 'strd' => 76, 'brk' => 77, 'ldrbx' => 78, 'strbx' => 79, 'ccmpz' => 80, 'vdup2d' => 81, 'vdup16b' => 82, 'vldq' => 83, 'vstq' => 84, 'vldpq' => 85, 'vcmeq2d' => 86, 'vcmeq16b' => 87, 'vorr' => 88, 'vbsl' => 89, 'vaddpd' => 90, 'vaddv16b' => 91, 'vshrn4' => 92, 'rbit' => 93, 'clz' => 94];
+    private const OPS = ['movz' => 1, 'movk' => 2, 'movn' => 3, 'mov' => 4, 'movsp' => 5, 'add' => 6, 'sub' => 7, 'adds' => 8, 'subs' => 9, 'and' => 10, 'orr' => 11, 'eor' => 12, 'mul' => 13, 'sdiv' => 14, 'lslv' => 15, 'asrv' => 16, 'lsrv' => 17, 'umulh' => 18, 'msub' => 19, 'addi' => 20, 'subi' => 21, 'addi12' => 22, 'subi12' => 23, 'addx' => 24, 'lsli' => 25, 'lsri' => 26, 'asri' => 27, 'smulh' => 28, 'cmni' => 29, 'andi' => 30, 'orri' => 31, 'eori' => 32, 'negs' => 33, 'csneg' => 34, 'cmp' => 35, 'cmpi' => 36, 'cset' => 37, 'b' => 38, 'bcond' => 39, 'cbz' => 40, 'cbnz' => 41, 'bl' => 42, 'ret' => 43, 'blr' => 44, 'ldr' => 45, 'str' => 46, 'ldur' => 47, 'stur' => 48, 'stp_pre' => 49, 'ldp_post' => 50, 'stp' => 51, 'ldp' => 52, 'stpd' => 53, 'ldpd' => 54, 'adrp' => 55, 'addpo' => 56, 'fadd' => 57, 'fsub' => 58, 'fmul' => 59, 'fdiv' => 60, 'fmovd' => 61, 'fabs' => 62, 'fneg' => 63, 'fsqrt' => 64, 'frintm' => 65, 'frintp' => 66, 'fmov_dx' => 67, 'fmov_xd' => 68, 'scvtf' => 69, 'fcvtzs' => 70, 'fcmp' => 71, 'fcmpz' => 72, 'ldrb' => 73, 'strb' => 74, 'ldrd' => 75, 'strd' => 76, 'brk' => 77, 'ldrbx' => 78, 'strbx' => 79, 'ccmpz' => 80, 'vdup2d' => 81, 'vdup16b' => 82, 'vldq' => 83, 'vstq' => 84, 'vldpq' => 85, 'vcmeq2d' => 86, 'vcmeq16b' => 87, 'vorr' => 88, 'vbsl' => 89, 'vaddpd' => 90, 'vaddv16b' => 91, 'vshrn4' => 92, 'rbit' => 93, 'clz' => 94, 'crc32b' => 95, 'crc32h' => 96, 'crc32w' => 97, 'crc32x' => 98];
     /** @var list<int> relocations of the last {@see encode}: byte offset, target symbol, type (parallel lists) */
     private array $relocOff = [];
     /** @var list<string> */
@@ -170,7 +170,8 @@ final class Encoder implements CodeEncoder
     {
         $r = $in->r;
         $imm = $in->imm;
-        switch (self::OPS[$in->op] ?? 0) {
+        $code = self::OPS[$in->op] ?? 0;
+        switch ($code) {
             case 1:
                 return $this->wide(0xD2800000, $in);
             case 2:
@@ -380,6 +381,14 @@ final class Encoder implements CodeEncoder
                 return $this->unary(0xDAC00000, $r);
             case 94:
                 return $this->unary(0xDAC01000, $r);
+            case 95:
+            case 96:
+            case 97:
+                // crc32b / h / w Wd, Wn, Wm (sz = 0 / 1 / 2)
+                return $this->alu(0x1AC04000 | (($code - 95) << 10), $r);
+            case 98:
+                // crc32x Wd, Wn, Xm
+                return $this->alu(0x9AC04C00, $r);
         }
         throw new \LogicException("unknown arm64 op: {$in->op}");
     }

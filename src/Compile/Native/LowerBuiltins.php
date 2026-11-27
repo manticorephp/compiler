@@ -1760,6 +1760,18 @@ trait LowerBuiltins
             return $this->call($name === 'Runtime\\Unsafe\\find_byte' ? StdRuntime::FIND_BYTE : StdRuntime::COUNT_BYTE,
                 [$this->intVal($a[0]), $this->intVal($a[1]), $this->intVal($a[2])], 'i');
         }
+        if ($name === '__mc_crc32b' && \count($a) === 1 && self::kind($a[0]->type) === 's') {
+            // crc32() / hash('crc32b'): the CRC instructions (arm64) or zlib (x86_64), StdRuntime::CRC32
+            if (Target::$x64) {
+                $this->ffiLibs['z'] = true;
+            }
+            $s = $this->expr($a[0]);
+            $d = $this->call(StdRuntime::CRC32, [$s, $this->ldw($s, MemoryAbi::STRING_LEN_OFFSET)], 'i');
+            if ($this->freshStr($a[0])) {
+                $this->release($s);
+            }
+            return $d;
+        }
         if ($name === '__mc_sort_ints_raw' && \count($a) === 1 && self::kind($a[0]->type) === 'a') {
             // sort() of a raw-int list: in place in the separated buffer (ArrayRuntime::SORT_INT)
             return $this->call(ArrayRuntime::SORT_INT, [$this->separated($a[0])], 'i');

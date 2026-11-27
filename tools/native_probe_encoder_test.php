@@ -225,6 +225,7 @@ $cross = [
     i('vstq', [5, 9], 16), i('vldpq', [1, 2, 3], 32), i('vldpq', [4, 5, 17], -1024), i('vldpq', [6, 7, 0], 1008),
     i('vcmeq2d', [1, 2, 3]), i('vcmeq16b', [4, 5, 31]), i('vorr', [6, 7, 8]), i('vbsl', [0, 30, 2]),
     i('vaddpd', [1, 2]), i('vaddv16b', [3, 4]), i('vshrn4', [5, 6]), i('rbit', [1, 2]), i('clz', [30, 0]),
+    i('crc32b', [1, 2, 3]), i('crc32h', [30, 0, 17]), i('crc32w', [4, 5, 6]), i('crc32x', [7, 8, 9]), i('crc32x', [0, 31, 30]),
 ];
 $enc = (new Encoder())->encode(InstList::of($cross));
 $want = '';
