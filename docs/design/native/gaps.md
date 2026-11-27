@@ -555,6 +555,22 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - `mc1` output == LLVM-built output but `LC_UUID` / signature; `bin/build --native` end to end, gen1 == gen2 == gen3 byte-identical.
 - Open: Linux gate + difftest (shared LLVM emitter changes listed in §47); `$x ** <const>` still typed int and wraps.
 
+## Refusal round 10 (2026-11-27, `spike/native-refusals`; detail: `stdlib.md` §51)
+
+- Tally (all `tests/aot`, 2983 cases, macOS arm64, `--run`): base `4d51e2f30` pass 2826, wrong 28, refused 127; final
+  **pass 2867, wrong 29, refused 85**. No case that passed fails now; `closure_container_no_leak` went from refused to
+  wrong (#835, a closure-array alias freed by its source's unset, now visible).
+- Closed: the reference group (by-ref foreach over element / static subjects, aliases across value classes, REF cells
+  of globals, typed elements of references, cell properties / statics into typed by-ref params, typed locals into cell
+  by-ref params, two elements of one array by reference, references to uninitialized typed properties), unset through
+  scalar levels, cell-element nested writes, goto through finally, differing-signature dispatch, clone-with,
+  `Ffi\Ptr` methods, dead type-guard arms of monomorphized clones.
+- Wrong: all 29 native-only (LLVM passes each); `var_dump_closure_nested` is php-exact natively (#811 is the LLVM
+  side). Open: TLS WebSocket (3), Ds / SplFixedArray cycles (4), shapes (6), temp lifetime (3), fibers' backtrace
+  depth, by-ref spread through a dynamic call, lazy objects, #835.
+- Refused, open: 85, the long tail listed in `stdlib.md` §51 (front-end typing gaps read by a local, 22; erased /
+  dynamic receivers; `#[Struct]`; FFI `f32`; SplFixedArray by-ref foreach; unknown-element REF cells).
+
 ## Build-speed roadmap (2026-11-23)
 
 Self-compile after the memory rounds: 850–930 s wall, front end ~70 s, the rest of the backend on one core. Order:
