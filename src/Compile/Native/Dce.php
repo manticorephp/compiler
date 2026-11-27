@@ -15,7 +15,7 @@ final class Dce
         'andi' => true, 'orri' => true, 'eori' => true, 'smod2' => true, 'fslot' => true, 'adr' => true,
         'fconst' => true, 'fadd' => true, 'fsub' => true, 'fmul' => true, 'fneg' => true, 'fabs' => true,
         'fsqrt' => true, 'frintm' => true, 'frintp' => true, 'i2f' => true, 'f2i' => true, 'ldh' => true,
-        'shr' => true, 'umulh' => true, 'fbits' => true, 'bitsf' => true];
+        'shr' => true, 'umulh' => true, 'fbits' => true, 'bitsf' => true, 'crc32' => true];
 
     public static function run(LirFunc $f): void
     {

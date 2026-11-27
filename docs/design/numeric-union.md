@@ -71,12 +71,17 @@ Over two pairs `(lp, lb)`, `(rp, rb)`:
 `Compile\Mir\NumLocals` picks, per function, the locals both backends keep as a pair: every read is typed exactly
 `int|float` and consumed by a numeric operator (`+ - * /`, unary `-`, `abs`, a compare) over int / float /
 int|float operands; every store is a statement whose value is int, float or int|float; nothing else names the local
-(`++`, `foreach`, `catch`, `static`, `global`, a by-ref, a closure capture, `compact` / `extract`, a return or an
-argument all read it as a cell, and disqualify it). Parameters and generator bodies keep their cells. The ownership
+(`++`, `foreach`, `catch`, `static`, `global`, a by-ref, a closure capture, `compact` / `extract`, or an
+argument all read it as a cell, and disqualify it; a by-value return from a cell-typed function boxes the pair, a fresh
+value it hands over with no retain). A loop accumulator whose entry is an int (or float) and whose body makes it
+`int|float` is typed `int|float` by the loop merge (`InferTypes::loopMerge`), not a plain cell. Parameters and generator
+bodies keep their cells. The ownership
 plan's ops on such a local (`own_local`, `drop`, `own_retain`) are skipped: a pair owns nothing.
 
 - LLVM: two allocas (`i64` payload, `i1` bit) made on first use and hoisted to the entry; mem2reg makes them SSA.
-- Native: local kind `'n'`: the payload in the local's vreg, the bit in a second vreg, both zero at entry.
+- Native: local kind `'n'`: the int in the local's vreg, the double in an fvreg of its own, the bit in a third vreg,
+  all zero at entry (a double never crosses to a general register on the loop-carried chain). A division tree under a
+  float consumer is computed in doubles behind one leaf range test (`LowerNum::numFast`, stdlib.md §52).
 
 ## Where it boxes
 

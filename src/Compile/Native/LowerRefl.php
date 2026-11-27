@@ -145,9 +145,91 @@ trait LowerRefl
         }
         $cls = $this->fnClass();
         $scope = new \Compile\Mir\StringConst($cls === '' ? '' : \ltrim($this->ct->classes[$cls]->display(), '\\'), \Compile\Mir\Type::string_());
+        $ck = self::kind($n->classExpr->type);
+        if ($n->args === [] && $n->classExpr instanceof \Compile\Mir\LoadLocal && !$this->isRef($n->classExpr->name) && ($ck === 's' || $ck === 'c')) {
+            return $this->invokeResult($n, $fd->returnType, $this->newDynIc($n->classExpr, $arr, $scope->value, self::kind($fd->returnType) === 'c'));
+        }
         $c = new Call(self::NEW_DYN, [$n->classExpr, $arr, $scope], $fd->returnType);
         $c->line = $n->line;
         return $this->invokeResult($n, $fd->returnType, $this->userCall($c));
+    }
+
+    /**
+     * `new $c()` (no arguments, the class name in a local) through a per-site cache: four (name address, 0, constructor
+     * trampoline, 0) entries in bss, the dynamic call sites' layout, filled by `__nat_new_dyn` (`__nat_ic_put`, which
+     * holds the name while an entry names its address) once the class is instantiable from any scope. A hit calls the
+     * trampoline with the empty argument list: no registry lookup, no binding. The new object, +1.
+     */
+    private function newDynIc(\Compile\Mir\LoadLocal $cls, \Compile\Mir\ArrayLit $arr, string $scope, bool $cellRet): int
+    {
+        $cv = $this->expr($cls);
+        $ptrHdr = MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR);
+        $k0 = $this->f->newVreg();
+        $name = $cv;
+        if (self::kind($cls->type) === 's') {
+            $this->emit(new LirOp('mov', $k0, [$cv]));
+            $name = $this->cellMark($this->alu('orr', $cv, $this->kInt($ptrHdr)));
+        } else {
+            $this->emit(new LirOp('const', $k0, [], 0));
+            $str = $this->f->newBlock();
+            $on = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $cv, MemoryAbi::CELL_TAG_SHIFT)], $ptrHdr >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $str->id, $on->id));
+            $this->start($str);
+            $this->emit(new LirOp('mov', $k0, [$this->aluK('andi', $cv, MemoryAbi::CELL_PAYLOAD_MASK)]));
+            $this->br($on);
+            $this->start($on);
+        }
+        $sym = 'nrt_nic_' . $this->f->symbol . '_' . (string)$this->f->nextVreg;
+        $this->rt->bss[$sym] = 32 * 4 + 8;
+        $ic = $this->adrSym($sym);
+        $o = $cellRet ? $this->cellMark($this->f->newVreg()) : $this->f->newVreg();
+        $join = $this->f->newBlock();
+        $slow = $this->f->newBlock();
+        $hit = $this->f->newBlock();
+        $e = $this->f->newVreg();
+        $probe = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$k0], 0, true, '', 'eq', $slow->id, $probe->id));
+        $this->start($probe);
+        for ($j = 0; $j < 4; $j++) {
+            $k1Ok = $this->f->newBlock();
+            $found = $this->f->newBlock();
+            $next = $j < 3 ? $this->f->newBlock() : $slow;
+            $this->emit(new LirOp('cbr', -1, [$this->ldw($ic, 32 * $j), $k0], 0, false, '', 'eq', $k1Ok->id, $next->id));
+            $this->start($k1Ok);
+            $this->emit(new LirOp('cbr', -1, [$this->ldw($ic, 32 * $j + 8)], 0, true, '', 'eq', $found->id, $next->id));
+            $this->start($found);
+            $this->emit(new LirOp('addi', $e, [$ic], 32 * $j, true));
+            $this->br($hit);
+            if ($j < 3) {
+                $this->start($next);
+            }
+        }
+        $mark = \count($this->tmpV);
+        $this->start($hit);
+        $a = $this->expr($arr);
+        $this->pushTmp($a, 'a');
+        $r = $this->cellMark($this->f->newVreg());
+        $this->emit(new LirOp('calli', $r, [$this->ldw($e, 16), $this->kInt(0), $a], 0, false, ''));
+        $this->checkExc($this->stmtLive);
+        $this->truncTmp($mark);
+        if (self::freshArr($arr) && $arr->elements !== []) {
+            $this->arrRelease($a);
+        }
+        // (the trampoline answers a cell; the resolver an object cell or its pointer, as its return type says)
+        $this->emit(new LirOp('mov', $o, [$cellRet ? $r : $this->aluK('andi', $r, MemoryAbi::CELL_PAYLOAD_MASK)]));
+        $this->br($join);
+        $this->start($slow);
+        $a = $this->expr($arr);
+        $this->pushTmp($a, 'a');
+        $this->emit(new LirOp('call', $o, [$name, $a, $this->lit($scope), $this->adrSym($sym), $k0], 0, false, self::symbol(self::NEW_DYN)));
+        $this->checkExc($this->stmtLive);
+        $this->truncTmp($mark);
+        if (self::freshArr($arr) && $arr->elements !== []) {
+            $this->arrRelease($a);
+        }
+        $this->br($join);
+        $this->start($join);
+        return $o;
     }
 
     /** A `__mc_refl_*` builtin; -1 when `$n` is none. */

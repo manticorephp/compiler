@@ -1193,7 +1193,8 @@ trait LowerCells
         [$c, $raw] = $this->boxNode($v);
         $u = self::under($v);
         $moved = $n->ownMove && $u instanceof LoadLocal ? $u->name : '';
-        $rk = $v instanceof Box_ ? Ownership::RET_NONE
+        // an unboxed int|float local is boxed fresh here: the caller takes that box, no retain (NumLocals)
+        $rk = $v instanceof Box_ || $u instanceof LoadLocal && ($this->localKind[$u->name] ?? '') === 'n' ? Ownership::RET_NONE
             : $this->own->returnRetain($v, $this->fd->returnType, false, false, $moved !== '' && isset($this->ownLocals[$moved]));
         if ($moved !== '' && $this->isRef($moved) && !($v instanceof Box_)) {
             // an addressed name's value lives in its box, which the exit gives back: the caller's count is a retain

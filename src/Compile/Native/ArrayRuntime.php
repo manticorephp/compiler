@@ -1885,7 +1885,7 @@ final class ArrayRuntime
             $rest = $b->block();
             $b->cbr('ne', $b->ldb($ek), $b->ldb($key), false, $next, $rest);
             $b->at($rest);
-            $b->cbr('ne', $b->call(self::STR_EQ, [$ek, $key]), 0, true, $hit, $next);
+            self::strEqInline($b, $ek, $key, $b->ld($key, MemoryAbi::STRING_LEN_OFFSET), $hit, $next);
         };
         $b->cbr('lt', $len, self::INDEX_THRESHOLD, true, $lin, $idx);
         $b->at($lin);
@@ -1909,6 +1909,41 @@ final class ArrayRuntime
         $b->ret($b->k(-1));
     }
 
+
+    /**
+     * Bytes [x, x + n) == [y, y + n) for two strings of length n whose first bytes agree: up to 16 bytes as two
+     * overlapping words in place (below 8, the one word ending at the last byte, shifted down past the header bytes it
+     * starts in: every string has its header before its bytes), longer through {@see STR_EQ}.
+     */
+    private static function strEqInline(LirBuilder $b, int $x, int $y, int $n, LirBlock $hit, LirBlock $next): void
+    {
+        $long = $b->block();
+        $mid = $b->block();
+        $small = $b->block();
+        $tail = $b->block();
+        $b->cbr('gt', $n, 16, true, $long, $mid);
+        $b->at($long);
+        $b->cbr('ne', $b->call(self::STR_EQ, [$x, $y]), 0, true, $hit, $next);
+        $b->at($mid);
+        $o = $b->addi($n, -8);
+        $b->cbr('le', $n, 8, true, $small, $tail);
+        $b->at($tail);
+        // 9..16 bytes: the first word, then the word ending at the last byte
+        $last = $b->block();
+        $b->cbr('ne', $b->ld($x, 0), $b->ld($y, 0), false, $next, $last);
+        $b->at($last);
+        $b->cbr('eq', $b->ld($b->op('add', $x, $o), 0), $b->ld($b->op('add', $y, $o), 0), false, $hit, $next);
+        $b->at($small);
+        // 1..8 bytes (0: both empty, equal by the first-byte test): the word ending at the last byte, its low 8 - n
+        // bytes (the header's) shifted out
+        $some = $b->block();
+        $b->cbr('eq', $n, 0, true, $hit, $some);
+        $b->at($some);
+        $sh = self::shl($b, $b->op('sub', $b->k(8), $n), 3);
+        $wx = $b->op('shr', $b->ld($b->op('add', $x, $o), 0), $sh);
+        $wy = $b->op('shr', $b->ld($b->op('add', $y, $o), 0), $sh);
+        $b->cbr('eq', $wx, $wy, false, $hit, $next);
+    }
     /** Byte equality over the header lengths. */
     private function strEq(LirBuilder $b): void
     {

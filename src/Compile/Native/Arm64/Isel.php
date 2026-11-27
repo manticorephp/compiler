@@ -650,6 +650,15 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'crc32') {
+            // ARMv8 CRC32 (zlib's reflected polynomial): imm = bytes of srcs[1] folded into srcs[0]
+            $a = $this->src($op->srcs[0], 16);
+            $b = $this->src($op->srcs[1], 17);
+            $d = $this->dstReg($op->dst);
+            $this->i($op->imm === 8 ? 'crc32x' : ($op->imm === 4 ? 'crc32w' : ($op->imm === 2 ? 'crc32h' : 'crc32b')), [$d, $a, $b]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
         if ($o === 'smulh' || $o === 'umulh' || $o === 'shr') {
             $a = $this->src($op->srcs[0], 16);
             $b = $this->src($op->srcs[1], 17);

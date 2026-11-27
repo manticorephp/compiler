@@ -1001,6 +1001,9 @@ final class InferTypes implements Pass
      *  Discovered during inference (a call's kind isn't knowable to a pre-scan),
      *  so a promotion re-runs the function — see inferFunction. */
     private array $cellLoopLocals = [];
+    /** @var array<string, bool> the {@see $cellLoopLocals} a loop re-kinds between int, float and int|float only:
+     *  pinned `int|float` (a numeric cell), so the backends may keep them unboxed (Compile\Mir\NumLocals) */
+    private array $numLoopLocals = [];
     /** The body of the function being inferred ({@see InferNodes::inferForeach}'s
      *  read-past-the-loop test). */
     private ?Block $inferFnBody = null;
@@ -3588,6 +3591,19 @@ final class InferTypes implements Pass
                 $out[$name] = Type::closure();
                 if (!isset($this->nullLoopLocals[$name])) {
                     $this->nullLoopLocals[$name] = Type::closure();
+                    $this->loopPromoGrew = true;
+                }
+                continue;
+            }
+            // An int (or float) entry the body turns into int|float (`$s = 0;` then `$s += $i / $k`): a numeric cell
+            // that says so — int|float, not a plain cell — so its operators and the backends' unboxed pair see it.
+            if ($st->kind !== $bt->kind && $st->isNumPure() && $bt->isNumPure()
+                && (Type::numericAtomsOf($st) | Type::numericAtomsOf($bt)) === (Type::NUM_INT | Type::NUM_FLOAT)
+                && !isset($this->refPinnedLocals[$name])) {
+                $out[$name] = Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT);
+                if (!isset($this->cellLoopLocals[$name])) {
+                    $this->cellLoopLocals[$name] = true;
+                    $this->numLoopLocals[$name] = true;
                     $this->loopPromoGrew = true;
                 }
                 continue;

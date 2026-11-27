@@ -7,13 +7,16 @@ namespace Compile\Mir;
  * cell (docs/design/numeric-union.md): every read is typed exactly `int|float` and consumed by a numeric operator
  * (`+ - * /`, unary `-`, `abs`, a compare) over int / float / int|float operands; every store is a statement whose value is
  * int, float or int|float; nothing else names the local (a by-ref, a capture, `static`, `global`, `foreach`, `catch`,
- * `++`, `unset`, `compact` / `extract` reads and writes, a return or an argument all read it as a cell). Parameters
+ * `++`, `unset`, `compact` / `extract` reads and writes, an argument all read it as a cell; a by-value return from a
+ * cell-typed function boxes the pair there, a fresh value the return hands over with no retain). Parameters
  * and generator bodies are left as they are.
  */
 final class NumLocals
 {
     /** @var array<string, bool> name → still eligible */
     private array $ok = [];
+    /** a `return $x` may box the pair: a by-value cell return (the backends box it fresh, no retain) */
+    private bool $retBox = false;
 
     /** @return array<string, true> */
     public static function of(FunctionDef $fd): array
@@ -22,6 +25,7 @@ final class NumLocals
             return [];
         }
         $s = new self();
+        $s->retBox = !$fd->returnsByRef && $fd->returnType->kind === Type::KIND_CELL;
         foreach ($fd->params as $p) {
             $s->ok[$p->name] = false;
         }
@@ -54,7 +58,7 @@ final class NumLocals
             return;
         }
         if ($n instanceof LoadLocal) {
-            if ($n->type->isNumUnion() && $parent !== null && self::consumes($parent)) {
+            if ($n->type->isNumUnion() && $parent !== null && (self::consumes($parent) || $this->retBox && $parent instanceof Return_)) {
                 $this->allow($n->name);
             } else {
                 $this->deny($n->name);

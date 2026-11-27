@@ -178,10 +178,12 @@ function __nat_refl_fn_exists(string $name): bool
 /**
  * `new $name(...$args)` (Lower::newDyn): the class by name over the registry, php's Errors for no class / an interface,
  * trait, enum or abstract class / a constructor `$scope` (the site's class, '' at the top level) may not call, then the
- * constructor trampoline (the arguments coerced as a call to it). An object `$name` instantiates its class.
+ * constructor trampoline (the arguments coerced as a call to it). An object `$name` instantiates its class. `$ic`: the
+ * site's cache (Lower::newDynIc, `new $c()` of no arguments), filled for name address `$k0` once the class is instantiable
+ * from any scope.
  * @param mixed[] $args
  */
-function __nat_new_dyn(mixed $name, array $args, string $scope): object
+function __nat_new_dyn(mixed $name, array $args, string $scope, int $ic = 0, int $k0 = 0): object
 {
     /** @var array<int, int> $ready record → constructor row (0: none) of a class instantiable from any scope */
     static $ready = [];
@@ -196,6 +198,9 @@ function __nat_new_dyn(mixed $name, array $args, string $scope): object
     }
     $r = $ready[$h] ?? -1;
     if ($r >= 0) {
+        if ($k0 !== 0) {
+            __nat_ic_put($ic, $k0, 0, __mc_refl_ctor($h), 1, $name);
+        }
         return __mc_refl_invoke(__mc_refl_ctor($h), 0, __nat_bind_named($r, $args, $h));
     }
     $f = __mc_refl_flags($h);
@@ -234,6 +239,9 @@ function __nat_new_dyn(mixed $name, array $args, string $scope): object
     if ($public) {
         // the registry is fixed: the next `new` of this class skips the checks and the row search
         $ready[$h] = $r;
+        if ($k0 !== 0) {
+            __nat_ic_put($ic, $k0, 0, $t, 1, $name);
+        }
     }
     return __mc_refl_invoke($t, 0, __nat_bind_named($r, $args, $h));
 }

@@ -78,6 +78,8 @@ final class StdRuntime
     public const COUNT_BYTE = '__nrt_x_count_byte';
     /** `replace_byte(d, s, n, c, r)`: [d, d + n) := [s, s + n) with every byte c as r; the ranges do not overlap (Runtime\Unsafe\replace_byte) */
     public const REPLACE_BYTE = '__nrt_x_replace_byte';
+    /** `crc32(p, n)` → php's crc32() of [p, p + n) (zlib's reflected CRC-32): arm64 `crc32x` / `crc32b`, x86_64 zlib's crc32() */
+    public const CRC32 = '__nrt_x_crc32';
 
     private const PM = MemoryAbi::CELL_PAYLOAD_MASK;
 
@@ -187,6 +189,8 @@ final class StdRuntime
             $this->strAt($b);
         } elseif ($name === self::FIND_BYTE || $name === self::COUNT_BYTE || $name === self::REPLACE_BYTE) {
             $this->byteScan($b, $name);
+        } elseif ($name === self::CRC32) {
+            $this->crc32($b);
         } elseif ($name === self::STR_SET) {
             $this->strSet($b);
         } elseif ($name === self::ELEM_CELL) {
@@ -406,6 +410,65 @@ final class StdRuntime
         } else {
             $b->ret();
         }
+    }
+
+    /** {@see CRC32}: arm64 folds 8 bytes per `crc32x`, the tail per `crc32b`; x86_64 hands zlib chunks under its 32-bit length. */
+    private function crc32(LirBuilder $b): void
+    {
+        $p = $b->param();
+        $n = $b->param();
+        $head = $b->block();
+        $body = $b->block();
+        $end = $b->block();
+        if (Target::$x64) {
+            $crc = $b->k(0);
+            $b->br($head);
+            $b->at($head);
+            $b->cbr('le', $n, 0, true, $end, $body);
+            $b->at($body);
+            $m = $b->k(1 << 30);
+            $small = $b->block();
+            $go = $b->block();
+            $b->cbr('lt', $n, 1 << 30, true, $small, $go);
+            $b->at($small);
+            $b->mov($m, $n);
+            $b->br($go);
+            $b->at($go);
+            $b->mov($crc, $b->call('crc32', [$crc, $p, $m]));
+            $b->op('add', $p, $m, $p);
+            $b->op('sub', $n, $m, $n);
+            $b->br($head);
+            $b->at($end);
+            $b->ret($crc);
+            return;
+        }
+        $crc = $b->k(0xFFFFFFFF);
+        $b->br($head);
+        $b->at($head);
+        $b->cbr('lt', $n, 8, true, $end, $body);
+        $b->at($body);
+        $c8 = $b->f->newVreg();
+        $b->emit(new LirOp('crc32', $c8, [$crc, $b->ld($p, 0)], 8));
+        $b->mov($crc, $c8);
+        $b->addi($p, 8, $p);
+        $b->addi($n, -8, $n);
+        $b->br($head);
+        $b->at($end);
+        $th = $b->block();
+        $tb = $b->block();
+        $done = $b->block();
+        $b->br($th);
+        $b->at($th);
+        $b->cbr('le', $n, 0, true, $done, $tb);
+        $b->at($tb);
+        $c1 = $b->f->newVreg();
+        $b->emit(new LirOp('crc32', $c1, [$crc, $b->ldb($p)], 1));
+        $b->mov($crc, $c1);
+        $b->addi($p, 1, $p);
+        $b->addi($n, -1, $n);
+        $b->br($th);
+        $b->at($done);
+        $b->ret($b->op('eor', $crc, $b->k(0xFFFFFFFF)));
     }
 
     private function strAt(LirBuilder $b): void
