@@ -441,8 +441,17 @@ final class ArrayRuntime
             $b->call('free', [$base], false);
             return;
         }
+        $this->blockFreeSized($b, $base, self::blockBytes($b, $a));
+    }
+
+    /** Block `$base` of `$bytes` (as {@see blockAlloc} was asked) back to its class list, or to libc past the class cap. */
+    private function blockFreeSized(LirBuilder $b, int $base, int $bytes): void
+    {
+        if (Program::$check) {
+            $b->call('free', [$base], false);
+            return;
+        }
         $this->poolSyms();
-        $bytes = self::blockBytes($b, $a);
         $small = $b->block();
         $lib = $b->block();
         $push = $b->block();
@@ -687,7 +696,7 @@ final class ArrayRuntime
         $fbk = $b->block();
         $b->cbr('eq', $bk, 0, true, $fin, $fbk);
         $b->at($fbk);
-        $b->call('free', [$bk], false);
+        $this->blockFreeSized($b, $bk, self::shl($b, $b->ld($a, MemoryAbi::ARRAY_NBUCKETS_OFFSET), 3));
         $b->at($fin);
         $this->blockFree($b, $a);
         $b->ret();
@@ -762,7 +771,7 @@ final class ArrayRuntime
         $b->cbr('eq', $nb, 0, true, $adopt, $ix);
         $b->at($ix);
         $nbytes = self::shl($b, $nb, 3);
-        $nbuf = $b->call('malloc', [$nbytes]);
+        $nbuf = $this->blockAlloc($b, $nbytes);
         $b->call('memcpy', [$nbuf, $b->ld($a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET), $nbytes], false);
         $b->st($nbuf, $c, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET);
         $b->st($nb, $c, MemoryAbi::ARRAY_NBUCKETS_OFFSET);
@@ -1330,7 +1339,8 @@ final class ArrayRuntime
         $b->mov($r, $b->call(Runtime::ARENA_ALLOC, [$bytes]));
         $b->br($done);
         $b->at($hp);
-        $b->mov($r, $b->call('malloc', [$bytes]));
+        // the array block pool's size classes (an index of 16 / 32 / 64 slots is 128–512 bytes), as the LLVM path's pool
+        $b->mov($r, $this->blockAlloc($b, $bytes));
         $b->at($done);
         return $r;
     }
@@ -1423,7 +1433,7 @@ final class ArrayRuntime
         $swap = $b->block();
         $b->cbr('eq', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_ARENA), false, $swap, $fr);
         $b->at($fr);
-        $b->call('free', [$old], false);
+        $this->blockFreeSized($b, $old, self::shl($b, $nb, 3));
         $b->at($swap);
         $b->st($nb2, $a, MemoryAbi::ARRAY_NBUCKETS_OFFSET);
         $b->st($nbk, $a, MemoryAbi::ARRAY_BUCKETS_PTR_OFFSET);
@@ -1506,7 +1516,7 @@ final class ArrayRuntime
         $b->at($go);
         $b->cbr('eq', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_ARENA), false, $zero, $fr);
         $b->at($fr);
-        $b->call('free', [$bk], false);
+        $this->blockFreeSized($b, $bk, self::shl($b, $b->ld($a, MemoryAbi::ARRAY_NBUCKETS_OFFSET), 3));
         $b->at($zero);
         $z = $b->k(0);
         $b->st($z, $a, MemoryAbi::ARRAY_NBUCKETS_OFFSET);
