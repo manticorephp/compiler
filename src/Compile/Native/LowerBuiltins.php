@@ -1289,6 +1289,9 @@ trait LowerBuiltins
         if ($erased && $want !== 'c' && $want !== '') {
             // a field the front end typed (a shape / literal key) over a cell buffer: the cell, then its payload
             $c = $this->erasedRead(new \Compile\Mir\ArrayAccess_($n->array, $n->index, Type::cell()), $a, $w);
+            if ($n->shapeCheck !== 0) {
+                $this->shapeGuard($n, $c);
+            }
             $e = self::enumOf($n->type);
             if ($e !== null) {
                 return $this->enumOrdinal($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
@@ -1333,6 +1336,52 @@ trait LowerBuiltins
             return $this->cellElemRead($d);
         }
         return $this->fromWord($n->type, $w);
+    }
+
+    /**
+     * A shape field read ({@see \Compile\Mir\ArrayAccess_::$shapeCheck}): the docblock claim is checked against the cell's
+     * kind (an int passes a float claim, null only a nullable field), else php's TypeError naming the field
+     * (EmitLlvmArrays' `__mir_elem_kind_is`).
+     */
+    private function shapeGuard(\Compile\Mir\ArrayAccess_ $n, int $c): void
+    {
+        $t = $n->type;
+        $k = $t->kind;
+        $tags = match (true) {
+            $k === Type::KIND_BOOL => [MemoryAbi::CELL_TAG_BOOL],
+            $k === Type::KIND_INT => [MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT],
+            $k === Type::KIND_FLOAT => [MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT, -1],
+            $k === Type::KIND_STRING => [MemoryAbi::CELL_TAG_PTR],
+            $t->isArray() => [MemoryAbi::CELL_TAG_ARRAY],
+            $k === Type::KIND_OBJ => [MemoryAbi::CELL_TAG_OBJ],
+            default => [],
+        };
+        if ($tags === []) {
+            return;
+        }
+        if ($n->shapeCheck === 2) {
+            $tags[] = MemoryAbi::CELL_TAG_NULL;
+        }
+        $ok = $this->f->newBlock();
+        $tag = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+        foreach ($tags as $tg) {
+            $next = $this->f->newBlock();
+            if ($tg === -1) {
+                // a float: an untagged word
+                $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_TAGGED_MIN)], 0, false, '', 'lo', $ok->id, $next->id));
+            } else {
+                $this->emit(new LirOp('cbr', -1, [$tag], MemoryAbi::cellHeader($tg) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ok->id, $next->id));
+            }
+            $this->start($next);
+        }
+        $key = $n->index instanceof \Compile\Mir\StringConst ? $n->index->value : ($n->index instanceof IntConst ? (string)$n->index->value : '?');
+        $this->raiseUsed['TypeError'] = true;
+        $tn = $this->call(CellRuntime::TYPENAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
+        $m1 = $this->call(Runtime::CONCAT, [$this->lit((MirFixups::$shapeWhere[\spl_object_id($n)] ?? $n->array->type->phpString()) . ' key ' . $key . ' must be of type ' . $t->phpString() . ', '), $tn], 's');
+        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' given')], 's');
+        $this->release($m1);
+        $this->raise('TypeError', $m2, true);
+        $this->start($ok);
     }
 
     /** Does the inline `max` / `min` of two or more operands take `$n` (int / float scalars, or cells the front end proved numbers of the result's class)? */
@@ -2086,9 +2135,10 @@ trait LowerBuiltins
         }
         $this->truncTmp($mark);
         $rt = $fd->ffiRetCType;
-        if ($rt === 'float') {
-            // an f32 result comes back in s0 (no single-precision register class here): refused, as f32 arguments are
-            $this->reject('ffi float (f32) result ' . $sym, '');
+        $f32 = $rt === 'float';
+        if ($f32) {
+            // an f32 result comes back in the low half of the first float register: read as a double, then widened
+            $rt = 'double';
         }
         if ($sym === 'fwrite' || $sym === 'fputs' || $sym === 'fflush') {
             // a stdio write (STDOUT, php://stdout, a file): the echo buffer goes out first, so stdout keeps program order
@@ -2127,7 +2177,56 @@ trait LowerBuiltins
         if ($w > 0) {
             $d = $this->aluK($fd->ffiRetUnsigned || $rt === 'i1' ? 'lsri' : 'asri', $this->aluK('lsli', $d, $w), $w);
         }
+        if ($f32) {
+            $d = $this->f32ToF64($d);
+        }
         return $rt === 'void' ? $this->kInt(0) : $d;
+    }
+
+    /**
+     * A C `float` (its IEEE single bits in the low half of float register `$d`) as php's double: sign, exponent rebased
+     * from 127 to 1023 and mantissa moved up 29 bits; infinity / NaN keep the all-ones exponent; a subnormal or zero is
+     * its mantissa times 2^-149 (exact in a double).
+     */
+    private function f32ToF64(int $d): int
+    {
+        $raw = $this->f->newVreg();
+        $this->emit(new LirOp('fbits', $raw, [$d]));
+        $bits = $this->aluK('lsri', $this->aluK('lsli', $raw, 32), 32);
+        $sign = $this->aluK('lsli', $this->aluK('lsri', $bits, 31), 63);
+        $exp = $this->aluK('andi', $this->aluK('lsri', $bits, 23), 255);
+        $mant = $this->aluK('andi', $bits, 0x7FFFFF);
+        $r = $this->f->newVreg();
+        $sub = $this->f->newBlock();
+        $chk = $this->f->newBlock();
+        $inf = $this->f->newBlock();
+        $norm = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$exp], 0, true, '', 'eq', $sub->id, $chk->id));
+        $this->start($chk);
+        $this->emit(new LirOp('cbr', -1, [$exp], 255, true, '', 'eq', $inf->id, $norm->id));
+        $this->start($norm);
+        $hi = $this->alu('orr', $sign, $this->aluK('lsli', $this->aluK('addi', $exp, 896), 52));
+        $this->emit(new LirOp('mov', $r, [$this->alu('orr', $hi, $this->aluK('lsli', $mant, 29))]));
+        $this->br($join);
+        $this->start($inf);
+        $hi2 = $this->alu('orr', $sign, $this->kInt(0x7FF0000000000000));
+        $this->emit(new LirOp('mov', $r, [$this->alu('orr', $hi2, $this->aluK('lsli', $mant, 29))]));
+        $this->br($join);
+        $this->start($sub);
+        $fm = $this->f->newFvreg();
+        $this->emit(new LirOp('i2f', $fm, [$mant]));
+        $scale = $this->f->newFvreg();
+        $this->emit(new LirOp('bitsf', $scale, [$this->kInt(0x36A0000000000000)]));
+        $prod = $this->f->newFvreg();
+        $this->emit(new LirOp('fmul', $prod, [$fm, $scale]));
+        $pb = $this->f->newVreg();
+        $this->emit(new LirOp('fbits', $pb, [$prod]));
+        $this->emit(new LirOp('mov', $r, [$this->alu('orr', $pb, $sign)]));
+        $this->start($join);
+        $out = $this->f->newFvreg();
+        $this->emit(new LirOp('bitsf', $out, [$r]));
+        return $out;
     }
 
     /**
@@ -2137,13 +2236,14 @@ trait LowerBuiltins
     private function strAt(\Compile\Mir\ArrayAccess_ $n): int
     {
         $cellKey = $n->index->type->kind === Type::KIND_CELL;
-        if (!$cellKey) {
+        $preludeKey = $n->index->type->kind !== Type::KIND_INT && isset($this->callees['__mir_str_offset']);
+        if (!$cellKey && !$preludeKey) {
             $this->int($n->index);
         }
         $mark = \count($this->tmpV);
         $s = $this->expr($n->array);
         $this->holdIfFresh($n->array, $s);
-        $i = $cellKey ? $this->cellStrOffset($n->index) : $this->expr($n->index);
+        $i = $preludeKey ? $this->strKey($n->index, $n->probe ? 'isset' : 'read') : ($cellKey ? $this->cellStrOffset($n->index) : $this->expr($n->index));
         $this->truncTmp($mark);
         $r = $this->call(StdRuntime::STR_AT, [$s, $i], 's');
         if ($n->silenced) {
@@ -2174,6 +2274,78 @@ trait LowerBuiltins
     private function cellStrOffset(Node $k): int
     {
         return $this->cellStrOffsetOf($this->cellOf($k));
+    }
+
+    /**
+     * A string offset `$k` of another type than int as php uses it (EmitLlvmArrays::coerceStrOffset): `read` (a read /
+     * write: an integer string, else php's TypeError), `isset` (isset / empty: a key php cannot use is PHP_INT_MIN,
+     * outside every string), `coalesce` (`??`: a non-numeric string absent, "1x" throws), through the prelude.
+     * -1 when the prelude bodies were not reached.
+     */
+    private function strKey(Node $k, string $mode): int
+    {
+        if ($k->type->kind === Type::KIND_INT) {
+            return $this->expr($k);
+        }
+        $fn = $mode === 'isset' ? '__mir_str_offset_isset_key' : ($mode === 'coalesce' ? '__mir_str_offset_coalesce_key' : '__mir_str_offset');
+        if (!isset($this->callees[$fn])) {
+            return -1;
+        }
+        if ($k->type->kind === Type::KIND_NULL && ($k instanceof \Compile\Mir\LoadLocal || $k instanceof NullConst)) {
+            // a key the front end proved null (`$k = null; $s[$k]`): php's null
+            $k = new NullConst(Type::null_());
+        }
+        if ($k->type->kind === Type::KIND_CELL) {
+            // an int cell inline, any other through the prelude
+            $cv = $this->cellOf($k);
+            $owned = $this->cellOwned($k);
+            $d = $this->f->newVreg();
+            $slow = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('mov', $d, [$this->intPayloadOr($cv, $slow)]));
+            $this->br($join);
+            $this->start($slow);
+            $in = "\0skey" . (string)$this->nCellRecv++;
+            $this->locals[$in] = $cv;
+            $this->localKind[$in] = 'c';
+            $c = new Call($fn, [new \Compile\Mir\LoadLocal($in, Type::cell())], Type::int_());
+            $c->line = $k->line;
+            $mark = \count($this->tmpV);
+            if ($owned) {
+                $this->pushTmp($cv, 'c');
+            }
+            $this->emit(new LirOp('mov', $d, [$this->userCall($c)]));
+            $this->truncTmp($mark);
+            $this->start($join);
+            if ($owned) {
+                $this->cellDrop($cv);
+            }
+            return $d;
+        }
+        $c = new Call($fn, [$k], Type::int_());
+        $c->line = $k->line;
+        return $this->userCall($c);
+    }
+
+    /** `$l` (a string offset) with its key through {@see strKey} into an int temp, or null when that is not reached. */
+    private function strKeyed(\Compile\Mir\ArrayAccess_ $l, string $mode): ?\Compile\Mir\ArrayAccess_
+    {
+        if ($l->index->type->kind === Type::KIND_INT && self::pureArith($l->index)) {
+            return $l;
+        }
+        // (an int key that runs code is evaluated once here too)
+        $iv = $l->index->type->kind === Type::KIND_INT ? $this->expr($l->index) : $this->strKey($l->index, $mode);
+        if ($iv < 0) {
+            return null;
+        }
+        $in = "\0sidx" . (string)$this->nCellRecv++;
+        $this->locals[$in] = $iv;
+        $this->localKind[$in] = 'i';
+        $r = new \Compile\Mir\ArrayAccess_($l->array, new \Compile\Mir\LoadLocal($in, Type::int_()), $l->type);
+        $r->line = $l->line;
+        $r->probe = $l->probe;
+        $r->silenced = $l->silenced;
+        return $r;
     }
 
     /** {@see cellStrOffset} of an evaluated cell key. */
@@ -2223,11 +2395,12 @@ trait LowerBuiltins
         }
         // a cell offset (a local re-kinded at a join): php's offset rules, as a read's ({@see strAt})
         $cellKey = $n->index->type->kind === Type::KIND_CELL;
-        if (!$cellKey) {
+        $preludeKey = $n->index->type->kind !== Type::KIND_INT && isset($this->callees['__mir_str_offset']);
+        if (!$cellKey && !$preludeKey) {
             $this->int($n->index);
         }
         $mark = \count($this->tmpV);
-        $i = $cellKey ? $this->cellStrOffset($n->index) : $this->expr($n->index);
+        $i = $preludeKey ? $this->strKey($n->index, 'read') : ($cellKey ? $this->cellStrOffset($n->index) : $this->expr($n->index));
         $v = $this->expr($n->value);
         $this->holdIfFresh($n->value, $v);
         $this->truncTmp($mark);
@@ -2332,6 +2505,16 @@ trait LowerBuiltins
                 $els[] = new \Compile\Mir\ArrayElement_(new \Compile\Mir\StringConst('value', Type::string_()), new \Compile\Mir\StringConst((string)($e->strValues[$op->value] ?? ''), Type::string_()));
             }
             return $this->arrayLit(new \Compile\Mir\ArrayLit($els, Type::assoc(Type::string_(), Type::cell())));
+        }
+        if ($to === 'o' && $from === 'o' && self::enumOf($op->type) === null && ($op instanceof \Compile\Mir\LoadLocal || $op instanceof \Compile\Mir\PropertyAccess_)) {
+            // `(object)$o` of an object: the object itself, retained ({@see \Compile\Mir\Ownership}: the cast is owned on every path)
+            $v = $this->expr($op);
+            $this->call(ObjectRuntime::RETAIN, [$v], '');
+            return $v;
+        }
+        if ($to === 'a' && \in_array($from, ['s', 'i', 'f'], true) && self::enumOf($op->type) === null) {
+            // `(array)$scalar`: a one-element list of it (php's rule; a fresh array, {@see \Compile\Mir\Ownership::castArrayMints})
+            return $this->arrayLit(new \Compile\Mir\ArrayLit([new \Compile\Mir\ArrayElement_(null, $op)], Type::vec(Type::cell())));
         }
         $this->reject('cast ' . $from . ' to ' . $to, $n->type->toString());
     }

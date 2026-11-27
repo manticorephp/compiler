@@ -33,6 +33,9 @@ final class MirFixups
     /** @var array<string, bool> global cells (`@g_x`) some function takes a REF cell of ({@see refCellGlobals}) */
     public static array $refCellGlobals = [];
 
+    /** @var array<int, string> a field read of a parameter {@see shapeParams} re-typed (spl_object_id): the shape its error names */
+    public static array $shapeWhere = [];
+
     public static function run(Module $m): void
     {
         $fe = 0;
@@ -43,6 +46,7 @@ final class MirFixups
         ReflData::$lits = [];
         self::$rebinds = false;
         self::$quietReads = [];
+        self::$shapeWhere = [];
         /** @var array<int, int> $lateThis closure id → index of its untyped `$this` capture */
         $lateThis = [];
         foreach ($m->functions as $fd) {
@@ -77,6 +81,9 @@ final class MirFixups
         }
         self::refCellGlobals($m);
         foreach ($m->functions as $fd) {
+            if (!$fd->isPrelude) {
+                self::shapeParams($fd);
+            }
             self::pruneTypeConds($fd->body);
             self::cellForeachValues($fd->body);
             self::unknownElemLocals($fd);
@@ -869,6 +876,96 @@ final class MirFixups
      * puts one object / array class in it: the static, and its reads, take the stores' class — an object /
      * array slot holds null as its zero word (a string static stays: 0 is no string).
      */
+    /**
+     * A read-only parameter declared as a shape whose fields typed the buffer (`array{name: string, hits: int}`,
+     * `array{get: ?string}` as `assoc[string, string]`): the shape is a docblock claim, so the argument keeps its own
+     * buffer (a cell one) and each field read checks its claim ({@see Lower::shapeGuard}), as EmitLlvm does. Converting
+     * the whole argument at the call answered the wrong error (the argument's, not the field's), read a null field as
+     * its class's zero, and converted a field nothing reads.
+     */
+    private static function shapeParams(\Compile\Mir\FunctionDef $fd): void
+    {
+        /** @var array<string, Type> $erase */
+        $erase = [];
+        foreach ($fd->params as $p) {
+            $t = $p->type;
+            if ($p->byRef || $p->variadic || !$t->isShape() || $t->element === null || $t->element->kind === Type::KIND_CELL) {
+                continue;
+            }
+            $erase[$p->name] = $t->isAssoc() ? Type::assoc(Type::string_(), Type::cell()) : Type::vec(Type::cell());
+        }
+        if ($erase === []) {
+            return;
+        }
+        /** @var LoadLocal[] $loads */
+        $loads = [];
+        /** @var Node[] $st */
+        $st = [$fd->body];
+        while ($st !== []) {
+            $x = \array_pop($st);
+            if (($x instanceof StoreLocal || $x instanceof \Compile\Mir\Unset_ || $x instanceof \Compile\Mir\Foreach_ && $x->byRef) && $erase !== []) {
+                // written, unset or walked by reference: the slot keeps the front end's class
+                foreach (\array_keys($erase) as $nm) {
+                    if (self::mentions($x, $nm)) {
+                        unset($erase[$nm]);
+                    }
+                }
+            }
+            if ($x instanceof \Compile\Mir\StoreElement || ($x instanceof \Compile\Mir\ArrayAccess_ && $x->refStored)) {
+                $b = $x->array;
+                while ($b instanceof \Compile\Mir\ArrayAccess_) {
+                    $b = $b->array;
+                }
+                if ($b instanceof LoadLocal) {
+                    unset($erase[$b->name]);
+                }
+            }
+            if ($x instanceof LoadLocal && isset($erase[$x->name])) {
+                $loads[] = $x;
+            }
+            if ($x instanceof \Compile\Mir\ArrayAccess_ && $x->shapeCheck !== 0 && $x->array instanceof LoadLocal && isset($erase[$x->array->name])) {
+                self::$shapeWhere[\spl_object_id($x)] = $x->array->type->phpString();
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
+                    $st[] = $c;
+                }
+            }
+        }
+        foreach ($fd->params as $p) {
+            if (isset($erase[$p->name])) {
+                $p->type = $erase[$p->name];
+            }
+        }
+        foreach ($loads as $l) {
+            if (isset($erase[$l->name])) {
+                $l->type = $erase[$l->name];
+            }
+        }
+    }
+
+    /** Does `$n` (a store, an unset, a foreach) name local `$name` as its target? */
+    private static function mentions(Node $n, string $name): bool
+    {
+        if ($n instanceof StoreLocal) {
+            return $n->name === $name;
+        }
+        if ($n instanceof \Compile\Mir\Foreach_) {
+            return $n->valueVar === $name || $n->keyVar === $name || ($n->array instanceof LoadLocal && $n->array->name === $name);
+        }
+        if ($n instanceof \Compile\Mir\Unset_) {
+            foreach ($n->targets as $t) {
+                while ($t instanceof \Compile\Mir\ArrayAccess_) {
+                    $t = $t->array;
+                }
+                if ($t instanceof LoadLocal && $t->name === $name) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static function nullStatics(Node $body): void
     {
         /** @var array<string, \Compile\Mir\StaticLocalDecl_> $decls */
@@ -877,6 +974,8 @@ final class MirFixups
         $stored = [];
         /** @var LoadLocal[] $loads */
         $loads = [];
+        /** @var array<string, bool> $bumped locals an `++` / `--` writes */
+        $bumped = [];
         /** @var Node[] $st */
         $st = [$body];
         while ($st !== []) {
@@ -886,6 +985,8 @@ final class MirFixups
             } elseif ($x instanceof StoreLocal) {
                 $prev = $stored[$x->name] ?? false;
                 $stored[$x->name] = $prev === false || ($prev !== null && $prev->toString() === $x->type->toString()) ? $x->type : null;
+            } elseif ($x instanceof \Compile\Mir\IncDec) {
+                $bumped[$x->name] = true;
             } elseif ($x instanceof LoadLocal) {
                 $loads[] = $x;
             }
@@ -896,8 +997,19 @@ final class MirFixups
             }
         }
         foreach ($decls as $name => $d) {
+            if (!\array_key_exists($name, $stored) && !isset($bumped[$name]) && \str_contains($d->cell, '__sl_')) {
+                // never stored (`static $u = null; return $u;`): it only ever holds null, which an int slot cannot say
+                $t = Type::cell();
+                $d->type = $t;
+                foreach ($loads as $l) {
+                    if ($l->name === $name && $l->type->kind === Type::KIND_INT) {
+                        $l->type = $t;
+                    }
+                }
+                continue;
+            }
             $t = $stored[$name] ?? null;
-            if ($t === null || !\in_array($t->kind, [Type::KIND_OBJ, Type::KIND_ARRAY], true) || $t->isShape()) {
+            if ($t === null ||!\in_array($t->kind, [Type::KIND_OBJ, Type::KIND_ARRAY], true) || $t->isShape()) {
                 continue;
             }
             $d->type = $t;

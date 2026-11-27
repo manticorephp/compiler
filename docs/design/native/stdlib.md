@@ -3337,3 +3337,91 @@ prop (37), new_dyn (3), dyn_call (8) pass; the encoder cross-check (`tools/nativ
 2 832 / 29 with a ws_tls case flaking under host load). New cases `dyn_prop_poly_arms`, `licm_cold_rejoin`.
 No shared front-end or LLVM file changed: the Linux gate owed is the native one (`tests/native/run.sh --linux [--arch
 x86_64]`) for the Licm and dynamic-read changes; the arm64 frame change is target code shared by Mach-O and ELF.
+
+## 54. Refusal round 13: shapes at the boundary, string offsets, #835 (2026-11-27, `spike/native-ref13`)
+
+Plan: gaps.md item 8's removal criterion "tests/aot refused 0 / wrong 0 on native". Base: the epic at `873a842a4`
+(round 10 merged). Method: `tools/native_refusals.sh --run -v` over all of `tests/aot` (macOS arm64), each refusal
+traced with `NBE_REJECT_TRACE=1`, each wrong case against php and the LLVM backend. All changes are in
+`src/Compile/Native/` (no shared front-end or LLVM emitter file changed).
+
+### Tally
+
+| | base `873a842a4` (2 990 cases) | final (2 992 cases) |
+|---|---|---|
+| pass | 2874 | **2891** |
+| wrong | 29 | **25** |
+| refused (incl. front-end / extern) | 85 | **74** |
+| skip | 2 | 2 |
+
+No case that passed before fails now (the two new cases, `native_closure_vec_alias_unset` and
+`string_offset_mixed_key`, pass). Closed: 11 refusals, 4 wrong cases (`closure_container_no_leak` = #835,
+`shape_typeerror`, `shape_nullable_raw`, `shape_mono_arg`). A first cut of the never-stored null static took
+`global $x` declarations too (the same `StaticLocalDecl_`, `@g_` cell) and turned 9 global counters into float bits:
+caught by the tally, the rule now asks for a `__sl_` cell and no `++` / `--`. The first shape guard took only the inline
+int tag for an int claim: `mc1` (the compiler built natively) refused its own `array{0: int, …}` rows whose int had
+left 48 bits ("key 0 must be of type int, int given"); a BIGINT box passes an int or float claim, as in
+`__mir_elem_kind_is` (`shape_bigint_field`).
+
+### What closed
+
+- **#835: a closure-array alias freed by its source's unset.** `$z = $a` between `Closure[]` locals: OwnershipFlow
+  co-owns the store by a retain (`InsertMemoryOps::arrayAliasCoOwns` answers yes for two closure element types) and
+  schedules no `ownNew`, the emitter takes the +1. Native asked the same predicate after `eraseCallables` had rewritten
+  both types to `vec[cell]`, got no, and stored a borrow: `unset($a)` freed the buffer the copy walked. The answer is
+  now taken before the erasure (`LowerClosures::$closureAliasStores`). Repro promoted to
+  `tests/aot/cases/native_closure_vec_alias_unset`.
+- **Array shapes at the boundary (EmitLlvm's `__mir_elem_kind_is`).** A field read the front end marked
+  (`ArrayAccess_::$shapeCheck`) over a cell buffer now checks the claim against the cell's tag (an int passes a float
+  claim, null only a nullable field) and raises php's `array{…} key k must be of type T, U given`
+  (`Lower::shapeGuard`). A read-only parameter declared as a shape whose fields typed its buffer
+  (`array{name: string, hits: int}` as `assoc[string, …]`, `array{get: ?string}` as `assoc[string, string]`) keeps the
+  argument's own buffer (`MirFixups::shapeParams`): converting the whole argument at the call raised the argument's
+  error instead of the field's, read a null field as its class's zero (`?? 'x'` never fired) and converted a
+  non-numeric string to 0.
+- **String offsets of any key type.** `$s[$k]` / `isset($s[$k])` / `$s[$k] ?? d` / a write with a key that is not an
+  int (a cell, a string, null, a float) go through php's key rules in the prelude (`__mir_str_offset`,
+  `__mir_str_offset_isset_key`, `__mir_str_offset_coalesce_key`, reached by `Lower::reachable`), an int cell inline
+  (`strKey` / `strKeyed`); a fresh base (`sb()[si()] ?? d`) is held in a temp. Was: int cells only, everything else
+  refused.
+- **Single refusals.** `static $u = null; return $u;` (never stored: a cell, `nullStatics`); `$c ??= f()` on a static
+  declared null (the zero word is null, isset's rule); an enum conditional with a null arm boxed into a cell
+  (`$k === null ? null : $a[$k]`); `(object)$o` of an object (itself, retained: the cast is owned on every path),
+  `(object)$cell` (php's per-kind rules, `cellToObject`), `(array)$scalar`; FFI `float` (f32) results widened to the
+  double in LIR (`f32ToF64`: exponent rebase, infinities / NaN, subnormals by an exact multiply); `Enum::from` /
+  `tryFrom` of an erased or other-scalar argument (coerced as php's `int|string` parameter, evaluated once);
+  `isset()` of a desugared cell call (`isset($GLOBALS[$k])`); a cell element read off a fresh array temp (held to the
+  statement end); a `mixed` property the front end narrowed (`$b->v instanceof A` then `$b->v->n`); a call the front
+  end typed null boxed into a cell (run for its effects).
+
+### Still refused / wrong
+
+Wrong (25, all native-only): TLS WebSocket listener (`ws_tls*`, 3), cycle collection of Ds / SplFixedArray containers
+(4 incl. `splfixed_cell_ownership`), fresh temps freed at the statement end (`doc_var_array_over_mixed_value`,
+`debug_backtrace_limit_and_callee_temps`, `leak_fresh_obj_arg_on_throw`), backtrace fields (`fiber_backtrace_depth`,
+`debug_backtrace_object`, `dyn_name_call_error_site`), lazy objects (2), `spread_byref_array_writeback`,
+`enum_array_erased_slots`, `fcc_implementers_disagree`, `weakmap_weakreference`, the hand-written superset
+expectations (`assoc_missing`, `string_as_array`, `nullable_string_builtins`), `var_dump_closure_nested` (php-exact,
+#811 is the LLVM side), and two shapes: `shape_nested_raw_json` (a shape inside a container parameter,
+`array<int, array{0:int,1:int}>`, is still converted at the call: the nested field's error and a non-numeric string
+read as 0) and `shape_container_field_erased` (a string-keyed `$g[$w][] = $i` local the front end types `vec[cell]`,
+read through a shape field as `assoc`: SIGSEGV in `lookup_s`).
+
+Refused (74), by cause: front-end typing gaps a local read meets (~18: `load_local` of unknown / float / string /
+objects — nullable arrays typed as their array, `static $t;` holding a string, a bool local `??=` before any store,
+narrowed unions); erased receivers (`method_call : unknown` of Closure methods on a cell, `new_dyn_obj : cell`, a
+`void`-typed dynamic static call in a condition, `$ref = &invoke`); `#[Struct]` (2); `manticore_unbox_int`; by-ref
+foreach / bound-class iteration over SplFixedArray (3); REF cells of unknown-element arrays (`closure_cell_elem_unbox`,
+`byref_erased_array_element`, `byref_typed_param_vivified_null_no_typeerror`); the `mysqli` cell producer (2); a float
+key into a cell base (`arrayaccess_offset_not_canonicalised`); the nested string fetch `$s[$k][0]` under `??` / isset
+(`branch_join_rekind_local`); a null-typed local read (`null_only_return_is_null`); single shapes (array union of a
+typed and an unknown operand, `(object)` of an int, reflection defaults that are expressions, etc.).
+
+### Gates
+
+`bin/build` three times after the last compiler change: gen1 == gen2 == gen3 (`627c59f8cb83`, sha256 of
+`bin/manticore`); `tests/native/run.sh -P 4` 549 / 0 (scaling guard ok); `mc1` (`compile --backend=native -j 9 src`)
+the same 549 / 0; the tally above (no case that passed fails); every touched `tests/aot` case natively with
+`--arch x86_64` under Rosetta passes (`closure_container_no_leak` links OpenSSL, which this host lacks for x86_64).
+No shared front-end or LLVM emitter file changed: the Linux gate is owed only for the native backend itself
+(`tests/native/run.sh --linux [--arch x86_64]`).

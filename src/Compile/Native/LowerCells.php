@@ -99,8 +99,17 @@ trait LowerCells
         if (self::isNull($n)) {
             return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
         }
-        if ($n->type->kind === Type::KIND_NULL && ($n instanceof \Compile\Mir\StoreStaticProp_ || $n instanceof StoreLocal || $n instanceof \Compile\Mir\StoreProperty)) {
-            // an assignment of null used as a value (`fn () => self::$f = null`): the store, then its null
+        if ($n instanceof \Compile\Mir\Ternary && self::enumOf($n->type) !== null && (self::isNull($n->else_) || ($n->then !== null && self::isNull($n->then)))) {
+            // `$k === null ? null : $a[$k]` of an enum (the front end gives a null arm the other arm's type): natively a case is
+            // its ordinal, which cannot say null, so the conditional is lowered as the cell its consumer boxes it into
+            $t = clone $n;
+            $t->type = Type::cell();
+            return [$this->expr($t), -1];
+        }
+        if ($n->type->kind === Type::KIND_NULL && ($n instanceof \Compile\Mir\StoreStaticProp_ || $n instanceof StoreLocal || $n instanceof \Compile\Mir\StoreProperty
+            || $n instanceof \Compile\Mir\Call || $n instanceof \Compile\Mir\MethodCall_ || $n instanceof \Compile\Mir\StaticCall_)) {
+            // an assignment of null used as a value (`fn () => self::$f = null`), a call the front end typed null (every
+            // return a bare null): the node for its effects, then its null
             $this->stmt($n);
             return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
         }
@@ -1151,6 +1160,10 @@ trait LowerCells
         }
         if ($to === Type::KIND_ARRAY) {
             return $this->arrayView($n);
+        }
+        if ($n->target === 'object' && ($to === Type::KIND_CELL || $to === Type::KIND_OBJ)) {
+            $o = $this->cellToObject($n->operand);
+            return $to === Type::KIND_OBJ ? $this->aluK('andi', $o, MemoryAbi::CELL_PAYLOAD_MASK) : $o;
         }
         if ($to !== Type::KIND_INT && $to !== Type::KIND_FLOAT) {
             $this->rejectNode($n);

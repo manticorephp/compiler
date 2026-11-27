@@ -190,13 +190,33 @@ trait LowerEnums
         }
         $str = $e->backing === 'string';
         $a = $n->args[0];
-        if (self::kind($a->type) !== ($str ? 's' : 'i') || $a->type->kind === Type::KIND_BOOL) {
+        $cellArg = self::kind($a->type) !== ($str ? 's' : 'i') && \in_array(self::kind($a->type), ['c', 'i', 's', 'f'], true);
+        if ((self::kind($a->type) !== ($str ? 's' : 'i') && !$cellArg) || $a->type->kind === Type::KIND_BOOL) {
             $this->reject('enum ' . $n->method . ' argument', $a->type->toString());
         }
         $try = $n->method === 'tryFrom';
         $mark = \count($this->tmpV);
-        $v = $this->expr($a);
-        $this->holdIfFresh($a, $v);
+        if ($cellArg) {
+            // an erased argument (evaluated once): coerced to the backing type as php's `int|string $value` parameter takes it
+            $c = $this->cellOf($a);
+            $owned = $this->cellOwned($a);
+            if ($owned) {
+                $this->pushTmp($c, 'c');
+            }
+            $v = $this->unboxTo($str ? Type::string_() : Type::int_(), $c,
+                \ltrim($e->name, '\\') . '::' . $n->method . '(): Argument #1 ($value) must be of type ' . ($str ? 'string' : 'int'), ' given');
+            $this->truncTmp($mark);
+            if ($owned) {
+                $this->cellDrop($c);
+            }
+            if ($str) {
+                // (the string conversion is +1)
+                $this->pushTmp($v, 's');
+            }
+        } else {
+            $v = $this->expr($a);
+            $this->holdIfFresh($a, $v);
+        }
         $d = $this->f->newVreg();
         $join = $this->f->newBlock();
         foreach ($e->caseNames as $i => $_) {
@@ -235,7 +255,7 @@ trait LowerEnums
         }
         $this->start($join);
         $this->truncTmp($mark);
-        if ($str && $this->freshStr($a)) {
+        if ($str && ($cellArg || $this->freshStr($a))) {
             $this->release($v);
         }
         return $d;

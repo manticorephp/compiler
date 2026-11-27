@@ -1791,7 +1791,10 @@ trait LowerObjects
         }
         $off = $this->slotOf($c, $n->property);
         $pk = self::kind($this->slotType($c, $n->property));
-        $tref = $pk === 'c' && self::kind($n->type) !== 'c' && isset(Program::$tref[$c . '::' . $n->property]);
+        $nk = self::kind($n->type);
+        // (a `mixed` slot the front end narrowed, `$b->v instanceof A` then `$b->v->n`: the cell, read in the claimed class)
+        $tref = $pk === 'c' && $nk !== 'c' && (isset(Program::$tref[$c . '::' . $n->property])
+            || ($nk === 'o' && $n->type->kind === Type::KIND_OBJ) || $nk === 's' || ($nk === 'a' && self::cellElems($n->type)));
         if (self::kind($n->type) !== $pk && !$tref) {
             $this->rejectNode($n);
         }
