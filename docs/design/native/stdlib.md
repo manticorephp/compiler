@@ -3183,3 +3183,5 @@ New cases `crc32_hw` (both suites), `crc32_plain`, `num_float_ctx`, `num_local_r
 and the native x86_64 paths (StdRuntime `CRC32` through zlib, the new op mixes) ran only under Rosetta:
 `tests/native/run.sh --linux [--arch x86_64]` and the LLVM suite on Linux. A CPU without ARMv8 CRC32 (optional in v8.0)
 would trap on crc32(): no run-time check.
+
+**Merged into the epic** (`1e5bdabd6`, 2026-11-27): `bin/build` three times, gen2 == gen3 `cc7a28fd`; `tests/native/run.sh -P 4` 549/549, scaling ok (×2.17 instructions, ×1.99 footprint).
