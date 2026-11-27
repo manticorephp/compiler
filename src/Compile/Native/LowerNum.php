@@ -9,6 +9,7 @@ use Compile\Mir\Call;
 use Compile\Mir\Cmp;
 use Compile\Mir\Div;
 use Compile\Mir\IntConst;
+use Compile\Mir\Mod;
 use Compile\Mir\Mul;
 use Compile\Mir\Neg;
 use Compile\Mir\Node;
@@ -67,6 +68,10 @@ trait LowerNum
         if ($n instanceof Box_) {
             return $this->numArms($n->value);
         }
+        if ($this->numPre !== [] && isset($this->numPre[\spl_object_id($n)])) {
+            // a leaf {@see numFast} evaluated already: its exact path reads the same value
+            return [$this->cur, $this->numPre[\spl_object_id($n)], null, -1];
+        }
         if ($n instanceof LoadLocal && ($this->localKind[$n->name] ?? '') === 'n') {
             return $this->numLoad($n->name);
         }
@@ -75,6 +80,7 @@ trait LowerNum
         if (($arith || $n instanceof Div) && (self::numNode($n) || self::numFloatNode($n))
             || $arith && $k === Type::KIND_INT && $n->left->type->isNumPure() && $n->right->type->isNumPure()) {
             // (an int `+ - *` read as a number promotes its overflow to a float, as php)
+            $this->numPairsF = self::numFloatNode($n);
             if ($n instanceof Div) {
                 return $this->numDiv($n->left, $n->right);
             }
@@ -200,37 +206,44 @@ trait LowerNum
     }
 
     /**
-     * Evaluate `$l` then `$r`: one entry per reachable (left arm, right arm) combination, `[block, lf, lv, rf, rv,
-     * lbits]` (`lf` / `rf` true for a float; `lbits`: `lv` holds a float's bits, read by {@see numEnter}). A left side
-     * with both arms meets in a (payload, bit) pair before `$r` runs, so `$r` is lowered once.
-     * @return array<int, array{0: LirBlock, 1: bool, 2: int, 3: bool, 4: int, 5: bool}>
+     * Evaluate `$l` then `$r`: one entry per reachable (left arm, right arm) combination, `[block, lf, lv, rf, rv]`
+     * (`lf` / `rf` true for a float, its value then an fvreg). A left side with both arms meets in an (int vreg,
+     * fvreg, bit) triple before `$r` runs, so `$r` is lowered once and a double never crosses to a general register.
+     * @return array<int, array{0: LirBlock, 1: bool, 2: int, 3: bool, 4: int}>
      */
     private function numPairs(Node $l, Node $r): array
     {
-        $lo = $this->numArms($l);
+        // (an operand of a float consumer: {@see numArmsF})
+        $fc = $this->numPairsF;
+        $this->numPairsF = false;
+        $lo = $fc ? $this->numArmsF($l) : $this->numArms($l);
         $single = $lo[0] === null || $lo[2] === null;
         $lf = false;
         $lv = -1;
         $lb = -1;
+        $lfv = -1;
         if ($single) {
             $lf = $lo[0] === null;
             $this->numStart($lf ? $lo[2] : $lo[0]);
             $lv = $lf ? $lo[3] : $lo[1];
         } else {
             $lv = $this->f->newVreg();
+            $lfv = $this->f->newFvreg();
             $lb = $this->f->newVreg();
             $j = $this->f->newBlock();
             $this->numStart($lo[0]);
             $this->emit(new LirOp('mov', $lv, [$lo[1]]));
             $this->emit(new LirOp('const', $lb, [], 0));
+            $this->emit(new LirOp('fconst', $lfv, [], 0));
             $this->br($j);
             $this->numStart($lo[2]);
-            $this->emit(new LirOp('fbits', $lv, [$lo[3]]));
+            $this->emit(new LirOp('mov', $lfv, [$lo[3]]));
             $this->emit(new LirOp('const', $lb, [], 1));
+            $this->emit(new LirOp('const', $lv, [], 0));
             $this->br($j);
             $this->start($j);
         }
-        $ro = $this->numArms($r);
+        $ro = $fc ? $this->numArmsF($r) : $this->numArms($r);
         $out = [];
         foreach ([0, 2] as $ri) {
             if ($ro[$ri] === null) {
@@ -239,33 +252,28 @@ trait LowerNum
             $rf = $ri === 2;
             $rv = $ro[$ri + 1];
             if ($single) {
-                $out[] = [$ro[$ri], $lf, $lv, $rf, $rv, false];
+                $out[] = [$ro[$ri], $lf, $lv, $rf, $rv];
                 continue;
             }
             $this->numStart($ro[$ri]);
             $li = $this->f->newBlock();
             $lfb = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$lb], 0, true, '', 'ne', $lfb->id, $li->id));
-            $out[] = [$li, false, $lv, $rf, $rv, false];
-            $out[] = [$lfb, true, $lv, $rf, $rv, true];
+            $out[] = [$li, false, $lv, $rf, $rv];
+            $out[] = [$lfb, true, $lfv, $rf, $rv];
         }
         return $out;
     }
 
     /**
      * Enter combination `$c` of {@see numPairs}: [lf, lv, rf, rv] with control in its block.
-     * @param array{0: LirBlock, 1: bool, 2: int, 3: bool, 4: int, 5: bool} $c
+     * @param array{0: LirBlock, 1: bool, 2: int, 3: bool, 4: int} $c
      * @return array{0: bool, 1: int, 2: bool, 3: int}
      */
     private function numEnter(array $c): array
     {
         $this->numStart($c[0]);
-        $lv = $c[2];
-        if ($c[5]) {
-            $lv = $this->f->newFvreg();
-            $this->emit(new LirOp('bitsf', $lv, [$c[2]]));
-        }
-        return [$c[1], $lv, $c[3], $c[4]];
+        return [$c[1], $c[2], $c[3], $c[4]];
     }
 
     /** `$v` (a float when `$f`, else an int) as a double. */
@@ -316,7 +324,9 @@ trait LowerNum
     private function numDiv(Node $l, Node $r): array
     {
         $o = [null, -1, null, -1];
-        $check = !self::nonZero($r instanceof Box_ ? $r->value : $r);
+        $ru = $r instanceof Box_ ? $r->value : $r;
+        $check = !self::nonZero($ru);
+        $rc = $ru instanceof IntConst ? $ru->value : null;
         foreach ($this->numPairs($l, $r) as $c) {
             [$lf, $lv, $rf, $rv] = $this->numEnter($c);
             if ($check && !$rf) {
@@ -327,7 +337,16 @@ trait LowerNum
                 $this->raiseIf('eq', $this->aluK('lsli', $bits, 1), 0, true, 'DivisionByZeroError', 'Division by zero');
             }
             $fl = $this->f->newBlock();
-            if (!$lf && !$rf) {
+            if (!$lf && !$rf && $rc !== null && $rc !== -1) {
+                // a constant divisor: the quotient in this block, where LocalOpt sees the constant (a shift or a
+                // multiply-high, its exactness multiply a shift and an add)
+                $q = $this->f->newVreg();
+                $ex = $this->f->newBlock();
+                $this->emit(new LirOp('div', $q, [$lv, $rv], 1));
+                $this->emit(new LirOp('cbr', -1, [$this->alu('mul', $q, $rv), $lv], 0, false, '', 'eq', $ex->id, $fl->id));
+                $this->start($ex);
+                $this->numTo($o, false, $q);
+            } elseif (!$lf && !$rf) {
                 $neg = $this->f->newBlock();
                 $negOk = $this->f->newBlock();
                 $div = $this->f->newBlock();
@@ -401,14 +420,18 @@ trait LowerNum
 
     /** @var array<string, int> num local → its subtype-bit vreg (the payload is {@see Lower::local}'s vreg) */
     private array $numBits = [];
+    /** @var array<string, int> num local → its double fvreg ({@see numFOf}) */
+    private array $numFs = [];
 
     /**
      * Make the {@see \Compile\Mir\NumLocals} of `$fd` that {@see scan} classed as cells unboxed pairs (`'n'`): a
-     * payload vreg and a bit vreg, both zero at entry. They own nothing, so the plan's ops on them are skipped.
+     * payload vreg (the int), an fvreg (the double) and a bit vreg, all zero at entry. They own nothing, so the plan's
+     * ops on them are skipped.
      */
     private function numLocalsEntry(\Compile\Mir\FunctionDef $fd): void
     {
         $this->numBits = [];
+        $this->numFs = [];
         if ($this->genPhase !== 0) {
             return;
         }
@@ -420,7 +443,17 @@ trait LowerNum
             unset($this->ownLocals[$name]);
             $this->emit(new LirOp('const', $this->local($name), [], 0));
             $this->emit(new LirOp('const', $this->numBitOf($name), [], 0));
+            $this->emit(new LirOp('fconst', $this->numFOf($name), [], 0));
         }
+    }
+
+    /** A num local's double, while its bit says float (its own fvreg: a float never crosses to a general register) */
+    private function numFOf(string $name): int
+    {
+        if (!isset($this->numFs[$name])) {
+            $this->numFs[$name] = $this->f->newFvreg();
+        }
+        return $this->numFs[$name];
     }
 
     private function numBitOf(string $name): int
@@ -431,7 +464,7 @@ trait LowerNum
         return $this->numBits[$name];
     }
 
-    /** A num local's arms: split on its bit (the payload copied, so a later store cannot change an arm's value). */
+    /** A num local's arms: split on its bit (the value copied, so a later store cannot change an arm's value). */
     private function numLoad(string $name): array
     {
         $p = $this->local($name);
@@ -442,9 +475,7 @@ trait LowerNum
         $this->start($ib);
         $this->numTo($o, false, $p);
         $this->start($fb);
-        $fv = $this->f->newFvreg();
-        $this->emit(new LirOp('bitsf', $fv, [$p]));
-        $this->numTo($o, true, $fv);
+        $this->numTo($o, true, $this->numFOf($name));
         return $o;
     }
 
@@ -463,7 +494,7 @@ trait LowerNum
         }
         if ($o[2] !== null) {
             $this->numStart($o[2]);
-            $this->emit(new LirOp('fbits', $p, [$o[3]]));
+            $this->emit(new LirOp('mov', $this->numFOf($n->name), [$o[3]]));
             $this->emit(new LirOp('const', $b, [], 1));
             $this->br($join);
         }
@@ -494,5 +525,232 @@ trait LowerNum
             $this->numTo($o, true, $d);
         }
         return $o;
+    }
+
+    /** An operand of a float consumer: {@see numFast} when it applies, else its arms. @return array{0: ?LirBlock, 1: int, 2: ?LirBlock, 3: int} */
+    private function numArmsF(Node $n): array
+    {
+        $u = $n instanceof Box_ ? $n->value : $n;
+        if ($u->type->isNumUnion()) {
+            $d = $this->numFast($u);
+            if ($d >= 0) {
+                return [null, -1, $this->cur, $d];
+            }
+        }
+        return $this->numArms($n);
+    }
+
+    /** @var array<int, int> leaf node (spl_object_id) → its int vreg, while {@see numFast}'s exact path re-reads the leaves */
+    private array $numPre = [];
+    /** the next {@see numPairs} feeds a float consumer: its operands may take {@see numFast} */
+    private bool $numPairsF = false;
+
+    /**
+     * An int leaf of a {@see numFast} tree: evaluated once, up front, with no side effect and no exception (a
+     * constant, an int local, a `%` by a non-zero constant of a leaf).
+     */
+    private function numLeaf(Node $n): bool
+    {
+        if ($n->type->kind !== Type::KIND_INT) {
+            return false;
+        }
+        if ($n instanceof IntConst) {
+            return true;
+        }
+        if ($n instanceof LoadLocal) {
+            return !$this->isRef($n->name) && ($this->localKind[$n->name] ?? '') === 'i';
+        }
+        return $n instanceof Mod && $n->right instanceof IntConst && $n->right->value !== 0 && $this->numLeaf($n->left);
+    }
+
+    /**
+     * Bits of the largest magnitude php's value of `$n` can take (|v| < 2^bits) when every non-constant leaf is below
+     * 2^`$lb`; -1 when `$n` is not a tree of `+ - * /` (and unary `-`) over int leaves. `$div`: a division seen.
+     * @param list<Node> $leaves
+     */
+    private function numFastBits(Node $n, int $lb, array &$leaves, bool &$div): int
+    {
+        if ($n instanceof Box_) {
+            return $this->numFastBits($n->value, $lb, $leaves, $div);
+        }
+        if ($this->numLeaf($n)) {
+            $leaves[] = $n;
+            if (!($n instanceof IntConst)) {
+                return $lb;
+            }
+            $v = $n->value === \PHP_INT_MIN ? \PHP_INT_MAX : \abs($n->value);
+            $b = 0;
+            while ($v > 0) {
+                $b++;
+                $v >>= 1;
+            }
+            return $b;
+        }
+        $isDiv = $n instanceof Div || $n instanceof Call && $n->function === '__mc_int_div' && \count($n->args) === 2;
+        if ($isDiv || $n instanceof Add || $n instanceof Sub || $n instanceof Mul) {
+            $t = $n->type;
+            if (!$t->isNumUnion() && $t->kind !== Type::KIND_INT) {
+                return -1;
+            }
+            $l = $n instanceof Call ? $n->args[0] : $n->left;
+            $r = $n instanceof Call ? $n->args[1] : $n->right;
+            $a = $this->numFastBits($l, $lb, $leaves, $div);
+            $b = $a < 0 ? -1 : $this->numFastBits($r, $lb, $leaves, $div);
+            if ($b < 0) {
+                return -1;
+            }
+            if ($isDiv) {
+                // an exact quotient is at most the dividend (the divisor is a non-zero int); an inexact one is php's float
+                $div = true;
+                return $a;
+            }
+            return $n instanceof Mul ? $a + $b : \max($a, $b) + 1;
+        }
+        if ($n instanceof Neg && ($n->type->isNumUnion() || $n->type->kind === Type::KIND_INT)) {
+            return $this->numFastBits($n->operand, $lb, $leaves, $div);
+        }
+        return -1;
+    }
+
+    /**
+     * An int|float tree with a division whose only consumer reads it as a double (`$f += $i / ($i % 7 + 1)`), computed
+     * in doubles: when every int php sees on the way stays below 2^53 (one range test of the leaves at run time), each
+     * int is exact as a double, an exact quotient is exactly `fdiv`'s and an inexact one is php's own `fdiv`, so the
+     * double equals php's value converted (a -0.0 only where php has an int 0: normalized by `+ 0.0` at the root when
+     * one can arise). Out of range, the exact arms from the same leaf values. The double in an fvreg in the open
+     * current block, or -1 when `$n` is not such a tree.
+     */
+    private function numFast(Node $n): int
+    {
+        $lb = 52;
+        $leaves = [];
+        $div = false;
+        for (; $lb >= 20; $lb--) {
+            $leaves = [];
+            $div = false;
+            $bits = $this->numFastBits($n, $lb, $leaves, $div);
+            if ($bits < 0 || !$div) {
+                return -1;
+            }
+            if ($bits <= 53) {
+                break;
+            }
+        }
+        if ($lb < 20) {
+            return -1;
+        }
+        /** @var array<int, int> $vals */
+        $vals = [];
+        /** @var array<string, int> $byLocal a local read twice: one value, one range test */
+        $byLocal = [];
+        $acc = -1;
+        foreach ($leaves as $x) {
+            $id = \spl_object_id($x);
+            if ($x instanceof LoadLocal && isset($byLocal[$x->name])) {
+                $vals[$id] = $byLocal[$x->name];
+                continue;
+            }
+            $v = $this->expr($x);
+            $vals[$id] = $v;
+            if ($x instanceof LoadLocal) {
+                $byLocal[$x->name] = $v;
+            }
+            if (!($x instanceof IntConst)) {
+                $t = $this->alu('add', $v, $this->kInt(1 << $lb));
+                $acc = $acc < 0 ? $t : $this->alu('orr', $acc, $t);
+            }
+        }
+        $d = $this->f->newFvreg();
+        $join = $this->f->newBlock();
+        $slow = $this->f->newBlock();
+        if ($acc >= 0) {
+            $fast = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->aluK('lsri', $acc, $lb + 1)], 0, true, '', 'ne', $slow->id, $fast->id));
+            $this->start($fast);
+        }
+        $neg = false;
+        $this->emit(new LirOp('mov', $d, [$this->numFastOp($n, $vals, $neg)]));
+        if ($neg) {
+            $this->emit(new LirOp('fadd', $d, [$d, $this->fconst(0.0)]));
+        }
+        $this->br($join);
+        $this->start($slow);
+        if ($acc >= 0) {
+            $saved = $this->numPre;
+            $this->numPre = $vals;
+            $this->emit(new LirOp('mov', $d, [$this->numFloat($this->numArms($n))]));
+            $this->numPre = $saved;
+            $this->br($join);
+        } else {
+            $this->emit(new LirOp('trap'));
+        }
+        $this->start($join);
+        return $d;
+    }
+
+    /**
+     * {@see numFast}'s double of `$n` from the leaf values `$vals`; `$neg`: the double may be -0.0 where php has 0.
+     * @param array<int, int> $vals
+     */
+    private function numFastOp(Node $n, array $vals, bool &$neg): int
+    {
+        if ($n instanceof Box_) {
+            return $this->numFastOp($n->value, $vals, $neg);
+        }
+        if ($n instanceof IntConst) {
+            $neg = false;
+            return $this->fconst((float)$n->value);
+        }
+        $id = \spl_object_id($n);
+        if (isset($vals[$id])) {
+            $neg = false;
+            $d = $this->f->newFvreg();
+            $this->emit(new LirOp('i2f', $d, [$vals[$id]]));
+            return $d;
+        }
+        if ($n instanceof Neg) {
+            $x = $this->numFastOp($n->operand, $vals, $neg);
+            $d = $this->f->newFvreg();
+            $this->emit(new LirOp('fneg', $d, [$x]));
+            $neg = true;
+            return $d;
+        }
+        $isCall = $n instanceof Call;
+        $l = $isCall ? $n->args[0] : $n->left;
+        $r = $isCall ? $n->args[1] : $n->right;
+        $ln = false;
+        $rn = false;
+        $a = $this->numFastOp($l, $vals, $ln);
+        $b = $this->numFastOp($r, $vals, $rn);
+        $ru = $r instanceof Box_ ? $r->value : $r;
+        $rPos = $ru instanceof IntConst && $ru->value > 0;
+        $d = $this->f->newFvreg();
+        if ($n instanceof Add || $n instanceof Sub) {
+            $this->emit(new LirOp($n instanceof Add ? 'fadd' : 'fsub', $d, [$a, $b]));
+            // -0.0 from `+` only of two -0.0, from `-` only of -0.0 - +0.0
+            $neg = $n instanceof Add ? $ln && $rn : $ln;
+            return $d;
+        }
+        if ($n instanceof Mul) {
+            $this->emit(new LirOp('fmul', $d, [$a, $b]));
+            $lu = $l instanceof Box_ ? $l->value : $l;
+            $neg = $rPos ? $ln : ($lu instanceof IntConst && $lu->value > 0 ? $rn : true);
+            return $d;
+        }
+        if (!$rPos) {
+            // php's DivisionByZeroError for an int 0 (an exact double 0, either sign here)
+            $bits = $this->f->newVreg();
+            $this->emit(new LirOp('fbits', $bits, [$b]));
+            $this->raiseIf('eq', $this->aluK('lsli', $bits, 1), 0, true, 'DivisionByZeroError', 'Division by zero');
+        }
+        $c = $rPos ? $ru->value : 0;
+        if ($c > 0 && ($c & ($c - 1)) === 0) {
+            // a power of two: the reciprocal is exact
+            $this->emit(new LirOp('fmul', $d, [$a, $this->fconst(1.0 / $c)]));
+        } else {
+            $this->emit(new LirOp('fdiv', $d, [$a, $b], 1));
+        }
+        $neg = !$rPos || $ln;
+        return $d;
     }
 }

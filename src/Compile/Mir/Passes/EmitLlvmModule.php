@@ -3055,7 +3055,9 @@ trait EmitLlvmModule
         // element, with its release stranded in the unreachable dead block.
         // The +1 this return takes — ONE decision, the pass reads the same one
         // ({@see \Compile\Mir\Ownership::returnRetain}); the branches below execute it.
-        $retKind = $v === null ? \Compile\Mir\Ownership::RET_NONE
+        // an unboxed int|float local is boxed fresh by the read: the caller takes that box, no retain (NumLocals)
+        $retKind = $v === null
+            || $v->kind === Node::KIND_LOAD_LOCAL && $this->isNumLocal($this->asLoadLocalNode($v)->name) ? \Compile\Mir\Ownership::RET_NONE
             : $this->own->returnRetain($v, $this->frame->returnType,
                 $this->frame->isClosure || $this->frame->isTrampoline, $this->frame->erasedArrayReturn,
                 $returnedLocal !== null && isset($this->frame->ownLocals[$returnedLocal]));

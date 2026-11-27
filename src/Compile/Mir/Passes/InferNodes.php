@@ -91,6 +91,7 @@ trait InferNodes
         $this->inferFnBody = $fn->body;
         $this->collectSharedWordLocals($fn);
         $this->cellLoopLocals = [];
+        $this->numLoopLocals = [];
         $this->tryStoreFrames = [];
         $this->floatLoopLocals = [];
         $this->nullLoopLocals = [];
@@ -635,7 +636,7 @@ trait InferNodes
         // first read would unbox garbage.
         foreach ($this->cellLoopLocals as $cln => $unused) {
             if ($this->isParamName($fn, $cln)) { continue; }
-            $this->localTypes[$cln] = Type::cell();
+            $this->localTypes[$cln] = isset($this->numLoopLocals[$cln]) ? Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT) : Type::cell();
         }
         // Same discipline for a `null`-seeded accumulator a loop assigns an
         // object ({@see loopMerge}): the name is that object type from ENTRY, so
@@ -1047,8 +1048,9 @@ trait InferNodes
         // is polymorphic across the back-edge, so every store boxes and every read
         // dispatches by tag.
         if (isset($this->cellLoopLocals[$node->name])) {
-            $this->localTypes[$node->name] = Type::cell();
-            $node->type = Type::cell();
+            $slot = isset($this->numLoopLocals[$node->name]) ? Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT) : Type::cell();
+            $this->localTypes[$node->name] = $slot;
+            $node->type = $slot;
             return $node->type;
         }
         // The same discipline one frame over: a BY-REF CAPTURED local whose two
