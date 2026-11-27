@@ -265,10 +265,15 @@ trait LowerBags
      */
     private function strIsLit(int $s, string $lit, LirBlock $yes, LirBlock $no): void
     {
-        $l = $this->lit($lit);
         $c1 = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$s, $l], 0, false, '', 'eq', $yes->id, $c1->id));
+        $this->emit(new LirOp('cbr', -1, [$s, $this->lit($lit)], 0, false, '', 'eq', $yes->id, $c1->id));
         $this->start($c1);
+        $this->strIsLitBytes($s, $lit, $yes, $no);
+    }
+
+    /** {@see strIsLit} past the address test: the length, the first byte, the bytes. */
+    private function strIsLitBytes(int $s, string $lit, LirBlock $yes, LirBlock $no): void
+    {
         $c2 = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$this->ldw($s, MemoryAbi::STRING_LEN_OFFSET)], \strlen($lit), true, '', 'ne', $no->id, $c2->id));
         $this->start($c2);
@@ -285,24 +290,30 @@ trait LowerBags
             $this->br($yes);
             return;
         }
-        $eq = $this->call(ArrayRuntime::STR_EQ, [$s, $l], 'i');
+        $eq = $this->call(ArrayRuntime::STR_EQ, [$s, $this->lit($lit)], 'i');
         $this->emit(new LirOp('cbr', -1, [$eq], 0, true, '', 'ne', $yes->id, $no->id));
     }
 
-    /** {@see dynPropRead}'s arm of class `$k`: its names' read signatures and `__get`; classes equal here share one arm. */
-    private function dynReadSig(string $k): string
+    /** Names past which a dynamic read probes its site's inline cache first ({@see dynPropRead}). */
+    private const DYN_READ_IC_NAMES = 6;
+
+    /**
+     * Can an inline-cache hit of {@see dynPropRead} read `$slot` of class `$k` (its arm {@see readSig} `$sig`)? A visible
+     * hookless int or untyped slot with no init test: the word at the slot's offset, boxed by the cached kind
+     * (0 untyped, 1 int).
+     */
+    private function dynReadIcKind(string $k, string $slot, string $sig): int
     {
-        $cd = $this->ct->classes[$k];
-        if ($cd->hasBag) {
-            return $k;
+        if (!\str_starts_with($sig, 'slot:') || isset(Program::$tref[$k . '::' . $slot]) || $this->hookFn(Type::obj($k), $slot, 'get') !== ''
+            || $this->ct->classes[$k]->initChecked($slot)) {
+            return -1;
         }
-        $sig = $this->ct->methodFn($k, '__get');
-        foreach ($cd->propertyNames as $prop) {
-            if (!isset($cd->virtualProps[$prop]) || ($cd->propHooks[$prop] ?? []) !== []) {
-                $sig .= "\x1f" . $prop . "\x1e" . $this->readSig($k, $prop);
-            }
+        $t = $this->slotType($k, $slot);
+        $sk = self::kind($t);
+        if ($sk === 'c') {
+            return 0;
         }
-        return $sig;
+        return $sk === 'i' && $t->kind === Type::KIND_INT ? 1 : -1;
     }
 
     /**
@@ -322,44 +333,7 @@ trait LowerBags
         $this->anyVis = $any || $this->reboundThis($n->object);
         [$c, $owned, $base] = $this->dynRecv($n->object, 'Attempt to read property on ');
         [$nm, $nmFresh] = $this->dynName($n->name);
-        $arm = function (string $k, Node $recv, int $cid) use ($nm): int {
-            $cd = $this->ct->classes[$k];
-            $get = $this->ct->methodFn($k, '__get');
-            return $this->nameSwitch($k, $nm, 'c', fn(string $p): int => $this->cellReadArm($k, $recv, $cid, $p, true), function () use ($cd, $recv, $nm, $cid, $get): int {
-                if ($get !== '') {
-                    // an undeclared name: php's __get with it
-                    $r = $this->magicGet(new PropertyAccess_($recv, '', Type::cell()), $get, true, $this->strLocal($nm));
-                    $this->cellRetain($r);
-                    return $r;
-                }
-                if (!$cd->hasBag) {
-                    if (!$this->quietProp) {
-                        $this->raiseUndefined($cid, $nm);
-                    }
-                    return $this->cellConst(MemoryAbi::CELL_NULL);
-                }
-                $this->late[self::BAGSLOT] = true;
-                $this->late[self::BAG_GET] = true;
-                $w = $this->call(self::BAG_GET, [$this->expr($recv), $nm], 'i');
-                if ($this->quietProp) {
-                    $r = $this->cellElemRead($this->orNull($w));
-                    $this->cellRetain($r);
-                    return $r;
-                }
-                $ok = $this->f->newBlock();
-                $bad = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'eq', $bad->id, $ok->id));
-                $saved = $this->enterCold($bad);
-                $this->raiseUndefined($cid, $nm);
-                $this->cur = $saved;
-                $this->start($ok);
-                $r = $this->cellElemRead($w);
-                $this->cellRetain($r);
-                return $r;
-            });
-        };
-        $quiet = $this->quietProp ? fn(): int => $this->cellConst(MemoryAbi::CELL_NULL) : null;
-        $d = $this->cellObjSwitch($c, 'c', fn(string $k): string => $this->dynReadSig($k), $arm, $quiet, 'Attempt to read property on ', $base);
+        $d = $this->dynReadByName($c, $nm, $base, self::kind($n->object->type) === 'o');
         $this->holdCellResult($d);
         $this->anyVis = $any;
         $this->truncTmp($mark);
@@ -370,6 +344,231 @@ trait LowerBags
             $this->cellDrop($c);
         }
         return $d;
+    }
+
+    /**
+     * {@see dynPropRead}'s +1 cell, name first: the name's address against each literal the receiver's classes declare
+     * (a name the program spelled is that literal), then their bytes; per name, one arm per group of classes that read
+     * it alike ({@see readSig}) — one group (a slot every class has at one offset, typical of inheritance): no class
+     * test at all. A name no class declares: `__get(name)`, the bag, or php's "Undefined property" per class. A site
+     * whose classes declare more than {@see DYN_READ_IC_NAMES} names probes a per-site inline cache first: four
+     * (class id, name address, slot offset, kind) entries, filled round-robin by the arms of a literal name whose read
+     * is a plain slot ({@see dynReadIcKind}). `$isObj`: the receiver is a non-null object (no tag test).
+     */
+    private function dynReadByName(int $c, int $nm, string $base, bool $isObj): int
+    {
+        $d = $this->cellJoinVreg('c');
+        $join = $this->f->newBlock();
+        if (!$isObj) {
+            $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+            $bad = $this->f->newBlock();
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
+            if (!$this->quietProp) {
+                $saved = $this->enterCold($bad);
+                // php's `Attempt to read property "name" on string`
+                $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
+                $m1 = $this->call(Runtime::CONCAT, [$this->lit('Attempt to read property "'), $nm], 's');
+                $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('" on ')], 's');
+                $this->release($m1);
+                $m3 = $this->call(Runtime::CONCAT, [$m2, $tn], 's');
+                $this->release($m2);
+                $this->raise('Error', $m3, true);
+                $this->cur = $saved;
+            } else {
+                $this->start($bad);
+                $this->emit(new LirOp('mov', $d, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+                $this->br($join);
+            }
+            $this->start($ok);
+        }
+        $name = $this->bindCellRecv($c);
+        /** @var string[] $classes */
+        $classes = [];
+        /** @var array<string, array<string, string>> $slots class → display name → its slot (the first one, as php) */
+        $slots = [];
+        /** @var array<string, bool> $names */
+        $names = [];
+        foreach ($this->ct->classes as $k => $cd) {
+            $k = (string)$k;
+            if (!$this->cellArmClass($k) || ($base !== '' && !$this->ct->isA($k, $base))) {
+                continue;
+            }
+            $classes[] = $k;
+            $slots[$k] = [];
+            foreach ($cd->propertyNames as $prop) {
+                if (isset($cd->virtualProps[$prop]) && ($cd->propHooks[$prop] ?? []) === []) {
+                    continue;
+                }
+                $dn = $cd->propDisplayName($prop);
+                if (!isset($slots[$k][$dn])) {
+                    $slots[$k][$dn] = $prop;
+                    $names[$dn] = true;
+                }
+            }
+        }
+        if ($classes === []) {
+            $this->emit(new LirOp('trap'));
+            $this->start($join);
+            return $d;
+        }
+        // (the class id is loaded where an arm needs it: a name every class reads alike loads none)
+        $miss = function (string $k, Node $recv, int $cid) use ($nm): int {
+            $cd = $this->ct->classes[$k];
+            $get = $this->ct->methodFn($k, '__get');
+            if ($get !== '') {
+                // an undeclared name: php's __get with it
+                $r = $this->magicGet(new PropertyAccess_($recv, '', Type::cell()), $get, true, $this->strLocal($nm));
+                $this->cellRetain($r);
+                return $r;
+            }
+            if (!$cd->hasBag) {
+                if (!$this->quietProp) {
+                    $this->raiseUndefined($cid, $nm);
+                }
+                return $this->cellConst(MemoryAbi::CELL_NULL);
+            }
+            $this->late[self::BAGSLOT] = true;
+            $this->late[self::BAG_GET] = true;
+            $w = $this->call(self::BAG_GET, [$this->expr($recv), $nm], 'i');
+            if ($this->quietProp) {
+                $r = $this->cellElemRead($this->orNull($w));
+                $this->cellRetain($r);
+                return $r;
+            }
+            $ok = $this->f->newBlock();
+            $bad = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'eq', $bad->id, $ok->id));
+            $saved = $this->enterCold($bad);
+            $this->raiseUndefined($cid, $nm);
+            $this->cur = $saved;
+            $this->start($ok);
+            $r = $this->cellElemRead($w);
+            $this->cellRetain($r);
+            return $r;
+        };
+        $missKey = fn(string $k): string => $this->ct->classes[$k]->hasBag ? 'bag:' . $k : 'get:' . $this->ct->methodFn($k, '__get');
+        $ic = '';
+        if (\count($names) > self::DYN_READ_IC_NAMES) {
+            $ic = 'nrt_icp_' . $this->f->symbol . '_' . (string)$this->f->nextVreg;
+            $this->rt->bss[$ic] = self::IC_ENTRY * self::IC_WAYS + 8;
+            $this->dynReadIcProbe($ic, $c, $this->cellCid($c), $nm, $d, $join);
+        }
+        /** @var array<string, LirBlock> $hit */
+        $hit = [];
+        foreach ($names as $dn => $_) {
+            $dn = (string)$dn;
+            $hit[$dn] = $this->f->newBlock();
+            $next = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$nm, $this->lit($dn)], 0, false, '', 'eq', $hit[$dn]->id, $next->id));
+            $this->start($next);
+        }
+        // (the miss: also where a declared name goes for a class that does not declare it)
+        $missB = $this->f->newBlock();
+        $left = \count($names);
+        foreach ($names as $dn => $_) {
+            $dn = (string)$dn;
+            $next = --$left === 0 ? $missB : $this->f->newBlock();
+            $this->strIsLitBytes($nm, $dn, $hit[$dn], $next);
+            if ($left > 0) {
+                $this->start($next);
+            }
+        }
+        $this->start($missB);
+        /** @var array<string, string[]> $groups */
+        $groups = [];
+        foreach ($classes as $k) {
+            $groups[$missKey($k)][] = $k;
+        }
+        $this->cidSwitch($groups, $this->cellCid($c), $name, $miss, 'c', $d, $join);
+        foreach ($names as $dn => $_) {
+            $dn = (string)$dn;
+            $this->start($hit[$dn]);
+            $groups = [];
+            $lacking = false;
+            foreach ($classes as $k) {
+                if (isset($slots[$k][$dn])) {
+                    $groups[$this->readSig($k, $slots[$k][$dn])][] = $k;
+                } else {
+                    $lacking = true;
+                }
+            }
+            $arm = function (string $k, Node $recv, int $cid) use ($slots, $dn, $ic, $nm): int {
+                $slot = $slots[$k][$dn];
+                if ($ic !== '') {
+                    $kind = $this->dynReadIcKind($k, $slot, $this->readSig($k, $slot));
+                    if ($kind >= 0) {
+                        $this->dynReadIcFill($ic, $cid, $nm, $dn, $this->ct->classes[$k]->propertyOffset($slot), $kind);
+                    }
+                }
+                return $this->cellReadArm($k, $recv, $cid, $slot, true);
+            };
+            $this->cidSwitch($groups, $this->cellCid($c), $name, $arm, 'c', $d, $join, $lacking ? $missB : null);
+        }
+        $this->start($join);
+        return $d;
+    }
+
+    /**
+     * {@see dynReadByName}'s cache probe: each entry's (class id, name address) against `$cid` / `$nm`; a hit reads the
+     * word at the cached offset of object cell `$c` as its kind (+1) into `$d` and goes to `$join`, a miss falls through.
+     */
+    private function dynReadIcProbe(string $ic, int $c, int $cid, int $nm, int $d, LirBlock $join): void
+    {
+        $base = $this->adrSym($ic);
+        $e = $this->f->newVreg();
+        $hit = $this->f->newBlock();
+        $miss = $this->f->newBlock();
+        for ($j = 0; $j < self::IC_WAYS; $j++) {
+            $k1Ok = $this->f->newBlock();
+            $found = $this->f->newBlock();
+            $next = $j + 1 < self::IC_WAYS ? $this->f->newBlock() : $miss;
+            $this->emit(new LirOp('cbr', -1, [$this->ldw($base, self::IC_ENTRY * $j), $cid], 0, false, '', 'eq', $k1Ok->id, $next->id));
+            $this->start($k1Ok);
+            $this->emit(new LirOp('cbr', -1, [$this->ldw($base, self::IC_ENTRY * $j + 8), $nm], 0, false, '', 'eq', $found->id, $next->id));
+            $this->start($found);
+            $this->emit(new LirOp('addi', $e, [$base], self::IC_ENTRY * $j, true));
+            $this->br($hit);
+            if ($j + 1 < self::IC_WAYS) {
+                $this->start($next);
+            }
+        }
+        $this->start($hit);
+        $at = $this->alu('add', $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK), $this->ldw($e, 16));
+        $w = $this->ldw($at, 0);
+        $isInt = $this->f->newBlock();
+        $isCell = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->ldw($e, 24)], 0, true, '', 'ne', $isInt->id, $isCell->id));
+        $this->start($isCell);
+        $v = $this->cellElemRead($w);
+        $this->cellRetain($v);
+        $this->emit(new LirOp('mov', $d, [$v]));
+        $this->br($join);
+        $this->start($isInt);
+        $this->emit(new LirOp('mov', $d, [$this->boxInt($w)]));
+        $this->br($join);
+        $this->start($miss);
+    }
+
+    /**
+     * Fill the next entry of {@see dynReadByName}'s cache with (`$cid`, `$nm`, `$off`, `$kind`) when `$nm` is literal
+     * `$dn` itself: an immortal address, never reused by another string.
+     */
+    private function dynReadIcFill(string $ic, int $cid, int $nm, string $dn, int $off, int $kind): void
+    {
+        $fill = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$nm, $this->lit($dn)], 0, false, '', 'eq', $fill->id, $done->id));
+        $this->start($fill);
+        $base = $this->adrSym($ic);
+        $i = $this->ldw($base, self::IC_ENTRY * self::IC_WAYS);
+        $e = $this->alu('add', $base, $this->aluK('lsli', $this->aluK('andi', $i, self::IC_WAYS - 1), 5));
+        $this->emit(new LirOp('st', -1, [$cid, $e], 0));
+        $this->emit(new LirOp('st', -1, [$nm, $e], 8));
+        $this->emit(new LirOp('st', -1, [$this->kInt($off), $e], 16));
+        $this->emit(new LirOp('st', -1, [$this->kInt($kind), $e], 24));
+        $this->emit(new LirOp('st', -1, [$this->aluK('addi', $i, 1), $base], self::IC_ENTRY * self::IC_WAYS));
+        $this->start($done);
     }
 
     /**

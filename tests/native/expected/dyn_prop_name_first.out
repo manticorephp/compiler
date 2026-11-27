@@ -1,0 +1,67 @@
+400300 2600 1200
+P2->z ! Undefined property: P2::$z
+P3->z = 300
+P4->z ! Undefined property: P4::$z
+P3->z = 300
+600 3000
+Sq->n = 1
+Re->n = 1
+Ci->n = 1
+Tr->n = 1
+Mg->n = 1
+Un->n = 1
+Sq->w = 3
+Re->w = 2
+Ci->w = 7
+Tr->w = 4
+Mg->w = 6
+Un->w = 8
+Sq->tag = 'shape'
+Re->tag = 'shape'
+Ci->tag = 'shape'
+Tr->tag = 'shape'
+Mg->tag = 'shape'
+Un->tag = 'shape'
+Sq->h ! Undefined property: Sq::$h
+Re->h = 5
+Ci->h ! Undefined property: Ci::$h
+Tr->h ! Undefined property: Tr::$h
+Mg->h = 'magic:h'
+Un->h ! Undefined property: Un::$h
+Sq->r ! Undefined property: Sq::$r
+Re->r ! Undefined property: Re::$r
+Ci->r ! Cannot access protected property Ci::$r
+Tr->r ! Undefined property: Tr::$r
+Mg->r = 'magic:r'
+Un->r ! Undefined property: Un::$r
+Sq->s ! Undefined property: Sq::$s
+Re->s ! Undefined property: Re::$s
+Ci->s ! Undefined property: Ci::$s
+Tr->s ! Cannot access private property Tr::$s
+Mg->s = 'magic:s'
+Un->s ! Undefined property: Un::$s
+Sq->hid ! Undefined property: Sq::$hid
+Re->hid ! Undefined property: Re::$hid
+Ci->hid ! Undefined property: Ci::$hid
+Tr->hid ! Undefined property: Tr::$hid
+Mg->hid = 'magic:hid'
+Un->hid ! Undefined property: Un::$hid
+Sq->late ! Undefined property: Sq::$late
+Re->late ! Undefined property: Re::$late
+Ci->late ! Undefined property: Ci::$late
+Tr->late ! Undefined property: Tr::$late
+Mg->late = 'magic:late'
+Un->late ! Typed property Un::$late must not be accessed before initialization
+Sq->zz ! Undefined property: Sq::$zz
+Re->zz ! Undefined property: Re::$zz
+Ci->zz ! Undefined property: Ci::$zz
+Tr->zz ! Undefined property: Tr::$zz
+Mg->zz = 'magic:zz'
+Un->zz ! Undefined property: Un::$zz
+tri quiet quiet
+Un->late = 12 Un->late = 12
+1 10 'w3' 1000 -1 2 20 200 2000 -2 'c' 'c2' 300 3000 -3 4 40 400 4000 -4 5 50 500 5000 -5 array(1) 60 600 6000 -6 7 70 700 7000 -7 1 10 'w3' 1000 -1 2 20 200 2000 -2 'c' 'c2' 300 3000 -3 4 40 400 4000 -4 5 50 500 5000 -5 array(1) 60 600 6000 -6 7 70 700 7000 -7 1 10 'w3' 1000 -1 2 20 200 2000 -2 'c' 'c2' 300 3000 -3 4 40 400 4000 -4 5 50 500 5000 -5 array(1) 60 600 6000 -6 7 70 700 7000 -7
+Wide->big = 9223372036854775807 Wide2->big ! Undefined property: Wide2::$big Wide->big = 9223372036854775807
+Wide->big = 9223372036854775807 Wide2->big ! Undefined property: Wide2::$big Wide->big = 9223372036854775807
+Wide->big = 9223372036854775807 Wide2->big ! Undefined property: Wide2::$big Wide->big = 9223372036854775807
+! Attempt to read property "a" on string ! Attempt to read property "b" on int
