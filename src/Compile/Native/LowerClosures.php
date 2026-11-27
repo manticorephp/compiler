@@ -2050,14 +2050,9 @@ trait LowerClosures
             $this->emit(new LirOp('mov', $av[$i], [$v]));
         }
         $this->start($go);
-        /** @var string[] $targets */
-        $targets = [$res];
-        foreach (self::$thunks as $t => $_) {
-            if (isset($this->callees[$t])) {
-                $targets[] = self::symbol($t);
-            }
-        }
-        $this->emit(new LirOp('calli', $r, \array_merge([$tgt], $av), 0, false, \implode(',', $targets)));
+        // the resolver, or a thunk the cache holds: `*` (LirOp), not the thunk list — a copy of every thunk's name per
+        // site held a few hundred MB of the self-compile's LIR (the thunks stay live and hot through the resolver)
+        $this->emit(new LirOp('calli', $r, \array_merge([$tgt], $av), 0, false, $res . ',*'));
         return $r;
     }
 

@@ -28,7 +28,8 @@ namespace Compile\Native;
  *          function that calls, which always has the frame record) — for the NBE_CHECK trace, never moved
  *      call(sym; integer-class args then float args in order, each Isel maps them to its ABI (AAPCS64 / SysV);
  *           dst -1 = void; hasImm: args from index imm on are variadic — Darwin arm64 puts them on the stack, SysV sets al)
- *      calli(srcs[0] = function pointer, rest = args; sym = its possible targets, comma-separated, or empty; otherwise exactly `call`)
+ *      calli(srcs[0] = function pointer, rest = args; sym = its possible targets, comma-separated, or empty; a last target `*`: and others
+ *           not named (a thunk an inline cache holds); otherwise exactly `call`)
  * terminators: br(t1) cbr(cond, t1 taken, t2 not taken) ret(srcs 0|1) trap
  *      ovf(sym add|sub|mul; srcs [a, b]; dst = a op b wrapped; t1 taken when the signed result overflows, else t2;
  *      arm64: `adds` / `subs` + b.vs, mul by `smulh` against the sign of the low word; x86_64: OF of add / sub / imul)
