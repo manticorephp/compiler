@@ -482,6 +482,7 @@ trait EmitLlvmMemory
         if ($t === null || $t->kind !== Node::KIND_LOAD_LOCAL) { return ''; }
         $name = $t->name;
         if (!isset($this->frame->ownLocals[$name])) { return ''; }
+        if ($this->isNumLocal($name)) { return ''; }
         if (isset($this->locals->refLocals[$name]) || isset($this->locals->globalBacked[$name])) { return ''; }
         return $this->locals->slots[$name] ?? '';
     }

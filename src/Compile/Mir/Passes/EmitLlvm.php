@@ -132,6 +132,7 @@ final class EmitLlvm implements EmitVisitor
     use EmitLlvmObjects;
     use EmitLlvmFiber;
     use EmitLlvmCellGuard;
+    use EmitLlvmNum;
 
     public function name(): string { return 'emit-llvm'; }
 

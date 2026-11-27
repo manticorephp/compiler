@@ -90,6 +90,7 @@ final class Lower
     use LowerObjects;
     use LowerRefl;
     use LowerRefs;
+    use LowerNum;
 
     /** @var array<string, bool> codegen builtins the native backend lowers itself (their stdlib twins are not compiled) */
     public const BUILTIN_SET = ['Manticore\\wrapping_add' => true, 'Manticore\\wrapping_sub' => true, 'Manticore\\wrapping_mul' => true, 'strlen' => true, 'str_repeat' => true, 'abs' => true, 'sqrt' => true,
@@ -1096,6 +1097,7 @@ final class Lower
         $this->boxWidenedParams($fd, $first);
         $this->refKinds();
         $this->refEntry();
+        $this->numLocalsEntry($fd);
         foreach ($this->localKind as $name => $k) {
             if (($k === 's' || $k === 'a' || $k === 'c' || $k === 'o') && !isset($this->locals[$name]) && !$this->isRef($name)) {
                 if ($k === 's') {
@@ -2672,6 +2674,9 @@ final class Lower
             $this->emit(new LirOp('cset', $d, [$a], 0, true, '', $cond));
             return $d;
         }
+        if (self::numCmpNode($n)) {
+            return $this->numCmp($n, $dst, $t1, $t2);
+        }
         if ($lk === 'c' || $rk === 'c' || ($n->left->type->kind === Type::KIND_NULL && $n->right->type->kind === Type::KIND_NULL)) {
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
@@ -2816,6 +2821,10 @@ final class Lower
         if ($k === 'f') {
             return $this->expr($n);
         }
+        if ($n->type->isNumUnion()) {
+            // an int|float read as a double: its arms converted (LowerNum)
+            return $this->numFloat($this->numArms($n));
+        }
         if ($k !== 'i') {
             $this->rejectNode($n);
         }
@@ -2916,6 +2925,10 @@ final class Lower
         if ($n instanceof \Compile\Mir\Yield_) {
             return $this->genYield($n);
         }
+        if ($n instanceof LoadLocal && ($this->localKind[$n->name] ?? '') === 'n') {
+            // an unboxed int|float local read where a cell is wanted (LowerNum)
+            return $this->numBox($this->numArms($n));
+        }
         if ($n instanceof LoadLocal && $this->isRef($n->name) && $this->localKind[$n->name] === 'c'
             && (self::kind($n->type) === 'i' || self::kind($n->type) === 'f') && $n->type->kind !== Type::KIND_BOOL) {
             // a scalar read of a cell reference: php's int / float of what the slot holds now
@@ -3005,6 +3018,9 @@ final class Lower
                 $this->call($this->ownHelper($n->ownShare), [$this->locals[$n->name]], '');
             }
             return $this->locals[$n->name];
+        }
+        if ($n instanceof StoreLocal && ($this->localKind[$n->name] ?? '') === 'n') {
+            return $this->numStore($n);
         }
         if ($n instanceof StoreLocal) {
             return $this->store($n);
@@ -4259,54 +4275,6 @@ final class Lower
      * `intdiv(a, b)` / an int `/`: DivisionByZeroError on 0, ArithmeticError on PHP_INT_MIN / -1
      * (EmitLlvmBuiltins::intdiv), then a plain `sdiv`.
      */
-    /**
-     * `int / int` (`__mc_int_div`): php answers an int when the quotient is exact, else a float, so the result is a
-     * numeric cell. b == 0 raises; b == -1 negates (PHP_INT_MIN overflows to a float); otherwise `div` and `q * b == a`.
-     */
-    private function intDivCell(Node $l, Node $r): int
-    {
-        $this->int($l);
-        $this->int($r);
-        $a = $this->expr($l);
-        $b = $this->expr($r);
-        if (!($r instanceof IntConst) || $r->value === 0) {
-            $this->raiseIf('eq', $b, 0, true, 'DivisionByZeroError', 'Division by zero');
-        }
-        $d = $this->cellMark($this->f->newVreg());
-        $neg = $this->f->newBlock();
-        $negOk = $this->f->newBlock();
-        $div = $this->f->newBlock();
-        $ex = $this->f->newBlock();
-        $fl = $this->f->newBlock();
-        $join = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$b, $this->kInt(-1)], 0, false, '', 'eq', $neg->id, $div->id));
-        $this->start($neg);
-        $this->emit(new LirOp('cbr', -1, [$a, $this->kInt(\PHP_INT_MIN)], 0, false, '', 'eq', $fl->id, $negOk->id));
-        $this->start($negOk);
-        $n = $this->alu('sub', $this->kInt(0), $a);
-        $this->emit(new LirOp('mov', $d, [$this->boxInt($n)]));
-        $this->br($join);
-        $this->start($div);
-        $q = $this->f->newVreg();
-        $this->emit(new LirOp('div', $q, [$a, $b], 1));
-        $p = $this->alu('mul', $q, $b);
-        $this->emit(new LirOp('cbr', -1, [$p, $a], 0, false, '', 'eq', $ex->id, $fl->id));
-        $this->start($ex);
-        $this->emit(new LirOp('mov', $d, [$this->boxInt($q)]));
-        $this->br($join);
-        $this->start($fl);
-        $fa = $this->f->newFvreg();
-        $this->emit(new LirOp('i2f', $fa, [$a]));
-        $fb = $this->f->newFvreg();
-        $this->emit(new LirOp('i2f', $fb, [$b]));
-        $fd = $this->f->newFvreg();
-        $this->emit(new LirOp('fdiv', $fd, [$fa, $fb], 1));
-        $this->emit(new LirOp('mov', $d, [$this->boxFloat($fd)]));
-        $this->br($join);
-        $this->start($join);
-        return $d;
-    }
-
     private function intDiv(Node $l, Node $r, string $frame = ''): int
     {
         $this->int($l);
@@ -4461,6 +4429,9 @@ final class Lower
             $this->emit(new LirOp($op, $d, [$x]));
             return $d;
         }
+        if ($name === 'abs' && $argc === 1 && $a[0]->type->isNumUnion()) {
+            return $this->numBox($this->numAbs($a[0]));
+        }
         if ($name === 'abs' && $argc === 1 && self::kind($a[0]->type) === 'c') {
             // a cell keeps its int-or-float nature (the LLVM biAbs): fabs of a float, the int's abs, re-boxed
             $c = $this->cellOf($a[0]);
@@ -4500,7 +4471,7 @@ final class Lower
             return $this->intDiv($a[0], $a[1], 'intdiv');
         }
         if ($name === '__mc_int_div' && $argc === 2) {
-            return $this->intDivCell($a[0], $a[1]);
+            return $this->numBox($this->numDiv($a[0], $a[1]));
         }
         if ($name === 'str_repeat' && $argc === 2 && \in_array(self::kind($a[0]->type), ['s', 'i', 'f'], true)) {
             $mark = \count($this->tmpV);

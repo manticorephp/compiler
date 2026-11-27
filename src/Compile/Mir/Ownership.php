@@ -213,7 +213,8 @@ final class Ownership
     {
         $k = $n->kind;
         if ($k === Node::KIND_ADD) { return $n->type->kind === Type::KIND_CELL; }
-        return ($k === Node::KIND_SUB || $k === Node::KIND_MUL) && $n->type->isNumericCell();
+        // (`/` and unary `-` over an int|float box their result the same way)
+        return ($k === Node::KIND_SUB || $k === Node::KIND_MUL || $k === Node::KIND_DIV || $k === Node::KIND_NEG) && $n->type->isNumericCell();
     }
 
     public static function isClosureClass(string $cls): bool

@@ -2375,6 +2375,10 @@ trait EmitLlvmExpr
     {
         $toFloat = $this->floatSink;
         $this->floatSink = false;
+        // an int|float result over int / float / int|float operands: the unboxed pair (EmitLlvmNum)
+        if (self::numNode($self)) {
+            return $this->emitNumBox($self);
+        }
         // A numeric (int|float) cell result is dynamically int-or-float — its
         // runtime tag decides — so route to __manticore_tagged_<op>: box both
         // operands, the helper promotes to float iff either is float and
@@ -2397,13 +2401,21 @@ trait EmitLlvmExpr
         $isFloat = $self->type->kind === Type::KIND_FLOAT;
         $target = $isFloat ? 'double' : 'i64';
         $op = $isFloat ? $floatOp : $intOp;
-        $out = $isFloat ? $this->emitNodeFloatSink($left) : $this->emitNode($left);
-        $out .= $this->cellArithGuard($left, $left, $right, $intOp);
-        $out .= $this->coerceArithOperand($left, $isFloat);
+        if ($isFloat && self::numFloatOperand($left)) {
+            $out = $this->emitNumDouble($left);
+        } else {
+            $out = $isFloat ? $this->emitNodeFloatSink($left) : $this->emitNode($left);
+            $out .= $this->cellArithGuard($left, $left, $right, $intOp);
+            $out .= $this->coerceArithOperand($left, $isFloat);
+        }
         $l = $this->lastValue;
-        $out .= $isFloat ? $this->emitNodeFloatSink($right) : $this->emitNode($right);
-        $out .= $this->cellArithGuard($right, $left, $right, $intOp);
-        $out .= $this->coerceArithOperand($right, $isFloat);
+        if ($isFloat && self::numFloatOperand($right)) {
+            $out .= $this->emitNumDouble($right);
+        } else {
+            $out .= $isFloat ? $this->emitNodeFloatSink($right) : $this->emitNode($right);
+            $out .= $this->cellArithGuard($right, $left, $right, $intOp);
+            $out .= $this->coerceArithOperand($right, $isFloat);
+        }
         $r = $this->lastValue;
         if ($op === 'srem') {
             return $out . $this->emitIntRem($l, $r, $right);
@@ -2775,11 +2787,22 @@ trait EmitLlvmExpr
     private function emitDiv(Div $n): string
     {
         $d = $n;
-        $out = $this->emitNodeFloatSink($d->left);
-        $out .= $this->coerceDoubleOperand($d->left);
+        if (self::numNode($d)) {
+            return $this->emitNumBox($d);
+        }
+        if (self::numFloatOperand($d->left)) {
+            $out = $this->emitNumDouble($d->left);
+        } else {
+            $out = $this->emitNodeFloatSink($d->left);
+            $out .= $this->coerceDoubleOperand($d->left);
+        }
         $l = $this->lastValue;
-        $out .= $this->emitNodeFloatSink($d->right);
-        $out .= $this->coerceDoubleOperand($d->right);
+        if (self::numFloatOperand($d->right)) {
+            $out .= $this->emitNumDouble($d->right);
+        } else {
+            $out .= $this->emitNodeFloatSink($d->right);
+            $out .= $this->coerceDoubleOperand($d->right);
+        }
         $r = $this->lastValue;
         if (!$this->isNonZeroConst($d->right)) {
             $z = $this->ssa->allocReg();
@@ -2796,6 +2819,9 @@ trait EmitLlvmExpr
     private function emitNeg(Neg $n): string
     {
         $neg = $n;
+        if (self::numNode($neg)) {
+            return $this->emitNumBox($neg);
+        }
         // A numeric (int|float) cell is dynamic — negate as tagged `0 - $x` so a
         // float value keeps its float tag and the result stays a numeric cell.
         // The operand is ALREADY a boxed cell, so it is passed to tagged_sub
@@ -5595,6 +5621,9 @@ trait EmitLlvmExpr
     private function emitCmp(Cmp $n): string
     {
         $c = $n;
+        if (self::numCmpNode($c)) {
+            return $this->numCmp($c);
+        }
         // null beside a float compares as BOOLS (php: null <=> x converts both),
         // so a NAN operand is truthy, not an unordered double.
         if (\in_array($c->op, ['<', '<=', '>', '>='], true)

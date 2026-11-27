@@ -480,6 +480,10 @@ trait EmitLlvmLocals
     private function emitLoadLocal(LoadLocal $n): string
     {
         $ll = $n;
+        if ($this->isNumLocal($ll->name)) {
+            // an unboxed int|float local read where a cell is wanted (EmitLlvmNum)
+            return $this->emitNumBox($ll);
+        }
         if (isset($this->locals->globalBacked[$ll->name])) {
             $reg = $this->ssa->allocReg();
             $out = '  ' . $reg . ' = load i64, ptr ' . $this->locals->globalBacked[$ll->name] . "\n";
@@ -706,6 +710,9 @@ trait EmitLlvmLocals
     private function emitStoreLocal(StoreLocal $n): string
     {
         $sl = $n;
+        if ($this->isNumLocal($sl->name)) {
+            return $this->numStoreLocal($sl);
+        }
         // Amortized `.=`: `$s = $s . rhs` on a plain (non-ref, non-global,
         // non-arena) heap string local → in-place append instead of a fresh
         // O(n²) concat. The helper owns the old value's lifetime, so this
