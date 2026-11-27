@@ -2078,7 +2078,7 @@ final class Lower
         if ($this->dropFirstZeroes($mo, $slot)) {
             return;
         }
-        $this->call($this->ownHelper($mo), [$slot], '');
+        $this->ownCall($this->ownHelper($mo), $slot);
         if ($mo->op !== 'own_retain') {
             $this->emit(new LirOp('const', $slot, [], 0));
         }
@@ -2096,7 +2096,7 @@ final class Lower
         $t = $this->f->newVreg();
         $this->emit(new LirOp('mov', $t, [$slot]));
         $this->emit(new LirOp('const', $slot, [], 0));
-        $this->call($this->ownHelper($mo), [$t], '');
+        $this->ownCall($this->ownHelper($mo), $t);
         return true;
     }
 
@@ -2142,6 +2142,16 @@ final class Lower
         $this->reject('ownership op ' . $mo->op . ' ' . $fl, $t === null ? '' : $t->type->toString());
     }
 
+    /** Run ownership helper `$h` on `$v`: a cell's rc step inline-tests the tag ({@see cellRc}: a number or null skips the call). */
+    private function ownCall(string $h, int $v): void
+    {
+        if ($h === ArrayRuntime::CELL_DROP || $h === ArrayRuntime::CELL_RETAIN) {
+            $this->cellRc($v, $h);
+            return;
+        }
+        $this->call($h, [$v], '');
+    }
+
     private function ownOp(?MemoryOp_ $mo): void
     {
         if ($mo !== null) {
@@ -2156,7 +2166,7 @@ final class Lower
         if ($slot < 0 || $this->dropFirstZeroes($mo, $slot)) {
             return;
         }
-        $this->call($this->ownHelper($mo), [$slot], '');
+        $this->ownCall($this->ownHelper($mo), $slot);
     }
 
     private function ret(Return_ $n): void
@@ -3084,7 +3094,7 @@ final class Lower
                 $this->reject('read of $' . $n->name, $n->type->toString());
             }
             if ($n->ownShare !== null && $this->ownSlot($n->ownShare) >= 0) {
-                $this->call($this->ownHelper($n->ownShare), [$this->locals[$n->name]], '');
+                $this->ownCall($this->ownHelper($n->ownShare), $this->locals[$n->name]);
             }
             return $this->locals[$n->name];
         }

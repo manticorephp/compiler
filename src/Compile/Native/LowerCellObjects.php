@@ -138,9 +138,23 @@ trait LowerCellObjects
             $this->start($join);
             return $d;
         }
+        $this->cidSwitch($groups, $this->cellCid($c), $name, $arm, $rk, $d, $join);
+        $this->start($join);
+        return $d;
+    }
+
+    /**
+     * One arm per group of classes (`$groups`: key → classes) on class id `$cid`, the largest group the fallthrough (a
+     * compare chain covers the others; one group: no compare at all). `$arm($class, $recv, $cid)` lowers the access on
+     * the cell local `$name` narrowed to `$class`; its value (class `$rk`, '' none) moves into `$d`, then to `$join`.
+     * `$default`: every group is compared, any other class goes there.
+     * @param array<string, string[]> $groups
+     * @param callable(string, Node, int): int $arm
+     */
+    private function cidSwitch(array $groups, int $cid, string $name, callable $arm, string $rk, int $d, LirBlock $join, ?LirBlock $default = null): void
+    {
         \uasort($groups, static fn(array $a, array $b): int => \count($a) <=> \count($b));
-        $cid = $this->cellCid($c);
-        $last = \count($groups) - 1;
+        $last = $default === null ? \count($groups) - 1 : \count($groups);
         $j = 0;
         foreach ($groups as $ks) {
             $armB = $this->f->newBlock();
@@ -167,8 +181,9 @@ trait LowerCellObjects
             }
             $j++;
         }
-        $this->start($join);
-        return $d;
+        if ($default !== null) {
+            $this->br($default);
+        }
     }
 
     /** Raise php's Error `$head` + the receiver's class name + `$tail` (cold); lowering goes on in a dead block. */
