@@ -3337,3 +3337,62 @@ prop (37), new_dyn (3), dyn_call (8) pass; the encoder cross-check (`tools/nativ
 2 832 / 29 with a ws_tls case flaking under host load). New cases `dyn_prop_poly_arms`, `licm_cold_rejoin`.
 No shared front-end or LLVM file changed: the Linux gate owed is the native one (`tests/native/run.sh --linux [--arch
 x86_64]`) for the Licm and dynamic-read changes; the arm64 frame change is target code shared by Mach-O and ELF.
+
+## 55. Runtime round 14: branch-learned ranges, name-first dynamic reads (2026-11-27, `spike/native-rt14`)
+
+Plan: §53's leftovers — fib (1.12×: ValueRange cannot learn `$n >= 2` from the branch) and dyn_dispatch's prop-read poly
+(1.8×). Base: the epic at `ba79b13ca` (round 13 runs concurrently and takes §54). Method as §53 (macOS arm64, shared
+host; best of 5 wall per binary, the epic compiler's native, this round's native and LLVM `-O2` binaries interleaved case
+by case).
+
+### What was measured first
+
+- **fib**: the native body was LLVM's but for `mov` of the constant, `subs`, `b.vs` on `$n - 1` and `$n - 2`.
+- **prop-read poly** (`$poly[$i & 3]->$p` over four subclasses, a 20 M micro: native 134 ms, LLVM 58): per read, the
+  class id loaded (two loads) and compared, then the name compared per class arm (address, length, first byte for `n`
+  before `w`), and — the largest item — `$s += $cell` dropped the old `$s` through an unconditional call to
+  `__nrt_cell_drop`: an ownership `drop` of a cell local (`memoryOpNoZero` / `dropFirstZeroes`) called the helper
+  without the inline tag test every other cell rc step has.
+
+### Changes
+
+| step (commit) | measure | LLVM | native before | native after |
+|---|---|---|---|---|
+| 1. ValueRange: half-bounded ranges (`PHP_INT_MIN` / `PHP_INT_MAX` as open bounds, closed bounds within ±(2^62 − 1)); a `cbr` narrows both operands on its taken / not-taken edge (`lt le gt ge eq ne`, unsigned `lo ls` under a non-negative bound; compare operands are tracked vregs); an `ovf`'s result keeps its range on the no-overflow edge only; an overflow test is exact on open sides (`$n - 1` on `[2, +∞)` cannot cross, `$n + 1` on `[1, +∞)` can); widening opens each bound that moved; a dropped check with a small constant becomes `addi` / `subi`. Fix on the way: a widened state equal to the last exit no longer requeues the successors (an edge-learned range absent from the old state looped forever) (`ea31019fa`) | fib | 0.1448 | 0.1598 | **0.1567** |
+| 2. Ownership drops / retains of cell locals through `cellRc` (`ownCall`): a number or null skips the call (`23a062328`) | prop-read poly micro | 58 ms | 134 ms | (with 3) |
+| 3. `$o->$name` name first (`dynReadByName`): the name's address against every literal the receiver's classes declare, then their bytes (`strIsLitBytes`), then per name one arm per class group (`readSig`; `cidSwitch`, shared with `cellObjSwitch`): one group — the typical inherited slot — loads no class id and tests nothing; classes lacking the name go to the shared miss (`__get(name)` / bag / "Undefined property" per class). The class id is loaded per arm that needs it. Sites whose classes declare more than six names probe a per-site cache first (bss, four 32-byte entries `(class id, name address, offset, kind)`, round-robin): a hit loads the word at the offset and boxes it by kind (untyped cell: retained; int: `boxInt`); only a literal name's address fills it (immortal, never another string's), only for a visible hookless int / untyped slot with no init test. A non-object receiver's Error names the property (`Attempt to read property "a" on string`, as php) (`09ce98eff`) | prop-read poly micro | 58 ms | 134 ms | **58 ms** |
+| | dyn_dispatch prop-read poly / mono (2 M) | 5 / 8 ms | 15 / 9 ms | **6 / 4 ms** |
+
+fib's rest (1.08×) is the frame: native `stp x29, x30, [sp, #-16]!; mov x29, sp; sub sp; stp` against LLVM's three `stp`,
+and LLVM fuses the `cmp $n, #2` with `$n - 2` (`subs`). Not done.
+
+**Full `bench/cases`** (57 cases, interleaved per case): geomean native / LLVM **0.875 → 0.862** (base re-measured the
+same day; §53 read 0.873 → 0.863).
+
+| case | LLVM | native before | native after | × before | × after |
+|---|---|---|---|---|---|
+| fib | 0.1448 | 0.1598 | 0.1567 | 1.10 | **1.08** |
+| dyn_dispatch | 0.5096 | 0.2462 | 0.2265 | 0.48 | **0.44** |
+| assoc | 0.0804 | 0.0882 | 0.0743 | 1.10 | 0.92 |
+| generator_yield | 0.0330 | 0.0453 | 0.0309 | 1.37 | 0.94 |
+| implode_int | 0.0280 | 0.0296 | 0.0310 | 1.06 | 1.11 |
+| typed_coerce | 0.7317 | 0.6879 | 0.7127 | 0.94 | 0.97 |
+
+assoc and generator_yield moved by the base binary (the epic's `bin/manticore`, built before round 12's frame change
+reached it: §53 measured them at 0.98 / 0.93 already); implode_int and typed_coerce are within a 30 ms run's noise
+(no code on their paths changed). **Above 1.1× after**: implode_int (1.06–1.11 across runs).
+
+**Self-compile**: `mc1` built by this round's compiler in 112 s wall / 227 s user / 2.46 GB peak footprint (host shared
+with another round's builds; no paired LLVM-built measurement this round).
+
+**Checks** (HEAD `09ce98eff`, docs aside): `bin/build` three times, gen1 == gen2 == gen3 (`ecbe1f16`, stdlib
+`92a12751`); `tests/native/run.sh -P 4` **553 / 553**, scaling ok (×2.19 instructions, ×2.06 footprint); `MC=bin/mc1
+tests/native/run.sh -P 4` **553 / 553**, scaling ok (×2.17, ×2.56); `--arch x86_64` (Rosetta): value_range (2),
+dyn_prop (4), prop_ (24), num_ (14), fib (13) pass, dyn_ 30 / 31 — `leak_clo_dyn_args`, the known Rosetta-only sum
+(§48); `native_refusals.sh --run`: **2 874 pass / 29 wrong** (epic baseline 2 867 / 29). No isel or encoder change
+(no `--asm` / encoder cross-check). New cases `value_range_branch` (fib, the negative cases where the check stays:
+`$n - 1` below 2, `$n + 1` above 0, `$n - PHP_INT_MAX` below 0, a doubling loop) and `dyn_prop_name_first` (one
+offset, a name only some classes have, `__get`, private / protected, uninitialized typed, `??`, a built name, the
+inline cache over five classes and eight names, a big int through it, non-object receivers).
+No shared front-end or LLVM file changed: the Linux gate owed is the native one (`tests/native/run.sh --linux [--arch
+x86_64]`).
