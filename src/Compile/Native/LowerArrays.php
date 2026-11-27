@@ -1002,6 +1002,10 @@ trait LowerArrays
                 $h = $this->offsetCall($t->array, 'offsetExists', $t->index, null, Type::bool_());
             } elseif ($t instanceof LoadLocal && self::kind($t->type) === 'c') {
                 $h = $this->cellSet($t);
+            } elseif ($t instanceof LoadLocal && ($this->localKind[$t->name] ?? '') === 'c' && !$this->isRef($t->name)) {
+                // a cell local the front end typed otherwise at this read (`$a = 'old'` then extract() rebinds it, a name
+                // only extract() defines): its cell
+                $h = $this->cellSet(new LoadLocal($t->name, Type::cell()));
             } elseif ($t instanceof LoadLocal && ($this->isRef($t->name) || isset($this->locals[$t->name])) && self::enumOf($t->type) === null
                 && \in_array(self::kind($t->type), ['s', 'o'], true) && ($this->localKind[$t->name] ?? '') === self::kind($t->type)) {
                 // a string / object local (a static / global one through its box): set unless it holds null (0, or the
@@ -1267,6 +1271,12 @@ trait LowerArrays
             $pa->line = $l->line;
             $nc = clone $n;
             $nc->left = $pa;
+            return $this->coalesce($nc);
+        }
+        if ($l instanceof LoadLocal && self::kind($l->type) === '' && ($this->localKind[$l->name] ?? '') === 'c' && !$this->isRef($l->name)) {
+            // an untyped read of a cell local (an arrow fn's own `$u ?? 'unset'` before its store): the cell
+            $nc = clone $n;
+            $nc->left = new LoadLocal($l->name, Type::cell());
             return $this->coalesce($nc);
         }
         $fk = self::kind($n->type);

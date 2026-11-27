@@ -734,7 +734,7 @@ trait LowerRefs
 
     /**
      * A module cell as a static box in `__DATA,__data`: `[magic, 0, REF_RC_STATIC]` (§2.2, lead decision 1).
-     * `$cell` is the MIR global (`@g_x`, `@f__sl_x`); the address of its value word is the symbol + 8.
+     * `$cell` is the MIR global (`@g_x`, `@__sl_f__x`); the address of its value word is the symbol + 8.
      */
     private function cellSym(string $cell, bool $cellKind = false): string
     {
