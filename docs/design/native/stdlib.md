@@ -3484,3 +3484,116 @@ offset, a name only some classes have, `__get`, private / protected, uninitializ
 inline cache over five classes and eight names, a big int through it, non-object receivers).
 No shared front-end or LLVM file changed: the Linux gate owed is the native one (`tests/native/run.sh --linux [--arch
 x86_64]`).
+
+## 56. Refusal round 15: front-end typing gaps, shapes in containers, consumed temps (2026-11-27, `spike/native-ref15`)
+
+Plan: gaps.md item 8's removal criterion "tests/aot refused 0 / wrong 0 on native". Base: the epic at `ec2bc9de7`
+(round 13 merged; round 14 takes §55). Method as in §54: `tools/native_refusals.sh --run -v` over all of `tests/aot`
+(macOS arm64), each refusal traced with `NBE_REJECT_TRACE=1`, each wrong case against php and the LLVM backend.
+
+### Tally
+
+| | base `ec2bc9de7` (2 993 cases) | final (2 993 cases) |
+|---|---|---|
+| pass | 2892 | **2912** |
+| wrong | 25 | **22** |
+| refused (incl. front-end / extern) | 74 | **57** |
+| skip | 2 | 2 |
+
+No case that passed before fails now.
+
+### What closed
+
+Front-end typing gaps (shared front end; the LLVM IR changes too):
+
+- **`static $t;` in a function named `g`** (`static_local_holds_object`): the static's cell was `@<fn>__sl_<name>`, so a
+  function `g`'s cell `@g__sl_t` started with the global prefix `@g_` and every scan took it for the global `$_sl_t`:
+  the static kept its hard-lowered `int` and its string stores were refused. The cell is now `@__sl_<fn>__<name>`
+  (`LowerFromAst::lowerStaticLocal`), never a global's prefix.
+- **`$g[$w][] = $i` with a string `$w`** (`shape_container_field_erased`): only a direct `$g[$w] = v` marked the local
+  string-keyed; a nested store's key on the root now does too (`InferScans::scanAssocNode`), so `$g` is
+  `assoc[string, cell]`, not `vec[cell]` (the shape field read it as `assoc`: SIGSEGV in `lookup_s`).
+- **`array|float` returns** (`std_runtime_info`, `gettimeofday`): the int → float return coercion wrapped every return
+  in one shared `__i2f` temp, so the array return and the float return joined in one local (and the array arm was
+  `(float)`-cast in the dead branch). An array literal return is no longer wrapped, and each wrapped return has its own
+  temp, named by its position (`LowerFns::lowerReturnValue`; the same text in every program).
+- **`$show ??= …` before any store** (`fused_map_cell_key_converges`): a local whose `??=` read meets no store (a
+  loop's first pass) and whose stores there put a scalar is a cell (`InferNodes::collectCoalesceScalarLocals`, into
+  `refCellLocalsCur`): a raw `false` cannot be told from the null start. Natively an array store counts too (`[]` is the
+  null buffer).
+
+Native, at the consumers the front end's types meet:
+
+- **Shapes inside containers** (`shape_nested_raw_json`): a parameter `array<int, array{0:int,1:int}>` only walked by a
+  value foreach erases like a shape parameter (`MirFixups::shapeParams`): the container takes cell-buffer elements,
+  the foreach value var the erased shape, so the field read checks its claim (php's `array{0: int, 1: int} key 1 must be
+  of type int, string given`) instead of the whole argument converting at the call (a non-numeric string read as 0).
+  A memory op's naming of a local is no read. A field the front end typed over a cell buffer inside a `??` / isset probe
+  (`$t[0]['a'] ?? []`) is the element cell, checked, its payload the next level's word (`probeElem`).
+- **Consumed temps freed at once** (`consumed_temp_freed_before_next_arg`, `doc_var_array_over_mixed_value`): EmitLlvm's
+  `consumedSpillDrop` ported: a `__fb_` spill that `(bool)`, `!`, a comparison, `instanceof` or a one-argument bool call
+  consumed is released right after the consumer answers (`Lower::expr`), a spent ternary condition before its arms.
+- **Nullable values of other classes**: a function whose array return the front end narrowed past a `return null;` is
+  a cell return (`eraseUnknownParams`, as `?array`); a null-typed call into a `?string` local runs for its effects and
+  stores the null string; `is_null` / `is_string` of a string local test the null string; a local proven null at a type
+  test is not read; a function the front end typed `null` returns nothing a caller reads.
+- **Cell locals read under another type**: `isset()` of a cell local typed otherwise at the read (extract()'s
+  rebinding), a `??` left of an untyped read of a cell local, a borrowed cell narrowed to a string stored into a string
+  local (its payload, co-owned), a store into a cell local used as a value (its payload; the null string for a null
+  string cell).
+- **Closures**: a by-value capture of a name the enclosing scope never assigns (an arrow fn's own `$parent = …`) is a
+  null cell slot; a param reassigned another pointer class (`use ($pipe)` then `$pipe = new Mw`) is a cell boxed at
+  entry; a reference whose box holds a cell boxes typed stores.
+- **Singles**: `!$obj` / `(!$o) instanceof C` (object truthiness); an int parameter of an internal function given a
+  float or a cell (`str_repeat('-', $f)`: php's coercive rule, `intArg`); `cstr_to_str` / `str_from_buffer` of a
+  `Ptr|false|null` cell; a union of classes into a string parameter (`__toString`); `/** @var C */ $o = new $class()`
+  (a cell local).
+
+### Still refused / wrong
+
+Wrong (22, all native-only): TLS WebSocket listener (`ws_tls*`, 3), Ds / SplFixedArray cycles (4 incl.
+`splfixed_cell_ownership`), backtrace fields (`fiber_backtrace_depth`, `debug_backtrace_object`,
+`dyn_name_call_error_site`) and `debug_backtrace_limit_and_callee_temps` (a callee's temp released after the trace
+line), lazy objects (2), `leak_fresh_obj_arg_on_throw` (below), `spread_byref_array_writeback`,
+`enum_array_erased_slots`, `fcc_implementers_disagree`, `weakmap_weakreference`, `var_dump_closure_nested` (php-exact,
+#811 is the LLVM side), and the hand-written superset expectations (3, below).
+
+Refused (57), by cause: erased receivers (`method_call : unknown` of Closure methods on a cell, a `void`-typed dynamic
+static call in a condition, `$ref = &invoke`, `invoke result obj<TT> as cell`); `#[Struct]` (2); SplFixedArray (3:
+by-ref foreach, bound-class iteration, `offsetGet` into a class); nested writes / probes through an ArrayAccess object
+(`weakmap_nested_element_write*`, `intl_rb`, `ref_to_dynamic_property_array_writes_lost`); REF cells of
+unknown-element arrays (`closure_cell_elem_unbox`, `byref_erased_array_element`,
+`byref_typed_param_vivified_null_no_typeerror`); the `mysqli` cell producer (2); a by-ref out array tested by isset
+(`openssl_cms_read`); a by-ref argument of an untyped capture (`openssl_throws_more`); by-ref array builtins on a
+property of a union receiver (`polymorphic_receiver_prop_inplace`); a float key into a cell base; the nested string
+fetch under `??` / isset (`branch_join_rekind_local`); reified claim routing (`reified_arrayaccess_claim_routes`,
+`ds_reified_claim_routes`); single shapes (array union of a typed and an unknown operand, `(object)` of an int,
+reflection defaults that are expressions, `manticore_unbox_int`, a dead guard arm's `unset`, etc.).
+
+Investigated, not fixed here:
+
+- **Ds / SplFixedArray cycles (4 wrong) and the SplFixedArray refusals (3)**: natively `__mc_nbuf_*` / `__mc_hmap_*`
+  have no codegen builtins; the PHP twins (`src/Runtime/Stdlib/Buf.php`, `HMap.php`) keep each block's elements in a
+  static registry keyed by the handle, so the collector sees them as held by a global and never as an edge of the
+  owning object. Closing it needs native buffer builtins (the `BUF_*` / `HMAP_*` layouts of `MemoryAbi`) and an
+  `E_NBUF` / `E_HMAP` edge row for `__mcbuf` (`LowerCycles::ccClassRows` skips it today).
+- **`leak_fresh_obj_arg_on_throw`**: php's exception trace holds the call's arguments (`exception_ignore_args=0`), so
+  the `D` passed to the throwing call dies with `$e` at the script end; natively the trace holds no arguments.
+- **Hand-written superset expectations** (`assoc_missing`, `string_as_array`, `nullable_string_builtins`): the native
+  output follows the warnings-are-exceptions rule (a missing key / an uninitialized string offset raises
+  `OutOfBoundsException`, `strlen(null)` a `TypeError`); the `.out` files hold the LLVM path's older lenient output,
+  which is not php's either (`assoc_missing.out` prints `5,0`, php prints `5,` and a warning). The expected files
+  were not edited: the LLVM path and the expectations need one decision.
+
+### Gates
+
+`bin/build` three times after the last compiler change: gen1 == gen2 == gen3 (`18755248dae60fda`, sha256 of
+`bin/manticore`); `tests/native/run.sh -P 4` 551 / 0 (scaling guard ok); `mc1` (`compile --backend=native -j 9 src`)
+the same 551 / 0 (scaling ok); the tally above (no case that passed fails); the 20 newly passing `tests/aot` cases
+natively with `--arch x86_64` under Rosetta: 17 pass, 3 (`cell_promoted_string_no_leak`, `extract_scope`,
+`std_runtime_info`) link OpenSSL, which this host lacks for x86_64.
+
+**Linux gate owed** for the shared front-end files: `src/Compile/Mir/Passes/LowerFromAst.php` (static cell name),
+`InferScans.php` (nested-store key), `LowerFns.php` (per-site int → float temps), `InferNodes.php` (`??=` scalar
+cells). LLVM `tests/aot/run.sh -k` static / coalesce / nested / float / return / shape / assoc / null passed on macOS
+(108 / 26 / 76 / 67 / 80 / 56 / 26 / 89, 0 failed).

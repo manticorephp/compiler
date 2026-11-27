@@ -811,12 +811,9 @@ trait LowerBuiltins
         }
         if (($name === 'cstr_to_str' && $argc === 1) || ($name === 'str_from_buffer' && $argc === 2)) {
             // a C string / buffer copied into a fresh php string (`Ffi\Ptr` is an int-class value here)
-            $this->intLike($a[0]);
-            $p = $this->expr($a[0]);
-            if ($argc === 2) {
-                $this->intLike($a[1]);
-            }
-            return $this->call(StdRuntime::STR_FROM, [$p, $argc === 2 ? $this->expr($a[1]) : $this->kInt(-1)], 's');
+            // (a cell: a `Ptr|false|null` union, a mixed slot — its address)
+            $p = $this->intVal($a[0]);
+            return $this->call(StdRuntime::STR_FROM, [$p, $argc === 2 ? $this->intVal($a[1]) : $this->kInt(-1)], 's');
         }
         if (($name === 'array_key_first' || $name === 'array_key_last') && $argc === 1 && self::kind($a[0]->type) === 'a') {
             $arr = $this->arrBase($a[0]);

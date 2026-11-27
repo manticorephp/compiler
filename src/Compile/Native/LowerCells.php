@@ -679,7 +679,8 @@ trait LowerCells
             $want = ['is_int' => Type::KIND_INT, 'is_string' => Type::KIND_STRING, 'is_bool' => Type::KIND_BOOL,
                 'is_array' => Type::KIND_ARRAY, 'is_null' => Type::KIND_NULL, 'is_float' => Type::KIND_FLOAT];
             $ak = self::kind($a->type);
-            if (self::isNull($a)) {
+            if (self::isNull($a) || ($a instanceof LoadLocal && $tk === Type::KIND_NULL)) {
+                // (a local the front end proved null at this read: nothing to read)
                 return $this->kInt($tk === $want[$fn] ? 1 : 0);
             }
             $v = $this->expr($a);
@@ -688,6 +689,10 @@ trait LowerCells
                 // a `?C` value is the null pointer when null
                 $r = $this->f->newVreg();
                 $this->emit(new LirOp('cset', $r, [$v], 0, true, '', 'eq'));
+            } elseif (($fn === 'is_null' || $fn === 'is_string') && $ak === 's' && !$this->freshStr($a)) {
+                // a `?string` local holds null as the null string (`$r = null` before a conditional string store)
+                $r = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $r, [$v, $this->nullStr()], 0, false, '', $fn === 'is_null' ? 'eq' : 'ne'));
             }
             // a fresh value read to a scalar is released once read (a call's result: php's temporary)
             if ($ak === 'o' && $this->freshObj($a) && self::enumOf($a->type) === null) {
@@ -2008,6 +2013,20 @@ trait LowerCells
             $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $ok->id));
             $this->start($ok);
             return [$c, -1];
+        }
+        $be = $l->array->type->element;
+        if (($be === null || $be->kind === Type::KIND_CELL || $be->kind === Type::KIND_UNKNOWN) && self::enumOf($t) === null
+            && ($t->kind === Type::KIND_ARRAY || $t->kind === Type::KIND_STRING || $t->kind === Type::KIND_OBJ || $t->kind === Type::KIND_INT)) {
+            // a field the front end typed (a shape) over a cell buffer: the element is a cell, checked against the claim
+            // ({@see shapeGuard}); its payload is the raw word a typed level goes on with
+            $c = $this->call(StdRuntime::ELEM_CELL, [$w, $this->ldw($a, MemoryAbi::ARRAY_FLAGS_OFFSET)], 'c');
+            $ok = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $ok->id));
+            $this->start($ok);
+            if ($l->shapeCheck !== 0) {
+                $this->shapeGuard($l, $c);
+            }
+            return [$c, $t->kind === Type::KIND_INT ? $this->call(CellRuntime::TO_INT, [$c], 'i') : $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK)];
         }
         if ($t->kind === Type::KIND_FLOAT) {
             return [$this->boxFloat($this->fromWord($t, $w)), -1];

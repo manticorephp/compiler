@@ -184,6 +184,8 @@ final class Lower
     private array $isLocal = [];
     /** @var array<string, bool> names {@see \Compile\Mir\Passes\OwnershipFlow} registered */
     private array $ownLocals = [];
+    /** @var array<string, MemoryOp_> each {@see $ownLocals} name's registration (its drop flavor) */
+    private array $ownLocalOps = [];
     /** @var array<string, bool> */
     private array $paramNames = [];
     /** @var array<string, array{0: string, 1: Type}> by-value params boxed at entry ({@see LowerRefs::refEntry}): the temp they arrive in, their type */
@@ -1026,6 +1028,7 @@ final class Lower
         $this->localKind = [];
         $this->isLocal = [];
         $this->ownLocals = [];
+        $this->ownLocalOps = [];
         $this->paramNames = [];
         $this->hasArena = false;
         $this->breakTo = [];
@@ -1051,7 +1054,7 @@ final class Lower
         // an untyped function that never returns a value (`function inc(&$n) { $n++; }`): php's null, which no
         // caller can read natively (a value use of an `unknown` call is refused there)
         $ctor = $ctor || ($fd->returnType->kind === Type::KIND_UNKNOWN && !$fd->isGenerator && !self::returnsValue($fd->body));
-        if ($rk === '' && $fd->returnType->kind !== Type::KIND_VOID && !$ctor) {
+        if ($rk === '' && $fd->returnType->kind !== Type::KIND_VOID && $fd->returnType->kind !== Type::KIND_NULL && !$ctor) {
             $this->reject('return type', $fd->returnType->toString());
         }
         $this->cur = $this->f->newBlock();
@@ -1256,6 +1259,11 @@ final class Lower
             $k = self::kind($n->type);
             $old = $this->localKind[$n->name] ?? '';
             $sv = self::under($n->value);
+            if ($k === 'o' && $sv instanceof \Compile\Mir\NewDynObj && self::kind($sv->type) === 'c') {
+                // `/** @var C */ $o = new $class()`: the docblock types the store, the run-time class makes a cell (the
+                // plan owns it as one); reads typed C take its payload
+                $k = 'c';
+            }
             if ($k === '' && $n->type->kind === Type::KIND_UNKNOWN && $sv instanceof LoadLocal && ($this->localKind[$sv->name] ?? '') === 'c') {
                 // an erased value copied from a cell local (`foreach ($cell->children() as $c)`: the loop binds a cell)
                 $k = 'c';
@@ -1269,17 +1277,20 @@ final class Lower
                 // its scalar stores boxed ({@see storeCell}) and its scalar reads unboxed
                 $k = 'c';
             } elseif ($old !== $k && \in_array($old, ['i', 'f', 's', 'o', 'a', 'c'], true) && \in_array($k, ['i', 'f', 's', 'o', 'a', 'c'], true)
-                && ($old === 's' || $old === 'o' || $old === 'a' || $k === 's' || $k === 'o' || $k === 'a') && !isset($this->paramNames[$n->name])
-                && !$this->isRef($n->name)) {
+                && ($old === 's' || $old === 'o' || $old === 'a' || $k === 's' || $k === 'o' || $k === 'a') && !$this->isRef($n->name)) {
                 // a local the front end types string / object at some stores and cell or another scalar at others (a join
                 // re-boxes it, two loops bind it to differently typed elements, `$r = false` then a string): a cell local, its typed stores boxed and its typed
-                // reads the payload (a foreach value: {@see MirFixups})
+                // reads the payload (a foreach value: {@see MirFixups}); a param so reassigned (`use ($pipe)` then
+                // `$pipe = new Mw`) is boxed once at entry ({@see boxWidenedParams})
                 $k = 'c';
             } elseif ($k === 'c' && ($old === 's' || $old === 'a' || $old === 'o') && isset($this->paramNames[$n->name])) {
                 // a by-value param the front end widens to a cell (`$p = $p : cell`, passed to a retyped by-ref param):
                 // boxed once at entry ({@see boxWidenedParams})
             } elseif ($old === 'c' && \in_array($k, ['i', 'f', 's', 'o', 'a'], true) && isset($this->paramNames[$n->name]) && !$this->isRef($n->name)) {
                 // a cell param (an untyped / bare `array` one) reassigned a typed value: the store boxes it
+                $k = 'c';
+            } elseif ($old === 'c' && \in_array($k, ['i', 'f', 's', 'o', 'a'], true) && $this->isRef($n->name)) {
+                // a reference whose box holds a cell (a by-ref capture of a name its scope only nulls): the store boxes
                 $k = 'c';
             } elseif ($k === '' || ($old !== '' && $old !== $k)) {
                 $this->reject('local $' . $n->name, $n->type->toString());
@@ -1311,6 +1322,7 @@ final class Lower
         } elseif ($n instanceof MemoryOp_ && ($n->op === 'own_local' || $n->op === 'own_local_b')
             && $n->target instanceof LoadLocal) {
             $this->ownLocals[$n->target->name] = true;
+            $this->ownLocalOps[$n->target->name] = $n;
         }
         foreach ($n->children() as $c) {
             $this->scan($c);
@@ -1495,6 +1507,30 @@ final class Lower
         }
         $this->int($n);
         return $this->expr($n);
+    }
+
+    /**
+     * An internal function's int parameter: an int as is, a float / cell by php's coercive rule (an integral float
+     * passes, a fractional one raises the deprecation's text, anything else `<where> must be of type int, T given`).
+     */
+    private function intArg(Node $n, string $where): int
+    {
+        $k = self::kind($n->type);
+        if ($k !== 'f' && $k !== 'c') {
+            $this->int($n);
+            return $this->expr($n);
+        }
+        $c = $this->cellOf($n);
+        $mark = \count($this->tmpV);
+        if ($this->cellOwned($n)) {
+            $this->pushTmp($c, 'c');
+        }
+        $v = $this->unboxTo(Type::int_(), $c, $where . ' must be of type int, ', ' given');
+        $this->truncTmp($mark);
+        if ($this->cellOwned($n)) {
+            $this->cellDrop($c);
+        }
+        return $v;
     }
 
     private function int(Node $n): void
@@ -2182,6 +2218,13 @@ final class Lower
             return;
         }
         $main = $this->fn === '__main';
+        if ($v !== null && $this->fd->returnType->kind === Type::KIND_NULL && !$main) {
+            // a function the front end typed null (every return a bare null): no caller reads the word ({@see boxNode})
+            if (!($v instanceof \Compile\Mir\NullConst)) {
+                $this->stmt($v);
+            }
+            $v = null;
+        }
         if ($v === null) {
             if ($main) {
                 $this->leaveFinallys(0, true);
@@ -2978,13 +3021,74 @@ final class Lower
     private function expr(Node $n): int
     {
         if ($n->line <= 0 || $n->line === $this->curLine) {
-            return $this->exprOf($n);
+            $r = $this->exprOf($n);
+        } else {
+            $saved = $this->curLine;
+            $this->curLine = $n->line;
+            $r = $this->exprOf($n);
+            $this->curLine = $saved;
         }
-        $saved = $this->curLine;
-        $this->curLine = $n->line;
-        $r = $this->exprOf($n);
-        $this->curLine = $saved;
+        foreach (self::consumedOperands($n) as $op) {
+            $this->consumedSpillDrop($op);
+        }
         return $r;
+    }
+
+    /** Does `$n` read local `$name`? */
+    private static function readsLocal(?Node $n, string $name): bool
+    {
+        if ($n === null) {
+            return false;
+        }
+        if ($n instanceof LoadLocal && $n->name === $name) {
+            return true;
+        }
+        foreach ($n->children() as $c) {
+            if ($c !== null && self::readsLocal($c, $name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The operands a scalar consumer reads and drops, where a fresh one was spilled into a hidden local
+     * ({@see \Compile\Mir\Passes\SpillFreshBases::rewriteConsumed}): `(bool)`, `!`, a comparison, `instanceof`, a
+     * one-argument call answering bool (EmitLlvm's `consumedOperands`).
+     * @return Node[]
+     */
+    private static function consumedOperands(Node $n): array
+    {
+        if ($n instanceof Cast) {
+            return $n->target === 'bool' ? [$n->operand] : [];
+        }
+        if ($n instanceof Not_ || $n instanceof Instanceof_) {
+            return [$n->operand];
+        }
+        if ($n instanceof Cmp || $n instanceof \Compile\Mir\Spaceship) {
+            return [$n->left, $n->right];
+        }
+        if ($n instanceof Call && $n->type->kind === Type::KIND_BOOL && \count($n->args) === 1) {
+            return [$n->args[0]];
+        }
+        return [];
+    }
+
+    /**
+     * php frees a consumed temporary as soon as the consumer has answered, not at the statement end:
+     * `var_dump((bool)f(), new C)` hands the second object the first one's handle. The spill's slot is released and
+     * zeroed, so the statement's own drop finds nothing (EmitLlvm's `consumedSpillDrop`).
+     */
+    private function consumedSpillDrop(Node $op): void
+    {
+        if (!($op instanceof StoreLocal) || !\str_starts_with($op->name, '__fb_') || $this->isRef($op->name)) {
+            return;
+        }
+        $own = $this->ownLocalOps[$op->name] ?? null;
+        if ($own === null || $own->flavor === '') {
+            return;
+        }
+        $this->memoryOp(new MemoryOp_('drop', $own->flavor, $own->target, Type::void()));
     }
 
     private function exprOf(Node $n): int
@@ -3345,7 +3449,7 @@ final class Lower
             $this->emit(new LirOp('bnot', $d, [$a]));
             return $d;
         }
-        if ($n instanceof Not_ && \in_array(self::kind($n->operand->type), ['s', 'c'], true)) {
+        if ($n instanceof Not_ && \in_array(self::kind($n->operand->type), ['s', 'c', 'o'], true)) {
             // php's truthiness of a string / mixed operand, negated
             $d = $this->f->newVreg();
             $yes = $this->f->newBlock();
@@ -3389,6 +3493,7 @@ final class Lower
             $d = $fk === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
             $join = $this->f->newBlock();
             $elseB = $this->f->newBlock();
+            $spent = false;
             if ($n->then === null) {
                 $this->scalar($n->cond);
                 $this->emit(new LirOp('mov', $d, [$this->expr($n->cond)]));
@@ -3397,10 +3502,18 @@ final class Lower
                 $thenB = $this->f->newBlock();
                 $this->cond($n->cond, $thenB, $elseB);
                 $this->start($thenB);
+                // a spilled condition is spent once it has chosen an arm (unless an arm reads it)
+                $spent = $n->cond instanceof StoreLocal && !self::readsLocal($n->then, $n->cond->name) && !self::readsLocal($n->else_, $n->cond->name);
+                if ($spent) {
+                    $this->consumedSpillDrop($n->cond);
+                }
                 $this->emit(new LirOp('mov', $d, [$fk === 'f' ? $this->asF($n->then) : $this->expr($n->then)]));
                 $this->br($join);
             }
             $this->start($elseB);
+            if ($spent) {
+                $this->consumedSpillDrop($n->cond);
+            }
             $this->emit(new LirOp('mov', $d, [$fk === 'f' ? $this->asF($n->else_) : $this->expr($n->else_)]));
             $this->start($join);
             return $d;
@@ -3850,7 +3963,10 @@ final class Lower
         if ($n->type->kind === Type::KIND_NULL) {
             $k = $this->localKind[$n->name] ?? '';
             // an int-class local (a `?Ffi\Ptr`: `$buf = null` before its calloc) takes 0 below
-            if ($k !== 'o' && $k !== 'c' && $k !== 'i') {
+            if ($k === 's' && ($n->value instanceof Call || $n->value instanceof \Compile\Mir\MethodCall_ || $n->value instanceof \Compile\Mir\StaticCall_)) {
+                // a call the front end typed null (every return a bare null) into a string local (`?string` later): run
+                // for its effects, then the null string (below)
+            } elseif ($k !== 'o' && $k !== 'c' && $k !== 'i') {
                 $this->rejectNode($n);
             }
         }
@@ -3858,7 +3974,27 @@ final class Lower
             return $this->storeArray($n);
         }
         if ($k === 'c' || (($k === 'i' || $k === 'f' || $k === 's' || $k === 'o' || $k === 'a') && ($this->localKind[$n->name] ?? '') === 'c')) {
-            return $this->storeCell($n);
+            $l = $this->storeCell($n);
+            if (($k === 'o' || $k === 'a') && self::enumOf($n->type) === null && $n->type->class !== 'Ffi\\Ptr') {
+                // the assignment's value as the store types it (`($p = f()) ? $p->x : d` over a cell local): its payload
+                return $this->aluK('andi', $l, MemoryAbi::CELL_PAYLOAD_MASK);
+            }
+            if ($k === 's') {
+                // a string: its payload, the null string for a null cell
+                $d = $this->f->newVreg();
+                $isNull = $this->f->newBlock();
+                $notNull = $this->f->newBlock();
+                $join = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$l, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $isNull->id, $notNull->id));
+                $this->start($isNull);
+                $this->emit(new LirOp('mov', $d, [$this->nullStr()]));
+                $this->br($join);
+                $this->start($notNull);
+                $this->emit(new LirOp('mov', $d, [$this->aluK('andi', $l, MemoryAbi::CELL_PAYLOAD_MASK)]));
+                $this->start($join);
+                return $d;
+            }
+            return $l;
         }
         if ($k === 's') {
             $app = $this->selfAppend($n);
@@ -3866,11 +4002,20 @@ final class Lower
                 return $app;
             }
             $null = $n->value->kind === Node::KIND_NULL_CONST;
-            if (self::kind($n->value->type) !== 's' && !$null) {
-                $this->rejectNode($n);
+            if (!$null && $n->type->kind === Type::KIND_NULL) {
+                $this->stmt($n->value);
+                $null = true;
             }
-            // null into a string local (a by-ref out argument's reset, `?string`): the null string
-            $v = $null ? $this->nullStr() : $this->expr($n->value);
+            if (!$null && self::kind($n->value->type) === 'c' && !$this->cellOwned($n->value)) {
+                // a borrowed cell the front end narrowed to a string (`$d = $x` after `if ($x === null) return`): its
+                // payload, co-owned as an alias read is
+                $v = $this->aluK('andi', $this->cellOf($n->value), MemoryAbi::CELL_PAYLOAD_MASK);
+            } elseif (self::kind($n->value->type) !== 's' && !$null) {
+                $this->rejectNode($n);
+            } else {
+                // null into a string local (a by-ref out argument's reset, `?string`): the null string
+                $v = $null ? $this->nullStr() : $this->expr($n->value);
+            }
             $this->elemReadCoOwn($n->value, $n->name, $v);
             $this->aliasCoOwn($n, $v, Runtime::RETAIN);
             $this->ownOp($n->ownOld);
@@ -4290,6 +4435,17 @@ final class Lower
     }
 
     /** An operand as a string: int / float format to a fresh string, bool to an immortal "1" / "". */
+    /** Is every atom of union `$t` an object class (`obj<Ref>|obj<TRef>`)? */
+    private static function objAtoms(Type $t): bool
+    {
+        foreach ($t->atoms as $a) {
+            if ($a->kind !== Type::KIND_OBJ || self::enumOf($a) !== null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private function strOperand(Node $n, bool $arena = false): int
     {
         $k = self::kind($n->type);
@@ -4299,8 +4455,9 @@ final class Lower
         if ($k === 'f') {
             return $this->call($arena ? Runtime::FTOA_A : Runtime::FTOA, [$this->expr($n)], 's');
         }
-        if ($k === 'c' || ($k === 'o' && $n->type->kind !== Type::KIND_UNION) || self::enumOf($n->type) !== null) {
-            // (an enum value is its ordinal natively: boxed, it raises php's "could not be converted")
+        if ($k === 'c' || ($k === 'o' && ($n->type->kind !== Type::KIND_UNION || self::objAtoms($n->type))) || self::enumOf($n->type) !== null) {
+            // (an enum value is its ordinal natively: boxed, it raises php's "could not be converted"; a union of classes
+            // boxes as any object does)
             return $this->cellStrOf($n);
         }
         if ($k === 'a') {
@@ -4662,8 +4819,7 @@ final class Lower
             }
             /** @var int[] $args */
             $args = [$s];
-            $this->int($a[1]);
-            $t = $this->expr($a[1]);
+            $t = $this->intArg($a[1], 'str_repeat(): Argument #2 ($times)');
             $args[] = $t;
             $this->raiseIf('lt', $t, 0, true, 'ValueError', 'str_repeat(): Argument #2 ($times) must be greater than or equal to 0');
             $this->truncTmp($mark);

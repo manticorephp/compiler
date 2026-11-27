@@ -584,6 +584,20 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   inside containers 2, singles), refused 74 (front-end typing gaps ~18, erased receivers, `#[Struct]`, SplFixedArray,
   unknown-element REF cells, mysqli) — `stdlib.md` §54.
 
+## Refusal round 15 (2026-11-27, `spike/native-ref15`; detail: `stdlib.md` §56)
+
+- Tally (all `tests/aot`, macOS arm64, `--run`, 2 993 cases): base `ec2bc9de7` pass 2892, wrong 25, refused 74; final
+  **pass 2912, wrong 22, refused 57**. No case that passed fails now.
+- Closed: front-end typing gaps at the root (static cells of a function named `g` read as globals, nested-store keys
+  making a local string-keyed, one int → float return temp per site, a scalar `??=` before any store as a cell — the
+  Linux gate is owed for these shared files), shapes inside container params, consumed temps freed at once (EmitLlvm's
+  `consumedSpillDrop` ported), nullable array returns / `?string` locals, cell locals read under other types, closure
+  captures of unassigned names, internal int params from floats / cells, `Ptr|false|null` into `cstr_to_str`.
+- Open: wrong 22 (TLS WebSocket 3, Ds / SplFixedArray cycles 4 — native has no `__mc_nbuf_*` / `__mc_hmap_*` builtins,
+  the PHP twins' static registry hides the edges —, backtrace 4, lazy objects 2, superset expectations 3, singles),
+  refused 57 (erased receivers, `#[Struct]`, SplFixedArray, ArrayAccess nested writes, unknown-element REF cells,
+  mysqli) — `stdlib.md` §56.
+
 ## Build-speed roadmap (2026-11-23)
 
 Self-compile after the memory rounds: 850–930 s wall, front end ~70 s, the rest of the backend on one core. Order:

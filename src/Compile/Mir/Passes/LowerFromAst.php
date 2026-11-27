@@ -5698,7 +5698,7 @@ final class LowerFromAst implements Pass
 
     /**
      * `static $a = e, $b;` → one {@see StaticLocalDecl_} per binding,
-     * each backed by a module global cell `@<fn>__sl_<name>`. A binding
+     * each backed by a module global cell `@__sl_<fn>__<name>`. A binding
      * with an initialiser also gets a once-init guard cell so the init
      * runs on the first call only.
      *
@@ -5720,7 +5720,8 @@ final class LowerFromAst implements Pass
         $nodes = [];
         foreach ($stmt->decls as $d) {
             $this->cellDecls[$this->currentLowerClass . '::' . $this->currentLowerFn][$d->name] = true;
-            $cell = '@' . $this->sanitizeSym($rawBase . '__sl_' . $d->name);
+            // `@__sl_` first: `@<fn>__sl_<name>` of a function named `g` read as the global cell `@g__sl_t` of `$_sl_t`
+            $cell = '@__sl_' . $this->sanitizeSym($rawBase . '__' . $d->name);
             $this->module->addGlobalCell($cell, new IntConst(0, Type::int_()));
             $guard = '';
             $init = null;

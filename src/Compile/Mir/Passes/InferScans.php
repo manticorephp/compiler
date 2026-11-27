@@ -3406,12 +3406,21 @@ trait InferScans
             } elseif ($se->array->kind === Node::KIND_ARRAY_ACCESS) {
                 // A nested store `$a[k][…] = v` where the value is a scalar: mark
                 // the OUTER base local so an empty inner `[]` promotes to vec[cell].
+                $top = $se->array;
                 $base = $se->array->array;
                 // Any depth: `$a[k1][k2][…] = v` mutates the root just as `$a[k][…]` does.
-                while ($base->kind === Node::KIND_ARRAY_ACCESS) { $base = $base->array; }
+                while ($base->kind === Node::KIND_ARRAY_ACCESS) { $top = $base; $base = $base->array; }
                 if ($base->kind === Node::KIND_LOAD_LOCAL) {
                     $bname = $base->name;
                     $this->recordDisqualified[$bname] = true; // nested mutation
+                    // The key on the root vivifies an element of the root: `$g[$w][] = $i` with a
+                    // string `$w` makes `$g` string-keyed as surely as `$g[$w] = []` does.
+                    if ($top->index->type->kind === Type::KIND_CELL) {
+                        $this->assocLocals[$bname] = true;
+                        $this->cellKeyLocals[$bname] = true;
+                    } elseif ($this->isStringKey($top->index)) {
+                        $this->assocLocals[$bname] = true;
+                    }
                     $cls = $this->coarseValueClass($se->value);
                     if ($cls === 'int' || $cls === 'float' || $cls === 'string' || $cls === 'bool' || $cls === 'null') {
                         $this->nestedScalarStoreLocals[$bname] = true;

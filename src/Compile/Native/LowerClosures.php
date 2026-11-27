@@ -285,8 +285,11 @@ trait LowerClosures
         $capN = self::captureCounts($m);
         $changed = false;
         foreach ($m->functions as $fd) {
-            if ($fd->returnNullHinted && $fd->returnArrayHinted && $fd->returnType->kind !== Type::KIND_CELL && !$fd->isGenerator && !$fd->returnsByRef) {
-                // a `?array` return: native `[]` is the null buffer, so only a cell keeps its null apart from `[]` (#795)
+            if ((($fd->returnNullHinted && $fd->returnArrayHinted) || ($fd->returnType->isArray() && self::returnsNull($fd->body)))
+                && $fd->returnType->kind !== Type::KIND_CELL && !$fd->isGenerator && !$fd->returnsByRef) {
+                // a `?array` return, or an array return the front end narrowed past a `return null;` (an untyped
+                // `function maybe($c) { if ($c) { return [1]; } return null; }`): native `[]` is the null buffer, so only a
+                // cell keeps its null apart from `[]` (#795)
                 $fd->returnType = Type::cell();
                 $changed = true;
             }
@@ -354,6 +357,20 @@ trait LowerClosures
     {
         $h = \strtolower(\str_replace(' ', '', $h));
         return $h === '?array' || $h === 'array|null' || $h === 'null|array';
+    }
+
+    /** Does a `return null;` (outside nested closures) end some path of this body? */
+    private static function returnsNull(Node $n): bool
+    {
+        if ($n instanceof \Compile\Mir\Return_) {
+            return $n->value instanceof NullConst;
+        }
+        foreach ($n->children() as $c) {
+            if ($c !== null && !($c instanceof Closure_) && self::returnsNull($c)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static function cellParam(Param $p, int $i, int $caps): bool
@@ -609,6 +626,12 @@ trait LowerClosures
                 // a by-ref capture of a name not yet assigned (`$f = function () use (&$f)`): the box holds what its stores put there
                 $bt = self::storedType($byName[$from]->body, $c->name);
                 $caps[] = $bt ?? $c->type;
+                continue;
+            }
+            if (!($n->captureByRef[$i] ?? false) && $c instanceof LoadLocal && self::kind($c->type) === '' && isset($byName[$from])) {
+                // a by-value capture of a name the front end left untyped (an arrow fn's own `$parent = …`, which php does
+                // not capture): what the enclosing scope stores there, else a null cell ({@see closureNew})
+                $caps[] = self::storedType($byName[$from]->body, $c->name) ?? Type::cell();
                 continue;
             }
             $caps[] = $bt !== null && self::kind($bt) === 'o' ? $bt : $c->type;
@@ -1665,6 +1688,19 @@ trait LowerClosures
                 // an untyped late-bound `$this` (MirFixups): the null cell until a bind
                 $vals[] = $this->cellConst(MemoryAbi::CELL_NULL);
                 $ks[] = 'c';
+                continue;
+            }
+            $ck = self::kind(self::$cloCaps[$n->id][$i] ?? Type::unknown());
+            if ($k === '' && $c instanceof LoadLocal && ($this->localKind[$c->name] ?? '') === 'c' && $ck === 'c' && !$this->isRef($c->name)) {
+                // an untyped read of a cell local (a null store the fixups made a cell)
+                $c = new LoadLocal($c->name, Type::cell());
+                $k = 'c';
+            }
+            if ($k === '' && $c instanceof LoadLocal && ($this->localKind[$c->name] ?? '') === '' && !$this->isRef($c->name) && $ck !== '' && $ck !== 'f') {
+                // a name the enclosing scope never assigns (an arrow fn's own `$parent = …`): php captures nothing, the
+                // closure's slot starts as null
+                $vals[] = $ck === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : ($ck === 's' ? $this->nullStr() : $this->kInt(0));
+                $ks[] = $ck;
                 continue;
             }
             if ($k === '') {

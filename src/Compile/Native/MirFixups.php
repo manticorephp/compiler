@@ -881,33 +881,66 @@ final class MirFixups
      * `array{get: ?string}` as `assoc[string, string]`): the shape is a docblock claim, so the argument keeps its own
      * buffer (a cell one) and each field read checks its claim ({@see Lower::shapeGuard}), as EmitLlvm does. Converting
      * the whole argument at the call answered the wrong error (the argument's, not the field's), read a null field as
-     * its class's zero, and converted a field nothing reads.
+     * its class's zero, and converted a field nothing reads. A shape inside a container parameter
+     * (`array<int, array{0:int,1:int}>`) erases the same way when the container is only walked by a value foreach:
+     * the container takes erased elements, the foreach value var takes the erased shape.
      */
     private static function shapeParams(\Compile\Mir\FunctionDef $fd): void
     {
         /** @var array<string, Type> $erase */
         $erase = [];
+        /** @var array<string, Type> $orig */
+        $orig = [];
         foreach ($fd->params as $p) {
-            $t = $p->type;
-            if ($p->byRef || $p->variadic || !$t->isShape() || $t->element === null || $t->element->kind === Type::KIND_CELL) {
-                continue;
+            $e = $p->byRef || $p->variadic ? null : self::shapeErased($p->type);
+            if ($e !== null) {
+                $erase[$p->name] = $e;
+                $orig[$p->name] = $p->type;
             }
-            $erase[$p->name] = $t->isAssoc() ? Type::assoc(Type::string_(), Type::cell()) : Type::vec(Type::cell());
         }
         if ($erase === []) {
             return;
         }
-        /** @var LoadLocal[] $loads */
+        /** @var array<string, LoadLocal[]> $loads */
         $loads = [];
+        /** @var array<string, bool> $written locals stored, unset, walked by reference or bound as a foreach key */
+        $written = [];
+        /** @var array<string, int> $binds value foreaches binding each local */
+        $binds = [];
+        /** @var array<int, \Compile\Mir\Foreach_> $walks value foreaches over a local (spl_object_id of the array load) */
+        $walks = [];
+        /** @var \Compile\Mir\ArrayAccess_[] $fields */
+        $fields = [];
+        /** @var array<int, bool> $memOps loads a memory op names (spl_object_id): no read of the value */
+        $memOps = [];
         /** @var Node[] $st */
         $st = [$fd->body];
         while ($st !== []) {
             $x = \array_pop($st);
-            if (($x instanceof StoreLocal || $x instanceof \Compile\Mir\Unset_ || $x instanceof \Compile\Mir\Foreach_ && $x->byRef) && $erase !== []) {
-                // written, unset or walked by reference: the slot keeps the front end's class
-                foreach (\array_keys($erase) as $nm) {
-                    if (self::mentions($x, $nm)) {
-                        unset($erase[$nm]);
+            if ($x instanceof StoreLocal) {
+                $written[$x->name] = true;
+            } elseif ($x instanceof \Compile\Mir\Unset_) {
+                foreach ($x->targets as $t) {
+                    while ($t instanceof \Compile\Mir\ArrayAccess_) {
+                        $t = $t->array;
+                    }
+                    if ($t instanceof LoadLocal) {
+                        $written[$t->name] = true;
+                    }
+                }
+            } elseif ($x instanceof \Compile\Mir\Foreach_) {
+                if ($x->keyVar !== null) {
+                    $written[$x->keyVar] = true;
+                }
+                if ($x->byRef) {
+                    $written[$x->valueVar] = true;
+                    if ($x->array instanceof LoadLocal) {
+                        $written[$x->array->name] = true;
+                    }
+                } else {
+                    $binds[$x->valueVar] = ($binds[$x->valueVar] ?? 0) + 1;
+                    if ($x->array instanceof LoadLocal) {
+                        $walks[\spl_object_id($x->array)] = $x;
                     }
                 }
             }
@@ -917,14 +950,17 @@ final class MirFixups
                     $b = $b->array;
                 }
                 if ($b instanceof LoadLocal) {
-                    unset($erase[$b->name]);
+                    $written[$b->name] = true;
                 }
             }
-            if ($x instanceof LoadLocal && isset($erase[$x->name])) {
-                $loads[] = $x;
+            if ($x instanceof LoadLocal) {
+                $loads[$x->name][] = $x;
             }
-            if ($x instanceof \Compile\Mir\ArrayAccess_ && $x->shapeCheck !== 0 && $x->array instanceof LoadLocal && isset($erase[$x->array->name])) {
-                self::$shapeWhere[\spl_object_id($x)] = $x->array->type->phpString();
+            if ($x instanceof \Compile\Mir\MemoryOp_ && $x->target !== null) {
+                $memOps[\spl_object_id($x->target)] = true;
+            }
+            if ($x instanceof \Compile\Mir\ArrayAccess_ && $x->shapeCheck !== 0 && $x->array instanceof LoadLocal) {
+                $fields[] = $x;
             }
             foreach ($x->children() as $c) {
                 if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
@@ -932,38 +968,88 @@ final class MirFixups
                 }
             }
         }
+        foreach (\array_keys($erase) as $nm) {
+            if (isset($written[$nm]) || isset($binds[$nm])) {
+                unset($erase[$nm]);
+            }
+        }
+        // a value foreach over an erased container binds its erased element (a var only that foreach binds)
+        /** @var array<string, string> $from value var → the container local it walks */
+        $from = [];
+        $grew = true;
+        while ($grew) {
+            $grew = false;
+            foreach ($walks as $fe) {
+                $src = $fe->array instanceof LoadLocal ? $fe->array->name : '';
+                $v = $fe->valueVar;
+                if (!isset($erase[$src]) || isset($erase[$v]) || isset($written[$v]) || ($binds[$v] ?? 0) !== 1
+                    || $orig[$src]->isShape() || $erase[$src]->element === null || $orig[$src]->element === null) {
+                    continue;
+                }
+                $erase[$v] = $erase[$src]->element;
+                $orig[$v] = $orig[$src]->element;
+                $from[$v] = $src;
+                $grew = true;
+            }
+        }
+        // a container that is not itself a shape keeps erased elements only while every read of it is such a walk
+        $dropped = true;
+        while ($dropped) {
+            $dropped = false;
+            foreach (\array_keys($erase) as $nm) {
+                $bad = isset($from[$nm]) && !isset($erase[$from[$nm]]);
+                if (!$bad) {
+                    // a shape: any read but a foreach walk (its value var keeps the field-blind element)
+                    $shape = $orig[$nm]->isShape();
+                    foreach ($loads[$nm] ?? [] as $l) {
+                        if (isset($memOps[\spl_object_id($l)])) {
+                            continue;
+                        }
+                        $fe = $walks[\spl_object_id($l)] ?? null;
+                        if ($shape ? $fe !== null : ($fe === null || !isset($erase[$fe->valueVar]))) {
+                            $bad = true;
+                            break;
+                        }
+                    }
+                }
+                if ($bad) {
+                    unset($erase[$nm]);
+                    $dropped = true;
+                }
+            }
+        }
+        if ($erase === []) {
+            return;
+        }
+        foreach ($fields as $x) {
+            $nm = $x->array instanceof LoadLocal ? $x->array->name : '';
+            if (isset($erase[$nm])) {
+                self::$shapeWhere[\spl_object_id($x)] = $orig[$nm]->phpString();
+            }
+        }
         foreach ($fd->params as $p) {
             if (isset($erase[$p->name])) {
                 $p->type = $erase[$p->name];
             }
         }
-        foreach ($loads as $l) {
-            if (isset($erase[$l->name])) {
-                $l->type = $erase[$l->name];
+        foreach ($erase as $nm => $t) {
+            foreach ($loads[$nm] ?? [] as $l) {
+                $l->type = $t;
             }
         }
     }
 
-    /** Does `$n` (a store, an unset, a foreach) name local `$name` as its target? */
-    private static function mentions(Node $n, string $name): bool
+    /** `$t` with every shape whose fields typed its buffer read as the erased buffer (cell elements); null when none. */
+    private static function shapeErased(Type $t): ?Type
     {
-        if ($n instanceof StoreLocal) {
-            return $n->name === $name;
+        if (!$t->isArray() || $t->element === null || $t->element->kind === Type::KIND_CELL) {
+            return null;
         }
-        if ($n instanceof \Compile\Mir\Foreach_) {
-            return $n->valueVar === $name || $n->keyVar === $name || ($n->array instanceof LoadLocal && $n->array->name === $name);
+        if ($t->isShape()) {
+            return $t->isAssoc() ? Type::assoc(Type::string_(), Type::cell()) : Type::vec(Type::cell());
         }
-        if ($n instanceof \Compile\Mir\Unset_) {
-            foreach ($n->targets as $t) {
-                while ($t instanceof \Compile\Mir\ArrayAccess_) {
-                    $t = $t->array;
-                }
-                if ($t instanceof LoadLocal && $t->name === $name) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        $e = self::shapeErased($t->element);
+        return $e === null ? null : $t->withElement($e);
     }
 
     private static function nullStatics(Node $body): void
