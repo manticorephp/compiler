@@ -99,6 +99,11 @@ trait LowerCells
         if (self::isNull($n)) {
             return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
         }
+        if ($n->type->kind === Type::KIND_NULL && ($n instanceof \Compile\Mir\StoreStaticProp_ || $n instanceof StoreLocal || $n instanceof \Compile\Mir\StoreProperty)) {
+            // an assignment of null used as a value (`fn () => self::$f = null`): the store, then its null
+            $this->stmt($n);
+            return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
+        }
         if ($n instanceof \Compile\Mir\NullCoalesce_ || $n instanceof \Compile\Mir\Isset_) {
             $mark = \count($this->tmpV);
             $held = $this->keysFirst($n);

@@ -361,7 +361,8 @@ trait LowerBuiltins
             $this->raiseIf('eq', $this->kInt(0), 0, true, 'TypeError', $name . '(): Argument #1 ($' . self::NULL_STR_FNS[$name] . ') must be of type string, null given');
             return $name === 'strlen' || $name === 'ord' ? $this->kInt(0) : $this->nullStr();
         }
-        if (isset(StdRuntime::CURSOR_MODES[$name]) && $argc === 1 && self::kind($a[0]->type) === 'a') {
+        if (isset(StdRuntime::CURSOR_MODES[$name]) && $argc === 1 && (self::kind($a[0]->type) === 'a'
+            || (self::kind($a[0]->type) === 'c' && $a[0] instanceof \Compile\Mir\LoadLocal && !$this->isRef($a[0]->name) && isset($this->locals[$a[0]->name])))) {
             return $this->cursorOp($n);
         }
         if ($name === 'fn_to_ptr' && $argc === 1 && $a[0] instanceof \Compile\Mir\StringConst) {
@@ -1890,7 +1891,23 @@ trait LowerBuiltins
         if (self::kind($n->type) !== 'c' && self::kind($n->type) !== '') {
             $this->reject('builtin ' . $n->function, $n->type->toString());
         }
-        if ($mode >= 2) {
+        if (self::kind($base->type) === 'c') {
+            // a cell local (`array|string $v` after its string arm): its array, else php's TypeError; a moving mode
+            // separates the buffer and boxes it back into the local
+            $this->raiseUsed['TypeError'] = true;
+            $a = $this->unboxPtr(Type::vec(Type::cell()), $this->expr($base), $n->function . '(): Argument #1 ($array) must be of type array', ' given');
+            if ($mode >= 2) {
+                $go = $this->f->newBlock();
+                $join = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $join->id, $go->id));
+                $this->start($go);
+                $this->emit(new LirOp('call', $a, [$a], 0, false, ArrayRuntime::COW));
+                $this->writeBack($base, $a);
+                $this->br($join);
+                $this->start($join);
+            }
+            $d = $this->call(StdRuntime::CURSOR, [$a, $this->kInt($mode)], 'c');
+        } elseif ($mode >= 2) {
             $a = $this->separated($base);
             $d = $this->call(StdRuntime::CURSOR, [$a, $this->kInt($mode)], 'c');
         } else {

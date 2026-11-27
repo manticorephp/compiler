@@ -2029,8 +2029,10 @@ final class LowerFromAst implements Pass
                     $fe = self::asForeachNode($s);
                     if ($fe->byRef && !$fe->bindRef && $fe->genSlotBase < 0 && (isset($taken[$fe->valueVar])
                         || ($fe->array->kind === Node::KIND_LOAD_LOCAL && !\Compile\Mir\ForeachRefScope::scoped($fe, $fd))
-                        // a property subject is never scoped (its elements may stay references): bound per element too
-                        || $fe->array->kind === Node::KIND_PROPERTY_ACCESS)) {
+                        // a property / element / static property subject is never scoped (its elements may stay
+                        // references): bound per element too
+                        || $fe->array->kind === Node::KIND_PROPERTY_ACCESS || $fe->array->kind === Node::KIND_ARRAY_ACCESS
+                        || $fe->array->kind === Node::KIND_STATIC_PROP)) {
                         $b->stmts[$i] = $this->foreachBindRef($fe->array, $fe->keyVar, $fe->valueVar, $fe->body);
                     }
                 }

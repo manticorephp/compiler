@@ -30,6 +30,9 @@ final class MirFixups
     /** @var array<int, bool> property reads php makes quietly (spl_object_id): a nullsafe chain spilled to the left of `??` */
     public static array $quietReads = [];
 
+    /** @var array<string, bool> global cells (`@g_x`) some function takes a REF cell of ({@see refCellGlobals}) */
+    public static array $refCellGlobals = [];
+
     public static function run(Module $m): void
     {
         $fe = 0;
@@ -72,6 +75,7 @@ final class MirFixups
                 }
             }
         }
+        self::refCellGlobals($m);
         foreach ($m->functions as $fd) {
             self::cellForeachValues($fd->body);
             self::unknownElemLocals($fd);
@@ -140,10 +144,9 @@ final class MirFixups
                 }
                 if ($n instanceof \Compile\Mir\Call && ($n->function === 'array_shift' || $n->function === 'array_pop') && \count($n->args) === 1
                     && ($n->args[0]->type->kind === Type::KIND_CELL || $n->args[0]->type->kind === Type::KIND_NULL) && isset($fns['__nat_' . $n->function . '_ref'])
-                    && ($n->args[0] instanceof LoadLocal || $n->args[0] instanceof \Compile\Mir\PropertyAccess_)) {
-                    // ponytail: a cell element (`array_shift($a['q'])`) stays refused: its by-ref send into the typed
-                    // parameter reads the wrong word
-                    // of a cell lvalue: the array by reference (prelude/native/arrays.php), its TypeError for a non-array
+                    && ($n->args[0] instanceof LoadLocal || $n->args[0] instanceof \Compile\Mir\PropertyAccess_ || $n->args[0] instanceof \Compile\Mir\ArrayAccess_
+                        || $n->args[0] instanceof \Compile\Mir\StaticProp_)) {
+                    // of a cell lvalue (a local, property, element, static): the array by reference (prelude/native/arrays.php), its TypeError for a non-array
                     $n->function = '__nat_' . $n->function . '_ref';
                     $n->type = Type::cell();
                 }
@@ -153,9 +156,21 @@ final class MirFixups
                 }
                 if ($n instanceof \Compile\Mir\Call && $n->function === 'array_unshift' && \count($n->args) >= 2
                     && ($n->args[0]->type->kind === Type::KIND_CELL || $n->args[0]->type->kind === Type::KIND_NULL) && isset($fns['__nat_array_unshift_ref'])
-                    && ($n->args[0] instanceof LoadLocal || $n->args[0] instanceof \Compile\Mir\PropertyAccess_)) {
-                    // the same for array_unshift (its values a variadic pack)
+                    && ($n->args[0] instanceof LoadLocal || $n->args[0] instanceof \Compile\Mir\PropertyAccess_ || $n->args[0] instanceof \Compile\Mir\ArrayAccess_
+                        || $n->args[0] instanceof \Compile\Mir\StaticProp_)) {
+                    // the same for array_unshift (its values a variadic pack: one array literal, as the front end passes it)
                     $n->function = '__nat_array_unshift_ref';
+                    $spread = false;
+                    foreach ($n->args as $a) {
+                        $spread = $spread || $a instanceof Spread_;
+                    }
+                    if (!$spread) {
+                        $els = [];
+                        foreach (\array_slice($n->args, 1) as $a) {
+                            $els[] = new \Compile\Mir\ArrayElement_(null, $a);
+                        }
+                        $n->args = [$n->args[0], new ArrayLit($els, Type::vec(Type::cell()))];
+                    }
                 }
                 if (($n instanceof \Compile\Mir\ArrayAccess_ && $n->array->type->isArray()) || ($n instanceof \Compile\Mir\StoreElement && $n->array->type->isArray())) {
                     // a float key of an array is truncated (php's key cast; a null index here is the append `[]`)
@@ -532,6 +547,52 @@ final class MirFixups
             }
         }
         return true;
+    }
+
+    /**
+     * A global some function takes a REF cell of (`["g" => &$g]` after `global $g`): its static box must hold a cell, a
+     * REF cell's box always does (reference-cells.md: a reference agrees with its target's representation), so every
+     * function binding that global declares it a cell (Lower::scan boxes its typed stores, unboxes its typed reads).
+     */
+    private static function refCellGlobals(Module $m): void
+    {
+        /** @var array<string, bool> $cells */
+        $cells = [];
+        /** @var \Compile\Mir\StaticLocalDecl_[] $decls */
+        $decls = [];
+        foreach ($m->functions as $fd) {
+            /** @var array<string, string> $gl local name → its global cell */
+            $gl = [];
+            /** @var string[] $srcs */
+            $srcs = [];
+            /** @var Node[] $stack */
+            $stack = [$fd->body];
+            while ($stack !== []) {
+                $n = \array_pop($stack);
+                if ($n instanceof \Compile\Mir\StaticLocalDecl_ && \str_starts_with($n->cell, '@g_')) {
+                    $gl[$n->name] = $n->cell;
+                    $decls[] = $n;
+                } elseif ($n instanceof \Compile\Mir\RefCell_ && $n->refSource instanceof LoadLocal) {
+                    $srcs[] = $n->refSource->name;
+                }
+                foreach ($n->children() as $c) {
+                    if ($c !== null) {
+                        $stack[] = $c;
+                    }
+                }
+            }
+            foreach ($srcs as $s) {
+                if (isset($gl[$s])) {
+                    $cells[$gl[$s]] = true;
+                }
+            }
+        }
+        self::$refCellGlobals = $cells;
+        foreach ($decls as $d) {
+            if (isset($cells[$d->cell])) {
+                $d->type = Type::cell();
+            }
+        }
     }
 
     /**

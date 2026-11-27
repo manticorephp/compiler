@@ -262,6 +262,19 @@ trait LowerObjects
         if (!isset($tags[$bk])) {
             $this->reject('global ' . $n->global . ' read as a cell', $bt->toString());
         }
+        if ($bk === 's' || $bk === 'o') {
+            // an unset string / object binding (the null string, address 0) reads as null (`isset($GLOBALS['x'])`)
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $d, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+            $box = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, $bk === 's' ? [$w, $this->nullStr()] : [$w], 0, $bk === 'o', '', 'eq', $join->id, $box->id));
+            $this->start($box);
+            $this->emit(new LirOp('mov', $d, [$this->boxPayload($w, $tags[$bk])]));
+            $this->br($join);
+            $this->start($join);
+            return $this->cellMark($d);
+        }
         return $this->boxPayload($w, $tags[$bk]);
     }
 
@@ -329,6 +342,11 @@ trait LowerObjects
     private function storeStaticProp(\Compile\Mir\StoreStaticProp_ $n): int
     {
         $dt = $n->declared;
+        $gb = $this->globalBinding[$n->global] ?? null;
+        if ($dt === null && self::isNull($n->value) && $gb !== null && \in_array(self::kind($gb), ['s', 'a', 'o', 'c'], true)) {
+            // `unset($GLOBALS['x'])`: the module cell a `global $x` / main-scope `$x` binds takes its null
+            $dt = $gb;
+        }
         if ($dt === null) {
             $this->rejectNode($n);
         }
@@ -801,6 +819,13 @@ trait LowerObjects
             $this->holdCellResult($this->boxPayload($str, MemoryAbi::CELL_TAG_PTR));
             return $str;
         }
+        if ($pk === 'c' && \in_array($ak, ['i', 'f', 's', 'a', 'o'], true) && self::enumOf($a->type) === null
+            && ($a instanceof \Compile\Mir\LoadLocal || $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\FloatConst
+                || $a instanceof \Compile\Mir\StringConst || $a instanceof \Compile\Mir\BoolConst)) {
+            // a typed constant / local at a cell parameter (a default the front end typed, `$flags = 0` of a cell slot):
+            // boxed, borrowed as the local or literal is
+            return $this->cellOf($a);
+        }
         if ($ak !== $pk) {
             $this->rejectNode($a);
         }
@@ -1211,7 +1236,10 @@ trait LowerObjects
     private function propWriteBack(PropertyAccess_ $base, int $a): void
     {
         $c = $this->objClass($base->object);
-        $this->emit(new LirOp('st', -1, [$a, $this->expr($base->object)], $this->slotOf($c, $base->property)));
+        $o = $this->expr($base->object);
+        $this->emit(new LirOp('st', -1, [$a, $o], $this->slotOf($c, $base->property)));
+        // an element write initializes an uninitialized typed array property (php: `$o->a[] = 1` before any store)
+        $this->initMark($c, $base->property, $o);
     }
 
     /**

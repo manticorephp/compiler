@@ -1517,6 +1517,11 @@ trait LowerArrays
         $pa = $this->separated($base->array);
         $kk = $this->keyKind($base->index);
         $cur = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$pa, $this->expr($base->index)], 'i');
+        if (self::elemKind($base->array->type) === 'c') {
+            // an array the front end narrowed out of a cell element (`$n['x']` of `array<string, cell>`): the cell's
+            // array (a REF element's, through its box), boxed again by writeBack
+            $cur = $this->aluK('andi', $this->cellElemRead($cur), MemoryAbi::CELL_PAYLOAD_MASK);
+        }
         $do = $this->f->newBlock();
         $end = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$cur], 0, true, '', 'eq', $end->id, $do->id));
@@ -1553,8 +1558,29 @@ trait LowerArrays
         }
         $parent = $this->arrBase($base->array);
         $kk = $this->keyKind($base->index);
-        $np = $this->call($this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C), [$parent, $this->expr($base->index), $a], 'i');
-        $this->stamp($np, MemoryAbi::ARRAY_ELEM_HINT_ARR);
+        $cellParent = self::elemKind($base->array->type) === 'c';
+        if ($cellParent && Program::$refCells) {
+            // a REF element keeps its slot: the array goes into its box (the parent buffer unchanged)
+            $old = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$parent, $this->expr($base->index)], 'i');
+            $ref = $this->f->newBlock();
+            $plain = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->refTest($old, $ref, $plain);
+            $this->start($ref);
+            $this->emit(new LirOp('st', -1, [$this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY), $this->refBoxOf($old)], 0));
+            $this->br($join);
+            $this->start($plain);
+            $np = $this->call($this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C), [$parent, $this->expr($base->index),
+                $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY)], 'i');
+            $this->stamp($np, MemoryAbi::ARRAY_ELEM_HINT_CELL);
+            $this->writeBack($base->array, $np);
+            $this->br($join);
+            $this->start($join);
+            return;
+        }
+        $np = $this->call($this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C), [$parent, $this->expr($base->index),
+            $cellParent ? $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY) : $a], 'i');
+        $this->stamp($np, $cellParent ? MemoryAbi::ARRAY_ELEM_HINT_CELL : MemoryAbi::ARRAY_ELEM_HINT_ARR);
         $this->writeBack($base->array, $np);
     }
 
@@ -1830,6 +1856,70 @@ trait LowerArrays
         }
     }
 
+    /**
+     * `unset($a[k1]…[kn])` where a container level is a typed scalar element of an array (`$a['x']['y']` over
+     * `array<string, int>`): php's FETCH_DIM_UNSET walk — an absent key on the way is null (nothing happens), a present
+     * scalar raises php's Error (a string: "Cannot unset string offsets", or by the next key {@see unsetStrFetch};
+     * false: its deprecation; any other "Cannot unset offset in a non-array variable"). Nothing is written. False when
+     * `$t` is not that shape.
+     */
+    private function unsetScalarLevel(ArrayAccess_ $t): bool
+    {
+        /** @var ArrayAccess_[] $levels */
+        $levels = [];
+        for ($x = $t; $x instanceof ArrayAccess_; $x = $x->array) {
+            \array_unshift($levels, $x);
+        }
+        $at = -1;
+        foreach ($levels as $i => $lv) {
+            if ($lv === $t || self::kind($lv->array->type) !== 'a') {
+                break;
+            }
+            if (\in_array(self::kind($lv->type), ['i', 'f', 's'], true) && self::enumOf($lv->type) === null) {
+                $at = $i;
+                break;
+            }
+        }
+        if ($at < 0 || !($levels[0]->array instanceof LoadLocal || $levels[0]->array instanceof \Compile\Mir\PropertyAccess_)) {
+            return false;
+        }
+        for ($i = 0; $i <= $at; $i++) {
+            $this->pureKey($levels[$i]->index);
+        }
+        $done = $this->f->newBlock();
+        $w = $this->arrBase($levels[0]->array);
+        for ($i = 0; $i <= $at; $i++) {
+            $lv = $levels[$i];
+            $kk = $this->keyKind($lv->index);
+            $ptr = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$w, $this->expr($lv->index)], 'i');
+            $hit = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$ptr], 0, true, '', 'eq', $done->id, $hit->id));
+            $this->start($hit);
+            $w = $this->ldw($ptr, 0);
+        }
+        $lv = $levels[$at];
+        $this->raiseUsed['Error'] = true;
+        if (self::kind($lv->type) === 's') {
+            if ($levels[$at + 1] === $t) {
+                $this->raise('Error', $this->lit('Cannot unset string offsets'), false);
+            } else {
+                $this->unsetStrFetch($levels[$at + 1]->index);
+            }
+        } else {
+            if ($lv->type->kind === Type::KIND_BOOL) {
+                $isFalse = $this->f->newBlock();
+                $other = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'eq', $isFalse->id, $other->id));
+                $this->start($isFalse);
+                $this->raise('Error', $this->lit('Automatic conversion of false to array is deprecated'), false);
+                $this->start($other);
+            }
+            $this->raise('Error', $this->lit('Cannot unset offset in a non-array variable'), false);
+        }
+        $this->start($done);
+        return true;
+    }
+
     private function unsetStmt(Unset_ $n): void
     {
         foreach ($n->targets as $t) {
@@ -1870,6 +1960,9 @@ trait LowerArrays
             if (!($t instanceof ArrayAccess_)) {
                 $this->rejectNode($t);
             }
+            if ($this->unsetScalarLevel($t)) {
+                continue;
+            }
             if ($t->array instanceof ArrayAccess_) {
                 $this->pureKey($t->array->index);
             }
@@ -1906,6 +1999,16 @@ trait LowerArrays
                 $this->usedEnums[$en->name] = true;
                 $l = $this->local($n->name);
                 $this->emit(new LirOp('mov', $l, [$this->call(ArrayRuntime::ENUM_CELLS, [$l, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a')]));
+                return $l;
+            }
+            if (self::typedElems($v->type) && self::cellElems($n->type) && self::enumOf($v->type->element ?? Type::unknown()) === null) {
+                // the local re-kinded from a typed-element array to cells (a by-value param an element of which goes to a
+                // by-ref param of another class, `app($p[0])`): its words boxed, as LLVM's entry cellify
+                if (!isset($this->ownLocals[$n->name])) {
+                    $this->reject('typed array widened to cells in the borrowed local $' . $n->name, $n->type->toString());
+                }
+                $l = $this->local($n->name);
+                $this->emit(new LirOp('mov', $l, [$this->call(ArrayRuntime::CELLIFY, [$l], 'a')]));
                 return $l;
             }
             return $this->local($n->name);
