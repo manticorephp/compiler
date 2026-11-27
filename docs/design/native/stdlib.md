@@ -2847,3 +2847,175 @@ loop (1.20×), dyn_dispatch's property reads by a run-time name (3–5× per row
 the self-compile wall (1.10×). "Every case at or under ~1.1×" is not reached: 14 cases are above 1.2×, 22 above 1.1×.
 
 **Round 8 merged into the epic** (`8ba67b03f`, 2026-11-27): `bin/build` three times, gen1 == gen2 == gen3 (`f9d787d6`, stdlib `3cfd76c6`, `0.19.0-dev`); `tests/native/run.sh -P 4` 540 / 540, scaling ok (×2.45 cpu, ×2.10 rss).
+
+## 49. Runtime round 9: runtime tails (2026-11-27, `spike/native-rt9`)
+
+Plan: gaps.md items 8 / 9 (every bench case at or under ~1.1× of LLVM `-O2`), §48's list. Base: the epic at
+`fbefeb27e`. Method as §45 (macOS arm64, shared host, best of 5 wall per case through a PHP `hrtime` wrapper, native
+vs LLVM `-O2` built by the same compiler, outputs compared; the cases that print their own timing lines differ by
+those lines only); the base re-measured back to back with the epic's compiler (load 7–15 through both runs: the host
+was shared with a Docker gate and another agent's builds all round). Profiles: `sample` on runs scaled by `$argc`.
+
+### What was measured first
+
+- **json_decode / json_decode_records**: ~3× LLVM's malloc / free traffic. Every object key was a fresh string
+  (`dstr` per key, 5 keys × 5 000 rows a decode), past the 8 192-entry small-string free list, so most came from
+  libc; LLVM's `__mir_jd_key` interns keys. `find_str` then called `memcmp` for each same-length key (`name` /
+  `tags` / `note`).
+- **generator_yield**: `valid()` and `next()` per iteration as calls (`next` → `__nat_gen_init` → `__nat_gen_go`),
+  and the yielded value's `__nrt_cell_int` call.
+- **fibers**: the switch itself was even; the loop's `($sum + $v) % M` on a cell went to `__nrt_arith` (`%` had no
+  inline path, `+ - *` did), plus two `memcpy` calls per switch parking the arena marks.
+- **spectralnorm**: `A()` was not inlined (size 115 against the loop cap of 32 at depth 2): ~90 of its ops are the
+  overflow / division-by-zero raise paths; its int constants converted with `scvtf` at run time.
+- **http_parse / http_scale**: `memmem` was the top symbol (macOS libc: setup per call heavier than a short
+  needle's search) behind `strpos` → `Runtime\Unsafe\find`; LLVM's `__mir_strpos` scans for the first byte.
+- **typed_coerce**: `$cells[3]->get($i)` retained and dropped the receiver per call (`cellRecv`: a borrowed
+  receiver that is not a local is retained); `takeInt($cells[0])` called `__nrt_cell_arg_int` for an inline int.
+- **alloc_churn / assoc**: `ix_build` called `__nrt_hash_str` per key (literal keys carry their hash), the dtor
+  called `__nrt_str_release` for immortal literal keys, and the index buckets were malloc / free (LLVM: its pool).
+- **json_deep**: two calls per level of the release chain (`a_release` → `a_dtor`).
+- **htmlspecialchars**: `$out = $out . substr($s, $a, $n)` made the substring, copied it, released it.
+- **loop**: the multiply by 3 stayed a `mul` (LocalOpt's strength reduction runs before ValueRange drops the check).
+- **dyn_dispatch prop-read**: a `__nrt_str_eq` call per declared property in `nameSwitch`.
+
+### Changes
+
+| step (commit) | measure | LLVM | native before | native after |
+|---|---|---|---|---|
+| 1. json_decode interns object keys (`JsonRuntime::dkey`: a plain key — no escape, control or byte >= 0x80, not empty — hashed during its scan, looked up in a 1024-slot direct-mapped table, the held string retained; a miss makes the string and takes the slot; the LLVM path's `jd_key`); `find_str` compares the first byte before `str_eq`; `ix_build` reads a key's cached hash inline; the dtor skips immortal keys and releases a nested array inline (rc − 1, the dtor at 0) (`d83d90f9d`) | json_decode / json_decode_records / json_deep | 110 / 69 / 30 | 145 / 89 / 38 | 115 / 70 / 33 |
+| 2. `Runtime\Unsafe\find` (strpos, substr_count, str_replace's scans): the first byte by `find_byte` (a vector scan natively), the rest compared in place; libc `memmem` only past 8 false starts, so a periodic haystack keeps its linear bound (`05cb840df`) | http_parse / http_scale (s) | 1.01 / 1.03 | 1.22 / 1.23 | 1.06 / 1.05 |
+| 3. Inliner: a call in a loop whose body is small once its raise paths are left out (`Inline::hotSize`: blocks that raise, trap, or only lead there are cold) takes the loop tier by that size, the cold part counting a quarter against the caller's growth; int constants into float arithmetic are float constants (`c603ec62c`) | spectralnorm | 28 | 33 | 26 |
+| 4. Int cells inline: `__nrt_cell_int` and `__nrt_cell_arg_int` test for an inline INT first (in `Lower::call`, so every site); `cell % cell` with two inline ints and a non-zero divisor is `mod` inline (`c603ec62c`) | fiber_switch / fiber_pingpong (also: the marks parked by a word loop, not `memcpy`) | 71 / 43 | 86 / 53 | 70 / 43 |
+| 5. foreach over a generator: `valid()` is the state word (rewind started it; it is never 0 again), `next()` one `__nat_gen_go` call, inlined (`c603ec62c`) | generator_yield | 33 | 46 | 46 (44 on a rerun) |
+| 6. A cell receiver read from a plain local array (`$a[k]->m(...)`, no reference, arguments that only read and compute) is borrowed, not retained / dropped; property names chosen at run time compared by literal address, length and first byte before `str_eq` (`c603ec62c`) | typed_coerce (s) / dyn_dispatch prop-read mono, poly (ms) | 0.72 / 8, 5 | 0.88 / 22, 29 | 0.66 / 8, 15 |
+| 7. A `substr($s, $start[, $len])` part of a concat (plain string, int arguments) is copied from its source, clamped inline as `substr` clamps: no string made (`52d764f14`) | htmlspecialchars | 103 | 123 | 111 |
+| 8. A multiply by a constant that ValueRange proves cannot overflow (the check dropped after LocalOpt ran) becomes a shift and an add (`52d764f14`) | loop | 88 | 88 | 86 |
+| 9. Hash index buckets from the array block pool (build, copy, growth, drop) (`45c751e1e`) | alloc_churn / assoc | 34 / 79 | 45 / 89 | 36 / 88 |
+
+The crash trace of a fault in a generator body lost its `Generator::next` frame (`crash_generator.err`): the loop
+calls `__nat_gen_go` directly.
+
+**Bugs found on the way.** Filed: #832 (native: a method argument that reassigns the receiver's variable,
+`$a[0]->add($a = 5)`, passes the int argument as its raw cell word; `tests/aot/repro/wrong/native_cell_recv_arg_rebinds_receiver.php`,
+`@native`), #834 (`NBE_EH_ASSERT=1` compiles fail to link on a warm object cache: the `nrt_ea_*` message data is a
+side effect of compiling a function, a cache hit does not re-emit it; pre-existing, debug mode only). Seen, pre-existing
+(the epic's compiler too): `NBE_POOL_POISON=1` fails `leak_fiber`.
+
+**Full `bench/cases`** (geomean **0.886×** over 57 cases; base back to back **0.949×**; LLVM and native "after" from
+the final compiler, native "before" from the epic's):
+
+| case | LLVM | native before | native after | × before | × after |
+|---|---|---|---|---|---|
+| alloc_churn | 0.034 | 0.045 | 0.036 | 1.29 | 1.06 |
+| array | 0.093 | 0.061 | 0.062 | 0.67 | 0.66 |
+| assoc | 0.079 | 0.089 | 0.088 | 1.19 | 1.11 |
+| assoc_small | 0.044 | 0.043 | 0.038 | 1.03 | 0.86 |
+| bcmath_big | 0.013 | 0.010 | 0.010 | 0.77 | 0.80 |
+| bcmath_money | 0.090 | 0.083 | 0.080 | 0.93 | 0.88 |
+| bcmath_number | 0.137 | 0.142 | 0.140 | 1.05 | 1.02 |
+| closures | 0.039 | 0.016 | 0.017 | 0.43 | 0.44 |
+| crc32 | 0.036 | 0.041 | 0.041 | 1.15 | 1.14 |
+| dijkstra | 0.030 | 0.022 | 0.023 | 0.75 | 0.75 |
+| dyn_dispatch | 0.509 | 0.323 | 0.268 | 0.64 | 0.53 |
+| explode | 0.055 | 0.019 | 0.020 | 0.36 | 0.36 |
+| fib | 0.144 | 0.155 | 0.157 | 1.10 | 1.09 |
+| fiber_pingpong | 0.043 | 0.053 | 0.043 | 1.29 | 1.00 |
+| fiber_switch | 0.071 | 0.086 | 0.070 | 1.26 | 0.98 |
+| foreach_assoc | 0.037 | 0.033 | 0.036 | 0.98 | 0.98 |
+| funcarr | 0.050 | 0.056 | 0.054 | 1.16 | 1.07 |
+| generator_yield | 0.033 | 0.046 | 0.046 | 1.43 | 1.40 |
+| htmlspecialchars | 0.103 | 0.123 | 0.111 | 1.21 | 1.08 |
+| http_parse | 1.012 | 1.222 | 1.058 | 1.26 | 1.05 |
+| http_scale | 1.034 | 1.232 | 1.054 | 1.23 | 1.02 |
+| implode_int | 0.027 | 0.029 | 0.029 | 1.04 | 1.07 |
+| in_array | 0.074 | 0.080 | 0.079 | 1.06 | 1.06 |
+| in_array_int | 0.028 | 0.030 | 0.029 | 1.11 | 1.04 |
+| json | 0.057 | 0.060 | 0.061 | 1.09 | 1.07 |
+| json_decode | 0.110 | 0.145 | 0.115 | 1.33 | 1.04 |
+| json_decode_object | 0.023 | 0.026 | 0.022 | 1.13 | 0.95 |
+| json_decode_records | 0.069 | 0.089 | 0.070 | 1.30 | 1.01 |
+| json_deep | 0.030 | 0.038 | 0.033 | 1.23 | 1.09 |
+| json_escape_heavy | 0.030 | 0.017 | 0.018 | 0.61 | 0.60 |
+| json_objects | 0.091 | 0.060 | 0.059 | 0.66 | 0.65 |
+| json_pretty | 0.025 | 0.022 | 0.021 | 0.89 | 0.86 |
+| json_records | 0.242 | 0.209 | 0.229 | 0.98 | 0.95 |
+| json_utf8 | 0.069 | 0.065 | 0.067 | 0.96 | 0.97 |
+| ksort_asort | 0.025 | 0.020 | 0.029 | 0.97 | 1.15 |
+| loop | 0.088 | 0.088 | 0.086 | 1.19 | 0.97 |
+| mandelbrot | 0.048 | 0.043 | 0.045 | 0.98 | 0.94 |
+| mathf | 0.033 | 0.024 | 0.029 | 0.92 | 0.89 |
+| matmul | 0.026 | 0.012 | 0.016 | 0.66 | 0.61 |
+| nbody | 0.061 | 0.038 | 0.044 | 0.76 | 0.71 |
+| nested_array_local | 0.018 | 0.019 | 0.019 | 1.08 | 1.04 |
+| net_bulk | 0.032 | 0.019 | 0.033 | 0.95 | 1.03 |
+| net_lines | 0.040 | 0.031 | 0.040 | 1.07 | 1.01 |
+| oop | 0.079 | 0.049 | 0.060 | 0.75 | 0.77 |
+| refslot | 0.016 | 0.010 | 0.014 | 0.75 | 0.88 |
+| sieve | 0.060 | 0.034 | 0.040 | 0.74 | 0.67 |
+| sort | 0.022 | 0.020 | 0.021 | 0.92 | 0.98 |
+| spectralnorm | 0.028 | 0.033 | 0.026 | 1.26 | 0.95 |
+| sprintf | 0.087 | 0.068 | 0.069 | 0.81 | 0.80 |
+| strcat | 0.114 | 0.081 | 0.079 | 0.72 | 0.70 |
+| strops | 0.027 | 0.022 | 0.021 | 0.78 | 0.77 |
+| throw_catch | 0.035 | 0.030 | 0.025 | 0.83 | 0.72 |
+| tokenize | 0.048 | 0.045 | 0.044 | 0.92 | 0.91 |
+| typed_coerce | 0.723 | 0.878 | 0.655 | 1.21 | 0.91 |
+| unset_churn | 0.012 | 0.009 | 0.009 | 0.80 | 0.76 |
+| variadic_pack | 0.054 | 0.060 | 0.059 | 1.10 | 1.09 |
+| wordcount | 0.026 | 0.033 | 0.026 | 1.26 | 1.00 |
+
+**Above 1.1× after:** generator_yield (1.34–1.40×: the resume is one call per value; the body's per-yield work
+— boxing, the auto key, the current / key swap — matches LLVM's within a few instructions, so the gap is the
+call and the generator object's traffic), assoc (1.11–1.16×: `__nrt_hash_str` per fresh key, the `ix_add` probe),
+crc32 (1.13×). ksort_asort read 1.15× in one run and 0.97–1.01× in two reruns (noise). `new $c` (31 ms vs 15) and
+prop-read poly (15 vs 5) are the dyn_dispatch rows left: `new $c` goes through `__nat_new_dyn` (registry lookup,
+`__nat_bind_named`, the generic constructor trampoline; a per-site cache would sit in `LowerRefl::newDyn`, which #831's
+fix rewrote in parallel), prop-read poly keeps one join cell per class arm alive across the loop (spills).
+
+**Scaling guard** (`tests/native/scaling.sh`): on macOS the work is the compiler's *instructions retired* (`time -l`;
+they count the process and what it execs, not its children, so the compiles run `-j 1` — one process at these sizes
+anyway) and the memory its *peak footprint* (compressed pages count); elsewhere user + sys CPU and peak RSS as before.
+CPU time had read 2.45–2.58 against the 2.6 limit on a loaded host; instructions read **2.16–2.17** in five runs at
+load 6–73, footprint 2.02–2.17 (RSS under memory pressure read 1.47 and 3.26 in two runs of the same build).
+`SCALE_SELFTEST=1` wraps the compiler in a fake that burns work quadratic in the input's lines in-process, then execs
+the compiler: **3.37, FAIL** (§44's fake: 3.31).
+
+**Self-compile** (gaps.md 7c; `--backend=native --no-analyze --no-cache -j 9 src`, `/usr/bin/time -l`, alternating,
+two runs each, final tree):
+
+| compiler | wall | user | peak RSS | footprint |
+|---|---|---|---|---|
+| LLVM-built (`bin/manticore`) | 105.8 / 100.5 s | 223.2 / 223.5 s | 2.49 / 2.81 GB | 2.75 / 2.68 GB |
+| `mc1` (built by it, native) | 116.4 / 111.9 s | 229.9 / 221.0 s | 2.48 / 2.52 GB | 2.48 / 2.45 GB |
+
+`mc1` / LLVM-built: wall **1.11×**, user **1.01×**, footprint **0.91×** (host load 12–32 through the four runs).
+
+**The footprint drift (task 3): real, not load, and not this round.** `mc1` compiled from the epic's base tree
+(`fbefeb27e`, built by the epic's compiler) against this round's `mc1`, alternating on the same input (this tree's
+`src`): 2.49 / 2.48 GB vs 2.41 / 2.45 GB. The LLVM-built compiler's footprint is 2.57–2.75 GB across §48 and here,
+`mc1`'s went 2.12 (§44) → 2.27 (§47) → 2.40 (§48) → 2.45 GB: the ratio moved with `mc1`, between §45 and §48.
+To split source from codegen, each older tree's `src` was compiled by **this** round's compiler into an `mc1` (same
+codegen for all) and run on the same input (this tree's `src`), alternating, two runs each: `8614b1df2` (§45) 2.25 /
+2.19 GB, `f67713abc` (round 7, `mc1`) 2.30 / 2.17, `eb3f12a7a` (round 6) 2.16 / 2.15, `091bc74b4` 2.22 / 2.21,
+**`8c0879ccc` 2.43 / 2.46** (round 8's per-site inline caches for dynamic calls), `512fe8567` 2.47 / 2.43, this round
+2.41–2.47. So the ~0.25 GB step is in the compiler's own source at `8c0879ccc`, not in how it is compiled. Not found
+yet: it does not show on the generated scaling programs (104 / 218 MB at N/2 / 2N for both sides of the step: no
+dynamic call in the input), and a destructor-counting probe of every dynamic-call shape (`$o->$m()`, `[$o, $m]()`,
+`call_user_func`, a fresh receiver each time) and a peak-memory probe with array / string arguments stay flat on
+both. Next: a heap diff of the parent at its peak with and without the inline cache (the parent's own dynamic calls
+in `Program` / the passes are the suspects: `__NatDyn::$icKeep` and the cached entries are bounded per site).
+
+**Checks** (HEAD `45c751e1e` + these docs): `bin/build` three times after the last compiler change, gen1 == gen2 ==
+gen3 (`2e5ee741`, stdlib `78d5e88f`); `tests/native/run.sh -P 4` **542 / 542**, scaling ok (×2.17 instr, ×2.17
+footprint); `MC=bin/mc1 tests/native/run.sh -P 4` **542 / 542**, scaling ok (×2.16 instr, ×2.39 footprint); the four modes over rt9 / strpos / gen / json / fib / dyn / cell_ cases (`--asm`, `NBE_EH_ASSERT=1`,
+`NBE_OFF=inline`, `NBE_POOL_POISON=1`): pass but for #834 (EH_ASSERT, warm cache) and `leak_fiber` (POOL_POISON),
+both pre-existing; `NBE_CHECK=1` / `NBE_POOL_POISON=1` over arr / assoc after the bucket pool: pass. New cases
+`rt9_tails`, `strpos_find_scan`. `tests/aot/run.sh -j 4 -k` (LLVM: the `Unsafe\find` change is on both backends)
+strpos (7), str_replace (3), explode (3), json (37), generator (55), fiber (14), htmlspecial (1): all pass.
+`native_refusals.sh --run` (alone among the gates; other sessions' builds on the host): **2 825 pass / 28 wrong** (baseline
+2 825 / 28).
+
+**Linux gate owed:** everything here is backend-generic LIR / stdlib PHP, but the x86_64 isel sees new op mixes
+(the inline cell tests, the substr clamp, the bucket pool), and `Unsafe\find` changes strpos on both backends:
+`tests/native/run.sh --linux [--arch x86_64]` and the LLVM suite on Linux.
