@@ -1,0 +1,11 @@
+10946
+-6 0
+below: Integer overflow
+42
+above: Integer overflow
+-9223372036854775807 0 -9223372036854775808
+nonneg: Integer overflow
+99000 -99000 -1
+3500 8 0
+-9223372036854775808 7
+dbl: Integer overflow
