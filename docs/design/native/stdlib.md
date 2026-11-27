@@ -3088,3 +3088,5 @@ abs, `MaterializeBoxes`, `Ownership`, `NumLocals`, `LocalSlots`, `EmitLlvmNum` a
 change every signature table; no profile asks for it yet); a float-typed return / argument of an `int|float` on LLVM
 still goes through `tagged_to_double` after a box; `**` of two ints (`__mir_ipow`) still yields a cell, read
 unboxed by its consumer; native loops are not unrolled.
+
+**Merged into the epic** (`9c14b0716`, 2026-11-27): `bin/build` three times, gen3 `694ad2dd` (stdlib `0d8fa36a`); `tests/native/run.sh -P 4` 544 / 544, scaling ok (×2.16 instructions, ×1.90 footprint); LLVM aot `div` 8, `num_union` 1, `bcmath` 4: all pass.
