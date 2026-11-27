@@ -611,6 +611,10 @@ trait InferCalls
         if ($n === 'get_object_vars') {
             return Type::assoc(Type::string_(), Type::cell());
         }
+        if ($n === '__mc_int_div') {
+            // int / int: int when exact, else float — the stdlib signature erases \`int|float\` to a plain cell
+            return Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT);
+        }
         if ($n === 'abs') {
             // abs preserves the argument's numeric type.
             if (\count($args) === 1 && $args[0]->type->kind === Type::KIND_FLOAT) {
