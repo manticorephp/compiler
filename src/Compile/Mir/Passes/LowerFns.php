@@ -1425,12 +1425,14 @@ trait LowerFns
     {
         if (!$this->currentRetToFloat) { return $this->lowerExpr($e); }
         $k = $e->kind;
-        if ($k === 'FloatLiteral' || $k === 'StringLiteral' || $k === 'NullLiteral' || $k === 'BoolLiteral') {
+        if ($k === 'FloatLiteral' || $k === 'StringLiteral' || $k === 'NullLiteral' || $k === 'BoolLiteral' || $k === 'ArrayLit') {
             return $this->lowerExpr($e);
         }
         $sp = $e->span;
         if ($k === 'IntLiteral') { return $this->lowerExpr(\Parser\Ast\Expr::cast('float', $e, $sp)); }
-        $v = $k === 'Variable' ? $e : \Parser\Ast\Expr::variable('__i2f', $sp);
+        // one temp per return site (named by its position, the same text in every program): a shared name joined every
+        // return's type (`array|float`'s array return read as the float arm's cast)
+        $v = $k === 'Variable' ? $e : \Parser\Ast\Expr::variable('__i2f' . (string)$sp->line . '_' . (string)$sp->column, $sp);
         $first = $k === 'Variable' ? $e : \Parser\Ast\Expr::assign($v, $e, $sp);
         return $this->lowerExpr(\Parser\Ast\Expr::ternary(
             \Parser\Ast\Expr::call('is_int', [$first], $sp),

@@ -220,6 +220,39 @@ trait InferNodes
     }
 
     /**
+     * Locals `$x` of a `$x ??= v` whose read meets no store (typed unknown, or the cell this set made it) and whose
+     * stores there put a scalar (int / float / bool; natively an array) the null start could not be told from.
+     * @param array<string, bool> $out
+     */
+    private function collectCoalesceScalarLocals(Node $n, array &$out): void
+    {
+        if ($n->kind === Node::KIND_NULLCOALESCE) {
+            $l = $n->left;
+            if ($l->kind === Node::KIND_LOAD_LOCAL && !isset($this->currentParamTypes[$l->name])
+                && ($l->type->kind === Type::KIND_UNKNOWN || $l->type->kind === Type::KIND_CELL)
+                && $this->storesScalar($n->right, $l->name)) {
+                $out[$l->name] = true;
+            }
+        }
+        foreach (\Compile\Mir\Walk::children($n) as $c) { $this->collectCoalesceScalarLocals($c, $out); }
+    }
+
+    /** Does `$n` store an int / float / bool value into local `$name` (natively an array too: `[]` is the null buffer)? */
+    private function storesScalar(Node $n, string $name): bool
+    {
+        if ($n->kind === Node::KIND_STORE_LOCAL && $n->name === $name) {
+            $vt = $n->value->type;
+            $vk = $vt->kind;
+            if ($vk === Type::KIND_INT || $vk === Type::KIND_FLOAT || $vk === Type::KIND_BOOL) { return true; }
+            if ($vt->isArray() && \Manticore\CompileArgs::$backend === 'native') { return true; }
+        }
+        foreach (\Compile\Mir\Walk::children($n) as $c) {
+            if ($this->storesScalar($c, $name)) { return true; }
+        }
+        return false;
+    }
+
+    /**
      * @param array<string, bool> $out
      */
     private function collectRefCellLocals(Node $n, array &$out): void
@@ -352,6 +385,11 @@ trait InferNodes
         // reference alias of such a slot (`$t = &$g`) is the same slot.
         if ($this->bodyHas($fn, Node::KIND_STATIC_LOCAL_DECL)) {
             $this->collectCellStaticLocals($fn->body, $this->refCellLocalsCur);
+        }
+        // `$show ??= $opt ?? false` on a name no store reaches first (a loop's first pass): the slot holds null
+        // there and the scalar later, which only a cell tells apart (a raw `false` read as null re-ran the default)
+        if ($this->bodyHas($fn, Node::KIND_NULLCOALESCE)) {
+            $this->collectCoalesceScalarLocals($fn->body, $this->refCellLocalsCur);
         }
         if ($this->bodyHas($fn, Node::KIND_REF_ALIAS)) {
             foreach (\Compile\Mir\LocalSlots::aliasBoxNames($fn, \array_keys($this->mainGlobalNames)) as $an => $_) {
