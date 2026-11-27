@@ -1183,6 +1183,8 @@ trait EmitLlvmModule
             }
         }
         $this->locals->aliasBoxNames = LocalSlots::aliasBoxNames($fn, $this->globalVarNames);
+        $this->locals->numLocals = \Compile\Mir\NumLocals::of($fn);
+        $this->locals->numSlots = [];
         $this->cf->reset();
         // By-ref params: the slot holds the caller's variable address;
         // loads/stores deref it.

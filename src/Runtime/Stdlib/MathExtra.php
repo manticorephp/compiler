@@ -229,3 +229,15 @@ function atanh(float $num): float
 {
     return 0.5 * \log1p(2.0 * $num / (1.0 - $num));
 }
+
+/** `$a / $b` over two ints (InlineClosures::tryOperator): an int when exact, else a float, as php. */
+function __mc_int_div(int $a, int $b): int|float
+{
+    if ($b === 0) {
+        throw new \DivisionByZeroError('Division by zero');
+    }
+    if ($b === -1) {
+        return $a === \PHP_INT_MIN ? -(float)$a : -$a;
+    }
+    return $a % $b === 0 ? \intdiv($a, $b) : (float)$a / (float)$b;
+}

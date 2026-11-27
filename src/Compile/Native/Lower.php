@@ -90,11 +90,12 @@ final class Lower
     use LowerObjects;
     use LowerRefl;
     use LowerRefs;
+    use LowerNum;
 
     /** @var array<string, bool> codegen builtins the native backend lowers itself (their stdlib twins are not compiled) */
     public const BUILTIN_SET = ['Manticore\\wrapping_add' => true, 'Manticore\\wrapping_sub' => true, 'Manticore\\wrapping_mul' => true, 'strlen' => true, 'str_repeat' => true, 'abs' => true, 'sqrt' => true,
         'floor' => true, 'ceil' => true, 'memory_get_peak_usage' => true, 'count' => true, 'sizeof' => true, 'in_array' => true,
-        'array_key_exists' => true, 'implode' => true, 'array_sum' => true, 'intdiv' => true, 'is_int' => true, 'is_float' => true,
+        'array_key_exists' => true, 'implode' => true, 'array_sum' => true, 'intdiv' => true, '__mc_int_div' => true, 'is_int' => true, 'is_float' => true,
         'is_string' => true, 'is_bool' => true, 'is_null' => true, 'is_array' => true, 'get_class' => true, 'is_object' => true,
         'ord' => true, 'chr' => true, 'substr' => true, '__ryu_msp' => true, 'intval' => true,
         'floatval' => true, 'spl_object_id' => true, '__mc_obj_addr' => true, '__mc_obj_from_addr' => true, '__mc_array_id' => true, '__mc_json_walk' => true, '__mc_json_dec' => true, '__mc_json_dec_ok' => true, '__str_byte_at' => true, '__float_bits' => true,
@@ -166,7 +167,7 @@ final class Lower
     /** Scalar / array parameters of the native builtins no declaration reaches the module for (php's names). */
     private const BI_PARAMS = ['strlen' => [['string', 's']],
         'str_repeat' => [['string', 's'], ['times', 'i']], 'ord' => [['character', 's']], 'chr' => [['codepoint', 'i']],
-        'substr' => [['string', 's'], ['offset', 'i']], 'intdiv' => [['num1', 'i'], ['num2', 'i']], 'sqrt' => [['num', 'f']],
+        'substr' => [['string', 's'], ['offset', 'i']], 'intdiv' => [['num1', 'i'], ['num2', 'i']], '__mc_int_div' => [['a', 'i'], ['b', 'i']], 'sqrt' => [['num', 'f']],
         'array_key_first' => [['array', 'a']], 'array_key_last' => [['array', 'a']], 'current' => [['array', 'a']], 'pos' => [['array', 'a']], 'key' => [['array', 'a']],
         'array_key_exists' => [['key', 'c'], ['array', 'a']], 'in_array' => [['needle', 'c'], ['haystack', 'a']]];
     private Ownership $own;
@@ -1098,6 +1099,7 @@ final class Lower
         $this->boxWidenedParams($fd, $first);
         $this->refKinds();
         $this->refEntry();
+        $this->numLocalsEntry($fd);
         foreach ($this->localKind as $name => $k) {
             if (($k === 's' || $k === 'a' || $k === 'c' || $k === 'o') && !isset($this->locals[$name]) && !$this->isRef($name)) {
                 if ($k === 's') {
@@ -2691,6 +2693,9 @@ final class Lower
             $this->emit(new LirOp('cset', $d, [$a], 0, true, '', $cond));
             return $d;
         }
+        if (self::numCmpNode($n)) {
+            return $this->numCmp($n, $dst, $t1, $t2);
+        }
         if ($lk === 'c' || $rk === 'c' || ($n->left->type->kind === Type::KIND_NULL && $n->right->type->kind === Type::KIND_NULL)) {
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
@@ -2835,6 +2840,10 @@ final class Lower
         if ($k === 'f') {
             return $this->expr($n);
         }
+        if ($n->type->isNumUnion()) {
+            // an int|float read as a double: its arms converted (LowerNum)
+            return $this->numFloat($this->numArms($n));
+        }
         if ($k !== 'i') {
             $this->rejectNode($n);
         }
@@ -2938,6 +2947,10 @@ final class Lower
         if ($n instanceof \Compile\Mir\Yield_) {
             return $this->genYield($n);
         }
+        if ($n instanceof LoadLocal && ($this->localKind[$n->name] ?? '') === 'n') {
+            // an unboxed int|float local read where a cell is wanted (LowerNum)
+            return $this->numBox($this->numArms($n));
+        }
         if ($n instanceof LoadLocal && $this->isRef($n->name) && $this->localKind[$n->name] === 'c'
             && (self::kind($n->type) === 'i' || self::kind($n->type) === 'f') && $n->type->kind !== Type::KIND_BOOL) {
             // a scalar read of a cell reference: php's int / float of what the slot holds now
@@ -3027,6 +3040,9 @@ final class Lower
                 $this->call($this->ownHelper($n->ownShare), [$this->locals[$n->name]], '');
             }
             return $this->locals[$n->name];
+        }
+        if ($n instanceof StoreLocal && ($this->localKind[$n->name] ?? '') === 'n') {
+            return $this->numStore($n);
         }
         if ($n instanceof StoreLocal) {
             return $this->store($n);
@@ -4517,6 +4533,9 @@ final class Lower
             $this->emit(new LirOp($op, $d, [$x]));
             return $d;
         }
+        if ($name === 'abs' && $argc === 1 && $a[0]->type->isNumUnion()) {
+            return $this->numBox($this->numAbs($a[0]));
+        }
         if ($name === 'abs' && $argc === 1 && self::kind($a[0]->type) === 'c') {
             // a cell keeps its int-or-float nature (the LLVM biAbs): fabs of a float, the int's abs, re-boxed
             $c = $this->cellOf($a[0]);
@@ -4554,6 +4573,9 @@ final class Lower
         }
         if ($name === 'intdiv' && $argc === 2) {
             return $this->intDiv($a[0], $a[1], 'intdiv');
+        }
+        if ($name === '__mc_int_div' && $argc === 2) {
+            return $this->numBox($this->numDiv($a[0], $a[1]));
         }
         if ($name === 'str_repeat' && $argc === 2 && \in_array(self::kind($a[0]->type), ['s', 'i', 'f'], true)) {
             $mark = \count($this->tmpV);

@@ -58,6 +58,11 @@ final class MaterializeBoxes
         $k = $n->kind;
         if ($k !== Node::KIND_ADD && $k !== Node::KIND_SUB && $k !== Node::KIND_MUL) { return; }
         if (!$n->type->isNumericCell()) { return; }
+        $ws = Walk::children($n);
+        if ($n->type->isNumUnion() && $ws[0]->type->isNumPure() && $ws[1]->type->isNumPure()) {
+            // int / float / int|float operands: both backends read them unboxed (docs/design/numeric-union.md)
+            return;
+        }
         if ($k === Node::KIND_ADD) {
             $a = self::asAdd($n);
             $a->left = self::box($a->left);

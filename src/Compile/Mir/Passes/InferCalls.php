@@ -611,6 +611,10 @@ trait InferCalls
         if ($n === 'get_object_vars') {
             return Type::assoc(Type::string_(), Type::cell());
         }
+        if ($n === '__mc_int_div') {
+            // int / int: int when exact, else float — the stdlib signature erases \`int|float\` to a plain cell
+            return Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT);
+        }
         if ($n === 'abs') {
             // abs preserves the argument's numeric type.
             if (\count($args) === 1 && $args[0]->type->kind === Type::KIND_FLOAT) {
@@ -619,6 +623,10 @@ trait InferCalls
             // A CELL (a `?float`/`float|false` value) keeps its int-or-float
             // nature at runtime — biAbs dispatches by tag and re-boxes, so the
             // result is a numeric cell, not a bare int.
+            if (\count($args) === 1 && $args[0]->type->isNumUnion()) {
+                // an int|float stays one (abs(PHP_INT_MIN) is a float); the backends keep it unboxed
+                return Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT);
+            }
             if (\count($args) === 1 && $args[0]->type->kind === Type::KIND_CELL) {
                 return Type::numericCell();
             }

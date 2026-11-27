@@ -172,7 +172,18 @@ final class InlineClosures implements Pass
         if ($k === Node::KIND_ADD) { return $this->arith('+', $n->left, $n->right, $n->type); }
         if ($k === Node::KIND_SUB) { return $this->arith('-', $n->left, $n->right, $n->type); }
         if ($k === Node::KIND_MUL) { return $this->arith('*', $n->left, $n->right, $n->type); }
-        if ($k === Node::KIND_DIV) { return $this->arith('/', $n->left, $n->right, $n->type); }
+        if ($k === Node::KIND_DIV) {
+            $h = $this->arith('/', $n->left, $n->right, $n->type);
+            if ($h !== null) { return $h; }
+            // php: int / int is an int when exact, else a float: a runtime int|float, so a numeric cell.
+            // Two literals are decided at compile time: ConstFold folds the exact quotient, the rest stays a float.
+            if (!($n->left instanceof \Compile\Mir\IntConst && $n->right instanceof \Compile\Mir\IntConst)
+                && $n->left->type->kind === Type::KIND_INT && $n->right->type->kind === Type::KIND_INT
+                && !$this->inOverloadHelper && isset($this->fnByName['__mc_int_div'])) {
+                return new Call('__mc_int_div', [$n->left, $n->right], Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT));
+            }
+            return null;
+        }
         if ($k === Node::KIND_MOD) { return $this->arith('%', $n->left, $n->right, $n->type); }
         if ($k === Node::KIND_SPACESHIP) {
             if ($this->hasHook($n->left, '__compare')) { return $this->opCall($n->left, '__compare', [$n->right], Type::int_()); }

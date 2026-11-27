@@ -365,6 +365,7 @@ trait EmitLlvmBuiltins
         if ($name === 'abs')                          { return $this->biAbs($args); }
         if ($name === 'pow')                          { return $this->biPow($args); }
         if ($name === 'intdiv')                       { return $this->biIntdiv($args); }
+        if ($name === '__mc_int_div')                 { return $this->biIntDiv($args); }
         if ($name === 'floor')                        { return $this->biFloatUnary($args, 'llvm.floor.f64'); }
         if ($name === 'ceil')                         { return $this->biFloatUnary($args, 'llvm.ceil.f64'); }
         if ($name === 'sqrt')                         { return $this->biFloatUnary($args, 'llvm.sqrt.f64'); }
@@ -4592,6 +4593,9 @@ trait EmitLlvmBuiltins
     /** @param Node[] $args */
     private function biAbs(array $args): string
     {
+        if (\count($args) === 1 && $args[0]->type->isNumUnion()) {
+            return $this->numBoxLast($this->numAbs($args[0]));
+        }
         $isFloat = $args[0]->type->kind === Type::KIND_FLOAT;
         $out = $this->emitNode($args[0]);
         if ($isFloat) {
@@ -4688,6 +4692,18 @@ trait EmitLlvmBuiltins
         $reg = $this->ssa->allocReg();
         $out .= '  ' . $reg . ' = sdiv i64 ' . $a . ', ' . $b . "\n";
         return $this->finishI64($out, $reg);
+    }
+
+    /**
+     * `$a / $b` over two ints (`__mc_int_div`): an int when exact, else a float — the pair division of
+     * {@see EmitLlvmNum::numDiv}, boxed for a caller that wants the cell.
+     *
+     * @param Node[] $args
+     */
+    private function biIntDiv(array $args): ?string
+    {
+        if (\count($args) !== 2) { return null; }
+        return $this->numBoxLast($this->numDiv($args[0], $args[1]));
     }
 
     /**

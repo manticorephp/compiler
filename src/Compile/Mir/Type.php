@@ -862,6 +862,20 @@ final class Type
         return ($this->numericAtoms & $atoms) !== 0;
     }
 
+    /** Exactly `int|float` (or one of them) as a numeric cell: no null / bool / other atom. The backends keep it
+     *  unboxed (docs/design/numeric-union.md). */
+    public function isNumUnion(): bool
+    {
+        return $this->kind === self::KIND_CELL && $this->numeric && $this->numericAtoms !== 0
+            && ($this->numericAtoms & ~(self::NUM_INT | self::NUM_FLOAT)) === 0;
+    }
+
+    /** An int, a float, or {@see isNumUnion}. */
+    public function isNumPure(): bool
+    {
+        return $this->kind === self::KIND_INT || $this->kind === self::KIND_FLOAT || $this->isNumUnion();
+    }
+
     /** A `cell` whose arms are all numeric (int|float) — arithmetic may promote. */
     public function isNumericCell(): bool
     {

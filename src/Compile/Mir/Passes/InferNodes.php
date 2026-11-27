@@ -1599,12 +1599,21 @@ trait InferNodes
         $lt = $this->inferNode($n->left);
         $rt = $this->inferNode($n->right);
         // PHP `/` is float UNLESS both operands are int and evenly divisible
-        // (then int). A runtime int|float result would have to ride a numeric
-        // cell, which cascades into array-index / concat / `+=` contexts that
-        // expect a raw scalar (net regression for a low-value parity nit); the
-        // literal case is folded in ConstFold instead. A variable `int / int`
-        // stays float.
-        $t = $this->operatorHookType($lt, $rt) ?? Type::float_();
+        // (then int): int|float whenever both sides may be an int, from the
+        // first inference on (a closure capture or a return typed here must
+        // not see a float that InlineClosures' `__mc_int_div` later makes an
+        // int|float). Two literals are folded by ConstFold when exact, so an
+        // unfolded pair is a float. The backends keep the result unboxed
+        // (docs/design/numeric-union.md).
+        $t = $this->operatorHookType($lt, $rt);
+        if ($t === null) {
+            $t = Type::float_();
+            $lits = $n->left->kind === Node::KIND_INT_CONST && $n->right->kind === Node::KIND_INT_CONST;
+            if ($lt->isNumPure() && $rt->isNumPure() && !$lits
+                && (Type::numericAtomsOf($lt) & Type::NUM_INT) !== 0 && (Type::numericAtomsOf($rt) & Type::NUM_INT) !== 0) {
+                $t = Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT);
+            }
+        }
         $n->type = $t;
         return $t;
     }

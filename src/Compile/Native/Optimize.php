@@ -4,7 +4,7 @@ namespace Compile\Native;
 
 /**
  * LIR → LIR optimization pipeline, every pass linear in the op count:
- * frame slots → registers → CFG clean → const-prop / strength reduction / CSE → value ranges (overflow checks) → DCE → global CSE → copy retargeting → CFG clean → DCE.
+ * frame slots → registers → CFG clean → constant-condition threading → const-prop / strength reduction / CSE → value ranges (overflow checks) → DCE → global CSE → copy retargeting → CFG clean → DCE.
  * `$off` (pass name → true) disables a pass; `compile --backend=native` fills it from NBE_OFF for A/B timing.
  */
 final class Optimize
@@ -25,6 +25,10 @@ final class Optimize
         if (!isset(self::$off['cfg'])) {
             CfgClean::run($f);
             self::lap('o.cfg');
+        }
+        if (!isset(self::$off['thread'])) {
+            Thread::run($f);
+            self::lap('o.thread');
         }
         if (!isset(self::$off['local'])) {
             LocalOpt::run($f, !isset(self::$off['cse']), !isset(self::$off['strength']));

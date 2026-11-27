@@ -3021,3 +3021,70 @@ strpos (7), str_replace (3), explode (3), json (37), generator (55), fiber (14),
 `tests/native/run.sh --linux [--arch x86_64]` and the LLVM suite on Linux.
 
 **Round 9 + #829–#831 merged into the epic** (`4d51e2f30`, 2026-11-27): `bin/build` three times, gen2 == gen3 (`d6bd7f4a`, stdlib `3d17c8ce`); `tests/native/run.sh -P 4` 543 / 543, scaling ok (×2.17 instructions, ×2.10 footprint).
+
+## 50. The unboxed `int|float` (2026-11-27, `spike/native-num`)
+
+Plan: #828 made a non-literal `int / int` php-exact (an int when exact, else a float) through `__mc_int_div`, typed
+`int|float` — a NaN-boxed cell. Every result was boxed, every following operator went through the tagged helpers
+(`__manticore_tagged_*` / CellRuntime `ARITH`, `TO_FLOAT`), every fresh temp and every store into a cell local paid
+a drop: a division loop ran 12× slower on LLVM, 5× natively, spectralnorm tripled. Design:
+[`docs/design/numeric-union.md`](../numeric-union.md) — the value is a 64-bit payload plus a subtype bit, never a cell
+until it leaves for a genuinely mixed slot; the subtype is narrowed per path and carried only where paths join.
+Base: the epic at `c1c2e4b2f` + the three #828 commits (`5397ecf44`, `da49c90ad`, `4da1308b8`). Method: macOS arm64,
+shared host (another agent's runs in parallel; hot cases timed with the host otherwise idle, load ~8), best of 5 wall,
+base and new compiler binaries side by side, outputs compared with php.
+
+### Changes (`d3d980830`)
+
+- **Shared**: `Type::isNumUnion` / `isNumPure`; `int|float / int` (any mix where both sides may be an int) is typed
+  `int|float` from the first inference, `abs(int|float)` is `int|float`; `MaterializeBoxes` leaves the operands of a
+  pure-numeric `int|float` operator unboxed; `Ownership::cellArithMints` counts `/` and unary `-`;
+  `Compile\Mir\NumLocals` picks the locals both backends keep as a pair.
+- **LLVM** (`EmitLlvmNum`): `(i64 payload, i1 bit)` SSA pairs; `+ - * /`, unary `-`, `abs`, compares and float
+  consumers split on the bit, joins are two phis, LLVM's jump threading versions the paths. Num locals are two
+  allocas. Boxing (`box_int` / `box_float`) only where a cell is wanted.
+- **Native** (`LowerNum`): arms — an int arm and a float arm per expression, each operator continued per arm (an int
+  overflow branches into the float arm), a pair only where an operand must be read twice; a typed operand is a single
+  arm in the open block (constants stay constants: `/ 2` strength-reduces). Num locals: kind `'n'`, payload vreg +
+  bit vreg. New LIR pass `Thread`: constant-condition jump threading (a predecessor that set the tested vreg by a
+  `const` jumps to the target), the native twin of LLVM's jump threading; it removes the bit re-test after a join.
+
+### Results
+
+| measure | LLVM before | LLVM after | native before | native after | float `/` (pre-#828) |
+|---|---|---|---|---|---|
+| micro `$s += $i/($i%7+1) + ($i*3)/2`, 60M | 0.793 | **0.087** | 0.499 | **0.209** | 0.06 / 0.09 |
+| locals loop (`$q = $i/($i%5+1); $r = $q*3-$i; if ($r > 100) …`), 30M | 0.657 | **0.046** | 0.509 | **0.106** | 0.036 / 0.045 |
+| spectralnorm | 0.062 | **0.029** | 0.095 | **0.033** | 0.02 / 0.02 |
+| mandelbrot / nbody / sieve / loop | 0.041 / 0.048 / 0.042 / 0.071 | same | 0.040 / 0.037 / 0.029 / 0.084 | same | |
+
+Whole `bench/cases` (57, interleaved per case): geomean native / LLVM **0.931 → 0.913**; new / base 0.997 on LLVM,
+0.977 natively — spectralnorm is the mover, every other case within the noise of a 10–30 ms run (re-timed the
+outliers: generator_yield, unset_churn, bcmath_big, refslot identical). Self-compile (`compile --backend=native -j 9
+src`): base 102 / 120 s, new 100 / 105 s — no change beyond the host's noise.
+
+The native micro stays 2.3× the float version: one `sdiv` + exactness check per iteration in a loop LLVM unrolls
+and interleaves; the native backend runs it straight. The LLVM spectralnorm is 1.45× the float version: `A()` is
+inlined (it was a call with the boxed result), but its int path runs three overflow-checked adds, a multiply and the
+exactness test of `/ 2` where the float version ran one `fdiv` chain.
+
+**Semantics fixed on the way** (both backends unless noted): `(16 / 2) / 2` was `float(4)` (php: `int(4)`); unary
+`-` of an `int|float` holding `0.0` was `0` on LLVM (php: `-0`); a closure capturing an `int / int` local saw a
+float (`fn () => $w * 2` printed `float(8)` on LLVM) because the capture was typed before InlineClosures retyped
+the division.
+
+**Gates**: `bin/build` three times, gen1 == gen2 == gen3 (`66eab9c2`, stdlib `8151d3dd`); `tests/native/run.sh -P 4`
+542 / 542 (new case `num_union_unboxed`, also in tests/aot), scaling ok; `tests/aot/run.sh -k` div 8, arith 15,
+float 66, int_ 92, pow 5, abs 14, overflow 8, numeric 25, compare 28, cast 45, bcmath 4, overload 3, sum 9, math 9,
+json 38, printf 18, closure 122: all pass. `native_refusals.sh --run`: **2 830 pass / 28 wrong** (the known 28;
+`mysqli_surface` / `mysqli_fq_reflection` refuse on `PDOStatement__buildRow`'s cell verifier with the base compiler
+too).
+
+**Linux gate owed**: every change on the LLVM path and the front end (`Type`, `InferNodes::inferDiv`, `InferCalls`
+abs, `MaterializeBoxes`, `Ownership`, `NumLocals`, `LocalSlots`, `EmitLlvmNum` and its hooks in
+`EmitLlvmExpr` / `Locals` / `Memory` / `Module` / `Builtins`) and the native `Thread` pass need the Linux runs.
+
+**What remains**: `int|float` parameters and returns still box at the call boundary (a pair in two registers would
+change every signature table; no profile asks for it yet); a float-typed return / argument of an `int|float` on LLVM
+still goes through `tagged_to_double` after a box; `**` of two ints (`__mir_ipow`) still yields a cell, read
+unboxed by its consumer; native loops are not unrolled.

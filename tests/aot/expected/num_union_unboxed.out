@@ -1,0 +1,159 @@
+int(8)
+int(4)
+int(-8)
+int(16)
+float(8.5)
+int(-9223372036854775799)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+float(0.125)
+float(1.7777777777777777)
+int(1)
+int(4)
+float(3.5)
+float(1.75)
+float(-3.5)
+float(7)
+float(4)
+float(-9.223372036854776E+18)
+bool(false)
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+bool(false)
+bool(false)
+float(0.2857142857142857)
+float(1.5555555555555556)
+float(1)
+float(1.75)
+float(9.223372036854776E+18)
+float(4.611686018427388E+18)
+float(-9.223372036854776E+18)
+float(1.8446744073709552E+19)
+float(9.223372036854776E+18)
+float(0)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+float(1.0842021724855044E-19)
+float(2)
+float(1)
+float(4.611686018427388E+18)
+int(9223372036854775807)
+float(4.611686018427388E+18)
+int(-9223372036854775807)
+float(1.8446744073709552E+19)
+float(9.223372036854776E+18)
+int(0)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+float(1.0842021724855044E-19)
+float(2)
+int(1)
+float(4.611686018427388E+18)
+float(-3.5)
+float(-1.75)
+float(3.5)
+float(-7)
+float(-3)
+float(-9.223372036854776E+18)
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+float(-0.2857142857142857)
+float(2.8)
+float(1)
+float(-1.75)
+float(1.5)
+float(0.75)
+float(-1.5)
+float(3)
+float(2)
+float(-9.223372036854776E+18)
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+float(0.6666666666666666)
+float(1.2)
+float(1)
+float(0.75)
+DivisionByZeroError: Division by zero
+Division by zero
+Division by zero
+Division by zero
+DivisionByZeroError: Division by zero
+Division by zero
+Division by zero
+Division by zero
+float(9.223372036854776E+18)
+float(9.223372036854776E+18)
+int(16)
+int(4611686018427387904)
+bool(false)
+float(6.917529027641082E+18)
+float(6.917529027641082E+18)
+float(5.0625)
+int(4611686018427387904)
+bool(true)
+int(-9223372036854775808)
+int(-9223372036854775807)
+int(16)
+int(4611686018427387904)
+bool(true)
+array(3) {
+  [0]=>
+  float(368.8333333333333)
+  [1]=>
+  float(434.16666666666663)
+  [2]=>
+  int(1)
+}
+array(5) {
+  [0]=>
+  int(3)
+  [1]=>
+  int(4)
+  [2]=>
+  int(8)
+  [3]=>
+  string(1) "3"
+  [4]=>
+  string(1) "4"
+}
+array(5) {
+  [0]=>
+  float(4.5)
+  [1]=>
+  float(5.5)
+  [2]=>
+  float(11)
+  [3]=>
+  string(3) "4.5"
+  [4]=>
+  string(3) "5.5"
+}
+[3.5,4,2,-4]
+3 2.500 2.5

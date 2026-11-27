@@ -460,6 +460,9 @@ trait LowerExceptions
         if ($n instanceof Div) {
             return $n->type->kind === Type::KIND_INT ? ['DivisionByZeroError', 'ArithmeticError'] : ['DivisionByZeroError'];
         }
+        if ($n instanceof Call && $n->function === '__mc_int_div') {
+            return ['DivisionByZeroError'];
+        }
         if ($n instanceof Call && $n->function === 'intdiv') {
             return ['DivisionByZeroError', 'ArithmeticError'];
         }

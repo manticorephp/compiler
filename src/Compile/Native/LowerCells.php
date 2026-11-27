@@ -573,6 +573,13 @@ trait LowerCells
         if ($n instanceof \Compile\Mir\RefCell_) {
             return $this->refCellExpr($n);
         }
+        // int|float arithmetic: unboxed arms (LowerNum), a cell only for an int|float result
+        if (self::numNode($n)) {
+            return $this->numBox($this->numArms($n));
+        }
+        if (self::numFloatNode($n)) {
+            return $this->numFloat($this->numArms($n));
+        }
         $t = $n->type;
         if ($n instanceof Add || $n instanceof Sub || $n instanceof Mul) {
             $op = $n instanceof Add ? CellRuntime::OP_ADD : ($n instanceof Sub ? CellRuntime::OP_SUB : CellRuntime::OP_MUL);
