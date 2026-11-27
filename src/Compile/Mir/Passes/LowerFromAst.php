@@ -8734,7 +8734,14 @@ final class LowerFromAst implements Pass
     private function lowerNewDynExpr(\Parser\Ast\NewDynExpr $expr): NewDynObj
     {
         $args = [];
-        foreach ($expr->args as $a) { $args[] = $this->lowerExpr($a); }
+        $names = [];
+        $anyNamed = false;
+        foreach ($expr->args as $a) {
+            $args[] = $this->lowerExpr($a);
+            $nm = $a instanceof \Parser\Ast\NamedArg ? $a->name : '';
+            if ($nm !== '') { $anyNamed = true; }
+            $names[] = $nm;
+        }
         $argc = \count($args);
         // The result is one of the classes whose constructor takes this many
         // arguments — exactly the set the emitter will compare the name against.
@@ -8778,6 +8785,7 @@ final class LowerFromAst implements Pass
             $t = \count($relaxed) === 1 ? Type::obj($relaxed[0]) : Type::cell();
             $ndo = new NewDynObj($this->lowerExpr($expr->classExpr), $args, $t);
             $ndo->srcArgc = \count($expr->args);
+            if ($anyNamed) { $ndo->argNames = $names; }
             return $ndo;
         }
         $t = Type::unknown();
@@ -8787,6 +8795,7 @@ final class LowerFromAst implements Pass
         // What the SOURCE wrote, before the emitter's default-pad widens the
         // list — the func-args channel ({@see EmitLlvmObjects::emitNewDynObj}).
         $ndo->srcArgc = \count($expr->args);
+        if ($anyNamed) { $ndo->argNames = $names; }
         return $ndo;
     }
 
