@@ -3259,3 +3259,81 @@ and the native x86_64 paths (StdRuntime `CRC32` through zlib, the new op mixes) 
 would trap on crc32(): no run-time check.
 
 **Merged into the epic** (`1e5bdabd6`, 2026-11-27): `bin/build` three times, gen2 == gen3 `cc7a28fd`; `tests/native/run.sh -P 4` 549/549, scaling ok (×2.17 instructions, ×1.99 footprint).
+
+## 53. Runtime round 12: the callee-saved slots, Licm over cold paths, dynamic reads (2026-11-27, `spike/native-rt12`)
+
+Plan: §52's leftovers — generator_yield (1.42×, cause unknown), assoc (1.11×), native loop unrolling and Licm out of loops
+with cold raise paths (division micro 1.4×), the float-context shortcut on LLVM, dyn_dispatch's prop-read poly (3×).
+Base: the epic at `1e5bdabd6`. Method as §52 (macOS arm64, shared host; best of 5 wall per binary, the base compiler's
+native, this round's native and LLVM `-O2` binaries interleaved case by case).
+
+### What was measured first
+
+- **generator_yield was not the code, it was the stack.** `/usr/bin/time -l` on 20 M values: LLVM 107 instructions and
+  14.2 cycles a value, native 108 instructions and **23.6 cycles** (IPC 7.5 vs 4.6). Same work, a latency chain. Edited
+  `--emit-asm` text, relinked by `cc`, bisected it: dropping the running-flag protocol on both sides −1 %, the
+  per-yield store of an unchanged frame word 0, `mov sp, x29` in the epilogue 0; saving and restoring the resume
+  function's callee-saved pairs by **sp instead of x29** −37 % (124 → 78 M cycles, below LLVM's 86 M). The consumer's
+  `$sum` lives in x20 across the resume call; the callee stores x20 on entry and loads it on exit. Apple cores forward
+  a store to a later load through the same sp slot without the memory round trip; by x29 the reload waited the full
+  forwarding latency, on `$sum`'s loop-carried chain every value. Every native function with a frame record had it.
+- **The division micro's constants stayed in the loop** because the loop had more than one outside entry: the
+  overflow arms of `$i * 3` and `+` go on in floats in cold blocks Lower lays out at the function's end and jump back
+  into the span. Licm took a loop only with one entry and a call-free span.
+- **prop-read poly**: `$o->$p` on a 4-class receiver held one cell per class and name (9) in words live across the
+  whole function (the closure's loop counter spilled to the stack), and the class switch ran before the name compare
+  even though three of the four classes read every name alike (`$w` redeclared at the same slot).
+
+### Changes
+
+| step (commit) | measure | LLVM | native before | native after |
+|---|---|---|---|---|
+| 1. arm64: callee-saved pairs saved and restored by sp (`[sp, #frame − 16(k+1)]`, the same addresses compact unwind expects below x29); x29 stays the base past a pair's imm7 reach (`b12140ce9`) | generator_yield | 0.0328 | 0.0472 | **0.0305** |
+| | assoc (find_str / ix_add prologues) | 0.0751 | 0.0833 | **0.0738** |
+| 2. Licm: a loop is its back edge's span, plus the cold blocks that leave and come back without passing the preheader (when every other entry is one of them and they have no entry of their own), minus the span's blocks that leave for good; the call-free test and the candidates look at the blocks that reach the back edge again (spans with a call or a cold entry walked up to 512 blocks, cold paths up to 32) (`49408a0c9`) | division micro (`$s = 0.0`, 60 M) | 0.085 | 0.109 | **0.085** |
+| 3. `$o->$name`: every arm answers +1, the site holds the joined cell once; classes whose reads lower alike (`readSig`: slot offset, init map, get hook, slot type, init test, display name — not the declaring class unless the init test names it) share one arm, for dynamic and fixed names (`6e98380f1`) | dyn_dispatch prop-read poly (2 M) | 5 ms | 15 ms | **9 ms** |
+
+Loop unrolling (task 3) was not needed for the division micro: with the constants hoisted it equals LLVM. Not built.
+The float-context shortcut on the LLVM path (§52 2a): not done — it speeds up LLVM, not native, and needs its own port of
+`numFast` into `EmitLlvm`; not cheap.
+
+**Full `bench/cases`** (57 cases, interleaved per case): geomean native / LLVM **0.873 → 0.863** (http_parse /
+http_scale / tokenize print timings: their outputs differ by design).
+
+| case | LLVM | native before | native after | × before | × after |
+|---|---|---|---|---|---|
+| generator_yield | 0.0328 | 0.0472 | 0.0305 | 1.44 | **0.93** |
+| assoc | 0.0751 | 0.0833 | 0.0738 | 1.11 | **0.98** |
+| sort | 0.0215 | 0.0202 | 0.0183 | 0.94 | 0.85 |
+| tokenize | 0.0496 | 0.0463 | 0.0432 | 0.93 | 0.87 |
+| unset_churn | 0.0118 | 0.0094 | 0.0087 | 0.80 | 0.74 |
+| fib | 0.1408 | 0.1580 | 0.1572 | 1.12 | 1.12 |
+| spectralnorm / json_deep / nested_array_local / in_array / htmlspecialchars / funcarr | | | | 1.04–1.08 | 1.07–1.08 |
+
+Every other case moved within the noise of a 10–60 ms run. **Above 1.1× after**: fib (1.12×, also before; 1.04–1.10 in
+§52's runs). Its native body checks `$n - 1` / `$n - 2` for overflow (`mov` of the constant, `subs`, `b.vs`) where
+LLVM knows `$n >= 2` from the branch: ValueRange has no edge refinement and no half-bounded ranges.
+
+**Self-compile** (gaps.md 7c; `--backend=native --no-analyze --no-cache -j 9 src`, `/usr/bin/time -l`, alternating):
+
+| compiler | wall | user | peak footprint |
+|---|---|---|---|
+| LLVM-built (`bin/manticore`) | 110.6 / 98.4 s | 215.6 / 206.3 s | 2.63 / 2.46 GB |
+| `mc1` (built by it, native) | 105.9 / 98.4 s | 201.6 / 196.0 s | 2.14 / 2.05 GB |
+
+`mc1` / LLVM-built: wall **0.96–1.00×**, user **0.94–0.95×**, footprint **0.81–0.83×** (§52: 1.04×, 1.00×, 0.85×).
+
+**Bugs found on the way** (repros, not filed): `tests/aot/repro/wrong/dyn_prop_union_get_magic.php` (LLVM: a dynamic-name
+read on a class-union receiver answers 0.0 for a class whose `__get` answers it; the subclass-slot half is #710) and
+`tests/aot/repro/wrong/native_dyn_prop_vis_names_declaring_class.php` (`// @native`: the Error of a dynamic-name read of
+an inherited protected property names the declaring class, php names the object's class).
+
+**Checks** (HEAD `b038f80d8`): `bin/build` three times, gen1 == gen2 == gen3 (`bfd25c46`, stdlib `6386f080`);
+`tests/native/run.sh -P 4` **551 / 551**, scaling ok (×2.18 instructions, ×2.17 footprint); `MC=bin/mc1
+tests/native/run.sh -P 4` **551 / 551**, scaling ok (×2.17, ×2.23); `tests/native/run.sh --asm -P 4` (AsmText through
+`cc`: the sp-based `stp` / `ldp` / `ldr`) **551 / 551**; `--arch x86_64` (Rosetta): gen_ (9), dyn_prop (3), licm (2), num_ (14),
+prop (37), new_dyn (3), dyn_call (8) pass; the encoder cross-check (`tools/native_probe_encoder_test.php`) passes.
+`native_refusals.sh --run` (alone among the gates): **2 833 pass / 28 wrong** (the known 28; one earlier run read
+2 832 / 29 with a ws_tls case flaking under host load). New cases `dyn_prop_poly_arms`, `licm_cold_rejoin`.
+No shared front-end or LLVM file changed: the Linux gate owed is the native one (`tests/native/run.sh --linux [--arch
+x86_64]`) for the Licm and dynamic-read changes; the arm64 frame change is target code shared by Mach-O and ELF.

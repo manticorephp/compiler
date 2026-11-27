@@ -536,6 +536,29 @@ trait LowerCellObjects
             . ':' . (string)($hk['get'] ?? '') . ':' . (string)($hk['set'] ?? '') . ':' . $k;
     }
 
+    /**
+     * What a read of `$prop` through class `$k` lowers to ({@see cellReadArm}): equal for two classes when one arm serves
+     * both — the same declared slot, hook, slot type and init test; a magic, inaccessible or undeclared name likewise.
+     * A bag or a typed-reference slot keeps its class.
+     */
+    private function readSig(string $k, string $prop): string
+    {
+        $g = $this->propKeyOf($k, $prop, '__get');
+        if ($g === 'bag' || isset(Program::$tref[$k . '::' . $prop])) {
+            return $g . ':' . $k;
+        }
+        if (!\str_starts_with($g, 'slot:')) {
+            return $g;
+        }
+        // (not the declaring class: a subclass redeclaring a public slot reads it alike, unless the init test names it)
+        $cd = $this->ct->classes[$k];
+        $get = (string)(($cd->propHooks[$prop] ?? [])['get'] ?? '');
+        $t = $this->hookFn(Type::obj($k), $prop, 'get') !== '' ? '' : $this->slotType($k, $prop)->toString();
+        $init = $cd->initChecked($prop) ? (string)$cd->initMapBit($prop) . ':' . ($cd->propertyMeta[$prop]->declaringClass ?? $k) : '-';
+        return 'slot:' . (string)$cd->propertyOffset($prop) . ':' . (string)$cd->initMapOffset . ':' . $get . ':' . $t . ':' . $init
+            . ':' . $cd->propDisplayName($prop);
+    }
+
     /** php's "Cannot access private property C::$p". */
     private function propVisText(string $g, string $prop): string
     {
@@ -563,7 +586,7 @@ trait LowerCellObjects
         $p = $n->property;
         $mark = \count($this->tmpV);
         [$c, $owned] = $this->cellRecv($n->object);
-        $key = fn(string $k): string => $this->propKeyOf($k, $p, '__get');
+        $key = fn(string $k): string => $this->readSig($k, $p);
         // some class hooks the name: the read is the consumer's +1 on every arm (Ownership::hookFreshRead), as on LLVM
         $fresh = $this->own->hookFreshRead($n);
         $arm = fn(string $k, Node $recv, int $cid): int => $this->cellReadArm($k, $recv, $cid, $p, $fresh);

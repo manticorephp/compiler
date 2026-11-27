@@ -212,6 +212,19 @@ final class Isel
     }
 
     /**
+     * The base register and offset a save or restore of pair `$k` addresses it by: sp (sp = x29 - frame after the
+     * prologue) while the offset fits a pair's scaled imm7, else x29. Apple cores forward a store to a later load
+     * through the same sp slot without the memory round trip (a value live across a call, saved and restored by the
+     * callee, sat a full forwarding latency on its chain when both addressed it by x29: generator_yield 1.4×).
+     * @return array{int, int}
+     */
+    private function pairAt(int $k): array
+    {
+        $sp = $this->frame + $this->pairOff($k);
+        return $sp <= 504 ? [31, $sp] : [29, $this->pairOff($k)];
+    }
+
+    /**
      * Frame record, then the frame (probed), then the pairs below x29; a leaf without either moves sp only. The `cfi`
      * marks describe each step for `.eh_frame`; the `compact` mark is the Mach-O compact-unwind encoding
      * (UNWIND_ARM64_MODE_FRAME with its pair bits, or MODE_FRAMELESS with the stack size). docs/design/native/debuginfo.md.
@@ -239,8 +252,8 @@ final class Isel
         $this->i('cfi', [29], 16, 'cfa');
         $this->spDown($this->frame);
         foreach ($this->pairs as $k => [$a, $b]) {
-            $off = $this->pairOff($k);
-            $this->i($a >= 64 ? 'stpd' : 'stp', [$b & 63, $a & 63, 29], $off);
+            [$base, $off] = $this->pairAt($k);
+            $this->i($a >= 64 ? 'stpd' : 'stp', [$b & 63, $a & 63, $base], $off);
         }
         foreach ($this->pairs as $k => [$a, $b]) {
             $this->i('cfi', [$a], $this->pairOff($k) - 8, 'off');
@@ -267,12 +280,12 @@ final class Isel
         /** @var int[] $same */
         $same = [29, 30];
         foreach ($this->pairs as $k => [$a, $b]) {
-            $off = $this->pairOff($k);
+            [$base, $off] = $this->pairAt($k);
             if ($a === 27) {
-                $this->i('ldur', [27, 29], $off + 8);
+                $this->i($base === 31 ? 'ldr' : 'ldur', [27, $base], $off + 8);
                 $same[] = 28;
             } else {
-                $this->i($a >= 64 ? 'ldpd' : 'ldp', [$b & 63, $a & 63, 29], $off);
+                $this->i($a >= 64 ? 'ldpd' : 'ldp', [$b & 63, $a & 63, $base], $off);
                 $same[] = $b;
             }
             $same[] = $a;
