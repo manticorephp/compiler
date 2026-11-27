@@ -3088,3 +3088,96 @@ abs, `MaterializeBoxes`, `Ownership`, `NumLocals`, `LocalSlots`, `EmitLlvmNum` a
 change every signature table; no profile asks for it yet); a float-typed return / argument of an `int|float` on LLVM
 still goes through `tagged_to_double` after a box; `**` of two ints (`__mir_ipow`) still yields a cell, read
 unboxed by its consumer; native loops are not unrolled.
+
+## 52. Runtime round 11: crc32, the int|float accumulator, the footprint step (2026-11-27, `spike/native-rt11`)
+
+Plan: gaps.md items 8 / 9 (every bench case at or under ~1.1× of LLVM `-O2`), §49's list: crc32, int / int after #828
+(§50: a float-context shortcut, constant divisors, loop unrolling), generator_yield, assoc, dyn_dispatch's `new $c` and
+prop-read poly, and the ~0.25 GB self-compile footprint step at `8c0879ccc`. Base: the epic at `9c14b0716`. Method as
+§45 (macOS arm64, shared host, load 5–12 through the bench; best of 5 wall per binary through a PHP `hrtime` wrapper,
+the base compiler's and this round's binaries interleaved case by case, LLVM `-O2` built by each compiler).
+
+### What was measured first
+
+- **The division micro was not the division.** `$s += $i/($i%7+1) + ($i*3)/2` with `$s = 0` (an int) never reached §50's
+  pair: the loop merge of an int entry and an `int|float` body pinned `$s` a plain cell (`loopMerge` → `joinDisagrees`),
+  so every iteration boxed, ran the tagged add and dropped the old cell (LLVM 0.79 s, native 0.34 s for 60 M). §50's
+  0.087 / 0.209 s micro starts from `$s = 0.0`: there the gap was two `sdiv` + exactness tests per iteration (the `/ 2`
+  not strength-reduced: its constant sat in another block than the `div`) and a double crossing to a general register
+  and back on the loop-carried chain (the pair's payload is a general register; `numPairs` joined a float arm by
+  `fbits` and split it by `bitsf`).
+- **The footprint step was the inline caches' target lists.** Each dynamic-call site's `calli` named every thunk of the
+  program, comma-joined (`LowerClosures::dynCallIc`): one fresh string of every thunk's name per site, carried by the
+  parked LIR, each part's symbol table and the inliner's / liveness walks' `explode`. A program with many thunks and
+  many dynamic sites (the compiler itself) pays their product; the generated scaling programs have no dynamic call (§49
+  saw no growth there). Confirmed by the fix: `mc1`'s footprint fell back to the pre-step level (below).
+- **generator_yield**: per value, the consumer runs ~40 instructions (LLVM ~22: the running-flag test and update, the
+  value's drop tests) and the resume function about as many as LLVM's (§49). A running-flag word of its own (no
+  read-modify-write of the flags word on both sides of the call) measured 0.0457 → 0.0464 s: not the cost, not kept.
+  Samples resume / consumer 397 / 179 against LLVM's 348 / 104.
+- **assoc**: `__nrt_a_find_str` and `__nrt_hash_str` 47 % of the samples; every hit on a fresh `"key" . $i` called
+  `str_eq` → `memcmp`.
+- **dyn_dispatch `new $c`**: 64 ns per `new` in the bench's closure: `__nat_new_dyn` (registry lookup by name, `$ready`,
+  `__nat_bind_named`, `__mc_refl_invoke`), arena enter / leave, cell retains and drops.
+
+### Changes
+
+| step (commit) | measure | LLVM | native before | native after |
+|---|---|---|---|---|
+| 1. crc32() / hash('crc32b') (`__mc_crc32b`): arm64 the ARMv8 CRC32 instructions, 8 bytes per `crc32x`, the tail per `crc32b` — native: LIR op `crc32` (imm 1/2/4/8), encoder + AsmText (cross-checked against the system assembler), StdRuntime `CRC32`; LLVM: `llvm.aarch64.crc32x` / `crc32b` in `__mir_crc32b` (`"target-features"="+crc"`); x86_64 zlib's `crc32()` in chunks under its 32-bit length (both backends ask for `-lz`); the PHP slicing-by-8 body stays the bootstrap (`8ad7a0902`) | crc32 | 0.034 → 0.018 | 0.040 | **0.014** |
+| 2. Loop accumulators: an int (or float) entry the body turns into `int\|float` is pinned `int\|float` — a numeric cell, not a plain one (`InferTypes::loopMerge`, `$numLoopLocals`) — so §50's unboxed pair takes it; a pair local may be returned (`NumLocals`: boxed fresh at the return, no retain on either backend). Native: a pair local keeps its double in an fvreg of its own and `numPairs` joins a float arm in an fvreg (no `fbits` / `bitsf` on the loop-carried chain); a division by a constant stays in the operand's block (LocalOpt's multiply-high); `numFast`: an `int\|float` tree of `+ - * /` over int leaves (constants, int locals, `%` by a constant) with a division, whose consumer reads a double, is computed in doubles behind one run-time range test of the leaves (each int php sees stays below 2^53, so the double is php's value converted; a `-0.0` php cannot have is normalized by `+ 0.0` at the root where one can arise), the exact arms from the same leaf values otherwise (`063afd006`) | micro, `$s = 0` / `$s = 0.0`, 60 M | 0.79 → 0.36 / 0.08 | 0.34 / 0.19 | **0.28 / 0.11** |
+| | `$s = $s + $i / 3`, 30 M | 0.25 → 0.18 | 0.12 | **0.05** |
+| 3. The inline cache's `calli` names `resolver,*` (LirOp: a last target `*` = others not named; EhVerify, the inliner and liveness treat it as unknown) instead of every thunk; the thunks stay live and hot through the resolver (`ab7cfcb02`) | self-compile footprint, `mc1` | | 2.41–2.48 GB (§49) | **2.22–2.23 GB** |
+| 4. A generator's resume-function word read by `ldh` (immutable: the load goes once the inliner makes the call direct) (`a97cd25d7`) | generator_yield | 0.031 | 0.043 | 0.043 |
+| 5. String-key probes (`find_str`'s match) compare keys of up to 16 bytes in place: two overlapping words, below 8 bytes the word ending at the last byte shifted past the header bytes it starts in (`ca2516726`) | assoc | 0.074 | 0.086 | 0.082 |
+| 6. `new $c()` (no arguments, the name in a local) through a per-site four-way cache of (name address, constructor trampoline), the dynamic call sites' layout, filled by `__nat_new_dyn` (`__nat_ic_put`, the name held while cached) once the class is instantiable from any scope; a hit calls the trampoline with the empty list (`965783061`) | dyn_dispatch new-cls (10 M in the bench's closure) | | 637 ms | **183 ms** |
+
+**Full `bench/cases`** (57 cases, interleaved per case): geomean native / LLVM **0.883 → 0.870**; LLVM new / base 0.987.
+
+| case | LLVM | native before | native after | × before | × after |
+|---|---|---|---|---|---|
+| crc32 | 0.034 → 0.018 | 0.040 | 0.014 | 1.16 | **0.78** |
+| dyn_dispatch | 0.508 | 0.264 | 0.244 | 0.52 | 0.48 |
+| assoc | 0.074 | 0.086 | 0.082 | 1.12 | 1.11 |
+| generator_yield | 0.031 | 0.043 | 0.044 | 1.39 | 1.42 |
+| spectralnorm | 0.031 | 0.035 | 0.034 | 1.11 | 1.09 |
+| fib / variadic_pack / implode_int / json_deep / nested_array_local | | | | 1.04–1.10 | 1.09–1.11 |
+
+Every other case moved within the noise of a 10–60 ms run. **Above 1.1× after**: generator_yield (1.42×), assoc /
+json_deep / nested_array_local (1.11×, the last two read 1.04–1.09× in other runs). The rest is at or under 1.10×.
+
+**Self-compile** (gaps.md 7c; `--backend=native --no-analyze --no-cache -j 9 src`, `/usr/bin/time -l`, alternating,
+host load 15–38 from other sessions):
+
+| compiler | wall | user | peak RSS | footprint |
+|---|---|---|---|---|
+| LLVM-built (`bin/manticore`) | 108.6 / 111.4 s | 223.3 / 222.5 s | 2.42 / 2.84 GB | 2.63 / 2.63 GB |
+| `mc1` (built by it, native) | 115.1 / 114.3 s | 223.0 / 222.5 s | 2.37 / 2.35 GB | **2.23 / 2.22 GB** |
+
+`mc1` / LLVM-built: wall **1.04×**, user **1.00×**, footprint **0.85×** (§49: 1.11×, 1.01×, 0.91×; `mc1` 2.41–2.48 GB).
+
+**Not done.** Native loop unrolling (task 2c): the micro's remaining 1.4× (0.11 vs 0.08 s) is two `fdiv`s, the
+leaf range test and the constant materializations Licm leaves in a loop whose layout span holds a call (the cold raise
+paths): unrolling is a general LIR change with its own code-size and scaling budget, not started. The float-context
+shortcut on the LLVM path (LLVM is at 0.08 s on the micro, its exact path already jump-threaded). prop-read poly (one
+join cell per class arm across the loop). generator_yield's gap is not located: per-value work matches LLVM's, the
+running-flag protocol is not it.
+
+**Bugs found on the way**: none new. Under Rosetta the x86_64 native cases that call hash() fail to link (no x86_64
+OpenSSL on the host): `crc32_hw` and `num_local_return` carry `// @nbe-openssl`; `crc32_plain` covers zlib's path.
+
+**Checks** (HEAD `965783061` + tests): `bin/build` three times, gen1 == gen2 == gen3 (`8fbb4dad`, stdlib `ee2f3a09`);
+`tests/native/run.sh -P 4` **548 / 548**, scaling ok (×2.17 instructions, ×2.03 footprint); `MC=bin/mc1
+tests/native/run.sh -P 4` **549 / 549** (with `crc32_plain`), scaling ok (×2.16, ×2.38); `--arch x86_64` (Rosetta):
+num_ (15), crc32 (2), new_dyn (3), gen_ (9), assoc (3), dyn_call (8) pass; the encoder cross-check
+(`tools/native_probe_encoder_test.php`, the four CRC32 forms added) passes. `tests/aot/run.sh -j 4 -k` (LLVM) div 8,
+arith 15, float 66, int_ 92, num 83, generator 55, abs 14, overflow 8, compare 28, cast 45, closure 122, dyn 184,
+json 38, bcmath 4, sum 9, math 9, pow 5, loop 46, foreach 95, printf 18, num_ 46, crc32 1, new_ 28, hash 12: all pass.
+New cases `crc32_hw` (both suites), `crc32_plain`, `num_float_ctx`, `num_local_return` (both), `new_dyn_site_cache`.
+`native_refusals.sh --run` (alone among the gates): **2 833 pass / 28 wrong** (baseline 2 830 / 28; the known 28).
+
+**Linux gate owed**: shared front end (`InferTypes::loopMerge` / `InferNodes`, `NumLocals`), the LLVM path
+(`EmitLlvmModule::emitReturn`, `__mir_crc32b` — its x86_64 zlib arm untested here: no x86_64 LLVM run on this host),
+and the native x86_64 paths (StdRuntime `CRC32` through zlib, the new op mixes) ran only under Rosetta:
+`tests/native/run.sh --linux [--arch x86_64]` and the LLVM suite on Linux. A CPU without ARMv8 CRC32 (optional in v8.0)
+would trap on crc32(): no run-time check.
