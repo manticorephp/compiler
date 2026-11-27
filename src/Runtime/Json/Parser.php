@@ -238,8 +238,8 @@ final class Parser
                 if ($this->err !== 0) { return ''; }
                 $this->pos = $this->pos + $r;
             }
-            // php's scanner sees the end of input as a NUL: a control character
-            if ($this->pos >= $this->len) { $this->fail(3); return ''; }
+            // end of input inside a string: php reports a syntax error (an embedded NUL is the control character)
+            if ($this->pos >= $this->len) { $this->fail(4); return ''; }
             $c = $this->src[$this->pos];
             if ($c === '"') {
                 $this->pos = $this->pos + 1;

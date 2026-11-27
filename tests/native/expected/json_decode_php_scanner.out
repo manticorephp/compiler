@@ -12,13 +12,13 @@
 1 d=512 f=1048576: array (   0 =>    array (     0 => 1,   ), ) e=0 No error
 1 d=512 f=2097152: array (   0 =>    array (     0 => 1,   ), ) e=0 No error
 1 d=512 f=1: array (   0 =>    array (     0 => 1,   ), ) e=0 No error
-2 d=1 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-2 d=2 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-2 d=512 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-2 d=512 f=2: NULL e=3 Control character error, possibly incorrectly encoded
-2 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded
-2 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded
-2 d=512 f=1: NULL e=3 Control character error, possibly incorrectly encoded
+2 d=1 f=0: NULL e=4 Syntax error
+2 d=2 f=0: NULL e=4 Syntax error
+2 d=512 f=0: NULL e=4 Syntax error
+2 d=512 f=2: NULL e=4 Syntax error
+2 d=512 f=1048576: NULL e=4 Syntax error
+2 d=512 f=2097152: NULL e=4 Syntax error
+2 d=512 f=1: NULL e=4 Syntax error
 3 d=1 f=0: NULL e=4 Syntax error
 3 d=2 f=0: NULL e=4 Syntax error
 3 d=512 f=0: NULL e=4 Syntax error

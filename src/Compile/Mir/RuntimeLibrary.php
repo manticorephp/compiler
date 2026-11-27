@@ -6332,11 +6332,10 @@ no:
         $out .= "scan:\n";
         $out .= "  %i = load i64, ptr %kk\n";
         $out .= "  %iend = icmp sge i64 %i, %n\n";
-        // Input ending before the closing quote. php answers CTRL_CHAR here, not
-        // SYNTAX — its scanner reports the byte class it ran out on.
+        // Input ending before the closing quote: php answers SYNTAX (a raw control byte is CTRL_CHAR).
         $out .= "  br i1 %iend, label %unterm, label %scanb\n";
         $out .= "unterm:\n";
-        $out .= "  %unte = call i64 @manticore___mc_json_err(i64 3)\n";
+        $out .= "  %unte = call i64 @manticore___mc_json_err(i64 4)\n";
         $out .= "  br label %plain\n";
         $out .= "scanb:\n";
         $out .= "  %sp = getelementptr inbounds i8, ptr %s, i64 %i\n";
