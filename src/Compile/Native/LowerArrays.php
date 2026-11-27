@@ -421,6 +421,14 @@ trait LowerArrays
         if ($k === 'i' || $k === 's' || $k === 'c') {
             return $k;
         }
+        if (($k === 'a' || $k === 'o') && ($k === 'a' || (string)$idx->type->class !== '')) {
+            // an array / object key (a monomorphized clone's arm no run reaches): php's TypeError; the dead block goes on
+            // with the word as an int key
+            $this->raiseUsed['TypeError'] = true;
+            $this->raise('TypeError', $this->lit('Cannot access offset of type ' . ($k === 'a' ? 'array' : \ltrim((string)$idx->type->class, '\\')) . ' on array'), false);
+            $this->start($this->f->newBlock());
+            return 'i';
+        }
         $this->reject('array key', $idx->type->toString());
     }
 

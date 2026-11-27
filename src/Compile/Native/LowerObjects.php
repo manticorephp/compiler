@@ -1735,6 +1735,10 @@ trait LowerObjects
     /** `$o->p` read: a BORROW of the slot's word (a fresh scalar-yielding base is released after). */
     private function propertyAccess(PropertyAccess_ $n): int
     {
+        if ($n->property === 'address' && $n->object->type->kind === Type::KIND_OBJ && $n->object->type->class === 'Ffi\\Ptr' && !$this->ct->has('Ffi\\Ptr')) {
+            // `$p->address`: the pointer word itself
+            return $this->expr($n->object);
+        }
         if (isset(MirFixups::$quietReads[\spl_object_id($n)]) && !$this->quietProp) {
             // the end of a nullsafe chain under `??` ({@see MirFixups::quietNullsafe})
             $this->quietProp = true;
@@ -2189,6 +2193,17 @@ trait LowerObjects
 
     private function methodCall(MethodCall_ $n): int
     {
+        if ($n->object->type->kind === Type::KIND_OBJ && $n->object->type->class === 'Ffi\\Ptr' && !$this->ct->has('Ffi\\Ptr')) {
+            // a pointer is its address natively (no class linked): `isNull()` / `offset(n)` inline, as LLVM's isPtrReceiver
+            if (\strcasecmp($n->method, 'isNull') === 0 && $n->args === []) {
+                $d = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $d, [$this->expr($n->object)], 0, true, '', 'eq'));
+                return $d;
+            }
+            if (\strcasecmp($n->method, 'offset') === 0 && \count($n->args) === 1 && self::kind($n->args[0]->type) === 'i') {
+                return $this->alu('add', $this->expr($n->object), $this->expr($n->args[0]));
+            }
+        }
         $td = $n->object->type->typeDefClass();
         if ($td !== null && isset($this->typeDefs[$td])) {
             // a method of a `#[TypeDef]` (final, no runtime identity): a direct call with the carrier as `$this`
@@ -2434,7 +2449,9 @@ trait LowerObjects
                 if ($p === null ? ($pa->byRef || ($i >= $given && self::defaultKey($pa->default) === null))
                     : (self::kind($p->type) !== self::kind($pa->type) || $p->byRef !== $pa->byRef
                         || ($i >= $given && (self::defaultKey($p->default) === null || self::defaultKey($pa->default) === null)))) {
-                    $this->reject('dispatch of ' . $method . ' over differing signatures', '');
+                    // targets that agree on the result but not on the parameters (an override that widens or adds one):
+                    // each arm calls its own target with the arguments converted to its own list
+                    return $this->dispatchBoxed($byFn, $recv, $whole, $live, $fa, $boxed ? null : self::methodRetKind($fd0));
                 }
                 if ($p !== null && $i >= $given && self::defaultKey($p->default) !== self::defaultKey($pa->default) && ($diffAt < 0 || $i < $diffAt)) {
                     $diffAt = $i;
@@ -3801,7 +3818,7 @@ trait LowerObjects
      * `clone $o` (`emitCloneOfClass`): a shallow copy of the object's dynamic class ({@see CLONE}: new block, slots
      * copied with a count taken on each counted value — an array is shared copy-on-write, a cell's payload
      * retained), then `__clone` on the copy (class-hierarchy analysis over the receiver's classes).
-     * ponytail: clone-with (8.5) and receivers whose classes disagree on having `__clone` are refused.
+     * ponytail: receivers whose classes disagree on having `__clone` are refused.
      */
     private function cloneExpr(\Compile\Mir\Clone_ $n): int
     {
@@ -3812,8 +3829,8 @@ trait LowerObjects
             $this->start($this->f->newBlock());
             return $this->kInt(0);
         }
-        if ($n->withProps !== []) {
-            $this->reject('clone with', '');
+        if ($n->withProps !== [] && self::kind($n->object->type) === 'c') {
+            $this->reject('clone with of an erased object', '');
         }
         if (self::kind($n->object->type) === 'c') {
             return $this->cloneCell($n);
@@ -3866,6 +3883,15 @@ trait LowerObjects
             $this->callMethod((string)\array_key_first($byFn), $q, [], $this->stmtLive);
         } elseif ($byFn !== []) {
             $this->dispatch($byFn, $q, [], '__clone', $this->stmtLive);
+        }
+        if ($n->withProps !== []) {
+            // 8.5 clone-with: the overrides land last, each a property store on the copy (from the caller's scope)
+            $nm = "\0cw" . (string)$this->nCellRecv++;
+            $this->locals[$nm] = $q;
+            $this->localKind[$nm] = 'o';
+            foreach ($n->withProps as $pair) {
+                $this->stmt(new StoreProperty(new \Compile\Mir\LoadLocal($nm, $n->object->type), $pair->name, $pair->value, $pair->value->type));
+            }
         }
         $this->truncTmp($inner);
         $this->truncTmp($mark);
@@ -4636,7 +4662,7 @@ trait LowerObjects
      * @param Node[] $args
      * @param array<string, \Compile\Mir\MemoryOp_> $live
      */
-    private function dispatchBoxed(array $byFn, int $recv, array $args, array $live, int $fa = -1): int
+    private function dispatchBoxed(array $byFn, int $recv, array $args, array $live, int $fa = -1, ?string $raw = null): int
     {
         $mark = \count($this->tmpV);
         /** @var array<int, string> $held fresh pre-evaluated arguments, released after the dispatch: vreg → kind */
@@ -4661,7 +4687,11 @@ trait LowerObjects
                 $args[$i] = new \Compile\Mir\LoadLocal($name, $a->type);
             }
         }
-        $d = $this->cellMark($this->f->newVreg());
+        // (`$raw`: the result class every target answers, unboxed; '' for no result)
+        $d = $raw === null || $raw === 'c' ? $this->cellMark($this->f->newVreg()) : $this->resultVreg($raw);
+        if ($raw === '') {
+            $this->emit(new LirOp('const', $d, [], 0));
+        }
         $cid = $this->ldw($this->ldw($recv, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
         $join = $this->f->newBlock();
         $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
@@ -4679,6 +4709,14 @@ trait LowerObjects
             // every arm passes the written count on (func_get_args() of a reader reads the surplus)
             $this->faArgc = $fa;
             $r = $this->callMethod((string)$fn, $recv, $args, $live);
+            if ($raw !== null) {
+                if ($raw !== '') {
+                    $this->emit(new LirOp('mov', $d, [$raw === 'c' ? $this->cellMark($r) : $r]));
+                }
+                $this->br($join);
+                $this->cur = $skip;
+                continue;
+            }
             $rk = self::kind($fd->returnType);
             if ($rk === 'c' || $rk === '') {
                 $c = $this->cellMark($r);

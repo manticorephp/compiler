@@ -4448,6 +4448,21 @@ final class Lower
             $args = $n->args;
             foreach ($args as $i => $a) {
                 $p = $sig->params[$i] ?? null;
+                if ($p !== null && !$p->variadic && $p->type->kind === Type::KIND_ARRAY && $a->type->kind === Type::KIND_OBJ && (string)$a->type->class !== ''
+                    && !self::hasSpread($args)) {
+                    // an object into an array parameter (a monomorphized clone's arm no run reaches: `array_column` over
+                    // enum cases): php's TypeError once the arguments are evaluated
+                    foreach ($args as $x) {
+                        $this->stmt($x);
+                    }
+                    $this->raiseUsed['TypeError'] = true;
+                    $this->raise('TypeError', $this->lit($n->function . '(): Argument #' . (string)($i + 1) . ' ($' . $p->name . ') must be of type array, '
+                        . \ltrim((string)$a->type->class, '\\') . ' given'), false);
+                    $this->start($this->f->newBlock());
+                    $this->stmtLive = $saved;
+                    $k = self::kind($n->type);
+                    return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : ($k === 's' ? $this->lit('') : $this->kInt(0)));
+                }
                 if ($p === null || $p->variadic || $p->byRef || self::kind($a->type) !== 'c' || !\in_array($p->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_BOOL, Type::KIND_ARRAY], true)) {
                     continue;
                 }

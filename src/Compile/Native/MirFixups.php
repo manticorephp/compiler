@@ -77,6 +77,7 @@ final class MirFixups
         }
         self::refCellGlobals($m);
         foreach ($m->functions as $fd) {
+            self::pruneTypeConds($fd->body);
             self::cellForeachValues($fd->body);
             self::unknownElemLocals($fd);
             self::quietNullsafe($fd->body);
@@ -148,6 +149,11 @@ final class MirFixups
                         || $n->args[0] instanceof \Compile\Mir\StaticProp_)) {
                     // of a cell lvalue (a local, property, element, static): the array by reference (prelude/native/arrays.php), its TypeError for a non-array
                     $n->function = '__nat_' . $n->function . '_ref';
+                    $n->type = Type::cell();
+                }
+                if ($n instanceof \Compile\Mir\ArrayAccess_ && $n->type->kind === Type::KIND_UNKNOWN && $n->array->type->kind === Type::KIND_OBJ) {
+                    // `$x[$k]` over an object typed by an interface that does not declare ArrayAccess (an implementer
+                    // does): offsetGet's `mixed`, a cell
                     $n->type = Type::cell();
                 }
                 if ($n instanceof \Compile\Mir\Call && $n->function === '__mc_require_value' && isset($fns['__mc_incl_resolve'])) {
@@ -547,6 +553,83 @@ final class MirFixups
             }
         }
         return true;
+    }
+
+    /**
+     * `if (!is_array($x)) { …; continue; }` where `$x` is a typed object (a monomorphized clone of a body that takes
+     * arrays and objects, `array_column` over enum cases): the condition is known from the type, so the arm the clone can
+     * never take is dropped, and with an arm that always leaves (continue / break / return / throw) the statements
+     * after it (no label among them). The dead arm would refuse (an array read of an object) or raise for nothing.
+     */
+    private static function pruneTypeConds(Node $n): void
+    {
+        foreach ($n->children() as $c) {
+            if ($c !== null) {
+                self::pruneTypeConds($c);
+            }
+        }
+        if (!($n instanceof \Compile\Mir\Block)) {
+            return;
+        }
+        $out = [];
+        foreach ($n->stmts as $i => $s) {
+            $t = $s instanceof \Compile\Mir\If_ ? self::typeTruth($s->cond) : null;
+            if ($t === null) {
+                $out[] = $s;
+                continue;
+            }
+            $arm = $t ? $s->then : $s->else;
+            if ($arm !== null) {
+                $out[] = $arm;
+            }
+            $last = $arm !== null && $arm->stmts !== [] ? $arm->stmts[\count($arm->stmts) - 1] : null;
+            if ($last instanceof \Compile\Mir\Continue_ || $last instanceof \Compile\Mir\Break_ || $last instanceof \Compile\Mir\Return_ || $last instanceof \Compile\Mir\Throw_) {
+                $rest = \array_slice($n->stmts, $i + 1);
+                $labels = false;
+                foreach ($rest as $r) {
+                    $labels = $labels || self::hasLabel($r);
+                }
+                if (!$labels) {
+                    break;
+                }
+            }
+        }
+        $n->stmts = $out;
+    }
+
+    /** True / false when `$c` is decided by a local's object type (`is_array` of it, negated); else null. */
+    private static function typeTruth(Node $c): ?bool
+    {
+        if ($c instanceof \Compile\Mir\Not_) {
+            $t = self::typeTruth($c->operand);
+            return $t === null ? null : !$t;
+        }
+        if (!($c instanceof \Compile\Mir\Call) || \count($c->args) !== 1 || !($c->args[0] instanceof LoadLocal)) {
+            return null;
+        }
+        $k = $c->args[0]->type->kind;
+        // (an object local may still be null: only is_array is decided for it)
+        if ($c->function === 'is_array' && (($k === Type::KIND_OBJ && (string)$c->args[0]->type->class !== '')
+            || $k === Type::KIND_STRING || $k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_BOOL)) {
+            return false;
+        }
+        if ($c->function === 'is_string' && $k === Type::KIND_STRING) {
+            return true;
+        }
+        return null;
+    }
+
+    private static function hasLabel(Node $n): bool
+    {
+        if ($n instanceof \Compile\Mir\Label_) {
+            return true;
+        }
+        foreach ($n->children() as $c) {
+            if ($c !== null && self::hasLabel($c)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

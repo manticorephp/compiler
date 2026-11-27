@@ -358,6 +358,8 @@ trait LowerRefs
     }
     /** A post-call entry ({@see postPush}) converting a typed property slot back ({@see cellHintBack}). */
     private const PROP_BACK = "\0prop";
+    /** {@see postPush} marker + local name: a typed local passed through a temp box ({@see refArg}) */
+    private const BOX_BACK = "\0boxb:";
     public const TREF_ASSIGN = '__nat_tref_assign';
     /** `++` / `--` through a typed box: {@see TREF_ASSIGN} with php's message for an int stepped past its range */
     public const TREF_STEP = '__nat_tref_step';
@@ -1713,6 +1715,17 @@ trait LowerRefs
         // a whole cell local into a typed param: S-copied as the cell, converted ({@see refConvert})
         $conv = $levels === [] && $lk === 'c' && $pk !== 'c' && $pk !== '';
         $bk = $levels === [] && !$conv ? $pk : ($conv ? 'c' : 'a');
+        if ($levels === [] && $pk === 'c' && \in_array($lk, ['i', 'f', 's', 'a', 'o'], true) && isset($this->locals[$name])
+            && ($lk === 'i' || $lk === 'f' || isset($this->ownLocals[$name])) && $name !== 'this') {
+            // a typed local into a cell by-ref param (`$inc($s)` of `function (&$v)`): a temp box of its value, read back
+            // after the call in the local's class (a callee that wrote another type raises TypeError: the front end typed
+            // the name), as a dynamic call's by-ref argument ({@see dynWriteBack})
+            [$c, $raw] = $this->boxNode($a);
+            $this->cellCoOwn($a, $c, $raw);
+            $box = $this->call(RefRuntime::NEW, [$c], 'i');
+            $this->postPush(self::BOX_BACK . $name, -1, false, $box, $a->type);
+            return $box;
+        }
         if ($lk !== $bk || !isset($this->locals[$name])) {
             $this->reject('by-ref argument $' . $name . ' for $' . $p->name, $root->type->toString());
         }
@@ -1725,6 +1738,33 @@ trait LowerRefs
         }
         foreach ($this->postName as $i => $pn) {
             if ($pn === $name) {
+                $lv = $levels[0] ?? null;
+                if ($lv !== null && \count($levels) === 1 && $this->postElem[$i] && !$conv && self::elemKind($lv->array->type) === $pk
+                    && ($missing = $this->missingElemText($p, $ctx, $pi, $line)) !== '') {
+                    // another element of the same array (`swap($xs[0], $xs[2])`): through the slot the first one separated;
+                    // a missing key raises (no growth), so the first element's address stays good
+                    $e = $this->refElem($this->fslot($this->postSlot[$i]), $lv, $pk, $missing);
+                    $this->emit(new LirOp('ld', $this->locals[$name], [$this->fslot($this->postSlot[$i])], 0));
+                    return $e;
+                }
+                if ($lv !== null && \count($levels) === 1 && $this->postElem[$i] && !$conv && self::elemKind($lv->array->type) === 'c' && $pk !== 'c'
+                    && ($missing = $this->missingElemText($p, $ctx, $pi, $line)) !== '') {
+                    // the same for a cell element (converted through its box): a missing key raises before the element
+                    // is promoted, so nothing grows under the first one
+                    $this->pureKey($lv->index);
+                    $kk = $this->keyKind($lv->index);
+                    $key = $this->expr($lv->index);
+                    $has = $this->call($this->keyed($kk, ArrayRuntime::HAS, ArrayRuntime::HAS_S, ArrayRuntime::HAS_C), [$this->locals[$name], $key], 'i');
+                    $this->freshKey($lv->index, $kk, $key);
+                    $bad = $this->f->newBlock();
+                    $ok = $this->f->newBlock();
+                    $this->emit(new LirOp('cbr', -1, [$has], 0, true, '', 'eq', $bad->id, $ok->id));
+                    $saved = $this->enterCold($bad);
+                    $this->raise('TypeError', $this->lit($missing), false);
+                    $this->cur = $saved;
+                    $this->start($ok);
+                    return $this->refConvert($this->elemBox($lv, $a), $p, $ctx, $pi, $line);
+                }
                 if ($levels !== [] || $this->postElem[$i] || $conv) {
                     $this->reject('array $' . $name . ' and its element (or a conversion of it) by reference in one call', '');
                 }
@@ -2116,6 +2156,13 @@ trait LowerRefs
         for ($i = $mark; $i < $n; $i++) {
             $name = $this->postName[$i];
             if ($name === '') {
+                continue;
+            }
+            if (\str_starts_with($name, self::BOX_BACK)) {
+                // ({@see refArg}: a typed local through a temp box) its value back, the box given back
+                $ll = new LoadLocal(\substr($name, \strlen(self::BOX_BACK)), $this->postPt[$i]);
+                $this->dynWriteBack([[$ll, $this->postSrc[$i], -1]], !$normal);
+                $this->call((string)RefRuntime::relFor('cell'), [$this->postSrc[$i]], '');
                 continue;
             }
             if ($name === self::PROP_BACK) {

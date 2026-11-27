@@ -1907,6 +1907,18 @@ trait LowerCells
             // a nested unset's level of an object the front end typed: its offsetGet ({@see cellOffsetProbe} boxes it)
             return $this->cellOffsetProbe($l, $no);
         }
+        $oc = \ltrim((string)($l->array->type->class ?? ''), '\\');
+        if ((self::kind($l->array->type) === 'o' || self::enumOf($l->array->type) !== null) && $oc !== ''
+            && (self::enumOf($l->array->type) !== null || ($this->ct->has($oc) && $this->ct->methodFn($oc, 'offsetGet') === ''))) {
+            // `$o['k'] ?? d` / isset over an object that is no ArrayAccess (a monomorphized clone's arm, `array_column`
+            // over enum cases): php's Error, the probe's value never reached
+            $this->raiseUsed['Error'] = true;
+            $this->raise('Error', $this->lit('Cannot use object of type ' . ($this->ct->has($oc) ? \ltrim($this->ct->classes[$oc]->display(), '\\') : $oc) . ' as array'), false);
+            $this->start($this->f->newBlock());
+            $this->br($no);
+            $this->start($this->f->newBlock());
+            return [$this->cellConst(MemoryAbi::CELL_NULL), $this->kInt(0)];
+        }
         if (($pp = self::probedProp($l->array)) !== null) {
             // `$a[$k]->l['x'] ?? d`: a missing / null element answers `$no`, never a property read of null; the
             // element is bound to a synthetic local and the probe goes on over the property read
