@@ -168,6 +168,71 @@ trait LowerBags
         return $p;
     }
 
+    /**
+     * `(object)$v` of a cell, php's rules per kind (EmitLlvmExpr's cast): an object is itself (retained), an array a
+     * stdClass over a cell copy of it, null an empty stdClass, a scalar `{"scalar": v}`. A cell, owned on every path.
+     */
+    private function cellToObject(Node $op): int
+    {
+        if (!$this->ct->has('stdClass')) {
+            $this->reject('cast to object', '');
+        }
+        $c = $this->cellOf($op);
+        $own = $this->cellOwned($op);
+        $mark = \count($this->tmpV);
+        if ($own) {
+            $this->pushTmp($c, 'c');
+        }
+        $d = $this->cellMark($this->f->newVreg());
+        $bagIn = $this->f->newVreg();
+        $isObj = $this->f->newBlock();
+        $notObj = $this->f->newBlock();
+        $isArr = $this->f->newBlock();
+        $notArr = $this->f->newBlock();
+        $isNull = $this->f->newBlock();
+        $scalar = $this->f->newBlock();
+        $mk = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $tag = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+        $this->emit(new LirOp('cbr', -1, [$tag], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $isObj->id, $notObj->id));
+        $this->start($isObj);
+        $this->cellRetain($c);
+        $this->emit(new LirOp('mov', $d, [$c]));
+        $this->br($join);
+        $this->start($notObj);
+        $this->emit(new LirOp('cbr', -1, [$tag], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $isArr->id, $notArr->id));
+        $this->start($isArr);
+        $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        $this->call(ArrayRuntime::RETAIN, [$p], '');
+        $this->emit(new LirOp('mov', $bagIn, [$p]));
+        $this->br($mk);
+        $this->start($notArr);
+        $this->emit(new LirOp('cbr', -1, [$c, $this->cellConst(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $isNull->id, $scalar->id));
+        $this->start($isNull);
+        $this->emit(new LirOp('const', $bagIn, [], 0));
+        $this->br($mk);
+        $this->start($scalar);
+        $tmp = "\0objsc" . (string)$this->kfN++;
+        $this->locals[$tmp] = $c;
+        $this->localKind[$tmp] = 'c';
+        $lit = new \Compile\Mir\ArrayLit([new \Compile\Mir\ArrayElement_(new \Compile\Mir\StringConst('scalar', Type::string_()), new \Compile\Mir\LoadLocal($tmp, Type::cell()))],
+            Type::assoc(Type::string_(), Type::cell()));
+        $this->emit(new LirOp('mov', $bagIn, [$this->arrayLit($lit)]));
+        $this->start($mk);
+        $this->late[self::TOBAG] = true;
+        $bag = $this->call(self::TOBAG, [$bagIn], 'i');
+        $this->checkExc($this->stmtLive);
+        $o = $this->newBare('stdClass');
+        $this->emit(new LirOp('st', -1, [$bag, $o], $this->ct->classes['stdClass']->bagOffset()));
+        $this->emit(new LirOp('mov', $d, [$this->boxPayload($o, MemoryAbi::CELL_TAG_OBJ)]));
+        $this->start($join);
+        $this->truncTmp($mark);
+        if ($own) {
+            $this->cellDrop($c);
+        }
+        return $d;
+    }
+
     /** A fresh object of class `$c` with no constructor and no declared defaults to run (stdClass). */
     private function newBare(string $c): int
     {

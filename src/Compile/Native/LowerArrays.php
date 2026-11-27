@@ -596,6 +596,19 @@ trait LowerArrays
         }
         if (self::freshArr($n->array)) {
             $rk = self::kind($n->type);
+            if ($rk === 'c' && $n->type->kind !== Type::KIND_UNION) {
+                // `f()['k']` of a cell: the element taken out with a count of its own before the temp goes, held by the site
+                // to the end of the statement as the borrow the read answers
+                $mark = \count($this->tmpV);
+                $a = $this->arrBase($n->array);
+                $this->pushTmp($a, 'a');
+                $r = $this->arrayGetFrom($n, $a);
+                $this->truncTmp($mark);
+                $this->cellRetain($r);
+                $this->arrRelease($a);
+                $this->holdCellResult($r);
+                return $r;
+            }
             if (($rk !== 'i' && $rk !== 'f') || $n->type->kind === Type::KIND_UNION) {
                 // ponytail: a counted element of a call's result would need its own +1 the plan does not track
                 $this->reject('element read off a fresh array temp', $n->type->toString());
@@ -1047,8 +1060,10 @@ trait LowerArrays
             } elseif ($t instanceof ArrayAccess_ && $t->type->kind === Type::KIND_NULL && self::pureIndex($t->index) && self::pureRecv($t->array)) {
                 // an element the front end proved null (`["x" => null]`): never set
                 $h = $this->kInt(0);
-            } elseif ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 's' && $t->index->type->kind === Type::KIND_INT && !$this->freshStr($t->array)) {
-                $h = $this->strOffsetSet($t);
+            } elseif ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 's' && !$this->freshStr($t->array)
+                && ($t->index->type->kind === Type::KIND_INT || isset($this->callees['__mir_str_offset_isset_key']))) {
+                // (a key of another type: php's isset key, PHP_INT_MIN when no string has it)
+                $h = $this->strOffsetSet($this->strKeyed($t, 'isset') ?? $t);
             } elseif ($t instanceof ArrayAccess_ && $t->type->kind === Type::KIND_CELL) {
                 $h = $this->cellElemSet($t);
             } elseif ($t instanceof ArrayAccess_) {
@@ -1061,6 +1076,14 @@ trait LowerArrays
                 // a cell static / `$GLOBALS['x']`: set unless it holds null
                 $h = $this->f->newVreg();
                 $this->emit(new LirOp('cset', $h, [$this->expr($t), $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
+            } elseif ($t instanceof \Compile\Mir\Call && self::kind($t->type) === 'c') {
+                // a desugared read the front end hands isset as a call (`isset($GLOBALS[$k])`: `__mc_globals`): set unless null
+                $c = $this->expr($t);
+                $h = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $h, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
+                if ($this->cellOwned($t)) {
+                    $this->cellDrop($c);
+                }
             } else {
                 $this->rejectNode($t);
             }
@@ -1264,14 +1287,25 @@ trait LowerArrays
             $this->ternArm($n->right, $fk, $this->own->condOwnedTemp($n) ? $this->own->condFlavor($n->type) : '', $d);
             return $d;
         }
-        if ($fk === 's' && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 's' && $l->index->type->kind === Type::KIND_CELL
-            && !$this->freshStr($l->array) && self::pureArith($l->index) && self::kind($n->right->type) === 's') {
-            // an offset the front end left in a cell (`$i = $s->col - 1`): its int, then the typed probe below
-            $iv = $this->numOf($l->index, 'i');
-            $in = "\0sidx" . (string)$this->nCellRecv++;
-            $this->locals[$in] = $iv;
-            $this->localKind[$in] = 'i';
-            $l = new ArrayAccess_($l->array, new LoadLocal($in, Type::int_()), $l->type);
+        if ($fk === 's' && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 's' && $this->freshStr($l->array) && self::kind($n->right->type) === 's') {
+            // `sb()[si()] ?? d`: the fresh base held in a temp (evaluated once, before the key), released after
+            $mark = \count($this->tmpV);
+            $sv = $this->expr($l->array);
+            $this->pushTmp($sv, 's');
+            $tmp = "\0sbase" . (string)$this->kfN++;
+            $this->locals[$tmp] = $sv;
+            $this->localKind[$tmp] = 's';
+            $n->left = new ArrayAccess_(new LoadLocal($tmp, Type::string_()), $l->index, $l->type);
+            $r = $this->coalesce($n);
+            $n->left = $l;
+            $this->truncTmp($mark);
+            $this->release($sv);
+            return $r;
+        }
+        if ($fk === 's' && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 's' && ($l->index->type->kind !== Type::KIND_INT || !self::pureArith($l->index))
+            && !$this->freshStr($l->array) && self::pureRecv($l->array) && self::kind($n->right->type) === 's') {
+            // an offset of another type (a cell `$i = $s->col - 1`, a string): php's `??` key, then the typed probe below
+            $l = $this->strKeyed($l, 'coalesce') ?? $l;
         }
         if ($fk === 's' && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 's' && $l->index->type->kind === Type::KIND_INT
             && !$this->freshStr($l->array) && self::pureArith($l->index) && self::kind($n->right->type) === 's') {
@@ -1374,6 +1408,29 @@ trait LowerArrays
             $this->br($join);
             $this->start($no);
             $this->ternArm($n->right, 'o', 'obj', $d);
+            $this->start($join);
+            return $d;
+        }
+        if (($fk === 'a' || $fk === 'o') && $l instanceof LoadLocal && self::kind($l->type) === $fk && $this->isRef($l->name) && $this->nullStatic($l->name)
+            && self::enumOf($l->type) === null && self::enumOf($n->right->type) === null) {
+            // `static $c = null; … $c ??= f()`: a static declared null holds the zero word until stored ({@see nullStatic}, isset's
+            // rule): the static's value when set, else the default; owned on both arms when the front end says so
+            $own = $this->own->condOwnedTemp($n);
+            $fl = $own ? ($fk === 'o' ? 'obj' : $this->own->condFlavor($n->type)) : '';
+            $d = $this->f->newVreg();
+            $hit = $this->f->newBlock();
+            $no = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $w = $this->expr($l);
+            $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'ne', $hit->id, $no->id));
+            $this->start($hit);
+            if ($own) {
+                $this->call($fk === 'o' ? ObjectRuntime::RETAIN : ArrayRuntime::RETAIN, [$w], '');
+            }
+            $this->emit(new LirOp('mov', $d, [$w]));
+            $this->br($join);
+            $this->start($no);
+            $this->ternArm($n->right, $fk, $fl, $d);
             $this->start($join);
             return $d;
         }
@@ -2108,7 +2165,8 @@ trait LowerArrays
         $this->elemReadCoOwn($v, $n->name, $r);
         if (VecCopyOnAssign::copies($v, $n->name, $this->mutatedArrays)) {
             $r = $this->call(ArrayRuntime::COPY, [$r], 'i');
-        } elseif ($v instanceof LoadLocal && InsertMemoryOps::arrayAliasCoOwns($v->type, $n->type, [], [])) {
+        } elseif ($v instanceof LoadLocal && (InsertMemoryOps::arrayAliasCoOwns($v->type, $n->type, [], [])
+            || isset(self::$closureAliasStores[\spl_object_id($n)]))) {
             $this->call(ArrayRuntime::RETAIN, [$r], '');
         } elseif (($v instanceof \Compile\Mir\PropertyAccess_ || $v instanceof \Compile\Mir\StaticProp_) && isset($this->ownLocals[$n->name])) {
             // the local co-owns the property's buffer, so a later write separates it (php's COW)

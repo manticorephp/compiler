@@ -1,6 +1,5 @@
 <?php
-// native: a Closure[] copied to a second local whose source is then unset frees closures the copy still holds (SIGSEGV in obj_release).
-// issue: #835
+// A Closure[] copied to a second local whose source is then unset keeps the closures the copy holds (native: the copy co-owns the buffer, #835).
 // @native
 final class Pad { public string $s; public function __construct(int $i) { $this->s = str_repeat('p', 10 + $i); }
   public function hook(): \Closure { return function (): int { return strlen($this->s); }; } }

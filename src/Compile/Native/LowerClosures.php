@@ -16,6 +16,7 @@ use Compile\Mir\MethodCall_;
 use Compile\Mir\Param;
 use Compile\Mir\PropertyAccess_;
 use Compile\Mir\Return_;
+use Compile\Mir\StoreLocal;
 use Compile\Mir\Type;
 
 /**
@@ -48,6 +49,12 @@ trait LowerClosures
     private static array $cloMeta = [];
     /** @var array<string, bool> closure fns declared outside any class (global scope) */
     private static array $unscoped = [];
+    /**
+     * `$b = $a` stores between closure-element arrays (spl_object_id of the StoreLocal): the plan co-owns them by a
+     * retain ({@see InsertMemoryOps::arrayAliasCoOwns}), which the erased `vec[cell]` types no longer answer.
+     * @var array<int, bool>
+     */
+    private static array $closureAliasStores = [];
 
     /**
      * A private / protected member of a typed receiver from a scope that may not see it raises php's Error: a function or
@@ -218,6 +225,7 @@ trait LowerClosures
         self::noteClosureInvokes($m);
         self::$unscoped = $m->unscopedClosures;
         $capN = self::captureCounts($m);
+        self::$closureAliasStores = [];
         foreach ($m->functions as $fd) {
             /** @var array<string, bool> $cellParams params the front end left untyped (php: mixed): cells */
             $cellParams = [];
@@ -233,6 +241,10 @@ trait LowerClosures
             $stack = [$fd->body];
             while ($stack !== []) {
                 $n = \array_pop($stack);
+                if ($n instanceof StoreLocal && $n->value instanceof LoadLocal
+                    && \Compile\Mir\Passes\InsertMemoryOps::arrayAliasCoOwns($n->value->type, $n->type, [], [])) {
+                    self::$closureAliasStores[\spl_object_id($n)] = true;
+                }
                 $e = self::eraseType($n->type);
                 if ($e !== null) {
                     $n->type = $e;

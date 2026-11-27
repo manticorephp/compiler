@@ -1,0 +1,8 @@
+1: isset=true coalesce=b empty=false
+"2": isset=true coalesce=c empty=false
+"x": isset=false coalesce=d empty=true
+-1: isset=true coalesce=c empty=false
+"0": isset=true coalesce=a empty=false
+bcc
+sb si string(1) "b"
+sb string(1) "q"

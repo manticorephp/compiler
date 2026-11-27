@@ -714,6 +714,13 @@ final class Lower
                             $extra[] = $h;
                         }
                     }
+                    if (($n instanceof ArrayAccess_ || $n instanceof StoreElement) && $n->array->type->kind === Type::KIND_STRING
+                        && $n->index->type->kind !== Type::KIND_INT) {
+                        // a string offset of another type: php's key rules in the prelude ({@see strKey})
+                        $extra[] = '__mir_str_offset';
+                        $extra[] = '__mir_str_offset_isset_key';
+                        $extra[] = '__mir_str_offset_coalesce_key';
+                    }
                     if (($n instanceof BitOp || $n instanceof BitNot_) && $n->type->kind === Type::KIND_STRING) {
                         // byte-wise `& | ^ ~` of strings ({@see strBitop})
                         $extra[] = Routes::STR_BITOP;
