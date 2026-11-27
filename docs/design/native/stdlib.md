@@ -2845,3 +2845,5 @@ alloc_churn (1.33×), spectralnorm (1.32×), fibers (1.28–1.29×: untouched th
 list alloc), http_parse / http_scale (1.21–1.26×), funcarr / htmlspecialchars / assoc / typed_coerce (1.21–1.23×),
 loop (1.20×), dyn_dispatch's property reads by a run-time name (3–5× per row) and `new $c` (2.3×), generator_yield (1.49×: the value's cell conversion and `%` in the loop, three calls became two), and
 the self-compile wall (1.10×). "Every case at or under ~1.1×" is not reached: 14 cases are above 1.2×, 22 above 1.1×.
+
+**Round 8 merged into the epic** (`8ba67b03f`, 2026-11-27): `bin/build` three times, gen1 == gen2 == gen3 (`f9d787d6`, stdlib `3cfd76c6`, `0.19.0-dev`); `tests/native/run.sh -P 4` 540 / 540, scaling ok (×2.45 cpu, ×2.10 rss).
