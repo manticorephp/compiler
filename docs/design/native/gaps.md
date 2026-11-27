@@ -571,6 +571,19 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - Refused, open: 85, the long tail listed in `stdlib.md` §51 (front-end typing gaps read by a local, 22; erased /
   dynamic receivers; `#[Struct]`; FFI `f32`; SplFixedArray by-ref foreach; unknown-element REF cells).
 
+## Refusal round 13 (2026-11-27, `spike/native-ref13`; detail: `stdlib.md` §54)
+
+- Tally (all `tests/aot`, macOS arm64, `--run`): base `873a842a4` pass 2874, wrong 29, refused 85 (2 990 cases); final
+  **pass 2891, wrong 25, refused 74** (2 992 cases, two new). No case that passed fails now.
+- Closed: #835 (a closure-array alias co-owns its buffer: the plan's answer taken before the closure erasure), shapes
+  checked at the boundary (field reads guard their claim, shape parameters keep the argument's buffer), string offsets
+  of any key type through the prelude's key rules, FFI `f32` results, `(object)` / `(array)` casts of objects, cells
+  and scalars, `Enum::from` of an erased argument, `??=` on a null static, never-stored null statics, enum
+  conditionals with a null arm, `isset($GLOBALS[$k])`, cell reads off fresh array temps, narrowed `mixed` properties.
+- Open: wrong 25 (TLS WebSocket 3, Ds / SplFixedArray cycles 4, temp lifetime 3, backtrace 3, lazy objects 2, shapes
+  inside containers 2, singles), refused 74 (front-end typing gaps ~18, erased receivers, `#[Struct]`, SplFixedArray,
+  unknown-element REF cells, mysqli) — `stdlib.md` §54.
+
 ## Build-speed roadmap (2026-11-23)
 
 Self-compile after the memory rounds: 850–930 s wall, front end ~70 s, the rest of the backend on one core. Order:

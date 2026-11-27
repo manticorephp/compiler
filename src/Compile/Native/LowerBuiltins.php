@@ -1349,8 +1349,8 @@ trait LowerBuiltins
         $k = $t->kind;
         $tags = match (true) {
             $k === Type::KIND_BOOL => [MemoryAbi::CELL_TAG_BOOL],
-            $k === Type::KIND_INT => [MemoryAbi::CELL_TAG_INT],
-            $k === Type::KIND_FLOAT => [MemoryAbi::CELL_TAG_INT, -1],
+            $k === Type::KIND_INT => [MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT],
+            $k === Type::KIND_FLOAT => [MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT, -1],
             $k === Type::KIND_STRING => [MemoryAbi::CELL_TAG_PTR],
             $t->isArray() => [MemoryAbi::CELL_TAG_ARRAY],
             $k === Type::KIND_OBJ => [MemoryAbi::CELL_TAG_OBJ],
