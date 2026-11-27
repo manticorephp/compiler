@@ -5,13 +5,20 @@ namespace Compile\Native;
 /**
  * Hoists constants (magic numbers, wide immediates, float bit patterns; widest first) out of
  * call-free loops into the loop's single outside predecessor. Loops come from
- * layout back edges (the function entry block counts as an entry edge); Lower and CfgClean keep a loop's blocks contiguous.
+ * layout back edges (the function entry block counts as an entry edge); Lower and CfgClean keep a loop's blocks contiguous,
+ * except cold paths, which Lower lays out at the end of the function. A loop is its back edge's span, plus the cold
+ * blocks that leave the span and come back into it (an overflow arm going on in floats), minus the span's blocks that
+ * leave for good (a raise): the call-free test and the candidates look at the blocks that reach the back edge again. A
+ * hoisted constant is not live in a block that leaves (exact ranges), so that block's call costs it nothing.
  * Also addresses (`adr` of a symbol, `fslot`): no operands, no memory access.
- * ponytail: constants and addresses only, at most MAX per loop (register pressure), no general invariants.
+ * ponytail: constants and addresses only, at most MAX per loop (register pressure), no general invariants; a span holding
+ * a call or entered from a cold block is walked only up to SPAN blocks, a cold path back into it up to COLD blocks.
  */
 final class Licm
 {
     private const MAX = 4;
+    private const SPAN = 512;
+    private const COLD = 32;
 
     public static function run(LirFunc $f): void
     {
@@ -24,6 +31,10 @@ final class Licm
         $defs = [];
         /** @var int[] $calls position → calls in the blocks before it: a call-free span in O(1) */
         $calls = [0];
+        /** @var array<int, int[]> $preds block position → predecessor positions */
+        $preds = [];
+        /** @var array<int, int[]> $succs block position → successor positions */
+        $succs = [];
         foreach ($f->blocks as $i => $b) {
             $n = 0;
             foreach ($b->ops as $op) {
@@ -35,58 +46,142 @@ final class Licm
                 }
             }
             $calls[$i + 1] = $calls[$i] + $n;
+            $succs[$i] = [];
+            foreach ($b->successors() as $s) {
+                $preds[$index[$s]][] = $i;
+                $succs[$i][] = $index[$s];
+            }
         }
         /** @var array<int, array{int, int}> $loops */
         $loops = [];
-        foreach ($f->blocks as $j => $b) {
-            foreach ($b->successors() as $s) {
-                if ($index[$s] <= $j) {
-                    $loops[] = [$index[$s], $j];
+        foreach ($succs as $j => $ss) {
+            foreach ($ss as $s) {
+                if ($s <= $j) {
+                    $loops[] = [$s, $j];
                 }
             }
         }
         \usort($loops, static fn(array $a, array $b): int => ($a[1] - $a[0]) <=> ($b[1] - $b[0]));
         foreach ($loops as [$lo, $hi]) {
-            if ($calls[$hi + 1] === $calls[$lo]) {
-                self::hoist($f, $index, $defs, $lo, $hi);
+            if ($lo === 0) {
+                continue;
+            }
+            /** @var array<int, bool> $entries outside blocks entering the span */
+            $entries = [];
+            for ($i = $lo; $i <= $hi; $i++) {
+                foreach ($preds[$i] ?? [] as $p) {
+                    if ($p < $lo || $p > $hi) {
+                        $entries[$p] = true;
+                    }
+                }
+            }
+            $callFree = $calls[$hi + 1] === $calls[$lo];
+            if (\count($entries) === 1 && $callFree) {
+                self::hoist($f, $defs, (int)\array_key_first($entries), \range($lo, $hi));
+                continue;
+            }
+            if ($entries === [] || \count($entries) > 4 || $hi - $lo >= self::SPAN) {
+                continue;
+            }
+            foreach ($entries as $pre => $_) {
+                $cold = self::cold($preds, $lo, $hi, $pre, $entries);
+                if ($cold === null) {
+                    continue;
+                }
+                $body = self::body($preds, $lo, $hi, $cold);
+                foreach ($body as $i) {
+                    if ($calls[$i + 1] !== $calls[$i]) {
+                        continue 3;
+                    }
+                }
+                self::hoist($f, $defs, $pre, $body);
+                continue 2;
             }
         }
     }
 
     /**
-     * The span `[$lo, $hi]` holds no call (checked by the caller).
-     * @param array<int, int> $index
-     * @param array<int, int> $defs
+     * The blocks outside span `[$lo, $hi]` on paths that leave it and come back without passing `$pre`, when every
+     * other entry of the span is one of them and they have no entry of their own (so `$pre` dominates the loop); null
+     * otherwise.
+     * @param array<int, int[]> $preds
+     * @param array<int, bool> $entries
+     * @return array<int, bool>|null
      */
-    private static function hoist(LirFunc $f, array $index, array $defs, int $lo, int $hi): void
+    private static function cold(array $preds, int $lo, int $hi, int $pre, array $entries): ?array
     {
-        if ($lo === 0) {
-            return;
-        }
-        $pre = -1;
-        $entries = 0;
-        // a second entry ends the scan: a cold block laid out last that branches back is a layout "loop" spanning most of
-        // the function, entered by every overflow branch above it (frame_large: 18 s of Licm when scanned in full)
-        foreach ($f->blocks as $i => $b) {
-            if ($i >= $lo && $i <= $hi) {
-                continue;
+        /** @var array<int, bool> $back outside blocks reaching the span, not through `$pre` */
+        $back = [];
+        $work = [];
+        foreach ($entries as $e => $_) {
+            if ($e !== $pre) {
+                $back[$e] = true;
+                $work[] = $e;
             }
-            foreach ($b->successors() as $s) {
-                if ($index[$s] >= $lo && $index[$s] <= $hi) {
-                    $entries++;
-                    $pre = $i;
-                    if ($entries > 1) {
-                        return;
+        }
+        while ($work !== []) {
+            $i = \array_pop($work);
+            foreach ($preds[$i] ?? [] as $p) {
+                if (($p < $lo || $p > $hi) && $p !== $pre && !isset($back[$p])) {
+                    if (\count($back) >= self::COLD) {
+                        return null;
                     }
+                    $back[$p] = true;
+                    $work[] = $p;
                 }
             }
         }
-        if ($entries !== 1 || $f->blocks[$pre]->ops[\count($f->blocks[$pre]->ops) - 1]->op !== 'br') {
+        // each of them must also be reached from the span: a block reaching it from elsewhere is a second entry
+        foreach ($back as $i => $_) {
+            foreach ($preds[$i] ?? [] as $p) {
+                if (($p < $lo || $p > $hi) && !isset($back[$p])) {
+                    return null;
+                }
+            }
+            if (!isset($preds[$i])) {
+                return null;
+            }
+        }
+        return $back;
+    }
+
+    /**
+     * The loop's blocks that reach its back edge (block `$hi`) again: the span's and the cold ones'.
+     * @param array<int, int[]> $preds
+     * @param array<int, bool> $cold
+     * @return int[]
+     */
+    private static function body(array $preds, int $lo, int $hi, array $cold): array
+    {
+        $in = [$hi => true];
+        $work = [$hi];
+        while ($work !== []) {
+            $i = \array_pop($work);
+            foreach ($preds[$i] ?? [] as $p) {
+                if ((($p >= $lo && $p <= $hi) || isset($cold[$p])) && !isset($in[$p])) {
+                    $in[$p] = true;
+                    $work[] = $p;
+                }
+            }
+        }
+        $out = \array_keys($in);
+        \sort($out);
+        return $out;
+    }
+
+    /**
+     * Hoist the widest constants of blocks `$blocks` (call-free, dominated by `$pre`: checked by the caller) into `$pre`.
+     * @param array<int, int> $defs
+     * @param int[] $blocks
+     */
+    private static function hoist(LirFunc $f, array $defs, int $pre, array $blocks): void
+    {
+        if ($f->blocks[$pre]->ops[\count($f->blocks[$pre]->ops) - 1]->op !== 'br') {
             return;
         }
         /** @var array<int, int> $cand vreg → words */
         $cand = [];
-        for ($i = $lo; $i <= $hi; $i++) {
+        foreach ($blocks as $i) {
             foreach ($f->blocks[$i]->ops as $op) {
                 if (($op->op === 'const' || $op->op === 'fconst') && ($defs[$op->dst] ?? 0) === 1 && $op->imm !== 0) {
                     $cand[$op->dst] = self::words($op->imm) + ($op->op === 'fconst' ? 1 : 0);
@@ -98,9 +193,12 @@ final class Licm
         \arsort($cand);
         /** @var array<int, bool> $take */
         $take = \array_fill_keys(\array_slice(\array_keys($cand), 0, self::MAX), true);
+        if ($take === []) {
+            return;
+        }
         /** @var LirOp[] $moved */
         $moved = [];
-        for ($i = $lo; $i <= $hi; $i++) {
+        foreach ($blocks as $i) {
             $b = $f->blocks[$i];
             /** @var LirOp[] $kept */
             $kept = [];
