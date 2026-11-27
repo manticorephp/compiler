@@ -32,6 +32,10 @@ final class JsonRuntime
     private const DNUM = '__nrt_json_dnum';
     private const DARR = '__nrt_json_darr';
     private const DOBJ = '__nrt_json_dobj';
+    private const DKEY = '__nrt_json_dkey';
+    /** bss: {@see KEYS_N} interned object keys ({@see dkey}) */
+    private const KEYS = 'nrt_json_keys';
+    private const KEYS_N = 1024;
     /** `(s, c, flags, maxDepth, depth)` → s: cell `c`. */
     private const CELL = '__nrt_json_cell';
     /** `(s, a, flags, maxDepth, depth)` → s: raw array `a` (NULL = empty). */
@@ -113,6 +117,8 @@ final class JsonRuntime
             $this->dnum($b);
         } elseif ($name === self::DARR) {
             $this->darr($b);
+        } elseif ($name === self::DKEY) {
+            $this->dkey($b);
         } elseif ($name === self::DOBJ) {
             $this->dobj($b);
         } elseif ($name === self::OBJ) {
@@ -1801,6 +1807,76 @@ final class JsonRuntime
     }
 
     /**
+     * `dkey(s, i, n)`: an object key whose body starts at `i` → +1 string as {@see dstr}, interned: a record payload
+     * repeats its key set per row, so a plain key (no escape, control or byte >= 0x80, not empty) is looked up by its
+     * hash in a direct-mapped table of {@see KEYS} slots and the held string handed back (no allocation; the array's
+     * key compare then hits on the address); a miss makes the string and takes the slot (the LLVM path's `jd_key`).
+     */
+    private function dkey(LirBuilder $b): void
+    {
+        $this->rt->bss[self::KEYS] = 8 * self::KEYS_N;
+        $s = $b->param();
+        $i0 = $b->param();
+        $n = $b->param();
+        $slow = $b->block();
+        $e = $b->f->newVreg();
+        $b->mov($e, $i0);
+        $h = $b->k(0);
+        $sl = $b->block();
+        $sb = $b->block();
+        $sn = $b->block();
+        $sh = $b->block();
+        $found = $b->block();
+        $b->br($sl);
+        $b->at($sl);
+        $b->cbr('ge', $e, $n, false, $slow, $sb);
+        $b->at($sb);
+        $c = $b->f->newVreg();
+        $b->emit(new LirOp('ldb', $c, [$s, $e]));
+        $b->cbr('eq', $c, 0x22, true, $found, $sn);
+        $b->at($sn);
+        // `\`, a control byte or a byte >= 0x80: the general path judges it
+        $sn2 = $b->block();
+        $b->cbr('eq', $c, 0x5c, true, $slow, $sn2);
+        $b->at($sn2);
+        $b->cbr('lo', $b->addi($c, -0x20), $b->k(0x60), false, $sh, $slow);
+        $b->at($sh);
+        $b->op('add', $b->op('mul', $h, $b->k(31)), $c, $h);
+        $b->addi($e, 1, $e);
+        $b->br($sl);
+        $b->at($found);
+        $len = $b->op('sub', $e, $i0);
+        $look = $b->block();
+        $b->cbr('eq', $len, 0, true, $slow, $look);
+        $b->at($look);
+        $b->st($b->addi($e, 1), $b->adr(self::DPOS), 0);
+        $sp = $b->op('add', $b->adr(self::KEYS), $b->op('mul', self::andk($b, $h, self::KEYS_N - 1), $b->k(8)));
+        $occ = $b->ld($sp, 0);
+        $miss = $b->block();
+        $c1 = $b->block();
+        $c2 = $b->block();
+        $hit = $b->block();
+        $b->cbr('eq', $occ, 0, true, $miss, $c1);
+        $b->at($c1);
+        $b->cbr('ne', $b->ld($occ, self::LEN), $len, false, $miss, $c2);
+        $b->at($c2);
+        $src = $b->op('add', $s, $i0);
+        $b->cbr('eq', $b->callInt32('memcmp', [$occ, $src, $len]), 0, true, $hit, $miss);
+        $b->at($hit);
+        $b->call(Runtime::RETAIN, [$occ], false);
+        $b->ret($occ);
+        $b->at($miss);
+        $out = $b->call(Runtime::ALLOC, [$len]);
+        $b->call('memcpy', [$out, $b->op('add', $s, $i0), $len], false);
+        $b->call(Runtime::RELEASE, [$occ], false);
+        $b->call(Runtime::RETAIN, [$out], false);
+        $b->st($out, $sp, 0);
+        $b->ret($out);
+        $b->at($slow);
+        $b->ret($b->call(self::DSTR, [$s, $i0, $n]));
+    }
+
+    /**
      * `dobj(s, i, n, depth, assoc, maxd)`: the object whose `{` is before `i` → an owned cell: an assoc array, or
      * (`assoc` 0) the stdClass `__mc_json_object` makes of it. A key php reads as an int (`"12"`) goes through
      * `lookup_s` / `set_s` (their int-key rule); any other key is found or pushed directly; a repeated key keeps its
@@ -1847,7 +1923,7 @@ final class JsonRuntime
         $b->at($kq);
         $b->cbr('ne', $b->ldb($b->op('add', $s, $i)), 0x22, true, $fail, $q);
         $b->at($q);
-        $b->mov($key, $b->call(self::DSTR, [$s, $b->addi($i, 1), $n]));
+        $b->mov($key, $b->call(self::DKEY, [$s, $b->addi($i, 1), $n]));
         $kok = $b->block();
         $b->cbr('eq', $key, 0, true, $fail, $kok);
         $b->at($kok);

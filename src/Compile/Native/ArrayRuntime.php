@@ -535,6 +535,32 @@ final class ArrayRuntime
         $b->ret();
     }
 
+    /**
+     * {@see release} of array `$a` inline (a nested element in the dtor's loops): rc − 1 on a heap buffer, the dtor at
+     * 0 — one call per level of a deep structure instead of two. NBE_CHECK keeps the call (its underflow check).
+     */
+    private static function releaseInline(LirBuilder $b, int $a): void
+    {
+        if (Program::$check) {
+            $b->call(self::RELEASE, [$a], false);
+            return;
+        }
+        $nn = $b->block();
+        $dec = $b->block();
+        $free = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $a, 0, true, $done, $nn);
+        $b->at($nn);
+        $b->cbr('eq', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_MAGIC), false, $dec, $done);
+        $b->at($dec);
+        $rc = $b->addi($b->ld($a, MemoryAbi::ARRAY_RC_OFFSET), -1);
+        $b->st($rc, $a, MemoryAbi::ARRAY_RC_OFFSET);
+        $b->cbr('le', $rc, 0, true, $free, $done);
+        $b->at($free);
+        $b->call(self::DTOR, [$a, $b->k(1)], false);
+        $b->at($done);
+    }
+
     /** Drop every string key, every element the hint names rc-managed (`walk`), the index, the block. */
     private function dtor(LirBuilder $b): void
     {
@@ -571,7 +597,7 @@ final class ArrayRuntime
         // nested array without the cell_drop one)
         $drops = [
             MemoryAbi::ARRAY_ELEM_HINT_STR => static fn(LirBuilder $b, int $w) => $b->call(Runtime::RELEASE, [$w], false),
-            MemoryAbi::ARRAY_ELEM_HINT_ARR => static fn(LirBuilder $b, int $w) => $b->call(self::RELEASE, [$w], false),
+            MemoryAbi::ARRAY_ELEM_HINT_ARR => static fn(LirBuilder $b, int $w) => self::releaseInline($b, $w),
             MemoryAbi::ARRAY_ELEM_HINT_OBJ => static fn(LirBuilder $b, int $w) => $b->call(ObjectRuntime::RELEASE, [$w], false),
             MemoryAbi::ARRAY_ELEM_HINT_CELL => static function (LirBuilder $b, int $w): void {
                 $tg = $b->block();
@@ -584,7 +610,7 @@ final class ArrayRuntime
                 $t = self::andk($b, self::lsr($b, $w, MemoryAbi::CELL_TAG_SHIFT), MemoryAbi::CELL_TAG_MASK);
                 $b->cbr('eq', $t, MemoryAbi::CELL_TAG_ARRAY, true, $arr, $other);
                 $b->at($arr);
-                $b->call(self::RELEASE, [self::andk($b, $w, MemoryAbi::CELL_PAYLOAD_MASK)], false);
+                self::releaseInline($b, self::andk($b, $w, MemoryAbi::CELL_PAYLOAD_MASK));
                 $b->br($skip);
                 $b->at($other);
                 // ints, bools and null hold nothing
@@ -634,7 +660,12 @@ final class ArrayRuntime
         $b->at($hlive);
         $b->cbr('eq', $kind, MemoryAbi::ARRAY_KIND_STRING, true, $hkey, $hval);
         $b->at($hkey);
-        $b->call(Runtime::RELEASE, [$b->ld($e, self::H + self::K_OFF)], false);
+        // an immortal key (a literal) without the call
+        $hk = $b->ld($e, self::H + self::K_OFF);
+        $hrel = $b->block();
+        $b->cbr('lt', $b->ld($hk, MemoryAbi::STRING_RC_OFFSET), 0, true, $hval, $hrel);
+        $b->at($hrel);
+        $b->call(Runtime::RELEASE, [$hk], false);
         $b->at($hval);
         $b->cbr('eq', $rcEl, 0, true, $hnext, $hdrop);
         $b->at($hdrop);
@@ -1253,6 +1284,11 @@ final class ArrayRuntime
         $k = $b->ld($e, self::H + self::K_OFF);
         $b->cbr('eq', $b->ld($e, self::H), MemoryAbi::ARRAY_KIND_STRING, true, $s, $n);
         $b->at($s);
+        // a literal or an already hashed key: its cached hash without the call
+        $b->mov($h, $b->ld($k, MemoryAbi::STRING_HASH_OFFSET));
+        $calc = $b->block();
+        $b->cbr('ne', $h, 0, true, $done, $calc);
+        $b->at($calc);
         $b->mov($h, $b->call(self::HASH_STR, [$k]));
         $b->br($done);
         $b->at($n);
@@ -1835,6 +1871,10 @@ final class ArrayRuntime
             $bytes = $b->block();
             $b->cbr('ne', $b->ld($ek, MemoryAbi::STRING_LEN_OFFSET), $b->ld($key, MemoryAbi::STRING_LEN_OFFSET), false, $next, $bytes);
             $b->at($bytes);
+            // then the first byte (every string has one: its NUL), still before the call
+            $rest = $b->block();
+            $b->cbr('ne', $b->ldb($ek), $b->ldb($key), false, $next, $rest);
+            $b->at($rest);
             $b->cbr('ne', $b->call(self::STR_EQ, [$ek, $key]), 0, true, $hit, $next);
         };
         $b->cbr('lt', $len, self::INDEX_THRESHOLD, true, $lin, $idx);
