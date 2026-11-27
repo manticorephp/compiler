@@ -3019,3 +3019,5 @@ strpos (7), str_replace (3), explode (3), json (37), generator (55), fiber (14),
 **Linux gate owed:** everything here is backend-generic LIR / stdlib PHP, but the x86_64 isel sees new op mixes
 (the inline cell tests, the substr clamp, the bucket pool), and `Unsafe\find` changes strpos on both backends:
 `tests/native/run.sh --linux [--arch x86_64]` and the LLVM suite on Linux.
+
+**Round 9 + #829–#831 merged into the epic** (`4d51e2f30`, 2026-11-27): `bin/build` three times, gen2 == gen3 (`d6bd7f4a`, stdlib `3d17c8ce`); `tests/native/run.sh -P 4` 543 / 543, scaling ok (×2.17 instructions, ×2.10 footprint).
