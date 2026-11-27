@@ -99,6 +99,11 @@ trait LowerCells
         if (self::isNull($n)) {
             return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
         }
+        if ($n->type->kind === Type::KIND_NULL && ($n instanceof \Compile\Mir\StoreStaticProp_ || $n instanceof StoreLocal || $n instanceof \Compile\Mir\StoreProperty)) {
+            // an assignment of null used as a value (`fn () => self::$f = null`): the store, then its null
+            $this->stmt($n);
+            return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
+        }
         if ($n instanceof \Compile\Mir\NullCoalesce_ || $n instanceof \Compile\Mir\Isset_) {
             $mark = \count($this->tmpV);
             $held = $this->keysFirst($n);
@@ -1909,6 +1914,18 @@ trait LowerCells
         if ($this->unsetFetch && self::kind($l->array->type) === 'o') {
             // a nested unset's level of an object the front end typed: its offsetGet ({@see cellOffsetProbe} boxes it)
             return $this->cellOffsetProbe($l, $no);
+        }
+        $oc = \ltrim((string)($l->array->type->class ?? ''), '\\');
+        if ((self::kind($l->array->type) === 'o' || self::enumOf($l->array->type) !== null) && $oc !== ''
+            && (self::enumOf($l->array->type) !== null || ($this->ct->has($oc) && $this->ct->methodFn($oc, 'offsetGet') === ''))) {
+            // `$o['k'] ?? d` / isset over an object that is no ArrayAccess (a monomorphized clone's arm, `array_column`
+            // over enum cases): php's Error, the probe's value never reached
+            $this->raiseUsed['Error'] = true;
+            $this->raise('Error', $this->lit('Cannot use object of type ' . ($this->ct->has($oc) ? \ltrim($this->ct->classes[$oc]->display(), '\\') : $oc) . ' as array'), false);
+            $this->start($this->f->newBlock());
+            $this->br($no);
+            $this->start($this->f->newBlock());
+            return [$this->cellConst(MemoryAbi::CELL_NULL), $this->kInt(0)];
         }
         if (($pp = self::probedProp($l->array)) !== null) {
             // `$a[$k]->l['x'] ?? d`: a missing / null element answers `$no`, never a property read of null; the

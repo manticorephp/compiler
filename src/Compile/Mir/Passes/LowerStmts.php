@@ -867,7 +867,7 @@ trait LowerStmts
         $this->destrCounter = $this->destrCounter + 1;
         $pre = [];
         $sk = $array->kind;
-        if ($sk === Node::KIND_LOAD_LOCAL || $sk === Node::KIND_PROPERTY_ACCESS || $sk === Node::KIND_ARRAY_ACCESS) {
+        if ($sk === Node::KIND_LOAD_LOCAL || $sk === Node::KIND_PROPERTY_ACCESS || $sk === Node::KIND_ARRAY_ACCESS || $sk === Node::KIND_STATIC_PROP) {
             $base = \Compile\Mir\NodeClone::node($array);
         } else {
             $tmp = '__fe_rb_' . $n;

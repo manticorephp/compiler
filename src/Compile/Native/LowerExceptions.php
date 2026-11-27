@@ -123,6 +123,7 @@ trait LowerExceptions
         $this->finTry = [];
         $this->labels = [];
         $this->labelDepth = null;
+        $this->labelFin = null;
         $this->finPf = [];
         $this->finPv = [];
         $this->finH = [];
@@ -1102,12 +1103,20 @@ trait LowerExceptions
             $this->finPf = \array_slice($fp, 0, $i);
             $this->finPv = \array_slice($fv, 0, $i);
             $this->finH = \array_slice($fh, 0, $i);
+            // a label inside the finally body is a block per inlined copy (a goto stays inside its copy)
+            $savedLabels = $this->labels;
+            foreach ($t->finallyBody as $s) {
+                foreach (self::labelFinDepths($s, 0) as $ln => $_) {
+                    unset($this->labels[$ln]);
+                }
+            }
             foreach ($t->finallyBody as $s) {
                 if ($this->cur->terminated()) {
                     break;
                 }
                 $this->stmt($s);
             }
+            $this->labels = $savedLabels;
             $this->hLanding = $hl;
             $this->hExc = $he;
             $this->hLoops = $ho;

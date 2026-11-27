@@ -3091,6 +3091,80 @@ unboxed by its consumer; native loops are not unrolled.
 
 **Merged into the epic** (`9c14b0716`, 2026-11-27): `bin/build` three times, gen3 `694ad2dd` (stdlib `0d8fa36a`); `tests/native/run.sh -P 4` 544 / 544, scaling ok (×2.16 instructions, ×1.90 footprint); LLVM aot `div` 8, `num_union` 1, `bcmath` 4: all pass.
 
+## 51. Refusal round 10: references and the single refusals (2026-11-27, `spike/native-refusals`)
+
+Plan: gaps.md item 8's removal criterion "tests/aot refused 0 / wrong 0 on native". Base: the epic at `4d51e2f30`.
+Method: `tools/native_refusals.sh --run` over all of `tests/aot` (macOS arm64), each refusal traced with
+`NBE_REJECT_TRACE=1`, each wrong case compared against the LLVM backend and against `php`.
+
+### Tally
+
+| | base `4d51e2f30` | final |
+|---|---|---|
+| pass | 2826 | **2867** |
+| wrong | 28 | 29 (the extra one was refused before: `closure_container_no_leak`, #835) |
+| refused (incl. front-end / extern) | 127 | **85** |
+| skip | 2 | 2 |
+
+No case that passed before fails now.
+
+### What closed (by group)
+
+- **References (the step-7 group, 18 cases).** A by-ref foreach over an element or a static property is bound per element
+  like a property subject (front end, shared: `LowerFromAst::rebindRefTakenForeach`; `LowerStmts::foreachBindRef`
+  keeps a static subject live instead of copying it into a temp); natively the element subject is re-read (a borrow)
+  at each test and step (`LowerRefs::bindRefSubject`). `$w = &$p` across value classes: the typed side of an alias
+  with a cell becomes a cell local (`refKinds` / `widensToCell`, binding and `cellBound` updated so the box release
+  matches). A REF cell of a global (`["g" => &$g]` after `global $g`): every function's declaration of that global is
+  a cell (`MirFixups::refCellGlobals`), so the static box holds a cell as a REF cell's box must (reference-cells.md).
+  A typed element of a reference (a by-ref param's `$p[1]` into a by-ref param): a cell element through its REF box,
+  a typed one through `a_ref_slot` from the box's value word. A cell property / cell static into a typed by-ref
+  param (`sort($this->v)` of `mixed $v`, `array_pop(static::$stack)`): converted through a scratch (`refConvert`). A
+  typed local into a cell by-ref param (`$inc($s)` of `function (&$v)`): a temp box read back in the local's class
+  after the call (`BOX_BACK` post entry, the dynamic-call write-back `dynWriteBack`). A second element of one array
+  by reference (`swap($xs[0], $xs[2])`): through the slot the first one separated, a missing key raising before
+  anything grows. A reference to an uninitialized nullable / `mixed` typed property binds its null (`refInit`).
+- **Arrays.** An element write initializes an uninitialized typed array property (`propWriteBack` sets the init
+  bit); `unset($a[k1][k2])` through a typed scalar level walks php's FETCH_DIM_UNSET (absent: nothing; present: php's
+  Error) without writing (`unsetScalarLevel`); a nested write through a cell element the front end narrowed to an
+  array unboxes it (a REF element through its box) and boxes it back (`separated` / `writeBack`); a typed array
+  param re-kinded to cells (`$p = $p : vec[cell]`) is cellified; `reset` / `end` / … of a cell local;
+  `array_shift` / `array_pop` / `array_unshift` of a cell element or static route to their by-ref prelude bodies, and
+  `array_unshift_ref` gets its variadic pack.
+- **Dispatch / objects.** Targets that agree on the result but not on the parameters dispatch per arm, each arm
+  converting to its own parameter list (`dispatchBoxed` with a raw result class); 8.5 clone-with (property stores on
+  the copy); `Ffi\Ptr` `isNull()` / `offset()` / `->address` inline; an interface-typed `$x[$k]` is offsetGet's
+  cell; a global read as a cell answers null when its string / object binding was unset (`unset($GLOBALS['x'])`
+  stores the binding's null).
+- **Control flow.** `goto` out of a try with a finally runs the finally blocks it leaves (`labelFinDepths`); a label
+  inside a finally body is a block per inlined copy.
+- **Dead arms of monomorphized clones.** `if (!is_array($x))` over a typed object / scalar local is decided by the
+  type and the dead arm dropped (`MirFixups::pruneTypeConds`); what is left unreachable raises php's error instead of
+  refusing: an object / array key, `??` / isset on a non-ArrayAccess object, an object into an array parameter.
+
+### Wrong cases (29): all native-only
+
+Every one passes on the LLVM backend. Checked against `php` too: `var_dump_closure_nested` prints exactly what php 8.5
+prints natively; its expected file encodes the LLVM deviation, which is #811. The rest, by cause: TLS WebSocket
+listener (`ws_tls*`, 3: the client cannot connect), cycle collection of Ds / SplFixedArray containers (4 leak
+checks), array shapes not checked at the boundary (`shape_*`, 6), fresh temps freed at the statement end instead of
+at once (`doc_var_array_over_mixed_value`, `debug_backtrace_limit_and_callee_temps`, `leak_fresh_obj_arg_on_throw`),
+a resumed fiber's frames at their first-entry depth (`fiber_backtrace_depth`: the shadow ring keeps absolute
+indices), backtrace object / class fields, the error site of a by-name call, by-ref spread through a dynamic call,
+lazy objects, enum arrays through erased returns, `assoc_missing` / `string_as_array` / `nullable_string_builtins`
+(hand-written superset expectations), a closure-array alias freed by its source's unset (#835, newly unmasked).
+
+### Still refused (85)
+
+Long tail, mostly one case per reason: front-end typing gaps a local read meets (`load_local` of `unknown` /
+`string` / `float` / objects, 22), erased receivers and dynamic calls (`method_call : unknown`, `$ref = &invoke`,
+`new_dyn_obj : cell`), ternary arms of a type guard (`typecheck_dead_guard_arm`), `#[Struct]` value classes (2: the
+struct layout is not ported), FFI `f32` results, `manticore_unbox_int`, by-ref foreach over SplFixedArray, references
+to elements of an unknown-element array (`closure_cell_elem_unbox`), the `mysqli` reflection cell producer (2).
+
+**Linux gate owed:** the shared front-end change (by-ref foreach over element / static subjects bound per element)
+changes LLVM IR for those programs; LLVM `-k foreach` / `-k ref` / `-k static` passed on macOS (95 / 347 / 108).
+
 ## 52. Runtime round 11: crc32, the int|float accumulator, the footprint step (2026-11-27, `spike/native-rt11`)
 
 Plan: gaps.md items 8 / 9 (every bench case at or under ~1.1× of LLVM `-O2`), §49's list: crc32, int / int after #828

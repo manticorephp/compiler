@@ -1240,6 +1240,9 @@ final class Lower
             // a global: its declared class, which every function binding it shares (a scope that only stores null
             // into it must not make its static box a cell)
             $this->localKind[$n->name] = self::kind($n->type);
+        } elseif ($n instanceof \Compile\Mir\StaticLocalDecl_ && isset(MirFixups::$refCellGlobals[$n->cell])) {
+            // a global some function takes a REF cell of ({@see MirFixups::refCellGlobals}): a cell in every function
+            $this->localKind[$n->name] = 'c';
         } elseif ($n instanceof StoreLocal && ($n->type->kind === Type::KIND_NULL || (self::under($n->value)->kind === Node::KIND_NULL_CONST && $this->isRef($n->name)))) {
             // `$o = null` on an object local: the local's class comes from its other stores.
         } elseif ($n instanceof StoreLocal) {
@@ -1250,7 +1253,7 @@ final class Lower
                 // an erased value copied from a cell local (`foreach ($cell->children() as $c)`: the loop binds a cell)
                 $k = 'c';
             }
-            if ($this->isRef($n->name) && isset($this->rp->cellBound[$n->name])) {
+            if ($this->isRef($n->name) && (isset($this->rp->cellBound[$n->name]) || ($old === 'c' && isset($this->rp->cell[$n->name])))) {
                 // bound to a cell slot (`$r = &$o->p`): a cell whatever the front end types this store; boxed by refStore
                 $k = 'c';
             } elseif (($k === 'c' && ($old === 'i' || $old === 'f')) || ($old === 'c' && ($k === 'i' || $k === 'f'))
@@ -1533,6 +1536,8 @@ final class Lower
     private array $labels = [];
     /** @var array<string, int>|null each label's loop / switch depth in the function being lowered */
     private ?array $labelDepth = null;
+    /** @var ?array<string, int> label → try-with-finally depth ({@see labelFinDepths}) */
+    private ?array $labelFin = null;
 
     private function gotoBlock(string $label): LirBlock
     {
@@ -1543,6 +1548,41 @@ final class Lower
      * The loop / switch nesting depth of each label under `$n` (the length `breakTo` has there).
      * @return array<string, int>
      */
+    /**
+     * Label → the number of try-with-finally blocks around it (a finally body runs outside its own try, as
+     * {@see leaveFinallys} runs it).
+     * @return array<string, int>
+     */
+    private static function labelFinDepths(Node $n, int $d): array
+    {
+        if ($n instanceof \Compile\Mir\Label_) {
+            return [$n->name => $d];
+        }
+        if ($n instanceof \Compile\Mir\Closure_) {
+            return [];
+        }
+        $out = [];
+        if ($n instanceof \Compile\Mir\TryCatch_) {
+            $in = $n->hasFinally ? 1 : 0;
+            foreach ($n->tryBody as $c) {
+                $out += self::labelFinDepths($c, $d + $in);
+            }
+            foreach ($n->catches as $ct) {
+                foreach ($ct->body as $c) {
+                    $out += self::labelFinDepths($c, $d + $in);
+                }
+            }
+            foreach ($n->finallyBody as $c) {
+                $out += self::labelFinDepths($c, $d);
+            }
+            return $out;
+        }
+        foreach (\Compile\Mir\Walk::children($n) as $c) {
+            $out += self::labelFinDepths($c, $d);
+        }
+        return $out;
+    }
+
     private static function labelDepths(Node $n, int $d): array
     {
         if ($n instanceof \Compile\Mir\Label_) {
@@ -1834,13 +1874,12 @@ final class Lower
         }
         if ($n instanceof \Compile\Mir\Goto_) {
             // a jump to a label of this function: the loops it leaves give back their subjects / arena marks (php
-            // forbids a jump into a loop or switch). ponytail: refused inside a try with a finally (the finally runs)
-            if ($this->finTry !== []) {
-                $this->rejectNode($n);
-            }
+            // forbids a jump into a loop or switch); the finally blocks it leaves run first, innermost first
             $this->labelDepth ??= self::labelDepths($this->fd->body, 0);
+            $this->labelFin ??= self::labelFinDepths($this->fd->body, 0);
             $to = $this->labelDepth[$n->label] ?? -1;
-            if ($to < 0 || $to > \count($this->breakTo)) {
+            $fin = $this->labelFin[$n->label] ?? -1;
+            if ($to < 0 || $to > \count($this->breakTo) || $fin < 0 || $fin > \count($this->finTry)) {
                 $this->rejectNode($n);
             }
             for ($i = \count($this->breakTo) - 1; $i >= $to; $i--) {
@@ -1849,6 +1888,7 @@ final class Lower
                 }
             }
             $this->leaveLoops($to);
+            $this->leaveFinallys($fin, false);
             $this->br($this->gotoBlock($n->label));
             $this->start($this->f->newBlock());
             return;
@@ -4424,6 +4464,21 @@ final class Lower
             $args = $n->args;
             foreach ($args as $i => $a) {
                 $p = $sig->params[$i] ?? null;
+                if ($p !== null && !$p->variadic && $p->type->kind === Type::KIND_ARRAY && $a->type->kind === Type::KIND_OBJ && (string)$a->type->class !== ''
+                    && !self::hasSpread($args)) {
+                    // an object into an array parameter (a monomorphized clone's arm no run reaches: `array_column` over
+                    // enum cases): php's TypeError once the arguments are evaluated
+                    foreach ($args as $x) {
+                        $this->stmt($x);
+                    }
+                    $this->raiseUsed['TypeError'] = true;
+                    $this->raise('TypeError', $this->lit($n->function . '(): Argument #' . (string)($i + 1) . ' ($' . $p->name . ') must be of type array, '
+                        . \ltrim((string)$a->type->class, '\\') . ' given'), false);
+                    $this->start($this->f->newBlock());
+                    $this->stmtLive = $saved;
+                    $k = self::kind($n->type);
+                    return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : ($k === 's' ? $this->lit('') : $this->kInt(0)));
+                }
                 if ($p === null || $p->variadic || $p->byRef || self::kind($a->type) !== 'c' || !\in_array($p->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_BOOL, Type::KIND_ARRAY], true)) {
                     continue;
                 }
