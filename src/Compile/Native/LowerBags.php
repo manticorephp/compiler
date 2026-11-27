@@ -241,8 +241,7 @@ trait LowerBags
             }
             $hit = $this->f->newBlock();
             $next = $this->f->newBlock();
-            $eq = $this->call(ArrayRuntime::STR_EQ, [$nm, $this->lit($this->ct->classes[$k]->propDisplayName($prop))], 'i');
-            $this->emit(new LirOp('cbr', -1, [$eq], 0, true, '', 'ne', $hit->id, $next->id));
+            $this->strIsLit($nm, $this->ct->classes[$k]->propDisplayName($prop), $hit, $next);
             $this->start($hit);
             $r = $arm($prop);
             if ($rk !== '') {
@@ -258,6 +257,36 @@ trait LowerBags
         $this->br($join);
         $this->start($join);
         return $d;
+    }
+
+    /**
+     * Branch on string `$s` == `$lit`: the literal's own address (a name the program spelled), then the length and
+     * the first byte inline, the byte compare last.
+     */
+    private function strIsLit(int $s, string $lit, LirBlock $yes, LirBlock $no): void
+    {
+        $l = $this->lit($lit);
+        $c1 = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$s, $l], 0, false, '', 'eq', $yes->id, $c1->id));
+        $this->start($c1);
+        $c2 = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->ldw($s, MemoryAbi::STRING_LEN_OFFSET)], \strlen($lit), true, '', 'ne', $no->id, $c2->id));
+        $this->start($c2);
+        if ($lit === '') {
+            $this->br($yes);
+            return;
+        }
+        $b0 = $this->f->newVreg();
+        $this->emit(new LirOp('ldb', $b0, [$s]));
+        $c3 = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$b0], \ord($lit[0]), true, '', 'ne', $no->id, $c3->id));
+        $this->start($c3);
+        if (\strlen($lit) === 1) {
+            $this->br($yes);
+            return;
+        }
+        $eq = $this->call(ArrayRuntime::STR_EQ, [$s, $l], 'i');
+        $this->emit(new LirOp('cbr', -1, [$eq], 0, true, '', 'ne', $yes->id, $no->id));
     }
 
     /** `$o->$name` read: a BORROWED cell — a declared property's class arm, the bag, or php's "Undefined property". */

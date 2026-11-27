@@ -275,13 +275,14 @@ trait LowerCellObjects
     /**
      * Evaluate a cell receiver: [cell, owned]. A fresh cell (a call's result) is owned by the site; a borrowed one
      * that is not a local is retained, since the callee may overwrite the slot it was read from.
+     * @param ?Node[] $after
      * @return array{int, bool}
      */
-    private function cellRecv(Node $obj): array
+    private function cellRecv(Node $obj, ?array $after = null): array
     {
         $owned = $this->cellOwned($obj);
         $c = $this->cellOf($obj);
-        if (!$owned && !($obj instanceof LoadLocal)) {
+        if (!$owned && !($obj instanceof LoadLocal) && !$this->stableElemRecv($obj, $after)) {
             $this->cellRetain($c);
             $owned = true;
         }
@@ -289,6 +290,44 @@ trait LowerCellObjects
             $this->pushTmp($c, 'c');
         }
         return [$c, $owned];
+    }
+
+    private const STABLE_ARG_KINDS = ['int_const' => true, 'float_const' => true, 'string_const' => true, 'bool_const' => true,
+        'null_const' => true, 'load_local' => true, 'add' => true, 'sub' => true, 'mul' => true, 'div' => true, 'mod' => true, 'neg' => true,
+        'not' => true, 'bitop' => true, 'bitnot' => true, 'concat' => true, 'cmp' => true, 'ternary' => true, 'cast' => true,
+        'array_access' => true, 'box' => true];
+
+    /**
+     * `$a[k]` of a plain local array `$a` with the arguments `$after` evaluated after it: nothing can write `$a`'s slot
+     * before the call is done (the callee cannot reach a local that is no reference; a shared buffer copies on write),
+     * provided the key and the arguments only read and compute (no store, call, by-ref pass, `extract()`): the borrow holds.
+     * @param ?Node[] $after
+     */
+    private function stableElemRecv(Node $obj, ?array $after): bool
+    {
+        if ($after === null || !($obj instanceof \Compile\Mir\ArrayAccess_) || !($obj->array instanceof LoadLocal) || $this->isRef($obj->array->name)
+            || !isset($this->locals[$obj->array->name]) || self::kind($obj->array->type) !== 'a' || !self::stableArg($obj->index)) {
+            return false;
+        }
+        foreach ($after as $a) {
+            if (!self::stableArg($a)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static function stableArg(Node $n): bool
+    {
+        if (!isset(self::STABLE_ARG_KINDS[$n->kind])) {
+            return false;
+        }
+        foreach (\Compile\Mir\Walk::children($n) as $c) {
+            if ($c !== null && !self::stableArg($c)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** A receiver the front end typed as no object (int, float, bool, string, array, null). */
@@ -329,7 +368,7 @@ trait LowerCellObjects
         $rk = $want === '' ? 'c' : $want;
         $m = $n->method;
         $mark = \count($this->tmpV);
-        [$c, $owned] = $this->cellRecv($n->object);
+        [$c, $owned] = $this->cellRecv($n->object, $n->args);
         $key = function (string $k) use ($m): string {
             $fn = $this->ct->methodFn($k, $m);
             if ($fn === '') {

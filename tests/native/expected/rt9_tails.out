@@ -1,0 +1,36 @@
+[{"id":1,"name":"a","10":"x","k\u00e9y":2},{"id":2,"name":"b","10":"y","k\u00e9y":3},{"id":4,"name":"c"}]
+4 x 4
+[{"id":1,"name":"a","10":"x","k\u00e9y":2},{"id":2,"name":"b","10":"y","k\u00e9y":3},{"id":4,"name":"c"}]
+4 x 4
+[{"id":1,"name":"a","10":"x","k\u00e9y":2},{"id":2,"name":"b","10":"y","k\u00e9y":3},{"id":4,"name":"c"}]
+4 x 4
+array(2) {
+  [""]=>
+  int(1)
+  ["a"]=>
+  array(1) {
+    [""]=>
+    int(2)
+  }
+}
+0 0 2 8 17 0 Z 
+0 0 -2 -8 -17 0 Z 
+5 5 0 5 5 0 Z 
+9 9 4 0 9 0 Z 
+-9 -9 -3 -8 0 0 Z 
+-1 -1 -1 -1 -1 0 Z 
+0 0 0 0 0 0 Z 
+95
+5084
+42 8 2 TypeError
+1 2 3 x 2 
+[abc]abcdefghij.
+[cdefgh]cdefghij.
+[hi]hij.
+[abcd]abcdefghij.
+[ij]ij.
+[].
+[].
+[]defghij.
+[]j.
+abc|cdefgh|hi|abcd|ij||||| xbababy efghijijk

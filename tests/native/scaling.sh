@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 # Native compile scaling guard (gaps.md 7c b): compile a generated program of size N/2, N and 2N with
-# `--backend=native --no-cache` and fail when the second doubling costs more than 2.6x the first, in CPU time or in
-# peak RSS: growth = (cost(2N) - cost(N)) / (cost(N) - cost(N/2)), 2 for a linear compile, 4 for a quadratic one.
+# `--backend=native --no-cache -j 1` and fail when the second doubling costs more than 2.6x the first, in work or in
+# peak memory: growth = (cost(2N) - cost(N)) / (cost(N) - cost(N/2)), 2 for a linear compile, 4 for a quadratic one.
 # Differences cancel the fixed part (stdlib index, prelude, link); each size is the best of two runs.
+# Work is the compiler's instructions retired on macOS (`time -l`: the process and what it execs, not its children —
+# hence -j 1, one process; nearly independent of host load, where CPU time read 2.4-2.6 on a loaded host), user + sys
+# CPU time elsewhere; memory is the peak footprint on macOS (compressed pages count: RSS read 1.5-3.3 under memory
+# pressure), peak RSS elsewhere.
 #   [MC=compiler] [SCALE_N=240] bash tests/native/scaling.sh
+#   SCALE_SELFTEST=1 bash tests/native/scaling.sh   # the guard itself: a fake compiler adding work quadratic in the
+#                                                   # input's lines (burnt in-process, then exec) must FAIL
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mc=${MC:-$root/bin/manticore}
@@ -11,6 +17,17 @@ n=${SCALE_N:-240}
 limit=260   # percent
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+if [ "${SCALE_SELFTEST:-}" = 1 ]; then
+  # lines^2 / K empty loop trips before the real compile, then exec: work quadratic in the input on top of the real one
+  cat > "$tmp/fake.sh" <<FAKE
+#!/usr/bin/env bash
+for a in "\$@"; do case \$a in *.php) l=\$(wc -l < "\$a") ;; esac; done
+k=\$((l * l / ${SCALE_SELFTEST_K:-15})); for ((i = 0; i < k; i++)); do :; done
+exec "$mc" "\$@"
+FAKE
+  chmod +x "$tmp/fake.sh"
+  mc=$tmp/fake.sh
+fi
 
 # gen K: K classes (props, a constructor, methods over arrays and strings) and K functions calling them
 gen() {
@@ -42,16 +59,16 @@ EOF
   echo 'echo $acc, "\n";'
 }
 
-# measure FILE -> "cpu_ms rss_kb" (best of two)
+# measure FILE -> "work rss_kb" (best of two): work in M instructions (macOS) or CPU ms
 measure() {
   local best_t= best_r= t r out
   for _ in 1 2; do
     if [ "$(uname)" = Darwin ]; then
-      out=$( { /usr/bin/time -l "$mc" compile --backend=native --no-cache --no-analyze --quiet "$1" -o "$1.bin" > /dev/null; } 2>&1 ) || { echo "compile failed: $1" >&2; echo "$out" | tail -5 >&2; exit 1; }
-      t=$(echo "$out" | awk '/ real /{ printf "%d", ($3 + $5) * 1000 }')
-      r=$(echo "$out" | awk '/maximum resident set size/{ printf "%d", $1 / 1024 }')
+      out=$( { /usr/bin/time -l "$mc" compile --backend=native --no-cache --no-analyze --quiet -j 1 "$1" -o "$1.bin" > /dev/null; } 2>&1 ) || { echo "compile failed: $1" >&2; echo "$out" | tail -5 >&2; exit 1; }
+      t=$(echo "$out" | awk '/instructions retired/{ printf "%d", $1 / 1000000 }')
+      r=$(echo "$out" | awk '/peak memory footprint/{ printf "%d", $1 / 1024 }')
     else
-      out=$( { /usr/bin/time -v "$mc" compile --backend=native --no-cache --no-analyze --quiet "$1" -o "$1.bin" > /dev/null; } 2>&1 ) || { echo "compile failed: $1" >&2; echo "$out" | tail -5 >&2; exit 1; }
+      out=$( { /usr/bin/time -v "$mc" compile --backend=native --no-cache --no-analyze --quiet -j 1 "$1" -o "$1.bin" > /dev/null; } 2>&1 ) || { echo "compile failed: $1" >&2; echo "$out" | tail -5 >&2; exit 1; }
       t=$(echo "$out" | awk -F': ' '/User time/{ u = $2 } /System time/{ s = $2 } END { printf "%d", (u + s) * 1000 }')
       r=$(echo "$out" | awk -F': ' '/Maximum resident set size/{ print $2 }')
     fi
@@ -70,9 +87,10 @@ read -r t2 r2 <<< "$(measure "$tmp/s2.php")"
 dt1=$((t1 - t0)); dt2=$((t2 - t1)); dr1=$((r1 - r0)); dr2=$((r2 - r1))
 [ "$dt1" -lt 1 ] && dt1=1; [ "$dr1" -lt 1 ] && dr1=1
 pt=$((100 * dt2 / dt1)); pr=$((100 * dr2 / dr1))
-echo "scaling: N=$n cpu ms N/2,N,2N = $t0/$t1/$t2 (x$((pt / 100)).$(printf '%02d' $((pt % 100)))), rss MB N/2,N,2N = $((r0 / 1024))/$((r1 / 1024))/$((r2 / 1024)) (x$((pr / 100)).$(printf '%02d' $((pr % 100))))"
+unit="cpu ms"; mem="rss"; [ "$(uname)" = Darwin ] && unit="M instr" && mem="footprint"
+echo "scaling: N=$n $unit N/2,N,2N = $t0/$t1/$t2 (x$((pt / 100)).$(printf '%02d' $((pt % 100)))), $mem MB N/2,N,2N = $((r0 / 1024))/$((r1 / 1024))/$((r2 / 1024)) (x$((pr / 100)).$(printf '%02d' $((pr % 100))))"
 rc=0
-[ "$pt" -gt "$limit" ] && { echo "scaling: FAIL cpu second doubling costs ${pt}% of the first (limit ${limit}%)"; rc=1; }
-[ "$pr" -gt "$limit" ] && { echo "scaling: FAIL peak RSS second doubling ${pr}% of the first (limit ${limit}%)"; rc=1; }
+[ "$pt" -gt "$limit" ] && { echo "scaling: FAIL $unit second doubling costs ${pt}% of the first (limit ${limit}%)"; rc=1; }
+[ "$pr" -gt "$limit" ] && { echo "scaling: FAIL peak $mem second doubling ${pr}% of the first (limit ${limit}%)"; rc=1; }
 [ $rc = 0 ] && echo "scaling: ok"
 exit $rc

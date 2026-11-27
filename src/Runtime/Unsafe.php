@@ -127,7 +127,32 @@ function find(Ptr $p, int $n, Ptr $q, int $m): int
         check(2, \ptr_to_int($p), 0, $n);
         check(2, \ptr_to_int($q), 0, $m);
     }
-    $r = \ptr_to_int(Libc\memmem($p, $n, $q, $m));
+    // the first byte by find_byte (a vector scan natively), the rest compared in place: libc memmem's setup costs more
+    // than a short needle's whole search; past 8 false starts (a periodic haystack) memmem's linear bound takes over
+    $c = \peek_u8($q, 0);
+    $last = $n - $m;
+    $pos = 0;
+    $miss = 0;
+    while ($pos <= $last && $miss < 8) {
+        $h = find_byte(offset($p, $pos), $last - $pos + 1, $c);
+        if ($h < 0) {
+            return -1;
+        }
+        $pos = $pos + $h;
+        $i = 1;
+        while ($i < $m && \peek_u8($p, $pos + $i) === \peek_u8($q, $i)) {
+            $i = $i + 1;
+        }
+        if ($i === $m) {
+            return $pos;
+        }
+        $pos = $pos + 1;
+        $miss = $miss + 1;
+    }
+    if ($pos > $last) {
+        return -1;
+    }
+    $r = \ptr_to_int(Libc\memmem(offset($p, $pos), $n - $pos, $q, $m));
     return $r === 0 ? -1 : $r - \ptr_to_int($p);
 }
 
