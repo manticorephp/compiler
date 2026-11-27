@@ -198,10 +198,6 @@ final class Routes
             // `**` is `pow` to the front end
             return [self::IPOW, self::POW];
         }
-        if ($t->kind === TokenKind::Slash || $t->kind === TokenKind::SlashEquals) {
-            // `int / int` is `__mc_int_div` to the front end (InlineClosures::tryOperator)
-            return ['__mc_int_div'];
-        }
         if ($t->kind === TokenKind::Variable) {
             if ($t->lexeme === '$argv') {
                 // LowerPrelude: the script's `$argv` is `__mc_argv()`

@@ -94,7 +94,7 @@ final class Lower
     /** @var array<string, bool> codegen builtins the native backend lowers itself (their stdlib twins are not compiled) */
     public const BUILTIN_SET = ['Manticore\\wrapping_add' => true, 'Manticore\\wrapping_sub' => true, 'Manticore\\wrapping_mul' => true, 'strlen' => true, 'str_repeat' => true, 'abs' => true, 'sqrt' => true,
         'floor' => true, 'ceil' => true, 'memory_get_peak_usage' => true, 'count' => true, 'sizeof' => true, 'in_array' => true,
-        'array_key_exists' => true, 'implode' => true, 'array_sum' => true, 'intdiv' => true, 'is_int' => true, 'is_float' => true,
+        'array_key_exists' => true, 'implode' => true, 'array_sum' => true, 'intdiv' => true, '__mc_int_div' => true, 'is_int' => true, 'is_float' => true,
         'is_string' => true, 'is_bool' => true, 'is_null' => true, 'is_array' => true, 'get_class' => true, 'is_object' => true,
         'ord' => true, 'chr' => true, 'substr' => true, '__ryu_msp' => true, 'intval' => true,
         'floatval' => true, 'spl_object_id' => true, '__mc_obj_addr' => true, '__mc_obj_from_addr' => true, '__mc_array_id' => true, '__mc_json_walk' => true, '__mc_json_dec' => true, '__mc_json_dec_ok' => true, '__str_byte_at' => true, '__float_bits' => true,
@@ -166,7 +166,7 @@ final class Lower
     /** Scalar / array parameters of the native builtins no declaration reaches the module for (php's names). */
     private const BI_PARAMS = ['strlen' => [['string', 's']],
         'str_repeat' => [['string', 's'], ['times', 'i']], 'ord' => [['character', 's']], 'chr' => [['codepoint', 'i']],
-        'substr' => [['string', 's'], ['offset', 'i']], 'intdiv' => [['num1', 'i'], ['num2', 'i']], 'sqrt' => [['num', 'f']],
+        'substr' => [['string', 's'], ['offset', 'i']], 'intdiv' => [['num1', 'i'], ['num2', 'i']], '__mc_int_div' => [['a', 'i'], ['b', 'i']], 'sqrt' => [['num', 'f']],
         'array_key_first' => [['array', 'a']], 'array_key_last' => [['array', 'a']], 'current' => [['array', 'a']], 'pos' => [['array', 'a']], 'key' => [['array', 'a']],
         'array_key_exists' => [['key', 'c'], ['array', 'a']], 'in_array' => [['needle', 'c'], ['haystack', 'a']]];
     private Ownership $own;
@@ -4259,6 +4259,54 @@ final class Lower
      * `intdiv(a, b)` / an int `/`: DivisionByZeroError on 0, ArithmeticError on PHP_INT_MIN / -1
      * (EmitLlvmBuiltins::intdiv), then a plain `sdiv`.
      */
+    /**
+     * `int / int` (`__mc_int_div`): php answers an int when the quotient is exact, else a float, so the result is a
+     * numeric cell. b == 0 raises; b == -1 negates (PHP_INT_MIN overflows to a float); otherwise `div` and `q * b == a`.
+     */
+    private function intDivCell(Node $l, Node $r): int
+    {
+        $this->int($l);
+        $this->int($r);
+        $a = $this->expr($l);
+        $b = $this->expr($r);
+        if (!($r instanceof IntConst) || $r->value === 0) {
+            $this->raiseIf('eq', $b, 0, true, 'DivisionByZeroError', 'Division by zero');
+        }
+        $d = $this->cellMark($this->f->newVreg());
+        $neg = $this->f->newBlock();
+        $negOk = $this->f->newBlock();
+        $div = $this->f->newBlock();
+        $ex = $this->f->newBlock();
+        $fl = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$b, $this->kInt(-1)], 0, false, '', 'eq', $neg->id, $div->id));
+        $this->start($neg);
+        $this->emit(new LirOp('cbr', -1, [$a, $this->kInt(\PHP_INT_MIN)], 0, false, '', 'eq', $fl->id, $negOk->id));
+        $this->start($negOk);
+        $n = $this->alu('sub', $this->kInt(0), $a);
+        $this->emit(new LirOp('mov', $d, [$this->boxInt($n)]));
+        $this->br($join);
+        $this->start($div);
+        $q = $this->f->newVreg();
+        $this->emit(new LirOp('div', $q, [$a, $b], 1));
+        $p = $this->alu('mul', $q, $b);
+        $this->emit(new LirOp('cbr', -1, [$p, $a], 0, false, '', 'eq', $ex->id, $fl->id));
+        $this->start($ex);
+        $this->emit(new LirOp('mov', $d, [$this->boxInt($q)]));
+        $this->br($join);
+        $this->start($fl);
+        $fa = $this->f->newFvreg();
+        $this->emit(new LirOp('i2f', $fa, [$a]));
+        $fb = $this->f->newFvreg();
+        $this->emit(new LirOp('i2f', $fb, [$b]));
+        $fd = $this->f->newFvreg();
+        $this->emit(new LirOp('fdiv', $fd, [$fa, $fb], 1));
+        $this->emit(new LirOp('mov', $d, [$this->boxFloat($fd)]));
+        $this->br($join);
+        $this->start($join);
+        return $d;
+    }
+
     private function intDiv(Node $l, Node $r, string $frame = ''): int
     {
         $this->int($l);
@@ -4450,6 +4498,9 @@ final class Lower
         }
         if ($name === 'intdiv' && $argc === 2) {
             return $this->intDiv($a[0], $a[1], 'intdiv');
+        }
+        if ($name === '__mc_int_div' && $argc === 2) {
+            return $this->intDivCell($a[0], $a[1]);
         }
         if ($name === 'str_repeat' && $argc === 2 && \in_array(self::kind($a[0]->type), ['s', 'i', 'f'], true)) {
             $mark = \count($this->tmpV);

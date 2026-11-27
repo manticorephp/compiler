@@ -365,6 +365,7 @@ trait EmitLlvmBuiltins
         if ($name === 'abs')                          { return $this->biAbs($args); }
         if ($name === 'pow')                          { return $this->biPow($args); }
         if ($name === 'intdiv')                       { return $this->biIntdiv($args); }
+        if ($name === '__mc_int_div')                 { return $this->biIntDiv($args); }
         if ($name === 'floor')                        { return $this->biFloatUnary($args, 'llvm.floor.f64'); }
         if ($name === 'ceil')                         { return $this->biFloatUnary($args, 'llvm.ceil.f64'); }
         if ($name === 'sqrt')                         { return $this->biFloatUnary($args, 'llvm.sqrt.f64'); }
@@ -4687,6 +4688,70 @@ trait EmitLlvmBuiltins
         $out .= $this->emitThrowIf($ovf, 'ArithmeticError', 'Division of PHP_INT_MIN by -1 is not an integer', 'intdiv');
         $reg = $this->ssa->allocReg();
         $out .= '  ' . $reg . ' = sdiv i64 ' . $a . ', ' . $b . "\n";
+        return $this->finishI64($out, $reg);
+    }
+
+    /**
+     * `$a / $b` over two ints (`__mc_int_div`): php answers an int when the quotient is exact, else a float, so the
+     * result is a numeric cell. b == 0 throws; b == -1 negates (PHP_INT_MIN overflows to a float) and never reaches
+     * `sdiv`, which traps on MIN / -1; otherwise `sdiv` and an exactness check `q * b == a`.
+     *
+     * @param Node[] $args
+     */
+    private function biIntDiv(array $args): ?string
+    {
+        if (\count($args) !== 2) { return null; }
+        $this->rt->needsTagged = true;
+        $out = $this->emitNode($args[0]); $out .= $this->coerceIntArg($args[0]); $a = $this->lastValue;
+        $out .= $this->emitNode($args[1]); $out .= $this->coerceIntArg($args[1]); $b = $this->lastValue;
+        $z = $this->ssa->allocReg();
+        $out .= '  ' . $z . ' = icmp eq i64 ' . $b . ", 0\n";
+        $out .= $this->emitThrowIf($z, 'DivisionByZeroError', 'Division by zero');
+        $negL = $this->ssa->allocLabel('idiv.neg');
+        $negOk = $this->ssa->allocLabel('idiv.negok');
+        $divL = $this->ssa->allocLabel('idiv.div');
+        $exL = $this->ssa->allocLabel('idiv.exact');
+        $flL = $this->ssa->allocLabel('idiv.float');
+        $endL = $this->ssa->allocLabel('idiv.end');
+        $m1 = $this->ssa->allocReg();
+        $out .= '  ' . $m1 . ' = icmp eq i64 ' . $b . ", -1\n";
+        $out .= '  br i1 ' . $m1 . ', label %' . $negL . ', label %' . $divL . "\n";
+        $out .= $negL . ":\n";
+        $mn = $this->ssa->allocReg();
+        $out .= '  ' . $mn . ' = icmp eq i64 ' . $a . ", -9223372036854775808\n";
+        $out .= '  br i1 ' . $mn . ', label %' . $flL . ', label %' . $negOk . "\n";
+        $out .= $negOk . ":\n";
+        $n = $this->ssa->allocReg();
+        $out .= '  ' . $n . ' = sub i64 0, ' . $a . "\n";
+        $bn = $this->ssa->allocReg();
+        $out .= '  ' . $bn . ' = call i64 @__manticore_box_int(i64 ' . $n . ")\n";
+        $out .= '  br label %' . $endL . "\n";
+        $out .= $divL . ":\n";
+        $q = $this->ssa->allocReg();
+        $out .= '  ' . $q . ' = sdiv i64 ' . $a . ', ' . $b . "\n";
+        $p = $this->ssa->allocReg();
+        $out .= '  ' . $p . ' = mul i64 ' . $q . ', ' . $b . "\n";
+        $ex = $this->ssa->allocReg();
+        $out .= '  ' . $ex . ' = icmp eq i64 ' . $p . ', ' . $a . "\n";
+        $out .= '  br i1 ' . $ex . ', label %' . $exL . ', label %' . $flL . "\n";
+        $out .= $exL . ":\n";
+        $bq = $this->ssa->allocReg();
+        $out .= '  ' . $bq . ' = call i64 @__manticore_box_int(i64 ' . $q . ")\n";
+        $out .= '  br label %' . $endL . "\n";
+        $out .= $flL . ":\n";
+        $fa = $this->ssa->allocReg();
+        $out .= '  ' . $fa . ' = sitofp i64 ' . $a . " to double\n";
+        $fb = $this->ssa->allocReg();
+        $out .= '  ' . $fb . ' = sitofp i64 ' . $b . " to double\n";
+        $fd = $this->ssa->allocReg();
+        $out .= '  ' . $fd . ' = fdiv double ' . $fa . ', ' . $fb . "\n";
+        $bf = $this->ssa->allocReg();
+        $out .= '  ' . $bf . ' = call i64 @__manticore_box_float(double ' . $fd . ")\n";
+        $out .= '  br label %' . $endL . "\n";
+        $out .= $endL . ":\n";
+        $reg = $this->ssa->allocReg();
+        $out .= '  ' . $reg . ' = phi i64 [ ' . $bn . ', %' . $negOk . ' ], [ ' . $bq . ', %' . $exL . ' ], [ ' . $bf . ', %' . $flL . " ]\n";
+        $this->markCellBoxed($reg);
         return $this->finishI64($out, $reg);
     }
 
