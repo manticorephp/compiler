@@ -188,7 +188,7 @@ final class Lower
     /** @var array<string, array{0: string, 1: Type}> by-value params boxed at entry ({@see LowerRefs::refEntry}): the temp they arrive in, their type */
     private array $paramBoxes = [];
     private bool $hasArena = false;
-    /** @var int[] concat parts being emitted: kind (0 string, 1 int, 2 float), value, length vregs, fresh flag, literal text */
+    /** @var int[] concat parts being emitted: kind (0 string, 1 int, 2 float, 3 a `substr` span: value = its first byte), value, length vregs, fresh flag, literal text */
     private array $cpKind = [];
     /** @var int[] */
     private array $cpVal = [];
@@ -198,6 +198,8 @@ final class Lower
     private array $cpFresh = [];
     /** @var string[] */
     private array $cpLit = [];
+    /** @var int[] per part: the fresh string a span part was cut from, released after the copy (-1 none) */
+    private array $cpSpanRel = [];
     /** @var int[] */
     private array $breakTo = [];
     /** @var int[] */
@@ -3980,7 +3982,8 @@ final class Lower
         $ops = self::mergeLits($ops);
         $arena = $n->allocKind === AllocationKind::ARENA;
         if (\count($ops) === 2 && self::kind($ops[0]->type) === 's' && self::kind($ops[1]->type) === 's'
-            && !($ops[0] instanceof StringConst) && !($ops[1] instanceof StringConst)) {
+            && !($ops[0] instanceof StringConst) && !($ops[1] instanceof StringConst)
+            && !($ops[0] instanceof Call && $this->spanPart($ops[0])) && !($ops[1] instanceof Call && $this->spanPart($ops[1]))) {
             $mark = \count($this->tmpV);
             $x = $this->expr($ops[0]);
             $this->holdIfFresh($ops[0], $x);
@@ -4025,21 +4028,29 @@ final class Lower
         $lit = [];
         /** @var int[] $slot */
         $slot = [];
+        /** @var int[] $rel */
+        $rel = [];
         $nf = 0;
         $mark = \count($this->tmpV);
         foreach ($ops as $i => $op) {
             if ($i > 0 && $fresh[$i - 1]) {
                 $this->pushTmp($val[$i - 1], 's');
+            } elseif ($i > 0 && $rel[$i - 1] >= 0) {
+                $this->pushTmp($rel[$i - 1], 's');
             }
             $k = self::kind($op->type);
             $kind[$i] = 0;
             $fresh[$i] = false;
             $lit[$i] = '';
             $slot[$i] = 0;
+            $rel[$i] = -1;
             if ($op instanceof StringConst) {
                 $val[$i] = $this->lit($op->value);
                 $len[$i] = $this->kInt(\strlen($op->value));
                 $lit[$i] = $op->value;
+            } elseif ($op instanceof Call && $this->spanPart($op)) {
+                $kind[$i] = 3;
+                [$val[$i], $len[$i], $rel[$i]] = $this->substrSpan($op);
             } elseif ($k === 's') {
                 $val[$i] = $this->expr($op);
                 $len[$i] = $this->strLen($val[$i]);
@@ -4075,7 +4086,78 @@ final class Lower
         $this->cpLen = $len;
         $this->cpFresh = $fresh;
         $this->cpLit = $lit;
+        $this->cpSpanRel = $rel;
         return $total;
+    }
+
+    /** `substr($s, $start[, $length])` of a plain string and ints inside a concat: copied from its source, never made. */
+    private function spanPart(Call $n): bool
+    {
+        $a = $n->args;
+        $c = \count($a);
+        return $n->function === 'substr' && ($c === 2 || $c === 3) && !self::hasSpread($a) && self::kind($a[0]->type) === 's' && !$this->mayNullStr($a[0])
+            && $a[1]->type->kind === Type::KIND_INT && ($c === 2 || $a[2]->type->kind === Type::KIND_INT);
+    }
+
+    /**
+     * The span of a {@see spanPart}: [first byte, length, the source string to release (-1: borrowed)], clamped as
+     * StdRuntime's `substr` clamps (a negative start from the end, past the end empty, a negative length from the end).
+     * @return int[]
+     */
+    private function substrSpan(Call $n): array
+    {
+        $a = $n->args;
+        $mark = \count($this->tmpV);
+        $s = $this->expr($a[0]);
+        $fresh = $this->holdIfFresh($a[0], $s);
+        $st = $this->f->newVreg();
+        $this->emit(new LirOp('mov', $st, [$this->expr($a[1])]));
+        $ln = \count($a) === 3 ? $this->expr($a[2]) : -1;
+        $this->truncTmp($mark);
+        $l = $this->ldw($s, MemoryAbi::STRING_LEN_OFFSET);
+        $neg = $this->f->newBlock();
+        $lo = $this->f->newBlock();
+        $hiChk = $this->f->newBlock();
+        $over = $this->f->newBlock();
+        $lenB = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$st], 0, true, '', 'lt', $neg->id, $hiChk->id));
+        $this->start($neg);
+        $this->emit(new LirOp('add', $st, [$st, $l]));
+        $this->emit(new LirOp('cbr', -1, [$st], 0, true, '', 'lt', $lo->id, $hiChk->id));
+        $this->start($lo);
+        $this->emit(new LirOp('const', $st, [], 0));
+        $this->br($hiChk);
+        $this->start($hiChk);
+        $this->emit(new LirOp('cbr', -1, [$st, $l], 0, false, '', 'gt', $over->id, $lenB->id));
+        $this->start($over);
+        $this->emit(new LirOp('mov', $st, [$l]));
+        $this->br($lenB);
+        $this->start($lenB);
+        $rest = $this->alu('sub', $l, $st);
+        $m = $this->f->newVreg();
+        $this->emit(new LirOp('mov', $m, [$rest]));
+        if ($ln >= 0) {
+            $negL = $this->f->newBlock();
+            $posL = $this->f->newBlock();
+            $zero = $this->f->newBlock();
+            $cap = $this->f->newBlock();
+            $done = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$ln], 0, true, '', 'lt', $negL->id, $posL->id));
+            $this->start($negL);
+            $this->emit(new LirOp('add', $m, [$rest, $ln]));
+            $this->emit(new LirOp('cbr', -1, [$m], 0, true, '', 'lt', $zero->id, $done->id));
+            $this->start($zero);
+            $this->emit(new LirOp('const', $m, [], 0));
+            $this->br($done);
+            $this->start($posL);
+            $this->emit(new LirOp('mov', $m, [$ln]));
+            $this->emit(new LirOp('cbr', -1, [$m, $rest], 0, false, '', 'gt', $cap->id, $done->id));
+            $this->start($cap);
+            $this->emit(new LirOp('mov', $m, [$rest]));
+            $this->br($done);
+            $this->start($done);
+        }
+        return [$this->alu('add', $s, $st), $m, $fresh ? $s : -1];
     }
 
     /** Write the evaluated parts at `$p` (a mutable vreg, advanced past each part but the last). */
@@ -4107,6 +4189,8 @@ final class Lower
         for ($i = 0; $i < $n; $i++) {
             if ($this->cpFresh[$i]) {
                 $this->release($this->cpVal[$i]);
+            } elseif ($this->cpSpanRel[$i] >= 0) {
+                $this->release($this->cpSpanRel[$i]);
             }
         }
     }

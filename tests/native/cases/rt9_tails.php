@@ -74,3 +74,12 @@ foreach (['ab', 'ac', 'b', 'abc', erase('a' . 'c')] as $name) {
     echo $p->$name, ' ';
 }
 echo "\n";
+
+// substr inside a concat: copied from its source (clamped as substr clamps), fresh sources released
+$src = 'abcdefghij';
+$out = '';
+foreach ([[0, 3], [2, -2], [-3, 2], [-20, 4], [8, 10], [11, 1], [10, 0], [3, -20], [-1, -1]] as [$st, $ln]) {
+    $out = $out . substr($src, $st, $ln) . '|';
+    echo '[' . substr($src, $st, $ln) . ']', substr($src, $st) . '.', "\n";
+}
+echo $out, ' ', 'x' . substr(str_repeat('ab', 4), 1, 5) . 'y', ' ', substr($src, 4) . substr($src . 'k', -3), "\n";

@@ -24,3 +24,13 @@ array(2) {
 5084
 42 8 2 TypeError
 1 2 3 x 2 
+[abc]abcdefghij.
+[cdefgh]cdefghij.
+[hi]hij.
+[abcd]abcdefghij.
+[ij]ij.
+[].
+[].
+[]defghij.
+[]j.
+abc|cdefgh|hi|abcd|ij||||| xbababy efghijijk

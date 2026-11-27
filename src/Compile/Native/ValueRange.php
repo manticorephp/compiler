@@ -135,11 +135,25 @@ final class ValueRange
                 continue;
             }
             // (typed locals: an untyped value stored into `LirBlock::$ops` floors the slot program-wide)
-            $plain = new LirOp($t->sym, $t->dst, $t->srcs);
-            $plain->at($t);
             $br = new LirOp('br', -1, [], 0, false, '', '', $t->t2);
             $br->at($t);
-            $b->ops[$n - 1] = $plain;
+            \array_pop($b->ops);
+            // a multiply by a constant the ranges pin (LocalOpt ran before the check was dropped): shift and add
+            $k = $t->sym === 'mul' ? self::constOf($st, $c) : null;
+            $x = $a;
+            if ($k === null && $t->sym === 'mul') {
+                $k = self::constOf($st, $a);
+                $x = $c;
+            }
+            if ($k !== null && $k > 2 && ($k & ($k - 1)) === 0) {
+                $b->ops[] = (new LirOp('lsli', $t->dst, [$x], self::log2($k)))->at($t);
+            } elseif ($k !== null && $k > 2 && (($k - 1) & ($k - 2)) === 0) {
+                $s = $f->newVreg();
+                $b->ops[] = (new LirOp('lsli', $s, [$x], self::log2($k - 1)))->at($t);
+                $b->ops[] = (new LirOp('add', $t->dst, [$s, $x]))->at($t);
+            } else {
+                $b->ops[] = (new LirOp($t->sym, $t->dst, $t->srcs))->at($t);
+            }
             $b->ops[] = $br;
         }
     }
@@ -343,6 +357,25 @@ final class ValueRange
     }
 
     /** `[alo, ahi] op [blo, bhi]` (each within ±2^62) into `[lo, hi]`; false when the result may leave ±2^62. */
+    /**
+     * The constant vreg `$v` holds in state `$st` (its range one value), else null.
+     * @param array<int, int> $st
+     */
+    private static function constOf(array $st, int $v): ?int
+    {
+        return isset($st[2 * $v]) && $st[2 * $v] === $st[2 * $v + 1] ? $st[2 * $v] : null;
+    }
+
+    private static function log2(int $p): int
+    {
+        $k = 0;
+        while ($p > 1) {
+            $p >>= 1;
+            $k++;
+        }
+        return $k;
+    }
+
     private static function arith(string $op, int $alo, int $ahi, int $blo, int $bhi, int &$lo, int &$hi): bool
     {
         if ($op === 'add') {
