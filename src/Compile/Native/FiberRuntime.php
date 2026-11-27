@@ -244,7 +244,7 @@ final class FiberRuntime
             $done = $b->block();
             $b->cbr('gt', $n, 0, true, $copy, $done);
             $b->at($copy);
-            $b->call('memcpy', [$marks, $b->ld($c, 24), $this->shl($b, $n, 4)], false);
+            self::copyWords($b, $marks, $b->ld($c, 24), $this->shl($b, $n, 4));
             $b->at($done);
             $b->ret();
             return;
@@ -332,8 +332,25 @@ final class FiberRuntime
         $b->st($nb, $c, $at);
         $b->st($bytes, $c, $at + 8);
         $b->at($copy);
-        $b->call('memcpy', [$b->ld($c, $at), $src, $bytes], false);
+        self::copyWords($b, $b->ld($c, $at), $src, $bytes);
         $b->at($none);
+    }
+
+    /** `bytes` (> 0, a multiple of 8: mark / ring entries) from `src` to `dst`, a word a step: a switch parks a few, where the memcpy call cost more. */
+    private static function copyWords(LirBuilder $b, int $dst, int $src, int $bytes): void
+    {
+        $i = $b->k(0);
+        $l = $b->block();
+        $body = $b->block();
+        $done = $b->block();
+        $b->br($l);
+        $b->at($l);
+        $b->cbr('ge', $i, $bytes, false, $done, $body);
+        $b->at($body);
+        $b->st($b->ld($b->op('add', $src, $i), 0), $b->op('add', $dst, $i), 0);
+        $b->addi($i, 8, $i);
+        $b->br($l);
+        $b->at($done);
     }
 
     /** Free a state area: the fiber's arena chunks (nothing outlives the frames that made them), its buffers, the area. */

@@ -363,6 +363,63 @@ final class Inline
         return $hot;
     }
 
+    /** @var array<string, int> symbol → {@see hotSize} */
+    private array $hotSz = [];
+
+    /**
+     * Ops of `$sym`'s final body outside its raise paths: a block is cold when it raises (`setexc` / `takeexc`), traps,
+     * or every successor is cold — a throw site's message and constructor before its `setexc` included, which
+     * {@see hotBlocks} (reachability up to the raise) still counts. The cost a copy adds to a loop.
+     */
+    private function hotSize(string $sym): int
+    {
+        if (isset($this->hotSz[$sym])) {
+            return $this->hotSz[$sym];
+        }
+        $blocks = Skel::view($this->bySym[$sym]);
+        /** @var array<int, bool> $cold */
+        $cold = [];
+        foreach ($blocks as $b) {
+            foreach ($b->ops as $op) {
+                if ($op->op === 'setexc' || $op->op === 'takeexc' || $op->op === 'trap') {
+                    $cold[$b->id] = true;
+                    break;
+                }
+            }
+        }
+        do {
+            $more = false;
+            for ($i = \count($blocks) - 1; $i >= 0; $i--) {
+                $b = $blocks[$i];
+                if (isset($cold[$b->id])) {
+                    continue;
+                }
+                $succ = $b->successors();
+                if ($succ === []) {
+                    continue;
+                }
+                foreach ($succ as $s) {
+                    if (!isset($cold[$s])) {
+                        continue 2;
+                    }
+                }
+                $cold[$b->id] = true;
+                $more = true;
+            }
+        } while ($more);
+        $n = 0;
+        foreach ($blocks as $b) {
+            if (!isset($cold[$b->id])) {
+                foreach ($b->ops as $op) {
+                    if ($op->op !== 'param' && !$op->isTerminator()) {
+                        $n++;
+                    }
+                }
+            }
+        }
+        return $this->hotSz[$sym] = $n;
+    }
+
     /**
      * Loop depth per block: the layout loops (back edges from hot blocks, as Licm finds them) around it.
      * @param array<int, bool> $hot
@@ -545,6 +602,15 @@ final class Inline
                 $ok = self::fastPath($op->sym) || $sz - (2 + \count($op->srcs)) <= self::$always
                     || ($dp >= 1 && $sz <= \min(self::$loopPer * $dp, self::$loopMax))
                     || ($dp >= 1 && ($this->refs[$op->sym] ?? 0) === 1 && $sz <= self::$single);
+                if (!$ok && $dp >= 1 && $sz <= self::$single) {
+                    // a small body behind its raise paths (an overflow / division check's throw): the loop tier by what
+                    // runs; the cold part, laid out last, counts a quarter against the caller's growth
+                    $hs = $this->hotSize($op->sym);
+                    if ($hs <= \min(self::$loopPer * $dp, self::$loopMax)) {
+                        $ok = true;
+                        $sz = $hs + \intdiv($sz - $hs, 4);
+                    }
+                }
                 if (self::$trace) {
                     \fwrite(\STDERR, 'inline: ' . $f->symbol . ' <- ' . $op->sym . ' depth ' . (string)$dp . ' size ' . (string)$sz
                         . ' refs ' . (string)($this->refs[$op->sym] ?? 0) . ($ok ? ' candidate' : ' no') . "\n");

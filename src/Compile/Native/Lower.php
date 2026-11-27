@@ -1563,6 +1563,23 @@ final class Lower
 
     private function call(string $sym, array $args, string $result): int
     {
+        if ($sym === CellRuntime::TO_INT && $result === 'i') {
+            // an inline INT cell (the common case) is its payload: the helper only for the rest
+            $d = $this->f->newVreg();
+            $slow = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('mov', $d, [$this->intPayloadOr($args[0], $slow)]));
+            $this->br($join);
+            $this->start($slow);
+            $r = $this->f->newVreg();
+            $this->emit(new LirOp('call', $r, $args, 0, false, $sym));
+            if ($this->helperMayThrow($sym)) {
+                $this->excAfterCall();
+            }
+            $this->emit(new LirOp('mov', $d, [$r]));
+            $this->start($join);
+            return $d;
+        }
         $d = $result === 'f' ? $this->f->newFvreg() : ($result === '' ? -1 : $this->f->newVreg());
         $this->emit(new LirOp('call', $d, $args, 0, false, $sym));
         if ($result === 'c') {
@@ -2818,6 +2835,9 @@ final class Lower
         }
         if ($k !== 'i') {
             $this->rejectNode($n);
+        }
+        if ($n instanceof IntConst) {
+            return $this->fconst((float)$n->value);
         }
         if (($n instanceof Add || $n instanceof Sub || $n instanceof Mul) && $n->type->kind === Type::KIND_INT) {
             return $this->floatSink($n);

@@ -782,6 +782,28 @@ trait LowerCells
         if ($op <= CellRuntime::OP_MUL && $ka <= CellRuntime::K_FLOAT && $kb <= CellRuntime::K_FLOAT
             && !self::isNull($l) && !self::isNull($r)) {
             $d = $this->fastNumArith($a, $ka, $b, $kb, $op, $sym, $mode, $ra, $rb, $xa, $xb);
+        } elseif ($op === CellRuntime::OP_MOD && ($ka === CellRuntime::K_INT || $ka === CellRuntime::K_CELL)
+            && ($kb === CellRuntime::K_INT || $kb === CellRuntime::K_CELL) && !self::isNull($l) && !self::isNull($r)) {
+            // two inline ints, a divisor not 0: `mod` inline (as int % int); anything else the helper
+            $d = $this->f->newVreg();
+            $slow = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $ia = $ka === CellRuntime::K_INT ? $a : $this->intPayloadOr($a, $slow);
+            $ib = $kb === CellRuntime::K_INT ? $b : $this->intPayloadOr($b, $slow);
+            $nz = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$ib], 0, true, '', 'eq', $slow->id, $nz->id));
+            $this->start($nz);
+            $this->emit(new LirOp('mod', $d, [$ia, $ib], 1));
+            $this->br($join);
+            $saved = $this->enterCold($slow);
+            $mark2 = \count($this->tmpV);
+            $this->holdOperand($ra, $xa);
+            $this->holdOperand($rb, $xb);
+            $this->emit(new LirOp('mov', $d, [$this->call($sym, [$a, $b, $this->kInt($mode)], 'i')]));
+            $this->truncTmp($mark2);
+            $this->br($join);
+            $this->cur = $saved;
+            $this->start($join);
         } else {
             if ($ra !== 0 || $rb !== 0) {
                 $mark2 = \count($this->tmpV);
@@ -1296,6 +1318,18 @@ trait LowerCells
             $this->reject('cell into a ' . $t->toString() . ' slot', '');
         }
         $this->raiseUsed['TypeError'] = true;
+        if ($sym === CellRuntime::ARG_INT) {
+            // an inline INT cell: its payload without the call
+            $d = $this->f->newVreg();
+            $slow = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('mov', $d, [$this->intPayloadOr($c, $slow)]));
+            $this->br($join);
+            $this->start($slow);
+            $this->emit(new LirOp('mov', $d, [$this->call($sym, [$c, $this->lit($prefix), $this->sfx($suffix)], 'i')]));
+            $this->start($join);
+            return $d;
+        }
         return $this->call($sym, [$c, $this->lit($prefix), $this->sfx($suffix)], $k === Type::KIND_FLOAT ? 'f' : ($k === Type::KIND_STRING ? 's' : 'i'));
     }
 

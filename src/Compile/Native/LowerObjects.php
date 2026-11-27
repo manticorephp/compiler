@@ -4714,8 +4714,15 @@ trait LowerObjects
         $step = $this->f->newBlock();
         $exit = $this->f->newBlock();
         $this->start($test);
-        $v = $this->protoCall($it, $iter, 'valid', [], $live);
-        $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $body->id, $exit->id));
+        $gen = $fe->iterClass === 'Generator';
+        if ($gen) {
+            // rewind started it (its state is never 0 again): Generator::valid() is `state >= 0`
+            $st = $this->ldw($iter, self::gw(self::G_STATE));
+            $this->emit(new LirOp('cbr', -1, [$st], 0, true, '', 'ge', $body->id, $exit->id));
+        } else {
+            $v = $this->protoCall($it, $iter, 'valid', [], $live);
+            $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $body->id, $exit->id));
+        }
         $this->start($body);
         if (!$fe->byRef && self::genRewind($fe) === '__nat_fe') {
             // a generator `valid()` just found suspended at a yield (rewind started it): Generator::current() without the
@@ -4753,7 +4760,13 @@ trait LowerObjects
         \array_pop($this->breakTo);
         \array_pop($this->continueTo);
         $this->start($step);
-        $this->protoCall($it, $iter, 'next', [], $live);
+        if ($gen) {
+            // Generator::next() past its (started) init: one resume step
+            $this->call(self::symbol('__nat_gen_go'), [$iter], '');
+            $this->checkExc($live);
+        } else {
+            $this->protoCall($it, $iter, 'next', [], $live);
+        }
         $this->br($test);
         $this->start($exit);
         $this->truncTmp($mark);
