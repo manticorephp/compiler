@@ -3378,8 +3378,8 @@ same day; §53 read 0.873 → 0.863).
 | implode_int | 0.0280 | 0.0296 | 0.0310 | 1.06 | 1.11 |
 | typed_coerce | 0.7317 | 0.6879 | 0.7127 | 0.94 | 0.97 |
 
-assoc and generator_yield moved by the base binary (the epic's `bin/manticore`, built before round 12's frame change
-reached it: §53 measured them at 0.98 / 0.93 already); implode_int and typed_coerce are within a 30 ms run's noise
+assoc and generator_yield moved by the base binary (the epic worktree's `bin/manticore` evidently predates round 12's frame change: §53
+ measured them at 0.98 / 0.93 already); implode_int and typed_coerce are within a 30 ms run's noise
 (no code on their paths changed). **Above 1.1× after**: implode_int (1.06–1.11 across runs).
 
 **Self-compile**: `mc1` built by this round's compiler in 112 s wall / 227 s user / 2.46 GB peak footprint (host shared
