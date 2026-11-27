@@ -289,7 +289,28 @@ trait LowerBags
         $this->emit(new LirOp('cbr', -1, [$eq], 0, true, '', 'ne', $yes->id, $no->id));
     }
 
-    /** `$o->$name` read: a BORROWED cell — a declared property's class arm, the bag, or php's "Undefined property". */
+    /** {@see dynPropRead}'s arm of class `$k`: its names' read signatures and `__get`; classes equal here share one arm. */
+    private function dynReadSig(string $k): string
+    {
+        $cd = $this->ct->classes[$k];
+        if ($cd->hasBag) {
+            return $k;
+        }
+        $sig = $this->ct->methodFn($k, '__get');
+        foreach ($cd->propertyNames as $prop) {
+            if (!isset($cd->virtualProps[$prop]) || ($cd->propHooks[$prop] ?? []) !== []) {
+                $sig .= "\x1f" . $prop . "\x1e" . $this->readSig($k, $prop);
+            }
+        }
+        return $sig;
+    }
+
+    /**
+     * `$o->$name` read: a BORROWED cell — a declared property's class arm, the bag, or php's "Undefined property". Each
+     * arm answers +1 and the site holds the joined cell once (one held word per site, not one per class and name: a
+     * 4-class receiver held 9 cells live across the whole function, its loop counters spilled). Classes that read every
+     * name alike share an arm.
+     */
     private function dynPropRead(\Compile\Mir\DynProp_ $n): int
     {
         if (self::kind($n->type) !== 'c') {
@@ -304,10 +325,12 @@ trait LowerBags
         $arm = function (string $k, Node $recv, int $cid) use ($nm): int {
             $cd = $this->ct->classes[$k];
             $get = $this->ct->methodFn($k, '__get');
-            return $this->nameSwitch($k, $nm, 'c', fn(string $p): int => $this->cellReadArm($k, $recv, $cid, $p), function () use ($cd, $recv, $nm, $cid, $get): int {
+            return $this->nameSwitch($k, $nm, 'c', fn(string $p): int => $this->cellReadArm($k, $recv, $cid, $p, true), function () use ($cd, $recv, $nm, $cid, $get): int {
                 if ($get !== '') {
                     // an undeclared name: php's __get with it
-                    return $this->magicGet(new PropertyAccess_($recv, '', Type::cell()), $get, true, $this->strLocal($nm));
+                    $r = $this->magicGet(new PropertyAccess_($recv, '', Type::cell()), $get, true, $this->strLocal($nm));
+                    $this->cellRetain($r);
+                    return $r;
                 }
                 if (!$cd->hasBag) {
                     if (!$this->quietProp) {
@@ -319,7 +342,9 @@ trait LowerBags
                 $this->late[self::BAG_GET] = true;
                 $w = $this->call(self::BAG_GET, [$this->expr($recv), $nm], 'i');
                 if ($this->quietProp) {
-                    return $this->cellElemRead($this->orNull($w));
+                    $r = $this->cellElemRead($this->orNull($w));
+                    $this->cellRetain($r);
+                    return $r;
                 }
                 $ok = $this->f->newBlock();
                 $bad = $this->f->newBlock();
@@ -328,11 +353,14 @@ trait LowerBags
                 $this->raiseUndefined($cid, $nm);
                 $this->cur = $saved;
                 $this->start($ok);
-                return $this->cellElemRead($w);
+                $r = $this->cellElemRead($w);
+                $this->cellRetain($r);
+                return $r;
             });
         };
         $quiet = $this->quietProp ? fn(): int => $this->cellConst(MemoryAbi::CELL_NULL) : null;
-        $d = $this->cellObjSwitch($c, 'c', fn(string $k): string => $k, $arm, $quiet, 'Attempt to read property on ', $base);
+        $d = $this->cellObjSwitch($c, 'c', fn(string $k): string => $this->dynReadSig($k), $arm, $quiet, 'Attempt to read property on ', $base);
+        $this->holdCellResult($d);
         $this->anyVis = $any;
         $this->truncTmp($mark);
         if ($nmFresh) {
