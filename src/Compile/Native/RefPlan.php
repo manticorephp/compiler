@@ -358,7 +358,7 @@ final class RefPlan
             $this->scopedVar[$n->valueVar] = true;
             $this->addressed[$n->valueVar] = true;
             $this->nonBox[$n->valueVar] = true;
-            $this->binding[$n->valueVar] ??= $n->array->type->element ?? Type::unknown();
+            $this->binding[$n->valueVar] ??= $n->array->type->kind === Type::KIND_CELL ? Type::cell() : ($n->array->type->element ?? Type::unknown());
         } elseif ($n instanceof Unset_) {
             foreach ($n->targets as $t) {
                 if ($t instanceof LoadLocal) {

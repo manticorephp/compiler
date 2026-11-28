@@ -2218,16 +2218,19 @@ trait LowerArrays
     private function foreachArray(Foreach_ $fe): void
     {
         $byRef = isset($this->rp->scoped[\spl_object_id($fe)]);
-        if (($fe->byRef && !$byRef) || $fe->iterClass !== '' || self::kind($fe->array->type) !== 'a') {
+        // a scoped by-ref walk over a cell local (`mixed $v`): its array, separated and cellified in place
+        $cellSub = $byRef && $fe->iterClass === '' && self::kind($fe->array->type) === 'c';
+        if (($fe->byRef && !$byRef) || $fe->iterClass !== '' || (self::kind($fe->array->type) !== 'a' && !$cellSub)) {
             $this->reject('foreach', $fe->array->type->toString());
         }
-        $vk = self::elemKind($fe->array->type);
+        $vk = $cellSub ? 'c' : self::elemKind($fe->array->type);
         $lk = $this->localKind[$fe->valueVar] ?? '';
         if ($vk === '' || ($lk !== $vk && !($lk === 'c' && \in_array($vk, ['i', 'f', 's', 'o', 'a'], true) && !$this->isRef($fe->valueVar)))) {
             $this->reject('foreach value $' . $fe->valueVar, $fe->array->type->toString());
         }
-        $arr = $byRef ? $this->scopedSubject($fe) : $this->expr($fe->array);
-        $owned = self::freshArr($fe->array);
+        $cellCopy = false;
+        $arr = $cellSub ? $this->cellScopedSubject($fe, $cellCopy) : ($byRef ? $this->scopedSubject($fe) : $this->expr($fe->array));
+        $owned = self::freshArr($fe->array) || $cellCopy;
         if (!$byRef && !$owned && ($fe->array instanceof \Compile\Mir\PropertyAccess_ || $fe->array instanceof \Compile\Mir\StaticProp_)) {
             // php iterates its own copy: the body may overwrite the property and free the buffer under the loop
             $this->call(ArrayRuntime::RETAIN, [$arr], '');
@@ -2252,7 +2255,19 @@ trait LowerArrays
         if ($owned) {
             $this->iterOwned[] = $arr;
         }
-        $len = $this->call(ArrayRuntime::LIVE_LEN, [$arr], 'i');
+        if ($cellSub) {
+            // a null cell walks nothing (no buffer to measure)
+            $len = $this->f->newVreg();
+            $this->emit(new LirOp('const', $len, [], 0));
+            $has = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$arr], 0, true, '', 'eq', $go->id, $has->id));
+            $this->start($has);
+            $this->emit(new LirOp('mov', $len, [$this->call(ArrayRuntime::LIVE_LEN, [$arr], 'i')]));
+            $this->start($go);
+        } else {
+            $len = $this->call(ArrayRuntime::LIVE_LEN, [$arr], 'i');
+        }
         $i = $this->f->newVreg();
         $this->emit(new LirOp('const', $i, [], 0));
         $base = $this->f->newVreg();
@@ -2403,6 +2418,86 @@ trait LowerArrays
         return $l;
     }
 
+    /**
+     * {@see scopedSubject} over a cell local: null walks nothing (0), an array is separated, its elements boxed to cells
+     * ({@see StdRuntime::CELLIFY}) and stored back into the cell; anything else raises ({@see foreachRefCellArray}).
+     */
+    private function cellScopedSubject(Foreach_ $fe, bool &$copy): int
+    {
+        $s = $fe->array;
+        if (!($s instanceof LoadLocal) || $this->isRef($s->name) || !isset($this->locals[$s->name])) {
+            $this->reject('by-ref foreach over cell subject', $s->type->toString());
+        }
+        // a cell the frame does not own (a `mixed` param) is walked as a copy the loop owns, when nothing else names it
+        // (the writes are then unobservable); an owned one is separated in place and stored back
+        $copy = !isset($this->ownLocals[$s->name]) || !$this->ownsBuffer($s->name, false);
+        if ($copy && self::namedCount($this->fd->body, $s->name, $s) !== 0) {
+            $this->reject('by-ref foreach over borrowed cell $' . $s->name, $s->type->toString());
+        }
+        $l = $this->locals[$s->name];
+        $arr = $this->f->newVreg();
+        $this->emit(new LirOp('const', $arr, [], 0));
+        $chk = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$l, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $done->id, $chk->id));
+        $this->start($chk);
+        $this->emit(new LirOp('mov', $arr, [$this->foreachRefCellArray($l)]));
+        if ($copy) {
+            $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::COPY, [$arr], 'i')]));
+            $this->call(StdRuntime::CELLIFY, [$arr], '');
+        } else {
+            $this->cowInline($arr);
+            $this->call(StdRuntime::CELLIFY, [$arr], '');
+            $this->emit(new LirOp('mov', $l, [$this->boxPayload($arr, MemoryAbi::CELL_TAG_ARRAY)]));
+        }
+        $this->br($done);
+        $this->start($done);
+        return $arr;
+    }
+
+    /**
+     * The array of a by-ref foreach's non-null cell subject `$c`; an object raises an Error (php walks its properties by
+     * reference; LLVM crashes there), anything else php's warning text as the TypeError (warnings-are-exceptions).
+     * ponytail: object subjects raise; walk the property table by reference if a case needs it.
+     */
+    private function foreachRefCellArray(int $c): int
+    {
+        $t = $this->f->newVreg();
+        $this->emit(new LirOp('asri', $t, [$c], MemoryAbi::CELL_TAG_SHIFT));
+        $obj = $this->f->newBlock();
+        $notObj = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $obj->id, $notObj->id));
+        $saved = $this->enterCold($obj);
+        $this->raise('Error', $this->lit('foreach by reference over the properties of an object held in a mixed value is not supported'), false);
+        $this->cur = $saved;
+        $this->start($notObj);
+        return $this->cellArrayOr($c, 'foreach() argument must be of type array|object');
+    }
+
+    /** How many times `$n` loads or stores local `$name`, node `$skip` aside (a node reached twice counts twice). */
+    private static function namedCount(Node $n, string $name, Node $skip): int
+    {
+        $c = 0;
+        /** @var Node[] $stack */
+        $stack = [$n];
+        while (\count($stack) > 0) {
+            $x = \array_pop($stack);
+            if ($x === $skip || $x instanceof \Compile\Mir\MemoryOp_) {
+                // (an ownership op names the local without using it)
+                continue;
+            }
+            if ($x instanceof LoadLocal && $x->name === $name) {
+                $c = $c + 1;
+            } elseif ($x instanceof \Compile\Mir\StoreLocal && $x->name === $name) {
+                $c = $c + 1;
+            }
+            foreach ($x->children() as $ch) {
+                $stack[] = $ch;
+            }
+        }
+        return $c;
+    }
+
     private function paramOf(string $name): \Compile\Mir\Param
     {
         foreach ($this->fd->params as $p) {
@@ -2418,7 +2513,7 @@ trait LowerArrays
     {
         $name = (string)$fe->keyVar;
         $t = $fe->array->type;
-        $cell = $t->isAssoc() || ($t->key !== null && $t->key->kind === Type::KIND_CELL);
+        $cell = $t->isAssoc() || ($t->key !== null && $t->key->kind === Type::KIND_CELL) || $t->kind === Type::KIND_CELL;
         $want = $cell ? 'c' : 'i';
         $lk = $this->localKind[$name] ?? '';
         if ($lk !== $want && $lk !== 'c') {
