@@ -661,7 +661,14 @@ trait EmitLlvmControl
         }
         $out .= '  store i64 ' . $subj . ', ptr ' . $iterSlot . "\n";
         $iterType = \Compile\Mir\Type::obj($fe->iterClass);
+        $nullL = '';
         if ($fe->iterAggregate) {
+            // A null subject (a `?IteratorAggregate` parameter) walks nothing: php warns and skips the loop.
+            $isNull = $this->ssa->allocReg();
+            $nullL = $this->ssa->allocLabel('fe.agg.null');
+            $goL = $this->ssa->allocLabel('fe.agg.go');
+            $out .= '  ' . $isNull . ' = icmp eq i64 ' . $subj . ", 0\n";
+            $out .= '  br i1 ' . $isNull . ', label %' . $nullL . ', label %' . $goL . "\n" . $goL . ":\n";
             $subjNode = new \Compile\Mir\LoadLocal($iterName, $fe->array->type);
             $gi = new \Compile\Mir\MethodCall_($subjNode, 'getIterator', [], $iterType);
             $out .= $this->emitNode($gi);
@@ -686,6 +693,11 @@ trait EmitLlvmControl
         if ($owns) {
             $this->cf->popAggIter();
             $out .= $this->releaseAggIterSlot($iterSlot, $dyn);
+            $this->lastValue = '0';
+            $this->lastValueType = 'i64';
+        }
+        if ($nullL !== '') {
+            $out .= '  br label %' . $nullL . "\n" . $nullL . ":\n";
             $this->lastValue = '0';
             $this->lastValueType = 'i64';
         }

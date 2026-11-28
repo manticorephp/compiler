@@ -186,13 +186,14 @@ trait LowerExprs
             // unsupported (StaticCall_/MethodCall_ don't expand a spread).
             if (($fnBare === 'call_user_func_array' || $fnBare === 'forward_static_call_array') && \count($expr->args) === 2) {
                 if ($expr->args[1]->kind === 'ArrayLit') {
-                    // a string key names the parameter (php's named argument); anything else rides the runtime spread
+                    // a string key names the parameter (php's named argument); anything else rides the runtime spread.
+                    // A positional `&$v` entry is the variable itself: a by-ref parameter binds it, a by-value one reads it.
                     $spread = [];
                     $named = false;
                     foreach ($this->arrayLitElements($expr->args[1]) as $el) {
                         $v = $this->elemValue($el);
                         $k = $el->key;
-                        if ($el->byRef || $v->kind === 'Spread' || ($k !== null && $k->kind !== 'StringLiteral' && $k->kind !== 'IntLiteral')) {
+                        if (($el->byRef && ($k !== null || $named)) || $v->kind === 'Spread' || ($k !== null && $k->kind !== 'StringLiteral' && $k->kind !== 'IntLiteral')) {
                             $spread = null;
                             break;
                         }

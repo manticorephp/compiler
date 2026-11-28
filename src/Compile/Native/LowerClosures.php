@@ -2242,6 +2242,18 @@ trait LowerClosures
         $vt = Type::vec(Type::cell());
         $byRef = $this->spreadRef;
         $this->spreadRef = false;
+        if (!$byRef) {
+            // a callee known only at run time (`$o->$m(...$args)`, `$f(...$args)`): a spread reaches a by-ref parameter
+            // when some thunk takes one at or past the spread's position ({@see dynRefPos})
+            foreach ($n->args as $i => $a) {
+                if ($a instanceof \Compile\Mir\Spread_) {
+                    foreach (self::dynRefPos($this->fd) as $pos => $_) {
+                        $byRef = $byRef || $pos >= $i;
+                    }
+                    break;
+                }
+            }
+        }
         /** @var \Compile\Mir\ArrayElement_[] $lead */
         $lead = [];
         $acc = null;

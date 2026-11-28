@@ -1,7 +1,5 @@
 <?php
 // Native backend: a generator yielding [$ts, $te] while the caller rewrites the array it reads crashes in implode
-// issue: #788
-// @native
 // did not walk `yield`, dropped the stores, the consumer saw null for $e.
 final class T
 {

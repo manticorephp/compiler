@@ -1,7 +1,5 @@
 <?php
 // Native: a method argument that reassigns the receiver's variable passes the int argument as its raw cell word
-// issue: #832
-// @native
 function erase(mixed $v): mixed { return $v; }
 final class Acc
 {

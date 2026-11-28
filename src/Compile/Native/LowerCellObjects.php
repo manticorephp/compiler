@@ -544,8 +544,8 @@ trait LowerCellObjects
         }
         $meta = $cd->propertyMeta[$prop] ?? null;
         if ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass)) {
-            // php: an inaccessible property goes to the magic method when there is one
-            return $mg !== '' ? 'magic:' . $mg : 'vis:' . $meta->visibility . ':' . $meta->declaringClass;
+            // php: an inaccessible property goes to the magic method when there is one; its Error names the object's class
+            return $mg !== '' ? 'magic:' . $mg : 'vis:' . $meta->visibility . ':' . $k;
         }
         $hk = $cd->propHooks[$prop] ?? [];
         return 'slot:' . ($meta->declaringClass ?? $k) . ':' . (string)$cd->propertyOffset($prop) . ':' . (string)$cd->initMapOffset
@@ -575,7 +575,7 @@ trait LowerCellObjects
             . ':' . $cd->propDisplayName($prop);
     }
 
-    /** php's "Cannot access private property C::$p". */
+    /** php's "Cannot access private property C::$p", C the object's class. */
     private function propVisText(string $g, string $prop): string
     {
         [, $vis, $decl] = \explode(':', $g, 3);
@@ -1346,6 +1346,7 @@ trait LowerCellObjects
             $this->foreachIter($sub);
             return 0;
         };
-        $this->cellObjSwitch($c, '', $key, $arm, null, '');
+        // a null subject (a `?IteratorAggregate` parameter) walks nothing: php warns and skips the loop
+        $this->cellObjSwitch($c, '', $key, $arm, static fn(): int => 0, '');
     }
 }

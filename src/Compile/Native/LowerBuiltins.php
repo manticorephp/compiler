@@ -742,6 +742,18 @@ trait LowerBuiltins
             }
             return $d;
         }
+        if ($name === '__mc_weak_arm' && $argc === 0) {
+            // point the free path's death hook at prelude/weak.php's forget ({@see ObjectRuntime::WEAK_HOOK})
+            if ($this->rt->weakHook !== '') {
+                $this->rt->bss[ObjectRuntime::WEAK_HOOK] = 8;
+                $fa = $this->f->newVreg();
+                $this->emit(new LirOp('adr', $fa, [], 0, false, $this->rt->weakHook));
+                $ha = $this->f->newVreg();
+                $this->emit(new LirOp('adr', $ha, [], 0, false, ObjectRuntime::WEAK_HOOK));
+                $this->emit(new LirOp('st', -1, [$fa, $ha], 0));
+            }
+            return $this->kInt(0);
+        }
         if ($name === '__mc_obj_from_addr' && $argc === 1) {
             // the live object at that address (the registry forgets it on the free path), retained and boxed
             $p = $this->intOperand($a[0]);

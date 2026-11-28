@@ -1,7 +1,5 @@
 <?php
 // Native backend: an array<string, bool[]> parameter converts only its outer level, so the inner lists keep cell words and read as true.
-// issue: #784
-// @native
 final class P { public function __construct(public bool $byRef) {} }
 final class MS {
     /** @param array<string, bool[]> $m */

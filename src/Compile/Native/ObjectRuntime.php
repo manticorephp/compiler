@@ -20,6 +20,8 @@ final class ObjectRuntime
     public const RELEASE = '__nrt_obj_release';
     /** The release slow path (count reached 0): destructor, members, free. The fast path above is small enough to inline. */
     public const RELEASE_SLOW = '__nrt_obj_release_slow';
+    /** The weak-reference death hook word (bss): 0 until `__mc_weak_arm()` stores `__mc_weak_forget`'s address */
+    public const WEAK_HOOK = 'nrt_weak_hook';
     /** `obj_free(p)`: give back `p`'s handle and block (no drop): the cycle collector's free. */
     public const FREE = '__nrt_obj_free';
     public const CID_IN = '__nrt_cid_in';
@@ -281,6 +283,18 @@ final class ObjectRuntime
         $b->at($det);
         $b->call(CycleRuntime::DYING, [$p], false);
         $b->at($plain);
+        if ($this->rt->weakHook !== '') {
+            // a WeakMap / WeakReference forgets the object first (prelude/weak.php; the LLVM path's __mir_drop_dispatch)
+            $this->rt->bss[self::WEAK_HOOK] = 8;
+            $wh = $b->ld($b->adr(self::WEAK_HOOK), 0);
+            $weak = $b->block();
+            $past = $b->block();
+            $b->cbr('eq', $wh, 0, true, $past, $weak);
+            $b->at($weak);
+            $b->emit(new LirOp('calli', $b->f->newVreg(), [$wh, $p], 0, false, $this->rt->weakHook));
+            $b->br($past);
+            $b->at($past);
+        }
         $desc = $b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET);
         $fn = $b->ld($desc, MemoryAbi::DESCRIPTOR_DROP_FN_OFFSET);
         $drop = $b->block();

@@ -1,7 +1,5 @@
 <?php
 // Native: WeakMap / WeakReference never learn of their object's death and cannot iterate (no free-path hook, __mc_obj_from_addr is the stdlib twin).
-// issue: #807
-// @native
 $m = new WeakMap();
 $a = new stdClass();
 $m[$a] = 1;

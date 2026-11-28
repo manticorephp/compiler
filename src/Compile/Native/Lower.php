@@ -98,7 +98,7 @@ final class Lower
         'array_key_exists' => true, 'implode' => true, 'array_sum' => true, 'intdiv' => true, '__mc_int_div' => true, 'is_int' => true, 'is_float' => true,
         'is_string' => true, 'is_bool' => true, 'is_null' => true, 'is_array' => true, 'get_class' => true, 'is_object' => true,
         'ord' => true, 'chr' => true, 'substr' => true, '__ryu_msp' => true, 'intval' => true,
-        'floatval' => true, 'spl_object_id' => true, '__mc_obj_addr' => true, '__mc_obj_from_addr' => true, '__mc_array_id' => true, '__mc_json_walk' => true, '__mc_json_dec' => true, '__mc_json_dec_ok' => true, '__str_byte_at' => true, '__float_bits' => true,
+        'floatval' => true, 'spl_object_id' => true, '__mc_obj_addr' => true, '__mc_obj_from_addr' => true, '__mc_weak_arm' => true, '__mc_array_id' => true, '__mc_json_walk' => true, '__mc_json_dec' => true, '__mc_json_dec_ok' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
         'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, '__unsafe_str_alloc' => true, '__unsafe_checked' => true, 'Runtime\\Unsafe\\find_byte' => true, 'Runtime\\Unsafe\\count_byte' => true, 'Runtime\\Unsafe\\replace_byte' => true, '__mc_sort_ints_raw' => true, '__mc_crc32b' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
@@ -3972,6 +3972,17 @@ final class Lower
         }
         if ($k === 'a' && ($this->localKind[$n->name] ?? '') !== 'c') {
             return $this->storeArray($n);
+        }
+        if (($k === 'i' || $k === 'f') && ($this->localKind[$n->name] ?? '') === 'c' && !($n->value instanceof LoadLocal && $n->value->name === $n->name)) {
+            // a scalar into a cell local: the assignment's value is the scalar (`$c->add($c = 6)` passes 6), the local its box
+            $raw = $this->expr($n->value);
+            $tmp = "\0sv" . (string)$this->kfN++;
+            $this->locals[$tmp] = $raw;
+            $this->localKind[$tmp] = $k;
+            $m = clone $n;
+            $m->value = new LoadLocal($tmp, $n->value->type);
+            $this->storeCell($m);
+            return $raw;
         }
         if ($k === 'c' || (($k === 'i' || $k === 'f' || $k === 's' || $k === 'o' || $k === 'a') && ($this->localKind[$n->name] ?? '') === 'c')) {
             $l = $this->storeCell($n);

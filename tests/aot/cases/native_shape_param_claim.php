@@ -1,7 +1,5 @@
 <?php
-// Native backend: a docblock shape parameter is not checked at the boundary: an int where the shape claims an object is dereferenced.
-// issue: #783
-// @native
+// A docblock shape claim is checked where its field is read: an int where it claims an object is a TypeError, never dereferenced (superset: php checks only the return type).
 final class Node { public function __construct(public int $kind) {} }
 /** @param array{0:Node,1:bool} $p */
 function first(array $p): Node { return $p[0]; }

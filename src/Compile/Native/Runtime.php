@@ -137,6 +137,9 @@ final class Runtime
     public const EXIT_CODE = 'nrt_exit_code';
     /** Every drop fn, comma-separated: the targets of a drop-fn `calli` ({@see setDropTargets}). */
     public string $dropTargets = '';
+    /** prelude/weak.php's `__mc_weak_forget` symbol when the program has it ('' = none): the free path's death hook
+     *  target, called through {@see ObjectRuntime::WEAK_HOOK} once `__mc_weak_arm()` has set it */
+    public string $weakHook = '';
     /** Every function installed by set_exception_handler, comma-separated ('' = none: no handler path) */
     public string $handlers = '';
 
