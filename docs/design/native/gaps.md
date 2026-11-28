@@ -607,6 +607,17 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - Repros closed: #781 #783 #784 #786 #787 #788 #801 #804 #807 (WeakMap death hook) #832 #834 #836; open #808.
 - Tally (3 011 cases): **pass 2933, wrong 18, refused 58** (R15: 2912 / 22 / 57 on 2 993). No case that passed fails.
 
+## Round 17 (2026-11-28, `spike/native-r17`; detail: `stdlib.md` §59)
+
+- Native fixed-width buffers (`NbufRuntime`): `__mc_nbuf_*` primitives as LIR over `MemoryAbi`'s `BUF_*` block, the
+  composite ops as stdlib twins over them, an `E_NBUF` cycle edge for SplFixedArray / Ds\Vec — the Vec / SplFixedArray
+  cycle and ownership wrongs closed. Ds\Map / Set still on the HMap twins' registry (`ds_map_cycle_leak` open).
+- foreach over a non-iterable throws php's warning text as a TypeError on both backends (user decision 2026-11-28;
+  LLVM `foreachSubjectCheckIr`, native scalar subjects through the cell walk); null still walks nothing (#801 conflict
+  reported); by-ref foreach over a cell subject is a native refusal.
+- SplFixedArray: generic-claim `offsetGet` / `current()` results unboxed, by-ref foreach raises php's Error.
+- Tally (3 012 cases): **pass 2940, wrong 14, refused 56** (R16 base: 2933 / 18 / 58 on 3 011). No case that passed fails.
+
 ## Build-speed roadmap (2026-11-23)
 
 Self-compile after the memory rounds: 850–930 s wall, front end ~70 s, the rest of the backend on one core. Order:

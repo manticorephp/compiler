@@ -3692,3 +3692,94 @@ promoted cases and call_user_func / cufa / aggregate / iterator / weak / spread 
 **Linux gate owed** for the shared files: `EmitLlvmModule.php` (param-entry copy flavor), `EmitLlvmControl.php`
 (null aggregate foreach), `LowerExprs.php` (call_user_func_array by-ref entry), `InferTypes.php` (kept param
 box-backs), `prelude/array_fns.php` (explode names).
+
+## 59. Round 17: native fixed-width buffers, foreach over a scalar throws, SplFixedArray loops (2026-11-28, `spike/native-r17`)
+
+Base: the epic at `6ba583509` (§57; round 18 runs in parallel and takes §58). Method as before: the native tally
+(`tools/native_refusals.sh --run -v -P 4`, all of `tests/aot`, macOS arm64), each case against php / the LLVM backend.
+
+### Native buffers (`NbufRuntime`)
+
+`__mc_nbuf_*` had no native lowering: the stdlib twins (`src/Runtime/Stdlib/Buf.php`) kept every buffer's elements in a
+static registry keyed by the handle, so the cycle collector saw them as held by a global, never as an edge of the
+owning object (Ds\Vec / SplFixedArray cycles leaked; `ds_vec_cycle_leak`, `splfixed_cycle_leak`,
+`splfixed_cell_ownership` wrong).
+
+- `src/Compile/Native/NbufRuntime.php`: the primitives (`alloc free len resize get_i set_i get_f set_f get_c set_c clone
+  kindof`) as LIR over `MemoryAbi`'s `BUF_*` block (one owner of the layout; EmitLlvm's `RuntimeLibrary::nbuf` follows
+  the same rules): the handle is the block, a CELL slot owns its word, a shrink stores the length before dropping, free
+  drops last to first. Narrow kinds are read / written as the 8-byte word at the element (no 16 / 32-bit LIR loads), so
+  a block carries 8 bytes of slack past its data. F32 rounds to nearest-even in integer ops (`f2s`, `s2f`).
+- The composite ops (`move insert remove fill find copy reduce same peek poke`) are the stdlib twins rewritten over
+  the primitives (a new `__mc_nbuf_kindof`, LLVM: `@__mir_nbuf_kindof`, in `RuntimeLibrary::nbufSig`); Zend
+  (`tools/ds_polyfill.php`, the `.prepend` difftest cases) runs them over the registry primitives as before.
+- `LowerBuiltins::nbufCall` lowers each `__mc_nbuf_<op>` call (ints by php's coercion, a cell operand borrowed); the
+  walk no longer reaches the twins; an SplFixedArray drop / clone calls the native free / clone (no raise path).
+- `CycleRuntime::E_NBUF`: an edge row for the `__mcbuf` slot of SplFixedArray / Ds\Vec (`LowerCycles::ccClassRows`);
+  the walk enters each cell of a CELL-kind block. Ds\Map / Set keep the HMap twins (`__McHMapT` objects in a static
+  registry): `ds_map_cycle_leak` stays wrong (below).
+
+### foreach over a non-iterable throws (user decision 2026-11-28)
+
+php warns `foreach() argument must be of type array|object, <type> given` and skips; both backends now raise that text
+as a TypeError (warnings-are-exceptions). Null still walks nothing (below).
+
+- LLVM (`EmitLlvmControl::foreachSubjectCheckIr`): an erased subject (`mixed`, unknown) is classified before the walk:
+  a boxed array / null / object passes, a raw word passes when 0 or a plausible pointer (an array, an object the dynamic
+  arms take), anything else raises with `get_debug_type` of the carrier; in the dynamic (generator / Traversable /
+  plain-object) dispatch the check sits on the non-object edge. A typed `string` / `int` / `float` / `bool` subject
+  raises unconditionally. (A first cut read the subject back from `lastValue` after emitting the throw: the walk saw the
+  throw's leftover and every erased foreach in the compiler walked nothing — `Too few arguments` out of RefPlan.)
+- Native: `dynForeach` takes scalar-typed subjects to the cell walk (`cellArrayOr` raised already for a cell); the
+  MirFixups rule that emptied a loop over a scalar-narrowed local keeps only null as the empty walk (a scalar now
+  raises; the body is dropped either way).
+- `tests/aot/cases/foreach_non_array.php` rewritten (try / catch per sub-case; string, int, bool, typed string / int,
+  key => value) and `foreach_non_array_byref.php` (by reference); both in `tools/difftest.sh`'s known divergences.
+  The by-ref case is refused natively (`foreach : cell`: by-ref foreach over a cell subject has no native lowering yet).
+
+### SplFixedArray loops (the 3 refusals)
+
+- `offsetGet into obj<Box>` (`splfixedarray_bound_class_elements`): a mixed `offsetGet` the front end typed by a
+  generic claim (`SplFixedArray<Box>`) is the held cell's payload, class-checked, null allowed (`offsetCall`).
+- `foreach variable $last : obj<Iterator>` (`splfixedarray_foreach_bound_class`): an Iterator's mixed `current()`
+  bound to a claim-typed object / array variable is the cell's payload, as a generator's yield (`iterBind`).
+- `by-ref foreach over an object` (`splfixedarray_foreach_byref_iterates`): php's Error `An iterator cannot be used
+  with foreach by reference` (Exception for a generator-returning getIterator), the subject evaluated first, as
+  EmitLlvm's `emitForeachByRefIteratorThrow`; ArrayObject / ArrayIterator / Ds stay refused (LLVM walks them).
+
+### Tally
+
+| | base `6ba583509` (3 011 cases) | final (3 012 cases) |
+|---|---|---|
+| pass | 2933 | **2940** |
+| wrong | 18 | **14** |
+| refused (incl. front-end / extern) | 58 | **56** |
+| skip | 2 | 2 |
+
+Newly passing: `ds_vec_cycle_leak`, `splfixed_cycle_leak`, `splfixed_cell_ownership`, `foreach_non_array` (the new
+expectation), `splfixedarray_bound_class_elements`, `splfixedarray_foreach_bound_class`,
+`splfixedarray_foreach_byref_iterates`. The new `foreach_non_array_byref` is refused natively. No case that passed
+before fails now (the non-pass lists diffed by name).
+
+### Open
+
+- **Null foreach vs the decision**: php warns on `foreach (null as …)` too, but `native_foreach_null_interface_aggregate`
+  (#801, promoted in §57) and `foreach_non_array`'s null sub-cases encode "null walks nothing" on both backends; left
+  as is and reported for a decision.
+- `ds_map_cycle_leak` (wrong): the Map / Set tables are `__McHMapT` objects held by `__McHMap::$t`; an edge needs
+  either native `__mc_hmap_*` builtins over `HMAP_*` (hashing a cell key the way the twins do) or an edge row that
+  attributes the registry's count to the owning slot.
+- By-ref foreach over a cell subject (native refusal, `foreach_non_array_byref`).
+
+### Gates
+
+`bin/build` three times on the final tree: gen1 == gen2 == gen3 (`0bcdd21ea0b3ef8a`, sha256 of `bin/manticore`);
+`tests/native/run.sh -P 4` 554 / 0 (new `nat_nbuf_kinds`: every kind, F32 rounding, BIT words, the composite ops,
+ByteBuffer, a Vec / SplFixedArray cycle; expected output from the LLVM backend), scaling ok; `tests/aot/xfail.sh -k
+native`: 1 XFAIL (#808), no XPASS; the tally above. LLVM `tests/aot/run.sh -k` foreach / ds_ / splfixed / buf_ /
+cycle / iterator / aggregate: 98 / 93 / 14 / 1 / 15 / 22 / 9, 0 failed. The `.prepend` Zend runs of the Ds cases
+over the rewritten twins match their expected files (`ds_no_leak_loops` differs by its stderr line, as on the base).
+
+**Linux gate owed** for the shared files: `src/Compile/Mir/Passes/EmitLlvmControl.php` (foreach subject check),
+`src/Compile/Mir/RuntimeLibrary.php` (`kindof` in `nbufSig`), `src/Runtime/Stdlib/Buf.php` (composite twins over the
+primitives), `tools/difftest.sh` (known divergences), `tests/aot/cases/foreach_non_array*.php` / expected.
