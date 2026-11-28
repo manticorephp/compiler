@@ -1,7 +1,5 @@
 <?php
 // Native backend: the result of an invoked closure held in a temp is never released (memory grows per call).
-// issue: #786
-// @native
 
 class K { public function m(): mixed { return 'm' . mt_rand(); } }
 
