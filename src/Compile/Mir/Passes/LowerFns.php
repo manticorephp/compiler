@@ -118,7 +118,7 @@ trait LowerFns
             // `T ...$xs` collects trailing args into a vec[T] the callee
             // sees as a single vec param (caller packs at the call site).
             $outType = $this->docTagType($decl->docComment, '@param-out', $p->name);
-            $effHint = $this->effectiveHint(
+            $effHint = $this->observedCallableParam($p) ? 'mixed' : $this->effectiveHint(
                 $p->typeHint,
                 $outType ?? $this->docTagType($decl->docComment, '@param', $p->name),
             );

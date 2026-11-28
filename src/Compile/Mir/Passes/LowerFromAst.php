@@ -7994,7 +7994,86 @@ final class LowerFromAst implements Pass
             $m . ' (line ' . (string)$spread->span->line . ')');
     }
 
-    private function paramTypeHint(\Parser\Ast\Param $p): ?string { return $p->typeHint; }
+    private function paramTypeHint(\Parser\Ast\Param $p): ?string { return $this->observedCallableParam($p) ? 'mixed' : $p->typeHint; }
+
+    /** @var array<int, bool>|null spl_object_id of each function `callable` param {@see observedCallableParam} keeps as a value */
+    private ?array $observedCallables = null;
+
+    private const CALLABLE_IDENTITY_FNS = ['is_string' => true, 'is_array' => true, 'is_object' => true, 'is_scalar' => true,
+        'gettype' => true, 'get_debug_type' => true, 'var_dump' => true, 'var_export' => true, 'print_r' => true,
+        'json_encode' => true, 'serialize' => true, 'get_class' => true, 'spl_object_id' => true, 'spl_object_hash' => true,
+        'is_a' => true, 'is_subclass_of' => true, 'strval' => true, 'debug_zval_refcount' => true];
+
+    /**
+     * A `callable` parameter of a function whose body looks at the value itself (`is_string($c)`, `$c instanceof
+     * Closure`, `$c === 'f'`, `$c[0]`, echo …) rather than only calling it or passing it on: php keeps the string /
+     * array / object the caller passed, so such a parameter is `mixed` (a cell, called by value) instead of the closure
+     * slot a literal callable is converted into at the call site (#806, #615). A parameter only called keeps the slot
+     * and its per-closure specialization. Free functions only: a method's parameter representation must agree across
+     * its overrides (ponytail: methods keep the slot until the decision is made per hierarchy).
+     */
+    private function observedCallableParam(\Parser\Ast\Param $p): bool
+    {
+        $h = $p->typeHint === null ? '' : \strtolower(\ltrim($p->typeHint, '?\\'));
+        if ($h !== 'callable' || $p->variadic || $p->byRef) { return false; }
+        if ($this->observedCallables === null) {
+            $this->observedCallables = [];
+            foreach ($this->fnDecls as $d) { $this->indexObservedCallables($d); }
+        }
+        return isset($this->observedCallables[\spl_object_id($p)]);
+    }
+
+    /** @var array<string, int> per {@see indexObservedCallables}: the uses of each param that only call it or pass it on */
+    private array $ocSafe = [];
+
+    /** @param array<string, \Parser\Ast\Param> $want */
+    private function ocMark(?\Parser\Ast\Expr $e, array $want): void
+    {
+        if ($e instanceof \Parser\Ast\NamedArg) { $e = $e->value; }
+        if ($e instanceof \Parser\Ast\Variable && isset($want[$e->name])) { $this->ocSafe[$e->name] = ($this->ocSafe[$e->name] ?? 0) + 1; }
+    }
+
+    private function indexObservedCallables(\Parser\Ast\FunctionDecl $d): void
+    {
+        /** @var array<string, \Parser\Ast\Param> $want */
+        $want = [];
+        foreach ($d->params as $p) {
+            $h = $p->typeHint === null ? '' : \strtolower(\ltrim($p->typeHint, '?\\'));
+            if ($h === 'callable' && !$p->variadic && !$p->byRef) { $want[$p->name] = $p; }
+        }
+        if ($want === []) { return; }
+        if ($d->body === null && $d->lazyBody !== null) {
+            try { $d->body = \Parser\Parser::materializeLazyBody($d->lazyBody); $d->lazyBody = null; } catch (\Throwable $t) { return; }
+        }
+        if ($d->body === null) { return; }
+        $w = new \Analyze\AstWalk();
+        $w->stmts($d->body->statements);
+        /** @var array<string, int> $uses */
+        $uses = [];
+        $this->ocSafe = [];
+        foreach ($w->exprs as $e) {
+            if ($e instanceof \Parser\Ast\Variable) {
+                if (isset($want[$e->name])) { $uses[$e->name] = ($uses[$e->name] ?? 0) + 1; }
+            } elseif ($e instanceof \Parser\Ast\Invoke) {
+                $this->ocMark($e->callee, $want);
+                foreach ($e->args as $a) { $this->ocMark($a, $want); }
+            } elseif ($e instanceof \Parser\Ast\CallExpr) {
+                $fn = \strtolower(\ltrim($e->function, '\\'));
+                if (\str_contains($fn, '\\')) { $fn = \substr($fn, (int)\strrpos($fn, '\\') + 1); }
+                if (!isset(self::CALLABLE_IDENTITY_FNS[$fn])) { foreach ($e->args as $a) { $this->ocMark($a, $want); } }
+            } elseif ($e instanceof \Parser\Ast\MethodCallExpr || $e instanceof \Parser\Ast\StaticCall || $e instanceof \Parser\Ast\NewExpr) {
+                foreach ($e->args as $a) { $this->ocMark($a, $want); }
+            } elseif ($e instanceof \Parser\Ast\Assign) {
+                $this->ocMark($e->value, $want);
+            } elseif ($e instanceof \Parser\Ast\BinaryOp && ($e->op === '===' || $e->op === '!==' || $e->op === '??')
+                && ($e->op === '??' || $e->right instanceof \Parser\Ast\NullLiteral)) {
+                $this->ocMark($e->left, $want);
+            }
+        }
+        foreach ($want as $name => $p) {
+            if (($uses[$name] ?? 0) > ($this->ocSafe[$name] ?? 0)) { $this->observedCallables[\spl_object_id($p)] = true; }
+        }
+    }
 
     private function namedArgName(\Parser\Ast\NamedArg $a): string { return $a->name; }
     private function namedArgValue(\Parser\Ast\NamedArg $a): \Parser\Ast\Expr { return $a->value; }
