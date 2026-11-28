@@ -639,7 +639,7 @@ final class Lower
                             }
                         }
                     }
-                    if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && NbufRuntime::op($n->function) === '' && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
+                    if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && NbufRuntime::op($n->function) === '' && HmapRuntime::op($n->function) === '' && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
                         $callee = $n->function;
                         if (!isset($byName[$callee]) && !$collect && \Manticore\CompileArgs::$allowUndefinedTraps
                             && !\in_array(\strtolower(\ltrim($callee, '\\')), \Compile\Mir\UndefinedFunctionScan::BUILTIN_NAMES, true)) {
@@ -3540,7 +3540,7 @@ final class Lower
             if (isset(self::BUILTIN_SET[$n->function]) || self::reflNat($n->function) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function]) || isset(self::FIB_NAT[$n->function])) {
                 return $this->builtin($n);
             }
-            if (NbufRuntime::op($n->function) !== '') {
+            if (NbufRuntime::op($n->function) !== '' || HmapRuntime::op($n->function) !== '') {
                 return $this->nbufCall($n);
             }
             if ($n->function === 'array_is_list' && \count($n->args) === 1 && self::kind($n->args[0]->type) === 'a') {

@@ -14,4 +14,5 @@ function cycles(int $n): void
 cycles(1000);
 $before = memory_get_peak_usage();
 cycles(100000);
-echo memory_get_peak_usage() - $before < 4 << 20 ? "flat\n" : "grows\n";
+// one collection batch (10 001 roots: ~3 300 iterations of 5 objects and 3 tables) peaks near 5 MB; a leak is ~130 MB
+echo memory_get_peak_usage() - $before < 8 << 20 ? "flat\n" : "grows\n";

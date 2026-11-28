@@ -402,6 +402,8 @@ final class Runtime
             (new StdRuntime($this))->gen($b, $name);
         } elseif (CycleRuntime::owns($name)) {
             (new CycleRuntime($this))->gen($b, $name);
+        } elseif (HmapRuntime::owns($name)) {
+            (new HmapRuntime())->gen($b, $name);
         } elseif (NbufRuntime::owns($name)) {
             (new NbufRuntime())->gen($b, $name);
         } elseif (RefRuntime::owns($name)) {

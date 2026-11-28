@@ -939,11 +939,15 @@ trait LowerBuiltins
         return -1;
     }
 
-    /** `__mc_nbuf_<op>(…)` ({@see NbufRuntime}): ints by php's coercion, a cell operand borrowed (the runtime retains what it keeps). */
+    /**
+     * `__mc_nbuf_<op>(…)` ({@see NbufRuntime}) / `__mc_hmap_<op>(…)` ({@see HmapRuntime}): ints by php's coercion, a
+     * cell operand borrowed (the runtime retains what it keeps).
+     */
     private function nbufCall(Call $n): int
     {
-        $op = NbufRuntime::op($n->function);
-        $sig = \Compile\Mir\RuntimeLibrary::nbufSig($op);
+        $hmap = HmapRuntime::op($n->function);
+        $op = $hmap !== '' ? $hmap : NbufRuntime::op($n->function);
+        $sig = $hmap !== '' ? \Compile\Mir\RuntimeLibrary::hmapSig($op) : \Compile\Mir\RuntimeLibrary::nbufSig($op);
         if (\strlen($sig) !== \count($n->args) + 1) {
             $this->reject('nbuf builtin arity', $n->function);
         }
@@ -965,7 +969,7 @@ trait LowerBuiltins
             }
         }
         $ret = $sig[\count($n->args)];
-        $d = $this->call('__nrt_nbuf_' . $op, $args, $ret === 'v' ? '' : $ret);
+        $d = $this->call(($hmap !== '' ? '__nrt_hmap_' : '__nrt_nbuf_') . $op, $args, $ret === 'v' ? '' : $ret);
         foreach ($drops as $c) {
             $this->cellDrop($c);
         }

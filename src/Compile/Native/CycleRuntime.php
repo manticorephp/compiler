@@ -51,6 +51,8 @@ final class CycleRuntime
     public const E_BOX_A = 6;
     /** an {@see NbufRuntime} block the object owns: each element of a CELL buffer is a cell edge */
     public const E_NBUF = 7;
+    /** an {@see HmapRuntime} table the object owns: each live entry's key and value cell is an edge */
+    public const E_HMAP = 8;
 
     /** Lists: `[buf, n, cap]` records. */
     private const ROOTS = 'nrt_cc_roots';
@@ -366,9 +368,16 @@ final class CycleRuntime
         $nb = $b->block();
         $b->cbr('eq', $code, self::E_ARR, true, $a, $n3);
         $b->at($n3);
-        $b->cbr('eq', $code, self::E_NBUF, true, $nb, $x);
+        $n4 = $b->block();
+        $hm = $b->block();
+        $b->cbr('eq', $code, self::E_NBUF, true, $nb, $n4);
+        $b->at($n4);
+        $b->cbr('eq', $code, self::E_HMAP, true, $hm, $x);
         $b->at($nb);
         $this->nbufKids($b, $v, $act);
+        $b->br($next);
+        $b->at($hm);
+        HmapRuntime::kids($b, $v, $act, self::CELL);
         $b->br($next);
         $b->at($o);
         $b->call(self::OBJ, [$v, $act], false);

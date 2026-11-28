@@ -26,9 +26,11 @@ trait LowerCycles
         foreach ($cd->propertyNames as $prop) {
             if ($prop === '__mcbuf') {
                 // a native element buffer (NbufRuntime) owned by the object: its cells when its kind is CELL; a Map / Set
-                // handle names a stdlib twin table (no edge the collector can follow)
+                // table (HmapRuntime): each live entry's key and value
                 if ($this->ct->isA($c, 'SplFixedArray') || $this->ct->isA($c, 'Manticore\\Ds\\Vec')) {
                     $rows[] = [$cd->propertyOffset($prop), CycleRuntime::E_NBUF, null];
+                } elseif ($this->ct->isA($c, 'Manticore\\Ds\\Map') || $this->ct->isA($c, 'Manticore\\Ds\\Set')) {
+                    $rows[] = [$cd->propertyOffset($prop), CycleRuntime::E_HMAP, null];
                 }
                 continue;
             }
