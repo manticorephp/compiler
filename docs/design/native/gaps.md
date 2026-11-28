@@ -617,6 +617,18 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   reported); by-ref foreach over a cell subject is a native refusal.
 - SplFixedArray: generic-claim `offsetGet` / `current()` results unboxed, by-ref foreach raises php's Error.
 - Tally (3 012 cases): **pass 2940, wrong 14, refused 56** (R16 base: 2933 / 18 / 58 on 3 011). No case that passed fails.
+## Round 18 (2026-11-28, `spike/native-r18`; detail: `stdlib.md` §58)
+
+- #808: a property of an erased receiver handed to a dynamic call that may take it by reference — every class's typed
+  slot of that name is kept as a cell (`trefMarkErased`) and a switch on the class hands its box (`erasedPropRef`).
+  LLVM's dynamic by-ref path does not write back into typed / erased-receiver properties: filed #837.
+- #806 / #615: a free function's `callable` parameter whose body inspects the value (not only calls / passes it) is
+  lowered `mixed`, so the caller's string / array / object reaches it unchanged (both backends); call-only parameters
+  keep the closure slot and its specialization (no bench change). Methods: per-hierarchy decision still open.
+- #833: `new $c(b: 7)` folds into one keyed spread; LLVM binds by each constructor's names and rejects unknown ones;
+  `newInstanceArgs` with string keys binds by name in the prelude. `NewDynObj::$argNames` deleted.
+- fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
+- Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
 ## Build-speed roadmap (2026-11-23)
 

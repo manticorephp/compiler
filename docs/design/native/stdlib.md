@@ -3693,6 +3693,101 @@ promoted cases and call_user_func / cufa / aggregate / iterator / weak / spread 
 (null aggregate foreach), `LowerExprs.php` (call_user_func_array by-ref entry), `InferTypes.php` (kept param
 box-backs), `prelude/array_fns.php` (explode names).
 
+## 58. Round 18: erased-receiver references, `callable` keeps its value, named `new $c` on LLVM (2026-11-28, `spike/native-r18`)
+
+Base: the epic at `6ba583509` (§57's "Skipped" list). Method as §57 (macOS arm64, the tally, the native suite, each
+repro against php and both backends). A round agent ran in parallel (heavy jobs behind one lock).
+
+### #808: a reference to a property of an erased receiver
+
+`$u($n->call)` where `$n` is `mixed` and some target of `$u` takes its argument by reference: the dynamic call hands a
+REF cell (`LowerClosures::dynRefArg` → `refCellExpr`), and `propBox` refused any receiver not typed one class. The
+contract (`docs/design/reference-cells.md`, references.md §10) is that a reference agrees with its target's
+representation, and a typed slot a reference is taken to is stored as a cell (`Program::$tref`) — decided per class,
+program-wide, before lowering (`trefScan`). An erased receiver can be any class, so:
+
+- `LowerRefs::trefMarkErased` (from the dynamic-call scan of `trefScan`): a property of a `cell` receiver some dynamic
+  target may take by reference marks `X::p` for every class `X` declaring a typed, non-readonly `p` — each such slot is
+  a cell slot, the per-class "cell slot box" §57 asked for. Untyped slots are cells already.
+- `LowerRefs::erasedPropRef`: a switch on the receiver's class (`cellObjSwitch`); a class whose `p` is a cell slot hands
+  its box (`T_SLOT` with the slot's type source for a typed one, so the callee's stores are checked and coerced as php
+  does through a typed reference; `SLOT_BOX` for an untyped one), any other class (readonly, hooked, invisible,
+  dynamic / magic) a fresh box of the property's value.
+- the stdlib demand (`Lower::dynArgProp`) loads the typed-reference helpers for such a call.
+
+Ceiling: a readonly property reached this way and bound by a by-ref target is written to a box nobody reads (php raises
+"Cannot indirectly modify readonly property"). Case `tests/native/cases/dyn_ref_prop_erased` (typed / untyped /
+readonly receivers, a by-ref target that appends, one that stores an int into `string`). The LLVM backend does not
+write back through a dynamic by-ref call into a typed property or any property of an erased receiver (filed #837,
+`tests/aot/repro/wrong/dyn_ref_typed_prop_write`; its by-ref dynamic path is per-closure masks, a separate design).
+
+### #806 / #615: a `callable` parameter keeps the caller's value
+
+The `callable` slot is `KIND_CLOSURE`; a literal string / array argument is converted at the call site into a
+synthesized closure (`LowerFns::coerceCallableArg`, the shim that makes `array_map($a, 'strlen')` a direct call and
+lets Monomorphize specialize the callee per closure). The value is then a Closure: `is_string($c)` false, `$c instanceof
+Closure` true. Making every `callable` a cell would be an ABI change of every boundary and lose the per-closure
+specialization (`viaC` below). Instead the decision is per parameter: a free function's `callable` parameter whose body
+looks at the value itself — anything but calling it, passing it on to a call, assigning it, or comparing it with null /
+`??` (an `is_string` / `is_array` / `gettype` / `get_debug_type` / `var_dump` / `===` / `instanceof` / `$c[0]` /
+echo use) — is lowered `mixed` (`LowerFromAst::observedCallableParam`; `paramTypeHint` answers `mixed` for it, so the
+call sites stop converting too, on both backends). Bodies are materialized only for functions declaring a `callable`
+parameter. Methods keep the slot (a parameter's representation must agree across overrides: the per-hierarchy decision
+is the next step); a non-callable value into such a parameter is not a TypeError at entry (it fails at the call).
+
+Measured (20 M calls through a `callable` vs a `mixed` param, closure / string / array callables; the `callable`
+functions only call, so their lowering is unchanged): native closure 565 → 541 ms, string 171 → 159, array 193 → 183;
+LLVM 197 → 175, 427 → 427, 1025 → 1026 (noise; same code). `bench/cases` dyn_dispatch native 0.2162 → 0.2164 s,
+funcarr 0.0493 → 0.0486, closures 0.0138 → 0.0137 (best of 7, interleaved).
+
+### #833: `new $c(name: v)` on LLVM
+
+The front end now folds a dynamic `new` with named arguments into one unpacked keyed array (`new $c(...[1, 'b' => 7])`,
+`LowerFns::foldSpreadNamed`, the call paths' existing fold), typed cell (any class is a candidate). LLVM's chain then
+binds by each candidate constructor's parameter names through `emitSpreadFill` (php's "Unknown named parameter" for a
+miss); a class with no constructor checks the keys too (`emitSpreadUnknownNameCheck` with no names: a positional surplus
+is ignored, a string key raises). Native already bound a keyed pack by name (`151c57501`), so `NewDynObj::$argNames`
+and its native-only path are deleted. `ReflectionClass::newInstanceArgs(['b' => 8])`: the constructor trampolines bind
+positionally unless the module spread a named argument, so the prelude binds a non-list array by the constructor's
+parameter names first (`ReflectionClass::bindNamedCtorArgs`: the int-keyed run, then each parameter by name or its
+default up to the last one given, "Unknown named parameter" / "Argument #N not passed"). Unpacking by name inside the
+trampolines was tried and dropped: a native spread into a constructor without a thunk for its signature
+(`DateTimeImmutable`) is refused. Case `tests/aot/cases/new_dyn_named_args`. Native still
+refuses named arguments collected by a constructor's variadic through `new $c(...)` (its runtime message, unchanged).
+
+### fib's frame (§55): measured, not kept
+
+The packed prologue LLVM-style (`stp x20, x19, [sp, #-32]!; stp x29, x30, [sp, #16]; add x29, sp, #16`, epilogue
+`ldp; ldp post`) for frames of callee-saved pairs only: fib 0.1511 → 0.1515 s (LLVM 0.137). The frame is not fib's
+gap; LLVM keeps `$n - 2` (computed by the `subs` that is the compare) live across the first call instead of `$n`, and
+omits x29. Reverted; the remaining lever is that value choice (a `cmp x, #k` whose successor computes `x - k`).
+
+### Tally
+
+| | §57 (3 011 cases) | final (3 016) |
+|---|---|---|
+| pass | 2933 | **2939** |
+| wrong | 18 | **18** |
+| refused (incl. front-end / extern) | 58 | **57** |
+| skip | 2 | 2 |
+
+Five cases more (the three promoted repros, `new_dyn_named_args`, `callable_param_kept_value`), all pass; one refused
+case passes on the way. The 18 wrong are §57's (TLS WebSocket 3, Ds / SplFixedArray cycles 4, backtraces 4, lazy
+objects 2, `foreach_non_array`, `fcc_implementers_disagree`, `var_dump_closure_nested`, `enum_array_erased_slots`,
+`leak_fresh_obj_arg_on_throw`).
+
+### Gates
+
+`bin/build` on the final tree: gen1 == gen2 == gen3 (`ba9a18e956269ecc`, sha256 of `bin/manticore`);
+`tests/native/run.sh -P 4` 554 / 0 (scaling ok); `tests/aot/xfail.sh -k native`: no native repro left open (#808 was
+the last), no XPASS; LLVM `tests/aot/run.sh -k` callable / named / new_dyn / reference / ref_ / refl / closure: 50 / 27 /
+15 / 6 / 235 / 88 / 124, all pass. Filed #837 (LLVM). Note for parallel rounds: the shared `wd.sh` kills every
+`manticore` process over 2.6 GB machine-wide, so a watchdog started for a job still queued on the lock kills the
+lock holder's `bin/build` (four builds lost this round).
+
+**Linux gate owed** for the shared files: `LowerFromAst.php` (named `new $c` fold, observed `callable` params),
+`LowerFns.php` (the same at function lowering), `EmitLlvmObjects.php` (constructor-less key check), `Nodes.php` /
+`NodeClone.php` (`NewDynObj::$argNames` removed), `prelude/reflection.php` (`newInstanceArgs` / `newInstance` by name).
 ## 59. Round 17: native fixed-width buffers, foreach over a scalar throws, SplFixedArray loops (2026-11-28, `spike/native-r17`)
 
 Base: the epic at `6ba583509` (§57; round 18 runs in parallel and takes §58). Method as before: the native tally

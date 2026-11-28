@@ -1814,11 +1814,6 @@ final class NewDynObj extends Node
      *  promoted `$tag` instead of its default `'-'`. */
     public int $srcArgc = -1;
 
-    /** Index-parallel to {@see $args}: a named argument's name, '' for a positional one; empty when none is named
-     *  (the native backend binds them by name, {@see \Compile\Native\LowerRefl::newDyn}). Declared LAST.
-     * @var string[] */
-    public array $argNames = [];
-
     public function accept(EmitVisitor $v): string
     {
         return $v->visitNewDynObj($this);

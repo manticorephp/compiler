@@ -1,6 +1,5 @@
 <?php
 // Native backend: a dynamic call handing a property of an object in a variable another dynamic call may take by reference is refused
-// issue: #808
 // @native
 final class Bx { public function __construct(public string $call) {} }
 function keep(mixed &$x): void {}

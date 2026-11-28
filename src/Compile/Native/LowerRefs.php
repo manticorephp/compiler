@@ -160,6 +160,7 @@ trait LowerRefs
                         foreach ($n->args as $i => $a) {
                             if (isset($dyn[$i]) && \count($n->args) >= $dyn[$i] && $a instanceof \Compile\Mir\PropertyAccess_) {
                                 $this->trefMark($a);
+                                $this->trefMarkErased($a);
                             }
                         }
                     }
@@ -235,6 +236,24 @@ trait LowerRefs
         $decl = $decl !== '' && $this->ct->has($decl) ? $decl : $c;
         foreach ($this->ct->classes as $x => $cd) {
             if (\in_array($p, $cd->propertyNames, true) && $this->ct->isA((string)$x, $decl)) {
+                Program::$tref[$x . '::' . $p] ??= '';
+            }
+        }
+    }
+
+    /**
+     * A reference to property `$p` of an erased receiver (`$f($o->p)` of a `mixed $o`, some target taking it by
+     * reference): any class may be the receiver, so every class declaring a typed `$p` keeps that slot as a cell, the
+     * box {@see erasedPropRef} hands out (references.md §10: a reference agrees with its target's representation).
+     */
+    private function trefMarkErased(\Compile\Mir\PropertyAccess_ $pa): void
+    {
+        if (self::kind($pa->object->type) !== 'c') {
+            return;
+        }
+        $p = $pa->property;
+        foreach ($this->ct->classes as $x => $cd) {
+            if (\in_array($p, $cd->propertyNames, true) && !($cd->propertyReadonly[$p] ?? false) && $this->trefDeclType((string)$x, $p) !== null) {
                 Program::$tref[$x . '::' . $p] ??= '';
             }
         }
@@ -1334,6 +1353,8 @@ trait LowerRefs
             }
         } elseif ($src instanceof ArrayAccess_) {
             $box = $this->elemBox($src, $n);
+        } elseif ($src instanceof \Compile\Mir\PropertyAccess_ && self::kind($src->object->type) === 'c' && $this->ct->classes !== []) {
+            return $this->erasedPropRef($src);
         } elseif ($src instanceof \Compile\Mir\PropertyAccess_) {
             $box = $this->propBox($src, $n);
         } elseif ($src instanceof \Compile\Mir\StaticProp_) {
@@ -1343,6 +1364,42 @@ trait LowerRefs
         }
         $this->call(RefRuntime::RETAIN, [$box], '');
         return $this->boxPayload($box, MemoryAbi::CELL_TAG_REF);
+    }
+
+    /**
+     * A fresh REF cell of property `$p` of an erased receiver: a switch on its class. A class whose `$p` is a cell slot
+     * (untyped, or typed and kept as a cell: {@see trefMarkErased}) hands that slot's box; any other (readonly, hooked,
+     * invisible, dynamic / magic) a box of the property's value, which a by-ref target writes to no one.
+     */
+    private function erasedPropRef(\Compile\Mir\PropertyAccess_ $p): int
+    {
+        $prop = $p->property;
+        $key = function (string $cls) use ($prop): string {
+            $cd = $this->ct->classes[$cls];
+            $meta = $cd->propertyMeta[$prop] ?? null;
+            if ($cd->propertyOffset($prop) < 0 || $cd->propertyWidth($prop) !== 8 || ($cd->propertyReadonly[$prop] ?? false)
+                || ($cd->propHooks[$prop] ?? null) !== null || self::kind($this->slotType($cls, $prop)) !== 'c'
+                || ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass))) {
+                return 'no';
+            }
+            return 'slot:' . (string)$cd->propertyOffset($prop) . (isset(Program::$tref[$cls . '::' . $prop]) ? ':' . $this->trefSym($cls, $prop) : '');
+        };
+        return $this->cellObjSwitch($this->cellOf($p->object), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop, $p): int {
+            if ($key($cls) === 'no') {
+                [$c, $raw] = $this->boxNode(new \Compile\Mir\PropertyAccess_($p->object, $prop, Type::cell()));
+                $this->cellCoOwn($p, $c, $raw);
+                return $this->boxPayload($this->call(RefRuntime::NEW, [$c], 'i'), MemoryAbi::CELL_TAG_REF);
+            }
+            $o = $this->expr($recv);
+            $this->refInit($cls, $prop, $o);
+            $a = $this->f->newVreg();
+            $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($cls, $prop), true));
+            $box = isset(Program::$tref[$cls . '::' . $prop])
+                ? $this->call(RefRuntime::T_SLOT, [$a, $this->adrSym($this->trefSym($cls, $prop))], 'i')
+                : $this->call(RefRuntime::SLOT_BOX, [$a], 'i');
+            $this->call(RefRuntime::RETAIN, [$box], '');
+            return $this->boxPayload($box, MemoryAbi::CELL_TAG_REF);
+        }, null, 'Attempt to modify property "' . $prop . '" on ');
     }
 
     /** `$r = &f()`: the callee hands back an owned box (+1), which becomes `$r`'s binding. */
