@@ -2291,7 +2291,16 @@ final class Lower
             } elseif ($rk !== Ownership::RET_NONE) {
                 $this->reject('array return retain kind ' . (string)$rk, '');
             }
-            if (self::cellElems($this->fd->returnType) && $v->type->isArray() && !self::cellElems($v->type) && self::typedElems($v->type)) {
+            $en = self::cellElems($this->fd->returnType) && self::enumElems($v->type) && $v->type->element !== null ? self::enumOf($v->type->element) : null;
+            if ($en !== null) {
+                // an enum array (ordinals under an INT hint) out of a cell-element return: the case singletons, or a caller
+                // reads the ordinals as ints. The conversion consumes a count: a borrow takes one first
+                if ($rk === Ownership::RET_NONE && !self::freshArr($v) && !($moved !== '' && isset($this->ownLocals[$moved]))) {
+                    $this->call(ArrayRuntime::RETAIN, [$r], '');
+                }
+                $this->usedEnums[$en->name] = true;
+                $r = $this->call(ArrayRuntime::ENUM_CELLS, [$r, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a');
+            } elseif (self::cellElems($this->fd->returnType) && $v->type->isArray() && !self::cellElems($v->type) && self::typedElems($v->type)) {
                 // a typed buffer out of a cell-element return (`mixed[]` answering a `vec[int]` pack): its elements boxed,
                 // separated first when shared — a caller reads the words as cells
                 $c = $this->call(ArrayRuntime::COPY, [$r], 'a');

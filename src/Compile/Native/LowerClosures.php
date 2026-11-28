@@ -2242,6 +2242,10 @@ trait LowerClosures
         $vt = Type::vec(Type::cell());
         $byRef = $this->spreadRef;
         $this->spreadRef = false;
+        $this->dynBack = [];
+        $mark = \count($this->tmpV);
+        /** @var int[] $refTmps */
+        $refTmps = [];
         if (!$byRef) {
             // a callee known only at run time (`$o->$m(...$args)`, `$f(...$args)`): a spread reaches a by-ref parameter
             // when some thunk takes one at or past the spread's position ({@see dynRefPos})
@@ -2276,6 +2280,19 @@ trait LowerClosures
             } elseif ($name !== '') {
                 $acc = new Call(self::DYN_NAMED, [$acc ?? new \Compile\Mir\ArrayLit($lead, $vt), new \Compile\Mir\StringConst($name, Type::string_()), $a], $vt);
             } elseif ($acc === null) {
+                $ref = isset(self::dynRefPos($this->fd)[$i]) ? $this->dynRefArg($i, $a) : -1;
+                if ($ref >= 0) {
+                    // a variable before the spread at a position some target takes by reference (an FCC's forwarding
+                    // closure `$m->g($x, ...$rest)`): its REF cell rides the argument array (the array co-owns it), so
+                    // the target writes the caller's variable; a temp box is written back after the call
+                    $tmp = '__dynref' . (string)$i;
+                    $this->localKind[$tmp] = 'c';
+                    $this->locals[$tmp] = $ref;
+                    $this->pushTmp($ref, 'c');
+                    $refTmps[] = $ref;
+                    $a = new LoadLocal($tmp, Type::cell());
+                    $byRef = true;
+                }
                 $lead[] = new \Compile\Mir\ArrayElement_(null, $a);
             } else {
                 // php refuses a positional argument after a spread / named one at compile time
@@ -2298,7 +2315,19 @@ trait LowerClosures
         $call->line = $n->line;
         $call->ownLive = $n->ownLive;
         $this->dynSite($n->line);
-        return $this->cellResult($n->type, $this->userCall($call));
+        $back = $this->dynBack;
+        $this->dynBack = [];
+        if ($refTmps === []) {
+            return $this->cellResult($n->type, $this->userCall($call));
+        }
+        // ponytail: a target that raises leaves the temp box unread (invokeDyn writes it back on that edge too)
+        $r = $this->userCall($call);
+        $this->dynWriteBack($back, false);
+        $this->truncTmp($mark);
+        foreach ($refTmps as $t) {
+            $this->cellDrop($t);
+        }
+        return $this->cellResult($n->type, $r);
     }
 
     /** `f(...$xs)` of a fixed-arity function: the call by name through its thunk, the arguments bound at run time. */
