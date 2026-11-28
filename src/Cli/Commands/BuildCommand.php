@@ -295,7 +295,7 @@ final class BuildCommand extends Command
                     $sources[] = \Manticore\__mc_source_contents($sf);
                     $paths[] = \Manticore\__mc_source_path($sf);
                 }
-                foreach ($ext["link"] as $lib) {
+                foreach ($ext["link"] ?? [] as $lib) {
                     $linkFlags = $linkFlags . " -l" . (string)$lib;
                 }
                 \Manticore\dprint("build: + extension '" . $en . "' (" . $extSrc . ")");

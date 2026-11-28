@@ -122,4 +122,6 @@ final class Param
     /** The claimed array type itself ({@see $docElemClaim}): kept when a cell site floors the param to cell elements,
      *  so the callee checks the claim at entry (EmitLlvm, `__mir_claim_check`). Appended, never reordered. */
     public ?Type $docClaim = null;
+    /** {@see \Parser\Ast\Param::$nullRejectHint}. */
+    public string $nullRejectHint = '';
 }
