@@ -937,7 +937,7 @@ trait InferCalls
         $recvCls = $objType->class ?? '';
         if ($objType->kind === Type::KIND_CLOSURE || $recvCls === 'Closure' || \str_starts_with($recvCls, '__closure_')) {
             if ($node->method === 'bindTo') { $node->type = Type::closure(); return $node->type; }
-            if ($node->method === 'call')   { $node->type = Type::cell();    return $node->type; }
+            if ($node->method === 'call' || \strtolower($node->method) === '__invoke') { $node->type = Type::cell(); return $node->type; }
         }
         // Generator iterator protocol: current()/send() yield the value type
         // (the Generator's element); key() and getReturn() a cell; valid() a
@@ -1104,6 +1104,9 @@ trait InferCalls
             // unknown, the RESULT (a cell) would be re-boxed by the consumer's
             // boxToCell(UNKNOWN) and a returned string read back as an int.
             if ($rt === null) { $rt = $this->erasedMagicCallReturn($node->method); }
+            // a Closure method no class declares (`$cell->__invoke()`, `->call()`, `->bindTo()`): the uniform closure
+            // ABI hands back a tagged cell (bindTo's null too)
+            if ($rt === null && \in_array(\strtolower($node->method), ['__invoke', 'call', 'bindto', 'bind'], true)) { $rt = Type::cell(); }
             if ($rt !== null) { $node->type = $rt; }
         }
         // A union receiver (`B|C`): resolve the method's return type from the

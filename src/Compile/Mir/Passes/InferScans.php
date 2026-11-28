@@ -4142,8 +4142,12 @@ trait InferScans
                             continue;
                         }
                     }
+                    $this->erasedElemRefRoot($a, $elems, $props, $statics);
                     $this->refArgSlotSink($p, $a, $names, $elems, $props, $statics);
                 }
+            } elseif ($n->kind === Node::KIND_CALL && $n->args !== [] && \Compile\Mir\VecCopyOnAssign::mutatesArg0($fname)) {
+                // a builtin's in-out array (`array_unshift($this->a[$k], $v)`): the element is handed by reference too
+                $this->erasedElemRefRoot($n->args[0], $elems, $props, $statics);
             }
         } elseif ($n->kind === Node::KIND_INVOKE && $n->callee->kind === Node::KIND_DYN_PROP) {
             // `$o->$m($x)`: the name is a runtime value, so any method of the
@@ -4370,6 +4374,36 @@ trait InferScans
             if ($cls !== null && $cls !== '') { $props[$cls . '::' . $pa->property] = true; }
         } elseif ($base->kind === Node::KIND_STATIC_PROP) {
             $statics[$base->global] = true;
+        }
+    }
+
+    /**
+     * An element handed by reference whose array erases its element (`vec[unknown]`, `assoc[string, unknown]`, at any
+     * level of the access chain): the element becomes a reference box, so the root array's channel is a cell (refs-m6
+     * decision 6: the front end promotes every array an element reference is taken of; a raw channel holds no REF).
+     *
+     * @param array<string,bool> $elems
+     * @param array<string,bool> $props
+     * @param array<string,bool> $statics
+     */
+    private function erasedElemRefRoot(Node $a, array &$elems, array &$props, array &$statics): void
+    {
+        $erased = false;
+        $b = $a;
+        $guard = 0;
+        while ($b->kind === Node::KIND_ARRAY_ACCESS && $guard < 16) {
+            $b = $b->array;
+            $guard = $guard + 1;
+            if ($b->type->isArray() && !$b->type->isShape() && ($b->type->element->kind ?? Type::KIND_UNKNOWN) === Type::KIND_UNKNOWN) { $erased = true; }
+        }
+        if (!$erased || !$b->type->isArray() || ($b->type->element->kind ?? '') === Type::KIND_CELL) { return; }
+        if ($b->kind === Node::KIND_LOAD_LOCAL) {
+            $elems[$b->name] = true;
+        } elseif ($b->kind === Node::KIND_PROPERTY_ACCESS) {
+            $cls = $b->object->type->class ?? null;
+            if ($cls !== null && $cls !== '') { $props[$cls . '::' . $b->property] = true; }
+        } elseif ($b->kind === Node::KIND_STATIC_PROP) {
+            $statics[$b->global] = true;
         }
     }
 
