@@ -630,6 +630,18 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 19 (2026-11-28, `spike/native-r19`; detail: `stdlib.md` §60)
+
+- Front end (refs-m6 decision 6): an element of an erased-element array (`vec[unknown]`, `assoc[string, unknown]`)
+  handed to a by-ref param or a builtin's in-out arg promotes the root to a cell channel (`erasedElemRefRoot`); Closure
+  methods on erased receivers are typed `cell`. Linux gate owed (`InferScans.php`, `InferCalls.php`).
+- Native: by-ref foreach over a `mixed` subject (scoped: separated + cellified in place, or a loop-owned copy of a
+  borrowed param; bound per element: the subject checked once — a scalar cell used to SIGBUS); element refs of cell
+  locals and nested cell elements; `$cell->__invoke` dispatches non-closures as methods.
+- Filed #838 (LLVM SIGSEGV, by-ref foreach over a mixed object), #839 (LLVM, missing int-list element into a typed
+  by-ref param, no TypeError).
+- Tally (3 017 cases): **pass 2951, wrong 14, refused 50** (base 2946 / 14 / 55). No case that passed fails.
+
 ## Build-speed roadmap (2026-11-23)
 
 Self-compile after the memory rounds: 850–930 s wall, front end ~70 s, the rest of the backend on one core. Order:

@@ -1,0 +1,6 @@
+object(P)#1 (2) {
+  ["a"]=>
+  string(1) "a"
+  ["b"]=>
+  string(1) "b"
+}
