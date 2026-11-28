@@ -598,6 +598,15 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   refused 57 (erased receivers, `#[Struct]`, SplFixedArray, ArrayAccess nested writes, unknown-element REF cells,
   mysqli) — `stdlib.md` §56.
 
+## Round 16 (2026-11-28, `spike/native-r16`; detail: `stdlib.md` §57)
+
+- Main merge (#812 #819 #822): an LLVM param-entry copy adopted nested lists by the repr walk while the drop released
+  them as `arrstr`, which corrupted the LLVM-built compiler's heap (every native compile aborted); fixed in
+  `EmitLlvmModule::paramEntryCopyIr`. Native fallout: `$missThrows` is the one quiet-read flag, `__str_byte_at`
+  bounds-checked and raising, parameter box-backs kept.
+- Repros closed: #781 #783 #784 #786 #787 #788 #801 #804 #807 (WeakMap death hook) #832 #834 #836; open #808.
+- Tally (3 011 cases): **pass 2933, wrong 18, refused 58** (R15: 2912 / 22 / 57 on 2 993). No case that passed fails.
+
 ## Build-speed roadmap (2026-11-23)
 
 Self-compile after the memory rounds: 850–930 s wall, front end ~70 s, the rest of the backend on one core. Order:

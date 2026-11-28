@@ -3597,3 +3597,98 @@ natively with `--arch x86_64` under Rosetta: 17 pass, 3 (`cell_promoted_string_n
 `InferScans.php` (nested-store key), `LowerFns.php` (per-site int → float temps), `InferNodes.php` (`??=` scalar
 cells). LLVM `tests/aot/run.sh -k` static / coalesce / nested / float / return / shape / assoc / null passed on macOS
 (108 / 26 / 76 / 67 / 80 / 56 / 26 / 89, 0 failed).
+
+## 57. Round 16: main-merge fallout, the native repro sweep (2026-11-28, `spike/native-r16`)
+
+Base: the epic at `db4fd5af8` (main merged: #812 missing-key / string-offset reads throw and null into internal scalar
+params is a TypeError, #819 runtime hot paths, #822 the front end's property hop). Method: the native tally
+(`tools/native_refusals.sh --run -v -P 4`, all of `tests/aot`, macOS arm64), `tests/aot/xfail.sh -k native`, each repro
+against php and the LLVM backend.
+
+### The merge broke the LLVM-built compiler, not only the native backend
+
+After the merge every native compile aborted, segfaulted or raised `Undefined array key <address>` inside the compiler
+(the tally and the native suite were all noise). An ASan build of the compiler (`MANTICORE_ASAN=1 build -O 0`) named
+it: a heap use-after-free of an inner `string[]` list in `Lower::cidSwitch` → `cellObjSwitch`. The cause is on the LLVM
+side (`EmitLlvmModule::paramEntryCopyIr`): a by-value array param copied on entry adopts its elements by
+`releaseFlavor`, which says `assoc` (the repr walk) for `array<string, string[]>`, while the frame drops the copy as
+`release_ownel_arrstr` (`Ownership::arrayRetainFlavor`'s nested rule). The repr adopt reads elements no producer
+stamped and took the buffer alone, so the drop freed the caller's inner lists. #822's sharper parameter types made the
+compiler's own `cidSwitch($groups, …)` (uasort on the param) take that path. The copy now uses the nested flavor
+(`copy_deep_arrstr`); `tests/aot/cases/param_copy_nested_list_co_owned.php` printed `| ` (the freed list) before.
+
+### Merge fallout in the native backend
+
+- **One owner for a quiet read.** Main's `ArrayAccess_::$missThrows` (a source read outside `@`) replaces the epic's
+  `$silenced`: natively a probe or a read the compiler made is quiet (null / `""`), a source read raises; native
+  rebuilds of an access (`heldBase`, the cell-object switches, the string-key retry) carry the flag. `Param::$nullHinted`
+  (the hint admits null, any type) and main's `Param::$nullRejectHint` (an internal function's scalar hint refusing null,
+  carried in the `.sig`) are different facts and both stay.
+- **`__str_byte_at`** (DemoteCharLocals): the native body loaded `s[i]` with no bounds or end-relative offset; it is now
+  `__mir_str_byte_at`'s rule (0 out of range), and #812's third operand raises `Uninitialized string offset N`
+  (OutOfBoundsException's constructor kept reachable).
+- **#822's `dropSettledBoxBacks`** dropped a parameter's box-back (`$v = $v` stored cell) because the local had settled on
+  cell; a parameter arrives in its declared representation, so the box-back is what boxes it (a by-ref dynamic call on a
+  retyped `string $v` was refused). Parameters arriving non-cell keep theirs.
+- `foreach` over a cell holding null walks nothing (another scalar stays the TypeError); `explode()` takes php's
+  parameter names (#751's message prints them); `check_string_rc` no longer reads the poked string through `strlen`,
+  whose #751 null guard now retains it around the call.
+
+### Repros closed
+
+| issue | repro | root cause |
+|---|---|---|
+| #787 #782 #786 | already fixed on the epic | promoted |
+| #788 #784 | already fixed on the epic | promoted |
+| #783 | `native_shape_param_claim` | both backends now check the shape claim at the field read (TypeError naming the key): promoted with that expectation, a difftest known divergence (php checks only the return type) |
+| #832 | `native_cell_recv_arg_rebinds_receiver` | a scalar stored into a cell local answered the box word as the assignment's value; it answers the scalar now |
+| #801 | `native_foreach_null_interface_aggregate` | a `Traversable`-only subject went through `cellForeachObj`, whose non-object arm raised `Error: null`; LLVM called `getIterator()` on null. Both walk nothing |
+| #804 | `native_cufa_ref_array_param` | `call_user_func_array($f, [&$m])`: a positional by-ref entry fell to the runtime spread, refused on both backends; it is the variable itself, bound by a by-ref parameter |
+| #781 | `native_spread_byref_method` | a spread into a callee known only at run time never bound by reference: `invokeArr` asks `dynRefPos` when no target is known |
+| #807 | `native_weakmap_no_free_hook` | `__mc_weak_arm` natively stores `__mc_weak_forget` into `nrt_weak_hook`; `__nrt_obj_release_slow` calls it before the drop (the cycle collector's free path does not yet) |
+| #836 (filed) | `native_dyn_prop_vis_names_declaring_class` | an inaccessible property's Error named the declaring class; php names the object's |
+| #834 | NBE_EH_ASSERT warm cache | a chunk hit replays no body, so the `nrt_ea_*` data its object references was never emitted; an assert build's bundle carries it |
+
+#829 (json unterminated string) and #831 (native `new $c(name: v)`) were already fixed on the epic; their issues
+close when it merges.
+
+### Skipped
+
+- **#808** (`native_dyn_ref_prop_of_ref_local`, still XFAIL): a reference to a property of an erased receiver for a
+  dynamic call whose target takes `mixed &`: `propSlotAddr` switches on the class only for a typed wanted class; a cell
+  slot box per class (promoting each class's typed slot to a cell) is a design step of its own.
+- **#806 / #615** (a string / array callable through a `callable` param becomes a Closure): the `callable` parameter's
+  representation is a closure object on both backends; keeping the original value is an ABI change of every callable
+  boundary.
+- **#833** (LLVM `new $c(b: 7)` binds positionally): the LLVM dynamic-new chain (`newDynChainIr`) passes arguments per
+  arm by position; named binding needs each arm to reorder against its constructor's parameter names (and
+  `ReflectionClass::newInstanceArgs` with string keys fails the same way on LLVM).
+- `foreach_non_array` (tally `wrong`): `pick("str")` over a `mixed` param: native raises the warnings-as-exceptions
+  TypeError (`tests/native/cases/cell_arrayaccess_iter` expects it for an int), the expected file holds php's / the LLVM
+  path's skip. One decision for both.
+
+### Tally
+
+| | R15 (`ec2bc9de7`, 2 993 cases) | after the merge fallout (3 002) | final (3 011) |
+|---|---|---|---|
+| pass | 2912 | 2922 | **2933** |
+| wrong | 22 | 20 | **18** |
+| refused (incl. front-end / extern) | 57 | 58 | **58** |
+| skip | 2 | 2 | 2 |
+
+The merge brought 9 cases (2 of them refused natively: `missing_key_read_throws`, a REF cell of an unknown-element
+array; `arrayobject_nested_write_quiet`, main's `__mcGetW` quiet fetch through an ArrayAccess object); the superset
+expectations R15 listed (`assoc_missing`, `string_as_array`, `nullable_string_builtins`) pass with main's new expected
+files. The repro sweep moved 9 repros into `tests/aot/cases` (all pass) and fixed `spread_byref_array_writeback` and
+`weakmap_weakreference` on the way. No case that passed before fails now (the non-pass lists diffed by name).
+
+### Gates
+
+`bin/build` four times on the final tree: gen0 == gen1 == gen2 == gen3 (`97e3e1290fc369f2`, sha256 of `bin/manticore`);
+`tests/native/run.sh -P 4` 553 / 0 (scaling ok); `NBE_EH_ASSERT=1 tests/native/run.sh -k fib` 13 / 0 on a warm cache;
+`tests/aot/xfail.sh -k native`: 1 XFAIL (#808), no XPASS; the tally above. LLVM `tests/aot/run.sh -k` for the
+promoted cases and call_user_func / cufa / aggregate / iterator / weak / spread passed (2 / 3 / 9 / 22 / 4 / 90).
+
+**Linux gate owed** for the shared files: `EmitLlvmModule.php` (param-entry copy flavor), `EmitLlvmControl.php`
+(null aggregate foreach), `LowerExprs.php` (call_user_func_array by-ref entry), `InferTypes.php` (kept param
+box-backs), `prelude/array_fns.php` (explode names).
