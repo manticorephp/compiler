@@ -133,11 +133,10 @@ trait LowerRefl
         }
         /** @var \Compile\Mir\ArrayElement_[] $els */
         $els = [];
-        foreach ($n->args as $i => $a) {
-            $nm = $n->argNames[$i] ?? '';
-            $els[] = new \Compile\Mir\ArrayElement_($nm === '' ? null : new \Compile\Mir\StringConst($nm, \Compile\Mir\Type::string_()), $a);
+        foreach ($n->args as $a) {
+            $els[] = new \Compile\Mir\ArrayElement_(null, $a);
         }
-        $arr = new \Compile\Mir\ArrayLit($els, $n->argNames === [] ? \Compile\Mir\Type::vec(\Compile\Mir\Type::cell()) : \Compile\Mir\Type::assoc(\Compile\Mir\Type::cell(), \Compile\Mir\Type::cell()));
+        $arr = new \Compile\Mir\ArrayLit($els, \Compile\Mir\Type::vec(\Compile\Mir\Type::cell()));
         $arr->line = $n->line;
         if (\count($n->args) === 1 && $n->args[0] instanceof \Compile\Mir\Spread_) {
             // `new $c(...$a)`: the array itself (a vec literal would drop its string keys: php binds them by name)

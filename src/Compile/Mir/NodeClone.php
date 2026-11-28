@@ -178,7 +178,7 @@ final class NodeClone
         // `new` (Monomorphize, InlineClosures) would otherwise hand the ctor the
         // PADDED arity instead of what the source wrote.
         if ($k === Node::KIND_NEW_OBJ) { $x = self::asNewObj($n); $c = new NewObj($x->class, self::nodes($x->args), $n->type); $c->bare = $x->bare; $c->srcArgc = $x->srcArgc; return $c; }
-        if ($k === Node::KIND_NEW_DYN_OBJ) { $d = $n; $c = new NewDynObj(self::node($d->classExpr), self::nodes($d->args), $n->type); $c->srcArgc = $d->srcArgc; $c->argNames = $d->argNames; return $c; }
+        if ($k === Node::KIND_NEW_DYN_OBJ) { $d = $n; $c = new NewDynObj(self::node($d->classExpr), self::nodes($d->args), $n->type); $c->srcArgc = $d->srcArgc; return $c; }
         if ($k === Node::KIND_PROPERTY_ACCESS) {
             $x = self::asPropertyAccess($n);
             $c = new PropertyAccess_(self::node($x->object), $x->property, $n->type);

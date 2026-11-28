@@ -567,6 +567,9 @@ class ReflectionClass
         if ($t === 0) {
             throw new ReflectionException("Cannot instantiate " . $this->name);
         }
+        if ($args !== [] && !\array_is_list($args)) {
+            $args = $this->bindNamedCtorArgs($args);
+        }
         return __mc_refl_invoke($t, 0, $args);
     }
 
@@ -629,7 +632,47 @@ class ReflectionClass
         if ($t === 0) {
             throw new ReflectionException("Cannot instantiate " . $this->name);
         }
+        if ($args !== [] && !\array_is_list($args)) {
+            $args = $this->bindNamedCtorArgs($args);
+        }
         return __mc_refl_invoke($t, 0, $args);
+    }
+
+    /**
+     * php binds a string key of `newInstanceArgs`' array to the constructor parameter of that name; the trampoline
+     * takes a positional pack, so the keys are bound here: the int-keyed run first, then each parameter by name or its
+     * default, up to the last one given. (A string key a variadic would collect is refused as unknown.)
+     *
+     * @param mixed[] $args
+     * @return mixed[]
+     */
+    private function bindNamedCtorArgs(array $args): array
+    {
+        $pos = [];
+        foreach ($args as $k => $v) {
+            if (\is_int($k)) { $pos[] = $v; }
+        }
+        $ctor = $this->getConstructor();
+        $params = $ctor === null ? [] : $ctor->getParameters();
+        $out = [];
+        $seen = [];
+        $last = \count($pos) - 1;
+        foreach ($params as $i => $p) {
+            if ($p->isVariadic()) { break; }
+            $n = $p->getName();
+            if ($i < \count($pos)) { $out[] = $pos[$i]; continue; }
+            if (\array_key_exists($n, $args)) { $out[] = $args[$n]; $seen[$n] = true; $last = $i; continue; }
+            $out[] = $p->isDefaultValueAvailable() ? $p->getDefaultValue() : null;
+        }
+        foreach ($args as $k => $_) {
+            if (\is_string($k) && !isset($seen[$k])) { throw new Error('Unknown named parameter $' . $k); }
+        }
+        foreach ($params as $i => $p) {
+            if ($i <= $last && $i >= \count($pos) && !$p->isVariadic() && !isset($seen[$p->getName()]) && !$p->isDefaultValueAvailable()) {
+                throw new ArgumentCountError($this->name . '::__construct(): Argument #' . ($i + 1) . ' ($' . $p->getName() . ') not passed');
+            }
+        }
+        return \array_slice($out, 0, $last + 1);
     }
 
     /** The constructor as a ReflectionMethod, or null when none is declared. */

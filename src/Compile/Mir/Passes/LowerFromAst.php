@@ -8777,15 +8777,19 @@ final class LowerFromAst implements Pass
      */
     private function lowerNewDynExpr(\Parser\Ast\NewDynExpr $expr): NewDynObj
     {
-        $args = [];
-        $names = [];
-        $anyNamed = false;
-        foreach ($expr->args as $a) {
-            $args[] = $this->lowerExpr($a);
-            $nm = $a instanceof \Parser\Ast\NamedArg ? $a->name : '';
-            if ($nm !== '') { $anyNamed = true; }
-            $names[] = $nm;
+        $named = false;
+        foreach ($expr->args as $a) { if ($a instanceof \Parser\Ast\NamedArg) { $named = true; } }
+        if ($named) {
+            // `new $c(1, b: 7)` → `new $c(...[1, 'b' => 7])`: both backends bind an unpacked array's string keys by
+            // each candidate constructor's parameter names (php's "Unknown named parameter" for none); any class is a
+            // candidate, so the result is a cell
+            $ndo = new NewDynObj($this->lowerExpr($expr->classExpr),
+                [$this->lowerExpr($this->foldSpreadNamed($expr->args, $expr->span, true)[0])], Type::cell());
+            $ndo->srcArgc = 1;
+            return $ndo;
         }
+        $args = [];
+        foreach ($expr->args as $a) { $args[] = $this->lowerExpr($a); }
         $argc = \count($args);
         // The result is one of the classes whose constructor takes this many
         // arguments — exactly the set the emitter will compare the name against.
@@ -8829,7 +8833,6 @@ final class LowerFromAst implements Pass
             $t = \count($relaxed) === 1 ? Type::obj($relaxed[0]) : Type::cell();
             $ndo = new NewDynObj($this->lowerExpr($expr->classExpr), $args, $t);
             $ndo->srcArgc = \count($expr->args);
-            if ($anyNamed) { $ndo->argNames = $names; }
             return $ndo;
         }
         $t = Type::unknown();
@@ -8839,7 +8842,6 @@ final class LowerFromAst implements Pass
         // What the SOURCE wrote, before the emitter's default-pad widens the
         // list — the func-args channel ({@see EmitLlvmObjects::emitNewDynObj}).
         $ndo->srcArgc = \count($expr->args);
-        if ($anyNamed) { $ndo->argNames = $names; }
         return $ndo;
     }
 

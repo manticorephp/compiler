@@ -539,6 +539,12 @@ trait EmitLlvmObjects
                 $cr = $this->ssa->allocReg();
                 $out .= $this->ctorCallIr($cr, $cd->name, $this->lsbTarget($ctorClass, '__construct', $cd->name), $argList);
                 $out .= $padDrops;
+            } elseif ($spreadArr !== '') {
+                // no constructor: a positional surplus is ignored, a string key is php's "Unknown named parameter"
+                $out .= $this->arrayCountFromPtrIr($spreadArr);
+                $cnt = $this->lastValue;
+                [$hs, $hit, $npos] = $this->emitSpreadNameHits($spreadArr, [], $cnt);
+                $out .= $hs . $this->emitSpreadUnknownNameCheck($spreadArr, $cnt, $npos, $hit, []);
             }
             // The MIR node is typed CELL (`new_dyn %n() : cell`), so the value
             // has to BE one — this stored the bare `ptrtoint` instead, and every
