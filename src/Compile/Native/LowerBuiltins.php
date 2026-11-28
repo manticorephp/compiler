@@ -939,6 +939,39 @@ trait LowerBuiltins
         return -1;
     }
 
+    /** `__mc_nbuf_<op>(…)` ({@see NbufRuntime}): ints by php's coercion, a cell operand borrowed (the runtime retains what it keeps). */
+    private function nbufCall(Call $n): int
+    {
+        $op = NbufRuntime::op($n->function);
+        $sig = \Compile\Mir\RuntimeLibrary::nbufSig($op);
+        if (\strlen($sig) !== \count($n->args) + 1) {
+            $this->reject('nbuf builtin arity', $n->function);
+        }
+        /** @var int[] $args */
+        $args = [];
+        /** @var int[] $drops */
+        $drops = [];
+        foreach ($n->args as $i => $a) {
+            if ($sig[$i] === 'f') {
+                $args[] = $this->asF($a);
+            } elseif ($sig[$i] === 'c') {
+                $c = $this->cellOf($a);
+                $args[] = $c;
+                if ($this->cellOwned($a)) {
+                    $drops[] = $c;
+                }
+            } else {
+                $args[] = $this->intArg($a, $n->function . '(): Argument #' . (string)($i + 1));
+            }
+        }
+        $ret = $sig[\count($n->args)];
+        $d = $this->call('__nrt_nbuf_' . $op, $args, $ret === 'v' ? '' : $ret);
+        foreach ($drops as $c) {
+            $this->cellDrop($c);
+        }
+        return $ret === 'v' ? $this->kInt(0) : $d;
+    }
+
     /**
      * `(int)` / `(float)` (`$to` i / f) of any scalar or cell (`intval` / `floatval` too): php's explicit cast —
      * a string by its leading numeric prefix, never a raise — through the cell cast helpers; `$to` b: a

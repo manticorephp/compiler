@@ -2889,13 +2889,13 @@ trait LowerObjects
                 $this->dropDtor($b, $p, $dtor);
             }
             foreach ($cd->propertyNames as $prop) {
-                if ($prop === '__mcbuf' && isset($this->callees['__mc_nbuf_free']) && $this->ct->isA($c, 'SplFixedArray')) {
+                if ($prop === '__mcbuf' && $this->ct->isA($c, 'SplFixedArray')) {
                     // the element buffer dies with the object (EmitLlvmRuntime's isBufSlot): its cells are released then
                     if ($b === null) {
                         $b = new LirBuilder($this->ct->dropSym($c));
                         $p = $b->param();
                     }
-                    $b->call(self::symbol('__mc_nbuf_free'), [$b->ld($p, $cd->propertyOffset($prop))], false);
+                    $b->call(NbufRuntime::FREE, [$b->ld($p, $cd->propertyOffset($prop))], false);
                     continue;
                 }
                 $fl = $this->dropFlavorOf($c, $prop);
@@ -3876,10 +3876,6 @@ trait LowerObjects
         $this->holdIfFresh($n->object, $o);
         $this->raiseIf('eq', $o, 0, true, 'Error', '__clone method called on non-object');
         $q = $this->call(self::CLONE, [$o], 'i');
-        if (isset($this->callees['__mc_nbuf_clone'])) {
-            // an SplFixedArray arm copies its buffer through the stdlib, which may raise
-            $this->checkExc($this->stmtLive);
-        }
         $inner = \count($this->tmpV);
         $this->pushTmp($q, $dtor ? 'n' : 'o');
         if (\count($byFn) === 1) {
@@ -3961,10 +3957,6 @@ trait LowerObjects
             $this->start($go);
         }
         $q = $this->call(self::CLONE, [$o], 'i');
-        if (isset($this->callees['__mc_nbuf_clone'])) {
-            // an SplFixedArray arm copies its buffer through the stdlib, which may raise
-            $this->checkExc($this->stmtLive);
-        }
         $inner = \count($this->tmpV);
         $this->pushTmp($q, $dtor ? 'n' : 'o');
         $join = $this->f->newBlock();
@@ -4004,16 +3996,9 @@ trait LowerObjects
             $b->cbr('eq', $cid, $b->k($cd->classId), false, $y, $n);
             $b->at($y);
             $bc = -1;
-            if (\in_array('__mcbuf', $cd->propertyNames, true) && isset($this->callees['__mc_nbuf_clone']) && $this->ct->isA($c, 'SplFixedArray')) {
-                // the element buffer is the object's own: the copy gets a deep copy (EmitLlvm's `__mir_nbuf_clone`), made
-                // first so a raise leaves nothing half-built
-                $bc = $b->call(self::symbol('__mc_nbuf_clone'), [$b->ld($p, $this->slotOf($c, '__mcbuf'))]);
-                $land = $b->block();
-                $cont = $b->block();
-                $b->chkexc($land, $cont);
-                $b->at($land);
-                $b->ret($b->k(0));
-                $b->at($cont);
+            if (\in_array('__mcbuf', $cd->propertyNames, true) && $this->ct->isA($c, 'SplFixedArray')) {
+                // the element buffer is the object's own: the copy gets a deep copy (EmitLlvm's `__mir_nbuf_clone`)
+                $bc = $b->call(NbufRuntime::CLONE, [$b->ld($p, $this->slotOf($c, '__mcbuf'))]);
             }
             $size = $cd->instanceSize();
             $new = ObjectRuntime::newSym($size);

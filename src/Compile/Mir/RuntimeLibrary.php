@@ -8920,7 +8920,7 @@ done:
         if ($op === 'set_f') { return 'iifv'; }
         if ($op === 'get_c') { return 'iic'; }
         if ($op === 'set_c') { return 'iicv'; }
-        if ($op === 'len' || $op === 'clone') { return 'ii'; }
+        if ($op === 'len' || $op === 'clone' || $op === 'kindof') { return 'ii'; }
         if ($op === 'free') { return 'iv'; }
         if ($op === 'insert' || $op === 'find_i') { return 'iiii'; }
         if ($op === 'find_f') { return 'ifii'; }

@@ -1,0 +1,40 @@
+Manticore\Ds\Int8Array 1,100,127 sum 228 min 1 max 127
+Manticore\Ds\Int16Array 1,100,127 sum 228 min 1 max 127
+Manticore\Ds\Int32Array 1,100,127 sum 228 min 1 max 127
+Manticore\Ds\Int64Array 1,100,127 sum 228 min 1 max 127
+Manticore\Ds\UInt8Array 1,100,127 sum 228 min 1 max 127
+Manticore\Ds\UInt16Array 1,100,127 sum 228 min 1 max 127
+Manticore\Ds\UInt32Array 1,100,127 sum 228 min 1 max 127
+-128,127
+-32768,32767
+2147483647,-2147483647,2147483645,-2147483645,2147483643,-2147483643,2147483641,-2147483641,2147483639
+-1 5
+float(0.10000000149011612)
+float(INF)
+float(1.401298464324817E-45)
+float(-2.5)
+float(16777216)
+array(3) {
+  [0]=>
+  float(0.1)
+  [1]=>
+  float(-0)
+  [2]=>
+  float(1.0E+300)
+}
+float(1.0E+300)
+11 130
+0,10,0,0,0,20,30,40
+0,0,0,20,30,40
+0,7,7,20,30,40 at 4
+0 99 ne
+0,7,0,0
+-5 beef 190 3.25
+3 s2
+v gone
+dtor b
+dtor a
+w gone
+collected node dtor
+node dtor
+4

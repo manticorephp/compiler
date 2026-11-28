@@ -49,6 +49,8 @@ final class CycleRuntime
     public const E_BOX_O = 4;
     public const E_BOX_C = 5;
     public const E_BOX_A = 6;
+    /** an {@see NbufRuntime} block the object owns: each element of a CELL buffer is a cell edge */
+    public const E_NBUF = 7;
 
     /** Lists: `[buf, n, cap]` records. */
     private const ROOTS = 'nrt_cc_roots';
@@ -360,7 +362,14 @@ final class CycleRuntime
         $n2 = $b->block();
         $b->cbr('eq', $code, self::E_CELL, true, $c, $n2);
         $b->at($n2);
-        $b->cbr('eq', $code, self::E_ARR, true, $a, $x);
+        $n3 = $b->block();
+        $nb = $b->block();
+        $b->cbr('eq', $code, self::E_ARR, true, $a, $n3);
+        $b->at($n3);
+        $b->cbr('eq', $code, self::E_NBUF, true, $nb, $x);
+        $b->at($nb);
+        $this->nbufKids($b, $v, $act);
+        $b->br($next);
         $b->at($o);
         $b->call(self::OBJ, [$v, $act], false);
         $b->br($next);
@@ -379,6 +388,30 @@ final class CycleRuntime
         $b->ret();
     }
 
+    /** The cells of native buffer `$h` (0: none) when its kind is CELL, each through {@see CELL}. */
+    private function nbufKids(LirBuilder $b, int $h, int $act): void
+    {
+        $go = $b->block();
+        $cell = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $h, 0, true, $done, $go);
+        $b->at($go);
+        $k = $b->op('and', $b->ld($h, MemoryAbi::BUF_KIND_OFFSET), $b->k(0xFFFFFFFF));
+        $b->cbr('eq', $k, MemoryAbi::BUF_KIND_CELL, true, $cell, $done);
+        $b->at($cell);
+        $len = $b->ld($h, MemoryAbi::BUF_LEN_OFFSET);
+        $i = $b->k(0);
+        $test = $b->block();
+        $body = $b->block();
+        $b->br($test);
+        $b->at($test);
+        $b->cbr('lt', $i, $len, false, $body, $done);
+        $b->at($body);
+        $b->call(self::CELL, [$b->ld($b->op('add', $h, self::shl($b, $i, 3)), MemoryAbi::BUF_DATA_OFFSET), $act], false);
+        $b->addi($i, 1, $i);
+        $b->br($test);
+        $b->at($done);
+    }
     /**
      * `obj(c, act)`, one counted edge to object `c`: 0 MarkGray (−1, grey → walk), 1 Scan (grey → walk), 2 ScanBlack
      * (+1, not black → black, walk), 3 CollectWhite (+1, white → DEAD, garbage, walk). Walks go through the stacks.

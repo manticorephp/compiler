@@ -25,6 +25,11 @@ trait LowerCycles
         $rows = [];
         foreach ($cd->propertyNames as $prop) {
             if ($prop === '__mcbuf') {
+                // a native element buffer (NbufRuntime) owned by the object: its cells when its kind is CELL; a Map / Set
+                // handle names a stdlib twin table (no edge the collector can follow)
+                if ($this->ct->isA($c, 'SplFixedArray') || $this->ct->isA($c, 'Manticore\\Ds\\Vec')) {
+                    $rows[] = [$cd->propertyOffset($prop), CycleRuntime::E_NBUF, null];
+                }
                 continue;
             }
             $fl = $this->dropFlavorOf($c, $prop);

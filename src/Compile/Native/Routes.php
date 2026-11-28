@@ -89,8 +89,6 @@ final class Routes
         'array_unshift' => ['__nat_array_unshift_ref'],
         'min' => ['__mc_minmax_of', '__mc_minmax2', '__mc_minmax_n'],
         'array_search' => ['__mc_search'],
-        // the object drop of an SplFixedArray frees its buffer
-        'splfixedarray' => ['__mc_nbuf_free', '__mc_nbuf_clone'],
         'explode' => ['__mir_str_replace_one'],
         'pow' => [self::IPOW, self::POW],
         'intval' => [self::INTVAL_BASE],

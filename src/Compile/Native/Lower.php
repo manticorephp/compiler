@@ -463,15 +463,6 @@ final class Lower
                 break;
             }
         }
-        if (isset($ct->classes['SplFixedArray']) && isset($byName['__mc_nbuf_free'])) {
-            // the drop fn of an SplFixedArray frees its element buffer (LowerObjects::classFunctions), a clone copies it
-            $seen['__mc_nbuf_free'] = true;
-            $work[] = '__mc_nbuf_free';
-            if (isset($byName['__mc_nbuf_clone'])) {
-                $seen['__mc_nbuf_clone'] = true;
-                $work[] = '__mc_nbuf_clone';
-            }
-        }
         foreach ($m->globalDefaults as $def) {
             // a string in a static property default may name a class a static callable array calls (`['C', 'm']`)
             /** @var Node[] $st */
@@ -647,7 +638,7 @@ final class Lower
                             }
                         }
                     }
-                    if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
+                    if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && NbufRuntime::op($n->function) === '' && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
                         $callee = $n->function;
                         if (!isset($byName[$callee]) && !$collect && \Manticore\CompileArgs::$allowUndefinedTraps
                             && !\in_array(\strtolower(\ltrim($callee, '\\')), \Compile\Mir\UndefinedFunctionScan::BUILTIN_NAMES, true)) {
@@ -3547,6 +3538,9 @@ final class Lower
             }
             if (isset(self::BUILTIN_SET[$n->function]) || self::reflNat($n->function) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function]) || isset(self::FIB_NAT[$n->function])) {
                 return $this->builtin($n);
+            }
+            if (NbufRuntime::op($n->function) !== '') {
+                return $this->nbufCall($n);
             }
             if ($n->function === 'array_is_list' && \count($n->args) === 1 && self::kind($n->args[0]->type) === 'a') {
                 // over a typed array: the buffer scan (ArrayRuntime::IS_LIST); any other argument takes the stdlib body
