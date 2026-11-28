@@ -607,6 +607,19 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - Repros closed: #781 #783 #784 #786 #787 #788 #801 #804 #807 (WeakMap death hook) #832 #834 #836; open #808.
 - Tally (3 011 cases): **pass 2933, wrong 18, refused 58** (R15: 2912 / 22 / 57 on 2 993). No case that passed fails.
 
+## Round 18 (2026-11-28, `spike/native-r18`; detail: `stdlib.md` §58)
+
+- #808: a property of an erased receiver handed to a dynamic call that may take it by reference — every class's typed
+  slot of that name is kept as a cell (`trefMarkErased`) and a switch on the class hands its box (`erasedPropRef`).
+  LLVM's dynamic by-ref path does not write back into typed / erased-receiver properties: filed #837.
+- #806 / #615: a free function's `callable` parameter whose body inspects the value (not only calls / passes it) is
+  lowered `mixed`, so the caller's string / array / object reaches it unchanged (both backends); call-only parameters
+  keep the closure slot and its specialization (no bench change). Methods: per-hierarchy decision still open.
+- #833: `new $c(b: 7)` folds into one keyed spread; LLVM binds by each constructor's names and rejects unknown ones;
+  `newInstanceArgs` with string keys binds by name in the prelude. `NewDynObj::$argNames` deleted.
+- fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
+- Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
+
 ## Build-speed roadmap (2026-11-23)
 
 Self-compile after the memory rounds: 850–930 s wall, front end ~70 s, the rest of the backend on one core. Order:
