@@ -1332,7 +1332,9 @@ trait LowerBuiltins
         $k = self::kind($fe->array->type);
         $el = $fe->array->type->element;
         return $k === 'c' || ($k === 'a' && ($el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL))
-            || ($k === 'o' && $fe->iterClass === '' && !$fe->array->type->isGenerator());
+            || ($k === 'o' && $fe->iterClass === '' && !$fe->array->type->isGenerator())
+            // a scalar subject: the cell walk raises php's warning text as the TypeError
+            || (($k === 's' || $k === 'i' || $k === 'f') && self::enumOf($fe->array->type) === null);
     }
 
     /** The key var's class on the dynamic walk: 'i' when every read of it is typed int, else 'c'. */

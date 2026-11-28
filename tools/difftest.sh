@@ -59,6 +59,8 @@ fi
 #     ("GPCS") leaves it empty. A native binary has no php.ini to flip.
 #   native_shape_param_claim.php — a docblock shape claim is checked where its
 #     field is read (a TypeError naming the key); php checks only the return type.
+#   foreach_non_array.php — foreach over a scalar raises php's warning text as a
+#     TypeError (warnings-are-exceptions, user decision 2026-11-28); php warns and skips.
 # ⚠ A COMPILER GAP DOES NOT BELONG HERE. array_erased_elem_repr_gap.php was on
 # this list AND had no expected/ file, so the AOT suite skipped it and difftest
 # scored it a match — muted in both gates at once. Its expected/ now holds the
@@ -68,6 +70,7 @@ is_known_divergence() {
         assoc_missing.php) return 0;;
         superglobals_env.php) return 0;;
         native_shape_param_claim.php) return 0;;
+        foreach_non_array.php) return 0;;
     esac
     return 1
 }

@@ -299,8 +299,11 @@ final class MirFixups
                 }
                 if ($n instanceof Foreach_ && $n->array instanceof LoadLocal && \in_array($n->array->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL, Type::KIND_NULL, Type::KIND_STRING], true)) {
                     // a loop over a local the front end narrowed to a scalar (a Monomorphize clone's dead `is_array`
-                    // branch): php iterates nothing
-                    $n->array = new ArrayLit([], Type::vec(Type::cell()));
+                    // branch): null iterates nothing, another scalar raises php's warning text as the TypeError
+                    // (LowerBuiltins::foreachCell); the body never runs
+                    if ($n->array->type->kind === Type::KIND_NULL) {
+                        $n->array = new ArrayLit([], Type::vec(Type::cell()));
+                    }
                     $n->body = new \Compile\Mir\Block([], Type::void());
                 }
                 if ($n instanceof Foreach_ && !$n->byRef && $n->iterClass === '' && isset($cellStores[$n->valueVar])

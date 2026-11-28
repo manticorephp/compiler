@@ -1485,6 +1485,63 @@ trait EmitLlvmControl
             : 'An iterator cannot be used with foreach by reference');
     }
 
+    /**
+     * php's TypeError (its warning text, warnings-are-exceptions) for a foreach subject that is neither an array nor an
+     * object: `$word` the subject's carrier as the loop received it (tagged, before any untagging). A boxed array, null
+     * (walks nothing, as `?array`) or object passes; a raw word passes when 0 or a plausible pointer (an array / an object
+     * the caller classifies); anything else is a scalar. The native backend raises the same message
+     * (Compile\Native\LowerBuiltins::cellArrayOr).
+     */
+    private function foreachSubjectCheckIr(string $word): string
+    {
+        $saved = $this->lastValue;
+        $savedT = $this->lastValueType;
+        $boxL = $this->ssa->allocLabel('fe.chk.box');
+        $rawL = $this->ssa->allocLabel('fe.chk.raw');
+        $badL = $this->ssa->allocLabel('fe.chk.bad');
+        $okL = $this->ssa->allocLabel('fe.chk.ok');
+        $isBox = $this->ssa->allocReg();
+        $out = '  ' . $isBox . ' = icmp ugt i64 ' . $word . ', ' . (string)\Compile\MemoryAbi::CELL_TAGGED_MIN . "\n";
+        $out .= '  br i1 ' . $isBox . ', label %' . $boxL . ', label %' . $rawL . "\n";
+        $out .= $boxL . ":\n";
+        $out .= $this->cellTagIr($word);
+        $tag = $this->cellTagReg;
+        $prev = '';
+        foreach ([\Compile\MemoryAbi::CELL_TAG_ARRAY, \Compile\MemoryAbi::CELL_TAG_NULL, \Compile\MemoryAbi::CELL_TAG_OBJ] as $t) {
+            $eq = $this->ssa->allocReg();
+            $out .= '  ' . $eq . ' = icmp eq i64 ' . $tag . ', ' . (string)$t . "\n";
+            if ($prev === '') { $prev = $eq; continue; }
+            $or = $this->ssa->allocReg();
+            $out .= '  ' . $or . ' = or i1 ' . $prev . ', ' . $eq . "\n";
+            $prev = $or;
+        }
+        $out .= '  br i1 ' . $prev . ', label %' . $okL . ', label %' . $badL . "\n";
+        $out .= $rawL . ":\n";
+        $out .= $this->plausiblePtrIr($word);
+        $z = $this->ssa->allocReg();
+        $out .= '  ' . $z . ' = icmp eq i64 ' . $word . ", 0\n";
+        $ok = $this->ssa->allocReg();
+        $out .= '  ' . $ok . ' = or i1 ' . $z . ', ' . $this->plausiblePtrReg . "\n";
+        $out .= '  br i1 ' . $ok . ', label %' . $okL . ', label %' . $badL . "\n";
+        $out .= $badL . ":\n";
+        $name = '@fe.bad.' . (string)$this->iterCounter;
+        $this->iterCounter = $this->iterCounter + 1;
+        $slot = $this->ssa->allocReg();
+        $out .= '  ' . $slot . " = alloca i64\n";
+        $out .= '  store i64 ' . $word . ', ptr ' . $slot . "\n";
+        $this->locals->slots[$name] = $slot;
+        $out .= $this->emitNode(new \Compile\Mir\Throw_(new \Compile\Mir\NewObj('TypeError', [
+            new \Compile\Mir\Concat(new \Compile\Mir\Concat(new \Compile\Mir\StringConst('foreach() argument must be of type array|object, ', Type::string_()),
+                new \Compile\Mir\Call('get_debug_type', [new LoadLocal($name, Type::cell())], Type::string_())), new \Compile\Mir\StringConst(' given', Type::string_())),
+            new \Compile\Mir\IntConst(0, Type::int_()), new \Compile\Mir\NullConst(Type::obj('Throwable')),
+        ], Type::obj('TypeError')), Type::void()));
+        $out .= '  br label %' . $okL . "\n";
+        $out .= $okL . ":\n";
+        $this->lastValue = $saved;
+        $this->lastValueType = $savedT;
+        return $out;
+    }
+
     private function emitForeach(Foreach_ $n): string
     {
         $fe = $n;
@@ -1590,6 +1647,7 @@ trait EmitLlvmControl
             // symfony's `calculateColumnsWidth(iterable $groups)` never ran, so
             // every Table column measured 0. Strip the NaN tag first; a raw word
             // is left exactly as it is.
+            $tagged = $word;
             $out .= $this->untagCarrierIr($word);
             $word = $this->lastValue;
             $armSlot = $this->ssa->allocReg();
@@ -1653,8 +1711,10 @@ trait EmitLlvmControl
             $out .= '  store i64 ' . $word . ', ptr ' . $awSlot . "\n";
             $out .= $this->objectProbeIr($word);
             $pArm = $this->ssa->allocLabel('fe.dyn.plain');
+            $sArm = $this->ssa->allocLabel('fe.dyn.scalar');
             $out .= '  br i1 ' . $this->objectProbeReg . ', label %' . $pArm
-                  . ', label %' . $aArm . "\n";
+                  . ', label %' . $sArm . "\n";
+            $out .= $sArm . ":\n" . $this->foreachSubjectCheckIr($tagged) . '  br label %' . $aArm . "\n";
             $out .= $pArm . ":\n";
             $plainL = $this->ssa->allocLabel('fe.dyn.pobj');
             if ($this->hasTraversableClasses()) {
@@ -1701,8 +1761,15 @@ trait EmitLlvmControl
             $this->lastValueType = 'ptr';
         } elseif ($bk === Type::KIND_CELL || $bk === Type::KIND_UNKNOWN) {
             $out .= $this->coerceToI64();
-            $out .= $this->arrayPtrOrEmptyIr($this->lastValue);
+            $subj = $this->lastValue;
+            $out .= $this->foreachSubjectCheckIr($subj);
+            $out .= $this->arrayPtrOrEmptyIr($subj);
             $this->lastValue = $this->arrayPtrReg;
+            $this->lastValueType = 'ptr';
+        } elseif (\in_array($bk, [Type::KIND_STRING, Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL], true)) {
+            // a scalar subject: php warns and skips; here its TypeError (warnings-are-exceptions)
+            $out .= $this->emitThrowIf('true', 'TypeError', 'foreach() argument must be of type array|object, ' . $bk . ' given');
+            $this->lastValue = '@__mir_zero_word';
             $this->lastValueType = 'ptr';
         } else {
             $out .= $this->coerceToPtr();
