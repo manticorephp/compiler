@@ -1,6 +1,5 @@
 <?php
-// A dynamic call whose target takes its argument by reference does not write back into a typed property, or into any property of an erased receiver.
-// issue: #837
+// A dynamic call whose target takes its argument by reference writes back into a typed property and into any property of an erased receiver.
 final class Bx { public function __construct(public string $call) {} }
 final class Un { public $call = 'un'; }
 function app(mixed &$x): void { $x .= '!'; }

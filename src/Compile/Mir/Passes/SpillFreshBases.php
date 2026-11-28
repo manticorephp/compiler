@@ -95,6 +95,15 @@ final class SpillFreshBases
     /** @var array<string, bool> fn name → its LAST param is a by-ref variadic */
     private array $refVariadic = [];
 
+    /**
+     * Argument positions some function or closure of the module takes by reference (a by-ref variadic: every
+     * position from its own on, up to {@see REF_ANY_MAX}): where an erased callee may bind its argument.
+     * @var array<int, bool>
+     */
+    private array $refAnyAt = [];
+
+    private const REF_ANY_MAX = 16;
+
     /** @var array<string, string> class → parent */
     private array $parents = [];
 
@@ -145,6 +154,7 @@ final class SpillFreshBases
         foreach (\Compile\Mir\AliasOwn::borrowingBuiltins() as $b) { $this->notOwned[$b] = true; }
         $this->refMasks = [];
         $this->refVariadic = [];
+        $this->refAnyAt = [];
         foreach ($module->functions as $fn) {
             if ($fn->ffiSymbol !== null) { $this->notOwned[$fn->name] = true; }
             $mask = [];
@@ -155,6 +165,12 @@ final class SpillFreshBases
             }
             $this->refMasks[$fn->name] = $mask;
             $this->refVariadic[$fn->name] = $lastVariadicRef;
+            $cap = $module->closureCaptures[$fn->name] ?? 0;
+            foreach ($fn->params as $pi => $p) {
+                if (!$p->byRef || $pi < $cap) { continue; }
+                $to = $p->variadic ? self::REF_ANY_MAX : $pi - $cap;
+                for ($q = $pi - $cap; $q <= $to; $q++) { $this->refAnyAt[$q] = true; }
+            }
         }
         $this->notRc = ['Ffi\\Ptr' => true, 'Closure' => true];
         $this->parents = [];
@@ -308,12 +324,15 @@ final class SpillFreshBases
             }
             // An erased callee: pinned conservatively, but its arguments are
             // never HOISTED — most are plain by-value reads, and lifting one
-            // ahead of its siblings reorders their evaluation.
+            // ahead of its siblings reorders their evaluation. A property read at
+            // a position some function takes by reference stays the lvalue too
+            // (#837): spilled into a hidden local, a by-ref target wrote the copy.
             if ($forHoist) { return $out; }
             $i = 0;
             foreach ($args as $a) {
                 $ak = $a->type->kind;
-                if ($ak === Type::KIND_ARRAY || $ak === Type::KIND_CELL || $ak === Type::KIND_UNKNOWN) {
+                if ($ak === Type::KIND_ARRAY || $ak === Type::KIND_CELL || $ak === Type::KIND_UNKNOWN
+                    || ($a->kind === Node::KIND_PROPERTY_ACCESS && isset($this->refAnyAt[$i]))) {
                     $out[] = $i;
                 }
                 $i = $i + 1;

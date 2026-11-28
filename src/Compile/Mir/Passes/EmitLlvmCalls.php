@@ -6961,7 +6961,7 @@ trait EmitLlvmCalls
             && $a->kind === Node::KIND_PROPERTY_ACCESS
             && $a->type->kind === Type::KIND_CELL
             && $a->object->kind === Node::KIND_LOAD_LOCAL
-            && \in_array($pt->kind, [Type::KIND_STRING, Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL, Type::KIND_OBJ, Type::KIND_UNION], true)
+            && \in_array($pt->kind, [Type::KIND_STRING, Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL, Type::KIND_OBJ, Type::KIND_UNION, Type::KIND_CELL], true)
             && $this->propertyOffsetOrNull($a->object, $a->property) === null
             && $this->fixedPropertyHolders($a->property) !== [];
         if ($erasedScalar) {
