@@ -630,6 +630,20 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 20 (2026-11-28, `spike/native-r20`; detail: `stdlib.md` §61)
+
+- Native hash tables (`HmapRuntime`): `__mc_hmap_*` as LIR over `MemoryAbi`'s `HMAP_*` header (EmitLlvm's rules, u32
+  slots through the word plus slack), keys by kind and `===`, an `E_HMAP` cycle edge for Ds\Map / Set — the last Ds
+  cycle wrong closed; the HMap twins stay for Zend. `ds_map_cycle_leak`'s bound now covers one php-rule collection batch.
+- #837 (LLVM): an erased callee pins a property read at a position some function takes by reference, so the by-name
+  dispatch arm binds the slot; an erased receiver's property into a cell by-ref parameter writes back. Promoted.
+- Native: an enum array out of an erased `array` return converts to the case singletons; a by-ref variable before a
+  dynamic spread (an FCC's forwarding closure) rides the argument array as its REF cell.
+- Open wrong 11: TLS WebSocket 3, lazy ghosts 2 (manifest `lazy` list), backtraces 4 (frame objects, a resumed
+  fiber's resumer frames, the dispatcher's Error line, a temp's drop point), `leak_fresh_obj_arg_on_throw` (trace
+  args), `var_dump_closure_nested` (expected file is LLVM's divergent rendering; native matches php).
+- Tally (3 018 cases): **pass 2950, wrong 11, refused 55** (base 2946 / 14 / 55 on 3 017). No case that passed fails.
+
 ## Build-speed roadmap (2026-11-23)
 
 Self-compile after the memory rounds: 850–930 s wall, front end ~70 s, the rest of the backend on one core. Order:

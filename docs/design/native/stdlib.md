@@ -3878,3 +3878,77 @@ over the rewritten twins match their expected files (`ds_no_leak_loops` differs 
 **Linux gate owed** for the shared files: `src/Compile/Mir/Passes/EmitLlvmControl.php` (foreach subject check),
 `src/Compile/Mir/RuntimeLibrary.php` (`kindof` in `nbufSig`), `src/Runtime/Stdlib/Buf.php` (composite twins over the
 primitives), `tools/difftest.sh` (known divergences), `tests/aot/cases/foreach_non_array*.php` / expected.
+## 61. Round 20: native hash tables, #837 on LLVM, enum returns, by-ref before a spread (2026-11-28, `spike/native-r20`)
+
+Base: the epic at `2e499af51` (gen2 == gen3; round 19 runs in parallel and takes §60). Method as before: the native
+tally (`tools/native_refusals.sh --run -v -P 4`, all of `tests/aot`, macOS arm64), each case against php / LLVM.
+
+### Native hash tables (`HmapRuntime`)
+
+`__mc_hmap_*` had no native lowering: the stdlib twins (`src/Runtime/Stdlib/HMap.php`) kept each Ds\Map / Set table
+as a `__McHMapT` object in a static registry, so the collector saw the keys and values as held by a global
+(`ds_map_cycle_leak` wrong) — §59's open item.
+
+- `src/Compile/Native/HmapRuntime.php`: all thirteen ops (`alloc free len epoch find key val put delat del next
+  clear clone`) as LIR over `MemoryAbi`'s `HMAP_*` header, the rules of EmitLlvm's `RuntimeLibrary::hmap` (insertion
+  order, a delete tombstones its entry and leaves a dead u32 slot — an empty one before an empty slot —, compaction
+  past half tombstones, the index doubled past 3/4, free drains last to first and again while a destructor refills).
+  The u32 index slots are read / written through the 8-byte word at the slot, so the index carries 8 bytes of slack
+  (no 32-bit LIR loads, as `NbufRuntime`). An entry owns its key and value cells: put retains, delete / clear / free
+  drop (the replaced value after the store), key / val hand out a +1.
+- Keys: a REF is dereferenced; int (inline or BIGINT), string (`__nrt_hash_str`, the array runtime's FNV + fmix) and
+  object (payload >> 4) through splitmix64's finalizer masked to 63 bits; anything else answers -2 (the prelude's
+  TypeError). Equality: the word, else `__nrt_cell_same` — so `1` and `'1'` stay two keys as in the twins. The hash
+  is never observable (iteration is insertion order), so it only has to agree within the binary.
+- `LowerBuiltins::nbufCall` lowers `__mc_hmap_<op>` by `RuntimeLibrary::hmapSig` (ints by php's coercion, cells
+  borrowed); the callee walk no longer reaches the twins, which stay for Zend (`.prepend` difftest cases unchanged).
+- `CycleRuntime::E_HMAP`: an edge row for the `__mcbuf` slot of Ds\Map / Set (`LowerCycles::ccClassRows`); the walk
+  enters each live entry's key and (map) value cell. Map / Set free their table in `__destruct`, as Vec does.
+- `ds_map_cycle_leak`'s bound was LLVM-tuned (4 MB): native buffers roots by php's rule (a decrement to non-zero;
+  arguments are borrowed, so `$h->m->set('self', $h)` adds none), so one automatic run collects ~3 300 iterations of
+  five objects and three tables, ~5 MB. The bound is 8 MB now; the registry leak it guards against is ~130 MB (the
+  base binary still prints `grows`). Case `tests/native/cases/nat_hmap_ops` (kinds of keys, replace, delete + re-add
+  order, 2 000 inserts / 1 990 deletes, clone, clear, a bad key, a Set, destructor order, three Map / Set cycles;
+  expected from LLVM).
+- Seen on the way, not fixed: a native program making cycles in large batches creeps in RSS (~0.5 MB per million
+  plain two-object cycles, Vec / Map alike; flat when collected every 100 iterations) — pool high-water, not a leak
+  of the tables.
+
+### #837: a dynamic by-ref call into a typed / erased-receiver property (LLVM)
+
+`$f($o->call)` with `$f` a name: SpillFreshBases saw a call with no by-ref mask and spilled the property read into a
+hidden local (`f($__fb_N = $o->p)`, the held-read co-owner), and every arm of the by-name dispatch handed that copy to
+`app(mixed &$x)`. An erased callee now pins a property read at any argument position some module function (a
+closure's captures skipped, a by-ref variadic from its own position on) takes by reference — the arm's static call
+then binds the slot as a direct `app($o->call)` does. For an erased receiver bound to a cell parameter,
+`emitRefValueSlot`'s scratch-and-write-back (the class-id property writer) now takes `KIND_CELL` too. Ceiling: a pinned
+read handed to a by-value arm is a borrow again (the pre-spill behaviour: a callee overwriting that slot meanwhile
+frees the value it holds). Promoted `tests/aot/cases/dyn_ref_typed_prop_write`.
+
+### Wrong cases
+
+- `enum_array_erased_slots`: `return [Suit::Spades]` from an `array` function returned the ordinals; `Lower::ret`
+  converts an enum array into a cell-element return through `ArrayRuntime::ENUM_CELLS` (a borrow retained first).
+- `fcc_implementers_disagree`: an FCC over an interface / erased receiver is a closure forwarding `$recv->h($x,
+  ...$__fa)`; `invokeArr` put the arguments before the spread into the argument array by value. A variable at a
+  position some thunk takes by reference now rides as its REF cell (`dynRefArg`: its box, or a temp box written back
+  after the call), with `__nat_call_arr_ref`. Ceiling: no write-back on the exception edge (`invokeDyn` has one).
+- Looked at, left: `var_dump_closure_nested` — native prints php's `object(Closure)#1 (3) {name, file, line}` and
+  `Holder #2`; the expected file is LLVM's divergent rendering (would need a path `.sed` and the LLVM fix together).
+  `leak_fresh_obj_arg_on_throw` — php keeps the argument alive in the caught exception's trace (`d` printed last);
+  native traces carry no args. `dyn_name_call_error_site` — the by-name dispatcher's Error takes the user file but the
+  prelude's line (`captureSite` in an internal body has no caller line). `debug_backtrace_object` (no frame objects
+  natively), `debug_backtrace_limit_and_callee_temps` (a temp dropped at a different point), `fiber_backtrace_depth` (a resumed fiber's trace omits the resumer's frames), lazy ghosts 2 (native lazy
+  needs the manifest's `lazy` list), TLS WebSocket 3.
+
+### Tally
+
+| | base `2e499af51` (3 017 cases) | final (3 018 cases) |
+|---|---|---|
+| pass | 2946 | **2950** |
+| wrong | 14 | **11** |
+| refused (incl. front-end / extern) | 55 | **55** |
+| skip | 2 | 2 |
+
+Newly passing: `ds_map_cycle_leak`, `enum_array_erased_slots`, `fcc_implementers_disagree`, and the promoted
+`dyn_ref_typed_prop_write`. No case that passed before fails now (the non-pass lists diffed by name).
