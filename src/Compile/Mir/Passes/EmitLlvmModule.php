@@ -3423,7 +3423,14 @@ trait EmitLlvmModule
             if ($depth < 0) { $depth = 0; }
             $leaf = $p->type;
             for ($d = 0; $d < $depth && $leaf->element !== null; $d = $d + 1) { $leaf = $leaf->element; }
-            $sym = '@__mir_array_copy_deep' . $this->ownerVariantSuffix($this->discardReleaseFlavor($leaf));
+            // A leaf whose elements are arrays co-owns them as the param's drop walks them
+            // (`release_ownel_arrstr` for `array<string, string[]>`, {@see Ownership::arrayRetainFlavor}):
+            // the repr adopt reads elements no producer stamped and took the buffer alone.
+            $flavor = $this->discardReleaseFlavor($leaf);
+            if (($flavor === 'vec' || $flavor === 'assoc') && $leaf->element !== null && $leaf->element->kind === Type::KIND_ARRAY) {
+                $flavor = $this->own->nestedArrFlavor($leaf->element, $flavor);
+            }
+            $sym = '@__mir_array_copy_deep' . $this->ownerVariantSuffix($flavor);
             $out .= '  ' . $cp . ' = call ptr ' . $sym . '(ptr ' . $lp
                   . ', i64 ' . (string)$depth . ")\n";
         }
