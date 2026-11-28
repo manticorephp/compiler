@@ -3951,4 +3951,13 @@ frees the value it holds). Promoted `tests/aot/cases/dyn_ref_typed_prop_write`.
 | skip | 2 | 2 |
 
 Newly passing: `ds_map_cycle_leak`, `enum_array_erased_slots`, `fcc_implementers_disagree`, and the promoted
-`dyn_ref_typed_prop_write`. No case that passed before fails now (the non-pass lists diffed by name).
+`dyn_ref_typed_prop_write`. No case that passed before fails now (the non-pass lists diffed by name). `xfail.sh -k
+dyn` found `new_dyn_named_args_positional` XPASS (fixed by §58's fold, never promoted): promoted, passes on both backends.
+
+### Gates
+
+`bin/build` three times on the final tree: gen1 == gen2 == gen3 (`0779fca61833d3c2`, sha256 of `bin/manticore`);
+`tests/native/run.sh -P 4` 556 / 0, scaling ok; `xfail.sh -k native`: nothing open; LLVM `tests/aot/run.sh -k` ds_ /
+map / set / cycle / ref / dyn: 93 / 47 / 98 / 15 / 352 / 188, 0 failed; the `.prepend` Ds cases match under Zend over
+the twins. **Linux gate owed** for the shared files: `src/Compile/Mir/Passes/SpillFreshBases.php`,
+`src/Compile/Mir/Passes/EmitLlvmCalls.php` (#837), `tests/aot/cases/ds_map_cycle_leak.php` (bound).

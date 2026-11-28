@@ -1,6 +1,5 @@
 <?php
-// `new $c(b: 7)` binds named arguments positionally on the LLVM backend, and an unknown name is not rejected.
-// issue: #833
+// `new $c(b: 7)` binds named arguments by the constructor's names on both backends, and an unknown name is rejected.
 class K { public function __construct(public int $a = 1, public int $b = 2) {} }
 $k = $argc > 0 ? 'K' : 'X';
 $o = new $k(b: 7);
