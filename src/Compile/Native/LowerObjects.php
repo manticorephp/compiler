@@ -4739,7 +4739,18 @@ trait LowerObjects
     private function foreachIter(\Compile\Mir\Foreach_ $fe): void
     {
         if ($fe->byRef && $fe->iterClass !== 'Generator') {
-            $this->reject('by-ref foreach over an object', $fe->array->type->toString());
+            $c = (string)$fe->array->type->class;
+            if ($this->ct->isA($c, 'ArrayObject') || $this->ct->isA($c, 'ArrayIterator') || \str_starts_with($c, 'Manticore\\Ds\\')) {
+                $this->reject('by-ref foreach over an object', $fe->array->type->toString());
+            }
+            $gi = $this->callees[$this->ct->methodFn($c, 'getIterator')] ?? null;
+            $gen = $gi !== null && $gi->returnType->kind === Type::KIND_OBJ && $gi->returnType->class === 'Generator';
+            // php's Error for an Iterator walked by reference (EmitLlvm's emitForeachByRefIteratorThrow), the subject evaluated first
+            $o = $this->expr($fe->array);
+            $this->holdIfFresh($fe->array, $o);
+            $this->raiseIf('ne', $o, 0, true, $gen ? 'Exception' : 'Error', $gen
+                ? 'You can only iterate a generator by-reference if it declared that it yields by-reference' : 'An iterator cannot be used with foreach by reference');
+            return;
         }
         $it = Type::obj($fe->iterClass);
         $live = $fe->ownLive;
@@ -4890,7 +4901,9 @@ trait LowerObjects
         if ($vk === 'c' && isset($tags[$rk])) {
             return $this->boxPayload($r, $tags[$rk]);
         }
-        if ($rk === 'c' && $it->class === 'Generator') {
+        if ($rk === 'c' && ($it->class === 'Generator' || $vk === 'o' || $vk === 'a')) {
+            // (an Iterator's mixed `current()` the front end typed by a generic claim, `SplFixedArray<Item>`: its payload, as a
+            // generator's yield; ponytail: the claim is trusted, a class check when a wrong claim shows up)
             return $this->genUnbox($r, $vk);
         }
         $this->reject('foreach variable $' . $var, $it->toString());
@@ -4949,13 +4962,18 @@ trait LowerObjects
         }
         $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
         $c = $rk === 'c' ? $this->cellMark($r) : (isset($tags[$rk]) ? $this->boxPayload($r, $tags[$rk]) : -1);
-        if ($c < 0 || ($wk !== 'c' && $wk !== $rk)) {
+        // a mixed offsetGet the front end typed by a generic claim (`SplFixedArray<Box>`): the held cell's payload, checked
+        $claim = $rk === 'c' && ($wk === 'o' || $wk === 'a') && $want->kind !== Type::KIND_UNION;
+        if ($c < 0 || ($wk !== 'c' && $wk !== $rk && !$claim)) {
             $this->reject('offsetGet into', $want->toString());
         }
         $h = $this->cellMark($this->f->newVreg());
         $this->magicHeld[] = $h;
         $this->cellDrop($h);
         $this->emit(new LirOp('mov', $h, [$c]));
+        if ($claim) {
+            return $this->unboxTo($want, $c, 'offsetGet(): Return value must be of type ' . $want->toString() . ', ', ' returned', true);
+        }
         return $wk === 'c' ? $c : $r;
     }
 
