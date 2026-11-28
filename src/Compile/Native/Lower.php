@@ -378,7 +378,8 @@ final class Lower
     private static function dynArgProp(\Compile\Mir\Invoke_ $n, ClassTable $ct): bool
     {
         foreach ($n->args as $a) {
-            if (self::typedProp($a, $ct)) {
+            // (a property of an erased receiver: any class's typed slot, {@see LowerRefs::trefMarkErased})
+            if (self::typedProp($a, $ct) || ($a instanceof \Compile\Mir\PropertyAccess_ && self::kind($a->object->type) === 'c')) {
                 return true;
             }
         }
