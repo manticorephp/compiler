@@ -9,6 +9,6 @@ function make(int $n): string {
 function bad(int $n): int {
     $s = make($n);
     poke_i64(str_bytes($s), -8, 0);
-    return strlen($s);
+    return $n;
 }
 echo bad(3), "\n";

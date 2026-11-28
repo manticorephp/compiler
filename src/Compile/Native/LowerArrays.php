@@ -630,11 +630,11 @@ trait LowerArrays
     {
         $kk = $this->keyKind($n->index);
         $key = $this->expr($n->index);
-        if (($n->probe || $n->silenced) && \in_array(self::kind($n->type), ['i', 'f', 'a', 'o', 'c', 's'], true) && self::enumOf($n->type) === null) {
-            // (`@$a[$k]`: the silenced read answers null, as a probe)
+        if (($n->probe || !$n->missThrows) && \in_array(self::kind($n->type), ['i', 'f', 'a', 'o', 'c', 's'], true) && self::enumOf($n->type) === null) {
+            // (a quiet read, `@$a[$k]` or a fetch the compiler made: null, as a probe)
             return $this->probeRead($n, $a, $kk, $key);
         }
-        if ($n->probe || $n->silenced) {
+        if ($n->probe || !$n->missThrows) {
             // a probed level of no known class (a key a shape does not name: `isset($doc['m'][$k])`): a miss reads 0
             $mark = \count($this->tmpV);
             if ($kk === 's' && $this->freshStr($n->index)) {

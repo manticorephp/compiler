@@ -3153,26 +3153,36 @@ final class InferTypes implements Pass
      */
     public static function dropSettledBoxBacks(Module $module): void
     {
-        foreach ($module->functions as $fn) { self::dropSettledIn($fn->body); }
+        foreach ($module->functions as $fn) {
+            // A parameter ARRIVES in its declared representation: its box-back boxes that word, whatever the local settled on.
+            /** @var array<string, bool> $raw */
+            $raw = [];
+            foreach ($fn->params as $p) {
+                if ($p->type->kind !== Type::KIND_CELL) { $raw[$p->name] = true; }
+            }
+            self::dropSettledIn($fn->body, $raw);
+        }
     }
 
-    private static function dropSettledIn(Node $n): void
+    /** @param array<string, bool> $raw */
+    private static function dropSettledIn(Node $n, array $raw): void
     {
-        if ($n instanceof Block) { $n->stmts = self::withoutSettled($n->stmts); }
+        if ($n instanceof Block) { $n->stmts = self::withoutSettled($n->stmts, $raw); }
         if ($n instanceof Switch_) {
-            foreach ($n->arms as $arm) { $arm->body = self::withoutSettled($arm->body); }
+            foreach ($n->arms as $arm) { $arm->body = self::withoutSettled($arm->body, $raw); }
         }
         if ($n instanceof TryCatch_) {
-            $n->tryBody = self::withoutSettled($n->tryBody);
-            foreach ($n->catches as $c) { $c->body = self::withoutSettled($c->body); }
-            $n->finallyBody = self::withoutSettled($n->finallyBody);
+            $n->tryBody = self::withoutSettled($n->tryBody, $raw);
+            foreach ($n->catches as $c) { $c->body = self::withoutSettled($c->body, $raw); }
+            $n->finallyBody = self::withoutSettled($n->finallyBody, $raw);
         }
-        foreach (Walk::children($n) as $c) { self::dropSettledIn($c); }
+        foreach (Walk::children($n) as $c) { self::dropSettledIn($c, $raw); }
     }
 
     /** @param Node[] $stmts
+     *  @param array<string, bool> $raw
      *  @return Node[] */
-    private static function withoutSettled(array $stmts): array
+    private static function withoutSettled(array $stmts, array $raw): array
     {
         $out = [];
         $dropped = false;
@@ -3180,7 +3190,7 @@ final class InferTypes implements Pass
             if ($st instanceof StoreLocal && $st->declaredType !== null
                 && $st->declaredType->kind === Type::KIND_CELL
                 && $st->type->kind === Type::KIND_CELL
-                && self::selfStoreName($st) !== ''
+                && self::selfStoreName($st) !== '' && !isset($raw[$st->name])
                 && $st->value->type->kind === Type::KIND_CELL) {
                 $dropped = true;
                 continue;

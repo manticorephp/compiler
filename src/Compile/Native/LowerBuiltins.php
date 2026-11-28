@@ -748,17 +748,45 @@ trait LowerBuiltins
             $this->call(ObjectRuntime::RETAIN, [$p], '');
             return $this->boxPayload($p, MemoryAbi::CELL_TAG_OBJ);
         }
-        if ($name === '__str_byte_at' && $argc === 2 && self::kind($a[0]->type) === 's') {
+        if ($name === '__str_byte_at' && ($argc === 2 || $argc === 3) && self::kind($a[0]->type) === 's') {
+            // the byte at an end-relative offset, 0 out of range; a third operand (a source read, #718) raises there
             $mark = \count($this->tmpV);
             $s = $this->expr($a[0]);
             $this->holdIfFresh($a[0], $s);
             // a cell index (`$pos = $eol + 2`, `$eol` from strpos tested against false) converted
             $i = $this->intOperand($a[1]);
             $this->truncTmp($mark);
-            $p = $this->f->newVreg();
-            $this->emit(new LirOp('add', $p, [$s, $i]));
+            $len = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $len, [$s], MemoryAbi::STRING_LEN_OFFSET));
+            $ix = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $ix, [$i]));
+            $neg = $this->f->newBlock();
+            $chk = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$i], 0, true, '', 'lt', $neg->id, $chk->id));
+            $this->start($neg);
+            $this->emit(new LirOp('add', $ix, [$i, $len]));
+            $this->br($chk);
+            $this->start($chk);
             $d = $this->f->newVreg();
+            $this->emit(new LirOp('const', $d, [], 0));
+            $in = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $oob = $argc === 3 ? $this->f->newBlock() : $join;
+            $this->emit(new LirOp('cbr', -1, [$ix, $len], 0, false, '', 'lo', $in->id, $oob->id));
+            if ($argc === 3) {
+                $saved = $this->enterCold($oob);
+                $num = $this->call(Runtime::ITOA, [$i], 's');
+                $msg = $this->call(Runtime::CONCAT, [$this->lit('Uninitialized string offset '), $num], 's');
+                $this->release($num);
+                $this->raise('OutOfBoundsException', $msg, true);
+                $this->cur = $saved;
+            }
+            $this->start($in);
+            $p = $this->f->newVreg();
+            $this->emit(new LirOp('add', $p, [$s, $ix]));
             $this->emit(new LirOp('ldb', $d, [$p]));
+            $this->br($join);
+            $this->start($join);
             if ($this->freshStr($a[0])) {
                 $this->release($s);
             }
@@ -1147,6 +1175,11 @@ trait LowerBuiltins
             $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$view], 'i')]));
             $this->br($sj);
             $this->start($ab);
+            // a null subject walks nothing (the null buffer), as a `?array` one does; another scalar is the TypeError
+            $nn = $this->f->newBlock();
+            $this->emit(new LirOp('const', $arr, [], 0));
+            $this->emit(new LirOp('cbr', -1, [$c, $this->cellConst(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $sj->id, $nn->id));
+            $this->start($nn);
             $this->emit(new LirOp('mov', $arr, [$this->cellArrayOr($c, 'foreach() argument must be of type array|object')]));
             $this->call(ArrayRuntime::RETAIN, [$arr], '');
             $this->start($sj);
@@ -2243,8 +2276,8 @@ trait LowerBuiltins
         $i = $preludeKey ? $this->strKey($n->index, $n->probe ? 'isset' : 'read') : ($cellKey ? $this->cellStrOffset($n->index) : $this->expr($n->index));
         $this->truncTmp($mark);
         $r = $this->call(StdRuntime::STR_AT, [$s, $i], 's');
-        if ($n->silenced) {
-            // `@$s[$i]`: php's warning silenced, the read answers ""
+        if (!$n->missThrows || $n->probe) {
+            // a quiet read (`@$s[$i]`, a probe, a fetch the compiler made) answers ""
             $e = $this->f->newVreg();
             $this->emit(new LirOp('mov', $e, [$r]));
             $bad = $this->f->newBlock();
@@ -2341,7 +2374,7 @@ trait LowerBuiltins
         $r = new \Compile\Mir\ArrayAccess_($l->array, new \Compile\Mir\LoadLocal($in, Type::int_()), $l->type);
         $r->line = $l->line;
         $r->probe = $l->probe;
-        $r->silenced = $l->silenced;
+        $r->missThrows = $l->missThrows;
         return $r;
     }
 

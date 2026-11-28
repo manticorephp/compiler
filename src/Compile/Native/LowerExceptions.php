@@ -474,7 +474,7 @@ trait LowerExceptions
         if ($n instanceof Call && $n->function === 'str_repeat') {
             return ['ValueError', 'TypeError'];
         }
-        if ($n instanceof ArrayAccess_) {
+        if ($n instanceof ArrayAccess_ || $n instanceof Call && $n->function === '__str_byte_at' && \count($n->args) === 3) {
             return ['OutOfBoundsException'];
         }
         if ($n instanceof Call) {

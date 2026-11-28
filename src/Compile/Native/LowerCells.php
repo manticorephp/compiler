@@ -2092,8 +2092,8 @@ trait LowerCells
         $ok = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$r, $this->kInt(CellRuntime::MISSING)], 0, false, '', 'eq', $miss->id, $ok->id));
         $saved = $this->enterCold($miss);
-        if ($n->silenced || $n->probe) {
-            // `@$c[$k]`: php's warning silenced, the read answers null
+        if (!$n->missThrows || $n->probe) {
+            // a quiet read (`@$c[$k]`, a probe, a fetch the compiler made) answers null
             $this->emit(new LirOp('mov', $r, [$this->cellConst(MemoryAbi::CELL_NULL)]));
             $this->br($ok);
         } else {

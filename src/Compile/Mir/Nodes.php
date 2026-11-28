@@ -1694,9 +1694,6 @@ final class ArrayAccess_ extends Node
      */
     public bool $refStored = false;
 
-    /** Read under `@`: php's warning for a string offset past the end is silenced (the read answers ""). */
-    public bool $silenced = false;
-
     /**
      * A READ the source wrote outside `@`: a missing key throws php's warning
      * text as OutOfBoundsException (`Undefined array key 5`), a string offset

@@ -38,6 +38,7 @@ trait LowerCellObjects
         $this->holdCellResult($c);
         $a = new ArrayAccess_(new LoadLocal($this->bindCellRecv($c), $n->array->type), $n->index, $n->type);
         $a->line = $n->line;
+        $a->missThrows = $n->missThrows;
         return $a;
     }
 
@@ -1158,6 +1159,7 @@ trait LowerCellObjects
         }, function (Node $base) use ($n): int {
             $a = new ArrayAccess_($base, $n->index, $n->type);
             $a->line = $n->line;
+            $a->missThrows = $n->missThrows;
             return $this->cellBaseGet($a);
         });
     }
