@@ -106,6 +106,11 @@ final class Program
         }
         self::$unit = $module->sourceFile;
         $rt = new Runtime();
+        foreach ($fns as $wfd) {
+            if ($wfd->name === '__mc_weak_forget') {
+                $rt->weakHook = Lower::symbol($wfd->name);
+            }
+        }
         $lower = new Lower($fns, $module);
         $lower->useExceptions($rt);
         $rt->shutdown = $lower->shutdownSym();
@@ -714,7 +719,7 @@ final class Program
         self::$chunkHit = [];
         self::$chunkKey = [];
         /** @var array<string, list<string>> $pre chunk-cache hits: symbol → its bundle entry */
-        $pre = self::$objOn && $cache !== null && self::$chunkOf !== [] ? self::chunkHits($lirs, $inl, $cache, $assert) : [];
+        $pre = self::$objOn && $cache !== null && self::$chunkOf !== [] ? self::chunkHits($lirs, $inl, $cache, $assert, $p) : [];
         // the skeletons are read: each parked body is next read whole, from its text
         Skel::release($lirs);
         \Compile\Stats::line('native inline graph');
@@ -1722,7 +1727,7 @@ final class Program
      * @param LirFunc[] $lirs
      * @return array<string, list<string>> symbol → bundle entry, for every function of a hit chunk
      */
-    private static function chunkHits(array $lirs, Inline $inl, PartCache $cache, bool $assert): array
+    private static function chunkHits(array $lirs, Inline $inl, PartCache $cache, bool $assert, self $p): array
     {
         $t0 = \hrtime(true);
         /** @var array<string, string> $k */
@@ -1754,9 +1759,16 @@ final class Program
             self::$chunkKey[$cn] = $ck;
             $b = $cache->getChunk($ck);
             $f = $b === null ? [] : Wire::unpack($b);
-            if (\count($f) !== self::BUNDLE_FIELDS * \count($syms)) {
+            if (\count($f) !== self::BUNDLE_FIELDS * \count($syms) + ($assert ? 1 : 0)) {
                 $missed[] = $cn;
                 continue;
+            }
+            if ($assert) {
+                // NBE_EH_ASSERT's message data the chunk's object references: a hit replays no body that would emit it (#834)
+                $ea = Wire::unpack((string)\array_pop($f));
+                for ($x = 0; $x + 1 < \count($ea); $x += 2) {
+                    $p->assertData[$ea[$x]] = $ea[$x + 1];
+                }
             }
             /** @var array<string, list<string>> $ent */
             $ent = [];
@@ -2055,6 +2067,14 @@ final class Program
             $fs = self::finalSize($sym, $inl);
             \array_push($f, $sym, (string)$fs, self::$keys[$sym] ?? '', $inl->inlinable($sym, $fs) ? (self::$exports[$sym] ?? '') : '',
                 (string)\strlen($w[0]), $w[3], $w[4], self::scopesText($p->debug->scopes[$sym] ?? []), $w[5]);
+        }
+        if (self::$assertLeaves !== null) {
+            /** @var list<string> $ea */
+            $ea = [];
+            foreach ($p->assertData as $k => $v) {
+                \array_push($ea, (string)$k, $v);
+            }
+            $f[] = Wire::pack($ea);
         }
         $cache->putChunk($ck, Wire::pack($f));
     }
