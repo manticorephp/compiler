@@ -2225,6 +2225,35 @@ trait LowerObjects
                 return $vg;
             }
         }
+        if (\strcasecmp($n->method, '__invoke') === 0 && self::kind($n->object->type) === 'c' && self::kind($n->type) === 'c') {
+            // `$cell->__invoke(args)`: a Closure is the call itself; anything else is an ordinary method call (an
+            // invokable class's `__invoke`, php's "Call to undefined method X::__invoke()", "… on null / string")
+            $c = $this->cellOf($n->object);
+            $recv = new \Compile\Mir\LoadLocal($this->bindCellRecv($c), Type::cell());
+            $isClo = $this->instanceOfCell(new Instanceof_($recv, 'Closure'));
+            $d = $this->cellMark($this->f->newVreg());
+            $cloB = $this->f->newBlock();
+            $mB = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$isClo], 0, true, '', 'ne', $cloB->id, $mB->id));
+            $this->start($cloB);
+            $iv = new \Compile\Mir\Invoke_($recv, $n->args, $n->type);
+            $iv->line = $n->line;
+            $iv->ownLive = $n->ownLive;
+            $this->emit(new LirOp('mov', $d, [$this->exprOf($iv)]));
+            $this->br($join);
+            $this->start($mB);
+            $mc = new MethodCall_($recv, $n->method, $n->args, $n->type);
+            $mc->line = $n->line;
+            $mc->ownLive = $n->ownLive;
+            $this->emit(new LirOp('mov', $d, [$this->cellMethodCall($mc)]));
+            $this->br($join);
+            $this->start($join);
+            if ($this->cellOwned($n->object)) {
+                $this->cellDrop($c);
+            }
+            return $d;
+        }
         if (\strcasecmp($n->method, '__invoke') === 0 && (self::kind($n->object->type) === 'c' || Type::isClosureLike($n->object->type))) {
             // `$f->__invoke(args)` on a closure value: the call itself
             $iv = new \Compile\Mir\Invoke_($n->object, $n->args, $n->type);

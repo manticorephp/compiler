@@ -643,6 +643,17 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   fiber's resumer frames, the dispatcher's Error line, a temp's drop point), `leak_fresh_obj_arg_on_throw` (trace
   args), `var_dump_closure_nested` (expected file is LLVM's divergent rendering; native matches php).
 - Tally (3 018 cases): **pass 2950, wrong 11, refused 55** (base 2946 / 14 / 55 on 3 017). No case that passed fails.
+## Round 19 (2026-11-28, `spike/native-r19`; detail: `stdlib.md` §60)
+
+- Front end (refs-m6 decision 6): an element of an erased-element array (`vec[unknown]`, `assoc[string, unknown]`)
+  handed to a by-ref param or a builtin's in-out arg promotes the root to a cell channel (`erasedElemRefRoot`); Closure
+  methods on erased receivers are typed `cell`. Linux gate owed (`InferScans.php`, `InferCalls.php`).
+- Native: by-ref foreach over a `mixed` subject (scoped: separated + cellified in place, or a loop-owned copy of a
+  borrowed param; bound per element: the subject checked once — a scalar cell used to SIGBUS); element refs of cell
+  locals and nested cell elements; `$cell->__invoke` dispatches non-closures as methods.
+- Filed #838 (LLVM SIGSEGV, by-ref foreach over a mixed object), #839 (LLVM, missing int-list element into a typed
+  by-ref param, no TypeError).
+- Tally (3 017 cases): **pass 2951, wrong 14, refused 50** (base 2946 / 14 / 55). No case that passed fails.
 
 ## Build-speed roadmap (2026-11-23)
 

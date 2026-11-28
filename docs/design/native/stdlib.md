@@ -3878,6 +3878,76 @@ over the rewritten twins match their expected files (`ds_no_leak_loops` differs 
 **Linux gate owed** for the shared files: `src/Compile/Mir/Passes/EmitLlvmControl.php` (foreach subject check),
 `src/Compile/Mir/RuntimeLibrary.php` (`kindof` in `nbufSig`), `src/Runtime/Stdlib/Buf.php` (composite twins over the
 primitives), `tools/difftest.sh` (known divergences), `tests/aot/cases/foreach_non_array*.php` / expected.
+## 60. Round 19: erased-element REF promotion, by-ref foreach over a cell, `$cell->__invoke` (2026-11-28, `spike/native-r19`)
+
+Base: the epic at `2e499af51` (§58 / §59 merged; round 20 runs in parallel and takes §61). Method as before (macOS
+arm64, `tools/native_refusals.sh --run -v -P 4` over all of `tests/aot`, each case against php and the LLVM backend).
+
+### Elements of erased arrays by reference (refs-m6 decision 6)
+
+The front end promotes an array to a cell channel when a reference is taken of an element, but missed arrays whose
+element type is erased (`vec[unknown]`, `assoc[string, unknown]`) when the element went to a by-ref parameter: the
+slot sink (`InferScans::refArgSlotSink`) only looked at scalar kinds, and a builtin's in-out array
+(`array_unshift($this->a[$k], $v)`, which native routes to `__nat_array_unshift_ref`) was never seen at all.
+
+- `InferScans::erasedElemRefRoot` (from `refCellArgAt`): an element handed to any by-ref parameter, or as argument 0 of
+  a builtin `VecCopyOnAssign::mutatesArg0` names, whose access chain crosses an erased-element array, makes the root
+  (local / property / static) cell-element through the existing sinks (`byRefCellElemLocals`, `widenPropElemToCell`,
+  `widenStaticPropElem`). Closes `closure_cell_elem_unbox`, `byref_typed_param_vivified_null_no_typeerror`.
+- Native `LowerRefs::refArg`: an element of a cell LOCAL (`w($decoded['a'])`, `$decoded = json_decode(…, true)`) and a
+  nested element of a cell-element array (`w($config['form']['csrf'])`) promote the last level to a REF cell through
+  `elemBox` (a typed param converts through a scratch). Closes `byref_erased_array_element`.
+
+### By-ref foreach over a `mixed` subject
+
+- Scoped (`ForeachRefScope`, the body never names the subject): `LowerArrays::cellScopedSubject`. Null walks nothing;
+  an array is separated (`cowInline`), cellified (`StdRuntime::CELLIFY`) and stored back into the cell, `$v` addresses
+  its cell words; a cell the frame does not own (a `mixed` parameter) is walked as a copy the loop owns when nothing
+  else in the function names it (the writes are unobservable), else refused. `RefPlan` binds the value var as a cell.
+- Bound per element (`$v = &$s[$k]`, the 0d rewrite): `foreachBindRef` crashed (SIGBUS in `a_compact`) on a cell
+  holding a scalar — `bindRefSubject` masked the payload of any cell. The subject is now checked once before the walk.
+- Both: a scalar raises php's warning text as the TypeError (user decision 2026-11-28), an object raises an Error
+  (`foreachRefCellArray`; php walks its properties by reference). ponytail: object subjects raise; the LLVM backend
+  crashes there (#838). Closes `foreach_non_array_byref`; case `tests/native/cases/foreach_byref_cell_subject`.
+
+### Closure methods on erased receivers
+
+- `InferCalls::inferMethodCall`: `->__invoke()` on a closure-typed receiver, and `__invoke` / `call` / `bindTo` on a
+  cell receiver no class declares, are typed `cell` (the uniform closure ABI's tagged result) instead of `unknown`.
+- Native `$cell->__invoke(…)`: a Closure (`instanceOfCell`) is the call itself; anything else goes through the cell
+  method call (an invokable class's `__invoke`, php's "Call to undefined method A::__invoke()"), where it used to say
+  "Object of type A is not callable". Closes `erased_closure_method_calls`.
+
+### Tally
+
+| | base `2e499af51` (3 017 cases) | final (3 017 cases) |
+|---|---|---|
+| pass | 2946 | **2951** |
+| wrong | 14 | **14** |
+| refused (incl. front-end / extern) | 55 | **50** |
+| skip | 2 | 2 |
+
+Newly passing: the five above. No case that passed before fails now (non-pass lists diffed by name).
+
+### Open
+
+- `missing_key_read_throws`: `unset($a['x']['y'])` on a `vec[unknown]` opens the levels through `elemBox` (refused on a
+  raw channel); promoting would vivify `$a['x']`, php does not (count stays 0). Needs a non-vivifying nested unset.
+- `$ref = &invoke` (`byref_closure_bound_scope`), `invoke result obj<TT> as cell` (`enum_virtual_return_mixed_with_scalar`),
+  a `void` static call in a condition (`intl_char`), `method_call : obj<Generator>` (`typecheck_erased_receiver_hint`):
+  not reached this round.
+- Filed for LLVM: #838 (by-ref foreach over a `mixed` object SIGSEGV), #839 (a missing element of an int list into a
+  typed by-ref param is vivified and written, no TypeError; native raises without vivifying).
+
+### Gates
+
+`bin/build` three times on the final tree: gen1 == gen2 == gen3 (`504835e96e450fcc`, sha256 of `bin/manticore`);
+`tests/native/run.sh -P 4` 556 / 0 (scaling ok); `tests/aot/xfail.sh -k native`: nothing open; the two new repros
+XFAIL; the tally above. LLVM `tests/aot/run.sh -k` ref / closure / foreach / invoke / method / unshift / erased / json
+/ splice / sort: 351 / 124 / 98 / 25 / 126 (+2 skipped) / 6 / 142 / 38 / 8 / 23, 0 failed.
+
+**Linux gate owed** for the shared files: `src/Compile/Mir/Passes/InferScans.php` (erased-element promotion),
+`src/Compile/Mir/Passes/InferCalls.php` (Closure method result types).
 ## 61. Round 20: native hash tables, #837 on LLVM, enum returns, by-ref before a spread (2026-11-28, `spike/native-r20`)
 
 Base: the epic at `2e499af51` (gen2 == gen3; round 19 runs in parallel and takes §60). Method as before: the native

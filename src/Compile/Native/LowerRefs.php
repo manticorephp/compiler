@@ -930,6 +930,8 @@ trait LowerRefs
         $body = $this->f->newBlock();
         $step = $this->f->newBlock();
         $exit = $this->f->newBlock();
+        // a cell subject holding a scalar / an object raises once, before the walk
+        $this->bindRefSubject($s, $fe, true);
         $this->br($test);
         $this->start($test);
         $a = $this->bindRefSubject($s, $fe);
@@ -956,7 +958,7 @@ trait LowerRefs
      * The live buffer (borrowed) of a bound-per-element by-ref foreach's subject: an array local / reference, a cell
      * local / reference, a property or static slot (a cell one's array; a null cell answers the empty buffer).
      */
-    private function bindRefSubject(Node $s, Node $at): int
+    private function bindRefSubject(Node $s, Node $at, bool $check = false): int
     {
         if ($s instanceof LoadLocal) {
             $w = $this->isRef($s->name) ? $this->ldw($this->boxAt($s->name), 0) : $this->locals[$s->name];
@@ -966,6 +968,9 @@ trait LowerRefs
             // grows is the one walked; a cell element's array is its payload, as below
             $w = $this->expr($s);
             if (self::kind($s->type) === 'c') {
+                if ($check) {
+                    $this->foreachRefCellCheck($w);
+                }
                 return $this->aluK('andi', $w, MemoryAbi::CELL_PAYLOAD_MASK);
             }
             $cell = false;
@@ -977,7 +982,26 @@ trait LowerRefs
             $w = $this->ldw($this->staticBox($s, $k, $at), 0);
             $cell = $k === 'c';
         }
-        return $cell ? $this->aluK('andi', $this->cellElemRead($w), MemoryAbi::CELL_PAYLOAD_MASK) : $w;
+        if (!$cell) {
+            return $w;
+        }
+        $c = $this->cellElemRead($w);
+        if ($check) {
+            $this->foreachRefCellCheck($c);
+        }
+        return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+    }
+
+    /** A non-null cell subject that holds no array raises ({@see foreachRefCellArray}); null walks nothing. */
+    private function foreachRefCellCheck(int $c): void
+    {
+        $chk = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $done->id, $chk->id));
+        $this->start($chk);
+        $this->foreachRefCellArray($c);
+        $this->br($done);
+        $this->start($done);
     }
 
     /** The co-owner retain of a value a reference slot now holds: a fresh string / array / object moves in. */
@@ -1783,6 +1807,12 @@ trait LowerRefs
             $this->postPush(self::BOX_BACK . $name, -1, false, $box, $a->type);
             return $box;
         }
+        if ($levels !== [] && $lk === 'c' && isset($this->locals[$name], $this->ownLocals[$name])) {
+            // an element of a cell local (`w($decoded['a'])`): the cell is separated and the element promoted to a REF
+            // cell, the callee binds its box (a typed param converts through a scratch)
+            $bx = $this->elemBox($a, $a);
+            return $pk === 'c' ? $bx : $this->refConvert($bx, $p, $ctx, $pi, $line);
+        }
         if ($lk !== $bk || !isset($this->locals[$name])) {
             $this->reject('by-ref argument $' . $name . ' for $' . $p->name, $root->type->toString());
         }
@@ -1827,6 +1857,12 @@ trait LowerRefs
                 }
                 return $this->fslot($this->postSlot[$i]);
             }
+        }
+        if (\count($levels) > 1 && !$conv && self::elemKind($levels[0]->array->type) === 'c') {
+            // a nested element of a cell-element array (`w($config['form']['csrf'])`): the inner levels are cells, so the
+            // walk promotes the last one to a REF cell ({@see elemBox}); a typed param converts through a scratch
+            $bx = $this->elemBox($a, $a);
+            return $pk === 'c' ? $bx : $this->refConvert($bx, $p, $ctx, $pi, $line);
         }
         $slot = $this->slotTop++;
         $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
