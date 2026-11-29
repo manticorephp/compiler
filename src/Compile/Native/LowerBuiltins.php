@@ -754,6 +754,16 @@ trait LowerBuiltins
             }
             return $this->kInt(0);
         }
+        if ($name === '__nat_bt_objs' && $argc === 1) {
+            // debug_backtrace's frame objects into a fresh Exception's trace vecs ({@see ObjectRuntime::BT_OBJS})
+            $e = $this->expr($a[0]);
+            if ($this->btEnt >= 0 && !$this->btPass && ObjectRuntime::$btShift === 5 && $this->ct->has('Exception')) {
+                $cd = $this->ct->classes['Exception'];
+                $this->call(ObjectRuntime::BT_OBJS, [$e, $this->btD, $this->kInt($cd->propertyOffset('traceNames')),
+                    $this->kInt($cd->propertyOffset('traceLines'))], '');
+            }
+            return $this->kInt(0);
+        }
         if ($name === '__mc_obj_from_addr' && $argc === 1) {
             // the live object at that address (the registry forgets it on the free path), retained and boxed
             $p = $this->intOperand($a[0]);

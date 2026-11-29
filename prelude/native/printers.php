@@ -241,15 +241,31 @@ function __nat_closure_view(mixed $c): array
     return $d;
 }
 
+/** The frame objects of the trace a fresh `$e` recorded here into its trace vecs (lowered natively: ObjectRuntime::BT_OBJS). */
+function __nat_bt_objs(Exception $e): void
+{
+}
+
 /**
  * `debug_backtrace()` (a codegen builtin on the LLVM path): the frames an exception made here records, minus this
- * function's own. ponytail: no `object` entries (DEBUG_BACKTRACE_PROVIDE_OBJECT); no `args`, as in every trace.
+ * function's own; DEBUG_BACKTRACE_PROVIDE_OBJECT adds each method frame's `object`. ponytail: no `args`, as in every trace.
  * @return array<int, array<string, mixed>>
  */
 function debug_backtrace(int $options = 1, int $limit = 0): array
 {
-    $t = (new Exception())->getTrace();
+    $e = new Exception();
+    $t = $e->getTrace();
     \array_shift($t);
+    if (($options & 1) !== 0) {
+        __nat_bt_objs($e);
+        $n = \count($t);
+        for ($i = 0; $i < $n; $i++) {
+            $o = $e->traceLines[$i + 1] ?? 0;
+            if ($o !== 0) {
+                $t[$i]['object'] = \__mc_obj_from_addr($o);
+            }
+        }
+    }
     while ($limit > 0 && \count($t) > $limit) {
         \array_pop($t);
     }

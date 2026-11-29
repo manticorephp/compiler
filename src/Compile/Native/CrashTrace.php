@@ -474,7 +474,7 @@ final class CrashTrace
         $b->at($loop);
         $m = $b->f->newVreg();
         $b->emit(new LirOp('andi', $m, [$i], ObjectRuntime::BT_CAP - 1));
-        $e = $b->op('add', $bt, $this->shl($m, 4));
+        $e = $b->op('add', $bt, $this->shl($m, ObjectRuntime::$btShift));
         $nm = $b->ld($e, 0);
         $this->say('  ');
         $b->call('write', [$b->k(2), $nm, $b->ld($nm, MemoryAbi::STRING_LEN_OFFSET)], false);

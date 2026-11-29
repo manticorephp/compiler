@@ -110,6 +110,7 @@ trait LowerExceptions
         $this->btPass = false;
         $this->curLine = 0;
         $this->padIds = [];
+        $this->siteIds = [];
         $this->padList = [];
         $this->tmpV = [];
         $this->tmpK = [];
@@ -216,8 +217,80 @@ trait LowerExceptions
     private function checkExc(array $live = []): void
     {
         $cont = $this->f->newBlock();
-        $this->emit(new LirOp('chkexc', -1, [], 0, false, '', '', $this->pad($live), $cont->id));
+        $this->emit(new LirOp('chkexc', -1, [], 0, false, '', '', $this->sitePad($this->pad($live)), $cont->id));
         $this->start($cont);
+    }
+
+    /** @var array<string, bool> symbols of internal bodies (prelude, stdlib): a Throwable they build carries line 0 */
+    private array $internalSyms = [];
+    /** @var array<string, int> "pad|line" → its site-fix block */
+    private array $siteIds = [];
+
+    /**
+     * A user frame's exceptional edge out of a call to an internal body: php reports a Throwable built there at
+     * the user call site, so the edge passes {@see ObjectRuntime::EXC_SITE} with this line before the pad.
+     * Cold code only; the hot path is the same `chkexc`.
+     */
+    private function sitePad(int $pad): int
+    {
+        if ($this->f->file === '' || $this->curLine <= 0) {
+            return $pad;
+        }
+        $sym = '';
+        for ($i = \count($this->cur->ops) - 1; $i >= 0; $i--) {
+            $op = $this->cur->ops[$i];
+            if ($op->op === 'call' || $op->op === 'calli') {
+                // an indirect call: its first target (a dynamic call's dispatcher `__nat_call_dyn`, `F$t` thunks)
+                $sym = $op->op === 'calli' ? \explode(',', $op->sym)[0] : $op->sym;
+                break;
+            }
+        }
+        if ($this->internalSyms === []) {
+            $this->internalSyms['@'] = true;
+            foreach ($this->callees as $name => $fd) {
+                if ($fd->isPrelude || StdlibSource::owns((string)$name)) {
+                    $this->internalSyms[self::symbol((string)$name)] = true;
+                }
+            }
+        }
+        if (!isset($this->internalSyms[$sym]) || !$this->ct->has('Exception') || !$this->ct->has('Error')) {
+            return $pad;
+        }
+        $ex = $this->ct->classes['Exception'];
+        $er = $this->ct->classes['Error'];
+        if ($ex->propertyOffset('file') !== $er->propertyOffset('file') || $ex->propertyOffset('line') !== $er->propertyOffset('line')) {
+            return $pad;
+        }
+        $key = (string)$pad . '|' . (string)$this->curLine;
+        if (isset($this->siteIds[$key])) {
+            return $this->siteIds[$key];
+        }
+        $b = $this->f->newBlock();
+        $this->siteIds[$key] = $b->id;
+        $saved = $this->cur;
+        $savedBlocks = $this->f->blocks;
+        $this->f->blocks = [$b];
+        $this->cur = $b;
+        $x = $this->f->newVreg();
+        $this->emit(new LirOp('takeexc', $x));
+        // (not the exit or generator / fiber destroy marker: no Throwable, a class id past every class's)
+        $fix = $this->f->newBlock();
+        $back = $this->f->newBlock();
+        $cid = $this->ldw($this->ldw($x, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        $this->emit(new LirOp('cbr', -1, [$cid], $this->ct->closureId, true, '', 'gt', $back->id, $fix->id));
+        $this->start($fix);
+        $this->call(ObjectRuntime::EXC_SITE, [$x, $this->kInt($this->curLine), $this->fileLit(), $this->kInt($ex->propertyOffset('file')),
+            $this->kInt($ex->propertyOffset('line'))], '');
+        $this->br($back);
+        $this->start($back);
+        $this->emit(new LirOp('setexc', -1, [$x]));
+        $this->emit(new LirOp('br', -1, [], 0, false, '', '', $pad));
+        foreach ($this->f->blocks as $pb) {
+            $this->padList[] = $pb;
+        }
+        $this->f->blocks = $savedBlocks;
+        $this->cur = $saved;
+        return $b->id;
     }
 
     /**
@@ -592,6 +665,7 @@ trait LowerExceptions
     {
         $this->srcFile = $m->sourceFile;
         $this->bt = $m->needsBacktrace;
+        ObjectRuntime::$btShift = $this->bt && \Compile\Debug::$btObjects ? 5 : 4;
         if (!$this->bt) {
             return;
         }
@@ -629,7 +703,7 @@ trait LowerExceptions
         if (!$this->bt) {
             return;
         }
-        $this->rt->bss[ObjectRuntime::BT] = 16 * ObjectRuntime::BT_CAP;
+        $this->rt->bss[ObjectRuntime::BT] = (1 << ObjectRuntime::$btShift) * ObjectRuntime::BT_CAP;
         $this->rt->bss[ObjectRuntime::BT_DEPTH] = 8;
         $this->btD = $this->ldw($this->adrSym(ObjectRuntime::BT_DEPTH), 0);
         $n = $this->fd->name;
@@ -643,7 +717,7 @@ trait LowerExceptions
             $this->emit(new LirOp('addi', $i, [$this->btD], -1, true));
             $this->emit(new LirOp('andi', $i, [$i], ObjectRuntime::BT_CAP - 1));
             $o = $this->f->newVreg();
-            $this->emit(new LirOp('lsli', $o, [$i], 4));
+            $this->emit(new LirOp('lsli', $o, [$i], ObjectRuntime::$btShift));
             $this->btEnt = $this->alu('add', $this->adrSym(ObjectRuntime::BT), $o);
             $this->btD1 = $this->btD;
             if ($this->btPass) {
@@ -656,10 +730,26 @@ trait LowerExceptions
         }
         $this->emit(new LirOp('andi', $i, [$this->btD], ObjectRuntime::BT_CAP - 1));
         $o = $this->f->newVreg();
-        $this->emit(new LirOp('lsli', $o, [$i], 4));
+        $this->emit(new LirOp('lsli', $o, [$i], ObjectRuntime::$btShift));
         $this->btEnt = $this->alu('add', $this->adrSym(ObjectRuntime::BT), $o);
         $this->btD1 = $this->f->newVreg();
         $this->emit(new LirOp('addi', $this->btD1, [$this->btD], 1, true));
+        $disp = $this->btNames[self::symbol($this->fd->name)] ?? '';
+        if (ObjectRuntime::$btShift === 5 && $this->genPhase === 0 && $disp !== '' && ($this->fd->params[0]->name ?? '') === 'this'
+            && ($this->localKind['this'] ?? '') === 'o') {
+            // `debug_backtrace`'s `object`: this method's `$this` into the entry naming its frame (the caller's), with
+            // the name it is valid beside; the name itself made exact (a virtual call site wrote its first target's)
+            $j = $this->f->newVreg();
+            $this->emit(new LirOp('addi', $j, [$this->btD], -1, true));
+            $this->emit(new LirOp('andi', $j, [$j], ObjectRuntime::BT_CAP - 1));
+            $jo = $this->f->newVreg();
+            $this->emit(new LirOp('lsli', $jo, [$j], ObjectRuntime::$btShift));
+            $pe = $this->alu('add', $this->adrSym(ObjectRuntime::BT), $jo);
+            $nm = $this->lit($disp);
+            $this->emit(new LirOp('st', -1, [$nm, $pe], 0));
+            $this->emit(new LirOp('st', -1, [$this->local('this'), $pe], 16));
+            $this->emit(new LirOp('st', -1, [$nm, $pe], 24));
+        }
     }
 
     /** Before a call to a program function: its frame name and our line into our entry, the depth past us. */
@@ -694,7 +784,9 @@ trait LowerExceptions
     private function captureSite(string $class, int $e): void
     {
         $cd = $this->ct->classes[$class];
-        $this->emit(new LirOp('st', -1, [$this->kInt($this->curLine), $e], $cd->propertyOffset('line')));
+        // an internal body's Throwable: line 0, the marker the user call site's exceptional edge replaces ({@see sitePad});
+        // the file stays the program's until then (a trace taken inside, `debug_backtrace`, prints its frames with it)
+        $this->emit(new LirOp('st', -1, [$this->kInt($this->f->file === '' ? 0 : $this->curLine), $e], $cd->propertyOffset('line')));
         $this->emit(new LirOp('st', -1, [$this->fileLit(), $e], $cd->propertyOffset('file')));
         if ($this->btEnt >= 0 && $this->raiseFrame !== '' && !$this->btPass) {
             // raised inside a builtin (intdiv): php's trace starts with the builtin's own frame, called from this line

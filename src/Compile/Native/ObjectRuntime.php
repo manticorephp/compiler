@@ -37,8 +37,16 @@ final class ObjectRuntime
     public const BT = 'nrt_bt';
     public const BT_DEPTH = 'nrt_bt_depth';
     public const BT_CAP = 4096;
+    /** log2 of an entry's bytes: {name, line}, plus {object, its method's name} when the program calls `debug_backtrace` ({@see LowerExceptions::useTrace}) */
+    public static int $btShift = 4;
+    /** The running context's state area (FiberRuntime), 0 = main never switched: a trace walks it, then its resumers'. */
+    public const BT_CTX = 'nrt_bt_ctx';
     /** `bt_capture(obj, depth, off names, off lines)`: the frames above the caller into a Throwable's trace vecs. */
     public const BT_CAPTURE = '__nrt_bt_capture';
+    /** `bt_objs(obj, depth, off names, off lines)`: as {@see BT_CAPTURE}, the lines vec holding each method frame's `$this` word (0: none, or an entry its method did not write) */
+    public const BT_OBJS = '__nrt_bt_objs';
+    /** `exc_site(e, line, file, off file, off line)`: a Throwable an internal body built (line 0) takes the user call site's file / line. */
+    public const EXC_SITE = '__nrt_exc_site';
     /** Live destructible objects in creation order (freed ones zeroed), count, capacity, sweep flag. */
     public const DTORS = 'nrt_dtors';
     public const DTOR_N = 'nrt_dtor_n';
@@ -81,7 +89,7 @@ final class ObjectRuntime
     {
         return $name === self::NEW || $name === self::RETAIN || $name === self::HANDLE || $name === self::RELEASE || $name === self::RELEASE_SLOW || $name === self::FREE
             || $name === self::CID_IN || $name === self::FIND
-            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE
+            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE || $name === self::EXC_SITE || $name === self::BT_OBJS
             || $name === self::REFILL || $name === self::QUAR || \str_starts_with($name, self::NEW_POOLED);
     }
 
@@ -135,8 +143,10 @@ final class ObjectRuntime
             $this->dtorSweep($b);
         } elseif ($name === self::MERGE) {
             $this->merge($b);
-        } elseif ($name === self::BT_CAPTURE) {
-            $this->btCapture($b);
+        } elseif ($name === self::BT_CAPTURE || $name === self::BT_OBJS) {
+            $this->btCapture($b, $name === self::BT_OBJS);
+        } elseif ($name === self::EXC_SITE) {
+            $this->excSite($b);
         } elseif ($name === self::REFILL) {
             $this->refill($b);
         } elseif ($name === self::QUAR) {
@@ -676,54 +686,187 @@ final class ObjectRuntime
     }
 
     /**
-     * {@see BT_CAPTURE}: entries depth-1 … 0 (innermost first, at most BT_CAP) become a vec of frame names
-     * (immortal literals) and a vec of call lines, replacing the object's `traceNames` / `traceLines`.
+     * {@see BT_CAPTURE}: entries depth-1 … the running context's lowest, then each resumer's below the call that switched
+     * (innermost first, at most BT_CAP) become a vec of frame names (immortal literals) and a vec of call lines, replacing
+     * the object's `traceNames` / `traceLines`. php shows a fiber's frames on top of its current resumer's.
      */
-    private function btCapture(LirBuilder $b): void
+    private function btCapture(LirBuilder $b, bool $objs): void
     {
         $o = $b->param();
         $d = $b->param();
         $offN = $b->param();
         $offL = $b->param();
+        $this->rt->bss[self::BT_CTX] = 8;
+        $cur = $b->ld($b->adr(self::BT_CTX), 0);
+        // pass 1: the frame count over the segments (the running context's, then each resumer's)
         $n = $b->f->newVreg();
-        $b->mov($n, $d);
+        $b->mov($n, $b->k(0));
+        $c = $b->f->newVreg();
+        $b->mov($c, $cur);
+        $top = $b->f->newVreg();
+        $b->mov($top, $d);
+        $l1 = $b->block();
+        $counted = $b->block();
+        $b->br($l1);
+        $b->at($l1);
+        $seg = $b->op('sub', $top, $this->segLo($b, $c));
+        $pos = $b->block();
+        $after = $b->block();
+        $b->cbr('gt', $seg, 0, true, $pos, $after);
+        $b->at($pos);
+        $b->op('add', $n, $seg, $n);
+        $b->br($after);
+        $b->at($after);
+        $this->nextSeg($b, $c, $top, $l1, $counted);
+        $b->at($counted);
         $cap = $b->block();
         $go = $b->block();
         $b->cbr('gt', $n, $b->k(self::BT_CAP), false, $cap, $go);
         $b->at($cap);
         $b->mov($n, $b->k(self::BT_CAP));
+        $b->br($go);
         $b->at($go);
         $names = $b->call(ArrayRuntime::ALLOC, [$n, $b->k(0)]);
         $lines = $b->call(ArrayRuntime::ALLOC, [$n, $b->k(0)]);
-        $base = $b->adr(self::BT);
-        $i = $b->k(0);
-        $test = $b->block();
-        $body = $b->block();
+        // pass 2: the entries, innermost first; the running context's from the ring, a resumer's from its park buffer
+        // (its entry below the base from its state area)
+        $ring = $b->adr(self::BT);
+        $i = $b->f->newVreg();
+        $b->mov($i, $b->k(0));
+        $b->mov($c, $cur);
+        $b->mov($top, $d);
+        $first = $b->f->newVreg();
+        $b->mov($first, $b->k(1));
+        $l2 = $b->block();
         $done = $b->block();
-        $b->at($test);
-        $b->cbr('lt', $i, $n, false, $body, $done);
-        $b->at($body);
+        $b->br($l2);
+        $b->at($l2);
+        $lo = $this->segLo($b, $c);
         $j = $b->f->newVreg();
-        $b->emit(new LirOp('andi', $j, [$b->addi($b->op('sub', $d, $i), -1)], self::BT_CAP - 1));
-        $jo = $b->f->newVreg();
-        $b->emit(new LirOp('lsli', $jo, [$j], 4));
-        $ent = $b->op('add', $base, $jo);
+        $b->mov($j, $b->addi($top, -1));
+        $l3 = $b->block();
+        $room = $b->block();
+        $pick = $b->block();
+        $fromRing = $b->block();
+        $parked = $b->block();
+        $below = $b->block();
+        $inBuf = $b->block();
+        $store = $b->block();
+        $segEnd = $b->block();
+        $b->br($l3);
+        $b->at($l3);
+        $b->cbr('lt', $j, $lo, false, $segEnd, $room);
+        $b->at($room);
+        $b->cbr('ge', $i, $n, false, $done, $pick);
+        $b->at($pick);
+        $ent = $b->f->newVreg();
+        $b->cbr('ne', $first, 0, true, $fromRing, $parked);
+        $b->at($fromRing);
+        $m = $b->f->newVreg();
+        $b->emit(new LirOp('andi', $m, [$j], self::BT_CAP - 1));
+        $mo = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $mo, [$m], self::$btShift));
+        $b->op('add', $ring, $mo, $ent);
+        $b->br($store);
+        $b->at($parked);
+        $base = $b->ld($c, 40);
+        $b->cbr('eq', $j, $b->addi($base, -1), false, $below, $inBuf);
+        $b->at($below);
+        $b->mov($ent, $b->addi($c, FiberRuntime::BASE_ENT));
+        $b->br($store);
+        $b->at($inBuf);
+        $bo = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $bo, [$b->op('sub', $j, $base)], self::$btShift));
+        $b->op('add', $b->ld($c, 72), $bo, $ent);
+        $b->br($store);
+        $b->at($store);
         $io = $b->f->newVreg();
         $b->emit(new LirOp('lsli', $io, [$i], 3));
         $b->st($b->ld($ent, 0), $b->op('add', $names, $io), MemoryAbi::ARRAY_HEADER_SIZE);
-        $b->st($b->ld($ent, 8), $b->op('add', $lines, $io), MemoryAbi::ARRAY_HEADER_SIZE);
+        if ($objs) {
+            // the object entry is the frame's while its method's name still stands beside it (literals are content-named)
+            $w = $b->f->newVreg();
+            $b->mov($w, $b->ld($ent, 16));
+            $stale = $b->block();
+            $put = $b->block();
+            $b->cbr('eq', $b->ld($ent, 24), $b->ld($ent, 0), false, $put, $stale);
+            $b->at($stale);
+            $b->mov($w, $b->k(0));
+            $b->br($put);
+            $b->at($put);
+            $b->st($w, $b->op('add', $lines, $io), MemoryAbi::ARRAY_HEADER_SIZE);
+        } else {
+            $b->st($b->ld($ent, 8), $b->op('add', $lines, $io), MemoryAbi::ARRAY_HEADER_SIZE);
+        }
         $b->addi($i, 1, $i);
-        $b->br($test);
+        $b->addi($j, -1, $j);
+        $b->br($l3);
+        $b->at($segEnd);
+        $b->mov($first, $b->k(0));
+        $this->nextSeg($b, $c, $top, $l2, $done);
         $b->at($done);
         foreach ([[$names, $offN, MemoryAbi::ARRAY_ELEM_HINT_STR], [$lines, $offL, MemoryAbi::ARRAY_ELEM_HINT_INT]] as [$a, $off, $hint]) {
-            $b->st($n, $a, MemoryAbi::ARRAY_LENGTH_OFFSET);
-            $b->st($n, $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
+            $b->st($i, $a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+            $b->st($i, $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
             $fl = $b->op('and', $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(~MemoryAbi::ARRAY_ELEM_HINT_MASK));
             $b->st($b->op('orr', $fl, $b->k($hint)), $a, MemoryAbi::ARRAY_FLAGS_OFFSET);
             $at = $b->op('add', $o, $off);
             $b->call(ArrayRuntime::RELEASE, [$b->ld($at, 0)], false);
             $b->st($a, $at, 0);
         }
+        $b->ret();
+    }
+
+    /** The lowest entry of context `c`'s segment: 0 for main (no context, or one without a resumer), else its base - 1 (the entry the fiber's entry hop named). */
+    private function segLo(LirBuilder $b, int $c): int
+    {
+        $lo = $b->f->newVreg();
+        $b->mov($lo, $b->k(0));
+        $has = $b->block();
+        $fib = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $c, 0, true, $done, $has);
+        $b->at($has);
+        $b->cbr('eq', $b->ld($c, FiberRuntime::RESUMER), 0, true, $done, $fib);
+        $b->at($fib);
+        $b->mov($lo, $b->addi($b->ld($c, 40), -1));
+        $b->br($done);
+        $b->at($done);
+        return $lo;
+    }
+
+    /** On to `c`'s resumer (its frames below its top entry, the call that switched: the fiber's base entry stands for it), or `$end`. */
+    private function nextSeg(LirBuilder $b, int $c, int $top, LirBlock $loop, LirBlock $end): void
+    {
+        $has = $b->block();
+        $more = $b->block();
+        $b->cbr('eq', $c, 0, true, $end, $has);
+        $b->at($has);
+        $r = $b->ld($c, FiberRuntime::RESUMER);
+        $b->cbr('eq', $r, 0, true, $end, $more);
+        $b->at($more);
+        $b->mov($top, $b->addi($b->ld($r, 56), -1));
+        $b->mov($c, $r);
+        $b->br($loop);
+    }
+
+    /** {@see EXC_SITE}: line 0 (an internal body built it) → the given file and line. */
+    private function excSite(LirBuilder $b): void
+    {
+        $e = $b->param();
+        $line = $b->param();
+        $file = $b->param();
+        $offF = $b->param();
+        $offL = $b->param();
+        $at = $b->op('add', $e, $offL);
+        $fix = $b->block();
+        $skip = $b->block();
+        $b->cbr('eq', $b->ld($at, 0), 0, true, $fix, $skip);
+        $b->at($fix);
+        $b->st($line, $at, 0);
+        $b->st($file, $b->op('add', $e, $offF), 0);
+        $b->br($skip);
+        $b->at($skip);
         $b->ret();
     }
 

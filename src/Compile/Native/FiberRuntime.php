@@ -40,9 +40,14 @@ final class FiberRuntime
     /**
      * Bytes of a state area: arena [0] cur, [8] head, [16] mark depth, [24] marks buffer, [32] its capacity (bytes);
      * shadow stack [40] base index, [48] entered, [56] saved depth, [64] parked entries, [72] park buffer, [80] its
-     * capacity (bytes).
+     * capacity (bytes), [88] the resumer's state area (0 = main), [96] the shadow entry below the base (the fiber's
+     * entry hop names it: php's `{closure}` frame), kept across switches.
      */
-    public const CTX = 96;
+    public const CTX = 128;
+    public const RESUMER = 88;
+    public const BASE_ENT = 96;
+    /** The state area {@see SAVE} parked last: the context a load switches away from. */
+    private const BT_SAVED = 'nrt_bt_saved';
     /** PROT_NONE pages below every stack: 16 KB, the largest page of any target (Apple silicon), at least the 4 KB the frame probes step by. */
     public const GUARD = 16384;
     /** Freed stacks kept for reuse (mmap + mprotect + munmap is most of a short fiber's cost): the LLVM path's 128 */
@@ -266,17 +271,29 @@ final class FiberRuntime
      */
     private function shadow(LirBuilder $b, bool $save): void
     {
-        $this->rt->bss[ObjectRuntime::BT] = 16 * ObjectRuntime::BT_CAP;
+        $sh = ObjectRuntime::$btShift;
+        $this->rt->bss[ObjectRuntime::BT] = (1 << $sh) * ObjectRuntime::BT_CAP;
         $this->rt->bss[ObjectRuntime::BT_DEPTH] = 8;
+        $this->rt->bss[ObjectRuntime::BT_CTX] = 8;
+        $this->rt->bss[self::BT_SAVED] = 8;
         $c = $b->param();
         $dA = $b->adr(ObjectRuntime::BT_DEPTH);
         $ring = $b->adr(ObjectRuntime::BT);
         $base = $b->ld($c, 40);
         if ($save) {
+            $b->st($c, $b->adr(self::BT_SAVED), 0);
             $d = $b->ld($dA, 0);
             $b->st($d, $c, 56);
             // main's area is saved before it is ever loaded: its base stays 0
             $b->st($b->k(1), $c, 48);
+            // a fiber's entry below its base, named by its entry hop: parked with the state (a resumer overwrites it)
+            $fib = $b->block();
+            $seg = $b->block();
+            $b->cbr('eq', $b->ld($c, self::RESUMER), 0, true, $seg, $fib);
+            $b->at($fib);
+            self::copyWords($b, $b->addi($c, self::BASE_ENT), $this->entry($b, $ring, $b->addi($base, -1)), $b->k(1 << $sh));
+            $b->br($seg);
+            $b->at($seg);
             // entries base .. d (the frame at d may already hold its current call), below the cap
             $top = $b->addi($d, 1);
             $capped = $b->block();
@@ -294,10 +311,24 @@ final class FiberRuntime
             $b->ret();
             $b->at($some);
             $b->st($n, $c, 64);
-            $this->park($b, $c, 72, $b->op('add', $ring, $this->shl($b, $base, 4)), $this->shl($b, $n, 4));
+            $this->park($b, $c, 72, $b->op('add', $ring, $this->shl($b, $base, $sh)), $this->shl($b, $n, $sh));
             $b->ret();
             return;
         }
+        // the context switched away from: a suspend when `c` is its resumer, else `c` resumes it (php's frames of the
+        // resumed fiber sit on top of its resumer's, whatever depth the resume came from)
+        $from = $b->ld($b->adr(self::BT_SAVED), 0);
+        $b->st($c, $b->adr(ObjectRuntime::BT_CTX), 0);
+        $check = $b->block();
+        $rec = $b->block();
+        $entered = $b->block();
+        $b->cbr('eq', $from, 0, true, $entered, $check);
+        $b->at($check);
+        $b->cbr('eq', $b->ld($from, self::RESUMER), $c, false, $entered, $rec);
+        $b->at($rec);
+        $b->st($from, $c, self::RESUMER);
+        $b->br($entered);
+        $b->at($entered);
         $fresh = $b->block();
         $back = $b->block();
         $b->cbr('eq', $b->ld($c, 48), 0, true, $fresh, $back);
@@ -312,9 +343,24 @@ final class FiberRuntime
         $done = $b->block();
         $b->cbr('gt', $n, 0, true, $copy, $done);
         $b->at($copy);
-        $b->call('memcpy', [$b->op('add', $ring, $this->shl($b, $base, 4)), $b->ld($c, 72), $this->shl($b, $n, 4)], false);
+        $b->call('memcpy', [$b->op('add', $ring, $this->shl($b, $base, $sh)), $b->ld($c, 72), $this->shl($b, $n, $sh)], false);
         $b->at($done);
+        $fib = $b->block();
+        $out = $b->block();
+        $b->cbr('eq', $b->ld($c, self::RESUMER), 0, true, $out, $fib);
+        $b->at($fib);
+        self::copyWords($b, $this->entry($b, $ring, $b->addi($base, -1)), $b->addi($c, self::BASE_ENT), $b->k(1 << $sh));
+        $b->br($out);
+        $b->at($out);
         $b->ret();
+    }
+
+    /** The address of ring entry `i` (modulo the cap). */
+    private function entry(LirBuilder $b, int $ring, int $i): int
+    {
+        $m = $b->f->newVreg();
+        $b->emit(new LirOp('andi', $m, [$i], ObjectRuntime::BT_CAP - 1));
+        return $b->op('add', $ring, $this->shl($b, $m, ObjectRuntime::$btShift));
     }
 
     /** Copy `bytes` from `src` into the buffer at ctx[`at`] (capacity at ctx[`at` + 8]), growing it first. */
