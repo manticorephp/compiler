@@ -44,7 +44,7 @@ class Original { public function hi(): string { return 'hi'; } }
 var_dump(class_alias('Original', 'AliasName'), class_exists('AliasName'));
 
 function walk(?ArrayObject $it): void { foreach ($it as $v) { echo $v; } echo "walked\n"; }
-walk(null);
+try { walk(null); } catch (TypeError $t) { echo $t->getMessage(), "\n"; }
 walk(new ArrayObject([1, 2]));
 
 final class Hk { public string $s { get => str_repeat('x', 20000) . '!'; } }

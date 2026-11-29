@@ -16,7 +16,7 @@ bool(true)
 bool(false)
 bool(true)
 bool(true)
-walked
+foreach() argument must be of type array|object, null given
 12walked
 40003
 YNY
