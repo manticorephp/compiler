@@ -10540,7 +10540,7 @@ trait EmitLlvmBuiltins
      *  php's property set: no object view shows it. */
     private function isThrowableTraceSlot(\Compile\Mir\ClassDef $cd, string $pn): bool
     {
-        if ($pn !== 'traceNames' && $pn !== 'traceLines' && $pn !== 'traceFiles') { return false; }
+        if ($pn !== 'traceNames' && $pn !== 'traceLines' && $pn !== 'traceFiles' && $pn !== 'traceArgs') { return false; }
         $pm = $cd->propertyMeta[$pn] ?? null;
         $decl = $pm !== null && $pm->declaringClass !== '' ? $pm->declaringClass : $cd->name;
         return $decl === 'Exception' || $decl === 'Error';

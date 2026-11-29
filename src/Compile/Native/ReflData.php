@@ -475,7 +475,7 @@ final class ReflData
         $rows = [];
         foreach ($cls->propertyMeta as $pn => $pm) {
             if ($pn !== $pm->name) { continue; }
-            if (($pn === 'traceNames' || $pn === 'traceLines' || $pn === 'traceFiles')
+            if (($pn === 'traceNames' || $pn === 'traceLines' || $pn === 'traceFiles' || $pn === 'traceArgs')
                 && \in_array($pm->declaringClass !== '' ? $pm->declaringClass : $cls->name, ['Exception', 'Error'], true)) {
                 continue;
             }

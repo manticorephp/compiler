@@ -45,6 +45,7 @@ class Exception implements Throwable
     /** @var string[] */ public array $traceNames = [];
     /** @var int[] */ public array $traceLines = [];
     /** @var string[] */ public array $traceFiles = [];
+    /** The arguments of the frames this Throwable left (php's trace args keep them alive, #841). @var mixed[] */ public array $traceArgs = [];
     /** php keeps the frames here; ours live in traceNames/traceLines. Declared so reflection (symfony/polyfill-deepclone resets it on a prototype) finds it. */
     private array $trace = [];
     private ?Throwable $previous;
@@ -90,6 +91,7 @@ class Error implements Throwable
     /** @var string[] */ public array $traceNames = [];
     /** @var int[] */ public array $traceLines = [];
     /** @var string[] */ public array $traceFiles = [];
+    /** The arguments of the frames this Throwable left (php's trace args keep them alive, #841). @var mixed[] */ public array $traceArgs = [];
     /** php keeps the frames here; ours live in traceNames/traceLines. Declared so reflection (symfony/polyfill-deepclone resets it on a prototype) finds it. */
     private array $trace = [];
     private ?Throwable $previous;

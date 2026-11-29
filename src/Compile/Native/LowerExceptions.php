@@ -369,6 +369,7 @@ trait LowerExceptions
         if ($nh > 0) {
             $this->emit(new LirOp('br', -1, [], 0, false, '', '', $this->hLanding[$nh - 1]));
         } else {
+            $this->holdFrameArgs($x);
             // `__main`'s locals are the globals: an uncaught exception leaves them to the shutdown sweep that
             // follows the fatal line (php's order), unless nothing has a destructor to order
             foreach ($this->fn === '__main' && $this->hasDtors ? [] : $live as $op) {
@@ -388,6 +389,63 @@ trait LowerExceptions
         $this->f->blocks = $savedBlocks;
         $this->cur = $saved;
         return $b->id;
+    }
+
+    /**
+     * An exception `$x` leaving a user function holds the frame's by-value object / array / mixed arguments, as php's
+     * trace frame does (#841): each is retained into the Throwable's `traceArgs`, so a fresh argument the caller drops
+     * on its exceptional edge lives as long as the exception. Cold code only (the pad), nothing on the hot path.
+     * ponytail: the catching frame and those above it hold nothing (they are alive while it runs), nor do internal
+     * (prelude / stdlib) frames; hold them too if a case outlives its catching frame.
+     */
+    private function holdFrameArgs(int $x): void
+    {
+        if ($this->fd->isPrelude || $this->fd->isGenerator || StdlibSource::owns($this->fn)
+            || !$this->ct->has('Exception') || !$this->ct->has('Error')) {
+            return;
+        }
+        $off = $this->ct->classes['Exception']->propertyOffset('traceArgs');
+        if ($off < 0 || $off !== $this->ct->classes['Error']->propertyOffset('traceArgs')) {
+            return;
+        }
+        /** @var array<int, array{0: int, 1: string}> $args */
+        $args = [];
+        foreach ($this->fd->params as $p) {
+            $k = $this->localKind[$p->name] ?? '';
+            if ($p->name !== 'this' && !$p->byRef && !$this->isRef($p->name) && isset($this->locals[$p->name]) && ($k === 'o' || $k === 'a' || $k === 'c')) {
+                $args[] = [$this->locals[$p->name], $k];
+            }
+        }
+        if ($args === []) {
+            return;
+        }
+        // (not the exit or generator / fiber destroy marker: no Throwable, a class id past every class's)
+        $fix = $this->f->newBlock();
+        $back = $this->f->newBlock();
+        $cid = $this->ldw($this->ldw($x, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        $this->emit(new LirOp('cbr', -1, [$cid], $this->ct->closureId, true, '', 'gt', $back->id, $fix->id));
+        $this->start($fix);
+        foreach ($args as [$v, $k]) {
+            $next = $this->f->newBlock();
+            if ($k === 'c') {
+                $this->cellRetain($v);
+                $c = $v;
+            } else {
+                // a null object / the empty array holds nothing
+                $go = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $next->id, $go->id));
+                $this->start($go);
+                $this->call($k === 'o' ? ObjectRuntime::RETAIN : ArrayRuntime::RETAIN, [$v], '');
+                $c = $this->boxPayload($v, $k === 'o' ? MemoryAbi::CELL_TAG_OBJ : MemoryAbi::CELL_TAG_ARRAY);
+            }
+            $arr = $this->call(ArrayRuntime::APPEND, [$this->ldw($x, $off), $c], 'i');
+            $this->stamp($arr, MemoryAbi::ARRAY_ELEM_HINT_CELL);
+            $this->emit(new LirOp('st', -1, [$arr, $x], $off));
+            $this->br($next);
+            $this->start($next);
+        }
+        $this->br($back);
+        $this->start($back);
     }
 
     /**

@@ -3637,7 +3637,7 @@ trait LowerObjects
                 // the prelude Throwables' backtrace columns are the runtime's, not php properties; a virtual property
                 // is in the hooked view only (through its get hook)
                 $get = $hooked ? ($cd->propHooks[$prop]['get'] ?? '') : '';
-                if ((!isset($cd->virtualProps[$prop]) || $get !== '') && !($this->ct->isA($c, 'Throwable') && \in_array($prop, ['traceNames', 'traceLines', 'traceFiles'], true))) {
+                if ((!isset($cd->virtualProps[$prop]) || $get !== '') && !($this->ct->isA($c, 'Throwable') && \in_array($prop, ['traceNames', 'traceLines', 'traceFiles', 'traceArgs'], true))) {
                     $props[] = $prop;
                 }
             }
