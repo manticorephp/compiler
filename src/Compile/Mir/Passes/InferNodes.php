@@ -1576,7 +1576,9 @@ trait InferNodes
     private function unionWithErased(Type $known): Type
     {
         $e = $known->element;
-        if ($known->isShape() || $e === null || $e->kind === Type::KIND_CELL || $e->kind === Type::KIND_UNKNOWN) {
+        // (a literal shape claims its own keys and elements, not the erased side's: a cell-keyed assoc, as below)
+        if ($known->isShape()) { return Type::assoc(Type::cell(), Type::cell()); }
+        if ($e === null || $e->kind === Type::KIND_CELL || $e->kind === Type::KIND_UNKNOWN) {
             return $known;
         }
         return $known->isAssoc() ? Type::assoc($known->key ?? Type::string_(), Type::cell()) : Type::vec(Type::cell());

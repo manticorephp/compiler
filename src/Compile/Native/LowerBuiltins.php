@@ -2603,6 +2603,11 @@ trait LowerBuiltins
             $this->call(ObjectRuntime::RETAIN, [$v], '');
             return $v;
         }
+        if ($to === 'o' && ($n->type->class ?? '') === 'stdClass' && \in_array($from, ['s', 'i', 'f'], true) && self::enumOf($op->type) === null) {
+            // `(object)$scalar`: a stdClass whose `scalar` property holds it (php's rule)
+            return $this->arrayToObject(new \Compile\Mir\ArrayLit([new \Compile\Mir\ArrayElement_(new \Compile\Mir\StringConst('scalar', Type::string_()), $op)],
+                Type::assoc(Type::string_(), Type::cell())));
+        }
         if ($to === 'a' && \in_array($from, ['s', 'i', 'f'], true) && self::enumOf($op->type) === null) {
             // `(array)$scalar`: a one-element list of it (php's rule; a fresh array, {@see \Compile\Mir\Ownership::castArrayMints})
             return $this->arrayLit(new \Compile\Mir\ArrayLit([new \Compile\Mir\ArrayElement_(null, $op)], Type::vec(Type::cell())));

@@ -889,7 +889,10 @@ trait LowerObjects
             }
             $pk = self::kind($p->type);
             $ca = $this->peelArgCast($a, $pk);
-            if ($pk === 'c' || (self::kind($ca->type) === 'c' && $ca->kind !== Node::KIND_NULL_CONST)) {
+            if ($pk === 'c' || (self::kind($ca->type) === 'c' && $ca->kind !== Node::KIND_NULL_CONST)
+                || ($pk === 'a' && \in_array(self::kind($ca->type), ['i', 'f', 's'], true) && self::enumOf($ca->type) === null)) {
+                // (a scalar at an array parameter, a call the front end proved cannot succeed: boxed, so the boundary
+                // raises php's TypeError when it runs)
                 $vals[] = $this->cellArg($fd, $i + $skip, $ca, $line);
                 continue;
             }
