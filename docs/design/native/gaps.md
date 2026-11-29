@@ -646,6 +646,21 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - Open wrong 3: `leak_fresh_obj_arg_on_throw` (#841), `debug_backtrace_limit_and_callee_temps` (#840),
   `var_dump_closure_nested` (#811, LLVM closure ABI).
 - Tally (3 019 cases): **pass 2964, wrong 3, refused 50** (base 2956 / 11 / 50). No case that passed fails.
+## Round 23 (2026-11-29, `spike/native-r23`; detail: `stdlib.md` §64)
+
+- #840: an erased `Closure` conditional (`$this->h ?? $d`) keeps the plan's borrow — `eraseCallables` records it
+  (`Ownership::$borrowedConds`, native only), the site builds it owned and holds it to the frame's exit, no store retain.
+- #841 (native): an exception leaving a user frame holds the frame's object / array / mixed arguments in the Throwable's
+  hidden `traceArgs` (exit pads only; fib / throw_catch unchanged). LLVM open: no per-call cleanup on a `try` body's
+  exceptional edge (the argument leaks to the shutdown sweep); repro stays XFAIL.
+- foreach over null throws php's warning text as the TypeError on both backends (user decision; existing null branches
+  turned into the raise). Difftest known divergence: `foreach_non_array{,_byref}`, `native_foreach_null_interface_aggregate`.
+- #842 (both): a declared `: array` returning an object is php's TypeError at the return. #843 (LLVM): a quiet cell
+  element read of a missing key answers null (erased and concrete bases), so unset of a missing level does nothing.
+- Tally (3 023 cases): **pass 2980, wrong 1, refused 40** (base 2974 / 3 / 41 on 3 020). No case that passed fails.
+  Linux gate owed (`Ownership.php`, `NarrowReturns.php`, `TypeCheck.php`, `EmitLlvmArrays.php`, `EmitLlvmControl.php`,
+  `EmitLlvmHmap.php`, `EmitLlvmBuiltins.php`, `EmitLlvmRuntime.php`, `prelude/exceptions.php`).
+
 ## Round 20 (2026-11-28, `spike/native-r20`; detail: `stdlib.md` §61)
 
 - Native hash tables (`HmapRuntime`): `__mc_hmap_*` as LIR over `MemoryAbi`'s `HMAP_*` header (EmitLlvm's rules, u32

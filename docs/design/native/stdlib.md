@@ -4217,3 +4217,89 @@ prelude-only `debug_backtrace` read call lines as objects): caught by the diff, 
 0.06 — the hot path of a program without `debug_backtrace` is the same code. Filed #840, #841 (repros in
 `tests/aot/repro/wrong/`). **Linux gate owed** for the shared file `src/Compile/Mir/Passes/InferNodes.php` (the union
 type) and the prelude edit `prelude/native/printers.php` (native-only).
+
+## 64. Round 23: erased Closure conditionals, frame args in the exception, foreach over null, #842, #843 (2026-11-29, `spike/native-r23`)
+
+Base: the epic at `d583ea03e` (another round runs in parallel and takes §65). Method as before: the native tally
+(`tools/native_refusals.sh --run -v -P 4`), each case against php / LLVM.
+
+### #840: an erased `Closure` conditional is the plan's borrow
+
+`$e = $this->h ?? $d` with `?Closure $h` and an array `$d`: the front end typed the `??` `Closure` (it joins to the
+callable), so the ownership plan made it a borrow (`condFlavor` of a closure is ''), the local `$e` `own_local_b`, no
+drop. `Lower::eraseCallables` then retyped the node a cell, and every native question re-asked with the cell type
+answered the opposite: `condOwnedTemp` said owned (no site hold), `storeCell` retained into the "owned" local
+(`ownLocals` holds `own_local_b` names too) — one +1 nobody released, so the default (an array holding the argument)
+lived to exit. Fix at the erasure: `eraseCallables` records every conditional whose type it turns into a cell
+(`LowerClosures::$borrowedConds`), handed to the native `Ownership` (`Ownership::$borrowedConds`, empty on the LLVM
+path), whose `condOwnedTemp` answers borrowed for them; `cellCoalesce` / `cellTernary` / `matchExpr` build such a
+conditional owned and hold it at the site to the frame's exit (`holdFrameResult`), and `storeCell` adds no retain.
+A ternary / match with a fresh arm used to be refused on the borrowed path: built owned + held instead (the socket and
+`closure_bindto_erased` cases an intermediate build refused).
+
+### #841: the exception holds the frames it left
+
+php's trace frames keep their arguments, so a fresh object argument of a call that throws dies with the exception, not
+when the caller's exceptional edge drops it. Native: `LowerExceptions::holdFrameArgs` — in a user function's exit pad
+(the exception leaving the function, `nh === 0`), each by-value object / array / mixed parameter's current value is
+retained into the Throwable's `traceArgs` (`prelude/exceptions.php`, on Exception and Error at one offset; hidden from
+`(array)`, `get_object_vars`, `var_dump` and reflection like `traceNames`). The exit / generator destroy marker is
+skipped by its class id. Cold code only: the hot path of every call is unchanged (bench below), the cost is a few ops
+per exit pad of a function with such parameters. ponytail: the catching frame and those above it hold nothing, nor do
+internal (prelude / stdlib) frames.
+
+LLVM: not fixed. Its propagate block `mc.prop` runs no cleanup and a `try` landing does not drop a fresh argument
+temp of the call that threw, so the argument leaks (and dies in the shutdown sweep, which is why
+`leak_fresh_obj_arg_on_throw` passes there). Holding the args is only half the fix there; the other half is per-call
+cleanup on the exceptional edge of a `try` body. `exception_trace_keeps_call_args` stays XFAIL (LLVM).
+
+### foreach over null throws (user decision 2026-11-29)
+
+php warns `foreach() argument must be of type array|object, null given` and skips the loop; both backends now throw it
+as a TypeError, as R17 made them for scalars. Every site turns an existing null branch into the raise, so a subject
+statically array / object pays nothing new: LLVM `foreachSubjectCheckIr` (a boxed null no longer passes), a statically
+null subject, a null `?IteratorAggregate` (`emitForeachObject`) and a null `?Map` / Ds subject (`EmitLlvmHmap`);
+native `cellArrayOr` for cell subjects (by value and by reference, `cellScopedSubject`, `foreachRefCellCheck`), the
+cell object switch, `foreachIter`'s null object, and a statically null subject (`MirFixups` no longer swaps it for
+`[]`). Known difftest divergence: `foreach_non_array`, `foreach_non_array_byref`,
+`native_foreach_null_interface_aggregate` are listed in `tools/difftest.sh`.
+
+### #842, #843 (both backends / LLVM)
+
+- #842: `NarrowReturns` narrowed a bare-`array`-hinted function returning an object to that object's class. It no
+  longer narrows an object return of a `returnArrayHinted` function, and `TypeCheck` turns `return <object>` there into
+  php's TypeError (`f(): Return value must be of type array, Generator returned`, the operand evaluated first).
+- #843: a quiet (non-raising) cell element read of a missing key answered the 0 word, which unset's level guard read
+  as a scalar ("Cannot unset offset in a non-array variable"). A quiet read with a cell result now looks the key up and
+  answers null on a miss, in the erased index bodies (`__mir_eidx_*c`) and the concrete-base read, after the hint
+  decode. Also fixes LLVM `missing_key_read_throws`; `@$mixed[$k]` reads NULL now (#810's int-array half stays open).
+
+### Not reached
+
+- `var_dump_closure_nested` (#811, LLVM closure ABI): not attempted.
+
+### Tally
+
+| | base `d583ea03e` (3 020 cases) | final (3 023 cases) |
+|---|---|---|
+| pass | 2974 | **2980** |
+| wrong | 3 | **1** |
+| refused (incl. front-end / extern) | 41 | 40 |
+| skip | 2 | 2 |
+
+Newly passing: `debug_backtrace_limit_and_callee_temps`, `leak_fresh_obj_arg_on_throw`, `try_escape_depth_generator`
+(front-end before), and the three promoted repros. No case that passed before fails now (the lists diffed by name; an
+intermediate build refused 9 socket / closure cases through the borrowed-ternary path, fixed before the final tally).
+Wrong left: `var_dump_closure_nested` (#811).
+
+### Gates
+
+`bin/build` three times on the final tree: gen1 == gen2 == gen3 (`78ca8892b6f2381e`, sha256 of `bin/manticore`);
+`tests/native/run.sh -P 4` 559 / 0, scaling ok; `xfail.sh -k native`: nothing open; the full `xfail.sh`: 2 XPASS
+already XPASS on the base (`null_to_internal_string_param_typeerror`, `undefined_array_key_read_throws`, from #812).
+LLVM `tests/aot/run.sh -k` erased / elem / key / nested / json / unset / coalesce / exception / trace / foreach /
+generator / return_ / throw / var_dump / reflection / array / ds_ / missing: all pass. Bench (native, best of 5, base vs
+final): fib 0.17 / 0.17 s, throw_catch 0.02 / 0.02; a throw through frames with object / array arguments 0.01 / 0.03
+(600 k throws: the cold append into `traceArgs`, ~35 ns a frame). **Linux gate owed** for the shared files:
+`src/Compile/Mir/Ownership.php`, `src/Compile/Mir/Passes/{NarrowReturns,TypeCheck,EmitLlvmArrays,EmitLlvmControl,
+EmitLlvmHmap,EmitLlvmBuiltins,EmitLlvmRuntime}.php`, `prelude/exceptions.php`.
