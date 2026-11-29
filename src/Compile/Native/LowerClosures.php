@@ -292,6 +292,13 @@ trait LowerClosures
                 // cell keeps its null apart from `[]` (#795)
                 $fd->returnType = Type::cell();
                 $changed = true;
+            } elseif ($fd->returnType->kind === Type::KIND_UNKNOWN && !$fd->isGenerator && !$fd->returnsByRef && !$fd->returnArrayHinted
+                && self::endsInThrow($fd->body)) {
+                // a function that only throws, its return untyped (an undeclared class, `: Missing\Events`): a cell, so a
+                // call site's `->m()` on it dispatches by class (never run). ponytail: a value return the front end could
+                // not type keeps `unknown` — its call sites may hold a narrower type than a cell (a bare `array` is unknown)
+                $fd->returnType = Type::cell();
+                $changed = true;
             }
             foreach ($fd->params as $i => $p) {
                 if (self::cellParam($p, $i, $capN[$fd->name] ?? 0)) {
@@ -357,6 +364,13 @@ trait LowerClosures
     {
         $h = \strtolower(\str_replace(' ', '', $h));
         return $h === '?array' || $h === 'array|null' || $h === 'null|array';
+    }
+
+    /** Does the body's last statement throw (a function that never returns)? */
+    private static function endsInThrow(\Compile\Mir\Block $b): bool
+    {
+        $n = \count($b->stmts);
+        return $n > 0 && $b->stmts[$n - 1] instanceof \Compile\Mir\Throw_;
     }
 
     /** Does a `return null;` (outside nested closures) end some path of this body? */
@@ -1843,6 +1857,10 @@ trait LowerClosures
             }
             if ($hk === 'i' && self::enumOf($have) === null) {
                 return $this->boxInt($d);
+            }
+            if (self::enumOf($have) !== null) {
+                // an enum ordinal: its case singleton (immortal, so the cell needs no count)
+                return $this->boxPayload($this->enumCase(self::enumOf($have), $d), MemoryAbi::CELL_TAG_OBJ);
             }
             $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
             if (isset($tags[$hk]) && self::enumOf($have) === null) {

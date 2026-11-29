@@ -4031,6 +4031,100 @@ dyn` found `new_dyn_named_args_positional` XPASS (fixed by §58's fold, never pr
 map / set / cycle / ref / dyn: 93 / 47 / 98 / 15 / 352 / 188, 0 failed; the `.prepend` Ds cases match under Zend over
 the twins. **Linux gate owed** for the shared files: `src/Compile/Mir/Passes/SpillFreshBases.php`,
 `src/Compile/Mir/Passes/EmitLlvmCalls.php` (#837), `tests/aot/cases/ds_map_cycle_leak.php` (bound).
+## 62. Round 21: erased returns and receivers, nested unset on erased arrays, #839, #838's crash (2026-11-29, `spike/native-r21`)
+
+Base: the epic at `c68cc74ac` (gen2 == gen3 `768d3f0317e1a6e6`; round 22 runs in parallel and takes §63). Method as
+before (macOS arm64, `tools/native_refusals.sh --run -v -P 4` over all of `tests/aot`, each case against php and LLVM).
+
+### Round 19's erased-receiver refusals
+
+- `typecheck_erased_receiver_hint`: `self::events()->getMessages()` where `events(): Missing\Events` (an undeclared
+  class) is typed `unknown`. `eraseUnknownParams` now makes the untyped return of a function that only throws a cell,
+  so the call site dispatches by class (a first cut retyped every `unknown` return: a bare `array` return is `unknown`
+  too, and `array_values`' call sites kept `vec[cell]` while its body returned a boxed cell — twelve native cases
+  crashed; a value return the front end could not type keeps `unknown`, ponytail); an object returned from an `array` function (the front end's one-declarer
+  hint) is boxed and checked like a cell return (`Lower::ret` → `cellReturnTyped`, php's TypeError).
+- `enum_virtual_return_mixed_with_scalar`: a virtual call whose targets answer an enum and an int was taken for one
+  result class (both `'i'`), so the cell site boxed the int as an enum ordinal. `methodRetSig` tells an enum from an
+  int; differing targets go through `dispatchBoxed`, which boxes an enum ordinal as its case singleton (as
+  `invokeResult` now does too). Its `switch ($o->la->type ?? null)` over a computed cell subject is evaluated once into
+  a synthetic local and compared loosely (`switchLoose`, the owned cell dropped on each edge out of the compares).
+- `intl_char`: `IntlChar::$m($cp) ? 1 : 0` desugars into a ternary over every method, `enumCharTypes(): void` among
+  them; a void call tested in `cond` runs and is false. A ternary the front end left `unknown` is tested arm by arm.
+- `byref_closure_bound_scope` (`$ref = &$f()`, `$ref = &Closure::bind(fn &() => …)()`): not done — a by-ref closure
+  has no thunk (`makeThunk` refuses `retBox`), so a dynamic invoke cannot hand out its box; needs a by-ref closure ABI.
+
+### Nested unset on an erased-element array (`missing_key_read_throws`)
+
+`unset($a['x']['y'])` on a `vec[unknown]` probes the levels first (an absent / non-array level unsets nothing) and
+then walks them with `elemBox(…, open)`, which refused a raw channel. An open walk stores no REF, so an erased-element
+level (`erasedElems`) is walked like a cell one: `refElemAny` cellifies the buffer in place (its words are read by the
+hint anyway) and answers the element slot. Two message fixes on the way: a canonical int-string key is named unquoted
+(`Undefined array key 9` for `$a['9']`, `KEY_MSG_S`), and a string base read through a cell (`erased('abc', 9)`) misses
+with `Uninitialized string offset 9` (`SOFF_MSG_C`).
+
+### #839: a missing element into a typed by-ref parameter (both backends)
+
+php vivifies the element as null, then refuses null for `int &$n` (TypeError); the array keeps the null key. A raw
+int list cannot hold that null, so the front end (`InferScans::refArgSlotSink`) makes a local array cell-element when
+its element goes to a same-typed scalar by-ref parameter of a user function (not `#[RefOut]`). LLVM's vivification
+(`__mir_array_ref_slot` / `_str`) stored a raw 0 in a cell-hinted buffer — `float(0)` through an untyped by-ref
+param too; it now stores `CELL_NULL` there (`vivifyNullIr`). Native already raised; with the cell channel it now
+vivifies first. Promoted `tests/aot/cases/byref_typed_param_missing_elem_of_int_list` (+ the untyped-param case).
+Ceiling: a property / static array's element keeps the raw channel (no null key after the TypeError).
+
+### #838: by-ref foreach over a `mixed` object (LLVM)
+
+The LLVM cell-subject arm walked the object as an array header (SIGSEGV), and the plain-object arm walked a copy of
+the properties (writes lost). Both raise native's Error now. The repro moved to `tests/aot/repro/wrong` (XFAIL):
+php walks the properties by reference and neither backend has a model for it; a typed object subject is a front-end
+error (the subject is retyped as an array). The native `ponytail:` stays.
+
+### The tail
+
+- `object_offset_without_arrayaccess`: `$c[0]` on an object whose one possible class is not ArrayAccess: php's Error.
+- `readonly_class_dynamic_prop_and_unset`: unset of a readonly property (initialized: always an Error; uninitialized:
+  only from its class's scope) and a dynamic property of a readonly class (Error).
+- `typecheck_dead_guard_arm`: unset of a spill temp (`__fb_N`) whose store sat in an arm the type guard removed.
+- `enum_from_tryfrom`: an int / float read off a cell receiver (`$z->value` of `tryFrom`'s result) unboxed to the claim.
+- `coalesce_isset_eval_once`: `f()[g()] ?? d` on an ArrayAccess object: receiver and key evaluated once into
+  synthetic locals, then offsetExists / offsetGet.
+- Looked at, left: `polymorphic_receiver_prop_inplace` (the front end types `$p->j` of a `K|H` local `unknown`),
+  `static_prop_dynamic_class_store` / `array_callable_class_string_receiver` (an assignment arm in a borrowed
+  conditional), `enum_instanceof_interfaces` (`$c::tryFrom()`'s fallback arm is `null` in an enum-typed ternary;
+  php raises "Class not found" there — a front-end change of the dispatch fallback).
+
+### Filed
+
+#842 (both backends: a declared `: array` return narrowed to the returned Generator, no TypeError), #843 (LLVM:
+`unset($a['q']['r'])` with a missing level on an erased array raises "Cannot unset offset in a non-array variable").
+
+### Tally
+
+| | base `c68cc74ac` (3 019 cases) | final (3 020 cases) |
+|---|---|---|
+| pass | 2956 | **2966** |
+| wrong | 11 | **11** |
+| refused (incl. front-end / extern) | 50 | **41** |
+| skip | 2 | 2 |
+
+Newly passing: `coalesce_isset_eval_once`, `enum_from_tryfrom`, `enum_virtual_return_mixed_with_scalar`, `intl_char`,
+`missing_key_read_throws`, `object_offset_without_arrayaccess`, `readonly_class_dynamic_prop_and_unset`,
+`typecheck_dead_guard_arm`, `typecheck_erased_receiver_hint`, and the promoted
+`byref_typed_param_missing_elem_of_int_list`. No case that passed before fails now (non-pass lists diffed by name).
+
+### Gates
+
+`bin/build` three times on the final tree: gen1 == gen2 == gen3 (`b48f18a046b42f21`, sha256 of `bin/manticore`);
+`tests/native/run.sh -P 4` 558 / 0 (new `erased_returns_and_unset`), scaling ok; `tests/aot/xfail.sh -k native`:
+nothing open; the tally above. LLVM `tests/aot/run.sh -k` byref / foreach / unset / switch / enum / readonly / offset /
+coalesce / intl / ref_ / sort / json / vivif: 171 / 98 / 28 / 8 / 45 / 10 / 18 / 26 / 19 / 237 / 23 / 38 / 3, 0 failed;
+`missing_key_read_throws` fails on LLVM (its `write-unset` line, #843 — the epic base binary fails it the same way);
+`xfail.sh -k foreach` 5 XFAIL, `-k byref` 7 XFAIL, no XPASS.
+
+**Linux gate owed** for the shared files: `src/Compile/Mir/Passes/InferScans.php` (#839 cell channel),
+`src/Compile/Runtime/UnifiedArrayRuntime.php` (vivified null in a cell buffer), `src/Compile/Mir/Passes/EmitLlvmControl.php`
+(#838 Error).
 
 ## 63. Round 22: native backtraces, lazy ghosts without the manifest, the TLS WebSocket union (2026-11-29, `spike/native-r22`)
 

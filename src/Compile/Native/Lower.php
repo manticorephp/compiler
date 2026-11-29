@@ -2256,7 +2256,8 @@ final class Lower
         } elseif ($k === 'c') {
             $r = $this->cellReturn($n, $v);
             $dropped = true;
-        } elseif (self::kind($v->type) === 'c') {
+        } elseif (self::kind($v->type) === 'c' || ($k === 'a' && self::kind($v->type) === 'o')) {
+            // (an object into an array return, a hint the front end took from one declarer: boxed, php's TypeError)
             $r = $this->cellReturnTyped($n, $v, $this->fd->returnType);
             $dropped = true;
         } elseif ($k === 'f') {
@@ -2693,7 +2694,7 @@ final class Lower
             return;
         }
         if ($n instanceof Ternary) {
-            if (self::kind($n->type) !== 'c' && self::kind($n->type) !== 's') {
+            if (self::kind($n->type) !== 'c' && self::kind($n->type) !== 's' && $n->type->kind !== Type::KIND_UNKNOWN) {
                 // (a cell / string conditional: each arm tested by its own truthiness below)
                 $this->scalar($n);
             }
@@ -2728,6 +2729,12 @@ final class Lower
         $k = self::kind($n->type);
         if ($k === 'c') {
             $this->cellCond($n, $t, $f);
+            return;
+        }
+        if ($n->type->kind === Type::KIND_VOID) {
+            // a void call tested (an arm of `C::$m()`'s dispatch over every method): run it, null is false
+            $this->stmt($n);
+            $this->br($f);
             return;
         }
         if ($k === '') {
@@ -3599,6 +3606,18 @@ final class Lower
             $this->switchLoose($n);
             return;
         }
+        if (!$fast && $sk === 'c') {
+            // a computed cell subject (`switch ($o->p ?? null)`): evaluated once into a synthetic local, compared loosely,
+            // an owned cell dropped on the way into the picked body
+            $c = $this->cellOf($n->subject);
+            $own = $this->cellOwned($n->subject);
+            $name = "\0swsub" . (string)$this->nCellRecv++;
+            $this->locals[$name] = $c;
+            $this->localKind[$name] = 'c';
+            $sw = new \Compile\Mir\Switch_(new LoadLocal($name, $n->subject->type), $n->arms);
+            $this->switchLoose($sw, $own ? $c : -1);
+            return;
+        }
         if (!$fast) {
             $this->reject('switch subject', $n->subject->type->toString());
         }
@@ -3667,7 +3686,7 @@ final class Lower
      * `switch` over a side-effect-free subject (a local, a literal) of any class: php's loose `==` against each case in
      * order (the subject re-read per case, as php compares its one evaluation), then the bodies fall through.
      */
-    private function switchLoose(\Compile\Mir\Switch_ $n): void
+    private function switchLoose(\Compile\Mir\Switch_ $n, int $dropCell = -1): void
     {
         $end = $this->f->newBlock();
         /** @var LirBlock[] $bodies */
@@ -3679,15 +3698,35 @@ final class Lower
                 $default = $bodies[$i];
             }
         }
+        /** @var LirBlock[] $entry */
+        $entry = $bodies;
+        $defaultEntry = $default;
+        if ($dropCell >= 0) {
+            // (`$dropCell`: an owned subject cell, dropped on each edge out of the compares, not on a fall-through)
+            foreach ($bodies as $i => $b) {
+                $entry[$i] = $this->f->newBlock();
+            }
+            $defaultEntry = $this->f->newBlock();
+        }
         foreach ($n->arms as $i => $arm) {
             if ($arm->value === null) {
                 continue;
             }
             $next = $this->f->newBlock();
-            $this->cond(new Cmp($n->subject, $arm->value, '=='), $bodies[$i], $next);
+            $this->cond(new Cmp($n->subject, $arm->value, '=='), $entry[$i], $next);
             $this->start($next);
         }
-        $this->br($default);
+        $this->br($defaultEntry);
+        if ($dropCell >= 0) {
+            foreach ($bodies as $i => $b) {
+                $this->start($entry[$i]);
+                $this->cellDrop($dropCell);
+                $this->br($b);
+            }
+            $this->start($defaultEntry);
+            $this->cellDrop($dropCell);
+            $this->br($default);
+        }
         $this->breakTo[] = $end->id;
         $this->continueTo[] = $end->id;
         $this->pushLoop(-1, -1, -1);

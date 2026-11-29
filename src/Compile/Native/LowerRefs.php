@@ -1132,7 +1132,8 @@ trait LowerRefs
             \array_unshift($levels, $root);
             $root = $root->array;
         }
-        if (self::elemKind($lv->array->type) !== 'c' && self::kind($lv->array->type) !== 'c') {
+        if (self::elemKind($lv->array->type) !== 'c' && self::kind($lv->array->type) !== 'c' && !($open && self::erasedElems($lv->array->type))) {
+            // (an open walk through an erased-element array stores no REF: its buffer is cellified in place, {@see refElemAny})
             $this->reject('reference to an element of ' . $lv->array->type->toString() . ' (a raw-channel array holds no REF cell)', $at->kind);
         }
         $top = $this->slotTop;
@@ -2150,11 +2151,21 @@ trait LowerRefs
         if (self::kind($lv->array->type) === 'c') {
             return $this->refElemRaw($slot, $lv, 'c', MemoryAbi::ARRAY_ELEM_HINT_CELL);
         }
+        if (self::erasedElems($lv->array->type)) {
+            // an erased-element array (`vec[unknown]`): its words are read by the buffer's hint, so a cell-hinted buffer is one
+            return $this->refElemRaw($slot, $lv, 'c', MemoryAbi::ARRAY_ELEM_HINT_CELL);
+        }
         $ek = self::elemKind($lv->array->type);
         if ($ek !== 'a' && $ek !== 'c') {
             $this->reject('reference through an element of ' . $lv->array->type->toString(), $lv->type->toString());
         }
         return $this->refElemRaw($slot, $lv, $ek, $this->storeHint($lv->array->type, $lv->type));
+    }
+
+    /** An array whose element type the front end erased (`vec[unknown]`, `assoc[string, unknown]`). */
+    private static function erasedElems(Type $t): bool
+    {
+        return $t->isArray() && !$t->isShape() && ($t->element === null || $t->element->kind === Type::KIND_UNKNOWN);
     }
 
     /** `a_ref_slot` of one level with the element's null word `$ek`, the buffer stamped `$hint`. */

@@ -1073,6 +1073,13 @@ trait LowerObjects
         return RefPlan::retBox($fd) ? 'i' : self::retKind($fd);
     }
 
+    /** {@see methodRetKind}, an enum's ordinal told apart from an int (a cell site boxes the two differently). */
+    private static function methodRetSig(FunctionDef $fd): string
+    {
+        $e = RefPlan::retBox($fd) ? null : self::enumOf($fd->returnType);
+        return self::methodRetKind($fd) . ($e !== null ? $e->name : '');
+    }
+
     private function resultVreg(string $rk): int
     {
         return $rk === 'f' ? $this->f->newFvreg() : $this->f->newVreg();
@@ -1889,6 +1896,14 @@ trait LowerObjects
             $k = self::kind($n->type);
             return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : ($k === 's' ? $this->nullStr() : $this->kInt(0)));
         }
+        $roc = $this->ct->concreteOf($n->object->type) ?? [];
+        if (\count($roc) === 1 && $this->ct->has($roc[0]) && $this->ct->classes[$roc[0]]->isReadonlyClass
+            && $this->ct->classes[$roc[0]]->propertyOffset($n->property) < 0 && $this->ct->methodFn($roc[0], '__set') === '') {
+            // a readonly class holds no dynamic property (php's Error)
+            $this->raiseText('Cannot create dynamic property ' . \ltrim($this->ct->classes[$roc[0]]->display(), '\\') . '::$' . $n->property);
+            $k = self::kind($n->type);
+            return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : ($k === 's' ? $this->nullStr() : $this->kInt(0)));
+        }
         if ($this->polyProp($n->object->type, $n->property, '__set') && !$this->freshObj($n->object)) {
             // the object's class decides (a subclass's slot, its `__set`, …): the cell receiver's class switch
             return $this->cellPropStore($n);
@@ -2426,7 +2441,7 @@ trait LowerObjects
             $fd0 = $this->callees[(string)\array_key_first($byFn)] ?? null;
             $same = $fd0 !== null && !$raw;
             foreach ($byFn as $fn => $_) {
-                $same = $same && isset($this->callees[$fn]) && self::methodRetKind($this->callees[$fn]) === self::methodRetKind($fd0);
+                $same = $same && isset($this->callees[$fn]) && self::methodRetSig($this->callees[$fn]) === self::methodRetSig($fd0);
             }
             if ($same && $fd0 !== null && self::kind($n->type) === 'c') {
                 // every target narrowed its result alike: boxed for the cell site
@@ -2497,7 +2512,7 @@ trait LowerObjects
         // an omitted trailing argument whose constant default differs between targets: each arm passes its own
         $diffAt = -1;
         foreach ($fds as $fd) {
-            if (\count($fd->params) === \count($fd0->params) && isset($fd->params[0]) && $fd->params[0]->name === 'this' && self::methodRetKind($fd) !== self::methodRetKind($fd0)
+            if (\count($fd->params) === \count($fd0->params) && isset($fd->params[0]) && $fd->params[0]->name === 'this' && self::methodRetSig($fd) !== self::methodRetSig($fd0)
                 && $boxed && !RefPlan::retBox($fd) && !RefPlan::retBox($fd0)) {
                 // the targets answer different classes (a narrowed return): each arm boxes into the caller's cell
                 return $this->dispatchBoxed($byFn, $recv, $whole, $live, $fa);
@@ -4539,6 +4554,28 @@ trait LowerObjects
             $c = $this->objClass($t->object);
             $cd = $this->ct->has($c) ? $this->ct->classes[$c] : null;
             $bit = $cd === null ? -1 : $cd->initMapBit($t->property);
+            if ($cd !== null && $bit >= 0 && ($cd->propertyReadonly[$t->property] ?? false) && !\str_ends_with($this->fn, '____clone')) {
+                // php: an initialized readonly property is never unset; an uninitialized one only from its class's scope
+                $decl = $cd->propertyMeta[$t->property]->declaringClass ?? '';
+                $decl = $decl !== '' && $this->ct->has($decl) ? $decl : $c;
+                $shown = \ltrim($this->ct->classes[$decl]->display(), '\\') . '::$' . $t->property;
+                $o = $this->expr($t->object);
+                $skip = $this->f->newBlock();
+                $go = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'eq', $skip->id, $go->id));
+                $this->start($go);
+                $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
+                $this->raiseIf('ne', $this->aluK('andi', $w, 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS)), 0, true, 'Error', 'Cannot unset readonly property ' . $shown);
+                $cur = $this->fnClass();
+                if (!(($cur !== '' && $this->ct->isA($cur, $decl)) || $this->fd->isPrelude || $this->anyVis)) {
+                    $this->raise('Error', $this->lit('Cannot unset readonly property ' . $shown . ' from '
+                        . ($cur === '' ? 'global scope' : 'scope ' . \ltrim($this->ct->classes[$cur]->display(), '\\'))), false);
+                    $this->start($this->f->newBlock());
+                }
+                $this->br($skip);
+                $this->start($skip);
+                return;
+            }
             if ($cd !== null && $bit >= 0 && !($cd->propertyReadonly[$t->property] ?? false) && !isset(Program::$tref[$c . '::' . $t->property])) {
                 // a typed declared property: uninitialized again (its bit cleared, the slot's value released), so a read
                 // raises php's "must not be accessed before initialization" and isset answers false
@@ -4771,6 +4808,8 @@ trait LowerObjects
                 $c = $this->cellMark($r);
             } elseif ($rk === 'f') {
                 $c = $this->boxFloat($r);
+            } elseif (self::enumOf($fd->returnType) !== null && !RefPlan::retBox($fd)) {
+                $c = $this->boxPayload($this->enumCase(self::enumOf($fd->returnType), $r), MemoryAbi::CELL_TAG_OBJ);
             } elseif ($rk === 'i') {
                 $c = $fd->returnType->kind === Type::KIND_BOOL ? $this->boxPayload($r, MemoryAbi::CELL_TAG_BOOL) : $this->boxInt($r);
             } else {
@@ -4993,6 +5032,15 @@ trait LowerObjects
         $mark = \count($this->tmpV);
         $o = $this->expr($obj);
         $this->holdIfFresh($obj, $o);
+        $cands = $obj->type->kind === Type::KIND_OBJ ? $this->ct->concreteOf($obj->type) : null;
+        if ($cands !== null && \count($cands) === 1 && !$this->ct->isA($cands[0], 'ArrayAccess')) {
+            // the one class the object can be does not implement ArrayAccess: php's Error (the key is not evaluated)
+            $this->raise('Error', $this->lit('Cannot use object of type ' . $cands[0] . ' as array'), false);
+            $this->start($this->f->newBlock());
+            $this->truncTmp($mark);
+            $k = self::kind($want);
+            return $m !== 'offsetGet' ? $this->kInt(0) : ($k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0)));
+        }
         // the offset as written: `$o["1"]` hands offsetGet the string, only an array canonicalises it
         /** @var Node[] $args */
         $args = [$key === null ? new \Compile\Mir\NullConst(Type::null_()) : \Compile\Mir\IntConst::asWritten($key)];

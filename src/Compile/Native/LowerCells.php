@@ -2097,6 +2097,24 @@ trait LowerCells
             $this->emit(new LirOp('mov', $r, [$this->cellConst(MemoryAbi::CELL_NULL)]));
             $this->br($ok);
         } else {
+            if ($kk !== 's') {
+                // a string base's offset past either end (php's `Uninitialized string offset N`)
+                $t = $this->f->newVreg();
+                $this->emit(new LirOp('asri', $t, [$c], MemoryAbi::CELL_TAG_SHIFT));
+                $sB = $this->f->newBlock();
+                $aB = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $sB->id, $aB->id));
+                $this->start($sB);
+                if ($kk === 'i') {
+                    $num = $this->call(Runtime::ITOA, [$key], 's');
+                    $sm = $this->call(Runtime::CONCAT, [$this->lit('Uninitialized string offset '), $num], 's');
+                    $this->release($num);
+                } else {
+                    $sm = $this->call(ArrayRuntime::SOFF_MSG_C, [$key], 's');
+                }
+                $this->raise('OutOfBoundsException', $sm, true);
+                $this->start($aB);
+            }
             $msg = $this->call($this->keyed($kk, ArrayRuntime::KEY_MSG, ArrayRuntime::KEY_MSG_S, ArrayRuntime::KEY_MSG_C), [$key], 's');
             $this->raise('OutOfBoundsException', $msg, true);
         }

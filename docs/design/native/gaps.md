@@ -671,6 +671,21 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   by-ref param, no TypeError).
 - Tally (3 017 cases): **pass 2951, wrong 14, refused 50** (base 2946 / 14 / 55). No case that passed fails.
 
+## Round 21 (2026-11-29, `spike/native-r21`; detail: `stdlib.md` §62)
+
+- Native: an untyped never-returning function's result is a cell (`->m()` dispatches by class); an object into an
+  array return is php's TypeError; enum vs int targets of one virtual call box apart (`methodRetSig`); a computed cell
+  `switch` subject; a void call tested; nested unset through an erased-element array without vivifying; canonical
+  int-string keys and string offsets in the miss messages; non-ArrayAccess `$o[k]`, readonly unset / dynamic
+  property Errors; `f()[g()] ?? d` on ArrayAccess evaluated once.
+- Both backends: #839 fixed (a local array whose element goes to a same-typed scalar by-ref param is cell-element;
+  LLVM vivifies `CELL_NULL` in a cell buffer — was `float(0)` through any untyped by-ref param). #838: the LLVM
+  SIGSEGV is gone (Error as native); the repro stays XFAIL (`wrong`): no by-ref walk of object properties yet.
+- Filed #842 (declared `: array` narrowed to a returned Generator, no TypeError), #843 (LLVM nested unset of a
+  missing level on an erased array raises). Not reached: `$ref = &$closure()` (needs a by-ref closure ABI).
+- Tally (3 020 cases): **pass 2966, wrong 11, refused 41** (base 2956 / 11 / 50). No case that passed fails. Linux
+  gate owed (`InferScans.php`, `UnifiedArrayRuntime.php`, `EmitLlvmControl.php`).
+
 ## Build-speed roadmap (2026-11-23)
 
 Self-compile after the memory rounds: 850–930 s wall, front end ~70 s, the rest of the backend on one core. Order:
