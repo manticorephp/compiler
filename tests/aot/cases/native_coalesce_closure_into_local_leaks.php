@@ -1,6 +1,5 @@
 <?php
 // Native: `$e = $this->p ?? $d` (a nullable Closure / array property, a local default) keeps the default alive until exit.
-// issue: #840
 // @native
 class H { public function __construct(public string $n) {} public function __destruct() { echo "drop {$this->n}\n"; } }
 class F {

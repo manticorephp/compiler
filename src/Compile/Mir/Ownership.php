@@ -53,6 +53,11 @@ final class Ownership
      *  path's string-headed frame. Off for every pass that builds the plan, so LLVM output never depends on it. */
     public bool $genObj = false;
 
+    /** The native backend's view: conditionals (spl_object_id) the plan saw typed `Closure` — borrowed, no arm +1 —
+     *  that the callable erasure retyped as cells, whose flavor would answer owned. Empty for the LLVM path.
+     *  @var array<int, bool> */
+    public array $borrowedConds = [];
+
     /** The function being classified: inside a property's own get/set hook its
      *  `$this->prop` reads the backing slot, not the hook ({@see hookFreshRead}). */
     public string $fnName = '';
@@ -803,6 +808,7 @@ final class Ownership
     public function condOwnedTemp(Node $n): bool
     {
         if (!CondOwn::isConditional($n)) { return false; }
+        if (isset($this->borrowedConds[\spl_object_id($n)])) { return false; }
         if ($this->condFlavor($n->type) === '') { return false; }
         return CondOwn::armsCoverable($n);
     }

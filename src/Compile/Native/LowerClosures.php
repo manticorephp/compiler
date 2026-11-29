@@ -55,6 +55,12 @@ trait LowerClosures
      * @var array<int, bool>
      */
     private static array $closureAliasStores = [];
+    /**
+     * Conditionals (spl_object_id) whose `Closure` type is erased to a cell: the plan borrowed them
+     * ({@see Ownership::$borrowedConds}).
+     * @var array<int, bool>
+     */
+    public static array $borrowedConds = [];
 
     /**
      * A private / protected member of a typed receiver from a scope that may not see it raises php's Error: a function or
@@ -247,6 +253,9 @@ trait LowerClosures
                 }
                 $e = self::eraseType($n->type);
                 if ($e !== null) {
+                    if ($e->kind === Type::KIND_CELL && \Compile\Mir\CondOwn::isConditional($n)) {
+                        self::$borrowedConds[\spl_object_id($n)] = true;
+                    }
                     $n->type = $e;
                 } elseif ($n instanceof LoadLocal && $n->type->kind === Type::KIND_UNKNOWN && isset($cellParams[$n->name])) {
                     $n->type = Type::cell();

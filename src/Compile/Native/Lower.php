@@ -251,6 +251,7 @@ final class Lower
         $this->module = $module;
         $this->own = new Ownership(OwnershipContext::fromModule($module));
         $this->own->genObj = true;
+        $this->own->borrowedConds = self::$borrowedConds;
         $this->enums = $module->enums;
         $this->typeDefs = $module->typeDefs;
         self::$enumDefs = $module->enums;
