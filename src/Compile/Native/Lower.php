@@ -2032,9 +2032,9 @@ final class Lower
             $this->staticDecl($n);
             return;
         }
-        if ($n instanceof Ternary && $n->then !== null && (($n->type->kind === Type::KIND_CELL && !$this->own->condOwnedTemp($n))
-            || $n->type->kind === Type::KIND_VOID)) {
-            // a conditional whose value is dropped (the front end's dispatch of an array callable, a void `$o?->m()`): each arm a statement
+        if ($n instanceof Ternary && $n->then !== null && (!$this->own->condOwnedTemp($n) || $n->type->kind === Type::KIND_VOID)) {
+            // a conditional whose value is dropped (the front end's dispatch of an array callable or of a `$c::$p = v`
+            // store, a void `$o?->m()`): each arm a statement
             $thenB = $this->f->newBlock();
             $elseB = $this->f->newBlock();
             $join = $this->f->newBlock();

@@ -1730,6 +1730,11 @@ trait LowerCells
         if (!$this->own->condOwnedTemp($n)) {
             return $this->cellTernaryBorrowed($n);
         }
+        return $this->cellTernaryOwned($n);
+    }
+
+    private function cellTernaryOwned(Ternary $n): int
+    {
         if ($n->then === null) {
             return $this->cellElvis($n);
         }
@@ -1775,7 +1780,11 @@ trait LowerCells
     private function cellTernaryBorrowed(Ternary $n): int
     {
         if (!$this->borrowedArms($n)) {
-            $this->rejectNode($n);
+            // an owned arm in a conditional the plan leaves borrowed (an arm the front end could not type: a method
+            // call on a string, an assignment): every arm boxed owned, the site holds the +1 (as {@see ternArm})
+            $d = $this->cellTernaryOwned($n);
+            $this->holdFrameResult($d);
+            return $d;
         }
         $d = $this->cellMark($this->f->newVreg());
         $thenB = $this->f->newBlock();
