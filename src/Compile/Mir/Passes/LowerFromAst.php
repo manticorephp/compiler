@@ -8292,12 +8292,9 @@ final class LowerFromAst implements Pass
         // no class matched: php's Error, not a null (an enum-typed chain has no null)
         $n = $names === [] ? $nameExpr : \Parser\Ast\Expr::variable($tmp, $span);
         $str = static fn(string $s): \Parser\Ast\Expr => \Parser\Ast\Expr::string($s, $span);
-        $msg = \Parser\Ast\Expr::ternary(
-            \Parser\Ast\Expr::call('class_exists', [$n], $span),
-            \Parser\Ast\Expr::binary('.', \Parser\Ast\Expr::binary('.', $str('Call to undefined method '), $n, $span), $str('::' . $method . '()'), $span),
-            \Parser\Ast\Expr::binary('.', \Parser\Ast\Expr::binary('.', $str('Class "'), $n, $span), $str('" not found'), $span),
-            $span,
-        );
+        // ponytail: a class that exists but lacks the method is named "not found" too (php: "Call to undefined method
+        // C::m()"); telling them apart needs the class registry, which would root reflection in every dynamic program
+        $msg = \Parser\Ast\Expr::binary('.', \Parser\Ast\Expr::binary('.', $str('Class "'), $n, $span), $str('" not found'), $span);
         $chain = \Parser\Ast\Expr::unary('throw', \Parser\Ast\Expr::new_('Error', [$msg], $span), $span);
         for ($i = \count($names) - 1; $i >= 0; $i = $i - 1) {
             $cname = $names[$i];
