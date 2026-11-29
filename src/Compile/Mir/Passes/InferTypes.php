@@ -4291,7 +4291,13 @@ final class InferTypes implements Pass
         foreach ($u->atoms as $atom) {
             $cd = $this->classes[$atom->class ?? ''] ?? null;
             if ($cd === null) { continue; }
-            if ($cd->propertyOffset($prop) >= 0) { $types[] = $cd->propertyTypes[$prop] ?? Type::unknown(); continue; }
+            if ($cd->propertyOffset($prop) >= 0) {
+                $pt = $cd->propertyTypes[$prop] ?? Type::unknown();
+                // a bare `array` hint erases the element, not the array (as inferPropertyAccess reads one class)
+                if ($pt->kind === Type::KIND_UNKNOWN && ($cd->propertyArrayHinted[$prop] ?? false)) { $pt = Type::vec(Type::unknown()); }
+                $types[] = $pt;
+                continue;
+            }
             // An arm that does not declare it may still hold it in a subclass.
             $sub = $this->subclassPropType($cd->name, $prop);
             if ($sub !== null) { $types[] = $sub; }
