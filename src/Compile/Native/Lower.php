@@ -4636,6 +4636,12 @@ final class Lower
         if (isset($this->ffi[$n->function])) {
             return $this->ffiCall($n, $this->ffi[$n->function]);
         }
+        if (\str_starts_with($n->function, '__mc_fuse_ds') && \count($n->args) > 0 && $n->args[0] instanceof LoadLocal && self::kind($n->args[0]->type) === 'o') {
+            // a fused Ds callback method (`$m->reduce(fn …)`, InlineClosures) stands in for a method call on its receiver
+            // (EmitLlvmCalls::emitCall): a null receiver is php's Error
+            $this->raiseIf('eq', $this->expr($n->args[0]), 0, true, 'Error',
+                'Call to a member function ' . (string)\preg_replace('/^__mc_fuse_ds(.*)_[0-9]+$/', '$1', $n->function) . '() on null');
+        }
         $fd = $this->callees[$n->function] ?? null;
         if ($fd !== null && self::hasSpread($n->args)) {
             $this->spreadByRef([$fd]);

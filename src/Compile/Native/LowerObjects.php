@@ -2445,8 +2445,16 @@ trait LowerObjects
             return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
         }
         if (\count($byFn) === 0) {
-            // no class of the program is one: the receiver cannot exist (closed world), the call is dead
-            $this->stmt($n->object);
+            // no class of the program is one: no instance exists (closed world), the receiver is null or the call is dead
+            if (self::kind($n->object->type) === 'o') {
+                $r = $this->expr($n->object);
+                $this->nullGuard($n->object, $r, 'Call to a member function ' . $n->method . '() on null');
+                if ($this->freshObj($n->object)) {
+                    $this->objRelease($r);
+                }
+            } else {
+                $this->stmt($n->object);
+            }
             $this->emit(new LirOp('trap'));
             $this->start($this->f->newBlock());
             $k = self::kind($n->type);
@@ -4919,6 +4927,13 @@ trait LowerObjects
             $this->raise('TypeError', $this->lit('foreach() argument must be of type array|object, null given'), false);
             $this->cur = $saved;
             $this->start($go);
+            if ($fe->iterAggregate && !isset($this->callees[$this->ct->methodFn((string)$fe->array->type->class, 'getIterator')])) {
+                // no instance of the class is ever made (the walk reached no `getIterator`): the subject is null at run time
+                $this->emit(new LirOp('trap'));
+                $this->start($this->f->newBlock());
+                $this->truncTmp($mark);
+                return;
+            }
         }
         $iter = $fe->iterAggregate ? $this->protoCall($fe->array->type, $subj, 'getIterator', [], $live) : $subj;
         if ($fe->iterAggregate) {
