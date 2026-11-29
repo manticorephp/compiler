@@ -993,16 +993,10 @@ trait LowerRefs
         return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
     }
 
-    /** A non-null cell subject that holds no array raises ({@see foreachRefCellArray}); null walks nothing. */
+    /** A cell subject that holds no array raises ({@see foreachRefCellArray}). */
     private function foreachRefCellCheck(int $c): void
     {
-        $chk = $this->f->newBlock();
-        $done = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $done->id, $chk->id));
-        $this->start($chk);
         $this->foreachRefCellArray($c);
-        $this->br($done);
-        $this->start($done);
     }
 
     /** The co-owner retain of a value a reference slot now holds: a fresh string / array / object moves in. */

@@ -1,4 +1,4 @@
-null: 0
+null: foreach() argument must be of type array|object, null given
 array: 2
 foreach() argument must be of type array|object, float given
 foreach() argument must be of type array|object, float given

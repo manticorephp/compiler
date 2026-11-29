@@ -4857,14 +4857,16 @@ trait LowerObjects
         $mark = \count($this->tmpV);
         $subj = $this->expr($fe->array);
         $owns = \count($this->iterObjOwned);
-        $nul = null;
         if ($this->holdIfFresh($fe->array, $subj)) {
             $this->iterObjOwned[] = $subj;
         } else {
-            // a null subject (a `?Map` parameter) walks nothing (php warns and skips the loop)
-            $nul = $this->f->newBlock();
+            // a null subject (a `?Map` parameter): php's warning text as the TypeError (warnings-are-exceptions)
+            $bad = $this->f->newBlock();
             $go = $this->f->newBlock();
-            $this->emit(new LirOp('cbr', -1, [$subj], 0, true, '', 'eq', $nul->id, $go->id));
+            $this->emit(new LirOp('cbr', -1, [$subj], 0, true, '', 'eq', $bad->id, $go->id));
+            $saved = $this->enterCold($bad);
+            $this->raise('TypeError', $this->lit('foreach() argument must be of type array|object, null given'), false);
+            $this->cur = $saved;
             $this->start($go);
         }
         $iter = $fe->iterAggregate ? $this->protoCall($fe->array->type, $subj, 'getIterator', [], $live) : $subj;
@@ -4947,14 +4949,8 @@ trait LowerObjects
             // php's iterator lets go of the generator, then its own handle
             $this->objRelease($feh);
         }
-        if ($nul !== null) {
-            $fin = $this->f->newBlock();
-            $this->br($fin);
-            $this->start($nul);
-            $this->br($fin);
-            $this->start($fin);
-        }
     }
+
 
     /**
      * A protocol result `$v` (+1, the variable's class) into loop variable `$var`: the plan's drop of the previous

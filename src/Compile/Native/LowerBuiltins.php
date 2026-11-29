@@ -1234,11 +1234,7 @@ trait LowerBuiltins
             $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$view], 'i')]));
             $this->br($sj);
             $this->start($ab);
-            // a null subject walks nothing (the null buffer), as a `?array` one does; another scalar is the TypeError
-            $nn = $this->f->newBlock();
-            $this->emit(new LirOp('const', $arr, [], 0));
-            $this->emit(new LirOp('cbr', -1, [$c, $this->cellConst(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $sj->id, $nn->id));
-            $this->start($nn);
+            // null or another scalar: php's warning text as the TypeError (warnings-are-exceptions)
             $this->emit(new LirOp('mov', $arr, [$this->cellArrayOr($c, 'foreach() argument must be of type array|object')]));
             $this->call(ArrayRuntime::RETAIN, [$arr], '');
             $this->start($sj);

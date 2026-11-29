@@ -1,6 +1,6 @@
-undef: 0
-null done
-mixed-null: 0
+undef: foreach() argument must be of type array|object, null given
+null: foreach() argument must be of type array|object, null given
+mixed-null: foreach() argument must be of type array|object, null given
 mixed-array: 3
 pick: foreach() argument must be of type array|object, string given
 pickKv: foreach() argument must be of type array|object, int given

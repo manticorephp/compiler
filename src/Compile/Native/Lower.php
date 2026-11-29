@@ -1952,6 +1952,15 @@ final class Lower
             }
             return;
         }
+        if ($n instanceof Foreach_ && $n->array->type->kind === Type::KIND_NULL) {
+            // a subject the front end proved null: php's warning text as the TypeError (warnings-are-exceptions)
+            if (!($n->array instanceof LoadLocal) && !($n->array instanceof \Compile\Mir\NullConst)) {
+                $this->stmt($n->array);
+            }
+            $this->raise('TypeError', $this->lit('foreach() argument must be of type array|object, null given'), false);
+            $this->start($this->f->newBlock());
+            return;
+        }
         if ($n instanceof Foreach_ && $n->bindRef && $n->iterClass === '') {
             $this->foreachBindRef($n);
             return;

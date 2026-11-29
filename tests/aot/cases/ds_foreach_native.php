@@ -27,9 +27,9 @@ function bound(): void
 bound();
 function nulls(?Map $m, ?Set $s, ?Vec $w): void
 {
-    foreach ($m as $k => $x) { echo $k, $x; }
-    foreach ($s as $x) { echo $x; }
-    foreach ($w as $i => $x) { echo $i, $x; }
-    echo "nulls walk nothing\n";
+    // a null subject is php's warning text as the TypeError (warnings-are-exceptions)
+    try { foreach ($m as $k => $x) { echo $k, $x; } } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { foreach ($s as $x) { echo $x; } } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { foreach ($w as $i => $x) { echo $i, $x; } } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
 }
 nulls(null, null, null);

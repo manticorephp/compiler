@@ -1346,7 +1346,7 @@ trait LowerCellObjects
             $this->foreachIter($sub);
             return 0;
         };
-        // a null subject (a `?IteratorAggregate` parameter) walks nothing: php warns and skips the loop
-        $this->cellObjSwitch($c, '', $key, $arm, static fn(): int => 0, '');
+        // a null subject (a `?IteratorAggregate` parameter): php's warning text as the TypeError
+        $this->cellObjSwitch($c, '', $key, $arm, fn(): int => $this->cellArrayOr($c, 'foreach() argument must be of type array|object'), '');
     }
 }

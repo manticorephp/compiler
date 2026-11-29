@@ -2467,7 +2467,7 @@ trait LowerArrays
     }
 
     /**
-     * {@see scopedSubject} over a cell local: null walks nothing (0), an array is separated, its elements boxed to cells
+     * {@see scopedSubject} over a cell local: an array is separated, its elements boxed to cells
      * ({@see StdRuntime::CELLIFY}) and stored back into the cell; anything else raises ({@see foreachRefCellArray}).
      */
     private function cellScopedSubject(Foreach_ $fe, bool &$copy): int
@@ -2484,11 +2484,6 @@ trait LowerArrays
         }
         $l = $this->locals[$s->name];
         $arr = $this->f->newVreg();
-        $this->emit(new LirOp('const', $arr, [], 0));
-        $chk = $this->f->newBlock();
-        $done = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$l, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $done->id, $chk->id));
-        $this->start($chk);
         $this->emit(new LirOp('mov', $arr, [$this->foreachRefCellArray($l)]));
         if ($copy) {
             $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::COPY, [$arr], 'i')]));
@@ -2498,8 +2493,6 @@ trait LowerArrays
             $this->call(StdRuntime::CELLIFY, [$arr], '');
             $this->emit(new LirOp('mov', $l, [$this->boxPayload($arr, MemoryAbi::CELL_TAG_ARRAY)]));
         }
-        $this->br($done);
-        $this->start($done);
         return $arr;
     }
 

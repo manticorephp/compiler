@@ -6,7 +6,7 @@ array(3) {
   ["a"]=>
   string(1) "a"
 }
-NULL
+foreach() argument must be of type array|object, null given
 2 [5,6]
 foreach() argument must be of type array|object, string given
 [2]

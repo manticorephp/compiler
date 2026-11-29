@@ -1,6 +1,6 @@
 <?php
 // By-ref foreach over a `mixed` (cell) subject: an owned local is written in place, a borrowed param walks a copy,
-// null walks nothing, a scalar raises php's warning text as a TypeError; elements of erased arrays by reference.
+// null or a scalar raises php's warning text as a TypeError; elements of erased arrays by reference.
 function owned(mixed $seed): mixed {
     $v = $seed;
     $v = is_array($v) ? $v : $v;
@@ -10,7 +10,7 @@ function owned(mixed $seed): mixed {
 }
 function count_ref(mixed $v): int { $n = 0; foreach ($v as &$x) { $n++; } return $n; }
 var_dump(owned([1, 2, 'a' => 'z']));
-var_dump(owned(null));
+try { var_dump(owned(null)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
 $keep = [5, 6];
 echo count_ref($keep), ' ', json_encode($keep), "\n";
 try { owned("str"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }

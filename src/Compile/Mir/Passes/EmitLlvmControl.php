@@ -661,14 +661,11 @@ trait EmitLlvmControl
         }
         $out .= '  store i64 ' . $subj . ', ptr ' . $iterSlot . "\n";
         $iterType = \Compile\Mir\Type::obj($fe->iterClass);
-        $nullL = '';
         if ($fe->iterAggregate) {
-            // A null subject (a `?IteratorAggregate` parameter) walks nothing: php warns and skips the loop.
+            // A null subject (a `?IteratorAggregate` parameter): php's warning text as the TypeError.
             $isNull = $this->ssa->allocReg();
-            $nullL = $this->ssa->allocLabel('fe.agg.null');
-            $goL = $this->ssa->allocLabel('fe.agg.go');
             $out .= '  ' . $isNull . ' = icmp eq i64 ' . $subj . ", 0\n";
-            $out .= '  br i1 ' . $isNull . ', label %' . $nullL . ', label %' . $goL . "\n" . $goL . ":\n";
+            $out .= $this->emitThrowIf($isNull, 'TypeError', 'foreach() argument must be of type array|object, null given');
             $subjNode = new \Compile\Mir\LoadLocal($iterName, $fe->array->type);
             $gi = new \Compile\Mir\MethodCall_($subjNode, 'getIterator', [], $iterType);
             $out .= $this->emitNode($gi);
@@ -693,11 +690,6 @@ trait EmitLlvmControl
         if ($owns) {
             $this->cf->popAggIter();
             $out .= $this->releaseAggIterSlot($iterSlot, $dyn);
-            $this->lastValue = '0';
-            $this->lastValueType = 'i64';
-        }
-        if ($nullL !== '') {
-            $out .= '  br label %' . $nullL . "\n" . $nullL . ":\n";
             $this->lastValue = '0';
             $this->lastValueType = 'i64';
         }
@@ -1487,8 +1479,8 @@ trait EmitLlvmControl
 
     /**
      * php's TypeError (its warning text, warnings-are-exceptions) for a foreach subject that is neither an array nor an
-     * object: `$word` the subject's carrier as the loop received it (tagged, before any untagging). A boxed array, null
-     * (walks nothing, as `?array`) or object passes; a raw word passes when 0 or a plausible pointer (an array / an object
+     * object: `$word` the subject's carrier as the loop received it (tagged, before any untagging). A boxed array or
+     * object passes (a boxed null is the TypeError too); a raw word passes when 0 or a plausible pointer (an array / an object
      * the caller classifies); anything else is a scalar. The native backend raises the same message
      * (Compile\Native\LowerBuiltins::cellArrayOr).
      */
@@ -1507,7 +1499,7 @@ trait EmitLlvmControl
         $out .= $this->cellTagIr($word);
         $tag = $this->cellTagReg;
         $prev = '';
-        foreach ([\Compile\MemoryAbi::CELL_TAG_ARRAY, \Compile\MemoryAbi::CELL_TAG_NULL, \Compile\MemoryAbi::CELL_TAG_OBJ] as $t) {
+        foreach ([\Compile\MemoryAbi::CELL_TAG_ARRAY, \Compile\MemoryAbi::CELL_TAG_OBJ] as $t) {
             $eq = $this->ssa->allocReg();
             $out .= '  ' . $eq . ' = icmp eq i64 ' . $tag . ', ' . (string)$t . "\n";
             if ($prev === '') { $prev = $eq; continue; }
@@ -1777,8 +1769,8 @@ trait EmitLlvmControl
             $out .= $this->arrayPtrOrEmptyIr($subj);
             $this->lastValue = $this->arrayPtrReg;
             $this->lastValueType = 'ptr';
-        } elseif (\in_array($bk, [Type::KIND_STRING, Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL], true)) {
-            // a scalar subject: php warns and skips; here its TypeError (warnings-are-exceptions)
+        } elseif (\in_array($bk, [Type::KIND_STRING, Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL, Type::KIND_NULL], true)) {
+            // a scalar or null subject: php warns and skips; here its TypeError (warnings-are-exceptions)
             $out .= $this->emitThrowIf('true', 'TypeError', 'foreach() argument must be of type array|object, ' . $bk . ' given');
             $this->lastValue = '@__mir_zero_word';
             $this->lastValueType = 'ptr';
