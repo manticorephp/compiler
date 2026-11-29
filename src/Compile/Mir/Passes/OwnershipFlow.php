@@ -91,6 +91,8 @@ final class OwnershipFlow implements Pass
     private array $enums = [];
     /** @var array<string, bool> */
     private array $closureFns = [];
+    /** @var array<string, string> fn → one '0'/'1' per param: a by-ref `array` param (native: an untyped arg handed there is an array) */
+    private array $arrRefMasks = [];
     /** @var string[] */
     private array $errors = [];
 
@@ -191,6 +193,7 @@ final class OwnershipFlow implements Pass
         $this->errors = [];
         $refMasks = [];
         $refVariadic = [];
+        $this->arrRefMasks = [];
         // One '0'/'1' per param, a STRING: a map of nested bool arrays handed to
         // the constructor below is typed `vec[vec[…]]` by the previous compiler
         // generation, which then read every mask as all-by-ref — and the
@@ -204,6 +207,11 @@ final class OwnershipFlow implements Pass
             }
             $refMasks[$fn->name] = $mask;
             $refVariadic[$fn->name] = $tail;
+            $am = '';
+            foreach ($fn->params as $p) {
+                $am .= $p->byRef && $p->arrayHinted ? '1' : '0';
+            }
+            $this->arrRefMasks[$fn->name] = $am;
         }
         $this->mixedSlots = new MixedSlots($this->own, $this->enums, $this->classes, $refMasks,
             $refVariadic, $module->closureCaptures);
@@ -334,6 +342,15 @@ final class OwnershipFlow implements Pass
                 $entry[$p->name] = $k;
                 $this->noteOwnKey($p->name, $k);
                 $genParams[$p->name] = $k;
+                continue;
+            }
+            if ($ks === '' && $p->type->kind === Type::KIND_UNKNOWN && !$p->arrayHinted && !$p->variadic && !$fn->isGenerator
+                && \Manticore\CompileArgs::$backend === 'native' && $this->wholeToArrRef($fn->body, $p->name)) {
+                // natively an untyped name handed whole to a by-ref `array` param is that array (the callee's box class);
+                // the callee's write releases what the slot held, so the borrowed value takes the frame's own count
+                // first (the by-ref-argument retain below), and the frame releases what it ends with
+                $k = $this->intern($p->name, Ownership::ERASED_ARR, $p->type);
+                $entry[$p->name] = OwnLattice::borrow($k);
                 continue;
             }
             if ($ks === '') { continue; }
@@ -2134,6 +2151,25 @@ final class OwnershipFlow implements Pass
     private static function asIf(Node $n): If_ { return $n; }
     private static function asFor(Node $n): For_ { return $n; }
     private static function asCall(Node $n): \Compile\Mir\Call { return $n; }
+
+    /** Is `$name` an argument, whole, of a free call's by-ref `array` param anywhere under `$n`? */
+    private function wholeToArrRef(Node $n, string $name): bool
+    {
+        if ($n->kind === Node::KIND_CALL) {
+            $c = self::asCall($n);
+            $fname = $c->function;
+            $mp = \strpos($fname, '$mono$');
+            if ($mp !== false) { $fname = \substr($fname, 0, $mp); }
+            $am = $this->arrRefMasks[$fname] ?? '';
+            foreach ($c->args as $i => $a) {
+                if ($i < \strlen($am) && $am[$i] === '1' && $a->kind === Node::KIND_LOAD_LOCAL && self::asLoadLocal($a)->name === $name) { return true; }
+            }
+        }
+        foreach (Walk::children($n) as $ch) {
+            if ($this->wholeToArrRef($ch, $name)) { return true; }
+        }
+        return false;
+    }
     private static function asMethodCall(Node $n): \Compile\Mir\MethodCall_ { return $n; }
     private static function asStaticCall(Node $n): \Compile\Mir\StaticCall_ { return $n; }
     private static function asNewObj(Node $n): \Compile\Mir\NewObj { return $n; }

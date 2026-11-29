@@ -1414,7 +1414,10 @@ trait InferNodes
     private function inferRefAddr(\Compile\Mir\RefAddr_ $node): Type
     {
         $t = $this->inferNode($node->lvalue);
-        $this->localTypes[$node->target] = $node->erased ? Type::unknown() : $t;
+        // Natively every array slot is one buffer representation whatever its element class (the run-time hint says), so
+        // an erased alias of the array properties (`$r = &$this->$name`) is an erased array, not an untyped word.
+        $this->localTypes[$node->target] = $node->erased
+            ? ($t->isArray() && \Manticore\CompileArgs::$backend === 'native' ? Type::vec(Type::unknown()) : Type::unknown()) : $t;
         unset($this->refHeldType[$node->target], $this->refHeldMsg[$node->target], $this->refBoundCell[$node->target]);
         // The alias of a CELL slot (an untyped property, a cell element) stays a cell: what other holders store
         // there is not this name's flow, so a store boxes and a read is the cell, never the last value stored here.
