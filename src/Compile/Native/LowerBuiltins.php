@@ -852,6 +852,20 @@ trait LowerBuiltins
             }
             return $s;
         }
+        if ($name === 'get_class' && $argc === 1 && \in_array(self::kind($a[0]->type), ['s', 'a'], true)) {
+            // a string / array never names a class: php's TypeError (the string arm of a `$c::m()` class-name join)
+            $c = $this->cellOf($a[0]);
+            $tn = $this->call(CellRuntime::TYPENAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
+            if ($this->cellOwned($a[0])) {
+                $this->cellDrop($c);
+            }
+            $m1 = $this->call(Runtime::CONCAT, [$this->lit('get_class(): Argument #1 ($object) must be of type object, '), $tn], 's');
+            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' given')], 's');
+            $this->release($m1);
+            $this->raise('TypeError', $m2, true);
+            $this->start($this->f->newBlock());
+            return $this->nullStr();
+        }
         if ($name === '__unsafe_checked' && $argc === 0) {
             return $this->kInt(\Compile\Debug::$unsafeCheck || Program::$check ? 1 : 0);
         }
