@@ -1143,6 +1143,15 @@ trait LowerCellObjects
         return $d;
     }
 
+    /**
+     * The key of the array arm of a read / probe / unset on a cell base: php's `null` key is the empty string there, while
+     * the object arm hands offsetGet the null itself; a boxed null is a cell key, which casts so (CellRuntime::keyOf).
+     */
+    private static function arrArmKey(Node $ix): Node
+    {
+        return $ix instanceof \Compile\Mir\NullConst ? new \Compile\Mir\Box_($ix, Type::cell()) : $ix;
+    }
+
     /** `$c[$k]` on a cell holding an object: offsetGet (a borrowed cell), else "Cannot use object of type C as array". */
     private function cellOffsetGet(ArrayAccess_ $n): int
     {
@@ -1157,7 +1166,7 @@ trait LowerCellObjects
                     return $this->offsetCall($recv, 'offsetGet', $n->index, null, Type::cell());
                 }, null, '');
         }, function (Node $base) use ($n): int {
-            $a = new ArrayAccess_($base, $n->index, $n->type);
+            $a = new ArrayAccess_($base, self::arrArmKey($n->index), $n->type);
             $a->line = $n->line;
             $a->missThrows = $n->missThrows;
             return $this->cellBaseGet($a);
@@ -1185,7 +1194,7 @@ trait LowerCellObjects
         }
         return $this->cellObjFork($t->array, 'i', fn(int $c): int => $this->cellOffsetCall($c, 'offsetExists', $t, 'i'),
             function (Node $base) use ($t): int {
-                $a = new ArrayAccess_($base, $t->index, $t->type);
+                $a = new ArrayAccess_($base, self::arrArmKey($t->index), $t->type);
                 $a->line = $t->line;
                 return $this->cellElemSet($a);
             }, true);
@@ -1319,6 +1328,10 @@ trait LowerCellObjects
                 }, null, '');
             return 0;
         }, function (Node $_) use ($t): int {
+            if ($t->index instanceof \Compile\Mir\NullConst) {
+                $t = clone $t;
+                $t->index = self::arrArmKey($t->index);
+            }
             $this->cellUnsetElement($t);
             return 0;
         });

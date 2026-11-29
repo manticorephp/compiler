@@ -4738,11 +4738,12 @@ trait LowerObjects
         $byFn = [];
         $cands = $this->ct->concreteOf($t) ?? [];
         foreach ($cands as $k) {
-            if (\count($cands) > 1 && !isset(self::$newClasses[$k]) && !$this->ct->isA($k, 'Throwable')) {
-                // closed world, as the method-call arms: a class the program never makes has no instance here
+            $fn = $this->ct->methodFn($k, $m);
+            if ((\count($cands) > 1 || ($fn !== '' && !isset($this->callees[$fn]))) && !isset(self::$newClasses[$k]) && !$this->ct->isA($k, 'Throwable')) {
+                // closed world, as the method-call arms: a class the program never makes has no instance here (one whose
+                // method the walk never reached: a `?Map` subject that is only ever null)
                 continue;
             }
-            $fn = $this->ct->methodFn($k, $m);
             if ($fn === '' || self::enumNamed($k) !== null) {
                 $this->reject('method ' . $k . '::' . $m, '');
             }
@@ -4964,13 +4965,6 @@ trait LowerObjects
             $this->raise('TypeError', $this->lit('foreach() argument must be of type array|object, null given'), false);
             $this->cur = $saved;
             $this->start($go);
-            if ($fe->iterAggregate && !isset($this->callees[$this->ct->methodFn((string)$fe->array->type->class, 'getIterator')])) {
-                // no instance of the class is ever made (the walk reached no `getIterator`): the subject is null at run time
-                $this->emit(new LirOp('trap'));
-                $this->start($this->f->newBlock());
-                $this->truncTmp($mark);
-                return;
-            }
         }
         $iter = $fe->iterAggregate ? $this->protoCall($fe->array->type, $subj, 'getIterator', [], $live) : $subj;
         if ($fe->iterAggregate) {

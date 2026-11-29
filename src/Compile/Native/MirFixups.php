@@ -195,9 +195,9 @@ final class MirFixups
                     // a float key of an array is truncated (php's key cast; a null index here is the append `[]`)
                     $n->index = self::castKey($n->index, false);
                 } elseif (($n instanceof \Compile\Mir\ArrayAccess_ || $n instanceof \Compile\Mir\StoreElement) && $n->array->type->kind === Type::KIND_CELL
-                    && ($n->index->type->kind === Type::KIND_FLOAT || ($n instanceof \Compile\Mir\ArrayAccess_ && $n->index instanceof \Compile\Mir\NullConst))) {
-                    // a float / null key of a cell base: an ArrayAccess object takes it as is, an array its key cast (a cell key
-                    // does both; a stored null index is the append `[]`, offsetSet's null too)
+                    && $n->index->type->kind === Type::KIND_FLOAT) {
+                    // a float key of a cell base: an ArrayAccess object takes the float, an array its key cast (a cell key does both;
+                    // a null index stays: it is the append `[]` of a write or a reference, LowerCellObjects::arrArmKey boxes a read's)
                     $n->index = new \Compile\Mir\Box_($n->index, Type::cell());
                 }
                 if ($n instanceof \Compile\Mir\Call && !isset($fns[$n->function]) && \strtolower($n->function) !== $n->function
