@@ -1730,11 +1730,18 @@ trait LowerCells
     /** A cell ternary: owned on every arm ({@see Ownership::condOwnedTemp}): a fresh arm moves in, a borrowed one is co-owned. */
     private function cellTernary(Ternary $n): int
     {
-        if (!$this->own->condOwnedTemp($n)) {
+        // an erased `Closure` conditional the plan borrowed: built owned, held by the site to the frame's exit (as
+        // {@see cellCoalesce}) so the consumer borrows it
+        $erased = isset($this->own->borrowedConds[\spl_object_id($n)]);
+        if (!$erased && !$this->own->condOwnedTemp($n)) {
             return $this->cellTernaryBorrowed($n);
         }
         if ($n->then === null) {
-            return $this->cellElvis($n);
+            $d = $this->cellElvis($n);
+            if ($erased) {
+                $this->holdFrameResult($d);
+            }
+            return $d;
         }
         $d = $this->cellMark($this->f->newVreg());
         $thenB = $this->f->newBlock();
@@ -1747,6 +1754,9 @@ trait LowerCells
         $this->start($elseB);
         $this->cellArm($n->else_, $d);
         $this->start($join);
+        if ($erased) {
+            $this->holdFrameResult($d);
+        }
         return $d;
     }
 

@@ -3765,7 +3765,9 @@ final class Lower
         if (!$void && $fk === '') {
             $this->rejectNode($n);
         }
-        if ($rc && !$this->own->condOwnedTemp($n)) {
+        // an erased `Closure` match the plan borrowed: built owned, held by the site to the frame's exit (LowerCells::cellTernary)
+        $erased = $fk === 'c' && isset($this->own->borrowedConds[\spl_object_id($n)]);
+        if ($rc && !$erased && !$this->own->condOwnedTemp($n)) {
             $this->rejectNode($n);
         }
         $subj = $n->subject;
@@ -3846,6 +3848,9 @@ final class Lower
         // every arm was tested: a fall-through here is unreachable (the front end adds the throwing default)
         $this->emit(new LirOp('trap'));
         $this->start($join);
+        if ($erased) {
+            $this->holdFrameResult($d);
+        }
         return $void ? $this->kInt(0) : $d;
     }
 
