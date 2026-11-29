@@ -37,6 +37,12 @@ trait LowerClosures
     private static array $cloCaps = [];
     /** @var array<string, array{0: int, 1: int, 2: array<int, Node>, 3: string, 4: string[], 5: bool, 6: array<int, bool>}> thunk → [required, fixed params, defaults, display name, param names, variadic, by-ref params] */
     private static array $thunks = [];
+    /** @var array<string, FunctionDef> thunk → its by-ref target: a call with {@see MemoryAbi::THUNK_REF_ARGC} gets a REF cell when the box holds a cell */
+    private static array $refThunks = [];
+    /** The current thunk's {@see MemoryAbi::THUNK_REF_ARGC} bit (a vreg; -1 outside a {@see $refThunks} thunk). */
+    private int $thunkRefRet = -1;
+    /** The dynamic call being lowered binds its result by reference ({@see MemoryAbi::THUNK_REF_ARGC}, LowerRefs::refBind). */
+    private bool $dynRefRet = false;
     /** @var array<string, string> function → its thunk */
     private static array $thunkOf = [];
     /** Some reachable code calls a callable value it does not know statically. */
@@ -1016,9 +1022,6 @@ trait LowerClosures
     private static function makeThunk(FunctionDef $fd, int $skip, ?Type $env, string $display, string $how): ?FunctionDef
     {
         $user = \array_slice($fd->params, $skip);
-        if (RefPlan::retBox($fd)) {
-            return null;
-        }
         // a variadic parameter takes the arguments past the fixed ones, packed ({@see packRest})
         $rest = $user !== [] && $user[\count($user) - 1]->variadic ? \array_pop($user) : null;
         if ($rest !== null && ($rest->byRef || self::kind($rest->type) !== 'a' || (!self::cellElems($rest->type) && !self::typedElems($rest->type)))) {
@@ -1105,6 +1108,9 @@ trait LowerClosures
         $name = $fd->name . '$t';
         $t = new FunctionDef($name, $params, Type::cell(), $body);
         self::$thunks[$name] = [$req, \count($user), $defaults, $display, $names, $rest !== null, $refs];
+        if (RefPlan::retBox($fd)) {
+            self::$refThunks[$name] = $fd;
+        }
         self::$thunkOf[$fd->name] = $name;
         return $t;
     }
@@ -1198,7 +1204,9 @@ trait LowerClosures
         [$req, $m, $defaults, $display, $names] = self::$thunks[$fd->name];
         $refs = self::$thunks[$fd->name][6];
         $argc0 = $this->locals['__argc'];
-        $this->thunkSpread = $refs !== [] ? $this->aluK('lsri', $argc0, 40) : -1;
+        $this->thunkSpread = $refs !== [] ? $this->aluK('andi', $this->aluK('lsri', $argc0, 40), 1) : -1;
+        $this->thunkRefRet = isset(self::$refThunks[$fd->name]) && self::retBoxKind(self::$refThunks[$fd->name]) === 'c'
+            ? $this->aluK('andi', $argc0, MemoryAbi::THUNK_REF_ARGC) : -1;
         $this->emit(new LirOp('mov', $argc0, [$this->aluK('andi', $argc0, self::SPREAD_ARGC - 1)]));
         foreach ($refs as $i => $_) {
             // every exit (a raise below included) gives back the box of each by-ref param: none yet
@@ -1745,7 +1753,7 @@ trait LowerClosures
     }
 
     /** `$f(args)` on a closure of known body (`obj<__closure_N>`): a direct call, the env first. */
-    private function invokeClosure(Invoke_ $n): int
+    private function invokeClosure(Invoke_ $n, bool $raw = false): int
     {
         $fn = (string)$n->callee->type->class;
         $cfd = $this->callees[$fn] ?? null;
@@ -1823,7 +1831,7 @@ trait LowerClosures
         $vals = $this->argVals($cfd, $skip, $args, $n->line, true);
         $armed = $this->fccArmed($cfd);
         $this->faPush($cfd, \count($n->args), $over, $armed);
-        $rk = self::retKind($cfd);
+        $rk = RefPlan::retBox($cfd) ? 'i' : self::retKind($cfd);
         $d = $this->call(self::symbol($fn), \array_merge([$env], $vals), $rk === 'f' ? 'f' : 'i');
         $this->refCheck($post, $top, $n->ownLive);
         if ($armed) {
@@ -1833,6 +1841,13 @@ trait LowerClosures
         $this->releaseArgs($args, $vals);
         if ($fresh || $held) {
             $this->objRelease($env);
+        }
+        if (RefPlan::retBox($cfd)) {
+            // a by-ref closure's box: kept for `$r = &$f()` / a thunk's REF answer, else its value
+            if ($raw) {
+                return $d;
+            }
+            $d = $this->refResult($cfd, $d, false);
         }
         return $this->invokeResult($n, $cfd->returnType, $d);
     }
@@ -1948,7 +1963,7 @@ trait LowerClosures
         }
         $this->dynSite($n->line);
         $scope = $meth && $n->callee instanceof Call && $n->callee->args[2] instanceof \Compile\Mir\StringConst ? $n->callee->args[2]->value : '';
-        $r = $this->cellMark($this->dynCallIc($meth, $hv, $scope, $argc, $argv));
+        $r = $this->cellMark($this->dynCallIc($meth, $hv, $scope, $this->dynRefRet ? $argc | MemoryAbi::THUNK_REF_ARGC : $argc, $argv));
         $this->slotTop = $base;
         $back = $this->dynBack;
         $this->dynBack = [];

@@ -607,7 +607,30 @@ trait LowerObjects
         if ($k === 'f') {
             return $this->call(CellRuntime::TO_FLOAT, [$c], 'f');
         }
-        return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        if ($k === 'a' && self::typedElems($t)) {
+            // a write through a cell alias (a dynamic `$r = &$f()` of the slot) left a cell-element buffer: read as a
+            // converted copy in the declared element class, held by the site
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $d, [$p]));
+            $conv = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $chk = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $chk->id));
+            $this->start($chk);
+            $h = $this->aluK('andi', $this->ldw($p, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+            $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $conv->id, $join->id));
+            $this->start($conv);
+            $this->raiseUsed['TypeError'] = true;
+            $a = $this->typedConv($p, $t, $this->lit(''), $this->lit(''));
+            $this->checkExc($this->stmtLive);
+            $this->holdCellResult($this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY));
+            $this->emit(new LirOp('mov', $d, [$a]));
+            $this->br($join);
+            $this->start($join);
+            return $d;
+        }
+        return $p;
     }
 
     /**

@@ -1112,6 +1112,7 @@ final class Lower
         if ($this->genPhase === 1) {
             $this->start($this->f->newBlock());
         }
+        $this->thunkRefRet = -1;
         if (isset(self::$thunks[$fd->name])) {
             $this->thunkEntry($fd);
         }
@@ -2266,6 +2267,25 @@ final class Lower
         if (RefPlan::retBox($this->fd)) {
             $r = $this->refReturnBox($v);
             $this->ownDrops($n, '');
+            $dropped = true;
+        } elseif ($k === 'c' && $this->thunkRefRet >= 0 && ($v instanceof \Compile\Mir\Invoke_ || $v instanceof Call)) {
+            // a by-ref target's thunk ({@see MemoryAbi::THUNK_REF_ARGC}): the box as a REF cell when asked, else the value
+            $r = $this->f->newVreg();
+            $refB = $this->f->newBlock();
+            $valB = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->thunkRefRet], 0, true, '', 'ne', $refB->id, $valB->id));
+            $this->start($refB);
+            $rv = \Compile\Mir\NodeClone::node($v);
+            $b = $rv instanceof Call ? $this->userCall($rv, true) : $this->invokeClosure($rv, true);
+            $this->emit(new LirOp('mov', $r, [$this->boxPayload($b, MemoryAbi::CELL_TAG_REF)]));
+            $this->br($join);
+            $this->start($valB);
+            $this->emit(new LirOp('mov', $r, [$this->cellReturn($n, $v)]));
+            $this->br($join);
+            $this->start($join);
+            $this->cellMark($r);
+            $this->retWord = $r;
             $dropped = true;
         } elseif ($k === 'c') {
             $r = $this->cellReturn($n, $v);

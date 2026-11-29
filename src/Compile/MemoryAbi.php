@@ -312,6 +312,14 @@ final class MemoryAbi
      *  Cross-check: the same formula at tag 3 gives {@see CELL_NULL}. */
     public const CELL_REF_TAG_BITS = -1970324836974592;
 
+    /**
+     * The argc bit of a native dynamic call (`<fn>$t(env, argc, argv)`, docs/design/native/closures.md) that binds
+     * the result by reference (`$r = &$f()`): the thunk of a by-ref function whose box holds a cell answers a REF
+     * cell over that box (+1 on the box) instead of the value; every other thunk masks the bit off with the spread
+     * bit (1 << 40) and answers its value, which the call site boxes fresh.
+     */
+    public const THUNK_REF_ARGC = 1 << 41;
+
     /** `(7 << 48) | 0xFFF0000000000000` — the header of an ARRAY cell, what a
      *  `mixed` slot holds when it holds an array. Same formula as the REF one. */
     public const CELL_ARRAY_TAG_BITS = -2533274790395904;

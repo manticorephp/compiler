@@ -1402,7 +1402,9 @@ trait InferNodes
         // by-ref parameter (`function &id(&$p) { return $p; }`) hands back the
         // address of a slot that IS a cell, so the alias is a cell and a store
         // through it boxes.
-        if ($t->kind === Type::KIND_CELL && $node->call->kind === Node::KIND_INVOKE) { $t = Type::unknown(); }
+        // Natively a dynamic `$r = &$f()` always binds a box of a cell (the thunk's REF answer, else a fresh box:
+        // MemoryAbi::THUNK_REF_ARGC), so the alias IS a cell there.
+        if ($t->kind === Type::KIND_CELL && $node->call->kind === Node::KIND_INVOKE && \Manticore\CompileArgs::$backend !== 'native') { $t = Type::unknown(); }
         $this->localTypes[$node->target] = $t;
         unset($this->refHeldType[$node->target], $this->refHeldMsg[$node->target], $this->refBoundCell[$node->target]);
         if ($t->kind === Type::KIND_CELL) { $this->refBoundCell[$node->target] = true; }

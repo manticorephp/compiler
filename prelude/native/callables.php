@@ -341,7 +341,8 @@ function __nat_call_dyn(mixed $c, int $argc, int $argv, int $ic = 0, int $k0 = 0
     if (__NatDyn::$magic !== null) {
         $m = __NatDyn::$magic;
         __NatDyn::$magic = null;
-        $pos = [$m, __nat_argv_rest($argc, $argv, 0)];
+        // (the argc bits from 40 up are flags: LowerClosures::SPREAD_ARGC, MemoryAbi::THUNK_REF_ARGC)
+        $pos = [$m, __nat_argv_rest($argc & 0xFFFFFFFFFF, $argv, 0)];
         return __nat_thunk_call($t, __nat_recv($c), 2, __nat_argv($pos));
     }
     if ($k0 !== 0) {
