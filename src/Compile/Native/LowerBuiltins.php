@@ -1268,7 +1268,10 @@ trait LowerBuiltins
         $setup = $this->f->newBlock();
         // the arena mark is taken before the empty-loop branch: the exit restores it on every path
         $arena = new ArenaContext();
-        $reset = $arena->canResetForeach($fe, $this->fd->body, $this->fd->isGenerator, $this->paramNames);
+        // one body behind one save (not LLVM's run-time classified arms, which canResetForeach refuses for an erased
+        // base): the body's own verdict. A base the native fixups re-kinded to a cell after ApplyMemoryMode (a join of
+        // differently represented arms) keeps the arena allocations that verdict let the body make
+        $reset = !$fe->byRef && $arena->canResetPerIteration(null, $fe->body, null, $this->fd->body, $this->fd->isGenerator, $this->paramNames);
         if (!$reset && $arena->holdsArena(null, $fe->body, null)) {
             $this->reject('arena allocation in a foreach without a reset', '');
         }
