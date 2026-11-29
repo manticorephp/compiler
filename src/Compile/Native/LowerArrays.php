@@ -149,7 +149,8 @@ trait LowerArrays
         if ($lk !== 'a' || $rk !== 'a') {
             $this->rejectNode($n);
         }
-        if (self::cellElems($n->type) && (self::unionShape($n->left) !== self::unionShape($n->right) || self::unionShape($n->left) !== $n->type->element->toString())) {
+        if (self::cellElems($n->type)) {
+            // (cell operands too: their buffers may carry another hint, {@see cellUnion})
             return $this->cellUnion($n);
         }
         $shapes = [self::unionShape($n->left), self::unionShape($n->right), $n->type->element === null ? '?' : $n->type->element->toString()];
@@ -214,8 +215,10 @@ trait LowerArrays
         foreach ([$n->left, $n->right] as $o) {
             $v = $this->expr($o);
             $fresh = self::freshArr($o);
-            if (!self::cellElems($o->type) && !($o instanceof ArrayLit && $o->elements === [])) {
-                // a +1 of its own, converted (CELLIFY consumes it)
+            if (!($o instanceof ArrayLit && ($o->elements === [] || $o->type->element?->kind === Type::KIND_CELL))) {
+                // a +1 of its own, converted (CELLIFY consumes it); a cell-typed operand too: a buffer stored into a cell
+                // slot keeps the hint it was built with (`$o->opts = ['a' => false]`), and UNION copies words. CELLIFY
+                // boxes by the run-time hint. ponytail: a copy even of a cell-hinted buffer; a hint test when unions get hot
                 if (!$fresh) {
                     $this->call(ArrayRuntime::RETAIN, [$v], '');
                 }

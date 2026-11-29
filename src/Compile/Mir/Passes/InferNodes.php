@@ -1582,6 +1582,13 @@ trait InferNodes
         return $known->isAssoc() ? Type::assoc($known->key ?? Type::string_(), Type::cell()) : Type::vec(Type::cell());
     }
 
+    private function erasedArr(Node $n, Type $t): bool
+    {
+        // ponytail: property reads only; a local that held `[]` is typed the same and is no evidence ({@see elemEvidence})
+        return !$t->isShape() && ($t->element === null || $t->element->kind === Type::KIND_UNKNOWN)
+            && ($n instanceof \Compile\Mir\PropertyAccess_ || $n instanceof \Compile\Mir\StaticProp_);
+    }
+
     private function isArrayHintedParamLoad(Node $n): bool
     {
         return $n->kind === Node::KIND_LOAD_LOCAL && isset($this->arrayHintedParamNames[$n->name])
@@ -1608,6 +1615,11 @@ trait InferNodes
         // raw element reads only its own.
         if (!$rt->isArray()) { return $this->unionWithErased($lt); }
         if (!$lt->isArray()) { return $this->unionWithErased($rt); }
+        // An UNKNOWN element of a property read is an erased array (a bare `array` property): its buffer carries its
+        // own element hint, as an erased side above.
+        // (a literal shape on the other side carries its keys, not the erased side's: a cell-keyed assoc)
+        if ($this->erasedArr($left, $lt)) { return $rt->isShape() ? Type::assoc(Type::cell(), Type::cell()) : $this->unionWithErased($rt); }
+        if ($this->erasedArr($right, $rt)) { return $lt->isShape() ? Type::assoc(Type::cell(), Type::cell()) : $this->unionWithErased($lt); }
         // An absent / UNKNOWN element is NO EVIDENCE, not a conflict: `[] + $l`
         // copies `$l`'s slots verbatim, so the result has exactly `$l`'s element
         // repr. Flooring that to a cell made the reader unbox raw string
