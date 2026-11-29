@@ -4031,3 +4031,95 @@ dyn` found `new_dyn_named_args_positional` XPASS (fixed by §58's fold, never pr
 map / set / cycle / ref / dyn: 93 / 47 / 98 / 15 / 352 / 188, 0 failed; the `.prepend` Ds cases match under Zend over
 the twins. **Linux gate owed** for the shared files: `src/Compile/Mir/Passes/SpillFreshBases.php`,
 `src/Compile/Mir/Passes/EmitLlvmCalls.php` (#837), `tests/aot/cases/ds_map_cycle_leak.php` (bound).
+
+## 63. Round 22: native backtraces, lazy ghosts without the manifest, the TLS WebSocket union (2026-11-29, `spike/native-r22`)
+
+Base: the epic at `c68cc74ac` (gen2 == gen3; another round runs in parallel and takes §62). Method as before: the
+native tally (`tools/native_refusals.sh --run -v -P 4`), each case against php / LLVM.
+
+### Backtraces: one frame record
+
+The shadow stack (`ObjectRuntime::BT`, `LowerExceptions::useTrace`) stays the one source of frame data. An entry is
+`1 << ObjectRuntime::$btShift` bytes: `{name, line}` (16), and `{name, line, object, object's method name}` (32) only when
+the program calls `debug_backtrace` (`Debug::$btObjects`). Everything else that reads or moves entries (capture, the
+fiber park buffers, the crash handler) goes by the shift, so the hot path of a program without `debug_backtrace` is
+unchanged, and one with it pays two stores per method entry (none per call site).
+
+- **Frame objects** (`debug_backtrace_object`): a method's entry writes its `$this` and its display name into the entry
+  naming its frame (the caller's, index depth - 1), and overwrites that entry's name with the exact one (a virtual call
+  site wrote its first target's). `__nrt_bt_objs` (`BT_OBJS`, the `BT_CAPTURE` walk) hands out each frame's object
+  word while the name beside it is still the frame's name (literals are content-named, so a pointer compare); a later
+  call from the same frame overwrites the name and so invalidates the stale object. `prelude/native/printers.php`
+  `debug_backtrace` turns the words into objects (`__mc_obj_from_addr`) under `DEBUG_BACKTRACE_PROVIDE_OBJECT`; the
+  builtin leaves the emptied vec alone when the program records none (`debug_print_backtrace` alone calls it).
+- **A resumed fiber's trace** (`fiber_backtrace_depth`): frames keep their absolute ring addresses, so a fiber's segment
+  cannot move to its resumer's depth. Instead each state area records its resumer (`FiberRuntime::RESUMER`, set by the
+  load that resumes it: the area saved just before is the resumer unless it is the loaded one's own resumer, a suspend)
+  and parks the entry below its base (`BASE_ENT`: the fiber's `{closure}` frame its entry hop named), and
+  `nrt_bt_ctx` names the running area. The capture walks the running segment from the ring (from base - 1), then each
+  resumer's from its park buffer, below the resumer's top entry (the switching call, which the base entry stands for).
+  A fresh start reads exactly what the ring held before; a resume from a deeper frame now shows `later()` and its
+  `Fiber->resume()`.
+- **The dispatcher's line** (`dyn_name_call_error_site`), and every Throwable an internal body builds (prelude, stdlib:
+  `array_combine`'s ValueError printed `:729`, `new ReflectionClass('Nope')` an empty file): such a Throwable records line
+  0; a user frame's exceptional edge out of a call to an internal body (a direct call or an indirect one whose first
+  target is internal, `__nat_call_dyn`) passes a cold stub that calls `__nrt_exc_site` with the call line and file, which
+  fills a line-0 Throwable. The exit / destroy markers (class ids past every class) are skipped. Hot path unchanged.
+
+Not done: `leak_fresh_obj_arg_on_throw` (#841): php's trace holds each frame's arguments, so `td(new D)`'s `D` dies
+with the caught exception. Natively nothing records arguments; the cheap exact version is a cold transfer of the
+throwing call's fresh argument temps into the Throwable on the exceptional edge, but it needs per-call argument marks
+across every call path (and locals passed as arguments need the frame's plan). LLVM passes the case only because it
+never releases that argument (the repro prints `d` at exit there, after `$e = null`). `debug_backtrace_limit_and_callee_temps`
+is no backtrace bug: `$e = $this->h ?? $d` (a `?Closure` property, a local default) leaks the default natively (#840,
+the coalesce into a borrowed cell local).
+
+### Lazy ghosts without the manifest
+
+`ClassTable::grantInitMaps` did no lazy tracking (§61 blamed the manifest's `lazy` list; the list only narrows the
+candidates). Now, with `Debug::$lazyObjects`, every typed property of a candidate class (`Debug::$lazyPrefixes`, empty =
+every user class) gets an init bit, and the class and its ancestors are `ClassTable::$lazyHolders`.
+`LowerObjects::lazyInit` tests the bit before a read (`initCheck`), a write, isset / `??` (`slotIsset`) and a reference
+(`refInit`), and calls `__mc_lazy_init` (a no-op for an ordinary object) on the cold path; writes / isset in internal code
+(prelude, `__mir_` / `__mc_` but `__mc_pget_`) go raw, as EmitLlvm's store gate. `__mc_lazy_make` reaches `__mc_lazy_init`.
+ponytail: an untyped slot has no bit, so its read on a ghost does not start the initializer.
+
+### TLS WebSocket: a union over a bare `array` property
+
+`WS\connect` builds `['ssl' => $o->sslContext + ['peer_name' => …]]`. Two bugs: the front end typed `vec[unknown] +
+assoc` as the right side (no evidence from an erased left), so `false` read back as `int(0)`; and a typed
+`array<string, mixed>` slot holds the buffer it was given (bool-hinted), which the native union copied word for word into
+a cell buffer (`float(0)`). Either way `verify_peer === false` failed, verification stayed on, the self-signed handshake
+failed. `InferNodes::arrayUnionType`: a property read with an UNKNOWN element is erased (cell elements; against a literal
+shape a cell-keyed assoc). `LowerArrays`: every cell-element union goes through `cellUnion`, which CELLIFYs each
+non-literal operand (boxes by the run-time hint). ponytail: a copy even of a cell-hinted buffer.
+
+### Wrong left
+
+- `var_dump_closure_nested`: needs #811 on LLVM, a closure ABI change (an object handle per closure creation,
+  per-site name / file / line); not in this round.
+- `leak_fresh_obj_arg_on_throw` (#841), `debug_backtrace_limit_and_callee_temps` (#840): above.
+
+### Tally
+
+| | base `c68cc74ac` (3 019 cases) | final (3 019 cases) |
+|---|---|---|
+| pass | 2956 | **2964** |
+| wrong | 11 | **3** |
+| refused (incl. front-end / extern) | 50 | 50 |
+| skip | 2 | 2 |
+
+Newly passing: `debug_backtrace_object`, `dyn_name_call_error_site`, `fiber_backtrace_depth`, `lazy_ghost`,
+`lazy_build_untyped_prop_null`, `ws_tls`, `ws_tls_repeat`, `ws_tls_backpressure`. No case that passed before fails now
+(the pass lists diffed by name). An intermediate build broke `core_debug_print_backtrace` and three trace cases (the
+prelude-only `debug_backtrace` read call lines as objects): caught by the diff, fixed before the final tally.
+
+### Gates
+
+`bin/build` three times on the final tree: gen1 == gen2 == gen3 (`8347003179f29dbe`, sha256 of `bin/manticore`);
+`tests/native/run.sh -P 4` 557 / 0, scaling ok; `xfail.sh -k native`: #840 XFAIL, nothing XPASS; LLVM
+`tests/aot/run.sh -k` backtrace / exception / fiber / lazy / ws_ / closure / var_dump / union: 12 / 14 / 14 / 5 / 30 /
+124 / 16 / 44, 0 failed. Bench (warm, base vs final): fib 0.15 / 0.15 s, throw_catch 0.02 / 0.02, fiber_switch 0.06 /
+0.06 — the hot path of a program without `debug_backtrace` is the same code. Filed #840, #841 (repros in
+`tests/aot/repro/wrong/`). **Linux gate owed** for the shared file `src/Compile/Mir/Passes/InferNodes.php` (the union
+type) and the prelude edit `prelude/native/printers.php` (native-only).

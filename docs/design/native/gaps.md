@@ -630,6 +630,22 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 22 (2026-11-29, `spike/native-r22`; detail: `stdlib.md` §63)
+
+- Backtraces, one frame record: a shadow-stack entry grows to {name, line, object, method name} only when the program
+  calls `debug_backtrace` (`ObjectRuntime::$btShift`); a method entry records its `$this` (frame objects). A resumed
+  fiber's trace walks its resumers' parked segments (`FiberRuntime::RESUMER` / `BASE_ENT`, `nrt_bt_ctx`). A Throwable an
+  internal body builds records line 0 and the user call site's cold exception edge fills file / line (`__nrt_exc_site`):
+  the dispatcher's Error, `array_combine`'s ValueError, `new ReflectionClass('Nope')`.
+- Lazy ghosts without the manifest: typed slots of candidate classes get init bits; a clear slot runs `__mc_lazy_init`
+  on read, write, isset / `??`, reference (`LowerObjects::lazyInit`). ponytail: untyped slots have no bit.
+- TLS WebSocket: `$o->sslContext + [...]` lost `verify_peer => false` (front end: an erased property operand is no longer
+  "no evidence"; native: every cell-element union CELLIFYs its operands by run-time hint). Linux gate owed (`InferNodes.php`).
+- Filed #840 (native: a coalesce default into a borrowed cell local leaks), #841 (exception trace does not hold call args,
+  both backends; LLVM passes `leak_fresh_obj_arg_on_throw` only by leaking the argument).
+- Open wrong 3: `leak_fresh_obj_arg_on_throw` (#841), `debug_backtrace_limit_and_callee_temps` (#840),
+  `var_dump_closure_nested` (#811, LLVM closure ABI).
+- Tally (3 019 cases): **pass 2964, wrong 3, refused 50** (base 2956 / 11 / 50). No case that passed fails.
 ## Round 20 (2026-11-28, `spike/native-r20`; detail: `stdlib.md` §61)
 
 - Native hash tables (`HmapRuntime`): `__mc_hmap_*` as LIR over `MemoryAbi`'s `HMAP_*` header (EmitLlvm's rules, u32
