@@ -1269,7 +1269,7 @@ trait LowerClasses
                     type: $pt,
                     byRef: $this->paramBindsByRef($p),
                     variadic: $isVariadic,
-                    default: $p->default !== null ? $this->lowerExpr($p->default) : null,
+                    default: $p->default !== null ? ConstFold::foldOne($this->lowerExpr($p->default)) : null,
                 );
                 $fnp->refOut = (bool)($p->refOut ?? false);
                 $fnp->cellArg = (bool)($p->cellArg ?? false);

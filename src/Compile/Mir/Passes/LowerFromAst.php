@@ -3450,7 +3450,7 @@ final class LowerFromAst implements Pass
                 type: $pt,
                 byRef: $this->paramBindsByRef($p),
                 variadic: $isVar,
-                default: $p->default !== null ? $this->lowerExpr($p->default) : null,
+                default: $p->default !== null ? ConstFold::foldOne($this->lowerExpr($p->default)) : null,
             );
             $mp->arrayHinted = $this->isBareArrayHint($p->typeHint) || $this->isBareArrayHint($effHint) || $pt->isArray();
             $mp->nullHinted = $this->isNullableHint($p->typeHint);
