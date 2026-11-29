@@ -4699,6 +4699,11 @@ trait LowerObjects
             }
             $byFn[$fn][] = $this->ct->classId($k);
         }
+        $route = self::hasSpread($n->args) || \count($byFn) !== 1 ? '' : $this->claimRoute($n->callee->type, '__invoke', $n->args);
+        if ($route !== '') {
+            // a misfit of the reified claim: the origin's erased `__invoke` ({@see claimRoute})
+            $byFn = [$route => $byFn[(string)\array_key_first($byFn)]];
+        }
         $mark = \count($this->tmpV);
         $r = $this->expr($n->callee);
         $this->holdIfFresh($n->callee, $r);
@@ -4723,6 +4728,12 @@ trait LowerObjects
      */
     private function protoCall(Type $t, int $recv, string $m, array $args, array $live): int
     {
+        $route = $this->claimRoute($t, $m, $args);
+        if ($route !== '') {
+            // a reified receiver whose argument does not fit the binding's claim runs the origin's erased method
+            // (EmitLlvmObjects::emitMethodCallInnerBody: the calls built from `$b[$k] = v`, `$b(v)`)
+            return $this->callMethod($route, $recv, $args, $live);
+        }
         /** @var array<string, int[]> $byFn */
         $byFn = [];
         $cands = $this->ct->concreteOf($t) ?? [];
@@ -4751,6 +4762,32 @@ trait LowerObjects
         }
         return \count($byFn) === 1 ? $this->callMethod((string)\array_key_first($byFn), $recv, $args, $live)
             : $this->dispatch($byFn, $recv, $args, $m, $live);
+    }
+
+    /** @var ?array<string, FunctionDef> the reached spec methods that check a reified claim ({@see claimRoute}) */
+    private ?array $claimed = null;
+
+    /**
+     * {@see \Compile\Mir\Passes\ResolveOverloads::claimRoute} of a protocol call built here (`offsetSet`, `__invoke`): the
+     * origin's erased method when an argument misfits the receiver's claim, '' otherwise (a written call's route is the
+     * front end's `MethodCall_::$direct`).
+     * @param Node[] $args
+     */
+    private function claimRoute(Type $t, string $m, array $args): string
+    {
+        if ($this->claimed === null) {
+            $this->claimed = [];
+            foreach ($this->callees as $fd) {
+                if ($fd->claimParams !== []) {
+                    $this->claimed[$fd->name] = $fd;
+                }
+            }
+        }
+        if ($this->claimed === [] || \str_ends_with($this->fd->name, '$erased')) {
+            return '';
+        }
+        $route = \Compile\Mir\Passes\ResolveOverloads::claimRoute(new MethodCall_(new \Compile\Mir\NullConst($t), $m, $args, Type::cell()), $this->claimed, $this->ct->classes);
+        return isset($this->callees[$route]) ? $route : '';
     }
 
     /** The declared return type of protocol method `$m` on its first target for `$t` (the targets agree on its class). */

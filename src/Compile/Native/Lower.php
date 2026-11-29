@@ -552,6 +552,10 @@ final class Lower
                 throw new \RuntimeException('native: ' . $name . ': unsupported builtin ' . $name . ' (its stdlib twin defers to the LLVM builtin)');
             }
             $out[] = $fd;
+            if ($fd->claimOrigin !== '') {
+                // a spec method that checks a reified claim: a misfit argument runs the origin's erased body (LowerObjects::claimRoute)
+                $hookExtra[] = $fd->claimOrigin;
+            }
             foreach ($hookExtra as $callee) {
                 if (isset($byName[$callee]) && !isset($seen[$callee])) {
                     $seen[$callee] = $name;
