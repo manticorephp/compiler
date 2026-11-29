@@ -1728,9 +1728,59 @@ trait LowerArrays
         return false;
     }
 
+    /**
+     * `$map[$k]` of a WeakMap / ArrayObject / ArrayIterator under a side-effect-free receiver and key (both are read
+     * twice): php's handler hands the stored element out by reference, so a write reaches INTO it (EmitLlvm's
+     * isIndirectModifiable).
+     */
+    private static function indirectModifiable(ArrayAccess_ $acc): bool
+    {
+        $t = $acc->array->type;
+        $c = $t->kind === Type::KIND_OBJ ? \ltrim($t->class ?? '', '\\') : '';
+        return ($c === 'WeakMap' || $c === 'ArrayObject' || $c === 'ArrayIterator') && self::indirectPure($acc->array) && self::indirectPure($acc->index);
+    }
+
+    private static function indirectPure(Node $n): bool
+    {
+        if ($n instanceof \Compile\Mir\PropertyAccess_) {
+            return self::indirectPure($n->object);
+        }
+        return $n instanceof LoadLocal || $n instanceof StringConst || $n instanceof IntConst || $n instanceof \Compile\Mir\StaticProp_;
+    }
+
+    /**
+     * `$map[$k][$j] = v` ({@see indirectModifiable}): the element fetched for writing into a synthetic owned cell local
+     * (ArrayObject / ArrayIterator `__mcGetW` creates a missing one without a warning, #718; WeakMap's offsetGet), the
+     * write done on it, then stored back through offsetSet and the local dropped.
+     */
+    private function indirectStore(StoreElement $n, ArrayAccess_ $acc): int
+    {
+        $c = \ltrim($acc->array->type->class ?? '', '\\');
+        $key = \Compile\Mir\IntConst::asWritten($acc->index);
+        $get = new \Compile\Mir\MethodCall_($acc->array, $c === 'WeakMap' ? 'offsetGet' : '__mcGetW', [$key], Type::cell());
+        $get->line = $n->line;
+        $tmp = "\0nwm" . (string)$this->nCellRecv++;
+        $g = $this->cellMark($this->f->newVreg());
+        $this->emit(new LirOp('mov', $g, [$this->expr($get)]));
+        $this->locals[$tmp] = $g;
+        $this->localKind[$tmp] = 'c';
+        $this->ownLocals[$tmp] = true;
+        $inner = new StoreElement(new LoadLocal($tmp, Type::cell()), $n->index, $n->value, $n->type);
+        $inner->line = $n->line;
+        $r = $this->storeElement($inner);
+        $back = new StoreElement($acc->array, $key, new LoadLocal($tmp, Type::cell()), Type::cell());
+        $back->line = $n->line;
+        $this->storeElement($back);
+        $this->cellDrop($this->locals[$tmp]);
+        return $r;
+    }
+
     private function storeElement(StoreElement $n): int
     {
         $base = $n->array;
+        if ($base instanceof ArrayAccess_ && self::indirectModifiable($base)) {
+            return $this->indirectStore($n, $base);
+        }
         if (self::kind($base->type) === 'o') {
             // `$o[$k] = v` through offsetSet, its value the assignment's: php evaluates the key, then the value (the
             // container fetch is delayed); each goes to offsetSet through a synthetic local

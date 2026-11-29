@@ -4303,3 +4303,102 @@ final): fib 0.17 / 0.17 s, throw_catch 0.02 / 0.02; a throw through frames with 
 (600 k throws: the cold append into `traceArgs`, ~35 ns a frame). **Linux gate owed** for the shared files:
 `src/Compile/Mir/Ownership.php`, `src/Compile/Mir/Passes/{NarrowReturns,TypeCheck,EmitLlvmArrays,EmitLlvmControl,
 EmitLlvmHmap,EmitLlvmBuiltins,EmitLlvmRuntime}.php`, `prelude/exceptions.php`.
+## 65. Round 24: a by-ref closure ABI, dynamic-call fallbacks, borrowed conditional arms, ArrayAccess nested writes (2026-11-29, `spike/native-r24`)
+
+Base: the epic at `d583ea03e` (rounds 1-22; round 23 runs in parallel and takes §64). Method as before (macOS arm64,
+`tools/native_refusals.sh --run -v -P 4` over all of `tests/aot`).
+
+### The by-ref closure ABI (`byref_closure_bound_scope`)
+
+A by-ref closure had no thunk (`makeThunk` refused `retBox`), so `$r = &$f()` through a dynamic call could not get
+the slot back. `MemoryAbi::THUNK_REF_ARGC` (`1 << 41`) is the one new piece of layout: an argc flag beside the spread
+bit (bit 40) that every thunk already masks off at entry. A call site that binds by reference (`LowerRefs::refBind`
+of an `Invoke_`) sets it; the thunk of a by-ref function whose box holds a cell (`Program::$cellRet`, a slot's box)
+then answers a REF cell over the box (+1 on the box, `boxPayload(…, CELL_TAG_REF)`) instead of the value; every other
+thunk answers its value and the site boxes it fresh (`RefRuntime::NEW`), which is php's copy for a non-reference.
+Value context through the thunk is the old `return box(call)` with the by-ref result dereferenced (`refResult`), so
+`makeThunk` no longer refuses by-ref functions; a known closure literal is called directly and its box bound. The
+bound alias is a cell on native (`InferNodes::inferRefBind` keeps `cell` there; LLVM keeps `unknown`). Two pieces
+the case needed beside it: `fn &() => $this->p` inside a rebound closure hands out the slot of the bound object's
+class by class id (`erasedPropRef`, every class's `$p` marked a typed-ref slot), and a typed read of such a slot whose
+buffer a cell alias re-hinted to cells is a converted copy (`trefRead`). `__nat_call_dyn`'s `__call` path masks the
+flag bits before it counts arguments.
+
+### Dynamic `$c::m()` with no matching class
+
+The front end's chain over classes ended in `null`; php raises. It now ends in `throw new Error("Class \"$c\" not found")` (`LowerFromAst::lowerDynStaticCall`;
+ponytail: a class that exists but lacks the method gets the same text, php says "Call to undefined method" — telling them
+apart needs the class registry, which roots reflection in every program with a dynamic call). That also fixed
+`enum_instanceof_interfaces` (a null arm has no enum-typed form) and surfaced two bugs on the way: a ternary of two
+enum arrays took the then-arm's element type (`$c ? E::cases() : F::cases()` read F's ordinals as E's cases; now cell
+elements, each arm converted by `ENUM_CELLS`), and LLVM's runtime `class_exists` called `strcasecmp` without declaring
+it. Natively a runtime class name / `new $c` loads its registry helpers on the next front-end round (`externs`), which
+also fixed `get_class_vars_missing` and `new_static_prop_subscript`.
+
+### Borrowed conditionals
+
+- `$obj::$p = v` over classes is a conditional of stores whose value nobody reads: any borrowed conditional used as a
+  statement is lowered arm by arm (`static_prop_dynamic_class_store`).
+- A borrowed cell conditional with an owned arm (an arm the front end could not type) boxes every arm owned and the
+  site holds the +1. The arm here was `$cb->m()` on a class string (the object arm of an array-callable dispatch): a
+  method call on a scalar always raises, so the front end types it `cell` and the join stops erasing to `unknown`
+  (`array_callable_class_string_receiver`).
+
+### Polymorphic receivers (`polymorphic_receiver_prop_inplace`)
+
+`unionPropType` read a bare `array` property as `unknown` (the one-class path already made it `vec[unknown]`). Native:
+`MirFixups` retypes the receiver of `$p->j` on a `K|H` local to the class that declares `$j` for every concrete class
+(one offset, no `__get` / hook), so by-ref arguments and element writes address the slot directly.
+
+### ArrayAccess nested writes and probes
+
+`$map[$k][$j] = v` on a WeakMap / ArrayObject / ArrayIterator (pure receiver and key, EmitLlvm's
+`isIndirectModifiable`): the element is fetched for writing (`__mcGetW`, WeakMap's `offsetGet`) into a synthetic owned
+cell local, written, and stored back through `offsetSet`. Nested probes over a typed ArrayAccess object go through
+`cellOffsetProbe` (offsetExists, offsetGet); a nested unset over ArrayObject / ArrayIterator checks offsetExists first
+(php's handler is quiet there). `weakmap_nested_element_write(_append)`, `arrayobject_nested_write_quiet`, `intl_rb`.
+
+### The tail
+
+- `(object)$scalar`: a stdClass with `scalar` (`object_cast_ownership_paths`).
+- A scalar at an array parameter (a call the front end proved cannot succeed) is boxed, so the boundary raises php's
+  TypeError when it runs (`typecheck_provable_mismatch_throws`).
+- `$erased + ['k' => [...]]`: a literal shape beside an erased side is a cell-keyed assoc of cells, not the shape
+  (`lsb_synth_ctor_forwards`).
+
+### Left
+
+`branch_join_rekind_local`, `openssl_cms_read`, `ref_cell_globals_view` (isset / builtins over a re-kinded or erased
+local), `dynprop_element_write_and_ref`, `ref_to_dynamic_property_array_writes_lost`, `fresh_base_write_no_leak`
+(`$this->$name` references and fresh-base property writes), `erased_record_element`, `w4_globals_view_array` (element
+write through a borrowed cell / `$GLOBALS` static), `byref_array_param_dynamic_invoke`, `openssl_throws_more` (by-ref
+element of a borrowed by-value param), `refl_param_default_scopes` (a trait alias's default is not const-folded:
+`Param::$default` is readonly), `cond_prop_arm_overwritten` (arena in a foreach without a reset), the reified-claim
+pair, mysqli's cell producer, `#[Struct]`, `manticore_unbox_int`, `try_escape_depth_generator` (link error), Ds
+`getIterator`, `get_class` on a call result, a float ArrayAccess key, `pdo_sqlite_bind`, the TypeDef foreach drop.
+- `int_arg_float_param_paths` (on the way): a float conditional's raising arm (the dispatch chain's Error) is lowered
+  as a raise, not refused.
+
+### Tally
+
+| | base `d583ea03e` (3 020 cases) | final |
+|---|---|---|
+| pass | 2974 | **2988** |
+| wrong | 3 | **3** |
+| refused (incl. front-end / extern) | 41 | **27** |
+| skip | 2 | 2 |
+
+Newly passing: `array_callable_class_string_receiver`, `arrayobject_nested_write_quiet`, `byref_closure_bound_scope`,
+`enum_instanceof_interfaces`, `get_class_vars_missing`, `intl_rb`, `lsb_synth_ctor_forwards`, `new_static_prop_subscript`,
+`object_cast_ownership_paths`, `polymorphic_receiver_prop_inplace`, `static_prop_dynamic_class_store`,
+`typecheck_provable_mismatch_throws`, `weakmap_nested_element_write`, `weakmap_nested_element_write_append`. Non-pass
+lists diffed by name: no case that passed fails.
+
+### Gates
+
+`bin/build` three times on the final tree: gen1 == gen2 == gen3 (`dfc907ceff3305db`); `tests/native/run.sh -P 4` 558 / 0,
+scaling ok; `tests/aot/xfail.sh -k native`: 1 XFAIL (#840), no XPASS. LLVM `tests/aot/run.sh -k` union / enum /
+dyn_static / class_exists / polymorphic / array_callable / byref_closure / static_prop / typecheck / lsb / ternary /
+method_call / call_user_func / arrayobject / weakmap / object_cast / array_union: 44 / 45 / 6 / 4 / 3 / 3 / 3 / 31 / 3 /
+6 / 15 / 11 / 2 / 5 / 4 / 9 / 11, 0 failed. **Linux gate owed** for the shared files `src/Compile/MemoryAbi.php` (a
+constant), `src/Compile/Mir/Passes/{InferTypes,InferNodes,InferCalls,LowerFromAst,EmitLlvmBuiltins}.php`.

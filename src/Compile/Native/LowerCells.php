@@ -1736,6 +1736,11 @@ trait LowerCells
         if (!$erased && !$this->own->condOwnedTemp($n)) {
             return $this->cellTernaryBorrowed($n);
         }
+        return $this->cellTernaryOwned($n);
+    }
+
+    private function cellTernaryOwned(Ternary $n): int
+    {
         if ($n->then === null) {
             $d = $this->cellElvis($n);
             if ($erased) {
@@ -1788,7 +1793,11 @@ trait LowerCells
     private function cellTernaryBorrowed(Ternary $n): int
     {
         if (!$this->borrowedArms($n)) {
-            $this->rejectNode($n);
+            // an owned arm in a conditional the plan leaves borrowed (an arm the front end could not type: a method
+            // call on a string, an assignment): every arm boxed owned, the site holds the +1 (as {@see ternArm})
+            $d = $this->cellTernaryOwned($n);
+            $this->holdFrameResult($d);
+            return $d;
         }
         $d = $this->cellMark($this->f->newVreg());
         $thenB = $this->f->newBlock();
@@ -1957,6 +1966,11 @@ trait LowerCells
             $this->br($no);
             $this->start($this->f->newBlock());
             return [$this->cellConst(MemoryAbi::CELL_NULL), $this->kInt(0)];
+        }
+        if (self::kind($l->array->type) === 'o' && $oc !== '' && $this->ct->has($oc) && $this->ct->methodFn($oc, 'offsetGet') !== '') {
+            // `isset($o['a']['b'])` / `$o['a'] ?? d` over an ArrayAccess object the front end typed: offsetExists, then
+            // offsetGet, as over a cell holding it
+            return $this->cellOffsetProbe($l, $no);
         }
         if (($pp = self::probedProp($l->array)) !== null) {
             // `$a[$k]->l['x'] ?? d`: a missing / null element answers `$no`, never a property read of null; the

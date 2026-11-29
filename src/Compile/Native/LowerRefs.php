@@ -182,6 +182,11 @@ trait LowerRefs
                     if ($u instanceof \Compile\Mir\PropertyAccess_ || $u instanceof ArrayAccess_) {
                         Program::$cellRet[$fd->name] = true;
                         $this->trefMark($u);
+                        if ($u instanceof \Compile\Mir\PropertyAccess_ && MirFixups::$rebinds && \str_starts_with($fd->name, '__closure_')
+                            && $u->object instanceof LoadLocal && $u->object->name === 'this') {
+                            // a closure a bind may hand another class's object (`fn &() => $this->p`): every class's `$p`
+                            $this->trefMarkErased($u, true);
+                        }
                     }
                 }
                 foreach ($n->children() as $c) {
@@ -246,9 +251,9 @@ trait LowerRefs
      * reference): any class may be the receiver, so every class declaring a typed `$p` keeps that slot as a cell, the
      * box {@see erasedPropRef} hands out (references.md §10: a reference agrees with its target's representation).
      */
-    private function trefMarkErased(\Compile\Mir\PropertyAccess_ $pa): void
+    private function trefMarkErased(\Compile\Mir\PropertyAccess_ $pa, bool $any = false): void
     {
-        if (self::kind($pa->object->type) !== 'c') {
+        if (!$any && self::kind($pa->object->type) !== 'c') {
             return;
         }
         $p = $pa->property;
@@ -1437,6 +1442,34 @@ trait LowerRefs
             if ($this->refRaw) {
                 $this->rejectNode($n);
             }
+        } elseif ($call instanceof \Compile\Mir\Invoke_ && $call->argNames === [] && !self::hasSpread($call->args)) {
+            // `$r = &$f()` (MemoryAbi::THUNK_REF_ARGC): a REF cell's box is bound; any other value goes into a fresh box
+            $cfn = (string)($call->callee->type->class ?? '');
+            $cfd = $this->callees[$cfn] ?? null;
+            if ($call->callee->type->kind === Type::KIND_OBJ && $cfd !== null && \str_starts_with($cfn, '__closure_') && RefPlan::retBox($cfd)
+                && self::retBoxKind($cfd) === 'c') {
+                // a known by-ref closure whose box holds a cell (a slot's): called directly, its box bound
+                $b = $this->invokeClosure($call, true);
+                $this->call($this->boxRel($n->target), [$this->refOwn[$n->target]], '');
+                $this->emit(new LirOp('mov', $this->refAddr[$n->target], [$b]));
+                $this->emit(new LirOp('mov', $this->refOwn[$n->target], [$b]));
+                return;
+            }
+            $this->dynRefRet = true;
+            $c = $call->callee->type->kind === Type::KIND_OBJ ? $this->cellOf($call) : $this->invokeDyn($call);
+            $this->dynRefRet = false;
+            $b = $this->f->newVreg();
+            $isRef = $this->f->newBlock();
+            $plain = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->refTest($c, $isRef, $plain);
+            $this->start($isRef);
+            $this->emit(new LirOp('mov', $b, [$this->refBoxOf($c)]));
+            $this->br($join);
+            $this->start($plain);
+            $this->emit(new LirOp('mov', $b, [$this->call(RefRuntime::NEW, [$c], 'i')]));
+            $this->br($join);
+            $this->start($join);
         } else {
             $this->rejectNode($n);
         }
@@ -1524,6 +1557,14 @@ trait LowerRefs
         if ($u instanceof \Compile\Mir\StaticProp_) {
             // the static box itself (its count is static: nothing to take)
             return $this->staticBox($u, $k, $v);
+        }
+        if ($u instanceof \Compile\Mir\PropertyAccess_ && $k === 'c' && $this->reboundThis($u->object) && $this->ct->classes !== []) {
+            // `fn &() => $this->p` a bind may hand another class's object: the slot of the bound object's class, by its
+            // class id (an owned REF cell: its box keeps the count), as an erased receiver's reference
+            $this->anyVis = true;
+            $r = $this->erasedPropRef($u);
+            $this->anyVis = false;
+            return $this->refBoxOf($r);
         }
         if ($u instanceof \Compile\Mir\PropertyAccess_ || $u instanceof ArrayAccess_) {
             // php hands out a reference to the slot itself: its box (borrowed from the slot), with a count

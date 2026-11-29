@@ -607,7 +607,30 @@ trait LowerObjects
         if ($k === 'f') {
             return $this->call(CellRuntime::TO_FLOAT, [$c], 'f');
         }
-        return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        if ($k === 'a' && self::typedElems($t)) {
+            // a write through a cell alias (a dynamic `$r = &$f()` of the slot) left a cell-element buffer: read as a
+            // converted copy in the declared element class, held by the site
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $d, [$p]));
+            $conv = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $chk = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $join->id, $chk->id));
+            $this->start($chk);
+            $h = $this->aluK('andi', $this->ldw($p, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+            $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $conv->id, $join->id));
+            $this->start($conv);
+            $this->raiseUsed['TypeError'] = true;
+            $a = $this->typedConv($p, $t, $this->lit(''), $this->lit(''));
+            $this->checkExc($this->stmtLive);
+            $this->holdCellResult($this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY));
+            $this->emit(new LirOp('mov', $d, [$a]));
+            $this->br($join);
+            $this->start($join);
+            return $d;
+        }
+        return $p;
     }
 
     /**
@@ -889,7 +912,10 @@ trait LowerObjects
             }
             $pk = self::kind($p->type);
             $ca = $this->peelArgCast($a, $pk);
-            if ($pk === 'c' || (self::kind($ca->type) === 'c' && $ca->kind !== Node::KIND_NULL_CONST)) {
+            if ($pk === 'c' || (self::kind($ca->type) === 'c' && $ca->kind !== Node::KIND_NULL_CONST)
+                || ($pk === 'a' && \in_array(self::kind($ca->type), ['i', 'f', 's'], true) && self::enumOf($ca->type) === null)) {
+                // (a scalar at an array parameter, a call the front end proved cannot succeed: boxed, so the boundary
+                // raises php's TypeError when it runs)
                 $vals[] = $this->cellArg($fd, $i + $skip, $ca, $line);
                 continue;
             }
@@ -1277,7 +1303,8 @@ trait LowerObjects
                 if ($arm !== null && $arm->type->isArray() && self::cellElems($arm->type) !== self::cellElems($n->type)
                     && (self::cellElems($arm->type) || self::enumElems($arm->type))
                     && !($arm instanceof \Compile\Mir\ArrayLit && $arm->elements === [])
-                    && !($borrowed === false && self::cellElems($arm->type) && self::typedElems($n->type))) {
+                    && !($borrowed === false && self::cellElems($arm->type) && self::typedElems($n->type))
+                    && self::enumArmOf($arm, $n->type) === null) {
                     // ponytail: a cell-element arm of a typed-element conditional needs the LLVM path's de-cellify
                     // rebuild; its raw words would be read as the other shape (a typed arm of a cell one is boxed: ternArm)
                     $this->reject('array arm of another element shape', $arm->type->toString() . ' in ' . $n->type->toString());
@@ -1345,6 +1372,21 @@ trait LowerObjects
             $this->expr($arm);
             return;
         }
+        if ($fk === 'a' && $rt !== null && ($en = self::enumArmOf($arm, $rt)) !== null) {
+            // an enum array arm of a cell-element conditional (`$c ? E::cases() : F::cases()`): its ordinals converted to
+            // the case singletons, a fresh copy (held by the site when the conditional is borrowed)
+            $this->usedEnums[$en->name] = true;
+            $v = $this->argFor('a', $arm);
+            if (!$this->armIsFresh($arm, $fl)) {
+                $this->call(ArrayRuntime::RETAIN, [$v], '');
+            }
+            $v = $this->call(ArrayRuntime::ENUM_CELLS, [$v, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a');
+            if ($borrowed) {
+                $this->holdFrameResult($this->boxPayload($v, MemoryAbi::CELL_TAG_ARRAY));
+            }
+            $this->emit(new LirOp('mov', $d, [$v]));
+            return;
+        }
         $v = $this->argFor($fk, $arm);
         if (!$borrowed && !$this->armIsFresh($arm, $fl)) {
             $this->retainFlavor($fl, $v, $arm);
@@ -1373,6 +1415,15 @@ trait LowerObjects
             $v = $t;
         }
         $this->emit(new LirOp('mov', $d, [$v]));
+    }
+
+    /** The enum of a one-level enum array arm `$arm` of a cell-element array conditional typed `$rt`, else null. */
+    private static function enumArmOf(Node $arm, Type $rt): ?\Compile\Mir\EnumDef
+    {
+        if (!$rt->isArray() || !self::cellElems($rt) || !$arm->type->isArray() || $arm->type->element === null) {
+            return null;
+        }
+        return self::enumOf($arm->type->element);
     }
 
     /** A fresh (+1) arm of a conditional, a closure literal too; never null. */

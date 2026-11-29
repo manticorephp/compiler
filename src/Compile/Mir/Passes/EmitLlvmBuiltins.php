@@ -9276,6 +9276,7 @@ trait EmitLlvmBuiltins
         // Closure and Generator are engine classes with no registry row.
         $nob = '0';
         if ($kind === '' || $kind === 'class') {
+            $this->libcExtra['strcasecmp'] = 'declare i32 @strcasecmp(ptr, ptr)';
             $c1 = $this->ssa->allocReg();
             $out .= '  ' . $c1 . ' = call i32 @strcasecmp(ptr ' . $nameP . ', ptr ' . $this->strLitId($this->pool->intern('Closure')) . ")\n";
             $c2 = $this->ssa->allocReg();

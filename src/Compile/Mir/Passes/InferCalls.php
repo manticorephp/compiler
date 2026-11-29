@@ -918,6 +918,14 @@ trait InferCalls
             if ($node->method === 'isNull') { $node->type = Type::bool_(); return $node->type; }
             if ($node->method === 'offset') { $node->type = $objType; return $node->type; }
         }
+        // A method call on a scalar (`$cb->m()` in the object arm of an array-callable dispatch whose receiver is a class
+        // string) always raises "Call to a member function m() on string": no value is produced, and a cell joins with
+        // any sibling arm instead of erasing the join to `unknown`.
+        $sk = $objType->kind;
+        if (($sk === Type::KIND_STRING || $sk === Type::KIND_INT || $sk === Type::KIND_FLOAT || $sk === Type::KIND_BOOL) && $objType->typeDefClass() === null) {
+            $node->type = Type::cell();
+            return $node->type;
+        }
         $mcCls = $objType->class;
         if ($mcCls !== null && $mcCls !== '') {
             $this->adoptLitParamElem($node->args, $mcCls . '__' . $node->method, 1);

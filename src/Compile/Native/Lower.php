@@ -674,6 +674,11 @@ final class Lower
                         $extra[] = $xc;
                     }
                     self::reboundScan($n, $byName, $ct);
+                    if ($n instanceof StoreElement && $n->array instanceof ArrayAccess_ && self::indirectModifiable($n->array)) {
+                        // `$map[$k][$j] = v` fetches the element for writing ({@see indirectStore})
+                        $ic = \ltrim((string)$n->array->array->type->class, '\\');
+                        $extra[] = $ct->methodFn($ic, $ic === 'WeakMap' ? 'offsetGet' : '__mcGetW');
+                    }
                     if (MirFixups::$rebinds && \str_starts_with($name, '__closure_')) {
                         // a closure a bind may hand another class's object (LowerClosures::reboundThis): every class's
                         // member of that name may answer
@@ -744,9 +749,14 @@ final class Lower
                         $extra[] = self::METHOD_EXISTS_DYN;
                     }
                     if ($n instanceof \Compile\Mir\NewDynObj) {
-                        // `new $c(...)`: the registry finds the class, its constructor trampoline builds it
-                        $extra[] = self::NEW_DYN;
-                        $extra[] = '__nat_refl_find';
+                        // `new $c(...)`: the registry finds the class, its constructor trampoline builds it (prelude/native,
+                        // loaded by the next front-end round)
+                        foreach ([self::NEW_DYN, '__nat_refl_find'] as $h) {
+                            $extra[] = $h;
+                            if (!isset($byName[$h]) && $collect) {
+                                $externs[$h] = true;
+                            }
+                        }
                         if (self::hasSpread($n->args)) {
                             // the argument array is built by the spread helper (LowerClosures::spreadLit)
                             $extra[] = self::DYN_SPREAD;
@@ -761,9 +771,13 @@ final class Lower
                     }
                     if ($n instanceof Call && isset(self::EXISTS[$n->function]) && \count($n->args) > 0
                         && (!($n->args[0] instanceof \Compile\Mir\StringConst) || $m->hasClassAlias)) {
-                        // a runtime class name: the registry answers
-                        $extra[] = '__nat_class_exists';
-                        $extra[] = '__nat_refl_find';
+                        // a runtime class name: the registry answers (prelude/native, loaded by the next front-end round)
+                        foreach (['__nat_class_exists', '__nat_refl_find'] as $h) {
+                            $extra[] = $h;
+                            if (!isset($byName[$h]) && $collect) {
+                                $externs[$h] = true;
+                            }
+                        }
                     }
                     if ($routed && !isset($byName[$route]) && $collect) {
                         // a route target from prelude/native: the next front-end round loads it
@@ -1099,6 +1113,7 @@ final class Lower
         if ($this->genPhase === 1) {
             $this->start($this->f->newBlock());
         }
+        $this->thunkRefRet = -1;
         if (isset(self::$thunks[$fd->name])) {
             $this->thunkEntry($fd);
         }
@@ -2033,9 +2048,9 @@ final class Lower
             $this->staticDecl($n);
             return;
         }
-        if ($n instanceof Ternary && $n->then !== null && (($n->type->kind === Type::KIND_CELL && !$this->own->condOwnedTemp($n))
-            || $n->type->kind === Type::KIND_VOID)) {
-            // a conditional whose value is dropped (the front end's dispatch of an array callable, a void `$o?->m()`): each arm a statement
+        if ($n instanceof Ternary && $n->then !== null && (!$this->own->condOwnedTemp($n) || $n->type->kind === Type::KIND_VOID)) {
+            // a conditional whose value is dropped (the front end's dispatch of an array callable or of a `$c::$p = v`
+            // store, a void `$o?->m()`): each arm a statement
             $thenB = $this->f->newBlock();
             $elseB = $this->f->newBlock();
             $join = $this->f->newBlock();
@@ -2262,6 +2277,25 @@ final class Lower
         if (RefPlan::retBox($this->fd)) {
             $r = $this->refReturnBox($v);
             $this->ownDrops($n, '');
+            $dropped = true;
+        } elseif ($k === 'c' && $this->thunkRefRet >= 0 && ($v instanceof \Compile\Mir\Invoke_ || $v instanceof Call)) {
+            // a by-ref target's thunk ({@see MemoryAbi::THUNK_REF_ARGC}): the box as a REF cell when asked, else the value
+            $r = $this->f->newVreg();
+            $refB = $this->f->newBlock();
+            $valB = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->thunkRefRet], 0, true, '', 'ne', $refB->id, $valB->id));
+            $this->start($refB);
+            $rv = \Compile\Mir\NodeClone::node($v);
+            $b = $rv instanceof Call ? $this->userCall($rv, true) : $this->invokeClosure($rv, true);
+            $this->emit(new LirOp('mov', $r, [$this->boxPayload($b, MemoryAbi::CELL_TAG_REF)]));
+            $this->br($join);
+            $this->start($valB);
+            $this->emit(new LirOp('mov', $r, [$this->cellReturn($n, $v)]));
+            $this->br($join);
+            $this->start($join);
+            $this->cellMark($r);
+            $this->retWord = $r;
             $dropped = true;
         } elseif ($k === 'c') {
             $r = $this->cellReturn($n, $v);
@@ -2961,6 +2995,12 @@ final class Lower
         $k = self::kind($n->type);
         if ($k === 'f') {
             return $this->expr($n);
+        }
+        if ($n instanceof Throw_) {
+            // a raising arm of a float conditional (the dispatch chain of a dynamic call ends in php's Error)
+            $this->throwStmt($n);
+            $this->start($this->f->newBlock());
+            return $this->fconst(0.0);
         }
         if ($n->type->isNumUnion()) {
             // an int|float read as a double: its arms converted (LowerNum)

@@ -262,6 +262,18 @@ final class RefPlan
             foreach ($fds as $tfd) {
                 $ok = $ok && self::retBox($tfd);
             }
+            if ($bound instanceof \Compile\Mir\Invoke_ && $bound->type->kind === Type::KIND_CELL) {
+                // `$r = &$f()`: bound at run time to the box a by-ref target's thunk answers, else a fresh one
+                // (MemoryAbi::THUNK_REF_ARGC); a box of a cell either way
+                $this->addressed[$n->target] = true;
+                $this->owning[$n->target] = true;
+                $this->cellRetBound[$n->target] = true;
+                $this->cellBound[$n->target] = true;
+                $this->binding[$n->target] = Type::cell();
+                $this->trefType[$n->target] = null;
+                $fds = [];
+                $ok = true;
+            }
             if (!$ok) {
                 $this->refuse('$' . $n->target . ' = &' . $n->call->kind . ' (needs a by-ref function call)');
             }
@@ -278,7 +290,7 @@ final class RefPlan
                 $this->binding[$n->target] = Type::cell();
                 $prev = \array_key_exists($n->target, $this->trefType) ? $this->trefType[$n->target] : $n->call->type;
                 $this->trefType[$n->target] = $prev !== null && $prev->kind === $n->call->type->kind && $n->call->type->kind !== Type::KIND_CELL ? $n->call->type : null;
-            } else {
+            } elseif (!($bound instanceof \Compile\Mir\Invoke_)) {
                 $this->trefType[$n->target] = null;
                 $this->binding[$n->target] ??= $n->call->type;
             }

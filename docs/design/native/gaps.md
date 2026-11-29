@@ -630,6 +630,21 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 24 (2026-11-29, `spike/native-r24`; detail: `stdlib.md` §65)
+
+- By-ref closure ABI: `MemoryAbi::THUNK_REF_ARGC` (argc bit 41, masked with the spread bit by every thunk). A dynamic
+  `$r = &$f()` sets it; a by-ref thunk whose box holds a cell answers a REF cell over the box, any other value is boxed
+  fresh by the site. Thunks of by-ref functions exist now (value context dereferences); known closures bind directly.
+- Front end: a dynamic `$c::m()` chain ends in php's `Class "X" not found` Error instead of null (ponytail: an existing
+  class without the method gets the same text); a join of two enum arrays has cell elements; a method call on a scalar
+  is typed `cell`; a bare `array` property of a `K|H` receiver is an array; `$erased + [literal shape]` is a
+  cell-keyed assoc. LLVM: runtime `class_exists` declares `strcasecmp`.
+- Native: discarded / owned-arm borrowed conditionals, a union receiver's shared slot addressed as its declarer's,
+  WeakMap / ArrayObject nested writes (fetch for writing, store back) and quiet nested probes / unsets, `(object)$scalar`,
+  a provably mismatched scalar at an array parameter raises at the boundary, registry helpers loaded for runtime class
+  names and `new $c` reached late, a raising arm of a float conditional.
+- Tally (3 020 cases): **pass 2988, wrong 3, refused 27** (base 2974 / 3 / 41). No case that passed fails.
+
 ## Round 22 (2026-11-29, `spike/native-r22`; detail: `stdlib.md` §63)
 
 - Backtraces, one frame record: a shadow-stack entry grows to {name, line, object, method name} only when the program

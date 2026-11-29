@@ -128,6 +128,12 @@ final class MirFixups
                 if ($n instanceof \Compile\Mir\StringConst && $user) {
                     ReflData::$lits[\strtolower(\ltrim($n->value, '\\'))] = true;
                 }
+                if (($n instanceof \Compile\Mir\PropertyAccess_ || $n instanceof \Compile\Mir\StoreProperty) && $n->object instanceof \Compile\Mir\LoadLocal
+                    && $n->object->type->kind === Type::KIND_UNION && ($sc = self::sharedSlotClass($ct ??= new ClassTable($m), $n->object->type, $n->property)) !== null) {
+                    // `$p->j` on a `K|H` local where every class holds the slot its common declarer laid out: read and
+                    // addressed as that class's (a by-ref argument, an element write), not switched per class
+                    $n->object->type = Type::obj($sc);
+                }
                 if ($n instanceof \Compile\Mir\MethodCall_ && $n->type->kind === Type::KIND_UNKNOWN && $n->object->type->kind === Type::KIND_CELL) {
                     // a method call on a cell receiver: per class at run time, its result boxed (LowerCellObjects::cellMethodCall)
                     $n->type = Type::cell();
@@ -385,6 +391,32 @@ final class MirFixups
     }
 
     /** Is `$fd` the program's own code (not the prelude, a prelude class's method or the stdlib)? */
+    /**
+     * The class that declares `$prop` for every concrete class of union `$t` (inherited, one offset, no magic / hook),
+     * else null.
+     */
+    private static function sharedSlotClass(ClassTable $ct, Type $t, string $prop): ?string
+    {
+        $ks = $ct->concreteOf($t);
+        if ($ks === null || $ks === []) {
+            return null;
+        }
+        $decl = '';
+        $off = -1;
+        foreach ($ks as $k) {
+            $cd = $ct->classes[$k];
+            $pm = $cd->propertyMeta[$prop] ?? null;
+            $o = $cd->propertyOffset($prop);
+            if ($pm === null || $pm->isStatic || $pm->declaringClass === '' || $o < 0 || $cd->propertyWidth($prop) !== 8 || $cd->isStruct || $cd->isExternClass
+                || ($cd->propHooks[$prop] ?? null) !== null || $ct->resolve($k, '__get') !== '' || ($off >= 0 && ($o !== $off || $pm->declaringClass !== $decl))) {
+                return null;
+            }
+            $decl = $pm->declaringClass;
+            $off = $o;
+        }
+        return $ct->has($decl) ? $decl : null;
+    }
+
     private static function userCode(Module $m, \Compile\Mir\FunctionDef $fd): bool
     {
         // compiler-synthesized functions (`__mc_static_callable…`, the reflection allocators) spell every class as a string

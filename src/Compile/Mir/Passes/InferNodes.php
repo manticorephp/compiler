@@ -1402,7 +1402,9 @@ trait InferNodes
         // by-ref parameter (`function &id(&$p) { return $p; }`) hands back the
         // address of a slot that IS a cell, so the alias is a cell and a store
         // through it boxes.
-        if ($t->kind === Type::KIND_CELL && $node->call->kind === Node::KIND_INVOKE) { $t = Type::unknown(); }
+        // Natively a dynamic `$r = &$f()` always binds a box of a cell (the thunk's REF answer, else a fresh box:
+        // MemoryAbi::THUNK_REF_ARGC), so the alias IS a cell there.
+        if ($t->kind === Type::KIND_CELL && $node->call->kind === Node::KIND_INVOKE && \Manticore\CompileArgs::$backend !== 'native') { $t = Type::unknown(); }
         $this->localTypes[$node->target] = $t;
         unset($this->refHeldType[$node->target], $this->refHeldMsg[$node->target], $this->refBoundCell[$node->target]);
         if ($t->kind === Type::KIND_CELL) { $this->refBoundCell[$node->target] = true; }
@@ -1576,7 +1578,9 @@ trait InferNodes
     private function unionWithErased(Type $known): Type
     {
         $e = $known->element;
-        if ($known->isShape() || $e === null || $e->kind === Type::KIND_CELL || $e->kind === Type::KIND_UNKNOWN) {
+        // (a literal shape claims its own keys and elements, not the erased side's: a cell-keyed assoc, as below)
+        if ($known->isShape()) { return Type::assoc(Type::cell(), Type::cell()); }
+        if ($e === null || $e->kind === Type::KIND_CELL || $e->kind === Type::KIND_UNKNOWN) {
             return $known;
         }
         return $known->isAssoc() ? Type::assoc($known->key ?? Type::string_(), Type::cell()) : Type::vec(Type::cell());
@@ -2247,7 +2251,11 @@ trait InferNodes
         $be = $b->element;
         if ($ae === null || $be === null) { return null; }
         if ($ae->kind === Type::KIND_UNKNOWN || $be->kind === Type::KIND_UNKNOWN) { return null; }
-        if ($ae->kind === $be->kind) { return null; }
+        // Two enums (or an enum beside a class) ride as ORDINALS: `$c ? E::cases() : F::cases()` read F's ordinals as
+        // E's cases under the then-arm's type. Elements of distinct classes there are a cell, each arm boxing its own.
+        $enumPair = $ae->kind === Type::KIND_OBJ && $be->kind === Type::KIND_OBJ && ($ae->class ?? '') !== ($be->class ?? '')
+            && (isset($this->enums[$ae->class ?? '']) || isset($this->enums[$be->class ?? '']));
+        if ($ae->kind === $be->kind && !$enumPair) { return null; }
         if ($a->isAssoc()) {
             $ak = $a->key;
             $bk = $b->key;
