@@ -2986,6 +2986,12 @@ final class Lower
         if ($k === 'f') {
             return $this->expr($n);
         }
+        if ($n instanceof Throw_) {
+            // a raising arm of a float conditional (the dispatch chain of a dynamic call ends in php's Error)
+            $this->throwStmt($n);
+            $this->start($this->f->newBlock());
+            return $this->fconst(0.0);
+        }
         if ($n->type->isNumUnion()) {
             // an int|float read as a double: its arms converted (LowerNum)
             return $this->numFloat($this->numArms($n));
