@@ -166,6 +166,12 @@ final class InsertMemoryOps implements Pass
                 && \Compile\Debug::$rcElemReadOwns) {
                 return Type::cell();
             }
+            // natively an erased element is a cell word: the loop variable co-owns it, as a `vec[cell]`'s, so a write
+            // to it (`$rec['k'] = v`) separates a copy the frame owns instead of the source's element
+            if (($at->element === null || $at->element->kind === Type::KIND_UNKNOWN) && \Compile\Debug::$rcElemReadOwns
+                && \Manticore\CompileArgs::$backend === 'native') {
+                return Type::cell();
+            }
             return self::elemReadCoOwns($at->element, $enums, $classes) ? $at->element : null;
         }
         // An ERASED subject (`mixed`, a decoded / untyped array) co-owns as a
