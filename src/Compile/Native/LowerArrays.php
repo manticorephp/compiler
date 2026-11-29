@@ -1822,6 +1822,37 @@ trait LowerArrays
             }
             return $r;
         }
+        if ($base instanceof \Compile\Mir\StaticProp_ && self::kind($base->type) === 'c' && ($bt = $this->globalBinding[$base->global] ?? null) !== null
+            && self::kind($bt) === 'a') {
+            // `$GLOBALS['list'][] = v` over a module cell `global $list` binds as a typed array: the binding's
+            // representation is the slot's, written as that typed static
+            $sp = clone $base;
+            $sp->type = $bt;
+            $n = clone $n;
+            $n->array = $sp;
+            $base = $sp;
+        }
+        if ($base instanceof \Compile\Mir\PropertyAccess_ && self::kind($base->object->type) === 'o' && self::kind($base->type) !== 'c'
+            && $this->ct->has($c = \ltrim($base->object->type->class ?? '', '\\')) && !$this->ct->isInterface($c)
+            && $this->ct->classes[$c]->propertyOffset($base->property) >= 0) {
+            $sk = self::kind($st = $this->slotType($c, $base->property));
+            if (($sk === 'i' || $sk === 'f') && self::enumOf($st) === null && $st->class !== 'Ffi\\Ptr') {
+                // an arm of `$this->$p[$k] = v` over an int / float property: php's Error, the value already evaluated
+                $r = $this->expr($n->value);
+                $this->raise('Error', $this->lit('Cannot use a scalar value as an array'), false);
+                $this->start($this->f->newBlock());
+                return $r;
+            }
+            if ($sk === 'c') {
+                // a cell slot the front end typed by what it holds (a `$r = &$this->$p` arm made it a reference slot):
+                // written as the cell it is
+                $pa = clone $base;
+                $pa->type = Type::cell();
+                $n = clone $n;
+                $n->array = $pa;
+                $base = $pa;
+            }
+        }
         if (self::kind($base->type) === 'c') {
             return $this->anyClassIs('ArrayAccess') ? $this->cellOffsetSet($n) : $this->cellStoreElement($n);
         }
