@@ -1217,12 +1217,17 @@ trait LowerCellObjects
         $join = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $nb->id));
         $this->start($ob);
-        if ($this->unsetViaObj < 0) {
+        $lc = \ltrim((string)($l->array->type->class ?? ''), '\\');
+        // ArrayObject / ArrayIterator fetch a missing level of a nested unset quietly (php's handler, #718)
+        $quiet = $this->unsetViaObj >= 0 && $l->array->type->kind === Type::KIND_OBJ && $this->ct->has($lc)
+            && ($this->ct->isA($lc, 'ArrayObject') || $this->ct->isA($lc, 'ArrayIterator'));
+        if ($this->unsetViaObj < 0 || $quiet) {
             $ex = $this->cellOffsetCall($c, 'offsetExists', $l, 'i');
             $get = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$ex], 0, true, '', 'eq', $no->id, $get->id));
             $this->start($get);
-        } else {
+        }
+        if ($this->unsetViaObj >= 0) {
             // a level of a nested unset (php's FETCH_DIM_UNSET: offsetGet alone); what it answers is a temporary
             $this->emit(new LirOp('const', $this->unsetViaObj, [], 1));
         }
