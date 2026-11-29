@@ -118,6 +118,16 @@ final class VecCopyOnAssign
                 }
             }
         }
+        if ($n instanceof MethodCall_) {
+            // an instance method's by-ref parameter (`$this->add($box[0])`): any declarer of the name answers, php
+            // requires an override's by-ref-ness to match
+            $mask = self::$methodRefMasks[$n->method] ?? null;
+            if ($mask !== null) {
+                foreach ($n->args as $i => $arg) {
+                    if (($mask[$i] ?? false) && self::rootedAt($arg, $name)) { return true; }
+                }
+            }
+        }
         foreach (Walk::children($n) as $ch) {
             if (self::refTaken($ch, $name, $statics)) { return true; }
         }
@@ -154,6 +164,12 @@ final class VecCopyOnAssign
      * @var array<string, bool[]>
      */
     public static array $refMasks = [];
+
+    /**
+     * Method name → by-ref mask over its ARGUMENTS (no `$this`), OR'd over every declaring class.
+     * @var array<string, bool[]>
+     */
+    public static array $methodRefMasks = [];
 
     /** Whether the local `$name` is handed to a free function's BY-REF parameter
      *  anywhere in `$n`. */

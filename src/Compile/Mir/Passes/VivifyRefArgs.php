@@ -178,6 +178,8 @@ final class VivifyRefArgs implements Pass
         $this->refMasks = [];
         $this->paramTypes = [];
         $this->anyByRef = false;
+        /** @var array<string, bool[]> $methodMasks */
+        $methodMasks = [];
         foreach ($module->functions as $fn) {
             $mask = [];
             $ptypes = [];
@@ -202,12 +204,25 @@ final class VivifyRefArgs implements Pass
                     : $p->type;
             }
             $this->refMasks[$fn->name] = $mask;
+            $cut = \strpos($fn->name, '__');
+            if ($cut > 0 && \in_array(true, $mask, true)) {
+                // by-ref args of `$o->m(…)`, $this dropped ({@see \Compile\Mir\VecCopyOnAssign::$methodRefMasks})
+                $m = \substr($fn->name, $cut + 2);
+                /** @var bool[] $mm */
+                $mm = $methodMasks[$m] ?? [];
+                $skip = ($fn->params[0]->name ?? '') === 'this' ? 1 : 0;
+                foreach ($mask as $pi => $br) {
+                    if ($pi >= $skip && $br) { $mm[$pi - $skip] = true; }
+                }
+                $methodMasks[$m] = $mm;
+            }
             $this->anyByRef = $this->anyByRef || \in_array(true, $mask, true);
             $this->paramTypes[$fn->name] = $ptypes;
         }
         // A by-value param handed on BY REF is written through, so the frame must
         // own it ({@see \Compile\Mir\VecCopyOnAssign::passedByRef}).
         \Compile\Mir\VecCopyOnAssign::$refMasks = $this->refMasks;
+        \Compile\Mir\VecCopyOnAssign::$methodRefMasks = $methodMasks;
         // method name → SOME declaring function, for an interface-typed
         // receiver. Keyed off the FIRST `__` so `C____construct` reads back as
         // `__construct` rather than `construct`.
