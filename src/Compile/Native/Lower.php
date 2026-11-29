@@ -2164,6 +2164,11 @@ final class Lower
         if (!($t instanceof LoadLocal) || !isset($this->ownLocals[$t->name]) || !isset($this->locals[$t->name])) {
             return -1;
         }
+        if (\in_array($this->localKind[$t->name] ?? '', ['i', 'f'], true)) {
+            // a scalar local holds no count, whatever flavor the plan gave it (a #[TypeDef] array's foreach value: the
+            // plan's cell, the loop's plain scalar)
+            return -1;
+        }
         return $this->locals[$t->name];
     }
 
