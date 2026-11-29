@@ -80,11 +80,30 @@ final class ClassTable
         }
     }
 
+    /** @var array<string, bool> classes whose slot reads can meet a lazy ghost (a candidate and its ancestors) */
+    public static array $lazyHolders = [];
+
+    private static function lazyCandidate(string $name): bool
+    {
+        if (\Compile\Debug::$lazyPrefixes === []) {
+            return true;
+        }
+        foreach (\Compile\Debug::$lazyPrefixes as $p) {
+            if (\str_starts_with($name, (string)$p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Give every class tree that has typed properties a constructor may leave unset its init bitmap
      * (`ClassDef::$initMapOffset` / `$initMapWords` / `$initMapProps`), as `EmitLlvm::grantInitMaps`
      * does: past the largest instance of the tree, one bit per word slot. Once per module.
-     * Readonly slots get a bit as well (their reinit guard). ponytail: no `unset($o->p)` or lazy ghosts.
+     * Readonly slots get a bit as well (their reinit guard). A program that makes lazy ghosts (`Debug::$lazyObjects`)
+     * tracks every typed property of the candidate classes (`Debug::$lazyPrefixes`, empty = every user class): a ghost
+     * starts with its bits clear and the read of a clear one runs its initializer ({@see $lazyHolders}).
+     * ponytail: an untyped slot of a ghost reads null without starting the initializer (it has no bit).
      */
     public static function grantInitMaps(Module $m): void
     {
@@ -92,6 +111,23 @@ final class ClassTable
         foreach ($classes as $cd) {
             if ($cd->initMapOffset >= 0) {
                 return;
+            }
+        }
+        self::$lazyHolders = [];
+        if (\Compile\Debug::$lazyObjects) {
+            foreach ($classes as $name => $cd) {
+                if ($cd->isPreludeClass || $cd->isExternClass || $cd->isStruct || !self::lazyCandidate((string)$name)) {
+                    continue;
+                }
+                foreach ($cd->propertyMeta as $pn => $pm) {
+                    if (!$pm->isStatic && $pm->typeHint !== '' && $cd->propertyOffset((string)$pn) >= 0) {
+                        $cd->propertyMaybeUninit[(string)$pn] = true;
+                    }
+                }
+                // a method of an ancestor reads a ghost's slots through the ancestor's type
+                for ($h = (string)$name; $h !== '' && isset($classes[$h]) && !isset(self::$lazyHolders[$h]); $h = $classes[$h]->parent) {
+                    self::$lazyHolders[$h] = true;
+                }
             }
         }
         // a typed property some `unset($o->p)` names is uninitialized again after it: tracked like one a constructor may

@@ -554,6 +554,7 @@ trait LowerRefs
             return;
         }
         $cd = $this->ct->classes[$c];
+        $this->lazyInit($c, $prop, $o, true);
         $bit = $cd->initMapBit($prop);
         $pm = $cd->propertyMeta[$prop] ?? null;
         if ($bit >= 0 && $pm !== null && ($pm->allowsNull() || \strtolower($pm->typeHint) === 'mixed')) {

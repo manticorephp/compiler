@@ -1949,6 +1949,7 @@ trait LowerObjects
         }
         $o = $this->expr($n->object);
         $this->nullGuard($n->object, $o, 'Attempt to assign property "' . $n->property . '" on null');
+        $this->lazyInit($c, $n->property, $o, true);
         if ($pk === 'c') {
             $v = $this->cellElemWord($n->value);
             if (self::kind(self::under($n->value)->type) === 'c' && self::nullableArrayHint($this->ct->classes[$c]->propertyMeta[$n->property]->typeHint ?? '')) {
@@ -2041,6 +2042,7 @@ trait LowerObjects
         if ($fresh) {
             $this->pushTmp($o, 'o');
         }
+        $this->lazyInit($c, $prop, $o, false);
         $bit = $cd->initMapBit($prop);
         $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
         $t = $this->f->newVreg();
@@ -2180,6 +2182,35 @@ trait LowerObjects
     }
 
     /** A store into a tracked property sets its bit in the init bitmap (`emitInitMark`). */
+    /**
+     * A lazy ghost's clear slot of `$c` ({@see ClassTable::$lazyHolders}): its initializer runs first
+     * (prelude/reflection.php `__mc_lazy_init`, a no-op for an ordinary object), as on the LLVM path: a read always, a
+     * write / isset / `??` (`$gate`) outside internal code, which writes raw.
+     */
+    private function lazyInit(string $c, string $prop, int $o, bool $gate): void
+    {
+        $cd = $this->ct->classes[$c];
+        if (!isset(ClassTable::$lazyHolders[$c]) || !$cd->initChecked($prop) || !isset($this->callees['__mc_lazy_init'])) {
+            return;
+        }
+        if ($gate && ($this->fd->isPrelude || ((\str_starts_with($this->fn, '__mir_') || \str_starts_with($this->fn, '__mc_')) && !\str_starts_with($this->fn, '__mc_pget_')))) {
+            return;
+        }
+        $bit = $cd->initMapBit($prop);
+        $t = $this->aluK('andi', $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS)), 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS));
+        $lz = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$t], 0, true, '', 'eq', $lz->id, $ok->id));
+        $saved = $this->enterCold($lz);
+        // (`object $o`: a cell parameter, the object borrowed)
+        $lp = $this->callees['__mc_lazy_init']->params[0] ?? null;
+        $this->call(self::symbol('__mc_lazy_init'), [$lp !== null && self::kind($lp->type) === 'c' ? $this->boxPayload($o, MemoryAbi::CELL_TAG_OBJ) : $o], '');
+        $this->checkExc($this->stmtLive);
+        $this->br($ok);
+        $this->cur = $saved;
+        $this->start($ok);
+    }
+
     private function initMark(string $c, string $prop, int $o): void
     {
         $cd = $this->ct->classes[$c];
@@ -4459,6 +4490,7 @@ trait LowerObjects
     private function slotIsset(string $c, PropertyAccess_ $t, int $o, int $off, string $pk): int
     {
         $cd = $this->ct->classes[$c];
+        $this->lazyInit($c, $t->property, $o, true);
         $d = $this->f->newVreg();
         $bit = $cd->initMapBit($t->property);
         if ($pk === 'o' || $pk === 'c') {
