@@ -1954,6 +1954,11 @@ trait LowerCells
             $this->start($this->f->newBlock());
             return [$this->cellConst(MemoryAbi::CELL_NULL), $this->kInt(0)];
         }
+        if (self::kind($l->array->type) === 'o' && $oc !== '' && $this->ct->has($oc) && $this->ct->methodFn($oc, 'offsetGet') !== '') {
+            // `isset($o['a']['b'])` / `$o['a'] ?? d` over an ArrayAccess object the front end typed: offsetExists, then
+            // offsetGet, as over a cell holding it
+            return $this->cellOffsetProbe($l, $no);
+        }
         if (($pp = self::probedProp($l->array)) !== null) {
             // `$a[$k]->l['x'] ?? d`: a missing / null element answers `$no`, never a property read of null; the
             // element is bound to a synthetic local and the probe goes on over the property read

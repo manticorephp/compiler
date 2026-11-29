@@ -673,6 +673,11 @@ final class Lower
                         $extra[] = $xc;
                     }
                     self::reboundScan($n, $byName, $ct);
+                    if ($n instanceof StoreElement && $n->array instanceof ArrayAccess_ && self::indirectModifiable($n->array)) {
+                        // `$map[$k][$j] = v` fetches the element for writing ({@see indirectStore})
+                        $ic = \ltrim((string)$n->array->array->type->class, '\\');
+                        $extra[] = $ct->methodFn($ic, $ic === 'WeakMap' ? 'offsetGet' : '__mcGetW');
+                    }
                     if (MirFixups::$rebinds && \str_starts_with($name, '__closure_')) {
                         // a closure a bind may hand another class's object (LowerClosures::reboundThis): every class's
                         // member of that name may answer
