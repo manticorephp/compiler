@@ -743,9 +743,14 @@ final class Lower
                         $extra[] = self::METHOD_EXISTS_DYN;
                     }
                     if ($n instanceof \Compile\Mir\NewDynObj) {
-                        // `new $c(...)`: the registry finds the class, its constructor trampoline builds it
-                        $extra[] = self::NEW_DYN;
-                        $extra[] = '__nat_refl_find';
+                        // `new $c(...)`: the registry finds the class, its constructor trampoline builds it (prelude/native,
+                        // loaded by the next front-end round)
+                        foreach ([self::NEW_DYN, '__nat_refl_find'] as $h) {
+                            $extra[] = $h;
+                            if (!isset($byName[$h]) && $collect) {
+                                $externs[$h] = true;
+                            }
+                        }
                         if (self::hasSpread($n->args)) {
                             // the argument array is built by the spread helper (LowerClosures::spreadLit)
                             $extra[] = self::DYN_SPREAD;
@@ -760,9 +765,13 @@ final class Lower
                     }
                     if ($n instanceof Call && isset(self::EXISTS[$n->function]) && \count($n->args) > 0
                         && (!($n->args[0] instanceof \Compile\Mir\StringConst) || $m->hasClassAlias)) {
-                        // a runtime class name: the registry answers
-                        $extra[] = '__nat_class_exists';
-                        $extra[] = '__nat_refl_find';
+                        // a runtime class name: the registry answers (prelude/native, loaded by the next front-end round)
+                        foreach (['__nat_class_exists', '__nat_refl_find'] as $h) {
+                            $extra[] = $h;
+                            if (!isset($byName[$h]) && $collect) {
+                                $externs[$h] = true;
+                            }
+                        }
                     }
                     if ($routed && !isset($byName[$route]) && $collect) {
                         // a route target from prelude/native: the next front-end round loads it

@@ -1277,7 +1277,8 @@ trait LowerObjects
                 if ($arm !== null && $arm->type->isArray() && self::cellElems($arm->type) !== self::cellElems($n->type)
                     && (self::cellElems($arm->type) || self::enumElems($arm->type))
                     && !($arm instanceof \Compile\Mir\ArrayLit && $arm->elements === [])
-                    && !($borrowed === false && self::cellElems($arm->type) && self::typedElems($n->type))) {
+                    && !($borrowed === false && self::cellElems($arm->type) && self::typedElems($n->type))
+                    && self::enumArmOf($arm, $n->type) === null) {
                     // ponytail: a cell-element arm of a typed-element conditional needs the LLVM path's de-cellify
                     // rebuild; its raw words would be read as the other shape (a typed arm of a cell one is boxed: ternArm)
                     $this->reject('array arm of another element shape', $arm->type->toString() . ' in ' . $n->type->toString());
@@ -1345,6 +1346,21 @@ trait LowerObjects
             $this->expr($arm);
             return;
         }
+        if ($fk === 'a' && $rt !== null && ($en = self::enumArmOf($arm, $rt)) !== null) {
+            // an enum array arm of a cell-element conditional (`$c ? E::cases() : F::cases()`): its ordinals converted to
+            // the case singletons, a fresh copy (held by the site when the conditional is borrowed)
+            $this->usedEnums[$en->name] = true;
+            $v = $this->argFor('a', $arm);
+            if (!$this->armIsFresh($arm, $fl)) {
+                $this->call(ArrayRuntime::RETAIN, [$v], '');
+            }
+            $v = $this->call(ArrayRuntime::ENUM_CELLS, [$v, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a');
+            if ($borrowed) {
+                $this->holdFrameResult($this->boxPayload($v, MemoryAbi::CELL_TAG_ARRAY));
+            }
+            $this->emit(new LirOp('mov', $d, [$v]));
+            return;
+        }
         $v = $this->argFor($fk, $arm);
         if (!$borrowed && !$this->armIsFresh($arm, $fl)) {
             $this->retainFlavor($fl, $v, $arm);
@@ -1373,6 +1389,15 @@ trait LowerObjects
             $v = $t;
         }
         $this->emit(new LirOp('mov', $d, [$v]));
+    }
+
+    /** The enum of a one-level enum array arm `$arm` of a cell-element array conditional typed `$rt`, else null. */
+    private static function enumArmOf(Node $arm, Type $rt): ?\Compile\Mir\EnumDef
+    {
+        if (!$rt->isArray() || !self::cellElems($rt) || !$arm->type->isArray() || $arm->type->element === null) {
+            return null;
+        }
+        return self::enumOf($arm->type->element);
     }
 
     /** A fresh (+1) arm of a conditional, a closure literal too; never null. */

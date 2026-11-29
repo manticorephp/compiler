@@ -2247,7 +2247,11 @@ trait InferNodes
         $be = $b->element;
         if ($ae === null || $be === null) { return null; }
         if ($ae->kind === Type::KIND_UNKNOWN || $be->kind === Type::KIND_UNKNOWN) { return null; }
-        if ($ae->kind === $be->kind) { return null; }
+        // Two enums (or an enum beside a class) ride as ORDINALS: `$c ? E::cases() : F::cases()` read F's ordinals as
+        // E's cases under the then-arm's type. Elements of distinct classes there are a cell, each arm boxing its own.
+        $enumPair = $ae->kind === Type::KIND_OBJ && $be->kind === Type::KIND_OBJ && ($ae->class ?? '') !== ($be->class ?? '')
+            && (isset($this->enums[$ae->class ?? '']) || isset($this->enums[$be->class ?? '']));
+        if ($ae->kind === $be->kind && !$enumPair) { return null; }
         if ($a->isAssoc()) {
             $ak = $a->key;
             $bk = $b->key;
