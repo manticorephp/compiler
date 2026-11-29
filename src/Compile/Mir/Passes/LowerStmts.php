@@ -868,6 +868,23 @@ trait LowerStmts
         $pre = [];
         $sk = $array->kind;
         if ($sk === Node::KIND_LOAD_LOCAL || $sk === Node::KIND_PROPERTY_ACCESS || $sk === Node::KIND_ARRAY_ACCESS || $sk === Node::KIND_STATIC_PROP) {
+            // the body's `$v = &$subject[$k]` re-reads the subject per element: a chain over a computed object
+            // (`foreach (mk()->arr as &$v)`) has that object evaluated once, into a local, as php does
+            $up = null;
+            $bot = $array;
+            while ($bot->kind === Node::KIND_PROPERTY_ACCESS || $bot->kind === Node::KIND_ARRAY_ACCESS) {
+                $up = $bot;
+                $bot = $bot->kind === Node::KIND_PROPERTY_ACCESS ? self::asPropertyAccessNode($bot)->object : self::asArrayAccessNode($bot)->array;
+            }
+            if ($up !== null && $bot->kind !== Node::KIND_LOAD_LOCAL && $bot->kind !== Node::KIND_STATIC_PROP) {
+                $tmp = '__fe_rb_' . $n;
+                $pre[] = new StoreLocal($tmp, $bot, Type::void());
+                if ($up->kind === Node::KIND_PROPERTY_ACCESS) {
+                    self::asPropertyAccessNode($up)->object = new LoadLocal($tmp, Type::unknown());
+                } else {
+                    self::asArrayAccessNode($up)->array = new LoadLocal($tmp, Type::unknown());
+                }
+            }
             $base = \Compile\Mir\NodeClone::node($array);
         } else {
             $tmp = '__fe_rb_' . $n;

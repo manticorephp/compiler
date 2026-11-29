@@ -2039,6 +2039,7 @@ final class LowerFromAst implements Pass
     }
 
     private static function asArrayAccessNode(Node $n): ArrayAccess_ { return $n; }
+    private static function asPropertyAccessNode(Node $n): \Compile\Mir\PropertyAccess_ { return $n; }
 
     /** @param array<string, true> $out */
     private static function collectRefTakenNames(Node $n, array &$out): void
