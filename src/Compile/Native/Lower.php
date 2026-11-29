@@ -103,7 +103,7 @@ final class Lower
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
         'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, '__unsafe_str_alloc' => true, '__unsafe_checked' => true, 'Runtime\\Unsafe\\find_byte' => true, 'Runtime\\Unsafe\\count_byte' => true, 'Runtime\\Unsafe\\replace_byte' => true, '__mc_sort_ints_raw' => true, '__mc_crc32b' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
         'array_key_first' => true, 'array_key_last' => true, 'int_to_ptr' => true, 'ptr_to_int' => true, 'ptr_offset' => true, 'fn_to_ptr' => true, 'current' => true, 'pos' => true, 'key' => true, 'next' => true, 'prev' => true, 'reset' => true, 'end' => true,
-        'str_bytes' => true, 'manticore_raw_str_bytes' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
+        'str_bytes' => true, 'manticore_raw_str_bytes' => true, 'manticore_box_int' => true, 'manticore_unbox_int' => true, 'manticore_tag' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
         'poke_i8' => true, 'poke_f64' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true,
         '__mir_obj_bag' => true, '__mir_fa_take' => true, '__mir_fa_takex' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true, '__mir_init_map_ptr' => true, '__mir_init_map_words' => true,

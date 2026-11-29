@@ -668,6 +668,43 @@ trait LowerCells
             }
             return $s;
         }
+        if (($fn === 'manticore_box_int' || $fn === 'manticore_unbox_int' || $fn === 'manticore_tag') && \count($n->args) === 1) {
+            // the raw tagged-word intrinsics (EmitLlvmBuiltins::biTaggedCall): box an int, read one back, the cell's tag
+            if ($fn === 'manticore_box_int') {
+                return $this->boxInt($this->expr($n->args[0]));
+            }
+            $c = $this->cellOf($n->args[0]);
+            $own = $this->cellOwned($n->args[0]);
+            if ($fn === 'manticore_unbox_int') {
+                $d = $this->call(CellRuntime::TO_INT, [$c], 'i');
+            } else {
+                // the tag nibble; BIGINT reads as INT, an untagged word (a double) as FLOAT
+                $d = $this->f->newVreg();
+                $t = $this->alu('and', $this->aluK('lsri', $c, MemoryAbi::CELL_TAG_SHIFT), $this->kInt(15));
+                $flt = $this->f->newBlock();
+                $tagged = $this->f->newBlock();
+                $big = $this->f->newBlock();
+                $plain = $this->f->newBlock();
+                $join = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_TAGGED_MIN)], 0, false, '', 'ls', $flt->id, $tagged->id));
+                $this->start($flt);
+                $this->emit(new LirOp('mov', $d, [$this->kInt(MemoryAbi::CELL_TAG_FLOAT)]));
+                $this->br($join);
+                $this->start($tagged);
+                $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::CELL_TAG_BIGINT, true, '', 'eq', $big->id, $plain->id));
+                $this->start($big);
+                $this->emit(new LirOp('mov', $d, [$this->kInt(MemoryAbi::CELL_TAG_INT)]));
+                $this->br($join);
+                $this->start($plain);
+                $this->emit(new LirOp('mov', $d, [$t]));
+                $this->br($join);
+                $this->start($join);
+            }
+            if ($own) {
+                $this->cellDrop($c);
+            }
+            return $d;
+        }
         $tags = ['is_int' => MemoryAbi::CELL_TAG_INT, 'is_string' => MemoryAbi::CELL_TAG_PTR, 'is_bool' => MemoryAbi::CELL_TAG_BOOL,
             'is_array' => MemoryAbi::CELL_TAG_ARRAY, 'is_null' => MemoryAbi::CELL_TAG_NULL, 'is_float' => MemoryAbi::CELL_TAG_FLOAT];
         if (!isset($tags[$fn]) || \count($n->args) !== 1) {
