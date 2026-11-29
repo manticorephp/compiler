@@ -1100,8 +1100,13 @@ trait LowerRefs
             if ($this->localKind[$t] !== 'c') {
                 $this->rejectNode($n);
             }
-            $a = $lv instanceof ArrayAccess_ ? $this->elemBox($lv, $n) : $this->propBox($lv, $n);
-            $this->call(RefRuntime::RETAIN, [$a], '');
+            if ($lv instanceof \Compile\Mir\PropertyAccess_ && self::kind($lv->object->type) === 'c' && $this->ct->classes !== []) {
+                // `$r = &mo()->arr` of an erased receiver: the slot's box by class ({@see erasedPropRef}, +1 taken there)
+                $a = $this->aluK('andi', $this->erasedPropRef($lv), MemoryAbi::CELL_PAYLOAD_MASK);
+            } else {
+                $a = $lv instanceof ArrayAccess_ ? $this->elemBox($lv, $n) : $this->propBox($lv, $n);
+                $this->call(RefRuntime::RETAIN, [$a], '');
+            }
         } elseif ($lv instanceof \Compile\Mir\StaticProp_) {
             $a = $this->staticBox($lv, $this->localKind[$t], $n);
         } else {
@@ -2016,9 +2021,14 @@ trait LowerRefs
         $nul = $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
         if ($p->refOut) {
             if ($pk === 'a' && !self::cellElems($p->type)) {
-                $this->reject('by-ref conversion into a typed-element array ($' . $p->name . ')', $p->type->toString());
+                // a typed-element out array (`openssl_cms_read(…, $certs)`): a fresh empty buffer the write-back
+                // recognises untouched (the slot keeps what it held, a null after `unset`), as for a null `?array`
+                $null = $this->call(ArrayRuntime::ALLOC, [$this->kInt(0), $this->kInt(0)], 'i');
+                $v = $this->f->newVreg();
+                $this->emit(new LirOp('mov', $v, [$null]));
+            } else {
+                $v = $this->nullOf($pk);
             }
-            $v = $this->nullOf($pk);
         } else {
             $pre = ($fd === null ? '' : $this->fnDisplay($fd)) . '(): Argument #' . (string)($pi + 1) . ' ($' . $p->name . ') must be of type ' . self::hintText($p->type, $nul);
             $sfx = ' given' . ($fd !== null && !$fd->isPrelude && $this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');

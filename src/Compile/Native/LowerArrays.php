@@ -438,6 +438,10 @@ trait LowerArrays
     /** A key evaluated more than once (nested write-back) must be side-effect free. */
     private function pureKey(Node $idx): void
     {
+        if ($idx instanceof \Compile\Mir\Cast && $idx->target === 'int' && self::kind($idx->operand->type) === 'f' && $idx->operand instanceof LoadLocal) {
+            // a float key truncated (MirFixups::castKey): the same int every time it is evaluated
+            return;
+        }
         if (!($idx instanceof LoadLocal || $idx instanceof IntConst || $idx instanceof StringConst)) {
             $this->reject('nested array write with a computed key', $idx->kind);
         }
@@ -911,6 +915,38 @@ trait LowerArrays
         return $h;
     }
 
+    /**
+     * `isset($s[$k][$j])` over a string: the inner offset probed ({@see strKeyed}, php's isset key rules), and only when
+     * it is set the one-byte string it reads is probed at `$j`.
+     */
+    private function nestedStrOffsetSet(ArrayAccess_ $t): int
+    {
+        /** @var ArrayAccess_ $in */
+        $in = $t->array;
+        $d = $this->kInt(0);
+        $ik = $this->strKeyed($in, 'coalesce');
+        if ($ik === null) {
+            return $d;
+        }
+        $yes = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->strOffsetSet($ik)], 0, true, '', 'eq', $join->id, $yes->id));
+        $this->start($yes);
+        $s1 = $this->expr($ik);
+        $tmp = "\0nso" . (string)$this->nCellRecv++;
+        $this->locals[$tmp] = $s1;
+        $this->localKind[$tmp] = 's';
+        $o = new ArrayAccess_(new LoadLocal($tmp, Type::string_()), $t->index, $t->type);
+        $o->line = $t->line;
+        $o->probe = true;
+        $ok = $this->strKeyed($o, 'isset');
+        $this->emit(new LirOp('mov', $d, [$ok === null ? $this->kInt(0) : $this->strOffsetSet($ok)]));
+        $this->release($s1);
+        $this->br($join);
+        $this->start($join);
+        return $d;
+    }
+
     /** @var array<string, bool> `fn:name` of locals the function being lowered names in an `unset` ({@see unsetsLocal}) */
     private array $unsetNames = [];
     private string $unsetFn = '';
@@ -1005,9 +1041,9 @@ trait LowerArrays
                 $h = $this->offsetCall($t->array, 'offsetExists', $t->index, null, Type::bool_());
             } elseif ($t instanceof LoadLocal && self::kind($t->type) === 'c') {
                 $h = $this->cellSet($t);
-            } elseif ($t instanceof LoadLocal && ($this->localKind[$t->name] ?? '') === 'c' && !$this->isRef($t->name)) {
+            } elseif ($t instanceof LoadLocal && ($this->localKind[$t->name] ?? '') === 'c' && (!$this->isRef($t->name) || !isset($this->unboundFlag[$t->name]))) {
                 // a cell local the front end typed otherwise at this read (`$a = 'old'` then extract() rebinds it, a name
-                // only extract() defines): its cell
+                // only extract() defines; a global made a cell, MirFixups::refCellGlobals): its cell
                 $h = $this->cellSet(new LoadLocal($t->name, Type::cell()));
             } elseif ($t instanceof LoadLocal && ($this->isRef($t->name) || isset($this->locals[$t->name])) && self::enumOf($t->type) === null
                 && \in_array(self::kind($t->type), ['s', 'o'], true) && ($this->localKind[$t->name] ?? '') === self::kind($t->type)) {
@@ -1071,6 +1107,10 @@ trait LowerArrays
                 && ($t->index->type->kind === Type::KIND_INT || isset($this->callees['__mir_str_offset_isset_key']))) {
                 // (a key of another type: php's isset key, PHP_INT_MIN when no string has it)
                 $h = $this->strOffsetSet($this->strKeyed($t, 'isset') ?? $t);
+            } elseif ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 's' && $t->array instanceof ArrayAccess_
+                && self::kind($t->array->array->type) === 's' && self::pureRecv($t->array->array) && self::pureIndex($t->array->index)
+                && self::pureIndex($t->index)) {
+                $h = $this->nestedStrOffsetSet($t);
             } elseif ($t instanceof ArrayAccess_ && $t->type->kind === Type::KIND_CELL) {
                 $h = $this->cellElemSet($t);
             } elseif ($t instanceof ArrayAccess_) {
@@ -1843,15 +1883,11 @@ trait LowerArrays
                 $this->start($this->f->newBlock());
                 return $r;
             }
-            if ($sk === 'c') {
-                // a cell slot the front end typed by what it holds (a `$r = &$this->$p` arm made it a reference slot):
-                // written as the cell it is
-                $pa = clone $base;
-                $pa->type = Type::cell();
-                $n = clone $n;
-                $n->array = $pa;
-                $base = $pa;
-            }
+        }
+        if (($pa = $this->cellSlotView($base)) !== null) {
+            $n = clone $n;
+            $n->array = $pa;
+            $base = $pa;
         }
         if (self::kind($base->type) === 'c') {
             return $this->anyClassIs('ArrayAccess') ? $this->cellOffsetSet($n) : $this->cellStoreElement($n);
@@ -2120,6 +2156,26 @@ trait LowerArrays
         return true;
     }
 
+    /**
+     * `$o->p` the front end typed by what the slot holds while the slot itself is a cell (a typed property a reference is
+     * taken to, {@see Program::$tref}): the same access typed cell, so a write / unset through it takes the cell-slot
+     * path; null for any other base.
+     */
+    private function cellSlotView(Node $base): ?\Compile\Mir\PropertyAccess_
+    {
+        if (!($base instanceof \Compile\Mir\PropertyAccess_) || self::kind($base->type) === 'c' || self::kind($base->object->type) !== 'o') {
+            return null;
+        }
+        $c = \ltrim($base->object->type->class ?? '', '\\');
+        if (!$this->ct->has($c) || $this->ct->isInterface($c) || $this->ct->classes[$c]->propertyOffset($base->property) < 0
+            || self::kind($this->slotType($c, $base->property)) !== 'c') {
+            return null;
+        }
+        $pa = clone $base;
+        $pa->type = Type::cell();
+        return $pa;
+    }
+
     private function unsetStmt(Unset_ $n): void
     {
         foreach ($n->targets as $t) {
@@ -2148,6 +2204,10 @@ trait LowerArrays
             if ($t instanceof \Compile\Mir\DynProp_) {
                 $this->dynPropUnset($t);
                 continue;
+            }
+            if ($t instanceof ArrayAccess_ && ($pa = $this->cellSlotView($t->array)) !== null) {
+                $t = clone $t;
+                $t->array = $pa;
             }
             if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'o') {
                 $this->offsetCall($t->array, 'offsetUnset', $t->index, null, Type::void());

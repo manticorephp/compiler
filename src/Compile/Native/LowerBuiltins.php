@@ -2330,7 +2330,7 @@ trait LowerBuiltins
         $mark = \count($this->tmpV);
         $s = $this->expr($n->array);
         $this->holdIfFresh($n->array, $s);
-        $i = $preludeKey ? $this->strKey($n->index, $n->probe ? 'isset' : 'read') : ($cellKey ? $this->cellStrOffset($n->index) : $this->expr($n->index));
+        $i = $preludeKey ? $this->strKey($n->index, $n->probe ? 'coalesce' : 'read') : ($cellKey ? $this->cellStrOffset($n->index) : $this->expr($n->index));
         $this->truncTmp($mark);
         $r = $this->call(StdRuntime::STR_AT, [$s, $i], 's');
         if (!$n->missThrows || $n->probe) {

@@ -91,6 +91,7 @@ final class MirFixups
             self::nullStatics($fd->body);
             $cellStores = self::cellStores($fd->body);
             $arrayLocals = self::arrayLocals($fd->body);
+            $nullSeen = Lower::nullObserved($fd->body);
             /** @var array<string, Type> $ptrLocals */
             $ptrLocals = [];
             $nullLocals = self::nullLocals($fd, $ptrLocals);
@@ -363,9 +364,10 @@ final class MirFixups
                     // `$r = null` (typed null / unknown) into a local the other stores type as an array: that array type
                     $n->type = $arrayLocals[$n->name];
                 }
-                if ($n instanceof StoreLocal && $n->type->isArray() && $n->value->kind === Node::KIND_NULL_CONST) {
+                if ($n instanceof StoreLocal && $n->type->isArray() && $n->value->kind === Node::KIND_NULL_CONST && !isset($nullSeen[$n->name])) {
                     // null into a local the front end typed as an array (`$w = null` for stream_select's by-ref sets):
-                    // native `[]` is the null buffer, so the empty literal is the same word (cells.md lead decision 2)
+                    // native `[]` is the null buffer, so the empty literal is the same word (cells.md lead decision 2);
+                    // a local whose null is observed is a cell (Lower::nullObserved) and keeps the null
                     $n->value = new ArrayLit([], $n->type);
                 }
                 if ($n instanceof \Compile\Mir\Invoke_ && $n->type->kind === Type::KIND_NULL) {
@@ -687,6 +689,8 @@ final class MirFixups
             $gl = [];
             /** @var string[] $srcs */
             $srcs = [];
+            /** @var array<string, int> $seen array local → 1 unset, 2 isset (whole) */
+            $seen = [];
             /** @var Node[] $stack */
             $stack = [$fd->body];
             while ($stack !== []) {
@@ -696,6 +700,12 @@ final class MirFixups
                     $decls[] = $n;
                 } elseif ($n instanceof \Compile\Mir\RefCell_ && $n->refSource instanceof LoadLocal) {
                     $srcs[] = $n->refSource->name;
+                } elseif ($n instanceof \Compile\Mir\Unset_ || $n instanceof \Compile\Mir\Isset_) {
+                    foreach ($n->targets as $t) {
+                        if ($t instanceof LoadLocal && ($n instanceof \Compile\Mir\Unset_ || $t->type->isArray())) {
+                            $seen[$t->name] = ($seen[$t->name] ?? 0) | ($n instanceof \Compile\Mir\Unset_ ? 1 : 2);
+                        }
+                    }
                 }
                 foreach ($n->children() as $c) {
                     if ($c !== null) {
@@ -708,11 +718,57 @@ final class MirFixups
                     $cells[$gl[$s]] = true;
                 }
             }
+            foreach ($seen as $s => $bits) {
+                if ($bits === 3 && isset($gl[$s])) {
+                    // an array global unset and then isset-tested: its null is observable, which a native array word
+                    // (`[]` is the null buffer) cannot tell from an empty array — a cell holds both
+                    $cells[$gl[$s]] = true;
+                }
+            }
         }
         self::$refCellGlobals = $cells;
         foreach ($decls as $d) {
             if (isset($cells[$d->cell])) {
                 $d->type = Type::cell();
+            }
+        }
+        if ($cells === []) {
+            return;
+        }
+        foreach ($m->functions as $fd) {
+            /** @var array<string, bool> $names locals bound to a cell global */
+            $names = [];
+            /** @var Node[] $stack */
+            $stack = [$fd->body];
+            /** @var Node[] $recv */
+            $recv = [];
+            /** @var LoadLocal[] $objs */
+            $objs = [];
+            while ($stack !== []) {
+                $n = \array_pop($stack);
+                if ($n instanceof \Compile\Mir\StaticLocalDecl_ && isset($cells[$n->cell])) {
+                    $names[$n->name] = true;
+                } elseif (($n instanceof \Compile\Mir\PropertyAccess_ || $n instanceof \Compile\Mir\MethodCall_) && $n->object instanceof LoadLocal
+                    && $n->object->type->kind !== Type::KIND_OBJ && $n->object->type->kind !== Type::KIND_CELL) {
+                    $recv[] = $n;
+                    $objs[] = $n->object;
+                }
+                foreach ($n->children() as $c) {
+                    if ($c !== null) {
+                        $stack[] = $c;
+                    }
+                }
+            }
+            foreach ($recv as $ri => $n) {
+                $o = $objs[$ri];
+                if (isset($names[$o->name])) {
+                    // a receiver read of a cell global the front end typed by a scope that never stores it (`$wp->items` in
+                    // main, the object made through `$GLOBALS`): the cell, read per class at run time
+                    $o->type = Type::cell();
+                    if ($n->type->kind === Type::KIND_UNKNOWN) {
+                        $n->type = Type::cell();
+                    }
+                }
             }
         }
     }

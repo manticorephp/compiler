@@ -1118,6 +1118,13 @@ final class Lower
             $this->thunkEntry($fd);
         }
         $this->scan($fd->body);
+        foreach (self::nullObserved($fd->body) as $nm => $_) {
+            if (($this->localKind[$nm] ?? '') === 'a' && !isset($this->paramNames[$nm]) && !$this->isRef($nm)) {
+                // an array local unset and then isset-tested: its null is observable, which a native array word (`[]` is
+                // the null buffer) cannot tell from an empty array — a cell local holds both (as MirFixups::refCellGlobals)
+                $this->localKind[$nm] = 'c';
+            }
+        }
         $this->boxWidenedParams($fd, $first);
         $this->refKinds();
         $this->refEntry();
@@ -1252,6 +1259,38 @@ final class Lower
             }
         }
         return false;
+    }
+
+    /** @return array<string, bool> locals some `unset($x)` and some `isset($x)` name whole */
+    public static function nullObserved(Node $body): array
+    {
+        /** @var array<string, int> $seen */
+        $seen = [];
+        /** @var Node[] $stack */
+        $stack = [$body];
+        while ($stack !== []) {
+            $n = \array_pop($stack);
+            if ($n instanceof \Compile\Mir\Unset_ || $n instanceof \Compile\Mir\Isset_) {
+                foreach ($n->targets as $t) {
+                    if ($t instanceof LoadLocal) {
+                        $seen[$t->name] = ($seen[$t->name] ?? 0) | ($n instanceof \Compile\Mir\Unset_ ? 1 : 2);
+                    }
+                }
+            }
+            foreach ($n->children() as $c) {
+                if ($c !== null) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        /** @var array<string, bool> $out */
+        $out = [];
+        foreach ($seen as $nm => $bits) {
+            if ($bits === 3) {
+                $out[$nm] = true;
+            }
+        }
+        return $out;
     }
 
     /** Local classes from every store, and the ownership registrations. */
