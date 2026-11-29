@@ -1,0 +1,5 @@
+drop c
+== c
+drop a
+== a
+end
