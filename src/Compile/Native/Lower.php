@@ -407,6 +407,7 @@ final class Lower
     {
         /** @var array<string, bool> $externs */
         $externs = [];
+        MirFixups::userLits($m);
         self::walk($m, true, $externs);
         return $externs;
     }

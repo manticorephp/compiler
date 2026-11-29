@@ -422,6 +422,33 @@ final class MirFixups
         return $ct->has($decl) ? $decl : null;
     }
 
+    /**
+     * The string literals of user code ({@see ReflData::$lits}): the stdlib demand walk ({@see Lower::externCallees})
+     * reads the registry roots before {@see run} fills them, and must root the classes user code spells.
+     */
+    public static function userLits(Module $m): void
+    {
+        ReflData::$lits = [];
+        foreach ($m->functions as $fd) {
+            if (!self::userCode($m, $fd)) {
+                continue;
+            }
+            /** @var Node[] $stack */
+            $stack = [$fd->body];
+            while ($stack !== []) {
+                $n = \array_pop($stack);
+                if ($n instanceof \Compile\Mir\StringConst) {
+                    ReflData::$lits[\strtolower(\ltrim($n->value, '\\'))] = true;
+                }
+                foreach ($n->children() as $c) {
+                    if ($c !== null) {
+                        $stack[] = $c;
+                    }
+                }
+            }
+        }
+    }
+
     private static function userCode(Module $m, \Compile\Mir\FunctionDef $fd): bool
     {
         // compiler-synthesized functions (`__mc_static_callable…`, the reflection allocators) spell every class as a string
