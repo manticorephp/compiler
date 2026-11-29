@@ -241,7 +241,10 @@ function __nat_closure_view(mixed $c): array
     return $d;
 }
 
-/** The frame objects of the trace a fresh `$e` recorded here into its trace vecs (lowered natively: ObjectRuntime::BT_OBJS). */
+/**
+ * The frame objects of the trace a fresh `$e` recorded here into its trace vecs (lowered natively: ObjectRuntime::BT_OBJS);
+ * untouched when the program records none (only the prelude calls `debug_backtrace`: `debug_print_backtrace`).
+ */
 function __nat_bt_objs(Exception $e): void
 {
 }
@@ -257,6 +260,7 @@ function debug_backtrace(int $options = 1, int $limit = 0): array
     $t = $e->getTrace();
     \array_shift($t);
     if (($options & 1) !== 0) {
+        $e->traceLines = [];
         __nat_bt_objs($e);
         $n = \count($t);
         for ($i = 0; $i < $n; $i++) {
