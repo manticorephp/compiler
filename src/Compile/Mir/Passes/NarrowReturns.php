@@ -414,7 +414,8 @@ final class NarrowReturns implements Pass
         //
         // Only in the FULL pass: the early one exists to leave shapes that
         // Monomorphize will still change, and an object return is not one.
-        if (!$this->concreteOnly && $this->isObjectish($first)) {
+        // A declared `: array` returning an object is php's TypeError at the return, never an object contract (#842).
+        if (!$this->concreteOnly && $this->isObjectish($first) && !$fn->returnArrayHinted) {
             return $this->narrowObjectReturn($fn, $returns);
         }
         if (!$first->isArray()) { return false; }

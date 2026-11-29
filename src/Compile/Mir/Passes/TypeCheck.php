@@ -93,6 +93,9 @@ final class TypeCheck
     /** @var array<string, Type> non-generator fn → declared int|float|string return type */
     private array $declaredScalarReturns = [];
 
+    /** @var array<string, bool> non-generator fn with a bare `array` / `?array` return hint → nullable */
+    private array $arrayHintedReturns = [];
+
     /** @var array<string, \Compile\Mir\ClassDef> */
     private array $classes = [];
 
@@ -126,6 +129,7 @@ final class TypeCheck
             if (!$fn->isGenerator && ($dk === Type::KIND_INT || $dk === Type::KIND_FLOAT || $dk === Type::KIND_STRING)) {
                 $this->declaredScalarReturns[$fn->name] = $module->declaredReturnTypes[$fn->name] ?? $fn->returnType;
             }
+            if (!$fn->isGenerator && $fn->returnArrayHinted) { $this->arrayHintedReturns[$fn->name] = $fn->returnNullHinted; }
         }
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
@@ -268,6 +272,16 @@ final class TypeCheck
         if ($n->kind === Node::KIND_RETURN && $n->value !== null) {
             $want = $this->declaredScalarReturns[$inFn] ?? null;
             if ($want !== null) { $n->value = $this->scalarCast($n->value, $want, $inFn, $this->fnDisplay($inFn) . '(): Return value must be of type ' . $this->phpTypeName($want) . ', %s returned'); }
+            if (isset($this->arrayHintedReturns[$inFn]) && $n->value->type->kind === Type::KIND_OBJ) {
+                // an object out of a declared `: array` (a method's Generator, #842): evaluated, then php's TypeError
+                $msg = new \Compile\Mir\Concat(new \Compile\Mir\Concat(
+                    new \Compile\Mir\StringConst($this->fnDisplay($inFn) . '(): Return value must be of type ' . ($this->arrayHintedReturns[$inFn] ? '?' : '') . 'array, ', Type::string_()),
+                    new Call('get_debug_type', [$n->value], Type::string_())),
+                    new \Compile\Mir\StringConst(' returned', Type::string_()));
+                $t = new Call('__mir_throw_type_error', [$msg], Type::unknown());
+                $t->line = $n->line;
+                $n->value = $t;
+            }
         } elseif ($n->kind === Node::KIND_STORE_ELEMENT || $n->kind === Node::KIND_ARRAY_ACCESS) {
             // A local whose FINAL type is `null` used as an array key is php's "" key.
             if ($n->array->type->isArray() && $n->index->kind === Node::KIND_LOAD_LOCAL
