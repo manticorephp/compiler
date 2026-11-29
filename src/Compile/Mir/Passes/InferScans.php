@@ -4357,6 +4357,12 @@ trait InferScans
             if ($a->kind !== Node::KIND_ARRAY_ACCESS || !$this->isCoercibleScalarKind($ak)) { return; }
         } else {
             if (!$this->isCoercibleScalarKind($pk)) { return; }
+            if ($ak === $pk && !$p->refOut && $a->kind === Node::KIND_ARRAY_ACCESS && $a->array->kind === Node::KIND_LOAD_LOCAL) {
+                // `inc($m[3])` over `int &$n`: a missing key is vivified as null before php's TypeError for it, so the
+                // array must be able to hold that null (#839). ponytail: locals only; a present key is not proven.
+                $elems[$a->array->name] = true;
+                return;
+            }
             if (!$this->isCoercibleScalarKind($ak) || $ak === $pk) { return; }
             if ($a->kind === Node::KIND_LOAD_LOCAL) {
                 $names[$a->name] = true;

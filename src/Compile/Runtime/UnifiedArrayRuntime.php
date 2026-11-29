@@ -3990,6 +3990,13 @@ final class UnifiedArrayRuntime
         return [$join, $phi->value()];
     }
 
+    /** The null word a vivified element of array `$arr` holds: CELL_NULL in a cell-hinted buffer, else 0. */
+    private function vivifyNullIr(Block $b, Value $arr): Value
+    {
+        $flags = $b->load(Type::i64(), $this->hdr($b, $arr, MemoryAbi::ARRAY_FLAGS_OFFSET));
+        return $b->select($this->cellHintIr($b, $flags), Value::int(Type::i64(), MemoryAbi::CELL_NULL), Value::int(Type::i64(), 0));
+    }
+
     /** i1: the buffer's element hint says its slots are cells. */
     private function cellHintIr(Block $b, Value $flags): Value
     {
@@ -4040,9 +4047,10 @@ final class UnifiedArrayRuntime
         $present = $live->call('__mir_array_isset_int', Type::i64(), [$cow, $key]);
         $live->brIf($live->icmp('eq', $present, Value::int(Type::i64(), 0)), $vivify, $locate);
 
-        // Auto-vivify the absent key to 0 (may relocate / promote to hashed).
+        // Auto-vivify the absent key to null (may relocate / promote to hashed): a cell buffer's null is CELL_NULL, a raw
+        // word 0 there decodes as float 0.0 (`f($m[5])` over an untyped by-ref param, #839).
         $sv = $vivify->call('__mir_array_set_int', Type::ptr(),
-            [$cow, $key, Value::int(Type::i64(), 0)]);
+            [$cow, $key, $this->vivifyNullIr($vivify, $cow)]);
         $vivify->store($vivify->ptrtoint($sv, Type::i64()), $slotAddr);
         $vivify->br($locate);
 
@@ -4636,7 +4644,7 @@ final class UnifiedArrayRuntime
         $live->brIf($live->icmp('eq', $present, Value::int(Type::i64(), 0)), $vivify, $locate);
 
         $sv = $vivify->call('__mir_array_set_str', Type::ptr(),
-            [$cow, $key, Value::int(Type::i64(), 0), Value::int(Type::i64(), 0), Value::int(Type::i64(), 0)]);
+            [$cow, $key, $this->vivifyNullIr($vivify, $cow), Value::int(Type::i64(), 0), Value::int(Type::i64(), 0)]);
         $vivify->store($vivify->ptrtoint($sv, Type::i64()), $slotAddr);
         $vivify->br($locate);
 

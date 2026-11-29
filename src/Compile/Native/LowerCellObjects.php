@@ -590,7 +590,7 @@ trait LowerCellObjects
     private function cellPropRead(PropertyAccess_ $n): int
     {
         $rk = self::kind($n->type);
-        if ($rk === 'o' || $rk === 's') {
+        if ($rk === 'o' || $rk === 's' || ($rk === 'i' && self::enumOf($n->type) === null) || $rk === 'f') {
             // a typed read off a cell receiver (the front end's claim of the slot's class): the cell read, then its payload
             // (a borrow, as the cell read is; null the null object / string)
             $c = $this->cellPropRead(new PropertyAccess_($n->object, $n->property, Type::cell()));

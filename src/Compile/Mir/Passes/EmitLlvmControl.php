@@ -1745,6 +1745,10 @@ trait EmitLlvmControl
                 $out .= '  br label %' . $plainL . "\n";
             }
             $out .= $plainL . ":\n";
+            if ($fe->byRef) {
+                // a by-ref walk of the property copy would drop every write (#838): the Error of the arm above
+                $out .= $this->emitThrowIf('true', 'Error', 'foreach by reference over the properties of an object held in a mixed value is not supported');
+            }
             $pp = $this->ssa->allocReg();
             $out .= '  ' . $pp . ' = inttoptr i64 ' . $word . " to ptr\n";
             $out .= $this->emitObjectVarsOfPtr($pp);
@@ -1762,6 +1766,13 @@ trait EmitLlvmControl
         } elseif ($bk === Type::KIND_CELL || $bk === Type::KIND_UNKNOWN) {
             $out .= $this->coerceToI64();
             $subj = $this->lastValue;
+            if ($fe->byRef) {
+                // an object here would be walked as an array header (#838): php walks its properties by reference,
+                // which this path has no model for — the native backend's Error, before the walk
+                $out .= $this->untagCarrierIr($subj);
+                $out .= $this->objectProbeIr($this->lastValue);
+                $out .= $this->emitThrowIf($this->objectProbeReg, 'Error', 'foreach by reference over the properties of an object held in a mixed value is not supported');
+            }
             $out .= $this->foreachSubjectCheckIr($subj);
             $out .= $this->arrayPtrOrEmptyIr($subj);
             $this->lastValue = $this->arrayPtrReg;

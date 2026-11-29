@@ -1236,6 +1236,47 @@ trait LowerArrays
     {
         $l = $n->left;
         if ($l instanceof ArrayAccess_ && self::kind($l->array->type) === 'o' && self::enumOf($l->array->type) === null
+            && (!self::pureRecv($l->array) || !self::pureIndex($l->index)) && $this->ct->isA(\ltrim((string)($l->array->type->class ?? ''), '\\'), 'ArrayAccess')
+            && \in_array(self::kind($l->index->type), ['i', 's', 'c'], true)) {
+            // `f()[g()] ?? d` on an ArrayAccess object: the receiver and the key evaluated once (php), into synthetic
+            // locals the probe below reads twice (offsetExists, offsetGet)
+            $mark = \count($this->tmpV);
+            /** @var array<int, string> $own vreg → kind released after */
+            $own = [];
+            $nl = clone $l;
+            if (!self::pureRecv($l->array)) {
+                $o = $this->expr($l->array);
+                if ($this->freshObj($l->array)) {
+                    $this->pushTmp($o, 'o');
+                    $own[$o] = 'o';
+                }
+                $tn = '__aar' . (string)$this->kfN++;
+                $this->localKind[$tn] = 'o';
+                $this->locals[$tn] = $o;
+                $nl->array = new LoadLocal($tn, $l->array->type);
+            }
+            if (!self::pureIndex($l->index)) {
+                $ik = self::kind($l->index->type);
+                $kv = $ik === 'c' ? $this->cellOf($l->index) : $this->expr($l->index);
+                if ($ik === 'c' ? $this->cellOwned($l->index) : ($ik === 's' && $this->freshStr($l->index))) {
+                    $this->pushTmp($kv, $ik);
+                    $own[$kv] = $ik;
+                }
+                $tn = '__aak' . (string)$this->kfN++;
+                $this->localKind[$tn] = $ik;
+                $this->locals[$tn] = $kv;
+                $nl->index = new LoadLocal($tn, $l->index->type);
+            }
+            $nc = clone $n;
+            $nc->left = $nl;
+            $r = $this->coalesce($nc);
+            $this->truncTmp($mark);
+            foreach ($own as $v => $k) {
+                $this->releaseKind($k, $v);
+            }
+            return $r;
+        }
+        if ($l instanceof ArrayAccess_ && self::kind($l->array->type) === 'o' && self::enumOf($l->array->type) === null
             && self::pureRecv($l->array) && self::pureIndex($l->index) && $this->ct->isA(\ltrim((string)($l->array->type->class ?? ''), '\\'), 'ArrayAccess')) {
             // `$o[$k] ?? d` on an ArrayAccess object: php's offsetExists, then offsetGet; a null value is not set. The
             // probe's owned cell (null when absent) is the left of a cell `??`
@@ -2010,6 +2051,10 @@ trait LowerArrays
                 } else {
                     $this->emit(new LirOp('const', $this->locals[$t->name], [], $k === 'c' ? MemoryAbi::CELL_NULL : 0));
                 }
+                continue;
+            }
+            if ($t instanceof LoadLocal && \str_starts_with($t->name, '__fb_')) {
+                // a spilled temp whose only store sat in an arm the type guard removed: never assigned, nothing to clear
                 continue;
             }
             if ($t instanceof \Compile\Mir\PropertyAccess_) {

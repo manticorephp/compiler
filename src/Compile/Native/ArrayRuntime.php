@@ -66,6 +66,8 @@ final class ArrayRuntime
     public const KEY_MSG = '__nrt_key_msg';
     public const KEY_MSG_S = '__nrt_key_msg_s';
     public const KEY_MSG_C = '__nrt_key_msg_c';
+    /** `soff_msg_c(key)` → php's `Uninitialized string offset 5` for an int-valued key cell, +1 (a string base's miss). */
+    public const SOFF_MSG_C = '__nrt_soff_msg_c';
 
     /** `(l, r)` → a fresh array: php's `l + r` over arrays of one element hint (keys of `l` win). */
     /** `(a)` → a fresh cell-hinted array with `a`'s keys and every element boxed; consumes the caller's reference to `a`. */
@@ -234,7 +236,7 @@ final class ArrayRuntime
             $this->implode($b);
         } elseif ($name === self::IMPLODE_N) {
             $this->implodeN($b);
-        } elseif ($name === self::KEY_MSG || $name === self::KEY_MSG_S || $name === self::KEY_MSG_C) {
+        } elseif ($name === self::KEY_MSG || $name === self::KEY_MSG_S || $name === self::KEY_MSG_C || $name === self::SOFF_MSG_C) {
             $this->keyMsg($b, $name);
         } elseif ($name === self::UNION) {
             $this->union($b);
@@ -2019,6 +2021,17 @@ final class ArrayRuntime
     private function keyMsg(LirBuilder $b, string $name): void
     {
         $k = $b->param();
+        if ($name === self::SOFF_MSG_C) {
+            $isStr = $b->f->newVreg();
+            $kv = $b->f->newVreg();
+            CellRuntime::keyOf($b, $this->rt, $k, $isStr, $kv);
+            $this->rt->data['nrt_soff_head'] = Runtime::literal('Uninitialized string offset ');
+            $v = $b->call(Runtime::ITOA, [$kv]);
+            $r = $b->call(Runtime::CONCAT, [$b->adr('nrt_soff_head', MemoryAbi::STRING_HEADER_SIZE), $v]);
+            $b->call(Runtime::RELEASE, [$v], false);
+            $b->ret($r);
+            return;
+        }
         if ($name === self::KEY_MSG_C) {
             $isStr = $b->f->newVreg();
             $kv = $b->f->newVreg();
@@ -2033,6 +2046,15 @@ final class ArrayRuntime
             return;
         }
         $str = $name === self::KEY_MSG_S;
+        if ($str) {
+            // a canonical int string is the int key (`$a['9']` misses key 9): php names it unquoted
+            $ci = $b->block();
+            $sb = $b->block();
+            self::canonBranch($b, $k, $ci, $sb);
+            $b->at($ci);
+            $b->ret($b->call(self::KEY_MSG, [$this->canonValue($b)]));
+            $b->at($sb);
+        }
         $head = 'Undefined array key ' . ($str ? '"' : '');
         $this->rt->data['nrt_km_head' . ($str ? 's' : '')] = Runtime::literal($head);
         $h = $b->adr('nrt_km_head' . ($str ? 's' : ''), MemoryAbi::STRING_HEADER_SIZE);
