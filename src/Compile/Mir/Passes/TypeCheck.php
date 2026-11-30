@@ -317,6 +317,14 @@ final class TypeCheck
                         $n->value = self::intToFloatValue($n->value, true);
                         return;
                     }
+                    if ($pt->kind === Type::KIND_STRING && $n->value->type->kind === Type::KIND_OBJ) {
+                        // coercive mode: an object into a `string` slot is its `__toString` (symfony
+                        // `$arg->name = (new UnicodeString($n))->kebab()`); left alone, the slot held the pointer
+                        $cast = new \Compile\Mir\Cast('string', $n->value, Type::string_());
+                        $cast->line = $n->value->line;
+                        $n->value = $cast;
+                        return;
+                    }
                     $n->value = $this->scalarCast($n->value, $pt, $inFn, 'Cannot assign %s to property ' . $cls . '::$' . $n->property . ' of type ' . $this->phpTypeName($pt));
                     return;
                 }
