@@ -625,6 +625,13 @@ trait LowerClasses
                 if ($pt->kind === Type::KIND_UNKNOWN && $this->isBareArrayHint($veff)) {
                     $pt = Type::vec(Type::unknown());
                 }
+                // A typed scalar static with no default starts UNINITIALIZED, which a raw int / float slot cannot say
+                // (`isset(self::$stdinIsInteractive)` read the zero as set, natively refused): a cell slot, whose null
+                // is that state (ponytail: a read before the first store answers null where php raises).
+                if ($prop->default === null && $prop->typeHint !== null && $prop->typeHint !== '' && \in_array($pt->kind,
+                    [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL, Type::KIND_STRING], true)) {
+                    $pt = Type::cell();
+                }
                 // A REIFIED specialization declares NO static of its own: PHP has
                 // ONE static slot per class, shared by every binding of it, and a
                 // spec that registered its own would silently give each binding a
