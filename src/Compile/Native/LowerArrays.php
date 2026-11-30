@@ -76,7 +76,8 @@ trait LowerArrays
         if ($k === Type::KIND_STRING) {
             return MemoryAbi::ARRAY_ELEM_HINT_STR;
         }
-        if ($k === Type::KIND_CELL) {
+        if ($k === Type::KIND_CELL || $k === Type::KIND_NULL) {
+            // (a null value is stored as the null cell)
             return MemoryAbi::ARRAY_ELEM_HINT_CELL;
         }
         if (($k === Type::KIND_OBJ || $k === Type::KIND_UNION) && self::kind($t) === 'o') {
@@ -1395,6 +1396,24 @@ trait LowerArrays
         if ($fk === 'c') {
             return $this->cellCoalesce($n);
         }
+        if ($fk === 'a' && $l instanceof \Compile\Mir\StaticProp_ && self::kind($l->type) === 'a' && !\str_starts_with($l->global, '@g_')) {
+            // `self::$formatters ??= init()` over an array static with no default (a lazy init, symfony ProgressIndicator):
+            // set unless its buffer is the null one, as isset() reads it (ponytail: an initialized `[]` reads unset too)
+            $d = $this->f->newVreg();
+            $fl = $this->own->condOwnedTemp($n) ? $this->own->condFlavor($n->type) : '';
+            $set = $this->f->newBlock();
+            $unset = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->ldw($this->staticSlot($l->global, 'a'), 0)], 0, true, '', 'eq', $unset->id, $set->id));
+            $this->start($set);
+            $this->ternArm($l, 'a', $fl, $d);
+            $this->br($join);
+            $this->start($unset);
+            $this->ternArm($n->right, 'a', $fl, $d);
+            $this->br($join);
+            $this->start($join);
+            return $d;
+        }
         if ($fk === 'a' && self::kind($l->type) === 'a' && $n->right instanceof \Compile\Mir\ArrayLit && $n->right->elements === []
             && !($l instanceof ArrayAccess_) && !($l instanceof \Compile\Mir\PropertyAccess_)) {
             // `$a ?? []` over an array value: natively a null array is the empty buffer, so the left is the answer
@@ -1981,8 +2000,9 @@ trait LowerArrays
         $kk = $append ? '' : $this->keyKind($n->index);
         $key = $append ? -1 : $this->expr($n->index);
         $slot = self::elemKind($base->type);
-        if ($slot === '' && self::kind($n->value->type) === 'c' && self::cellElems($base->type)) {
-            // an element type the front end left unknown holds cells (a typed store into it boxes, below)
+        if ($slot === '' && (self::kind($n->value->type) === 'c' || $n->value->type->kind === Type::KIND_NULL) && self::cellElems($base->type)) {
+            // an element type the front end left unknown holds cells (a typed store into it boxes, below); null is a cell
+            // (`$this->files[$f] = null` into a bare `array` property)
             $slot = 'c';
         }
         $w = $this->slotWord($n->value, $slot);
