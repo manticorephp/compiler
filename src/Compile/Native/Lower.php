@@ -1564,6 +1564,10 @@ final class Lower
             }
             return $v;
         }
+        if (self::kind($n->type) === 'f') {
+            // a float operand of a bitwise / shift operator (`round($b / 255) << 2`): php's float → int, as a cell's
+            return $this->call(CellRuntime::TO_INT, [$this->boxFloat($this->asF($n))], 'i');
+        }
         $this->int($n);
         return $this->expr($n);
     }
@@ -3553,8 +3557,8 @@ final class Lower
                     $this->cellDrop($c);
                 }
             } else {
-                $this->int($n->operand);
-                $a = $this->expr($n->operand);
+                // (a float operand: php's float → int, {@see intOperand})
+                $a = $this->intOperand($n->operand);
             }
             if ($n instanceof Neg) {
                 return $this->checkedInt('sub', $this->kInt(0), $a);
