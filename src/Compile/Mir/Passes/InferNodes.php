@@ -2716,6 +2716,9 @@ trait InferNodes
             elseif ($bt->kind === Type::KIND_NULL && $this->isValueKind($result)) {
                 $result = $this->nullableOf($result);
             }
+            // a `callable` arm beside a `null` one stays callable, as a ternary pairs them (null is the empty callable)
+            elseif ($result->kind === Type::KIND_NULL && $bt->kind === Type::KIND_CLOSURE) { $result = $bt; }
+            elseif ($bt->kind === Type::KIND_NULL && $result->kind === Type::KIND_CLOSURE) { /* keep */ }
             else { $result = Type::unknown(); }
         }
         $this->localTypes = $exit ?? $condState;
