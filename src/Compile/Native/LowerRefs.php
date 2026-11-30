@@ -1801,6 +1801,10 @@ trait LowerRefs
         if ($ctx !== null && RefPlan::keeps($ctx, $p)) {
             // the callee keeps the address: it must be a box of the param's class
             if ($levels !== []) {
+                if (\count($levels) === 1 && \str_starts_with($this->fn, '__mc_rtramp_') && !$this->isRef($name)
+                    && self::elemKind($levels[0]->array->type) === 'c' && !$this->ownsBuffer($name, false)) {
+                    return $this->borrowedElemKeptBox($levels[0], $p, $ctx, $pi, $line);
+                }
                 if ($pk !== 'c') {
                     $this->reject('element by-ref argument to kept $' . $p->name, $p->type->toString());
                 }
@@ -1994,6 +1998,64 @@ trait LowerRefs
         $this->emit(new LirOp('st', -1, [$t, $this->fslot($slot)], 0));
         $this->postPush($tmp, $slot, false);
         return $pk === 'c' ? $box : $this->refConvert($box, $p, $ctx, $pi, $line);
+    }
+
+    /**
+     * {@see borrowedElemRef} for a by-ref param the callee KEEPS (`$this->sections = &$sections` in a constructor the
+     * reflection trampoline calls): a fresh box of the param's class holding the element's value (php's "must be
+     * passed by reference, value given": the callee binds a temporary), the caller's count given back after the call.
+     * ponytail: a REF element (`newInstanceArgs([&$x])`) is bound by value too — sharing it needs the param's box to be
+     * a cell box; add when a program passes a reference through reflection into a kept typed by-ref param.
+     */
+    private function borrowedElemKeptBox(ArrayAccess_ $lv, Param $p, ?FunctionDef $ctx, int $pi, int $line): int
+    {
+        $pk = self::kind($p->type);
+        $rel = $this->boxRelFor($p->type, $pk);
+        if ($rel === null || !\in_array($pk, ['c', 'a', 'o', 's', 'i', 'f'], true)) {
+            $this->reject('element by-ref argument to kept $' . $p->name, $p->type->toString());
+        }
+        $kk = $this->keyKind($lv->index);
+        $arr = $this->arrBase($lv->array);
+        $key = $this->expr($lv->index);
+        $ptr = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$arr, $key], 'i');
+        $this->freshKey($lv->index, $kk, $key);
+        $c = $this->cellMark($this->f->newVreg());
+        $this->emit(new LirOp('mov', $c, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+        $hit = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$ptr], 0, true, '', 'eq', $done->id, $hit->id));
+        $this->start($hit);
+        $this->emit(new LirOp('mov', $c, [$this->cellElemRead($this->ldw($ptr, 0))]));
+        $this->br($done);
+        $this->start($done);
+        if ($pk === 'c') {
+            $this->cellRetain($c);
+            $v = $c;
+        } else {
+            $nul = $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
+            $pre = ($ctx === null ? '' : $this->fnDisplay($ctx)) . '(): Argument #' . (string)($pi + 1) . ' ($' . $p->name . ') must be of type ' . self::hintText($p->type, $nul);
+            $sfx = ' given' . ($ctx !== null && !$ctx->isPrelude && $this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
+            $v = $this->unboxTo($p->type, $c, $pre, $sfx, $nul);
+            if ($pk === 'a') {
+                $this->call(ArrayRuntime::RETAIN, [$v], '');
+            } elseif ($pk === 'o') {
+                $this->call(ObjectRuntime::RETAIN, [$v], '');
+            } elseif ($pk === 'f') {
+                $bits = $this->f->newVreg();
+                $this->emit(new LirOp('fbits', $bits, [$v]));
+                $v = $bits;
+            }
+        }
+        $box = $this->call(RefRuntime::NEW, [$v], 'i');
+        $tmp = '__bk' . (string)$this->biTmp++;
+        $this->localKind[$tmp] = 'i';
+        $this->bkRel[$tmp] = $rel;
+        $slot = $this->slotTop++;
+        $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+        $this->emit(new LirOp('st', -1, [$box, $this->fslot($slot)], 0));
+        $this->emit(new LirOp('mov', $this->local($tmp), [$box]));
+        $this->postPush($tmp, $slot, false);
+        return $box;
     }
 
     /** {@see refArg}: raise `f(): Argument #N ($p) must be of type T, <type of $prop's value> given`; answers a dead address. */
