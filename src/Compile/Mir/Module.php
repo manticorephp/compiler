@@ -519,6 +519,22 @@ final class Module
      *  grow) through the object would dangle. Declared LAST.
      *  @var array<string, bool> */
     public array $refElemProps = [];
+    /** Compile-time warnings for a docblock claim the inferred truth contradicted ({@see docMismatch}). Declared LAST.
+     *  @var string[] */
+    public array $docWarnings = [];
+
+    /**
+     * A docblock is trusted when it REFINES what is known (an element or key type over a bare `array`); when the real
+     * producer contradicts it, the producer wins and the claim is dropped. This is the one place that says so: a
+     * warning naming the claim and the truth, never an error (php does not check a docblock).
+     */
+    public function docMismatch(FunctionDef $fn, int $line, string $what, Type $claimed, Type $actual): void
+    {
+        $file = $fn->file !== '' ? $fn->file : $this->sourceFile;
+        $name = \str_replace('->', '::', $this->methodDisplay[$fn->name] ?? $fn->name);
+        $this->docWarnings[] = $file . ':' . (string)$line . ': warning: ' . $name . '(): docblock does not match — '
+            . $what . ' claims ' . $claimed->toString() . ', actual ' . $actual->toString() . '; the claim is dropped';
+    }
 
 
     public function markPassApplied(string $name): void

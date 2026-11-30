@@ -6280,14 +6280,26 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
             // itself) sets MANTICORE_TYPECHECK_STRICT and keeps it a build error.
             $tc->demoteArgMismatch = $collect === null && \getenv("MANTICORE_TYPECHECK_STRICT") !== "1";
             $module = $tc->run($module);
+            // A docblock key claim an argument contradicted was dropped: the callee's body was typed by the claim, so
+            // infer again and check over the real types (bounded: each round only ever moves a key to the cell channel).
+            for ($redo = 0; $redo < 3 && $tc->claimsDropped; $redo++) {
+                $module = (new \Compile\Mir\Passes\InferTypes(null, $analysisContext))->run($module);
+                $tc2 = new \Compile\Mir\Passes\TypeCheck();
+                $tc2->reprOnly = $tc->reprOnly;
+                $tc2->strictShapes = $tc->strictShapes;
+                $tc2->demoteArgMismatch = $tc->demoteArgMismatch;
+                $tc = $tc2;
+                $module = $tc->run($module);
+            }
             \Compile\Stats::step('TypeCheck', $statT, \count($module->functions), -1);
-            foreach ($tc->warnings as $tw) {
+            foreach (\array_merge($module->docWarnings, $tc->warnings) as $tw) {
                 if ($collect !== null) {
                     $collect->lines[] = $tw;
                 } else {
                     dprint($tw);
                 }
             }
+            $module->docWarnings = [];
             if ($collect !== null) {
                 foreach ($tc->errors as $te) {
                     $collect->lines[] = $te;
@@ -6308,6 +6320,15 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $narrow->needsFullInfer = $monoLight;
         $module = $narrow->run($module);
         \Compile\Stats::step('NarrowReturns (full)', $statT, \count($module->functions), -1);
+        // a `@return` the full narrowing found contradicted ({@see \Compile\Mir\Module::docMismatch})
+        foreach ($module->docWarnings as $dw) {
+            if ($collect !== null) {
+                $collect->lines[] = $dw;
+            } else {
+                dprint($dw);
+            }
+        }
+        $module->docWarnings = [];
         // The report's last `deps run` line must move nothing: the pass above has to
         // leave a true fixpoint, or a property stays narrower than what is stored in it.
         if (\Compile\Mir\ShadowDeps::enabled()) { $module = (new \Compile\Mir\Passes\InferTypes(null, $analysisContext))->run($module); }

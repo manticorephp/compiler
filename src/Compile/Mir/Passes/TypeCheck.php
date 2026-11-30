@@ -81,6 +81,17 @@ final class TypeCheck
     /** @var array<string, \Compile\Mir\Param[]> fn / `Class__method` name → params */
     private array $paramsByFn = [];
 
+    /**
+     * A string-keyed docblock claim (`@param array<string, V>`) an argument known to be packed contradicted: the
+     * claim was dropped (the param moved to the cell key channel, {@see dropKeyClaim}); the caller re-infers and checks again.
+     */
+    public bool $claimsDropped = false;
+
+    /** @var array<string, \Compile\Mir\FunctionDef> */
+    private array $fnDefs = [];
+
+    private ?Module $module = null;
+
     /** @var array<string, bool> reified bodies: their params are a docblock CLAIM, the cell stays a cell */
     private array $claimFns = [];
 
@@ -118,8 +129,10 @@ final class TypeCheck
         $this->classes = $module->classes;
         $this->twinNullReject = $module->builtinTwinNullReject;
         $this->libModule = $module->isLibraryModule;
+        $this->module = $module;
         foreach ($module->functions as $fn) {
             $this->paramsByFn[$fn->name] = $fn->params;
+            $this->fnDefs[$fn->name] = $fn;
             if ($fn->file !== '' && !$fn->isPrelude) { $this->fileOf[$fn->name] = $fn->file; }
             if ($fn->isExtern || $fn->isPrelude) { $this->internalFns[$fn->name] = true; }
             if ($fn->ffiSymbol !== null) { $this->ffiFns[$fn->name] = true; }
@@ -664,6 +677,9 @@ final class TypeCheck
                 $this->demoteElemClaim($site, $arg, $p, $label, $ai, $inFn);
                 return;
             }
+            if ($why !== null && \str_starts_with($why, 'array KEY') && $this->dropKeyClaim($fnName, $p, $arg)) {
+                continue;
+            }
             if ($why !== null) {
                 $this->errors[] = $this->at($arg) . $inFn . '(): argument ' . (string)($ai + 1) . ' to '
                     . $label . '() — ' . $why . ' (' . $arg->type->toString()
@@ -677,6 +693,25 @@ final class TypeCheck
             }
             $this->takeShapeWarn($arg, $inFn . '(): argument ' . (string)($ai + 1) . ' to ' . $label . '() — ');
         }
+    }
+
+    /**
+     * A docblock is a claim the code may contradict: a param whose `array<string, V>` comes from its docblock alone,
+     * handed an array the compiler knows is packed (an `array_values()` result), keeps the element claim and drops
+     * the key claim — its key moves to the cell channel, which reads either kind — with a warning
+     * ({@see Module::docMismatch}). A user body only: a prelude or imported one has its own layout.
+     */
+    private function dropKeyClaim(string $fnName, \Compile\Mir\Param $p, Node $arg): bool
+    {
+        $fn = $this->fnDefs[$fnName] ?? null;
+        if ($fn === null || $this->module === null || $fn->isExtern || $fn->isPrelude || !$p->docElemClaim
+            || $p->byRef || $p->variadic || !$p->type->isAssoc() || $this->keyKindOf($arg->type) !== Type::KIND_INT) {
+            return false;
+        }
+        $this->module->docMismatch($fn, $arg->line, '@param $' . $p->name, $p->type, $arg->type);
+        $p->type = Type::assoc(Type::cell(), $p->type->element ?? Type::unknown());
+        $this->claimsDropped = true;
+        return true;
     }
 
     /**
