@@ -4573,3 +4573,66 @@ scaling ok; `tests/aot/xfail.sh -k native`: no repro matches. LLVM `tests/aot/ru
 dyn_static / static_call / refl_param / struct / arrayaccess / get_class / dyn_method / default / ds_: 9 / 6 / 3 / 6 / 18 /
 4 / 29 / 14 / 10 / 28 / 54 / 93, 0 failed. **Linux gate owed** for the shared files
 `src/Compile/Mir/Passes/{InferCalls,LowerFromAst,LowerClasses,LowerFns,LowerReify}.php`.
+## 69. Round 28: references that agree with their box, #844, the #811 design (2026-11-30, `spike/native-r28`)
+
+Base: the epic at `4f9a9ecaf` (rounds 1-26). Round 27 (the reflection registry) runs in parallel. Scope: the last three
+non-pass cases of the tally, `pdo_sqlite_bind`, `fresh_base_write_no_leak`, `var_dump_closure_nested`.
+
+### The fixes (all native-only: `src/Compile/Native/`)
+
+- **A typed local made a cell reference later** (`pdo_sqlite_bind`). `foreach ([...] as $n)` then `$n = 'b';
+  $s->bindParam(1, $n)`: the front end types `$n` a cell (the `mixed &$var` reference, held by the statement's `holds`),
+  but the loop binding comes first — MirFixups rewrites it into `$n = __nfe : string` — so `Lower::scan` saw a string
+  store, then a cell store, and refused. Round 25 rekinded the local to a cell and crashed: the box's **binding**
+  (`RefPlan::$binding`) stayed `string`, so `refStore` released the old word with the string flavor (`__nrt_str_release`
+  of a null cell). The reference must agree with its box: the store now widens the name through `widensToCell`
+  (`localKind` cell, binding cell, `cellBound`), the alias pass's existing rule, and the loop's typed element is boxed in.
+- **#844, an element write through a cell reference** (`fresh_base_write_no_leak`, repro promoted as
+  `native_tref_slot_ref_write`). `$r = &$o->arr; $r[] = $v` over a typed property kept as a cell (`Program::$tref`):
+  `separated` / `writeBack` put the separated or grown buffer back into the box with `refPut` raw. A raw pointer in a
+  cell word reads as a float, so the box's release never freed the buffer (one per call). `refPutArr` tags it
+  (`CELL_TAG_ARRAY`) when the name is a cell reference, as the non-reference cell local's write-back already did.
+  Round 25 had routed the whole write through the cell path instead, which broke the dynamic-property aliases; this
+  keeps the array path and fixes only the word it stores (the 383 `dynprop` / `ref_` / `tref` / `byref` / `closure`
+  cases pass).
+- **The hold of an erased `Closure` conditional** read `$erased` in `cellTernaryOwned`, a local of its caller (an
+  extract-method left it behind; undefined → false, so the hold never ran). The caller holds after the call now.
+### #811 on LLVM: the design (not implemented this round)
+
+Native already prints php's view: a closure is an object there (a handle drawn at creation, `{closure:file:line}`,
+file, line, `static` / `this` from `__nat_closure_view`). `var_dump_closure_nested` is "wrong" natively only because its
+expected file was recorded from LLVM's `object(Closure)#1 (0) {}`. Fixing the expected file needs LLVM to agree:
+
+- **Handle.** An env is `[MAGIC@-32, retain@-24, drop@-16, rc@-8][fn, caps…]`; the header is full and string-shaped
+  (every release frees `p - 32`), so the handle cannot go in front. It goes *behind*: two trailing words after the
+  slots the shape counts, `[fn, caps…][handle, meta]`. `__mir_obj_handle_alloc(p)` / `_free(p)` store at
+  `p + OBJECT_HANDLE_OFFSET`, so they are called with `env + 8·slots − 16` — no runtime change. Producers: `emitClosure`
+  (EmitLlvmCalls), the two rebinds (`emitClosureRebind`, `emitClosureRebindErased`: a new env, a new handle, the meta
+  word copied), every other env maker (first-class callables, `fromCallable`) found by the magic test. The release
+  (`__mir_closure_release`) frees the handle before the env; an env without our magic keeps its address as today.
+- **Meta.** The second trailing word points at a static `{name, file, line}` record per literal (the name as
+  `LowerExprs` already spells `__FUNCTION__` in the body). `var_dump` / `print_r` / `debug_zval_dump` of a closure
+  (`EmitLlvmBuiltins` literal arm, `LowerPrelude::dumpObjectSrc`) read it; `spl_object_id` answers the handle.
+- **Cost.** One handle pop / push per closure creation (a free-list op), 16 bytes per env. Every LLVM case that dumps
+  `#N` after making a closure renumbers — to php's numbering, so the expected files recorded from php start passing and
+  any recorded from Manticore must be re-recorded from php. That sweep needs the full LLVM suite (the user's gate),
+  which is why the change waits for a round that owns it. `static` / `this` entries of a capturing closure stay a
+  ceiling after it (LLVM keeps no capture names in the env; the reflection capture table has them).
+
+### Promoted
+
+`enum_two_types_ternary_cases` (#567: XPASS on this base, both backends) and `native_tref_slot_ref_write` (#844).
+
+### Tally and gates
+
+| | base `4f9a9ecaf` (3 025 cases) | final (3 027 cases) |
+|---|---|---|
+| pass | 3018 (`mysqli_surface` / `mysqli_fq_reflection` hit the 120 s compile timeout under load; they compile alone) | **3024** |
+| wrong | 2 | **1** (`var_dump_closure_nested`: native prints php's view, the expected file is LLVM's; #811 above) |
+| refused | 1 | **0** |
+| skip | 2 | 2 |
+
+Pass lists diffed by name: none lost; gained `pdo_sqlite_bind`, `fresh_base_write_no_leak`, the two promotions, the two
+mysqli cases. `bin/build` three times on `2388b9a60`: gen1 == gen2 == gen3 (`09531362f50e06c1`); `tests/native/run.sh
+-P 4` 559 / 0, scaling ok; `tests/aot/xfail.sh -j 2`: 84 XFAIL, 0 XPASS. No shared (non-native) source touched, so no
+LLVM subset and no Linux gate is owed for this round.

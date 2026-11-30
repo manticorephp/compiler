@@ -630,6 +630,17 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 28 (2026-11-30, `spike/native-r28`; detail: `stdlib.md` §69)
+
+- Native only. A typed local the front end later makes a cell reference widens to a cell box with a cell binding
+  (`pdo_sqlite_bind`; round 25's rekind left the binding `string`, so the store released a cell as a string). An element
+  write through a cell reference stores the array back tagged (#844: the raw buffer read as a float and leaked). The
+  hold of an erased `Closure` conditional read an undefined local.
+- Promoted: #567 (XPASS), #844. #811: native already prints php's closure view; the LLVM closure-ABI design (handle +
+  meta words behind the env's slots) is in §69, not implemented — it renumbers `#N` across the LLVM corpus.
+- Tally (3 027 cases): **pass 3024, wrong 1, refused 0** (base 3018 / 2 / 1 on 3 025). No case that passed fails.
+  No Linux gate owed (no shared file).
+
 ## Round 26 (2026-11-30, `spike/native-r26`; detail: `stdlib.md` §67)
 
 - Front end (both backends): a non-variable `$expr::member` receiver is evaluated once (it ran three times);
