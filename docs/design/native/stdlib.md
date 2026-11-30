@@ -4573,3 +4573,117 @@ scaling ok; `tests/aot/xfail.sh -k native`: no repro matches. LLVM `tests/aot/ru
 dyn_static / static_call / refl_param / struct / arrayaccess / get_class / dyn_method / default / ds_: 9 / 6 / 3 / 6 / 18 /
 4 / 29 / 14 / 10 / 28 / 54 / 93, 0 failed. **Linux gate owed** for the shared files
 `src/Compile/Mir/Passes/{InferCalls,LowerFromAst,LowerClasses,LowerFns,LowerReify}.php`.
+
+## 68. Round 27: reflection compile cost — family roots, the name-first dynamic store (2026-11-30, `spike/native-r27`)
+
+Base: the epic at `4f9a9ecaf` (rounds 1-26). Goal: a program that switches the reflection registry on (`new $c`,
+`Reflection*`, `class_exists($s)`, FETCH_CLASS …) compiled every member of every rooted class as code; the mysqli cases
+took 85-100 s natively, near the tally's 120 s timeout.
+
+### Measured first (base, `--no-cache`, `MANTICORE_STATS=1 NBE_TIME=1 NBE_PROFILE`)
+
+| | wall | front end (to `rounds`) | lowered | optimized | peak RSS |
+|---|---|---|---|---|---|
+| `mysqli_surface` (8 lines) | 99.9 s | 5.4 s, 2 stdlib rounds | 1 524 fns, 668 314 ops | 57 410 ops | 603 MB |
+| `mysqli_fq_reflection` (4 lines) | 85.5 s | 5.3 s, 2 rounds | 1 479 fns, 660 529 ops | 56 425 ops | 609 MB |
+| `bench/cases/dyn_dispatch` (`new $c`) | 2.6 s | 1.7 s, 1 round | 277 fns, 43 179 ops | 17 166 ops | 143 MB |
+
+The front end is not the cost; inlining + optimization is (91 of 100 s). By `NBE_PROFILE`, one function is 80 % of it:
+`__closure_…` of `__mc_mysqli_hydrate` (prelude/mysqli.php — `$this->$k = $row[$i]` in a closure rebound to the fetched
+object) lowered to **290 972 ops** and took 81 s of inline + opt alone; `PDOStatement::makeObject` 93 181 ops (3.7 s),
+`PDOStatement::buildRow` 39 608. Two causes, stacked:
+
+1. **Roots.** `new ReflectionClass('mysqli_result')->implementsInterface(…)` reached a `__mc_refl_*` builtin, and
+   `ReflData::roots` rooted every record function of every rooted class: method trampolines (each calls its method, so
+   the whole mysqli / PDO wire implementation), constructor trampolines, parameter defaults, attribute / constant /
+   file / doc factories. The program needs the interface list only.
+2. **Generated code per (class × property) per site.** `$o->$name = v` on a cell receiver (`dynPropStore`) was a class
+   switch over every class that can be an instance (`cellArmClass`: every `new` reached, every Throwable, every enum),
+   each arm a name switch over that class's properties, each hit the typed store with its coercions. In a mysqli program
+   that is ~60 throwables × ~8 inherited slots of identical layout, each written out again per class.
+
+The rodata half of the Go design (A) was already in place: `ReflData` writes the records (`MemoryAbi::RMETA_*`: names,
+flags, member / parameter / attribute tables, slot type hints) as pointer data with relocations, no lowering cost. What
+cost was the code the records point at, and the code the dynamic-property path wrote per class.
+
+### Design
+
+**Family roots** (`ReflData::FAMILY`, `ReflData::roots($m, $family)`, `Lower::walk`). A record's function fields fall
+into families, each read by exactly one builtin: `__mc_refl_ctor` (constructor trampolines), `__mc_refl_row_tramp`
+(method / function trampolines), `__mc_refl_param_deffn` (parameter defaults), `__mc_refl_attr_args` / `_new`
+(attribute factories), `__mc_refl_consts_fn` / `_ifaces_fn` / `_file_fn` / `_doc_fn`, `__mc_refl_prop_getter` /
+`_setter` (accessors; already gated so before). The walk roots a family when it reaches its reader, so the records are
+emitted as before (`$reflUsed`) but a field whose reader the program never reaches stays 0 — and is never read. This is
+the Go linker's rule at family granularity: a method body is kept when a normal call reaches it, or when the program can
+invoke reflectively at all. `ReflectionMethod` / `ReflectionFunction` (prelude/reflection.php, shared) read the
+trampoline in `invoke` / `invokeArgs`, not in the constructor, so `getMethods()` / `getParameters()` / `getDocComment()`
+no longer root every method body; only a reachable `invoke` does.
+
+**The name-first dynamic store** (`LowerBags::dynPropStore`, `storeSig`). `$o->$name = v` is lowered as
+`dynReadByName` already lowers `$o->$name`: the name against each literal the receiver's classes declare, then per name
+one arm per group of classes that store it alike — same slot offset, slot type, declared hint, nullability, declaring
+class, init-map bit (`storeSig`); a readonly, hooked, typed-reference or lazy slot, an inaccessible one and an enum keep
+their class. An inherited slot is one arm for its whole hierarchy. A name a class lacks goes to the miss switch, grouped
+by `__set` / bag / "Cannot create" vs "Creation of … is deprecated" (the class name comes from the class id at run time).
+Behaviour is unchanged: each arm is the same `cellStoreArm` the class switch ran.
+
+**Not done, and why.** (B) one generic descriptor-driven trampoline per shape replacing the per-method / per-property
+functions: after the two changes above no measured case is dominated by trampolines or accessors (they are rooted only
+where invoke / getValue is reachable); a generic get/set would have to re-implement the typed store (coercion modes,
+TypeError texts, readonly / init bits, hooks, typed references) in LIR, which the per-member function gets from normal
+lowering. ponytail: per-member trampolines stay; a descriptor-driven invoke when an application's invoke-reachable
+class set shows up in a profile. (C) per-name roots for a constant `ReflectionMethod('C', 'm')`: the tramp family is
+all-or-nothing; the corpus's invoke cases are small programs. (D) prebuilt prelude descriptors: the records are data
+built per program in milliseconds; nothing to cache.
+
+**The optimizer's share** (`NBE_TIME` phase times, base, `mysqli_surface`): of 66.1 s `opt`, **`o.licm` was 64.3 s** — on
+the 347 000-op closure. `Licm` scanned every back edge's span for its entries before its own SPAN guard: a function whose
+cold blocks (laid out at the end) jump back into a long body has thousands of back edges over spans of ~90 000 blocks,
+each walked whole. The span-holding-a-call test is O(1) (prefix call counts) and now runs first; the output is the same
+(that loop was skipped right after the scan). Every other pass is linear here (`o.local` 0.45 s, `o.gcse` 0.39 s, `regalloc`
+1.5 s).
+
+### After
+
+| | wall | lowered | `opt` / `o.licm` | peak RSS |
+|---|---|---|---|---|
+| `mysqli_surface`, base | 99.9 s | 1 524 fns, 668 314 ops | 66.1 / 64.3 s | 603 MB |
+| `mysqli_surface`, families + name-first store | **2.8 s** | **65 fns, 12 774 ops** | 0.1 s | 166 MB |
+| `mysqli_fq_reflection`, base → new | 85.5 → **3.3 s** | 1 479 → 71 fns, 660 529 → 13 483 ops | | 609 → 164 MB |
+| probe: `mysqli_result` + an `invoke` reachable, base | 78.0 s | 1 487 fns, 661 610 ops | 66.1 / 64.3 s | 609 MB |
+| same, name-first store | 26.4 s | 1 485 fns, 467 741 ops | 16.6 / 15.3 s | 420 MB |
+| same, + Licm | **11.2 s** | 1 485 fns, 467 741 ops | 1.4 / 0.2 s | 414 MB |
+
+(a) Of the base's 668 314 lowered ops, 655 540 came from the reflection roots: everything but the 12 774 the program
+needs once only the `ifaces` family is rooted. Within them, the hydrate closure fell 291 624 → 163 058 ops with the
+name-first store (a program that does invoke still reaches it), `PDOStatement::makeObject` 93 345 → 47 257,
+`buildRow` 39 678 → 20 500. (b) The superlinear pass was `Licm` (64.3 s → 0.2 s on the probe's equivalent).
+
+PDO programs that reach `$o->$k = v` for real (no reflection roots involved), base → new: `pdo_sqlite_fetch_obj` 163 479
+→ 107 433 ops, 3.90 → 2.99 s; `pdo_sqlite_bound_modes` 189 933 → 115 595 ops, 4.44 → 3.36 s; `new_dynamic_name_sorted_table`
+178 879 → 103 403 ops, 4.12 → 3.25 s.
+
+**Runtime.** Every bench program without a run-time class name compiles to the same text as the base (`otool -t`
+identical, 56 of 57). `bench/cases/dyn_dispatch` (`new $c`, `$o->$p = v`) changes code: compile 2.6 → 2.2 s (277 → 263 fns,
+43 179 → 41 606 ops); run (best of 5) 0.21 → 0.19 s, `prop-write mono` 5 → 2 ms (the name test first, one arm for the
+inherited slot), no row slower.
+
+### Tally
+
+| | base `4f9a9ecaf` (3 025 cases) | final |
+|---|---|---|
+| pass | 3020 | **3020** |
+| wrong | 2 | 2 (`fresh_base_write_no_leak`, `var_dump_closure_nested`: wrong on the base compiler too) |
+| refused | 1 | 1 (`pdo_sqlite_bind`) |
+| skip | 2 | 2 |
+
+Non-pass lists diffed by name: equal. (An intermediate tally, run beside round 28's, had three more wrong —
+`call_user_func_array_literal_named`, `call_user_func_array_positional_after_named`, `closure_cell_float_arith`; each
+passed on a rerun, on both compilers.)
+
+### Gates
+
+`bin/build` three times on the final tree: gen1 == gen2 == gen3 (`5de0429d94dbdfd4`); `tests/native/run.sh -P 4` 559 / 0,
+scaling ok; `tests/aot/xfail.sh -k native`: 1 XFAIL (#844), no XPASS. LLVM `tests/aot/run.sh -k` reflection / refl /
+class_exists / new_ / dyn / pdo / mysqli / attribute: 71 / 88 / 4 / 30 / 189 / 30 / 6 / 10, 0 failed. **Linux gate owed**
+for the shared file `prelude/reflection.php` (ReflectionMethod / ReflectionFunction read the trampoline at invoke).
