@@ -268,8 +268,8 @@ trait LowerExceptions
         $b = $this->f->newBlock();
         $this->siteIds[$key] = $b->id;
         $saved = $this->cur;
-        $savedBlocks = $this->f->blocks;
-        $this->f->blocks = [$b];
+        $n0 = \count($this->f->blocks);
+        $this->f->blocks[] = $b;
         $this->cur = $b;
         $x = $this->f->newVreg();
         $this->emit(new LirOp('takeexc', $x));
@@ -285,10 +285,7 @@ trait LowerExceptions
         $this->start($back);
         $this->emit(new LirOp('setexc', -1, [$x]));
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $pad));
-        foreach ($this->f->blocks as $pb) {
-            $this->padList[] = $pb;
-        }
-        $this->f->blocks = $savedBlocks;
+        $this->takeColdBlocks($n0);
         $this->cur = $saved;
         return $b->id;
     }
@@ -352,8 +349,8 @@ trait LowerExceptions
         $b = $this->f->newBlock();
         $this->padIds[$key] = $b->id;
         $saved = $this->cur;
-        $savedBlocks = $this->f->blocks;
-        $this->f->blocks = [$b];
+        $n0 = \count($this->f->blocks);
+        $this->f->blocks[] = $b;
         $this->cur = $b;
         $x = $nh > 0 ? $this->hExc[$nh - 1] : $this->f->newVreg();
         $this->emit(new LirOp('takeexc', $x));
@@ -383,12 +380,25 @@ trait LowerExceptions
             $this->emit(new LirOp('ret'));
         }
         $this->mergeX = $savedMerge;
-        foreach ($this->f->blocks as $pb) {
-            $this->padList[] = $pb;
-        }
-        $this->f->blocks = $savedBlocks;
+        $this->takeColdBlocks($n0);
         $this->cur = $saved;
         return $b->id;
+    }
+
+    /**
+     * The blocks a pad appended past `$n0` move, in order, to the cold list. Popped off the tail: swapping the whole
+     * block list out and back copied and released it per pad, quadratic in a long function's pads.
+     */
+    private function takeColdBlocks(int $n0): void
+    {
+        /** @var LirBlock[] $tail */
+        $tail = [];
+        while (\count($this->f->blocks) > $n0) {
+            $tail[] = \array_pop($this->f->blocks);
+        }
+        for ($i = \count($tail) - 1; $i >= 0; $i--) {
+            $this->padList[] = $tail[$i];
+        }
     }
 
     /**
