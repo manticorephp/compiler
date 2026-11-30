@@ -1347,6 +1347,10 @@ final class Lower
             } elseif ($old === 'c' && \in_array($k, ['i', 'f', 's', 'o', 'a'], true) && isset($this->paramNames[$n->name]) && !$this->isRef($n->name)) {
                 // a cell param (an untyped / bare `array` one) reassigned a typed value: the store boxes it
                 $k = 'c';
+            } elseif ($k === 'c' && $this->isRef($n->name) && $this->widensToCell($n->name, $old)) {
+                // a reference the front end makes a cell (`mixed &$var`) after a loop bound it a typed element: a cell
+                // local, its box's binding a cell too (the stores' drops release a cell), the loop's element boxed into it
+                $k = 'c';
             } elseif ($old === 'c' && \in_array($k, ['i', 'f', 's', 'o', 'a'], true) && $this->isRef($n->name)) {
                 // a reference whose box holds a cell (a by-ref capture of a name its scope only nulls): the store boxes
                 $k = 'c';
