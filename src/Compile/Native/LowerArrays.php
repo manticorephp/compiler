@@ -1846,6 +1846,53 @@ trait LowerArrays
     private function storeElement(StoreElement $n): int
     {
         $base = $n->array;
+        // a nested write's computed key (`$a[$p . 'x'][] = v`): the write-back reads each level's key again, so the
+        // keys are evaluated once, outermost first as php does, into synthetic locals
+        /** @var ArrayAccess_[] $chain */
+        $chain = [];
+        for ($b = $base; $b instanceof ArrayAccess_; $b = $b->array) {
+            $chain[] = $b;
+        }
+        $impure = false;
+        foreach ($chain as $lv) {
+            $ix = $lv->index;
+            if (!($ix instanceof LoadLocal || $ix instanceof IntConst || $ix instanceof StringConst || $ix->kind === Node::KIND_NULL_CONST
+                || ($ix instanceof \Compile\Mir\Cast && $ix->target === 'int' && $ix->operand instanceof LoadLocal))) {
+                $impure = true;
+            }
+        }
+        if ($impure && \in_array(self::kind($base->type), ['a', 'c'], true)) {
+            /** @var array<int, array{int, string}> $rel */
+            $rel = [];
+            $mark = \count($this->tmpV);
+            $inner = $chain[\count($chain) - 1]->array;
+            for ($i = \count($chain) - 1; $i >= 0; $i--) {
+                $c = clone $chain[$i];
+                $c->array = $inner;
+                $ix = $c->index;
+                if (!($ix instanceof LoadLocal || $ix instanceof IntConst || $ix instanceof StringConst || $ix->kind === Node::KIND_NULL_CONST)) {
+                    $kk = self::kind($ix->type) === 'f' ? 'f' : $this->keyKind($ix);
+                    $kv = $this->expr($ix);
+                    if ($kk === 's' && $this->freshStr($ix)) {
+                        $this->pushTmp($kv, 's');
+                        $rel[] = [$kv, 's'];
+                    }
+                    $kn = "\0nkey" . (string)$this->nCellRecv++;
+                    $this->locals[$kn] = $kv;
+                    $this->localKind[$kn] = $kk;
+                    $c->index = new LoadLocal($kn, $ix->type);
+                }
+                $inner = $c;
+            }
+            $sn = clone $n;
+            $sn->array = $inner;
+            $r = $this->storeElement($sn);
+            $this->truncTmp($mark);
+            foreach ($rel as [$v, $k]) {
+                $this->releaseKind($k, $v);
+            }
+            return $r;
+        }
         if ($base instanceof ArrayAccess_ && self::indirectModifiable($base)) {
             return $this->indirectStore($n, $base);
         }
