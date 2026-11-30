@@ -718,7 +718,7 @@ trait LowerCellObjects
     /**
      * `$c->p = v` on a cell: a declared slot (the typed store), `__set`, or php's Error: "Creation of dynamic
      * property C::$p is deprecated" (php creates it), an inaccessible slot, and for a non-object "Attempt to
-     * assign property "p" on <type>". The value is evaluated in the arm.
+     * assign property "p" on <type>". The value is evaluated first, as php does ({@see hoistStoreValue}).
      */
     private function cellPropStore(StoreProperty $n): int
     {
@@ -729,6 +729,11 @@ trait LowerCellObjects
         }
         $mark = \count($this->tmpV);
         [$c, $owned] = $this->cellRecv($n->object);
+        [$hv, $vRel, $vk] = $this->hoistStoreValue($n->value);
+        if ($hv !== $n->value) {
+            $n = clone $n;
+            $n->value = $hv;
+        }
         /** @var int[] $ecids */
         $ecids = [];
         foreach (self::$enumDefs as $en) {
@@ -763,6 +768,9 @@ trait LowerCellObjects
         $arm = fn(string $k, Node $recv, int $cid): int => $this->cellStoreArm($k, $recv, $cid, $n, $p, $rk);
         $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Attempt to assign property "' . $p . '" on ');
         $this->truncTmp($mark);
+        if ($vRel >= 0) {
+            $this->releaseKind($vk, $vRel);
+        }
         if ($owned) {
             $this->cellDrop($c);
         }

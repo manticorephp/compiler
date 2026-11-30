@@ -1,0 +1,22 @@
+eval x
+x!
+eval obj
+P
+eval lst
+2
+eval y
+Error: Attempt to assign property "l" on null
+eval z
+Error: Attempt to assign property "l" on null
+eval y
+Error: Attempt to assign property "l" on int
+eval z
+Error: Attempt to assign property "l" on int
+eval y
+Error: Attempt to assign property "l" on string
+eval z
+Error: Attempt to assign property "l" on string
+eval w
+Error: Attempt to assign property "l" on null
+eval v
+2

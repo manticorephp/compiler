@@ -251,7 +251,7 @@ trait LowerBags
      * when the operand's type names one ('' for a cell: every class).
      * @return array{int, bool, string}
      */
-    private function dynRecv(Node $obj, string $msg): array
+    private function dynRecv(Node $obj, string $msg, bool $guard = true): array
     {
         if (self::kind($obj->type) === 'c') {
             [$c, $owned] = $this->cellRecv($obj);
@@ -261,7 +261,9 @@ trait LowerBags
             $this->reject('dynamic property name on', $obj->type->toString());
         }
         $o = $this->expr($obj);
-        $this->nullGuard($obj, $o, $msg . 'null');
+        if ($guard) {
+            $this->nullGuard($obj, $o, $msg . 'null');
+        }
         // a receiver of a known class takes the arms of that class and its subclasses only, not of every class (a
         // rebound closure's `$this` is whatever object the bind gave it)
         $cls = $obj->type->kind === Type::KIND_OBJ && !$this->reboundThis($obj) ? \ltrim($obj->type->class ?? '', '\\') : '';
@@ -800,8 +802,14 @@ trait LowerBags
         $mark = \count($this->tmpV);
         $any = $this->anyVis;
         $this->anyVis = $any || $this->reboundThis($n->object);
-        [$c, $owned, $base] = $this->dynRecv($n->object, 'Attempt to assign property on ');
+        // php's order: the receiver, the name, then the value, and only then the receiver check
+        [$c, $owned, $base] = $this->dynRecv($n->object, '', false);
         [$nm, $nmFresh] = $this->dynName($n->name);
+        [$hv, $vRel, $vk] = $this->hoistStoreValue($n->value);
+        if ($hv !== $n->value) {
+            $n = clone $n;
+            $n->value = $hv;
+        }
         $d = $this->cellJoinVreg($rk);
         $join = $this->f->newBlock();
         $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
@@ -809,10 +817,19 @@ trait LowerBags
         $ok = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
         $saved = $this->enterCold($bad);
-        $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
-        $this->raise('Error', $this->call(Runtime::CONCAT, [$this->lit('Attempt to assign property on '), $tn], 's'), true);
+        $this->raiseAssignOn($nm, $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's'));
         $this->cur = $saved;
         $this->start($ok);
+        if (self::kind($n->object->type) === 'o' && self::mayBeNull($n->object)) {
+            // a typed `?C` receiver boxed as an object word: its null is a zero payload
+            $nul = $this->f->newBlock();
+            $live = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK)], 0, true, '', 'eq', $nul->id, $live->id));
+            $saved = $this->enterCold($nul);
+            $this->raiseAssignOn($nm, $this->lit('null'));
+            $this->cur = $saved;
+            $this->start($live);
+        }
         $name = $this->bindCellRecv($c);
         /** @var string[] $classes */
         $classes = [];
@@ -931,6 +948,9 @@ trait LowerBags
         $this->start($join);
         $this->anyVis = $any;
         $this->truncTmp($mark);
+        if ($vRel >= 0) {
+            $this->releaseKind($vk, $vRel);
+        }
         if ($nmFresh) {
             $this->release($nm);
         }
@@ -938,6 +958,52 @@ trait LowerBags
             $this->cellDrop($c);
         }
         return $d;
+    }
+
+    /** php's `Attempt to assign property "name" on <type>` (cold). */
+    private function raiseAssignOn(int $nm, int $tn): void
+    {
+        $m1 = $this->call(Runtime::CONCAT, [$this->lit('Attempt to assign property "'), $nm], 's');
+        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('" on ')], 's');
+        $this->release($m1);
+        $m3 = $this->call(Runtime::CONCAT, [$m2, $tn], 's');
+        $this->release($m2);
+        $this->raise('Error', $m3, true);
+    }
+
+    /**
+     * The value of a property store on a receiver that is checked at run time, evaluated before the check and the class
+     * arms (php evaluates the right-hand side first): read in each arm as a synthetic local, a fresh one held as a temp
+     * until the store took its own count. A local or a constant has no effect to order and stays as it is. Returns the
+     * value node to store, the vreg to release after (-1 none) and its kind.
+     * @return array{Node, int, string}
+     */
+    private function hoistStoreValue(Node $value): array
+    {
+        $u = self::under($value);
+        $k = self::kind($u->type);
+        if ($k === '' || $u instanceof \Compile\Mir\LoadLocal || $u instanceof \Compile\Mir\IntConst || $u instanceof \Compile\Mir\StringConst
+            || $u instanceof \Compile\Mir\FloatConst || $u instanceof \Compile\Mir\BoolConst || $u instanceof \Compile\Mir\NullConst) {
+            return [$value, -1, ''];
+        }
+        $v = $this->expr($u);
+        $rel = -1;
+        if ($this->holdIfFresh($u, $v)) {
+            $rel = $v;
+        } elseif ($k === 'c' && $this->cellOwned($u)) {
+            $this->pushTmp($v, 'c');
+            $rel = $v;
+        }
+        $tmp = "\0dval" . (string)$this->nCellRecv++;
+        $this->locals[$tmp] = $v;
+        $this->localKind[$tmp] = $k;
+        $load = new \Compile\Mir\LoadLocal($tmp, $u->type);
+        if ($value instanceof \Compile\Mir\Box_) {
+            $b = clone $value;
+            $b->value = $load;
+            return [$b, $rel, $k];
+        }
+        return [$load, $rel, $k];
     }
 
     /**
