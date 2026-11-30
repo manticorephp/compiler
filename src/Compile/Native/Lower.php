@@ -647,7 +647,7 @@ final class Lower
                     if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && NbufRuntime::op($n->function) === '' && HmapRuntime::op($n->function) === '' && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
                         $callee = $n->function;
                         if (!isset($byName[$callee]) && !$collect && \Manticore\CompileArgs::$allowUndefinedTraps
-                            && !\in_array(\strtolower(\ltrim($callee, '\\')), \Compile\Mir\UndefinedFunctionScan::BUILTIN_NAMES, true)) {
+                            && (self::$trapBuiltins || !\in_array(\strtolower(\ltrim($callee, '\\')), \Compile\Mir\UndefinedFunctionScan::BUILTIN_NAMES, true))) {
                             // `--allow-undefined-traps`: a function nothing defines (no unit, no stdlib body, no emitter
                             // builtin) is php's run-time "Call to undefined function" ({@see userCall})
                             self::$undefinedFns[$callee] = true;
@@ -4672,6 +4672,10 @@ final class Lower
 
     /** @var array<string, bool> functions nothing defines, called under `--allow-undefined-traps` ({@see walk}) */
     public static array $undefinedFns = [];
+
+    /** A manifest application build: a php builtin this compiler lacks traps at run time too, as the LLVM build's
+     *  "undefined-function traps" (an optional extension's path: apcu, igbinary, pg). */
+    public static bool $trapBuiltins = false;
 
     /** @var array<int, int[]> loop depth → the objects an IteratorAggregate foreach at that depth owns (released by a `break N` past it) */
     private array $loopHeld = [];

@@ -135,7 +135,7 @@ final class CompileCommand extends Command
             return \Manticore\lower_module($sources, null, $paths) === null ? 65 : 0;
         }
         if (\Manticore\CompileArgs::$backend === 'native' && !\Manticore\CompileArgs::$emitLibrary) {
-            return $this->runNative($sources, $paths, $output);
+            return self::runNative($sources, $paths, $output, $this->noCache);
         }
         $ir = \Manticore\compile_with_backend($sources, $paths);
         if ($ir === null) {
@@ -311,14 +311,15 @@ final class CompileCommand extends Command
     }
     /**
      * `--backend=native`: MIR -> LIR -> linear scan -> arm64 / x86_64 -> Mach-O / ELF .o, no LLVM.
-     * A Lower rejection is an error, never a fallback to LLVM.
+     * A Lower rejection is an error, never a fallback to LLVM. Also a manifest application's ({@see BuildCommand}),
+     * with its extensions' link flags in `$linkFlags`.
      *
      * @param string[] $sources
      * @param string[] $paths
      */
-    private function runNative(array $sources, array $paths, string $output): int
+    public static function runNative(array $sources, array $paths, string $output, bool $noCache, string $linkFlags = ''): int
     {
-        \Compile\Native\PartCache::$on = !$this->noCache && \getenv('NBE_CACHE') !== '0';
+        \Compile\Native\PartCache::$on = !$noCache && \getenv('NBE_CACHE') !== '0';
         $module = \Compile\Native\StdlibSource::frontEnd($sources, $paths);
         if ($module === null) {
             \Manticore\dprint("compile: front-end (parse/typeck/IR) returned null (rc=65)");
@@ -431,7 +432,7 @@ final class CompileCommand extends Command
         }
         // several objects on Linux: lld links them in parallel when it is there
         $lld = $prog->objectPaths !== [] && $os === 'linux' && \Manticore\system('command -v ld.lld >/dev/null 2>&1') === 0 ? ' -fuse-ld=lld' : '';
-        $rc = \Manticore\system('cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . $objs . $libFlags . $lld . ' -o ' . $output . $strip);
+        $rc = \Manticore\system('cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . $objs . $libFlags . ($linkFlags === '' ? '' : ' ' . $linkFlags) . $lld . ' -o ' . $output . $strip);
         \Compile\Stats::step('link', $t, -1, -1);
         \Compile\Native\Program::finish();
         // macOS keeps DWARF in the object (the binary's debug map points at it): -g copies it into <out>.dSYM
