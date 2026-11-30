@@ -1873,7 +1873,7 @@ trait LowerRefs
             $this->reject('by-ref argument $' . $name . ' for $' . $p->name, $root->type->toString());
         }
         if ($bk === 'a' && \count($levels) === 1 && self::elemKind($levels[0]->array->type) === 'c' && !$this->ownsBuffer($name, false) && \str_starts_with($this->fn, '__mc_rtramp_')
-            && ($pk === 'c' || $pk === 'a' || $pk === 's' || $pk === 'i' || $pk === 'f')) {
+            && ($pk === 'c' || $pk === 'a' || $pk === 'o' || $pk === 's' || $pk === 'i' || $pk === 'f')) {
             return $this->borrowedElemRef($levels[0], $p, $ctx, $pi, $line);
         }
         if ($bk !== 'i' && $bk !== 'f' && !$this->ownsBuffer($name, $levels === [])) {
@@ -2035,12 +2035,8 @@ trait LowerRefs
             $nul = $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
             $pre = ($ctx === null ? '' : $this->fnDisplay($ctx)) . '(): Argument #' . (string)($pi + 1) . ' ($' . $p->name . ') must be of type ' . self::hintText($p->type, $nul);
             $sfx = ' given' . ($ctx !== null && !$ctx->isPrelude && $this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
-            $v = $this->unboxTo($p->type, $c, $pre, $sfx, $nul);
-            if ($pk === 'a') {
-                $this->call(ArrayRuntime::RETAIN, [$v], '');
-            } elseif ($pk === 'o') {
-                $this->call(ObjectRuntime::RETAIN, [$v], '');
-            } elseif ($pk === 'f') {
+            $v = $this->refUnboxIn($p->type, $c, $pre, $sfx, $nul);
+            if ($pk === 'f') {
                 $bits = $this->f->newVreg();
                 $this->emit(new LirOp('fbits', $bits, [$v]));
                 $v = $bits;
