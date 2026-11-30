@@ -42,6 +42,7 @@ final class MirFixups
         /** @var ?ClassTable $ct */
         $ct = null;
         self::noValueReturns($m);
+        self::erasedFuncArgs($m);
         ClassTable::$throwableStr = false;
         ReflData::$lits = [];
         self::$rebinds = false;
@@ -195,6 +196,11 @@ final class MirFixups
                 if (($n instanceof \Compile\Mir\ArrayAccess_ && $n->array->type->isArray()) || ($n instanceof \Compile\Mir\StoreElement && $n->array->type->isArray())) {
                     // a float key of an array is truncated (php's key cast; a null index here is the append `[]`)
                     $n->index = self::castKey($n->index, false);
+                } elseif (($n instanceof \Compile\Mir\ArrayAccess_ || $n instanceof \Compile\Mir\StoreElement) && $n->array->type->kind === Type::KIND_CELL
+                    && $n->index->type->kind === Type::KIND_FLOAT) {
+                    // a float key of a cell base: an ArrayAccess object takes the float, an array its key cast (a cell key does both;
+                    // a null index stays: it is the append `[]` of a write or a reference, LowerCellObjects::arrArmKey boxes a read's)
+                    $n->index = new \Compile\Mir\Box_($n->index, Type::cell());
                 }
                 if ($n instanceof \Compile\Mir\Call && !isset($fns[$n->function]) && \strtolower($n->function) !== $n->function
                     && (isset($fns[\strtolower($n->function)]) || isset(Lower::BUILTIN_SET[\strtolower($n->function)])
@@ -417,6 +423,53 @@ final class MirFixups
             $off = $o;
         }
         return $ct->has($decl) ? $decl : null;
+    }
+
+    /**
+     * The string literals of user code ({@see ReflData::$lits}): the stdlib demand walk ({@see Lower::externCallees})
+     * reads the registry roots before {@see run} fills them, and must root the classes user code spells.
+     */
+    public static function userLits(Module $m): void
+    {
+        ReflData::$lits = [];
+        foreach ($m->functions as $fd) {
+            if (!self::userCode($m, $fd)) {
+                continue;
+            }
+            /** @var Node[] $stack */
+            $stack = [$fd->body];
+            while ($stack !== []) {
+                $n = \array_pop($stack);
+                if ($n instanceof \Compile\Mir\StringConst) {
+                    ReflData::$lits[\strtolower(\ltrim($n->value, '\\'))] = true;
+                }
+                foreach ($n->children() as $c) {
+                    if ($c !== null) {
+                        $stack[] = $c;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * A reified erased thunk (`C__m$erased`, LowerReify) of a method that reads func_get_args(): its callers push the
+     * written count, and the thunk leaves it for the method it calls ({@see LowerObjects::faPush}), so func_num_args()
+     * answers what the caller wrote, not the thunk's padded list.
+     */
+    private static function erasedFuncArgs(Module $m): void
+    {
+        /** @var array<string, \Compile\Mir\FunctionDef> $by */
+        $by = [];
+        foreach ($m->functions as $fd) {
+            $by[$fd->name] = $fd;
+        }
+        foreach ($by as $name => $fd) {
+            $base = \str_ends_with((string)$name, '$erased') ? ($by[\substr((string)$name, 0, -7)] ?? null) : null;
+            if ($base !== null && $base->usesFuncArgs) {
+                $fd->usesFuncArgs = true;
+            }
+        }
     }
 
     private static function userCode(Module $m, \Compile\Mir\FunctionDef $fd): bool

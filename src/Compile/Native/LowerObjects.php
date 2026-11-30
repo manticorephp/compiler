@@ -1640,8 +1640,10 @@ trait LowerObjects
      */
     private function faPush(FunctionDef $fd, int $srcArgc, array $over, bool $armed = false): void
     {
-        if ($srcArgc < 0 || !($fd->usesFuncArgs || $armed) || isset(self::$thunks[$this->fd->name])) {
-            // a thunk pushed the run-time count itself (`__nat_fa_push`)
+        if ($srcArgc < 0 || !($fd->usesFuncArgs || $armed) || isset(self::$thunks[$this->fd->name])
+            || ($this->fd->usesFuncArgs && \str_ends_with($this->fd->name, '$erased'))) {
+            // a thunk pushed the run-time count itself (`__nat_fa_push`); a reified erased thunk leaves its caller's
+            // (MirFixups::erasedFuncArgs)
             return;
         }
         $this->faData();
@@ -2445,8 +2447,16 @@ trait LowerObjects
             return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
         }
         if (\count($byFn) === 0) {
-            // no class of the program is one: the receiver cannot exist (closed world), the call is dead
-            $this->stmt($n->object);
+            // no class of the program is one: no instance exists (closed world), the receiver is null or the call is dead
+            if (self::kind($n->object->type) === 'o') {
+                $r = $this->expr($n->object);
+                $this->nullGuard($n->object, $r, 'Call to a member function ' . $n->method . '() on null');
+                if ($this->freshObj($n->object)) {
+                    $this->objRelease($r);
+                }
+            } else {
+                $this->stmt($n->object);
+            }
             $this->emit(new LirOp('trap'));
             $this->start($this->f->newBlock());
             $k = self::kind($n->type);
@@ -4691,6 +4701,11 @@ trait LowerObjects
             }
             $byFn[$fn][] = $this->ct->classId($k);
         }
+        $route = self::hasSpread($n->args) || \count($byFn) !== 1 ? '' : $this->claimRoute($n->callee->type, '__invoke', $n->args);
+        if ($route !== '') {
+            // a misfit of the reified claim: the origin's erased `__invoke` ({@see claimRoute})
+            $byFn = [$route => $byFn[(string)\array_key_first($byFn)]];
+        }
         $mark = \count($this->tmpV);
         $r = $this->expr($n->callee);
         $this->holdIfFresh($n->callee, $r);
@@ -4715,15 +4730,22 @@ trait LowerObjects
      */
     private function protoCall(Type $t, int $recv, string $m, array $args, array $live): int
     {
+        $route = $this->claimRoute($t, $m, $args);
+        if ($route !== '') {
+            // a reified receiver whose argument does not fit the binding's claim runs the origin's erased method
+            // (EmitLlvmObjects::emitMethodCallInnerBody: the calls built from `$b[$k] = v`, `$b(v)`)
+            return $this->callMethod($route, $recv, $args, $live);
+        }
         /** @var array<string, int[]> $byFn */
         $byFn = [];
         $cands = $this->ct->concreteOf($t) ?? [];
         foreach ($cands as $k) {
-            if (\count($cands) > 1 && !isset(self::$newClasses[$k]) && !$this->ct->isA($k, 'Throwable')) {
-                // closed world, as the method-call arms: a class the program never makes has no instance here
+            $fn = $this->ct->methodFn($k, $m);
+            if ((\count($cands) > 1 || ($fn !== '' && !isset($this->callees[$fn]))) && !isset(self::$newClasses[$k]) && !$this->ct->isA($k, 'Throwable')) {
+                // closed world, as the method-call arms: a class the program never makes has no instance here (one whose
+                // method the walk never reached: a `?Map` subject that is only ever null)
                 continue;
             }
-            $fn = $this->ct->methodFn($k, $m);
             if ($fn === '' || self::enumNamed($k) !== null) {
                 $this->reject('method ' . $k . '::' . $m, '');
             }
@@ -4743,6 +4765,32 @@ trait LowerObjects
         }
         return \count($byFn) === 1 ? $this->callMethod((string)\array_key_first($byFn), $recv, $args, $live)
             : $this->dispatch($byFn, $recv, $args, $m, $live);
+    }
+
+    /** @var ?array<string, FunctionDef> the reached spec methods that check a reified claim ({@see claimRoute}) */
+    private ?array $claimed = null;
+
+    /**
+     * {@see \Compile\Mir\Passes\ResolveOverloads::claimRoute} of a protocol call built here (`offsetSet`, `__invoke`): the
+     * origin's erased method when an argument misfits the receiver's claim, '' otherwise (a written call's route is the
+     * front end's `MethodCall_::$direct`).
+     * @param Node[] $args
+     */
+    private function claimRoute(Type $t, string $m, array $args): string
+    {
+        if ($this->claimed === null) {
+            $this->claimed = [];
+            foreach ($this->callees as $fd) {
+                if ($fd->claimParams !== []) {
+                    $this->claimed[$fd->name] = $fd;
+                }
+            }
+        }
+        if ($this->claimed === [] || \str_ends_with($this->fd->name, '$erased')) {
+            return '';
+        }
+        $route = \Compile\Mir\Passes\ResolveOverloads::claimRoute(new MethodCall_(new \Compile\Mir\NullConst($t), $m, $args, Type::cell()), $this->claimed, $this->ct->classes);
+        return isset($this->callees[$route]) ? $route : '';
     }
 
     /** The declared return type of protocol method `$m` on its first target for `$t` (the targets agree on its class). */

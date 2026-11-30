@@ -130,7 +130,7 @@ trait LowerFns
                 type: $pt,
                 byRef: $this->paramBindsByRef($p),
                 variadic: $isVariadic,
-                default: $p->default !== null ? $this->lowerExpr($p->default) : null,
+                default: $p->default !== null ? ConstFold::foldOne($this->lowerExpr($p->default)) : null,
             );
             $fp->arrayHinted = $this->isBareArrayHint($p->typeHint) || $this->isBareArrayHint($effHint) || $pt->isArray();
             $fp->nullHinted = $this->isNullableHint($p->typeHint);
@@ -319,7 +319,7 @@ trait LowerFns
                 type: $pt,
                 byRef: $this->paramBindsByRef($p),
                 variadic: $isVariadic,
-                default: $p->default !== null ? $this->lowerExpr($p->default) : null,
+                default: $p->default !== null ? ConstFold::foldOne($this->lowerExpr($p->default)) : null,
             );
             $fnp->refOut = $outType !== null || isset($refOutNames[$p->name]);
             $fnp->refPack = $this->paramIsRefPack($p);
@@ -519,10 +519,10 @@ trait LowerFns
     private function lowerParamDefault(\Parser\Ast\Param $p, ?string $defaultScope): ?Node
     {
         if ($p->default === null) { return null; }
-        if ($defaultScope === null || $defaultScope === '') { return $this->lowerExpr($p->default); }
+        if ($defaultScope === null || $defaultScope === '') { return ConstFold::foldOne($this->lowerExpr($p->default)); }
         $saved = $this->currentLowerClass;
         $this->currentLowerClass = $defaultScope;
-        $d = $this->lowerExpr($p->default);
+        $d = ConstFold::foldOne($this->lowerExpr($p->default));
         $this->currentLowerClass = $saved;
         return $d;
     }

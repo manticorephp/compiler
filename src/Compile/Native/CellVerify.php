@@ -24,8 +24,20 @@ final class CellVerify
                 $bad = !isset(self::PRODUCERS[$op->op])
                     || ($op->op === 'mov' && !isset($f->cellVregs[$op->srcs[0]]));
                 if ($bad) {
+                    $from = '';
+                    if ($op->op === 'mov') {
+                        // (the non-cell source's own definition: what to look for in Lower)
+                        foreach ($f->blocks as $sb) {
+                            foreach ($sb->ops as $so) {
+                                if ($so->dst === $op->srcs[0]) {
+                                    $from = ' (from v' . (string)$so->dst . ' = `' . $so->op . ($so->sym !== '' ? ' ' . $so->sym : '') . '`)';
+                                    break 2;
+                                }
+                            }
+                        }
+                    }
                     throw new \RuntimeException('native: ' . $f->name . ': cell v' . (string)$op->dst
-                        . ' defined by `' . $op->op . '`, not a cell producer');
+                        . ' defined by `' . $op->op . '`, not a cell producer' . $from . ' at line ' . (string)$op->line);
                 }
             }
         }

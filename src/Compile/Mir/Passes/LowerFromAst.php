@@ -3451,7 +3451,7 @@ final class LowerFromAst implements Pass
                 type: $pt,
                 byRef: $this->paramBindsByRef($p),
                 variadic: $isVar,
-                default: $p->default !== null ? $this->lowerExpr($p->default) : null,
+                default: $p->default !== null ? ConstFold::foldOne($this->lowerExpr($p->default)) : null,
             );
             $mp->arrayHinted = $this->isBareArrayHint($p->typeHint) || $this->isBareArrayHint($effHint) || $pt->isArray();
             $mp->nullHinted = $this->isNullableHint($p->typeHint);
@@ -8151,6 +8151,27 @@ final class LowerFromAst implements Pass
     }
 
     /**
+     * `is_object($r) ? get_class($r) : $r` — the class-name string of a dynamic `$r::member` receiver. A receiver that
+     * is not a plain variable or literal (`$this->cls()::m()`) is evaluated once, into a hidden local the other two
+     * operands read: php evaluates it once, and re-lowering it ran its side effects three times.
+     */
+    private function dynClassName(\Parser\Ast\Expr $recv, \Parser\Ast\Span $span): \Parser\Ast\Expr
+    {
+        $first = $recv;
+        if (!($recv instanceof \Parser\Ast\Variable) && !($recv instanceof \Parser\Ast\StringLiteral)) {
+            $recv = \Parser\Ast\Expr::variable('__dynrv' . (string)$this->destrCounter, $span);
+            $this->destrCounter = $this->destrCounter + 1;
+            $first = \Parser\Ast\Expr::assign($recv, $first, $span);
+        }
+        return \Parser\Ast\Expr::ternary(
+            \Parser\Ast\Expr::call('is_object', [$first], $span),
+            \Parser\Ast\Expr::call('get_class', [$recv], $span),
+            $recv,
+            $span,
+        );
+    }
+
+    /**
      * `$cls::CONST` / `$cls::$sp` with a runtime class-name string. Lower to a
      * ternary chain over every class that actually declares the member —
      * `$cls === "A" ? A::MEMBER : ($cls === "B" ? … : null)` — reusing the
@@ -8174,12 +8195,7 @@ final class LowerFromAst implements Pass
                 $names[] = $cname;
             }
         }
-        $nameExpr = \Parser\Ast\Expr::ternary(
-            \Parser\Ast\Expr::call('is_object', [$recv], $span),
-            \Parser\Ast\Expr::call('get_class', [$recv], $span),
-            $recv,
-            $span,
-        );
+        $nameExpr = $this->dynClassName($recv, $span);
         $tmp = '__dynrc' . (string)$this->destrCounter;
         $this->destrCounter = $this->destrCounter + 1;
         $chain = \Parser\Ast\Expr::null($span);
@@ -8212,12 +8228,7 @@ final class LowerFromAst implements Pass
         $val = '__dynsv' . (string)$this->destrCounter;
         $tmp = '__dynrc' . (string)$this->destrCounter;
         $this->destrCounter = $this->destrCounter + 1;
-        $nameExpr = \Parser\Ast\Expr::ternary(
-            \Parser\Ast\Expr::call('is_object', [$recv], $span),
-            \Parser\Ast\Expr::call('get_class', [$recv], $span),
-            $recv,
-            $span,
-        );
+        $nameExpr = $this->dynClassName($recv, $span);
         $v = \Parser\Ast\Expr::variable($val, $span);
         $chain = \Parser\Ast\Expr::null($span);
         for ($i = \count($names) - 1; $i >= 0; $i = $i - 1) {
@@ -8257,12 +8268,7 @@ final class LowerFromAst implements Pass
         $method = $e->method;
         $args = $e->args;
         $span = $e->span;
-        $nameExpr = \Parser\Ast\Expr::ternary(
-            \Parser\Ast\Expr::call('is_object', [$recv], $span),
-            \Parser\Ast\Expr::call('get_class', [$recv], $span),
-            $recv,
-            $span,
-        );
+        $nameExpr = $this->dynClassName($recv, $span);
         // `$c::$m(args)` / `$c::$m(...)`: class AND method are runtime values — the
         // static callable `[$c, $m]`, run through the one module-wide dispatcher
         // `__mc_static_callable` ({@see synthStaticCallable}). An arm per (class,

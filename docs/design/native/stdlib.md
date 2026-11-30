@@ -4487,3 +4487,89 @@ erased / openssl / branch_join / refstored / rekind: 171 / 237 / 98 / 41 / 3 / 2
 Passes/InsertMemoryOps,Passes/InferNodes,Passes/OwnershipFlow,Passes/LowerStmts,Passes/LowerFromAst}.php`.
 Tried and reverted: writing through a `cellBound` reference as a cell (#844) broke the dynamic-property aliases, whose
 `T_SLOT` box does not hold the cell word; rekinding a typed-then-`mixed &` reference to a cell (`pdo_sqlite_bind`) crashed.
+## 67. Round 26: the refusal tail — tagged-word intrinsics, `#[Struct]`, claim routing, param defaults, null receivers (2026-11-29, `spike/native-r26`)
+
+Base: the epic at `6a878160b` (rounds 1-24; round 25 runs in parallel and takes §66). Method as before: the native
+tally (`tools/native_refusals.sh --run -v -P 4`), each case against php / LLVM. Scope: 15 of the refusal tail.
+
+### Shared front end
+
+- **`$expr::member` evaluates its receiver once** (`dyn_method_name_on_call_result`). The class-name normaliser
+  `is_object($r) ? get_class($r) : $r` re-lowered a non-variable receiver three times (`$this->cls()::fromString()`
+  called `cls()` three times). `LowerFromAst::dynClassName` assigns it to a hidden local in the condition; the three
+  dynamic-static sites (access, store, call) share it.
+- **Parameter defaults are const-folded where they are lowered** (`refl_param_default_scopes`). `ConstFold` folds bodies
+  only, so a default stayed `1 + 2 * 3`; a trait alias's copy (`twice as thrice`) reached a native call site padding
+  omitted arguments, which takes constants only. `Param::$default` is readonly, so the fold happens at construction
+  (`ConstFold::foldOne`, the constant-initializer entry) in `LowerFromAst` / `LowerFns` / `LowerClasses`.
+- **Erased thunks keep the origin's param hints** (`ds_reified_claim_routes`): `LowerReify::erasedThunkFor` /
+  `claimMisfitFor` built params without `arrayHinted` and friends, so a bare `array &$out` stayed `unknown` there while
+  the origin's became an array of cells natively (`LowerClosures` reads the hint). `sameHints` copies them.
+- `manticore_tag` / `manticore_unbox_int` return int, `manticore_box_int` a cell (`InferCalls`).
+- `#[Struct]` is a plain class when the backend is native (`LowerClasses`): Zend, the oracle, ignores the attribute,
+  native has no headerless values. ponytail: a struct pays a header and a count natively; headerless values when a
+  benchmark asks (`class_struct`, `struct_compare`).
+
+### Native
+
+- **Reified claim routing of built calls** (`reified_arrayaccess_claim_routes`): `$b[$k] = v` / `$b(v)` build their
+  `offsetSet` / `__invoke` here, past `ResolveOverloads`; `LowerObjects::claimRoute` asks the same
+  `ResolveOverloads::claimRoute` LLVM's `emitMethodCallInnerBody` asks and calls the origin's erased method on a misfit.
+  The walk roots `FunctionDef::$claimOrigin` of every reached spec method.
+- **Null receivers of a class with no instance**: a method call whose receiver class is never made raised nothing
+  (a `trap`, the closed world's dead call) — php raises "Call to a member function m() on null" for the `?Map` null.
+  The dead-call path null-guards first; a fused Ds callback (`__mc_fuse_ds*`) checks its receiver as
+  `EmitLlvmCalls::emitCall` does; a protocol call (`getIterator` of an aggregate foreach) skips a class whose method the walk
+  never reached and that is never made, as a multi-class receiver already did, so the loop's null check is all that runs
+  (`ds_null_receiver_method_call`).
+- **The stdlib demand walk roots user-spelled classes** (`class_exists_false_for_unnamed_builtin_class`): the registry
+  roots (`ReflData::roots`) read `ReflData::$lits`, which `MirFixups::run` fills — after the rounds. The collect walk
+  missed DateTime's constructor trampoline, so `__mc_dt_str_zone` stayed an extern. `MirFixups::userLits` fills them first.
+- A float key of a cell base is boxed (`MirFixups`): an ArrayAccess object takes the float, an array casts the cell key; a
+  null key is boxed only in the array arm of a read / isset / unset (`LowerCellObjects::arrArmKey`): a null index of a
+  write or a reference chain is the append `[]` (`&$a['k'][]`) (`arrayaccess_offset_not_canonicalised`).
+- `get_class` of a string / array raises php's TypeError (the string arm of the class-name join above).
+- A cell foreach resets the arena by its body's verdict (`canResetPerIteration`): one body behind one save, not LLVM's
+  classified arms that `canResetForeach` refuses for an erased base. A base `MirFixups` re-kinded to a cell after
+  `ApplyMemoryMode` kept the arena stamps that verdict allowed (`cond_prop_arm_overwritten`).
+- Flow ops skip a scalar local (`typedef_array_foreach_yields_plain_scalar`: the plan's cell, the loop's plain u16).
+- The raw tagged-word intrinsics lower inline (`tagged_box_int`).
+- `CellVerify` names the source op and line of a non-cell `mov`.
+- **Reified erased thunks** (`ds_reified_claim_routes`): the walk roots `Spec__m$erased` beside every reached claim-checking
+  spec method, so a call through the erased origin (`Map $m` holding a `Map<string, int>`) takes the thunk — the spec's raw
+  entry coerced `5` to `"5"` and found the key php does not. A thunk of a method that reads func_get_args() is marked
+  `usesFuncArgs` (`MirFixups::erasedFuncArgs`) so its callers push the written count, and it pushes nothing itself
+  (`faPush`): the method it calls answers `func_num_args()` the caller's, not the thunk's padded list.
+- **A cell property store arm that yields no cell word** (`mysqli_surface`, `mysqli_fq_reflection`): `$o->$k = v` on a
+  cell walks every class's slots (`dynPropStore`); a cell slot's store that answers a raw 0 (a raising arm) went into the
+  cell join as is (`CellVerify`: "defined by `mov`"). `boxTyped` returns a cell-kind value unchanged, so the arm now checks
+  the word is a cell and joins null otherwise. ponytail: the expression value of such an arm reads as null.
+
+### Left
+
+`pdo_sqlite_bind` (a foreach value later bound by reference into a `mixed &$var`: round 25's by-ref machinery);
+`var_dump_closure_nested` (#811, the LLVM closure ABI: not started this round); the rest of the tail as §65 lists it
+(round 25 owns the borrowed-ownership group).
+
+### Tally
+
+| | base `6a878160b` (3 025 cases) | final |
+|---|---|---|
+| pass | 2996 | **3010** |
+| wrong | 1 | **1** (`var_dump_closure_nested`, #811) |
+| refused (incl. front-end / extern) | 26 | **12** |
+| skip | 2 | 2 |
+
+Newly passing (14): `arrayaccess_offset_not_canonicalised`, `class_exists_false_for_unnamed_builtin_class`,
+`class_struct`, `struct_compare`, `cond_prop_arm_overwritten`, `ds_null_receiver_method_call`, `ds_reified_claim_routes`,
+`reified_arrayaccess_claim_routes`, `dyn_method_name_on_call_result`, `mysqli_fq_reflection`, `mysqli_surface`,
+`refl_param_default_scopes`, `tagged_box_int`, `typedef_array_foreach_yields_plain_scalar`. Non-pass lists diffed by
+name: no case that passed fails.
+
+### Gates
+
+`bin/build` three times on the final tree: gen1 == gen2 == gen3 (`3ca5940495c88667`); `tests/native/run.sh -P 4` 559 / 0,
+scaling ok; `tests/aot/xfail.sh -k native`: no repro matches. LLVM `tests/aot/run.sh -k` reified / claim / tagged /
+dyn_static / static_call / refl_param / struct / arrayaccess / get_class / dyn_method / default / ds_: 9 / 6 / 3 / 6 / 18 /
+4 / 29 / 14 / 10 / 28 / 54 / 93, 0 failed. **Linux gate owed** for the shared files
+`src/Compile/Mir/Passes/{InferCalls,LowerFromAst,LowerClasses,LowerFns,LowerReify}.php`.

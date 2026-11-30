@@ -852,6 +852,20 @@ trait LowerBuiltins
             }
             return $s;
         }
+        if ($name === 'get_class' && $argc === 1 && \in_array(self::kind($a[0]->type), ['s', 'a'], true)) {
+            // a string / array never names a class: php's TypeError (the string arm of a `$c::m()` class-name join)
+            $c = $this->cellOf($a[0]);
+            $tn = $this->call(CellRuntime::TYPENAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
+            if ($this->cellOwned($a[0])) {
+                $this->cellDrop($c);
+            }
+            $m1 = $this->call(Runtime::CONCAT, [$this->lit('get_class(): Argument #1 ($object) must be of type object, '), $tn], 's');
+            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' given')], 's');
+            $this->release($m1);
+            $this->raise('TypeError', $m2, true);
+            $this->start($this->f->newBlock());
+            return $this->nullStr();
+        }
         if ($name === '__unsafe_checked' && $argc === 0) {
             return $this->kInt(\Compile\Debug::$unsafeCheck || Program::$check ? 1 : 0);
         }
@@ -1254,7 +1268,10 @@ trait LowerBuiltins
         $setup = $this->f->newBlock();
         // the arena mark is taken before the empty-loop branch: the exit restores it on every path
         $arena = new ArenaContext();
-        $reset = $arena->canResetForeach($fe, $this->fd->body, $this->fd->isGenerator, $this->paramNames);
+        // one body behind one save (not LLVM's run-time classified arms, which canResetForeach refuses for an erased
+        // base): the body's own verdict. A base the native fixups re-kinded to a cell after ApplyMemoryMode (a join of
+        // differently represented arms) keeps the arena allocations that verdict let the body make
+        $reset = !$fe->byRef && $arena->canResetPerIteration(null, $fe->body, null, $this->fd->body, $this->fd->isGenerator, $this->paramNames);
         if (!$reset && $arena->holdsArena(null, $fe->body, null)) {
             $this->reject('arena allocation in a foreach without a reset', '');
         }

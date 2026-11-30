@@ -362,6 +362,8 @@ trait InferCalls
         // parameter). Used to poke an iovec.iov_base for a writev syscall
         // without materialising a Ptr handle. Returns i64.
         if ($n === 'str_bytes' || $n === 'manticore_raw_str_bytes') { return Type::int_(); }
+        // the raw tagged-word box: a cell (a value word, an inline int or a counted BIGINT)
+        if ($n === 'manticore_box_int') { return Type::cell(); }
 
         if ($n === 'strlen' || $n === 'count' || $n === 'sizeof'
             || $n === 'ord' || $n === '__mc_str_cmp_bytes' || $n === '__mc_mb_ascii_run' || $n === 'intval' || $n === 'intdiv'
@@ -370,7 +372,7 @@ trait InferCalls
             || $n === '__mc_b64_ok' || $n === '__mc_hex_ok'
             || $n === '__float_bits' || $n === '__ryu_msp'
             || $n === 'peek_i64' || $n === 'peek_i32' || $n === 'peek_i16'
-            || $n === 'peek_i8'
+            || $n === 'peek_i8' || $n === 'manticore_tag' || $n === 'manticore_unbox_int'
             || $n === 'peek_u32' || $n === 'peek_u16' || $n === 'peek_u8'
             || $n === 'poke_i64' || $n === 'poke_i32' || $n === 'poke_i16'
             || $n === 'poke_i8' || $n === 'poke_f64'

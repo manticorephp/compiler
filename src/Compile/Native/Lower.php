@@ -103,7 +103,7 @@ final class Lower
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
         'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, '__unsafe_str_alloc' => true, '__unsafe_checked' => true, 'Runtime\\Unsafe\\find_byte' => true, 'Runtime\\Unsafe\\count_byte' => true, 'Runtime\\Unsafe\\replace_byte' => true, '__mc_sort_ints_raw' => true, '__mc_crc32b' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
         'array_key_first' => true, 'array_key_last' => true, 'int_to_ptr' => true, 'ptr_to_int' => true, 'ptr_offset' => true, 'fn_to_ptr' => true, 'current' => true, 'pos' => true, 'key' => true, 'next' => true, 'prev' => true, 'reset' => true, 'end' => true,
-        'str_bytes' => true, 'manticore_raw_str_bytes' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
+        'str_bytes' => true, 'manticore_raw_str_bytes' => true, 'manticore_box_int' => true, 'manticore_unbox_int' => true, 'manticore_tag' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
         'poke_i8' => true, 'poke_f64' => true, 'set_exception_handler' => true, 'restore_exception_handler' => true, '__mc_run_shutdown' => true,
         '__mir_obj_bag' => true, '__mir_fa_take' => true, '__mir_fa_takex' => true, '__mir_enum_name' => true, '__mir_object_class_id' => true, '__mir_prop_inited' => true, '__mir_init_map_ptr' => true, '__mir_init_map_words' => true,
@@ -407,6 +407,7 @@ final class Lower
     {
         /** @var array<string, bool> $externs */
         $externs = [];
+        MirFixups::userLits($m);
         self::walk($m, true, $externs);
         return $externs;
     }
@@ -551,6 +552,12 @@ final class Lower
                 throw new \RuntimeException('native: ' . $name . ': unsupported builtin ' . $name . ' (its stdlib twin defers to the LLVM builtin)');
             }
             $out[] = $fd;
+            if ($fd->claimOrigin !== '') {
+                // a spec method that checks a reified claim: a misfit argument runs the origin's erased body (LowerObjects::claimRoute)
+                $hookExtra[] = $fd->claimOrigin;
+                // and its erased entry, which a call through the erased origin takes (LowerObjects::methodCall)
+                $hookExtra[] = $name . '$erased';
+            }
             foreach ($hookExtra as $callee) {
                 if (isset($byName[$callee]) && !isset($seen[$callee])) {
                     $seen[$callee] = $name;
@@ -2201,6 +2208,11 @@ final class Lower
     {
         $t = $mo->target;
         if (!($t instanceof LoadLocal) || !isset($this->ownLocals[$t->name]) || !isset($this->locals[$t->name])) {
+            return -1;
+        }
+        if (\in_array($this->localKind[$t->name] ?? '', ['i', 'f'], true)) {
+            // a scalar local holds no count, whatever flavor the plan gave it (a #[TypeDef] array's foreach value: the
+            // plan's cell, the loop's plain scalar)
             return -1;
         }
         return $this->locals[$t->name];
@@ -4674,6 +4686,12 @@ final class Lower
         }
         if (isset($this->ffi[$n->function])) {
             return $this->ffiCall($n, $this->ffi[$n->function]);
+        }
+        if (\str_starts_with($n->function, '__mc_fuse_ds') && \count($n->args) > 0 && $n->args[0] instanceof LoadLocal && self::kind($n->args[0]->type) === 'o') {
+            // a fused Ds callback method (`$m->reduce(fn …)`, InlineClosures) stands in for a method call on its receiver
+            // (EmitLlvmCalls::emitCall): a null receiver is php's Error
+            $this->raiseIf('eq', $this->expr($n->args[0]), 0, true, 'Error',
+                'Call to a member function ' . (string)\preg_replace('/^__mc_fuse_ds(.*)_[0-9]+$/', '$1', $n->function) . '() on null');
         }
         $fd = $this->callees[$n->function] ?? null;
         if ($fd !== null && self::hasSpread($n->args)) {

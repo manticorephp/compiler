@@ -920,7 +920,8 @@ trait LowerClasses
             }
         }
         $this->currentLowerClass = $prevLowerClass;
-        $isStruct = $this->hasStructAttr($decl->attributes);
+        // native lays a `#[Struct]` out as a plain object: Zend, the oracle, ignores the attribute (no headerless values there)
+        $isStruct = $this->hasStructAttr($decl->attributes) && \Manticore\CompileArgs::$backend !== 'native';
         // #[AllowDynamicProperties] is INHERITED (php 8.2+). Without this a
         // subclass of a bag class had no bag slot, so an undeclared store on it
         // fell through to the fixed-slot path and WROTE A DECLARED SLOT —
@@ -1268,7 +1269,7 @@ trait LowerClasses
                     type: $pt,
                     byRef: $this->paramBindsByRef($p),
                     variadic: $isVariadic,
-                    default: $p->default !== null ? $this->lowerExpr($p->default) : null,
+                    default: $p->default !== null ? ConstFold::foldOne($this->lowerExpr($p->default)) : null,
                 );
                 $fnp->refOut = (bool)($p->refOut ?? false);
                 $fnp->cellArg = (bool)($p->cellArg ?? false);
