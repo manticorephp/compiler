@@ -784,7 +784,13 @@ trait LowerBags
         $this->start($this->f->newBlock());
     }
 
-    /** `$o->$name = v`: a declared property's class arm (the typed store), else the bag (deprecated in php, created). */
+    /**
+     * `$o->$name = v`, name first as {@see dynReadByName}: the name against each literal the receiver's classes declare,
+     * then per name one arm per group of classes that store it alike ({@see storeSig}: the same slot, type, init bit;
+     * an inherited slot is one arm for the whole hierarchy). A name a class does not declare: its `__set(name)`, the
+     * bag (deprecated in php, created), or php's Error. A class switch with each class's name switch inline grew with
+     * classes × properties: a rebound closure's `$this->$k = v` over the throwables of a mysqli program was 290 000 ops.
+     */
     private function dynPropStore(\Compile\Mir\StoreDynProp_ $n): int
     {
         $rk = self::kind($n->type);
@@ -796,15 +802,48 @@ trait LowerBags
         $this->anyVis = $any || $this->reboundThis($n->object);
         [$c, $owned, $base] = $this->dynRecv($n->object, 'Attempt to assign property on ');
         [$nm, $nmFresh] = $this->dynName($n->name);
-        $arm = function (string $k, Node $recv, int $cid) use ($n, $nm, $rk): int {
-            $cd = $this->ct->classes[$k];
-            $set = $this->ct->methodFn($k, '__set');
-            $one = function (string $p) use ($n, $k, $recv, $cid, $rk): int {
-                $sp = new StoreProperty($n->object, $p, $n->value, $n->type);
-                $sp->line = $n->line;
-                return $this->cellStoreArm($k, $recv, $cid, $sp, $p, $rk);
-            };
-            return $this->nameSwitch($k, $nm, $rk, $one, function () use ($cd, $k, $recv, $nm, $cid, $n, $rk, $set): int {
+        $d = $this->cellJoinVreg($rk);
+        $join = $this->f->newBlock();
+        $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+        $bad = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
+        $saved = $this->enterCold($bad);
+        $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
+        $this->raise('Error', $this->call(Runtime::CONCAT, [$this->lit('Attempt to assign property on '), $tn], 's'), true);
+        $this->cur = $saved;
+        $this->start($ok);
+        $name = $this->bindCellRecv($c);
+        /** @var string[] $classes */
+        $classes = [];
+        /** @var array<string, array<string, string>> $slots class → display name → its property */
+        $slots = [];
+        /** @var array<string, bool> $names */
+        $names = [];
+        foreach ($this->ct->classes as $k => $cd) {
+            $k = (string)$k;
+            if (!$this->cellArmClass($k) || ($base !== '' && !$this->ct->isA($k, $base))) {
+                continue;
+            }
+            $classes[] = $k;
+            $slots[$k] = [];
+            foreach ($cd->propertyNames as $prop) {
+                if (isset($cd->virtualProps[$prop]) && ($cd->propHooks[$prop] ?? []) === []) {
+                    continue;
+                }
+                $dn = $cd->propDisplayName($prop);
+                if (!isset($slots[$k][$dn])) {
+                    $slots[$k][$dn] = $prop;
+                    $names[$dn] = true;
+                }
+            }
+        }
+        if ($classes === []) {
+            $this->emit(new LirOp('trap'));
+        } else {
+            $miss = function (string $k, Node $recv, int $cid) use ($n, $nm, $rk): int {
+                $cd = $this->ct->classes[$k];
+                $set = $this->ct->methodFn($k, '__set');
                 if ($set !== '') {
                     // an undeclared name: php's __set with it
                     $sp = new StoreProperty($recv, '', $n->value, $n->type);
@@ -834,9 +873,62 @@ trait LowerBags
                 $this->checkExc($this->stmtLive);
                 $r = $this->assignResult($n->value, $v);
                 return ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
-            });
-        };
-        $d = $this->cellObjSwitch($c, $rk, fn(string $k): string => $k, $arm, null, 'Attempt to assign property on ', $base);
+            };
+            $missKey = function (string $k): string {
+                $set = $this->ct->methodFn($k, '__set');
+                return $set !== '' ? 'set:' . $set : ($this->ct->classes[$k]->hasBag ? 'bag' : ($this->readonlyChain($k) ? 'ro' : 'none'));
+            };
+            /** @var array<string, LirBlock> $hit */
+            $hit = [];
+            foreach ($names as $dn => $_) {
+                $dn = (string)$dn;
+                $hit[$dn] = $this->f->newBlock();
+                $next = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$nm, $this->lit($dn)], 0, false, '', 'eq', $hit[$dn]->id, $next->id));
+                $this->start($next);
+            }
+            $missB = $this->f->newBlock();
+            $left = \count($names);
+            if ($left === 0) {
+                $this->br($missB);
+            }
+            foreach ($names as $dn => $_) {
+                $dn = (string)$dn;
+                $next = --$left === 0 ? $missB : $this->f->newBlock();
+                $this->strIsLitBytes($nm, $dn, $hit[$dn], $next);
+                if ($left > 0) {
+                    $this->start($next);
+                }
+            }
+            $this->start($missB);
+            /** @var array<string, string[]> $groups */
+            $groups = [];
+            foreach ($classes as $k) {
+                $groups[$missKey($k)][] = $k;
+            }
+            $this->cidSwitch($groups, $this->cellCid($c), $name, $miss, $rk, $d, $join);
+            foreach ($names as $dn => $_) {
+                $dn = (string)$dn;
+                $this->start($hit[$dn]);
+                $groups = [];
+                $lacking = false;
+                foreach ($classes as $k) {
+                    if (isset($slots[$k][$dn])) {
+                        $groups[$this->storeSig($k, $slots[$k][$dn])][] = $k;
+                    } else {
+                        $lacking = true;
+                    }
+                }
+                $arm = function (string $k, Node $recv, int $cid) use ($n, $slots, $dn, $rk): int {
+                    $p = $slots[$k][$dn];
+                    $sp = new StoreProperty($n->object, $p, $n->value, $n->type);
+                    $sp->line = $n->line;
+                    return $this->cellStoreArm($k, $recv, $cid, $sp, $p, $rk);
+                };
+                $this->cidSwitch($groups, $this->cellCid($c), $name, $arm, $rk, $d, $join, $lacking ? $missB : null);
+            }
+        }
+        $this->start($join);
         $this->anyVis = $any;
         $this->truncTmp($mark);
         if ($nmFresh) {
@@ -848,6 +940,35 @@ trait LowerBags
         return $d;
     }
 
+    /**
+     * What a store of `$prop` through class `$k` lowers to ({@see cellStoreArm}): equal for two classes when one arm
+     * serves both — the same declared slot, slot type, declared hint, declaring class and init bit; a magic or
+     * undeclared name likewise ({@see propKeyOf}). A readonly, hooked, typed-reference or lazy slot, an inaccessible
+     * one and an enum keep their class.
+     */
+    private function storeSig(string $k, string $prop): string
+    {
+        if (self::enumOf(Type::obj($k)) !== null) {
+            return 'enum:' . $k;
+        }
+        $g = $this->propKeyOf($k, $prop, '__set');
+        if (!\str_starts_with($g, 'slot:')) {
+            return $g === 'none' ? 'none:' . ($this->readonlyChain($k) ? '1' : '0') : $g;
+        }
+        $cd = $this->ct->classes[$k];
+        $meta = $cd->propertyMeta[$prop] ?? null;
+        $ro = false;
+        for ($x = $k; $x !== '' && $this->ct->has($x); $x = $this->ct->classes[$x]->parent) {
+            $ro = $ro || ($this->ct->classes[$x]->propertyReadonly[$prop] ?? false);
+        }
+        if ($meta === null || $ro || $cd->isReadonlyClass || ($cd->propHooks[$prop] ?? []) !== [] || isset(Program::$tref[$k . '::' . $prop])
+            || isset(ClassTable::$lazyHolders[$k])) {
+            return $g;
+        }
+        return 'slot:' . (string)$cd->propertyOffset($prop) . ':' . (string)$cd->initMapOffset . ':' . (string)$cd->initMapBit($prop)
+            . ':' . $this->slotType($k, $prop)->toString() . ':' . $meta->typeHint . ':' . ($meta->allowsNull() ? '1' : '0')
+            . ':' . $meta->declaringClass . ':' . $cd->propDisplayName($prop);
+    }
     /** `__mir_obj_bag($o)`: the object's bag, +1 (0 = none / empty). */
     private function objBag(Node $a): int
     {
