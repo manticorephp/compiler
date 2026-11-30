@@ -2835,6 +2835,14 @@ trait LowerObjects
             $this->reject('static call ' . $n->class . '::' . $n->method, '');
         }
         $fn = $this->ct->methodFn($n->class, $n->method, $n->staticClass);
+        if ($fn === '' && !isset($this->callees[$fn])) {
+            // no class in the chain declares it (`parent::__construct()` under a parent of an uninstalled package: php
+            // never declares such a class, so this never runs): php's Error, as the LLVM build's trap
+            $this->raise('Error', $this->lit('Call to undefined method ' . \ltrim($n->class, '\\') . '::' . $n->method . '()'), false);
+            $this->start($this->f->newBlock());
+            $k = self::kind($n->type);
+            return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
+        }
         $fd = $this->callee($fn);
         $raw = $this->takeRefRaw();
         $mark = \count($this->tmpV);
