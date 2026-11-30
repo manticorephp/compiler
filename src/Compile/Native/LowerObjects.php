@@ -2424,7 +2424,16 @@ trait LowerObjects
             }
             $fn = $this->ct->methodFn($k, $n->method);
             if ($fn === '') {
-                if (self::enumNamed($k) !== null || $this->ct->methodFn($k, '__call') !== '') {
+                if (self::enumNamed($k) === null && $this->ct->methodFn($k, '__call') !== '') {
+                    // a candidate without the method answers it through its `__call` (symfony TraceableCommand beside
+                    // HelpCommand::setCommand): the cell receiver's class switch routes each class
+                    $bx = new MethodCall_(new \Compile\Mir\Box_($n->object, Type::cell()), $n->method, $n->args, $n->type);
+                    $bx->line = $n->line;
+                    $bx->ownLive = $n->ownLive;
+                    $bx->srcArgc = $n->srcArgc;
+                    return $this->cellMethodCall($bx);
+                }
+                if (self::enumNamed($k) !== null) {
                     $this->reject('method ' . $k . '::' . $n->method, '');
                 }
                 $missing[] = $this->ct->classId($k);

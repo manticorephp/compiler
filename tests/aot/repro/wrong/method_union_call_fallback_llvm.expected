@@ -1,0 +1,4 @@
+help
+fwd setCommand
+traced:help
+Error: Call to undefined method ListCmd::setCommand()
