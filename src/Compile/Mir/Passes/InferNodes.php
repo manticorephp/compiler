@@ -2395,6 +2395,11 @@ trait InferNodes
             // i64 → echo renders 0. A numeric (int|float) union stays arith-able.
             $node->type = $this->unifyToCell($t, $e);
         }
+        elseif (($t->kind === Type::KIND_CLOSURE && $this->isValueKind($e)) || ($e->kind === Type::KIND_CLOSURE && $this->isValueKind($t))) {
+            // a Closure value beside a closure literal's object or another value (`$rev ? static fn … : $sort(...)`):
+            // a cell, which carries a closure as the object it is; `unknown` has no representation
+            $node->type = Type::cell();
+        }
         else { $node->type = Type::unknown(); }
         return $node->type;
     }
