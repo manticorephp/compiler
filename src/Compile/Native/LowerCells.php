@@ -106,7 +106,7 @@ trait LowerCells
             $t->type = Type::cell();
             return [$this->expr($t), -1];
         }
-        if ($n->type->kind === Type::KIND_NULL && ($n instanceof \Compile\Mir\StoreStaticProp_ || $n instanceof StoreLocal || $n instanceof \Compile\Mir\StoreProperty
+        if ($n->type->kind === Type::KIND_NULL && ($n instanceof \Compile\Mir\StoreStaticProp_ || $n instanceof StoreLocal || $n instanceof \Compile\Mir\StoreProperty || $n instanceof \Compile\Mir\StoreElement
             || $n instanceof \Compile\Mir\Call || $n instanceof \Compile\Mir\MethodCall_ || $n instanceof \Compile\Mir\StaticCall_)) {
             // an assignment of null used as a value (`fn () => self::$f = null`), a call the front end typed null (every
             // return a bare null): the node for its effects, then its null
