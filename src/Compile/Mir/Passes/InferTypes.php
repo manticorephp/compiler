@@ -3793,7 +3793,7 @@ final class InferTypes implements Pass
         foreach ($aOut as $name => $at) {
             if (!isset($bOut[$name])) { continue; }
             $bt = $bOut[$name];
-            if ($at->kind === $bt->kind) { continue; }
+            if ($at->kind === $bt->kind && ($at->kind !== Type::KIND_OBJ || $at->class === $bt->class)) { continue; }
             $ea = self::armBinding($name, $pre, $aIn, $at);
             $eb = self::armBinding($name, $pre, $bIn, $bt);
             if (isset($pre[$name]) && $ea === $pre[$name] && $eb === $pre[$name]) {
