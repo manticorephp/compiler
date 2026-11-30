@@ -119,6 +119,10 @@ uses_distinct_default.php:2: error[undefined.constant]: constant NO_SUCH_CONST i
 front end: 1 error(s), 0 warning(s)
 == check_numeric_class
 rc=0
+== docblock_mismatch_warns
+rc=0
+docblock_mismatch.php:18: warning: Bag::set(): docblock does not match — @param $items claims assoc[string, obj<Res>], actual vec[obj<Res>]; the claim is dropped
+docblock_mismatch.php:9: warning: Bag::sizes(): docblock does not match — @return claims assoc[string, int], actual vec[cell]; the claim is dropped
 == check_missing_package
 rc=65
 missing_package/src/main.php:4: error[undefined.class]: class Symfony\Component\String\UnicodeString is not declared (reachable: __main)

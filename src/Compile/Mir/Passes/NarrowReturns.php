@@ -50,6 +50,8 @@ final class NarrowReturns implements Pass
     /** @var array<string, \Compile\Mir\EnumDef> */
     private array $enums = [];
 
+    private ?Module $module = null;
+
     /**
      * @param bool $concreteOnly when true, narrow ONLY to a concretely-shaped
      *   array (definite element/key). Used for an EARLY pass before Monomorphize
@@ -82,6 +84,7 @@ final class NarrowReturns implements Pass
     public function run(Module $module): Module
     {
         $this->classes = $module->classes;
+        $this->module = $module;
         $this->enums = $module->enums;
         // A GENERIC method's body is shared by every instantiation, so its
         // return type is deliberately erased (a cell carrying its tag). Narrowing
@@ -316,6 +319,7 @@ final class NarrowReturns implements Pass
     public function narrowSome(Module $module, array $fns): array
     {
         $this->classes = $module->classes;
+        $this->module = $module;
         $this->enums = $module->enums;
         /** @var array<string, bool> $out */
         $out = [];
@@ -450,7 +454,12 @@ final class NarrowReturns implements Pass
             // A concrete array must agree on the shape; an unrefined `[]` defers
             // (contributes no element/key info).
             if (!$unrefined && ($t->key !== null) !== $isKeyed) { return false; }
-            if ($unrefined) { continue; }
+            // An erased element still knows its KEY channel: a bare `array` property the class fills by string
+            // key, returned under `@return string[][]`, is a hashed buffer the claim's int keys would misread.
+            if ($unrefined) {
+                if ($isKeyed && $t->key !== null) { $key = $key === null ? $t->key : Type::joinKey($key, $t->key); }
+                continue;
+            }
             $elem = $elem === null ? $t->element : $this->joinElem($elem, $t->element);
             if ($isKeyed) {
                 $k = $t->key ?? Type::unknown();
@@ -460,8 +469,23 @@ final class NarrowReturns implements Pass
         if ($elem === null) {
             // only empty / unrefined literals (`return [];`): the body proves no shape, a declared array
             // (`@return array<string, int>`) stands — rebuilt from `[]` it fell to `vec[unknown]`
-            if ($rt->isArray()) { return false; }
-            $elem = Type::unknown();
+            // — unless the erased arms proved the KEY channel the declared one contradicts: the element claim
+            // stands, the key follows the body.
+            // An erased VALUE (not a `[]` literal) whose keys are unknown is no proof of packed keys either: the
+            // `T[]` claim says nothing about them, so the key goes to the tagged channel.
+            if ($rt->isArray() && $key === null && $this->keyKindOf($rt) === '' && $rt->element !== null
+                && $rt->element->kind !== Type::KIND_UNKNOWN) {
+                foreach ($returns as $ret) {
+                    if ($ret->value->kind !== Node::KIND_ARRAY_LIT) { $key = Type::cell(); $isKeyed = true; break; }
+                }
+            }
+            if ($rt->isArray()) {
+                if (!$mayWiden || $key === null || $key->kind === Type::KIND_UNKNOWN || $rt->element === null
+                    || $this->keyKindOf($rt) === $key->kind) { return false; }
+                $elem = $rt->element;
+            } else {
+                $elem = Type::unknown();
+            }
         }
         $result = $isKeyed
             ? Type::assoc($key ?? Type::unknown(), $elem)
@@ -531,6 +555,11 @@ final class NarrowReturns implements Pass
                 && $re !== null && $re->kind === Type::KIND_ARRAY) {
                 $result = $result->withElement($rt->element->proveShapeFields($re) ?? $rt->element);
             }
+        }
+        $declared = $this->module === null ? null : ($this->module->declaredReturnTypes[$fn->name] ?? null);
+        if ($declared !== null && $declared->isAssoc() && $rt->isAssoc() && !$fn->isPrelude
+            && ($result->key === null || $result->key->kind === Type::KIND_INT)) {
+            $this->module->docMismatch($fn, $returns[0]->line, '@return', $declared, $result);
         }
         $fn->returnType = $result;
         return true;
