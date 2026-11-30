@@ -2259,6 +2259,34 @@ trait LowerCells
     private function cellUnsetElement(\Compile\Mir\ArrayAccess_ $t): void
     {
         $base = $t->array;
+        if ($base instanceof \Compile\Mir\PropertyAccess_ && self::kind($base->object->type) === 'c') {
+            // `unset($c->p[$k])` on a cell receiver (a local the front end boxed: Container::make's `$container`): per
+            // class declaring `p`, the element unset on the narrowed receiver; another object or a non-object has no
+            // such slot, and php's unset creates nothing
+            $c = $this->cellOf($base->object);
+            $prop = $base->property;
+            $this->cellObjSwitch($c, '', fn(string $k): string => \in_array($prop, $this->ct->classes[$k]->propertyNames, true) ? 'p:' . $k : 'none',
+                function (string $k, Node $recv, int $cid) use ($t, $base, $prop): int {
+                    if (!\in_array($prop, $this->ct->classes[$k]->propertyNames, true)) {
+                        return 0;
+                    }
+                    $st = $this->slotType($k, $prop);
+                    $sk = self::kind($st);
+                    if ($sk === 'a' || $sk === 'c' || $sk === 'o') {
+                        $this->unsetStmt(new \Compile\Mir\Unset_([new \Compile\Mir\ArrayAccess_(new \Compile\Mir\PropertyAccess_($recv, $prop, $st), $t->index, $t->type)], Type::void()));
+                    } else {
+                        // a scalar slot of another class declaring the name (ponytail: a null `?int` slot raises too, php unsets nothing)
+                        $this->raiseUsed['Error'] = true;
+                        $this->raise('Error', $this->lit($sk === 's' ? 'Cannot unset string offsets' : 'Cannot unset offset in a non-array variable'), false);
+                        $this->start($this->f->newBlock());
+                    }
+                    return 0;
+                }, fn(): int => 0, '');
+            if ($this->cellOwned($base->object)) {
+                $this->cellDrop($c);
+            }
+            return;
+        }
         $skip = null;
         $after = null;
         $mark = \count($this->tmpV);
