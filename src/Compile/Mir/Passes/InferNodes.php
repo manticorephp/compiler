@@ -1586,7 +1586,7 @@ trait InferNodes
         if ($e === null || $e->kind === Type::KIND_CELL || $e->kind === Type::KIND_UNKNOWN) {
             return $known;
         }
-        return $known->isAssoc() ? Type::assoc($known->key ?? Type::string_(), Type::cell()) : Type::vec(Type::cell());
+        return $known->key !== null ? Type::assoc($known->key, Type::cell()) : Type::vec(Type::cell());
     }
 
     private function erasedArr(Node $n, Type $t): bool
@@ -1636,11 +1636,13 @@ trait InferNodes
         $elem = $le === null ? $re : ($re === null ? $le
             : ($this->sameElemShape($le, $re) ? $le : Type::cell()));
         if ($elem === null) { $elem = Type::unknown(); }
-        // An assoc on either side wins: a union NEVER renumbers, so a vec+assoc
-        // result keeps the string keys the assoc side contributes.
-        if ($lt->isAssoc() || $rt->isAssoc()) {
-            $lk = $lt->isAssoc() ? $lt->key : null;
-            $rk = $rt->isAssoc() ? $rt->key : null;
+        // A KEYED side (string or cell key) wins: a union NEVER renumbers, so a vec+assoc
+        // result keeps the keys the keyed side contributes. Keyed-ness, not isAssoc(): a
+        // cell-keyed operand (a `T[]` return over an erased body) answers isVec(), and the
+        // result fell to a vec whose packed reader walked its string keys as ints.
+        if ($lt->key !== null || $rt->key !== null) {
+            $lk = $lt->key;
+            $rk = $rt->key;
             $key = $lk === null ? $rk : ($rk === null ? $lk
                 : ($this->sameElemShape($lk, $rk) ? $lk : Type::cell()));
             if ($key === null) { $key = Type::string_(); }
