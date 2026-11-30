@@ -4469,3 +4469,21 @@ No layout changes: every slot keeps the representation MemoryAbi already gives i
 
 `fresh_base_write_no_leak` compiles and runs, but its `reference` row leaks: an element write through a reference to a
 typed array property (a `T_SLOT` box) leaks a buffer per call. Filed #844 (repro `tests/aot/repro/leak/native_tref_slot_ref_write.php`).
+
+### Tally and gates
+
+| | base `6a878160b` (3 025 cases) | final |
+|---|---|---|
+| pass | 2996 | **3006** |
+| wrong | 1 | **2** (`fresh_base_write_no_leak`, was refused: #844) |
+| refused | 26 | **15** |
+| skip | 2 | 2 |
+
+Non-pass lists diffed by name: no case that passed fails. `bin/build` three times on `09d7a486a`: gen1 == gen2 == gen3
+(`abdb0d0f11787860`); `tests/native/run.sh -P 4` 559 / 0, scaling ok; `tests/aot/xfail.sh -k native`: 1 XFAIL (#844),
+no XPASS. LLVM `tests/aot/run.sh -k` byref / ref_ / foreach / global / dynprop / unset / isset / offset / fresh /
+erased / openssl / branch_join / refstored / rekind: 171 / 237 / 98 / 41 / 3 / 29 / 20 / 18 / 21 / 143 / 13 / 2 / 1 / 5,
+0 failed. **Linux gate owed** for the shared files `src/Compile/Mir/{VecCopyOnAssign,Passes/VivifyRefArgs,
+Passes/InsertMemoryOps,Passes/InferNodes,Passes/OwnershipFlow,Passes/LowerStmts,Passes/LowerFromAst}.php`.
+Tried and reverted: writing through a `cellBound` reference as a cell (#844) broke the dynamic-property aliases, whose
+`T_SLOT` box does not hold the cell word; rekinding a typed-then-`mixed &` reference to a cell (`pdo_sqlite_bind`) crashed.
