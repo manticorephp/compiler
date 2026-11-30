@@ -1017,6 +1017,9 @@ trait InferNodes
     private function inferStoreLocal(StoreLocal $node): Type
     {
         $valueType = $this->inferNode($node->value);
+        // a void call's value held in a temp (`@parse_str(implode('&', $q), $q)`: the result kept across the out-copy
+        // of `$q`) is php's null
+        if ($valueType->kind === Type::KIND_VOID) { $valueType = Type::null_(); }
         unset($this->narrowSlots[$node->name]);
         // The slot is a CELL for its whole lifetime — the store does not get to
         // narrow it back to what this particular value happens to be. The value
