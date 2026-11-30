@@ -1138,6 +1138,12 @@ trait LowerArrays
                 // a cell static / `$GLOBALS['x']`: set unless it holds null
                 $h = $this->f->newVreg();
                 $this->emit(new LirOp('cset', $h, [$this->expr($t), $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
+            } elseif ($t instanceof \Compile\Mir\StaticProp_ && self::kind($t->type) === 'a' && !\str_starts_with($t->global, '@g_')) {
+                // an array static (`isset(self::$roots)` before a lazy init): set unless its buffer is the null one.
+                // ponytail: native's `[]` is the null buffer too, so an initialized empty array reads unset (#846's ceiling,
+                // as a `?array` static's null); a lazy init then runs again
+                $h = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $h, [$this->ldw($this->staticSlot($t->global, 'a'), 0), $this->kInt(0)], 0, false, '', 'ne'));
             } elseif ($t instanceof \Compile\Mir\Call && self::kind($t->type) === 'c') {
                 // a desugared read the front end hands isset as a call (`isset($GLOBALS[$k])`: `__mc_globals`): set unless null
                 $c = $this->expr($t);
