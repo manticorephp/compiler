@@ -1,0 +1,3 @@
+iface App\Controller\Home
+Some\Iface => 1
+App\Controller\Home => 1

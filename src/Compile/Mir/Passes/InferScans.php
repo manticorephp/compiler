@@ -1236,9 +1236,21 @@ trait InferScans
                 // of vec[string] (raw ptr slots) reads the boxed cell as a raw
                 // string ptr → SIGSEGV (`f(array $a){ strlen($a[0]); }` fed a
                 // `["x",1,2.5]`). Retype to vec[cell] so the read unboxes.
+                $param = $fn->params[$idx - 1];
+                // The KEY is the other way round: sites that now hand a param refined to a vec (in an early round,
+                // off a site's `@return T[]` still trusted as packed) string or cell keys are ground truth over the
+                // guess. It moves to the cell key channel, which reads either kind, keeping its element; kept packed,
+                // its foreach read each string key as an int (symfony `ResolveInstanceofConditionalsPass::
+                // mergeConditionals(array $instanceofConditionals)`, fed a getter NarrowReturns re-keys late).
+                if (isset($refined[$key]) && isset($assocKey[$key]) && !$param->siteRefineWithdrawn
+                    && self::keyShapeOf($param->type) === 'v') {
+                    $param->type = Type::assoc(Type::cell(), $param->type->element ?? $observed[$key]);
+                    $this->rescanTouched[$fn->name] = true;
+                    $changed = true;
+                    continue;
+                }
                 if (isset($refined[$key]) && !$observed[$key]->isArray()
                     && $observed[$key]->kind !== Type::KIND_CELL) { continue; }
-                $param = $fn->params[$idx - 1];
                 if ($param->siteRefineWithdrawn) { continue; }
                 $newT = isset($assocKey[$key])
                     ? Type::assoc($assocKey[$key], $observed[$key])
