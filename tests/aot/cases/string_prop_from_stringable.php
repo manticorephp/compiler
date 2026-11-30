@@ -1,5 +1,5 @@
 <?php
-// An object stored into a typed string property is converted by __toString (coercive mode).
+// An object stored into a typed string property, or returned from a string function, is converted by __toString (coercive mode).
 abstract class AStr implements Stringable {
     public function __construct(protected string $s = '') {}
     abstract public function snake(): static;
@@ -13,3 +13,5 @@ final class Arg {
     public static function make(string $n): self { $a = new self(); if (!$a->name) { $a->name = (new UStr($n))->kebab(); } return $a; }
 }
 echo Arg::make('fooBarBaz')->name, ' ', (new BStr('X'))->kebab(), "\n";
+function sub(string $s): string { return (new UStr($s))->kebab(); }
+echo sub('helloWorld'), "\n";

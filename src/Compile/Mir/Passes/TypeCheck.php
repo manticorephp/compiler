@@ -317,14 +317,6 @@ final class TypeCheck
                         $n->value = self::intToFloatValue($n->value, true);
                         return;
                     }
-                    if ($pt->kind === Type::KIND_STRING && $n->value->type->kind === Type::KIND_OBJ) {
-                        // coercive mode: an object into a `string` slot is its `__toString` (symfony
-                        // `$arg->name = (new UnicodeString($n))->kebab()`); left alone, the slot held the pointer
-                        $cast = new \Compile\Mir\Cast('string', $n->value, Type::string_());
-                        $cast->line = $n->value->line;
-                        $n->value = $cast;
-                        return;
-                    }
                     $n->value = $this->scalarCast($n->value, $pt, $inFn, 'Cannot assign %s to property ' . $cls . '::$' . $n->property . ' of type ' . $this->phpTypeName($pt));
                     return;
                 }
@@ -454,6 +446,13 @@ final class TypeCheck
     {
         if ($v->kind === Node::KIND_LOAD_LOCAL && isset($this->staticLocals[$inFn . '::' . $v->name])) { return $v; }
         if ($want->kind === Type::KIND_INT && ($v->type->kind === Type::KIND_FLOAT || $v->type->kind === Type::KIND_STRING)) { return self::intSink($v, $err); }
+        if ($want->kind === Type::KIND_STRING && $v->type->kind === Type::KIND_OBJ) {
+            // coercive mode: an object into a `string` property or return is its `__toString` (symfony
+            // `$arg->name = (new UnicodeString($n))->kebab()`, `Helper::substr`); left alone, the slot held the pointer
+            $cast = new \Compile\Mir\Cast('string', $v, Type::string_());
+            $cast->line = $v->line;
+            return $cast;
+        }
         return self::coerceScalar($v, $want, \sprintf($err, 'string'));
     }
 
