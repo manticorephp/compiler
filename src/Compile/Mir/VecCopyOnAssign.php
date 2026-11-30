@@ -118,7 +118,7 @@ final class VecCopyOnAssign
                 }
             }
         }
-        if ($n instanceof MethodCall_) {
+        if ($statics && $n instanceof MethodCall_) {
             // an instance method's by-ref parameter (`$this->add($box[0])`): any declarer of the name answers, php
             // requires an override's by-ref-ness to match
             $mask = self::$methodRefMasks[$n->method] ?? null;
