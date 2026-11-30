@@ -3437,7 +3437,7 @@ final class LowerFromAst implements Pass
             // function path. Without the Type::vec wrapper the callee reads the
             // param as a single T, so `$xs` is garbage (a raw arg, not the vec).
             $outType = $this->docTagType($m->docComment, '@param-out', $p->name);
-            $effHint = $this->effectiveHint(
+            $effHint = $this->observedCallableParam($p) ? 'mixed' : $this->effectiveHint(
                 $p->typeHint,
                 $outType ?? $this->docTagType($m->docComment, '@param', $p->name) ?? \Analyze\DocType::promotedVar($p),
             );
@@ -8010,8 +8010,9 @@ final class LowerFromAst implements Pass
      * Closure`, `$c === 'f'`, `$c[0]`, echo …) rather than only calling it or passing it on: php keeps the string /
      * array / object the caller passed, so such a parameter is `mixed` (a cell, called by value) instead of the closure
      * slot a literal callable is converted into at the call site (#806, #615). A parameter only called keeps the slot
-     * and its per-closure specialization. Free functions only: a method's parameter representation must agree across
-     * its overrides (ponytail: methods keep the slot until the decision is made per hierarchy).
+     * and its per-closure specialization. A method's parameter representation must agree across its overrides, so a
+     * method's is decided per name and position over every class: one body that looks at it makes it `mixed` in all
+     * (symfony's `ControllerEvent::setController(callable $controller)` tests `is_array($controller)`).
      */
     private function observedCallableParam(\Parser\Ast\Param $p): bool
     {
@@ -8020,6 +8021,7 @@ final class LowerFromAst implements Pass
         if ($this->observedCallables === null) {
             $this->observedCallables = [];
             foreach ($this->fnDecls as $d) { $this->indexObservedCallables($d); }
+            $this->indexObservedMethodCallables();
         }
         return isset($this->observedCallables[\spl_object_id($p)]);
     }
@@ -8034,21 +8036,77 @@ final class LowerFromAst implements Pass
         if ($e instanceof \Parser\Ast\Variable && isset($want[$e->name])) { $this->ocSafe[$e->name] = ($this->ocSafe[$e->name] ?? 0) + 1; }
     }
 
+    /** {@see observedCallableParam} for methods: `lcname#position` observed in any body marks that position of every method of the name. */
+    private function indexObservedMethodCallables(): void
+    {
+        /** @var array<string, bool> $keys */
+        $keys = [];
+        foreach ($this->classDecls as $cd) {
+            foreach ($cd->methods as $m) {
+                if (!$this->hasCallableParam($m->params)) { continue; }
+                if ($m->body === null && $m->lazyBody !== null) {
+                    try { $m->body = \Parser\Parser::materializeLazyBody($m->lazyBody); $m->lazyBody = null; } catch (\Throwable $t) { continue; }
+                }
+                if ($m->body === null) { continue; }
+                $obs = $this->observedNames($m->params, $m->body);
+                foreach ($m->params as $i => $p) {
+                    if (isset($obs[$p->name])) { $keys[\strtolower($m->name) . '#' . (string)$i] = true; }
+                }
+            }
+        }
+        if ($keys === []) { return; }
+        foreach ($this->classDecls as $cd) {
+            foreach ($cd->methods as $m) {
+                foreach ($m->params as $i => $p) {
+                    $h = $p->typeHint === null ? '' : \strtolower(\ltrim($p->typeHint, '?\\'));
+                    if ($h === 'callable' && !$p->variadic && !$p->byRef && isset($keys[\strtolower($m->name) . '#' . (string)$i])) {
+                        $this->observedCallables[\spl_object_id($p)] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /** @param \Parser\Ast\Param[] $params */
+    private function hasCallableParam(array $params): bool
+    {
+        foreach ($params as $p) {
+            if ($p->typeHint !== null && \strtolower(\ltrim($p->typeHint, '?\\')) === 'callable') { return true; }
+        }
+        return false;
+    }
+
     private function indexObservedCallables(\Parser\Ast\FunctionDecl $d): void
     {
-        /** @var array<string, \Parser\Ast\Param> $want */
-        $want = [];
-        foreach ($d->params as $p) {
-            $h = $p->typeHint === null ? '' : \strtolower(\ltrim($p->typeHint, '?\\'));
-            if ($h === 'callable' && !$p->variadic && !$p->byRef) { $want[$p->name] = $p; }
-        }
-        if ($want === []) { return; }
+        if (!$this->hasCallableParam($d->params)) { return; }
         if ($d->body === null && $d->lazyBody !== null) {
             try { $d->body = \Parser\Parser::materializeLazyBody($d->lazyBody); $d->lazyBody = null; } catch (\Throwable $t) { return; }
         }
         if ($d->body === null) { return; }
+        $obs = $this->observedNames($d->params, $d->body);
+        foreach ($d->params as $p) {
+            if (isset($obs[$p->name])) { $this->observedCallables[\spl_object_id($p)] = true; }
+        }
+    }
+
+    /**
+     * The `callable` params of a body that look at the value itself, by name.
+     * @param \Parser\Ast\Param[] $params
+     * @return array<string, bool>
+     */
+    private function observedNames(array $params, \Parser\Ast\Block $body): array
+    {
+        /** @var array<string, bool> $out */
+        $out = [];
+        /** @var array<string, \Parser\Ast\Param> $want */
+        $want = [];
+        foreach ($params as $p) {
+            $h = $p->typeHint === null ? '' : \strtolower(\ltrim($p->typeHint, '?\\'));
+            if ($h === 'callable' && !$p->variadic && !$p->byRef) { $want[$p->name] = $p; }
+        }
+        if ($want === []) { return $out; }
         $w = new \Analyze\AstWalk();
-        $w->stmts($d->body->statements);
+        $w->stmts($body->statements);
         /** @var array<string, int> $uses */
         $uses = [];
         $this->ocSafe = [];
@@ -8072,8 +8130,9 @@ final class LowerFromAst implements Pass
             }
         }
         foreach ($want as $name => $p) {
-            if (($uses[$name] ?? 0) > ($this->ocSafe[$name] ?? 0)) { $this->observedCallables[\spl_object_id($p)] = true; }
+            if (($uses[$name] ?? 0) > ($this->ocSafe[$name] ?? 0)) { $out[$name] = true; }
         }
+        return $out;
     }
 
     private function namedArgName(\Parser\Ast\NamedArg $a): string { return $a->name; }

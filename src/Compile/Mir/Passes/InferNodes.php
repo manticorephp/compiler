@@ -2992,7 +2992,8 @@ trait InferNodes
                 }
             }
         }
-        if ($at->kind === Type::KIND_CELL || $at->kind === Type::KIND_UNKNOWN) {
+        // (a `callable` may be an array callable: `method_exists(...$controller)` reads `$controller[0]`)
+        if ($at->kind === Type::KIND_CELL || $at->kind === Type::KIND_UNKNOWN || $at->kind === Type::KIND_CLOSURE) {
             $node->type = Type::cell();
         }
         // `$s[$i]` on a string yields a 1-char string.
