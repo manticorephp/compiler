@@ -680,6 +680,10 @@ trait LowerObjects
     /** Declared type of `$c::$prop` and its value class (one of i f s a o). */
     private function declSlotType(string $c, string $prop): Type
     {
+        if (!isset($this->ct->classes[$c])) {
+            // an interface receiver (`$f->styles[] = …` of `Fmt $f`): no slot to type
+            $this->reject('property ' . $prop . ' of interface ' . $c, '');
+        }
         $pt = $this->ct->classes[$c]->propertyTypes[$prop] ?? null;
         if ($pt !== null && $pt->kind === Type::KIND_UNKNOWN && ($this->ct->classes[$c]->propertyMeta[$prop]->typeHint ?? '') === 'array') {
             // ponytail: a bare `array` slot (the prelude Throwables' `$trace`) is an erased vec: native arrays release shallow.
@@ -4012,9 +4016,6 @@ trait LowerObjects
                 $byFn[$fn][] = $this->ct->classId($c);
             }
         }
-        if ($byFn !== [] && $without > 0) {
-            $this->reject('clone over classes with and without __clone', $n->object->type->toString());
-        }
         $mark = \count($this->tmpV);
         $o = $this->expr($n->object);
         $this->holdIfFresh($n->object, $o);
@@ -4022,7 +4023,10 @@ trait LowerObjects
         $q = $this->call(self::CLONE, [$o], 'i');
         $inner = \count($this->tmpV);
         $this->pushTmp($q, $dtor ? 'n' : 'o');
-        if (\count($byFn) === 1) {
+        if ($byFn !== [] && $without > 0) {
+            // some candidates declare no `__clone`: an arm per declaring method by class id, the others fall through
+            $this->cloneArms($byFn, $q);
+        } elseif (\count($byFn) === 1) {
             $this->callMethod((string)\array_key_first($byFn), $q, [], $this->stmtLive);
         } elseif ($byFn !== []) {
             $this->dispatch($byFn, $q, [], '__clone', $this->stmtLive);
@@ -4103,6 +4107,25 @@ trait LowerObjects
         $q = $this->call(self::CLONE, [$o], 'i');
         $inner = \count($this->tmpV);
         $this->pushTmp($q, $dtor ? 'n' : 'o');
+        $this->cloneArms($byFn, $q, $cid);
+        $this->truncTmp($inner);
+        $this->truncTmp($mark);
+        if ($this->cellOwned($n->object)) {
+            $this->cellDrop($cv);
+        }
+        return self::kind($n->type) === 'c' ? $this->boxPayload($q, MemoryAbi::CELL_TAG_OBJ) : $q;
+    }
+
+    /**
+     * The `__clone` of copy `$q` by its class id (`$cid`, read from it when -1): an arm per declaring method, a class
+     * that declares none falls through.
+     * @param array<string, int[]> $byFn
+     */
+    private function cloneArms(array $byFn, int $q, int $cid = -1): void
+    {
+        if ($cid < 0) {
+            $cid = $this->ldw($this->ldw($q, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        }
         $join = $this->f->newBlock();
         foreach ($byFn as $fn => $ids) {
             $arm = $this->f->newBlock();
@@ -4119,12 +4142,6 @@ trait LowerObjects
             $this->cur = $skip;
         }
         $this->start($join);
-        $this->truncTmp($inner);
-        $this->truncTmp($mark);
-        if ($this->cellOwned($n->object)) {
-            $this->cellDrop($cv);
-        }
-        return self::kind($n->type) === 'c' ? $this->boxPayload($q, MemoryAbi::CELL_TAG_OBJ) : $q;
     }
 
     /** {@see CLONE}`(p) → q`: one arm per class a `clone` may copy: block, slots and init bitmap copied, counts taken, handle. */
