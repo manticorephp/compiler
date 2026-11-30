@@ -4402,3 +4402,70 @@ dyn_static / class_exists / polymorphic / array_callable / byref_closure / stati
 method_call / call_user_func / arrayobject / weakmap / object_cast / array_union: 44 / 45 / 6 / 4 / 3 / 3 / 3 / 31 / 3 /
 6 / 15 / 11 / 2 / 5 / 4 / 9 / 11, 0 failed. **Linux gate owed** for the shared files `src/Compile/MemoryAbi.php` (a
 constant), `src/Compile/Mir/Passes/{InferTypes,InferNodes,InferCalls,LowerFromAst,EmitLlvmBuiltins}.php`.
+
+## 66. Round 25: writes and references through a borrowed base (2026-11-29, `spike/native-r25`)
+
+Base: the epic at `6a878160b` (rounds 1-24). Round 26 runs in parallel on the other tail. Scope: the eleven refusals
+round 24 grouped as "the borrowed-foreach / borrowed-param ownership gap".
+
+### The model
+
+php: a by-value param, a foreach value and a captured variable are copies on write. Writing one (an element store, an
+unset, handing it whole or an element of it to a by-ref parameter) separates it, and a reference taken through it
+addresses the separated copy, never the owner's buffer. Natively a write needs the base to be **owned by the frame**:
+`ownLocals` (OwnershipFlow's `own_local`), `ownsBuffer` (a param `VecCopyOnAssign::paramCopiedOnEntry` copies), or a
+slot the write goes back into (a property / static / box). Every refusal of the group was one of three failures to
+establish that, not a missing runtime path:
+
+1. **The front end did not see the write.** `VecCopyOnAssign::refTaken` knew free functions' and static calls' by-ref
+   masks, not an instance method's (`$this->add($box[0])`), so the param was not copied on entry and stayed borrowed.
+   `VivifyRefArgs` now publishes `VecCopyOnAssign::$methodRefMasks` (method name → by-ref argument positions, OR'd
+   over every declarer: php makes an override's by-ref-ness match, `$this` dropped). Both backends.
+2. **The plan did not manage the name, because only the native backend erases it to a cell.** OwnershipFlow keys a
+   name by its front-end type; an `unknown` one is unmanaged (`Scalar`). Natively an erased element / untyped param *is*
+   a cell (`MirFixups::cellForeachValues`), so on native a by-value foreach over `vec[unknown]` co-owns its value as a
+   `vec[cell]` loop does (`InsertMemoryOps::foreachValueSlotType`); the element write then separates the frame's own
+   copy (`CellRuntime::SEP` on an owned cell). An untyped param (an arrow fn's capture) handed whole to a by-ref
+   `array` param (`fn() => openssl_seal(…, $ek, …)`) is natively that array (the callee's box class), so the plan keys
+   it as an erased array, borrowed: the existing "a borrowed by-ref argument takes its reference before its statement"
+   retain applies, and the frame releases what the callee left (`OwnershipFlow::wholeToArrRef`).
+3. **The node's type disagreed with the slot's representation.** The base *is* writable, but typed as something the
+   write path does not take: `$GLOBALS['list']` (cell) over a module cell `global $list` binds as `vec[int]`; a typed
+   property made a cell slot by a reference (`Program::$tref`) read as its declared array; an erased alias of the array
+   properties (`$r = &$this->$name`) typed `unknown`; a cell global read in a scope that never stores it typed `int`.
+   Each is retyped to the representation the slot has (`LowerArrays::cellSlotView`, the `globalBinding` view,
+   `InferNodes::inferRefAddr` → `vec[unknown]` natively, `MirFixups::refCellGlobals` receivers → cell).
+
+No layout changes: every slot keeps the representation MemoryAbi already gives it.
+
+### The fixes
+
+- **By-ref instance-method args** (`byref_array_param_dynamic_invoke`): `VecCopyOnAssign::$methodRefMasks` (above).
+- **Erased foreach values** (`erased_record_element`): co-owned cells natively, the write separates.
+- **Cell-slot views** (`w4_globals_view_array`, `dynprop_element_write_and_ref`): `$GLOBALS['x'][] = v` over a typed
+  `global` binding writes the binding's typed static; an element write / unset through a typed property kept as a cell
+  (`Program::$tref`) takes the cell-slot path (`LowerArrays::cellSlotView`); an arm of `$this->$p[$k] = v` over an int /
+  float property raises php's `Cannot use a scalar value as an array`.
+- **Erased dyn-prop aliases** (`ref_to_dynamic_property_array_writes_lost`, `dynprop_element_write_and_ref`'s `two`):
+  `$r = &$this->$name` over array properties is `vec[unknown]` natively (`InferNodes::inferRefAddr`), so `isset($r[$k])`
+  and nested writes take the array paths.
+- **Cell globals read in a scope that never stores them** (`ref_cell_globals_view`): a receiver read of a
+  `refCellGlobals` name typed scalar / unknown is the cell (`MirFixups::refCellGlobals`).
+- **Null-observable arrays** (`openssl_cms_read`): an array local / global some `unset($x)` and some `isset($x)` name
+  whole is a cell (`Lower::nullObserved`, `MirFixups::refCellGlobals`), and MirFixups no longer rewrites its null store
+  to `[]`; a typed-element `#[RefOut]` array argument converts through a fresh empty scratch the write-back recognises
+  untouched, so the slot keeps its null when the callee writes nothing.
+- **Untyped by-ref captures** (`openssl_throws_more`): `OwnershipFlow::wholeToArrRef` (above).
+- **Nested string-offset isset** (`branch_join_rekind_local`): `isset($s[$k][$j])` probes the inner offset with php's
+  inner-fetch key rules (`__mir_str_offset_coalesce_key`: `"1x"` raises, `"x"` is absent) and the byte it reads at `$j`
+  (`LowerArrays::nestedStrOffsetSet`); every probe read of a string offset uses the same coalesce key (`??` and `empty`
+  over `$s["1x"][0]` raise as php warns).
+- **Float-cast ref keys** (`refstored_element_unaddressable_key`): `$a[(int)$f]` (MirFixups::castKey) is a pure key.
+- **By-ref foreach over a computed object** (front end, both backends): `foreach (mk()->arr as &$v)` re-evaluated
+  `mk()` per element in the body's `$v = &mk()->arr[$k]`; the object is now spilled to `__fe_rb_N` once
+  (`LowerStmts::foreachBindRef`). `$r = &mo()->arr` over an erased receiver binds the slot's box by class.
+
+### Left
+
+`fresh_base_write_no_leak` compiles and runs, but its `reference` row leaks: an element write through a reference to a
+typed array property (a `T_SLOT` box) leaks a buffer per call. Filed #844 (repro `tests/aot/repro/leak/native_tref_slot_ref_write.php`).

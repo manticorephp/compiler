@@ -630,6 +630,21 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 25 (2026-11-29, `spike/native-r25`; detail: `stdlib.md` §66)
+
+- One model for writes / references through a borrowed base (a by-value param, a foreach value, a capture): the base
+  must be frame-owned, or the node retyped to the slot's real representation. Every refusal of the group was a failure
+  to see that, not a missing runtime path.
+- Front end (both backends): an element handed to an instance method's by-ref param copies the by-value param on entry
+  (`VecCopyOnAssign::$methodRefMasks`); a by-ref foreach over `mk()->arr` evaluates `mk()` once (it ran per element).
+- Front end (native only): a foreach value over `vec[unknown]` co-owns its cell; an erased `$r = &$this->$name` alias is
+  `vec[unknown]`; an untyped arg handed whole to a by-ref `array` param is a managed borrow (retained first).
+- Native: `$GLOBALS['x'][…]` over a typed `global` binding, element writes / unsets through a typed property kept as a
+  cell, php's Error for an int / float arm of `$this->$p[$k] = v`, cell globals read where never stored, array locals
+  whose null is observed (unset + isset) as cells, typed `#[RefOut]` array args, nested string-offset isset with php's
+  inner-fetch key, float-cast ref keys, `$r = &mo()->arr` over an erased receiver.
+- Tally (3 025 cases): **pass 3006, wrong 2, refused 15** (base 2996 / 1 / 26). No case that passed fails. New wrong:
+  `fresh_base_write_no_leak` (was refused) — its `reference` row leaks, #844.
 ## Round 24 (2026-11-29, `spike/native-r24`; detail: `stdlib.md` §65)
 
 - By-ref closure ABI: `MemoryAbi::THUNK_REF_ARGC` (argc bit 41, masked with the spread bit by every thunk). A dynamic
