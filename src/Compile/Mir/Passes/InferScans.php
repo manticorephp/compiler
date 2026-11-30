@@ -223,6 +223,8 @@ trait InferScans
             }
             $v = $valType ?? ($cur !== null && $cur->isVec()
                 ? ($cur->element ?? Type::unknown()) : Type::unknown());
+            // a slot only ever handed null (`$this->files[$f] = null`, a set) holds null CELLS: `null` is no element repr
+            if ($v->kind === Type::KIND_NULL) { $v = Type::cell(); }
             if ($this->setPropType($cd, $prop, Type::assoc(Type::string_(), $v))) { $changed = true; }
         }
         return $changed;
