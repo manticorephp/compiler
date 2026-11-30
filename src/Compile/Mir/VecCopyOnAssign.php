@@ -118,6 +118,15 @@ final class VecCopyOnAssign
                 }
             }
         }
+        if ($statics && $n instanceof NewObj) {
+            // a constructor's by-ref parameter (`new Section($a[1])` of `__construct(array &$sections)`), any declarer's
+            $mask = self::$methodRefMasks['__construct'] ?? null;
+            if ($mask !== null) {
+                foreach ($n->args as $i => $arg) {
+                    if (($mask[$i] ?? false) && self::rootedAt($arg, $name)) { return true; }
+                }
+            }
+        }
         if ($statics && $n instanceof MethodCall_) {
             // an instance method's by-ref parameter (`$this->add($box[0])`): any declarer of the name answers, php
             // requires an override's by-ref-ness to match
