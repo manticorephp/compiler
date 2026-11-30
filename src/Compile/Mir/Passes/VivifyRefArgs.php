@@ -631,10 +631,11 @@ final class VivifyRefArgs implements Pass
         }
         foreach ($this->holds as $hname => $unusedH) {
             if (isset($skip[$hname]) || isset($byRefParams[$hname])) { continue; }
-            if (isset($this->slotHolds[$hname], $valParams[$hname]) && $valParams[$hname]->kind !== Type::KIND_CELL
+            if (isset($valParams[$hname]) && $valParams[$hname]->kind !== Type::KIND_CELL
                 && $valParams[$hname]->kind !== Type::KIND_UNKNOWN) {
-                // a typed by-value param a dynamic target may retype: its raw value boxed into the cell slot first
-                // (what a by-ref capture of a param gets)
+                // a typed by-value param a dynamic target may retype, or one a callee keeps a reference to (a dynamic
+                // call whose possible targets include a storing one: symfony Container::make's `$container`): its raw
+                // value boxed into the cell slot first (what a by-ref capture of a param gets)
                 $bb = new StoreLocal($hname, new \Compile\Mir\LoadLocal($hname, $valParams[$hname]), Type::cell());
                 $bb->declaredType = Type::cell();
                 $inits[] = $bb;
