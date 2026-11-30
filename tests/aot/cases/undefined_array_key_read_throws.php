@@ -1,6 +1,5 @@
 <?php
 // Reading a missing array key returns 0 instead of throwing OutOfBoundsException (where php warns, we throw).
-// issue: #718
 function at(array $a, int $i): int { return $a[$i]; }
 function byKey(array $m, string $k): int { return $m[$k]; }
 try { echo at([1, 2], 5), "\n"; } catch (\OutOfBoundsException $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
