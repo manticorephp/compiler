@@ -341,7 +341,10 @@ trait LowerClosures
             // an untyped property no inference typed (stored two kinds): a cell slot natively. A declared one keeps its
             // hint's checks: an `array` / `?array` slot is not a `mixed` one ({@see declSlotType})
             foreach ($cd->propertyTypes as $pn => $t) {
-                if ($t->kind === Type::KIND_UNKNOWN && ($cd->propertyMeta[$pn]->typeHint ?? '') === '') {
+                $hint = $cd->propertyMeta[$pn]->typeHint ?? '';
+                // (a hint naming a class nothing declares, `?ClockInterface` of an uninstalled package, lowers to unknown
+                // too: only null can be stored there, a cell holds it)
+                if ($t->kind === Type::KIND_UNKNOWN && ($hint === '' || !\str_contains(\strtolower($hint), 'array'))) {
                     $cd->propertyTypes[$pn] = Type::cell();
                     $changed = true;
                 } elseif ($t->kind !== Type::KIND_CELL && self::nullableArrayHint($cd->propertyMeta[$pn]->typeHint ?? '')) {
