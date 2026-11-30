@@ -269,6 +269,10 @@ trait LowerClosures
                 } elseif ($n instanceof LoadLocal && $n->type->kind === Type::KIND_UNKNOWN && isset($cellParams[$n->name])) {
                     $n->type = Type::cell();
                 }
+                if ($n instanceof \Compile\Mir\StoreStaticProp_ && ($ed = self::eraseType($n->declared)) !== null) {
+                    // the slot's declared type too (`array<class-string, array{get: \Closure}>`), as staticPropTypes below
+                    $n->declared = $ed;
+                }
                 foreach ($n->children() as $c) {
                     $stack[] = $c;
                 }
