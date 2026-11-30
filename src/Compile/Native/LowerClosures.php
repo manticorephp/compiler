@@ -179,6 +179,8 @@ trait LowerClosures
     private static bool $dynSeen = false;
     /** @var array<string, bool> classes the reachable code instantiates */
     private static array $newClasses = [];
+    /** @var array<string, bool> classes a `new C(...$xs)` instantiates: their constructor needs a thunk, a prelude one too */
+    private static array $spreadNew = [];
 
     /** Byte offset of the thunk word in a native descriptor (after the pool class). */
     public static function thunkAt(): int
@@ -220,6 +222,7 @@ trait LowerClosures
         self::$knownInvokes = [];
         self::$dynSeen = false;
         self::$newClasses = [];
+        self::$spreadNew = [];
         self::$namedDyn = false;
         self::$allMethods = false;
         self::$dynScopes = [];
@@ -583,6 +586,9 @@ trait LowerClosures
             if ($n instanceof \Compile\Mir\StaticCall_) {
                 self::$strLits[$n->class . '::' . $n->method] = true;
             }
+            if ($n instanceof \Compile\Mir\NewObj) {
+                self::$spreadNew[\strtolower(\ltrim($n->class, '\\'))] = true;
+            }
         }
         if ($spreadM || ($n instanceof Invoke_ && ($n->argNames !== [] || self::hasSpread($n->args))) || ($n instanceof Call && self::hasSpread($n->args))) {
             // through the thunk with an argument array, a known closure too
@@ -847,7 +853,8 @@ trait LowerClosures
             $declared = [];
             for ($k = $c; $k !== '' && $ct->has($k); $k = $ct->classes[$k]->parent) {
                 foreach ($ct->classes[$k]->methodNames as $mn => $_) {
-                    if ((isset($lcNames[\strtolower((string)$mn)]) && !($prelude && \str_starts_with((string)$mn, '__'))) || (self::$allMethods && !$static && !$prelude)) {
+                    if ((isset($lcNames[\strtolower((string)$mn)]) && !($prelude && \str_starts_with((string)$mn, '__'))) || (self::$allMethods && !$static && !$prelude)
+                        || (\strcasecmp((string)$mn, '__construct') === 0 && isset(self::$spreadNew[\strtolower(\ltrim($ct->classes[$c]->display(), '\\'))]))) {
                         $declared[(string)$mn] = true;
                     }
                 }
