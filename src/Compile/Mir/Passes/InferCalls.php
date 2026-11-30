@@ -1117,6 +1117,9 @@ trait InferCalls
             // a Closure method no class declares (`$cell->__invoke()`, `->call()`, `->bindTo()`): the uniform closure
             // ABI hands back a tagged cell (bindTo's null too)
             if ($rt === null && \in_array(\strtolower($node->method), ['__invoke', 'call', 'bindto', 'bind'], true)) { $rt = Type::cell(); }
+            // no class declares it (an uninstalled package's `$this->bus->dispatch()`): php's "undefined method" when it
+            // runs; its never-produced value is a cell, a type every backend can carry
+            if ($rt === null && $this->declarersOf($node->method) === []) { $rt = Type::cell(); }
             if ($rt !== null) { $node->type = $rt; }
         }
         // A union receiver (`B|C`): resolve the method's return type from the
