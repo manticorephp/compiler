@@ -66,6 +66,12 @@ final class Licm
             if ($lo === 0) {
                 continue;
             }
+            $callFree = $calls[$hi + 1] === $calls[$lo];
+            if (!$callFree && $hi - $lo >= self::SPAN) {
+                // (before the entry scan: a function of many back edges over long spans, each walked whole, was quadratic —
+                // 64 s of a 347 000-op body)
+                continue;
+            }
             /** @var array<int, bool> $entries outside blocks entering the span */
             $entries = [];
             for ($i = $lo; $i <= $hi; $i++) {
@@ -75,13 +81,11 @@ final class Licm
                     }
                 }
             }
-            $callFree = $calls[$hi + 1] === $calls[$lo];
             if (\count($entries) === 1 && $callFree) {
                 self::hoist($f, $defs, (int)\array_key_first($entries), \range($lo, $hi));
                 continue;
             }
-            if ($entries === [] || \count($entries) > 4 || $hi - $lo >= self::SPAN) {
-                continue;
+            if ($entries === [] || \count($entries) > 4 || $hi - $lo >= self::SPAN) {                continue;
             }
             foreach ($entries as $pre => $_) {
                 $cold = self::cold($preds, $lo, $hi, $pre, $entries);
