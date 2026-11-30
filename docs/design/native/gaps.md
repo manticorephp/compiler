@@ -630,6 +630,32 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 29 (2026-11-30, `spike/native-r29`; detail: `stdlib.md` §70)
+
+- Front end (both backends): a docblock claim the code contradicts is dropped with a compile-time warning
+  ("docblock does not match", file:line, claimed vs actual), never an error — a param's string key claim at TypeCheck
+  (re-infer, re-check), a `@return` key in NarrowReturns; an erased return arm decides the key a `T[]` claim does not;
+  array union keeps a cell-keyed operand's key. symfony-app's two front-end errors are gone.
+- `build --backend=native manifest.json` compiled applications with LLVM, silently: it now runs the native backend
+  (undefined functions trap as in the LLVM build; backend in the build cache key).
+- symfony-app refusal tail, each at root with a case: prelude `new C(...$xs)` ctor thunk; undeclared-class and
+  multi-kind property hints are cell slots; `match` callable|null arm; a static store's declared type erased; method
+  `callable` params the body inspects are `mixed` (per name + position over every class); element read of a callable
+  is a cell; method call no class declares typed cell; void call temp is null; ternary join restores a narrowed `$this`;
+  static call no class declares raises; `??` over an unstored string local; erased mixed-kind literal is a cell buffer;
+  `isset()` of an array static; a nested write's computed keys evaluated once.
+- `$o->$name = v` (and `$c->p = v` on a cell): the value is evaluated before the receiver check; message names the
+  property.
+- Filed: #845 (LLVM: property store on a null receiver crashes), #846 (typed array static from mixed), #847
+  (ReflectionFunction of a named first-class callable), #848 (string callable through a method param becomes a Closure).
+- symfony-app (native, via `build --backend=native`): front end passes, ~16 native refusals fixed; still refused at
+  `UriSigner::sign` (`load_local : unknown`), so no native binary yet. The LLVM build of this compiler links but dies at
+  boot (`ResolveInstanceofConditionalsPass`: an `instanceof` conditional's string key read as an int — a `T[]` claim
+  over a string-keyed producer the call sites do not prove); no earlier compiler of the epic got past the front end.
+- Tally (3 042 cases): **pass 3039, wrong 1, refused 0** (base 3024 / 1 / 0 on 3 027; +15 new cases pass). No case
+  that passed fails. Linux gate owed (shared front end: Module, TypeCheck, Main, NarrowReturns, InferNodes, InferCalls,
+  InferTypes, LowerFromAst; CLI: BuildCommand, CompileCommand).
+
 ## Round 28 (2026-11-30, `spike/native-r28`; detail: `stdlib.md` §69)
 
 - Native only. A typed local the front end later makes a cell reference widens to a cell box with a cell binding

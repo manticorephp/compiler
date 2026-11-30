@@ -4750,3 +4750,130 @@ Pass lists diffed by name: none lost; gained `pdo_sqlite_bind`, `fresh_base_writ
 mysqli cases. `bin/build` three times on `2388b9a60`: gen1 == gen2 == gen3 (`09531362f50e06c1`); `tests/native/run.sh
 -P 4` 559 / 0, scaling ok; `tests/aot/xfail.sh -j 2`: 84 XFAIL, 0 XPASS. No shared (non-native) source touched, so no
 LLVM subset and no Linux gate is owed for this round.
+
+## 70. Round 29: docblock claims the code contradicts, the dynamic store's value first, symfony-app (2026-11-30, `spike/native-r29`)
+
+Base: `cb222d399` (round 27 merged onto round 28). Goal: `examples/symfony-app` built by the native backend and serving.
+The epic compiler failed in the FRONT END on both backends, ~23 s in, with two TypeCheck KEY repr conflicts.
+
+### The rule: a docblock refines, the producer decides
+
+A docblock is a developer claim php never checks. It is trusted as exact while it REFINES what the compiler knows (an
+element or key type over a bare `array` / `mixed`). When the compiler KNOWS the real value differs, the inferred truth
+wins, the contradicted claim is dropped for that function / parameter, and the build prints a compile-time warning,
+never an error:
+
+    file.php:19: warning: Bag::setResources(): docblock does not match — @param $resources claims
+        assoc[string, obj<Res>], actual vec[obj<Res>]; the claim is dropped
+
+One formatter, `Module::docMismatch`. Two places apply it, each where the claim meets the final types:
+
+- **A parameter, at TypeCheck.** The KEY repr check (f91b225e5) fires when an argument the compiler knows is packed
+  (a vec with a concrete element: `array_values()`, a `T[]` return) reaches a param whose string key comes from its
+  docblock alone (`Param::$docElemClaim`). That is php code that runs, so `TypeCheck::dropKeyClaim` keeps the element
+  claim, moves the key to the cell channel (`assoc[cell, V]`, which reads either kind) and warns; `lower_module`
+  re-infers and checks again (at most three rounds, each only ever moves a key to the cell channel). Two inferred reprs
+  that disagree are still an error: the check keeps its purpose. Doing this at inference time instead (the mirror of
+  `scanDocListKeyPromote`) fired on types that later settle — fourteen params of the compiler itself, typed packed
+  in an early inference run and keyed by the end — so the decision is taken where the conflict is final. Symfony:
+  `GraphvizDumper::cloneContainer` passes `getResources()` (`array_values`) to `setResources(@param
+  array<string, ResourceInterface>)`.
+- **A return.** `NarrowReturns` already let the body decide the key of a `@return string[]` (the claim says nothing
+  about keys). Two holes: an arm whose ELEMENT is erased (a bare `array` property the class fills by string key,
+  returned under `@return string[][]`) contributed no key, so the claimed vec stood over a hashed buffer and every
+  caller's `foreach` read the string keys as ints (LLVM printed pointers, native zeros); and an erased value with no
+  known key at all (a bare property set through a setter) was trusted as packed. Now an erased arm contributes its key,
+  and an erased value (not a `[]` literal) with unknown keys puts the return on the cell key channel. A string-keyed
+  `@return array<string, V>` whose body returns a packed array is narrowed to the body (as before) and now warns.
+- **Array union.** `InferNodes::arrayUnionType` picked a keyed result by `isAssoc()`, which is string-only: a
+  cell-keyed operand (the cell-keyed return above) unioned with an erased one fell to a packed vec. Keyed-ness is
+  `key !== null` now, in `unionWithErased` too. Symfony: `ValidateEnvPlaceholdersPass::process`,
+  `getEnvPlaceholders() + getUnusedEnvPlaceholders()` then `getPlaceholderValues($env, ..., getProvidedTypes())`
+  against `@param array<string, list<string>>`.
+
+Cases: `docblock_param_key_mismatch`, `docblock_return_key_mismatch`, `docblock_union_erased_key` (output on both
+backends); `tests/cli` `docblock_mismatch` (the warning text).
+
+### `$o->$name = v`: the value before the receiver check (native)
+
+php evaluates the receiver, the name, then the value, and only then raises "Attempt to assign property "n" on null".
+The native dynamic store (round 27's name-first form) evaluated the value inside each arm, after the non-object error,
+and its message lacked the name. `hoistStoreValue` evaluates the value once before the tag test and hands the arms a
+synthetic local (a fresh string / array / object / owned cell held as a temp and released after the store took its own
+count; a local or constant stays as it is). A typed `?C` receiver no longer null-checks before the name and value; its
+zero payload raises php's message after them. `$c->p = v` on a cell receiver (`cellPropStore`) had the same order and takes
+the same hoist. Case: `tests/native/cases/dyn_prop_store_rhs_first` (native only: LLVM crashes on any property store
+through a null receiver, filed #845 with `tests/aot/repro/crash/prop_assign_on_null_receiver`).
+
+### `build --backend=native` ran LLVM
+
+`BuildCommand` (a manifest build) always went through `build_compile_module`, i.e. EmitLlvm: `--backend=native` was
+parsed and ignored, and symfony-app's "native" binary was an LLVM one. A manifest application now goes through
+`CompileCommand::runNative` (made static, the extensions' link flags appended); a user library object cannot be linked
+natively and is refused by name. As in the LLVM build, a function nothing defines is php's run-time "Call to undefined
+function" (`Lower::$trapBuiltins`: a php builtin this compiler lacks too, `apcu_*`, `igbinary_*`, `pg_*`), listed as
+`build: undefined-function traps (N)`. The build cache key carries the backend.
+
+### symfony-app's native refusal tail (each with a case)
+
+- `new \ReflectionMethod(...$callable)`: a prelude class's constructor gets a thunk when a `new` spreads into it
+  (`LowerClosures::$spreadNew`; prelude `__` methods were never thunked). `spread_new_prelude_ctor`.
+- A property hinted with an undeclared class (`?ClockInterface` of an uninstalled psr/clock) or with a hint no single
+  kind carries (`string|array|object|null`) lowers to `unknown`: a cell slot (`eraseUnknownParams`).
+  `prop_undeclared_class_hint`.
+- `match (true) { … => $e->getController(), default => null }`: a callable arm beside a null arm was `unknown`
+  (LLVM printed `int(0)` for the null); it stays callable, as a ternary pairs them (InferNodes). `match_callable_null_arm`.
+- A cell stored into a static `array<class-string, array{get: \Closure, …}>` (a reflection setter): the store node's
+  `declared` type kept its `Closure` element; `eraseCallables` erases it as it does `staticPropTypes`.
+  `static_prop_shape_closure_cell_store`.
+- `setController(callable $controller)` tests `is_array($controller)` and spreads it: the #806 rule (a callable param
+  the body inspects is `mixed`) covered free functions only. A method's is decided per lowercase name and position over
+  every class, so overrides agree (`indexObservedMethodCallables`); an element read of a callable (`$controller[0]` from
+  `method_exists(...$controller)`) is a cell. `callable_method_param_observed`.
+- A method call no class declares on an erased receiver (`$this->bus->dispatch()` of an uninstalled messenger) was
+  typed `unknown`; it is a cell (InferCalls). `method_call_undeclared_receiver_class`.
+- `@parse_str(implode('&', $q), $q)`: the out-arg redirect holds the call's value in a temp, typed `void`; a void value
+  stored is null (InferNodes). `void_call_out_arg_temp`.
+- `$this instanceof Coll ? $this : (… ? $this->parent : null)`: `joinArmLocals` skipped a same-KIND pair, so `obj<Coll>`
+  (narrowed) joined `obj<Rt>` into a cell `$this`; a local only narrowed to another class is restored too.
+  `ternary_instanceof_this_narrow_join`.
+- `parent::__construct()` where no class in the chain declares it (a grandparent from an uninstalled package; php never
+  declares such a class): php's Error instead of a refusal. `parent_ctor_missing_grandparent`.
+- `$enumClass ??= $value::class` before the first store: the untyped read of a string local reads the string slot.
+  `coalesce_assign_unset_string_local`.
+- An erased (`vec[unknown]`) literal of several element kinds is a cell buffer. Seen in
+  `EarlyExpirationDispatcher::__invoke`; no minimal program found that makes the front end leave such a literal, so no
+  case: symfony-app is the witness.
+- `isset(self::$roots)` of an array static (a lazy init guard): set unless the buffer is the null one. Ceiling: native's
+  `[]` is that buffer too (#846's). `isset_uninit_static_array`.
+- `$a[$prefix . 'use']['$' . $k] = …`: a nested write's computed keys are evaluated once, outermost first, into synthetic
+  locals before the write-back reads them again (`storeElement`). `nested_write_computed_key`.
+
+### Where symfony-app stands
+
+`build --backend=native` (178–260 s, 5.6 GB max RSS for the native backend) passes the front end and the refusals
+above; it is refused next at `UriSigner::sign` (`load_local : unknown`), so there is no native binary yet and no route
+was served natively. The LLVM build of the same compiler (168 s, 3.2 GB) links but dies at boot: an uncaught
+`RuntimeException` from `ResolveInstanceofConditionalsPass::mergeConditionals`, `"4406309976" is set as an
+"instanceof" conditional` — a string key read through the packed int reader. `Definition::$instanceof` is a bare
+`array` filled through `setInstanceofConditionals(@param ChildDefinition[])`; when no call site proves string keys
+(`scanDocListKeyPromote` needs positive evidence), the `T[]` claim keeps the packed channel. No earlier compiler of the
+epic got past the front end on this app, so there is no older LLVM binary to compare with. The next step is the same
+rule as §70's return side for parameters: a `T[]` parameter handed an argument whose keys are unknown (erased) takes
+the tagged key channel too.
+
+`examples/symfony-console`: earlier "native" checks built it with `build --backend=native`, which (see above) was LLVM.
+A real native build is refused at the reflection trampoline of `ConsoleSectionOutput::__construct` (a by-ref
+`array &$sections` parameter: a reference to an element of the trampoline's borrowed argument pack). The LLVM build of
+this compiler stays byte-identical to php on `greet Ada`, `list`, no arguments, `greet`, `greet --help`, an unknown
+command (`--help` differs only in the script name it prints).
+
+Gates on `0ce865fd7` (docs after): `bin/build` three times, gen1 == gen2 == gen3 (`eb5decf60b906c5e`), no "docblock does
+not match" in the compiler's own build; `tests/native/run.sh -P 4` 560 / 0, scaling ok; tally 3039 pass / 1 wrong
+(`var_dump_closure_nested`) / 0 refused / 2 skip of 3042, diffed by name against the base (3024 / 1 / 0 / 2 of 3027):
+none lost, the 15 new cases gained; `tests/aot/xfail.sh -k native` nothing open; LLVM `run.sh -k` subsets for the
+shared files (docblock, union, match, callable, ternary, narrow, return, instanceof, void, method_call, coalesce,
+static_prop, typecheck, parse_str and the new cases' names; overlapping): 365 / 0; `tests/cli` `docblock_mismatch_warns` matches
+(the golden's other diffs, help / completions / builtin names, are older drift). Linux gate owed: shared front end
+(`Module`, `TypeCheck`, `Main`, `NarrowReturns`, `InferNodes`, `InferCalls`, `InferTypes`, `LowerFromAst`) and CLI
+(`BuildCommand`, `CompileCommand`).
