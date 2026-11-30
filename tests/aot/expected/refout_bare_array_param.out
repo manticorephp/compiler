@@ -1,0 +1,12 @@
+has a
+b=2&a=v
+z=v
+array(2) {
+  ["k"]=>
+  string(1) "x"
+  [3]=>
+  float(4.5)
+}
+0=1
+1=2
+x 2
