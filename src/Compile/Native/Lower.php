@@ -425,7 +425,8 @@ final class Lower
         }
         self::$reflUsed = false;
         self::$undefinedFns = [];
-        $propsReached = false;
+        /** @var array<string, bool> $families */
+        $families = [];
         self::$exitUsed = false;
         self::$ccTargets = [];
         self::$generatorsReached = false;
@@ -628,19 +629,15 @@ final class Lower
                     if ($n instanceof Call && (\str_starts_with($n->function, '__mc_refl_') || $n->function === '__mir_fn_exists' || (isset(self::EXISTS[$n->function])
                         && \count($n->args) > 0 && (!($n->args[0] instanceof \Compile\Mir\StringConst) || $m->hasClassAlias))
                         || ($n->function === 'is_a' && \count($n->args) === 3 && self::kind($n->args[0]->type) === 's')) && !self::$reflUsed) {
-                        // reflection reached: the records' functions (trampolines, accessors, factories) are roots
+                        // reflection reached: the records are emitted (their function fields by family, below)
                         self::$reflUsed = true;
-                        foreach (ReflData::roots($m) as $callee) {
-                            if (isset($byName[$callee]) && !isset($seen[$callee])) {
-                                $seen[$callee] = $name;
-                                $work[] = $callee;
-                            }
-                        }
                     }
-                    if ($n instanceof Call && ($n->function === '__mc_refl_prop_getter' || $n->function === '__mc_refl_prop_setter') && !$propsReached) {
-                        // ReflectionProperty reached: the property accessors its rows point at are roots
-                        $propsReached = true;
-                        foreach (ReflData::roots($m, true) as $callee) {
+                    $fam = $n instanceof Call ? (ReflData::FAMILY[$n->function] ?? '') : '';
+                    if ($fam !== '' && !isset($families[$fam])) {
+                        // the builtin that reads one family's function field is reached: that family's functions
+                        // (trampolines, accessors, factories) are roots; the rest of the records' fields stay 0
+                        $families[$fam] = true;
+                        foreach (ReflData::roots($m, $fam) as $callee) {
                             if (isset($byName[$callee]) && !isset($seen[$callee])) {
                                 $seen[$callee] = $name;
                                 $work[] = $callee;

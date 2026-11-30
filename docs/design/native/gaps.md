@@ -640,6 +640,18 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
   meta words behind the env's slots) is in §69, not implemented — it renumbers `#N` across the LLVM corpus.
 - Tally (3 027 cases): **pass 3024, wrong 1, refused 0** (base 3018 / 2 / 1 on 3 025). No case that passed fails.
   No Linux gate owed (no shared file).
+## Round 27 (2026-11-30, `spike/native-r27`; detail: `stdlib.md` §68)
+
+- Reflection compile cost. `mysqli_surface` 99.9 → 2.8 s (1 524 → 65 fns, 668 314 → 12 774 ops, 603 → 166 MB),
+  `mysqli_fq_reflection` 85.5 → 3.3 s. Causes: every record function of every rooted class rooted as soon as any
+  `__mc_refl_*` builtin was reached; `$o->$name = v` written per (class × property); `Licm` quadratic on many back edges.
+- Native: record function families (`ReflData::FAMILY`: ctor / tramp / pdef / attr / consts / ifaces / file / doc / props)
+  rooted only when their field reader is reached; the dynamic property store name first, one arm per group of classes that
+  store alike (`storeSig`); `Licm` skips a long span holding a call before scanning its entries (64 s → 0.2 s on one body).
+- Shared: `ReflectionMethod` / `ReflectionFunction` read the trampoline in `invoke`, not the constructor (prelude/reflection.php).
+- Not done: a generic descriptor-driven invoke / accessor (per-member trampolines stay, rooted only where invoke /
+  getValue is reachable), per-name trampoline roots, prebuilt prelude descriptors.
+- Tally (3 025 cases): **pass 3020, wrong 2, refused 1** (base equal). Linux gate owed (`prelude/reflection.php`).
 
 ## Round 26 (2026-11-30, `spike/native-r26`; detail: `stdlib.md` §67)
 

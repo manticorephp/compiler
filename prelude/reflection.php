@@ -1135,11 +1135,10 @@ class ReflectionMethod extends ReflectionFunctionAbstract
     {
     }
 
-    /** The owning class's rmeta handle, the method's trampoline (0 = not
-     *  invokable), and its method-row address (for the parameter table). Raw
-     *  addresses carried as ints — nothing retains them. */
+    /** The owning class's rmeta handle and its method-row address (the parameter table; the trampoline, read
+     *  only by invoke: a program that never invokes compiles none). Raw addresses carried as ints — nothing
+     *  retains them. */
     private int $h = 0;
-    private int $tramp = 0;
     private int $row = 0;
 
     /** Internal: the method row a caller already holds (getMethods), so the constructor
@@ -1174,7 +1173,6 @@ class ReflectionMethod extends ReflectionFunctionAbstract
         if ($row === 0) {
             throw new ReflectionException("Method " . __mc_refl_name($h) . "::" . $method . "() does not exist");
         }
-        $this->tramp = __mc_refl_row_tramp($row);
         $this->row = $row;
         $this->h = $h;
         $this->class = $cls;
@@ -1248,10 +1246,11 @@ class ReflectionMethod extends ReflectionFunctionAbstract
      */
     public function invoke(?object $object, mixed ...$args): mixed
     {
-        if ($this->tramp === 0) {
+        $t = __mc_refl_row_tramp($this->row);
+        if ($t === 0) {
             throw new ReflectionException("Method " . $this->name . " is not invokable");
         }
-        return __mc_refl_invoke($this->tramp, $object, $args);
+        return __mc_refl_invoke($t, $object, $args);
     }
 
     /**
@@ -1263,10 +1262,11 @@ class ReflectionMethod extends ReflectionFunctionAbstract
      */
     public function invokeArgs(?object $object, array $args): mixed
     {
-        if ($this->tramp === 0) {
+        $t = __mc_refl_row_tramp($this->row);
+        if ($t === 0) {
             throw new ReflectionException("Method " . $this->name . " is not invokable");
         }
-        return __mc_refl_invoke($this->tramp, $object, $args);
+        return __mc_refl_invoke($t, $object, $args);
     }
 
     private function flags(): int
@@ -2546,7 +2546,6 @@ class ReflectionFunction extends ReflectionFunctionAbstract
     public string $name = "";
 
     private int $row = 0;
-    private int $tramp = 0;
 
     private bool $internal = false;
 
@@ -2579,7 +2578,6 @@ class ReflectionFunction extends ReflectionFunctionAbstract
         }
         $this->row = $h;
         $this->name = $n;
-        $this->tramp = __mc_refl_row_tramp($h);
     }
 
     public function isInternal(): bool
@@ -2665,10 +2663,11 @@ class ReflectionFunction extends ReflectionFunctionAbstract
         if ($this->closure !== null) {
             return ($this->closure)(...$args);
         }
-        if ($this->tramp === 0) {
+        $t = $this->row === 0 ? 0 : __mc_refl_row_tramp($this->row);
+        if ($t === 0) {
             throw new ReflectionException("Function " . $this->name . " is not invokable");
         }
-        return __mc_refl_invoke($this->tramp, 0, $args);
+        return __mc_refl_invoke($t, 0, $args);
     }
 
     /** @param mixed[] $args */
@@ -2677,10 +2676,11 @@ class ReflectionFunction extends ReflectionFunctionAbstract
         if ($this->closure !== null) {
             return ($this->closure)(...$args);
         }
-        if ($this->tramp === 0) {
+        $t = $this->row === 0 ? 0 : __mc_refl_row_tramp($this->row);
+        if ($t === 0) {
             throw new ReflectionException("Function " . $this->name . " is not invokable");
         }
-        return __mc_refl_invoke($this->tramp, 0, $args);
+        return __mc_refl_invoke($t, 0, $args);
     }
 
     /**

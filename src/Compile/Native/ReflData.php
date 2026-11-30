@@ -40,15 +40,27 @@ final class ReflData
     /** @var callable(string): string */
     private $strSym;
 
-    /**
-     * The functions the records point at (trampolines, accessors, attribute / default / constant factories), as
-     * module function names: the walk adds them to the reachable set.
-     * @return string[]
-     */
     /** @var array<string, bool> the user code's string literals, lower-cased, past a leading `\` (MirFixups) */
     public static array $lits = [];
 
-    public static function roots(Module $m, bool $props = false): array
+    /**
+     * The builtin that reads a record's function field → the family of functions that field names. A family is
+     * rooted only once its reader is reached ({@see Lower::walk}): `new ReflectionClass('C')->getName()` compiles
+     * no trampoline, accessor or factory; `newInstance` roots the constructor trampolines, `invoke` the method
+     * ones, `getValue` the accessors, `getDefaultValue` the parameter defaults, `getAttributes()[i]->newInstance()`
+     * the attribute factories. A field whose family is never reached stays 0 (its reader never runs).
+     */
+    public const FAMILY = ['__mc_refl_ctor' => 'ctor', '__mc_refl_row_tramp' => 'tramp', '__mc_refl_param_deffn' => 'pdef',
+        '__mc_refl_attr_args' => 'attr', '__mc_refl_attr_new' => 'attr', '__mc_refl_consts_fn' => 'consts',
+        '__mc_refl_ifaces_fn' => 'ifaces', '__mc_refl_file_fn' => 'file', '__mc_refl_doc_fn' => 'doc',
+        '__mc_refl_prop_getter' => 'props', '__mc_refl_prop_setter' => 'props'];
+
+    /**
+     * The functions of family `$fam` ({@see FAMILY}) the records point at, as module function names: the walk adds
+     * them to the reachable set.
+     * @return string[]
+     */
+    public static function roots(Module $m, string $fam): array
     {
         $out = [];
         $has = [];
@@ -60,12 +72,16 @@ final class ReflData
                 $out[] = $f;
             }
         };
+        $attr = $fam === 'attr';
+        $pdef = $fam === 'pdef';
         foreach ($m->classes as $cls) {
             if (!$cls->isStruct && !self::rooted($m, $cls) && $m->reflectAll && !$cls->isAbstract && isset(self::$lits[\strtolower($cls->name)])) {
                 // a prelude / stdlib class reached only through a computed name (`new $c`, newInstanceArgs) that user
                 // code spells as a string: its record builds it by the constructor trampoline; its methods and
                 // accessors stay unrooted. ponytail: a name never spelled (built at run time) stays not invokable.
-                $add(TrampolineSynth::symBase($cls->name, '__construct'));
+                if ($fam === 'ctor') {
+                    $add(TrampolineSynth::symBase($cls->name, '__construct'));
+                }
                 continue;
             }
             if ($cls->isStruct || !self::rooted($m, $cls) || $cls->name === 'Ffi\\Ptr') {
@@ -74,79 +90,102 @@ final class ReflData
             }
             foreach ($cls->methodMeta as $mn => $mm) {
                 $decl = $mm->declaringClass !== '' ? $mm->declaringClass : $cls->name;
-                if (TrampolineSynth::reflectable($mm)) {
+                if ($fam === 'tramp' && TrampolineSynth::reflectable($mm)) {
                     $add(TrampolineSynth::symBase($decl, $mn === '__construct' ? TrampolineSynth::CTOR_CALL : (string)$mn));
                 }
-                foreach ($mm->params as $pi => $_) {
-                    $add(ReflectSynth::paramDefaultFn($decl, $mm->name, (int)$pi));
+                if ($pdef) {
+                    foreach ($mm->params as $pi => $_) {
+                        $add(ReflectSynth::paramDefaultFn($decl, $mm->name, (int)$pi));
+                    }
                 }
-                self::attrRoots($mm->attributes, $decl, 'm', (string)$mn, $add);
-                foreach ($mm->params as $pi => $pm) {
-                    self::attrRoots($pm->attributes, $decl, 'a', $mm->name . '_' . (string)$pi, $add);
+                if ($attr) {
+                    self::attrRoots($mm->attributes, $decl, 'm', (string)$mn, $add);
+                    foreach ($mm->params as $pi => $pm) {
+                        self::attrRoots($pm->attributes, $decl, 'a', $mm->name . '_' . (string)$pi, $add);
+                    }
                 }
             }
-            foreach ($cls->propertyMeta as $pn => $pm) {
-                $decl = $pm->declaringClass !== '' ? $pm->declaringClass : $cls->name;
-                if ($props) {
-                    // only ReflectionProperty reads the accessors (`__mc_refl_prop_getter` / `_setter`): rooted once reached
-                    $add(ReflectSynth::propAccessor($decl, $pm->name, false));
-                    $add(ReflectSynth::propAccessor($decl, $pm->name, true));
-                    $add(ReflectSynth::propRawSetter($decl, $pm->name));
+            if ($fam === 'props' || $attr) {
+                foreach ($cls->propertyMeta as $pn => $pm) {
+                    $decl = $pm->declaringClass !== '' ? $pm->declaringClass : $cls->name;
+                    if (!$attr) {
+                        $add(ReflectSynth::propAccessor($decl, $pm->name, false));
+                        $add(ReflectSynth::propAccessor($decl, $pm->name, true));
+                        $add(ReflectSynth::propRawSetter($decl, $pm->name));
+                    } else {
+                        self::attrRoots($pm->attributes, $decl, 'p', $pm->name, $add);
+                    }
                 }
-                self::attrRoots($pm->attributes, $decl, 'p', $pm->name, $add);
             }
-            foreach ($cls->constAttributes as $cn => $names) {
-                self::attrRoots($names, $cls->name, 'k', (string)$cn, $add);
+            if ($attr) {
+                foreach ($cls->constAttributes as $cn => $names) {
+                    self::attrRoots($names, $cls->name, 'k', (string)$cn, $add);
+                }
+                self::attrRoots($cls->attributes, $cls->name, 'c', '', $add);
             }
-            self::attrRoots($cls->attributes, $cls->name, 'c', '', $add);
-            $add(TrampolineSynth::symBase($cls->name, '__construct'));
-            $add(ReflectSynth::constsFn($cls->name));
-            $add(ReflectSynth::ifacesFn($cls->name));
-            $add(ReflectSynth::fileFn($cls->name));
-            $add(ReflectSynth::docFn($cls->name));
+            $add(match ($fam) {
+                'ctor' => TrampolineSynth::symBase($cls->name, '__construct'),
+                'consts' => ReflectSynth::constsFn($cls->name),
+                'ifaces' => ReflectSynth::ifacesFn($cls->name),
+                'file' => ReflectSynth::fileFn($cls->name),
+                'doc' => ReflectSynth::docFn($cls->name),
+                default => '',
+            });
         }
-        foreach ($m->enums as $ename => $_) {
-            // an enum's UnitEnum / BackedEnum (LowerFromAst::orderedInterfaceNames): is_a / class_implements of its name
-            $add(ReflectSynth::ifacesFn((string)$ename));
+        if ($fam === 'ifaces') {
+            foreach ($m->enums as $ename => $_) {
+                // an enum's UnitEnum / BackedEnum (LowerFromAst::orderedInterfaceNames): is_a / class_implements of its name
+                $add(ReflectSynth::ifacesFn((string)$ename));
+            }
         }
         foreach ($m->interfaceNames as $iname => $_) {
             if (self::wants($m, (string)$iname)) {
-                $add(ReflectSynth::ifacesFn((string)$iname));
+                if ($fam === 'ifaces') {
+                    $add(ReflectSynth::ifacesFn((string)$iname));
+                }
                 // a user interface method's parameter defaults (ReflectionParameter::getDefaultValue on `I::f`); a prelude
                 // interface's would pull the classes their constants name into every reflect-all program
-                foreach (isset($m->internalInterfaceNames[$iname]) ? [] : ($m->interfaceMethods[$iname] ?? []) as $mm) {
+                foreach (!$pdef || isset($m->internalInterfaceNames[$iname]) ? [] : ($m->interfaceMethods[$iname] ?? []) as $mm) {
                     foreach ($mm->params as $pi => $_) {
                         $add(ReflectSynth::paramDefaultFn((string)$iname, $mm->name, (int)$pi));
                     }
                 }
             }
         }
-        $body = [];
-        foreach ($m->functions as $fd) {
-            if (!$fd->isExtern) {
-                $body[$fd->name] = true;
+        if ($fam === 'tramp' || $pdef) {
+            $body = [];
+            foreach ($m->functions as $fd) {
+                if (!$fd->isExtern) {
+                    $body[$fd->name] = true;
+                }
             }
-        }
-        foreach ($m->reflFnMeta as $fn => $mm) {
-            if (!isset($body[(string)$fn])) {
-                // a function only the stdlib `.sig` declares: its trampoline would reach no body (the row stays)
-                continue;
-            }
-            $add(TrampolineSynth::fnTrampBase((string)$fn));
-            foreach ($mm->params as $pi => $_) {
-                $add(ReflectSynth::paramDefaultFn('', $mm->name, (int)$pi));
+            foreach ($m->reflFnMeta as $fn => $mm) {
+                if (!isset($body[(string)$fn])) {
+                    // a function only the stdlib `.sig` declares: its trampoline would reach no body (the row stays)
+                    continue;
+                }
+                if ($pdef) {
+                    foreach ($mm->params as $pi => $_) {
+                        $add(ReflectSynth::paramDefaultFn('', $mm->name, (int)$pi));
+                    }
+                } else {
+                    $add(TrampolineSynth::fnTrampBase((string)$fn));
+                }
             }
         }
         foreach ($m->reflClosureMeta as $mm) {
             // a reflected closure's row ({@see closureRow}): its parameters' default and attribute factories
             foreach ($mm->params as $pi => $pm) {
-                $add(ReflectSynth::paramDefaultFn($mm->declaringClass, $mm->name, (int)$pi));
-                self::attrRoots($pm->attributes, $mm->declaringClass, 'a', $mm->name . '_' . (string)$pi, $add);
+                if ($pdef) {
+                    $add(ReflectSynth::paramDefaultFn($mm->declaringClass, $mm->name, (int)$pi));
+                }
+                if ($attr) {
+                    self::attrRoots($pm->attributes, $mm->declaringClass, 'a', $mm->name . '_' . (string)$pi, $add);
+                }
             }
         }
         return $out;
     }
-
     /** @param string[] $names @param callable(string): void $add */
     private static function attrRoots(array $names, string $decl, string $kind, string $member, callable $add): void
     {
