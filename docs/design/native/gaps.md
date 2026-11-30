@@ -630,6 +630,20 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 26 (2026-11-30, `spike/native-r26`; detail: `stdlib.md` §67)
+
+- Front end (both backends): a non-variable `$expr::member` receiver is evaluated once (it ran three times);
+  parameter defaults are const-folded where they are lowered (`ConstFold::foldOne`; a trait alias's copy kept
+  `1 + 2 * 3`); reified erased thunks keep the origin's param hints; `#[Struct]` is a plain class on native.
+- Native: reified claim routing of the `offsetSet` / `__invoke` calls built from `$b[k] = v` / `$b(v)`; a null receiver
+  of a class with no instance raises php's Error (dead method call, fused Ds callback, aggregate foreach); the stdlib
+  demand walk roots user-spelled classes; float keys of a cell base boxed (null keys in read arms); `get_class` of a string raises; a cell
+  foreach resets the arena by its body's verdict; flow ops skip scalar locals; tagged-word intrinsics inline; reified erased thunks rooted and pass the caller's func_num_args; a cell
+  property store arm yielding no cell word joins null.
+- Left: `pdo_sqlite_bind` (round 25), #811.
+- Tally (3 025 cases): **pass 3010, wrong 1, refused 12** (base 2996 / 1 / 26). No case that passed fails. Linux gate owed
+  (`InferCalls`, `LowerFromAst`, `LowerClasses`, `LowerFns`, `LowerReify`).
+
 ## Round 24 (2026-11-29, `spike/native-r24`; detail: `stdlib.md` §65)
 
 - By-ref closure ABI: `MemoryAbi::THUNK_REF_ARGC` (argc bit 41, masked with the spread bit by every thunk). A dynamic
