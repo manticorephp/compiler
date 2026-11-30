@@ -804,9 +804,12 @@ trait LowerCellObjects
         if ($rk === 'c' && !isset($this->f->cellVregs[$r])) {
             // the typed slot's value of a cell-typed write: boxed (borrowed, as the slot holds it)
             $bx = $this->boxTyped($r, $this->slotType($k, $p));
-            if ($bx !== null) {
+            if ($bx !== null && isset($this->f->cellVregs[$bx[0]])) {
                 return $bx[0];
             }
+            // ponytail: a store that yields no word of the slot's class (a cell slot's hooked / magic store answers 0) reads
+            // as null in the cell join; the expression value of `$c->$k = v` would need the stored word per arm
+            return $this->cellZero($rk);
         }
         return \str_starts_with($g, 'magic:') || ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
     }
