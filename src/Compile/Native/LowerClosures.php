@@ -1570,6 +1570,13 @@ trait LowerClosures
             $this->dynBack[] = [$a, $box, $slotRef ? -2 : -1];
             return $this->boxPayload($box, MemoryAbi::CELL_TAG_REF);
         }
+        if ($a instanceof LoadLocal && $a->name === 'this') {
+            // `$cb($this)` into a by-ref target: php binds a temporary (`$this` cannot be re-assigned), nothing is
+            // read back
+            [$c, $raw] = $this->boxNode($a);
+            $this->cellCoOwn($a, $c, $raw);
+            return $this->boxPayload($this->call(RefRuntime::NEW, [$c], 'i'), MemoryAbi::CELL_TAG_REF);
+        }
         $ek = $a instanceof \Compile\Mir\ArrayAccess_ ? self::kind($a->type) : '';
         if ($a instanceof \Compile\Mir\ArrayAccess_ && self::kind($a->array->type) === 'a' && self::elemKind($a->array->type) !== 'c'
             && \in_array($ek, ['i', 'f', 's', 'a', 'o'], true) && $a->type->kind !== Type::KIND_BOOL && self::enumOf($a->type) === null) {
