@@ -823,6 +823,16 @@ trait LowerRefs
         $this->emit(new LirOp($this->localKind[$name] === 'f' ? 'stf' : 'st', -1, [$v, $this->boxAt($name)], 0));
     }
 
+    /**
+     * A (possibly moved) array buffer back into `$name`'s box after an element write. A cell reference (a typed property
+     * kept as a cell: Program::$tref) holds the array as a cell word, tagged; a raw buffer there reads as a float and the
+     * box's release never frees it (#844).
+     */
+    private function refPutArr(string $name, int $a): void
+    {
+        $this->refPut($name, $this->localKind[$name] === 'c' ? $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY) : $a);
+    }
+
     /** `$name = value` through `addr` (§4): the new value co-owned unless fresh, the displaced one released after the store. */
     private function refStore(StoreLocal $n): int
     {

@@ -1649,7 +1649,7 @@ trait LowerArrays
             $l = $this->arrBase($base);
             $this->cowInline($l);
             if ($this->isRef($base->name)) {
-                $this->refPut($base->name, $l);
+                $this->refPutArr($base->name, $l);
             }
             return $l;
         }
@@ -1695,7 +1695,7 @@ trait LowerArrays
     private function writeBack(Node $base, int $a): void
     {
         if ($base instanceof LoadLocal && $this->isRef($base->name)) {
-            $this->refPut($base->name, $a);
+            $this->refPutArr($base->name, $a);
             return;
         }
         if ($base instanceof LoadLocal) {
