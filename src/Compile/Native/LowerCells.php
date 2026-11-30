@@ -1773,17 +1773,17 @@ trait LowerCells
         if (!$erased && !$this->own->condOwnedTemp($n)) {
             return $this->cellTernaryBorrowed($n);
         }
-        return $this->cellTernaryOwned($n);
+        $d = $this->cellTernaryOwned($n);
+        if ($erased) {
+            $this->holdFrameResult($d);
+        }
+        return $d;
     }
 
     private function cellTernaryOwned(Ternary $n): int
     {
         if ($n->then === null) {
-            $d = $this->cellElvis($n);
-            if ($erased) {
-                $this->holdFrameResult($d);
-            }
-            return $d;
+            return $this->cellElvis($n);
         }
         $d = $this->cellMark($this->f->newVreg());
         $thenB = $this->f->newBlock();
@@ -1796,9 +1796,6 @@ trait LowerCells
         $this->start($elseB);
         $this->cellArm($n->else_, $d);
         $this->start($join);
-        if ($erased) {
-            $this->holdFrameResult($d);
-        }
         return $d;
     }
 
