@@ -555,6 +555,8 @@ final class Lower
             if ($fd->claimOrigin !== '') {
                 // a spec method that checks a reified claim: a misfit argument runs the origin's erased body (LowerObjects::claimRoute)
                 $hookExtra[] = $fd->claimOrigin;
+                // and its erased entry, which a call through the erased origin takes (LowerObjects::methodCall)
+                $hookExtra[] = $name . '$erased';
             }
             foreach ($hookExtra as $callee) {
                 if (isset($byName[$callee]) && !isset($seen[$callee])) {

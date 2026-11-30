@@ -42,6 +42,7 @@ final class MirFixups
         /** @var ?ClassTable $ct */
         $ct = null;
         self::noValueReturns($m);
+        self::erasedFuncArgs($m);
         ClassTable::$throwableStr = false;
         ReflData::$lits = [];
         self::$rebinds = false;
@@ -445,6 +446,26 @@ final class MirFixups
                         $stack[] = $c;
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * A reified erased thunk (`C__m$erased`, LowerReify) of a method that reads func_get_args(): its callers push the
+     * written count, and the thunk leaves it for the method it calls ({@see LowerObjects::faPush}), so func_num_args()
+     * answers what the caller wrote, not the thunk's padded list.
+     */
+    private static function erasedFuncArgs(Module $m): void
+    {
+        /** @var array<string, \Compile\Mir\FunctionDef> $by */
+        $by = [];
+        foreach ($m->functions as $fd) {
+            $by[$fd->name] = $fd;
+        }
+        foreach ($by as $name => $fd) {
+            $base = \str_ends_with((string)$name, '$erased') ? ($by[\substr((string)$name, 0, -7)] ?? null) : null;
+            if ($base !== null && $base->usesFuncArgs) {
+                $fd->usesFuncArgs = true;
             }
         }
     }

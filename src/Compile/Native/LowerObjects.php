@@ -1640,8 +1640,10 @@ trait LowerObjects
      */
     private function faPush(FunctionDef $fd, int $srcArgc, array $over, bool $armed = false): void
     {
-        if ($srcArgc < 0 || !($fd->usesFuncArgs || $armed) || isset(self::$thunks[$this->fd->name])) {
-            // a thunk pushed the run-time count itself (`__nat_fa_push`)
+        if ($srcArgc < 0 || !($fd->usesFuncArgs || $armed) || isset(self::$thunks[$this->fd->name])
+            || ($this->fd->usesFuncArgs && \str_ends_with($this->fd->name, '$erased'))) {
+            // a thunk pushed the run-time count itself (`__nat_fa_push`); a reified erased thunk leaves its caller's
+            // (MirFixups::erasedFuncArgs)
             return;
         }
         $this->faData();
