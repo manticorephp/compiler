@@ -1363,6 +1363,13 @@ trait LowerArrays
             $nc->left = new LoadLocal($l->name, Type::cell());
             return $this->coalesce($nc);
         }
+        if ($l instanceof LoadLocal && self::kind($l->type) === '' && ($this->localKind[$l->name] ?? '') === 's' && !$this->isRef($l->name)) {
+            // an untyped read of a string local before its first store (`$enumClass ??= $value::class` in a loop): the
+            // string slot, its null the null pointer
+            $nc = clone $n;
+            $nc->left = new LoadLocal($l->name, Type::string_());
+            return $this->coalesce($nc);
+        }
         $fk = self::kind($n->type);
         if ($fk === 'c') {
             return $this->cellCoalesce($n);
