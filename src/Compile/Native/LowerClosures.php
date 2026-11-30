@@ -1195,6 +1195,16 @@ trait LowerClosures
         foreach ($caps as $i => $t) {
             $p = $fd->params[$i] ?? null;
             $k = self::kind($t);
+            if ($p !== null && $p->name === 'this' && $k === 'c' && self::kind($p->type) === 'o' && !$p->byRef) {
+                // a closure a static method makes (symfony Ask::tryFrom) captures no object: its `$this` word is a cell
+                // (null until Closure::bind gives it one), the body reads the class it is written in — the payload
+                $this->localKind['this'] = 'o';
+                $this->paramNames['this'] = true;
+                $w = $this->f->newVreg();
+                $this->emit(new LirOp('ld', $w, [$env], MemoryAbi::OBJECT_HEADER_SIZE + 8 * $i));
+                $this->emit(new LirOp('mov', $this->local('this'), [$this->aluK('andi', $w, MemoryAbi::CELL_PAYLOAD_MASK)]));
+                continue;
+            }
             if ($p === null || $k === '' || ($p->type->kind !== Type::KIND_UNKNOWN && self::kind($p->type) !== $k)) {
                 $this->reject('closure capture ' . (string)$i, $t->toString());
             }
