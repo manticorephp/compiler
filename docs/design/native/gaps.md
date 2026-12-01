@@ -630,6 +630,32 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 30 (2026-12-01, `spike/native-r30`; detail: `stdlib.md` §71)
+
+- Front end (both backends): a call-site-refined `array` param whose sites later hand it string / cell keys moves to
+  the cell key channel (a `T[]` getter re-keyed late by NarrowReturns); the LLVM symfony-app boots and answers its
+  routes byte-identical to php. An object into a `string` property or out of a `string` function goes through
+  `__toString`; a typed scalar static with no default is a cell (uninitialized = null); a closure / value ternary is
+  a cell; a null-only element property is cell-elemented; a `#[RefOut]` bare-array out variable is a null cell; a typed
+  param a reference-keeping dynamic target may bind is boxed at entry; `new` with a by-ref ctor param copies the
+  by-value array param on entry.
+- Native: ~25 symfony refusals fixed at root, each with a case (trampoline by-ref elements, `$this` by-ref in dynamic
+  calls, float operands of bit / `%` / `intdiv`, clone over mixed `__clone`, cell-receiver unset, `__call` fallback in
+  a union, computed string switch, fresh Traversable foreach, dead `instanceof` narrowing, undeclared-class receivers).
+- Build: a lowering worker's refusal fails the build (no serial re-lowering of every function: symfony-app warm
+  106 s / 4.5 GB → 66 s / 1.2 GB, cold 159 s / 5.6 GB → 123 s / 2.0 GB, to its refusal); `build` of an application uses
+  one job per core unless `-j`; landing pads no longer copy the block list (quadratic). The cold build still runs the
+  front end twice (243 stdlib functions reached through name tables / prelude bodies miss the static demand).
+- Still refused: symfony-app `ResolveNamedArgumentsPass::processValue` (foreach key var typed `Iterator`) and
+  `PDOStatement::makeObject` (an unfolded `A | B` default), symfony-console `mb_trim_invalid_utf8` (`end()` of a cell) and
+  `Application::doRunCommand` (Iterator protocol over a `getIterator(): \Traversable`; the run-time walk
+  is the next step). The parallel lowering names whichever refusal a worker meets first.
+- Filed: #849 #850 #851 #852 #855 #856 #857 #858 (LLVM), #853 (native), #854 (front end, both); #859 filed and closed (an intermediate build).
+- Tally (3 058 cases): **pass 3055, wrong 1, refused 0** (base 3039 / 1 / 0 on 3 042; +16 new cases pass). No case that
+  passed fails. Fixpoint byte-identical; native suite 570 / 0. Linux gate owed (shared front end: InferScans, LowerFromAst,
+  VecCopyOnAssign, TypeCheck, VivifyRefArgs, LowerClasses, InferNodes; CLI: BuildCommand).
+
+
 ## Round 29 (2026-11-30, `spike/native-r29`; detail: `stdlib.md` §70)
 
 - Front end (both backends): a docblock claim the code contradicts is dropped with a compile-time warning

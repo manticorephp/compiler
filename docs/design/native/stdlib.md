@@ -4877,3 +4877,107 @@ static_prop, typecheck, parse_str and the new cases' names; overlapping): 365 / 
 (the golden's other diffs, help / completions / builtin names, are older drift). Linux gate owed: shared front end
 (`Module`, `TypeCheck`, `Main`, `NarrowReturns`, `InferNodes`, `InferCalls`, `InferTypes`, `LowerFromAst`) and CLI
 (`BuildCommand`, `CompileCommand`).
+
+## 71. Round 30: the param twin of the key rule, two symfony refusal tails, why the app build was serial (2026-12-01, `spike/native-r30`)
+
+Base: `ed3d74adf` (round 29). Goals: the LLVM symfony-app booting, the native symfony-app / symfony-console refusal tails,
+and the wall ≈ user of `build --backend=native` on symfony-app.
+
+### The param twin (both backends)
+
+The LLVM symfony-app died in `ResolveInstanceofConditionalsPass::mergeConditionals(array $instanceofConditionals)` with
+`"4406309976" is set as an "instanceof" conditional`. The `T[]` docblock param was not the culprit: the call-site scan
+(`InferScans::scanCallSiteArrayElems`) refined the bare `array` param to `vec[ChildDefinition]` in an early round, from
+`getInstanceofConditionals()` whose `@return ChildDefinition[]` was still trusted as packed; the late `NarrowReturns`
+then moved that getter to the cell key channel (round 29's rule), its callers re-inferred, but a param already refined
+never changed its KEY shape again (the guard that keeps an early vec site from degrading a doc-typed
+`array<string, …>`). Now a refined param whose sites hand it string or cell keys moves to the cell key channel (the
+safe direction, it reads either kind), keeping its element. The erased-argument-into-`T[]` twin already held (a case
+over `json_decode`, an erased property and a `mixed` return passes on both backends), so nothing was added for it.
+Case `param_site_key_widen`. The LLVM symfony-app boots and answers `/`, `/nope` (404), `/?x=1` and `POST /` (405)
+byte-identical to php's built-in server.
+
+### Refusal tails (symfony-app, symfony-console)
+
+Each with its case (aot when both backends agree, native otherwise; the LLVM differences filed):
+
+- `#[RefOut]` bare-`array` by-ref param (`parse_str`): the caller's variable is seeded from `@param-out`, else
+  `assoc[cell, cell]`, not an untyped null (`refout_bare_array_param`).
+- a by-value array param whose element reaches a constructor's by-ref param is copied on entry
+  (`VecCopyOnAssign::refTaken` knew calls and methods, not `new`; `ctor_byref_elem_of_param`).
+- reflection trampoline: an argument element into a by-ref param the callee keeps binds a fresh box of its value
+  (php's "passed by reference, value given"); object by-ref params too (`HttpKernel::handleRaw`)
+  (`refl_ctor_kept_byref`). ponytail: a REF element is bound by value.
+- `$this` into a dynamic call's by-ref target: a temporary (`dyn_call_this_byref`; LLVM aborts, #850).
+- float operand of shift / bitwise / `%` / `intdiv()`: php's int (`bitop_float_operand`, `mod_intdiv_float_operand`).
+- element store of null as a value; null into an erased-element array is a null cell; a property only ever handed
+  null elements is a cell-element array (`store_elem_null_value`, `null_elem_bare_array_prop`, `prop_null_elem_set`).
+- `clone` over classes with and without `__clone` dispatches by class id (`clone_iface_mixed_clone`; LLVM #852);
+  an interface receiver's slot type is a refusal, not an internal error (#853).
+- `unset($c->p[$k])` on a cell receiver switches on the class (`unset_prop_elem_ref_receiver`).
+- an object into a typed `string` property or out of a `string` function: `__toString` (`scalarCast`; LLVM stored
+  the pointer) (`string_prop_from_stringable`).
+- a typed by-value param or by-value capture a reference-keeping dynamic target may bind is boxed at entry
+  (`VivifyRefArgs` boxed only the retyping case; `dyn_call_kept_ref_typed_param`, `closure_capture_held_by_dyn_call`).
+- a closure a static method makes reads its cell `$this` capture as the payload (`closure_static_scope_this_capture`;
+  the bound-`$this` front-end gap is #854).
+- a typed scalar static with no default is a cell slot whose null is "uninitialized" (`static_typed_uninit_isset`);
+  an array static with no default under `??=` (`static_array_uninit_coalesce`).
+- a ternary of a Closure value and another value is a cell (`ternary_closure_fcc`).
+- a computed string switch subject beside a non-literal case is boxed and compared loosely
+  (`switch_computed_string_var_case`); a scalar store into a cell local answers the value's class
+  (`int_local_float_add_cell`; LLVM #857).
+- a method some receiver classes only answer through `__call` goes through the cell switch
+  (`method_union_call_fallback`; LLVM #856).
+- a scalar local narrowed to an object (a dead `instanceof` branch) traps (`instanceof_string_local_dead_branch`).
+- foreach over a fresh `Traversable`-typed subject takes the run-time walk, held by the loop (`foreach_fresh_traversable`).
+- a typed local into a by-ref param of another class (a dispatch arm no run reaches) raises TypeError
+  (`dyn_dispatch_byref_kind_mismatch`; LLVM #858); a method call on a class the program never declares is dead
+  (`method_call_undeclared_class_receiver`, `allowUndefined` packages).
+
+Still refused at the end of the round (the parallel lowering reports whichever worker refuses first, so a run names one
+of them): symfony-app at `ResolveNamedArgumentsPass::processValue` (`foreach variable $j : obj<Iterator>`, not reproduced
+in a small case yet) and `PDOStatement::makeObject` (`new MultipleIterator()`: a `self::A | self::B` default not folded
+there; a small case folds it); symfony-console at `Application::doRunCommand` (`ArrayObject::rewind`: a foreach over an
+IteratorAggregate whose `getIterator(): \Traversable` is walked with the Iterator protocol over every Traversable class)
+and the Mbstring polyfill's `mb_trim_invalid_utf8` (`end()` of a cell). Routing the aggregate through the run-time walk
+(`cellForeachObj`) was tried and dropped on a compiler crash that later proved to come from an intermediate build of
+this round (#859, closed; its repro is the native case `foreach_traversable_arrayobject`): the next step is to retry it.
+
+### Why the app build was serial
+
+Measured with `MANTICORE_PHASE_TRACE=1` (new lines: `native reachable`, `native lowering: jobs=N (forked | in process)`,
+`native __main lowered`), symfony-app to its refusal:
+
+| | wall | user | peak footprint |
+|---|---|---|---|
+| warm (rounds hinted), before | 106 s | 104 s | 4.49 GB |
+| warm, after | 66 s | 67 s | 1.17 GB |
+| cold (2 stdlib rounds), before | 159 s | 156 s | 5.58 GB |
+| cold, after | 123 s | 122 s | 2.01 GB |
+
+- The front end is one process by design: 55 s for symfony-app. A COLD build (no rounds hint: a new input or a
+  rebuilt compiler) runs it twice: round 0 meets 243–300 stdlib functions its static demand missed (reached through
+  prelude bodies and name tables: bcmath, openssl, `mctwin_*`, `realpath_cache_*`…), and the whole front end runs again
+  (+56 s, +0.9 GB). Following the demanded prelude files' mentions cut the misses to 243 but not the second round, so
+  that change was dropped; the next step is the name-table demand.
+- `build` never passed `-j`: the manifest path ran one job. An application now gets one job per core unless `-j`
+  is given (`BuildCommand`; `compile` is unchanged).
+- The rest of the wall was the refusal path itself: a lowering worker that refused a body made the parent lower all
+  42 455 functions again in one process (~40 s of one core, all LIR parked in one heap: the 4.5–5.6 GB peak) only to
+  report the same refusal. A worker now sends whether it refused (a RuntimeException) or broke; a refusal fails the
+  build at once, an internal error still falls back to the in-process lowering for its trace.
+- `Lower::pad` / `sitePad` swapped the function's whole block list out and back per landing pad (copy + per-element
+  release): quadratic in a long function's pads, minutes under `NBE_REFUSE_ALL`. They pop their cold blocks off the tail.
+
+A full-build (linking) measurement waits for the two remaining refusals.
+
+### Gates
+
+Fixpoint: three `bin/build` generations of `1472466cb` byte-identical (`ce3ba2ed27065418`). Native suite 570 / 0, scaling
+ok. Tally (3 058 cases): **pass 3055, wrong 1 (var_dump_closure_nested, as before), refused 0, skip 2** (base 3039 / 1 /
+0 / 2 on 3 042; +16 new cases pass, no case that passed fails). `xfail -k native`: #853 XFAIL. Targeted LLVM subsets
+over the shared files all pass (param, key, docblock, assoc, callsite, refout, preg, ref, byref, ctor, new_, prop,
+tostring, stringable, clone, unset, dyn, closure, static, ternary, openssl_cms). Linux gate owed: shared front end
+(`InferScans`, `LowerFromAst`, `VecCopyOnAssign`, `TypeCheck`, `VivifyRefArgs`, `LowerClasses`, `InferNodes`) and CLI
+(`BuildCommand`).
