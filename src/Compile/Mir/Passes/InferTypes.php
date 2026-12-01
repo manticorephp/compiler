@@ -2089,6 +2089,17 @@ final class InferTypes implements Pass
                 if ($root->kind === Node::KIND_STATIC_PROP) { $observed[$root->global] = Type::cell(); }
             }
         }
+        // `$e = &self::$cache[$k]` / a by-ref argument `f(self::$cache[$k])`: a REF taken of an element lives only in a
+        // cell element (ClassExistenceResource::$existsCache)
+        $refLv = $n instanceof \Compile\Mir\RefAddr_ ? $n->lvalue : ($n instanceof \Compile\Mir\RefCell_ ? $n->refSource : null);
+        if ($refLv !== null && $refLv->kind === Node::KIND_ARRAY_ACCESS) {
+            $root = $refLv;
+            while ($root->kind === Node::KIND_ARRAY_ACCESS) { $root = $root->array; }
+            if ($root->kind === Node::KIND_STATIC_PROP) {
+                $refStored[$root->global] = true;
+                $observed[$root->global] = Type::cell();
+            }
+        }
         foreach (Walk::children($n) as $c) { $this->collectStaticPropElemStores($c, $observed, $unusable, $refStored); }
     }
 

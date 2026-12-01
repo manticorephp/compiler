@@ -743,7 +743,8 @@ trait InferScans
         $refStored = [];
         foreach ($module->functions as $fn) {
             if (!$this->bodyHas($fn, 'se:' . Node::KIND_STATIC_PROP)
-                && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)) { continue; }
+                && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)
+                && !$this->bodyHas($fn, Node::KIND_REF_ADDR) && !$this->bodyHas($fn, Node::KIND_REF_CELL)) { continue; }
             $this->collectStaticPropElemStores($fn->body, $observed, $unusable, $refStored);
         }
         /** @var array<string, Type> $targets */

@@ -1101,7 +1101,8 @@ trait LowerRefs
      */
     private function refAddr(\Compile\Mir\RefAddr_ $n): void
     {
-        $lv = $n->lvalue;
+        // (a computed level key, `&self::$cache[$this->resource]`, evaluated once: {@see hoistRefKeys})
+        $lv = $n->lvalue instanceof ArrayAccess_ && !$n->lvalue->array->type->isGenerator() ? $this->hoistRefKeys($n->lvalue) : $n->lvalue;
         $t = $n->target;
         if ($lv instanceof ArrayAccess_ && $lv->array->type->isGenerator() && $this->genRefIter !== []) {
             // `foreach (gen() as $k => &$v)` bound per element: the box the by-ref generator yielded (+1)

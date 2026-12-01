@@ -5858,6 +5858,17 @@ final class LowerFromAst implements Pass
      */
     private function lowerRefAssign(\Parser\Ast\RefAssign $expr): Node
     {
+        $bind = $this->lowerRefAssignStmt($expr);
+        if ($expr !== $this->stmtAssign && $expr->target->kind === 'Variable' && ($bind instanceof RefAlias_ || $bind instanceof RefBind_ || $bind instanceof RefAddr_)) {
+            // a binding used as a value (`null !== $e = &self::$cache[$k]`, ClassExistenceResource): the binding, then
+            // the variable it bound
+            return new Block([$bind, new LoadLocal($this->varName($expr->target), Type::unknown())], Type::unknown());
+        }
+        return $bind;
+    }
+
+    private function lowerRefAssignStmt(\Parser\Ast\RefAssign $expr): Node
+    {
         if ($expr->target->kind === 'Variable' && $expr->source->kind === 'DynProp') {
             $dp = $this->dynPropBase($expr->source);
             if ($dp !== null) { return $this->lowerDynPropRef($dp, $expr); }
@@ -8668,7 +8679,7 @@ final class LowerFromAst implements Pass
             if ($el->value->kind === 'ArrayLit' && $this->destructureHasRef($el->value)) {
                 $stmts[] = $this->lowerRefDestructure($el->value, $access);
             } elseif ($el->byRef) {
-                $stmts[] = $this->lowerRefAssign(new \Parser\Ast\RefAssign($el->value, $access, $target->span));
+                $stmts[] = $this->lowerRefAssignStmt(new \Parser\Ast\RefAssign($el->value, $access, $target->span));
             } else {
                 $stmts[] = $this->storeToTarget($el->value, $this->lowerExpr($access));
             }
