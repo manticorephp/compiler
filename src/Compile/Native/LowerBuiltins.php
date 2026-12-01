@@ -91,6 +91,27 @@ trait LowerBuiltins
                 return $len;
             }
         }
+        if (($name === 'sprintf' || $name === 'printf') && $argc >= 1 && $n->args[0] instanceof \Compile\Mir\Spread_) {
+            // `sprintf(...$parts)`: every argument into one pack (a spread joins it as an array spread), whose first
+            // element is the format (prelude/native/strings.php)
+            if (!isset($this->callees['__nat_sprintf_pack'])) {
+                $this->reject('builtin ' . $name . ' of a spread (no __nat_sprintf_pack)', '');
+            }
+            /** @var \Compile\Mir\ArrayElement_[] $els */
+            $els = [];
+            foreach ($n->args as $x) {
+                $els[] = new \Compile\Mir\ArrayElement_(null, $x);
+            }
+            $s = $this->userCall($this->synth('__nat_sprintf_pack', [new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], Type::string_(), $n));
+            if ($name === 'sprintf') {
+                return $s;
+            }
+            $this->call(Runtime::OUT_STR, [$s], '');
+            $len = $this->f->newVreg();
+            $this->emit(new LirOp('ld', $len, [$s], MemoryAbi::STRING_LEN_OFFSET));
+            $this->release($s);
+            return $len;
+        }
         if (($name === 'sprintf' || $name === 'printf') && $argc >= 1) {
             // the stdlib's runtime format engine over the arguments packed as a list of cells
             /** @var \Compile\Mir\ArrayElement_[] $els */

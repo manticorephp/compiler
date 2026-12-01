@@ -855,6 +855,10 @@ final class Lower
                     if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
                         $extra[] = self::ARITY_ROUTES[$n->function];
                     }
+                    if ($n instanceof Call && ($n->function === 'sprintf' || $n->function === 'printf') && $n->args !== [] && $n->args[0] instanceof \Compile\Mir\Spread_) {
+                        // `sprintf(...$parts)` ({@see LowerBuiltins}): the variadic PHP body
+                        $extra[] = '__nat_sprintf_pack';
+                    }
                     if ($n instanceof Foreach_ && $n->iterAggregate && !self::iteratorClass($n->iterClass, $ct) && isset($byName[Routes::ITER_OF])) {
                         // an aggregate's getIterator() not typed an Iterator ({@see LowerObjects::foreachIter})
                         $extra[] = Routes::ITER_OF;

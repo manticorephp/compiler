@@ -262,3 +262,13 @@ function __mir_untag_str(mixed $value): string
 {
     return (string)$value;
 }
+
+/** `sprintf(...$parts)` ({@see \Compile\Native\LowerBuiltins}): the format is the pack's first element, as php unpacks it. */
+function __nat_sprintf_pack(array $parts): string
+{
+    if ($parts === []) {
+        throw new \ArgumentCountError('sprintf() expects at least 1 argument, 0 given');
+    }
+    $format = \array_shift($parts);
+    return \vsprintf((string)$format, $parts);
+}

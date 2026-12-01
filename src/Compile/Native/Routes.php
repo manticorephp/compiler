@@ -82,8 +82,8 @@ final class Routes
         // the native json decoder makes a stdClass through this one
         '__mc_json_dec' => ['__mc_json_object'],
         // a literal format's conversions ({@see LowerBuiltins::formatSite})
-        'sprintf' => ['__mc_fmt_d', '__mc_fmt_f'],
-        'printf' => ['__mc_fmt_d', '__mc_fmt_f'],
+        'sprintf' => ['__mc_fmt_d', '__mc_fmt_f', '__nat_sprintf_pack'],
+        'printf' => ['__mc_fmt_d', '__mc_fmt_f', '__nat_sprintf_pack'],
         // of a cell lvalue (MirFixups)
         'array_shift' => ['__nat_array_shift_ref'],
         'array_pop' => ['__nat_array_pop_ref'],
