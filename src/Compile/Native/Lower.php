@@ -3340,11 +3340,14 @@ final class Lower
                     $bt = $p->type;
                 }
             }
-            if ($bt !== null && self::kind($bt) === $this->localKind[$n->name]) {
-                $boxed = $this->boxTyped($this->refLoad($n->name), $bt);
-                if ($boxed !== null) {
-                    return $boxed[0];
-                }
+            if ($bt === null || self::kind($bt) !== $this->localKind[$n->name]) {
+                // (no binding type of that class recorded: a foreach value a by-ref dynamic target may bind) its class's
+                // own box, null kept null
+                $bt = ['s' => Type::string_(), 'a' => Type::vec(Type::cell()), 'o' => Type::obj('stdClass')][$this->localKind[$n->name]];
+            }
+            $boxed = $this->boxTyped($this->refLoad($n->name), $bt);
+            if ($boxed !== null) {
+                return $boxed[0];
             }
         }
         if ($n instanceof LoadLocal && $this->isRef($n->name) && $this->localKind[$n->name] === 'c' && self::enumOf($n->type) === null

@@ -16,3 +16,5 @@ function sortVals(array $routes, string $sort): array {
 $rs = ['B' => new Route('/Z'), 'a' => new Route('/y')];
 var_dump(sortVals($rs, 'name'), sortVals($rs, 'path'));
 $f = 'bump'; $r = new Route('/q'); echo $f('k', $r), ' ', $r->path, "\n";
+$g = function (string $n, Route &$r): string { $r = new Route($r->path . '?'); return $n; };
+$r2 = new Route('/w'); echo $g('m', $r2), ' ', $r2->path, "\n";
