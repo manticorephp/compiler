@@ -2316,6 +2316,15 @@ final class Lower
             $this->throwStmt($v);
             return;
         }
+        if ($v instanceof \Compile\Mir\MethodCall_ && $v->object->type->kind === Type::KIND_OBJ
+            && ($rc = \ltrim((string)($v->object->type->class ?? ''), '\\')) !== '' && !$this->ct->has($rc) && !$this->ct->isInterface($rc)) {
+            // `return $p->getOutput()` on a receiver of a class the program never declares: dead (methodCall), the
+            // value of no class
+            $this->stmt($v->object);
+            $this->emit(new LirOp('trap'));
+            $this->start($this->f->newBlock());
+            return;
+        }
         $main = $this->fn === '__main';
         if ($v !== null && $this->fd->returnType->kind === Type::KIND_NULL && !$main) {
             // a function the front end typed null (every return a bare null): no caller reads the word ({@see boxNode})

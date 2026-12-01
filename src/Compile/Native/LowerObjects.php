@@ -2387,6 +2387,16 @@ trait LowerObjects
             return $this->scalarRecvError($n->object, 'Call to a member function ' . $n->method . '() on ', $n->type);
         }
         $cands = $this->ct->concreteOf($n->object->type);
+        $rc = \ltrim((string)($n->object->type->class ?? ''), '\\');
+        if ($cands === null && $n->object->type->kind === Type::KIND_OBJ && $rc !== '' && !$this->ct->has($rc) && !$this->ct->isInterface($rc)) {
+            // a receiver of a class the program never declares (an `allowUndefined` package: symfony-console's
+            // `Process`): no such object exists — the `new` raised php's "Class not found" — so the call is dead
+            $this->stmt($n->object);
+            $this->emit(new LirOp('trap'));
+            $this->start($this->f->newBlock());
+            $k = self::kind($n->type);
+            return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
+        }
         if ($cands === null) {
             $this->reject('method call receiver', $n->object->type->toString());
         }
