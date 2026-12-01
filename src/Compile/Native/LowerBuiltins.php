@@ -169,8 +169,8 @@ trait LowerBuiltins
         $args = $n->args;
         for ($i = \count($args); $i < \count($fd->params); $i++) {
             $d = $fd->params[$i]->default;
-            if (!($d instanceof IntConst || $d instanceof BoolConst || $d instanceof NullConst
-                || $d instanceof \Compile\Mir\FloatConst || $d instanceof \Compile\Mir\StringConst)) {
+            // (a constant expression too: `array $parameters = []`, `A | B`, as {@see argVals})
+            if ($d === null || !self::pureConstExpr($d)) {
                 return $n;
             }
             $args[] = $d;
