@@ -131,6 +131,14 @@ final class Lower
     }
 
     /** The route of call target `$fn` (a Monomorphize clone `f$mono$...` routes as `f`); '' when none. */
+    /** A callee no emitter builtin, routed helper or native intrinsic answers: under `--allow-undefined-traps`, a trap when nothing defines it. */
+    private static function trapCallee(string $fn): bool
+    {
+        return !isset(self::BUILTIN_SET[$fn]) && NbufRuntime::op($fn) === '' && HmapRuntime::op($fn) === '' && !self::reflNat($fn) && !isset(self::NAT[$fn])
+            && !isset(self::GEN_NAT[$fn]) && !isset(self::FIB_NAT[$fn]) && self::routeOf($fn) === ''
+            && (self::$trapBuiltins || !\in_array(\strtolower(\ltrim($fn, '\\')), \Compile\Mir\UndefinedFunctionScan::BUILTIN_NAMES, true));
+    }
+
     private static function routeOf(string $fn): string
     {
         $at = \strpos($fn, '$mono$');

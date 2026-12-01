@@ -306,7 +306,28 @@ trait LowerClosures
     {
         $capN = self::captureCounts($m);
         $changed = false;
+        /** @var array<string, bool> $defined */
+        $defined = [];
         foreach ($m->functions as $fd) {
+            $defined[$fd->name] = true;
+        }
+        foreach ($m->functions as $fd) {
+            if (\Manticore\CompileArgs::$allowUndefinedTraps) {
+                // a call to a function nothing defines (php's run-time "Call to undefined function", {@see reachable}):
+                // its never-produced value is a cell, so what stores it (`[$a, $b] = @request_parse_body()`) is typed
+                /** @var Node[] $stack */
+                $stack = [$fd->body];
+                while ($stack !== []) {
+                    $x = \array_pop($stack);
+                    if ($x instanceof \Compile\Mir\Call && $x->type->kind === Type::KIND_UNKNOWN && !isset($defined[$x->function]) && self::trapCallee($x->function)) {
+                        $x->type = Type::cell();
+                        $changed = true;
+                    }
+                    foreach ($x->children() as $c) {
+                        $stack[] = $c;
+                    }
+                }
+            }
             if ((($fd->returnNullHinted && $fd->returnArrayHinted) || ($fd->returnType->isArray() && self::returnsNull($fd->body)))
                 && $fd->returnType->kind !== Type::KIND_CELL && !$fd->isGenerator && !$fd->returnsByRef) {
                 // a `?array` return, or an array return the front end narrowed past a `return null;` (an untyped
