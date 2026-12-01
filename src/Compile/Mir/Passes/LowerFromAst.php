@@ -5937,6 +5937,14 @@ final class LowerFromAst implements Pass
                 $this->lowerExpr($expr->value),
             ], Type::unknown())], Type::unknown());
         }
+        if ($expr->value->kind === 'RefAssign' && $expr->value instanceof \Parser\Ast\RefAssign && $expr->value->target->kind === 'Variable') {
+            // `$v = $r = &$s->getUsageIndex()` (ProfilerListener): the binding, then `$v = $r` — the binding statement
+            // itself has no value
+            return new Block([
+                $this->lowerRefAssign($expr->value),
+                $this->lowerAssign(\Parser\Ast\Expr::assign($expr->target, $expr->value->target, $expr->span)),
+            ], Type::unknown());
+        }
         if ($expr->target->kind === 'Variable') {
             $this->trackCallableAssign($this->varName($expr->target), $expr->value);
         }
