@@ -3312,6 +3312,13 @@ final class Lower
                 // a loop body lowered before the condition that stores the local (`while (($r = f()) > 0) { … $r … }`)
                 $this->local($n->name);
             }
+            if (isset($this->locals[$n->name]) && self::kind($n->type) === 'o' && \in_array($this->localKind[$n->name] ?? '', ['s', 'i', 'f', 'a'], true)) {
+                // a scalar / array local the front end narrowed to an object (`$rule instanceof \Transliterator` over a
+                // string: symfony AbstractUnicodeString::ascii): the branch never runs
+                $this->emit(new LirOp('trap'));
+                $this->start($this->f->newBlock());
+                return $this->kInt(0);
+            }
             if (!isset($this->locals[$n->name]) || self::kind($n->type) !== ($this->localKind[$n->name] ?? '')) {
                 $this->reject('read of $' . $n->name, $n->type->toString());
             }
@@ -4126,9 +4133,9 @@ final class Lower
         if ($n->type->kind === Type::KIND_NULL) {
             $k = $this->localKind[$n->name] ?? '';
             // an int-class local (a `?Ffi\Ptr`: `$buf = null` before its calloc) takes 0 below
-            if ($k === 's' && ($n->value instanceof Call || $n->value instanceof \Compile\Mir\MethodCall_ || $n->value instanceof \Compile\Mir\StaticCall_)) {
-                // a call the front end typed null (every return a bare null) into a string local (`?string` later): run
-                // for its effects, then the null string (below)
+            if ($k === 's') {
+                // a null-typed value into a string local (`?string` later): a call (every return a bare null) or a chained
+                // `$a = $b = null` run for its effects, then the null string (below)
             } elseif ($k !== 'o' && $k !== 'c' && $k !== 'i') {
                 $this->rejectNode($n);
             }
