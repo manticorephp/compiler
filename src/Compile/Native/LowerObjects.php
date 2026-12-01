@@ -874,6 +874,27 @@ trait LowerObjects
     }
 
     /**
+     * A default the front end left unfolded (`int $flags = C::A | C::B` reached through `new $cls()`): operators over
+     * scalar literals, evaluated at the call as php evaluates the constant expression.
+     */
+    private static function pureConstExpr(Node $n): bool
+    {
+        if ($n instanceof \Compile\Mir\IntConst || $n instanceof \Compile\Mir\FloatConst || $n instanceof \Compile\Mir\StringConst
+            || $n instanceof \Compile\Mir\BoolConst || $n instanceof \Compile\Mir\NullConst) {
+            return true;
+        }
+        if (!\in_array($n->kind, [Node::KIND_BITOP, Node::KIND_BITNOT, Node::KIND_ADD, Node::KIND_SUB, Node::KIND_MUL, Node::KIND_NEG, Node::KIND_CONCAT], true)) {
+            return false;
+        }
+        foreach ($n->children() as $c) {
+            if (!self::pureConstExpr($c)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Evaluate `$args` against `$fd`'s parameters from index `$skip` on; a by-ref parameter takes an
      * address ({@see refArg}) where the call site copies back (`$refOk`, a plain user call).
      * @param Node[] $args
@@ -908,7 +929,7 @@ trait LowerObjects
                 || ($dv instanceof \Compile\Mir\ArrayLit && $dv->elements === [])
                 || ($dv instanceof \Compile\Mir\Call && $dv->args === [] && \in_array($dv->function, ['__mir_stdin', '__mir_stdout', '__mir_stderr'], true))
                 // `$in = STDIN`: the cached stream resource (LowerPrelude::stdStreamNode)
-                || ($dv instanceof \Compile\Mir\Call && $dv->function === '__mc_std_res'))) {
+                || ($dv instanceof \Compile\Mir\Call && $dv->function === '__mc_std_res') || ($dv !== null && self::pureConstExpr($dv)))) {
                 break;
             }
             $args[] = $dv;
