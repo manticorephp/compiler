@@ -804,8 +804,9 @@ final class VivifyRefArgs implements Pass
                 // `$x = null; fn () => …` spelling: an unknown seed left the
                 // closure's slot unknown where its own store and the entry value
                 // merge (`($c = f()) && in_array($v, $c, true)`, symfony's
-                // Configuration), a join no representation answers.
-                $this->candidates[$ll->name] = $byRef ? Type::unknown() : Type::null_();
+                // Configuration), a join no representation answers. (`$this` of a
+                // static scope stays unknown: a bind supplies the object.)
+                $this->candidates[$ll->name] = $byRef || $ll->name === 'this' ? Type::unknown() : Type::null_();
             }
         } elseif ($k === Node::KIND_INVOKE) {
             $iv = $this->asInvoke($n);
