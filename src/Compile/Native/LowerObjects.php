@@ -456,6 +456,15 @@ trait LowerObjects
         if ($old >= 0) {
             $this->releaseFlavor($drop, $old, $n->global);
         }
+        if ($k !== 'c' && self::kind($n->type) === 'c') {
+            // the assignment's value typed a cell (`self::$table ??= require …`, a cell into an array static): the slot's
+            // word boxed again, borrowed as the slot is
+            $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
+            if ($k === 'i' && $dt->kind === Type::KIND_BOOL) {
+                return $this->boxPayload($v, MemoryAbi::CELL_TAG_BOOL);
+            }
+            return $k === 'i' ? $this->boxInt($v) : ($k === 'f' ? $this->boxFloat($v) : $this->boxPayload($v, $tags[$k]));
+        }
         return $k === 'c' ? $this->assignResult($n->value, $v) : $v;
     }
 

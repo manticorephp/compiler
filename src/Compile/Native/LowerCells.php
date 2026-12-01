@@ -1910,6 +1910,12 @@ trait LowerCells
                 $this->quietProp = $quiet0;
                 $this->emit(new LirOp('cbr', -1, [$h], 0, true, '', 'ne', $set->id, $no->id));
                 $this->start($set);
+            } elseif ($l instanceof \Compile\Mir\StaticProp_ && self::kind($l->type) === 'a' && !\str_starts_with($l->global, '@g_')) {
+                // `self::$table ??= require …` over an array static with no default: unset while its buffer is the null
+                // one, as isset() and the typed `??` read it ({@see coalesce})
+                $set = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$this->ldw($this->staticSlot($l->global, 'a'), 0)], 0, true, '', 'eq', $no->id, $set->id));
+                $this->start($set);
             }
             $quiet = $this->quietProp;
             $this->quietProp = $quiet || $l instanceof \Compile\Mir\PropertyAccess_ || $l instanceof \Compile\Mir\DynProp_;
