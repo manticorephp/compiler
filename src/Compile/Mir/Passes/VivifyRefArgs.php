@@ -798,11 +798,14 @@ final class VivifyRefArgs implements Pass
                 // subtracting every assigned name instead was measured and is
                 // too strong: the prelude's own sort() lost a real capture.
                 //
-                // UNKNOWN, not cell, for both directions: a by-ref capture packs
-                // the ADDRESS and the closure writes through it raw (its param
-                // is cell-typed only by the uniform closure ABI), and a
-                // by-value one must not commit a repr the closure will replace.
-                $this->candidates[$ll->name] = Type::unknown();
+                // UNKNOWN, not cell, for a by-ref capture: it packs the ADDRESS
+                // and the closure writes through it raw (its param is cell-typed
+                // only by the uniform closure ABI). A by-value one is NULL, the
+                // `$x = null; fn () => …` spelling: an unknown seed left the
+                // closure's slot unknown where its own store and the entry value
+                // merge (`($c = f()) && in_array($v, $c, true)`, symfony's
+                // Configuration), a join no representation answers.
+                $this->candidates[$ll->name] = $byRef ? Type::unknown() : Type::null_();
             }
         } elseif ($k === Node::KIND_INVOKE) {
             $iv = $this->asInvoke($n);
