@@ -443,9 +443,26 @@ trait LowerArrays
             // a float key truncated (MirFixups::castKey): the same int every time it is evaluated
             return;
         }
-        if (!($idx instanceof LoadLocal || $idx instanceof IntConst || $idx instanceof StringConst)) {
+        if (!self::pureKeyExpr($idx)) {
             $this->reject('nested array write with a computed key', $idx->kind);
         }
+    }
+
+    /** A local, a literal, or int arithmetic over them (`&$refs[-$rid]`): the same word every time, nothing to free. */
+    private static function pureKeyExpr(Node $idx): bool
+    {
+        if ($idx instanceof LoadLocal || $idx instanceof IntConst || $idx instanceof StringConst) {
+            return true;
+        }
+        if (self::kind($idx->type) !== 'i' || !\in_array($idx->kind, [Node::KIND_NEG, Node::KIND_ADD, Node::KIND_SUB, Node::KIND_MUL], true)) {
+            return false;
+        }
+        foreach ($idx->children() as $c) {
+            if ($c === null || !self::pureKeyExpr($c)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** `[sym_int, sym_str, sym_cell]` by key class. */
@@ -2525,7 +2542,7 @@ trait LowerArrays
         }
         $vk = $cellSub ? 'c' : self::elemKind($fe->array->type);
         $lk = $this->localKind[$fe->valueVar] ?? '';
-        if ($vk === '' || ($lk !== $vk && !($lk === 'c' && \in_array($vk, ['i', 'f', 's', 'o', 'a'], true) && !$this->isRef($fe->valueVar)))) {
+        if ($vk === '' || ($lk !== $vk && !($lk === 'c' && \in_array($vk, ['i', 'f', 's', 'o', 'a'], true)))) {
             $this->reject('foreach value $' . $fe->valueVar, $fe->array->type->toString());
         }
         $cellCopy = false;
