@@ -875,7 +875,7 @@ trait LowerObjects
 
     /**
      * A default the front end left unfolded (`int $flags = C::A | C::B` reached through `new $cls()`): operators over
-     * scalar literals, evaluated at the call as php evaluates the constant expression.
+     * scalar literals or an array of them (`array $types = ['text/html']`), evaluated at the call as php evaluates it.
      */
     private static function pureConstExpr(Node $n): bool
     {
@@ -883,7 +883,7 @@ trait LowerObjects
             || $n instanceof \Compile\Mir\BoolConst || $n instanceof \Compile\Mir\NullConst) {
             return true;
         }
-        if (!\in_array($n->kind, [Node::KIND_BITOP, Node::KIND_BITNOT, Node::KIND_ADD, Node::KIND_SUB, Node::KIND_MUL, Node::KIND_NEG, Node::KIND_CONCAT], true)) {
+        if (!\in_array($n->kind, [Node::KIND_BITOP, Node::KIND_BITNOT, Node::KIND_ADD, Node::KIND_SUB, Node::KIND_MUL, Node::KIND_NEG, Node::KIND_CONCAT, Node::KIND_ARRAY_LIT], true)) {
             return false;
         }
         foreach ($n->children() as $c) {
