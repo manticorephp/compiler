@@ -701,7 +701,9 @@ trait InferCalls
         // would have to be matched by an unmask in every typed callee path.
         // `$c::$m()` and `[$c, $m]()`: an array callable takes the same erased invoke, and left
         // `unknown` its +1 had no owner: every Carbon::now() through DateFactory::__call stayed alive.
-        if ($ct->kind === Type::KIND_CELL || $ct->kind === Type::KIND_UNKNOWN || $ct->isArray()) {
+        // (so is a union of closures, `match ($sort) { 'name' => static fn …, 'path' => static fn … }`: which one is a
+        // run-time fact, and the uniform ABI hands back a tagged cell)
+        if ($ct->kind === Type::KIND_CELL || $ct->kind === Type::KIND_UNKNOWN || $ct->isArray() || $ct->kind === Type::KIND_UNION) {
             $node->type = Type::cell();
             return $node->type;
         }

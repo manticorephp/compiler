@@ -1634,7 +1634,9 @@ trait LowerClosures
         }
         $lk = $a instanceof LoadLocal ? ($this->localKind[$a->name] ?? '') : '';
         // a by-ref param the caller handed no box, or a scoped by-ref foreach variable (its address is the element slot)
-        $slotRef = $a instanceof LoadLocal && $this->isRef($a->name) && (isset($this->rp->nonBox[$a->name]) || isset($this->rp->scopedVar[$a->name]));
+        // (or a reference whose box holds a typed word, not a cell: a temp cell box, written back through its box)
+        $slotRef = $a instanceof LoadLocal && $this->isRef($a->name) && (isset($this->rp->nonBox[$a->name]) || isset($this->rp->scopedVar[$a->name])
+            || \in_array($lk, ['i', 'f', 's', 'a', 'o'], true));
         if ($a instanceof LoadLocal && ($slotRef || (!$this->isRef($a->name) && isset($this->locals[$a->name]))) && $a->name !== 'this' && \in_array($lk, ['i', 'f', 's', 'a', 'o', 'c'], true)) {
             // a plain local (or such a slot): a temp box of its value, read back after the call in the local's class (a
             // by-ref target that wrote another type raises TypeError: the front end typed the name); a slot is written
