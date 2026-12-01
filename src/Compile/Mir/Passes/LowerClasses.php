@@ -1511,6 +1511,7 @@ trait LowerClasses
             );
         }
         $isTypeDefDecl = $this->isTypeDef($decl->name);
+        $classFile = $module->loweringFile;
         foreach ($methods as $m) {
             try {
                 $this->materializeMethodBody($m);
@@ -1526,6 +1527,8 @@ trait LowerClasses
             // needs it — `new` lowers to the normaliser (`__invoke`) or, for the bare
             // promoted-property shape, to the argument itself.
             if ($isTypeDefDecl && $m->name === '__construct') { continue; }
+            // A trait's method is the trait file's code (php's `__FILE__`, `getFile()`, a trace frame's file)
+            $module->loweringFile = $m->span->file !== '' ? $m->span->file : $classFile;
             // Normal copy: late-static scope == the lexical class.
             try {
                 $mfn = $this->lowerMethodFn(
@@ -1539,6 +1542,7 @@ trait LowerClasses
                 continue;
             }
             $module->addFunction($mfn);
+            $module->loweringFile = $classFile;
             $sep = $m->isStatic ? '::' : '->';
             $module->methodDisplay[$decl->name . '__' . $m->name] =
                 $decl->name . $sep . $m->name;
