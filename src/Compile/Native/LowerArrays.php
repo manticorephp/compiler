@@ -1473,7 +1473,7 @@ trait LowerArrays
             return $fk === 'f' ? $this->asF($l) : $this->expr($l);
         }
         if ((\in_array($fk, ['i', 'f', 's'], true) || (\in_array($fk, ['a', 'o'], true) && $l instanceof \Compile\Mir\PropertyAccess_ && $this->polyProp($l->object->type, $l->property, '__get'))
-            || ($fk === 'a' && $n->right instanceof \Compile\Mir\ArrayLit && $n->right->elements === []))
+            || ($fk === 'a' && self::kind($n->right->type) === 'a'))
             && $l instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->type) === $fk
             && $l->type->kind === $n->type->kind && self::kind($l->object->type) === 'o' && (self::pureRecv($l->object)
             || ($l->object instanceof ArrayAccess_ && self::pureRecv($l->object->array) && self::pureArith($l->object->index)))) {
@@ -1523,7 +1523,10 @@ trait LowerArrays
             $hit = $this->f->newBlock();
             $no = $this->f->newBlock();
             $join = $this->f->newBlock();
+            // (an uninitialized typed object slot holds its zero word: not set, no Error)
+            $this->quietInit = true;
             $w = $this->expr($l);
+            $this->quietInit = false;
             $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'ne', $hit->id, $no->id));
             $this->start($hit);
             $this->emit(new LirOp('mov', $d, [$w]));
@@ -1541,7 +1544,10 @@ trait LowerArrays
             $hit = $this->f->newBlock();
             $no = $this->f->newBlock();
             $join = $this->f->newBlock();
+            // (an uninitialized typed object slot holds its zero word: not set, no Error)
+            $this->quietInit = true;
             $w = $this->expr($l);
+            $this->quietInit = false;
             $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'ne', $hit->id, $no->id));
             $this->start($hit);
             $this->call(ObjectRuntime::RETAIN, [$w], '');
@@ -1562,7 +1568,10 @@ trait LowerArrays
             $hit = $this->f->newBlock();
             $no = $this->f->newBlock();
             $join = $this->f->newBlock();
+            // (an uninitialized typed object slot holds its zero word: not set, no Error)
+            $this->quietInit = true;
             $w = $this->expr($l);
+            $this->quietInit = false;
             $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'ne', $hit->id, $no->id));
             $this->start($hit);
             if ($own) {

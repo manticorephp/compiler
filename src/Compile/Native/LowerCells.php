@@ -1898,7 +1898,10 @@ trait LowerCells
             $this->cellArmOf($l, $c, $raw, $d);
         } else {
             // `$o->p ?? d` is php's isset: an undefined property reads as null, no Error
-            if ($l instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->type) !== 'c' && self::kind($l->object->type) === 'o' && self::pureRecv($l->object)) {
+            $pc = $l instanceof \Compile\Mir\PropertyAccess_ ? \ltrim((string)($l->object->type->class ?? ''), '\\') : '';
+            // (a cell slot too when it may be uninitialized, `?int $n;`: its zero word is no cell)
+            if ($l instanceof \Compile\Mir\PropertyAccess_ && (self::kind($l->type) !== 'c' || ($this->ct->has($pc) && $this->ct->classes[$pc]->initChecked($l->property)))
+                && self::kind($l->object->type) === 'o' && self::pureRecv($l->object)) {
                 // a typed slot: uninitialized (or a subclass without it, or a null link of the receiver chain) is not set, no read
                 $set = $this->f->newBlock();
                 $quiet0 = $this->quietProp;

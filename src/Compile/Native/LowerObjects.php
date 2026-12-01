@@ -2109,6 +2109,9 @@ trait LowerObjects
      * A typed property that may still be unset (`ClassDef::initChecked`): test its bit in the
      * init bitmap and raise php's Error when it is clear.
      */
+    /** {@see initCheck} lets an unset slot read as its zero word (an object `??`'s left) */
+    private bool $quietInit = false;
+
     private function initCheck(string $c, string $prop, int $o, bool $fresh): void
     {
         $cd = $this->ct->classes[$c];
@@ -2120,6 +2123,11 @@ trait LowerObjects
             $this->pushTmp($o, 'o');
         }
         $this->lazyInit($c, $prop, $o, false);
+        if ($this->quietInit) {
+            // `$this->p ??= new C()` over an object slot: unset holds the zero word, which `??` reads as not set
+            $this->truncTmp($mark);
+            return;
+        }
         $bit = $cd->initMapBit($prop);
         $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
         $t = $this->f->newVreg();
