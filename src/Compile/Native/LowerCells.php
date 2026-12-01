@@ -1526,6 +1526,18 @@ trait LowerCells
             $this->holdArg($v, 'a', $v);
             return $v;
         }
+        $ak = self::kind(self::under($a)->type);
+        if ($p->type->kind === Type::KIND_ARRAY && self::enumElems($p->type) && $ak !== 'a' && $ak !== 'c') {
+            // an enum array parameter (ordinals) handed a scalar: a dispatch arm no run reaches (a cell receiver's
+            // other class, `DateTimeImmutable|false` → `Io\Poll\Watcher::modify`); the tag check raises php's TypeError
+            $v = $this->unboxPtr(Type::vec(Type::cell()), $c, $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0))
+                . ' ($' . $p->name . ') must be of type ' . self::hintText($p->type, $nul), $suffix);
+            $this->truncTmp($mark);
+            if ($own || $rel !== '') {
+                $this->holdArg($v, $own ? 'c' : $rel, $own ? $c : $raw);
+            }
+            return $v;
+        }
         $v = $this->unboxTo($p->type, $c, $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
             . self::hintText($p->type, $nul), $suffix, $nul || $this->internalArg);
         $this->truncTmp($mark);

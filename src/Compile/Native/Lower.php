@@ -1541,7 +1541,7 @@ final class Lower
     {
         if (\getenv('NBE_REJECT_TRACE') === '1') {
             // debug: which lowering refused (debugging.md)
-            \fwrite(\STDERR, 'at ' . $this->f->file . ':' . (string)$this->curLine . "\n" . (new \Exception())->getTraceAsString() . "\n");
+            \fwrite(\STDERR, 'at ' . $this->f->file . ':' . (string)$this->curLine . ': ' . $what . ' : ' . $type . "\n" . (new \Exception())->getTraceAsString() . "\n");
         }
         $at = '';
         if (\getenv('NBE_REFUSE_ALL') !== false && \getenv('NBE_REFUSE_ALL') !== '') {
