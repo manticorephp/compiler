@@ -3488,8 +3488,10 @@ final class Lower
         }
         if ($n instanceof Mul || $n instanceof Div || $n instanceof Mod) {
             $this->int($n);
-            $this->scalar($n->left);
-            $this->scalar($n->right);
+            if (!($n instanceof Mod)) {
+                $this->scalar($n->left);
+                $this->scalar($n->right);
+            }
             if ($n instanceof Mul) {
                 $a = $this->expr($n->left);
                 return $this->checkedInt('mul', $a, $this->expr($n->right));
@@ -3497,8 +3499,9 @@ final class Lower
             if ($n instanceof Div) {
                 return $this->intDiv($n->left, $n->right);
             }
-            $a = $this->expr($n->left);
-            $b = $this->expr($n->right);
+            // php's `%` takes the int of a float / cell operand (`ceil($x) % $n`: symfony AbstractUnicodeString::pad)
+            $a = $this->intOperand($n->left);
+            $b = $this->intOperand($n->right);
             $r = $n->right;
             if (!($r instanceof IntConst) || $r->value === 0) {
                 $this->raiseIf('eq', $b, 0, true, 'DivisionByZeroError', 'Modulo by zero');
@@ -4994,6 +4997,17 @@ final class Lower
             return $d;
         }
         if ($name === 'intdiv' && $argc === 2) {
+            foreach ([0, 1] as $ai) {
+                if (\in_array(self::kind($a[$ai]->type), ['f', 'c'], true)) {
+                    // a float / cell argument (`intdiv(ceil($x), $n)`: symfony AbstractUnicodeString::pad): php's int
+                    // parameter coercion, into a synthetic int local
+                    $v = $this->intArg($a[$ai], 'intdiv(): Argument #' . (string)($ai + 1) . ' ($num' . (string)($ai + 1) . ')');
+                    $tn = "\0idv" . (string)$this->kfN++;
+                    $this->locals[$tn] = $v;
+                    $this->localKind[$tn] = 'i';
+                    $a[$ai] = new LoadLocal($tn, Type::int_());
+                }
+            }
             return $this->intDiv($a[0], $a[1], 'intdiv');
         }
         if ($name === '__mc_int_div' && $argc === 2) {
