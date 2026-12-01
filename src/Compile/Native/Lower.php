@@ -2517,6 +2517,18 @@ final class Lower
             $this->holdForDrops($r, 's');
             $this->retWord = $r;
             $this->ownDrops($n, '');
+        } elseif ($k === 's' && ($v->type->kind === Type::KIND_NULL || $v->type->kind === Type::KIND_VOID)) {
+            // a null value with effects (a void call's): evaluated; a `?string` returns the null string, a `string` one
+            // raises php's TypeError
+            $this->expr($v);
+            if (!$this->fd->returnNullHinted) {
+                $this->raise('TypeError', $this->lit($this->fnDisplay($this->fd) . '(): Return value must be of type string, null returned'), false);
+                $this->start($this->f->newBlock());
+            }
+            $r = $this->nullStr();
+            $this->holdForDrops($r, 's');
+            $this->retWord = $r;
+            $this->ownDrops($n, '');
         } elseif ($k === 's') {
             if (self::kind($v->type) !== 's') {
                 $this->rejectNode($v);
