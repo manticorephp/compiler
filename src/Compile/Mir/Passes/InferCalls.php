@@ -1351,6 +1351,20 @@ trait InferCalls
         return '';
     }
 
+    /** Does `$class` or a class up its parent chain go undeclared (an uninstalled package's)? */
+    private function chainHitsUndeclared(string $class): bool
+    {
+        $c = \ltrim($class, '\\');
+        for ($g = 0; $c !== '' && $g < 64; $g++) {
+            $cd = $this->classes[$c] ?? null;
+            if ($cd === null) {
+                return !isset($this->interfaceNames[$c]) && !isset($this->enums[$c]);
+            }
+            $c = $cd->parent;
+        }
+        return false;
+    }
+
     private function inferStaticCall(StaticCall_ $node): Type
     {
         foreach ($node->args as $a) {
@@ -1393,6 +1407,12 @@ trait InferCalls
             return $node->type;
         }
         $cls = $this->resolveMethodClass($node->class, $node->method);
+        if ($cls === '' && $this->chainHitsUndeclared($node->class)) {
+            // `parent::m()` whose parent chain reaches a class nothing declares (KernelBrowser over an uninstalled
+            // symfony/browser-kit): php cannot even load the class; the never-produced value is a cell
+            $node->type = Type::cell();
+            return $node->type;
+        }
         if ($cls === '') { $cls = $node->class; }
         $sym = $cls . '__' . $node->method;
         if (isset($this->sigs[$sym])) { $node->type = $this->sigs[$sym]; }
