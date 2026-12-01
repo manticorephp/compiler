@@ -892,7 +892,7 @@ trait LowerExceptions
     /**
      * `set_exception_handler('f')` pushes `f` on the runtime's handler stack, `restore_exception_handler()`
      * pops it; `__nrt_uncaught` hands an uncaught Throwable to the top one ({@see Runtime::uncaught}).
-     * The previous handler that php returns is answered as null.
+     * The previous handler php returns is the PHP stack's top (null without the dispatcher).
      */
     private function exceptionHandler(\Compile\Mir\Call $n): int
     {
@@ -904,7 +904,14 @@ trait LowerExceptions
             }
             return $this->kInt(1);
         }
+        // php answers the previous handler: the PHP stack's top before the push
+        $prev = $cells ? $this->userCall($this->synth(self::XH_STACK, [new \Compile\Mir\IntConst(0, Type::int_()), new \Compile\Mir\NullConst(Type::null_())], Type::cell(), $n)) : -1;
         $fn = \count($n->args) === 1 ? self::handlerName($n->args[0]) : '';
+        if ($fn !== '' && !isset($this->callees[$fn]) && $cells) {
+            // a builtin's name (symfony's `set_exception_handler('is_int')` probe of the previous handler): a callable string
+            // on the PHP stack, as a closure is
+            $fn = '';
+        }
         if ($fn === '' && \count($n->args) === 1 && $cells) {
             // a closure / callable array: kept on the PHP stack, called by the dispatcher the native stack holds
             $this->userCall($this->synth(self::XH_STACK, [new \Compile\Mir\IntConst(1, Type::int_()), $n->args[0]], Type::cell(), $n));
@@ -920,6 +927,9 @@ trait LowerExceptions
         $sym = self::symbol($fn);
         $this->handlers[$sym] = true;
         $this->call(Runtime::XH_SET, [$this->adrSym($sym)], '');
+        if ($prev >= 0) {
+            return $prev;
+        }
         $d = $this->kInt(MemoryAbi::CELL_NULL);
         $this->f->cellVregs[$d] = true;
         return $d;

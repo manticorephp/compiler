@@ -561,7 +561,8 @@ function __nat_xh_stack(int $op, mixed $h): mixed
     }
     if ($op === 2) {
         if ($n > 0) {
-            unset($s[$n - 1]);
+            // (array_pop, not unset: a later push must land at the next index again)
+            \array_pop($s);
             __NatXh::$s = $s;
         }
         return null;
