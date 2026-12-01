@@ -2015,6 +2015,21 @@ trait LowerCells
             // offsetGet, as over a cell holding it
             return $this->cellOffsetProbe($l, $no);
         }
+        if (self::kind($l->array->type) === 's' && !$this->freshStr($l->array) && self::pureRecv($l->array)) {
+            // `$uri[$i] ?? null` with a cell key or a cell result: php's isset of the offset (its key rules), then the byte
+            // (an immortal one-byte string)
+            $k = $this->strKeyed($l, 'isset');
+            if ($k === null) {
+                $this->br($no);
+                $this->start($this->f->newBlock());
+                return [$this->cellConst(MemoryAbi::CELL_NULL), $this->kInt(0)];
+            }
+            $yes = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->strOffsetSet($k)], 0, true, '', 'ne', $yes->id, $no->id));
+            $this->start($yes);
+            $b = $this->call(StdRuntime::STR_AT, [$this->expr($k->array), $this->expr($k->index)], 's');
+            return [$this->boxPayload($b, MemoryAbi::CELL_TAG_PTR), $b];
+        }
         if (($pp = self::probedProp($l->array)) !== null) {
             // `$a[$k]->l['x'] ?? d`: a missing / null element answers `$no`, never a property read of null; the
             // element is bound to a synthetic local and the probe goes on over the property read

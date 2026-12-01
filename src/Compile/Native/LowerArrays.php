@@ -1428,7 +1428,7 @@ trait LowerArrays
             $this->ternArm($n->right, $fk, $this->own->condOwnedTemp($n) ? $this->own->condFlavor($n->type) : '', $d);
             return $d;
         }
-        if ($fk === 's' && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 's' && $this->freshStr($l->array) && self::kind($n->right->type) === 's') {
+        if ($fk === 's' && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 's' && $this->freshStr($l->array) && (self::kind($n->right->type) === 's' || self::isNull($n->right))) {
             // `sb()[si()] ?? d`: the fresh base held in a temp (evaluated once, before the key), released after
             $mark = \count($this->tmpV);
             $sv = $this->expr($l->array);
@@ -1444,12 +1444,12 @@ trait LowerArrays
             return $r;
         }
         if ($fk === 's' && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 's' && ($l->index->type->kind !== Type::KIND_INT || !self::pureArith($l->index))
-            && !$this->freshStr($l->array) && self::pureRecv($l->array) && self::kind($n->right->type) === 's') {
+            && !$this->freshStr($l->array) && self::pureRecv($l->array) && (self::kind($n->right->type) === 's' || self::isNull($n->right))) {
             // an offset of another type (a cell `$i = $s->col - 1`, a string): php's `??` key, then the typed probe below
             $l = $this->strKeyed($l, 'coalesce') ?? $l;
         }
         if ($fk === 's' && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 's' && $l->index->type->kind === Type::KIND_INT
-            && !$this->freshStr($l->array) && self::pureArith($l->index) && self::kind($n->right->type) === 's') {
+            && !$this->freshStr($l->array) && self::pureArith($l->index) && (self::kind($n->right->type) === 's' || self::isNull($n->right))) {
             // `$s[$i] ?? d`: the byte (an immortal one-byte string) when the offset is inside the string, else the default
             $fl = $this->own->condOwnedTemp($n) ? $this->own->condFlavor($n->type) : '';
             $d = $this->f->newVreg();
