@@ -302,6 +302,28 @@ trait LowerClosures
      * parameters (returns, joins, the call nodes that read them) and the memory passes see the real classes;
      * {@see eraseCallables} repeats it for what is synthesized later.
      */
+    /** Does `$body` bind local `$name` to a property slot (`$name = &$o->p`)? */
+    private static function refBoundToProp(Node $body, string $name): bool
+    {
+        /** @var Node[] $st */
+        $st = [$body];
+        while ($st !== []) {
+            $x = \array_pop($st);
+            if ($x instanceof \Compile\Mir\RefAddr_ && $x->target === $name && $x->lvalue instanceof \Compile\Mir\PropertyAccess_) {
+                return true;
+            }
+            if ($x instanceof Closure_) {
+                continue;
+            }
+            foreach ($x->children() as $ch) {
+                if ($ch !== null) {
+                    $st[] = $ch;
+                }
+            }
+        }
+        return false;
+    }
+
     /** An object type of a class, interface or enum this program never declares (an uninstalled package's). */
     private static function undeclaredObj(Type $t, Module $m): bool
     {
@@ -716,6 +738,12 @@ trait LowerClosures
         foreach ($n->captures as $i => $c) {
             // a late-bound `$this` (a top-level closure Closure::bind fills) is a null object of the body's `$this` class
             $bt = $c instanceof NullConst ? (($byName[$fn] ?? null)?->params[$i]->type ?? null) : null;
+            if (($n->captureByRef[$i] ?? false) && $c instanceof LoadLocal && isset($byName[$from]) && self::refBoundToProp($byName[$from]->body, $c->name)) {
+                // a by-ref capture of a local bound to a property (`$p = &$this->proto; … use (&$p)`, Psr16Cache): the box
+                // is the slot's, a cell once referenced ({@see trefScan}), whatever its declared class
+                $caps[] = Type::cell();
+                continue;
+            }
             if (($n->captureByRef[$i] ?? false) && $c instanceof LoadLocal && self::kind($c->type) === '' && isset($byName[$from])) {
                 // a by-ref capture of a name not yet assigned (`$f = function () use (&$f)`): the box holds what its stores put there
                 $bt = self::storedType($byName[$from]->body, $c->name);
