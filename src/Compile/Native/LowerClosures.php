@@ -302,6 +302,19 @@ trait LowerClosures
      * parameters (returns, joins, the call nodes that read them) and the memory passes see the real classes;
      * {@see eraseCallables} repeats it for what is synthesized later.
      */
+    /** An object type of a class, interface or enum this program never declares (an uninstalled package's). */
+    private static function undeclaredObj(Type $t, Module $m): bool
+    {
+        if ($t->kind !== Type::KIND_OBJ || ($t->class ?? '') === '') {
+            return false;
+        }
+        $c = \ltrim((string)$t->class, '\\');
+        if (isset($m->classes[$c]) || isset($m->interfaceNames[$c]) || isset($m->enums[$c]) || isset($m->typeDefs[$c])) {
+            return false;
+        }
+        return !\in_array(\strtolower($c), ['generator', 'closure', 'ffi\\ptr', 'fiber', 'weakreference', 'weakmap'], true);
+    }
+
     public static function eraseUnknownParams(Module $m): bool
     {
         $capN = self::captureCounts($m);
@@ -320,6 +333,11 @@ trait LowerClosures
                 while ($stack !== []) {
                     $x = \array_pop($stack);
                     if ($x instanceof \Compile\Mir\Call && $x->type->kind === Type::KIND_UNKNOWN && !isset($defined[$x->function]) && self::trapCallee($x->function)) {
+                        $x->type = Type::cell();
+                        $changed = true;
+                    } elseif ($x instanceof \Compile\Mir\NewObj && self::undeclaredObj($x->type, $m)) {
+                        // `new Missing\C()` of an uninstalled package: php's Error; the object never exists, a cell carries
+                        // what the code around it would do with one
                         $x->type = Type::cell();
                         $changed = true;
                     }
@@ -345,7 +363,18 @@ trait LowerClosures
                 $fd->returnType = Type::cell();
                 $changed = true;
             }
+            if (self::undeclaredObj($fd->returnType, $m) && !$fd->isGenerator && !$fd->returnsByRef) {
+                // a return hinted with a class nothing declares (`: AccessDecision` of an uninstalled symfony/security): a cell
+                $fd->returnType = Type::cell();
+                $changed = true;
+            }
             foreach ($fd->params as $i => $p) {
+                if (!$p->byRef && self::undeclaredObj($p->type, $m)) {
+                    // a parameter hinted so: only null (or nothing) ever reaches it
+                    $p->type = Type::cell();
+                    $changed = true;
+                    continue;
+                }
                 if (self::cellParam($p, $i, $capN[$fd->name] ?? 0)) {
                     $p->type = Type::cell();
                     $changed = true;
@@ -371,7 +400,7 @@ trait LowerClosures
                 $hint = $cd->propertyMeta[$pn]->typeHint ?? '';
                 // (so does a hint no single kind carries, `string|array|object|null`, or one naming a class nothing
                 // declares, `?ClockInterface` of an uninstalled package; a bare `array` is an erased vec, {@see declSlotType})
-                if ($t->kind === Type::KIND_UNKNOWN && \strtolower(\ltrim($hint, '\\')) !== 'array' && !self::nullableArrayHint($hint)) {
+                if (($t->kind === Type::KIND_UNKNOWN && \strtolower(\ltrim($hint, '\\')) !== 'array' && !self::nullableArrayHint($hint)) || self::undeclaredObj($t, $m)) {
                     $cd->propertyTypes[$pn] = Type::cell();
                     $changed = true;
                 } elseif ($t->kind !== Type::KIND_CELL && self::nullableArrayHint($cd->propertyMeta[$pn]->typeHint ?? '')) {
