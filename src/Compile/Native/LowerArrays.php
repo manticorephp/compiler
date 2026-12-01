@@ -505,12 +505,12 @@ trait LowerArrays
         $el0 = $n->type->isArray() ? $n->type->element : null;
         if ($n->type->isArray() && !$n->type->isShape() && ($el0 === null || $el0->kind === Type::KIND_UNKNOWN)) {
             // an erased literal whose elements are of several kinds (a synthesized pack in symfony's
-            // EarlyExpirationDispatcher::__invoke): a cell buffer, each element boxed, as its readers decode an erased
-            // array by the buffer's hint
+            // EarlyExpirationDispatcher::__invoke), or holding a cell (a cell receiver's variadic arm): a cell buffer, each
+            // element boxed, as its readers decode an erased array by the buffer's hint
             $h0 = -2;
             foreach ($n->elements as $el) {
                 $h = self::hintOf($el->value->type);
-                if ($h0 !== -2 && $h !== $h0) {
+                if (($h0 !== -2 && $h !== $h0) || self::kind($el->value->type) === 'c') {
                     $n->type = $n->type->key === null ? Type::vec(Type::cell()) : Type::assoc($n->type->key, Type::cell());
                     break;
                 }
