@@ -329,23 +329,6 @@ final class StdlibSource
             && ($nk === TokenKind::Comma || $nk === TokenKind::CloseBracket || $nk === TokenKind::CloseParen);
     }
 
-    /**
-     * A construct that calls a value the source computes ({@see CallableFlow}'s seeds): `$f(`, `$a[$i](`, `(e)(`, a
-     * callback argument of an internal function. Without one no array-literal string can be called.
-     * @param \Lexer\Token[] $toks
-     */
-    private static function callsValue(array $toks, int $i, int $n): bool
-    {
-        $t = $toks[$i];
-        if ($t->kind === TokenKind::Identifier) {
-            $lc = \strtolower($t->lexeme);
-            return (isset(CallableFlow::CB_ARGS[$lc]) || $lc === 'preg_replace_callback_array' || $lc === 'fromcallable')
-                && $i + 1 < $n && $toks[$i + 1]->kind === TokenKind::OpenParen;
-        }
-        return ($t->kind === TokenKind::Variable || $t->kind === TokenKind::CloseBracket || $t->kind === TokenKind::CloseParen
-            || $t->kind === TokenKind::CloseBrace) && $i + 1 < $n && $toks[$i + 1]->kind === TokenKind::OpenParen;
-    }
-
     /** A `yield`: the function is a generator, its objects are of the native class Generator (prelude/native/generators.php). */
     private static function yields(\Lexer\Token $t): bool
     {
@@ -368,7 +351,6 @@ final class StdlibSource
         $n = \count($toks);
         /** @var array<string, bool> $lits string literals that spell a function name → one is in an argument position */
         $lits = [];
-        $calls = false;
         /** @var bool[] $arr per open bracket / parenthesis: an array literal's (`[`, `array(`) */
         $arr = [];
         for ($i = 0; $i < $n; $i++) {
@@ -385,9 +367,6 @@ final class StdlibSource
                 if (\preg_match('/^[a-z_][a-z0-9_]*$/', $cl) === 1) {
                     $out['k:' . $cl] = true;
                 }
-            }
-            if (self::callsValue($toks, $i, $n)) {
-                $calls = true;
             }
             $inArr = $arr !== [] && $arr[\count($arr) - 1];
             if ($toks[$i]->kind === TokenKind::StringLiteral && ($inArr ? self::elemPosition($toks, $i, $n) : self::argPosition($toks, $i, $n))) {
@@ -410,12 +389,10 @@ final class StdlibSource
                 $out['f:' . $h] = true;
             }
         }
-        foreach ($lits as $lit => $arg) {
-            // `l:` keys answer nothing by themselves: {@see source} turns them into `f:` once a dynamic call is demanded;
-            // an array element only where the source calls a computed value
-            if ($arg || $calls) {
-                $out['l:' . $lit] = true;
-            }
+        foreach ($lits as $lit => $_) {
+            // `l:` keys answer nothing by themselves: {@see source} turns them into `f:` once a dynamic call is demanded
+            // (an array element of any file: CallableFlow's fallback answers every array string of the program)
+            $out['l:' . $lit] = true;
         }
         return $out;
     }
@@ -438,8 +415,26 @@ final class StdlibSource
         $work = \array_keys($roots);
         /** @var array<string, bool> $seen */
         $seen = $roots;
+        /** @var array<int, int[]> $pFile prelude file id → its units */
+        $pFile = [];
+        foreach ($this->kind as $u => $k) {
+            if ($k === 'p') {
+                $pFile[$this->file[$u]][] = $u;
+            }
+        }
+        // a construct that reaches any function / class of a loaded prelude file by name (a dynamic call, `new $c` /
+        // reflection, unserialize): the file is in the program whole, so every unit of it is a root (`u:` keys)
+        $wide = false;
         while (\count($work) > 0) {
             $n = (string)\array_pop($work);
+            if (!$wide && ($n === 'f:' . Routes::DYN_CALL || $n === 'f:' . Lower::NEW_DYN || $n === 'f:unserialize')) {
+                $wide = true;
+                foreach ($vis as $u => $_) {
+                    if ($this->kind[$u] === 'p') {
+                        self::pushFile($pFile[$this->file[$u]], $seen, $work);
+                    }
+                }
+            }
             if ($n === 'f:' . Routes::DYN_CALL) {
                 // a dynamic call can name any function by a string: each literal that spells one is thunked ({@see LowerClosures::namedInternals})
                 foreach ($roots as $rk => $_) {
@@ -467,7 +462,8 @@ final class StdlibSource
                     }
                 }
             }
-            foreach (\array_merge($this->byName[$n] ?? [], $this->pByName[$n] ?? []) as $u) {
+            $units = \str_starts_with($n, 'u:') ? [(int)\substr($n, 2)] : \array_merge($this->byName[$n] ?? [], $this->pByName[$n] ?? []);
+            foreach ($units as $u) {
                 if (isset($vis[$u]) || ($this->kind[$u] !== 'p' && $this->ns[$u] === '' && (isset($own[$this->name[$u]])
                     || ($this->kind[$u] === 'f' && isset(Lower::BUILTIN_SET[$this->name[$u]]))))) {
                     continue;
@@ -475,6 +471,8 @@ final class StdlibSource
                 $vis[$u] = true;
                 if ($this->kind[$u] !== 'p') {
                     $in[$u] = true;
+                } elseif ($wide) {
+                    self::pushFile($pFile[$this->file[$u]], $seen, $work);
                 }
                 foreach ($this->deps[$u] as $d) {
                     if (!isset($seen[$d])) {
@@ -506,6 +504,22 @@ final class StdlibSource
             $out .= 'namespace ' . $ns . ($ns === '' ? '' : ' ') . "{\n" . $body . "}\n";
         }
         return $out;
+    }
+
+    /**
+     * Every unit of one prelude file as a work item (`u:<unit>`).
+     * @param int[] $units
+     * @param array<string, bool> $seen
+     * @param string[] $work
+     */
+    private static function pushFile(array $units, array &$seen, array &$work): void
+    {
+        foreach ($units as $u) {
+            if (!isset($seen['u:' . (string)$u])) {
+                $seen['u:' . (string)$u] = true;
+                $work[] = 'u:' . (string)$u;
+            }
+        }
     }
 
     /** Does a global-namespace unit define function `$lc` (lowercased)? */
