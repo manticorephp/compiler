@@ -3712,15 +3712,17 @@ final class Lower
             $this->switchLoose($n);
             return;
         }
-        if (!$fast && $sk === 'c') {
+        if (!$fast && ($sk === 'c' || $sk === 's')) {
             // a computed cell subject (`switch ($o->p ?? null)`): evaluated once into a synthetic local, compared loosely,
-            // an owned cell dropped on the way into the picked body
+            // an owned cell dropped on the way into the picked body. A computed string beside a non-literal arm (symfony
+            // Yaml `switch ($line[$cursor])` with `case $quotation:`) goes the same way, boxed: the cell holds a fresh
+            // string's count
             $c = $this->cellOf($n->subject);
-            $own = $this->cellOwned($n->subject);
+            $own = $sk === 's' ? $this->freshStr($n->subject) : $this->cellOwned($n->subject);
             $name = "\0swsub" . (string)$this->nCellRecv++;
             $this->locals[$name] = $c;
             $this->localKind[$name] = 'c';
-            $sw = new \Compile\Mir\Switch_(new LoadLocal($name, $n->subject->type), $n->arms);
+            $sw = new \Compile\Mir\Switch_(new LoadLocal($name, $sk === 's' ? Type::cell() : $n->subject->type), $n->arms);
             $this->switchLoose($sw, $own ? $c : -1);
             return;
         }
@@ -4136,10 +4138,22 @@ final class Lower
             $raw = $this->expr($n->value);
             $tmp = "\0sv" . (string)$this->kfN++;
             $this->locals[$tmp] = $raw;
-            $this->localKind[$tmp] = $k;
+            // the class the value was evaluated in (`$n += floor(…)` typed float over an int value: symfony ProgressBar)
+            $this->localKind[$tmp] = self::kind($n->value->type);
             $m = clone $n;
             $m->value = new LoadLocal($tmp, $n->value->type);
             $this->storeCell($m);
+            $vk = self::kind($n->value->type);
+            if ($vk === 'i' && $k === 'f') {
+                $d = $this->f->newFvreg();
+                $this->emit(new LirOp('i2f', $d, [$raw]));
+                return $d;
+            }
+            if ($vk === 'f' && $k === 'i') {
+                $d = $this->f->newVreg();
+                $this->emit(new LirOp('f2i', $d, [$raw]));
+                return $d;
+            }
             return $raw;
         }
         if ($k === 'c' || (($k === 'i' || $k === 'f' || $k === 's' || $k === 'o' || $k === 'a') && ($this->localKind[$n->name] ?? '') === 'c')) {
