@@ -7687,13 +7687,14 @@ final class LowerFromAst implements Pass
             if ($hint === null) {
                 $pt = Type::vec(Type::cell());          // erased out-array → cell array
             } elseif ($this->isBareArrayHint($hint)) {
-                // A bare `array` lowers to `unknown`, which is no array: the init was the scalar arm's untyped null,
-                // and the slot it seeded erased every later read of the variable (native refuses an `unknown` load).
-                // The `@param-out` type is the shape the callee writes (`parse_str`'s `array<string, mixed>`);
-                // without one, cell keys and elements read whatever it builds.
-                $outDoc = $this->docTagType($decl->docComment, '@param-out', $this->paramName($p));
-                $pt = $outDoc !== null ? $this->lowerTypeHint($outDoc) : Type::unknown();
-                if (!$pt->isArray()) { $pt = Type::assoc(Type::cell(), Type::cell()); }
+                // A bare `array` lowers to `unknown`, which is no array: the init was the scalar arm's untyped null, and
+                // the slot it seeded erased every later read of the variable (native refused an `unknown` load). A CELL
+                // slot holding null: the callee may leave it alone (`openssl_cms_read` on a bad input: `isset($certs)`
+                // stays false), and whatever array it writes rides the cell.
+                $sinit = new StoreLocal($this->variableName($a), new NullConst(Type::null_()), Type::cell());
+                $sinit->declaredType = Type::cell();
+                $this->pendingCallInits[] = $sinit;
+                continue;
             } else {
                 $pt = $this->lowerTypeHint($hint);
                 if (!$pt->isArray()) {
