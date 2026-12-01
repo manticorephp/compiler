@@ -960,6 +960,10 @@ trait LowerObjects
                 continue;
             }
             $pk = self::kind($p->type);
+            if ($p->type->kind === Type::KIND_BOOL && (self::kind($a->type) === 'f' || (self::kind($a->type) === 's' && !$this->freshStr($a)))) {
+                // a string / float at a `bool` parameter (`explode()`'s piece into `bool $ignoreErrors`): php's coercion
+                $a = new \Compile\Mir\Cast('bool', $a, Type::bool_());
+            }
             $ca = $this->peelArgCast($a, $pk);
             $cak = self::kind($ca->type);
             if ($pk === 'c' || ($cak === 'c' && $ca->kind !== Node::KIND_NULL_CONST)
