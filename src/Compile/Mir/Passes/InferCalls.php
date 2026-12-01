@@ -1352,6 +1352,12 @@ trait InferCalls
         foreach ($node->args as $a) {
             $this->inferNode($a);
         }
+        // `parent::m()` in a closure whose class has no parent (`fn ($n) => parent::get($n)` rebound with
+        // `bindTo($bag, $bag::class)`): the body is the bound scope's parent's, a run-time fact; its value a cell
+        if ($node->class === '') {
+            $node->type = Type::cell();
+            return $node->type;
+        }
         // Closure::bind($fn, $obj, $scope?) → a (rebound) closure value.
         if (\strtolower(\ltrim($node->class, '\\')) === 'closure' && $node->method === 'bind') {
             $node->type = Type::closure();

@@ -520,6 +520,13 @@ trait LowerObjects
                     }
                 }
             }
+        } elseif ($n instanceof StaticCall_ && $n->class === '') {
+            // `parent::m()` of a rebound closure ({@see boundParentCall}): every class's parent body of `m`
+            foreach ($ct->classes as $cd) {
+                if ($cd->parent !== '' && $ct->resolve($cd->parent, $n->method) !== '') {
+                    $out[] = $ct->methodFn($cd->parent, $n->method);
+                }
+            }
         } elseif ($n instanceof StaticCall_ && $ct->has($n->class)) {
             $out[] = $ct->methodFn($n->class, $n->method, $n->staticClass);
             $out[] = $ct->methodFn($n->class, '__callStatic');
@@ -2862,6 +2869,41 @@ trait LowerObjects
         return $this->adrSym($sym);
     }
 
+    /**
+     * `parent::m(args)` in a closure whose class has no parent, run after `bindTo($o, $o::class)`: the parent of the bound
+     * object's class answers, by class id; an unbound one is php's Error. ponytail: the scope is taken to be the class of
+     * the bound `$this`; a bind naming another scope class reads that object's parent instead.
+     */
+    private function boundParentCall(StaticCall_ $n): int
+    {
+        $m = $n->method;
+        $parentFn = function (string $k) use ($m): string {
+            $p = $this->ct->has($k) ? $this->ct->classes[$k]->parent : '';
+            return $p !== '' && $this->ct->resolve($p, $m) !== '' ? $this->ct->methodFn($p, $m) : '';
+        };
+        $key = fn(string $k): string => $parentFn($k) !== '' ? $parentFn($k) : 'none';
+        $arm = function (string $k, Node $recv, int $cid) use ($n, $m, $parentFn): int {
+            $fn = $parentFn($k);
+            if ($fn === '' || !isset($this->callees[$fn])) {
+                $this->raise('Error', $this->lit('Cannot use "parent" when current class scope has no parent'), false);
+                $this->start($this->f->newBlock());
+                return $this->cellConst(MemoryAbi::CELL_NULL);
+            }
+            $fd = $this->callees[$fn];
+            $args = $n->args;
+            if (self::takesThis($fd)) {
+                $args[0] = $recv;
+            } else {
+                \array_shift($args);
+            }
+            $sc = new StaticCall_($this->ct->classes[$k]->parent, $m, $args, $fd->returnType);
+            $sc->line = $n->line;
+            $sc->ownLive = $n->ownLive;
+            return $this->boxNode($sc)[0];
+        };
+        return $this->cellObjSwitch($this->cellOf($n->args[0]), 'c', $key, $arm, null, 'Call to a member function ' . $m . '() on ');
+    }
+
     /** `C::m(args)` / `parent::m()` / `self::m()`: one resolved body (an instance one already has `$this` as its first arg). */
     private function staticCall(StaticCall_ $n): int
     {
@@ -2897,6 +2939,9 @@ trait LowerObjects
                     return $this->methodCall($mc);
                 }
             }
+        }
+        if ($n->class === '' && $n->args !== [] && $n->args[0] instanceof \Compile\Mir\LoadLocal && $n->args[0]->name === 'this' && isset($this->locals['this'])) {
+            return $this->boundParentCall($n);
         }
         if (!$this->ct->has($n->class)) {
             $this->reject('static call ' . $n->class . '::' . $n->method, '');
