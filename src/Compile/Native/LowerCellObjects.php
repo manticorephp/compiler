@@ -1370,7 +1370,8 @@ trait LowerCellObjects
             }
             $sub = clone $fe;
             $sub->array = new LoadLocal($recv instanceof LoadLocal ? $recv->name : '', Type::obj($g === 'it' ? 'Iterator' : 'IteratorAggregate'));
-            $sub->iterClass = 'Iterator';
+            // an aggregate's getIterator() may answer another aggregate ({@see foreachIter})
+            $sub->iterClass = $g === 'it' ? 'Iterator' : 'Traversable';
             $sub->iterAggregate = $g === 'agg';
             $this->foreachIter($sub);
             return 0;

@@ -57,3 +57,23 @@ function __nat_iterator_count(mixed $iterator): int
     }
     return $n;
 }
+
+/**
+ * The Iterator a foreach over an IteratorAggregate drives: getIterator() again while it answers another aggregate
+ * (php's zend_user_it_get_new_iterator). Reached from the lowering of such a foreach (Routes: `getIterator`).
+ */
+function __nat_iter_of(Traversable $t): Iterator
+{
+    while (!($t instanceof Iterator)) {
+        if (!($t instanceof IteratorAggregate)) {
+            throw new Exception('Objects returned by getIterator() must be traversable or implement interface Iterator');
+        }
+        $c = get_class($t);
+        $n = $t->getIterator();
+        if (!($n instanceof Traversable)) {
+            throw new Exception('Objects returned by ' . $c . '::getIterator() must be traversable or implement interface Iterator');
+        }
+        $t = $n;
+    }
+    return $t;
+}

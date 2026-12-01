@@ -48,6 +48,7 @@ final class Routes
     /** `intval($v, $base)` with a base other than 10 */
     public const INTVAL_BASE = '__nat_intval_base';
     public const DYN_CALL = '__nat_call_dyn';
+    public const ITER_OF = '__nat_iter_of';
     /** byte-wise `& | ^ ~` of strings (prelude/native/strings.php) */
     public const STR_BITOP = '__nat_str_bitop';
     /** `$a ^ $b` over mixed values (prelude/native/strings.php). */
@@ -256,6 +257,10 @@ final class Routes
             }
             if ($lw === '__invoke') {
                 return self::DYN;
+            }
+            if ($lw === 'getiterator') {
+                // a foreach over an aggregate whose getIterator() is not typed an Iterator (LowerObjects::foreachIter)
+                return [self::ITER_OF];
             }
             if ($lw === 'reflectionfunction') {
                 // its constructor's `__mir_fn_exists` asks the reflection registry (LowerRefl)

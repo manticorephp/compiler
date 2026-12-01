@@ -5014,6 +5014,22 @@ trait LowerObjects
             $this->start($go);
         }
         $iter = $fe->iterAggregate ? $this->protoCall($fe->array->type, $subj, 'getIterator', [], $live) : $subj;
+        $ic = \ltrim($fe->iterClass, '\\');
+        if ($fe->iterAggregate && $ic !== 'Iterator' && $ic !== 'Generator' && !$this->ct->isA($ic, 'Iterator')
+            && !($this->ct->isInterface($ic) && $this->ct->ifaceExtends($ic, 'Iterator'))) {
+            // getIterator(): Traversable (or another aggregate): getIterator() again until an Iterator, at run time
+            if (!isset($this->callees[Routes::ITER_OF])) {
+                $this->reject('foreach over an aggregate (no ' . Routes::ITER_OF . ')', $fe->iterClass);
+            }
+            $inner = $iter;
+            $held = \count($this->tmpV);
+            $this->pushTmp($inner, 'o');
+            $iter = $this->call(self::symbol(Routes::ITER_OF), [$inner], 'o');
+            $this->checkExc($live);
+            $this->truncTmp($held);
+            $this->objRelease($inner);
+            $it = Type::obj('Iterator');
+        }
         if ($fe->iterAggregate) {
             $this->pushTmp($iter, 'o');
             $this->iterObjOwned[] = $iter;

@@ -833,6 +833,10 @@ final class Lower
                     if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
                         $extra[] = self::ARITY_ROUTES[$n->function];
                     }
+                    if ($n instanceof Foreach_ && $n->array->type->kind !== Type::KIND_ARRAY && isset($byName[Routes::ITER_OF])) {
+                        // an aggregate's getIterator() that answers another aggregate ({@see LowerObjects::foreachIter})
+                        $extra[] = Routes::ITER_OF;
+                    }
                     /** @var string[] $raised */
                     $raised = self::raiseClasses($n, $ct);
                     foreach (self::cellRaiseClasses($n) as $rc) {
