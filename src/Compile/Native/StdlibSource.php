@@ -422,19 +422,13 @@ final class StdlibSource
                 $pFile[$this->file[$u]][] = $u;
             }
         }
-        // a construct that reaches any function / class of a loaded prelude file by name (a dynamic call, `new $c` /
-        // reflection, unserialize): the file is in the program whole, so every unit of it is a root (`u:` keys)
-        $wide = false;
+        // a construct of the program's own that reaches any function / class of a loaded prelude file by name (a dynamic
+        // call, `new $c` / class or function reflection, unserialize): the file is in the program whole, so every unit of it is a root (`u:`
+        // keys). Only the program's roots decide: prelude/native bodies name the dynamic-call family themselves, and taking
+        // every sibling for them pulled `debug_backtrace` (and the shadow stack it turns on) into every program
+        $wide = isset($roots['f:' . Routes::DYN_CALL]) || isset($roots['f:' . Lower::NEW_DYN]) || isset($roots['f:__nat_refl_fn_find']) || isset($roots['f:unserialize']);
         while (\count($work) > 0) {
             $n = (string)\array_pop($work);
-            if (!$wide && ($n === 'f:' . Routes::DYN_CALL || $n === 'f:' . Lower::NEW_DYN || $n === 'f:unserialize')) {
-                $wide = true;
-                foreach ($vis as $u => $_) {
-                    if ($this->kind[$u] === 'p') {
-                        self::pushFile($pFile[$this->file[$u]], $seen, $work);
-                    }
-                }
-            }
             if ($n === 'f:' . Routes::DYN_CALL) {
                 // a dynamic call can name any function by a string: each literal that spells one is thunked ({@see LowerClosures::namedInternals})
                 foreach ($roots as $rk => $_) {
