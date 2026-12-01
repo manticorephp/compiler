@@ -1517,7 +1517,7 @@ trait LowerArrays
         }
         if ($fk === 'o' && ($l instanceof \Compile\Mir\PropertyAccess_ || $l instanceof \Compile\Mir\LoadLocal || $l instanceof StoreLocal || $l instanceof \Compile\Mir\StaticProp_) && self::kind($l->type) === 'o'
             && self::enumOf($l->type) === null && self::enumOf($n->right->type) === null && !$this->own->condOwnedTemp($n)
-            && !$this->armIsFresh($n->right, 'obj') && ($l instanceof \Compile\Mir\StaticProp_ || $l instanceof \Compile\Mir\PropertyAccess_)) {
+            && (!$this->armIsFresh($n->right, 'obj') || $l instanceof LoadLocal) && ($l instanceof \Compile\Mir\StaticProp_ || $l instanceof \Compile\Mir\PropertyAccess_ || ($l instanceof LoadLocal && !$this->isRef($l->name)))) {
             // `self::$m ??= new C()` borrowed: the slot's object when set, else the default the store left in the slot
             $d = $this->f->newVreg();
             $hit = $this->f->newBlock();
@@ -1532,7 +1532,8 @@ trait LowerArrays
             $this->emit(new LirOp('mov', $d, [$w]));
             $this->br($join);
             $this->start($no);
-            $this->ternArm($n->right, 'o', '', $d);
+            // (a fresh default of a borrowed `$param ?? ($this->p ?? $this)`: held by the site, as a borrowed ternary's arm)
+            $this->ternArm($n->right, 'o', $this->armIsFresh($n->right, 'obj') ? 'obj' : '', $d, null, true);
             $this->start($join);
             return $d;
         }
