@@ -3572,11 +3572,14 @@ trait InferScans
                     continue;
                 }
                 if (!$this->isByRefStoredRetypeKind($p->type)) { continue; }
-                // An array has one reason only: the body keeps a reference to it, and the
-                // holder shares the caller's box. A capture binds an address already.
+                // An array has two reasons: the body keeps a reference to it, and the
+                // holder shares the caller's box; or the body rewrites its word with another
+                // kind, a hand-off to a cell by-ref param included (symfony's DeepClone
+                // forwards `array &$refs` to an untyped `&$refs`). A capture binds an address already.
                 if (!$this->isByRefRetypeKind($p->type) && ($idx < $caps
                     || (!($p->refKept)
-                        && !$this->refCellOfLocal($fn->body, $p->name)))) { continue; }
+                        && !$this->refCellOfLocal($fn->body, $p->name)
+                        && !($p->type->isArray() && $this->refWordForeign($fn->body, $p->name, Type::KIND_ARRAY, 0))))) { continue; }
                 // A param the body keeps a reference to is handed the caller's REF cell (a
                 // property slot retyped by scanRefCellProps): a raw scalar param would be fed a
                 // scratch copy written back only on a normal return.
