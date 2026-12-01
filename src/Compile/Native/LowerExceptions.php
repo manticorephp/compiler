@@ -1144,6 +1144,10 @@ trait LowerExceptions
             $cid = $this->f->newVreg();
             $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
             foreach ($n->catches as $c) {
+                if (!$this->catchLive($c->types)) {
+                    // only classes nothing declares: never matches, its body is never lowered (its variable is of no class)
+                    continue;
+                }
                 $arm = $this->f->newBlock();
                 $next = $this->f->newBlock();
                 $this->classTest($c->types, $cid, $arm, $next);
@@ -1197,9 +1201,21 @@ trait LowerExceptions
         $this->cur = $join;
     }
 
+    /** @param string[] $types a catch's classes: does any exist in this program? */
+    private function catchLive(array $types): bool
+    {
+        foreach ($types as $t) {
+            $t = \ltrim($t, '\\');
+            if ($t === 'Throwable' || $this->ct->has($t) || $this->ct->isInterface($t)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Branch to `$yes` when class id `$cid` is one a catch of `$types` accepts: all for `Throwable`
-     * or an unknown class, a compare chain for ≤ 8 ids, else a sorted-table search.
+     * (a class nothing declares adds none), a compare chain for ≤ 8 ids, else a sorted-table search.
      * @param string[] $types
      */
     private function classTest(array $types, int $cid, LirBlock $yes, LirBlock $no): void
@@ -1208,9 +1224,13 @@ trait LowerExceptions
         $set = [];
         foreach ($types as $t) {
             $t = \ltrim($t, '\\');
-            if ($t === 'Throwable' || (!$this->ct->has($t) && !$this->ct->isInterface($t))) {
+            if ($t === 'Throwable') {
                 $this->br($yes);
                 return;
+            }
+            if (!$this->ct->has($t) && !$this->ct->isInterface($t)) {
+                // a class nothing declares (an uninstalled package's exception): php's catch never matches it
+                continue;
             }
             foreach ($this->ct->idsOf($t) as $id) {
                 $set[$id] = true;
