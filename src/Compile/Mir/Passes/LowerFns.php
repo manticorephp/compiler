@@ -240,6 +240,7 @@ trait LowerFns
         $fn->usesFuncArgs = $usesFuncArgs;
         $fn->returnArrayHinted = $this->isBareArrayReturnHint($decl->returnType);
         $fn->returnNullHinted = $this->isNullableHint($decl->returnType);
+        $fn->returnHint = (string)($decl->returnType ?? '');
         $this->recordClassTemplate($fn, $decl->docComment, $decl->params);
         if ($fn->isGenerator) {
             // A generator CALL returns a Generator (its frame ptr); type it so

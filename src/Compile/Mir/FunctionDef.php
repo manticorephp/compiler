@@ -191,4 +191,6 @@ final class FunctionDef
 
     /** The declared return hint admits null ({@see Param::$nullHinted}). Appended, never reordered. */
     public bool $returnNullHinted = false;
+    /** The declared return hint as written ('' = none). Appended, never reordered. */
+    public string $returnHint = '';
 }

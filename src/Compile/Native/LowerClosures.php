@@ -315,7 +315,9 @@ trait LowerClosures
                 $fd->returnType = Type::cell();
                 $changed = true;
             } elseif ($fd->returnType->kind === Type::KIND_UNKNOWN && !$fd->isGenerator && !$fd->returnsByRef && !$fd->returnArrayHinted
-                && self::endsInThrow($fd->body)) {
+                && (self::endsInThrow($fd->body) || $fd->returnHint !== '')) {
+                // (or a declared hint the front end could not type — a class nothing declares, `: Process` of an
+                // uninstalled symfony/process: whatever it returns is a php value, a cell carries it)
                 // a function that only throws, its return untyped (an undeclared class, `: Missing\Events`): a cell, so a
                 // call site's `->m()` on it dispatches by class (never run). ponytail: a value return the front end could
                 // not type keeps `unknown` — its call sites may hold a narrower type than a cell (a bare `array` is unknown)

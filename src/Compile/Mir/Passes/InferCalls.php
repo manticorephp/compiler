@@ -1122,6 +1122,12 @@ trait InferCalls
             if ($rt === null && $this->declarersOf($node->method) === []) { $rt = Type::cell(); }
             if ($rt !== null) { $node->type = $rt; }
         }
+        // a receiver of a class nothing declares (`$p = $this->run(); $p->isSuccessful()` with `run(): Process` of an
+        // uninstalled symfony/process): php's Error before any value; the never-produced value is a cell
+        if ($objType->kind === Type::KIND_OBJ && $node->type->kind === Type::KIND_UNKNOWN && ($objType->class ?? '') !== '' && $objType->class !== 'Ffi\\Ptr'
+            && !isset($this->classes[$objType->class]) && !isset($this->interfaceNames[$objType->class]) && !isset($this->typeDefs[$objType->class])) {
+            $node->type = Type::cell();
+        }
         // A union receiver (`B|C`): resolve the method's return type from the
         // ATOMS — when every member agrees on the kind, the result is typed (so
         // a string-returning base method on `$union->name()` reads its pointer as

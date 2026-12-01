@@ -3557,6 +3557,7 @@ final class LowerFromAst implements Pass
         $mfn->usesFuncArgs = $usesFuncArgs;
         $mfn->returnArrayHinted = $this->isBareArrayReturnHint($m->returnType);
         $mfn->returnNullHinted = $this->isNullableHint($m->returnType);
+        $mfn->returnHint = (string)($m->returnType ?? '');
         $this->recordClassTemplate($mfn, $m->docComment, $m->params);
         $this->currentFnSym = $prevFnSym;
         $this->guardLocals = $prevGuardLocals;

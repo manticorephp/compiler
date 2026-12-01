@@ -1234,6 +1234,8 @@ final class InferTypes implements Pass
     private array $fixedArrayIterPlainMemo = [];
     /** @var array<string, string[]> {@see Module::$interfaceAncestors} */
     private array $interfaceAncestors = [];
+    /** @var array<string, true> {@see Module::$interfaceNames} */
+    private array $interfaceNames = [];
 
     /** {@see declarersOf}: method => the classes whose OWN table names it, in
      *  `$classes` order. `methodNames` is fixed at lowering, so this is per run.
@@ -1296,6 +1298,7 @@ final class InferTypes implements Pass
         $this->resetScanNodes();
         $this->classes = $module->classes;
         $this->interfaceAncestors = $module->interfaceAncestors;
+        $this->interfaceNames = $module->interfaceNames;
         $this->declarersIdx = [];
         $this->anyDeclarerBuilt = false;
         $this->enums = $module->enums;
