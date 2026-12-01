@@ -1422,7 +1422,7 @@ final class Lower
         } elseif ($n instanceof Foreach_ && self::dynForeach($n)) {
             $this->bindKind($n->valueVar, 'c');
             if ($n->keyVar !== null) {
-                $this->bindKind($n->keyVar, self::dynKeyKind($n));
+                $this->bindKind($n->keyVar, $this->cellRefVar($n->keyVar) ? 'c' : self::dynKeyKind($n));
             }
         } elseif ($n instanceof Foreach_) {
             $this->bindKind($n->valueVar, $this->cellRefVar($n->valueVar) ? 'c' : self::elemKind($n->array->type));
