@@ -773,6 +773,12 @@ trait LowerCells
         if ($n instanceof Box_) {
             return $this->operand($n->value);
         }
+        if ($n instanceof \Compile\Mir\Throw_) {
+            // an operand that throws (`$class::getLoader() === $l` with no class declaring the method: the front end's
+            // "Call to undefined method" Error): raised, the comparison is dead
+            $this->expr($n);
+            return [$this->cellConst(MemoryAbi::CELL_NULL), CellRuntime::K_CELL, 0, -1];
+        }
         if (self::isNull($n)) {
             return [$this->cellConst(MemoryAbi::CELL_NULL), CellRuntime::K_CELL, 0, -1];
         }
