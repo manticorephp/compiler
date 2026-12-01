@@ -1355,7 +1355,17 @@ trait LowerCellObjects
      */
     private function cellForeachObj(Foreach_ $fe, int $c): void
     {
-        $key = fn(string $k): string => $this->ct->isA($k, 'Iterator') ? 'it' : ($this->ct->isA($k, 'IteratorAggregate') ? 'agg' : 'plain');
+        $key = function (string $k): string {
+            if ($this->ct->isA($k, 'Iterator')) {
+                return 'it';
+            }
+            if (!$this->ct->isA($k, 'IteratorAggregate')) {
+                return 'plain';
+            }
+            // an aggregate whose getIterator() is not typed an Iterator (`: \Traversable`) is unwrapped at run time
+            $gi = $this->callees[$this->ct->methodFn($k, 'getIterator')] ?? null;
+            return $gi === null || ($gi->returnType->kind === Type::KIND_OBJ && self::iteratorClass((string)$gi->returnType->class, $this->ct)) ? 'agg' : 'aggx';
+        };
         $arm = function (string $k, Node $recv, int $cid) use ($fe, $key): int {
             $g = $key($k);
             if ($g === 'plain') {
@@ -1370,9 +1380,9 @@ trait LowerCellObjects
             }
             $sub = clone $fe;
             $sub->array = new LoadLocal($recv instanceof LoadLocal ? $recv->name : '', Type::obj($g === 'it' ? 'Iterator' : 'IteratorAggregate'));
-            // an aggregate's getIterator() may answer another aggregate ({@see foreachIter})
-            $sub->iterClass = $g === 'it' ? 'Iterator' : 'Traversable';
-            $sub->iterAggregate = $g === 'agg';
+            // an `aggx` aggregate's getIterator() may answer another aggregate ({@see foreachIter})
+            $sub->iterClass = $g === 'aggx' ? 'Traversable' : 'Iterator';
+            $sub->iterAggregate = $g !== 'it';
             $this->foreachIter($sub);
             return 0;
         };

@@ -131,6 +131,13 @@ final class Lower
     }
 
     /** The route of call target `$fn` (a Monomorphize clone `f$mono$...` routes as `f`); '' when none. */
+    /** `$c` is Iterator, Generator, or a class / interface that is one (an aggregate's getIterator() typed so needs no unwrapping). */
+    private static function iteratorClass(string $c, ClassTable $ct): bool
+    {
+        $c = \ltrim($c, '\\');
+        return $c === 'Iterator' || $c === 'Generator' || $ct->isA($c, 'Iterator') || ($ct->isInterface($c) && $ct->ifaceExtends($c, 'Iterator'));
+    }
+
     /** A callee no emitter builtin, routed helper or native intrinsic answers: under `--allow-undefined-traps`, a trap when nothing defines it. */
     private static function trapCallee(string $fn): bool
     {
@@ -539,6 +546,13 @@ final class Lower
             if ($fd->ffiSymbol !== null) {
                 continue;
             }
+            if (\str_contains(\strtolower($name), '__getiterator') && isset($byName[Routes::ITER_OF]) && !isset($seen[Routes::ITER_OF])
+                && !($fd->returnType->kind === Type::KIND_OBJ && self::iteratorClass((string)$fd->returnType->class, $ct))) {
+                // a live getIterator() not typed an Iterator: a foreach over its class through a cell or an interface walks it
+                // with {@see LowerCellObjects::cellForeachObj}'s unwrapping arm
+                $seen[Routes::ITER_OF] = $name;
+                $work[] = Routes::ITER_OF;
+            }
             /** @var string[] $hookExtra get_object_vars reads through the get hooks (LowerObjects::hookCell) */
             $hookExtra = \in_array($name, ['__mc_public_object_vars', '__mc_scoped_object_vars', '__nat_object_vars'], true) ? self::getHooks($ct) : [];
             /** @var string[] $genExtra */
@@ -841,8 +855,8 @@ final class Lower
                     if ($n instanceof Call && isset(self::ARITY_ROUTES[$n->function])) {
                         $extra[] = self::ARITY_ROUTES[$n->function];
                     }
-                    if ($n instanceof Foreach_ && $n->array->type->kind !== Type::KIND_ARRAY && isset($byName[Routes::ITER_OF])) {
-                        // an aggregate's getIterator() that answers another aggregate ({@see LowerObjects::foreachIter})
+                    if ($n instanceof Foreach_ && $n->iterAggregate && !self::iteratorClass($n->iterClass, $ct) && isset($byName[Routes::ITER_OF])) {
+                        // an aggregate's getIterator() not typed an Iterator ({@see LowerObjects::foreachIter})
                         $extra[] = Routes::ITER_OF;
                     }
                     /** @var string[] $raised */

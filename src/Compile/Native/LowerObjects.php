@@ -853,13 +853,16 @@ trait LowerObjects
             return $v;
         }
         $ak = self::kind($a->type);
-        if ($pk === 'o' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'a')
+        if ((($pk === 'o' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'a')) || ($pk === 'a' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'o'))
+            || (($pk === 'i' || $pk === 'f') && ($ak === 'a' || $ak === 'o')))
             && ($a instanceof \Compile\Mir\LoadLocal || $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\StringConst)) {
-            // a scalar at an object parameter (a monomorphized callback's arm no run reaches: `$cb($k)` of a
-            // `fn(Location $l)`): php's TypeError when it runs
-            $this->raise('TypeError', $this->lit('Argument must be of type object, ' . $a->type->toString() . ' given'), false);
+            // a value php never coerces to the parameter's class (a monomorphized callback's arm no run reaches: `$cb($k)` of
+            // a `fn(Location $l)`; a late-static `new static(…)` copy for a subclass whose constructor takes other
+            // parameters): php's TypeError when it runs
+            $this->raise('TypeError', $this->lit('Argument must be of type ' . ['o' => 'object', 'a' => 'array', 'i' => 'int', 'f' => 'float'][$pk]
+                . ', ' . $a->type->toString() . ' given'), false);
             $this->start($this->f->newBlock());
-            return $this->kInt(0);
+            return $pk === 'f' ? $this->asF(new \Compile\Mir\FloatConst(0.0, Type::float_())) : $this->kInt(0);
         }
         if ($pk === 's' && $ak === 'i' && $a->type->kind === Type::KIND_INT) {
             // an int at a string parameter (`$cb($k)` of a `fn(string $s)`): php's coercion, the string held by the site
@@ -958,10 +961,13 @@ trait LowerObjects
             }
             $pk = self::kind($p->type);
             $ca = $this->peelArgCast($a, $pk);
-            if ($pk === 'c' || (self::kind($ca->type) === 'c' && $ca->kind !== Node::KIND_NULL_CONST)
-                || ($pk === 'a' && \in_array(self::kind($ca->type), ['i', 'f', 's'], true) && self::enumOf($ca->type) === null)) {
-                // (a scalar at an array parameter, a call the front end proved cannot succeed: boxed, so the boundary
-                // raises php's TypeError when it runs)
+            $cak = self::kind($ca->type);
+            if ($pk === 'c' || ($cak === 'c' && $ca->kind !== Node::KIND_NULL_CONST)
+                || (self::enumOf($ca->type) === null && self::enumOf($p->type) === null && (($pk === 'a' && \in_array($cak, ['i', 'f', 's', 'o'], true))
+                    || ($pk === 'o' && \in_array($cak, ['i', 'f', 's', 'a'], true)) || (($pk === 'i' || $pk === 'f') && ($cak === 'a' || $cak === 'o'))))) {
+                // (a value php never coerces to the parameter's class — a scalar at an array parameter, a string at an
+                // object one in a late-static `new static(…)` copy for a subclass whose constructor differs — a call the
+                // front end proved cannot succeed: boxed, so the boundary raises php's TypeError when it runs)
                 $vals[] = $this->cellArg($fd, $i + $skip, $ca, $line);
                 continue;
             }
@@ -5123,9 +5129,7 @@ trait LowerObjects
             $this->start($go);
         }
         $iter = $fe->iterAggregate ? $this->protoCall($fe->array->type, $subj, 'getIterator', [], $live) : $subj;
-        $ic = \ltrim($fe->iterClass, '\\');
-        if ($fe->iterAggregate && $ic !== 'Iterator' && $ic !== 'Generator' && !$this->ct->isA($ic, 'Iterator')
-            && !($this->ct->isInterface($ic) && $this->ct->ifaceExtends($ic, 'Iterator'))) {
+        if ($fe->iterAggregate && !self::iteratorClass($fe->iterClass, $this->ct)) {
             // getIterator(): Traversable (or another aggregate): getIterator() again until an Iterator, at run time
             if (!isset($this->callees[Routes::ITER_OF])) {
                 $this->reject('foreach over an aggregate (no ' . Routes::ITER_OF . ')', $fe->iterClass);
@@ -5270,6 +5274,16 @@ trait LowerObjects
             // (an Iterator's mixed `current()` the front end typed by a generic claim, `SplFixedArray<Item>`: its payload, as a
             // generator's yield; ponytail: the claim is trusted, a class check when a wrong claim shows up)
             return $this->genUnbox($r, $vk);
+        }
+        if ($rk === 'c' && ($vk === 'i' || $vk === 'f' || $vk === 's')) {
+            // an Iterator's mixed key / value into a variable the front end typed from the array the subject is at run time
+            // (a cell `null|array` subject's Iterator arm: `foreach ($parameters as $j => $p) { $j++; }`): php's coercion of
+            // the claim, the protocol's +1 given back (a string result is a fresh +1)
+            $t = ['i' => Type::int_(), 'f' => Type::float_(), 's' => Type::string_()][$vk];
+            $c = $this->cellMark($r);
+            $v = $this->unboxTo($t, $c, 'foreach: Cannot assign', ' to $' . $var . ' of type ' . $t->toString());
+            $this->cellDrop($c);
+            return $v;
         }
         $this->reject('foreach variable $' . $var, $it->toString());
     }
