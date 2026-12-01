@@ -1869,6 +1869,20 @@ trait LowerRefs
             $bx = $this->elemBox($a, $a);
             return $pk === 'c' ? $bx : $this->refConvert($bx, $p, $ctx, $pi, $line);
         }
+        if ($levels === [] && $lk !== $bk && isset($this->locals[$name]) && \in_array($lk, ['i', 'f', 's', 'a', 'o'], true)
+            && \in_array($bk, ['i', 'f', 's', 'a', 'o'], true) && ($lk === 'a' || $bk === 'a' || $lk === 'o' || $bk === 'o')
+            && $p->type->kind !== Type::KIND_UNION && $root->type->kind !== Type::KIND_BOOL) {
+            // a typed local of another class than a typed by-ref param (an arm of a dynamic dispatch no run reaches:
+            // `$o->asort($flags)` over a cell receiver meets `Collator::asort(array &$array)`): php's TypeError there
+            $nul = $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
+            $msg = ($ctx === null ? '' : $this->fnDisplay($ctx)) . '(): Argument #' . (string)($pi + 1) . ' ($' . $p->name . ') must be of type '
+                . self::hintText($p->type, $nul) . ', ' . self::hintText($root->type, false) . ' given';
+            $this->raise('TypeError', $this->lit($msg), false);
+            $this->start($this->f->newBlock());
+            $slot = $this->slotTop++;
+            $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+            return $this->fslot($slot);
+        }
         if ($lk !== $bk || !isset($this->locals[$name])) {
             $this->reject('by-ref argument $' . $name . ' for $' . $p->name, $root->type->toString());
         }
