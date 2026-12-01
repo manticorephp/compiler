@@ -1127,7 +1127,8 @@ trait LowerArrays
                 && self::kind($t->array->array->type) === 's' && self::pureRecv($t->array->array) && self::pureIndex($t->array->index)
                 && self::pureIndex($t->index)) {
                 $h = $this->nestedStrOffsetSet($t);
-            } elseif ($t instanceof ArrayAccess_ && $t->type->kind === Type::KIND_CELL) {
+            } elseif ($t instanceof ArrayAccess_ && ($t->type->kind === Type::KIND_CELL || self::kind($t->array->type) === 'c')) {
+                // (a cell base too, `isset($t[1])` of a `null|array` local whose element the front end typed: the cell probe)
                 $h = $this->cellElemSet($t);
             } elseif ($t instanceof ArrayAccess_) {
                 $h = $this->arrayHas($t);

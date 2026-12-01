@@ -852,6 +852,12 @@ trait LowerObjects
             }
             return $v;
         }
+        if ($pk === 'a' && self::kind($a->type) === 'c' && $a instanceof \Compile\Mir\LoadLocal) {
+            // a cell local where an array goes (`isset($t[1]) ? [$t[0]] : $t` over a `null|array` local): its array,
+            // borrowed as the local is; anything else php's TypeError
+            $this->raiseUsed['TypeError'] = true;
+            return $this->unboxPtr(Type::vec(Type::cell()), $this->cellOf($a), 'Argument must be of type array', ' given');
+        }
         $ak = self::kind($a->type);
         if ((($pk === 'o' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'a')) || ($pk === 'a' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'o'))
             || (($pk === 'i' || $pk === 'f') && ($ak === 'a' || $ak === 'o')))
