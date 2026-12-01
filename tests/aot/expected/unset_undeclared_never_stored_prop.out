@@ -1,0 +1,4 @@
+env:x set
+unset 0
+env:x set
+unset 0

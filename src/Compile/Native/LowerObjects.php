@@ -4806,6 +4806,15 @@ trait LowerObjects
                 return;
             }
         }
+        $uc = $fn === '' && self::kind($t->object->type) === 'o' ? $this->objClass($t->object) : '';
+        if ($uc !== '' && $this->ct->has($uc) && $this->ct->classes[$uc]->propertyOffset($t->property) < 0) {
+            // an undeclared property no store of the program creates (`unset($this->getService)` of a name only generated
+            // code assigns): php's unset of an undefined property does nothing
+            if (!self::pureRecv($t->object)) {
+                $this->stmt($t->object);
+            }
+            return;
+        }
         if ($fn === '') {
             $this->reject('unset of property', $t->object->type->toString() . '::$' . $t->property);
         }
