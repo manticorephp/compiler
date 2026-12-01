@@ -2388,7 +2388,8 @@ trait LowerObjects
         }
         $cands = $this->ct->concreteOf($n->object->type);
         $rc = \ltrim((string)($n->object->type->class ?? ''), '\\');
-        if ($cands === null && $n->object->type->kind === Type::KIND_OBJ && $rc !== '' && !$this->ct->has($rc) && !$this->ct->isInterface($rc)) {
+        if ($cands === null && $n->object->type->kind === Type::KIND_OBJ && $rc !== '' && !$this->ct->has($rc) && !$this->ct->isInterface($rc)
+            && !Type::isClosureLike($n->object->type) && !\str_starts_with($rc, '__closure_') && $rc !== 'Closure') {
             // a receiver of a class the program never declares (an `allowUndefined` package: symfony-console's
             // `Process`): no such object exists — the `new` raised php's "Class not found" — so the call is dead
             $this->stmt($n->object);

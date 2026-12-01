@@ -2317,7 +2317,8 @@ final class Lower
             return;
         }
         if ($v instanceof \Compile\Mir\MethodCall_ && $v->object->type->kind === Type::KIND_OBJ
-            && ($rc = \ltrim((string)($v->object->type->class ?? ''), '\\')) !== '' && !$this->ct->has($rc) && !$this->ct->isInterface($rc)) {
+            && ($rc = \ltrim((string)($v->object->type->class ?? ''), '\\')) !== '' && !$this->ct->has($rc) && !$this->ct->isInterface($rc)
+            && !Type::isClosureLike($v->object->type) && !\str_starts_with($rc, '__closure_') && $rc !== 'Closure') {
             // `return $p->getOutput()` on a receiver of a class the program never declares: dead (methodCall), the
             // value of no class
             $this->stmt($v->object);
