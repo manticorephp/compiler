@@ -2859,6 +2859,12 @@ final class Lower
             $this->br($f);
             return;
         }
+        if (($n->type->kind === Type::KIND_VOID || $n->type->kind === Type::KIND_NULL) && !($n instanceof Ternary)) {
+            // a void call tested (`$p instanceof R && $p->reset()`): run for its effects, its null is false
+            $this->expr($n);
+            $this->br($f);
+            return;
+        }
         if ($n instanceof Not_) {
             $this->cond($n->operand, $f, $t);
             return;
@@ -3670,6 +3676,11 @@ final class Lower
             return $d;
         }
         if ($n instanceof Not_) {
+            if ($n->operand->type->kind === Type::KIND_VOID || ($n->operand->type->kind === Type::KIND_NULL && !($n->operand instanceof \Compile\Mir\NullConst))) {
+                // `!$p->reset()` of a void call (`&&` lowered through `!`): run for its effects, its null negated is true
+                $this->expr($n->operand);
+                return $this->kInt(1);
+            }
             if (self::kind($n->operand->type) === 'a') {
                 $d = $this->f->newVreg();
                 $this->emit(new LirOp('cset', $d, [$this->arrTruth($n->operand)], 0, true, '', 'eq'));
