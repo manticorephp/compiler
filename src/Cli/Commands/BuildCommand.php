@@ -435,7 +435,14 @@ final class BuildCommand extends Command
                     $trapsBefore = \Manticore\CompileArgs::$allowUndefinedTraps;
                     \Manticore\CompileArgs::$allowUndefinedTraps = true;
                     \Compile\Native\Lower::$trapBuiltins = true;
+                    // an application is the big build `-j` exists for: without one, a job per core (as the LLVM
+                    // build's automatic split does), not the single-process inline loop
+                    $jobsBefore = \Manticore\CompileArgs::$jobs;
+                    if ($args->value('j', '') === '') {
+                        \Manticore\CompileArgs::$jobs = 0;
+                    }
                     $rc = CompileCommand::runNative($sources, $paths, $output, false, $linkFlags);
+                    \Manticore\CompileArgs::$jobs = $jobsBefore;
                     \Manticore\CompileArgs::$allowUndefinedTraps = $trapsBefore;
                     \Compile\Native\Lower::$trapBuiltins = false;
                     if ($rc === 0 && \Compile\Native\Lower::$undefinedFns !== []) {

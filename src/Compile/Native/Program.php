@@ -91,6 +91,7 @@ final class Program
             MirFixups::cellJoinedLocals($efd);
         }
         $fns = Lower::reachable($module);
+        \Compile\Stats::line('native reachable: ' . (string)\count($fns) . ' functions');
         self::$refCells = $module->hasRefCells || self::refForms($fns) || Lower::dynRefUsed($fns);
         $dump = (string)\getenv('NBE_MIR');
         if ($dump !== '') {
@@ -125,6 +126,7 @@ final class Program
         // `__main` comes first and is lowered here before the fork, as in the serial order (later bodies read what
         // its static initialisation decided)
         $par = self::$jobs > 1 && \getenv('NBE_REFUSE_ALL') !== '1' && \getenv('NBE_LOWER_PAR') !== '0' && self::lowerWorth($fns);
+        \Compile\Stats::line('native lowering: jobs=' . (string)self::$jobs . ($par ? ' (forked)' : ' (in process)'));
         /** @var array<int, LirFunc> $byWorker */
         $byWorker = [];
         // each lowering chunk is an object of its own (docs/design/native/object-chunks.md); the rest is the program object's
@@ -142,6 +144,7 @@ final class Program
             if ($par && $fd->name !== '__main') {
                 $par = false;
                 $byWorker = self::lowerParallel($lower, $fns, $rt, $verify);
+                \Compile\Stats::line('native lowering workers: ' . (string)\count($byWorker) . ' functions');
             }
             if (isset(Lower::$refusals[$fd->name])) {
                 continue;
@@ -166,6 +169,9 @@ final class Program
                     throw $e;
                 }
                 continue;
+            }
+            if ($fd->name === '__main') {
+                \Compile\Stats::line('native __main lowered: ' . (string)\count($lf->blocks) . ' blocks');
             }
             if ($fd->name !== '__main') {
                 // (`__main` stays live: staticInits prepends to it)
@@ -411,6 +417,7 @@ final class Program
         $busy = [];
         $next = 0;
         $ok = $n > 0;
+        $failMsg = '';
         $left = \count($chunks);
         while ($ok && $left > 0) {
             for ($w = 0; $w < $n && $next < \count($chunks); $w++) {
@@ -440,6 +447,8 @@ final class Program
             unset($busy[$w]);
             $res = Wire::recv($resFd[$w]);
             if ($res === null || !\str_starts_with($res, '1:R')) {
+                // (a refusal only: an internal error falls back to the in-process lowering, which reports it with its trace)
+                $failMsg = $res !== null && (Wire::unpack($res)[2] ?? '') === 'R' ? (string)(Wire::unpack($res)[1] ?? '') : '';
                 if ($res !== null && \getenv('NBE_TIME') === '1') {
                     \fwrite(\STDERR, 'native: lowering worker failed (lowering in process): ' . (Wire::unpack($res)[1] ?? '') . "\n");
                 }
@@ -485,6 +494,12 @@ final class Program
         foreach ($pids as $pid) {
             $st = 0;
             \pcntl_waitpid($pid, $st);
+        }
+        if (!$ok && \str_starts_with($failMsg, 'native: ') && \getenv('NBE_REFUSE_ALL') === false) {
+            // a worker REFUSED a body (a RuntimeException of the lowering, deterministic: a chunk's result depends on its
+            // own bodies only): the build fails with it. Lowering everything again in process only to meet a refusal
+            // took ~40 s of one core on symfony-app
+            throw new \RuntimeException($failMsg);
         }
         if (!$ok) {
             // a worker died or refused a body: everything is lowered in process (the same error, reported here)
@@ -560,7 +575,7 @@ final class Program
                 $head = ['R', Skel::wire($done), (string)\intdiv($park, 1000), (string)\intdiv($all - $park, 1000), (string)\count($done)];
                 $res = Wire::pack(\array_merge($head, $fields));
             } catch (\Throwable $e) {
-                Wire::send($out, Wire::pack(['X', $e->getMessage()]));
+                Wire::send($out, Wire::pack(['X', $e->getMessage(), $e instanceof \RuntimeException ? 'R' : 'L']));
                 return;
             }
             if (!Wire::send($out, $res)) {
