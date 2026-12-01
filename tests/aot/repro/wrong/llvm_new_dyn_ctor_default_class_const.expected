@@ -1,0 +1,18 @@
+int(1)
+int(2)
+int(5)
+string(2) "xy"
+int(-6)
+string(1) "P"
+int(1)
+array(2) {
+  [0]=>
+  string(9) "text/html"
+  [1]=>
+  string(8) "text/xml"
+}
+array(1) {
+  ["a"]=>
+  int(4)
+}
+120000 flat
