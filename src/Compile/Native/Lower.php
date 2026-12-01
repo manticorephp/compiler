@@ -1318,8 +1318,8 @@ final class Lower
             $k = self::kind($n->type);
             $old = $this->localKind[$n->name] ?? '';
             $sv = self::under($n->value);
-            if ($k === 'o' && $sv instanceof \Compile\Mir\NewDynObj && self::kind($sv->type) === 'c') {
-                // `/** @var C */ $o = new $class()`: the docblock types the store, the run-time class makes a cell (the
+            if ($k === 'o' && self::kind($sv->type) === 'c') {
+                // `/** @var C */ $o = new $class()` / `= $cell?->m()`: the docblock types the store, the run-time value is a cell (the
                 // plan owns it as one); reads typed C take its payload
                 $k = 'c';
             }
