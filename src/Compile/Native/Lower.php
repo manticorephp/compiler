@@ -593,7 +593,9 @@ final class Lower
                     $work[] = $callee;
                 }
             }
-            $user = !$fd->isPrelude && !isset(StdlibSource::$internal['f:' . \strtolower($name)]);
+            // (get_defined_functions()'s generated name table is data, not user code: its thousands of literals would name
+            // every function a dynamic call might reach — ponytail: a program calling a name read out of it gets no thunk)
+            $user = !$fd->isPrelude && !isset(StdlibSource::$internal['f:' . \strtolower($name)]) && $name !== '__mc_defined_functions';
             /** @var Node[] $stack */
             $stack = [$fd->body];
             foreach ($fd->params as $p) {

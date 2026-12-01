@@ -1,0 +1,12 @@
+cli
+int(2)
+int(42)
+string(3) "ada"
+array(3) {
+  [5]=>
+  int(7)
+  [6]=>
+  int(7)
+  [7]=>
+  int(7)
+}

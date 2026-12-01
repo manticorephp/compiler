@@ -83,6 +83,8 @@ final class Routes
         '__mc_json_dec' => ['__mc_json_object'],
         // a literal format's conversions ({@see LowerBuiltins::formatSite})
         'sprintf' => ['__mc_fmt_d', '__mc_fmt_f', '__nat_sprintf_pack'],
+        // LowerExprs: `sscanf($s, $f, $a, …)` with output variables is `__mc_scanf_vals` + `__mc_scanf_ret`
+        'sscanf' => ['__mc_scanf_vals', '__mc_scanf_ret'],
         'printf' => ['__mc_fmt_d', '__mc_fmt_f', '__nat_sprintf_pack'],
         // of a cell lvalue (MirFixups)
         'array_shift' => ['__nat_array_shift_ref'],
@@ -257,6 +259,10 @@ final class Routes
             }
             if ($lw === '__invoke') {
                 return self::DYN;
+            }
+            if ($lw === 'php_sapi') {
+                // LowerPrelude: the PHP_SAPI constant is `php_sapi_name()` (the built-in server answers 'cli-server')
+                return ['php_sapi_name'];
             }
             if ($lw === 'getiterator') {
                 // a foreach over an aggregate whose getIterator() is not typed an Iterator (LowerObjects::foreachIter)

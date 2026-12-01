@@ -216,6 +216,15 @@ final class StdlibSource
         return $out;
     }
 
+    /**
+     * `#[Overload('array_fill')] function array_fill__int(…)`: the base name (lowercased) the front end's ResolveOverloads
+     * turns a call of into this unit, so a mention of the base demands it (no second front-end round); '' for none.
+     */
+    private static function overloadOf(string $text): string
+    {
+        return \preg_match('/#\[\\\\?Manticore\\\\Attr\\\\Overload\(\s*[\'"]([A-Za-z0-9_\\\\]+)[\'"]/', $text, $om) === 1 ? \strtolower(\ltrim($om[1], '\\')) : '';
+    }
+
     private function thaw(string $c): bool
     {
         $recs = \explode("\x1e", $c);
@@ -244,6 +253,9 @@ final class StdlibSource
             }
             if ($f[2] !== 'f') {
                 $this->byName['r:' . $f[1]][] = $u;
+            }
+            if ($f[2] === 'f' && ($ob = self::overloadOf($f[5])) !== '') {
+                $this->byName['f:' . $ob][] = $u;
             }
         }
         for ($i = $n + 1; $i < \count($recs) - 1; $i++) {
@@ -653,6 +665,9 @@ final class StdlibSource
                 }
                 if ($kind !== 'f') {
                     $this->byName['r:' . $name][] = $u;
+                }
+                if ($kind === 'f' && ($ob = self::overloadOf($text)) !== '') {
+                    $this->byName['f:' . $ob][] = $u;
                 }
             }
             $prevEnd = $endLine;
