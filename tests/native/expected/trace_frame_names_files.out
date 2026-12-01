@@ -1,0 +1,14 @@
+trace_frame_names_files.php:11
+0 -:- App\Impl::{closure:App\Impl::boom():11}
+1 trace_frame_names_files.php:11 array_map
+2 trace_frame_names_files.php:10 App\Impl::boom
+3 trace_frame_names_files.php:6 App\Impl->step
+4 trace_frame_names_files.php:13 App\Base->run
+5 trace_frame_names_files.php:14 App\call
+#0 [internal function]: App\Impl::{closure:App\Impl::boom():11}()
+#1 trace_frame_names_files.php(11): array_map()
+#2 trace_frame_names_files.php(10): App\Impl::boom()
+#3 trace_frame_names_files.php(6): App\Impl->step()
+#4 trace_frame_names_files.php(13): App\Base->run()
+#5 trace_frame_names_files.php(14): App\call()
+#6 {main}

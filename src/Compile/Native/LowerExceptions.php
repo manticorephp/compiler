@@ -733,7 +733,8 @@ trait LowerExceptions
     {
         $this->srcFile = $m->sourceFile;
         $this->bt = $m->needsBacktrace;
-        ObjectRuntime::$btShift = $this->bt && \Compile\Debug::$btObjects ? 5 : 4;
+        // an entry: {name, line, file} (32 bytes), and with frame objects {…, $this, the name it was stored beside} (64)
+        ObjectRuntime::$btShift = !$this->bt ? 4 : (\Compile\Debug::$btObjects ? 6 : 5);
         if (!$this->bt) {
             return;
         }
@@ -741,7 +742,11 @@ trait LowerExceptions
         $lsb = [];
         foreach ($this->callees as $name => $fd) {
             $name = (string)$name;
-            $this->btNames[self::symbol($name)] = $name;
+            // php's name: a specialisation (`array_map$mono$…`) is its base's, a closure `C::{closure:C::m():7}`
+            $p = \strpos($name, '$');
+            $base = $p === false ? $name : \substr($name, 0, $p);
+            $disp = $this->fnDisplay($this->callees[$base] ?? $fd);
+            $this->btNames[self::symbol($name)] = \str_contains($disp, '$') ? $base : $disp;
             for ($p = \strpos($name, '__lsb'); $p !== false; $p = \strpos($name, '__lsb', $p + 1)) {
                 $lsb[\substr($name, 0, $p)][] = $name;
             }
@@ -803,7 +808,7 @@ trait LowerExceptions
         $this->btD1 = $this->f->newVreg();
         $this->emit(new LirOp('addi', $this->btD1, [$this->btD], 1, true));
         $disp = $this->btNames[self::symbol($this->fd->name)] ?? '';
-        if (ObjectRuntime::$btShift === 5 && $this->genPhase === 0 && $disp !== '' && ($this->fd->params[0]->name ?? '') === 'this'
+        if (ObjectRuntime::$btShift === 6 && $this->genPhase === 0 && $disp !== '' && ($this->fd->params[0]->name ?? '') === 'this'
             && ($this->localKind['this'] ?? '') === 'o') {
             // `debug_backtrace`'s `object`: this method's `$this` into the entry naming its frame (the caller's), with
             // the name it is valid beside; the name itself made exact (a virtual call site wrote its first target's)
@@ -815,8 +820,8 @@ trait LowerExceptions
             $pe = $this->alu('add', $this->adrSym(ObjectRuntime::BT), $jo);
             $nm = $this->lit($disp);
             $this->emit(new LirOp('st', -1, [$nm, $pe], 0));
-            $this->emit(new LirOp('st', -1, [$this->local('this'), $pe], 16));
-            $this->emit(new LirOp('st', -1, [$nm, $pe], 24));
+            $this->emit(new LirOp('st', -1, [$this->local('this'), $pe], 24));
+            $this->emit(new LirOp('st', -1, [$nm, $pe], 32));
         }
     }
 
@@ -837,6 +842,7 @@ trait LowerExceptions
         }
         $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0);
         $this->cur->ops[] = new LirOp('st', -1, [$this->kInt($this->curLine), $this->btEnt], 8);
+        $this->cur->ops[] = new LirOp('st', -1, [$this->fileLit(), $this->btEnt], 16);
         $this->cur->ops[] = new LirOp('st', -1, [$this->btD1, $this->adrSym(ObjectRuntime::BT_DEPTH)], 0);
     }
 
@@ -860,11 +866,12 @@ trait LowerExceptions
             // raised inside a builtin (intdiv): php's trace starts with the builtin's own frame, called from this line
             $this->emit(new LirOp('st', -1, [$this->lit($this->raiseFrame), $this->btEnt], 0));
             $this->emit(new LirOp('st', -1, [$this->kInt($this->curLine), $this->btEnt], 8));
+            $this->emit(new LirOp('st', -1, [$this->fileLit(), $this->btEnt], 16));
             $this->call(ObjectRuntime::BT_CAPTURE, [$e, $this->btD1, $this->kInt($cd->propertyOffset('traceNames')),
-                $this->kInt($cd->propertyOffset('traceLines'))], '');
+                $this->kInt($cd->propertyOffset('traceLines')), $this->kInt($cd->propertyOffset('traceFiles'))], '');
         } elseif ($this->btEnt >= 0) {
             $this->call(ObjectRuntime::BT_CAPTURE, [$e, $this->btD, $this->kInt($cd->propertyOffset('traceNames')),
-                $this->kInt($cd->propertyOffset('traceLines'))], '');
+                $this->kInt($cd->propertyOffset('traceLines')), $this->kInt($cd->propertyOffset('traceFiles'))], '');
         }
     }
 

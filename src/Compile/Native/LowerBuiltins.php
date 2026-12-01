@@ -779,7 +779,7 @@ trait LowerBuiltins
         if ($name === '__nat_bt_objs' && $argc === 1) {
             // debug_backtrace's frame objects into a fresh Exception's trace vecs ({@see ObjectRuntime::BT_OBJS})
             $e = $this->expr($a[0]);
-            if ($this->btEnt >= 0 && !$this->btPass && ObjectRuntime::$btShift === 5 && $this->ct->has('Exception')) {
+            if ($this->btEnt >= 0 && !$this->btPass && ObjectRuntime::$btShift === 6 && $this->ct->has('Exception')) {
                 $cd = $this->ct->classes['Exception'];
                 $this->call(ObjectRuntime::BT_OBJS, [$e, $this->btD, $this->kInt($cd->propertyOffset('traceNames')),
                     $this->kInt($cd->propertyOffset('traceLines'))], '');

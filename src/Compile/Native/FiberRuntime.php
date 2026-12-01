@@ -41,9 +41,9 @@ final class FiberRuntime
      * Bytes of a state area: arena [0] cur, [8] head, [16] mark depth, [24] marks buffer, [32] its capacity (bytes);
      * shadow stack [40] base index, [48] entered, [56] saved depth, [64] parked entries, [72] park buffer, [80] its
      * capacity (bytes), [88] the resumer's state area (0 = main), [96] the shadow entry below the base (the fiber's
-     * entry hop names it: php's `{closure}` frame), kept across switches.
+     * entry hop names it: php's `{closure}` frame; 64 bytes, the widest entry), kept across switches.
      */
-    public const CTX = 128;
+    public const CTX = 160;
     public const RESUMER = 88;
     public const BASE_ENT = 96;
     /** The state area {@see SAVE} parked last: the context a load switches away from. */

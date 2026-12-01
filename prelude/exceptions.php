@@ -71,7 +71,8 @@ class Exception implements Throwable
         $n = \count($this->traceNames);
         $i = 0;
         while ($i < $n) {
-            $s = $s . "#" . $i . " " . (($this->traceFiles[$i] ?? '') !== '' ? $this->traceFiles[$i] : $this->file) . "(" . $this->traceLines[$i] . "): " . $this->traceNames[$i] . "()\n";
+            $f = ($this->traceFiles[$i] ?? '') !== '' ? $this->traceFiles[$i] : $this->file;
+            $s = $s . "#" . $i . " " . ($f === "\0" ? "[internal function]" : $f . "(" . $this->traceLines[$i] . ")") . ": " . $this->traceNames[$i] . "()\n";
             $i = $i + 1;
         }
         return $s . "#" . $n . " {main}";
@@ -117,7 +118,8 @@ class Error implements Throwable
         $n = \count($this->traceNames);
         $i = 0;
         while ($i < $n) {
-            $s = $s . "#" . $i . " " . (($this->traceFiles[$i] ?? '') !== '' ? $this->traceFiles[$i] : $this->file) . "(" . $this->traceLines[$i] . "): " . $this->traceNames[$i] . "()\n";
+            $f = ($this->traceFiles[$i] ?? '') !== '' ? $this->traceFiles[$i] : $this->file;
+            $s = $s . "#" . $i . " " . ($f === "\0" ? "[internal function]" : $f . "(" . $this->traceLines[$i] . ")") . ": " . $this->traceNames[$i] . "()\n";
             $i = $i + 1;
         }
         return $s . "#" . $n . " {main}";

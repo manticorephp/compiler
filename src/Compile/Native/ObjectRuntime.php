@@ -37,11 +37,11 @@ final class ObjectRuntime
     public const BT = 'nrt_bt';
     public const BT_DEPTH = 'nrt_bt_depth';
     public const BT_CAP = 4096;
-    /** log2 of an entry's bytes: {name, line}, plus {object, its method's name} when the program calls `debug_backtrace` ({@see LowerExceptions::useTrace}) */
+    /** log2 of an entry's bytes: {name, line, file}, plus {object, its method's name} when the program calls `debug_backtrace` ({@see LowerExceptions::useTrace}) */
     public static int $btShift = 4;
     /** The running context's state area (FiberRuntime), 0 = main never switched: a trace walks it, then its resumers'. */
     public const BT_CTX = 'nrt_bt_ctx';
-    /** `bt_capture(obj, depth, off names, off lines)`: the frames above the caller into a Throwable's trace vecs. */
+    /** `bt_capture(obj, depth, off names, off lines, off files)`: the frames above the caller into a Throwable's trace vecs. */
     public const BT_CAPTURE = '__nrt_bt_capture';
     /** `bt_objs(obj, depth, off names, off lines)`: as {@see BT_CAPTURE}, the lines vec holding each method frame's `$this` word (0: none, or an entry its method did not write) */
     public const BT_OBJS = '__nrt_bt_objs';
@@ -696,6 +696,7 @@ final class ObjectRuntime
         $d = $b->param();
         $offN = $b->param();
         $offL = $b->param();
+        $offF = $objs ? -1 : $b->param();
         $this->rt->bss[self::BT_CTX] = 8;
         $cur = $b->ld($b->adr(self::BT_CTX), 0);
         // pass 1: the frame count over the segments (the running context's, then each resumer's)
@@ -728,6 +729,7 @@ final class ObjectRuntime
         $b->at($go);
         $names = $b->call(ArrayRuntime::ALLOC, [$n, $b->k(0)]);
         $lines = $b->call(ArrayRuntime::ALLOC, [$n, $b->k(0)]);
+        $files = $objs ? -1 : $b->call(ArrayRuntime::ALLOC, [$n, $b->k(0)]);
         // pass 2: the entries, innermost first; the running context's from the ring, a resumer's from its park buffer
         // (its entry below the base from its state area)
         $ring = $b->adr(self::BT);
@@ -786,10 +788,10 @@ final class ObjectRuntime
         if ($objs) {
             // the object entry is the frame's while its method's name still stands beside it (literals are content-named)
             $w = $b->f->newVreg();
-            $b->mov($w, $b->ld($ent, 16));
+            $b->mov($w, $b->ld($ent, 24));
             $stale = $b->block();
             $put = $b->block();
-            $b->cbr('eq', $b->ld($ent, 24), $b->ld($ent, 0), false, $put, $stale);
+            $b->cbr('eq', $b->ld($ent, 32), $b->ld($ent, 0), false, $put, $stale);
             $b->at($stale);
             $b->mov($w, $b->k(0));
             $b->br($put);
@@ -797,6 +799,7 @@ final class ObjectRuntime
             $b->st($w, $b->op('add', $lines, $io), MemoryAbi::ARRAY_HEADER_SIZE);
         } else {
             $b->st($b->ld($ent, 8), $b->op('add', $lines, $io), MemoryAbi::ARRAY_HEADER_SIZE);
+            $b->st($b->ld($ent, 16), $b->op('add', $files, $io), MemoryAbi::ARRAY_HEADER_SIZE);
         }
         $b->addi($i, 1, $i);
         $b->addi($j, -1, $j);
@@ -805,7 +808,11 @@ final class ObjectRuntime
         $b->mov($first, $b->k(0));
         $this->nextSeg($b, $c, $top, $l2, $done);
         $b->at($done);
-        foreach ([[$names, $offN, MemoryAbi::ARRAY_ELEM_HINT_STR], [$lines, $offL, MemoryAbi::ARRAY_ELEM_HINT_INT]] as [$a, $off, $hint]) {
+        $vecs = [[$names, $offN, MemoryAbi::ARRAY_ELEM_HINT_STR], [$lines, $offL, MemoryAbi::ARRAY_ELEM_HINT_INT]];
+        if (!$objs) {
+            $vecs[] = [$files, $offF, MemoryAbi::ARRAY_ELEM_HINT_STR];
+        }
+        foreach ($vecs as [$a, $off, $hint]) {
             $b->st($i, $a, MemoryAbi::ARRAY_LENGTH_OFFSET);
             $b->st($i, $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
             $fl = $b->op('and', $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(~MemoryAbi::ARRAY_ELEM_HINT_MASK));
