@@ -418,6 +418,23 @@ final class Lower
      * next front-end round ({@see \Cli\Commands\CompileCommand}). Never refuses.
      * @return array<string, bool>
      */
+    /**
+     * NBE_EXTERN_TRACE=1 (debug): a function no unit defines (a round-0 demand miss when the stdlib has it) and the chain of
+     * callers the walk reached it through.
+     * @param array<string, string> $seen callee → the caller that first reached it
+     */
+    private static function externTrace(string $callee, string $from, array $seen): void
+    {
+        if (\getenv('NBE_EXTERN_TRACE') !== '1') {
+            return;
+        }
+        $chain = $callee;
+        for ($c = $from, $d = 0; $c !== '' && $d < 12; $c = (string)($seen[$c] ?? ''), $d++) {
+            $chain .= ' <- ' . $c;
+        }
+        \fwrite(\STDERR, 'extern ' . $chain . "\n");
+    }
+
     public static function externCallees(Module $m): array
     {
         /** @var array<string, bool> $externs */
@@ -529,6 +546,9 @@ final class Lower
             }
             if ($fd->isExtern && $fd->ffiSymbol === null) {
                 if ($collect) {
+                    if (!isset($externs[$name])) {
+                        self::externTrace($name, (string)($seen[$name] ?? ''), $seen);
+                    }
                     $externs[$name] = true;
                     continue;
                 }
@@ -683,6 +703,9 @@ final class Lower
                         if (!isset($byName[$callee]) && !isset(self::$undefinedFns[$callee])) {
                             if (!$collect && !self::refused($name, 'native: ' . $name . ': call to non-user function ' . $callee)) {
                                 throw new \RuntimeException('native: ' . $name . ': call to non-user function ' . $callee);
+                            }
+                            if ($collect && !isset($externs[$callee])) {
+                                self::externTrace($callee, $name, $seen);
                             }
                             $externs[$callee] = true;
                         }
@@ -1392,9 +1415,9 @@ final class Lower
                 $this->bindKind($n->keyVar, 'c');
             }
         } elseif ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o') {
-            $this->bindKind($n->valueVar, $n->byRef || isset($this->rp->cellBound[$n->valueVar]) ? 'c' : $this->iterVarKind($n, 'current'));
+            $this->bindKind($n->valueVar, $n->byRef || isset($this->rp->cellBound[$n->valueVar]) || $this->cellRefVar($n->valueVar) ? 'c' : $this->iterVarKind($n, 'current'));
             if ($n->keyVar !== null) {
-                $this->bindKind($n->keyVar, $this->iterVarKind($n, 'key'));
+                $this->bindKind($n->keyVar, $this->cellRefVar($n->keyVar) ? 'c' : $this->iterVarKind($n, 'key'));
             }
         } elseif ($n instanceof Foreach_ && self::dynForeach($n)) {
             $this->bindKind($n->valueVar, 'c');
@@ -1402,13 +1425,13 @@ final class Lower
                 $this->bindKind($n->keyVar, self::dynKeyKind($n));
             }
         } elseif ($n instanceof Foreach_) {
-            $this->bindKind($n->valueVar, self::elemKind($n->array->type));
+            $this->bindKind($n->valueVar, $this->cellRefVar($n->valueVar) ? 'c' : self::elemKind($n->array->type));
             if ($n->keyVar !== null) {
                 $t = $n->array->type;
                 // a key the body reads as a cell is one: a `vec` the front end typed from a string-keyed store (array_map
                 // keeps its input's keys) is hashed at run time
                 $this->bindKind($n->keyVar, $t->isAssoc() || ($t->key !== null && $t->key->kind === Type::KIND_CELL)
-                    || self::readsAsCell($n->body, $n->keyVar) ? 'c' : 'i');
+                    || self::readsAsCell($n->body, $n->keyVar) || $this->cellRefVar($n->keyVar) ? 'c' : 'i');
             }
         } elseif ($n instanceof MemoryOp_ && ($n->op === 'own_local' || $n->op === 'own_local_b')
             && $n->target instanceof LoadLocal) {
@@ -1441,6 +1464,15 @@ final class Lower
             unset($this->locals[$p->name]);
             $this->emit(new LirOp('mov', $this->local($p->name), [$this->cellOf(new LoadLocal($tmp, $p->type))]));
         }
+    }
+
+    /**
+     * A reference local the front end reads as a cell (a callee keeps its box: `bindParam(':id', $id)`, then `foreach ($v as
+     * $id => $data)`): its box holds a cell, the loop boxes each element into it.
+     */
+    private function cellRefVar(string $name): bool
+    {
+        return $this->isRef($name) && self::readsAsCell($this->fd->body, $name);
     }
 
     private static function readsAsCell(Node $n, string $name): bool

@@ -1004,6 +1004,11 @@ trait LowerClosures
             } else {
                 $fd = $byName[$lc] ?? null;
                 if ($fd === null || ($fd->isExtern && $fd->ffiSymbol === null)) {
+                    if ($collect && !isset($externs[$lc]) && \getenv('NBE_EXTERN_TRACE') === '1') {
+                        // debug: a name the thunk table takes that no unit defines, and where its literal sits
+                        \fwrite(\STDERR, 'extern ' . $lc . ' <- thunk' . (isset(self::$fnLits[$lit]) ? ' (callee literal)' : '') . ' <- '
+                            . \implode(',', \array_slice(\array_keys(self::$litFrom[$lit] ?? []), 0, 4)) . "\n");
+                    }
                     if ($collect) {
                         $externs[$lc] = true;
                     }
