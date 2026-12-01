@@ -4281,6 +4281,27 @@ final class InferTypes implements Pass
     private function objUnion(array $arms): Type
     {
         $u = Type::union($arms);
+        if ($u->kind === Type::KIND_UNKNOWN) {
+            // more classes than a static union carries (symfony's HttpException::fromStatusCode: fourteen subclasses in one
+            // `match`): their nearest common base or interface, else a cell — `unknown` rode the arms as raw words
+            /** @var string[] $cls */
+            $cls = [];
+            foreach ($arms as $a) {
+                foreach ($a->kind === Type::KIND_UNION ? $a->atoms : [$a] as $at) {
+                    if ($at->kind !== Type::KIND_OBJ || ($at->class ?? '') === '') { return $u; }
+                    if (isset($this->enums[$at->class])) { return Type::cell(); }
+                    $cls[] = (string)$at->class;
+                }
+            }
+            $lca = $cls[0];
+            $iface = $cls[0];
+            foreach ($cls as $c) {
+                $lca = $lca === '' ? '' : ($c === $lca ? $lca : $this->commonAncestor($lca, $c));
+                $iface = $iface === '' ? '' : ($c === $iface ? $iface : $this->commonInterface($iface, $c));
+            }
+            if ($lca !== '') { return Type::obj($lca); }
+            return $iface !== '' ? Type::obj($iface) : Type::cell();
+        }
         if ($u->kind !== Type::KIND_UNION) { return $u; }
         foreach ($u->atoms as $a) {
             if (isset($this->enums[$a->class ?? ''])) { return Type::cell(); }
