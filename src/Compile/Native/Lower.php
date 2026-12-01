@@ -4714,6 +4714,13 @@ final class Lower
         if ($k === 'a') {
             return $this->arrToStr($n);
         }
+        if ($k === '' && ($n->type->kind === Type::KIND_NULL || $n->type->kind === Type::KIND_VOID)) {
+            // a null value (a void call's): evaluated for its effects, then php's ''
+            if ($n->kind !== Node::KIND_NULL_CONST) {
+                $this->expr($n);
+            }
+            return $this->lit('');
+        }
         if ($k !== 'i') {
             $this->rejectNode($n);
         }

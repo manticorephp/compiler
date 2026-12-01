@@ -1120,6 +1120,8 @@ trait InferCalls
             // no class declares it (an uninstalled package's `$this->bus->dispatch()`): php's "undefined method" when it
             // runs; its never-produced value is a cell, a type every backend can carry
             if ($rt === null && $this->declarersOf($node->method) === []) { $rt = Type::cell(); }
+            // (every candidate void: a run-time dispatch's value is php's null, which a consumer can carry; `void` is no value)
+            if ($rt !== null && $rt->kind === Type::KIND_VOID) { $rt = Type::null_(); }
             if ($rt !== null) { $node->type = $rt; }
         }
         // a receiver of a class nothing declares (`$p = $this->run(); $p->isSuccessful()` with `run(): Process` of an

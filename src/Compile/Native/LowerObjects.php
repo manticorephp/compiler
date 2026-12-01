@@ -838,8 +838,8 @@ trait LowerObjects
             // only a `?Ffi\Ptr` slot is int-class and nullable (`?int` / `?bool` are cells): null is address 0
             return $this->kInt(0);
         }
-        if ($a->type->kind === Type::KIND_NULL && $a->kind !== Node::KIND_NULL_CONST && $pk !== '' && $pk !== 'f') {
-            // a null-typed expression with effects (`return $this->cache[$k] = null;`): evaluated, then null in the slot's class
+        if (($a->type->kind === Type::KIND_NULL || $a->type->kind === Type::KIND_VOID) && $a->kind !== Node::KIND_NULL_CONST && $pk !== '' && $pk !== 'f') {
+            // a null-typed expression with effects (`return $this->cache[$k] = null;`, a void call's value): evaluated, then null in the slot's class
             $this->expr($a);
             return $this->argFor($pk, new \Compile\Mir\NullConst(Type::null_()));
         }
