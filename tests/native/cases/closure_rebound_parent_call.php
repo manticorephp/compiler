@@ -17,3 +17,6 @@ for ($i = 0; $i < 20000; $i++) { $n += strlen((string)$d->defaults(new EnvBag, '
 $m0 = memory_get_peak_usage();
 for ($i = 0; $i < 20000; $i++) { $n += strlen((string)$d->defaults(new EnvBag, 'a')); }
 echo $n, ' ', memory_get_peak_usage() - $m0 < 200000 ? 'flat' : 'grows', "\n";
+class IntBag { public function get(int $i): int { return $i * 2; } }
+class SubInt extends IntBag {}
+var_dump((new SubInt)->get(4));

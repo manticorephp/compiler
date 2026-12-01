@@ -2896,6 +2896,18 @@ trait LowerObjects
             } else {
                 \array_shift($args);
             }
+            foreach ($args as $i => $a) {
+                $p = $fd->params[$i] ?? null;
+                $pk = $p === null ? '' : self::kind($p->type);
+                $ak = self::kind($a->type);
+                if ($p !== null && !$p->byRef && !$p->variadic && $pk !== $ak && $pk !== 'c' && $ak !== 'c' && !($pk === 'f' && $ak === 'i') && $i > (self::takesThis($fd) ? 0 : -1)) {
+                    // a class whose parent's `m` takes another kind there (an arm no bind of this closure reaches): php's TypeError
+                    $this->raise('TypeError', $this->lit($this->ct->classes[$k]->parent . '::' . $m . '(): Argument #' . (string)($i + (self::takesThis($fd) ? 0 : 1))
+                        . ' must be of type ' . $p->type->toString() . ', ' . $a->type->toString() . ' given'), false);
+                    $this->start($this->f->newBlock());
+                    return $this->cellConst(MemoryAbi::CELL_NULL);
+                }
+            }
             $sc = new StaticCall_($this->ct->classes[$k]->parent, $m, $args, $fd->returnType);
             $sc->line = $n->line;
             $sc->ownLive = $n->ownLive;
