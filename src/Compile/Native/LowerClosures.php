@@ -1220,6 +1220,19 @@ trait LowerClosures
                 self::retypeLoads($fd->body, $p->name, $t);
                 continue;
             }
+            if ($this->isRef($p->name)) {
+                // a by-value capture a reference is taken to (a dynamic call some target of which keeps it: symfony
+                // ContractsTrait's `$pool`): the word in a temp, boxed at entry as a by-value param is
+                $tmp = '__pa' . (string)$this->biTmp++;
+                $this->localKind[$tmp] = $k;
+                $this->paramBoxes[$p->name] = [$tmp, $t];
+                if ($k !== 'c' && self::readsAsCell($fd->body, $p->name)) {
+                    // the front end widened the name to a cell (its entry box store): the box holds the value boxed
+                    $this->localKind[$p->name] = 'c';
+                }
+                $this->emit(new LirOp($k === 'f' ? 'ldf' : 'ld', $this->local($tmp), [$env], MemoryAbi::OBJECT_HEADER_SIZE + 8 * $i));
+                continue;
+            }
             $l = $this->local($p->name);
             $this->emit(new LirOp($k === 'f' ? 'ldf' : 'ld', $l, [$env], MemoryAbi::OBJECT_HEADER_SIZE + 8 * $i));
         }
