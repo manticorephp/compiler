@@ -630,6 +630,29 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 31 (2026-12-01, `spike/native-r31`; detail: `stdlib.md` §72)
+
+- symfony-console links natively; `greet Ada`, `list`, no arguments, `greet`, `greet --help`, an unknown command and
+  `--help` byte-identical to php (exit codes too; `--help` differs only in the script name).
+- Native, at root with a case each: foreach over an aggregate whose `getIterator(): \Traversable` unwraps at run time
+  (`__nat_iter_of`); `end()` / `next()` / … of a cell element; `??` / `??=` over uninitialized typed properties; `??`
+  over an array static with no default; returns / params / properties / `new` of a class nothing declares are cells;
+  unfolded constant-expression and array-literal defaults evaluated at the call; string offsets under `??` with cell
+  keys; rebound-closure `parent::m()`; undefined-function traps typed cell; void call values (concat, return, tested);
+  `sprintf(...$parts)`; `set_exception_handler` of a builtin name (and the handler stack's pop hole); string into a bool
+  parameter; isset of a cell local's element; borrowed object `??` over a local.
+- Front end (both backends): a method call on an object of an undeclared class is a cell; a cell-receiver call whose
+  candidates are all void is null; `parent::` with no class is a cell; invoking a union of closures is a cell; a join of
+  more than six object classes is their common base / interface / a cell; `static $x;` filled only by element stores is
+  typed by them; `FunctionDef::$returnHint` (appended).
+- Round 0: `#[Overload]` variants, sscanf's helpers and `PHP_SAPI` are demanded; get_defined_functions()' name table is
+  data. symfony-app round-0 misses 300 → 17 (still 2 rounds), symfony-console 3 → 0 (1 round, cold 25.7 → 18.2 s).
+- symfony-app still refused (handleError, Configuration ciphers closure, DeepClone); no native binary, no routes.
+- Filed: #860 #861 #862 #863 #864 #865 #866 #867 (LLVM gaps the new cases expose).
+- Tally (3 074 cases): **pass 3071, wrong 1, refused 0** (base 3055 / 1 / 0 on 3 058; +16 new cases pass). No case that
+  passed fails. Fixpoint byte-identical; native suite 584 / 0. Linux gate owed (shared front end: InferCalls, InferTypes,
+  InferScans, LowerFns, LowerFromAst, FunctionDef).
+
 ## Round 30 (2026-12-01, `spike/native-r30`; detail: `stdlib.md` §71)
 
 - Front end (both backends): a call-site-refined `array` param whose sites later hand it string / cell keys moves to

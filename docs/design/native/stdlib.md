@@ -4981,3 +4981,147 @@ over the shared files all pass (param, key, docblock, assoc, callsite, refout, p
 tostring, stringable, clone, unset, dyn, closure, static, ternary, openssl_cms). Linux gate owed: shared front end
 (`InferScans`, `LowerFromAst`, `VecCopyOnAssign`, `TypeCheck`, `VivifyRefArgs`, `LowerClasses`, `InferNodes`) and CLI
 (`BuildCommand`).
+
+## 72. Round 31: symfony-console native, the symfony-app refusal tail, the name table out of round 0 (2026-12-01, `spike/native-r31`)
+
+Base: `1e6a7bc46` (round 30). Goals: both symfony apps built natively and byte-identical to php; full-build timing native
+vs LLVM; the cold build's second front-end round.
+
+### symfony-console: links natively, every scenario byte-identical
+
+`build --backend=native` of `examples/symfony-console` links (27 MB → 40 MB binary: the program grew by what the refusals
+hid). `greet Ada`, `list`, no arguments, `greet`, `greet --help`, an unknown command and `--help` print what
+`php -d xdebug.mode=off -d auto_prepend_file=vendor/autoload.php src/app.php` prints, exit codes included (`--help`
+differs only in the script name it shows). The refusals and run-time faults on the way, each fixed at its root with a case:
+
+- **foreach over an aggregate whose `getIterator()` is typed `\Traversable`** (HelperSet): the Iterator protocol was
+  dispatched over every Traversable class (`ArrayObject::rewind`). php calls `getIterator()` again while it answers
+  another aggregate; `__nat_iter_of` (prelude/native/iterators.php) does that at run time and the loop drives the
+  Iterator it returns. `cellForeachObj` keys an aggregate `aggx` when its `getIterator()` is not typed an Iterator, so
+  only those classes take the unwrap; the helper is reached only by a live such `getIterator()` (a first version reached
+  it from every foreach over a cell and pulled ArrayIterator into hello-world programs: 74 KB → 180 KB).
+  `foreach_aggregate_traversable_iter` (native; LLVM #860).
+- **`end($m[1])` of a cell element** (Mbstring polyfill): the cursor family takes an element base through `separated()`;
+  the write-back into a `vec[cell]` the runtime filled with raw words (`preg_match_all`'s out array is ARR-hinted)
+  cellifies the parent first — a boxed word stamped CELL over raw siblings made `$m[0]` read as a float.
+  `cursor_cell_element` (native; LLVM #861).
+- `return $this->cache[$k] = null;` out of a `?T` method: a null-typed expression with effects is evaluated, then null
+  in the slot's class (`return_store_elem_null`).
+- **Classes nothing declares** (uninstalled symfony/process, security, expression-language): a method call on such an
+  object is typed cell (InferCalls); natively returns, parameters, properties and `new` of such a class are cells
+  before the last inference (the object never exists: `new` is php's Error); a declared return hint the front end could
+  not type is a cell (`FunctionDef::$returnHint`, appended). `method_call_undeclared_return_class`,
+  `undeclared_class_object_flow`.
+- a docblock-typed object local stored a cell (`/** @var AsCommand|null */ $a = $cell?->newInstance()`) is a cell
+  local, as the plan owns it (`docblock_obj_local_cell_value`).
+- **`$this->helperSet ??= …` over an uninitialized typed property** raised "must not be accessed before
+  initialization": an object slot is read by its zero word (`quietInit`), a cell slot (`?int $n;`) by the init bit, a
+  typed array property `?? [default]` takes the isset path (`coalesce_uninit_typed_prop`).
+- **`self::$table ??= require …`** (wcswidth): a cell `??` over an array static with no default is unset while its
+  buffer is null, and a typed static store whose value is used as a cell boxes the slot word (the assignment's value
+  was the raw buffer read as a float) (`static_array_coalesce_cell_value`; LLVM #862).
+
+### symfony-app: the refusal tail
+
+Each with its case (aot when both backends agree, native otherwise, the LLVM difference filed):
+
+- `new $cls()` of a class whose constructor default is a constant expression (`MultipleIterator::A | B`, an array
+  literal of constants): evaluated at the call (`argVals`, `withDefaults` share `pureConstExpr`)
+  (`new_dyn_ctor_default_bitop`, `cell_recv_static_method_array_defaults`; LLVM #863).
+- `$uri[$i] ?? null` over a string offset with a cell key local (`Request::create`): the typed offset probe takes a null
+  right; a cell result probes the offset in `probeElem` (`string_offset_coalesce_cell_key`).
+- `static $cache;` (no initialiser) filled only by element stores was typed `int`: typed by those stores
+  (InferScans) (`static_local_no_init_elem_cache`).
+- `fn ($n) => parent::get($n)` in a class without a parent, rebound with `bindTo($bag, $bag::class)`: typed cell; natively
+  the bound object's parent body by class id, an arm whose parent takes another argument kind raises TypeError
+  (`closure_rebound_parent_call`; LLVM #864). ponytail: the scope is taken to be the class of the bound `$this`.
+- `[$post, $files] = @request_parse_body()` under `--allow-undefined-traps`: a call to a function nothing defines is a
+  cell before the last inference (`undefined_fn_destructure`).
+- `unset($this->getService)` of a property only generated code creates: php's no-op (`unset_undeclared_never_stored_prop`).
+- a `match` over fourteen exception subclasses: a join of more object classes than a static union carries (six) types
+  as their nearest common base or interface, else a cell, not `unknown` (InferTypes) (`match_many_object_classes`).
+- a late-static `new static(…)` copy for a subclass whose constructor takes other parameters: an argument php never
+  coerces (a string at an object parameter) raises the boundary TypeError (`new_static_lsb_ctor_mismatch`).
+- a `null|array` cell subject's Iterator arm binds its mixed key into an int / string loop variable by php's coercion
+  (`foreach_cell_subject_typed_key_iterator_arm`).
+- a cell-receiver call whose candidates all return void is typed null; a null / void value concatenates as '' and
+  returns as the null string or php's TypeError (`cell_recv_void_method_value`, `return_void_call_value`); tested or
+  negated it is false (`void_call_in_condition`).
+- a comparison operand that throws (`$class::getLoader() === $l` with no declarer) raises (`dyn_static_call_no_declarer_cmp`).
+- `sprintf(...$parts)`: the arguments packed, the format the pack's first element (`__nat_sprintf_pack`)
+  (`sprintf_spread_format`; LLVM #865).
+- invoking a union of closures is a cell; a reference whose box holds a typed word goes to a by-ref dynamic target as a
+  temp cell box, written back; such a reference read as a cell boxes by its class (`invoke_closure_union_byref_elsewhere`).
+- `($parent ?? $this->parent ?? $this)->getPath()`: a borrowed object `??` over a local, its fresh default held by the
+  site (`coalesce_obj_param_chain`).
+- `set_exception_handler('is_int')` (ErrorHandler's probe): a builtin's name goes on the PHP handler stack and the call
+  answers the previous handler; the stack popped with `unset`, so the next push landed past a hole and `restore` read
+  an undefined key (`set_exception_handler_builtin_name_probe`; LLVM #866).
+- a string / float argument into a `bool` parameter coerces by truthiness (`string_into_bool_param`; LLVM #867).
+- `isset($t[1])` of a cell local takes the cell probe; a cell local where an array goes unboxes it
+  (`ternary_cell_local_array_arm`).
+
+`NBE_REJECT_TRACE=1` now prints the source `file:line` the refusal met: with the parallel lowering each worker that
+refuses prints its own, so one build names several refusals (`NBE_REFUSE_ALL` lowers everything in one process: past 8 GB
+on this app, not usable).
+
+Still refused at the end of the round (from the per-worker traces): `ErrorHandler::handleError` (`[$lightTrace[0]]`, a
+cell element into a typed array literal), `Configuration` (`in_array($v, $ciphers, true)` with `$ciphers` assigned inside
+the condition), `DeepClone::finalizeDeferred` (a by-ref argument of `resolveWithMask`). No native symfony-app binary yet,
+so no route was served natively.
+
+### Round 0 for name tables (the cold build's second front-end round)
+
+A cold build (no rounds hint) of symfony-app ran the front end twice: round 0 missed 300 stdlib functions. Where they came
+from (a temporary trace of `namedInternals`' externs): 283 were the literals of `__mc_defined_functions`, the generated
+body of `get_defined_functions()` that lists every function this build knows. The walk took it as user code, so every
+name in it fed the dynamic-call thunk table (CallableFlow's "any string" fallback) and each needed its stdlib body. It is
+data: the walk no longer reads its literals (ponytail: a program that calls a name read out of that table gets no
+thunk). Three more were demand gaps: an `#[Overload('array_fill')]` stdlib variant (`array_fill__int`, chosen by
+ResolveOverloads) is now indexed under its base name too (rebuilt from the unit text on thaw: the index cache stores no
+alias), `sscanf` with output variables demands `__mc_scanf_vals` / `__mc_scanf_ret`, `PHP_SAPI` demands `php_sapi_name`.
+Case `round0_demand_sapi_sscanf_overload` (the base compiler fails it under `NBE_ROUNDS=1` naming all four).
+
+| cold build | round-0 misses | rounds | wall | user | peak footprint |
+|---|---|---|---|---|---|
+| symfony-console, before | 3 | 2 | 25.7 s | 56.1 s | 0.92 GB |
+| symfony-console, after | 0 | 1 | 18.2–19.2 s | 48.2–51.7 s | 0.73 GB |
+| symfony-app (to its refusal), before | 300 | 2 | 147.6 s | 200.1 s | 2.78 GB |
+| symfony-app (to its refusal), after | 17 | 2 | 150.3–154.4 s | 195.9–199.2 s | 2.68–2.74 GB |
+
+symfony-app keeps a second round over 17 misses (the openssl x509 prelude's `__mc_ossl_*`, the Ds float buffers'
+`__mc_nbuf_*_f`, `connection_status`): prelude bodies reached through the thunk table, whose dependencies round 0 does not
+follow from a name it only learns in the walk. The front end still runs twice, so the app's cold time did not move; the
+next step is to demand a prelude unit's dependencies for every name the thunk table can take (the `l:` keys of array
+literals in files without a dynamic call: CallableFlow's fallback answers every array string of the program, round 0
+only those of files that call a computed value).
+
+### Full-build timing (same compiler, macOS arm64, 8 jobs)
+
+`build manticore.json`, cold = first build after the compiler was rebuilt (no rounds hint, no part cache), warm = the
+next one. symfony-app native stops at its refusal (after the front end and the walk; its lowering workers refuse).
+
+| | wall | user | peak footprint | phases (native) |
+|---|---|---|---|---|
+| symfony-console native, cold | 19.2 s | 51.7 s | 0.73 GB | front end 8.2 s (1 round), reachable 9.2 s (8 425 fns), lowered + linked by 19.2 s |
+| symfony-console native, warm | 12.9 s | 16.6 s | 0.73 GB | front end 8.2 s, part cache serves the lowering |
+| symfony-console LLVM, cold | 29.6 s | 95.5 s | 0.79 GB | |
+| symfony-console LLVM, warm | 10.1 s | 9.9 s | 0.79 GB | |
+| symfony-app native, cold (to refusal) | 154.4 s | 195.9 s | 2.68 GB | front end 104.7 s (2 rounds), reachable 112.4 s (40 550 fns) |
+| symfony-app native, warm (to refusal) | 103.1 s | 157.5 s | 2.03 GB | front end 54.7 s (1 round, hinted) |
+| symfony-app LLVM, cold | 177.9 s | 689.7 s | 3.04 GB | |
+| symfony-app LLVM, warm | 72.3 s | 75.1 s | 3.04 GB | |
+
+Native beats LLVM on a cold console build (0.65× wall, 0.54× user, 0.93× peak); warm, LLVM is ahead (10.1 s vs
+12.9 s wall: native re-runs its 8 s front end and the walk). The app comparison waits for
+a native link.
+
+### Gates
+
+On `4e6bd4b5d` (docs after): `bin/build` three times, gen1 == gen2 == gen3 (`e9a131d4f5964002`). Native suite 584 / 0,
+scaling ok. Tally (3 074 cases): **pass 3071, wrong 1 (`var_dump_closure_nested`, as before), refused 0, skip 2**
+(base 3055 / 1 / 0 / 2 on 3 058): no case that passed fails, the 16 new aot cases pass. `xfail -k native`: #853 XFAIL.
+symfony-console native rebuilt on that commit: the seven scenarios as above. LLVM `run.sh -k` subsets over the shared
+files (static, closure, parent, method, match, ternary, union, invoke, coalesce, undeclared, void, concat, sprintf,
+foreach, prop_, return, interface, exception_handler and the new cases' names): all pass. Linux gate owed: shared front end
+(`InferCalls`, `InferTypes`, `InferScans`, `LowerFns`, `LowerFromAst`, `FunctionDef`).
