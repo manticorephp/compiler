@@ -2011,6 +2011,14 @@ trait LowerArrays
                 return $r;
             }
         }
+        if ($base instanceof \Compile\Mir\PropertyAccess_ && $this->reboundThis($base->object)) {
+            // `$this->p[$k] = v` in a closure a bind hands another class's object (`Closure::bind(fn () => …, $options,
+            // $options)`): the bound object's class at run time, through the cell receiver's switch
+            $this->anyVis = true;
+            $r = $this->cellRecvStoreElement($n);
+            $this->anyVis = false;
+            return $r;
+        }
         if (($pa = $this->cellSlotView($base)) !== null) {
             $n = clone $n;
             $n->array = $pa;
