@@ -5125,3 +5125,73 @@ symfony-console native rebuilt on that commit: the seven scenarios as above. LLV
 files (static, closure, parent, method, match, ternary, union, invoke, coalesce, undeclared, void, concat, sprintf,
 foreach, prop_, return, interface, exception_handler and the new cases' names): all pass. Linux gate owed: shared front end
 (`InferCalls`, `InferTypes`, `InferScans`, `LowerFns`, `LowerFromAst`, `FunctionDef`).
+
+## 73. Round 32: the symfony-app refusal tail (unfinished), round 0 complete, native trace files and names (2026-12-01, `spike/native-r32`)
+
+Base: `283cd626f` (round 31). Goals: symfony-app linked natively and byte-identical to php; the cold build in one front-end
+round; native exception traces; the warm symfony-console build. **Stopped on request before symfony-app linked**: no
+native route was served, goal 4 (warm build phase split) was not started, and the end gates (fixpoint, native suite run at
+the end, tally, `xfail -k native`) were not run. A mid-round full native suite (590 cases) passed after the round-0 fix below.
+
+### Native traces (goal 3)
+
+Shadow-stack entries held {name, line} only, so every frame printed the exception's own file. An entry is now {name, line,
+file} (32 bytes; 64 with `debug_backtrace` frame objects: this at 24, its name at 32), `__nrt_bt_capture` fills `traceFiles`,
+and an internal (prelude) caller is `"\0"`: no file, `[internal function]` in `getTraceAsString`. Frame names are php's: a
+specialisation (`array_map$mono$…`) is its base's, a closure `C::{closure:C::m():7}`. A trait method's file is the trait's
+(front end, `LowerClasses`; it also fixed the compiler's own refusal traces). Case `trace_frame_names_files`.
+
+### Round 0 complete (goal 2)
+
+The 17 round-0 misses of symfony-app came from two gaps: array-element strings counted only in files that call a computed
+value (PdoCaster's `'CONNECTION_STATUS'` names `connection_status`), and functions of a loaded prelude file reached by name
+(`ReflectionFunction::invoke` → `openssl_cms_sign` → `__mc_ossl_*`; unserialize-by-name → `Ds\FloatTypedArray` →
+`__mc_nbuf_*_f`). Round 0 now takes array strings of every file, and when the program's own roots hold a by-name construct
+(a dynamic call, `new $c`, function reflection, `unserialize`) every unit of a loaded prelude file (`u:` work items). A first
+version decided that from transitive roots: prelude/native bodies name the dynamic-call family themselves, so every program
+pulled `debug_backtrace` and turned the shadow stack on (four crash cases printed an extra section); fixed before commit.
+`NBE_EXTERN_TRACE=1` prints the caller chain of each missing function. Case `round0_prelude_file_siblings`.
+
+| symfony-app cold (to its refusal) | round-0 misses | rounds | wall | user | peak footprint |
+|---|---|---|---|---|---|
+| base | 17 | 2 | 154 s | 196 s | 2.68 GB |
+| after | 0 | 1 | 113–121 s | 191–230 s | 2.38 GB |
+
+### symfony-app refusal tail (goal 1, unfinished)
+
+Each fixed at its root with a case (aot when both backends agree):
+
+- arrow fn assigning a name the outer scope never had (Configuration ciphers): a by-value capture of an undefined name seeds
+  null, not unknown (`$this` stays unknown) — `arrow_fn_undefined_capture_assigned_in_cond`;
+- `array &$refs` forwarded to an untyped `&$refs` (DeepClone) rides a cell — `byref_array_param_forwarded_to_untyped_ref`;
+- an enum-array param handed a scalar on a cell receiver's arm raises TypeError — `cell_recv_enum_array_param_scalar_arg`;
+- a bare-array static storing / taking a REF of an element gets cell elements — `static_array_ref_elem_alias`;
+- foreach key / value variables a callee keeps by reference (PdoAdapter `bindParam`) bind into their cell box, in the typed,
+  dynamic and cell-subject loops — `foreach_binds_kept_ref_vars`, `pdo_bindparam_foreach_key_ref`, `pdo_bindparam_dyn_foreach_kept_key`;
+- computed level keys of a reference (`&$refs[-$rid]`, `f($b[$x . 'trace'])`, `&self::$c[$this->r]`) evaluated once —
+  `ref_elem_computed_key_dyn_prop`, `byref_elem_arg_concat_key`;
+- `clone` of a non-object raises php 8.5's TypeError — `clone_non_object_value` (LLVM #869);
+- an element write through `$this` of a rebound closure, or of a closure whose class lacks the property (dead bind site) —
+  `closure_rebound_this_prop_elem_store`, `closure_dead_bind_this_prop_elem`;
+- a catch of a class nothing declares never matches — `catch_undeclared_class_never_matches` (LLVM #870);
+- a by-ref capture of a local bound to a property — `closure_byref_capture_prop_ref`;
+- an element write to a stdClass dynamic property — `stdclass_dyn_prop_elem_append`;
+- `parent::m()` / methods of a class whose parent chain reaches an undeclared class (KernelBrowser, Translator) —
+  `parent_call_undeclared_grandparent`, `method_of_class_with_undeclared_parent`;
+- a throw arm / void value boxed as a value — `coalesce_assign_throw_arm`;
+- an erased array literal holding a cell (variadic pack) — `cell_recv_variadic_pack_cell_arg`;
+- an object narrowed after the coercion pass into a string param — `narrowed_obj_into_inherited_string_param` (LLVM #872);
+- `$v = $r = &f()` and `null !== $e = &self::$c[$k]` (a binding used as a value) — `chained_assign_ref_bind_value`,
+  `ref_bind_value_static_elem_prop_key`;
+- an untyped `: array` recursive return — `recursive_bare_array_return`;
+- a ternary of a typed record and a cell-element union — `ternary_record_and_cell_union_arms`;
+- `substr` of a number — `substr_numeric_subject`;
+- a property read of an object of an undeclared class (dead after `instanceof`) — `prop_read_undeclared_class_narrowed`.
+
+Still refused at the stop: `FFICaster::castFFIPointer` (a borrowed `match` whose fresh array arms differ in shape from the
+result; a site-held version crashed and was dropped). An uncommitted, unbuilt edit treats a function with a required
+parameter hinted with an undeclared class (`CType $type` without ext/ffi) as dead, which would remove it.
+
+Filed: #869 #870 #871 (a recursive append of nested vecs typed three ways: LLVM segfaults, native raises) #872.
+Shared files touched (Linux gate owed): `VivifyRefArgs`, `InferScans`, `InferTypes`, `InferNodes`, `InferCalls`,
+`LowerClasses`, `LowerFromAst`, `prelude/exceptions.php`.

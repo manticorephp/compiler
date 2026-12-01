@@ -630,6 +630,17 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 32 (2026-12-01, `spike/native-r32`; detail: `stdlib.md` §73) — UNFINISHED (stopped on request)
+
+- symfony-app does NOT link natively yet: ~25 refusal-tail fixes with cases; still refused at `FFICaster::castFFIPointer`
+  (borrowed `match` of differently shaped fresh array arms). No native route served; goal 4 (warm build) not started.
+- Native traces: entries carry the call site's file; php's frame names for closures / specialisations; `[internal function]`;
+  a trait method's file is the trait's (front end).
+- Round 0 complete for symfony-app (17 misses → 0, one front-end round; cold to refusal 154 s → 113–121 s, peak 2.68 → 2.38 GB).
+- Filed #869 #870 #871 #872. End gates (fixpoint, native suite, tally, xfail) NOT run; a mid-round native suite passed 590/0
+  before the last ~6 commits. Linux gate owed (shared front end: VivifyRefArgs, InferScans, InferTypes, InferNodes, InferCalls,
+  LowerClasses, LowerFromAst; prelude/exceptions.php).
+
 ## Round 31 (2026-12-01, `spike/native-r31`; detail: `stdlib.md` §72)
 
 - symfony-console links natively; `greet Ada`, `list`, no arguments, `greet`, `greet --help`, an unknown command and
