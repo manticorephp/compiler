@@ -448,6 +448,21 @@ trait LowerArrays
         }
     }
 
+    /**
+     * `$this->p` in a closure whose lexical class declares no `p` (and no `__get`): the closure only runs bound to another
+     * object (its bind site may be gone with a dead branch: `$redis instanceof \Predis\ClientInterface` of an absent package)
+     */
+    private function closureThisLacks(\Compile\Mir\PropertyAccess_ $pa): bool
+    {
+        if (!\str_starts_with($this->fn, '__closure_') || !($pa->object instanceof LoadLocal) || $pa->object->name !== 'this'
+            || self::kind($pa->object->type) !== 'o') {
+            return false;
+        }
+        $c = \ltrim((string)$pa->object->type->class, '\\');
+        return $this->ct->has($c) && !$this->ct->isInterface($c) && $this->ct->classes[$c]->propertyOffset($pa->property) < 0
+            && $this->magicFn($pa->object->type, $pa->property, '__get') === '';
+    }
+
     /** A local, a literal, or int arithmetic over them (`&$refs[-$rid]`): the same word every time, nothing to free. */
     private static function pureKeyExpr(Node $idx): bool
     {
@@ -2011,7 +2026,7 @@ trait LowerArrays
                 return $r;
             }
         }
-        if ($base instanceof \Compile\Mir\PropertyAccess_ && $this->reboundThis($base->object)) {
+        if ($base instanceof \Compile\Mir\PropertyAccess_ && ($this->reboundThis($base->object) || $this->closureThisLacks($base))) {
             // `$this->p[$k] = v` in a closure a bind hands another class's object (`Closure::bind(fn () => …, $options,
             // $options)`): the bound object's class at run time, through the cell receiver's switch
             $this->anyVis = true;
