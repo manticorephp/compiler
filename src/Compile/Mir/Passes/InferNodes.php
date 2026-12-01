@@ -2358,6 +2358,14 @@ trait InferNodes
                 && $this->armElemsDisagree($t->element, $e->element)
                 ? Type::assoc($u->key, Type::cell()) : $u;
         }
+        // One arm's elements cells, the other's a typed class (DateCaster's `$f ? $p : $p + $a` over an erased `$a`):
+        // cells, as the typed arm can be boxed into and the cell one cannot be read as the other's class.
+        elseif ($t->isArray() && $e->isArray() && $t->element !== null && $e->element !== null
+            && ($t->element->kind === Type::KIND_CELL) !== ($e->element->kind === Type::KIND_CELL)
+            && $t->element->kind !== Type::KIND_UNKNOWN && $e->element->kind !== Type::KIND_UNKNOWN) {
+            $node->type = $t->key === null && $e->key === null ? Type::vec(Type::cell())
+                : Type::assoc($t->key !== null && $e->key !== null && $t->key->kind === $e->key->kind ? $t->key : Type::cell(), Type::cell());
+        }
         elseif ($this->armArrayJoin($t, $e) !== null) { $node->type = $this->armArrayJoin($t, $e); }
         elseif ($t->kind === $e->kind)        { $node->type = $t; }
         elseif (($t->kind === Type::KIND_OBJ || $t->kind === Type::KIND_UNION)

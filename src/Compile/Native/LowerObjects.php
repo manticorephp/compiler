@@ -1519,6 +1519,10 @@ trait LowerObjects
         if ($k === Node::KIND_CAST && $arm->type->kind === Type::KIND_STRING) {
             return $this->freshStr($arm);
         }
+        if ($k === Node::KIND_ADD && $arm->type->isArray()) {
+            // `$p + $a`: the union is a fresh +1 array ({@see arrayUnion})
+            return true;
+        }
         if ($k === Node::KIND_CAST && $arm->type->isArray()) {
             // `(array)$o`: a fresh view
             return self::freshArr($arm);
