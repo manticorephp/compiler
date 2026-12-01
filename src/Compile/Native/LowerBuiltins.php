@@ -948,12 +948,12 @@ trait LowerBuiltins
             $this->emit(new LirOp('add', $d, [$t, $off]));
             return $this->aluK('addi', $d, MemoryAbi::STRING_HEADER_SIZE);
         }
-        if ($name === 'substr' && ($argc === 2 || $argc === 3) && (self::kind($a[0]->type) === 's' || self::kind($a[0]->type) === 'c')
+        if ($name === 'substr' && ($argc === 2 || $argc === 3) && \in_array(self::kind($a[0]->type), ['s', 'c', 'i', 'f'], true)
             && (self::kind($a[1]->type) === 'i' || self::kind($a[1]->type) === 'c') && ($argc === 2 || self::kind($a[2]->type) === 'i' || self::kind($a[2]->type) === 'c'
                 || $a[2] instanceof NullConst)) {
             $mark = \count($this->tmpV);
-            $cellS = self::kind($a[0]->type) === 'c';
-            // a cell subject: its php string form, a +1 this call gives back
+            $cellS = self::kind($a[0]->type) !== 's';
+            // a cell / int / float subject (`substr($interval->f, 2)`): its php string form, a +1 this call gives back
             $s = $cellS ? $this->strOperand($a[0]) : $this->expr($a[0]);
             if ($cellS) {
                 $this->pushTmp($s, 's');
