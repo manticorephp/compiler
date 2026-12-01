@@ -1022,6 +1022,13 @@ trait LowerObjects
                 $vals[] = $t;
                 continue;
             }
+            if ($pk === 's' && self::kind($a->type) === 'o' && self::enumOf($a->type) === null && !$p->byRef) {
+                // an object at a string parameter the front end narrowed after its coercion pass (`$a instanceof Parameter ?
+                // $c->hasParameter($a)`): php's coercive `__toString`
+                $cast = new \Compile\Mir\Cast('string', $a, Type::string_());
+                $cast->line = $a->line;
+                $a = $cast;
+            }
             $v = $this->argFor($pk, $a);
             if (!$this->holdIfFresh($a, $v)) {
                 $this->holdPropArg($a, $v);
