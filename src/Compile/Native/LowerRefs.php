@@ -1661,9 +1661,60 @@ trait LowerRefs
      * `a_ref_slot` chained per level, the base in a frame slot (pinned-base rule: nothing the callee can
      * reach relocates that buffer during the call).
      */
+    /**
+     * An element argument by reference whose level keys are computed (`f($b[$x . 'trace'])`): each such key evaluated
+     * once, outermost first as php does, into a synthetic local the binding's walk reads again; a fresh string key is
+     * held by the site (until the statement runs again or the frame ends), past any write-back after the call.
+     */
+    private function hoistRefKeys(Node $a): Node
+    {
+        if (!($a instanceof ArrayAccess_)) {
+            return $a;
+        }
+        /** @var ArrayAccess_[] $chain innermost level last */
+        $chain = [];
+        for ($b = $a; $b instanceof ArrayAccess_; $b = $b->array) {
+            $chain[] = $b;
+        }
+        $impure = false;
+        foreach ($chain as $lv) {
+            $ix = $lv->index;
+            if (!($ix instanceof LoadLocal || $ix instanceof \Compile\Mir\IntConst || $ix instanceof \Compile\Mir\StringConst || $ix->kind === Node::KIND_NULL_CONST
+                || self::pureKeyExpr($ix))) {
+                $impure = true;
+            }
+        }
+        if (!$impure) {
+            return $a;
+        }
+        $inner = $chain[\count($chain) - 1]->array;
+        for ($i = \count($chain) - 1; $i >= 0; $i--) {
+            $c = clone $chain[$i];
+            $c->array = $inner;
+            $ix = $c->index;
+            if (!($ix instanceof LoadLocal || $ix instanceof \Compile\Mir\IntConst || $ix instanceof \Compile\Mir\StringConst || $ix->kind === Node::KIND_NULL_CONST
+                || self::pureKeyExpr($ix))) {
+                $kk = $this->keyKind($ix);
+                $kv = $this->expr($ix);
+                if ($kk === 's' && $this->freshStr($ix)) {
+                    $this->holdCellResult($this->boxPayload($kv, MemoryAbi::CELL_TAG_PTR));
+                } elseif ($kk === 'c' && $this->cellOwned($ix)) {
+                    $this->holdCellResult($kv);
+                }
+                $kn = "\0rkey" . (string)$this->nCellRecv++;
+                $this->locals[$kn] = $kv;
+                $this->localKind[$kn] = $kk;
+                $c->index = new LoadLocal($kn, $ix->type);
+            }
+            $inner = $c;
+        }
+        return $inner;
+    }
+
     private function refArg(Param $p, Node $a, ?FunctionDef $ctx = null, int $pi = 0, int $line = 0): int
     {
         $pk = self::kind($p->type);
+        $a = $this->hoistRefKeys($a);
         $root = $a;
         /** @var ArrayAccess_[] $levels */
         $levels = [];
