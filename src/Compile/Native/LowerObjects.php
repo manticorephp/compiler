@@ -1868,6 +1868,15 @@ trait LowerObjects
     /** `$o->p` read: a BORROW of the slot's word (a fresh scalar-yielding base is released after). */
     private function propertyAccess(PropertyAccess_ $n): int
     {
+        $oc = $n->object->type->kind === Type::KIND_OBJ ? \ltrim((string)$n->object->type->class, '\\') : '';
+        if ($oc !== '' && $oc !== 'Ffi\\Ptr' && !$this->ct->has($oc) && !$this->ct->isInterface($oc) && self::enumOf($n->object->type) === null) {
+            // an object of a class nothing declares (`$r instanceof CliRequest && $r->command` of an uninstalled
+            // symfony/console): no such object exists, the read never runs; what it would meet is php's Error
+            $this->raise('Error', $this->lit('Class "' . $oc . '" not found'), false);
+            $this->start($this->f->newBlock());
+            $k = self::kind($n->type);
+            return $k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : ($k === 'f' ? $this->asF(new \Compile\Mir\FloatConst(0.0, Type::float_())) : $this->kInt(0));
+        }
         if ($n->property === 'address' && $n->object->type->kind === Type::KIND_OBJ && $n->object->type->class === 'Ffi\\Ptr' && !$this->ct->has('Ffi\\Ptr')) {
             // `$p->address`: the pointer word itself
             return $this->expr($n->object);
