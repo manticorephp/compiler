@@ -2040,6 +2040,28 @@ final class Lower
             $this->cellForeachObj($sub, $this->cellOf($n->array));
             return;
         }
+        if ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o' && !$n->byRef && $this->travOnly($n->array->type)) {
+            // the same over a fresh subject (`foreach ($rows->getIterator() as …)` typed `Traversable`: symfony-console
+            // Table::render): held by the loop as foreachIter holds its subject, released after it (a `return` out of the
+            // body releases it with the loops' other objects)
+            $mark = \count($this->tmpV);
+            $subj = $this->expr($n->array);
+            $owns = \count($this->iterObjOwned);
+            $this->holdIfFresh($n->array, $subj);
+            $this->iterObjOwned[] = $subj;
+            $tn = "\0trv" . (string)$this->kfN++;
+            $this->locals[$tn] = $subj;
+            $this->localKind[$tn] = 'o';
+            $sub = clone $n;
+            $sub->array = new LoadLocal($tn, $n->array->type);
+            $sub->iterClass = '';
+            $sub->iterAggregate = false;
+            $this->cellForeachObj($sub, $this->cellOf($sub->array));
+            $this->truncTmp($mark);
+            $this->iterObjOwned = \array_slice($this->iterObjOwned, 0, $owns);
+            $this->objRelease($subj);
+            return;
+        }
         if ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o') {
             $this->foreachIter($n);
             return;
