@@ -2058,14 +2058,18 @@ final class InferTypes implements Pass
      * @param array<string, Type> $observed
      * @param array<string, bool> $unusable
      */
-    private function collectStaticPropElemStores(Node $n, array &$observed, array &$unusable): void
+    private function collectStaticPropElemStores(Node $n, array &$observed, array &$unusable, array &$refStored): void
     {
         if ($n->kind === Node::KIND_STORE_ELEMENT) {
             $se = $n;
             if ($se->array->kind === Node::KIND_STATIC_PROP) {
                 $key = $se->array->global;
                 $vt = $se->value->type;
-                if (!$this->isBoxablePropElem($vt)) {
+                if ($se->value->kind === Node::KIND_REF_CELL) {
+                    // `self::$c[$a] = &self::$c[$b]`: a REF lives only in a cell element, whatever the other stores hold
+                    $refStored[$key] = true;
+                    $observed[$key] = Type::cell();
+                } elseif (!$this->isBoxablePropElem($vt)) {
                     $unusable[$key] = true;
                 } elseif (!isset($observed[$key])) {
                     $observed[$key] = $vt;
@@ -2085,7 +2089,7 @@ final class InferTypes implements Pass
                 if ($root->kind === Node::KIND_STATIC_PROP) { $observed[$root->global] = Type::cell(); }
             }
         }
-        foreach (Walk::children($n) as $c) { $this->collectStaticPropElemStores($c, $observed, $unusable); }
+        foreach (Walk::children($n) as $c) { $this->collectStaticPropElemStores($c, $observed, $unusable, $refStored); }
     }
 
     /**

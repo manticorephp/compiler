@@ -739,15 +739,17 @@ trait InferScans
         /** @var array<string, Type> */
         $observed = [];   // global cell symbol → element Type (cell when mixed)
         $unusable = [];   // global cell symbol → true
+        /** @var array<string, bool> $refStored global cell symbol → a REF element is stored */
+        $refStored = [];
         foreach ($module->functions as $fn) {
             if (!$this->bodyHas($fn, 'se:' . Node::KIND_STATIC_PROP)
                 && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)) { continue; }
-            $this->collectStaticPropElemStores($fn->body, $observed, $unusable);
+            $this->collectStaticPropElemStores($fn->body, $observed, $unusable, $refStored);
         }
         /** @var array<string, Type> $targets */
         $targets = [];
         foreach ($observed as $g => $elem) {
-            if (isset($unusable[$g])) { continue; }
+            if (isset($unusable[$g]) && !isset($refStored[$g])) { continue; }
             $ek = $elem->kind;
             $ok = $ek === Type::KIND_STRING || $ek === Type::KIND_INT
                 || $ek === Type::KIND_FLOAT || $ek === Type::KIND_BOOL
