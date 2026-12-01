@@ -1,0 +1,9 @@
+object(Req)#1 (2) {
+  ["a"]=>
+  string(1) "y"
+  ["b"]=>
+  int(3)
+}
+bool(true)
+string(1) "q"
+12122

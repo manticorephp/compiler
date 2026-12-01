@@ -1741,7 +1741,9 @@ trait InferScans
             // element held no REF cell for `array_pop($data[$h])`.
             foreach ($cells as $name => $cell) {
                 $it = $initTypes[$name] ?? null;
-                if ($cell === '' || $it === null || !$it->isArray() || !$this->isErasedArrayType($it) || isset($observed[$name])) { continue; }
+                // (so does `static $cache;` with no initialiser that only element stores fill: `$cache[$k] ??= new C()`)
+                $bare = $it === null && !isset($kinds[$name]);
+                if ($cell === '' || (!$bare && ($it === null || !$it->isArray() || !$this->isErasedArrayType($it))) || isset($observed[$name])) { continue; }
                 /** @var array{0: ?Type, 1: bool, 2: bool, 3: bool} $acc element join, string key seen, unusable store seen, `[]` stored */
                 $acc = [null, false, false, false];
                 $this->collectStaticElemStores($fn->body, $name, $acc);
