@@ -2239,6 +2239,9 @@ trait LowerCells
         if ($base instanceof \Compile\Mir\PropertyAccess_ && self::kind($base->object->type) === 'c') {
             return $this->cellRecvStoreElement($n);
         }
+        if ($base instanceof \Compile\Mir\PropertyAccess_ && self::kind($base->object->type) === 'o' && $this->bagProp($base->object->type, $base->property)) {
+            return $this->bagStoreElement($n, $base);
+        }
         $this->cellBaseCheck($base);
         $append = $n->index->kind === Node::KIND_NULL_CONST;
         $kk = $append ? '' : $this->keyKind($n->index);
@@ -2531,6 +2534,32 @@ trait LowerCells
         }
         /** @var \Compile\Mir\ArrayAccess_ $node */
         return $node;
+    }
+
+    /**
+     * `$o->p[$k] = v` on a dynamic property of a bag class (`(object) [...]`'s stdClass): the bag's cell taken out (its slot
+     * left null, so the write separates nothing it shares), written as an owned cell local, put back.
+     * ponytail: a key or value that reads `$o->p` itself sees null while the write is under way.
+     */
+    private function bagStoreElement(\Compile\Mir\StoreElement $n, \Compile\Mir\PropertyAccess_ $base): int
+    {
+        $o = $this->bagRecv($base->object, 'store');
+        $this->late[self::BAG_GET] = true;
+        $this->late[self::BAG_SET] = true;
+        $cur = $this->orNull($this->call(self::BAG_GET, [$o, $this->lit($base->property)], 'i'));
+        $this->cellRetain($cur);
+        $this->call(self::BAG_SET, [$o, $this->lit($base->property), $this->cellConst(MemoryAbi::CELL_NULL)], '');
+        $tn = "\0bagel" . (string)$this->nCellRecv++;
+        $this->localKind[$tn] = 'c';
+        $this->ownLocals[$tn] = true;
+        $this->emit(new LirOp('mov', $this->local($tn), [$cur]));
+        $sn = clone $n;
+        $sn->array = new LoadLocal($tn, Type::cell());
+        $r = $this->cellStoreElement($sn);
+        $this->call(self::BAG_SET, [$o, $this->lit($base->property), $this->locals[$tn]], '');
+        $this->checkExc($this->stmtLive);
+        unset($this->ownLocals[$tn]);
+        return $r;
     }
 
     /** A cell base an element write may separate in place: an owned local, or a cell property of a local's object. */
