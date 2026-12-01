@@ -1329,7 +1329,13 @@ trait LowerBuiltins
             $this->ownOp($fe->ownDropValue);
             $this->assign($this->local($fe->valueVar), $val);
         }
-        if ($fe->keyVar !== null) {
+        if ($fe->keyVar !== null && $this->isRef((string)$fe->keyVar) && ($this->localKind[(string)$fe->keyVar] ?? '') === 'c') {
+            // a key variable a callee keeps by reference (`bindParam(1, $id)`) lives in a box: the key (+1) replaces what it holds
+            $kv = $this->call(ArrayRuntime::KEY_CELL_AT, [$arr, $i], 'c');
+            $old = $this->cellMark($this->ldw($this->boxAt((string)$fe->keyVar), 0));
+            $this->refPut((string)$fe->keyVar, $kv);
+            $this->cellDrop($old);
+        } elseif ($fe->keyVar !== null) {
             $this->ownOp($fe->ownDropKey);
             $kl = $this->local((string)$fe->keyVar);
             if (($this->localKind[(string)$fe->keyVar] ?? '') === 'i') {
