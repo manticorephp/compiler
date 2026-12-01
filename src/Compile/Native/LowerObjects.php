@@ -4122,6 +4122,19 @@ trait LowerObjects
         if (self::kind($n->object->type) === 'c') {
             return $this->cloneCell($n);
         }
+        $given = [Type::KIND_ARRAY => 'array', Type::KIND_STRING => 'string', Type::KIND_INT => 'int', Type::KIND_FLOAT => 'float', Type::KIND_NULL => 'null'][$n->object->type->kind] ?? '';
+        if ($given !== '') {
+            // a value no object can be (a union receiver's arm answering an array: `clone $redis->getOptions()`): php's TypeError
+            $v = $this->expr($n->object);
+            if ($n->object->type->kind === Type::KIND_ARRAY && self::freshArr(self::under($n->object))) {
+                $this->call(ArrayRuntime::RELEASE, [$v], '');
+            } elseif ($n->object->type->kind === Type::KIND_STRING && $this->freshStr($n->object)) {
+                $this->release($v);
+            }
+            $this->raise('TypeError', $this->lit('clone(): Argument #1 ($object) must be of type object, ' . $given . ' given'), false);
+            $this->start($this->f->newBlock());
+            return $this->kInt(0);
+        }
         $cands = $this->ct->concreteOf($n->object->type);
         if ($cands === null || $cands === []) {
             $this->reject('clone of', $n->object->type->toString());
