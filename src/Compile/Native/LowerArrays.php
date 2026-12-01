@@ -1765,6 +1765,11 @@ trait LowerArrays
         $parent = $this->arrBase($base->array);
         $kk = $this->keyKind($base->index);
         $cellParent = self::elemKind($base->array->type) === 'c';
+        if ($cellParent) {
+            // a `vec[cell]` the runtime filled with raw words (`preg_match_all`'s out array is ARR-hinted): its words
+            // boxed in place before a boxed one joins them under the CELL hint (the parent is separated: ours)
+            $this->call(StdRuntime::CELLIFY, [$parent], '');
+        }
         if ($cellParent && Program::$refCells) {
             // a REF element keeps its slot: the array goes into its box (the parent buffer unchanged)
             $old = $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$parent, $this->expr($base->index)], 'i');

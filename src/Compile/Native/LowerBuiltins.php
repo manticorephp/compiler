@@ -362,7 +362,8 @@ trait LowerBuiltins
             return $name === 'strlen' || $name === 'ord' ? $this->kInt(0) : $this->nullStr();
         }
         if (isset(StdRuntime::CURSOR_MODES[$name]) && $argc === 1 && (self::kind($a[0]->type) === 'a'
-            || (self::kind($a[0]->type) === 'c' && $a[0] instanceof \Compile\Mir\LoadLocal && !$this->isRef($a[0]->name) && isset($this->locals[$a[0]->name])))) {
+            || (self::kind($a[0]->type) === 'c' && (($a[0] instanceof \Compile\Mir\LoadLocal && !$this->isRef($a[0]->name) && isset($this->locals[$a[0]->name]))
+                || $a[0] instanceof \Compile\Mir\ArrayAccess_)))) {
             return $this->cursorOp($n);
         }
         if ($name === 'fn_to_ptr' && $argc === 1 && $a[0] instanceof \Compile\Mir\StringConst) {
@@ -2061,7 +2062,12 @@ trait LowerBuiltins
             // separates the buffer and boxes it back into the local
             $this->raiseUsed['TypeError'] = true;
             $a = $this->unboxPtr(Type::vec(Type::cell()), $this->expr($base), $n->function . '(): Argument #1 ($array) must be of type array', ' given');
-            if ($mode >= 2) {
+            if ($mode >= 2 && $base instanceof \Compile\Mir\ArrayAccess_) {
+                // a cell element (`end($m[1])` of a `preg_match_all` out array): its array separated in place, parents first
+                $sep = clone $base;
+                $sep->type = Type::vec(Type::cell());
+                $a = $this->separated($sep);
+            } elseif ($mode >= 2) {
                 $go = $this->f->newBlock();
                 $join = $this->f->newBlock();
                 $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $join->id, $go->id));
