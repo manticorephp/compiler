@@ -385,6 +385,12 @@ trait LowerClosures
                 $fd->returnType = Type::cell();
                 $changed = true;
             }
+            if ($fd->returnType->kind === Type::KIND_UNKNOWN && $fd->returnArrayHinted && !$fd->isGenerator && !$fd->returnsByRef) {
+                // an `: array` return the front end could not type (a recursive FileBag::fixPhpFilesArray joining its
+                // param and the array its own results fill): an array of cells, the bare `array` it is
+                $fd->returnType = Type::vec(Type::cell());
+                $changed = true;
+            }
             if (self::undeclaredObj($fd->returnType, $m) && !$fd->isGenerator && !$fd->returnsByRef) {
                 // a return hinted with a class nothing declares (`: AccessDecision` of an uninstalled symfony/security): a cell
                 $fd->returnType = Type::cell();

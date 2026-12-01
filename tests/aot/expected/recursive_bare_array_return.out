@@ -1,0 +1,2 @@
+{"a":{"error":0,"name":"x.txt","type":"t","tmp_name":"\/t1","size":3},"b":{"error":1,"name":"y.txt","type":"u","tmp_name":"\/t2","size":4}}
+{"name":"z","type":"t","tmp_name":"\/t","error":0,"size":1}
