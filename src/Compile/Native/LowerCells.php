@@ -212,6 +212,12 @@ trait LowerCells
             }
             return [$c, $a];
         }
+        if ($n instanceof \Compile\Mir\Throw_ || $n->type->kind === Type::KIND_VOID) {
+            // a throw expression as a value (`$this->p ??= $ok ? new C() : throw new E()`): it raises, what follows is dead;
+            // another void value (a store of one) is php's null
+            $this->expr($n);
+            return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
+        }
         return $this->boxTyped($this->expr($n), $n->type) ?? $this->rejectNode($n);
     }
 
