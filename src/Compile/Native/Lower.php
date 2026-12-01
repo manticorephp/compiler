@@ -1081,10 +1081,39 @@ final class Lower
         }
     }
 
+    /** The first class up method `$fn`'s class chain that nothing declares ('' for none, or not a method). */
+    private function undeclaredAncestor(string $fn): string
+    {
+        for ($p = \strlen($fn) - 3; $p > 0; $p--) {
+            if ($fn[$p] !== '_' || $fn[$p + 1] !== '_' || !$this->ct->has($c = \substr($fn, 0, $p))) {
+                continue;
+            }
+            for ($g = 0; $c !== '' && $g < 64; $g++) {
+                $par = \ltrim($this->ct->classes[$c]->parent, '\\');
+                if ($par === '') {
+                    return '';
+                }
+                if (!$this->ct->has($par)) {
+                    return $this->ct->isInterface($par) ? '' : $par;
+                }
+                $c = $par;
+            }
+            return '';
+        }
+        return '';
+    }
+
     public function lowerFunction(FunctionDef $fd): LirFunc
     {
         if ($fd->isGenerator && $this->genPhase === 0) {
             return $this->genLower($fd);
+        }
+        $missing = $fd->isGenerator ? '' : $this->undeclaredAncestor($fd->name);
+        if ($missing !== '') {
+            // a method of a class whose parent chain reaches one nothing declares (KernelBrowser, Translator over an
+            // uninstalled package): php cannot declare the class, so the body never runs; what it would do is php's Error
+            $fd->body = new Block([new Throw_(new NewObj('Error', [new \Compile\Mir\StringConst('Class "' . $missing . '" not found', Type::string_())],
+                Type::obj('Error')), Type::void())], Type::void());
         }
         $this->fd = $fd;
         $this->fn = $fd->name;
