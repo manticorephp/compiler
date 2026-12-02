@@ -630,6 +630,12 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 35 (2026-12-02, `spike/native-r35`; detail: `stdlib.md` §76) — symfony-app lowers to the end; per-arm blow-up measured
+
+- `NBE_ATTR=1` (+ `NBE_WORKER_TRACE=1`): blocks per node kind and per source line for every body of 5 000+ blocks. It showed that the lowering of `reconstruct` was not padTails (210) but (1) one held-result slot per *arm* of every cell-receiver switch, dropped at every exit (541k blocks in 4 returns), (2) per-arm calls and pads, (3) dynamic reference stores inside `try`/`finally` that §75's outliner never reached.
+- Fixed: arms of one switch share their held slots (`LowerCellObjects::heldSlot`); `outlineDynStores` walks try bodies, catches and finally. `__closure_610` 3.9M -> <0.2M, `reconstruct` 3.4M -> 1.46M, `calculateStatistics` 1.6M -> 0.8M, whole `NBE_REFUSE_ALL` run 157 s / 6.3 GB / 5.0 GB footprint -> 112 s / 2.8 GB / 3.9 GB. Guard `tests/native/arm_size.sh`.
+- Open (design): the per-class arms (29-71 groups per site x ~750 sites per body) -> table-driven property read / method dispatch helper (options in §76). Histogram head: `unset of property obj<Exception>::$message` x 3 (untyped slot has no uninitialized state), then 7 singletons. Not linked, no route diffs.
+
 ## Round 34 (2026-12-02, `spike/native-r34`; detail: `stdlib.md` §75) — dynamic stores outlined; symfony-app still dies in lowering
 
 - A statement `$o->$name = $v;` (and `= &$a[$i]`) of a user function is a call of one shared helper per function and shape

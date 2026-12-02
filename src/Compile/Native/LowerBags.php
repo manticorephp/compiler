@@ -58,8 +58,19 @@ trait LowerBags
                 if ($n instanceof \Compile\Mir\Closure_) {
                     continue;
                 }
+                /** @var list<Node[]> $lists the statement lists of `$n` (a try's body, catches and finally are lists, not Blocks) */
+                $lists = [];
                 if ($n instanceof \Compile\Mir\Block) {
-                    foreach ($n->stmts as $s) {
+                    $lists[] = $n->stmts;
+                } elseif ($n instanceof \Compile\Mir\TryCatch_) {
+                    $lists[] = $n->tryBody;
+                    foreach ($n->catches as $mc) {
+                        $lists[] = $mc->body;
+                    }
+                    $lists[] = $n->finallyBody;
+                }
+                foreach ($lists as $list) {
+                    foreach ($list as $s) {
                         if (!($s instanceof \Compile\Mir\StoreDynProp_) || !self::dynOutEligible($s, $fd)) {
                             continue;
                         }

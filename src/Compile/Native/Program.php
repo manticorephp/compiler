@@ -577,6 +577,7 @@ final class Program
                 $park = 0;
                 $t0 = \hrtime(true);
                 $wtrace = \getenv('NBE_WORKER_TRACE') === '1';
+                Lower::$attr = $wtrace && \getenv('NBE_ATTR') === '1';
                 foreach ($chunks[(int)$f[1]] as $i) {
                     if ($wtrace) {
                         // debug: the body a worker starts (the last one a dead worker printed is the one that killed it)
@@ -607,6 +608,12 @@ final class Program
                             $top .= ' ' . (string)$hk . '=' . (string)$hv;
                         }
                         \fwrite(STDERR, 'worker lowered ' . $fns[$i]->name . ': ' . (string)\count($lf->blocks) . ' blocks, ' . (string)$nops . ' ops;' . $top . "\n");
+                        if (Lower::$attr) {
+                            $ad = Lower::attrDump();
+                            if (\count($lf->blocks) >= 5000) {
+                                \fwrite(STDERR, $ad);
+                            }
+                        }
                     }
                     if ($verify) {
                         CellVerify::check($lf);

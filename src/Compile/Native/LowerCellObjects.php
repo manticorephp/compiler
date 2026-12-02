@@ -157,6 +157,9 @@ trait LowerCellObjects
         \uasort($groups, static fn(array $a, array $b): int => \count($a) <=> \count($b));
         $last = $default === null ? \count($groups) - 1 : \count($groups);
         $j = 0;
+        $this->armSeq[] = 0;
+        $this->armSlots[] = [];
+        $np = \count($this->armSeq);
         foreach ($groups as $ks) {
             $armB = $this->f->newBlock();
             $skip = null;
@@ -172,6 +175,7 @@ trait LowerCellObjects
             } else {
                 $this->start($armB);
             }
+            $this->armSeq[$np - 1] = 0;
             $r = $arm($ks[0], new LoadLocal($name, Type::obj($ks[0])), $cid);
             if ($rk !== '') {
                 $this->emit(new LirOp('mov', $d, [$r]));
@@ -182,6 +186,8 @@ trait LowerCellObjects
             }
             $j++;
         }
+        \array_pop($this->armSeq);
+        \array_pop($this->armSlots);
         if ($default !== null) {
             $this->br($default);
         }
@@ -280,12 +286,39 @@ trait LowerCellObjects
     }
 
     /** Hold owned cell `$c` at this site until it runs again or the function returns (a borrow to the consumer). */
-    private function holdCellResult(int $c): void
+    private function holdCellResult(int $c, bool $frame = false): int
     {
-        $h = $this->cellMark($this->f->newVreg());
-        $this->magicHeld[] = $h;
+        $h = $this->heldSlot($frame);
         $this->cellDrop($h);
         $this->emit(new LirOp('mov', $h, [$c]));
+        return $h;
+    }
+
+    /** @var list<int> per enclosing arm switch ({@see cidSwitch}): the next hold ordinal inside the arm being lowered */
+    private array $armSeq = [];
+    /** @var list<array<string, int>> per enclosing arm switch: hold ordinal (+ f / n) → the slot every arm of that switch shares */
+    private array $armSlots = [];
+
+    /**
+     * A `magicHeld` slot for a hold. The arms of one switch are alternatives (one runs), so the n-th hold of every arm
+     * shares one slot: a slot per arm made a site cost (classes with the method) slots, each dropped at every exit.
+     */
+    private function heldSlot(bool $frame): int
+    {
+        $np = \count($this->armSeq);
+        if ($np > 0) {
+            $key = (string)$this->armSeq[$np - 1] . ($frame ? 'f' : 'n');
+            $this->armSeq[$np - 1]++;
+            if (isset($this->armSlots[$np - 1][$key])) {
+                return $this->armSlots[$np - 1][$key];
+            }
+        }
+        $h = $this->cellMark($this->f->newVreg());
+        $this->magicHeld[] = $h;
+        if ($np > 0) {
+            $this->armSlots[$np - 1][$key] = $h;
+        }
+        return $h;
     }
 
     /**

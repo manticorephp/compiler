@@ -5287,3 +5287,67 @@ its stores outlined (`set_error_handler($silence, ...)` and a `finally` around i
 The refusal histogram was not reached. Next: the same measure (blocks per MIR node kind of `reconstruct`) before more
 outlining; the dynamic *read* (`dynReadByName`, quiet `??` / `isset` contexts: the parent matches on the `DynProp_` node, so
 a call cannot replace it) is not outlined.
+
+## 76. Round 35: symfony-app lowers fully under `NBE_REFUSE_ALL` (2026-12-02, `spike/native-r35`)
+
+Base `a454b3128` (round 34). Question: what makes `DeepClone::reconstruct` (3.4M blocks) and its neighbours so large, and can
+symfony-app lower to the end (then link, then the refusal histogram)?
+
+Measure first. `NBE_ATTR=1` (with `NBE_WORKER_TRACE=1`, `-j` workers) prints under every `worker lowered` line of a body
+of 5 000+ blocks: `kind K = N` (blocks the lowering of node kind K created, exclusive of its children; `stmt:` prefix for
+statements, call kinds keyed by callee / method) and `site K @line <- parent = N (xM)` (the same per source line and parent
+kind, M = how often the site was lowered). The probe is in `Lower::expr` / `Lower::stmt` (`attrEnter` / `attrLeave`).
+A second, throw-away probe (blocks created per lowering routine, by wrapping `checkExc`, `pad`, `releaseIterOwned`, ...)
+found what the node kinds hid. For `reconstruct` (3.4M blocks, 9.1M ops):
+
+| contributor | blocks | cause |
+|---|---|---|
+| `releaseIterOwned` -> `releaseMagic` | 541k (4 returns x 135k) + the function's own exit | one `magicHeld` slot per hold *per arm*; every exit drops all of them |
+| `checkExc` (the `cont` block of a call) | 1.09M | one per may-throw call: follows the arm count below |
+| `cidSwitch` (arms) | ~0.8M | 5 225 cell-receiver switches x 29 groups (classes with the same arm) each; `process`: 1 537 x 71 |
+| `mergeExc` | 150k | per drop inside a pad |
+| `padTail` | 210 tails, 4 245 drops | NOT the cause (§74's guess) |
+
+`__closure_610` (3.9M): `StoreDynProp_` x 25 at 110k blocks each: the reference store `$objects[$i]->$name = &$refs[-$rid]`
+sat inside `try { } finally { }`, and `outlineDynStores` (§75) walked `Block::$stmts` only; a `TryCatch_` keeps its body,
+catches and finally as plain `Node[]` lists.
+
+Fixed (all in `src/Compile/Native/`, none outside):
+
+- `LowerCellObjects::heldSlot` (`holdCellResult`, `LowerObjects::magicGet`, the `offsetGet` hold): the arms of one
+  `cidSwitch` are alternatives, so the n-th hold of every arm shares one `magicHeld` slot (a stack of per-switch pools,
+  `armSeq` / `armSlots`; a frame hold and a statement hold never share). A slot per arm was a `cellDrop` (two blocks) at
+  every function exit and a `const` at every statement end. `holdFrameResult` takes the slot `holdCellResult` returns
+  (it used to read the last appended one). Output is unchanged: one arm runs.
+- `LowerBags::outlineDynStores` also walks a `try`'s body, its catches and its finally.
+
+Numbers (symfony-app, `NBE_REFUSE_ALL=1`, `bin/manticore.fast`, 8 GB watchdog, serial heavy lock):
+
+| body | before | after |
+|---|---|---|
+| `__closure_610` | 3 905 358 | < 200 000 |
+| `DeepClone::reconstruct` | 3 405 284 | 1 461 713 |
+| `CacheDataCollector::calculateStatistics` | 1 596 228 | 805 617 |
+| `deepclone_to_array` | 1 380 913 | 635 191 |
+| `RegisterControllerArgumentLocatorsPass::process` | 1 192 968 | 915 093 |
+| whole run: wall / max RSS / peak footprint | 157 s / 6.3 GB / 5.0 GB | 112 s / 2.8 GB / 3.9 GB |
+
+Both runs finish lowering on a quiet machine (the round-34 death at chunk 114 was an 8 GB kill under load); the point is the
+headroom. Size guard `tests/native/arm_size.sh` (also in a full `run.sh`): 24 `ArrayAccess` classes, `probe` with 8
+`$o['k']` reads = 540 blocks before, 444 after (limit 500); `pstore` (reference store inside try / finally) 1 001 -> 20.
+
+**What is left** (a design decision, not done): the remaining giants are the per-class arms themselves: a cell-receiver
+property read / `offsetGet` / method call is one arm per distinct slot layout or implementation (29-71 groups per site, 5 blocks
+and a `chkexc` + pad each), x 750 sites per body. Options: (a) one out-of-line helper per (receiver base, name) that looks
+`(class id)` up in a per-class property table and loads by offset and kind, the arms only for magic / hooks / visibility
+(~5k-15k fewer blocks per site, needs a per-class table in data and a slot-kind switch in a helper); (b) the same for
+method calls through an indirect call on a per-class method table; (c) `NBE_REFUSE_ALL`-style cap. A compare chain over a
+big group was replaced by the `nrt_isa_` table lookup as an experiment: 784k -> 774k blocks, not kept.
+
+**Refusal histogram** (symfony-app, 10 functions refused; every key but the first has one function):
+`unset of property : obj<Exception>::$message` x 3 (closures 620 / 621 / 690: `unset($object->$name)` of an untyped declared
+property; the untyped slot has no "uninitialized" state, so it needs a representation first), then `store_local @argFor`,
+`reference to an element of obj<ContainerBuilder> @elemBox`, `read of $message @exprOf`, `ternary @exprOf`,
+`nullcoalesce @coalesce`, `add : vec[cell] @arrayUnion`, `array_access : unknown @separated`. None fixed this round (the
+largest has a representation gap). A real (non-`REFUSE_ALL`) build stops at the first refusal, so symfony-app is still not
+linked, no routes compared.

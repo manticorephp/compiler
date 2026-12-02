@@ -4608,10 +4608,7 @@ trait LowerObjects
         if ($want !== 'c' && $want !== $rk) {
             $this->rejectNode($n);
         }
-        $h = $this->cellMark($this->f->newVreg());
-        $this->magicHeld[] = $h;
-        $this->cellDrop($h);
-        $this->emit(new LirOp('mov', $h, [$c]));
+        $this->holdCellResult($c);
         return $want === 'c' ? $c : $r;
     }
 
@@ -4645,8 +4642,7 @@ trait LowerObjects
      */
     private function holdFrameResult(int $c): void
     {
-        $this->holdCellResult($c);
-        $this->frameHeld[$this->magicHeld[\count($this->magicHeld) - 1]] = true;
+        $this->frameHeld[$this->holdCellResult($c, true)] = true;
     }
 
     /** Start every held `__get` slot as the null cell (prepended to the entry block once the body is lowered). */
@@ -5399,10 +5395,7 @@ trait LowerObjects
         if ($c < 0 || ($wk !== 'c' && $wk !== $rk && !$claim)) {
             $this->reject('offsetGet into', $want->toString());
         }
-        $h = $this->cellMark($this->f->newVreg());
-        $this->magicHeld[] = $h;
-        $this->cellDrop($h);
-        $this->emit(new LirOp('mov', $h, [$c]));
+        $this->holdCellResult($c);
         if ($claim) {
             return $this->unboxTo($want, $c, 'offsetGet(): Return value must be of type ' . $want->toString() . ', ', ' returned', true);
         }

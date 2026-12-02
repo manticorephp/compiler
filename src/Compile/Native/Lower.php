@@ -1147,6 +1147,8 @@ final class Lower
         $this->iterOwned = [];
         $this->iterObjOwned = [];
         $this->magicHeld = [];
+        $this->armSeq = [];
+        $this->armSlots = [];
         $this->frameHeld = [];
         // keyed by `spl_object_id`: a released body's node ids are reused by later bodies
         $this->safeSteps = [];
@@ -1930,6 +1932,18 @@ final class Lower
 
     private function stmt(Node $n): void
     {
+        if (self::$attr) {
+            $kk = 'stmt:' . $this->attrKey($n);
+            $a0 = $this->attrEnter($kk);
+            $this->stmtPlain($n);
+            $this->attrLeave($a0, $kk, $n->line);
+            return;
+        }
+        $this->stmtPlain($n);
+    }
+
+    private function stmtPlain(Node $n): void
+    {
         if ($n->line > 0) {
             $this->curLine = $n->line;
         }
@@ -1942,6 +1956,75 @@ final class Lower
         $this->stmtLive = $live;
         $this->stmtInner($n);
         $this->stmtLive = $saved;
+    }
+
+    /** NBE_ATTR=1: blocks attributed to the lowering of each node kind (exclusive of its children), per site and per kind. */
+    public static bool $attr = false;
+    /** @var array<string, int> */
+    public static array $attrKinds = [];
+    /** @var array<string, int> */
+    public static array $attrSites = [];
+    private int $attrChild = 0;
+    /** @var list<string> */
+    private array $attrStack = [];
+    /** @var array<string, int> */
+    public static array $attrCounts = [];
+
+    /** @return array{int, int} */
+    private function attrEnter(string $key): array
+    {
+        $r = [\count($this->f->blocks), $this->attrChild];
+        $this->attrChild = 0;
+        $this->attrStack[] = $key;
+        return $r;
+    }
+
+    /** @param array{int, int} $a0 */
+    private function attrLeave(array $a0, string $key, int $line): void
+    {
+        $incl = \count($this->f->blocks) - $a0[0];
+        $excl = $incl - $this->attrChild;
+        $this->attrChild = $a0[1] + $incl;
+        self::$attrKinds[$key] = (self::$attrKinds[$key] ?? 0) + $excl;
+        \array_pop($this->attrStack);
+        $np = \count($this->attrStack);
+        $par = $np > 0 ? $this->attrStack[$np - 1] : '';
+        $sk = $key . ' @' . (string)$line . ' <- ' . $par;
+        self::$attrSites[$sk] = (self::$attrSites[$sk] ?? 0) + $excl;
+        self::$attrCounts[$sk] = (self::$attrCounts[$sk] ?? 0) + 1;
+    }
+
+    private function attrKey(Node $n): string
+    {
+        $c = \get_class($n);
+        $k = \substr($c, (int)\strrpos($c, '\\') + 1);
+        if ($n instanceof \Compile\Mir\MethodCall_) {
+            return $k . ':' . $n->method;
+        }
+        if ($n instanceof \Compile\Mir\StaticCall_) {
+            return $k . ':' . $n->class . '::' . $n->method;
+        }
+        if ($n instanceof \Compile\Mir\Call) {
+            return $k . ':' . $n->function;
+        }
+        return $k;
+    }
+
+    public static function attrDump(): string
+    {
+        \arsort(self::$attrKinds);
+        \arsort(self::$attrSites);
+        $o = '';
+        foreach (\array_slice(self::$attrKinds, 0, 14, true) as $k => $v) {
+            $o .= '  kind ' . (string)$k . ' = ' . (string)$v . "\n";
+        }
+        foreach (\array_slice(self::$attrSites, 0, 14, true) as $k => $v) {
+            $o .= '  site ' . (string)$k . ' = ' . (string)$v . ' (x' . (string)(self::$attrCounts[$k] ?? 0) . ")\n";
+        }
+        self::$attrKinds = [];
+        self::$attrSites = [];
+        self::$attrCounts = [];
+        return $o;
     }
 
     /**
@@ -3308,6 +3391,8 @@ final class Lower
             $this->reject('expression nested deeper than ' . (string)self::EXPR_DEPTH . ' levels', $n->kind);
         }
         // (a refusal leaves it high: {@see lowerFunction} starts each body at 0)
+        $kk = self::$attr ? $this->attrKey($n) : '';
+        $a0 = self::$attr ? $this->attrEnter($kk) : [0, 0];
         if ($n->line <= 0 || $n->line === $this->curLine) {
             $r = $this->exprOf($n);
         } else {
@@ -3315,6 +3400,9 @@ final class Lower
             $this->curLine = $n->line;
             $r = $this->exprOf($n);
             $this->curLine = $saved;
+        }
+        if (self::$attr) {
+            $this->attrLeave($a0, $kk, $n->line);
         }
         $this->exprDepth--;
         foreach (self::consumedOperands($n) as $op) {
