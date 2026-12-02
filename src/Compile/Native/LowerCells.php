@@ -2568,6 +2568,47 @@ trait LowerCells
         return $r;
     }
 
+    /**
+     * `$o->{$name}[$k][] = v` on a bag class past every declared name (AttributeAutoconfigurationPass's
+     * `$this->{lcfirst($symbol).'AttributeConfigurators'}[$a][] = $c`): the bag's cell under the computed name taken out,
+     * the levels written into it as an owned cell local, put back ({@see bagStoreElement}).
+     */
+    private function bagDynStoreElement(\Compile\Mir\StoreElement $n, \Compile\Mir\DynProp_ $dp): int
+    {
+        $o = $this->bagRecv($dp->object, 'store');
+        $name = $this->strOperand($dp->name);
+        if ($this->freshStr($dp->name) || self::kind($dp->name->type) !== 's') {
+            $this->holdCellResult($this->boxPayload($name, MemoryAbi::CELL_TAG_PTR));
+        }
+        $this->late[self::BAG_GET] = true;
+        $this->late[self::BAG_SET] = true;
+        $cur = $this->orNull($this->call(self::BAG_GET, [$o, $name], 'i'));
+        $this->cellRetain($cur);
+        $this->call(self::BAG_SET, [$o, $name, $this->cellConst(MemoryAbi::CELL_NULL)], '');
+        $tn = "\0bagel" . (string)$this->nCellRecv++;
+        $this->localKind[$tn] = 'c';
+        $this->ownLocals[$tn] = true;
+        $this->emit(new LirOp('mov', $this->local($tn), [$cur]));
+        /** @var \Compile\Mir\ArrayAccess_[] $chain innermost level first */
+        $chain = [];
+        for ($b = $n->array; $b instanceof \Compile\Mir\ArrayAccess_; $b = $b->array) {
+            \array_unshift($chain, $b);
+        }
+        $inner = new LoadLocal($tn, Type::cell());
+        foreach ($chain as $lv) {
+            $c = clone $lv;
+            $c->array = $inner;
+            $inner = $c;
+        }
+        $sn = clone $n;
+        $sn->array = $inner;
+        $r = $this->storeElement($sn);
+        $this->call(self::BAG_SET, [$o, $name, $this->locals[$tn]], '');
+        $this->checkExc($this->stmtLive);
+        unset($this->ownLocals[$tn]);
+        return $r;
+    }
+
     /** A cell base an element write may separate in place: an owned local, or a cell property of a local's object. */
     private function cellBaseCheck(Node $base): void
     {

@@ -1965,6 +1965,10 @@ trait LowerArrays
             $dr = $dr->array;
         }
         if ($dr instanceof \Compile\Mir\DynProp_ && self::kind($dr->object->type) === 'o' && $this->ct->has($dc = \ltrim((string)$dr->object->type->class, '\\'))
+            && $this->ct->classes[$dc]->hasBag && $this->magicFn($dr->object->type, '', '__get') === '' && $this->magicFn($dr->object->type, '', '__set') === '') {
+            return $this->bagDynStoreElement($n, $dr);
+        }
+        if ($dr instanceof \Compile\Mir\DynProp_ && self::kind($dr->object->type) === 'o' && $this->ct->has($dc)
             && !$this->ct->classes[$dc]->hasBag && $this->magicFn($dr->object->type, '', '__get') === '' && $this->magicFn($dr->object->type, '', '__set') === '') {
             // `$this->{$name}[$k][] = v` past every declared name the front end expanded (AttributeAutoconfigurationPass):
             // a property the class does not declare, created by the write — php's deprecation, an Error here
