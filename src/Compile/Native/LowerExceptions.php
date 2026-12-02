@@ -297,7 +297,7 @@ trait LowerExceptions
         if ($this->internalSyms === []) {
             $this->internalSyms['@'] = true;
             foreach ($this->callees as $name => $fd) {
-                if ($fd->isPrelude || StdlibSource::owns((string)$name)) {
+                if ($fd->isPrelude || StdlibSource::owns((string)$name) || isset(self::$dynHelpers[(string)$name])) {
                     $this->internalSyms[self::symbol((string)$name)] = true;
                 }
             }
@@ -448,7 +448,7 @@ trait LowerExceptions
      */
     private function holdFrameArgs(int $x): void
     {
-        if ($this->fd->isPrelude || $this->fd->isGenerator || StdlibSource::owns($this->fn)
+        if ($this->fd->isPrelude || $this->fd->isGenerator || StdlibSource::owns($this->fn) || isset(self::$dynHelpers[$this->fn])
             || !$this->ct->has('Exception') || !$this->ct->has('Error')) {
             return;
         }
@@ -782,6 +782,9 @@ trait LowerExceptions
         $lsb = [];
         foreach ($this->callees as $name => $fd) {
             $name = (string)$name;
+            if (isset(self::$dynHelpers[$name])) {
+                continue;
+            }
             // php's name: a specialisation (`array_map$mono$…`) is its base's, a closure `C::{closure:C::m():7}`
             $p = \strpos($name, '$');
             $base = $p === false ? $name : \substr($name, 0, $p);
@@ -821,7 +824,7 @@ trait LowerExceptions
         $this->btD = $this->ldw($this->adrSym(ObjectRuntime::BT_DEPTH), 0);
         $n = $this->fd->name;
         // a generator's resume steps (`foreach`, Generator methods) and a fiber's entry steps are hops too
-        $this->btPass = isset(self::$thunks[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF || $n === '__nat_call_meth'
+        $this->btPass = isset(self::$thunks[$n]) || isset(self::$dynHelpers[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF || $n === '__nat_call_meth'
             || \str_starts_with($n, '__nat_gen_') || \str_starts_with($n, 'Generator__')
             || $n === 'Fiber__enter' || $n === 'Fiber__natRun' || $n === 'Fiber__natCall' || $n === '__nat_fib_run';
         $i = $this->f->newVreg();

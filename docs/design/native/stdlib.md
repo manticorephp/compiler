@@ -5246,3 +5246,44 @@ Two code explosions, one fixed:
   up in a per-class property table and stores by slot offset and kind, instead of an arm per name at each site.
 
 Also: `worker lowers` lines carry the body's file.
+
+## 75. Round 34: dynamic-name property stores outlined (2026-12-02, `spike/native-r34`)
+
+Base `b39867d85` (round 33). Question: can a function with many `$o->$name = $v;` statements lower to a size that does not
+scale with sites x (class, property) pairs of the program (§74's open item)?
+
+Measured first (`NBE_DYN_TRACE`-style probe, since removed): symfony-app has 1 176 candidate classes, 1 795 distinct
+property names, 6 743 (class, property) pairs and 6 057 distinct store arms; one `dynPropStore` site is ~65k blocks
+(`createService`: 5 sites, 314k blocks). A body with fifty of them is millions of blocks.
+
+Fix (`LowerBags::outlineDynStores`, run at the end of `Lower::reachable`, before the lowering objects exist): each
+statement-position `StoreDynProp_` of a user function is cut out into one helper per (receiver type, name type, value
+type, result type) shape *of that function*, `F__ndynK($o, $n, $v)`, whose body is the original node over its
+parameters (so every arm, coercion and error is the existing lowering, unchanged); the site (`dynPropStore`, keyed by the
+node's `spl_object_id` in `Lower::$dynOut`) becomes a void call. A reference binding `$o->$n = &$a[$i]` over a local array
+passes the array by reference and the index (a by-ref param cannot be a `ref_cell` source: `refCellExpr` refuses it).
+What the helper keeps of `F`:
+
+- scope: a method's helper `C__m__ndynK` has `fnClass() === C` by its name; `$bound` / `$rebound` / `$unscoped` flags are
+  copied by name (they are read by function name, set during the walk, before the helpers exist);
+- trace: a hop (`LowerExceptions::traceEntry` `btPass`; no `btNames` entry), no `traceArgs` hold;
+- location: an internal body for the caller's pad (`internalSyms`), so an Error it raises reads the statement's file and
+  line, not the helper's;
+- not outlined (inline as before): a store whose value php reads, a `Box_` value, a receiver that is not a local /
+  property / element read, a rebound `$this`, a reference binding over anything but `$local[$i]`, prelude / stdlib bodies.
+
+Numbers. Synthetic (`tests/native/dyn_size.sh`: 12 classes, one function with 6 statements, `NBE_PAR_MIN=0 -j 2`
+`NBE_WORKER_TRACE=1`): `fill` 7 516 blocks -> 100 (its helper is ~1.3k, once). symfony-app `NBE_REFUSE_ALL=1`: the
+hydrator closures `__closure_610` / `__closure_608` 11.8M / 8.0M blocks -> 3.9M / 4.0M (their stores became two helpers of
+134k blocks each).
+
+**Not enough for symfony-app.** `DeepClone::reconstruct` (3.4M blocks), `CacheDataCollector::calculateStatistics` (1.6M),
+`deepclone_to_array` (1.4M) and `RegisterControllerArgumentLocatorsPass::process` (1.2M) hold no dynamic store at all
+(their MIR has none): the same O(classes) shape is elsewhere. Candidates by the MIR of `reconstruct` (12 cell-receiver
+`method_call`, 28 `static_call`, 36 `new` + `throw`, 4 `ref_cell`, 6 `try`, 36 `unset`): the cell-receiver method-call
+switch (`cellObjSwitch` per class with the method), `invokeDyn`, and exception pads; `__closure_610` still has 3.9M blocks with
+its stores outlined (`set_error_handler($silence, ...)` and a `finally` around it). The worker still dies on chunk 114
+(SIGKILL at ~8 GB under `wd8.sh`). `time -l` of the whole build, before / after: 137 s, max RSS 9.2 GB, footprint 3.4 GB / 148 s, 6.1 GB, 5.2 GB (the workers live longer; the helpers are lowered in the same chunk).
+The refusal histogram was not reached. Next: the same measure (blocks per MIR node kind of `reconstruct`) before more
+outlining; the dynamic *read* (`dynReadByName`, quiet `??` / `isset` contexts: the parent matches on the `DynProp_` node, so
+a call cannot replace it) is not outlined.

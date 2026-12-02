@@ -23,6 +23,112 @@ trait LowerBags
     private const BAG_SET = 'nrt_bag_set';
     private const BAG_UNSET = 'nrt_bag_unset';
     private const TOBAG = 'nrt_tobag';
+
+    /** @var array<int, string> a `$o->$name = $v;` statement (spl_object_id) → the shared helper that lowers it ({@see outlineDynStores}) */
+    private static array $dynOut = [];
+    /** @var array<string, string> a dynamic-store helper → the function it was cut out of */
+    private static array $dynHelpers = [];
+
+    /**
+     * A dynamic-name store lowers to an arm per (class, property) of the whole program ({@see dynPropStore}: 60k blocks in
+     * symfony-app, per site; a function with fifty of them was 3.4M blocks and 8 GB). Each statement `$o->$n = $v;` of a
+     * user function is cut out into one helper per (receiver, value) type shape of that function — `F__ndynK($o, $n, $v)`
+     * holding the one switch — and the site becomes a call. The helper takes the scope of its function (a method's class
+     * by its name, the closure binding flags copied), is a trace hop (no frame of its own) and an internal body for the
+     * caller's exceptional edge (an Error it raises names the site's file and line). Sites php reads as a value, a
+     * reference binding, a rebound `$this` and a prelude / stdlib function keep the inline switch.
+     * @param \Compile\Mir\FunctionDef[] $fns
+     * @return \Compile\Mir\FunctionDef[] `$fns` and the helpers
+     */
+    public static function outlineDynStores(array $fns): array
+    {
+        self::$dynOut = [];
+        self::$dynHelpers = [];
+        $extra = [];
+        foreach ($fns as $fd) {
+            if ($fd->isPrelude || $fd->isExtern || StdlibSource::owns($fd->name)) {
+                continue;
+            }
+            /** @var array<string, string> $made shape → helper name */
+            $made = [];
+            /** @var Node[] $stack */
+            $stack = [$fd->body];
+            while ($stack !== []) {
+                $n = \array_pop($stack);
+                if ($n instanceof \Compile\Mir\Closure_) {
+                    continue;
+                }
+                if ($n instanceof \Compile\Mir\Block) {
+                    foreach ($n->stmts as $s) {
+                        if (!($s instanceof \Compile\Mir\StoreDynProp_) || !self::dynOutEligible($s, $fd)) {
+                            continue;
+                        }
+                        // (a reference binding `$o->$n = &$a[$i]`: the array by reference and the index are the arguments)
+                        $ref = $s->value instanceof \Compile\Mir\RefCell_ ? $s->value->refSource : null;
+                        $vn = $ref instanceof \Compile\Mir\ArrayAccess_ ? $ref->array : $s->value;
+                        $key = $s->object->type->toString() . '|' . $s->name->type->toString() . '|' . $vn->type->toString() . '|' . $s->type->toString()
+                            . ($ref instanceof \Compile\Mir\ArrayAccess_ ? '|ref:' . $ref->index->type->toString() . ':' . $ref->type->toString() : '');
+                        if (!isset($made[$key])) {
+                            $h = $fd->name . '__ndyn' . (string)\count($made);
+                            $p = [new \Compile\Mir\Param('o', $s->object->type), new \Compile\Mir\Param('n', $s->name->type), new \Compile\Mir\Param('v', $vn->type, $ref !== null)];
+                            if ($ref instanceof \Compile\Mir\ArrayAccess_) {
+                                $p[] = new \Compile\Mir\Param('x', $ref->index->type);
+                            }
+                            foreach ($p as $pp) {
+                                $pp->nullHinted = true;
+                            }
+                            $inner = new \Compile\Mir\StoreDynProp_(new \Compile\Mir\LoadLocal('o', $s->object->type), new \Compile\Mir\LoadLocal('n', $s->name->type),
+                                $ref instanceof \Compile\Mir\ArrayAccess_ ? new \Compile\Mir\RefCell_(new \Compile\Mir\ArrayAccess_(new \Compile\Mir\LoadLocal('v', $vn->type), new \Compile\Mir\LoadLocal('x', $ref->index->type), $ref->type), $s->value->type)
+                                    : new \Compile\Mir\LoadLocal('v', $vn->type), $s->type);
+                            $inner->line = $s->line;
+                            $hd = new \Compile\Mir\FunctionDef($h, $p, Type::void(), new \Compile\Mir\Block([$inner], Type::void()));
+                            $hd->file = $fd->file;
+                            $extra[] = $hd;
+                            $made[$key] = $h;
+                            self::$dynHelpers[$h] = $fd->name;
+                            if (isset(self::$bound[$fd->name])) {
+                                self::$bound[$h] = self::$bound[$fd->name];
+                            }
+                            if (isset(self::$rebound[$fd->name])) {
+                                self::$rebound[$h] = self::$rebound[$fd->name];
+                            }
+                            if (isset(self::$unscoped[$fd->name])) {
+                                self::$unscoped[$h] = self::$unscoped[$fd->name];
+                            }
+                        }
+                        self::$dynOut[\spl_object_id($s)] = $made[$key];
+                    }
+                }
+                foreach ($n->children() as $c) {
+                    if ($c !== null) {
+                        $stack[] = $c;
+                    }
+                }
+            }
+        }
+        return $extra === [] ? $fns : \array_merge($fns, $extra);
+    }
+
+    /** May statement `$s` of `$fd` become a call of a {@see outlineDynStores} helper? */
+    private static function dynOutEligible(\Compile\Mir\StoreDynProp_ $s, \Compile\Mir\FunctionDef $fd): bool
+    {
+        $o = $s->object;
+        $ok = $o instanceof \Compile\Mir\LoadLocal || $o instanceof PropertyAccess_ || $o instanceof \Compile\Mir\ArrayAccess_;
+        if (!$ok || !\in_array(self::kind($o->type), ['c', 'o'], true) || !\in_array(self::kind($s->name->type), ['s', 'c'], true) || $s->value instanceof \Compile\Mir\Box_) {
+            return false;
+        }
+        if ($s->value instanceof \Compile\Mir\RefCell_) {
+            $r = $s->value->refSource;
+            if (!($r instanceof \Compile\Mir\ArrayAccess_ && $r->array instanceof \Compile\Mir\LoadLocal) || self::kind($r->array->type) === '' || self::kind($r->index->type) === '') {
+                return false;
+            }
+        } elseif (self::kind($s->value->type) === '') {
+            return false;
+        }
+        // (the rebound `$this` of a closure: its scope is the bind's)
+        return !($o instanceof \Compile\Mir\LoadLocal && $o->name === 'this' && isset(self::$rebound[$fd->name]));
+    }
+
     /** Lowering the left of `??`: an undefined property reads as null ({@see LowerCells::cellCoalesce}). */
     private bool $quietProp = false;
 
@@ -795,6 +901,15 @@ trait LowerBags
      */
     private function dynPropStore(\Compile\Mir\StoreDynProp_ $n): int
     {
+        $h = self::$dynOut[\spl_object_id($n)] ?? '';
+        if ($h !== '' && !$this->anyVis && isset($this->callees[$h]) && !($n->object instanceof \Compile\Mir\LoadLocal && $this->reboundThis($n->object))) {
+            // a statement the shared helper of this function's shape lowers ({@see outlineDynStores}): receiver, name, value, then the call
+            $rs = $n->value instanceof \Compile\Mir\RefCell_ ? $n->value->refSource : null;
+            $call = new \Compile\Mir\Call($h, $rs instanceof \Compile\Mir\ArrayAccess_ ? [$n->object, $n->name, $rs->array, $rs->index] : [$n->object, $n->name, $n->value], Type::void());
+            $call->line = $n->line;
+            $this->expr($call);
+            return $this->kInt(0);
+        }
         $rk = self::kind($n->type);
         if ($rk === '') {
             $rk = 'i';

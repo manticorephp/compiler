@@ -630,6 +630,18 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 34 (2026-12-02, `spike/native-r34`; detail: `stdlib.md` §75) — dynamic stores outlined; symfony-app still dies in lowering
+
+- A statement `$o->$name = $v;` (and `= &$a[$i]`) of a user function is a call of one shared helper per function and shape
+  (`F__ndynK`, `LowerBags::outlineDynStores`): synthetic `fill` with six statements 7 516 -> 100 blocks; guard
+  `tests/native/dyn_size.sh` (also at the end of a full `tests/native/run.sh`; fails on the old lowering). Case
+  `dyn_prop_outline` (scope, visibility / readonly / type errors with php's lines, `__set`, bag, reference binding).
+- symfony-app (`NBE_REFUSE_ALL=1`, 8 GB watchdog): `__closure_610` 11.8M -> 3.9M blocks, but chunk 114 still dies in
+  `DeepClone::reconstruct` (3.4M blocks, no dynamic store in it), `calculateStatistics` 1.6M, `deepclone_to_array` 1.4M. The
+  blow-up is not only the dynamic store: look at cell-receiver method-call switches, `invokeDyn` and exception pads next
+  (blocks per MIR node kind of `reconstruct` first). No refusal histogram, no link, no routes.
+- Open: dynamic *reads* (`dynReadByName`) keep the inline switch (quiet contexts match on the `DynProp_` node).
+
 ## Round 33 (2026-12-02, `spike/native-r33`; detail: `stdlib.md` §74) — memory of the lowering worker
 
 Not a retention: the LIR was huge. Fixed: one exception pad per call site repeated every live local's drops (shared tail per drop set, `__fb_` temps in the pad; `reconstruct` +4.3 GB -> +0.47 GB, DeepClone alone 772 -> 472 MB). **Open (blocks symfony-app):** a dynamic-name property store/read (`$o->$name = $v`) lowers to O(names x classes) blocks per site (1535 blocks for one statement in a tiny program; 11.8M blocks for DeepClone's hydrator closure in symfony-app): make it one out-of-line helper per (base, value signature) over a per-class (name -> slot, kind) table. Symfony-app is not linked, the refusal histogram not taken. `NBE_WORKER_TRACE=1` prints per-body size and file.
