@@ -632,6 +632,7 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 
 ## Round 32 (2026-12-01, `spike/native-r32`; detail: `stdlib.md` §73) — UNFINISHED (stopped on request)
 
+- Resume 2026-12-02: `NBE_REFUSE_ALL` works with the parallel lowering (workers ship refusals; `tools/native_refuse_all_check.sh`). The symfony-app histogram is blocked by lowering memory: `DeepClone::reconstruct` alone +4.3 GB in a worker (stdlib.md §73). Still does not link.
 - symfony-app does NOT link natively yet: ~25 refusal-tail fixes with cases; still refused at `FFICaster::castFFIPointer`
   (borrowed `match` of differently shaped fresh array arms). No native route served; goal 4 (warm build) not started.
 - Native traces: entries carry the call site's file; php's frame names for closures / specialisations; `[internal function]`;

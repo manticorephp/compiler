@@ -5194,4 +5194,23 @@ parameter hinted with an undeclared class (`CType $type` without ext/ffi) as dea
 
 Filed: #869 #870 #871 (a recursive append of nested vecs typed three ways: LLVM segfaults, native raises) #872.
 Shared files touched (Linux gate owed): `VivifyRefArgs`, `InferScans`, `InferTypes`, `InferNodes`, `InferCalls`,
+
+### NBE_REFUSE_ALL under parallel lowering (resume, 2026-12-02)
+
+`NBE_REFUSE_ALL` used to turn the forked lowering off: symfony-app lowered ~42k bodies in one process (13.7 GB, killed).
+Now each worker notes the refusals of its chunks (`Lower::refused`), keeps lowering, and appends them to its `D` delta; the
+parent unions them, `refusalReport` sorts by function name, so `-j 1` and `-j N` print the same report. A worker that
+still dies fails the build once, naming the chunk, its wait status and (with `NBE_WORKER_TRACE=1`, which prints
+`worker lowers [chunk N] (peak MB) name` per body) the last body it began. `tools/native_refuse_all_check.sh` proves
+refusals of three chunks arrive in one run and that `-j 1` == `-j 4`. Also: `Lower::expr` refuses past 400 levels (a worker
+overflowed its stack on symfony-app's include resolver, now a flat `if` chain in `__mc_native_incl_resolve`), and a
+borrowed array element is a pure key for by-reference element writes.
+
+**Blocker found (symfony-app histogram NOT produced):** with `NBE_REFUSE_ALL=1` a worker is SIGKILLed by the 8 GB watchdog
+on chunk 114. Peak per body, from `NBE_WORKER_TRACE`: `DeepClone::deepclone_to_array` +1.6 GB, `DeepClone::reconstruct`
++4.3 GB (the same file alone: +0.6 / +1.6 GB). `reconstruct` is 367 PHP lines and lowers 4348 statements (1494 blocks,
+778 `if`, 443 `store_element`), the peak rising ~0.2 MB per statement, steadily: the cost is per-statement retention in
+`Lower` (not a spike at one construct) and scales with the function's size and the types known in the app. This is
+lowering memory, not refusal: it applies to a normal symfony-app build too. Next step: measure what a statement retains
+(LIR ops per statement, per-block state arrays), then cap it; only then can the refusal histogram be taken.
 `LowerClasses`, `LowerFromAst`, `prelude/exceptions.php`.

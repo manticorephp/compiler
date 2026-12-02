@@ -452,7 +452,11 @@ final class Program
             if ($res === null || !\str_starts_with($res, '1:R')) {
                 // (a refusal only: an internal error falls back to the in-process lowering, which reports it with its trace)
                 $failMsg = $res !== null && (Wire::unpack($res)[2] ?? '') === 'R' ? (string)(Wire::unpack($res)[1] ?? '') : '';
-                $whyFail = $res === null ? 'a worker died lowering the chunk of ' . \implode(', ', \array_map(fn(int $ci): string => $fns[$ci]->name, \array_slice($chunks[$cw], 0, 8))) . ' (' . (string)\count($chunks[$cw]) . ' bodies)' : (string)(Wire::unpack($res)[1] ?? '');
+                $dst = 0;
+                if ($res === null) {
+                    \pcntl_waitpid($pids[$w], $dst);
+                }
+                $whyFail = $res === null ? 'a worker died lowering chunk ' . (string)$cw . ' (signal ' . (string)($dst & 127) . ', exit ' . (string)(($dst >> 8) & 255) . '; NBE_WORKER_TRACE=1 names its last body), starting with ' . \implode(', ', \array_map(fn(int $ci): string => $fns[$ci]->name, \array_slice($chunks[$cw], 0, 8))) . ' (' . (string)\count($chunks[$cw]) . ' bodies)' : (string)(Wire::unpack($res)[1] ?? '');
                 if ($res !== null && \getenv('NBE_TIME') === '1') {
                     \fwrite(\STDERR, 'native: lowering worker failed (lowering in process): ' . (Wire::unpack($res)[1] ?? '') . "\n");
                 }
@@ -576,7 +580,7 @@ final class Program
                 foreach ($chunks[(int)$f[1]] as $i) {
                     if ($wtrace) {
                         // debug: the body a worker starts (the last one a dead worker printed is the one that killed it)
-                        \fwrite(\STDERR, 'worker lowers ' . $fns[$i]->name . "\n");
+                        \fwrite(\STDERR, 'worker lowers [chunk ' . (string)$f[1] . '] (' . (string)\intdiv(\memory_get_peak_usage(true), 1048576) . 'M) ' . $fns[$i]->name . "\n");
                     }
                     try {
                         $lf = $lower->lowerFunction($fns[$i]);
