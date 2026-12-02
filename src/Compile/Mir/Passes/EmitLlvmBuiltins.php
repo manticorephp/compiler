@@ -8646,7 +8646,25 @@ trait EmitLlvmBuiltins
             $out .= $this->coerceToI64();
             $v = $this->lastValue;
             $out .= $this->rcRetainByType($c->args[$i], $v, null, 2);
-            $vals[] = $v;
+            // Encode by the buffer's RUNTIME hint — the same gate a raw
+            // element store takes ({@see EmitLlvmArrays::emitElemEncodeRaw}).
+            // A by-ref param specialized to `vec[cell]` can be retyped to
+            // `vec[obj]` by a whole store that cellified the buffer; storing
+            // the raw pointer here left a word the caller read as a denormal
+            // float (#776). Append already went through encode_raw; unshift
+            // did not.
+            $kind = $this->elementHintCodeForType($c->args[$i]->type) ?? 0;
+            if ($kind === 0 && $c->args[$i]->type->kind === Type::KIND_NULL) {
+                $kind = \Compile\MemoryAbi::ARRAY_ELEM_HINT_STR;
+            }
+            $enc = $this->ssa->allocReg();
+            $erased = $bt->element === null || $bt->element->kind === Type::KIND_UNKNOWN;
+            $out .= '  ' . $enc . ' = call i64 @__mir_elem_encode_raw(ptr ' . $cur
+                  . ', i64 ' . $v . ', i64 ' . (string)$kind . ', i64 '
+                  . ($erased ? '1' : '0') . ")\n";
+            // Boxed or raw by the buffer's RUNTIME hint — a probe's answer.
+            $this->markCellProbed($enc);
+            $vals[] = $enc;
             $i = $i + 1;
         }
         $j = \count($vals) - 1;

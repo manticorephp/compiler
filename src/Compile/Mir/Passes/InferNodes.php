@@ -1092,6 +1092,24 @@ trait InferNodes
             $node->type = $pt;
             return $pt;
         }
+        // The mirror: a CELL-element array PARAM keeps its element channel
+        // across a whole store. emitStoreLocal cellifies the value
+        // ({@see refStoreNeedsCellify}); retyping the local to the literal's
+        // `vec[obj]` made a later array_unshift store a raw pointer into that
+        // cell buffer — the caller then read a denormal float (#776).
+        if ($pt !== null && $pt->isArray() && !$pt->isShape()
+            && $pt->element !== null && $pt->element->kind === Type::KIND_CELL
+            && $valueType->isArray() && !$valueType->isShape()) {
+            $this->seedCellElemLocal($node->name);
+            $shape = $this->localTypes[$node->name];
+            $vel = $valueType->element;
+            if ($node->value->kind === Node::KIND_ARRAY_LIT || $vel === null
+                || $vel->kind === Type::KIND_CELL || $vel->kind === Type::KIND_UNKNOWN) {
+                $node->value->type = $shape;
+            }
+            $node->type = $shape;
+            return $shape;
+        }
         // A CONCRETE value stored into a CELL param slot. The caller NaN-boxed
         // that argument (a `string|array` / `mixed` param has no single machine
         // representation), so the slot is a cell on every path the store does not
