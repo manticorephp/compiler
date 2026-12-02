@@ -53,6 +53,9 @@ _manticore() {
         '--check[Report every front-end error (parse, lowering, declarations) and stop before type inference and codegen]' \
         '--all[List unreachable undeclared names too]' \
         '--analyze-strict[Fail with rc 65 on analyzer errors]' \
+        '-g[With --backend=native: full DWARF (subprograms, inlined frames; line tables and unwind are always on); macOS runs dsymutil]' \
+        '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
+        '--no-cache[With --backend=native: neither read nor write the compile cache (also NBE_CACHE=0)]' \
         '--progress=[Progress output: auto|live|plain|json|off (default auto)]:mode:' \
         '--quiet[Silence progress and timings (diagnostics stay)]' \
         '--timings[Print a per-stage time table at the end]' \
