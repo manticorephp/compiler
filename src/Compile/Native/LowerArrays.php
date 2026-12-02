@@ -1960,6 +1960,22 @@ trait LowerArrays
             }
             return $r;
         }
+        $dr = $base;
+        while ($dr instanceof ArrayAccess_) {
+            $dr = $dr->array;
+        }
+        if ($dr instanceof \Compile\Mir\DynProp_ && self::kind($dr->object->type) === 'o' && $this->ct->has($dc = \ltrim((string)$dr->object->type->class, '\\'))
+            && !$this->ct->classes[$dc]->hasBag && $this->magicFn($dr->object->type, '', '__get') === '' && $this->magicFn($dr->object->type, '', '__set') === '') {
+            // `$this->{$name}[$k][] = v` past every declared name the front end expanded (AttributeAutoconfigurationPass):
+            // a property the class does not declare, created by the write — php's deprecation, an Error here
+            $nm = $this->strOperand($dr->name);
+            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Creation of dynamic property ' . \ltrim($this->ct->classes[$dc]->display(), '\\') . '::$'), $nm], 's');
+            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' is deprecated')], 's');
+            $this->release($m1);
+            $this->raise('Error', $m2, true);
+            $this->start($this->f->newBlock());
+            return $this->kInt(0);
+        }
         if ($base instanceof ArrayAccess_ && self::indirectModifiable($base)) {
             return $this->indirectStore($n, $base);
         }
