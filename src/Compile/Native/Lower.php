@@ -1109,10 +1109,11 @@ final class Lower
         if ($fd->isGenerator && $this->genPhase === 0) {
             return $this->genLower($fd);
         }
-        $missing = $fd->isGenerator ? '' : $this->undeclaredAncestor($fd->name);
+        $missing = $fd->isGenerator ? '' : (self::$deadByParam[\explode('$', $fd->name)[0]] ?? $this->undeclaredAncestor($fd->name));
         if ($missing !== '') {
             // a method of a class whose parent chain reaches one nothing declares (KernelBrowser, Translator over an
-            // uninstalled package): php cannot declare the class, so the body never runs; what it would do is php's Error
+            // uninstalled package), or a function a required parameter of which is hinted with such a class: php cannot
+            // declare the class / no call can bind the parameter, so the body never runs; what it would meet is php's Error
             $fd->body = new Block([new Throw_(new NewObj('Error', [new \Compile\Mir\StringConst('Class "' . $missing . '" not found', Type::string_())],
                 Type::obj('Error')), Type::void())], Type::void());
         }
@@ -2086,7 +2087,13 @@ final class Lower
             }
             for ($i = \count($this->breakTo) - 1; $i >= $to; $i--) {
                 if ($this->loopCur[$i] === -2) {
-                    $this->reject('goto out of a loop holding its subject', '');
+                    if (!isset($this->loopHeld[$i])) {
+                        $this->reject('goto out of a loop holding its subject', '');
+                    }
+                    // an IteratorAggregate loop left by the jump gives back its iterator (and a fresh subject), as a break does
+                    foreach ($this->loopHeld[$i] as $held) {
+                        $this->objRelease($held);
+                    }
                 }
             }
             $this->leaveLoops($to);
