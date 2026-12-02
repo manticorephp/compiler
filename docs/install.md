@@ -243,6 +243,7 @@ cases red on both arches — a dependency held up by an accident.
 ### Alpine (musl)
 
 ```bash
+echo "@testing https://dl-cdn.alpinelinux.org/alpine/edge/testing" >> /etc/apk/repositories   # php86 lives only in edge/testing
 apk add clang lld gcc musl-dev binutils pcre2-dev openssl-dev curl-dev sqlite-dev \
         pkgconf bash file make tzdata libxml2-dev \
         php86@testing php86-ctype@testing php86-mbstring@testing php86-tokenizer@testing php86-openssl@testing \
