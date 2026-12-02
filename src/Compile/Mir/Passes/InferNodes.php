@@ -2735,6 +2735,10 @@ trait InferNodes
             // a `callable` arm beside a `null` one stays callable, as a ternary pairs them (null is the empty callable)
             elseif ($result->kind === Type::KIND_NULL && $bt->kind === Type::KIND_CLOSURE) { $result = $bt; }
             elseif ($bt->kind === Type::KIND_NULL && $result->kind === Type::KIND_CLOSURE) { /* keep */ }
+            // an object arm beside a `null` one: the object type, whose null is the 0 word — as a plain ternary pairs them
+            // (`default => null` of PhpConfigReferenceDumpPass::getConfiguration)
+            elseif ($result->kind === Type::KIND_NULL && ($bt->kind === Type::KIND_OBJ || $bt->kind === Type::KIND_UNION) && !isset($this->enums[$bt->class ?? ''])) { $result = $bt; }
+            elseif ($bt->kind === Type::KIND_NULL && ($result->kind === Type::KIND_OBJ || $result->kind === Type::KIND_UNION) && !isset($this->enums[$result->class ?? ''])) { /* keep */ }
             else { $result = Type::unknown(); }
         }
         $this->localTypes = $exit ?? $condState;
