@@ -29,7 +29,7 @@ plus a real toolchain, because it ends in `clang` and `cc`:
 | What | Version | Why |
 |---|---|---|
 | `clang` + `cc` on `PATH` | **LLVM ≥ 15** | Manticore emits opaque-pointer IR; clang 14 rejects it |
-| `php` | **8.5** | optional — only the `tools/difftest.sh` oracle (and a few Zend-hosted dev tools); building needs none |
+| `php` | **8.6** | optional — only the `tools/difftest.sh` oracle (and a few Zend-hosted dev tools); building needs none |
 | libpcre2 (**dev** package) | 10.x | `preg_*` rides host PCRE2; needs `pcre2-config`; emitted binaries link it |
 | OpenSSL 3 (**dev** package) | 3.x | TLS, `hash`/`hmac`; needs `pkg-config`; emitted binaries link it |
 | zlib (**dev** package) | 1.2+ | `gz*`, `deflate_*`/`inflate_*`; emitted binaries link it |
@@ -48,7 +48,7 @@ fixpoint; Alpine has its own image tag (`:alpine`) and `linux-musl` tarballs. Se
 # macOS
 brew install php pcre2 openssl@4 pkg-config
 
-# Debian / Ubuntu — plus clang from your distro or apt.llvm.org, and PHP 8.5 from sury.org
+# Debian / Ubuntu — plus clang from your distro or apt.llvm.org, and PHP 8.6 from sury.org
 sudo apt-get install -y build-essential pkg-config libpcre2-dev libssl-dev
 ```
 

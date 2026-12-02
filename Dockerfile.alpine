@@ -53,21 +53,25 @@ USER manticore
 CMD ["/bin/bash"]
 
 
-# ---- + PHP 8.5, the seed interpreter and the difftest oracle ----
-# Alpine 3.23 carries php85 in the main repository, so this needs no third-party
-# source — the one place musl is EASIER than Debian, where php comes from sury.
+# ---- + PHP 8.6, the seed interpreter and the difftest oracle ----
+# Alpine 3.23 has no php86; it exists only in edge/testing, so the php86* packages
+# come from that repository through a TAGGED source (`@testing`) and everything else
+# stays on 3.23. php86-intl is left out: it links ICU 78, 3.23 ships ICU 76 (which
+# `icu-dev` in `base` builds against), and pulling edge/main's icu-libs would
+# replace the ICU the compiler links.
 FROM base AS toolchain
 
 # Alpine splits php far finer than Debian does, and the split is not cosmetic:
-# `php85` alone has no ctype (the oracle and the Zend-hosted dev tools die on
+# `php86` alone has no ctype (the oracle and the Zend-hosted dev tools die on
 # `ctype_digit()` without it). Everything below `mbstring` is what Debian's
-# php8.5-cli bundles and Alpine does not.
+# php8.6-cli bundles and Alpine does not.
 USER root
-RUN apk add --no-cache \
-        php85 php85-mbstring php85-curl php85-pdo_sqlite php85-intl \
-        php85-ctype php85-tokenizer php85-openssl php85-phar \
-        php85-session php85-posix php85-iconv php85-fileinfo \
-    && ln -sf /usr/bin/php85 /usr/local/bin/php
+RUN echo "@testing https://dl-cdn.alpinelinux.org/alpine/edge/testing" >> /etc/apk/repositories \
+    && apk add --no-cache \
+        php86@testing php86-mbstring@testing php86-curl@testing php86-pdo_sqlite@testing \
+        php86-ctype@testing php86-tokenizer@testing php86-openssl@testing php86-phar@testing \
+        php86-session@testing php86-posix@testing php86-iconv@testing php86-fileinfo@testing \
+    && ln -sf /usr/bin/php86 /usr/local/bin/php
 
 RUN php --version \
     && php -r 'exit(function_exists("ctype_digit") ? 0 : 1);' \
