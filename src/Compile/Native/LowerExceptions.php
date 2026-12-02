@@ -110,6 +110,8 @@ trait LowerExceptions
         $this->btPass = false;
         $this->curLine = 0;
         $this->padIds = [];
+        $this->padTails = [];
+        $this->padX = -1;
         $this->siteIds = [];
         $this->padList = [];
         $this->tmpV = [];
@@ -137,6 +139,53 @@ trait LowerExceptions
         foreach ($this->fd->ownStmtNodes as $i => $s) {
             $this->stmtIdx[\spl_object_id($s)] = $i;
         }
+    }
+
+    /** @var array<string, int> live-drop signature → the block of its shared frame-leaving tail ({@see padTail}) */
+    private array $padTails = [];
+    private int $padX = -1;
+
+    /**
+     * What a pad of the frame itself (no handler) does last: drop `$live`, leave the frame with `$x` raised. It depends
+     * on the drop set alone, so the pads of every site with that set (they differ in the temps they hold) branch to
+     * one copy: a pad per call site, each repeating the release code of every live local, grew with
+     * sites x locals (DeepClone::reconstruct: 500k blocks).
+     * @param array<string, MemoryOp_> $live
+     */
+    private function padTail(array $live, int $x): void
+    {
+        $drops = $this->fn === '__main' && $this->hasDtors ? [] : $live;
+        // a `__fb_N` spill temp exists at its own statements only (php frees live temporaries first): dropped here, so
+        // the tail's key is the user locals alone and one copy serves every site that holds them
+        foreach ($drops as $name => $op) {
+            if (\str_starts_with((string)$name, '__fb_')) {
+                $this->memoryOpNoZero($op);
+                unset($drops[$name]);
+            }
+        }
+        $key = '';
+        foreach ($drops as $name => $op) {
+            $key .= $name . '#' . (string)\spl_object_id($op) . ',';
+        }
+        if (isset($this->padTails[$key])) {
+            $this->emit(new LirOp('br', -1, [], 0, false, '', '', $this->padTails[$key]));
+            return;
+        }
+        $t = $this->f->newBlock();
+        $this->padTails[$key] = $t->id;
+        $this->start($t);
+        $this->holdFrameArgs($x);
+        // `__main`'s locals are the globals: an uncaught exception leaves them to the shutdown sweep that
+        // follows the fatal line (php's order), unless nothing has a destructor to order
+        foreach ($drops as $op) {
+            $this->memoryOpNoZero($op);
+        }
+        $this->refExit();
+        if ($this->fn !== '__main') {
+            $this->leaveArena();
+        }
+        $this->emit(new LirOp('setexc', -1, [$x]));
+        $this->emit(new LirOp('ret'));
     }
 
     /** Is a call to runtime helper `$sym` followed by a check? Read off the helper's own LIR. */
@@ -352,7 +401,7 @@ trait LowerExceptions
         $n0 = \count($this->f->blocks);
         $this->f->blocks[] = $b;
         $this->cur = $b;
-        $x = $nh > 0 ? $this->hExc[$nh - 1] : $this->f->newVreg();
+        $x = $nh > 0 ? $this->hExc[$nh - 1] : ($this->padX >= 0 ? $this->padX : ($this->padX = $this->f->newVreg()));
         $this->emit(new LirOp('takeexc', $x));
         $savedMerge = $this->mergeX;
         $this->mergeX = $x;
@@ -366,18 +415,7 @@ trait LowerExceptions
         if ($nh > 0) {
             $this->emit(new LirOp('br', -1, [], 0, false, '', '', $this->hLanding[$nh - 1]));
         } else {
-            $this->holdFrameArgs($x);
-            // `__main`'s locals are the globals: an uncaught exception leaves them to the shutdown sweep that
-            // follows the fatal line (php's order), unless nothing has a destructor to order
-            foreach ($this->fn === '__main' && $this->hasDtors ? [] : $live as $op) {
-                $this->memoryOpNoZero($op);
-            }
-            $this->refExit();
-            if ($this->fn !== '__main') {
-                $this->leaveArena();
-            }
-            $this->emit(new LirOp('setexc', -1, [$x]));
-            $this->emit(new LirOp('ret'));
+            $this->padTail($live, $x);
         }
         $this->mergeX = $savedMerge;
         $this->takeColdBlocks($n0);
@@ -522,6 +560,8 @@ trait LowerExceptions
         }
         $this->padList = [];
         $this->padIds = [];
+        $this->padTails = [];
+        $this->padX = -1;
     }
 
     // ── raising ───────────────────────────────────────────────────────

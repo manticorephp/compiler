@@ -630,6 +630,10 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 33 (2026-12-02, `spike/native-r33`; detail: `stdlib.md` §74) — memory of the lowering worker
+
+Not a retention: the LIR was huge. Fixed: one exception pad per call site repeated every live local's drops (shared tail per drop set, `__fb_` temps in the pad; `reconstruct` +4.3 GB -> +0.47 GB, DeepClone alone 772 -> 472 MB). **Open (blocks symfony-app):** a dynamic-name property store/read (`$o->$name = $v`) lowers to O(names x classes) blocks per site (1535 blocks for one statement in a tiny program; 11.8M blocks for DeepClone's hydrator closure in symfony-app): make it one out-of-line helper per (base, value signature) over a per-class (name -> slot, kind) table. Symfony-app is not linked, the refusal histogram not taken. `NBE_WORKER_TRACE=1` prints per-body size and file.
+
 ## Round 32 (2026-12-01, `spike/native-r32`; detail: `stdlib.md` §73) — UNFINISHED (stopped on request)
 
 - Resume 2026-12-02: `NBE_REFUSE_ALL` works with the parallel lowering (workers ship refusals; `tools/native_refuse_all_check.sh`). The symfony-app histogram is blocked by lowering memory: `DeepClone::reconstruct` alone +4.3 GB in a worker (stdlib.md §73). Still does not link.

@@ -5214,3 +5214,35 @@ on chunk 114. Peak per body, from `NBE_WORKER_TRACE`: `DeepClone::deepclone_to_a
 lowering memory, not refusal: it applies to a normal symfony-app build too. Next step: measure what a statement retains
 (LIR ops per statement, per-block state arrays), then cap it; only then can the refusal histogram be taken.
 `LowerClasses`, `LowerFromAst`, `prelude/exceptions.php`.
+
+## 74. Round 33: where the lowering memory goes (2026-12-02, `spike/native-r33`)
+
+Base `7620b54c0` (round 32). Question: what does `Lower` retain per statement (§73: a symfony-app worker at 8.4 GB on
+`DeepClone`)? **Nothing is retained: the LIR itself is that big.** A Zend run (`tools/native_dev.php`, which frees what
+php frees) peaks as high as the native-built compiler, so it is not a refcount leak in the compiled compiler. A probe in
+`Lower::stmt` showed `reconstruct` at 500k blocks / 1.5M ops (~100 blocks per statement, 11.8k frame-leaving pads);
+`NBE_WORKER_TRACE=1` now also prints, per body, `worker lowered <name>: N blocks, M ops; <top op kinds>` and the file.
+
+Two code explosions, one fixed:
+
+- **Fixed: a frame-leaving exception pad per call site** (`LowerExceptions::pad`). The pad of a site that holds temps
+  (and of every site whose drop set differs — each statement's set is "the live locals the statement does not name",
+  plus its own `__fb_N` spill temps, which are distinct ops per statement) repeated the release code of every live
+  local, so code grew with sites × locals. Now the pad keeps its own part (take the exception, release its temps, leave
+  loops, finally chains, the `__fb_` temps — php frees live temporaries first) and branches to one shared tail per drop
+  set of user locals (`padTail`: args hold, drops, `refExit`, `leaveArena`, `setexc`, `ret`), through one frame-wide
+  exception vreg. `DeepClone` alone, `-j 1`: 772 MB -> 472 MB footprint, 10.0 -> 8.2 s; Zend loop on the same file
+  3.6 GB -> 1.5 GB, 74 -> 44 s; symfony-app worker for `reconstruct`: +4.3 GB -> +0.47 GB (it still has 3.4M blocks there: its own dynamic stores, below).
+  A synthetic shape (one function, 20 live locals, a may-throw call with a held temp per statement) went from 1041
+  tails to 42 (Zend probe). No scaling-guard case: at sizes the guard can afford the footprint ratio did not separate the
+  old and new compiler (2.7-3.4 against 2.5-2.8 under load), a flaky guard being worse than none; a size guard needs the
+  `worker lowered` trace under `-j 2` on a body of K statements.
+- **Open, the bigger one: a dynamic-name property store/read is O(names x classes) per site** (`LowerBags::dynPropStore`,
+  `dynReadByName`): every property display name any class of the program declares gets a compare and an arm per class
+  group. One statement `function ($objects, $i, $name, $v) { $objects[$i]->$name = $v; }` lowers to 1535 blocks in a
+  tiny program and to millions in symfony-app (`DeepClone`'s hydrator closures `__closure_610` / `__closure_608`:
+  11.8M blocks, 39M ops, +4.8 GB each; they are what still kills chunk 114). The read has an inline cache for speed but
+  not for size. The fix is out-of-line: one helper per (receiver base, value signature) that looks `(class id, name)`
+  up in a per-class property table and stores by slot offset and kind, instead of an arm per name at each site.
+
+Also: `worker lowers` lines carry the body's file.

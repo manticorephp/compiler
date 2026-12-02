@@ -580,7 +580,7 @@ final class Program
                 foreach ($chunks[(int)$f[1]] as $i) {
                     if ($wtrace) {
                         // debug: the body a worker starts (the last one a dead worker printed is the one that killed it)
-                        \fwrite(\STDERR, 'worker lowers [chunk ' . (string)$f[1] . '] (' . (string)\intdiv(\memory_get_peak_usage(true), 1048576) . 'M) ' . $fns[$i]->name . "\n");
+                        \fwrite(\STDERR, 'worker lowers [chunk ' . (string)$f[1] . '] (' . (string)\intdiv(\memory_get_peak_usage(true), 1048576) . 'M) ' . $fns[$i]->name . ' ' . $fns[$i]->file . "\n");
                     }
                     try {
                         $lf = $lower->lowerFunction($fns[$i]);
@@ -590,6 +590,23 @@ final class Program
                             throw $e;
                         }
                         continue;
+                    }
+                    if ($wtrace) {
+                        // debug: the size of the body just lowered (a body that costs GBs shows here, not only in the peak)
+                        $nops = 0;
+                        $hist = [];
+                        foreach ($lf->blocks as $lb) {
+                            $nops += \count($lb->ops);
+                            foreach ($lb->ops as $lo) {
+                                $hist[$lo->op] = ($hist[$lo->op] ?? 0) + 1;
+                            }
+                        }
+                        \arsort($hist);
+                        $top = '';
+                        foreach (\array_slice($hist, 0, 6, true) as $hk => $hv) {
+                            $top .= ' ' . (string)$hk . '=' . (string)$hv;
+                        }
+                        \fwrite(STDERR, 'worker lowered ' . $fns[$i]->name . ': ' . (string)\count($lf->blocks) . ' blocks, ' . (string)$nops . ' ops;' . $top . "\n");
                     }
                     if ($verify) {
                         CellVerify::check($lf);
