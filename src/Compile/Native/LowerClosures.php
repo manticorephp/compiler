@@ -324,6 +324,12 @@ trait LowerClosures
         return false;
     }
 
+    /** @var array<string, string> function → the class nothing declares that a required parameter is hinted with ({@see eraseUnknownParams}) */
+    public static array $deadByParam = [];
+    /** Type words a parameter hint may spell that name no class. */
+    private const HINT_WORDS = ['int', 'float', 'string', 'bool', 'array', 'mixed', 'callable', 'iterable', 'object', 'self', 'static', 'parent',
+        'null', 'false', 'true', 'void', 'never'];
+
     /** An object type of a class, interface or enum this program never declares (an uninstalled package's). */
     private static function undeclaredObj(Type $t, Module $m): bool
     {
@@ -398,6 +404,10 @@ trait LowerClosures
             }
             foreach ($fd->params as $i => $p) {
                 if (!$p->byRef && self::undeclaredObj($p->type, $m)) {
+                    if (!$p->nullHinted && $p->default === null && !$p->variadic && $i >= ($capN[$fd->name] ?? 0)) {
+                        // not even null: no call can bind it (FFICaster's `CType $type` without ext/ffi), the body never runs
+                        self::$deadByParam[$fd->name] = \ltrim((string)$p->type->class, '\\');
+                    }
                     // a parameter hinted so: only null (or nothing) ever reaches it
                     $p->type = Type::cell();
                     $changed = true;
@@ -419,6 +429,21 @@ trait LowerClosures
                     $changed = true;
                 }
 
+            }
+        }
+        foreach ($m->classes as $cn => $cd) {
+            // a method a required parameter of which is hinted with a class nothing declares (`CType $type` of FFICaster
+            // without ext/ffi; the front end types such a parameter unknown, so the hint as written decides)
+            foreach ($cd->methodMeta as $mn => $mm) {
+                foreach ($mm->params as $pm) {
+                    $h = \ltrim($pm->typeHint, '\\');
+                    if ($h === '' || $pm->hasDefault || $pm->variadic || \preg_match('/^[A-Za-z_][A-Za-z0-9_\\\\]*$/', $h) !== 1
+                        || \in_array(\strtolower($h), self::HINT_WORDS, true) || !self::undeclaredObj(Type::obj($h), $m)) {
+                        continue;
+                    }
+                    self::$deadByParam[(string)$cn . '__' . (string)$mn] = $h;
+                    break;
+                }
             }
         }
         foreach ($m->classes as $cd) {
