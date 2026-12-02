@@ -4478,21 +4478,24 @@ function __mc_native_incl_resolve(array $slots, array $units): \Parser\Ast\Stmt
     $sp = new \Parser\Ast\Span(0, 0);
     $k = \Parser\Ast\Expr::variable('k', $sp);
     $s = \Parser\Ast\Expr::variable('s', $sp);
-    $v = \Parser\Ast\Expr::call('__mc_require_runtime', [$s, \Parser\Ast\Expr::variable('req', $sp)], $sp, true);
-    foreach (\array_reverse($slots, true) as $abs => $slot) {
-        $abs = (string)$abs;
-        $hit = $slot === '' ? \Parser\Ast\Expr::call('__mir_to_cell', [\Parser\Ast\Expr::int(1, $sp)], $sp)
-            : (isset($units[$abs]) ? \Parser\Ast\Expr::call($units[$abs], [], $sp, true)
-                : \Parser\Ast\Expr::arrayAccess(\Parser\Ast\Expr::variable('GLOBALS', $sp), \Parser\Ast\Expr::string($slot, $sp), $sp));
-        $v = \Parser\Ast\Expr::ternary(\Parser\Ast\Expr::binary('===', $k, \Parser\Ast\Expr::string($abs, $sp), $sp), $hit, $v, $sp);
-    }
-    $body = new \Parser\Ast\Block([
+    $stmts = [
         \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign($s, \Parser\Ast\Expr::cast('string', \Parser\Ast\Expr::variable('p', $sp), $sp), $sp), $sp),
         \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign(\Parser\Ast\Expr::variable('r', $sp), \Parser\Ast\Expr::call('realpath', [$s], $sp, true), $sp), $sp),
         \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign($k, \Parser\Ast\Expr::ternary(\Parser\Ast\Expr::binary('===', \Parser\Ast\Expr::variable('r', $sp),
             \Parser\Ast\Expr::bool(false, $sp), $sp), $s, \Parser\Ast\Expr::variable('r', $sp), $sp), $sp), $sp),
-        \Parser\Ast\Stmt::return_($v, $sp),
-    ]);
+    ];
+    // one flat `if ($k === '<path>') return …;` per slot: a ternary nested once per included file of the program (symfony-app's
+    // thousands) recursed that deep in every pass and the lowering, and overflowed the native lowering's stack
+    foreach ($slots as $abs => $slot) {
+        $abs = (string)$abs;
+        $hit = $slot === '' ? \Parser\Ast\Expr::call('__mir_to_cell', [\Parser\Ast\Expr::int(1, $sp)], $sp)
+            : (isset($units[$abs]) ? \Parser\Ast\Expr::call($units[$abs], [], $sp, true)
+                : \Parser\Ast\Expr::arrayAccess(\Parser\Ast\Expr::variable('GLOBALS', $sp), \Parser\Ast\Expr::string($slot, $sp), $sp));
+        $stmts[] = \Parser\Ast\Stmt::if_(\Parser\Ast\Expr::binary('===', $k, \Parser\Ast\Expr::string($abs, $sp), $sp),
+            new \Parser\Ast\Block([\Parser\Ast\Stmt::return_($hit, $sp)]), [], null, $sp);
+    }
+    $stmts[] = \Parser\Ast\Stmt::return_(\Parser\Ast\Expr::call('__mc_require_runtime', [$s, \Parser\Ast\Expr::variable('req', $sp)], $sp, true), $sp);
+    $body = new \Parser\Ast\Block($stmts);
     $params = [
         new \Parser\Ast\Param('p', 'mixed', null, false, false, '', false, [], $sp),
         new \Parser\Ast\Param('req', 'int', null, false, false, '', false, [], $sp),

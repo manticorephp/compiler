@@ -125,7 +125,8 @@ final class Program
         // `-j N`: the bodies but `__main` lowered and parked by forked workers, chunk by chunk ({@see lowerParallel});
         // `__main` comes first and is lowered here before the fork, as in the serial order (later bodies read what
         // its static initialisation decided)
-        $par = self::$jobs > 1 && \getenv('NBE_REFUSE_ALL') !== '1' && \getenv('NBE_LOWER_PAR') !== '0' && self::lowerWorth($fns);
+        // (NBE_REFUSE_ALL too: each worker notes its chunks' refusals and lowers on; the parent unions them, {@see lowerWorker})
+        $par = self::$jobs > 1 && \getenv('NBE_LOWER_PAR') !== '0' && self::lowerWorth($fns);
         \Compile\Stats::line('native lowering: jobs=' . (string)self::$jobs . ($par ? ' (forked)' : ' (in process)'));
         /** @var array<int, LirFunc> $byWorker */
         $byWorker = [];
@@ -413,11 +414,12 @@ final class Program
         $out = [];
         /** @var list<LirFunc> $resumes */
         $resumes = [];
-        /** @var array<int, bool> $busy */
+        /** @var array<int, int> $busy worker → the chunk it lowers */
         $busy = [];
         $next = 0;
         $ok = $n > 0;
         $failMsg = '';
+        $whyFail = 'the workers could not start';
         $left = \count($chunks);
         while ($ok && $left > 0) {
             for ($w = 0; $w < $n && $next < \count($chunks); $w++) {
@@ -428,7 +430,7 @@ final class Program
                     $ok = false;
                     break;
                 }
-                $busy[$w] = true;
+                $busy[$w] = $next;
                 $next++;
             }
             if (!$ok || $busy === []) {
@@ -444,11 +446,13 @@ final class Program
                 $fds[] = $resFd[$w];
             }
             $w = $ws[Wire::ready($fds)];
+            $cw = (int)$busy[$w];
             unset($busy[$w]);
             $res = Wire::recv($resFd[$w]);
             if ($res === null || !\str_starts_with($res, '1:R')) {
                 // (a refusal only: an internal error falls back to the in-process lowering, which reports it with its trace)
                 $failMsg = $res !== null && (Wire::unpack($res)[2] ?? '') === 'R' ? (string)(Wire::unpack($res)[1] ?? '') : '';
+                $whyFail = $res === null ? 'a worker died lowering the chunk of ' . \implode(', ', \array_map(fn(int $ci): string => $fns[$ci]->name, \array_slice($chunks[$cw], 0, 8))) . ' (' . (string)\count($chunks[$cw]) . ' bodies)' : (string)(Wire::unpack($res)[1] ?? '');
                 if ($res !== null && \getenv('NBE_TIME') === '1') {
                     \fwrite(\STDERR, 'native: lowering worker failed (lowering in process): ' . (Wire::unpack($res)[1] ?? '') . "\n");
                 }
@@ -484,6 +488,7 @@ final class Program
                 $d = Wire::recv($resFd[$w]);
                 if ($d === null || !\str_starts_with($d, '1:D')) {
                     $ok = false;
+                    $whyFail = $d === null ? 'a worker died answering its delta' : (string)(Wire::unpack($d)[1] ?? '');
                 } else {
                     $deltas[] = $d;
                 }
@@ -501,6 +506,11 @@ final class Program
             // took ~40 s of one core on symfony-app
             throw new \RuntimeException($failMsg);
         }
+        if (!$ok && \getenv('NBE_REFUSE_ALL') !== false && \getenv('NBE_REFUSE_ALL') !== '') {
+            // (a worker notes refusals and lowers on: one that still fails broke; lowering ~40k bodies in one process
+            // instead took 13.7 GB on symfony-app)
+            throw new \RuntimeException('native: a lowering worker failed under NBE_REFUSE_ALL: ' . $whyFail);
+        }
         if (!$ok) {
             // a worker died or refused a body: everything is lowered in process (the same error, reported here)
             self::$parkUs = 0;
@@ -509,8 +519,13 @@ final class Program
             return [];
         }
         foreach ($deltas as $d) {
+            $df = Wire::unpack($d);
+            for ($k = 2; $k + 1 < \count($df); $k += 2) {
+                // NBE_REFUSE_ALL: a worker's refusals (the parent's own, made before the fork, came first)
+                Lower::$refusals[$df[$k]] ??= $df[$k + 1];
+            }
             try {
-                $lower->parMerge(Wire::unpack($d)[1], $rt);
+                $lower->parMerge($df[1], $rt);
             } catch (\LogicException $e) {
                 \fwrite(\STDERR, $e->getMessage() . "\n");
                 throw $e;
@@ -541,7 +556,13 @@ final class Program
             }
             $f = Wire::unpack($msg);
             if ($f[0] === 'Q') {
-                Wire::send($out, Wire::pack(['D', $lower->parDelta($rt)]));
+                /** @var list<string> $dfields */
+                $dfields = ['D', $lower->parDelta($rt)];
+                foreach (Lower::$refusals as $rfn => $rmsg) {
+                    $dfields[] = (string)$rfn;
+                    $dfields[] = $rmsg;
+                }
+                Wire::send($out, Wire::pack($dfields));
                 return;
             }
             try {
@@ -551,8 +572,21 @@ final class Program
                 $fields = [];
                 $park = 0;
                 $t0 = \hrtime(true);
+                $wtrace = \getenv('NBE_WORKER_TRACE') === '1';
                 foreach ($chunks[(int)$f[1]] as $i) {
-                    $lf = $lower->lowerFunction($fns[$i]);
+                    if ($wtrace) {
+                        // debug: the body a worker starts (the last one a dead worker printed is the one that killed it)
+                        \fwrite(\STDERR, 'worker lowers ' . $fns[$i]->name . "\n");
+                    }
+                    try {
+                        $lf = $lower->lowerFunction($fns[$i]);
+                    } catch (\RuntimeException | \LogicException $e) {
+                        // NBE_REFUSE_ALL: noted (sent with the worker's delta), the chunk's next body lowered
+                        if (!Lower::refused($fns[$i]->name, ($e instanceof \LogicException ? 'native: ' . $fns[$i]->name . ': LogicException ' : '') . $e->getMessage())) {
+                            throw $e;
+                        }
+                        continue;
+                    }
                     if ($verify) {
                         CellVerify::check($lf);
                     }

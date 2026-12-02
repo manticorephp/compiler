@@ -308,6 +308,8 @@ final class Lower
     /** NBE_REFUSE_ALL: the refusals as a histogram (key = message without the function, `$names` and types), stderr. */
     public static function refusalReport(): string
     {
+        // (a parallel lowering unions the workers' refusals in completion order: the report reads them by name)
+        \ksort(self::$refusals);
         /** @var array<string, int> $count */
         $count = [];
         /** @var array<string, string[]> $ex */
@@ -1109,6 +1111,11 @@ final class Lower
         if ($fd->isGenerator && $this->genPhase === 0) {
             return $this->genLower($fd);
         }
+        $tr = \getenv('NBE_REFUSE_FN');
+        if (\is_string($tr) && $tr !== '' && \str_contains($fd->name, $tr)) {
+            // test hook (tools/native_refuse_all_check.sh): refuse the bodies whose name contains it
+            throw new \RuntimeException('native: ' . $fd->name . ': unsupported NBE_REFUSE_FN test refusal');
+        }
         $missing = $fd->isGenerator ? '' : (self::$deadByParam[\explode('$', $fd->name)[0]] ?? $this->undeclaredAncestor($fd->name));
         if ($missing !== '') {
             // a method of a class whose parent chain reaches one nothing declares (KernelBrowser, Translator over an
@@ -1119,6 +1126,7 @@ final class Lower
         }
         $this->fd = $fd;
         $this->fn = $fd->name;
+        $this->exprDepth = 0;
         $this->f = $this->genPhase === 1 ? new LirFunc($fd->name . '$gen', self::symbol($fd->name . '$gen')) : new LirFunc($fd->name, self::symbol($fd->name));
         // a stdlib / prelude/native body (or a method of such a class) has no user file: its frames print bare, as php's internal ones
         $cut = \strpos($fd->name, '__');
@@ -3289,8 +3297,17 @@ final class Lower
         return ($n instanceof FloatConst && $n->value != 0.0) || ($n instanceof IntConst && $n->value !== 0);
     }
 
+    /** Lowering recursion depth of {@see expr} (a guard: a deep expression is refused before the stack ends). */
+    private int $exprDepth = 0;
+    private const EXPR_DEPTH = 400;
+
     private function expr(Node $n): int
     {
+        if (++$this->exprDepth > self::EXPR_DEPTH) {
+            // a refusal, not a stack overflow that kills the compiler (a lowering worker) without a word
+            $this->reject('expression nested deeper than ' . (string)self::EXPR_DEPTH . ' levels', $n->kind);
+        }
+        // (a refusal leaves it high: {@see lowerFunction} starts each body at 0)
         if ($n->line <= 0 || $n->line === $this->curLine) {
             $r = $this->exprOf($n);
         } else {
@@ -3299,6 +3316,7 @@ final class Lower
             $r = $this->exprOf($n);
             $this->curLine = $saved;
         }
+        $this->exprDepth--;
         foreach (self::consumedOperands($n) as $op) {
             $this->consumedSpillDrop($op);
         }

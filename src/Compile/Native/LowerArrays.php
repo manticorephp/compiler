@@ -469,6 +469,10 @@ trait LowerArrays
         if ($idx instanceof LoadLocal || $idx instanceof IntConst || $idx instanceof StringConst) {
             return true;
         }
+        if ($idx instanceof ArrayAccess_ && $idx->array instanceof LoadLocal && self::pureKeyExpr($idx->index)) {
+            // an element of a local (`&$refs[$slots[$i]]`): a borrowed word, the same each time it is read
+            return true;
+        }
         if (self::kind($idx->type) !== 'i' || !\in_array($idx->kind, [Node::KIND_NEG, Node::KIND_ADD, Node::KIND_SUB, Node::KIND_MUL], true)) {
             return false;
         }
