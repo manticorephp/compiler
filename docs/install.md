@@ -243,17 +243,20 @@ cases red on both arches — a dependency held up by an accident.
 ### Alpine (musl)
 
 ```bash
-echo "@testing https://dl-cdn.alpinelinux.org/alpine/edge/testing" >> /etc/apk/repositories   # php86 lives only in edge/testing
 apk add clang lld gcc musl-dev binutils pcre2-dev openssl-dev curl-dev sqlite-dev \
         pkgconf bash file make tzdata libxml2-dev \
-        php86@testing php86-ctype@testing php86-mbstring@testing php86-tokenizer@testing php86-openssl@testing \
-        php86-phar@testing php86-session@testing php86-posix@testing php86-iconv@testing php86-fileinfo@testing \
-        php86-curl@testing php86-pdo_sqlite@testing
+        php85 php85-ctype php85-mbstring php85-tokenizer php85-openssl \
+        php85-phar php85-session php85-posix php85-iconv php85-fileinfo \
+        php85-curl php85-pdo_sqlite
 ```
 
-Alpine splits php far finer than Debian does, and the split is not cosmetic: `php86`
+Alpine stays on php 8.5 for now: php86 exists only in edge/testing, and its intl
+needs ICU 78 while alpine 3.23 ships ICU 76. It moves to php86 once a stable
+alpine release carries it.
+
+Alpine splits php far finer than Debian does, and the split is not cosmetic: `php85`
 alone has no **ctype**, and Zend dies on the first line of a Zend-hosted tool with
-`Call to undefined function ctype_digit()`. Everything after `php86-mbstring` above is
+`Call to undefined function ctype_digit()`. Everything after `php85-mbstring` above is
 what Debian's `php8.6-cli` bundles and Alpine does not.
 
 `tzdata` because Alpine ships no zone database and the date functions read
