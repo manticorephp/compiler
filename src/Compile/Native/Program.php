@@ -2416,6 +2416,7 @@ final class Program
      * Layout order is kept.
      * @param LirFunc[] $lirs
      * @param array<string, array<int, string>> $relocs
+     * @param array<string, string[]> $refs
      * @return LirFunc[]
      */
     private static function live(array $lirs, array $relocs, array $refs = []): array

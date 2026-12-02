@@ -113,6 +113,7 @@ trait LowerNum
     }
 
     /** Branch into arm `$f` of `$o` with value `$v`, creating the arm on first use. */
+    /** @param array{0: ?LirBlock, 1: int, 2: ?LirBlock, 3: int} $o */
     private function numTo(array &$o, bool $f, int $v): void
     {
         $i = $f ? 2 : 0;
@@ -125,6 +126,7 @@ trait LowerNum
     }
 
     /** An `int|float` cell made elsewhere (a load, a call) split by its tag; a fresh BIGINT is released once read. */
+    /** @return array{0: ?LirBlock, 1: int, 2: ?LirBlock, 3: int} */
     private function numUnbox(Node $n): array
     {
         $c = $this->cellMark($this->expr($n));
@@ -166,6 +168,7 @@ trait LowerNum
     }
 
     /** The arms as one cell (an int past 48 bits boxed into a counted BIGINT). */
+    /** @param array{0: ?LirBlock, 1: int, 2: ?LirBlock, 3: int} $o */
     private function numBox(array $o): int
     {
         $d = $this->cellMark($this->f->newVreg());
@@ -185,6 +188,7 @@ trait LowerNum
     }
 
     /** The arms as one double: the int arm converted, the float arm as is. */
+    /** @param array{0: ?LirBlock, 1: int, 2: ?LirBlock, 3: int} $o */
     private function numFloat(array $o): int
     {
         if ($o[0] === null) {
@@ -290,6 +294,7 @@ trait LowerNum
     /**
      * `l op r` (`add` / `sub` / `mul`): two ints → the checked int op into the int arm, its overflow recomputed in
      * double into the float arm (php's promotion); otherwise both as doubles into the float arm.
+     * @return array{0: ?LirBlock, 1: int, 2: ?LirBlock, 3: int}
      */
     private function numArith(string $op, Node $l, Node $r): array
     {
@@ -320,6 +325,7 @@ trait LowerNum
     /**
      * `l / r`: a zero divisor (int 0, float ±0.0) raises DivisionByZeroError; two ints → the exact quotient into the
      * int arm (b == -1 negates; PHP_INT_MIN / -1 and an inexact quotient go to the float arm); otherwise `fdiv`.
+     * @return array{0: ?LirBlock, 1: int, 2: ?LirBlock, 3: int}
      */
     private function numDiv(Node $l, Node $r): array
     {
@@ -465,6 +471,7 @@ trait LowerNum
     }
 
     /** A num local's arms: split on its bit (the value copied, so a later store cannot change an arm's value). */
+    /** @return array{0: ?LirBlock, 1: int, 2: ?LirBlock, 3: int} */
     private function numLoad(string $name): array
     {
         $p = $this->local($name);
@@ -503,6 +510,7 @@ trait LowerNum
     }
 
     /** `abs(x)` per arm: `fabs` of a float; an int's abs, but PHP_INT_MIN's is the float 2^63. */
+    /** @return array{0: ?LirBlock, 1: int, 2: ?LirBlock, 3: int} */
     private function numAbs(Node $x): array
     {
         $a = $this->numArms($x);

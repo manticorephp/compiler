@@ -2057,6 +2057,7 @@ final class InferTypes implements Pass
      *
      * @param array<string, Type> $observed
      * @param array<string, bool> $unusable
+     * @param array<string, bool> $refStored
      */
     private function collectStaticPropElemStores(Node $n, array &$observed, array &$unusable, array &$refStored): void
     {

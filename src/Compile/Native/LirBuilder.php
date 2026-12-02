@@ -107,7 +107,10 @@ final class LirBuilder
         return $d;
     }
 
-    /** Call a C function returning `int`: AAPCS64 and SysV leave the upper half unspecified, so sign-extend the low word. */
+    /**
+     * Call a C function returning `int`: AAPCS64 and SysV leave the upper half unspecified, so sign-extend the low word.
+     * @param int[] $args
+     */
     public function callInt32(string $sym, array $args): int
     {
         $s = $this->f->newVreg();

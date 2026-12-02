@@ -76,10 +76,6 @@ final class RefPlan
     /** @var array<string, bool> locals a `RefCell_` takes a reference to (`[&$x]`, `$a[] = &$x`): their binding must be a box */
     public array $refCellSrc = [];
 
-    /**
-     * @param array<string, FunctionDef> $callees
-     * @param \Closure(Node): FunctionDef[] $targets the bodies a method / static / constructor call can reach
-     */
     /** @var array<int, int> argument position a dynamic call of this function may hand by reference → the fewest arguments such a target requires (LowerClosures::dynRefPos) */
     public static array $dynRef = [];
     /** @var array<int, int> the same for a callee typed Closure ({@see LowerClosures::dynRefPos}) */
@@ -88,6 +84,10 @@ final class RefPlan
     /** @var array<string, bool> `$r = &f()` targets bound to a slot's box (Program::$cellRet): a cell whatever the call's type */
     public array $cellRetBound = [];
 
+    /**
+     * @param array<string, FunctionDef> $callees
+     * @param \Closure $targets (Node): FunctionDef[] -- the bodies a method / static / constructor call can reach
+     */
     public function __construct(private FunctionDef $fd, private array $callees, private \Closure $targets, int $capN = 0)
     {
         foreach ($fd->params as $i => $p) {

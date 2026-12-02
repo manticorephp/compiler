@@ -223,11 +223,11 @@ final class Lower
     /** @var int[] */
     private array $continueTo = [];
 
-    /** @param FunctionDef[] $fns */
     private Module $module;
     /** @var array<string, bool> closure functions defined in a prelude body */
     private array $preludeClosures = [];
 
+    /** @param FunctionDef[] $fns */
     public function __construct(array $fns, Module $module)
     {
         foreach ($fns as $fd) {
@@ -435,6 +435,7 @@ final class Lower
         \fwrite(\STDERR, 'extern ' . $chain . "\n");
     }
 
+    /** @return array<string, bool> */
     public static function externCallees(Module $m): array
     {
         /** @var array<string, bool> $externs */
@@ -1782,6 +1783,7 @@ final class Lower
         return $out;
     }
 
+    /** @return array<string, int> label → its loop / switch depth */
     private static function labelDepths(Node $n, int $d): array
     {
         if ($n instanceof \Compile\Mir\Label_) {
@@ -1804,6 +1806,7 @@ final class Lower
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $b->id));
     }
 
+    /** @param int[] $args */
     private function call(string $sym, array $args, string $result): int
     {
         if ($sym === CellRuntime::TO_INT && $result === 'i') {

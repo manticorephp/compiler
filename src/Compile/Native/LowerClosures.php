@@ -562,6 +562,11 @@ trait LowerClosures
         return \strcasecmp(\ltrim((string)($n->callee->type->class ?? ''), '\\'), 'Closure') === 0;
     }
 
+    /**
+     * @param array<string, FunctionDef> $byName
+     * @param array<string, bool> $externs
+     * @return string[]
+     */
     private static function closureCallees(Node $n, array &$byName, bool $collect, array &$externs, bool $user, string $from): array
     {
         if ($n instanceof \Compile\Mir\StringConst) {
@@ -846,6 +851,7 @@ trait LowerClosures
      * A method named only by a computed string is callable when some user code builds a callable array with a
      * computed name ({@see $allMethods}: every method of the instantiated classes gets a thunk).
      * @param array<string, FunctionDef> $byName
+     * @param array<string, bool> $externs
      * @return string[]
      */
     private static function callableRound(array &$byName, ClassTable $ct, bool $collect, array &$externs): array
@@ -1117,6 +1123,7 @@ trait LowerClosures
         return false;
     }
 
+    /** @param string[] $prefixes */
     private static function hasPrefix(string $s, array $prefixes): bool
     {
         foreach ($prefixes as $p) {
@@ -1260,7 +1267,9 @@ trait LowerClosures
 
     // ── closure bodies and thunks: prologues ──────────────────────────
 
-    /** Capture types when `$fd` is a closure body this program makes, else null. */
+    /** Capture types when `$fd` is a closure body this program makes, else null.
+     * @return Type[]|null
+     */
     private static function closureCaps(FunctionDef $fd): ?array
     {
         if (!\str_starts_with($fd->name, '__closure_')) {
@@ -3048,6 +3057,7 @@ trait LowerClosures
     }
 
     /** `__nat_clo_cap(c, i, kind)`: capture `i` of closure `c` as a counted cell, by its kind code ({@see CAP_KINDS}). */
+    /** @param Node[] $a */
     private function cloCap(array $a): int
     {
         $p = $this->aluK('andi', $this->cellOf($a[0]), MemoryAbi::CELL_PAYLOAD_MASK);

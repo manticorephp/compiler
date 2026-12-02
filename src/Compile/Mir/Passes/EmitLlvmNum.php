@@ -406,7 +406,10 @@ trait EmitLlvmNum
             && !isset($l->byRefCaptured[$name]) && !isset($l->captureRefs[$name]) && !isset($l->aliasBoxNames[$name]);
     }
 
-    /** The [payload, bit] allocas of num local `$name`, made on first use (HoistAllocas moves them to the entry). */
+    /**
+     * The [payload, bit] allocas of num local `$name`, made on first use (HoistAllocas moves them to the entry).
+     * @return string[]
+     */
     private function numLocalSlots(string $name, string &$out): array
     {
         if (!isset($this->locals->numSlots[$name])) {

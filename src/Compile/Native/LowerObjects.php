@@ -44,6 +44,7 @@ trait LowerObjects
     private array $cellStrInits = [];
 
     /** Prepend to `__main` the stores of the tagged string pointers of cell static properties ({@see cellDefault}). */
+    /** @param LirFunc[] $lirs */
     public function staticInits(array $lirs): void
     {
         if ($this->cellStrInits === []) {

@@ -1587,6 +1587,7 @@ final class MirFixups
         }
     }
 
+    /** @return array<string, Type> local → the type of its first array store under `$n` */
     private static function arrayLocals(Node $n): array
     {
         /** @var array<string, Type> $out */
@@ -1607,7 +1608,6 @@ final class MirFixups
         return $out;
     }
 
-    /** @return string[] the string literals stored into local `$name` under `$n` */
     /**
      * The string literals a closure's capture `$name` holds: its creating function's stores into the captured local
      * (`$cls = 'PDO'; function () use ($cls) { new $cls(…); }`).
@@ -1691,6 +1691,7 @@ final class MirFixups
         return $out;
     }
 
+    /** @return string[] the string literals stored into local `$name` under `$n` */
     private static function stringStores(Node $n, string $name): array
     {
         /** @var string[] $out */

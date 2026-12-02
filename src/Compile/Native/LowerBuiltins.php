@@ -319,6 +319,7 @@ trait LowerBuiltins
         return $out;
     }
 
+    /** @param Node[] $args */
     private function synth(string $fn, array $args, Type $t, Call $n): Call
     {
         $c = new Call($fn, $args, $t);
