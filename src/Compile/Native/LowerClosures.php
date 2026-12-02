@@ -977,7 +977,7 @@ trait LowerClosures
             $declared = [];
             for ($k = $c; $k !== '' && $ct->has($k); $k = $ct->classes[$k]->parent) {
                 foreach ($ct->classes[$k]->methodNames as $mn => $_) {
-                    if ((isset($lcNames[\strtolower((string)$mn)]) && !($prelude && \str_starts_with((string)$mn, '__'))) || (self::$allMethods && !$static && !$prelude)
+                    if ((isset($lcNames[\strtolower((string)$mn)]) && !($prelude && \str_starts_with((string)$mn, '__'))) || (self::$allMethods && (!$static || isset(self::$newClasses[$c])) && !$prelude)
                         || (\strcasecmp((string)$mn, '__construct') === 0 && isset(self::$spreadNew[\strtolower(\ltrim($ct->classes[$c]->display(), '\\'))]))) {
                         $declared[(string)$mn] = true;
                     }

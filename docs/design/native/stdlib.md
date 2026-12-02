@@ -5351,3 +5351,51 @@ property; the untyped slot has no "uninitialized" state, so it needs a represent
 `nullcoalesce @coalesce`, `add : vec[cell] @arrayUnion`, `array_access : unknown @separated`. None fixed this round (the
 largest has a representation gap). A real (non-`REFUSE_ALL`) build stops at the first refusal, so symfony-app is still not
 linked, no routes compared.
+
+
+## 77. Round 36: symfony-app links; boot reaches `DeepCloner` (2026-12-02, `spike/native-r36`)
+
+All 10 `NBE_REFUSE_ALL` refusals fixed at the root, and the real build now links (~250 s, 6.3 GB RSS). Fixes (each has a
+`tests/native/cases` case that fails without it):
+
+| Refusal / failure | Root cause | Fix |
+|---|---|---|
+| `unset of property : obj<Exception>::$message` x 3 | `unset($o->$name)` arms of classes whose declared slot has no init bit (untyped, prelude, readonly) | `LowerObjects::propUnset`: readonly without bit -> `Cannot unset readonly property`; plain 8-byte slot -> null-guard, store the empty word, release the old value |
+| `store_local @argFor` | an unknown-typed `ArrayAccess` / non-simple arg into an `a` / typed parameter | `argFor`: evaluate once, cell view, `unboxPtr` TypeError |
+| `reference to element @elemBox` | object / scalar level of a dynamic-name element store | `elemBox`: php's `Cannot use object of type X as array` / `Cannot use a scalar value as an array` |
+| `read of $message @exprOf`, `ternary @exprOf` | unknown-typed `ArrayAccess` / ternary read | `boxNode` cell views (`cellTernary`) |
+| `nullcoalesce @coalesce` | `$o ??=` on an object local, untyped object local | `LowerArrays::coalesce` |
+| `add : vec[cell] @arrayUnion` | non-array operand of `+` | TypeError `Unsupported operand types` |
+| `array_access : unknown @separated` | element write through an unknown-typed level | `storeElement` / `arrayGet` / `probeElem` / `cellBaseWrite` cell views |
+
+Failures found after it linked (all fixed):
+
+- `Program::code`: `undefined label` ICE in `DeepClone::prepare`. Cause: dead code after a `goto` was emitted INTO the
+  terminated block, so a branch in it became a mid-block terminator whose targets `CfgClean::prune` drops (successors() reads
+  the last op only). `Lower::emit` now moves an op emitted into a terminated block to a fresh unreachable block. The encode
+  diagnostics (`danglingTargets`, `danglingInsts`) stay: they name the block, source line and mid-block terminator.
+- `EhVerify`: the two `nrt_bag_set` calls that null the slot in `bagStoreElement` / `bagDynStoreElement` had no `chkexc`.
+- `$this->r[$k] ??= v` / `isset($this->r[$k])` on an uninitialized typed array property raised "must not be accessed before
+  initialization"; php reads it as not set (`quietInit` in `coalesceObj`, `cellCoalesce`, `issetExpr`).
+- `parent::m(...$args)` called the instance method as static ("Non-static method ... cannot be called statically"): a spread
+  `StaticCall_` whose `args[0]` is `$this` is now `[$this, 'P::m']` through the thunk; `__nat_thunk_of` resolves `Class::m`
+  in an array callable's method name. Ceiling: it runs P's own thunk, so `static::class` inside reads P (the direct call runs
+  the lsb copy).
+- `$o->{'get'.$k}()` of a class that is also named by a `::class` literal had no thunk (`allMethods` skipped `$static`
+  classes): instantiated classes are exempt now.
+- `(string)$x` of a `?string` holding the null string returned the null string, which a string-argument check reads as
+  null (`str_contains((string)$name, ...)`): the cast maps it to `''`.
+- `return $o->p[] = $x` of a cell returned the local's vreg, which the drops cleared (returned 0, read back as
+  float 0.0): `cellReturn` copies the word first.
+- `Isel`: stack-parameter loads of a huge frame (offset out of `ldr` range) use `spMem`.
+- By-ref `[$x] = ...` into a reference now stores `refSource` for a non-cell typed slot; `hoistStoreValue` does not hoist a
+  `RefCell_` with a local source; `strSet` with a non-int key on a string raises php's TypeError.
+
+**State**: `symfony-app` links, boots through `FrameworkExtension::load`, then SIGSEGVs in `DeepClone::prepare`
+(DeepClone.php:994, `$valuesAreStatic = $valueIsStatic && $valuesAreStatic;`): the by-ref parameter's box address, a spilled
+word at `[sp, #0xe38]` of a ~70 KB frame, reads 0. A standalone repro (goto + by-ref pass of the loop-local) does not
+reproduce it; open. No route compared yet.
+
+Debug aids added: `NBE_*` unchanged; the link-stage ICE message lists missing block ids, the source line of the branch and
+any mid-block terminator. `lldb` + `--keep-ir` gives file:line for a native frame of the app; the crash trace is
+`MANTICORE_BACKTRACE`'s.

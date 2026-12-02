@@ -1141,11 +1141,77 @@ final class Program
     private static function code(LirFunc $lf, Text $text): CodePiece
     {
         $entry = self::entryBlock($lf);
-        $piece = $text->piece($lf->symbol, self::relaxed(self::select($lf)));
+        $sel = self::select($lf);
+        try {
+            $piece = $text->piece($lf->symbol, self::relaxed($sel));
+        } catch (\LogicException $e) {
+            throw new \LogicException($e->getMessage() . (\str_starts_with($e->getMessage(), 'undefined label') ? self::danglingTargets($lf) . self::danglingInsts($sel) : ''));
+        }
         if (self::$openCache !== null && isset(self::$put[$lf->symbol]) && self::$inl !== null) {
             self::queueEntry($lf, $entry, $piece->wire(), self::$keys[$lf->symbol], self::$inl);
         }
         return $piece;
+    }
+
+    /** Why a label is undefined at selection: the branches whose target block is not in the function. */
+    private static function danglingTargets(LirFunc $lf): string
+    {
+        $ids = [];
+        foreach ($lf->blocks as $b) {
+            $ids[$b->id] = true;
+        }
+        $out = '';
+        $n = 0;
+        foreach ($lf->blocks as $b) {
+            foreach ($b->ops as $op) {
+                foreach ([$op->t1, $op->t2] as $t) {
+                    if ($t >= 0 && !isset($ids[$t]) && $n++ < 4) {
+                        $out .= ' [block ' . (string)$b->id . ' `' . $op->op . '` (' . self::lineOf($b, $op) . ') targets missing block ' . (string)$t . ']';
+                    }
+                }
+            }
+        }
+        if ($out !== '') {
+            foreach ($lf->blocks as $b) {
+                foreach ($b->ops as $k => $op) {
+                    if ($k < \count($b->ops) - 1 && \in_array($op->op, ['cbr', 'br', 'chkexc', 'ovf'], true)) {
+                        // (a terminator before the block's last op: its targets are no successors, so pruning dropped them)
+                        $out .= ' [mid-block ' . $op->op . ' in block ' . (string)$b->id . ' at op ' . (string)$k . ': ' . \implode(' ', \array_map(fn($o) => $o->op . ($o->sym !== '' ? ':' . $o->sym : ''), \array_slice($b->ops, \max(0, $k - 3), 7))) . ']';
+                        break 2;
+                    }
+                }
+            }
+        }
+        return $out . ' [' . (string)\count($lf->blocks) . ' blocks, nextBlock ' . (string)$lf->nextBlock . ']';
+    }
+
+    /** `line L, op K of N` for `$op` of `$b`: the nearest source line at or before it. */
+    private static function lineOf(LirBlock $b, LirOp $op): string
+    {
+        $k = (int)\array_search($op, $b->ops, true);
+        for ($j = $k; $j >= 0 && $b->ops[$j]->line === 0; $j--) {
+        }
+        return 'line ' . (string)($j >= 0 ? $b->ops[$j]->line : 0) . ', op ' . (string)$k . ' of ' . (string)\count($b->ops);
+    }
+
+    /** The selected code's branches to a label it never places (and the counts the relaxation started from). */
+    private static function danglingInsts(InstList $l): string
+    {
+        $have = [];
+        $c = $l->count();
+        for ($i = 0; $i < $c; $i++) {
+            if ($l->op[$i] === 'label') {
+                $have[$l->sym[$i]] = true;
+            }
+        }
+        $out = '';
+        $n = 0;
+        for ($i = 0; $i < $c; $i++) {
+            if (\in_array($l->op[$i], ['bcond', 'cbz', 'cbnz', 'b', 'bl'], true) && $l->sym[$i] !== '' && $l->sym[$i][0] === '.' && !isset($have[$l->sym[$i]]) && $n++ < 4) {
+                $out .= ' [selected inst ' . (string)$i . ' `' . $l->op[$i] . '` -> ' . $l->sym[$i] . ' unplaced]';
+            }
+        }
+        return $out . ' [' . (string)$c . ' insts selected, ' . (string)\count($have) . ' labels]';
     }
 
     /** Range scan and selection of one function. */
@@ -1162,7 +1228,7 @@ final class Program
         try {
             $insts = Target::$x64 ? (self::$xsel ??= new X64\Isel())->select($lf, $ra) : (self::$isel ??= new Arm64\Isel())->select($lf, $ra);
         } catch (\LogicException $e) {
-            throw new \LogicException($e->getMessage() . ' (in function `' . $lf->symbol . '`)');
+            throw new \LogicException($e->getMessage() . (\str_starts_with($e->getMessage(), 'undefined label') ? self::danglingTargets($lf) : '') . ' (in function `' . $lf->symbol . '`)');
         }
         self::$us['regalloc'] = (self::$us['regalloc'] ?? 0) + \intdiv($t1 - $t0, 1000);
         self::$us['ranges'] = (self::$us['ranges'] ?? 0) + \intdiv(RangeScan::$rangesNs, 1000);

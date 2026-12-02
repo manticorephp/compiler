@@ -2526,6 +2526,15 @@ trait LowerBuiltins
     private function strSet(\Compile\Mir\StoreElement $n): int
     {
         $base = $n->array;
+        if ($base instanceof \Compile\Mir\ArrayAccess_ && self::kind($base->array->type) === 's' && self::kind($base->index->type) !== 'i') {
+            // `$this->$name[$k][] = v` in the arm of a string property: the level `$s[$k]` is a string offset by a string key.
+            // ponytail: php's text for a numeric-string key differs ("Cannot use string offset as an array")
+            $this->stmt($base->index);
+            $this->stmt($n->value);
+            $this->raise('TypeError', $this->lit('Cannot access offset of type string on string'), false);
+            $this->start($this->f->newBlock());
+            return $this->kInt(0);
+        }
         if (!($base instanceof \Compile\Mir\LoadLocal) || $this->isRef($base->name) || !isset($this->locals[$base->name])
             || !$this->ownsBuffer($base->name, true) || $n->index->kind === \Compile\Mir\Node::KIND_NULL_CONST
             || self::kind($n->value->type) !== 's') {

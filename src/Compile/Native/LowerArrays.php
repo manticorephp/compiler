@@ -147,8 +147,19 @@ trait LowerArrays
             // a mixed operand: the cell `+` (php's union of two arrays, its TypeError otherwise); the array cell's payload
             return $this->aluK('andi', $this->cellArith($n->left, $n->right, CellRuntime::OP_ADD), MemoryAbi::CELL_PAYLOAD_MASK);
         }
+        if (!\in_array($lk, ['a', 'c'], true) || !\in_array($rk, ['a', 'c'], true)) {
+            // an operand that is no array (`$this->redirect(...) + $ret` where the one implementation answers an object): php's
+            // TypeError once both are evaluated
+            $nm = fn(Node $o): string => ['a' => 'array', 'i' => 'int', 'f' => 'float', 's' => 'string', 'c' => 'mixed'][self::kind($o->type)]
+                ?? (self::kind($o->type) === 'o' ? \ltrim((string)($o->type->class ?? 'object'), '\\') : 'null');
+            $this->stmt($n->left);
+            $this->stmt($n->right);
+            $this->raise('TypeError', $this->lit('Unsupported operand types: ' . $nm($n->left) . ' + ' . $nm($n->right)), false);
+            $this->start($this->f->newBlock());
+            return $this->kInt(0);
+        }
         if ($lk !== 'a' || $rk !== 'a') {
-            $this->rejectNode($n);
+            $this->reject('add of ' . $n->left->type->toString() . ' and ' . $n->right->type->toString(), $n->type->toString());
         }
         if (self::cellElems($n->type)) {
             // (cell operands too: their buffers may carry another hint, {@see cellUnion})
@@ -640,6 +651,14 @@ trait LowerArrays
      */
     private function arrayGet(ArrayAccess_ $n): int
     {
+        if ($n->array instanceof ArrayAccess_ && $n->array->type->kind === Type::KIND_UNKNOWN && self::kind($n->array->type) === ''
+            && self::cellElems($n->array->array->type)) {
+            // a level of an erased-element array the front end left untyped (`$maps[$k][$v]`): a cell level
+            $lv = clone $n->array;
+            $lv->type = Type::cell();
+            $n = clone $n;
+            $n->array = $lv;
+        }
         if (self::kind($n->array->type) === 'o') {
             return $this->offsetCall($n->array, 'offsetGet', $n->index, null, $n->type);
         }
@@ -1086,8 +1105,11 @@ trait LowerArrays
             }
             // `isset($this->undeclared[$k])`: the property level reads quietly (php's isset raises nothing)
             $q0 = $this->quietProp;
+            $qi0 = $this->quietInit;
             if ($t instanceof ArrayAccess_ && $pb instanceof \Compile\Mir\PropertyAccess_) {
                 $this->quietProp = true;
+                // (an uninitialized typed array property holds the empty buffer: not set, no Error)
+                $this->quietInit = self::kind($pb->type) === 'a';
             }
             if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'o') {
                 $h = $this->offsetCall($t->array, 'offsetExists', $t->index, null, Type::bool_());
@@ -1194,6 +1216,7 @@ trait LowerArrays
                 $this->rejectNode($t);
             }
             $this->quietProp = $q0;
+            $this->quietInit = $qi0;
             if ($pe !== null) {
                 $pe[1]->object = $pe[2];
                 $hv = $this->f->newVreg();
@@ -1429,6 +1452,12 @@ trait LowerArrays
             $nc->left = new LoadLocal($l->name, Type::string_());
             return $this->coalesce($nc);
         }
+        if ($l instanceof LoadLocal && self::kind($l->type) === '' && self::kind($n->type) === 'o' && ($this->localKind[$l->name] ?? '') === 'o' && !$this->isRef($l->name)) {
+            // an untyped read of an object local before its first store (`$r ??= f()` in a loop): the object slot, its null the zero word
+            $nc = clone $n;
+            $nc->left = new LoadLocal($l->name, $n->type);
+            return $this->coalesce($nc);
+        }
         $fk = self::kind($n->type);
         if ($fk === 'c') {
             return $this->cellCoalesce($n);
@@ -1596,8 +1625,10 @@ trait LowerArrays
             $this->start($join);
             return $d;
         }
-        if (($fk === 'a' || $fk === 'o') && $l instanceof LoadLocal && self::kind($l->type) === $fk && $this->isRef($l->name) && $this->nullStatic($l->name)
+        if (($fk === 'a' || $fk === 'o') && $l instanceof LoadLocal && self::kind($l->type) === $fk
+            && (($this->isRef($l->name) && $this->nullStatic($l->name)) || ($fk === 'o' && !$this->isRef($l->name)))
             && self::enumOf($l->type) === null && self::enumOf($n->right->type) === null) {
+            // an object local (`$r ??= f()` before its first store in a loop: its slot holds the zero word, null) or
             // `static $c = null; … $c ??= f()`: a static declared null holds the zero word until stored ({@see nullStatic}, isset's
             // rule): the static's value when set, else the default; owned on both arms when the front end says so
             $own = $this->own->condOwnedTemp($n);
@@ -1692,7 +1723,10 @@ trait LowerArrays
         $hit = $this->f->newBlock();
         $no = $this->f->newBlock();
         $join = $this->f->newBlock();
+        // (an uninitialized typed array property holds the empty buffer: `$this->r[$k] ??= v` reads it as not set, no Error)
+        $this->quietInit = true;
         $a = $this->arrBase($l->array);
+        $this->quietInit = false;
         $kk = $this->keyKind($l->index);
         $key = $this->expr($l->index);
         $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');
@@ -2062,6 +2096,14 @@ trait LowerArrays
             $n = clone $n;
             $n->array = $pa;
             $base = $pa;
+        }
+        if ($base instanceof ArrayAccess_ && $base->type->kind === Type::KIND_UNKNOWN && self::kind($base->type) === '' && self::cellElems($base->array->type)) {
+            // an element of an erased-element array the front end left untyped (`$maps[$k][$v] = $x` over `static $maps;`): a cell
+            $bv = clone $base;
+            $bv->type = Type::cell();
+            $n = clone $n;
+            $n->array = $bv;
+            $base = $bv;
         }
         if (self::kind($base->type) === 'c') {
             return $this->anyClassIs('ArrayAccess') ? $this->cellOffsetSet($n) : $this->cellStoreElement($n);

@@ -303,6 +303,17 @@ function __nat_thunk_of(mixed $c): int
         }
         if (is_object($o)) {
             $cid = __mir_object_class_id($o);
+            $q = strpos($m, '::');
+            if ($q !== false && !$deny) {
+                // `[$this, 'P::m']` (a `parent::m(...$args)` call): P's method on the object, not its override
+                $pc = __nat_class_find(substr($m, 0, $q));
+                $r = $pc === 0 ? 0 : __nat_meth_find($pc, substr($m, $q + 2));
+                if ($r === 0) {
+                    throw new Error('Call to undefined method ' . substr($m, 0, $q) . '::' . substr($m, $q + 2) . '()');
+                }
+                __NatDyn::$noRecv = __nat_word(1, $r + 4);
+                return __nat_word(1, $r + 3);
+            }
             $r = $deny ? 0 : __nat_meth_find($cid, $m);
             if ($r === 0) {
                 $r = __nat_meth_find($cid, '__call');

@@ -1019,7 +1019,8 @@ final class Isel
             }
             $f = $this->isF($p->dst);
             $d = $this->dstReg($p->dst);
-            $this->i($f ? 'ldrd' : 'ldr', [$d, 31], $this->frame + ($this->hasCall ? 16 : 0) + 8 * $j);
+            // (a stack-passed parameter sits above the frame: past ldr's reach in a function with a huge frame)
+            $this->spMem($f ? 'ldrd' : 'ldr', $d, $this->frame + ($this->hasCall ? 16 : 0) + 8 * $j, $f ? 8 : $d);
             $this->writeBack($p->dst, $d);
         }
     }

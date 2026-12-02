@@ -859,10 +859,24 @@ trait LowerObjects
             $this->raiseUsed['TypeError'] = true;
             return $this->unboxPtr(Type::vec(Type::cell()), $this->cellOf($a), 'Argument must be of type array', ' given');
         }
+        if ($pk === 'a' && $a instanceof \Compile\Mir\ArrayAccess_ && $a->type->kind === Type::KIND_UNKNOWN && self::kind($a->type) === '' && self::cellElems($a->array->type)) {
+            // an element the front end left untyped (`$maps[$k]` of an erased-element array) where an array goes: the cell, its array
+            // borrowed as the slot holds it; anything else php's TypeError
+            $ac = clone $a;
+            $ac->type = Type::cell();
+            if (!$this->cellOwned($ac)) {
+                $this->raiseUsed['TypeError'] = true;
+                return $this->unboxPtr(Type::vec(Type::cell()), $this->cellOf($ac), 'Argument must be of type array', ' given');
+            }
+        }
         $ak = self::kind($a->type);
         if ((($pk === 'o' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'a')) || ($pk === 'a' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'o'))
             || (($pk === 'i' || $pk === 'f') && ($ak === 'a' || $ak === 'o')))
-            && ($a instanceof \Compile\Mir\LoadLocal || $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\StringConst)) {
+            && !$a instanceof \Compile\Mir\NullConst) {
+            if (!($a instanceof \Compile\Mir\LoadLocal || $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\StringConst)) {
+                // (an argument with effects, `new X(...)` at the `__construct` of every class an erased receiver may be: evaluated, then the error)
+                $this->expr($a);
+            }
             // a value php never coerces to the parameter's class (a monomorphized callback's arm no run reaches: `$cb($k)` of
             // a `fn(Location $l)`; a late-static `new static(…)` copy for a subclass whose constructor takes other
             // parameters): php's TypeError when it runs
@@ -885,7 +899,7 @@ trait LowerObjects
             return $this->cellOf($a);
         }
         if ($ak !== $pk) {
-            $this->rejectNode($a);
+            $this->reject($a->kind . " into a '" . $pk . "' parameter", $a->type->toString());
         }
         return $this->expr($a);
     }
@@ -4828,7 +4842,7 @@ trait LowerObjects
                 $this->start($skip);
                 return;
             }
-            if ($cd !== null && $bit >= 0 && !($cd->propertyReadonly[$t->property] ?? false) && !isset(Program::$tref[$c . '::' . $t->property])) {
+            if ($cd !== null && $bit >= 0 && !($cd->propertyReadonly[$t->property] ?? false)) {
                 // a typed declared property: uninitialized again (its bit cleared, the slot's value released), so a read
                 // raises php's "must not be accessed before initialization" and isset answers false
                 $off = $this->slotOf($c, $t->property);
@@ -4859,6 +4873,40 @@ trait LowerObjects
             if (!self::pureRecv($t->object)) {
                 $this->stmt($t->object);
             }
+            return;
+        }
+        if ($fn === '' && $uc !== '' && $this->ct->has($uc) && ($this->ct->classes[$uc]->propertyReadonly[$t->property] ?? false)
+            && $this->ct->classes[$uc]->propertyOffset($t->property) >= 0) {
+            // a readonly slot with no init bit (a prelude class's): taken as initialized, php's Error. ponytail: an uninitialized one
+            // may be unset from its scope in php
+            $decl = $this->ct->classes[$uc]->propertyMeta[$t->property]->declaringClass ?? '';
+            $decl = $decl !== '' && $this->ct->has($decl) ? $decl : $uc;
+            $this->stmt($t->object);
+            $this->raiseText('Cannot unset readonly property ' . \ltrim($this->ct->classes[$decl]->display(), '\\') . '::$' . $t->property);
+            return;
+        }
+        if ($fn === '' && $uc !== '' && $this->ct->has($uc)
+            && !($this->ct->classes[$uc]->propertyReadonly[$t->property] ?? false)
+            && $this->ct->classes[$uc]->propertyWidth($t->property) === 8) {
+            // a declared slot with no init bit (untyped, or a prelude class's typed one): unset resets it to its kind's empty value (a cell:
+            // null), so a re-assignment works and a cell slot's isset answers false.
+            // ponytail: a read after the unset sees the empty value, not php's "Undefined property"; a non-cell slot's
+            // isset stays true. Upgrade: an init bit for untyped slots (prelude classes have none).
+            $off = $this->slotOf($uc, $t->property);
+            $pk = self::kind($this->slotType($uc, $t->property));
+            $o = $this->expr($t->object);
+            $skip = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'eq', $skip->id, $go->id));
+            $this->start($go);
+            $old = $this->ldw($o, $off);
+            $empty = $pk === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : ($pk === 's' ? $this->lit('') : $this->kInt(0));
+            $this->emit(new LirOp('st', -1, [$empty, $o], $off));
+            if ($pk === 's' || $pk === 'a' || $pk === 'o' || $pk === 'c') {
+                $this->releaseKind($pk, $old);
+            }
+            $this->br($skip);
+            $this->start($skip);
             return;
         }
         if ($fn === '') {

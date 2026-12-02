@@ -1108,7 +1108,7 @@ trait LowerBags
     {
         $u = self::under($value);
         $k = self::kind($u->type);
-        if ($k === '' || $u instanceof \Compile\Mir\LoadLocal || $u instanceof \Compile\Mir\IntConst || $u instanceof \Compile\Mir\StringConst
+        if ($k === '' || ($u instanceof \Compile\Mir\RefCell_ && $u->refSource instanceof \Compile\Mir\LoadLocal) || $u instanceof \Compile\Mir\LoadLocal || $u instanceof \Compile\Mir\IntConst || $u instanceof \Compile\Mir\StringConst
             || $u instanceof \Compile\Mir\FloatConst || $u instanceof \Compile\Mir\BoolConst || $u instanceof \Compile\Mir\NullConst) {
             return [$value, -1, ''];
         }

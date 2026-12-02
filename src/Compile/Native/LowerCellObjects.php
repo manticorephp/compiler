@@ -830,6 +830,12 @@ trait LowerCellObjects
             $this->raiseText($this->propVisText($g, $p));
             return $this->cellZero($rk);
         }
+        if ($n->value instanceof \Compile\Mir\RefCell_ && \str_starts_with($g, 'slot:') && self::kind($this->slotType($k, $p)) !== 'c') {
+            // `$o->$name = &$v` into a typed slot no static `= &` made a cell (the name is a run-time string): the value is stored,
+            // not the reference (the REF cell would be read as a plain value). ponytail: no aliasing; a by-name tref set would need every typed slot a cell.
+            $n = clone $n;
+            $n->value = $n->value->refSource;
+        }
         if (\str_starts_with($g, 'slot:') && $this->hookFn(Type::obj($k), $p, 'set') === '' && $this->needsCoerce($this->slotType($k, $p), $n->value)) {
             $this->coercedStore($k, $recv, $n);
             return $this->cellZero($rk);

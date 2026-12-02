@@ -1147,9 +1147,20 @@ trait LowerRefs
             \array_unshift($levels, $root);
             $root = $root->array;
         }
+        if (self::kind($lv->array->type) === 'o' && self::enumOf($lv->array->type) === null && !$this->ct->isA(\ltrim((string)($lv->array->type->class ?? ''), '\\'), 'ArrayAccess')) {
+            // `$this->$name[$k][] = v` of a name that, in this arm, is an object property (one arm per declared name): php's Error
+            $cn = \ltrim((string)($lv->array->type->class ?? ''), '\\');
+            $this->raiseText('Cannot use object of type ' . ($this->ct->has($cn) ? \ltrim($this->ct->classes[$cn]->display(), '\\') : $cn) . ' as array');
+            return $this->kInt(0);
+        }
+        if ($lv->array instanceof \Compile\Mir\PropertyAccess_ && \in_array(self::kind($lv->array->type), ['i', 'f'], true) && $lv->array->type->class !== 'Ffi\\Ptr') {
+            // the arm of a dynamic name whose slot is an int / float: php's Error
+            $this->raiseText('Cannot use a scalar value as an array');
+            return $this->kInt(0);
+        }
         if (self::elemKind($lv->array->type) !== 'c' && self::kind($lv->array->type) !== 'c' && !($open && self::erasedElems($lv->array->type))) {
             // (an open walk through an erased-element array stores no REF: its buffer is cellified in place, {@see refElemAny})
-            $this->reject('reference to an element of ' . $lv->array->type->toString() . ' (a raw-channel array holds no REF cell)', $at->kind);
+            $this->reject('reference to an element of ' . $lv->array->kind . ' ' . $lv->array->type->toString() . ' (a raw-channel array holds no REF cell)', $at->kind);
         }
         $top = $this->slotTop;
         $fs = -1;

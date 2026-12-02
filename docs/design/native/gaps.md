@@ -630,6 +630,12 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 36 (2026-12-02, `spike/native-r36`; detail: `stdlib.md` §77) — symfony-app links; boot reaches `DeepCloner`
+
+- All 10 `NBE_REFUSE_ALL` refusals fixed (unset of untyped / readonly slots, `argFor`, `elemBox`, `exprOf` x2, `coalesce`, `arrayUnion`, `separated`), each with a native case.
+- Real build links (~250 s, 6.3 GB). Fixed on the way: dead code after `goto` in a terminated block (mid-block terminator -> `undefined label` ICE), missing `chkexc` after `nrt_bag_set`, uninitialized typed array property under `??=` / `isset`, `parent::m(...$args)`, computed method names on a class named by `::class`, `(string)` of the null string, `return $o->p[] = $x` of a cell, huge-frame stack params.
+- Open: SIGSEGV in `DeepClone::prepare` (DeepClone.php:994, by-ref param box address 0 in a ~70 KB frame; no standalone repro yet), so no route is compared. `parent::m(...$args)` runs P's own thunk (`static::class` reads P). A 5 000-term left-deep `+` chain crashes the compiler (not filed).
+- Native suite 607 / 0; 3x `bin/build` sha256 identical; tally (3 100 cases): pass 3097, wrong 1 (`var_dump_closure_nested`, known: its expected file is LLVM's rendering), skip 2, refused 0.
 ## Round 35 (2026-12-02, `spike/native-r35`; detail: `stdlib.md` §76) — symfony-app lowers to the end; per-arm blow-up measured
 
 - `NBE_ATTR=1` (+ `NBE_WORKER_TRACE=1`): blocks per node kind and per source line for every body of 5 000+ blocks. It showed that the lowering of `reconstruct` was not padTails (210) but (1) one held-result slot per *arm* of every cell-receiver switch, dropped at every exit (541k blocks in 4 returns), (2) per-arm calls and pads, (3) dynamic reference stores inside `try`/`finally` that §75's outliner never reached.

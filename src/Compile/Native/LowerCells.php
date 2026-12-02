@@ -218,6 +218,21 @@ trait LowerCells
             $this->expr($n);
             return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
         }
+        if ($n instanceof \Compile\Mir\ArrayAccess_ && $n->type->kind === Type::KIND_UNKNOWN && $k === '' && self::cellElems($n->array->type)) {
+            // an element of an erased-element array the front end left untyped (`f($maps[$k])`): the cell element, a borrow
+            $nc = clone $n;
+            $nc->type = Type::cell();
+            return [$this->cellMark($this->expr($nc)), -1];
+        }
+        if ($n instanceof Ternary && $n->type->kind === Type::KIND_UNKNOWN && $k === '') {
+            // a conditional the front end left untyped (`$v = is_array($v) ? array_map(...) : $cls::make($v)`): the cell ternary,
+            // owned as an untyped call's result is (a borrowed one is retained)
+            $c = $this->cellTernary($n);
+            if (isset($this->own->borrowedConds[\spl_object_id($n)]) || !$this->own->condOwnedTemp($n)) {
+                $this->cellRetain($c);
+            }
+            return [$this->cellMark($c), -1];
+        }
         return $this->boxTyped($this->expr($n), $n->type) ?? $this->rejectNode($n);
     }
 
@@ -1266,6 +1281,10 @@ trait LowerCells
     private function cellReturn(Return_ $n, Node $v): int
     {
         [$c, $raw] = $this->boxNode($v);
+        // a word of its own: the value of `return $o->p[] = $x` is $x's local vreg, which the drops below clear
+        $cw = $this->cellMark($this->f->newVreg());
+        $this->emit(new LirOp('mov', $cw, [$c]));
+        $c = $cw;
         $u = self::under($v);
         $moved = $n->ownMove && $u instanceof LoadLocal ? $u->name : '';
         // an unboxed int|float local is boxed fresh here: the caller takes that box, no retain (NumLocals)
@@ -1918,7 +1937,10 @@ trait LowerCells
         $no = $this->f->newBlock();
         $join = $this->f->newBlock();
         if ($l instanceof \Compile\Mir\ArrayAccess_) {
+            // (an uninitialized typed array property holds the empty buffer: `$this->r[$k] ??= v` reads it as not set, no Error)
+            $this->quietInit = $l->array instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->array->type) === 'a';
             [$c, $raw] = $this->probeElem($l, $no);
+            $this->quietInit = false;
             $this->cellArmOf($l, $c, $raw, $d);
         } else {
             // `$o->p ?? d` is php's isset: an undefined property reads as null, no Error
@@ -2018,6 +2040,20 @@ trait LowerCells
      */
     private function probeElem(\Compile\Mir\ArrayAccess_ $l, LirBlock $no): array
     {
+        if ($l->array instanceof \Compile\Mir\ArrayAccess_ && $l->array->type->kind === Type::KIND_UNKNOWN && self::kind($l->array->type) === ''
+            && self::cellElems($l->array->array->type)) {
+            // a level of an erased-element array the front end left untyped (`isset($maps[$k][$v])`): a cell level
+            $lv = clone $l->array;
+            $lv->type = Type::cell();
+            $l = clone $l;
+            $l->array = $lv;
+        }
+        if (\in_array(self::kind($l->array->type), ['i', 'f'], true) && $l->array->type->class !== 'Ffi\\Ptr') {
+            // an element of an int / float / bool (the arm of a dynamic name whose slot is a scalar): never set, nothing raised by the probe
+            $this->br($no);
+            $this->start($this->f->newBlock());
+            return [$this->cellConst(MemoryAbi::CELL_NULL), $this->kInt(0)];
+        }
         if ($this->unsetFetch && self::kind($l->array->type) === 'o') {
             // a nested unset's level of an object the front end typed: its offsetGet ({@see cellOffsetProbe} boxes it)
             return $this->cellOffsetProbe($l, $no);
@@ -2555,6 +2591,7 @@ trait LowerCells
         $cur = $this->orNull($this->call(self::BAG_GET, [$o, $this->lit($base->property)], 'i'));
         $this->cellRetain($cur);
         $this->call(self::BAG_SET, [$o, $this->lit($base->property), $this->cellConst(MemoryAbi::CELL_NULL)], '');
+        $this->checkExc($this->stmtLive);
         $tn = "\0bagel" . (string)$this->nCellRecv++;
         $this->localKind[$tn] = 'c';
         $this->ownLocals[$tn] = true;
@@ -2585,6 +2622,7 @@ trait LowerCells
         $cur = $this->orNull($this->call(self::BAG_GET, [$o, $name], 'i'));
         $this->cellRetain($cur);
         $this->call(self::BAG_SET, [$o, $name, $this->cellConst(MemoryAbi::CELL_NULL)], '');
+        $this->checkExc($this->stmtLive);
         $tn = "\0bagel" . (string)$this->nCellRecv++;
         $this->localKind[$tn] = 'c';
         $this->ownLocals[$tn] = true;
@@ -2713,6 +2751,10 @@ trait LowerCells
             $st = $this->chainOpen;
             $this->chainOpen = null;
             $this->elemChainClose($st);
+            return;
+        }
+        if ($base instanceof \Compile\Mir\ArrayAccess_) {
+            // the level {@see elemBox} opened raised (an object level, php's Error): what follows is dead
             return;
         }
         if ($base instanceof \Compile\Mir\StaticProp_) {

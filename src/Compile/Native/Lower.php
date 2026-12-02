@@ -1727,6 +1727,12 @@ final class Lower
     private function emit(LirOp $op): void
     {
         $op->line = $this->curLine;
+        if ($this->cur->terminated()) {
+            // dead code after a `goto` / `return` / `throw`: its own unreachable block, so a branch in it is no mid-block terminator
+            $dead = $this->f->newBlock();
+            $this->f->blocks[] = $dead;
+            $this->cur = $dead;
+        }
         if ($this->bt && $op->isCall()) {
             $this->traceCall($op);
         }
@@ -3692,6 +3698,12 @@ final class Lower
             $this->callDiag($n, false);
             return $this->methodCall($n);
         }
+        if ($n instanceof StaticCall_ && self::hasSpread($n->args) && $this->ct->has($n->class) && $n->args[0] instanceof LoadLocal && $n->args[0]->name === 'this'
+            && isset($this->locals['this']) && $this->ct->methodFn($n->class, $n->method) !== '' && self::takesThis($this->callee($this->ct->methodFn($n->class, $n->method)))) {
+            // `parent::m(...$args)` / `self::m(...$args)` of an instance method: the method of THAT class on `$this` (php's `[$this, 'P::m']`), not the override
+            // ponytail: runs P's own thunk, so `static::class` inside it reads P, not the called class (the direct call runs the lsb copy)
+            return $this->spreadMethod($n->args[0], \ltrim($this->ct->classes[$n->class]->display(), '\\') . '::' . $n->method, \array_slice($n->args, 1), $n->type, $n->line, $n->ownLive);
+        }
         if ($n instanceof StaticCall_ && self::hasSpread($n->args) && $this->ct->has($n->class)) {
             $cls = new \Compile\Mir\StringConst(\ltrim($this->ct->classes[$n->class]->display(), '\\'), Type::string_());
             return $this->spreadMethod($cls, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
@@ -4345,7 +4357,20 @@ final class Lower
             return $this->containerCast($n);
         }
         if ($to === 's') {
-            return $this->strOperand($n->operand, $n->allocKind === AllocationKind::ARENA);
+            $v = $this->strOperand($n->operand, $n->allocKind === AllocationKind::ARENA);
+            if ($from === 's' && !$this->freshStr($n->operand) && !($n->operand instanceof \Compile\Mir\StringConst)) {
+                // `(string)$name` of a `?string` holding null: php's '' (the null string is only a distinct address, which a string argument check reads as null)
+                $d = $this->f->newVreg();
+                $null = $this->f->newBlock();
+                $join = $this->f->newBlock();
+                $this->emit(new LirOp('mov', $d, [$v]));
+                $this->emit(new LirOp('cbr', -1, [$v, $this->nullStr()], 0, false, '', 'eq', $null->id, $join->id));
+                $this->start($null);
+                $this->emit(new LirOp('mov', $d, [$this->lit('')]));
+                $this->start($join);
+                return $d;
+            }
+            return $v;
         }
         if ($from === 's' && ($to === 'i' || $to === 'f') && $n->type->kind !== Type::KIND_BOOL && \str_starts_with($n->typeErr, 'Cannot assign string')) {
             // a typed sink's coercion (TypeCheck::coerceScalar): a non-numeric string raises its TypeError, not 0
@@ -4924,8 +4949,9 @@ final class Lower
             return $this->arrToStr($n);
         }
         if ($k === '' && ($n->type->kind === Type::KIND_NULL || $n->type->kind === Type::KIND_VOID)) {
-            // a null value (a void call's): evaluated for its effects, then php's ''
-            if ($n->kind !== Node::KIND_NULL_CONST) {
+            // a null value (a void call's): evaluated for its effects, then php's ''; a local read has none (a local the
+            // front end types null at this site, `$m .= 'x'` of `$m = null`: its slot's kind may be a string's)
+            if ($n->kind !== Node::KIND_NULL_CONST && !($n instanceof LoadLocal)) {
                 $this->expr($n);
             }
             return $this->lit('');
