@@ -5587,3 +5587,14 @@ Not measured: `-j 1` and `-j 2` (each ~10+ min on this machine; the j4 -> j8 pai
 front end 62 s + lowering tail + link start 29 s + emit 8 s = ~155 s of the 290 s do not shrink with `-j`).
 
 Gates: native suite 615 / 0 (`-P 4`, scaling + arm_size guards ok); 3x `bin/build` sha256 identical (e897da61e681fc8e). Shared (non-Native) file touched: `prelude/reflection.php`.
+
+## 80. Round 39: class tables for cell-receiver member access (design round, 2026-12-03, `spike/native-r39`)
+
+Design + measured prototype only; no lowering change merged. Full text: [class-tables.md](class-tables.md). Summary: the per-class
+arm switches of §74-§76 are mostly one arm per CLASS where the code is the same per (visibility / implementing method / layout):
+re-keying ArrayAccess arms by method, store / isset / unset arms by layout signature, `vis` by visibility (class name from the
+class id) and `bag` by offset removed **22.7 % of symfony-app's blocks (21.87 M -> 16.90 M), user CPU 991 -> 744 s, peak RSS
+6.95 -> 6.20 GB, wall 260 -> 200 s** (load 22-29: wall +/- 10 %), with no table and no new runtime data. Other findings: 13
+identical 134 k-block dynamic-store helpers (one per function), `__call` arms are 70 % of method-call groups, cell `foreach`
+lowers the body once per iteration kind. Recommended: 1 re-key, 2 share dynamic helpers, 3 shared out-of-line switches,
+4 one-body foreach + magic thunk rows, 5 tables.

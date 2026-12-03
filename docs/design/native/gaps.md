@@ -630,6 +630,13 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 39 (2026-12-03, `spike/native-r39`; detail: `stdlib.md` §80, `class-tables.md`) — class tables: design round
+
+- Design + throw-away prototype, nothing merged. Measured per site kind (symfony-app, 1 235 classes): property read 50 groups / site (median; p90 82), ArrayAccess family 30, method call 19 (p90 32), foreach 4 arms each holding the whole body, dynamic unset 1 176.
+- Most arms are one arm per class for the same code: `vis` 51 % of property-read groups, `aa` per class, store / isset / unset slot arms keyed by class, `bag` by class. Re-keying them (flags `NBE_PROTO_*`, stashed): blocks 21.87 M -> 16.90 M (-22.7 %), user 991 -> 744 s, RSS 6.95 -> 6.20 GB, wall 260 -> 200 s (load 22-29). Not audited: the store / isset / unset key (readonly, typed ref, init bit).
+- 13 identical 134 k-block dynamic-store helpers (one per function) = 1.74 M blocks; `__call` arms 70 % of method-call groups; distinct (name) arms vs per-site: property reads 2 029 vs 189 474.
+- Plan: 1 re-key, 2 share dynamic helpers, 3 shared out-of-line switches (owned result, site holds), 4 one-body foreach + magic thunk rows, 5 tables. Questions for the user: `class-tables.md` §7.
+
 ## Round 38 (2026-12-03, `spike/native-r38`; detail: `stdlib.md` §79) — symfony-app: `/nope` 9.4x, compile time measured
 
 - `/nope` (404 error page, 137 req/s, 116 ms) was 80 % `get_declared_classes()`: `LinkStub::getComposerRoot` per trace frame -> `__mc_declared`, an insertion sort over 1 243 erased string compares (4.6 ms a call). Fixed in `prelude/reflection.php`: merge sort on `strcmp`, memoized per `(mask, want)` (the class table is static on both backends). **1 294 req/s, 12.4 ms** (9.4x), `/` unchanged (4 887 req/s), `/nope` bytes identical. Case `get_declared_classes_memo`.
