@@ -219,7 +219,7 @@ trait LowerExprs
                     if ($a->kind === 'Variable' && $a->name === 'this' && $this->currentLowerClass !== '' && !$this->currentLowerFnHasThis) {
                         return new BoolConst(false, Type::bool_());
                     }
-                    $ts[] = $this->markProbe($this->lowerExpr($a));
+                    $ts[] = $this->markProbe($this->lowerExpr($a), true);
                 }
                 // php stops at the first unset operand: `isset($a[0], $a[0]->m())` never calls m()
                 // on the missing element, so chain the operands instead of testing all of them.
