@@ -630,6 +630,13 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 40 (2026-12-03, `spike/native-r40`; detail: `stdlib.md` §81, `class-tables.md` phase 1) — cell arms keyed by what they do
+
+- Phase 1 of the class-tables plan shipped: ArrayAccess arms by implementing method (subtree-safe), store / isset / unset slot arms by layout signature, `vis` one arm per visibility with the class from the class id, bag arms class-free. symfony-app blocks 21.87 M -> 18.42 M (-15.8 %), ops -16.3 %, RSS -9 %, user CPU -15 % (same-speed compilers). The prototype's -22.7 % merged readonly slots and a class-free bag key that printed the wrong class; both stay correct here.
+- Fixed on the way: `??` / isset over an uninitialized typed property through an erased receiver threw; an inaccessible declared name never reached `__isset` / `__unset`; a parent's private property was "Cannot access" from a child (php: undeclared).
+- Open (issues): #878 `?T` store skips the type check, #879 readonly vs type check order, #880 hooked / virtual / union / readonly-unset semantics through an erased receiver.
+- Gates: native 618 / 0, 3x `bin/build` identical (d5e90c50ce58df53), tally 3 100 cases: 3 097 pass, 1 wrong (`var_dump_closure_nested`), 2 skip.
+
 ## Round 39 (2026-12-03, `spike/native-r39`; detail: `stdlib.md` §80, `class-tables.md`) — class tables: design round
 
 - Design + throw-away prototype, nothing merged. Measured per site kind (symfony-app, 1 235 classes): property read 50 groups / site (median; p90 82), ArrayAccess family 30, method call 19 (p90 32), foreach 4 arms each holding the whole body, dynamic unset 1 176.

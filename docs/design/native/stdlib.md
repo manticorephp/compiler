@@ -5598,3 +5598,38 @@ class id) and `bag` by offset removed **22.7 % of symfony-app's blocks (21.87 M 
 identical 134 k-block dynamic-store helpers (one per function), `__call` arms are 70 % of method-call groups, cell `foreach`
 lowers the body once per iteration kind. Recommended: 1 re-key, 2 share dynamic helpers, 3 shared out-of-line switches,
 4 one-body foreach + magic thunk rows, 5 tables.
+
+## 81. Round 40: cell arm switches keyed by what the arm does (class-tables phase 1, 2026-12-03, `spike/native-r40`)
+
+Phase 1 of [class-tables.md](class-tables.md): the group keys of the cell-receiver class switches (`cidSwitch`) now say what the
+arm lowers to, not which class it is for. No table, no runtime data, no flag.
+
+| attribute | in the key? | where | test |
+|---|---|---|---|
+| ArrayAccess method (offsetGet / Set / Exists / Unset) | the implementing fn, when every concrete class at or below the class agrees on it; else the class (the arm's `protoCall` dispatches over the subtree and names class ids) | `aaKey` | `cell_arm_arrayaccess_shared` |
+| visibility denial | one arm per visibility (`vis:private` / `vis:protected`); the Error names the object's class from its class id (`visErr`, same text as `CNAME`) | `propKeyOf`, `visErr` | `cell_arm_visibility` |
+| a parent's private property seen from a child (php: the name is undeclared) | treated as undeclared for every scope: magic / bag / none (was: "Cannot access private property") | `propKeyOf` | `cell_arm_visibility` |
+| `__get` / `__set` / `__isset` / `__unset` | the implementing fn (unchanged); an inaccessible DECLARED name now reaches `__isset` / `__unset` (the typed path ignored them) | `cellPropIsset`, `cellPropUnset` | `cell_arm_visibility` |
+| dynamic bag | no class: bag words are found from the class id at run time (`nrt_bagslot`); the old read key held the class only because `bagRead` named the STATIC class in "Undefined property" (now `bagRead($n, $cid)`). NOT keyed by offset: the offset is never baked | `readSig`, `bagRead` | `cell_arm_slot_sigs` (BG) |
+| store: slot offset, init map offset + bit, slot type, declared hint, `?`, display name | in the key (`storeSig`, the R34 signature the dynamic store already used with the same `cellStoreArm`) | `storeSig` | `cell_arm_slot_sigs` (TI, TI2, TIo, TS, TN, TF, TA, TU, TUS, Fin, Nul) |
+| store: declaring class | only for a typed slot (its TypeError names it); untyped classes share | `storeSig` | `cell_arm_slot_sigs` (U, U2, U3) |
+| readonly (own, chain, class), property hooks, typed reference, lazy holder, enum | the class (kept apart: the arm reads the declaring scope, the hook fn, the reference's source set) | `storeSig`, `probeSig` | `cell_arm_slot_sigs` (RO, ROU, ROC, HK, TR, En) |
+| isset: offset, init map offset + bit, slot kind | in the key | `probeSig` | `cell_arm_slot_sigs` |
+| unset: the same + slot width + own readonly flag (+ declaring class when readonly) | in the key | `probeSig` | `cell_arm_slot_sigs` |
+| `?? ` / isset over a typed slot that may be uninitialized (never assigned or unset) | arm tests the init bit, null when clear (was: "must not be accessed before initialization") | `cellReadArm` | `cell_arm_slot_sigs` |
+| static vs instance | not applicable (static props never go through the class switch) | | |
+| promoted ctor props | ordinary slots | | RO |
+
+Found on the way, not fixed (issues): #878 a wrong-typed store into `?T` through an erased receiver skips the check; #879 the
+type check wins over readonly (php: "Cannot modify readonly property"); #880 hooked / virtual / union / readonly-unset texts and
+behaviour. Those classes take only valid values in `cell_arm_slot_sigs`.
+
+**Measured** (symfony-app, cold object cache, `-j 8`, `--backend=native`, both compilers built `--fast` so their speed is equal; blocks and
+ops are exact, times are load-noisy): lowered blocks 21 871 536 -> **18 416 231 (-15.8 %)**, ops 81.59 M -> 68.26 M (-16.3 %),
+wall 262.0 -> 235.8 s (-10 %), user CPU 1 037.6 -> 878.2 s (-15 %), peak RSS 6.24 -> 5.66 GB (-9 %). The R39 prototype reached -22.7 %: the
+gap is what this change keeps apart for correctness (readonly, hooked, typed-reference slots and ArrayAccess subtrees that disagree on the method keep
+their class; the prototype merged readonly slots and keyed bag reads by a class-free offset that named the wrong class in
+an Error). The guard `tests/native/arm_size.sh` (24 ArrayAccess classes sharing one implementation + 30 classes with identical
+members): 3 551 -> 2 052 blocks (limit 2 800).
+Route diff against php (`Kernel::handle`): `/`, `/nope`, `/?x=1`, `POST /` status, content-type, allow and body md5 identical. wrk
+(`-t2 -c16 -d10s`): `/` 4 969 req/s, `/nope` 1 396 (R38: 4 887 / 1 294).

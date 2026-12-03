@@ -1,7 +1,8 @@
 # Native backend: class tables for cell-receiver member access (R39 design round)
 
-Status: design + measured prototype, 2026-12-03, `spike/native-r39` (base `be9afbada`). No production change is merged
-by this round. Related: `stdlib.md` §74-§76 (where the arms come from), §79 (the cost model), §80 (pointer to this file),
+Status: design + measured prototype, 2026-12-03, `spike/native-r39` (base `be9afbada`). **Phase 1 is DONE in R40** (`stdlib.md` §81:
+blocks -15.8 % measured on the production change; the prototype's -22.7 % over-merged readonly slots and bag reads).
+The rest of this file is the R39 design. Related: `stdlib.md` §74-§76 (where the arms come from), §79 (the cost model), §80 (pointer to this file),
 `object-chunks.md` (data lives in the program object), `parallel.md` (chunks), `gaps.md` Round 39.
 
 ## 0. Summary
