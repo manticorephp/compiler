@@ -630,6 +630,17 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 42 (2026-12-03, `spike/native-r42`; detail: `stdlib.md` §83, `class-tables.md` phase 3) — shared out-of-line cell switches
+
+- Phase 3 of the class-tables plan: a site on a cell (erased) receiver for ArrayAccess read (`offsetGet`), isset / `??` (`offsetExists`, then `offsetGet`), store / append (`offsetSet`), unset (`offsetUnset`), `count()` and property isset / unset calls ONE helper per (op kind, quiet, offset type, scope) of the whole program. The helper (`__cellaa_*`, `__cellmc_*`, `__cellp_*`; `LowerCellShare.php`) holds the class switch and answers an OWNED cell; the site holds it (`holdCellResult`). A site no longer grows with the class set.
+- Property READ kept inline: the owned result of a helper is a frame-held slot a fiber abandoned while suspended never drops (`leak_fiber` leaked 13 MB); the inline string read is a borrow. Everything else passed the gate.
+- Symfony-app cold `-j 8`: blocks 16 167 205 -> **12 273 391 (-24.1 %)**, ops 60.20 M -> 46.48 M, wall 209 -> 168 s, CPU 816 -> 583 s, RSS 4.90 -> 4.24 GB (same compiler, `NBE_CELL_SHARE`-off baseline). Routes identical to php; wrk `/` 5 109 (R41 5 091), `/nope` 1 382 (1 287).
+- Warm-rebuild effect: NONE measurable. Adding an unrelated class re-misses 32.6 % of the object-cache parts with the helpers (16 969 / 52 000) vs 34 % without (17 501 / 51 972): the remaining class-set dependence is elsewhere (method calls, foreach, remaining property read arms).
+- Guards: `tests/native/cell_share_size.sh` (12 functions x 8 op kinds: 5 256 blocks at 24 classes, 5 472 at 96; 11 helpers), cases `cell_share_aa` / `cell_share_set` / `cell_share_prop` (24 classes, many scopes, exception line + trace frames). Negative check: dropping the offset type from the helper key breaks `cell_share_aa` / `cell_share_set` (compile), dropping the scope from the key breaks `cell_share_prop` (private access answered); restored.
+- Found, not fixed (also on the base): `isset($mixed->obj->a)` threw "Undefined property" natively (fixed in this round); a generator `yield $o['b'] ?? 'g'` over ArrayAccess leaks the dtor result; `??` over a magic class skips the `__isset` order; hooked `isset` answers false.
+- Tally (3 100 cases): pass 3 096, wrong 2, skip 2, refused 0 (the two wrong not triaged against the base; the output was cut by `tail`).
+- Filed #881 (`Closure::bind` scope does not check visibility).
+
 ## Round 41 (2026-12-03, `spike/native-r41`; detail: `stdlib.md` §82, `class-tables.md` phase 2) — dynamic store / unset helpers shared program-wide
 
 - Phase 2 of the class-tables plan shipped: `$o->$n = $v;` and `unset($o->$n);` statements call one helper per (scope, shape) of the whole program, named by a hash of the full key (statement kind, receiver / name / value / result / index types, owner class scope, closure and bind / rebound / unscoped flags); owners the lowering reads by name keep their own. symfony-app blocks 18.42 M -> 16.17 M (-12.2 %), ops -11.8 %, user CPU 840 -> 762 s, wall 229.7 -> 206.2 s, RSS 5.29 -> 5.04 GB; the `DeepClone.php` lowering chunk 38.3 -> 23.8 s. 17 helpers -> 8; the 13 duplicates of 133 971 blocks were one key.

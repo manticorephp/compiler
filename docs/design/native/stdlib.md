@@ -5689,3 +5689,30 @@ Not measured here: it is only worth it when many classes carry the same shape.
 **Found, not fixed.** A closure bound with `Closure::bind($f, null, A::class)` does not check visibility at all
 (`memberDenied`: "a closure a bind site may hand a scope at run time: not checked", by design since R-closures), so
 `$bound($objectOfB, 'privateOfB')` succeeds where php throws. Same on the base compiler, not caused by this round.
+
+## 83. Round 42: shared out-of-line cell switches (class-tables phase 3, 2026-12-03, `spike/native-r42`)
+
+**Problem.** After R40 / R41 a site on a cell receiver (ArrayAccess read, isset, `??`, store, unset, `count()`) still carried its own switch with one arm group per class signature: ~380 blocks per site at 50 groups, so symfony's container reads grew with the class set.
+
+**Change** (`src/Compile/Native/LowerCellShare.php`, `CellHelperSpec.php`, hooks in `LowerBags::outlineDynStores`, `Lower::reachable`, `LowerCellObjects`, `LowerBuiltins::cellCount`, `LowerExceptions`):
+- `cellShareScan` runs inside the R41 walk and records the demand; `cellShareBuild` appends one `FunctionDef` per spec, named `__cellaa_<kind>_<md5>` (ArrayAccess: g read, x exists, o set, n unset), `__cellmc_c_*` (count), `__cellp_<i|u>_*` (property isset / unset). The key is (kind, property, quiet, offset type, scope); a non-public property name keys on the scope, a public one does not. No counters in names (shared-generics rule), so every chunk and `-j` agree.
+- A helper body is the ordinary lowering of a cell-receiver op with `inCellHelper` set, so `cellObjFork` emits the class switch once. It returns an owned cell; the site calls `cellShareCall` (`LoadLocal(bindCellRecv(c))` plus the offset as written, `IntConst::asWritten`) and holds the result like any owned read.
+- Exceptions: helpers have `btNames` entries (not `dynHelpers`), `captureSite` captures at depth `btD-1` inside them, so the Error carries the SITE's file / line and the user's `offsetGet` frame shows the right caller.
+- A helper whose protocol no class has (no ArrayAccess / Countable) is lowered empty: no site can call it.
+
+**Measured.** Micro (12 functions per kind, 24 classes): ArrayAccess read / isset / `??` -68 / -68 / -73 %, store -52 %, unset -64 %, `count` -49 % blocks; a site costs ~30 blocks. Symfony-app, cold object cache, `-j 8`, `NBE_WORKER_TRACE` totals, baseline = the same compiler with the helpers switched off:
+
+| | before (R41) | R42 |
+|---|---|---|
+| lowered blocks | 16 167 205 | **12 273 391 (-24.1 %)** |
+| lowered ops | 60 196 918 | 46 482 492 (-22.8 %) |
+| wall | 209.3 s | 168.1 s |
+| user + sys CPU | 815 s | 583 s |
+| max RSS / peak footprint | 4.90 / 5.68 GB | 4.24 / 4.66 GB |
+| wrk `/` / `/nope` (`-t2 -c16 -d10s`) | 4 935 / 1 382 | 5 109 / 1 382 |
+
+Routes byte-identical to php. Warm rebuild after adding an unrelated class: 32.6 % of the object-cache parts miss (was 34 %): no effect worth claiming, the class-set dependence left is outside these ops. Helpers: 28 helpers, 5 518 blocks in total.
+
+**Dropped: the property read helper.** It returns an owned cell, which the site holds in a frame slot; a fiber abandoned while suspended unwinds `finally` blocks but never drops those slots (`leak_fiber`: 13 MB leak), while the inline read of a string property is a borrow. Isset / unset helpers return int / void and have no such slot. Revisit with a frame-slot drop on fiber unwind.
+
+**Guards.** `tests/native/cell_share_size.sh` (functions 5 256 blocks at 24 classes, 5 472 at 96; 11 helpers; limits 7 000 / 20 / x1.2), cases `cell_share_aa` / `_set` / `_prop`. Negative check run once: the helper key without the offset type fails `cell_share_aa` and `cell_share_set`, without the scope fails `cell_share_prop`; both restored.
