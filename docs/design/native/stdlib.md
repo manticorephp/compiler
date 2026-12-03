@@ -5716,3 +5716,31 @@ Routes byte-identical to php. Warm rebuild after adding an unrelated class: 32.6
 **Dropped: the property read helper.** It returns an owned cell, which the site holds in a frame slot; a fiber abandoned while suspended unwinds `finally` blocks but never drops those slots (`leak_fiber`: 13 MB leak), while the inline read of a string property is a borrow. Isset / unset helpers return int / void and have no such slot. Revisit with a frame-slot drop on fiber unwind.
 
 **Guards.** `tests/native/cell_share_size.sh` (functions 5 256 blocks at 24 classes, 5 472 at 96; 11 helpers; limits 7 000 / 20 / x1.2), cases `cell_share_aa` / `_set` / `_prop`. Negative check run once: the helper key without the offset type fails `cell_share_aa` and `cell_share_set`, without the scope fails `cell_share_prop`; both restored.
+
+## 84. Round 43: shared method-call and foreach helpers (class-tables phases 4 and 2-of-4, 2026-12-03, `spike/native-r43`)
+
+**Problem.** After R42 a method call on a cell receiver (`$o->m(...)`) still carried one switch arm per class signature at every site, and a cell `foreach` lowered its iterator-protocol calls (rewind / valid / current / key / next) and its body per arm. Micro, 12 functions x 5 call kinds: 13 824 blocks at 24 classes, 50 688 at 96 (grows with the class set); cell foreach 10 668 / 27 216.
+
+**Change** (`LowerCellShare.php`, `CellHelperSpec.php`, `LowerCellObjects::cellMethodCall` / `cellForeachObj`, `LowerObjects::foreachIter` / `iterBind`, `Routes`, `LowerExceptions::btPass`, `prelude/native/iterators.php`):
+- Phase A. One helper per (method, argument types, result type, scope when some class declares the name non-public, `srcArgc`): `__cellmm_m_<md5>`; the site evaluates its arguments once, calls it with the receiver cell and the arguments, and the helper holds the ordinary `cellObjSwitch`. An argument expression that computes (not a constant / local) first calls a `k` lookup helper (`__cellmm_k_*`) so a missing method or a visibility error is raised before the arguments run, as in php. Not shared: by-ref, variadic, spread, static, rebound `$this`, helpers themselves, prelude / stdlib bodies. The helper is a trace hop (`btPass`), so the Error and the user frame carry the site's file / line.
+- Phase C. `foreachCell` asks `__nat_trav_iter($c)` (prelude: `$c instanceof Traversable ? __nat_iter_of($c) : null`); a non-null iterator runs ONE `foreachIter` body whose five protocol calls go through shared `m` helpers (`cellIterCall`); null falls back to the existing array / plain-object walk. `valid()` is asked as a cell and tested by php truth (a `__call`-answered string works). `__nat_iter_of` / `__nat_trav_iter` are trace hops.
+- The array / plain-object walk is untouched, so an erased array loop pays one `instanceof` more per loop, not per iteration.
+
+**Measured.** Micro: method calls 13 824 -> 1 152 blocks at 24 classes and 50 688 -> 1 152 at 96 (-92 %, independent of the class set; 6 helpers, 738 blocks); cell foreach 10 668 / 27 216 -> 2 724 at both (-74 %). Symfony-app, cold object cache, `-j 8`, `NBE_WORKER_TRACE` totals, base compiler = R42 build, same session, one build with A and C together:
+
+| | R42 | R43 |
+|---|---|---|
+| lowered blocks | 12 273 391 | **7 635 949 (-37.8 %)** |
+| lowered ops | 46 482 492 | 29 219 083 (-37.1 %) |
+| wall | 162.1 s | 125.2 s |
+| user + sys CPU | 554 + 31 s | 359 + 24 s |
+| max RSS / peak footprint | 4.72 / 5.19 GB | 3.94 / 3.57 GB |
+| wrk `/` / `/nope` (`-t2 -c16 -d10s`) | 5 207 / 1 451 | 5 185 / 1 493 (same) |
+
+Routes `/`, `/nope`, `/?x=1`, POST `/` byte-identical to php (the `Kernel::handle` oracle md5s). Warm rebuild after adding one unrelated class (cache of a cold build of the same compiler): 35.4 % of the object-cache parts miss (14 894 of 42 140) vs 35.1 % on the base (14 520 of 41 431); chunk cache 847 / 2 108. No effect either way: what a new class changes is outside these ops (the class-id numbering of every switch).
+
+**Dropped: phase B, the property read helper.** After A and C the remaining `PropertyAccess_` arm blocks are 133 k of 7.64 M (1.7 %) and `DynProp_` 53 k: even free of the fiber-unwind leak (a `heldHooks` patch dropping `magicHeld` slots on exception pads) the gain is below the 5 % bar for the risk, so it was not applied.
+
+**Guards.** `tests/native/cell_share_meth_size.sh` (limit 1 500 blocks, <= 20 helpers, x1.2 vs 96 classes), `cell_share_foreach_size.sh` (3 300, x1.2); cases `cell_share_meth`, `cell_share_foreach` (26 classes each behind erased receivers; traces, `__call`, visibility, break / continue / return / finally / goto, nested, list), leak case `leak_cell_method`. Negative checks run: the helper key without the argument types fails `cell_share_meth` (`df(1)` vs `df(1,2)`), `current` swapped with `key` fails `cell_share_foreach`, the scope dropped from the key fails `cell_share_meth` (private `hid`).
+
+**Found, not fixed (repro + issue):** #882 `__call` vs an inaccessible method through an erased receiver, #883 variadic pack passed to `__call` nested, #884 hooked `isset`, #885 `??` skips the `__isset` order, #886 generator `yield $o['b'] ?? 'g'` leaks the dtor result, #887 `foreach ($f() as ...)` over a callable's result refused ("unsupported foreach : cell"). Also: a frame class name may be the first virtual target (`ArrayObject->getIterator`) with many `getIterator` impls when `btShift != 6`.

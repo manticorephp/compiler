@@ -630,6 +630,10 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 43 (2026-12-03, `spike/native-r43`; detail: `stdlib.md` §84, `class-tables.md` phases 3-4) — shared method-call and foreach helpers
+
+Symfony-app cold `-j 8`: blocks 12.27 M -> 7.64 M (-37.8 %), ops -37.1 %, wall 162 -> 125 s, RSS 4.72 -> 3.94 GB; routes byte-identical, wrk unchanged. Method calls on a cell receiver: one `__cellmm_m_*` helper per (method, arg types, result, scope); cell `foreach`: one body over `Iterator`. Property-read helper (phase B) dropped: 1.7 % of blocks left. Largest remaining body kind is `StoreDynProp_` (1.48 M blocks, 19 %: line-0 synthetic closures and `PDOStatement::makeObject`), not per-class arms. Open: #882-#887.
+
 ## Round 42 (2026-12-03, `spike/native-r42`; detail: `stdlib.md` §83, `class-tables.md` phase 3) — shared out-of-line cell switches
 
 - Phase 3 of the class-tables plan: a site on a cell (erased) receiver for ArrayAccess read (`offsetGet`), isset / `??` (`offsetExists`, then `offsetGet`), store / append (`offsetSet`), unset (`offsetUnset`), `count()` and property isset / unset calls ONE helper per (op kind, quiet, offset type, scope) of the whole program. The helper (`__cellaa_*`, `__cellmc_*`, `__cellp_*`; `LowerCellShare.php`) holds the class switch and answers an OWNED cell; the site holds it (`holdCellResult`). A site no longer grows with the class set.
