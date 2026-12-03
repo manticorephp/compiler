@@ -2419,6 +2419,14 @@ trait LowerArrays
                 continue;
             }
             if ($t instanceof \Compile\Mir\DynProp_) {
+                $h = self::$dynOut[\spl_object_id($n)] ?? '';
+                if ($h !== '' && \count($n->targets) === 1 && !$this->anyVis && isset($this->callees[$h]) && !($t->object instanceof LoadLocal && $this->reboundThis($t->object))) {
+                    // a statement the shared helper of its scope and shape lowers ({@see LowerBags::outlineDynStores})
+                    $call = new \Compile\Mir\Call($h, [$t->object, $t->name], Type::void());
+                    $call->line = $n->line;
+                    $this->expr($call);
+                    continue;
+                }
                 $this->dynPropUnset($t);
                 continue;
             }

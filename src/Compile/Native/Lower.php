@@ -376,7 +376,7 @@ final class Lower
                 self::$closureFromAny = true;
             }
         }
-        return self::outlineDynStores($fns);
+        return self::outlineDynStores($fns, $m->classes);
     }
 
     /** Is `$n` a property access of a typed (non-cell) declared property? */

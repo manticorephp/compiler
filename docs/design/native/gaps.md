@@ -630,6 +630,13 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 41 (2026-12-03, `spike/native-r41`; detail: `stdlib.md` §82, `class-tables.md` phase 2) — dynamic store / unset helpers shared program-wide
+
+- Phase 2 of the class-tables plan shipped: `$o->$n = $v;` and `unset($o->$n);` statements call one helper per (scope, shape) of the whole program, named by a hash of the full key (statement kind, receiver / name / value / result / index types, owner class scope, closure and bind / rebound / unscoped flags); owners the lowering reads by name keep their own. symfony-app blocks 18.42 M -> 16.17 M (-12.2 %), ops -11.8 %, user CPU 840 -> 762 s, wall 229.7 -> 206.2 s, RSS 5.29 -> 5.04 GB; the `DeepClone.php` lowering chunk 38.3 -> 23.8 s. 17 helpers -> 8; the 13 duplicates of 133 971 blocks were one key.
+- Guards: `tests/native/dyn_share_size.sh` (24 -> 4 helpers), `dyn_prop_shared_scope` (scope-different same-shape methods / closures vs php; fails if the key drops the scope).
+- Found: a statically bound closure (`Closure::bind($f, null, A::class)`) does not check visibility (known ponytail in `memberDenied`); not fixed.
+- Routes identical to php; wrk `/` 5 091, `/nope` 1 287.
+
 ## Round 40 (2026-12-03, `spike/native-r40`; detail: `stdlib.md` §81, `class-tables.md` phase 1) — cell arms keyed by what they do
 
 - Phase 1 of the class-tables plan shipped: ArrayAccess arms by implementing method (subtree-safe), store / isset / unset slot arms by layout signature, `vis` one arm per visibility with the class from the class id, bag arms class-free. symfony-app blocks 21.87 M -> 18.42 M (-15.8 %), ops -16.3 %, RSS -9 %, user CPU -15 % (same-speed compilers). The prototype's -22.7 % merged readonly slots and a class-free bag key that printed the wrong class; both stay correct here.

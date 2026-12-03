@@ -30,27 +30,36 @@ trait LowerBags
     private static array $dynHelpers = [];
 
     /**
-     * A dynamic-name store lowers to an arm per (class, property) of the whole program ({@see dynPropStore}: 60k blocks in
-     * symfony-app, per site; a function with fifty of them was 3.4M blocks and 8 GB). Each statement `$o->$n = $v;` of a
-     * user function is cut out into one helper per (receiver, value) type shape of that function — `F__ndynK($o, $n, $v)`
-     * holding the one switch — and the site becomes a call. The helper takes the scope of its function (a method's class
-     * by its name, the closure binding flags copied), is a trace hop (no frame of its own) and an internal body for the
-     * caller's exceptional edge (an Error it raises names the site's file and line). Sites php reads as a value, a
-     * reference binding, a rebound `$this` and a prelude / stdlib function keep the inline switch.
+     * A dynamic-name store or unset lowers to an arm per (class, property) of the whole program ({@see dynPropStore}: 60k
+     * blocks in symfony-app, per site; a function with fifty of them was 3.4M blocks and 8 GB). Each statement `$o->$n = $v;`
+     * and `unset($o->$n);` of a user function is cut out into a helper (`$o, $n[, $v]`) holding the one switch, and the site
+     * becomes a call. A helper is a trace hop (no frame of its own) and an internal body for the caller's exceptional edge
+     * (an Error it raises names the site's file and line). It is shared PROGRAM-WIDE: its name is a hash of everything that
+     * changes the code it lowers to — the statement kind, the receiver / name / value / result / index types, and the scope
+     * of the function it was cut out of ({@see dynScope}: the class `fnClass()` reads off the name, closure or not, the
+     * bind / rebind / unscoped flags). The helper's own name keeps what the lowering reads off a name (the class prefix, a
+     * closure's `__closure_`), so two functions of the same scope and shape call one body. A compiler-synthesized owner
+     * keeps a helper of its own. Sites php reads as a value, a reference binding, a rebound `$this` and a prelude / stdlib
+     * function keep the inline switch.
      * @param \Compile\Mir\FunctionDef[] $fns
+     * @param array<string, mixed> $classes the program's classes by name
      * @return \Compile\Mir\FunctionDef[] `$fns` and the helpers
      */
-    public static function outlineDynStores(array $fns): array
+    public static function outlineDynStores(array $fns, array $classes): array
     {
         self::$dynOut = [];
         self::$dynHelpers = [];
         $extra = [];
+        /** @var array<string, string> $made shape (with the scope) → helper name */
+        $made = [];
+        /** @var array<string, bool> $perFn the (function, shape) pairs a per-function helper would have been */
+        $perFn = [];
+        $sites = 0;
         foreach ($fns as $fd) {
             if ($fd->isPrelude || $fd->isExtern || StdlibSource::owns($fd->name)) {
                 continue;
             }
-            /** @var array<string, string> $made shape → helper name */
-            $made = [];
+            [$scope, $pre] = self::dynScope($fd, $classes);
             /** @var Node[] $stack */
             $stack = [$fd->body];
             while ($stack !== []) {
@@ -71,26 +80,52 @@ trait LowerBags
                 }
                 foreach ($lists as $list) {
                     foreach ($list as $s) {
-                        if (!($s instanceof \Compile\Mir\StoreDynProp_) || !self::dynOutEligible($s, $fd)) {
+                        $unset = $s instanceof \Compile\Mir\Unset_;
+                        if ($unset ? !self::dynUnsetEligible($s, $fd) : (!($s instanceof \Compile\Mir\StoreDynProp_) || !self::dynOutEligible($s, $fd))) {
                             continue;
                         }
-                        // (a reference binding `$o->$n = &$a[$i]`: the array by reference and the index are the arguments)
-                        $ref = $s->value instanceof \Compile\Mir\RefCell_ ? $s->value->refSource : null;
-                        $vn = $ref instanceof \Compile\Mir\ArrayAccess_ ? $ref->array : $s->value;
-                        $key = $s->object->type->toString() . '|' . $s->name->type->toString() . '|' . $vn->type->toString() . '|' . $s->type->toString()
-                            . ($ref instanceof \Compile\Mir\ArrayAccess_ ? '|ref:' . $ref->index->type->toString() . ':' . $ref->type->toString() : '');
+                        if ($unset) {
+                            $d = $s->targets[0];
+                            $shape = 'u|' . $d->object->type->toString() . '|' . $d->name->type->toString() . '|' . $s->type->toString();
+                            $ref = null;
+                            $vn = null;
+                        } else {
+                            // (a reference binding `$o->$n = &$a[$i]`: the array by reference and the index are the arguments)
+                            $ref = $s->value instanceof \Compile\Mir\RefCell_ ? $s->value->refSource : null;
+                            $vn = $ref instanceof \Compile\Mir\ArrayAccess_ ? $ref->array : $s->value;
+                            $shape = 's|' . $s->object->type->toString() . '|' . $s->name->type->toString() . '|' . $vn->type->toString() . '|' . $s->type->toString()
+                                . ($ref instanceof \Compile\Mir\ArrayAccess_ ? '|ref:' . $ref->index->type->toString() . ':' . $ref->type->toString() : '');
+                        }
+                        $sites++;
+                        $perFn[$fd->name . '|' . $shape] = true;
+                        $key = ($scope === '' ? $fd->name : $scope) . '|' . $shape;
                         if (!isset($made[$key])) {
-                            $h = $fd->name . '__ndyn' . (string)\count($made);
-                            $p = [new \Compile\Mir\Param('o', $s->object->type), new \Compile\Mir\Param('n', $s->name->type), new \Compile\Mir\Param('v', $vn->type, $ref !== null)];
-                            if ($ref instanceof \Compile\Mir\ArrayAccess_) {
-                                $p[] = new \Compile\Mir\Param('x', $ref->index->type);
+                            $h = $pre . '_' . \substr(\md5($key), 0, 12);
+                            if ($scope === '') {
+                                $h = $fd->name . '__ndyn' . ($unset ? 'u' : '') . (string)\count($made);
+                            }
+                            $obj = $unset ? $s->targets[0]->object : $s->object;
+                            $nm = $unset ? $s->targets[0]->name : $s->name;
+                            if ($unset) {
+                                $p = [new \Compile\Mir\Param('o', $obj->type), new \Compile\Mir\Param('n', $nm->type)];
+                            } else {
+                                $p = [new \Compile\Mir\Param('o', $obj->type), new \Compile\Mir\Param('n', $nm->type), new \Compile\Mir\Param('v', $vn->type, $ref !== null)];
+                                if ($ref instanceof \Compile\Mir\ArrayAccess_) {
+                                    $p[] = new \Compile\Mir\Param('x', $ref->index->type);
+                                }
                             }
                             foreach ($p as $pp) {
                                 $pp->nullHinted = true;
                             }
-                            $inner = new \Compile\Mir\StoreDynProp_(new \Compile\Mir\LoadLocal('o', $s->object->type), new \Compile\Mir\LoadLocal('n', $s->name->type),
-                                $ref instanceof \Compile\Mir\ArrayAccess_ ? new \Compile\Mir\RefCell_(new \Compile\Mir\ArrayAccess_(new \Compile\Mir\LoadLocal('v', $vn->type), new \Compile\Mir\LoadLocal('x', $ref->index->type), $ref->type), $s->value->type)
-                                    : new \Compile\Mir\LoadLocal('v', $vn->type), $s->type);
+                            $lo = new \Compile\Mir\LoadLocal('o', $obj->type);
+                            $ln = new \Compile\Mir\LoadLocal('n', $nm->type);
+                            if ($unset) {
+                                $inner = new \Compile\Mir\Unset_([new \Compile\Mir\DynProp_($lo, $ln, $s->targets[0]->type)], $s->type);
+                            } else {
+                                $inner = new \Compile\Mir\StoreDynProp_($lo, $ln,
+                                    $ref instanceof \Compile\Mir\ArrayAccess_ ? new \Compile\Mir\RefCell_(new \Compile\Mir\ArrayAccess_(new \Compile\Mir\LoadLocal('v', $vn->type), new \Compile\Mir\LoadLocal('x', $ref->index->type), $ref->type), $s->value->type)
+                                        : new \Compile\Mir\LoadLocal('v', $vn->type), $s->type);
+                            }
                             $inner->line = $s->line;
                             $hd = new \Compile\Mir\FunctionDef($h, $p, Type::void(), new \Compile\Mir\Block([$inner], Type::void()));
                             $hd->file = $fd->file;
@@ -117,7 +152,56 @@ trait LowerBags
                 }
             }
         }
+        \Compile\Stats::line('native dyn helpers: ' . (string)\count($extra) . ' for ' . (string)$sites . ' sites (' . (string)\count($perFn) . ' per-function)');
         return $extra === [] ? $fns : \array_merge($fns, $extra);
+    }
+
+    /**
+     * What a helper cut out of `$fd` lowers differently by: [the scope key, the helper name's prefix]; key '' = a function
+     * that keeps helpers of its own. The lowering reads a function's scope off its NAME ({@see fnClass}: the longest
+     * `C__` class prefix; `__closure_` for a closure) and a few flag sets by name, so the prefix reproduces the first and
+     * the key carries both.
+     * @param array<string, mixed> $classes
+     * @return array{string, string}
+     */
+    private static function dynScope(\Compile\Mir\FunctionDef $fd, array $classes): array
+    {
+        $n = $fd->name;
+        if (\str_starts_with($n, '__closure_')) {
+            if (!\ctype_digit(\substr($n, 10))) {
+                return ['', ''];
+            }
+            $pre = '__closure_ndyn';
+            $cls = '';
+        } else {
+            if (\str_starts_with($n, '__') || \str_contains($n, '____')) {
+                // (compiler-synthesized `__mc_` / `__nat_` / `__mir_`, `C____clone`: names the lowering reads specially)
+                return ['', ''];
+            }
+            $cls = '';
+            for ($i = \strpos($n, '__', 1); $i !== false; $i = \strpos($n, '__', $i + 1)) {
+                if (isset($classes[\substr($n, 0, $i)])) {
+                    $cls = \substr($n, 0, $i);
+                }
+            }
+            $pre = $cls . '__ndyn';
+            if ($cls === '' && \strpos($n, '__', 1) !== false) {
+                return ['', ''];
+            }
+        }
+        return [($pre === '__closure_ndyn' ? 'c' : 'm:' . $cls) . (isset(self::$bound[$n]) ? ':b' : '') . (isset(self::$rebound[$n]) ? ':r' : '') . (isset(self::$unscoped[$n]) ? ':u' : ''), $pre];
+    }
+
+    /** May `unset($o->$name)` (the one target of statement `$s` of `$fd`) become a call of a {@see outlineDynStores} helper? */
+    private static function dynUnsetEligible(\Compile\Mir\Unset_ $s, \Compile\Mir\FunctionDef $fd): bool
+    {
+        if (\count($s->targets) !== 1 || !($s->targets[0] instanceof \Compile\Mir\DynProp_)) {
+            return false;
+        }
+        $o = $s->targets[0]->object;
+        $ok = $o instanceof \Compile\Mir\LoadLocal || $o instanceof PropertyAccess_ || $o instanceof \Compile\Mir\ArrayAccess_;
+        return $ok && \in_array(self::kind($o->type), ['c', 'o'], true) && \in_array(self::kind($s->targets[0]->name->type), ['s', 'c'], true)
+            && !($o instanceof \Compile\Mir\LoadLocal && $o->name === 'this' && isset(self::$rebound[$fd->name]));
     }
 
     /** May statement `$s` of `$fd` become a call of a {@see outlineDynStores} helper? */

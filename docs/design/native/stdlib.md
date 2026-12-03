@@ -5633,3 +5633,59 @@ an Error). The guard `tests/native/arm_size.sh` (24 ArrayAccess classes sharing 
 members): 3 551 -> 2 052 blocks (limit 2 800).
 Route diff against php (`Kernel::handle`): `/`, `/nope`, `/?x=1`, `POST /` status, content-type, allow and body md5 identical. wrk
 (`-t2 -c16 -d10s`): `/` 4 969 req/s, `/nope` 1 396 (R38: 4 887 / 1 294).
+
+## 82. Round 41: dynamic-name store / unset helpers shared program-wide (2026-12-03, `spike/native-r41`)
+
+Phase 2 of `class-tables.md`. Before: `LowerBags::outlineDynStores` cut `$o->$n = $v;` out into one helper per
+(function, shape), named `F__ndynK`; symfony-app had 17 of them, 13 of 133 972 blocks each (`DeepClone`'s hydrator
+closures), 1.83 M blocks together. `unset($o->$n)` was not outlined: its arms sat inline in each site (~0.9 M blocks).
+
+**Change** (`src/Compile/Native/LowerBags.php`, one hook in `LowerArrays::unsetStmt`): store AND statement-position
+single-target `unset($o->$n)` sites become calls of a helper named by a hash of everything its code depends on, emitted once:
+
+- statement kind (store / unset / store by reference + index), receiver / name / value / result / index `Type::toString()`
+  (the old per-function key);
+- the owner's SCOPE (`dynScope`): the lowering reads a function's scope off its NAME (`fnClass()`: the longest class `C`
+  with `C__` a prefix; `__closure_` for a closure) and the bind flags off name-keyed sets (`$bound` / `$rebound` /
+  `$unscoped`). So the helper's own name keeps the class prefix (`C__ndyn_<hash>`, a plain function's `__ndyn_<hash>`,
+  a closure's `__closure_ndyn_<hash>`) and the key carries the class and the three flags. Two methods of one class, two
+  functions, or two closures with equal flags and shape share a body; class A's and class B's methods, a bound and an
+  unbound closure never do (private / protected / readonly visibility is scope-dependent);
+- owners the lowering reads specially by name (`__mc_*` / `__nat_*` / `__mir_*`, `C____clone`, a `__` name that is not a
+  class prefix, a `__closure_` with a non-numeric tail) keep helpers of their own, keyed by the owner's name.
+
+There is no strictness / coercion mode in the native lowering (no `strict_types` read), the class set is global (every
+helper sees the same one: adding a class changes all arms, as before), `$hd->file` / `line` are never read (a helper is an
+internal body, an Error names the site). The name is a pure function of the key, so every parallel chunk and every `-j`
+agree, and the object / part cache sees the same text; the one `FunctionDef` is lowered by whichever chunk owns it, as any
+other function.
+
+**Measured** (symfony-app, v8.1.10 vendor copy, cold object cache, `-j 8`, both compilers built normally from the same tree
+apart from this change; blocks / ops exact, times noisy at load 13-14):
+
+| | base (R40) | R41 |
+|---|---|---|
+| dyn helpers | 17 (13 x 133 971 blocks) | 8 (3 x 133 971 + unset 56 837 + 4 small), 0.55 M blocks |
+| lowered blocks | 18 416 231 | **16 167 205 (-12.2 %)** |
+| ops | 68.26 M | 60.20 M (-11.8 %) |
+| wall / user CPU | 229.7 s / 840 s (227.6 s / 840 s) | 206.2 s / 762 s (199.6 s / 756 s) |
+| peak RSS | 5.29 GB (5.70) | 5.04 GB (5.28) |
+| `DeepClone.php` lowering chunk (chunk 116) | 38.3 s, lowering phase ends at 104.5 s | **23.8 s**, ends at 89.2 s |
+
+(second figures: the timestamped re-run.) All 13 closure helpers were one key; the 3 left differ in the value type. Routes
+`/`, `/nope`, `/?x=1`, `POST /` (status, content-type, allow, body md5) identical to php (`Kernel::handle`); wrk
+`-t2 -c16 -d10s` `/` 5 091 req/s, `/nope` 1 287 (R40: 4 969 / 1 396; run-time code is unchanged, noise).
+
+**Guards.** `tests/native/dyn_share_size.sh`: 12 functions + 12 methods of one class, each with a store and an unset of one
+shape, call 4 helpers (old compiler: 24; limit 4), wired into `tests/native/run.sh`. `tests/native/cases/dyn_prop_shared_scope.php`:
+stores and unsets of one shape from class A's, class B's and a subclass's methods, a plain function, and an unbound vs a
+bound closure, on private / protected / public properties, byte-identical to php. Negative check: with the scope dropped
+from the key the case fails ("Cannot access private property B::$p" becomes `ok`); restored.
+
+**Not shared (cost of correctness).** Methods of different classes never share (their scope differs); sharing them
+would need a proof that no class in the arm set has a non-public member the two scopes see differently (`isA(scope, decl)`).
+Not measured here: it is only worth it when many classes carry the same shape.
+
+**Found, not fixed.** A closure bound with `Closure::bind($f, null, A::class)` does not check visibility at all
+(`memberDenied`: "a closure a bind site may hand a scope at run time: not checked", by design since R-closures), so
+`$bound($objectOfB, 'privateOfB')` succeeds where php throws. Same on the base compiler, not caused by this round.
