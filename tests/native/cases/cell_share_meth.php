@@ -310,7 +310,7 @@ class Caller {
     public function run(mixed $o): string { try { return $o->hid(); } catch (Error $e) { return $e->getMessage(); } }
 }
 function t1(mixed $o): string { return $o->get('a') . $o->get('b'); }
-function t2(mixed $o): string { return (string)$o->add(1, 2) . '/' . $o->half(3.0) . '/' . json_encode($o->lst([1])) . '/' . json_encode($o->nul('s')) . json_encode($o->nul(null)); }
+function t2(mixed $o): string { return (string)$o->add(1, 2) . '/' . $o->half(3.0) . '/' . json_encode($o->lst([1])) . '/' . json_encode($o->nul('s')) . json_encode($o->nul(null)) . '/' . $o->half(5); }
 function t3(mixed $o): string { $o->side(); return json_encode($o->df(1)) . json_encode($o->df(1, 2)); }
 function t4(mixed $o, int $n): string { return $o->get(lg('arg' . $n)); }
 function t5(mixed $o): string { try { return (string)$o->thrower('boom'); } catch (Throwable $e) { return get_class($e) . ':' . $e->getMessage() . '@' . $e->getLine() . ':' . implode(',', array_map(fn($f) => ($f['class'] ?? '') . $f['function'] . '@' . ($f['line'] ?? '?'), $e->getTrace())); } }
