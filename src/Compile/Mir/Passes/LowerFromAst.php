@@ -2006,6 +2006,7 @@ final class LowerFromAst implements Pass
     }
 
     private static function asArrayAccessNode(Node $n): ArrayAccess_ { return $n; }
+    private static function asDynPropNode(Node $n): \Compile\Mir\DynProp_ { return $n; }
 
     /** @param array<string, true> $out */
     private static function collectRefTakenNames(Node $n, array &$out): void
@@ -8559,12 +8560,15 @@ final class LowerFromAst implements Pass
      * php answers `$a['x']['y'] ?? $d` and `isset($a['x']->p)` silently
      * when the OUTER key is the missing one too.
      */
-    private function markProbe(Node $n): Node
+    private function markProbe(Node $n, bool $throughDyn = false): Node
     {
         $b = $n;
         while (true) {
             if ($b->kind === Node::KIND_ARRAY_ACCESS) { $b->probe = true; $b = $b->array; continue; }
             if ($b->kind === Node::KIND_PROPERTY_ACCESS) { $b = $b->object; continue; }
+            // `isset($objs[5]->$k)`: the element behind a dynamic name is probed too.
+            // Only for isset(), which guards the null element; `??` reads it directly.
+            if ($throughDyn && $b->kind === Node::KIND_DYN_PROP) { $b = self::asDynPropNode($b)->object; continue; }
             break;
         }
         return $n;

@@ -4635,8 +4635,10 @@ trait EmitLlvmObjects
     {
         $quiet = $this->dynQuietRead === $n;
         if ($quiet) { $this->dynQuietRead = null; }
+        $issetOnly = $quiet && $this->dynIssetOnly === $n;
+        if ($issetOnly) { $this->dynIssetOnly = null; }
         $chk = $this->dynPropDenyCheck($n->object, $n->name, $quiet ? '__isset' : '__get');
-        if ($chk === '') { return $this->emitDynPropRead($n, $quiet); }
+        if ($chk === '') { return $this->emitDynPropRead($n, $quiet, $issetOnly); }
         $msg = $this->lastValue;
         if (!$quiet) { return $chk . $this->emitDynDeniedThrow($msg) . $this->emitDynPropRead($n); }
         $slot = $this->ssa->allocReg();
@@ -4647,7 +4649,7 @@ trait EmitLlvmObjects
         $out .= '  store i64 ' . (string)\Compile\MemoryAbi::CELL_NULL . ', ptr ' . $slot . "\n";
         $out .= '  ' . $c . ' = icmp ne i64 ' . $msg . ", 0\n";
         $out .= '  br i1 ' . $c . ', label %' . $end . ', label %' . $read . "\n" . $read . ":\n";
-        $out .= $this->emitDynPropRead($n, true) . $this->coerceToI64();
+        $out .= $this->emitDynPropRead($n, true, $issetOnly) . $this->coerceToI64();
         $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $slot . "\n";
         $out .= '  br label %' . $end . "\n" . $end . ":\n";
         $v = $this->ssa->allocReg();
@@ -4657,7 +4659,7 @@ trait EmitLlvmObjects
         return $out;
     }
 
-    private function emitDynPropRead(DynProp_ $n, bool $quiet = false): string
+    private function emitDynPropRead(DynProp_ $n, bool $quiet = false, bool $issetOnly = false): string
     {
         // A statically-typed receiver: `$o->$name` reads a DECLARED property when
         // the runtime name matches one (PHP checks declared slots before the
@@ -4666,14 +4668,14 @@ trait EmitLlvmObjects
         $cls = $n->object->type->class ?? '';
         if ($cls !== '' && isset($this->classes[$cls]) && !$this->isRebindableThis($n->object)) {
             $cd = $this->classes[$cls];
-            return $this->emitDynPropDispatch($n, $this->declaredPropTypes($cd), $cd, $quiet);
+            return $this->emitDynPropDispatch($n, $this->declaredPropTypes($cd), $cd, $quiet, $issetOnly);
         }
         // A UNION receiver (`new $cls()` over several classes): gather the declared
         // properties across the atoms; each arm's PropertyAccess_ dispatches on the
         // runtime class_id (emitUnionPropertyAccess).
         if ($n->object->type->kind === Type::KIND_UNION) {
             $props = $this->unionPropTypes($n->object->type);
-            if ($props !== []) { return $this->emitDynPropDispatch($n, $props, null, $quiet); }
+            if ($props !== []) { return $this->emitDynPropDispatch($n, $props, null, $quiet, $issetOnly); }
         }
         // Classless / erased receiver: match the runtime name against EVERY class's
         // declared properties; each arm's PropertyAccess_ dispatches on the object's
@@ -4688,7 +4690,7 @@ trait EmitLlvmObjects
      * answering through `__get` calls it with the name — and a boxed null for
      * anything else. lastValue ← the boxed cell.
      */
-    private function emitDynMissByClassId(string $objPtr, string $keyP, bool $quiet = false): string
+    private function emitDynMissByClassId(string $objPtr, string $keyP, bool $quiet = false, bool $issetOnly = false): string
     {
         $this->rt->needsTagged = true;
         /** @var array<int, array{0:string,1:ClassDef|string}> $arms */
@@ -4742,8 +4744,14 @@ trait EmitLlvmObjects
                     $bodies .= '  br i1 ' . $yes . ', label %' . $gl . ', label %' . $nl . "\n" . $nl . ":\n";
                     $bodies .= '  store i64 ' . $nullV . ', ptr ' . $res . "\n";
                     $bodies .= '  br label %' . $end . "\n" . $gl . ":\n";
-                    $bodies .= $this->emitMagicGetCell((string)$arm[1], $objPtr, '', null, $ni);
-                    $rv = $this->lastValue;
+                    if ($issetOnly) {
+                        // isset() asks only `__isset`; `??` goes on to read the value.
+                        $rv = $this->ssa->allocReg();
+                        $bodies .= '  ' . $rv . " = call i64 @__manticore_box_bool(i64 1)\n";
+                    } else {
+                        $bodies .= $this->emitMagicGetCell((string)$arm[1], $objPtr, '', null, $ni);
+                        $rv = $this->lastValue;
+                    }
                 } else {
                     $bodies .= $this->emitMagicGetCell((string)$arm[1], $objPtr, '', null, $ni);
                     $rv = $this->lastValue;
@@ -5102,7 +5110,7 @@ trait EmitLlvmObjects
      *  fall back to the dynamic bag ($bagCd) or null. One arm runs, so re-emitting
      *  the object per arm evaluates it once at runtime.
      *  @param array<string, Type> $propTypes */
-    private function emitDynPropDispatch(DynProp_ $n, array $propTypes, ?ClassDef $bagCd, bool $quiet = false): string
+    private function emitDynPropDispatch(DynProp_ $n, array $propTypes, ?ClassDef $bagCd, bool $quiet = false, bool $issetOnly = false): string
     {
         $this->rt->needsStrcmp = true;
         $out = $this->emitDynMemberKey($n->name);
@@ -5181,8 +5189,8 @@ trait EmitLlvmObjects
             if ($objPtr === '') { $out .= $this->emitObjPtrOf($n->object); $objPtr = $this->lastValue; }
             // A subclass may declare a name the static class does not; its slot
             // answers before its `__get` or bag does.
-            $out .= $this->emitDynSubclassDeclared($n, $objPtr, $keyP, $staticNames, $res, $endL);
-            $out .= $this->emitDynMissByClassId($objPtr, $keyP, $quiet);
+            $out .= $this->emitDynSubclassDeclared($n, $objPtr, $keyP, $staticNames, $res, $endL, $quiet);
+            $out .= $this->emitDynMissByClassId($objPtr, $keyP, $quiet, $issetOnly);
             $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $res . "\n";
         }
         $out .= '  br label %' . $endL . "\n";
@@ -5203,8 +5211,11 @@ trait EmitLlvmObjects
      *
      * @param array<string, Type> $staticNames
      */
-    private function emitDynSubclassDeclared(DynProp_ $n, string $objPtr, string $keyP, array $staticNames, string $res, string $endL): string
+    private function emitDynSubclassDeclared(DynProp_ $n, string $objPtr, string $keyP, array $staticNames, string $res, string $endL, bool $quiet = false): string
     {
+        // Only ordinary reads: a quiet read would need `__isset` before the shared
+        // reader's `__get`, which it does not consult.
+        if ($quiet) { return ''; }
         $roots = [];
         $t = $n->object->type;
         if (($t->class ?? '') !== '' && isset($this->classes[$t->class])) {
@@ -5216,6 +5227,11 @@ trait EmitLlvmObjects
             }
         }
         $extra = [];
+        // A name is read through the shared reader only when EVERY class under the
+        // receiver that declares it does so as a public, instance slot that is always
+        // initialised (untyped or defaulted). Otherwise the reader could disclose a
+        // private/protected slot, or return the zero of an uninitialised typed one.
+        $unsafe = [];
         foreach ($this->classes as $cn => $cd) {
             if ($cd->isStruct || isset($this->enums[$cn])) { continue; }
             $under = false;
@@ -5225,10 +5241,16 @@ trait EmitLlvmObjects
             if (!$under) { continue; }
             foreach ($this->declaredPropTypes($cd) as $p => $_) {
                 $pm = $cd->propertyMeta[$p] ?? null;
-                if (isset($staticNames[$p]) || $cd->isShadowSlot($p) || ($pm !== null && ($pm->isStatic || $pm->visibility !== 'public'))) { continue; }
+                if ($pm === null || $cd->isShadowSlot($p) || $pm->isStatic || $pm->visibility !== 'public'
+                    || ($pm->typeHint !== '' && !$pm->hasDefault)) {
+                    $unsafe[(string)$p] = true;
+                    continue;
+                }
+                if (isset($staticNames[$p])) { continue; }
                 $extra[(string)$p] = true;
             }
         }
+        foreach ($unsafe as $p => $_) { unset($extra[$p]); }
         if ($extra === []) { return ''; }
         $out = '';
         if (\count($extra) >= self::DYNF_TABLE_MIN) {
@@ -7310,7 +7332,9 @@ trait EmitLlvmObjects
         $acc = '1';
         $first = true;
         foreach ($n->targets as $t) {
+            if ($t->kind === Node::KIND_DYN_PROP) { $this->dynIssetOnly = $t; }
             $out .= $this->emitIssetTarget($t);
+            $this->dynIssetOnly = null;
             $cur = $this->lastValue;
             if ($first) { $acc = $cur; $first = false; continue; }
             $a = $this->ssa->allocReg();
@@ -7803,6 +7827,20 @@ trait EmitLlvmObjects
                 $pre .= '  store i64 ' . $this->lastValue . ', ptr ' . $hs . "\n";
                 $hl = new \Compile\Mir\LoadLocal($hn, $objNode->type);
                 return $pre . $this->emitIssetTarget(new \Compile\Mir\PropertyAccess_($hl, $t->property, $t->type));
+            }
+            // The same for `isset($objs[5]->$k)`: a missing element makes it false, quietly.
+            if ($t->kind === Node::KIND_DYN_PROP && $objNode->kind === Node::KIND_ARRAY_ACCESS) {
+                $hn = '__isetr' . \str_replace('%', '', (string)$this->ssa->allocReg());
+                $hs = $this->ssa->allocReg();
+                $this->locals->slots[$hn] = $hs;
+                $pre = $this->localVarSlot($hs);
+                $pre .= $this->emitNode($objNode);
+                $pre .= $this->coerceToI64();
+                $pre .= $this->issetElemWord($objNode->type);
+                $pre .= '  store i64 ' . $this->lastValue . ', ptr ' . $hs . "\n";
+                $dn = new \Compile\Mir\DynProp_(new \Compile\Mir\LoadLocal($hn, $objNode->type), $t->name, $t->type);
+                if ($this->dynIssetOnly === $t) { $this->dynIssetOnly = $dn; }
+                return $pre . $this->emitIssetTarget($dn);
             }
             if ($objNode->kind === Node::KIND_LOAD_LOCAL) {
                 $rSlot = $this->ssa->allocReg();
