@@ -261,6 +261,14 @@ trait LowerClosures
                     self::$closureAliasStores[\spl_object_id($n)] = true;
                 }
                 $e = self::eraseType($n->type);
+                if ($e !== null && $e->kind === Type::KIND_CELL && $n instanceof \Compile\Mir\StaticProp_) {
+                    // a typed `\Closure` static with no default starts as the raw 0 the front end gives a non-cell slot: as a cell it is
+                    // the unset null, not int 0 (`isset(self::$make)` is false until the first store)
+                    $gi = \array_search($n->global, $m->globalNames, true);
+                    if ($gi !== false && $m->globalDefaults[$gi] instanceof \Compile\Mir\IntConst && $m->globalDefaults[$gi]->value === 0) {
+                        $m->globalDefaults[$gi] = new \Compile\Mir\IntConst(\Compile\MemoryAbi::CELL_NULL, Type::int_());
+                    }
+                }
                 if ($e !== null) {
                     if ($e->kind === Type::KIND_CELL && \Compile\Mir\CondOwn::isConditional($n)) {
                         self::$borrowedConds[\spl_object_id($n)] = true;
@@ -1030,6 +1038,10 @@ trait LowerClosures
     {
         /** @var string[] $out */
         $out = [];
+        if (isset($byName['__mc_closure_from']) && (isset(self::$strLits['fromCallable']) || isset(self::$strLits['fromcallable']))) {
+            // `['Closure', 'fromCallable']` named as a run-time callable (a DI factory): its thunk is this helper's ({@see __nat_closure_static})
+            self::$fnLits['__mc_closure_from'] = true;
+        }
         $names = self::$fnLits + CallableFlow::solve($byName, $ct, self::$strLits);
         if (self::$strCallee) {
             foreach (self::BI_SIGS as $bn => $_) {

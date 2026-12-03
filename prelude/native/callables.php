@@ -263,6 +263,15 @@ function __nat_rest_extra(mixed $rest): mixed
     return $rest;
 }
 
+/** The thunk of `Closure::fromCallable` named as a run-time callable (`['Closure', 'fromCallable']`: a DI factory), 0 for any other. */
+function __nat_closure_static(string $cls, string $m): int
+{
+    if (strcasecmp(ltrim($cls, '\\'), 'Closure') !== 0 || strcasecmp($m, 'fromCallable') !== 0) {
+        return 0;
+    }
+    return __nat_fn_find('__mc_closure_from');
+}
+
 /**
  * The thunk callable `$c` calls (an object's thunk word, a function in table 0, a method row of table 1), or php's
  * Error. Sets {@see __NatDyn::$noRecv} for {@see __nat_recv}.
@@ -288,7 +297,8 @@ function __nat_thunk_of(mixed $c): int
             }
             return $t;
         }
-        return __nat_word(1, __nat_static_row(substr($c, 0, $p), substr($c, $p + 2)) + 3);
+        $t = __nat_closure_static(substr($c, 0, $p), substr($c, $p + 2));
+        return $t !== 0 ? $t : __nat_word(1, __nat_static_row(substr($c, 0, $p), substr($c, $p + 2)) + 3);
     }
     if (is_array($c)) {
         // a third element: `$o->$m()` found the method out of the scope's reach ({@see __nat_dyn_vis}): `__call` or nothing
@@ -326,7 +336,8 @@ function __nat_thunk_of(mixed $c): int
             return __nat_word(1, $r + 3);
         }
         if (is_string($o)) {
-            return __nat_word(1, __nat_static_row($o, $m) + 3);
+            $t = __nat_closure_static($o, $m);
+            return $t !== 0 ? $t : __nat_word(1, __nat_static_row($o, $m) + 3);
         }
         throw new Error('First array member is not a valid class name or object');
     }

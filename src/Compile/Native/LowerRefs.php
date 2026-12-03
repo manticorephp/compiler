@@ -1158,8 +1158,8 @@ trait LowerRefs
             $this->raiseText('Cannot use a scalar value as an array');
             return $this->kInt(0);
         }
-        if (self::elemKind($lv->array->type) !== 'c' && self::kind($lv->array->type) !== 'c' && !($open && self::erasedElems($lv->array->type))) {
-            // (an open walk through an erased-element array stores no REF: its buffer is cellified in place, {@see refElemAny})
+        if (self::elemKind($lv->array->type) !== 'c' && self::kind($lv->array->type) !== 'c' && !self::erasedElems($lv->array->type)) {
+            // (an erased-element array stores no REF raw: its buffer is cellified in place, {@see refElemAny}, before the element is boxed)
             $this->reject('reference to an element of ' . $lv->array->kind . ' ' . $lv->array->type->toString() . ' (a raw-channel array holds no REF cell)', $at->kind);
         }
         $top = $this->slotTop;
@@ -1212,6 +1212,9 @@ trait LowerRefs
                 continue;
             }
             [$kk, $key] = $this->refKey($e, $l->index);
+            if (self::erasedElems($l->array->type) && self::kind($l->array->type) !== 'c') {
+                $this->cellifyBuffer($e);
+            }
             $box = $this->call($this->keyed($kk, RefRuntime::BOX, RefRuntime::BOX . '_s', RefRuntime::BOX . '_c'), [$e, $key], 'i');
             $this->freshKey($l->index, $kk, $key);
             $this->stamp($this->ldw($e, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
@@ -1838,6 +1841,11 @@ trait LowerRefs
                 return $pk === 'c' ? $bx : $this->refConvert($bx, $p, $ctx, $pi, $line);
             }
             if ($pk !== 'c' && $pk !== '' && self::kind($root->object->type) === 'o'
+                && ($bc = $this->objClass($root->object)) !== '' && $this->ct->has($bc) && $this->ct->classes[$bc]->propertyOffset($root->property) < 0 && $this->ct->classes[$bc]->hasBag) {
+                // a dynamic property (`array_unshift($std->list, …)`): its bag element is a cell, converted through a scratch as above
+                return $this->refConvert($this->propSlotAddr($root, $a, 'c'), $p, $ctx, $pi, $line);
+            }
+            if ($pk !== 'c' && $pk !== '' && self::kind($root->object->type) === 'o'
                 && self::kind($this->slotType($this->objClass($root->object), $root->property)) === 'c') {
                 // a cell slot (an untyped / `mixed` property) into a typed param (`sort($this->v)`): converted through a
                 // scratch, written back as a cell, as for a cell local ({@see refConvert})
@@ -2365,19 +2373,26 @@ trait LowerRefs
         $e = $this->call($this->keyed($kk, RefRuntime::SLOT, RefRuntime::SLOT . '_s', RefRuntime::SLOT . '_c'), [$slot, $key, $this->nullOf($ek)], 'i');
         $this->freshKey($lv->index, $kk, $key);
         if ($hint === MemoryAbi::ARRAY_ELEM_HINT_CELL) {
-            // a cell-typed array may still hold a typed buffer (a raw-element array stored into a `vec[cell]` local):
-            // its words boxed in place first (the slot address stays), so the CELL hint stamped is true
-            $buf = $this->ldw($slot, 0);
-            $raw = $this->f->newBlock();
-            $done = $this->f->newBlock();
-            $h = $this->aluK('andi', $this->ldw($buf, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
-            $this->emit(new LirOp('cbr', -1, [$h, $this->kInt(MemoryAbi::ARRAY_ELEM_HINT_CELL)], 0, false, '', 'eq', $done->id, $raw->id));
-            $this->start($raw);
-            $this->call(StdRuntime::CELLIFY, [$buf], '');
-            $this->start($done);
+            $this->cellifyBuffer($slot);
         }
         $this->stamp($this->ldw($slot, 0), $hint);
         return $e;
+    }
+
+    /**
+     * A cell-typed array may still hold a typed buffer (a raw-element array stored into a `vec[cell]` local): its words
+     * boxed in place first (the slot address stays), so the CELL hint stamped after is true.
+     */
+    private function cellifyBuffer(int $slot): void
+    {
+        $buf = $this->ldw($slot, 0);
+        $raw = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $h = $this->aluK('andi', $this->ldw($buf, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $this->emit(new LirOp('cbr', -1, [$h, $this->kInt(MemoryAbi::ARRAY_ELEM_HINT_CELL)], 0, false, '', 'eq', $done->id, $raw->id));
+        $this->start($raw);
+        $this->call(StdRuntime::CELLIFY, [$buf], '');
+        $this->start($done);
     }
 
     private function refElem(int $slot, ArrayAccess_ $lv, string $ek, string $missing = ''): int

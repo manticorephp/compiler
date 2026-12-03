@@ -1570,7 +1570,7 @@ trait LowerArrays
             // (a typed element of a cell base, `$refs[$i] ?? false` over a null-or-array local: the cell probe, then the class)
             return $this->coalesceViaCell($n, $fk);
         }
-        if ($fk === 's' && !($l instanceof ArrayAccess_) && self::kind($l->type) === 's' && (self::kind($n->right->type) === 's' || self::isNull($n->right))) {
+        if ($fk === 's' && !($l instanceof ArrayAccess_) && self::kind($l->type) === 's' && (self::kind($n->right->type) === 's' || self::isNull($n->right) || $n->right instanceof \Compile\Mir\Throw_)) {
             return $this->coalesceStrValue($n);
         }
         $str = $fk === 's' && self::kind($l->type) === 's' && $this->own->condOwnedTemp($n);
@@ -1715,7 +1715,7 @@ trait LowerArrays
         $own = $this->own->condOwnedTemp($n);
         // a borrowed result: the default must hand out no count of its own (null, or a value a store left in its container)
         $borrowedR = !$own && $n->right->type->kind !== Type::KIND_NULL;
-        if ($borrowedR && ($asCell || $this->armIsFresh($n->right, self::kind($n->type) === 'a' ? $this->own->condFlavor($n->type) : 'obj'))) {
+        if ($borrowedR && $asCell) {
             $this->rejectNode($n);
         }
         $d = $asCell ? $this->cellMark($this->f->newVreg()) : $this->f->newVreg();
@@ -1750,7 +1750,7 @@ trait LowerArrays
         } elseif ($own && !($arr && self::isNull($n->right))) {
             $this->ternArm($n->right, $arr ? 'a' : 'o', $arr ? $this->own->condFlavor($n->type) : 'obj', $d);
         } elseif ($borrowedR) {
-            $this->ternArm($n->right, $arr ? 'a' : 'o', '', $d);
+            $this->ternArm($n->right, $arr ? 'a' : 'o', '', $d, null, true);
         } else {
             $this->emit(new LirOp('mov', $d, [$this->kInt(0)]));
         }
