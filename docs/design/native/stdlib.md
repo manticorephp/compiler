@@ -5399,3 +5399,60 @@ reproduce it; open. No route compared yet.
 Debug aids added: `NBE_*` unchanged; the link-stage ICE message lists missing block ids, the source line of the branch and
 any mid-block terminator. `lldb` + `--keep-ir` gives file:line for a native frame of the app; the crash trace is
 `MANTICORE_BACKTRACE`'s.
+
+## 78. Round 37: symfony-app boots and serves; routes byte-identical to php (2026-12-03, `spike/native-r37`)
+
+Root cause of the `DeepClone::prepare` SIGSEGV (r36's open item): **a loop body that is lowered more than once shares its
+`goto` labels**. A `foreach` over an erased (cell) subject lowers its body once per walk (an iterator copy and an array
+copy, `LowerBuiltins::foreachCell`), and `Lower::$labels` maps a label name to ONE block per function, so
+`goto handle_value` in the array copy jumped into the iterator copy's tail (which calls `$it->next()` through a spilled
+iterator slot that the array path never wrote: 0). That is why a goto + by-ref repro in a big frame never reproduced it;
+a 40-line cut of `prepare` (`tests/native/cases/goto_foreach_dual_body.php`) does, with any frame size. Fix:
+`Lower::loopBody` (every foreach lowering: `foreachArray`, `foreachCell`, `foreachIter`, `foreachBindRef`) scopes the
+labels the body defines to its copy and restores the outer ones afterwards (a goto to a label outside the loop still
+resolves to the function's block).
+
+Other root causes found booting (each has a `tests/native/cases` case; the first two refusals did not exist in r36's
+vendor tree, they came with the fresh `composer install`):
+
+| Failure | Root cause | Fix |
+|---|---|---|
+| `unsupported nullcoalesce : assoc[string,bool]` (`self::D[$h] ?? parent::m($h)` in a borrowed position) | `coalesceObj` refused a fresh default under a borrowed result | the fresh arm goes through `ternArm(..., borrowed: true)`: the site holds its +1 (`coalesce_fresh_default_borrowed`, regression guard: the old compiler passes it too; the vendor shape needs the whole app to hit) |
+| `unsupported nullcoalesce : string` (`$key ?? throw ...` in a function that also returns a string) | the string `??` path required a string/null right arm | a `Throw_` right arm is allowed (`coalesce_str_throw_default`) |
+| `reference to an element of ... vec[unknown]` (`array_pop($this->bare[$k])`) | `elemBox` refused an erased-element array for the LAST level | allowed; the buffer is cellified in place before the element is boxed (`LowerRefs::cellifyBuffer`, shared with `refElemRaw`) (`ref_elem_erased_prop`) |
+| `unsupported property type stdClass::$hostVars` (`array_unshift($std->list, ..)`) | by-ref array arg of a dynamic (bag) property asked for the declared slot type | converted through a scratch like a cell slot (`refArg`, `propSlotAddr(.., 'c')`) (`ref_arg_dynamic_prop_array`) |
+| `Value of type int is not callable` (`$a ?? self::$make ??= self::make(...)`, `private static \Closure $make;`) | a typed `\Closure` static with no default starts as the raw word 0; once erased to a cell (`eraseCallables`) that is int 0, so `isset` was true and the first store never happened | `eraseCallables` rewrites such a slot's default to the unset null (`static_closure_uninit_typed`) |
+| `Class "Closure" not found` (DI factory `['Closure', 'fromCallable']`) | a run-time static callable names a class that has no class-table row | `__nat_closure_static` (prelude): resolves it to `__mc_closure_from`'s thunk; the thunk table takes that helper when the program spells `fromCallable` (`closure_fromcallable_dynamic`) |
+
+Self-host note: a helper method `bagProp(string $c, string $prop)` written for the dynamic-property test crashed the
+LLVM-built compiler (SIGSEGV at `Lower__bagProp + 496`, a release of a non-pointer 5); the same expression inlined in
+`refArg` works. Not minimised (the inline form is the committed one).
+
+**Result**: `symfony-app` builds natively (~137 s with `NBE_REFUSE_ALL`, link ~250 s, 6.6 GB peak), boots, and
+`Kernel::handle` answers. Route diff against php 8.6 (`Kernel::handle(Request::create(..))`, body byte for byte, status and
+`content-type` / `allow` headers):
+
+| Route | Status | Body |
+|---|---|---|
+| `GET /` | 200 | identical |
+| `GET /nope` | 404 | identical |
+| `GET /?x=1` | 200 | identical |
+| `POST /` | 405 (`allow: GET`) | identical |
+
+**wrk** (`wrk -t2 -c16 -d15s`, built-in server, 1 worker, one request at a time through the kernel under the app's mutex,
+macOS arm64, native backend; RSS of the server process before / after the whole run: 89.8 MB / 89.8 MB):
+
+| Route | req/s | latency avg | p99 |
+|---|---|---|---|
+| `/` | 4 844 | 3.36 ms | 8.89 ms |
+| `/nope` (404 error page + exception log line per request) | 141 | 112.5 ms | 126.5 ms |
+
+`php -d xdebug.mode=off -S` with a router that boots the kernel (php -S re-runs the router, so the kernel boots per
+request: the php model, not a persistent worker): `/` 61 req/s (avg 259 ms, p99 279 ms, RSS 45 MB), `/nope` 58 req/s
+(avg 272 ms, p99 358 ms). Not a like-for-like comparison (persistent kernel vs boot per request). No LLVM-built binary
+existed, none was built. `/nope` at 141 req/s is the open perf item: the error page renders through Twig-less
+`ErrorRenderer` + logger formatting + `getTraceAsString`; not profiled.
+
+Open: uncaught `InvalidConfigurationException` SIGSEGVs in `__nrt_uncaught` instead of printing (did not block; not
+minimised). #877 filed: the compiler overflows its stack on a 5 000-term left-deep `+` chain (both backends; repro
+`tests/aot/repro/crash/deep_left_assoc_add_chain.php`).

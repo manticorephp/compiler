@@ -630,6 +630,13 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 37 (2026-12-03, `spike/native-r37`; detail: `stdlib.md` §78) — symfony-app boots, routes byte-identical to php
+
+- Root cause of the `DeepClone::prepare` SIGSEGV: a loop body lowered once per walk (foreach over an erased subject) shared its `goto` labels between the iterator and array copies. `Lower::loopBody` scopes labels per copy.
+- Six more root causes fixed on the way to the first request (fresh default under a borrowed `??`, `$s ?? throw`, by-ref element of an erased array property, by-ref array arg of a dynamic property, typed `\Closure` static starting as int 0, `['Closure','fromCallable']` as a run-time callable), each with a native case.
+- Routes `/`, `/nope`, `/?x=1`, POST `/`: status, `content-type` / `allow` and body identical to php. wrk -t2 -c16 -d15s: `/` 4 844 req/s (p99 8.9 ms), `/nope` 141 req/s (p99 126 ms), RSS flat at 90 MB; php -S (kernel per request) 61 / 58 req/s.
+- Open: `/nope` render path is slow (112 ms); uncaught exception SIGSEGV in `__nrt_uncaught`; #877 (compiler overflows on a 5 000-term `+` chain); a helper method `bagProp` crashed the LLVM-built compiler (not minimised).
+
 ## Round 36 (2026-12-02, `spike/native-r36`; detail: `stdlib.md` §77) — symfony-app links; boot reaches `DeepCloner`
 
 - All 10 `NBE_REFUSE_ALL` refusals fixed (unset of untyped / readonly slots, `argFor`, `elemBox`, `exprOf` x2, `coalesce`, `arrayUnion`, `separated`), each with a native case.
