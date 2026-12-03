@@ -1,0 +1,327 @@
+== 0 It0
+ walk k0="0i0",k1="1i0",k2="2i0"
+ vals "0i0";"1i0";"2i0";
+ brk k0:"0i0"|k2:"2i0"
+ ret first k0="0i0"
+ fin "0i0",f"1i0",f"2i0",f
+ jmp n=2
+ keysOnly "k0";"k1";"k2";
+ nest "0i0"1,"0i0"2,"1i0"1,"1i0"2,"2i0"1,"2i0"2/7"0i0",7"1i0",7"2i0",8"0i0",8"1i0",8"2i0"
+ modify "0i0""1i0""2i0"
+== 1 Ag0
+ walk k0="0i0",k1="1i0"
+ vals "0i0";"1i0";
+ brk k0:"0i0"
+ ret first k0="0i0"
+ fin "0i0",f"1i0",f
+ jmp n=2
+ keysOnly "k0";"k1";
+ nest "0i0"1,"0i0"2,"1i0"1,"1i0"2/7"0i0",7"1i0",8"0i0",8"1i0"
+ modify "0i0""1i0"
+== 2 It1
+ walk k0="1i1",k1="2i1",k2="3i1"
+ vals "1i1";"2i1";"3i1";
+ brk k0:"1i1"|k2:"3i1"
+ ret first k0="1i1"
+ fin "1i1",f"2i1",f"3i1",f
+ jmp n=2
+ keysOnly "k0";"k1";"k2";
+ nest "1i1"1,"1i1"2,"2i1"1,"2i1"2,"3i1"1,"3i1"2/7"1i1",7"2i1",7"3i1",8"1i1",8"2i1",8"3i1"
+ modify "1i1""2i1""3i1"
+== 3 Ag1
+ walk k0="10i1",k1="11i1"
+ vals "10i1";"11i1";
+ brk k0:"10i1"
+ ret first k0="10i1"
+ fin "10i1",f"11i1",f
+ jmp n=2
+ keysOnly "k0";"k1";
+ nest "10i1"1,"10i1"2,"11i1"1,"11i1"2/7"10i1",7"11i1",8"10i1",8"11i1"
+ modify "10i1""11i1"
+== 4 It2
+ walk k0="2i2",k1="3i2",k2="4i2"
+ vals "2i2";"3i2";"4i2";
+ brk k0:"2i2"|k2:"4i2"
+ ret first k0="2i2"
+ fin "2i2",f"3i2",f"4i2",f
+ jmp n=2
+ keysOnly "k0";"k1";"k2";
+ nest "2i2"1,"2i2"2,"3i2"1,"3i2"2,"4i2"1,"4i2"2/7"2i2",7"3i2",7"4i2",8"2i2",8"3i2",8"4i2"
+ modify "2i2""3i2""4i2"
+== 5 Ag2
+ walk k0="20i2",k1="21i2"
+ vals "20i2";"21i2";
+ brk k0:"20i2"
+ ret first k0="20i2"
+ fin "20i2",f"21i2",f
+ jmp n=2
+ keysOnly "k0";"k1";
+ nest "20i2"1,"20i2"2,"21i2"1,"21i2"2/7"20i2",7"21i2",8"20i2",8"21i2"
+ modify "20i2""21i2"
+== 6 It3
+ walk k0="3i3",k1="4i3",k2="5i3"
+ vals "3i3";"4i3";"5i3";
+ brk k0:"3i3"|k2:"5i3"
+ ret first k0="3i3"
+ fin "3i3",f"4i3",f"5i3",f
+ jmp n=2
+ keysOnly "k0";"k1";"k2";
+ nest "3i3"1,"3i3"2,"4i3"1,"4i3"2,"5i3"1,"5i3"2/7"3i3",7"4i3",7"5i3",8"3i3",8"4i3",8"5i3"
+ modify "3i3""4i3""5i3"
+== 7 Ag3
+ walk k0="30i3",k1="31i3"
+ vals "30i3";"31i3";
+ brk k0:"30i3"
+ ret first k0="30i3"
+ fin "30i3",f"31i3",f
+ jmp n=2
+ keysOnly "k0";"k1";
+ nest "30i3"1,"30i3"2,"31i3"1,"31i3"2/7"30i3",7"31i3",8"30i3",8"31i3"
+ modify "30i3""31i3"
+== 8 It4
+ walk k0="4i4",k1="5i4",k2="6i4"
+ vals "4i4";"5i4";"6i4";
+ brk k0:"4i4"|k2:"6i4"
+ ret first k0="4i4"
+ fin "4i4",f"5i4",f"6i4",f
+ jmp n=2
+ keysOnly "k0";"k1";"k2";
+ nest "4i4"1,"4i4"2,"5i4"1,"5i4"2,"6i4"1,"6i4"2/7"4i4",7"5i4",7"6i4",8"4i4",8"5i4",8"6i4"
+ modify "4i4""5i4""6i4"
+== 9 Ag4
+ walk k0="40i4",k1="41i4"
+ vals "40i4";"41i4";
+ brk k0:"40i4"
+ ret first k0="40i4"
+ fin "40i4",f"41i4",f
+ jmp n=2
+ keysOnly "k0";"k1";
+ nest "40i4"1,"40i4"2,"41i4"1,"41i4"2/7"40i4",7"41i4",8"40i4",8"41i4"
+ modify "40i4""41i4"
+== 10 It5
+ walk k0="5i5",k1="6i5",k2="7i5"
+ vals "5i5";"6i5";"7i5";
+ brk k0:"5i5"|k2:"7i5"
+ ret first k0="5i5"
+ fin "5i5",f"6i5",f"7i5",f
+ jmp n=2
+ keysOnly "k0";"k1";"k2";
+ nest "5i5"1,"5i5"2,"6i5"1,"6i5"2,"7i5"1,"7i5"2/7"5i5",7"6i5",7"7i5",8"5i5",8"6i5",8"7i5"
+ modify "5i5""6i5""7i5"
+== 11 Ag5
+ walk k0="50i5",k1="51i5"
+ vals "50i5";"51i5";
+ brk k0:"50i5"
+ ret first k0="50i5"
+ fin "50i5",f"51i5",f
+ jmp n=2
+ keysOnly "k0";"k1";
+ nest "50i5"1,"50i5"2,"51i5"1,"51i5"2/7"50i5",7"51i5",8"50i5",8"51i5"
+ modify "50i5""51i5"
+== 12 It6
+ walk k0="6i6",k1="7i6",k2="8i6"
+ vals "6i6";"7i6";"8i6";
+ brk k0:"6i6"|k2:"8i6"
+ ret first k0="6i6"
+ fin "6i6",f"7i6",f"8i6",f
+ jmp n=2
+ keysOnly "k0";"k1";"k2";
+ nest "6i6"1,"6i6"2,"7i6"1,"7i6"2,"8i6"1,"8i6"2/7"6i6",7"7i6",7"8i6",8"6i6",8"7i6",8"8i6"
+ modify "6i6""7i6""8i6"
+== 13 Ag6
+ walk k0="60i6",k1="61i6"
+ vals "60i6";"61i6";
+ brk k0:"60i6"
+ ret first k0="60i6"
+ fin "60i6",f"61i6",f
+ jmp n=2
+ keysOnly "k0";"k1";
+ nest "60i6"1,"60i6"2,"61i6"1,"61i6"2/7"60i6",7"61i6",8"60i6",8"61i6"
+ modify "60i6""61i6"
+== 14 It7
+ walk k0="7i7",k1="8i7",k2="9i7"
+ vals "7i7";"8i7";"9i7";
+ brk k0:"7i7"|k2:"9i7"
+ ret first k0="7i7"
+ fin "7i7",f"8i7",f"9i7",f
+ jmp n=2
+ keysOnly "k0";"k1";"k2";
+ nest "7i7"1,"7i7"2,"8i7"1,"8i7"2,"9i7"1,"9i7"2/7"7i7",7"8i7",7"9i7",8"7i7",8"8i7",8"9i7"
+ modify "7i7""8i7""9i7"
+== 15 Ag7
+ walk k0="70i7",k1="71i7"
+ vals "70i7";"71i7";
+ brk k0:"70i7"
+ ret first k0="70i7"
+ fin "70i7",f"71i7",f
+ jmp n=2
+ keysOnly "k0";"k1";
+ nest "70i7"1,"70i7"2,"71i7"1,"71i7"2/7"70i7",7"71i7",8"70i7",8"71i7"
+ modify "70i7""71i7"
+== 16 AgT
+ walk k0="ti1",k1="ui1"
+ vals "ti1";"ui1";
+ brk k0:"ti1"
+ ret first k0="ti1"
+ fin "ti1",f"ui1",f
+ jmp n=2
+ keysOnly "k0";"k1";
+ nest "ti1"1,"ti1"2,"ui1"1,"ui1"2/7"ti1",7"ui1",8"ti1",8"ui1"
+ modify "ti1""ui1"
+== 17 AgAg
+ walk k0="ti1",k1="ui1"
+ vals "ti1";"ui1";
+ brk k0:"ti1"
+ ret first k0="ti1"
+ fin "ti1",f"ui1",f
+ jmp n=2
+ keysOnly "k0";"k1";
+ nest "ti1"1,"ti1"2,"ui1"1,"ui1"2/7"ti1",7"ui1",8"ti1",8"ui1"
+ modify "ti1""ui1"
+== 18 AgGen
+ walk a=1,b=2
+ vals 1;2;
+ brk a:1
+ ret first a=1
+ fin 1,fret2
+ jmp n=2
+ keysOnly "a";"b";
+ nest 11,12,21,22/71,72,81,82
+ modify 12
+== 19 AgArr
+ walk x=1,y=2
+ vals 1;2;
+ brk x:1|y:2
+ ret first x=1
+ fin 1,fret2
+ jmp n=2
+ keysOnly "x";"y";
+ nest 11,12,21,22/71,72,81,82
+ modify 12
+== 20 ArrayObject
+ walk p=1,q=[2]
+ vals 1;[2];
+ brk p:1|q:[2]
+ ret first p=1
+ fin 1,f[2],f
+ jmp n=2
+ keysOnly "p";"q";
+ nest 11,12,[2]1,[2]2/71,7[2],81,8[2]
+ modify 1[2]
+== 21 ArrayIterator
+ walk 0=5,1=6
+ vals 5;6;
+ brk 0:5
+ ret first 0=5
+ fin ret5
+ jmp n=2
+ keysOnly 0;1;
+ nest 51,52,61,62/75,76,85,86
+ modify 56
+== 22 Generator
+ walk 0=1,1=2,2=3
+== 23 Plain
+ walk a=1,d=null,dyn="dyn"
+ vals 1;null;"dyn";
+ brk a:1|d:null
+ ret first a=1
+ fin 1,fnull,f"dyn",f
+ jmp n=2
+ keysOnly "a";"d";"dyn";
+ nest 11,12,null1,null2,"dyn"1,"dyn"2/71,7null,7"dyn",81,8null,8"dyn"
+ modify 1null"dyn"
+== 24 Plain2
+ walk n=5,s="q"
+ vals 5;"q";
+ brk n:5|s:"q"
+ ret first n=5
+ fin ret5
+ jmp n=2
+ keysOnly "n";"s";
+ nest 51,52,"q"1,"q"2/75,7"q",85,8"q"
+ modify 5"q"
+== 25 array
+ walk 0=1,1=2,2=3
+ vals 1;2;3;
+ brk 0:1|2:3
+ ret first 0=1
+ fin 1,fret2
+ jmp n=2
+ keysOnly 0;1;2;
+ nest 11,12,21,22,31,32/71,72,73,81,82,83
+ modify 123
+== 26 array
+ walk k1="a",b="c",d="e"
+ vals "a";"c";"e";
+ brk d:"e"
+ ret first k1="a"
+ fin "a",f"c",f"e",f
+ jmp n=2
+ keysOnly "k1";"b";"d";
+ nest "a"1,"a"2,"c"1,"c"2,"e"1,"e"2/7"a",7"c",7"e",8"a",8"c",8"e"
+ modify "a""c""e"
+== 27 array
+ walk 
+ vals 
+ brk 
+ ret none
+ fin 
+ jmp n=0
+ keysOnly 
+ nest /
+ modify 
+== 28 NULL
+ walk Err:foreach() argument must be of type array|object, null given
+ vals ! Err: foreach() argument must be of type array|object, null given
+ brk ! Err: foreach() argument must be of type array|object, null given
+ ret ! Err: foreach() argument must be of type array|object, null given
+ fin ! Err: foreach() argument must be of type array|object, null given
+ jmp ! Err: foreach() argument must be of type array|object, null given
+ keysOnly ! Err: foreach() argument must be of type array|object, null given
+ nest ! Err: foreach() argument must be of type array|object, null given
+ modify ! Err: foreach() argument must be of type array|object, null given
+== 29 integer
+ walk Err:foreach() argument must be of type array|object, int given
+ vals ! Err: foreach() argument must be of type array|object, int given
+ brk ! Err: foreach() argument must be of type array|object, int given
+ ret ! Err: foreach() argument must be of type array|object, int given
+ fin ! Err: foreach() argument must be of type array|object, int given
+ jmp ! Err: foreach() argument must be of type array|object, int given
+ keysOnly ! Err: foreach() argument must be of type array|object, int given
+ nest ! Err: foreach() argument must be of type array|object, int given
+ modify ! Err: foreach() argument must be of type array|object, int given
+== 30 string
+ walk Err:foreach() argument must be of type array|object, string given
+ vals ! Err: foreach() argument must be of type array|object, string given
+ brk ! Err: foreach() argument must be of type array|object, string given
+ ret ! Err: foreach() argument must be of type array|object, string given
+ fin ! Err: foreach() argument must be of type array|object, string given
+ jmp ! Err: foreach() argument must be of type array|object, string given
+ keysOnly ! Err: foreach() argument must be of type array|object, string given
+ nest ! Err: foreach() argument must be of type array|object, string given
+ modify ! Err: foreach() argument must be of type array|object, string given
+== 31 stdClass
+ walk 
+ vals 
+ brk 
+ ret none
+ fin 
+ jmp n=0
+ keysOnly 
+ nest /
+ modify 
+== 32 AgBad
+ walk RuntimeException:bad getIterator
+ vals ! RuntimeException: bad getIterator
+ brk ! RuntimeException: bad getIterator
+ ret ! RuntimeException: bad getIterator
+ fin ! RuntimeException: bad getIterator
+ jmp ! RuntimeException: bad getIterator
+ keysOnly ! RuntimeException: bad getIterator
+ nest ! RuntimeException: bad getIterator
+ modify ! RuntimeException: bad getIterator
+lst 12;34;56;78;
+plain inside a=1,d=null,dyn="dyn"
+bad getIterator@27:getIterator@93
+bad getIterator@27:getIterator@96,boom@97
+rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw0,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw2,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw3,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw4,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw5,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw6,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw7,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1,rw1

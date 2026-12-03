@@ -2450,6 +2450,7 @@ trait LowerObjects
             $mc = new MethodCall_($recv, $n->method, $n->args, $n->type);
             $mc->line = $n->line;
             $mc->ownLive = $n->ownLive;
+            $mc->srcArgc = $n->srcArgc;
             $this->emit(new LirOp('mov', $d, [$this->cellMethodCall($mc)]));
             $this->br($join);
             $this->start($join);
@@ -5183,7 +5184,7 @@ trait LowerObjects
     /** @var int[] objects the enclosing object foreach loops own (a fresh subject, a `getIterator()` result), released by a `return` out of them */
     private array $iterObjOwned = [];
 
-    private function foreachIter(\Compile\Mir\Foreach_ $fe): void
+    private function foreachIter(\Compile\Mir\Foreach_ $fe, int $given = -1): void
     {
         if ($fe->byRef && $fe->iterClass !== 'Generator') {
             $c = (string)$fe->array->type->class;
@@ -5202,9 +5203,17 @@ trait LowerObjects
         $it = Type::obj($fe->iterClass);
         $live = $fe->ownLive;
         $mark = \count($this->tmpV);
-        $subj = $this->expr($fe->array);
         $owns = \count($this->iterObjOwned);
-        if ($this->holdIfFresh($fe->array, $subj)) {
+        if ($given >= 0) {
+            // the Iterator is already the loop's (owned, run-time unwrapped: {@see LowerCellObjects::cellForeachObj})
+            $subj = $given;
+            $iter = $given;
+        } else {
+            $subj = $this->expr($fe->array);
+        }
+        if ($given >= 0) {
+            // (nothing of the subject to hold)
+        } elseif ($this->holdIfFresh($fe->array, $subj)) {
             $this->iterObjOwned[] = $subj;
         } else {
             // a null subject (a `?Map` parameter): php's warning text as the TypeError (warnings-are-exceptions)
@@ -5216,8 +5225,10 @@ trait LowerObjects
             $this->cur = $saved;
             $this->start($go);
         }
-        $iter = $fe->iterAggregate ? $this->protoCall($fe->array->type, $subj, 'getIterator', [], $live) : $subj;
-        if ($fe->iterAggregate && !self::iteratorClass($fe->iterClass, $this->ct)) {
+        if ($given < 0) {
+            $iter = $fe->iterAggregate ? $this->protoCall($fe->array->type, $subj, 'getIterator', [], $live) : $subj;
+        }
+        if ($given < 0 && $fe->iterAggregate && !self::iteratorClass($fe->iterClass, $this->ct)) {
             // getIterator(): Traversable (or another aggregate): getIterator() again until an Iterator, at run time
             if (!isset($this->callees[Routes::ITER_OF])) {
                 $this->reject('foreach over an aggregate (no ' . Routes::ITER_OF . ')', $fe->iterClass);
@@ -5236,7 +5247,12 @@ trait LowerObjects
             $this->iterObjOwned[] = $iter;
         }
         $feh = $this->genIterHandle($fe);
-        $this->protoCall($it, $iter, self::genRewind($fe), [], $live);
+        $sh = $given >= 0 && self::genRewind($fe) === 'rewind' && $this->cellIterShared();
+        if ($sh) {
+            $this->cellIterCall('rewind', $iter, $live);
+        } else {
+            $this->protoCall($it, $iter, self::genRewind($fe), [], $live);
+        }
         $test = $this->f->newBlock();
         $body = $this->f->newBlock();
         $step = $this->f->newBlock();
@@ -5248,7 +5264,7 @@ trait LowerObjects
             $st = $this->ldw($iter, self::gw(self::G_STATE));
             $this->emit(new LirOp('cbr', -1, [$st], 0, true, '', 'ge', $body->id, $exit->id));
         } else {
-            $v = $this->protoCall($it, $iter, 'valid', [], $live);
+            $v = $sh ? $this->cellIterCall('valid', $iter, $live) : $this->protoCall($it, $iter, 'valid', [], $live);
             $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'ne', $body->id, $exit->id));
         }
         $this->start($body);
@@ -5259,13 +5275,13 @@ trait LowerObjects
             $this->cellRetain($c);
             $this->iterStore($fe->valueVar, $this->iterBind($it, 'current', $c, $fe->valueVar), $fe->ownDropValue);
         } elseif (!$fe->byRef) {
-            $cur = $this->iterBind($it, 'current', $this->protoCall($it, $iter, 'current', [], $live), $fe->valueVar);
+            $cur = $this->iterBind($it, 'current', $sh ? $this->cellIterCall('current', $iter, $live) : $this->protoCall($it, $iter, 'current', [], $live), $fe->valueVar, $sh ? 'c' : null);
             $this->iterStore($fe->valueVar, $cur, $fe->ownDropValue);
         } elseif (!$fe->bindRef) {
             $this->genBindRef($fe->valueVar, $iter);
         }
         if ($fe->keyVar !== null) {
-            $k = $this->iterBind($it, 'key', $this->protoCall($it, $iter, 'key', [], $live), $fe->keyVar);
+            $k = $this->iterBind($it, 'key', $sh ? $this->cellIterCall('key', $iter, $live) : $this->protoCall($it, $iter, 'key', [], $live), $fe->keyVar, $sh ? 'c' : null);
             $this->iterStore($fe->keyVar, $k, $fe->ownDropKey);
         }
         $this->breakTo[] = $exit->id;
@@ -5292,6 +5308,8 @@ trait LowerObjects
             // Generator::next() past its (started) init: one resume step
             $this->call(self::symbol('__nat_gen_go'), [$iter], '');
             $this->checkExc($live);
+        } elseif ($sh) {
+            $this->cellIterCall('next', $iter, $live);
         } else {
             $this->protoCall($it, $iter, 'next', [], $live);
         }
@@ -5341,9 +5359,9 @@ trait LowerObjects
     }
 
     /** A protocol result `$r` (the method's +1) in the class of loop variable `$var`: boxed into a cell local. */
-    private function iterBind(Type $it, string $m, int $r, string $var): int
+    private function iterBind(Type $it, string $m, int $r, string $var, ?string $rkGiven = null): int
     {
-        $rk = $this->protoKind($it, $m);
+        $rk = $rkGiven ?? $this->protoKind($it, $m);
         $vk = $this->localKind[$var] ?? '';
         if ($rk === $vk) {
             return $rk === 'c' ? $this->cellMark($r) : $r;

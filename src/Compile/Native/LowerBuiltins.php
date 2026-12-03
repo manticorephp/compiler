@@ -1269,7 +1269,7 @@ trait LowerBuiltins
                 $done = $this->f->newBlock();
                 $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $nb->id));
                 $this->start($ob);
-                $this->cellForeachObj($fe, $c);
+                $this->cellForeachObj($fe, $c, $nb);
                 $this->br($done);
                 $this->start($nb);
             }

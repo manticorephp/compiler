@@ -77,3 +77,13 @@ function __nat_iter_of(Traversable $t): Iterator
     }
     return $t;
 }
+
+/**
+ * The Iterator a `foreach` over a `mixed` subject drives (an Iterator is its own, an aggregate's getIterator() until an
+ * Iterator), or null for anything that is not Traversable (the array / plain object walk). One body per loop, not per iterator kind
+ * (Routes: TRAV_ITER; LowerCellObjects::cellForeachObj).
+ */
+function __nat_trav_iter(mixed $c): ?Iterator
+{
+    return $c instanceof Traversable ? __nat_iter_of($c) : null;
+}

@@ -8,7 +8,7 @@ use Compile\Mir\Type;
 final class CellHelperSpec
 {
     public function __construct(
-        /** `g` offsetGet, `x` offsetExists, `n` offsetUnset, `o` offsetSet, `r` property read, `i` isset, `u` unset, `c` count */
+        /** `g` offsetGet, `x` offsetExists, `n` offsetUnset, `o` offsetSet, `r` property read, `i` isset, `u` unset, `c` count, `m` method call, `k` method lookup */
         public string $kind,
         public string $prop,
         public bool $quiet,
@@ -16,6 +16,10 @@ final class CellHelperSpec
         /** the function the helper was first wanted by: its bind flags are the helper's ({@see dynScope} made them agree) */
         public string $owner,
         public ?Type $value,
+        /** a method call (`m`): the argument types and the result type of the site */
+        public array $args = [],
+        public ?Type $result = null,
+        public int $srcArgc = -1,
     ) {
     }
 }

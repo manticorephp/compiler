@@ -419,17 +419,33 @@ trait LowerCellObjects
         $m = $n->method;
         $mark = \count($this->tmpV);
         [$c, $owned] = $this->cellRecv($n->object, $n->args);
+        $shared = $this->cellShareMeth($n);
+        if ($shared !== null) {
+            // the arms are the shared helper's: the receiver and the arguments are the site's ({@see LowerCellShare})
+            if ($shared[1] !== '') {
+                $this->cellShareCall($shared[1], $c, $n->line);
+            }
+            $call = new \Compile\Mir\Call($shared[0], \array_merge([new LoadLocal($this->bindCellRecv($c), Type::cell())], $n->args), $want === '' ? Type::void() : self::cellMethodResult($n->type));
+            $call->line = $n->line;
+            $call->ownLive = $n->ownLive;
+            $d = $this->expr($call);
+            $this->truncTmp($mark);
+            if ($owned) {
+                $this->cellDrop($c);
+            }
+            return $want === '' ? $this->kInt(0) : $d;
+        }
         $key = function (string $k) use ($m): string {
             $fn = $this->ct->methodFn($k, $m);
             if ($fn === '') {
                 $call = $this->ct->methodFn($k, '__call');
-                return $call !== '' && $m !== '__call' ? 'call:' . $call : 'undef';
+                return $call !== '' && $m !== '__call' ? ($this->cellCheck ? 'ok' : 'call:' . $call) : 'undef';
             }
             $meta = $this->ct->classes[$k]->methodMeta[$m] ?? null;
             if ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass)) {
                 return 'vis:' . $meta->visibility . ':' . $meta->declaringClass;
             }
-            return 'fn:' . $fn;
+            return $this->cellCheck ? 'ok' : 'fn:' . $fn;
         };
         $arm = function (string $k, Node $recv, int $cid) use ($n, $m, $key, $rk): int {
             $g = $key($k);
@@ -440,6 +456,9 @@ trait LowerCellObjects
             if (\str_starts_with($g, 'vis:')) {
                 [, $vis, $decl] = \explode(':', $g, 3);
                 $this->raiseText('Call to ' . $vis . ' method ' . \ltrim($this->ct->classes[$decl]->display(), '\\') . '::' . $m . '() from ' . $this->scopeText());
+                return $this->cellZero($rk);
+            }
+            if ($g === 'ok') {
                 return $this->cellZero($rk);
             }
             $static = false;
@@ -1507,8 +1526,31 @@ trait LowerCellObjects
      * through the iterator `getIterator()` hands back (owned by the loop), else an Error (property iteration is
      * not built). The body is lowered once per arm.
      */
-    private function cellForeachObj(Foreach_ $fe, int $c): void
+    private function cellForeachObj(Foreach_ $fe, int $c, ?LirBlock $plain = null): void
     {
+        if (isset($this->callees[Routes::TRAV_ITER])) {
+            // one run-time unwrap (an Iterator is its own; an IteratorAggregate's getIterator() until an Iterator; null: not
+            // Traversable) and ONE loop body over the Iterator protocol, where the arms of a class switch lowered it per
+            // kind (iterator, aggregate, unwrapping aggregate): the body no longer depends on the program's classes
+            $iter = $this->call(self::symbol(Routes::TRAV_ITER), [$c], 'o');
+            $this->checkExc($fe->ownLive);
+            $go = $this->f->newBlock();
+            $no = $plain ?? $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$iter], 0, true, '', 'eq', $no->id, $go->id));
+            if ($plain === null) {
+                $saved = $this->enterCold($no);
+                $this->cellArrayOr($c, 'foreach() argument must be of type array|object');
+                $this->emit(new LirOp('trap'));
+                $this->cur = $saved;
+            }
+            $this->start($go);
+            $sub = clone $fe;
+            $sub->array = new LoadLocal($this->bindCellRecv($c), Type::obj('Iterator'));
+            $sub->iterClass = 'Iterator';
+            $sub->iterAggregate = true;
+            $this->foreachIter($sub, $iter);
+            return;
+        }
         $key = function (string $k): string {
             if ($this->ct->isA($k, 'Iterator')) {
                 return 'it';

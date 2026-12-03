@@ -49,6 +49,8 @@ final class Routes
     public const INTVAL_BASE = '__nat_intval_base';
     public const DYN_CALL = '__nat_call_dyn';
     public const ITER_OF = '__nat_iter_of';
+    /** the Iterator a cell `foreach` drives, or null for a non-Traversable (prelude/native/iterators.php; LowerCellObjects::cellForeachObj) */
+    public const TRAV_ITER = '__nat_trav_iter';
     /** byte-wise `& | ^ ~` of strings (prelude/native/strings.php) */
     public const STR_BITOP = '__nat_str_bitop';
     /** `$a ^ $b` over mixed values (prelude/native/strings.php). */
@@ -314,7 +316,8 @@ final class Routes
         }
         if ($lw === 'foreach') {
             // over a plain object: EmitLlvmControl rewrites the base to the public-properties array
-            return ['__mc_public_object_vars', 'array_keys', '__nat_obj_scope_view'];
+            // (and a cell subject: its Iterator by one run-time unwrap, LowerCellObjects::cellForeachObj)
+            return ['__mc_public_object_vars', 'array_keys', '__nat_obj_scope_view', self::TRAV_ITER, self::ITER_OF];
         }
         if ($lw === 'finally') {
             return ['__mc_finally_chain'];

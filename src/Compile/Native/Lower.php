@@ -889,6 +889,11 @@ final class Lower
                         // `sprintf(...$parts)` ({@see LowerBuiltins}): the variadic PHP body
                         $extra[] = '__nat_sprintf_pack';
                     }
+                    if ($n instanceof Foreach_ && !$n->byRef && $n->iterClass === '' && self::kind($n->array->type) === 'c' && isset($byName[Routes::TRAV_ITER]) && isset($byName[Routes::ITER_OF])) {
+                        // a cell subject: its Iterator by one run-time unwrap, the loop body lowered once ({@see LowerCellObjects::cellForeachObj})
+                        $extra[] = Routes::TRAV_ITER;
+                        $extra[] = Routes::ITER_OF;
+                    }
                     if ($n instanceof Foreach_ && $n->iterAggregate && !self::iteratorClass($n->iterClass, $ct) && isset($byName[Routes::ITER_OF])) {
                         // an aggregate's getIterator() not typed an Iterator ({@see LowerObjects::foreachIter})
                         $extra[] = Routes::ITER_OF;
@@ -1130,6 +1135,7 @@ final class Lower
         $this->fn = $fd->name;
         $this->inCellHelper = isset(self::$cellHelpers[$fd->name]);
         $this->quietProp = $this->inCellHelper && self::$cellHelpers[$fd->name]->quiet;
+        $this->cellCheck = $this->inCellHelper && self::$cellHelpers[$fd->name]->kind === 'k';
         if ($this->inCellHelper && !$this->cellHelperLive(self::$cellHelpers[$fd->name]->kind)) {
             // (no class of the program has the protocol: no site calls it, and its body would not lower)
             $fd->body = new Block([], Type::void());

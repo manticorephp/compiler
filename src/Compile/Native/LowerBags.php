@@ -49,7 +49,7 @@ trait LowerBags
     {
         self::$dynOut = [];
         self::$dynHelpers = [];
-        self::cellShareBegin($classes);
+        self::cellShareBegin($classes, $fns);
         $extra = [];
         /** @var array<string, string> $made shape (with the scope) → helper name */
         $made = [];
