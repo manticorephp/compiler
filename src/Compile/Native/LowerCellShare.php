@@ -285,7 +285,7 @@ trait LowerCellShare
     private static function cellIterCalls(): array
     {
         if (self::$iterCalls === []) {
-            foreach (['rewind' => Type::void(), 'valid' => Type::bool_(), 'current' => Type::cell(), 'key' => Type::cell(), 'next' => Type::void()] as $m => $t) {
+            foreach (['rewind' => Type::void(), 'valid' => Type::cell(), 'current' => Type::cell(), 'key' => Type::cell(), 'next' => Type::void()] as $m => $t) {
                 self::$iterCalls[] = new MethodCall_(new LoadLocal('o', Type::cell()), (string)$m, [], $t);
             }
         }
@@ -461,7 +461,7 @@ trait LowerCellShare
 
     /**
      * Protocol method `$m` of the Iterator in `$iter`, through its shared helper: the receiver is a borrowed object cell,
-     * `current` / `key` answer an owned cell, `valid` a bool, `rewind` / `next` nothing.
+     * `current` / `key` answer an owned cell, `valid` php's truth of its answer, `rewind` / `next` nothing.
      * @param array<string, \Compile\Mir\MemoryOp_> $live
      */
     private function cellIterCall(string $m, int $iter, array $live): int
@@ -471,7 +471,14 @@ trait LowerCellShare
                 $mc = new MethodCall_(new LoadLocal($this->bindCellRecv($this->boxPayload($iter, MemoryAbi::CELL_TAG_OBJ)), Type::cell()), $m, [], $t->type);
                 $mc->line = $this->curLine;
                 $mc->ownLive = $live;
-                return $this->cellMethodCall($mc);
+                $r = $this->cellMethodCall($mc);
+                if ($m === 'valid') {
+                    // (php's truth of whatever `valid()` answers; a bool-typed one is boxed by its arm)
+                    $b = $this->call(CellRuntime::TRUTHY, [$r], 'i');
+                    $this->cellDrop($r);
+                    return $b;
+                }
+                return $r;
             }
         }
         throw new \LogicException('cellIterCall ' . $m);
