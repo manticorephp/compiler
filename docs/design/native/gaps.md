@@ -630,6 +630,15 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 38 (2026-12-03, `spike/native-r38`; detail: `stdlib.md` §79) — symfony-app: `/nope` 9.4x, compile time measured
+
+- `/nope` (404 error page, 137 req/s, 116 ms) was 80 % `get_declared_classes()`: `LinkStub::getComposerRoot` per trace frame -> `__mc_declared`, an insertion sort over 1 243 erased string compares (4.6 ms a call). Fixed in `prelude/reflection.php`: merge sort on `strcmp`, memoized per `(mask, want)` (the class table is static on both backends). **1 294 req/s, 12.4 ms** (9.4x), `/` unchanged (4 887 req/s), `/nope` bytes identical. Case `get_declared_classes_memo`.
+- Still open under it: #846, an initialized EMPTY array static reads unset natively (`isset(self::$v)` after `self::$v = []`), so `LinkStub`'s lazy init re-runs per frame (the memo makes the rerun cheap).
+- Compile time, cold `-j 8`: **290 s wall, 1 066 s CPU, 7.3 GB, 771 MB binary**. Front end 47 s + stdlib round / reachable 16 s (single process); lowering 54 s (CPU 118 s: ONE chunk, `DeepClone.php`, is 45 s of it); serial link start 29 s; inline loop 131 s (CPU 614 s); emit 8 s. Warm (all hits) 153 s. `-j 4` 363 s. Hello world 0.20 s.
+- 480 bodies (1.1 %) hold 81 % of the 23.2 M blocks; the cost is the per-class arms (`StoreDynProp_`, cell `offsetGet`, cell foreach, cell property reads: 80 % of those blocks). Ranked levers: (1) table-driven arms (R35 a / b): cold ~-95 s, warm ~-45 s, -2.8 GB; (2) cost-based lowering chunk split: ~-33 s cold and warm (changes object layout, not semantics); (3) callee sets / EH leaves computed in the lowering workers: ~-20 s cold and warm. None implemented (1 is the design the round was told not to start; 2 changes output bytes; 3 is a larger move than a measuring round).
+- Open: boot of the binary ~10 s; `memmem` is the top non-idle frame of `/` (not traced).
+- Shared (non-Native) files touched: `prelude/reflection.php` (`__mc_declared`: merge sort + memo). Load on the machine during the measurements was 11 - 23 (other sessions): wall times are +/- 10 %.
+
 ## Round 37 (2026-12-03, `spike/native-r37`; detail: `stdlib.md` §78) — symfony-app boots, routes byte-identical to php
 
 - Root cause of the `DeepClone::prepare` SIGSEGV: a loop body lowered once per walk (foreach over an erased subject) shared its `goto` labels between the iterator and array copies. `Lower::loopBody` scopes labels per copy.

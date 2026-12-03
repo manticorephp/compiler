@@ -86,6 +86,13 @@ function __mc_refl_last_sep(string $s): int
  */
 function __mc_declared(int $mask, int $want): array
 {
+    // The class table is built once and never changes, so one answer per (mask, want) serves every call
+    // (a trace renderer asks for the list once per frame).
+    static $memo = [];
+    $mk = ($mask << 8) | $want;
+    if (isset($memo[$mk])) {
+        return $memo[$mk];
+    }
     /** @var string[] $out */
     $out = [];
     $cap = __mc_refl_cap();
@@ -95,24 +102,50 @@ function __mc_declared(int $mask, int $want): array
         if ((__mc_refl_flags($h) & $mask) !== $want) { continue; }
         $out[] = __mc_refl_name($h);
     }
-    // Insertion sort, rather than calling \sort(). A prelude file must not
+    // A merge sort, rather than calling \sort(). A prelude file must not
     // depend on another INDEPENDENTLY GATED one: array_fns.php (which defines
     // sort) is included only when the USER program calls one of its functions,
     // but this file is lowered wholesale the moment anything mentions
     // ReflectionClass — so `\sort()` here emitted a call to a symbol that was
     // not there, and an undefined symbol does not fail this link, it stubs to
     // `return 0`. Forcing array_fns in would drag all of it into every
-    // reflecting program instead. The list is one entry per class; n² is fine.
+    // reflecting program instead. n log n, not n²: a Symfony app declares 1 200+
+    // classes and its trace renderer asks for the list once per frame.
     $n = \count($out);
-    for ($i = 1; $i < $n; $i = $i + 1) {
-        $v = $out[$i];
-        $j = $i - 1;
-        while ($j >= 0 && $out[$j] > $v) {
-            $out[$j + 1] = $out[$j];
-            $j = $j - 1;
+    $buf = $out;
+    for ($w = 1; $w < $n; $w = $w * 2) {
+        for ($lo = 0; $lo < $n; $lo = $lo + 2 * $w) {
+            $mid = \min($lo + $w, $n);
+            $hi = \min($lo + 2 * $w, $n);
+            $i = $lo;
+            $j = $mid;
+            $k = $lo;
+            while ($i < $mid && $j < $hi) {
+                if (\strcmp($out[$i], $out[$j]) <= 0) {
+                    $buf[$k] = $out[$i];
+                    $i = $i + 1;
+                } else {
+                    $buf[$k] = $out[$j];
+                    $j = $j + 1;
+                }
+                $k = $k + 1;
+            }
+            while ($i < $mid) {
+                $buf[$k] = $out[$i];
+                $i = $i + 1;
+                $k = $k + 1;
+            }
+            while ($j < $hi) {
+                $buf[$k] = $out[$j];
+                $j = $j + 1;
+                $k = $k + 1;
+            }
         }
-        $out[$j + 1] = $v;
+        $t = $out;
+        $out = $buf;
+        $buf = $t;
     }
+    $memo[$mk] = $out;
     return $out;
 }
 

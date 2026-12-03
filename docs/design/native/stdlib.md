@@ -5460,3 +5460,130 @@ minimised). #877 filed: the compiler overflows its stack on a 5 000-term left-de
 Gates: native suite 614 / 0 (`-P 4`, includes the scaling guard); 3x `bin/build` sha256 identical; tally (3 100 cases)
 pass 3097, wrong 1 (`var_dump_closure_nested`, known), skip 2, refused 0 — unchanged from r36.
 Shared (non-Native) files touched: `prelude/native/callables.php` (`__nat_closure_static`, native-only prelude).
+
+## 79. Round 38: where symfony-app's run time and compile time go (2026-12-03, `spike/native-r38`)
+
+Base `5badf6a00` (round 37), bin/manticore built from it (`bin/build`, 230 s). Measured first, then fixed what was bounded.
+symfony-app = `examples/symfony-app` + a fresh `composer install` (Symfony 8.1.13, 1 198 files, 7.5 MB of source), native
+backend, macOS arm64, 10 cores, 32 GB, one heavy job at a time.
+
+### Part A: the `/nope` request (141 req/s) was `get_declared_classes()`
+
+`sample` of the worker (not the supervisor: with `WORKERS=1` the pid you launch only waits) under `wrk -t2 -c16` on `/nope`:
+the main thread's 4 644 samples; 3 739 (80 %) are under `Symfony\Component\VarDumper\Caster\LinkStub::getComposerRoot` ->
+`get_declared_classes` -> `__mc_declared`, whose own frames are `__nrt_cell_cmp` / `memcmp` / `__nrt_str_num`. The path:
+`ErrorListener::onKernelException` -> `ErrorController` -> `HtmlErrorRenderer::render` -> `FlattenException` ->
+`VarCloner` -> `ExceptionCaster::filterExceptionArray` -> one `LinkStub` per trace frame.
+
+Two causes, one fixed:
+
+1. `__mc_declared` (prelude/reflection.php) sorted the 1 243 class names with an **insertion sort over erased string
+   compares**: ~400 000 `__nrt_cell_cmp` per call (numeric-string probe on every compare), 4.6 ms a call.
+   Fixed: a bottom-up merge sort over `strcmp` (n log n, 1.5 ms), and the answer **memoized per `(mask, want)`**: the
+   class table is built once from static rmeta (LLVM: `__mc_refl_index()`, native: `ReflData::TAB`) and never changes, so
+   every call after the first is an array copy-on-write return (0 ms). Same bytes on both backends (md5 of the list equal
+   before / after on native; LLVM unchanged). Case `get_declared_classes_memo` (an edited copy leaves the next call alone).
+2. **Not fixed, known ceiling (#846):** `LinkStub` guards its lazy init with `private static array $vendorRoots;` +
+   `if (!isset(self::$vendorRoots)) { self::$vendorRoots = []; ... }`. Native's `[]` is the null buffer, so an initialized
+   EMPTY array static reads unset and the init runs on every call (php and the LLVM backend run it once). 8 lines repro:
+   `class B { private static array $v; static function g() { if (!isset(self::$v)) { self::$v = []; echo "init\n"; } } }
+   B::g(); B::g();` prints `init` once under php / LLVM, twice natively (`LowerArrays::issetExpr`, the `ponytail` comment
+   there). With the memo the redundant init costs a hash probe, not 4.6 ms.
+
+| `wrk -t2 -c16` | before | after |
+|---|---|---|
+| `/nope` req/s (avg latency) | 137 (116.5 ms) | 1 294 (12.4 ms) |
+| `/` req/s (avg latency) | 4 844 (3.36 ms) | 4 887 (3.48 ms) |
+
+`/nope` body, status and headers (but `date`) byte-identical before / after. Top frames of `/nope` after the fix are flat:
+`getattrlist` / `stat` (realpath of trace files), `memmem`, `nrt_oview` / `nrt_clone` (array copies), `CompiledUrlMatcher::doMatch`,
+`HtmlErrorRenderer::include`, `VarCloner::doClone` — none above 3 % of the busy samples. Top frames of `/` (3.5 ms):
+`memmem` (695 of ~1 900 non-idle samples: a `str_contains` / `strpos` family call on the request path, not traced further),
+`__mc_span`, `strrpos`, `writev`, string retain / release, `Container::make`, `strtr`, `strcspn`.
+Boot of the binary (before the first request): ~10 s (one `Kernel::boot()`; php's per-request boot is 260 ms, but once).
+
+### Part B: what determines compile time
+
+`MANTICORE_PHASE_TRACE=1 NBE_TIME=1` (cold = empty function cache AND empty stdlib index; `-j 8`, the default; wall from `time -l`):
+
+| Phase | wall s | notes |
+|---|---|---|
+| input + lex/parse + prelude | 3.5 | 1 198 files, 7 241 fns |
+| LowerFromAst (incl. reachability 1.2) | 5.1 | 38 767 fns, 1 243 classes |
+| InferTypes #1 / narrow rounds / #3 / mono / native | 7.1 / 3.4 / 2.7 / 1.2 / 3.2 | 4 inference runs = 17 s |
+| TypeCheck / **NarrowReturns (full)** | 3.5 / **10.5** | the second re-inference after TypeCheck |
+| memory passes (escape, SpillFresh, OwnershipFlow, ...) | 6.0 | |
+| **front end subtotal** | **47.0** | single process, 1.1 GB |
+| native stdlib round + native reachable | 6.4 + 9.3 | 43 624 functions |
+| **lowering (8 forked workers)** | **54.5** | CPU 118 s; 63.4 M ops, 23.2 M blocks, 852 MB parked (park 67 s CPU = 57 %) |
+| MIR release | 2.6 | |
+| **link start, serial**: EhVerify leaves 7.0, tolerate + strip 3.9, `Inline` call graph + chunk keys 18.3 | **29.2** | 17.4 s of it is walking every parked op |
+| **inline loop (8 workers)** | **131** | CPU 614 s: opt 325, regalloc 237, isel 56, inline 54, cache write 92 (1.84 GB), unpark 40 (some overlap) |
+| layout, encode, emit, link | 8 | |
+| **total** | **290.5** | user 1 066 s, peak RSS 7.3 GB, footprint 7.5 GB; binary 771 MB |
+
+`opt` by pass (CPU s): licm 72, local 57, gcse 44, dce 42, retarget 41, cfg 39, sink 13, slotpromote 9, thread 4.
+hello world: 0.20 s wall, 82 MB (0.91 s with a cold stdlib index).
+
+Warm rebuild (every function a cache hit, 2 124 / 2 124 chunks): **153 s**, 6.9 GB: the cache only removes the inline loop.
+Front end (62 s), lowering (53 s) and link start (31 s) rerun in full. One changed prelude function (`__mc_declared`, 562 functions
+miss through the Merkle callee state, 241 of 2 124 chunks): 284 s.
+
+`-j` scaling (cold, same inputs):
+
+| `-j` | wall s | lowering s | inline loop s | peak RSS |
+|---|---|---|---|---|
+| 4 | 363 | 52.5 | 205 | 7.48 GB |
+| 8 | 290 | 54.5 | 131 | 7.31 GB |
+
+Lowering does not scale at all: **one chunk, `DeepClone.php` (99 bodies, chunk 117) takes 45 s of the 53 s**; every other chunk
+is done by t+19 s. Its bodies: `reconstruct` 12.5 s, `deepclone_to_array` 5.6 s, closures 2.3 s each. Chunks are one source file
+(split by name hash past a function-count cap), scheduled dynamically largest-count first, so a file of few huge bodies is the
+serial tail. The inline loop's 4 -> 8 gain is 1.57x; its CPU is concentrated (top 10 functions 29 %, top 100 59 %, top 500
+83 %), the biggest `reconstruct` alone 46.8 s (17 s inline + opt, 30 s selection).
+
+Size distribution of the lowered bodies (43 623; NBE_WORKER_TRACE):
+
+| blocks per body | bodies | blocks |
+|---|---|---|
+| < 100 | 37 679 | 0.9 M (3.9 %) |
+| 100 - 1 k | 4 512 | 1.2 M (5.3 %) |
+| 1 k - 10 k | 1 155 | 3.6 M (15.6 %) |
+| 10 k - 100 k | 233 | 5.8 M (25.1 %) |
+| 100 k - 1 M | 42 | 9.0 M (38.9 %) |
+| >= 1 M | 2 | 2.6 M (11.1 %) |
+
+480 bodies (1.1 %) hold 18.9 M of the 23.2 M blocks (81 %); the top 1 000 bodies 88 %. Unit costs: lowering 5.1 µs CPU per block,
+backend (inline + opt + regalloc + isel) 23 µs per block (8.4 µs per op), parked LIR 37 bytes per block. Cost is therefore a
+function of the BLOCKS in the giants, not of the body count (37 679 small bodies cost 3.9 % of the blocks).
+
+`NBE_ATTR` on the 480 big bodies (14.8 M of their blocks attributed): `StoreDynProp_` 2.65 M, `ArrayAccess_` 2.63 M (cell
+`offsetGet` / `offsetExists` arms), `stmt:Foreach_` 1.79 M (cell foreach is lowered twice), `PropertyAccess_` 1.56 M (cell
+receiver), `stmt:Unset_` 1.14 M, `StoreElement` 0.93 M, `NullCoalesce_` 0.86 M, `Isset_` 0.48 M: every one is a per-class
+arm switch (R35: 29 - 71 groups per site, ~5 blocks + a `chkexc` and a pad per arm, ~750 sites per body). Classes (1 243) and names
+(1 795) matter only through the arm count per site: the blocks are `sites x groups`, the groups = distinct slot layouts.
+
+### Ranked levers (estimates; none of 1 and 3 implemented here)
+
+1. **Per-class arms -> table-driven helpers (R35 options a / b).** The arms are ~80 % of the 23.2 M blocks. At -80 % of the
+   attributed arms: blocks 23.2 M -> ~13 M; lowering CPU 118 -> ~70 s; backend CPU 614 -> ~350 s (the giants are 70 - 80 %
+   of it), inline loop 131 -> ~75 s; serial link start -10 s; peak 7.3 -> ~4.5 GB. Cold 290 -> ~195 s, warm 153 -> ~110 s.
+   Biggest, and a design change (per-class tables in data + a slot-kind switch in a helper). Not started, as asked.
+2. **Lowering critical path.** 33 s of the 54 s is one chunk running alone. Split a chunk by an estimated body cost (the AST
+   node count of each function, content only, so `-j`-independent) instead of only by function count; the unit is then at
+   worst `reconstruct` (12.5 s), the stage ~20 s. Saves ~33 s cold AND warm (11 % / 22 %). Bounded (`Program::lowerChunks`), but
+   chunk names are object-chunk cache keys and the layout order follows chunk membership, so the output bytes change (the
+   semantics and the `-j` determinism do not): not byte-identical to before, hence not done in a measuring round.
+3. **Serial link start (29 s) into the workers.** The `Inline` constructor re-walks every parked op to get callee sets,
+   reference counts and max-arg counts (~15 s), `EhVerify::leaves` another 7 s, `tolerate + strip` 4 s, chunk-key hashing 3 s.
+   The lowering workers hold each body decoded when they park it: ship its callee set / ref counts with the skeleton and
+   `EhVerify` leaf bits per chunk (pure moves of a computation, output unchanged). ~-20 s cold and warm.
+
+Smaller: the warm path could skip lowering for a chunk whose MIR hash hits (needs a lowered-LIR cache keyed by function MIR, the
+bigger "incremental" design: warm 153 -> ~70 s); the second `NarrowReturns` (10.5 s) and 4 inference runs (17 s) are the
+front-end floor already tracked (front-end-inference-cost); the 1.84 GB cache write is ~11 s of wall cold only.
+
+Not measured: `-j 1` and `-j 2` (each ~10+ min on this machine; the j4 -> j8 pair above already shows the two fixed serial tails:
+front end 62 s + lowering tail + link start 29 s + emit 8 s = ~155 s of the 290 s do not shrink with `-j`).
+
+Gates: native suite 615 / 0 (`-P 4`, scaling + arm_size guards ok); 3x `bin/build` sha256 identical (e897da61e681fc8e). Shared (non-Native) file touched: `prelude/reflection.php`.
