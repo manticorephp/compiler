@@ -280,6 +280,8 @@ final class EmitLlvm implements EmitVisitor
     private array $erRecvNul = [];
     /** @var string[] index-parallel: the quiet read's result slot */
     private array $erRecvSlot = [];
+    /** The `$o->$name` a plain isset() is testing: `__isset` alone answers, `__get` is not run. */
+    private ?Node $dynIssetOnly = null;
     /** @var array<string, string> erased dynamic-method helper bodies */
     private array $dynamicMethodHelpers = [];
     /** @var array<string, int[]>|null lower-cased method name → ids of the classes the method_exists table lists it for */
