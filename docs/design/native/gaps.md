@@ -635,6 +635,7 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - Root cause of the `DeepClone::prepare` SIGSEGV: a loop body lowered once per walk (foreach over an erased subject) shared its `goto` labels between the iterator and array copies. `Lower::loopBody` scopes labels per copy.
 - Six more root causes fixed on the way to the first request (fresh default under a borrowed `??`, `$s ?? throw`, by-ref element of an erased array property, by-ref array arg of a dynamic property, typed `\Closure` static starting as int 0, `['Closure','fromCallable']` as a run-time callable), each with a native case.
 - Routes `/`, `/nope`, `/?x=1`, POST `/`: status, `content-type` / `allow` and body identical to php. wrk -t2 -c16 -d15s: `/` 4 844 req/s (p99 8.9 ms), `/nope` 141 req/s (p99 126 ms), RSS flat at 90 MB; php -S (kernel per request) 61 / 58 req/s.
+- Native suite 614 / 0; 3x `bin/build` sha256 identical (3f154750b23fc86f); tally (3 100 cases): pass 3097, wrong 1 (`var_dump_closure_nested`, known), skip 2, refused 0.
 - Open: `/nope` render path is slow (112 ms); uncaught exception SIGSEGV in `__nrt_uncaught`; #877 (compiler overflows on a 5 000-term `+` chain); a helper method `bagProp` crashed the LLVM-built compiler (not minimised).
 
 ## Round 36 (2026-12-02, `spike/native-r36`; detail: `stdlib.md` §77) — symfony-app links; boot reaches `DeepCloner`

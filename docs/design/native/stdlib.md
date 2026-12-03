@@ -5456,3 +5456,7 @@ existed, none was built. `/nope` at 141 req/s is the open perf item: the error p
 Open: uncaught `InvalidConfigurationException` SIGSEGVs in `__nrt_uncaught` instead of printing (did not block; not
 minimised). #877 filed: the compiler overflows its stack on a 5 000-term left-deep `+` chain (both backends; repro
 `tests/aot/repro/crash/deep_left_assoc_add_chain.php`).
+
+Gates: native suite 614 / 0 (`-P 4`, includes the scaling guard); 3x `bin/build` sha256 identical; tally (3 100 cases)
+pass 3097, wrong 1 (`var_dump_closure_nested`, known), skip 2, refused 0 — unchanged from r36.
+Shared (non-Native) files touched: `prelude/native/callables.php` (`__nat_closure_static`, native-only prelude).
