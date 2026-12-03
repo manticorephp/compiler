@@ -5153,6 +5153,16 @@ trait EmitLlvmObjects
             $out .= '  ' . $reg . ' = call i64 @__mir_bag_get_str(ptr ' . $this->bagPtrReg
                   . ', ptr ' . $keyP . ")\n";
             $out .= '  store i64 ' . $reg . ', ptr ' . $res . "\n";
+        } elseif ($bagCd === null || !$bagCd->isFinal) {
+            // A union receiver, or a parent-typed one (`obj<Base>` over a list of
+            // subclasses), does not name the object's real class: a subclass may
+            // answer the miss through its own `__get` or bag. Ask the runtime
+            // class instead of leaving the zero the slot was seeded with, which
+            // reads back as float(0).
+            $out .= $this->emitObjPtrOf($n->object);
+            $objPtr = $this->lastValue;
+            $out .= $this->emitDynMissByClassId($objPtr, $keyP);
+            $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $res . "\n";
         }
         $out .= '  br label %' . $endL . "\n";
         $out .= $endL . ":\n";
