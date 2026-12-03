@@ -169,7 +169,7 @@ trait LowerBags
     }
 
     /** `$o->p` of a bag class: the bag's cell, BORROWED; absent → php's "Undefined property" (a warning in php). */
-    private function bagRead(PropertyAccess_ $n): int
+    private function bagRead(PropertyAccess_ $n, ?int $cid = null): int
     {
         if (self::kind($n->type) !== 'c') {
             $this->rejectNode($n);
@@ -179,6 +179,17 @@ trait LowerBags
         $w = $this->call(self::BAG_GET, [$o, $this->lit($n->property)], 'i');
         if ($this->quietProp) {
             return $this->cellElemRead($this->orNull($w));
+        }
+        if ($cid !== null) {
+            // (a cell arm serves every bag class of its group: the class named is the object's)
+            $ok = $this->f->newBlock();
+            $bad = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$w], 0, true, '', 'eq', $bad->id, $ok->id));
+            $saved = $this->enterCold($bad);
+            $this->raiseUndefined($cid, $this->lit($n->property));
+            $this->cur = $saved;
+            $this->start($ok);
+            return $this->cellElemRead($w);
         }
         $this->raiseIf('eq', $w, 0, true, 'Error', 'Undefined property: ' . $this->bagClassName($n->object->type) . '::$' . $n->property);
         return $this->cellElemRead($w);
@@ -782,7 +793,7 @@ trait LowerBags
                     return $magic($k, $recv);
                 }
                 if (\str_starts_with($g, 'vis:')) {
-                    $this->raiseText($this->propVisText($g, $p));
+                    $this->visErr($g, $p, $cid);
                     return $this->kInt(0);
                 }
                 if ($g === 'none') {
@@ -1134,7 +1145,7 @@ trait LowerBags
 
     /**
      * What a store of `$prop` through class `$k` lowers to ({@see cellStoreArm}): equal for two classes when one arm
-     * serves both — the same declared slot, slot type, declared hint, declaring class and init bit; a magic or
+     * serves both — the same declared slot, slot type, declared hint, init bit and (for a typed slot, whose Errors name it) declaring class; a magic or
      * undeclared name likewise ({@see propKeyOf}). A readonly, hooked, typed-reference or lazy slot, an inaccessible
      * one and an enum keep their class.
      */
@@ -1159,7 +1170,7 @@ trait LowerBags
         }
         return 'slot:' . (string)$cd->propertyOffset($prop) . ':' . (string)$cd->initMapOffset . ':' . (string)$cd->initMapBit($prop)
             . ':' . $this->slotType($k, $prop)->toString() . ':' . $meta->typeHint . ':' . ($meta->allowsNull() ? '1' : '0')
-            . ':' . $meta->declaringClass . ':' . $cd->propDisplayName($prop);
+            . ':' . ($meta->typeHint === '' ? '' : $meta->declaringClass) . ':' . $cd->propDisplayName($prop);
     }
     /** `__mir_obj_bag($o)`: the object's bag, +1 (0 = none / empty). */
     private function objBag(Node $a): int

@@ -566,7 +566,7 @@ trait LowerCellObjects
     /**
      * How class `$k` answers an access to `$prop` (`$magic` = `__get` / `__set` / `__isset` / `__unset`): 'slot:…'
      * (a declared, visible slot; the rest of the key groups classes with one layout and hook), 'magic:<fn>',
-     * 'vis:<visibility>:<decl>', or 'none'.
+     * 'vis:<visibility>' (no class: its Error names the object's class from the class id), or 'none'.
      */
     private function propKeyOf(string $k, string $prop, string $magic): string
     {
@@ -577,8 +577,12 @@ trait LowerCellObjects
         }
         $meta = $cd->propertyMeta[$prop] ?? null;
         if ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass)) {
+            if ($meta->visibility === 'private' && $meta->declaringClass !== $k) {
+                // php: a parent's private property is invisible to the child (the name is undeclared: magic, dynamic, undefined)
+                return $mg !== '' ? 'magic:' . $mg : ($cd->hasBag ? 'bag' : 'none');
+            }
             // php: an inaccessible property goes to the magic method when there is one; its Error names the object's class
-            return $mg !== '' ? 'magic:' . $mg : 'vis:' . $meta->visibility . ':' . $k;
+            return $mg !== '' ? 'magic:' . $mg : 'vis:' . $meta->visibility;
         }
         $hk = $cd->propHooks[$prop] ?? [];
         return 'slot:' . ($meta->declaringClass ?? $k) . ':' . (string)$cd->propertyOffset($prop) . ':' . (string)$cd->initMapOffset
@@ -593,7 +597,7 @@ trait LowerCellObjects
     private function readSig(string $k, string $prop): string
     {
         $g = $this->propKeyOf($k, $prop, '__get');
-        if ($g === 'bag' || isset(Program::$tref[$k . '::' . $prop])) {
+        if (isset(Program::$tref[$k . '::' . $prop])) {
             return $g . ':' . $k;
         }
         if (!\str_starts_with($g, 'slot:')) {
@@ -608,11 +612,57 @@ trait LowerCellObjects
             . ':' . $cd->propDisplayName($prop);
     }
 
-    /** php's "Cannot access private property C::$p", C the object's class. */
-    private function propVisText(string $g, string $prop): string
+    /**
+     * The key of the arm of an ArrayAccess protocol call `$m` on class `$k`: the implementing method. The arm is a call
+     * of it (a receiver typed `$k` dispatches over the concrete classes at or below `$k`: when they disagree on the
+     * method the arm names their class ids, so it keeps the class).
+     */
+    private function aaKey(string $k, string $m): string
     {
-        [, $vis, $decl] = \explode(':', $g, 3);
-        return 'Cannot access ' . $vis . ' property ' . \ltrim($this->ct->classes[$decl]->display(), '\\') . '::$' . $prop;
+        if (!$this->ct->isA($k, 'ArrayAccess')) {
+            return 'no';
+        }
+        $fn = $this->ct->methodFn($k, $m);
+        foreach ($this->ct->concrete($k) as $c) {
+            if ($this->ct->methodFn($c, $m) !== $fn) {
+                return 'aa:' . $k;
+            }
+        }
+        return 'aa:fn:' . $fn;
+    }
+
+    /**
+     * What an isset / unset of `$prop` through class `$k` lowers to ({@see propIsset}, {@see propUnset}): equal for two
+     * classes when one arm serves both — the same slot (offset, slot kind, init bit and map) and, for an unset, the same
+     * readonly state (own flag + the declaring class the Error names) and slot width. A typed-reference or lazy slot and an
+     * enum keep their class; an inaccessible name is one arm per visibility, a magic one per method, a bag one arm (the
+     * bag word is found from the class id at run time).
+     */
+    private function probeSig(string $k, string $prop, string $magic, bool $unset): string
+    {
+        if (self::enumOf(Type::obj($k)) !== null) {
+            return 'enum:' . $k;
+        }
+        $g = $this->propKeyOf($k, $prop, $magic);
+        if (!\str_starts_with($g, 'slot:')) {
+            return $g;
+        }
+        if (isset(Program::$tref[$k . '::' . $prop]) || isset(ClassTable::$lazyHolders[$k])) {
+            return $g;
+        }
+        $cd = $this->ct->classes[$k];
+        $sig = 'slot:' . (string)$cd->propertyOffset($prop) . ':' . (string)$cd->initMapOffset . ':' . (string)$cd->initMapBit($prop)
+            . ':' . self::kind($this->slotType($k, $prop));
+        if ($unset) {
+            $ro = $cd->propertyReadonly[$prop] ?? false;
+            $sig .= ':' . (string)$cd->propertyWidth($prop) . ':' . ($ro ? 'ro:' . ($cd->propertyMeta[$prop]->declaringClass ?? $k) : 'rw');
+        }
+        return $sig;
+    }
+    /** php's "Cannot access private property C::$p", C the object's class (named from its class id: one arm per visibility). */
+    private function visErr(string $g, string $prop, int $cid): void
+    {
+        $this->raiseClassMsg($cid, 'Cannot access ' . \substr($g, 4) . ' property ', '::$' . $prop);
     }
 
     /**
@@ -709,6 +759,34 @@ trait LowerCellObjects
     /** One class arm of a property read on a cell receiver ({@see cellPropRead}): `$recv` narrowed to class `$k`. */
     private function cellReadArm(string $k, Node $recv, int $cid, string $p, bool $fresh = false): int
     {
+        $cd = $this->ct->classes[$k];
+        if (!$this->quietProp || !$cd->initChecked($p) || isset(ClassTable::$lazyHolders[$k])
+            || !\str_starts_with($this->propKeyOf($k, $p, '__get'), 'slot:') || $this->hookFn(Type::obj($k), $p, 'get') !== '') {
+            return $this->cellReadArmSlot($k, $recv, $cid, $p, $fresh);
+        }
+        // `??` / isset over a typed slot that may be uninitialized (never assigned, or unset): not set, no Error
+        $bit = $cd->initMapBit($p);
+        $o = $this->expr($recv);
+        $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
+        $t = $this->aluK('andi', $w, 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS));
+        $d = $this->cellJoinVreg('c');
+        $unset = $this->f->newBlock();
+        $set = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$t], 0, true, '', 'eq', $unset->id, $set->id));
+        $this->start($unset);
+        $this->emit(new LirOp('mov', $d, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+        $this->br($join);
+        $this->start($set);
+        $r = $this->cellReadArmSlot($k, $recv, $cid, $p, $fresh);
+        $this->emit(new LirOp('mov', $d, [$r]));
+        $this->br($join);
+        $this->start($join);
+        return $d;
+    }
+
+    private function cellReadArmSlot(string $k, Node $recv, int $cid, string $p, bool $fresh): int
+    {
         $g = $this->propKeyOf($k, $p, '__get');
         if (($g === 'none' || \str_starts_with($g, 'vis:')) && $this->quietProp) {
             // (`??` / isset: an undefined or inaccessible property is not set)
@@ -719,12 +797,12 @@ trait LowerCellObjects
             return $this->cellZero('c');
         }
         if (\str_starts_with($g, 'vis:')) {
-            $this->raiseText($this->propVisText($g, $p));
+            $this->visErr($g, $p, $cid);
             return $this->cellZero('c');
         }
         if (\str_starts_with($g, 'magic:') || $g === 'bag') {
             $r = \str_starts_with($g, 'magic:') ? $this->magicGet(new PropertyAccess_($recv, $p, Type::cell()), \substr($g, 6))
-                : $this->bagRead(new PropertyAccess_($recv, $p, Type::cell()));
+                : $this->bagRead(new PropertyAccess_($recv, $p, Type::cell()), $cid);
             if ($fresh) {
                 $this->cellRetain($r);
             }
@@ -797,7 +875,7 @@ trait LowerCellObjects
             $this->br($go);
             $this->start($go);
         }
-        $key = fn(string $k): string => $this->propKeyOf($k, $p, '__set');
+        $key = fn(string $k): string => $this->storeSig($k, $p);
         $arm = fn(string $k, Node $recv, int $cid): int => $this->cellStoreArm($k, $recv, $cid, $n, $p, $rk);
         $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Attempt to assign property "' . $p . '" on ');
         $this->truncTmp($mark);
@@ -827,7 +905,7 @@ trait LowerCellObjects
             return $this->cellZero($rk);
         }
         if (\str_starts_with($g, 'vis:')) {
-            $this->raiseText($this->propVisText($g, $p));
+            $this->visErr($g, $p, $cid);
             return $this->cellZero($rk);
         }
         if ($n->value instanceof \Compile\Mir\RefCell_ && \str_starts_with($g, 'slot:') && self::kind($this->slotType($k, $p)) !== 'c') {
@@ -1050,11 +1128,15 @@ trait LowerCellObjects
         } else {
             [$c, $owned] = $this->cellRecv($t->object);
         }
-        $key = fn(string $k): string => $this->propKeyOf($k, $p, '__isset');
-        $arm = function (string $k, Node $recv, int $cid) use ($p, $key): int {
-            $g = $key($k);
+        $key = fn(string $k): string => $this->probeSig($k, $p, '__isset', false);
+        $arm = function (string $k, Node $recv, int $cid) use ($p): int {
+            $g = $this->propKeyOf($k, $p, '__isset');
             if ($g === 'none' || \str_starts_with($g, 'vis:')) {
                 return $this->kInt(0);
+            }
+            if (\str_starts_with($g, 'magic:') && isset($this->callees[\substr($g, 6)]) && self::kind($this->callees[\substr($g, 6)]->returnType) === 'i') {
+                // an inaccessible declared name asks `__isset`
+                return $this->callMethod(\substr($g, 6), $this->expr($recv), [new \Compile\Mir\StringConst($p, Type::string_())], $this->stmtLive);
             }
             return $this->propIsset(new PropertyAccess_($recv, $p, Type::cell()));
         };
@@ -1079,14 +1161,19 @@ trait LowerCellObjects
         $p = $t->property;
         $mark = \count($this->tmpV);
         [$c, $owned] = $this->cellRecv($t->object);
-        $key = fn(string $k): string => $this->propKeyOf($k, $p, '__unset');
-        $arm = function (string $k, Node $recv, int $cid) use ($p, $key): int {
-            $g = $key($k);
+        $key = fn(string $k): string => $this->probeSig($k, $p, '__unset', true);
+        $arm = function (string $k, Node $recv, int $cid) use ($p): int {
+            $g = $this->propKeyOf($k, $p, '__unset');
             if ($g === 'none') {
                 return 0;
             }
             if (\str_starts_with($g, 'vis:')) {
-                $this->raiseText($this->propVisText($g, $p));
+                $this->visErr($g, $p, $cid);
+                return 0;
+            }
+            if (\str_starts_with($g, 'magic:') && isset($this->callees[\substr($g, 6)])) {
+                // an inaccessible declared name asks `__unset`
+                $this->callMethod(\substr($g, 6), $this->expr($recv), [new \Compile\Mir\StringConst($p, Type::string_())], $this->stmtLive);
                 return 0;
             }
             $this->propUnset(new PropertyAccess_($recv, $p, Type::cell()));
@@ -1207,7 +1294,7 @@ trait LowerCellObjects
     {
         $n = $this->heldBase($n);
         return $this->cellObjFork($n->array, 'c', function (int $c) use ($n): int {
-            return $this->cellObjSwitch($c, 'c', fn(string $k): string => $this->ct->isA($k, 'ArrayAccess') ? 'aa:' . $k : 'no',
+            return $this->cellObjSwitch($c, 'c', fn(string $k): string => $this->aaKey($k, 'offsetGet'),
                 function (string $k, Node $recv, int $cid) use ($n): int {
                     if (!$this->ct->isA($k, 'ArrayAccess')) {
                         $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
@@ -1226,7 +1313,7 @@ trait LowerCellObjects
     /** One ArrayAccess protocol call `$m` on the object cell `$c` (an object of another class: php's Error). */
     private function cellOffsetCall(int $c, string $m, ArrayAccess_ $n, string $rk): int
     {
-        return $this->cellObjSwitch($c, $rk, fn(string $k): string => $this->ct->isA($k, 'ArrayAccess') ? 'aa:' . $k : 'no',
+        return $this->cellObjSwitch($c, $rk, fn(string $k): string => $this->aaKey($k, $m),
             function (string $k, Node $recv, int $cid) use ($n, $m, $rk): int {
                 if (!$this->ct->isA($k, 'ArrayAccess')) {
                     $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
@@ -1336,7 +1423,7 @@ trait LowerCellObjects
                 $w = $this->cellElemWord($n->value);
                 $this->holdCellResult($w);
                 $name = $this->bindCellRecv($w);
-                $this->cellObjSwitch($c, '', fn(string $k): string => $this->ct->isA($k, 'ArrayAccess') ? 'aa:' . $k : 'no',
+                $this->cellObjSwitch($c, '', fn(string $k): string => $this->aaKey($k, 'offsetSet'),
                     function (string $k, Node $recv, int $cid) use ($n, $name): int {
                         if (!$this->ct->isA($k, 'ArrayAccess')) {
                             $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
@@ -1347,7 +1434,7 @@ trait LowerCellObjects
                     }, null, '');
                 return $this->assignResult($n->value, $w);
             }
-            $this->cellObjSwitch($c, '', fn(string $k): string => $this->ct->isA($k, 'ArrayAccess') ? 'aa:' . $k : 'no',
+            $this->cellObjSwitch($c, '', fn(string $k): string => $this->aaKey($k, 'offsetSet'),
                 function (string $k, Node $recv, int $cid) use ($n): int {
                     if (!$this->ct->isA($k, 'ArrayAccess')) {
                         $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
@@ -1367,7 +1454,7 @@ trait LowerCellObjects
     private function cellOffsetUnset(ArrayAccess_ $t): void
     {
         $this->cellObjFork($t->array, '', function (int $c) use ($t): int {
-            $this->cellObjSwitch($c, '', fn(string $k): string => $this->ct->isA($k, 'ArrayAccess') ? 'aa:' . $k : 'no',
+            $this->cellObjSwitch($c, '', fn(string $k): string => $this->aaKey($k, 'offsetUnset'),
                 function (string $k, Node $recv, int $cid) use ($t): int {
                     if (!$this->ct->isA($k, 'ArrayAccess')) {
                         $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');

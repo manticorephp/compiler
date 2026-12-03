@@ -1,0 +1,285 @@
+== U
+ isset=true ??=int:1
+ read=int:1
+ put int:5 -> int:5
+ put string:"7" -> string:"7"
+ put string:"abc" -> string:"abc"
+ put float:2 -> float:2
+ put null:null -> string:"N"
+ put bool:true -> bool:true
+ put array:[1] -> array:[1]
+ put string:"x1" -> string:"x1"
+ unset ok isset=false ??=string:"N"
+ reput -> int:3
+== U2
+ isset=true ??=int:1
+ read=int:1
+ put int:5 -> int:5
+ put string:"7" -> string:"7"
+ put string:"abc" -> string:"abc"
+ put float:2 -> float:2
+ put null:null -> string:"N"
+ put bool:true -> bool:true
+ put array:[1] -> array:[1]
+ put string:"x1" -> string:"x1"
+ unset ok isset=false ??=string:"N"
+ reput -> int:3
+== U3
+ isset=true ??=int:1
+ read=int:1
+ put int:5 -> int:5
+ put string:"7" -> string:"7"
+ put string:"abc" -> string:"abc"
+ put float:2 -> float:2
+ put null:null -> string:"N"
+ put bool:true -> bool:true
+ put array:[1] -> array:[1]
+ put string:"x1" -> string:"x1"
+ unset ok isset=false ??=string:"N"
+ reput -> int:3
+== TI
+ isset=true ??=int:1
+ read=int:1
+ put int:5 -> int:5
+ put string:"7" -> int:7
+ put string:"abc" TypeError: Cannot assign string to property TI::$v of type int
+ put float:2 -> int:2
+ put null:null TypeError: Cannot assign null to property TI::$v of type int
+ put bool:true -> int:1
+ put array:[1] TypeError: Cannot assign array to property TI::$v of type int
+ put string:"x1" TypeError: Cannot assign string to property TI::$v of type int
+ unset ok isset=false ??=string:"N"
+ reput -> int:3
+== TI2
+ isset=true ??=int:1
+ read=int:1
+ put int:5 -> int:5
+ put string:"7" -> int:7
+ put string:"abc" TypeError: Cannot assign string to property TI::$v of type int
+ put float:2 -> int:2
+ put null:null TypeError: Cannot assign null to property TI::$v of type int
+ put bool:true -> int:1
+ put array:[1] TypeError: Cannot assign array to property TI::$v of type int
+ put string:"x1" TypeError: Cannot assign string to property TI::$v of type int
+ unset ok isset=false ??=string:"N"
+ reput -> int:3
+== TIo
+ isset=true ??=int:9
+ read=int:9
+ put int:5 -> int:5
+ put string:"7" -> int:7
+ put string:"abc" TypeError: Cannot assign string to property TIo::$v of type int
+ put float:2 -> int:2
+ put null:null TypeError: Cannot assign null to property TIo::$v of type int
+ put bool:true -> int:1
+ put array:[1] TypeError: Cannot assign array to property TIo::$v of type int
+ put string:"x1" TypeError: Cannot assign string to property TIo::$v of type int
+ unset ok isset=false ??=string:"N"
+ reput -> int:3
+== TS
+ isset=true ??=string:"s"
+ read=string:"s"
+ put int:5 -> string:"5"
+ put string:"7" -> string:"7"
+ put string:"abc" -> string:"abc"
+ put float:2 -> string:"2"
+ put null:null TypeError: Cannot assign null to property TS::$v of type string
+ put bool:true -> string:"1"
+ put array:[1] TypeError: Cannot assign array to property TS::$v of type string
+ put string:"x1" -> string:"x1"
+ unset ok isset=false ??=string:"N"
+ reput -> string:"3"
+== TN
+ isset=false ??=string:"N"
+ put int:5 -> int:5
+ put null:null -> string:"N"
+ unset ok isset=false ??=string:"N"
+ reput -> int:3
+== TF
+ isset=true ??=float:1.5
+ read=float:1.5
+ put int:5 -> float:5
+ put string:"7" -> float:7
+ put string:"abc" TypeError: Cannot assign string to property TF::$v of type float
+ put float:2 -> float:2
+ put null:null TypeError: Cannot assign null to property TF::$v of type float
+ put bool:true -> float:1
+ put array:[1] TypeError: Cannot assign array to property TF::$v of type float
+ put string:"x1" TypeError: Cannot assign string to property TF::$v of type float
+ unset ok isset=false ??=string:"N"
+ reput -> float:3
+== TA
+ isset=true ??=array:[]
+ read=array:[]
+ put int:5 TypeError: Cannot assign int to property TA::$v of type array
+ put string:"7" TypeError: Cannot assign string to property TA::$v of type array
+ put string:"abc" TypeError: Cannot assign string to property TA::$v of type array
+ put float:2 TypeError: Cannot assign float to property TA::$v of type array
+ put null:null TypeError: Cannot assign null to property TA::$v of type array
+ put bool:true TypeError: Cannot assign true to property TA::$v of type array
+ put array:[1] -> array:[1]
+ put string:"x1" TypeError: Cannot assign string to property TA::$v of type array
+ unset ok isset=false ??=string:"N"
+ reput TypeError: Cannot assign int to property TA::$v of type array
+== TU
+ isset=false ??=string:"N"
+ read= read Error: Typed property TU::$v must not be accessed before initialization
+ put int:5 -> int:5
+ put string:"7" -> int:7
+ put string:"abc" TypeError: Cannot assign string to property TU::$v of type int
+ put float:2 -> int:2
+ put null:null TypeError: Cannot assign null to property TU::$v of type int
+ put bool:true -> int:1
+ put array:[1] TypeError: Cannot assign array to property TU::$v of type int
+ put string:"x1" TypeError: Cannot assign string to property TU::$v of type int
+ unset ok isset=false ??=string:"N"
+ reput -> int:3
+== TUN
+ isset=false ??=string:"N"
+ read= read Error: Typed property TUN::$v must not be accessed before initialization
+ put int:5 -> int:5
+ put null:null -> string:"N"
+ unset ok isset=false ??=string:"N"
+ reput -> int:3
+== TUS
+ isset=false ??=string:"N"
+ read= read Error: Typed property TUS::$v must not be accessed before initialization
+ put int:5 -> int:5
+ put string:"7" -> int:7
+ put string:"abc" TypeError: Cannot assign string to property TUS::$v of type int
+ put float:2 -> int:2
+ put null:null TypeError: Cannot assign null to property TUS::$v of type int
+ put bool:true -> int:1
+ put array:[1] TypeError: Cannot assign array to property TUS::$v of type int
+ put string:"x1" TypeError: Cannot assign string to property TUS::$v of type int
+ unset ok isset=false ??=string:"N"
+ reput -> int:3
+== RO
+ isset=true ??=int:3
+ read=int:3
+ put int:5 Error: Cannot modify readonly property RO::$v
+== ROU
+ isset=false ??=string:"N"
+ read= read Error: Typed property ROU::$v must not be accessed before initialization
+ put int:5 Error: Cannot modify protected(set) readonly property ROU::$v from global scope
+ init -> int:8
+ put Cannot modify readonly property ROU::$v
+== ROC
+ isset=true ??=array:[1]
+ read=array:[1]
+ put array:[1] Error: Cannot modify readonly property ROC::$v
+== HK
+ put int:5 -> int:12
+ put string:"7" -> int:16
+ put float:2 -> int:6
+ put bool:true -> int:4
+== TR
+ isset=true ??=int:5
+ read=int:5
+ put int:5 -> int:5
+ put string:"7" -> int:7
+ put float:2 -> int:2
+ put bool:true -> int:1
+ unset ok isset=false ??=string:"N"
+ reput -> int:3
+== PV
+ isset=false ??=string:"N"
+ read= read Error: Cannot access private property PV::$v
+ put int:5 Error: Cannot access private property PV::$v
+ put string:"7" Error: Cannot access private property PV::$v
+ put string:"abc" Error: Cannot access private property PV::$v
+ put float:2 Error: Cannot access private property PV::$v
+ put null:null Error: Cannot access private property PV::$v
+ put bool:true Error: Cannot access private property PV::$v
+ put array:[1] Error: Cannot access private property PV::$v
+ put string:"x1" Error: Cannot access private property PV::$v
+ unset Error: Cannot access private property PV::$v
+ reput Error: Cannot access private property PV::$v
+== PR
+ isset=false ??=string:"N"
+ read= read Error: Cannot access protected property PR::$v
+ put int:5 Error: Cannot access protected property PR::$v
+ put string:"7" Error: Cannot access protected property PR::$v
+ put string:"abc" Error: Cannot access protected property PR::$v
+ put float:2 Error: Cannot access protected property PR::$v
+ put null:null Error: Cannot access protected property PR::$v
+ put bool:true Error: Cannot access protected property PR::$v
+ put array:[1] Error: Cannot access protected property PR::$v
+ put string:"x1" Error: Cannot access protected property PR::$v
+ unset Error: Cannot access protected property PR::$v
+ reput Error: Cannot access protected property PR::$v
+== BG
+ isset=false ??=string:"N"
+ put int:5 -> int:5
+ put string:"7" -> string:"7"
+ put string:"abc" -> string:"abc"
+ put float:2 -> float:2
+ put null:null -> string:"N"
+ put bool:true -> bool:true
+ put array:[1] -> array:[1]
+ put string:"x1" -> string:"x1"
+ unset ok isset=false ??=string:"N"
+ reput -> int:3
+== MG
+ isset=true ??=string:"get:v"
+ read=string:"get:v"
+  set:v=5
+  set:v=5
+ put int:5 -> string:"get:v"
+  set:v="7"
+  set:v="7"
+ put string:"7" -> string:"get:v"
+  set:v="abc"
+  set:v="abc"
+ put string:"abc" -> string:"get:v"
+  set:v=2
+  set:v=2
+ put float:2 -> string:"get:v"
+  set:v=null
+  set:v=null
+ put null:null -> string:"get:v"
+  set:v=true
+  set:v=true
+ put bool:true -> string:"get:v"
+  set:v=[1]
+  set:v=[1]
+ put array:[1] -> string:"get:v"
+  set:v="x1"
+  set:v="x1"
+ put string:"x1" -> string:"get:v"
+  unset:v
+ unset ok isset=true ??=string:"get:v"
+  set:v=3
+ reput -> string:"get:v"
+== En
+ isset=false ??=string:"N"
+ put int:5 Error: Cannot create dynamic property En::$v
+ put string:"7" Error: Cannot create dynamic property En::$v
+ put string:"abc" Error: Cannot create dynamic property En::$v
+ put float:2 Error: Cannot create dynamic property En::$v
+ put null:null Error: Cannot create dynamic property En::$v
+ put bool:true Error: Cannot create dynamic property En::$v
+ put array:[1] Error: Cannot create dynamic property En::$v
+ put string:"x1" Error: Cannot create dynamic property En::$v
+ unset ok isset=false ??=string:"N"
+ reput Error: Cannot create dynamic property En::$v
+== Fin
+ isset=true ??=int:0
+ read=int:0
+ put int:5 -> int:5
+ put string:"7" -> string:"7"
+ put string:"abc" -> string:"abc"
+ unset ok isset=false ??=string:"N"
+ reput -> int:3
+== Nul
+ isset=false ??=string:"N"
+ put int:5 -> string:"5"
+ put string:"7" -> string:"7"
+ put string:"abc" -> string:"abc"
+ put float:2 -> string:"2"
+ put null:null -> string:"N"
+ put bool:true -> string:"1"
+ put array:[1] TypeError: Cannot assign array to property Nul::$v of type ?string
+ put string:"x1" -> string:"x1"
+ unset ok isset=false ??=string:"N"
+ reput -> string:"3"

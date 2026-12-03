@@ -4546,7 +4546,7 @@ trait LowerObjects
                 return $this->cellZero($rk);
             }
             if (\str_starts_with($g, 'vis:')) {
-                $this->raiseText($this->propVisText($g, $p));
+                $this->visErr($g, $p, $cid);
                 return $this->cellZero($rk);
             }
             $this->reject('property read over differing classes of ' . $k . ' (' . $g . ')', $n->type->toString());
