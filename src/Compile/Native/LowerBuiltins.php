@@ -1122,6 +1122,22 @@ trait LowerBuiltins
         $r = $this->f->newVreg();
         $arrB = $this->f->newBlock();
         $join = $this->f->newBlock();
+        $h = $this->anyClassIs('Countable') ? $this->cellShareFor('c', 'count', false, null) : '';
+        if ($h !== '') {
+            // an array counts here; anything else (Countable by class, php's TypeError) is the shared helper's
+            $objB = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $objB->id, $arrB->id));
+            $this->start($objB);
+            $this->emit(new LirOp('mov', $r, [$this->cellShareCall($h, $c, $a->line)]));
+            $this->br($join);
+            $this->start($arrB);
+            $this->emit(new LirOp('mov', $r, [$this->call(ArrayRuntime::COUNT, [$this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK)], 'i')]));
+            $this->start($join);
+            if ($this->cellOwned($a)) {
+                $this->cellDrop($c);
+            }
+            return $r;
+        }
         if ($this->anyClassIs('Countable')) {
             // a Countable object (an ArrayObject in a `mixed`): its count() by class
             $ok = $this->instanceOfCell(new Instanceof_(new \Compile\Mir\LoadLocal($this->bindCellRecv($c), Type::cell()), 'Countable'));

@@ -297,7 +297,7 @@ trait LowerExceptions
         if ($this->internalSyms === []) {
             $this->internalSyms['@'] = true;
             foreach ($this->callees as $name => $fd) {
-                if ($fd->isPrelude || StdlibSource::owns((string)$name) || isset(self::$dynHelpers[(string)$name])) {
+                if ($fd->isPrelude || StdlibSource::owns((string)$name) || isset(self::$dynHelpers[(string)$name]) || isset(self::$cellHelpers[(string)$name])) {
                     $this->internalSyms[self::symbol((string)$name)] = true;
                 }
             }
@@ -448,7 +448,7 @@ trait LowerExceptions
      */
     private function holdFrameArgs(int $x): void
     {
-        if ($this->fd->isPrelude || $this->fd->isGenerator || StdlibSource::owns($this->fn) || isset(self::$dynHelpers[$this->fn])
+        if ($this->fd->isPrelude || $this->fd->isGenerator || StdlibSource::owns($this->fn) || isset(self::$dynHelpers[$this->fn]) || isset(self::$cellHelpers[$this->fn])
             || !$this->ct->has('Exception') || !$this->ct->has('Error')) {
             return;
         }
@@ -824,7 +824,7 @@ trait LowerExceptions
         $this->btD = $this->ldw($this->adrSym(ObjectRuntime::BT_DEPTH), 0);
         $n = $this->fd->name;
         // a generator's resume steps (`foreach`, Generator methods) and a fiber's entry steps are hops too
-        $this->btPass = isset(self::$thunks[$n]) || isset(self::$dynHelpers[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF || $n === '__nat_call_meth'
+        $this->btPass = isset(self::$thunks[$n]) || isset(self::$dynHelpers[$n]) || isset(self::$cellHelpers[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF || $n === '__nat_call_meth'
             || \str_starts_with($n, '__nat_gen_') || \str_starts_with($n, 'Generator__')
             || $n === 'Fiber__enter' || $n === 'Fiber__natRun' || $n === 'Fiber__natCall' || $n === '__nat_fib_run';
         $i = $this->f->newVreg();
@@ -913,7 +913,8 @@ trait LowerExceptions
             $this->call(ObjectRuntime::BT_CAPTURE, [$e, $this->btD1, $this->kInt($cd->propertyOffset('traceNames')),
                 $this->kInt($cd->propertyOffset('traceLines')), $this->kInt($cd->propertyOffset('traceFiles'))], '');
         } elseif ($this->btEnt >= 0) {
-            $this->call(ObjectRuntime::BT_CAPTURE, [$e, $this->btD, $this->kInt($cd->propertyOffset('traceNames')),
+            // (a cell helper's own entry, written by its caller, names a frame php does not have: the frames above it)
+            $this->call(ObjectRuntime::BT_CAPTURE, [$e, isset(self::$cellHelpers[$this->fn]) ? $this->aluK('addi', $this->btD, -1) : $this->btD, $this->kInt($cd->propertyOffset('traceNames')),
                 $this->kInt($cd->propertyOffset('traceLines')), $this->kInt($cd->propertyOffset('traceFiles'))], '');
         }
     }

@@ -49,6 +49,7 @@ trait LowerBags
     {
         self::$dynOut = [];
         self::$dynHelpers = [];
+        self::cellShareBegin($classes);
         $extra = [];
         /** @var array<string, string> $made shape (with the scope) → helper name */
         $made = [];
@@ -64,6 +65,7 @@ trait LowerBags
             $stack = [$fd->body];
             while ($stack !== []) {
                 $n = \array_pop($stack);
+                self::cellShareScan($n, $fd, $scope, $pre);
                 if ($n instanceof \Compile\Mir\Closure_) {
                     continue;
                 }

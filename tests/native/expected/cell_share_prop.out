@@ -1,0 +1,180 @@
+P0.a = "a0"
+P0.n = 0
+P0.sec ! Cannot access private property P0::$sec @38
+P0.pro ! Cannot access protected property P0::$pro @38
+P0.u ! Typed property P0::$u must not be accessed before initialization @38
+P0.arr = [0]
+P0 ?? ["a0",0,"d","d","d","d","d","d","d"]
+P0 isset [true,true,false,false,false,false,false,false,false]
+P1.b = "b1"
+P1.a = 1
+P1.sec ! Cannot access protected property P1::$sec @38
+P1.pro = 1
+P1.u = null
+P1 ?? [1,"d","d",1,"d","b1","d","a0","d"]
+P1 isset [true,false,false,true,false,true,false,true,false]
+P2.a = "z2"
+P2.n ! Cannot access private property P2::$n @38
+P2.sec = "pub2"
+P2.pro = "pro2"
+P2.u = 2
+P2 ?? ["z2","d","pub2","pro2",2,"d","d","d","d"]
+P2 isset [true,false,true,true,true,false,false,false,false]
+P3.a = null
+P3.n = 1.5
+P3.sec = "magic3:sec"
+P3.b = "magic3:b"
+P3 ?? ["d",1.5,"magic3:sec","magic3:pro","magic3:u","magic3:b","magic3:nope","d","d"]
+P3 isset [false,true,true,true,true,true,true,false,false]
+P4.a = "a4"
+P4.n = 4
+P4.sec ! Cannot access private property P4::$sec @38
+P4.pro ! Cannot access protected property P4::$pro @38
+P4.u ! Typed property P4::$u must not be accessed before initialization @38
+P4.arr = [4]
+P4 ?? ["a4",4,"d","d","d","d","d","d","d"]
+P4 isset [true,true,false,false,false,false,false,false,false]
+P5.b = "b5"
+P5.a = 5
+P5.sec ! Cannot access protected property P5::$sec @38
+P5.pro = 5
+P5.u = null
+P5 ?? [5,"d","d",5,"d","b5","d","a0","d"]
+P5 isset [true,false,false,true,false,true,false,true,false]
+P6.a = "z6"
+P6.n ! Cannot access private property P6::$n @38
+P6.sec = "pub6"
+P6.pro = "pro6"
+P6.u = 6
+P6 ?? ["z6","d","pub6","pro6",6,"d","d","d","d"]
+P6 isset [true,false,true,true,true,false,false,false,false]
+P7.a = null
+P7.n = 1.5
+P7.sec = "magic7:sec"
+P7.b = "magic7:b"
+P7 ?? ["d",1.5,"magic7:sec","magic7:pro","magic7:u","magic7:b","magic7:nope","d","d"]
+P7 isset [false,true,true,true,true,true,true,false,false]
+P8.a = "a8"
+P8.n = 8
+P8.sec ! Cannot access private property P8::$sec @38
+P8.pro ! Cannot access protected property P8::$pro @38
+P8.u ! Typed property P8::$u must not be accessed before initialization @38
+P8.arr = [8]
+P8 ?? ["a8",8,"d","d","d","d","d","d","d"]
+P8 isset [true,true,false,false,false,false,false,false,false]
+P9.b = "b9"
+P9.a = 9
+P9.sec ! Cannot access protected property P9::$sec @38
+P9.pro = 9
+P9.u = null
+P9 ?? [9,"d","d",9,"d","b9","d","a0","d"]
+P9 isset [true,false,false,true,false,true,false,true,false]
+P10.a = "z10"
+P10.n ! Cannot access private property P10::$n @38
+P10.sec = "pub10"
+P10.pro = "pro10"
+P10.u = 10
+P10 ?? ["z10","d","pub10","pro10",10,"d","d","d","d"]
+P10 isset [true,false,true,true,true,false,false,false,false]
+P11.a = null
+P11.n = 1.5
+P11.sec = "magic11:sec"
+P11.b = "magic11:b"
+P11 ?? ["d",1.5,"magic11:sec","magic11:pro","magic11:u","magic11:b","magic11:nope","d","d"]
+P11 isset [false,true,true,true,true,true,true,false,false]
+P12.a = "a12"
+P12.n = 12
+P12.sec ! Cannot access private property P12::$sec @38
+P12.pro ! Cannot access protected property P12::$pro @38
+P12.u ! Typed property P12::$u must not be accessed before initialization @38
+P12.arr = [12]
+P12 ?? ["a12",12,"d","d","d","d","d","d","d"]
+P12 isset [true,true,false,false,false,false,false,false,false]
+P13.b = "b13"
+P13.a = 13
+P13.sec ! Cannot access protected property P13::$sec @38
+P13.pro = 13
+P13.u = null
+P13 ?? [13,"d","d",13,"d","b13","d","a0","d"]
+P13 isset [true,false,false,true,false,true,false,true,false]
+P14.a = "z14"
+P14.n ! Cannot access private property P14::$n @38
+P14.sec = "pub14"
+P14.pro = "pro14"
+P14.u = 14
+P14 ?? ["z14","d","pub14","pro14",14,"d","d","d","d"]
+P14 isset [true,false,true,true,true,false,false,false,false]
+P15.a = null
+P15.n = 1.5
+P15.sec = "magic15:sec"
+P15.b = "magic15:b"
+P15 ?? ["d",1.5,"magic15:sec","magic15:pro","magic15:u","magic15:b","magic15:nope","d","d"]
+P15 isset [false,true,true,true,true,true,true,false,false]
+Hooked.a = "hooked-a"
+Hooked.n = 7
+Hooked.sec ! Cannot access private property Hooked::$sec @38
+Fin.a = "fin"
+Fin.n = 3
+Fin ?? ["fin",3,"d","d","d","d","d","d","d"]
+Fin isset [true,true,false,false,false,false,false,false,false]
+Bag.a = "bag"
+Bag ?? ["bag","d","d","d","d","d","d","d","d"]
+Bag isset [true,false,false,false,false,false,false,false,false]
+Child.a = "child"
+Child.n = 0
+Child.pro ! Cannot access protected property Child::$pro @38
+Child.u ! Typed property P0::$u must not be accessed before initialization @38
+Child.arr = [0]
+Child ?? ["child",0,"d","d","d","d","d","d","d"]
+Child isset [true,true,false,false,false,false,false,false,false]
+std.a = "std"
+std.b = null
+std ?? ["std","d","d","d","d","d","d","d","d"]
+std isset [true,false,false,false,false,false,false,false,false]
+v0 ?? ["d","d","d","d","d","d","d","d","d"]
+v0 isset [false,false,false,false,false,false,false,false,false]
+v1 ?? ["d","d","d","d","d","d","d","d","d"]
+v1 isset [false,false,false,false,false,false,false,false,false]
+v2 ?? ["d","d","d","d","d","d","d","d","d"]
+v2 isset [false,false,false,false,false,false,false,false,false]
+v3 ?? ["d","d","d","d","d","d","d","d","d"]
+v3 isset [false,false,false,false,false,false,false,false,false]
+v4 ?? ["d","d","d","d","d","d","d","d","d"]
+v4 isset [false,false,false,false,false,false,false,false,false]
+v5 ?? ["d","d","d","d","d","d","d","d","d"]
+v5 isset [false,false,false,false,false,false,false,false,false]
+v6 ?? ["d","d","d","d","d","d","d","d","d"]
+v6 isset [false,false,false,false,false,false,false,false,false]
+v7 ?? ["d","d","d","d","d","d","d","d","d"]
+v7 isset [false,false,false,false,false,false,false,false,false]
+v8 ?? ["d","d","d","d","d","d","d","d","d"]
+v8 isset [false,false,false,false,false,false,false,false,false]
+E::X.name = "X"
+E::X.value = "x"
+E::Y.value = "y"
+E::Y.name = "Y"
+U::One.name = "One"
+"priv-a" | Cannot access private property Priv::$a
+Cannot access private property Other::$a | "other-a"
+"a0" | "a0"
+"z2" | "z2"
+P0 unset sec ! Cannot access private property P0::$sec
+P1 unset sec ! Cannot access protected property P1::$sec
+P2 unset n ! Cannot access private property P2::$n
+P4 unset sec ! Cannot access private property P4::$sec
+P5 unset sec ! Cannot access protected property P5::$sec
+P6 unset n ! Cannot access private property P6::$n
+P8 unset sec ! Cannot access private property P8::$sec
+P9 unset sec ! Cannot access protected property P9::$sec
+P10 unset n ! Cannot access private property P10::$n
+P12 unset sec ! Cannot access private property P12::$sec
+P13 unset sec ! Cannot access protected property P13::$sec
+P14 unset n ! Cannot access private property P14::$n
+set
+unsetsec3,unsetb3,unsetsec7,unsetb7,unsetsec11,unsetb11,unsetsec15,unsetb15,unsetzzz3
+"a0","y",1,"n","z2","n","d","y","a4","y",5,"n","z6","n","d","y","a8","y",9,"n","z10","n","d","y","a12","y",13,"n","z14","n","d","y","hooked-a","y","fin","y","bag","n","child","y","std","n",
+kept
+dropped holder
+released
+Cannot access private property P0::$sec @93 viaTrace@95 
+unsetsec3,unsetb3,unsetsec7,unsetb7,unsetsec11,unsetb11,unsetsec15,unsetb15,unsetzzz3,~dt

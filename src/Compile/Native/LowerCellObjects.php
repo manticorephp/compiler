@@ -6,6 +6,7 @@ use Compile\MemoryAbi;
 use Compile\Mir\ArrayAccess_;
 use Compile\Mir\Foreach_;
 use Compile\Mir\FunctionDef;
+use Compile\Mir\IntConst;
 use Compile\Mir\LoadLocal;
 use Compile\Mir\MethodCall_;
 use Compile\Mir\Node;
@@ -688,6 +689,15 @@ trait LowerCellObjects
         $key = fn(string $k): string => $this->readSig($k, $p);
         // some class hooks the name: the read is the consumer's +1 on every arm (Ownership::hookFreshRead), as on LLVM
         $fresh = $this->own->hookFreshRead($n);
+        $h = $this->cellShareFor('r', $p, $this->quietProp, null);
+        if ($h !== '') {
+            $r = $this->cellShareCall($h, $c, $n->line);
+            $this->truncTmp($mark);
+            if ($owned) {
+                $this->cellDrop($c);
+            }
+            return $fresh ? $r : $this->holdCellResult($r);
+        }
         $arm = fn(string $k, Node $recv, int $cid): int => $this->cellReadArm($k, $recv, $cid, $p, $fresh);
         $quiet = $this->quietProp ? fn(): int => $this->cellConst(MemoryAbi::CELL_NULL) : null;
         $enumD = $this->cellEnumProp($c, $p);
@@ -1126,7 +1136,19 @@ trait LowerCellObjects
             [$c] = $this->probeElem($t->object, $no);
             $owned = false;
         } else {
+            // (`isset($o->a->b)`: an undefined or inaccessible `a` reads as not set, php raises nothing)
+            $q0 = $this->quietProp;
+            $this->quietProp = $q0 || $t->object instanceof PropertyAccess_;
             [$c, $owned] = $this->cellRecv($t->object);
+            $this->quietProp = $q0;
+        }
+        if ($no === null && ($h = $this->cellShareFor('i', $p, false, null)) !== '') {
+            $d = $this->cellShareCall($h, $c, $t->line);
+            $this->truncTmp($mark);
+            if ($owned) {
+                $this->cellDrop($c);
+            }
+            return $d;
         }
         $key = fn(string $k): string => $this->probeSig($k, $p, '__isset', false);
         $arm = function (string $k, Node $recv, int $cid) use ($p): int {
@@ -1161,6 +1183,14 @@ trait LowerCellObjects
         $p = $t->property;
         $mark = \count($this->tmpV);
         [$c, $owned] = $this->cellRecv($t->object);
+        if (($h = $this->cellShareFor('u', $p, false, null)) !== '') {
+            $this->cellShareCall($h, $c, $t->line);
+            $this->truncTmp($mark);
+            if ($owned) {
+                $this->cellDrop($c);
+            }
+            return;
+        }
         $key = fn(string $k): string => $this->probeSig($k, $p, '__unset', true);
         $arm = function (string $k, Node $recv, int $cid) use ($p): int {
             $g = $this->propKeyOf($k, $p, '__unset');
@@ -1256,6 +1286,10 @@ trait LowerCellObjects
             $this->start($join);
             return $d;
         }
+        if ($this->inCellHelper) {
+            // a cell helper's parameter is the object cell the site already tested ({@see LowerCellShare})
+            return $obj($this->cellOf($base));
+        }
         $c = $this->cellOf($base);
         $name = $this->bindCellRecv($c);
         $d = $this->cellJoinVreg($rk);
@@ -1294,14 +1328,7 @@ trait LowerCellObjects
     {
         $n = $this->heldBase($n);
         return $this->cellObjFork($n->array, 'c', function (int $c) use ($n): int {
-            return $this->cellObjSwitch($c, 'c', fn(string $k): string => $this->aaKey($k, 'offsetGet'),
-                function (string $k, Node $recv, int $cid) use ($n): int {
-                    if (!$this->ct->isA($k, 'ArrayAccess')) {
-                        $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
-                        return $this->cellZero('c');
-                    }
-                    return $this->offsetCall($recv, 'offsetGet', $n->index, null, Type::cell());
-                }, null, '');
+            return $this->cellOffsetCall($c, 'offsetGet', $n, 'c');
         }, function (Node $base) use ($n): int {
             $a = new ArrayAccess_($base, self::arrArmKey($n->index), $n->type);
             $a->line = $n->line;
@@ -1313,6 +1340,11 @@ trait LowerCellObjects
     /** One ArrayAccess protocol call `$m` on the object cell `$c` (an object of another class: php's Error). */
     private function cellOffsetCall(int $c, string $m, ArrayAccess_ $n, string $rk): int
     {
+        $h = $this->cellShareAa($m, $n->index);
+        if ($h !== '') {
+            $r = $this->cellShareCall($h, $c, $n->line, [IntConst::asWritten($n->index)]);
+            return $m === 'offsetGet' ? $this->holdCellResult($r) : $r;
+        }
         return $this->cellObjSwitch($c, $rk, fn(string $k): string => $this->aaKey($k, $m),
             function (string $k, Node $recv, int $cid) use ($n, $m, $rk): int {
                 if (!$this->ct->isA($k, 'ArrayAccess')) {
@@ -1423,26 +1455,10 @@ trait LowerCellObjects
                 $w = $this->cellElemWord($n->value);
                 $this->holdCellResult($w);
                 $name = $this->bindCellRecv($w);
-                $this->cellObjSwitch($c, '', fn(string $k): string => $this->aaKey($k, 'offsetSet'),
-                    function (string $k, Node $recv, int $cid) use ($n, $name): int {
-                        if (!$this->ct->isA($k, 'ArrayAccess')) {
-                            $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
-                            return 0;
-                        }
-                        $this->offsetCall($recv, 'offsetSet', $n->index->kind === Node::KIND_NULL_CONST ? null : $n->index, new LoadLocal($name, Type::cell()), Type::void());
-                        return 0;
-                    }, null, '');
+                $this->cellOffsetSetCall($c, $n, new LoadLocal($name, Type::cell()));
                 return $this->assignResult($n->value, $w);
             }
-            $this->cellObjSwitch($c, '', fn(string $k): string => $this->aaKey($k, 'offsetSet'),
-                function (string $k, Node $recv, int $cid) use ($n): int {
-                    if (!$this->ct->isA($k, 'ArrayAccess')) {
-                        $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
-                        return 0;
-                    }
-                    $this->offsetCall($recv, 'offsetSet', $n->index->kind === Node::KIND_NULL_CONST ? null : $n->index, $n->value, Type::void());
-                    return 0;
-                }, null, '');
+            $this->cellOffsetSetCall($c, $n, $n->value);
             // ponytail: the assignment's value after an offsetSet reads as null
             return $rk === '' ? 0 : $this->cellZero('c');
         }, function (Node $_) use ($n): int {
@@ -1450,19 +1466,31 @@ trait LowerCellObjects
         }, true);
     }
 
+    /** The object arm of `$c[$k] = $value` on object cell `$c`: offsetSet through the shared helper, else the inline class switch. */
+    private function cellOffsetSetCall(int $c, StoreElement $n, Node $value): void
+    {
+        $ix = $n->index->kind === Node::KIND_NULL_CONST ? null : $n->index;
+        $h = $this->cellShareSet($ix, $value->type);
+        if ($h !== '') {
+            $this->cellShareCall($h, $c, $n->line, $ix === null ? [$value] : [IntConst::asWritten($ix), $value]);
+            return;
+        }
+        $this->cellObjSwitch($c, '', fn(string $k): string => $this->aaKey($k, 'offsetSet'),
+            function (string $k, Node $recv, int $cid) use ($ix, $value): int {
+                if (!$this->ct->isA($k, 'ArrayAccess')) {
+                    $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
+                    return 0;
+                }
+                $this->offsetCall($recv, 'offsetSet', $ix, $value, Type::void());
+                return 0;
+            }, null, '');
+    }
+
     /** `unset($c[$k])` on a cell: offsetUnset of an ArrayAccess object (php's Error for another), else the array's. */
     private function cellOffsetUnset(ArrayAccess_ $t): void
     {
         $this->cellObjFork($t->array, '', function (int $c) use ($t): int {
-            $this->cellObjSwitch($c, '', fn(string $k): string => $this->aaKey($k, 'offsetUnset'),
-                function (string $k, Node $recv, int $cid) use ($t): int {
-                    if (!$this->ct->isA($k, 'ArrayAccess')) {
-                        $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
-                        return 0;
-                    }
-                    $this->offsetCall($recv, 'offsetUnset', $t->index, null, Type::void());
-                    return 0;
-                }, null, '');
+            $this->cellOffsetCall($c, 'offsetUnset', $t, '');
             return 0;
         }, function (Node $_) use ($t): int {
             if ($t->index instanceof \Compile\Mir\NullConst) {

@@ -79,6 +79,7 @@ final class Lower
     use LowerBags;
     use LowerBuiltins;
     use LowerCellObjects;
+    use LowerCellShare;
     use LowerCells;
     use LowerClosures;
     use LowerCycles;
@@ -376,7 +377,8 @@ final class Lower
                 self::$closureFromAny = true;
             }
         }
-        return self::outlineDynStores($fns, $m->classes);
+        $fns = self::outlineDynStores($fns, $m->classes);
+        return self::cellShareBuild($fns);
     }
 
     /** Is `$n` a property access of a typed (non-cell) declared property? */
@@ -1126,6 +1128,12 @@ final class Lower
         }
         $this->fd = $fd;
         $this->fn = $fd->name;
+        $this->inCellHelper = isset(self::$cellHelpers[$fd->name]);
+        $this->quietProp = $this->inCellHelper && self::$cellHelpers[$fd->name]->quiet;
+        if ($this->inCellHelper && !$this->cellHelperLive(self::$cellHelpers[$fd->name]->kind)) {
+            // (no class of the program has the protocol: no site calls it, and its body would not lower)
+            $fd->body = new Block([], Type::void());
+        }
         $this->exprDepth = 0;
         $this->f = $this->genPhase === 1 ? new LirFunc($fd->name . '$gen', self::symbol($fd->name . '$gen')) : new LirFunc($fd->name, self::symbol($fd->name));
         // a stdlib / prelude/native body (or a method of such a class) has no user file: its frames print bare, as php's internal ones

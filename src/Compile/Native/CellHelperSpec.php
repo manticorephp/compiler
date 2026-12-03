@@ -1,0 +1,21 @@
+<?php
+
+namespace Compile\Native;
+
+use Compile\Mir\Type;
+
+/** What one shared cell helper ({@see LowerCellShare}) lowers: its kind, member, quiet flag, operand types and the function that asked for it. */
+final class CellHelperSpec
+{
+    public function __construct(
+        /** `g` offsetGet, `x` offsetExists, `n` offsetUnset, `o` offsetSet, `r` property read, `i` isset, `u` unset, `c` count */
+        public string $kind,
+        public string $prop,
+        public bool $quiet,
+        public ?Type $ix,
+        /** the function the helper was first wanted by: its bind flags are the helper's ({@see dynScope} made them agree) */
+        public string $owner,
+        public ?Type $value,
+    ) {
+    }
+}
