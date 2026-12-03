@@ -4736,7 +4736,7 @@ trait EmitLlvmObjects
                     $rv = $nullV;
                 } elseif ($quiet) {
                     $bodies .= $this->emitMagicCall($isCls, '__isset', $objPtr, '', null, $ni);
-                    $bodies .= $this->coerceToI64();
+                    $bodies .= $this->truthinessOf($this->sigs->returnType[$isCls . '____isset'] ?? Type::cell());
                     $yes = $this->ssa->allocReg();
                     $bodies .= '  ' . $yes . ' = icmp ne i64 ' . $this->lastValue . ", 0\n";
                     $gl = $this->ssa->allocLabel('dynmiss.get');
@@ -5213,9 +5213,6 @@ trait EmitLlvmObjects
      */
     private function emitDynSubclassDeclared(DynProp_ $n, string $objPtr, string $keyP, array $staticNames, string $res, string $endL, bool $quiet = false): string
     {
-        // Only ordinary reads: a quiet read would need `__isset` before the shared
-        // reader's `__get`, which it does not consult.
-        if ($quiet) { return ''; }
         $roots = [];
         $t = $n->object->type;
         if (($t->class ?? '') !== '' && isset($this->classes[$t->class])) {
@@ -5232,6 +5229,8 @@ trait EmitLlvmObjects
         // initialised (untyped or defaulted). Otherwise the reader could disclose a
         // private/protected slot, or return the zero of an uninitialised typed one.
         $unsafe = [];
+        $magic = [];
+        $bags = $this->bagClassNames();
         foreach ($this->classes as $cn => $cd) {
             if ($cd->isStruct || isset($this->enums[$cn])) { continue; }
             $under = false;
@@ -5239,6 +5238,11 @@ trait EmitLlvmObjects
                 if ($this->classIsA((string)$cn, $r)) { $under = true; break; }
             }
             if (!$under) { continue; }
+            if ($quiet && ($this->resolveMethodClass((string)$cn, '__isset') !== ''
+                || $this->resolveMethodClass((string)$cn, '__get') !== ''
+                || \in_array($cn, $bags, true))) {
+                $magic[(string)$cn] = $cd;
+            }
             foreach ($this->declaredPropTypes($cd) as $p => $_) {
                 $pm = $cd->propertyMeta[$p] ?? null;
                 if ($pm === null || $cd->isShadowSlot($p) || $pm->isStatic || $pm->visibility !== 'public'
@@ -5251,6 +5255,16 @@ trait EmitLlvmObjects
             }
         }
         foreach ($unsafe as $p => $_) { unset($extra[$p]); }
+        // A quiet read answers a declared slot before `__isset`/`__get`, but the shared
+        // reader would run `__get` for a class that lacks the slot, skipping its
+        // `__isset`. So a name is read as a slot only when every overloading class
+        // under the receiver declares it too; otherwise it keeps the magic path.
+        foreach ($magic as $cd) {
+            $decl = $this->declaredPropTypes($cd);
+            foreach ($extra as $p => $_) {
+                if (!isset($decl[$p])) { unset($extra[$p]); }
+            }
+        }
         if ($extra === []) { return ''; }
         $out = '';
         if (\count($extra) >= self::DYNF_TABLE_MIN) {
