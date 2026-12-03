@@ -2748,7 +2748,7 @@ trait LowerArrays
         $this->breakTo[] = $exit->id;
         $this->continueTo[] = $stepB->id;
         $this->pushLoop($cur, $used, $owned ? $arr : -1);
-        $this->stmt($fe->body);
+        $this->loopBody($fe->body);
         $this->popLoop();
         \array_pop($this->breakTo);
         \array_pop($this->continueTo);

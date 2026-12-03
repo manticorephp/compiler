@@ -959,7 +959,7 @@ trait LowerRefs
         $this->breakTo[] = $exit->id;
         $this->continueTo[] = $step->id;
         $this->pushLoop(-1, -1, -1);
-        $this->stmt($fe->body);
+        $this->loopBody($fe->body);
         $this->popLoop();
         \array_pop($this->breakTo);
         \array_pop($this->continueTo);

@@ -1756,6 +1756,27 @@ final class Lower
     /** @var ?array<string, int> label → try-with-finally depth ({@see labelFinDepths}) */
     private ?array $labelFin = null;
 
+    /**
+     * A loop body that is lowered once per walk (a foreach over an erased subject has an iterator and an array copy): its
+     * labels are blocks of THIS copy, so a goto stays inside the copy it sits in.
+     */
+    private function loopBody(Node $body): void
+    {
+        $own = self::labelFinDepths($body, 0);
+        $saved = $this->labels;
+        foreach ($own as $ln => $_) {
+            unset($this->labels[$ln]);
+        }
+        $this->stmt($body);
+        foreach ($own as $ln => $_) {
+            if (isset($saved[$ln])) {
+                $this->labels[$ln] = $saved[$ln];
+            } else {
+                unset($this->labels[$ln]);
+            }
+        }
+    }
+
     private function gotoBlock(string $label): LirBlock
     {
         return $this->labels[$label] ??= $this->f->newBlock();

@@ -5279,7 +5279,7 @@ trait LowerObjects
         if ($fe->bindRef) {
             $this->genRefIter[] = $iter;
         }
-        $this->stmt($fe->body);
+        $this->loopBody($fe->body);
         if ($fe->bindRef) {
             \array_pop($this->genRefIter);
         }
