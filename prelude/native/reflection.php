@@ -503,12 +503,26 @@ function __nat_method_exists_dyn(mixed $object_or_class, string $method, string 
     } else {
         throw new TypeError('method_exists(): Argument #1 ($object_or_class) must be of type object|string, ' . get_debug_type($object_or_class) . ' given');
     }
+    // (the table is one program-wide constant: the answer is a function of the two names. A scan of it is a memmem over every class
+    // of the program: ServicesResetter asks per service per request, 20 % of a symfony request. Capped, the names are user data.)
+    static $memo = [];
+    if ($method === '') {
+        return false; // ('||' would match the end of a class with no methods)
+    }
+    $mk = $c . '|' . $method;
+    if (isset($memo[$mk])) {
+        return $memo[$mk];
+    }
+    $r = false;
     $k = "\n" . \strtolower($c) . '|';
     $p = \strpos($table, $k);
-    if ($p === false) {
-        return false;
+    if ($p !== false) {
+        $e = \strpos($table, "\n", $p + 1);
+        $seg = \substr($table, $p + \strlen($k) - 1, ($e === false ? \strlen($table) : $e) - $p - \strlen($k) + 1);
+        $r = \str_contains($seg, '|' . \strtolower($method) . '|');
     }
-    $e = \strpos($table, "\n", $p + 1);
-    $seg = \substr($table, $p + \strlen($k) - 1, ($e === false ? \strlen($table) : $e) - $p - \strlen($k) + 1);
-    return \str_contains($seg, '|' . \strtolower($method) . '|');
+    if (\count($memo) < 4096) {
+        $memo[$mk] = $r;
+    }
+    return $r;
 }

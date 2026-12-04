@@ -630,6 +630,46 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 45 (2026-12-04, `spike/native-r45`; detail: `stdlib.md` §86, `class-tables.md` phase F) — lazy-holder store arms, then a run-time profile
+
+**Part 1 (compile size).** The last big dynamic-store cost was not a per-class switch: 4 430 of a helper's 6 057 arms were lazy-ghost holders, kept one-per-class by `storeSig`. Keyed by slot (+ `:lz<tracked>`) they merge: symfony-app cold `-j 8` blocks 6 641 245 -> **6 165 901 (-7.2 %)**, ops 25.92 M -> 24.07 M, user + sys CPU 343 -> 321 s, max RSS 2.71 -> 2.64 GB (R44 baseline rebuilt from the R44 tree in the same session; load 8-25). The six big helpers 122-134 k -> 66-73 k blocks. What is left is one arm per declared slot (3 432 groups) + the name chain + the class-id chain; a table-driven store needs the declaring class name per row (typed Error text): ~500 lines for -2.5 % of the program, not worth it (`stdlib.md` §86). Gates: gen1 == gen2 == gen3 (`644b04b8e53eb2ff`), native 630 / 0 (+ 1 case below), tally 3 109: 3 102 pass, 3 wrong (`var_dump_closure_nested`, `dyn_prop_parent_subclass_declared`, `dyn_prop_union_isset_magic`), 2 skip (`magic_get_unresolved_method`, `parent_missing_method`), 2 refused (`dyn_prop_isset_untyped_falsy`, `dyn_prop_parent_recv_once`): unchanged. Routes `/`, `/nope`, `/?x=1`, `POST /` identical to php `Kernel::handle`.
+
+**Part 2 (run time), symfony-app native, 1 worker, `wrk -t2 -c16 -d10s`.** Machine: 10 cores, 76 % idle CPU but `vm.loadavg` 5-15 all session (a `coreaudiod` at 97 % of one core, a docker VM, other sessions): never the "quiet, load < 2" of R43, so only A/B pairs run back to back are comparable.
+
+| | `/` req/s | `/nope` req/s |
+|---|---|---|
+| R43 (quiet machine) | 5 332 | 1 463 |
+| R45 before the fix below (4 runs, load 5-13) | 5 652, 5 243, 4 131, 4 670 | 1 410, 1 425, 1 366, 1 398 |
+| R45 with the `method_exists` memo (3 runs, same pairs) | 6 997, 6 701, 6 178 | 1 562, 1 503, 1 393 |
+| php 8.6 `Kernel::handle` loop (JIT, no HTTP, no syscalls) | 23 064 | 7 931 |
+
+A/B on the same load: `/` **+41 %** (mean 4 681 -> 6 625), `/nope` +3 %. Profile = `sample <worker pid> 10` under wrk (the server is a supervisor + one worker; the worker's main thread runs every fiber; 4 helper threads sit in `read`), parsed by a call-tree script (self time, inclusive time, callers of a leaf). Sampling halves the throughput, so the shares are of samples, not of wall.
+
+Top of `/` (before the fix; 6 246 main-thread samples), by cause:
+
+| share | cause | native gap or inherent |
+|---|---|---|
+| **19.6 % self `memmem`**, 21 % inclusive | `__nat_method_exists_dyn` = `strpos` over ONE string of every class's method list (`LowerObjects::methodExistsDyn`), per call; `ServicesResetter::resetInstance` asks per service per request (Kernel::boot 29 % inclusive) | native gap. **Fixed here** (prelude memo, ~15 lines): `/` +41 % |
+| 12 % self, **18.6 % inclusive** after the fix | `strtr($key, UPPER, lower)` of `HeaderBag` (`all` / `set` / `has` / `get`, ~40 calls a request): `strtr__bytes` (`StringsExtra.php`) calls `strcspn` per hit (each rebuilds the 256-bit mask from the 26-byte map: `__mc_span`), `strrpos` per hit, a `substr` + concat per replaced byte | native gap (stdlib body, shared file). Fix: one pass with a 256-entry map built once per call, or a codegen builtin (the project prefers builtins). Expected `/` +10-14 % |
+| 15 % | alloc / free / refcount: `__nrt_str_release` / `retain`, `__nrt_a_dtor`, `__nrt_cell_drop`, `_xzm_*`; the biggest callers are the strtr loop above and `Request::initialize` / `ServerBag::getHeaders` | partly inherent (php refcounts too), partly the cell-argument boxing below |
+| 10 % | cell dispatch / lookup: `__nrt_cell_arg_str` -> `__nrt_cell_str` -> `str_retain` on every call of `strrpos` / `str_starts_with` / `strcmp` with an erased (cell) argument; `array_search$mono$p1_vec_cell` -> `__nrt_cell_same` (`in_array` in `ServerBag::getHeaders`: a linear scan of a constant list per `$_SERVER` entry) | native gap: the stdlib string functions take `string`, so a cell argument is unboxed + retained + released per call; a borrowed read for the hot ones -> ~4 %; `in_array` over a constant string list as a compile-time switch -> ~2 % |
+| 6.4 % | `nrt_cname` 3 % (a class-name string made per `get_class` / `iter_of` / `method_exists`), `nrt_clone` 3.4 % (`clone $originalContext` in `UrlMatcher::matchRequest`, one per request: ~8 us for 12 properties), `nrt_oview` | native gap: `nrt_cname` should return the interned static name (no allocation) -> ~2.5 %; a per-class straight-line clone instead of the descriptor walk -> ~2 % |
+| 7 % | `writev` + `recvfrom` + `kevent` | inherent (one response, one request) |
+| rest | the application (event dispatch, routing, `Request` / `Response` construction), spread thin: no function above 1 % | inherent php work; the end-to-end gap to the php kernel loop (3.5x, HTTP on top) is this tail plus the 1.5 % costs above |
+
+`/nope` (error page, 883 req/s sampled): 27.7 % syscalls (`__getattrlist` 9 % = `realpath` of `HtmlErrorRenderer::include` and `LinkStub::__construct` per trace frame; `kevent` 10 % idle wait; two log `write`s 4 %), 8.5 % the `memmem` above (Kernel::boot reset), 8 % `nrt_cname` / `nrt_clone` / `nrt_oview` (VarCloner `Caster::castObject` builds the `(array)` view of every object: 3.6 % self), `FlattenException` + VarCloner 20 % inclusive (inherent php work).
+
+Prioritized plan (expected gain on the route it names):
+1. DONE: `method_exists` run-time name memo. `/` +41 %.
+2. `strtr` byte map in one pass (stdlib or builtin): `/` +10-14 %. A shared stdlib file: needs the user's say-so for a non-Native change, otherwise a native-only override in `prelude/native/`.
+3. `realpath` cache with php's 120 s TTL (php's `realpath_cache`): `/nope` +9 %, and every `include` / `require_once` path check of a real app.
+4. Cell-argument string reads without retain / release in the hot string functions (`strrpos`, `str_starts_with`, `strcmp`, `strcspn`) + constant-list `in_array`: `/` +5-6 %.
+5. `nrt_cname` returns an interned static string: `/` +2.5 %, `/nope` +2 %.
+6. Straight-line per-class `clone` and `(array)` view: `/` +2 %, `/nope` +3 %.
+7. Not worth doing: `writev` / `recvfrom` (inherent).
+
+Found: `method_exists($o, '')` was true for a class without methods (the table's `||` matched): fixed with the memo, case `method_exists_dyn_memo`. #892: `method_exists($closure, '__construct' | '__invoke' | 'bind')` is false on both backends (php: true; repro `tests/aot/repro/wrong/method_exists_closure_construct.php`). Shared (non-Native) files touched in the round: none (`prelude/native/reflection.php`, `tests/native/*`, `docs/design/native/*`; `tests/aot/repro/wrong/` gets the #892 repro).
+
 ## Round 44 (2026-12-04, `spike/native-r44`; detail: `stdlib.md` §85, `class-tables.md` phase E) — dynamic-name reference stores and prelude stores share helpers
 
 Symfony-app cold `-j 8`, same session, base = R43 head `ac800475b`: blocks 7 635 936 -> 6 641 245 (-13.0 %), ops 29.22 M -> 25.92 M (-11.3 %), wall 128.8 -> 116.1 s, user + sys CPU 390 -> 346 s, max RSS 3.35 -> 2.96 GB; routes `/`, `/nope`, `/?x=1`, `POST /` byte-identical to php (`Kernel::handle`). Why `StoreDynProp_` stayed 19 %: (1) `$o->$n = &$local` (the five DeepClone hydrator closures, ~102 k blocks each inline) was never outlined; (2) prelude owners were skipped (`PDOStatement::makeObject` / `buildRow`, 3 sites, 308 k); (3) an int and a cell index of `$o->$n = &$a[$i]` were two helpers of 134 k. The "line-0 closures" of the R43 note were three of the hydrators (their source line is the store's, the others are rebound-`$this` prelude code). Left (StoreDynProp_ ~1.1 M): 6 helper bodies of ~120-134 k (one per distinct shape: store, ref-elem, ref-local, the prelude's, the bound closures' scope vs a class scope) and two single-site inline bodies (`__mc_unser_set`, the prelude closure of `__mc_mysqli_hydrate` with a rebound `$this`). Found: #890 (PDO `FETCH_CLASS` with a class held in a variable: native "Class not found"), #891 (a declared property rebound by name to an element reference prints an address / crashes).
