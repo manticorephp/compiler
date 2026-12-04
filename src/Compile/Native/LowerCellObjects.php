@@ -1380,6 +1380,10 @@ trait LowerCellObjects
         if ($this->cellOwned($t->array)) {
             $this->reject('isset off a fresh cell temp', '');
         }
+        // the levels above the probed one are no reads: a missing key there answers null, not php's warning-as-throw
+        for ($b = $t->array; $b instanceof ArrayAccess_; $b = $b->array) {
+            $b->missThrows = false;
+        }
         return $this->cellObjFork($t->array, 'i', fn(int $c): int => $this->cellOffsetCall($c, 'offsetExists', $t, 'i'),
             function (Node $base) use ($t): int {
                 $a = new ArrayAccess_($base, self::arrArmKey($t->index), $t->type);
