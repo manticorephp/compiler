@@ -993,20 +993,19 @@ final class InlineClosures implements Pass
     {
         $needle = $this->node($args[0]);
         $haystack = $this->node($args[1]);
-        if (!$this->isConcreteArray($haystack->type)) { return null; }
         // strict (===) when the 3rd arg is a literal `true`; else loose (==).
         $strict = false;
         if (\count($args) >= 3 && $args[2]->kind === Node::KIND_BOOL_CONST) {
             $a2 = $this->node($args[2]);
             if ($a2->kind === Node::KIND_BOOL_CONST) { $strict = $a2->value; }
         }
-        // A literal int / string list is a chain of compares, cheaper than any
-        // scan of a buffer ({@see constListQuery}); it also takes the cell
-        // needle the native scan below does not.
-        if ($isInArray && $strict) {
-            $chain = $this->constListQuery($needle, $haystack);
+        // A literal list of constants needs no concrete array type: at this point a list of strings is still typed `vec[cell]`
+        // ({@see constListQuery} reads the literal's elements, not its type)
+        if ($isInArray && $strict && $haystack instanceof ArrayLit) {
+            $chain = $this->constListQuery($needle, $haystack, !$this->isConcreteArray($haystack->type));
             if ($chain !== null) { return $chain; }
         }
+        if (!$this->isConcreteArray($haystack->type)) { return null; }
         // A search the runtime can answer with one scan over the element words
         // ({@see nativeScanShape}) is emitted as that scan by the builtin; the
         // synthesis below is for the shapes it does not cover.
@@ -1080,7 +1079,7 @@ final class InlineClosures implements Pass
      * `is_int`, so a null / float / string needle is a miss as `===` says); a
      * string list takes a string needle. null for anything else.
      */
-    private function constListQuery(Node $needle, Node $haystack): ?Node
+    private function constListQuery(Node $needle, Node $haystack, bool $early = false): ?Node
     {
         if (!($haystack instanceof ArrayLit)) { return null; }
         $n = \count($haystack->elements);
@@ -1097,6 +1096,11 @@ final class InlineClosures implements Pass
         $void = Type::void();
         $stmts = [];
         $needleParam = $needle->type;
+        if ($early) {
+            // the needle's type is not final yet (a `string` here may be null once inference settles): the chain takes it as a cell
+            $nk = Type::KIND_CELL;
+            $needleParam = Type::cell();
+        }
         if ($ints && ($nk === Type::KIND_INT || $nk === Type::KIND_CELL)) {
             $it = Type::int_();
             $src = '__mc_n';
@@ -1112,7 +1116,7 @@ final class InlineClosures implements Pass
                 $guard = new Call('is_int', [new LoadLocal('__mc_n', $needleParam)], $bool);
                 $stmts = [new If_($guard, new Block($stmts, $void), null)];
             }
-        } elseif ($strs && ($nk === Type::KIND_STRING || $nk === Type::KIND_CELL)) {
+        } elseif ($strs && ($nk === Type::KIND_STRING || $nk === Type::KIND_CELL || $nk === Type::KIND_UNKNOWN || $nk === Type::KIND_UNION)) {
             // a cell needle (a foreach key over a mixed array) takes the cell `===` against a string literal: a tag test
             // and a byte compare, which a strict miss on another tag needs
             $st = Type::string_();

@@ -12,3 +12,17 @@ foreach ([null, true, 1.0, 3, '3', 'a', 'b', '7', 7, [], 'A'] as $k) { echo var_
 $n = 0;
 foreach ($a as $k => $v) { if (in_array($k, ['X', 7], true)) { $n += $v; } }
 echo $n, "\n";
+class PB { public function __construct(protected array $parameters = []) {} }
+class SB extends PB {
+    public function hdr(): array {
+        $h = [];
+        foreach ($this->parameters as $key => $value) {
+            if (\in_array($key, ['CONTENT_TYPE', 'CONTENT_LENGTH'], true) && '' !== $value) { $h[$key] = $value; }
+        }
+        return $h;
+    }
+}
+print_r((new SB(['A' => 1, 'CONTENT_TYPE' => 'x', 'CONTENT_LENGTH' => '', 5 => 'y']))->hdr());
+$env = getenv();
+$m = 0; foreach ($env as $ek => $ev) { if (\in_array($ek, ['PATH', 'HOME'], true)) { $m++; } }
+echo $m >= 1 ? "env ok\n" : "env none\n";

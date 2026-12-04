@@ -28,3 +28,8 @@ false false
 false false
 false false
 9
+Array
+(
+    [CONTENT_TYPE] => x
+)
+env ok
