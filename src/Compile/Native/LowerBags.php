@@ -57,15 +57,21 @@ trait LowerBags
         $perFn = [];
         $sites = 0;
         foreach ($fns as $fd) {
-            if ($fd->isPrelude || $fd->isExtern || StdlibSource::owns($fd->name)) {
+            if ($fd->isExtern || StdlibSource::owns($fd->name)) {
                 continue;
             }
             [$scope, $pre] = self::dynScope($fd, $classes);
+            if ($fd->isPrelude && $scope === '') {
+                // (a compiler-synthesized prelude body, `__mc_unser_set`: no peer to share with, and a helper is bigger than its one inline site)
+                continue;
+            }
             /** @var Node[] $stack */
             $stack = [$fd->body];
             while ($stack !== []) {
                 $n = \array_pop($stack);
-                self::cellShareScan($n, $fd, $scope, $pre);
+                if (!$fd->isPrelude) {
+                    self::cellShareScan($n, $fd, $scope, $pre);
+                }
                 if ($n instanceof \Compile\Mir\Closure_) {
                     continue;
                 }
@@ -94,9 +100,9 @@ trait LowerBags
                         } else {
                             // (a reference binding `$o->$n = &$a[$i]`: the array by reference and the index are the arguments)
                             $ref = $s->value instanceof \Compile\Mir\RefCell_ ? $s->value->refSource : null;
-                            $vn = $ref instanceof \Compile\Mir\ArrayAccess_ ? $ref->array : $s->value;
+                            $vn = $ref instanceof \Compile\Mir\ArrayAccess_ ? $ref->array : ($ref instanceof \Compile\Mir\LoadLocal ? $ref : $s->value);
                             $shape = 's|' . $s->object->type->toString() . '|' . $s->name->type->toString() . '|' . $vn->type->toString() . '|' . $s->type->toString()
-                                . ($ref instanceof \Compile\Mir\ArrayAccess_ ? '|ref:' . $ref->index->type->toString() . ':' . $ref->type->toString() : '');
+                                . ($ref instanceof \Compile\Mir\ArrayAccess_ ? '|ref:' . self::dynIndexType($ref->index->type)->toString() . ':' . $ref->type->toString() : ($ref instanceof \Compile\Mir\LoadLocal ? '|reflocal:' . $s->value->type->toString() : ''));
                         }
                         $sites++;
                         $perFn[$fd->name . '|' . $shape] = true;
@@ -113,11 +119,15 @@ trait LowerBags
                             } else {
                                 $p = [new \Compile\Mir\Param('o', $obj->type), new \Compile\Mir\Param('n', $nm->type), new \Compile\Mir\Param('v', $vn->type, $ref !== null)];
                                 if ($ref instanceof \Compile\Mir\ArrayAccess_) {
-                                    $p[] = new \Compile\Mir\Param('x', $ref->index->type);
+                                    $p[] = new \Compile\Mir\Param('x', self::dynIndexType($ref->index->type));
                                 }
                             }
                             foreach ($p as $pp) {
                                 $pp->nullHinted = true;
+                            }
+                            if ($ref instanceof \Compile\Mir\LoadLocal) {
+                                // (the REF cell shares the local's box: every caller hands the box)
+                                $p[2]->refKept = true;
                             }
                             $lo = new \Compile\Mir\LoadLocal('o', $obj->type);
                             $ln = new \Compile\Mir\LoadLocal('n', $nm->type);
@@ -125,12 +135,13 @@ trait LowerBags
                                 $inner = new \Compile\Mir\Unset_([new \Compile\Mir\DynProp_($lo, $ln, $s->targets[0]->type)], $s->type);
                             } else {
                                 $inner = new \Compile\Mir\StoreDynProp_($lo, $ln,
-                                    $ref instanceof \Compile\Mir\ArrayAccess_ ? new \Compile\Mir\RefCell_(new \Compile\Mir\ArrayAccess_(new \Compile\Mir\LoadLocal('v', $vn->type), new \Compile\Mir\LoadLocal('x', $ref->index->type), $ref->type), $s->value->type)
-                                        : new \Compile\Mir\LoadLocal('v', $vn->type), $s->type);
+                                    $ref instanceof \Compile\Mir\ArrayAccess_ ? new \Compile\Mir\RefCell_(new \Compile\Mir\ArrayAccess_(new \Compile\Mir\LoadLocal('v', $vn->type), new \Compile\Mir\LoadLocal('x', self::dynIndexType($ref->index->type)), $ref->type), $s->value->type)
+                                        : ($ref instanceof \Compile\Mir\LoadLocal ? new \Compile\Mir\RefCell_(new \Compile\Mir\LoadLocal('v', $vn->type), $s->value->type) : new \Compile\Mir\LoadLocal('v', $vn->type)), $s->type);
                             }
                             $inner->line = $s->line;
                             $hd = new \Compile\Mir\FunctionDef($h, $p, Type::void(), new \Compile\Mir\Block([$inner], Type::void()));
                             $hd->file = $fd->file;
+                            $hd->isPrelude = $fd->isPrelude;
                             $extra[] = $hd;
                             $made[$key] = $h;
                             self::$dynHelpers[$h] = $fd->name;
@@ -156,6 +167,12 @@ trait LowerBags
         }
         \Compile\Stats::line('native dyn helpers: ' . (string)\count($extra) . ' for ' . (string)$sites . ' sites (' . (string)\count($perFn) . ' per-function)');
         return $extra === [] ? $fns : \array_merge($fns, $extra);
+    }
+
+    /** The helper's index parameter for `$o->$n = &$a[$i]`: an int or string key is passed as the cell it is anyway (an int and a cell key are one shape, one body). */
+    private static function dynIndexType(Type $t): Type
+    {
+        return \in_array(self::kind($t), ['i', 's'], true) ? Type::cell() : $t;
     }
 
     /**
@@ -191,7 +208,8 @@ trait LowerBags
                 return ['', ''];
             }
         }
-        return [($pre === '__closure_ndyn' ? 'c' : 'm:' . $cls) . (isset(self::$bound[$n]) ? ':b' : '') . (isset(self::$rebound[$n]) ? ':r' : '') . (isset(self::$unscoped[$n]) ? ':u' : ''), $pre];
+        // (prelude code is php's internal functions: it sees every member, so its helper is a prelude body and never shared with user code)
+        return [($pre === '__closure_ndyn' ? 'c' : 'm:' . $cls) . ($fd->isPrelude ? ':p' : '') . (isset(self::$bound[$n]) ? ':b' : '') . (isset(self::$rebound[$n]) ? ':r' : '') . (isset(self::$unscoped[$n]) ? ':u' : ''), $pre];
     }
 
     /** May `unset($o->$name)` (the one target of statement `$s` of `$fd`) become a call of a {@see outlineDynStores} helper? */
@@ -216,7 +234,12 @@ trait LowerBags
         }
         if ($s->value instanceof \Compile\Mir\RefCell_) {
             $r = $s->value->refSource;
-            if (!($r instanceof \Compile\Mir\ArrayAccess_ && $r->array instanceof \Compile\Mir\LoadLocal) || self::kind($r->array->type) === '' || self::kind($r->index->type) === '') {
+            if ($r instanceof \Compile\Mir\LoadLocal) {
+                // (`$o->$n = &$local`: the local, a cell, goes by reference)
+                if (self::kind($r->type) !== 'c') {
+                    return false;
+                }
+            } elseif (!($r instanceof \Compile\Mir\ArrayAccess_ && $r->array instanceof \Compile\Mir\LoadLocal) || self::kind($r->array->type) === '' || self::kind($r->index->type) === '') {
                 return false;
             }
         } elseif (self::kind($s->value->type) === '') {
@@ -1013,7 +1036,7 @@ trait LowerBags
         if ($h !== '' && !$this->anyVis && isset($this->callees[$h]) && !($n->object instanceof \Compile\Mir\LoadLocal && $this->reboundThis($n->object))) {
             // a statement the shared helper of this function's shape lowers ({@see outlineDynStores}): receiver, name, value, then the call
             $rs = $n->value instanceof \Compile\Mir\RefCell_ ? $n->value->refSource : null;
-            $call = new \Compile\Mir\Call($h, $rs instanceof \Compile\Mir\ArrayAccess_ ? [$n->object, $n->name, $rs->array, $rs->index] : [$n->object, $n->name, $n->value], Type::void());
+            $call = new \Compile\Mir\Call($h, $rs instanceof \Compile\Mir\ArrayAccess_ ? [$n->object, $n->name, $rs->array, $rs->index] : [$n->object, $n->name, $rs instanceof \Compile\Mir\LoadLocal ? $rs : $n->value], Type::void());
             $call->line = $n->line;
             $this->expr($call);
             return $this->kInt(0);

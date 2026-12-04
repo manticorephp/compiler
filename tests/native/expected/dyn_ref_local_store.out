@@ -1,0 +1,10 @@
+7
+9
+11 11
+12
+13
+100 200
+viaobj
+one three
+TypeError: Cannot assign string to property A::$n of type int
+Error
