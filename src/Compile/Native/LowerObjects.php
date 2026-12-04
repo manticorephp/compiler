@@ -971,9 +971,6 @@ trait LowerObjects
         }
         /** @var int[] $vals */
         $vals = [];
-        // a stdlib body of a pure string reader (`str_starts_with`, `strcmp`, …) the lowering calls instead of inlining:
-        // its string cells are read by borrow like the builtin's ({@see Lower::BORROW_STR_FNS})
-        $borrow = isset(self::BORROW_STR_FNS[\explode('$', $fd->name)[0]]) && StdlibSource::owns($fd->name) && self::pureArgs($args);
         foreach ($args as $i => $a) {
             $p = $fd->params[$i + $skip];
             if ($p->byRef) {
@@ -996,9 +993,7 @@ trait LowerObjects
                 // (a value php never coerces to the parameter's class — a scalar at an array parameter, a string at an
                 // object one in a late-static `new static(…)` copy for a subclass whose constructor differs — a call the
                 // front end proved cannot succeed: boxed, so the boundary raises php's TypeError when it runs)
-                $this->borrowStr = $borrow;
                 $vals[] = $this->cellArg($fd, $i + $skip, $ca, $line);
-                $this->borrowStr = false;
                 continue;
             }
             if ($pk === 'a' && self::typedElems($p->type) && self::kind($a->type) === 'a' && self::cellsBelow($a->type, $p->type)) {
