@@ -1112,10 +1112,12 @@ final class InlineClosures implements Pass
                 $guard = new Call('is_int', [new LoadLocal('__mc_n', $needleParam)], $bool);
                 $stmts = [new If_($guard, new Block($stmts, $void), null)];
             }
-        } elseif ($strs && $nk === Type::KIND_STRING) {
+        } elseif ($strs && ($nk === Type::KIND_STRING || $nk === Type::KIND_CELL)) {
+            // a cell needle (a foreach key over a mixed array) takes the cell `===` against a string literal: a tag test
+            // and a byte compare, which a strict miss on another tag needs
             $st = Type::string_();
             foreach ($haystack->elements as $el) {
-                $cmp = new \Compile\Mir\Cmp(new LoadLocal('__mc_n', $st), new \Compile\Mir\StringConst($el->value->value, $st), '===');
+                $cmp = new \Compile\Mir\Cmp(new LoadLocal('__mc_n', $needleParam), new \Compile\Mir\StringConst($el->value->value, $st), '===');
                 $stmts[] = new If_($cmp, new Block([new Return_(new \Compile\Mir\BoolConst(true, $bool), $void)], $void), null);
             }
         } else {

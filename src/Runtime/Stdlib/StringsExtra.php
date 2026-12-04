@@ -489,9 +489,8 @@ function strtr__bytes(string $string, string $from, string $to): string
     $t = $tab;
     $out = $string;
     for ($i = 0; $i < $n; $i = $i + 1) {
-        $c = $string[$i];
-        $r = $t[\ord($c)];
-        if ($r !== $c) { $out[$i] = $r; }
+        $c = \ord($string[$i]);
+        if (\ord($t[$c]) !== $c) { $out[$i] = $t[$c]; }
     }
     return $out;
 }
