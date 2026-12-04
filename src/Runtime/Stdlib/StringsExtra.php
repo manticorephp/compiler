@@ -461,9 +461,10 @@ function strtr(string $string, array|string $from, ?string $to = null): string
 /**
  * The byte form: each byte of `$from` becomes the byte at the same index in
  * `$to`, up to the shorter of the two; for a byte `$from` repeats, the LAST
- * index wins. Untouched runs are skipped with one `strcspn` and copied whole,
- * so a string with nothing to translate (the common case: a lower-case header
- * name against an upper-case map) costs one scan and no allocation.
+ * index wins. One 256-byte translation table (the identity, then one store per
+ * mapped byte in order) and one pass over the string; the result is a copy of
+ * the input made on the first byte that changes, so a string with nothing to
+ * translate (a lower-case header name against an upper-case map) returns itself.
  */
 #[\Manticore\Attr\Overload('strtr')]
 function strtr__bytes(string $string, string $from, string $to): string
@@ -471,26 +472,28 @@ function strtr__bytes(string $string, string $from, string $to): string
     $m = \strlen($from);
     $mt = \strlen($to);
     if ($mt < $m) { $m = $mt; }
-    if ($m === 0) { return $string; }
-    if (\strlen($from) > $m) { $from = \substr($from, 0, $m); }
     $n = \strlen($string);
-    $i = \strcspn($string, $from);
-    if ($i >= $n) { return $string; }
-    $out = '';
-    $run = 0;
-    while ($i < $n) {
-        $b = \ord($string[$i]);
-        $r = \ord($to[\strrpos($from, \chr($b))]);
-        if ($r !== $b) {
-            $out = $out . \substr($string, $run, $i - $run) . \chr($r);
-            $run = $i + 1;
-        }
-        $i = $i + 1;
-        if ($i >= $n) { break; }
-        $i = $i + \strcspn($string, $from, $i);
+    if ($m === 0 || $n === 0) { return $string; }
+    // the table of the last (from, to) pair: a caller translates with one constant map (HeaderBag: ~40 a request)
+    static $tf = '';
+    static $tt = '';
+    static $tab = '';
+    if ($tab === '' || $from !== $tf || $to !== $tt) {
+        $t = '';
+        for ($k = 0; $k < 256; $k = $k + 1) { $t = $t . \chr($k); }
+        for ($j = 0; $j < $m; $j = $j + 1) { $t[\ord($from[$j])] = $to[$j]; }
+        $tf = $from;
+        $tt = $to;
+        $tab = $t;
     }
-    if ($run === 0) { return $string; }
-    return $out . \substr($string, $run);
+    $t = $tab;
+    $out = $string;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $c = $string[$i];
+        $r = $t[\ord($c)];
+        if ($r !== $c) { $out[$i] = $r; }
+    }
+    return $out;
 }
 
 /**
