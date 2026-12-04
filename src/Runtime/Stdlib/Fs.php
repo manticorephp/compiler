@@ -60,6 +60,7 @@ function mkdir(string $directory, int $permissions = 0777, bool $recursive = fal
 /** Remove an empty directory. */
 function rmdir(string $directory, mixed $context = null): bool
 {
+    \__mc_realpath_cache(2);
     if (\__mc_offload_active()) {
         \__mc_offload_cancel_point();
         return \__mc_offload_path(__MC_OFF_RMDIR, $directory) === 0;
@@ -70,6 +71,7 @@ function rmdir(string $directory, mixed $context = null): bool
 /** Rename (move) a file or directory. */
 function rename(string $from, string $to, mixed $context = null): bool
 {
+    \__mc_realpath_cache(2);
     if (\__mc_offload_active()) {
         \__mc_offload_cancel_point();
         return \__mc_offload_path2(__MC_OFF_RENAME, $from, $to) === 0;
@@ -226,6 +228,38 @@ function __mc_cwd(bool $reset = false): string
     return $cwd;
 }
 
+/**
+ * php's realpath cache: a successful realpath() is remembered for 120 s (php's
+ * realpath_cache_ttl), failures never are. `$op` 0 looks $path up (false: miss or
+ * expired), 1 stores $path => $real, 2 clears it. php drops the cache on
+ * unlink / rename / rmdir and on clearstatcache(true); so do those here.
+ * ponytail: a full cache (4096 paths) is dropped whole, php evicts by size.
+ */
+function __mc_realpath_cache(int $op, string $path = '', string $real = ''): string|false
+{
+    /** @var array<string, string> $paths */
+    static $paths = [];
+    /** @var array<string, int> $until */
+    static $until = [];
+    if ($op === 2) {
+        if ($paths !== []) { $paths = []; $until = []; }
+        return false;
+    }
+    if ($op === 0) {
+        if (!isset($paths[$path])) { return false; }
+        if ($until[$path] < \time()) {
+            unset($paths[$path]);
+            unset($until[$path]);
+            return false;
+        }
+        return $paths[$path];
+    }
+    if (\count($paths) >= 4096) { $paths = []; $until = []; }
+    $paths[$path] = $real;
+    $until[$path] = \time() + 120;
+    return false;
+}
+
 /** Canonical absolute path with symlinks resolved, or false when it does not exist. */
 function realpath(string $path): string|false
 {
@@ -234,6 +268,11 @@ function realpath(string $path): string|false
     if ($path === '' || $path[0] !== '/') {
         $cwd = \__mc_cwd();
         if ($cwd !== '') { $path = $path === '' ? $cwd : $cwd . '/' . $path; }
+    }
+    $abs = $path !== '' && $path[0] === '/';
+    if ($abs) {
+        $hit = \__mc_realpath_cache(0, $path);
+        if ($hit !== false) { return $hit; }
     }
     // POSIX requires the buffer to hold PATH_MAX bytes when it is not NULL.
     $buf = \Runtime\Libc\calloc(4097, 1);
@@ -247,6 +286,7 @@ function realpath(string $path): string|false
     }
     $s = \cstr_to_str($buf);
     \Runtime\Libc\free($buf);
+    if ($abs) { \__mc_realpath_cache(1, $path, $s); }
     return $s;
 }
 
@@ -491,9 +531,10 @@ function sys_get_temp_dir(): string
     return $s;
 }
 
-/** No-op: nothing here caches stat results, so there is nothing to clear. */
+/** Nothing caches stat results; $clear_realpath_cache drops the realpath cache ({@see __mc_realpath_cache}). */
 function clearstatcache(bool $clear_realpath_cache = false, string $filename = ''): void
 {
+    if ($clear_realpath_cache) { \__mc_realpath_cache(2); }
 }
 
 /**
