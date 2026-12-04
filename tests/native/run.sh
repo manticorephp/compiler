@@ -36,6 +36,8 @@ trap 'rm -rf "$tmp"' EXIT
 one() {
   local name=$1 src="$root/tests/native/cases/$1.php" chk=${NBE_CHECK:-} out ext=o
   grep -q '^// @nbe-check' "$src" && chk=1
+  # a case whose reach the one-round static stdlib demand misses (lazy ghosts reach ReflectionClass: preg_match_all, str_getcsv, opendir ...) compiles with two rounds
+  grep -q '^// @nbe-rounds' "$src" && export NBE_ROUNDS=2
   if [ -n "$linux" ]; then
     [ -n "$asm" ] && ext=s
     # a case whose FFI bindings name a library (preg_*: pcre2-8) gets <out>.ldflags beside the object

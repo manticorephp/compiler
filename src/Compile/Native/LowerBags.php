@@ -1273,13 +1273,14 @@ trait LowerBags
         for ($x = $k; $x !== '' && $this->ct->has($x); $x = $this->ct->classes[$x]->parent) {
             $ro = $ro || ($this->ct->classes[$x]->propertyReadonly[$prop] ?? false);
         }
-        if ($meta === null || $ro || $cd->isReadonlyClass || ($cd->propHooks[$prop] ?? []) !== [] || isset(Program::$tref[$k . '::' . $prop])
-            || isset(ClassTable::$lazyHolders[$k])) {
+        if ($meta === null || $ro || $cd->isReadonlyClass || ($cd->propHooks[$prop] ?? []) !== [] || isset(Program::$tref[$k . '::' . $prop])) {
             return $g;
         }
+        // (a lazy ghost's holder: the store starts the initializer when the slot's bit is clear ({@see lazyInit}), a function of the bit the sig already holds and of whether it is tracked)
         return 'slot:' . (string)$cd->propertyOffset($prop) . ':' . (string)$cd->initMapOffset . ':' . (string)$cd->initMapBit($prop)
             . ':' . $this->slotType($k, $prop)->toString() . ':' . $meta->typeHint . ':' . ($meta->allowsNull() ? '1' : '0')
-            . ':' . ($meta->typeHint === '' ? '' : $meta->declaringClass) . ':' . $cd->propDisplayName($prop);
+            . ':' . ($meta->typeHint === '' ? '' : $meta->declaringClass) . ':' . $cd->propDisplayName($prop)
+            . (isset(ClassTable::$lazyHolders[$k]) ? ':lz' . ($cd->initChecked($prop) ? '1' : '0') : '');
     }
     /** `__mir_obj_bag($o)`: the object's bag, +1 (0 = none / empty). */
     private function objBag(Node $a): int
