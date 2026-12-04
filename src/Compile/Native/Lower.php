@@ -180,6 +180,23 @@ final class Lower
     private int $biTmp = 0;
     /** {@see cellArg} for an internal function's parameter: php coerces null to a string param (""). */
     private bool $internalArg = false;
+    /** @var bool the builtin being lowered reads its string arguments only ({@see BORROW_STR_FNS}) and no argument runs code: {@see cellArg} reads a string cell by borrow */
+    private bool $borrowStr = false;
+    /** @var array<string, bool> pure string readers: they neither mutate nor call back, so a borrowed string cannot be freed under them */
+    private const BORROW_STR_FNS = ['strpos' => true, 'stripos' => true, 'strrpos' => true, 'strripos' => true, 'str_starts_with' => true,
+        'str_ends_with' => true, 'str_contains' => true, 'strcmp' => true, 'strcasecmp' => true, 'strncmp' => true, 'strncasecmp' => true,
+        'strlen' => true, 'substr' => true, 'strcspn' => true, 'strspn' => true];
+
+    /** @param Node[] $args every argument is a literal or a local: evaluating one cannot free what another borrowed */
+    private static function pureArgs(array $args): bool
+    {
+        foreach ($args as $a) {
+            if (!self::pureIndex($a)) {
+                return false;
+            }
+        }
+        return true;
+    }
     /** Scalar / array parameters of the native builtins no declaration reaches the module for (php's names). */
     private const BI_PARAMS = ['strlen' => [['string', 's']],
         'str_repeat' => [['string', 's'], ['times', 'i']], 'ord' => [['character', 's']], 'chr' => [['codepoint', 'i']],
@@ -5196,7 +5213,9 @@ final class Lower
                 }
                 // line 0: php names no caller for an internal function
                 $this->internalArg = true;
+                $this->borrowStr = isset(self::BORROW_STR_FNS[$n->function]) && self::pureArgs($n->args);
                 $v = $this->cellArg($sig, $i, $a, 0);
+                $this->borrowStr = false;
                 $this->internalArg = false;
                 $held[] = $v;
                 $tmp = '__bi' . (string)$this->biTmp++;

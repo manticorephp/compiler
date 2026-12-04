@@ -1563,8 +1563,35 @@ trait LowerCells
             }
             return $v;
         }
+        $borrow = $this->borrowStr && $p->type->kind === Type::KIND_STRING && !$own && $rel === '' && !$nul;
+        $d = -1;
+        $h = -1;
+        if ($borrow) {
+            $slow = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            // a string cell is its own payload: read by borrow, nothing to give back (the held word is the immortal empty string)
+            $d = $this->f->newVreg();
+            $h = $this->f->newVreg();
+            $fast = $this->f->newBlock();
+            $tg = $this->f->newVreg();
+            $this->emit(new LirOp('asri', $tg, [$c], MemoryAbi::CELL_TAG_SHIFT));
+            $this->emit(new LirOp('cbr', -1, [$tg, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT)], 0, false, '', 'eq', $fast->id, $slow->id));
+            $this->start($fast);
+            $this->emit(new LirOp('mov', $d, [$this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK)]));
+            $this->emit(new LirOp('mov', $h, [$this->nullStr()]));
+            $this->br($join);
+            $this->start($slow);
+        }
         $v = $this->unboxTo($p->type, $c, $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
             . self::hintText($p->type, $nul), $suffix, $nul || $this->internalArg);
+        if ($borrow) {
+            $this->emit(new LirOp('mov', $d, [$v]));
+            $this->emit(new LirOp('mov', $h, [$v]));
+            $this->start($join);
+            $this->truncTmp($mark);
+            $this->holdArg($d, 's', $h);
+            return $d;
+        }
         $this->truncTmp($mark);
         if ($p->type->kind === Type::KIND_ARRAY && $p->type->element?->kind === Type::KIND_CELL && !$fd->isPrelude && !StdlibSource::owns($fd->name)
             && !\str_starts_with($fd->name, '__') && !$p->byRef) {
@@ -3220,48 +3247,58 @@ trait LowerCells
         return [$d, CellRuntime::K_CELL];
     }
 
-    /** `nrt_cname(cid)` → the class's name as an immortal string ({@see CellRuntime::CNAME}), over every instantiated class. */
+    /**
+     * `nrt_cname(cid)` → the class's name as an immortal string ({@see CellRuntime::CNAME}), over every instantiated
+     * class: a binary search of `{i64 cid, ptr name}` rows sorted by class id ({@see ObjectRuntime::FIND}; ids are
+     * hashes of the name, too sparse for a direct table), "object" for an id the table does not name. A chain of
+     * compares per class cost 3 % of a symfony request.
+     */
     public function cnameFunction(): LirFunc
     {
         $b = new LirBuilder(CellRuntime::CNAME);
         $cid = $b->param();
+        $this->data['nrt_cn_object'] = Runtime::literal('object');
+        /** @var array<int, string> $names */
+        $names = [];
         foreach ($this->usedClasses as $c => $_) {
-            $sym = 'nrt_cn_' . (string)$this->ct->classId($c);
-            $this->data[$sym] = Runtime::literal(\ltrim($this->ct->classes[$c]->display(), '\\'));
-            $y = $b->block();
-            $n = $b->block();
-            $b->cbr('eq', $cid, $b->k($this->ct->classId($c)), false, $y, $n);
-            $b->at($y);
-            $b->ret($b->adr($sym, MemoryAbi::STRING_HEADER_SIZE));
-            $b->at($n);
+            $names[$this->ct->classId($c)] = \ltrim($this->ct->classes[$c]->display(), '\\');
         }
         foreach ($this->usedEnums as $en => $_) {
             $e = self::$enumDefs[$en];
-            if (isset($this->usedClasses[$e->name])) {
-                continue;
+            if (!isset($this->usedClasses[$e->name])) {
+                $names[$e->classId] = \ltrim($e->name, '\\');
             }
-            $sym = 'nrt_cn_' . (string)$e->classId;
-            $this->data[$sym] = Runtime::literal(\ltrim($e->name, '\\'));
-            $y = $b->block();
-            $n = $b->block();
-            $b->cbr('eq', $cid, $b->k($e->classId), false, $y, $n);
-            $b->at($y);
-            $b->ret($b->adr($sym, MemoryAbi::STRING_HEADER_SIZE));
-            $b->at($n);
         }
         if ($this->usedClosures !== []) {
-            $this->data['nrt_cn_closure'] = Runtime::literal('Closure');
-            $y = $b->block();
-            $n = $b->block();
-            $b->cbr('eq', $cid, $b->k($this->ct->closureId), false, $y, $n);
-            $b->at($y);
-            $b->ret($b->adr('nrt_cn_closure', MemoryAbi::STRING_HEADER_SIZE));
-            $b->at($n);
+            $names[$this->ct->closureId] = 'Closure';
         }
-        $this->data['nrt_cn_object'] = Runtime::literal('object');
+        \ksort($names);
+        $tab = '';
+        /** @var array<int, string> $rel */
+        $rel = [];
+        foreach ($names as $id => $name) {
+            $sym = 'nrt_cn_' . (string)$id;
+            $this->data[$sym] = Runtime::literal($name);
+            $rel[\strlen($tab) + 8] = $sym;
+            $tab .= \pack('P', $id) . \pack('P', MemoryAbi::STRING_HEADER_SIZE);
+        }
+        $hit = $b->block();
+        $miss = $b->block();
+        if ($names !== []) {
+            $this->ptrData['nrt_cn_tab'] = $tab;
+            $this->relocs['nrt_cn_tab'] = $rel;
+            $r = $b->call(ObjectRuntime::FIND, [$b->adr('nrt_cn_tab'), $b->k(\count($names)), $cid]);
+            $b->cbr('eq', $r, 0, true, $miss, $hit);
+            $b->at($hit);
+            $b->ret($r);
+        } else {
+            $b->br($miss);
+        }
+        $b->at($miss);
         $b->ret($b->adr('nrt_cn_object', MemoryAbi::STRING_HEADER_SIZE));
         return $b->f;
     }
+
 
     // ── comparisons ───────────────────────────────────────────────────
 
