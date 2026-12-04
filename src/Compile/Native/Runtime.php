@@ -407,7 +407,7 @@ final class Runtime
         } elseif (NbufRuntime::owns($name)) {
             (new NbufRuntime())->gen($b, $name);
         } elseif (RefRuntime::owns($name)) {
-            (new RefRuntime())->gen($b, $name);
+            (new RefRuntime($this))->gen($b, $name);
         } else {
             if ($this->arrays === null) {
                 $this->arrays = new ArrayRuntime($this);

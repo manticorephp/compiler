@@ -12,6 +12,15 @@ use Compile\MemoryAbi;
  */
 final class RefRuntime
 {
+    /** the free list of dead boxes (one size per program): head word and length, at most {@see POOL_MAX} wait */
+    private const POOL = 'nrt_refpool';
+    private const POOL_N = 'nrt_refpool_n';
+    private const POOL_MAX = 4096;
+
+    public function __construct(private ?Runtime $rt = null)
+    {
+    }
+
     public const NEW = '__nrt_ref_new';
     public const RETAIN = '__nrt_ref_retain';
     /** Release by the box value's kind: '' scalar, s string, o object, a array, ab array of scalars (buffer only), c cell. */
@@ -102,7 +111,7 @@ final class RefRuntime
             $b->ret();
         } elseif ($name === self::NEW) {
             $v = $b->param();
-            $base = $b->call('malloc', [$b->k(Program::$tref !== [] ? MemoryAbi::REF_BOX_BYTES + 8 : MemoryAbi::REF_BOX_BYTES)]);
+            $base = $this->boxAlloc($b);
             $b->st($b->k(MemoryAbi::REF_TAG_MAGIC), $base, 0);
             $d = $b->addi($base, -MemoryAbi::REF_MAGIC_OFFSET);
             $b->st($v, $d, MemoryAbi::REF_VALUE_OFFSET);
@@ -178,8 +187,62 @@ final class RefRuntime
             $b->br($go);
             $b->at($go);
         }
-        $b->call('free', [$b->addi($d, MemoryAbi::REF_MAGIC_OFFSET)], false);
+        $this->boxFree($b, $b->addi($d, MemoryAbi::REF_MAGIC_OFFSET));
         $b->ret();
+    }
+
+    /** A box block: off the free list, else malloc (NBE_CHECK and a runtime without a bss table: malloc). */
+    private function boxAlloc(LirBuilder $b): int
+    {
+        $size = $b->k(Program::$tref !== [] ? MemoryAbi::REF_BOX_BYTES + 8 : MemoryAbi::REF_BOX_BYTES);
+        if (Program::$check || $this->rt === null) {
+            return $b->call('malloc', [$size]);
+        }
+        $this->rt->bss[self::POOL] = 8;
+        $this->rt->bss[self::POOL_N] = 8;
+        $r = $b->f->newVreg();
+        $pop = $b->block();
+        $mal = $b->block();
+        $done = $b->block();
+        $head = $b->adr(self::POOL);
+        $h = $b->ld($head, 0);
+        $b->cbr('eq', $h, 0, true, $mal, $pop);
+        $b->at($pop);
+        $b->st($b->ld($h, 0), $head, 0);
+        $cnt = $b->adr(self::POOL_N);
+        $b->st($b->addi($b->ld($cnt, 0), -1), $cnt, 0);
+        $b->mov($r, $h);
+        $b->br($done);
+        $b->at($mal);
+        $b->mov($r, $b->call('malloc', [$size]));
+        $b->at($done);
+        return $r;
+    }
+
+    /** A dead box block `$base` onto the free list (up to POOL_MAX), else libc free. */
+    private function boxFree(LirBuilder $b, int $base): void
+    {
+        if (Program::$check || $this->rt === null) {
+            $b->call('free', [$base], false);
+            return;
+        }
+        $this->rt->bss[self::POOL] = 8;
+        $this->rt->bss[self::POOL_N] = 8;
+        $push = $b->block();
+        $lib = $b->block();
+        $done = $b->block();
+        $cnt = $b->adr(self::POOL_N);
+        $n = $b->ld($cnt, 0);
+        $b->cbr('ge', $n, self::POOL_MAX, true, $lib, $push);
+        $b->at($push);
+        $head = $b->adr(self::POOL);
+        $b->st($b->ld($head, 0), $base, 0);
+        $b->st($base, $head, 0);
+        $b->st($b->addi($n, 1), $cnt, 0);
+        $b->br($done);
+        $b->at($lib);
+        $b->call('free', [$base], false);
+        $b->at($done);
     }
 
     /** {@see T_ADD}: append `rec` to the box's source list (grown by realloc), the magic word says typed. */
