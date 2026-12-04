@@ -124,6 +124,9 @@ final class TypeCheck
     /** The module is a library, or the prelude: internal code, whose calls php makes in C. */
     private bool $libModule = false;
 
+    /** @var array<string, bool> functions the native backend compiles from the stdlib source (php's C: their calls take no null guard) */
+    private array $stdlibCallers = [];
+
     public function run(Module $module): Module
     {
         $this->classes = $module->classes;
@@ -135,6 +138,7 @@ final class TypeCheck
             $this->fnDefs[$fn->name] = $fn;
             if ($fn->file !== '' && !$fn->isPrelude) { $this->fileOf[$fn->name] = $fn->file; }
             if ($fn->isExtern || $fn->isPrelude) { $this->internalFns[$fn->name] = true; }
+            if (LowerFromAst::$internalFns !== [] && self::ownedByStdlib($fn->name)) { $this->stdlibCallers[$fn->name] = true; }
             if ($fn->ffiSymbol !== null) { $this->ffiFns[$fn->name] = true; }
             if ($fn->claimOrigin !== '') { $this->claimFns[$fn->name] = true; }
             $this->returnTypes[$fn->name] = $module->declaredReturnTypes[$fn->name] ?? $fn->returnType;
@@ -229,9 +233,16 @@ final class TypeCheck
      * A literal null throws outright; a local is tested where the call reads it
      * (`is_null($s) ? throw : $s`). Internal code calling internal code is php's C: no check.
      */
+    private static function ownedByStdlib(string $name): bool
+    {
+        $base = \strtolower(\explode('$', $name)[0]);
+        $cut = \strpos($base, '__');
+        return isset(LowerFromAst::$internalFns['f:' . $base]) || ($cut !== false && $cut > 0 && isset(LowerFromAst::$internalFns['c:' . \substr($base, 0, $cut)]));
+    }
+
     private function nullArgsToInternal(Node $call, string $inFn): void
     {
-        if ($this->libModule || isset($this->internalFns[$inFn])) { return; }
+        if ($this->libModule || isset($this->internalFns[$inFn]) || isset($this->stdlibCallers[$inFn])) { return; }
         $fn = $call->function;
         /** @var array<int, string[]> $reject */
         $reject = [];
