@@ -630,6 +630,32 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 48 (2026-12-04, `spike/native-r48`, on R47 head `d85ca1335`; detail: `stdlib.md` §88) — run-time: constant-list `in_array`, strtr
+
+symfony-app native, 1 worker, `wrk -t2 -c16 -d8s`, same-load back-to-back pairs (load 5-7, other sessions; base = the R47 head built in the same session):
+
+| build | `/` req/s | `/nope` req/s |
+|---|---|---|
+| base (3 / 2 runs) | 8 887, 9 184, 9 216 (mean 9 095) | 2 552, 2 708 (2 630) |
+| final | 10 482, 10 484, 10 530 (mean 10 499) | 2 793, 2 793 |
+
+`/` **+15.4 %**, `/nope` +6 %. Steps (cumulative, `/`): strtr ord loop + cell `===` chain for `in_array` over a concrete list: 9 110 -> 9 900 (+8.7 %); `in_array` literal list fused before typing: 9 237 -> 10 500 (+14 %). Routes `/`, `/nope`, `/?x=1`, `POST /` byte-identical to php `Kernel::handle` (md5 `d3d2bcff...`, `02d890be...`, `aefc8130...`).
+
+Fixed (see §88): the strict `in_array` over a literal string list was never rewritten to a `===` chain in a real app (the haystack is still `vec[cell]` in `InlineClosures`; 153 of 289 call sites); `strtr__bytes` compared one-byte strings per byte (331 -> 90 ns). Dropped with numbers: a borrowed string read at stdlib call sites (noise, the callee boxes its parameters anyway).
+
+Gates (final source): `bin/build --native` x3: gen2 = gen3 = `cc1942fe0a68f463` (gen1 `14e0bb8991fe1bf3` was built by the previous round's compiler, which lacks the new rewrite); `tests/native/run.sh -P 4` **636 / 0**; tally 3 114 cases: 3 107 pass, 3 wrong (`var_dump_closure_nested`, `dyn_prop_parent_subclass_declared`, `dyn_prop_union_isset_magic`), 2 skip (`magic_get_unresolved_method`, `parent_missing_method`), 2 refused (`dyn_prop_isset_untyped_falsy`, `dyn_prop_parent_recv_once`): unchanged. Compile cost (symfony-app cold `-j 8`): 117.5 s, max RSS 2.95 GB (footprint 2.54 GB) vs R46 127.6 s / 2.69 GB (blocks not re-counted: the change removes calls, adds none).
+
+**SHARED files touched (Linux gate owed, CI runs it):** `src/Compile/Mir/Passes/InlineClosures.php` (both backends' front end), `src/Runtime/Stdlib/StringsExtra.php` (strtr, compiled into the LLVM `lib/*.o`).
+
+New top of `/` (self, main thread, 7 534 samples): `writev` 6.2 %, `__recvfrom` 3.2 % (inherent), `__nrt_str_release` 3.1 %, `__nrt_cell_drop` 2.9 %, `__nrt_a_find_str` 2.7 %, `php_strtr__bytes` 2.5 %, `__nrt_a_dtor` 2.4 %, `Container::make` 2.2 %, `__nrt_str_retain` 1.8 %, `__nrt_a_find_int` 1.7 %.
+
+Remaining plan (expected gain on `/`):
+1. `str_starts_with` / `strpos` / `strcmp` family prologue: the whole-program body boxes its string parameters into cells and calls `cell_arg_str` (2 % self + 1.5 % `cell_arg_str` / `cell_str`): find why the parameter local is a cell (isolated MIR is all string), then borrow at the call site (the dropped item becomes useful). ~3 %.
+2. A codegen builtin `strtr(string, const, const)` (A-Z / a-z map -> the SWAR case flip; any other literal pair -> a table built at compile time): 40 calls a request, 2.5 % self + the call floor ~70 ns -> ~1 %. ~2 %.
+3. `Kernel::boot` reset: `ServicesResetter` walks a generator over `ContainerBuilder::doGet` per request (18 % inclusive, app work shared with php); the in-memory container could cache the resettable list (an app / compat change, not the compiler). Up to 8 %.
+4. Release / retain pairs and array dtors (`str_release` 3.1 %, `cell_drop` 2.9 %, `a_dtor` 2.4 %): `Request::initialize`, `contextSwitch` (`Sapi::contextSwitch` drops two arrays per request), `__closure_856` (the event-dispatch closure). Per-site elision needs ownership work; ~3-4 %.
+5. `nrt_clone` is now < 1 %; `/nope` is syscalls (`kevent` idle 8.7 %, two log `write`s 5 %) + FlattenException / VarCloner (inherent php work).
+
 ## Round 47 (2026-12-04, `spike/native-r47`, on R46 head `e650b16e7`) — multi-worker serving: recycling, bounded drain, `Server::CORES`
 
 Changes (prelude, so both backends): `Http\Server::maxRequests(N)` / `maxRss(bytes)` / `drainTimeout(s)` and `Server::CORES` (= `Process\cores()`: online CPUs by `sysconf`, divided by the SMT width on Linux; new `Runtime\Libc\sys_sysconf`); a worker that hit its limit stops accepting, answers what is on its connections with `Connection: close`, exits 75; `Process\Supervisor` restarts a 75 at once (no crash backoff), and after SIGTERM/SIGINT SIGKILLs a child still alive past the drain bound (a worker also arms `SIGALRM` for the same bound). symfony-app: one worker per core, `maxRequests(100000)` (`WORKERS` / `MAX_REQUESTS` env). Tests: `process_cores`, `supervise_recycle`, `supervise_drain_bound`, `http_workers_recycle`, `http_workers_recycle_rss`.
