@@ -67,7 +67,10 @@ trait LowerCellShare
     /** Lowering a method lookup helper (`k`): the arms only raise php's Error for an undefined / inaccessible method. */
     private bool $cellCheck = false;
 
-    /** @param array<string, mixed> $classes */
+    /**
+     * @param array<string, mixed> $classes
+     * @param \Compile\Mir\FunctionDef[] $fns
+     */
     private static function cellShareBegin(array $classes, array $fns = []): void
     {
         self::$cellMeth = [];

@@ -7,6 +7,7 @@ use Compile\Mir\Type;
 /** What one shared cell helper ({@see LowerCellShare}) lowers: its kind, member, quiet flag, operand types and the function that asked for it. */
 final class CellHelperSpec
 {
+    /** @param Type[] $args */
     public function __construct(
         /** `g` offsetGet, `x` offsetExists, `n` offsetUnset, `o` offsetSet, `r` property read, `i` isset, `u` unset, `c` count, `m` method call, `k` method lookup */
         public string $kind,
