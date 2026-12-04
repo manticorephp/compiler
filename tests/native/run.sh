@@ -119,6 +119,7 @@ if [ -z "$filter" ] && [ -z "$linux" ] && [ -z "$arch" ] && [ "${NBE_SCALING:-1}
   MC="$mc" bash "$root/tests/native/arm_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/dyn_share_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/dyn_prelude_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/dyn_lazy_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/cell_share_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/cell_share_meth_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/cell_share_foreach_size.sh" || dyn=1
