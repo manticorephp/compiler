@@ -23,7 +23,8 @@ $kernel->boot();
 $gate = new Async\Mutex();
 
 (new Server('tcp://127.0.0.1:' . (getenv('PORT') ?: '8181')))
-    ->workers((int)(getenv('WORKERS') ?: 1))   // >0 binds once, then forks that many workers under a supervisor
+    ->workers((int)(getenv('WORKERS') ?: Server::CORES))   // >0 binds once, then forks that many workers under a supervisor; default: one per core
+    ->maxRequests((int)(getenv('MAX_REQUESTS') !== false ? getenv('MAX_REQUESTS') : 100000))   // retire a worker after that many requests (0 = never); the supervisor starts a fresh one
     ->maxConnections(512)                      // per worker; the permit is taken BEFORE accept
     ->compat(true)
     ->onError(function (\Throwable $e, Request $req): Response {

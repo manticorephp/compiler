@@ -21,7 +21,8 @@ restart only. Commit `composer.lock` in a real application to pin the package ve
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` | `8181` | TCP port on `127.0.0.1` |
-| `WORKERS` | `1` | worker processes forked under one supervisor |
+| `WORKERS` | one per core | worker processes forked under one supervisor |
+| `MAX_REQUESTS` | `100000` | a worker retires after this many requests and a fresh one takes its place (`0` = never) |
 | `APP_ENV` | `prod` (from `.env`) | Symfony environment; `dev` turns the debug mode on |
 
 ## What differs from a stock Symfony skeleton

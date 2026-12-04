@@ -34,7 +34,49 @@ fiber through the netpoller instead of blocking the process.
 under a supervisor (`Process\supervise`) that reaps and restarts a crashed
 worker and forwards SIGTERM/SIGINT to all of them. The parent serves nothing;
 `serve()` returns once every worker has exited. `workers(0)` (the default)
-serves in-process.
+serves in-process. `workers(Server::CORES)` (`-1`) forks one worker per core:
+`sysconf(_SC_NPROCESSORS_ONLN)`, divided by the SMT width on Linux (the sibling
+list of cpu0); a container CPU quota is not read, so pass a number there. The
+same count is `Process\cores()`.
+
+**Choosing N.** A worker is one process and one thread, so N is the number of
+cores the server may use; a handler that blocks on a slow upstream wants more
+than the cores, a CPU-bound one (a framework kernel behind a mutex) wants about
+the physical core count. Measured on the Symfony example (`examples/symfony-app`,
+native, one request at a time per worker, `wrk -t2`, 10 s, macOS arm64, 10
+cores; the machine was not idle, load average 7-18 from other work):
+
+| workers | `/` req/s (c16) | `/` c64 | `/` p99 c16 | `/nope` req/s (c16) | speed-up |
+|---|---|---|---|---|---|
+| 1 | 8 590 | 8 753 | 7.7 ms | 1 952 | 1.0x |
+| 2 | 15 693 | 16 316 | 6.0 ms | 4 385 | 1.8x |
+| 4 | 29 827 | 31 604 | 4.8 ms | 7 980 | 3.5x |
+| 6 | 37 901 | 44 610 | 5.3 ms | 10 295 | 4.4x |
+| 8 | 45 502 | 46 398 | 3.8 ms | 12 028 | 5.3x |
+| 10 | 40 195 | 46 688 | 6.3 ms | 10 946 | 4.7x |
+
+The knee is at 8 workers (the performance cores plus a share of the efficiency
+ones); past it throughput is flat and the p99 tail grows (`/nope` c64: 59 ms at 8,
+90 ms at 10). Accepts are not exactly fair: a keep-alive connection stays on the
+worker that won its accept, so with 16 connections over 8 workers the busiest
+worker served up to 2.3x the quietest; none was starved. A worker's private
+memory (macOS `footprint`) starts near 4 MB (the booted kernel is shared with the
+parent) and grows with requests; see recycling below.
+
+**Recycling.** `->maxRequests(N)` and `->maxRss(bytes)` (both off by default)
+retire a worker that has answered N requests, or whose resident memory is over
+the limit (checked every 64 requests). The worker stops accepting, answers the
+requests already on its connections with `Connection: close`, and exits with
+status 75; the supervisor starts a replacement at once (no crash backoff) while
+the other workers keep serving, so a client sees no refused connection and no
+reset. `->drainTimeout(s)` (default 30) bounds the drain: a retiring worker is
+terminated after that long, and so is every worker still alive that long after
+SIGTERM/SIGINT reached the supervisor. `Server::stop()` is unchanged.
+The Symfony example leaks ~2.5 KB per request (a worker reached 247 MB after 87 000),
+so it sets `maxRequests(100000)` (`MAX_REQUESTS`; at that value the throughput cost
+is below the noise). With 16 long-lived connections a recycle also reshuffles which
+worker holds which connection, so a small N (5 000) cost 30 % of the throughput of
+a closed loop that never reconnects; real clients reconnect and do not notice.
 
 `Server::onListener($resource)` serves an already-bound listener (socket activation). The server
 does not close a listener it did not open, and it does not make the listener non-blocking for you:
