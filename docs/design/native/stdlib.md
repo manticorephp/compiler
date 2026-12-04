@@ -5744,3 +5744,31 @@ Routes `/`, `/nope`, `/?x=1`, POST `/` byte-identical to php (the `Kernel::handl
 **Guards.** `tests/native/cell_share_meth_size.sh` (limit 1 500 blocks, <= 20 helpers, x1.2 vs 96 classes), `cell_share_foreach_size.sh` (3 300, x1.2); cases `cell_share_meth`, `cell_share_foreach` (26 classes each behind erased receivers; traces, `__call`, visibility, break / continue / return / finally / goto, nested, list), leak case `leak_cell_method`. Negative checks run: the helper key without the argument types fails `cell_share_meth` (`df(1)` vs `df(1,2)`), `current` swapped with `key` fails `cell_share_foreach`, the scope dropped from the key fails `cell_share_meth` (private `hid`).
 
 **Found, not fixed (repro + issue; #888, #889 added by the final tally):** #882 `__call` vs an inaccessible method through an erased receiver, #883 variadic pack passed to `__call` nested, #884 hooked `isset`, #885 `??` skips the `__isset` order, #886 generator `yield $o['b'] ?? 'g'` leaks the dtor result, #887 `foreach ($f() as ...)` over a callable's result refused ("unsupported foreach : cell"). Also: a frame class name may be the first virtual target (`ArrayObject->getIterator`) with many `getIterator` impls when `btShift != 6`.
+
+## 85. Round 44: dynamic-name reference stores and prelude stores share helpers (2026-12-04, `spike/native-r44`)
+
+Base `ac800475b` (R43 head). R43's attribution (`NBE_ATTR=1 NBE_WORKER_TRACE=1`, `-j 8`) put 1.48 M of 7.64 M blocks (19 %) in `StoreDynProp_`; this round found out why each of those bodies was still inline and fixed the three causes in `src/Compile/Native/LowerBags.php` (`outlineDynStores`, `dynOutEligible`, `dynScope`, `dynPropStore`). No shared (non-Native) file changed.
+
+**Why (measured, per site).** One inline store site is ~102-110 k blocks at symfony-app's class set. Sites left inline: DeepClone's hydrators `foreach ($p as $name => &$value) { $o->$name = &$value; }` (5 closures + `finalizeDeferred`; the value is a REF cell of a LOCAL, the outliner accepted only a REF cell of an array element), `PDOStatement::makeObject` (2 sites) and `buildRow` (1) (`isPrelude` owners were skipped), `__mc_unser_set` and the prelude closure `__mc_mysqli_hydrate` (a compiler-synthesized name; a rebound `$this` receiver). Besides, the ref-element store existed twice (int index vs cell index): two helpers of 134 k.
+
+**Change.**
+- Reference store of a local: eligible when the local is a cell; the helper takes it as a by-reference parameter with `refKept` (RefPlan then boxes it for every caller and `refCellExpr` finds a box) and re-creates `$o->$n = &$v` inside. Shape key `reflocal:<ref type>`.
+- Prelude owners: no longer skipped (stdlib-owned bodies still are). `dynScope` appends `:p` to the key for a prelude owner, and the helper is marked `isPrelude` (it keeps seeing every member, as php's internal code does; a user-code helper of the same shape is another body). A compiler-synthesized prelude owner (scope '': `__mc_*`) is skipped: a helper is bigger than its one inline site and its name carries semantics (`__mc_unser_set` skips hooks). The class prefix stays in the helper name (`PDOStatement__ndyn_<hash>`) so `fnClass()` reads what it read.
+- Ref-element index: an int or string key is passed as a cell (`dynIndexType`): one body for `&$a[$i]`, `&$a[$s]`, `&$a[$mixed]`.
+- Not done: a rebound `$this` receiver stays inline (a helper would not know the bind's scope; for prelude code it would, but there is no peer to share with).
+
+**Measured** (symfony-app, v8.1.10 vendor copy, cold object cache, `-j 8`, `NBE_WORKER_TRACE=1`; both runs this session, load 13-40 so times are +/- 10 %):
+
+| | R43 head | R44 |
+|---|---|---|
+| lowered blocks | 7 635 936 | **6 641 245 (-13.0 %)** |
+| lowered ops | 29.22 M | 25.92 M (-11.3 %) |
+| wall | 128.8 s | 116.1 s |
+| user + sys CPU | 364 + 26 s | 322 + 24 s |
+| max RSS / peak footprint | 3.35 / 3.17 GB | 2.96 / 3.16 GB |
+
+Bodies: `PDOStatement::makeObject` 275 k -> 4.6 k and `buildRow` 136 k -> 0.4 k (they call `PDOStatement__ndyn_*`, one 122 k helper for the 3 sites), the five hydrator closures 141 k each -> 0.7 k plus one 128 k reflocal helper, the two ref-element helpers -> one. Largest bodies now: three closure helpers ~134 k (store, ref-element, ...), prelude closure 132 k, `__mc_unser_set` 122 k, the PDO helper 122 k. Routes `/`, `/nope`, `/?x=1`, `POST /` (status, content-type, allow, body md5) identical to php `Kernel::handle`. wrk numbers are in the gate list of the round.
+
+**Guards.** `tests/native/dyn_share_size.sh` now also has 12 ref-local and 24 ref-element functions (int / string index): limit 6 helpers (the R43 compiler makes 12 ref-local and 24 ref-element sites into inline switches or per-index-type bodies); `tests/native/dyn_prelude_size.sh` (PDO `FETCH_CLASS` over 12 classes: <= 3 `PDOStatement__ndyn_` helpers, `makeObject` <= 1000 blocks, was 4 121 at 24 classes for 12 sites of the same program). Cases: `dyn_ref_local_store` (aliasing from functions, methods, a foreach by reference, a bound closure; typed-slot TypeError), `dyn_ref_elem_index_types` (int / string / mixed / float / bool keys, vivified key), `pdo_fetch_dyn_store_prelude` (FETCH_CLASS, FETCH_PROPS_LATE, fetchObject, FETCH_OBJ).
+
+**Found, not fixed.** #890: `fetchAll(PDO::FETCH_CLASS, $c)` with the class name in a variable (`R0::class` through a loop) native "Class not found" (literal works; LLVM works). #891 (repro `tests/aot/repro/wrong/dyn_name_ref_rebind_declared_prop.php`): `$o->$n = &$a[$k]` twice on a DECLARED property prints an address (LLVM) or crashes (native); the new cases bind each dynamic name once for that reason.
