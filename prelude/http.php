@@ -4618,7 +4618,16 @@ final class Server
     private mixed $handler = null;
     private mixed $onError = null;
 
+    /** `workers()` value: one worker per physical core. */
+    public const CORES = -1;
+
     private int $workerCount = 0;
+    private int $maxRequests = 0;
+    private int $maxRss = 0;
+    private float $drainTimeout = 30.0;
+    /** True in a forked worker, once it has been told to retire. */
+    private bool $inWorker = false;
+    private bool $recycled = false;
     private int $maxConnections = 4096;
     private bool $compat = false;
     private bool $captureEcho = true;
@@ -4726,11 +4735,39 @@ final class Server
      * A supervisor restarts a worker that crashes and forwards `SIGTERM` and `SIGINT` to all of them.
      * The parent serves nothing, and `serve()` returns once every worker has exited. `0` (the default)
      * serves in the current process. Ignored when `serve()` is called from inside an `Async` scope.
+     * `Server::CORES` (`-1`) forks one worker per physical core.
      *
-     * @param $n  Number of workers.
+     * @param $n  Number of workers, or `Server::CORES`.
      * @return Server  This server.
      */
     public function workers(int $n): Server { $this->workerCount = $n; return $this; }
+    /**
+     * Retire a worker after it has answered this many requests; `0` (the default) never does.
+     *
+     * Only with `workers(N)`. The worker stops accepting, finishes what is in flight (at most
+     * `drainTimeout()` seconds, then it is killed) and exits; the supervisor starts a fresh one in its
+     * place at once, while the other workers keep serving. It bounds what a slow leak can cost.
+     *
+     * @param $n  Requests per worker life.
+     * @return Server  This server.
+     */
+    public function maxRequests(int $n): Server { $this->maxRequests = $n; return $this; }
+    /**
+     * Retire a worker whose resident memory exceeds this many bytes; `0` (the default) never does.
+     * Checked every 64 requests; the retirement is the one `maxRequests()` describes.
+     *
+     * @param $bytes  Memory ceiling per worker.
+     * @return Server  This server.
+     */
+    public function maxRss(int $bytes): Server { $this->maxRss = $bytes; return $this; }
+    /**
+     * Seconds a retiring worker may spend finishing in-flight requests before it is killed; default 30.
+     * The same bound applies to a `SIGTERM`/`SIGINT` shutdown of the whole server.
+     *
+     * @param $s  Seconds.
+     * @return Server  This server.
+     */
+    public function drainTimeout(float $s): Server { $this->drainTimeout = $s; return $this; }
     /**
      * The ceiling on simultaneous connections for this worker; default 4096 (a live connection costs
      * about 32 KB).
@@ -5027,13 +5064,18 @@ final class Server
         // Bind BEFORE any fork and before any reactor: the children inherit
         // one listener fd and the kernel balances accepts between them.
         $this->bind();
-        if ($this->workerCount > 0) {
-            \Process\supervise($this->workerCount, function (int $i): void {
+        $n = $this->workerCount === self::CORES ? \Process\cores() : $this->workerCount;
+        if ($n > 0) {
+            \Process\supervise($n, function (int $i): void {
+                $this->inWorker = true;
                 \Async\async(function () {
                     \Async\shutdownOn(\SIGTERM, \SIGINT);
                     $this->loop();
                 });
-            });
+                if ($this->recycled) {
+                    exit(\Process\Supervisor::RECYCLE);
+                }
+            }, $this->drainTimeout);
             if ($this->ownsListener && $this->listener !== null) {
                 \fclose($this->listener);
                 $this->listener = null;
@@ -5274,7 +5316,10 @@ final class Server
     private function pump(\Resource $conn, \Buffer\ByteBuffer $buf, Outbox $out, Parser $parser, Takeover $tk): void
     {
         $handled = 0;
-        while (!$this->stopped) {
+        // A retiring worker (recycled) still ANSWERS a request already on its way
+        // (with `Connection: close`) instead of dropping the connection under a
+        // client that has sent it; stop() alone ends the loop at once.
+        while (!$this->stopped || $this->recycled) {
             $parser->reset();
             // The FIRST read of a request waits idleTimeout (a kept-alive
             // connection may sit silent for a long time and that is not an
@@ -5410,6 +5455,9 @@ final class Server
             $tk->res = $res;
             return false;
         }
+        if ($this->inWorker && !$this->stopped && ($this->maxRequests > 0 || $this->maxRss > 0)) {
+            $this->checkRecycle();
+        }
         $keep = $req->isKeepAlive()
             && !$res->wantsClose()
             && !$this->stopped
@@ -5436,6 +5484,23 @@ final class Server
         $keep = $this->writeResponse($conn, $out, $req, $res, $keep);
         $this->statServed = $this->statServed + 1;
         return $keep;
+    }
+
+    /**
+     * Retire this worker once it hit maxRequests / maxRss: stop accepting (the
+     * response being built still goes out, with `Connection: close`), then exit
+     * with the code the supervisor restarts at once. SIGALRM (default action:
+     * terminate) bounds the drain; the supervisor treats that as a crash.
+     */
+    private function checkRecycle(): void
+    {
+        $n = $this->statServed + 1;
+        if (($this->maxRequests > 0 && $n >= $this->maxRequests)
+            || ($this->maxRss > 0 && ($n & 63) === 0 && \memory_get_usage() > $this->maxRss)) {
+            $this->recycled = true;
+            \pcntl_alarm((int)\ceil($this->drainTimeout));
+            $this->stop();
+        }
     }
 
     /** Run a takeover closure; its escape is an error, never the server's end. */

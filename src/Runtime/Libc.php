@@ -706,6 +706,10 @@ function sys_fork(): int {}
 #[Library('c'), Symbol('waitpid'), CType('int')]
 function sys_waitpid(#[CType('int')] int $pid, Ptr $status, #[CType('int')] int $options): int {}
 
+// `long sysconf(int name)` — -1 on error. The _SC_* numbers differ per host: the caller picks.
+#[Library('c'), Symbol('sysconf'), CType('long')]
+function sys_sysconf(#[CType('int')] int $name): int {}
+
 #[Library('c'), Symbol('getpid'), CType('int')]
 function sys_getpid(): int {}
 
