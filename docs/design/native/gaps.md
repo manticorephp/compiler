@@ -630,6 +630,25 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 46 (2026-12-04, `spike/native-r46`; detail: `stdlib.md` §87) — run-time wins on symfony-app from the R45 profile
+
+Five items of the R45 plan, symfony-app native, 1 worker, `wrk -t2 -c16 -d10s`, A/B built from the same tree (base = R45 head `d81258e8c`), same-load back-to-back runs (machine load 17-38 all session, other sessions + docker: only the pairs mean anything):
+
+| build | `/` req/s | `/nope` req/s |
+|---|---|---|
+| base (3 runs) | 6 994, 5 132, 6 960 (mean 6 362) | 1 350, 1 542, 1 673 (1 522) |
+| + strtr table + realpath cache (earlier pairs) | 8 025, 8 149 (base 7 006, 7 047) | 1 932, 1 870 (base 1 629, 1 655) |
+| + cname search + borrowed string reads (s5, 3 runs) | 8 309, 8 195, 8 487 (8 330) | 1 796, 1 848, 1 850 (1 832) |
+| + clone / oview class tree (s6, 3 runs) | 8 032, 9 171, 8 607 (8 603) | 1 929, 2 215, 2 012 (2 052) |
+
+Total `/` +35 %, `/nope` +35 %. Per item: (1) strtr + (2) realpath cache together `/` +15 %, `/nope` +16 % (strtr micro: 790 ns -> 100 ns a call). (3) borrowed reads + (4) name search: `/` ~ +3 % (inside the noise at this load), `/nope` +6 %. (5) class tree: `/` +3 %, `/nope` +12 % (noisy). Routes `/`, `/nope`, `/?x=1`, `POST /` byte-identical to php `Kernel::handle` for every build. Compile cost unchanged: cold `-j 8` 127.9 s / 2.54 GB (base) vs 127.6 s / 2.69 GB (s6).
+
+Compiler blow-up found and fixed on the way (the user-reported 17 GB RSS): my first `nrt_cname` was a table INDEXED by class id. Class ids are `ClassDef::stableId` name hashes (up to 2^31), so the table had ~10^9 rows built with a quadratic `.=` of `pack`: the compiler grew to 4-17 GB and never finished (any program that reaches `get_class`). Not a leak of a produced binary. The shipped version is a sorted `{cid, name}` table through `ObjectRuntime::FIND` (binary search). Guard for the other new cache: `realpath_cache_bounded` (50 000 distinct paths, peak memory flat).
+
+Remaining top of `/` (self, main thread, s5): `nrt_clone` 4.7 % (before the class tree), `__nrt_cell_same` + `array_search` 6.5 % (`in_array` over a constant list in `ServerBag::getHeaders`: not done, no safe cheap lowering found), `strtr__bytes` 4 % (was ~12 %), `__nrt_str_release` / `retain` 6 %, `__nrt_a_dtor` 3.5 %, `cell_arg_str` / `cell_str` 3.5 % (now only from non-builtin stdlib callees such as `str_starts_with`).
+
+Shared (non-Native) files touched: `src/Runtime/Stdlib/StringsExtra.php` (strtr), `Fs.php`, `Io.php`, `FsRest.php` (comment) — **Linux gate owed** (the stdlib is compiled into the LLVM `lib/*.o`).
+
 ## Round 45 (2026-12-04, `spike/native-r45`; detail: `stdlib.md` §86, `class-tables.md` phase F) — lazy-holder store arms, then a run-time profile
 
 **Part 1 (compile size).** The last big dynamic-store cost was not a per-class switch: 4 430 of a helper's 6 057 arms were lazy-ghost holders, kept one-per-class by `storeSig`. Keyed by slot (+ `:lz<tracked>`) they merge: symfony-app cold `-j 8` blocks 6 641 245 -> **6 165 901 (-7.2 %)**, ops 25.92 M -> 24.07 M, user + sys CPU 343 -> 321 s, max RSS 2.71 -> 2.64 GB (R44 baseline rebuilt from the R44 tree in the same session; load 8-25). The six big helpers 122-134 k -> 66-73 k blocks. What is left is one arm per declared slot (3 432 groups) + the name chain + the class-id chain; a table-driven store needs the declaring class name per row (typed Error text): ~500 lines for -2.5 % of the program, not worth it (`stdlib.md` §86). Gates: gen1 == gen2 == gen3 (`644b04b8e53eb2ff`), native 630 / 0 (+ 1 case below), tally 3 109: 3 102 pass, 3 wrong (`var_dump_closure_nested`, `dyn_prop_parent_subclass_declared`, `dyn_prop_union_isset_magic`), 2 skip (`magic_get_unresolved_method`, `parent_missing_method`), 2 refused (`dyn_prop_isset_untyped_falsy`, `dyn_prop_parent_recv_once`): unchanged. Routes `/`, `/nope`, `/?x=1`, `POST /` identical to php `Kernel::handle`.
