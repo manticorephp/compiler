@@ -3870,12 +3870,15 @@ trait LowerObjects
         $b = new LirBuilder($hooked ? self::HVIEW : self::OVIEW);
         $p = $b->param();
         $cid = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        $def = $b->block();
+        $arms = [];
+        foreach ($this->usedClasses as $c => $_) {
+            $arms[$this->ct->classes[$c]->classId] = $b->block();
+        }
+        self::classTree($b, $cid, $arms, $def);
         foreach ($this->usedClasses as $c => $_) {
             $cd = $this->ct->classes[$c];
-            $y = $b->block();
-            $n = $b->block();
-            $b->cbr('eq', $cid, $b->k($cd->classId), false, $y, $n);
-            $b->at($y);
+            $b->at($arms[$cd->classId]);
             /** @var string[] $props */
             $props = [];
             foreach ($cd->propertyNames as $prop) {
@@ -3894,7 +3897,6 @@ trait LowerObjects
                 } else {
                     $b->ret($b->k(0));
                 }
-                $b->at($n);
                 continue;
             }
             $a = $b->f->newVreg();
@@ -3953,8 +3955,8 @@ trait LowerObjects
                 $b->mov($a, $u);
             }
             $b->ret($a);
-            $b->at($n);
         }
+        $b->at($def);
         foreach ($this->usedEnums as $en => $_) {
             $e = self::$enumDefs[$en];
             $y = $b->block();
@@ -4335,12 +4337,15 @@ trait LowerObjects
         $b = new LirBuilder(self::CLONE);
         $p = $b->param();
         $cid = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        $def = $b->block();
+        $arms = [];
+        foreach ($this->cloneClasses as $c => $_) {
+            $arms[$this->ct->classes[$c]->classId] = $b->block();
+        }
+        self::classTree($b, $cid, $arms, $def);
         foreach ($this->cloneClasses as $c => $_) {
             $cd = $this->ct->classes[$c];
-            $y = $b->block();
-            $n = $b->block();
-            $b->cbr('eq', $cid, $b->k($cd->classId), false, $y, $n);
-            $b->at($y);
+            $b->at($arms[$cd->classId]);
             $bc = -1;
             if (\in_array('__mcbuf', $cd->propertyNames, true) && $this->ct->isA($c, 'SplFixedArray')) {
                 // the element buffer is the object's own: the copy gets a deep copy (EmitLlvm's `__mir_nbuf_clone`)
@@ -4385,11 +4390,48 @@ trait LowerObjects
                 $b->call(ObjectRuntime::DTOR_REG, [$q], false);
             }
             $b->ret($q);
-            $b->at($n);
         }
+        $b->at($def);
         $b->trap();
         $b->ret($b->k(0));
         return $b->f;
+    }
+
+    /**
+     * A class-id dispatch as a balanced compare tree (log n compares, not n): `$arms` maps a class id to its entry
+     * block, everything else goes to `$def`. Ids are name hashes, so a table index is out; every arm ends in a `ret`.
+     * @param array<int, \Compile\Native\LirBlock> $arms
+     */
+    private static function classTree(LirBuilder $b, int $cid, array $arms, LirBlock $def): void
+    {
+        \ksort($arms);
+        $ids = \array_keys($arms);
+        self::classTreeRange($b, $cid, $ids, $arms, 0, \count($ids), $def);
+    }
+
+    /**
+     * @param int[] $ids sorted class ids
+     * @param array<int, \Compile\Native\LirBlock> $arms
+     */
+    private static function classTreeRange(LirBuilder $b, int $cid, array $ids, array $arms, int $lo, int $hi, LirBlock $def): void
+    {
+        if ($hi - $lo <= 3) {
+            for ($i = $lo; $i < $hi; $i++) {
+                $next = $b->block();
+                $b->cbr('eq', $cid, $b->k($ids[$i]), false, $arms[$ids[$i]], $next);
+                $b->at($next);
+            }
+            $b->br($def);
+            return;
+        }
+        $mid = \intdiv($lo + $hi, 2);
+        $left = $b->block();
+        $right = $b->block();
+        $b->cbr('lo', $cid, $b->k($ids[$mid]), false, $left, $right);
+        $b->at($left);
+        self::classTreeRange($b, $cid, $ids, $arms, $lo, $mid, $def);
+        $b->at($right);
+        self::classTreeRange($b, $cid, $ids, $arms, $mid, $hi, $def);
     }
 
     // ── magic methods (M4 slice 4) ────────────────────────────────────
