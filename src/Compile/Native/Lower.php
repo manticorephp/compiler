@@ -4444,6 +4444,13 @@ final class Lower
         if ($from === 's') {
             return $this->numOf($n->operand, $n->type->kind === Type::KIND_BOOL ? 'b' : $to);
         }
+        if ($from === 'o' && ($to === 'f' || $to === 'i') && $n->type->kind !== Type::KIND_BOOL && self::enumOf($n->operand->type) === null) {
+            // php warns "Object of class C could not be converted to int|float" and answers 1; a warning is an Error here
+            $this->expr($n->operand);
+            $this->raise('Error', $this->lit('Object of class ' . \ltrim($n->operand->type->class ?? 'object', '\\') . ' could not be converted to ' . ($to === 'f' ? 'float' : 'int')), false);
+            $this->start($this->f->newBlock());
+            return $to === 'f' ? $this->fconst(0.0) : $this->kInt(0);
+        }
         if ($to === 'f') {
             return $this->asF($n->operand);
         }
