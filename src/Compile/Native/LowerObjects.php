@@ -2089,7 +2089,7 @@ trait LowerObjects
         $pt = $this->slotType($c, $n->property);
         $pk = self::kind($pt);
         // (a bare `array` slot too: TypeCheck's guard hands it a cell it checked)
-        $bareArr = $pk === 'a' && (\in_array($pt->element?->kind ?? Type::KIND_CELL, [Type::KIND_CELL, Type::KIND_UNKNOWN], true) || self::typedElems($pt));
+        $bareArr = $pk === 'a' && (\in_array($pt->element?->kind ?? Type::KIND_CELL, [Type::KIND_CELL, Type::KIND_UNKNOWN], true) || self::typedElems($pt) || self::enumArrayParam($pt) !== null);
         if (($pk === 'o' || $bareArr || ($pk === 's' && $pt->class !== 'Ffi\\Ptr')) && self::kind(self::under($n->value)->type) === 'c'
             && self::enumOf($pt) === null && !($n->value instanceof \Compile\Mir\RefCell_)) {
             // a cell into an object / array / string slot: the checks and coercions of the cell path (a raw

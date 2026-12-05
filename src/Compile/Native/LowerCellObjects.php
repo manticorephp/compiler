@@ -1077,6 +1077,14 @@ trait LowerCellObjects
                 $v = $this->typedConv($v, $pt, $this->lit('Cannot assign '), $this->lit($suffix));
                 $this->checkExc($this->stmtLive);
                 $typedCopy = true;
+            } elseif (self::enumArrayParam($pt) !== null) {
+                // an enum-array slot (ordinals): the cases converted, a +1 copy given back below
+                $en = self::enumArrayParam($pt);
+                $this->raiseUsed['TypeError'] = true;
+                $cid = $this->ct->has($en->name) ? $this->ct->classId($en->name) : $en->classId;
+                $v = $this->call(ArrayRuntime::ENUM_ORDS, [$v, $this->kInt($cid), $this->lit('Cannot assign '), $this->lit($suffix)], 'i');
+                $this->checkExc($this->stmtLive);
+                $typedCopy = true;
             }
         } elseif ($pk === 'o' && self::kind($val->type) === 'c' && self::enumOf($pt) === null && ($pt->class ?? '') !== '') {
             // a cell into an object slot: an instance of the declared class (null when nullable), else php's TypeError
