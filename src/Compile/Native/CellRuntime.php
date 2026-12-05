@@ -1545,6 +1545,20 @@ final class CellRuntime
         }
         $b->br($done);
         $b->at($isS);
+        if (!Program::$check) {
+            // a live heap string (rc above the floor) is counted in place; null, immortal and the last release take the helper
+            $sc = $b->block();
+            $sl = $b->block();
+            $b->cbr('eq', $p, 0, true, $done, $sc);
+            $b->at($sc);
+            $srcp = $b->ld($p, MemoryAbi::STRING_RC_OFFSET);
+            $fast = $b->block();
+            $b->cbr('gt', $srcp, $retain ? 0 : 1, true, $fast, $sl);
+            $b->at($fast);
+            $b->st($b->addi($srcp, $retain ? 1 : -1), $p, MemoryAbi::STRING_RC_OFFSET);
+            $b->br($done);
+            $b->at($sl);
+        }
         $b->call($retain ? Runtime::RETAIN : Runtime::RELEASE, [$p], false);
         $b->br($done);
         $b->at($isBig);
