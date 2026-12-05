@@ -992,6 +992,11 @@ trait LowerCellObjects
                 $this->raiseClassMsg($cid, 'Indirect modification of property ', '::$' . $p . ' is not supported here');
                 return $this->cellZero($rk);
             }
+            if (!\in_array(self::kind($this->slotType($k, $p)), ['a', 'c'], true)) {
+                // the arm's class keeps a scalar / object / string under this name: no array to write an element into
+                $this->raiseClassMsg($cid, 'Cannot use a scalar value as an array in ', '::$' . $p);
+                return $this->cellZero($rk);
+            }
             $se = clone $n;
             $se->array = new PropertyAccess_($recv, $p, $this->slotType($k, $p));
             // the front end boxed the value for a cell slot it could not see; the typed write boxes again if it must
