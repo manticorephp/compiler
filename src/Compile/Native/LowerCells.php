@@ -2190,9 +2190,13 @@ trait LowerCells
             $a = $this->probeElem($l->array, $no)[1];
         } else {
             if (self::freshArr($l->array)) {
-                $this->reject('?? on a fresh array temp', '');
+                if ($this->probeFresh === null || $this->probeFresh[0] !== $l->array) {
+                    $this->reject('?? on a fresh array temp', '');
+                }
+                $a = $this->probeFresh[1];
+            } else {
+                $a = $this->arrBase($l->array);
             }
-            $a = $this->arrBase($l->array);
         }
         $kk = $this->keyKind($l->index);
         $key = $this->expr($l->index);
@@ -2831,18 +2835,34 @@ trait LowerCells
         return $r;
     }
 
+    /** @var array{0: Node, 1: int}|null the fresh base array {@see cellElemSet} holds for the probe of `$base[k]` */
+    private ?array $probeFresh = null;
+
     /** `isset($arr[$k])` over cell elements: the key exists and holds a non-null cell. */
     private function cellElemSet(\Compile\Mir\ArrayAccess_ $t): int
     {
         $r = $this->f->newVreg();
         $no = $this->f->newBlock();
         $join = $this->f->newBlock();
+        // `isset(((array) $o)['k'])`: the fresh array is held across the probe, released at the join
+        $fresh = self::freshArr($t->array) && !($t->array instanceof \Compile\Mir\ArrayAccess_);
+        $mark = \count($this->tmpV);
+        if ($fresh) {
+            $a = $this->expr($t->array);
+            $this->pushTmp($a, 'a');
+            $this->probeFresh = [$t->array, $a];
+        }
         $this->probeElem($t, $no);
+        $this->probeFresh = null;
         $this->emit(new LirOp('const', $r, [], 1));
         $this->br($join);
         $this->start($no);
         $this->emit(new LirOp('const', $r, [], 0));
         $this->start($join);
+        if ($fresh) {
+            $this->truncTmp($mark);
+            $this->releaseKind('a', $a);
+        }
         return $r;
     }
 
