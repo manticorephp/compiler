@@ -90,6 +90,7 @@ final class Program
             // (the erasure leaves `unknown` stores of erased closure values: cells)
             MirFixups::cellJoinedLocals($efd);
         }
+        \Compile\Stats::line('native fixups');
         $fns = Lower::reachable($module);
         \Compile\Stats::line('native reachable: ' . (string)\count($fns) . ' functions');
         self::$refCells = $module->hasRefCells || self::refForms($fns) || Lower::dynRefUsed($fns);
@@ -288,6 +289,29 @@ final class Program
         return $p;
     }
 
+    /** NBE_TIME: ms spent with k workers busy, per `$k` (a parallel loop's Gantt summary: the tail is the low-k time) */
+    private static function ganttLine(string $what, array $ev, int $end): void
+    {
+        if (\getenv('NBE_TIME') !== '1' || $ev === []) {
+            return;
+        }
+        /** @var array<int, int> $at */
+        $at = [];
+        $prevT = $ev[0][0];
+        $prevK = $ev[0][1];
+        for ($i = 1, $n = \count($ev); $i < $n; $i++) {
+            $at[$prevK] = ($at[$prevK] ?? 0) + $ev[$i][0] - $prevT;
+            $prevT = $ev[$i][0];
+            $prevK = $ev[$i][1];
+        }
+        $at[$prevK] = ($at[$prevK] ?? 0) + $end - $prevT;
+        \ksort($at);
+        $out = '';
+        foreach ($at as $k => $ns) {
+            $out .= ' ' . (string)$k . '=' . (string)\intdiv($ns, 1000000);
+        }
+        \fwrite(\STDERR, 'native ' . $what . ' gantt (workers busy=ms):' . $out . "\n");
+    }
     /** Functions per lowering chunk at most: a bigger source group is split by name hash ({@see lowerChunks}) */
     private const CHUNK_FNS = 256;
     /** Lowered ops a function is reckoned at when deciding whether forked lowering pays ({@see PAR_MIN}) */
@@ -421,6 +445,11 @@ final class Program
         $failMsg = '';
         $whyFail = 'the workers could not start';
         $left = \count($chunks);
+        /** @var list<array{0: int, 1: int}> $gev */
+        $gev = [[\hrtime(true), 0]];
+        $wtr = \getenv('NBE_CHUNK_TRACE') === '1' && \getenv('NBE_TIME') === '1';
+        /** @var array<int, int> $gt0 */
+        $gt0 = [];
         while ($ok && $left > 0) {
             for ($w = 0; $w < $n && $next < \count($chunks); $w++) {
                 if (isset($busy[$w])) {
@@ -431,8 +460,10 @@ final class Program
                     break;
                 }
                 $busy[$w] = $next;
+                $gt0[$w] = \hrtime(true);
                 $next++;
             }
+            $gev[] = [\hrtime(true), \count($busy)];
             if (!$ok || $busy === []) {
                 $ok = false;
                 break;
@@ -449,6 +480,10 @@ final class Program
             $cw = (int)$busy[$w];
             unset($busy[$w]);
             $res = Wire::recv($resFd[$w]);
+            if ($wtr) {
+                \fwrite(\STDERR, 'native lowering chunk ' . (string)$cw . ' (' . (string)\count($chunks[$cw]) . ' bodies, ' . $fns[$chunks[$cw][0]]->file . '): ' . (string)\intdiv(\hrtime(true) - $gt0[$w], 1000000) . " ms\n");
+            }
+            $gev[] = [\hrtime(true), \count($busy)];
             if ($res === null || !\str_starts_with($res, '1:R')) {
                 // (a refusal only: an internal error falls back to the in-process lowering, which reports it with its trace)
                 $failMsg = $res !== null && (Wire::unpack($res)[2] ?? '') === 'R' ? (string)(Wire::unpack($res)[1] ?? '') : '';
@@ -485,6 +520,7 @@ final class Program
             }
             $left--;
         }
+        self::ganttLine('lowering', $gev, \hrtime(true));
         /** @var list<string> $deltas */
         $deltas = [];
         for ($w = 0; $w < $n; $w++) {
@@ -785,6 +821,7 @@ final class Program
             }
         }
         $inl = new Inline($lirs, $leaves, $relocs);
+        \Compile\Stats::line('native inline built');
         $time = \getenv('NBE_TIME') === '1';
         $cache = Inline::$trace ? null : PartCache::open();
         // objects mode (docs/design/native/object-chunks.md): every function selected, one object per lowering chunk;
@@ -797,6 +834,7 @@ final class Program
         self::$chunkKey = [];
         /** @var array<string, list<string>> $pre chunk-cache hits: symbol → its bundle entry */
         $pre = self::$objOn && $cache !== null && self::$chunkOf !== [] ? self::chunkHits($lirs, $inl, $cache, $assert, $p) : [];
+        \Compile\Stats::line('native chunk hits done');
         // the skeletons are read: each parked body is next read whole, from its text
         Skel::release($lirs);
         \Compile\Stats::line('native inline graph');
@@ -1487,6 +1525,8 @@ final class Program
         }
         $done = \count($pre);
         $tw = \hrtime(true);
+        /** @var list<array{0: int, 1: int}> $gev */
+        $gev = [[$tw, 0]];
         while ($done < $m) {
             for ($w = 0; $w < $n; $w++) {
                 if (isset($busy[$w]) || isset($dead[$w]) || $heap->empty()) {
@@ -1503,6 +1543,7 @@ final class Program
                     }
                 }
             }
+            $gev[] = [\hrtime(true), \count($busy)];
             if ($busy === []) {
                 if ($heap->empty()) {
                     throw new \LogicException('native: parallel inline loop stalled with ' . (string)($m - $done) . ' functions left');
@@ -1538,6 +1579,7 @@ final class Program
                 }
             }
         }
+        self::ganttLine('inline loop', $gev, \hrtime(true));
         $cache = self::$openCache;
         for ($w = 0; $w < $n; $w++) {
             if (!isset($dead[$w]) && Wire::send($jobFd[$w], Wire::pack(['Q']))) {

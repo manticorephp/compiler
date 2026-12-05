@@ -163,6 +163,8 @@ trait LowerClosures
     private static array $fnTab = [];
     /** @var array<int, array{0: string, 1: string, 2: string}> [class, method, thunk] rows (callable arrays, `C::m`) */
     private static array $methTab = [];
+    /** @var array<string, bool> `class\0method\0thunk` of every {@see $methTab} row (the membership test of {@see callableRound}) */
+    private static array $methTabSeen = [];
     /** @var array<string, bool> classes named by a static callable (`'C::m'`, `[C::class, 'm']`) */
     private static array $staticClasses = [];
     /** @var array<string, bool> string literals of the reachable code */
@@ -212,6 +214,7 @@ trait LowerClosures
         self::$dynCalls = false;
         self::$fnTab = [];
         self::$methTab = [];
+        self::$methTabSeen = [];
         self::$staticClasses = [];
         self::$strLits = [];
         self::$litFrom = [];
@@ -1018,9 +1021,10 @@ trait LowerClosures
                     $out[] = $mfn;
                     $out[] = $th;
                 }
-                $row = [$c, $m, $th];
-                if (!\in_array($row, self::$methTab, true)) {
-                    self::$methTab[] = $row;
+                $rk = $c . "\0" . $m . "\0" . $th;
+                if (!isset(self::$methTabSeen[$rk])) {
+                    self::$methTabSeen[$rk] = true;
+                    self::$methTab[] = [$c, $m, $th];
                 }
             }
         }

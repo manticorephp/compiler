@@ -483,7 +483,7 @@ final class Inline
                 }
             }
         }
-        \ksort($seen, \SORT_STRING);
+        \ksort($seen);
         $out = '';
         foreach ($seen as $c => $_) {
             $c = (string)$c;
@@ -515,7 +515,7 @@ final class Inline
                 $seen[$c] = true;
             }
         }
-        \ksort($seen, \SORT_STRING);
+        \ksort($seen);
         $out = '';
         foreach ($seen as $c => $_) {
             $c = (string)$c;

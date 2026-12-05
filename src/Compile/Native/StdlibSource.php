@@ -784,6 +784,7 @@ final class StdlibSource
                 \Compile\Stats::line('native stdlib round ' . (string)$round . ' stopped: ' . $e->getMessage());
                 return $module;
             }
+            \Compile\Stats::line('native extern walk');
             $more = false;
             /** @var string[] $missed */
             $missed = [];

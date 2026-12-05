@@ -394,6 +394,7 @@ final class Lower
                 self::$closureFromAny = true;
             }
         }
+        \Compile\Stats::line('native reach walk');
         $fns = self::outlineDynStores($fns, $m->classes);
         return self::cellShareBuild($fns);
     }
