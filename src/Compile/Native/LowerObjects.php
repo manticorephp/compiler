@@ -2723,7 +2723,8 @@ trait LowerObjects
         // an omitted trailing argument whose constant default differs between targets: each arm passes its own
         $diffAt = -1;
         foreach ($fds as $fd) {
-            if (\count($fd->params) === \count($fd0->params) && isset($fd->params[0]) && $fd->params[0]->name === 'this' && self::methodRetSig($fd) !== self::methodRetSig($fd0)
+            // (the arms may differ in trailing optional parameters: each arm's call binds the written arguments to its own list)
+            if ((\count($fd->params) === \count($fd0->params) || (\count($whole) < \count($fd->params) && \count($whole) < \count($fd0->params))) && isset($fd->params[0]) && $fd->params[0]->name === 'this' && self::methodRetSig($fd) !== self::methodRetSig($fd0)
                 && $boxed && !RefPlan::retBox($fd) && !RefPlan::retBox($fd0)) {
                 // the targets answer different classes (a narrowed return): each arm boxes into the caller's cell
                 return $this->dispatchBoxed($byFn, $recv, $whole, $live, $fa);
@@ -2731,7 +2732,8 @@ trait LowerObjects
             if (self::methodRetKind($fd) !== self::methodRetKind($fd0)
                 || self::takesThis($fd) !== $self || RefPlan::retBox($fd) !== RefPlan::retBox($fd0)
                 || isset(Program::$cellRet[$fd->name]) !== isset(Program::$cellRet[$fd0->name])) {
-                $this->reject('dispatch of ' . $method . ' over differing signatures', '');
+                $this->reject('dispatch of ' . $method . ' over differing signatures', $fd0->name . ' (' . self::methodRetKind($fd0) . (RefPlan::retBox($fd0) ? ' box' : '') . (isset(Program::$cellRet[$fd0->name]) ? ' cellRet' : '') . ') vs ' . $fd->name . ' ('
+                    . self::methodRetKind($fd) . (RefPlan::retBox($fd) ? ' box' : '') . (isset(Program::$cellRet[$fd->name]) ? ' cellRet' : '') . (self::takesThis($fd) !== $self ? ' this' : '') . ')');
             }
             foreach ($fdA->params as $i => $pa) {
                 $p = $fd->params[$i] ?? null;
