@@ -1492,6 +1492,8 @@ trait LowerClasses
                 // TABLE never had this bug because `$methodNames` accumulates;
                 // here `$ownNames` never grew.
                 if (isset($ownNames[$tm->name])) { continue; }
+                // an abstract requirement provides nothing: a later trait's body (or the parent's) still counts
+                if ($tm->isAbstract) { continue; }
                 $ownNames[$tm->name] = true;
                 $methods[] = $tm;
             }
