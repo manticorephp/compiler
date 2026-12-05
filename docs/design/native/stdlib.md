@@ -5831,3 +5831,12 @@ Base = epic head `1c6e5e986`. symfony-app native, 1 worker, `wrk -t2 -c16 -d8s`,
 - **Dropped: array dtor walk skip, retain/release pair removal in `Request::initialize` / `Sapi::contextSwitch` / `__closure_856`:** no general low-risk lowering found in this round.
 
 Result `/` 11 040 -> 13 640 (+23.6 %), `/nope` 2 830 -> 3 070 (+8.5 %). Routes byte-identical to php `Kernel::handle`. Cold `-j 8` symfony-app: 114.9 s, 2.98 GB RSS (R48: 117.5 s, 2.95 GB).
+
+## 90. Round 50: compile wall of symfony-app, two quadratics (2026-12-05, `spike/native-r50`)
+
+Detail of gaps.md Round 50. New instrumentation (no behaviour): `MANTICORE_PHASE_TRACE=1` lines `native extern walk`, `native fixups`, `native reach walk`, `native inline built`, `native chunk hits done`; `NBE_TIME=1` prints a Gantt summary per forked loop (`native lowering gantt (workers busy=ms): ...`, `native inline loop gantt ...`: ms spent with k workers busy, the tail is the low-k time); `NBE_CHUNK_TRACE=1` (with `NBE_TIME=1`) prints each lowering chunk's wall in the parent.
+
+- **`callableRound` row dedupe** (`LowerClosures`): `in_array($row, self::$methTab, true)` -> `isset(self::$methTabSeen[$c . "\0" . $m . "\0" . $th])`. Both `walk()` calls (the stdlib extern round and `reachable`) paid O(rows^2) array compares: 8 s + 7.7 s of one core -> 3 s + 3.9 s.
+- **`Inline::chunkState` / the callee-set text**: `ksort($seen, SORT_STRING)` -> `ksort($seen)` (keys are callee symbols, never numeric strings, so the default byte order is the same; it takes the native `__mc_sort_assoc` path, not `uksort` + closure + per-byte `strcmp`): chunk keys 2.8 -> 1.3 s cold.
+- Profiling recipe: `sample <pid> N -file f` at the moment a `stats:` line appears (`/usr/bin/grep` the log from the driver script); the `Sort by top of stack` table names the loop.
+- Not changed, with numbers (gaps.md): lowering chunk split (workers 8 busy for 3.7 of 4.6 s), inline loop schedule (8 busy 24.8 of 25.2 s), EH leaves in the workers, MirFixups fusion.
