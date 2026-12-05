@@ -213,6 +213,10 @@ trait LowerObjects
         if ($def instanceof \Compile\Mir\Call && $def->function === '__mir_to_cell' && \count($def->args) === 1) {
             $def = $def->args[0];
         }
+        if ($def instanceof \Compile\Mir\IntConst && !self::fits48($def->value) && !($def->value >= -(1 << 52) && $def->value < -(1 << 47))) {
+            // (a PHP_INT_MAX-sized default has no inline cell word: `__main` stores it boxed)
+            return false;
+        }
         return $def instanceof \Compile\Mir\IntConst || $def instanceof \Compile\Mir\BoolConst || $def instanceof \Compile\Mir\FloatConst
             || $def instanceof \Compile\Mir\StringConst || $def instanceof \Compile\Mir\NullConst
             || ($def instanceof \Compile\Mir\ArrayLit && \count($def->elements) === 0);
