@@ -662,6 +662,10 @@ trait LowerCells
     /** A fresh arithmetic cell `$c` read as the node's typed result (MIR typed it int / float), then dropped. */
     private function typedResult(Type $t, int $c): int
     {
+        if ($t->kind === Type::KIND_BOOL) {
+            // a number read at a bool site: php's truthiness
+            return $this->cellTruthyOf($c, true);
+        }
         if ($t->kind !== Type::KIND_INT && $t->kind !== Type::KIND_FLOAT) {
             $this->reject('cell arithmetic into', $t->toString());
         }
