@@ -1204,6 +1204,10 @@ trait LowerArrays
                 // as a `?array` static's null); a lazy init then runs again
                 $h = $this->f->newVreg();
                 $this->emit(new LirOp('cset', $h, [$this->ldw($this->staticSlot($t->global, 'a'), 0), $this->kInt(0)], 0, false, '', 'ne'));
+            } elseif ($t instanceof \Compile\Mir\StaticProp_ && self::kind($t->type) === 'o' && self::enumOf($t->type) === null) {
+                // an object static (`isset(self::$reader)` before a lazy init): set unless null
+                $h = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $h, [$this->expr($t), $this->kInt(0)], 0, false, '', 'ne'));
             } elseif ($t instanceof \Compile\Mir\Call && self::kind($t->type) === 'c') {
                 // a desugared read the front end hands isset as a call (`isset($GLOBALS[$k])`: `__mc_globals`): set unless null
                 $c = $this->expr($t);
