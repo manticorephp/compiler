@@ -1469,6 +1469,20 @@ trait EmitLlvmCalls
         return $out;
     }
 
+    /**
+     * `f(): Argument #N ($p) ` for argument index $pi of a USER function's by-ref parameter, '' for a
+     * prelude / stdlib callee (its by-ref parameters are out-parameters).
+     */
+    private function byRefArgErrCtx(string $fname, int $pi): string
+    {
+        if (!isset($this->userFnNames[$fname])) { return ''; }
+        $cut = \strpos($fname, '__');
+        $display = $cut === false || $cut <= 0 ? $fname : \substr($fname, 0, $cut) . '::' . \substr($fname, $cut + 2);
+        $names = $this->sigs->paramNames[$fname] ?? [];
+        $argNo = $pi + 1 - (($names[0] ?? '') === 'this' ? 1 : 0);
+        return $display . '(): Argument #' . (string)$argNo . ' ($' . (string)($names[$pi] ?? '') . ') ';
+    }
+
     /** The first by-reference parameter of $fname among its first $argc, or -1: php only complains about one it passes. */
     private function firstRefParamBelow(string $fname, int $argc): int
     {
@@ -3318,6 +3332,32 @@ trait EmitLlvmCalls
                         $out .= '  ' . $sel . ' = select i1 ' . $has . ', i64 ' . $ev . ', i64 ' . $dv . "\n";
                         $ev = $sel;
                     }
+                    if ($calleeRefs[$capCnt + $pi] ?? false) {
+                        // A by-ref param dereferences what it is handed: a REF element binds its box
+                        // (a cell param), anything else a scratch slot holding the value (php's
+                        // temporary) — the same binding {@see emitSpreadFill} gives a named callee.
+                        $rs = $this->ssa->allocReg();
+                        $out .= '  ' . $rs . " = alloca i64\n";
+                        $out .= '  store i64 ' . $ev . ', ptr ' . $rs . "\n";
+                        $ra = $this->ssa->allocReg();
+                        $out .= '  ' . $ra . ' = ptrtoint ptr ' . $rs . " to i64\n";
+                        $ev = $ra;
+                        $rpt = $calleeParams[$capCnt + $pi] ?? null;
+                        if ($rpt === null || $rpt->kind === Type::KIND_CELL || $rpt->kind === Type::KIND_UNKNOWN) {
+                            $rw = $this->ssa->allocReg();
+                            $out .= '  ' . $rw . ' = call i64 @__mir_array_raw_value_at(ptr ' . $arr
+                                  . ', i64 ' . (string)($pi - $base) . ")\n";
+                            $tg = $this->ssa->allocReg();
+                            $out .= '  ' . $tg . ' = and i64 ' . $rw . ', ' . (string)(~\Compile\MemoryAbi::CELL_PAYLOAD_MASK) . "\n";
+                            $isr = $this->ssa->allocReg();
+                            $out .= '  ' . $isr . ' = icmp eq i64 ' . $tg . ', ' . (string)\Compile\MemoryAbi::CELL_REF_TAG_BITS . "\n";
+                            $bx = $this->ssa->allocReg();
+                            $out .= '  ' . $bx . ' = and i64 ' . $rw . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
+                            $sel = $this->ssa->allocReg();
+                            $out .= '  ' . $sel . ' = select i1 ' . $isr . ', i64 ' . $bx . ', i64 ' . $ra . "\n";
+                            $ev = $sel;
+                        }
+                    }
                     $argList .= ', i64 ' . $ev;
                     $argTypes .= ', i64';
                     $pi = $pi + 1;
@@ -4382,9 +4422,28 @@ trait EmitLlvmCalls
      * Leaves the scratch address in `lastValue` and the caller-slot / scratch
      * pair in {@see $refBoxSlot} / {@see $refBoxTmp} for the post-call rebox.
      */
-    private function emitByRefCellUnboxArg(Node $a, ?Type $pt = null): string
+    private function emitByRefCellUnboxArg(Node $a, ?Type $pt = null, string $errCtx = ''): string
     {
-        $out = $this->byRefAddrOf($a);
+        $out = '';
+        // A user function's non-nullable scalar parameter refuses php's null, and a key the
+        // address-taking below would VIVIFY is one: the test runs first, on a pure element read,
+        // and raises once the key exists, as php does.
+        $unset = '';
+        if ($errCtx !== '' && $pt !== null && ($this->isByRefScalarParam($pt) || $pt->kind === Type::KIND_STRING)
+            && $this->isPureElementRead($a)) {
+            $out .= $this->emitNode(new \Compile\Mir\Isset_([$a], Type::bool_()));
+            $unset = $this->ssa->allocReg();
+            $out .= '  ' . $unset . ' = icmp eq i64 ' . $this->lastValue . ", 0\n";
+        }
+        $out .= $this->byRefAddrOf($a);
+        if ($unset !== '') {
+            $addr = $this->lastValue;
+            $eb = $this->refElemBase;
+            $out .= $this->emitThrowIf($unset, 'TypeError', $errCtx . 'must be of type ' . $pt->toString() . ', null given');
+            $this->refElemBase = $eb;
+            $this->lastValue = $addr;
+            $this->lastValueType = 'i64';
+        }
         $slotAddr = $this->lastValue;
         $sp = $this->ssa->allocReg();
         $out .= '  ' . $sp . ' = inttoptr i64 ' . $slotAddr . " to ptr\n";
@@ -4412,8 +4471,13 @@ trait EmitLlvmCalls
             // the scratch holds the decoded value, re-boxed by type after.
             $this->lastValue = $cv;
             $this->lastValueType = 'i64';
-            $this->intGuardOff = true;
+            // The cell's current value is a user function's INPUT when it names its own
+            // parameter (`inc($m[2])` over `int &$n`: null is php's TypeError). Any other
+            // callee's by-ref parameter is an out-parameter, and a null there is no argument.
+            $this->intGuardOff = $errCtx === '';
+            $this->unboxArgCtx = $errCtx;
             $out .= $this->unboxCellToType($pt);
+            $this->unboxArgCtx = '';
             $this->intGuardOff = false;
             if ($this->lastValueType === 'double') {
                 $bits = $this->ssa->allocReg();
@@ -5189,6 +5253,14 @@ trait EmitLlvmCalls
         $pk = $pt->kind;
         return $pk === Type::KIND_UNKNOWN || $pk === Type::KIND_ARRAY
             || $this->isByRefPtrParam($pt) || $this->isByRefScalarParam($pt);
+    }
+
+    /** `$local[<const or local>]`: reading it twice has no side effect. */
+    private function isPureElementRead(Node $a): bool
+    {
+        if ($a->kind !== Node::KIND_ARRAY_ACCESS || $a->array->kind !== Node::KIND_LOAD_LOCAL) { return false; }
+        $k = $a->index->kind;
+        return $k === Node::KIND_INT_CONST || $k === Node::KIND_STRING_CONST || $k === Node::KIND_LOAD_LOCAL;
     }
 
     /** A raw string / object-pointer by-ref param: re-boxed by its own kind. */
@@ -6076,7 +6148,8 @@ trait EmitLlvmCalls
         $sym = '@' . $this->mirHelperSym('__mc_spbind');
         $badkey = $this->spreadBadKeyHelper();
         $msgs = $this->coerceMsgTable(['Argument must be of type int, null given',
-            'Argument must be of type int, array given', 'Argument must be of type int, string given']);
+            'Argument must be of type int, array given', 'Argument must be of type int, string given',
+            'Argument must be of type int, float given']);
         $this->rt->needsTagged = true;
         $this->rt->needsCellToIntArg = true;
         $this->rt->needsStrtol = true;
@@ -6888,7 +6961,7 @@ trait EmitLlvmCalls
             && $a->kind === Node::KIND_PROPERTY_ACCESS
             && $a->type->kind === Type::KIND_CELL
             && $a->object->kind === Node::KIND_LOAD_LOCAL
-            && \in_array($pt->kind, [Type::KIND_STRING, Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL, Type::KIND_OBJ, Type::KIND_UNION], true)
+            && \in_array($pt->kind, [Type::KIND_STRING, Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL, Type::KIND_OBJ, Type::KIND_UNION, Type::KIND_CELL], true)
             && $this->propertyOffsetOrNull($a->object, $a->property) === null
             && $this->fixedPropertyHolders($a->property) !== [];
         if ($erasedScalar) {
@@ -6898,6 +6971,15 @@ trait EmitLlvmCalls
             if ($fl !== '') { $out .= $this->rcRetainReg($this->lastValue, $fl); }
         } elseif (!$erasedProp || $seedIsCell) {
             $out .= $this->ownRefSeed($a, $this->lastValue);
+            if ($erasedProp && $this->own->hookFreshRead($a)) {
+                // a fresh read (a typed slot's cellified copy) is the temp's own count: the seed takes one more, as a
+                // borrowed read's does, because the write-back below gives one back
+                $keep = $this->lastValue;
+                $keepT = $this->lastValueType;
+                $out .= $this->rcRetainReg($keep, 'cell');
+                $this->lastValue = $keep;
+                $this->lastValueType = $keepT;
+            }
         }
         $seedCell = $this->lastValue;
         if ($seedIsCell) {
@@ -7080,17 +7162,34 @@ trait EmitLlvmCalls
             $out .= '  call void @__mir_array_release_buf(ptr ' . $src . ")\n";
             $a->type = $paramType;
         } elseif ($collect && $paramType !== null && !$paramType->hasShape() && !$a->type->hasShape()
-            && $this->needsDeCellify($paramType, $a->type)
-            && $this->freshRcArgFlavor($a) === '') {
-            // A BORROWED cell-element array (a local whose whole stores disagree,
-            // retyped after the callee was bound to a concrete element: #376,
-            // #384) handed to a concrete-element param. The callee reads raw
+            && ($this->needsDeCellify($paramType, $a->type) || $this->trampCellArrayArg($a, $paramType))) {
+            // A cell-element array handed to a concrete-element param: a local
+            // whose whole stores disagree (#376, #384), or an owned temp such as
+            // a generic call's cell-floored result (#724). The callee reads raw
             // words, so it gets a co-owning typed copy; the copy is the call's
-            // own temp and goes after the call, whatever the arg's own release.
+            // own temp and goes after the call. An owned source is given back
+            // now, as the store boundary does ({@see decellifyFromTemp}), and is
+            // no longer the caller's to release.
+            if ($a->type->kind === Type::KIND_CELL) {
+                // the trampoline's pack element: the array behind the tag
+                $out .= $this->coerceToI64();
+                $w = $this->ssa->allocReg();
+                $out .= '  ' . $w . ' = and i64 ' . $this->lastValue . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
+                $this->lastValue = $w;
+            }
             $out .= $this->coerceToPtr();
+            $src = $this->lastValue;
+            $srcFlavor = $this->cellifySourceFlavor($a);
+            $this->unboxArgCtx = $this->claimArgHeads[\spl_object_id($a)] ?? '';
             $out .= $this->emitCellArrayToTyped($paramType, true);
+            $this->unboxArgCtx = '';
             $out .= $this->coerceToI64();
-            $this->litElemDropRegs[] = $this->lastValue;
+            $copy = $this->lastValue;
+            $out .= $this->decellifyFromTemp($src, $srcFlavor);
+            if ($srcFlavor !== '') { $this->decellifiedArgTemps[\spl_object_id($a)] = $a; }
+            $this->lastValue = $copy;
+            $this->lastValueType = 'i64';
+            $this->litElemDropRegs[] = $copy;
             $this->litElemDropFlavors[] = '!' . $this->discardReleaseFlavor($paramType);
         } elseif ($paramType !== null && $this->enumOrdinalsIntoErased($a->type, $paramType)
             && $a->type->element !== null && $this->isEnumType($a->type->element)
@@ -7124,6 +7223,18 @@ trait EmitLlvmCalls
             $this->lastValueType = 'double';
         }
         return $out;
+    }
+
+    /**
+     * A trampoline's argument — an element of its `mixed[]` pack, so a cell — bound to a parameter with a concrete
+     * element claim. The call-site scan does not floor the parameter to cells for it
+     * ({@see InferTypes::callArgElemsAt}), so the call hands the callee a typed copy decoded by the buffer's own
+     * hint, the boundary a cell-element array at a concrete parameter takes; the caller's buffer is left alone.
+     */
+    private function trampCellArrayArg(Node $a, Type $paramType): bool
+    {
+        return $this->frame->isTrampoline && $a->type->kind === Type::KIND_CELL
+            && $this->needsDeCellify($paramType, Type::vec(Type::cell()));
     }
 
     /**
@@ -7384,7 +7495,7 @@ trait EmitLlvmCalls
                 // scratch slot holding the decoded payload, then re-box what it
                 // left back into the caller's slot. Passing the cell slot
                 // directly makes the callee deref the tag bits.
-                $out .= $this->emitByRefCellUnboxArg($a, $ptypes[$ai] ?? null);
+                $out .= $this->emitByRefCellUnboxArg($a, $ptypes[$ai] ?? null, $this->byRefArgErrCtx($c->function, $ai));
                 $argList .= 'i64 ' . $this->lastValue;
                 $reboxSlots[] = $this->refBoxSlot;
                 $reboxTmps[] = $this->refBoxTmp;

@@ -295,11 +295,16 @@ final class ResolveMethodFcc implements Pass
             $t = $p->siteRefinedFrom !== null ? $p->siteRefinedFrom : $p->type;
             if ($typesDiffer) { $t = Type::cell(); }
             $ref = false;
-            foreach ($cands as $c) { if ($c->params[$j]->byRef) { $ref = true; } }
+            $kept = false;
+            foreach ($cands as $c) {
+                if ($c->params[$j]->byRef) { $ref = true; }
+                if ($c->params[$j]->refKept) { $kept = true; }
+            }
             // A lone implementer's defaults ARE the callee's own.
             $np = new Param(name: $p->name, type: $t, byRef: $ref, variadic: $p->variadic,
                 default: ($nc === 1 && $p->default !== null) ? NodeClone::node($p->default) : null);
             $np->arrayHinted = $p->arrayHinted;
+            $np->refKept = $kept;
             $params[] = $np;
         }
         if (!$modesDiffer && !($typesDiffer && $anyRef)) {
@@ -397,13 +402,17 @@ final class ResolveMethodFcc implements Pass
             $p = $first->params[$j];
             $t = $p->siteRefinedFrom !== null ? $p->siteRefinedFrom : $p->type;
             $ref = false;
+            $kept = false;
             foreach ($cands as $c) {
                 $q = $c->params[$j];
                 if ($q->byRef) { $ref = true; }
+                if ($q->refKept) { $kept = true; }
                 $qt = $q->siteRefinedFrom !== null ? $q->siteRefinedFrom : $q->type;
                 if ($qt->kind !== $t->kind) { $t = Type::cell(); $needArms = true; }
             }
-            $params[] = new Param(name: $p->name, type: $t, byRef: $ref, variadic: false, default: null);
+            $np = new Param(name: $p->name, type: $t, byRef: $ref, variadic: false, default: null);
+            $np->refKept = $kept;
+            $params[] = $np;
             $loads[] = new LoadLocal($p->name, $t);
         }
         $rest = $fn->params[1];
@@ -457,6 +466,7 @@ final class ResolveMethodFcc implements Pass
             $def = $p->default === null ? null : NodeClone::node($p->default);
             $np = new Param(name: $p->name, type: $t, byRef: $p->byRef, variadic: $p->variadic, default: $def);
             $np->arrayHinted = $p->arrayHinted;
+            $np->refKept = $p->refKept;
             $params[] = $np;
             $loads[] = new LoadLocal($p->name, $t);
         }

@@ -16,8 +16,14 @@ $r = range(1, 3);
 $f = new F($r);
 var_dump($r);
 
+// [1, null, 'z'] breaks the list<int> claim: the TypeError is raised at the call (php does not check a
+// docblock; this expected output is hand-written) and the caller's array stays as it was.
 $l = [1, null, 'z'];
-$q = new Q($l);
+try {
+    $q = new Q($l);
+} catch (\TypeError $e) {
+    echo 'TypeError: ', $e->getMessage(), "\n";
+}
 var_dump($l);
 
 $m = range(4, 6);

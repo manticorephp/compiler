@@ -1,0 +1,4 @@
+before
+dtor local
+h1: RuntimeException: boom
+dtor global

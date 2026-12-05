@@ -1,0 +1,32 @@
+strtoupper(): Argument #1 ($string) must be of type string, null given
+strtolower(): Argument #1 ($string) must be of type string, null given
+substr(): Argument #1 ($string) must be of type string, null given
+str_repeat(): Argument #1 ($string) must be of type string, null given
+strlen(): Argument #1 ($string) must be of type string, null given
+ord(): Argument #1 ($character) must be of type string, null given
+trim(): Argument #1 ($string) must be of type string, null given
+str_pad(): Argument #1 ($string) must be of type string, null given
+ucfirst(): Argument #1 ($string) must be of type string, null given
+strrev(): Argument #1 ($string) must be of type string, null given
+explode(): Argument #2 ($string) must be of type string, null given
+str_contains(): Argument #1 ($haystack) must be of type string, null given
+0
+<>[]truefalsedflt
+NULL
+AB
+ab
+a
+abab
+2
+97
+ab
+ab*
+Ab
+ba
+1
+true
+0
+<ab>[ab]falsefalseab
+string(2) "ab"
+round(): Argument #1 ($num) must be of type int|float, null given
+3

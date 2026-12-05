@@ -132,6 +132,7 @@ final class EmitLlvm implements EmitVisitor
     use EmitLlvmObjects;
     use EmitLlvmFiber;
     use EmitLlvmCellGuard;
+    use EmitLlvmNum;
 
     public function name(): string { return 'emit-llvm'; }
 
@@ -273,6 +274,12 @@ final class EmitLlvm implements EmitVisitor
     private array $lazyHolders = [];
     /** The `$o->$name` an isset / `??` is testing: inaccessible reads as unset there, not an Error. */
     private ?Node $dynQuietRead = null;
+    /** The `$o->p` an isset / `??` is testing: an erased receiver that is no object reads as null there, not an Error. */
+    private ?Node $propQuietRead = null;
+    /** @var string[] per open erased-receiver read ({@see erasedRecvGuard}): its null-arm label, '' when it throws instead */
+    private array $erRecvNul = [];
+    /** @var string[] index-parallel: the quiet read's result slot */
+    private array $erRecvSlot = [];
     /** The `$o->$name` a plain isset() is testing: `__isset` alone answers, `__get` is not run. */
     private ?Node $dynIssetOnly = null;
     /** @var array<string, string> erased dynamic-method helper bodies */
@@ -375,6 +382,8 @@ final class EmitLlvm implements EmitVisitor
 
     /** @var array<string, bool> {@see Module::$callableStaticStrings} */
     private array $callableStaticStrings = [];
+    /** @var array<int, string> {@see Module::$claimArgHeads} */
+    private array $claimArgHeads = [];
 
     /** @var array<string, bool> {@see EmitLlvmCalls::staticStringArms} */
     private array $staticStringArmsMemo = [];
@@ -393,6 +402,8 @@ final class EmitLlvm implements EmitVisitor
      *  @var array<string, string> — @var pins the string value type (a bare
      *  `array` erases it: values read back as raw pointer ints). */
     private array $methodDisplay = [];
+    /** @var array<string, string> {@see \Compile\Mir\Module::$methodDisplay} whether or not backtraces are on: names a claim check's TypeError */
+    private array $fnDisplayNames = [];
 
     /** @var array<string, \Compile\Mir\EnumDef> */
     private array $enums = [];
@@ -809,12 +820,14 @@ final class EmitLlvm implements EmitVisitor
         $this->callableArrayMethods = $module->callableArrayMethods;
         $this->callableArrayAnyName = $module->callableArrayAnyName;
         $this->callableStaticStrings = $module->callableStaticStrings;
+        $this->claimArgHeads = $module->claimArgHeads;
         $this->enums = $module->enums;
         $this->own = new \Compile\Mir\Ownership(\Compile\Mir\OwnershipContext::fromModule($module));
         $this->nothrow = \Compile\Mir\NothrowSummary::fromModule($module);
         if (\Compile\Stats::$on) { $this->nothrow->reportSites($module); }
         $this->typeDefs = $module->typeDefs;
         $this->methodDisplay = $module->needsBacktrace ? $module->methodDisplay : [];
+        $this->fnDisplayNames = $module->methodDisplay;
         $this->interfaceNames = $module->interfaceNames;
         $this->interfaceMethods = $module->interfaceMethods;
         $this->internalInterfaceNames = $module->internalInterfaceNames;
@@ -978,6 +991,7 @@ final class EmitLlvm implements EmitVisitor
         $this->refCellPropPrivate = [];
         $this->refCellPropPrivNames = [];
         $this->needsObjectVarsFn = false;
+        $this->needsNameKeysFn = false;
         $this->needsObjectVarsMgFn = false;
         $this->needsGetClassFn = false;
         $this->needsSerObjFn = false;
@@ -1039,7 +1053,7 @@ final class EmitLlvm implements EmitVisitor
         $this->cloneClassUnknown = false;
         $this->moduleIsLibrary = $module->isLibraryModule;
         $this->grantInitMaps($module);
-        $this->grantBagsForDynamicStores($module);
+        \Compile\Mir\DynPropBags::grant($module);
         $anyInitMap = false;
         foreach ($this->classes as $cd) {
             if ($cd->initMapOffset >= 0) { $anyInitMap = true; break; }
@@ -1382,6 +1396,11 @@ final class EmitLlvm implements EmitVisitor
         $extraBodies .= $this->emitNewDynFns();
         $extraBodies .= $this->emitErasedIndexFns();
         if ($this->needsObjectVarsFn) { $extraBodies .= $this->emitObjectVarsFn(); }
+        if ($this->needsNameKeysFn) {
+            $nk = new \Codegen\Llvm\Module('mir_name_keys');
+            (new \Compile\Runtime\UnifiedArrayRuntime($nk, new \Compile\Runtime\BareHost()))->emitNameKeys();
+            $extraBodies .= $nk->emitFunctionsOnly();
+        }
         if ($this->needsObjectVarsMgFn) { $extraBodies .= $this->emitObjectVarsFn(true); }
         if ($this->needsGetClassFn) { $extraBodies .= $this->emitGetClassFn(); }
         if ($this->needsSerObjFn) { $extraBodies .= $this->emitSerObjFn(); }
@@ -2499,6 +2518,8 @@ final class EmitLlvm implements EmitVisitor
     /** A site asked for `get_object_vars`' class-table walk, so the module needs
      *  the one shared body ({@see EmitLlvmBuiltins::emitObjectVarsFn}). */
     private bool $needsObjectVarsFn = false;
+    /** A plain object's `foreach` renames its view's int keys ({@see UnifiedArrayRuntime::emitNameKeys}). */
+    private bool $needsNameKeysFn = false;
     /** Same walk, keys mangled for the `(array)` cast. */
     private bool $needsObjectVarsMgFn = false;
 
@@ -2953,111 +2974,6 @@ final class EmitLlvm implements EmitVisitor
     {
         if (\str_starts_with($name, '__mc_pget_')) { return false; }
         return \str_starts_with($name, '__mir_') || \str_starts_with($name, '__mc_');
-    }
-
-    private function grantBagsForDynamicStores(\Compile\Mir\Module $module): void
-    {
-        if (!\Compile\Debug::$dynPropBag) { return; }
-        $want = [];
-        foreach ($module->functions as $fn) {
-            $this->scanDynamicPropStores($fn->body, $want);
-        }
-        if ($want === [] || $module->isLibraryModule) { return; }
-        // ⚠ The bag sits at the END of a class's own layout, which is the MIDDLE
-        // of every subclass's — a base-typed pointer writing it would land in a
-        // property the child declares. Granting one to `Compile\Mir\Node` (the
-        // compiler's own base node) built a compiler that SIGSEGVed on hello
-        // world. So the whole HIERARCHY takes the bag together, at ONE offset:
-        // the deepest layoutEnd in it, which every member then agrees on.
-        //
-        // A library module is skipped outright: its class layouts go into a
-        // `.sig` that other modules compile against, and this offset is not in
-        // it.
-        foreach ($want as $root => $ignored) {
-            $family = [];
-            foreach ($this->classes as $name => $cd) {
-                $cur = $name;
-                $guard = 0;
-                while ($cur !== '' && $guard < 256) {
-                    if ($cur === $root) { $family[$name] = $cd; break; }
-                    $cur = isset($this->classes[$cur])
-                    ? ($this->classes[$cur]->parent ?? '') : '';
-                    $guard = $guard + 1;
-                }
-            }
-            // Someone in the family already has a bag (an inherited
-            // #[AllowDynamicProperties]): its layout is already published to the
-            // rest of this module, so leave the family exactly as it is.
-            $taken = false;
-            foreach ($family as $cd) {
-                if ($cd->usesBag()) { $taken = true; }
-            }
-            if ($taken || $family === []) { continue; }
-            $off = 0;
-            foreach ($family as $cd) {
-                $end = $cd->instanceSize();   // no bag yet, so this IS layoutEnd
-                if ($end > $off) { $off = $end; }
-            }
-            if (\getenv('MANTICORE_BAG_TRACE') !== false) {
-                \error_log('BAG-GRANT ' . $root . ' family=' . (string)\count($family)
-                    . ' offset=' . (string)$off);
-            }
-            foreach ($family as $cd) {
-                $cd->bagOffsetFixed = $off;
-                $cd->hasBag = true;
-            }
-        }
-    }
-
-    /**
-     * Does a SUBCLASS of `$cls` declare `$prop`?
-     *
-     * Then the store is not a dynamic property at all — it is a write through
-     * an imprecise static type (`$node->name = …` where `$node` is typed as the
-     * base `Compile\Mir\Node` and is really a `LoadLocal`). Routing that into a
-     * bag would hide the value from every read through the concrete class, and
-     * it is what first proposed a bag for the compiler's own node hierarchy.
-     */
-    private function subclassDeclares(string $cls, string $prop): bool
-    {
-        foreach ($this->classes as $name => $other) {
-            if ($name === $cls) { continue; }
-            if ($other->propertyOffset($prop) === -1) { continue; }
-            $cur = $other->parent ?? '';
-            $guard = 0;
-            while ($cur !== '' && $guard < 256) {
-                if ($cur === $cls) { return true; }
-                $cur = isset($this->classes[$cur])
-                    ? ($this->classes[$cur]->parent ?? '') : '';
-                $guard = $guard + 1;
-            }
-        }
-        return false;
-    }
-    /**
-     * A class that defines `__set` is NOT a dynamic-property case: php routes
-     * the undeclared store to the magic method, and giving it a bag made
-     * `__get`/`__set` stop firing (magic_get_set, magic_isset_unset_erased,
-     * magic_get_erased_receiver).
-     * @param array<string,bool> $want classes seen taking an undeclared store
-     */
-    private function scanDynamicPropStores(Node $n, array &$want): void
-    {
-        if ($n->kind === Node::KIND_STORE_PROPERTY) {
-            $cls = $n->object->type->class ?? '';
-            if ($cls !== '' && isset($this->classes[$cls])) {
-                $cd = $this->classes[$cls];
-                if (!$cd->isStruct && !$cd->isExternClass && !$cd->isPreludeClass
-                    && !$cd->usesBag() && $cd->propertyOffset($n->property) === -1
-                    && !$this->subclassDeclares($cls, $n->property)
-                    && $this->resolveMethodClass($cls, "__set") === "") {
-                    $want[$cls] = true;
-                }
-            }
-        }
-        foreach (\Compile\Mir\Walk::children($n) as $c) {
-            $this->scanDynamicPropStores($c, $want);
-        }
     }
 
     /**
@@ -3593,15 +3509,19 @@ final class EmitLlvm implements EmitVisitor
         $this->rt->needsStrtol = true;
         $this->rt->needsTaggedToFloat = true;
         $this->rt->needsStrtod = true;
+        // A materialized {@see \Compile\Mir\Box_} emits its own box; the guards
+        // and messages read the typed value under it.
+        $lv = self::unboxed($left);
+        $rv = self::unboxed($right);
         $out = $this->emitNode($left);
-        $out .= $this->boxToCell($left->type);
-        if ($op !== 'add') { $out .= $this->cellArithGuard($left, $left, $right, $op); }
+        if ($lv === $left) { $out .= $this->boxToCell($left->type); }
+        if ($op !== 'add') { $out .= $this->cellArithGuard($lv, $lv, $rv, $op); }
         $l = $this->lastValue;
         $out .= $this->emitNode($right);
-        $out .= $this->boxToCell($right->type);
-        if ($op !== 'add') { $out .= $this->cellArithGuard($right, $left, $right, $op); }
+        if ($rv === $right) { $out .= $this->boxToCell($right->type); }
+        if ($op !== 'add') { $out .= $this->cellArithGuard($rv, $lv, $rv, $op); }
         $r = $this->lastValue;
-        if ($op === 'add') { $out .= $this->cellAddGuard($left, $right, $l, $r); }
+        if ($op === 'add') { $out .= $this->cellAddGuard($lv, $rv, $l, $r); }
         $reg = $this->ssa->allocReg();
         if ($op === 'add' || $op === 'sub') {
             $out .= $this->taggedIntStepInline($op, $l, $r, $reg);
@@ -3618,6 +3538,12 @@ final class EmitLlvm implements EmitVisitor
         return $out;
     }
 
+    /** The typed value under a materialized box, else the node itself. */
+    private static function unboxed(Node $n): Node
+    {
+        return $n->kind === Node::KIND_BOX ? \Compile\Mir\Walk::children($n)[0] : $n;
+    }
+
     /**
      * The cell an operand became for a runtime helper that only READS it: a
      * fresh cell producer's +1, or the box an INT was just wrapped in (past the
@@ -3627,15 +3553,9 @@ final class EmitLlvm implements EmitVisitor
      */
     private function dropOperandCell(Node $n, string $cell): string
     {
-        if ($this->isFreshCellTemp($n) || $n->type->kind === Type::KIND_INT) {
-            return $this->rcReleaseReg($cell, 'cell');
-        }
-        // An element READ used right here is a one-use temp that may be the
-        // owner-less box the read minted. Only the read itself: a LOCAL may hold a
-        // borrowed box it reads again (a foreach value is a borrow).
-        if ($n->type->kind === Type::KIND_CELL && $n->kind === Node::KIND_ARRAY_ACCESS) {
-            return '  call void @__mir_cell_float_free(i64 ' . $cell . ")\n";
-        }
+        $fl = $this->own->boxedTempOwned($n, $this->isPreEvaluated($n), $this->lastCallWasBuiltin);
+        if ($fl === 'cell') { return $this->rcReleaseReg($cell, 'cell'); }
+        if ($fl === 'float_free') { return '  call void @__mir_cell_float_free(i64 ' . $cell . ")\n"; }
         return '';
     }
 
@@ -4078,69 +3998,8 @@ final class EmitLlvm implements EmitVisitor
     /** {@see \Compile\Mir\Ownership::releaseFlavor} */
     private function discardReleaseFlavor(Type $t): string { return $this->own->releaseFlavor($t); }
 
-    /**
-     * The flavor with which an ELEMENT SLOT of `$arrType` releases the value an
-     * overwrite or an `unset` takes off it — the array analogue of
-     * {@see EmitLlvmObjects::propSlotDropsOldValue}, '' when nothing may drop.
-     *
-     * The slot owns what it holds: every element store retains the value it
-     * writes ({@see EmitLlvmArrays::emitStoreElemValue}), so the reference the
-     * slot loses is one the slot itself took. That is the whole argument, and it
-     * is why the answer is read off the CONTAINER's element type and never off
-     * the value being written — depth follows the DESTINATION.
-     *
-     * Refused, deliberately:
-     *  - a base that is not a proven vec/assoc (a `cell` / erased base carries
-     *    no element type we may trust);
-     *  - an UNKNOWN element — the erased channel is not self-describing, and
-     *    the repr nibble it does carry is stamped only by the stores that erase;
-     *
-     * A CELL element drops too. It was refused while `cell` was a static claim
-     * rather than a runtime guarantee; the value channel is verified since
-     * (W4), every cell store retains what it boxes, and the buffer's own
-     * release already drops every element it holds — so refusing the
-     * overwrite only stranded the displaced value: `$this->__data[$i] = $v`
-     * in SplFixedArray::offsetSet kept every token php-cs-fixer replaced. The
-     * word is decoded by the buffer's hint first ({@see elemSlotReleaseIr}),
-     * so a raw word in a raw-hinted buffer is never read as a cell.
-     * (`$cellElemOwned` — a superglobal base — predates this and is kept for
-     * its callers.)
-     */
-    private function elemSlotDropFlavor(Type $arrType, bool $cellElemOwned = false): string
-    {
-        if (!\Compile\Debug::$rcElemSlotDrop) { return ''; }
-        // A CELL base (a superglobal, a global two kinds share) holds an array
-        // whose element representation only its buffer knows: the old word is
-        // decoded by the buffer's HINT ({@see EmitLlvmArrays::elemSlotReleaseIr}),
-        // and an unstamped buffer's raw word is a no-op to the cell drop.
-        if ($arrType->kind === Type::KIND_CELL) { return 'cell'; }
-        if (!$arrType->isVec() && !$arrType->isAssoc()) { return ''; }
-        $el = $arrType->element;
-        if ($el === null) { return ''; }
-        $k = $el->kind;
-        if ($k === Type::KIND_UNKNOWN) { return ''; }
-        if ($k === Type::KIND_CELL) { return 'cell'; }
-        // A closure slot drops through the buffer's own ownership record
-        // (`__mir_array_clo_drop`, {@see \Compile\MemoryAbi::ARRAY_REPR_CLO}):
-        // the static type cannot say whether this buffer counted its closure
-        // words, and a `callable` slot may hold a word that is no env at all.
-        if ($this->isClosureValueType($el)) { return 'clogated'; }
-        // Which element KINDS may drop — `obj,arr` by default, because a
-        // compiler built with STRING-element drops miscompiles itself
-        // ({@see \Compile\Debug::$elemDropKinds} carries the repro). Also the
-        // bisect hook that attributed the cluster to one flavor in three
-        // builds instead of three branches.
-        $only = \Compile\Debug::$elemDropKinds;
-        $objUnion = $this->own->objUnionElem($el);
-        if ($only !== '') {
-            $tag = $k === Type::KIND_OBJ || $objUnion ? 'obj'
-                : ($k === Type::KIND_STRING ? 'str'
-                : ($k === Type::KIND_ARRAY ? 'arr' : 'other'));
-            if (!\str_contains($only, $tag)) { return ''; }
-        }
-        if ($objUnion) { return 'obj'; }
-        return $this->discardReleaseFlavor($el);
-    }
+    /** {@see \Compile\Mir\Ownership::elemSlotDropFlavor} */
+    private function elemSlotDropFlavor(Type $arrType): string { return $this->own->elemSlotDropFlavor($arrType); }
 
     /**
      * Set the rc-runtime flags for every non-struct class property's release
@@ -4371,7 +4230,20 @@ final class EmitLlvm implements EmitVisitor
     private function builtinMintsOwnedArray(string $fn): bool { return \Compile\Mir\Ownership::builtinMintsOwnedArray($fn); }
 
     /** {@see \Compile\Mir\Ownership::tempArgFlavor} */
-    private function freshRcArgFlavor(Node $a): string { return $this->isPreEvaluated($a) ? '' : $this->own->tempArgFlavor($a, $this->lastCallWasBuiltin); }
+    private function freshRcArgFlavor(Node $a): string
+    {
+        if ($this->isPreEvaluated($a) || isset($this->decellifiedArgTemps[\spl_object_id($a)])) { return ''; }
+        return $this->own->tempArgFlavor($a, $this->lastCallWasBuiltin);
+    }
+
+    /**
+     * Owned argument temps a de-cellify rebuild already gave back
+     * ({@see EmitLlvmCalls::emitArgCollectingLitElems}): the call passes the
+     * typed copy, so the temp is not released again after it. Holding the node
+     * keeps its id from being reused.
+     * @var array<int, Node>
+     */
+    private array $decellifiedArgTemps = [];
 
     /**
      * Release flavor of an owned temp array a MERGE consumed — a spread source,
@@ -4441,103 +4313,24 @@ final class EmitLlvm implements EmitVisitor
      */
     private function retainCellPayload(Node $value): string
     {
+        if (!$this->own->cellBoxRetains($value, $this->frame->erasedCond)) { return ''; }
         $k = $value->type->kind;
-        // A borrowed CELL-array (element cell/unknown) is boxed by ptr — NOT
-        // rebuilt — so the cell co-owns it and needs a retain to balance the
-        // tag7 release in __mir_cell_drop (rcRetainByType skips a fresh literal /
-        // spread). A concrete-element array IS rebuilt fresh by boxToCell, so it
-        // must NOT be retained (that new +1 is the cell's outright).
-        $el = $value->type->element ?? null;
-        $borrowedCellArray = $k === Type::KIND_ARRAY
-            && ($el === null || $el->kind === Type::KIND_CELL || $el->kind === Type::KIND_UNKNOWN);
-        // An ALREADY-BOXED cell moved into a cell slot (`$out[$k] = $v` where
-        // `$v` is a foreach value off another cell array) is stored by its
-        // tagged payload — the destination's release runs __mir_cell_drop on
-        // it, so a borrowed source needs the mirror retain or the payload is
-        // freed while the destination still points at it. rcRetainByType bails
-        // on KIND_CELL (it is a raw i64 there, never inttoptr'd), so route it
-        // through the tag-dispatched helper directly; it no-ops on an
-        // int/float/bool/null cell. An OWNED producer's +1 transfers.
-        // KIND_UNKNOWN travels the same way and must retain for the same reason:
-        // the destination is a cell container, so its release runs
-        // `__mir_cell_drop` on this slot regardless of what the STATIC type
-        // called it. The identical body typed `$v` a cell as a module function
-        // and `unknown` as a monomorphised PRELUDE clone, so `array_merge`
-        // silently skipped the retain that `mymerge` emitted — every element of a
-        // merged array was freed while the result still pointed at it
-        // (`is_array($r[0])` true, `count($r[0])` 0, every symfony Table cell
-        // blank).
+        $sv = $this->lastValue;
+        $st = $this->lastValueType;
+        $o = $this->coerceToI64();
         if ($k === Type::KIND_CELL || $k === Type::KIND_UNKNOWN) {
-            // `__mir_to_cell($x)` is pure BOXING ({@see EmitLlvmBuiltins::biToCell}
-            // = emit the arg, then boxToCell), so ownership follows its ARGUMENT.
-            // Reading the call itself as an owned producer stored the payload with
-            // NO co-owner: `__preg_cells` boxed borrowed `$groups` elements into a
-            // vec[cell], the caller's per-iteration release of $groups freed them,
-            // and preg_replace_callback's closure read `$mm[0]` out of a reused
-            // block ('<' for '3'). It only ever worked because the append site
-            // double-retained the string before the ownership contract landed.
-            $src = $this->cellBoxSource($value);
-            $vk = $src->kind;
-            if ($this->condOwnsResult($src)) { return ''; }
-            if ($vk === Node::KIND_CALL || $vk === Node::KIND_METHOD_CALL
-                || $vk === Node::KIND_STATIC_CALL || $vk === Node::KIND_INVOKE
-                || $vk === Node::KIND_ARRAY_LIT || $vk === Node::KIND_NEW_OBJ || $vk === Node::KIND_NEW_DYN_OBJ
-                || $vk === Node::KIND_CLONE || $vk === Node::KIND_CONCAT
-                || \Compile\Mir\BitOp::mintsFresh($src)) {
-                return '';
-            }
-            $sv = $this->lastValue;
-            $st = $this->lastValueType;
-            $o = $this->coerceToI64();
             // An ERASED word may still be RAW (a bare-`array` local, a conditional
-            // over one), and the tag retain is a no-op on an untagged word — the
-            // container then held it with no count and freed it under the local.
-            // Retain through a probe-boxed copy: raw buffer, raw object or cell alike.
+            // over one), and the tag retain is a no-op on an untagged word:
+            // retain through a probe-boxed copy.
             if ($k === Type::KIND_UNKNOWN) { $o .= $this->boxUnknownShallowIr(); }
             $o .= $this->rcRetainReg($this->lastValue, 'cell');
-            $this->lastValue = $sv;
-            $this->lastValueType = $st;
-            return $o;
+        } else {
+            $o .= $this->rcRetainByType($value, $this->lastValue, null, 2);
         }
-        // A closure boxes as an OBJECT cell whose drop reaches the env
-        // (`__mir_cell_drop` → `__mir_closure_release`), so the box co-owns it
-        // like any object: rcRetainByType's closure arm, fresh ones transfer.
-        // A borrowed one (a `\Closure` param appended to a cell element) stored
-        // with no co-owner was freed by the caller's release of its temporary
-        // while the array still held it.
-        if ($k !== Type::KIND_STRING && $k !== Type::KIND_OBJ && $k !== Type::KIND_UNION
-            && $k !== Type::KIND_CLOSURE && !$borrowedCellArray) {
-            return '';
-        }
-        // `(array)` over a minting operand ({@see \Compile\Mir\Ownership::castArrayMints})
-        // hands its +1 on: retained again, `$out[$k] = (array) resolve($n)` leaked it.
-        if ($value instanceof \Compile\Mir\Cast && \Compile\Mir\Ownership::castArrayMints($value)) {
-            return '';
-        }
-        $saveV = $this->lastValue;
-        $saveT = $this->lastValueType;
-        $out = $this->coerceToI64();
-        $out .= $this->rcRetainByType($value, $this->lastValue, null, 2);
-        $this->lastValue = $saveV;
-        $this->lastValueType = $saveT;
-        return $out;
+        $this->lastValue = $sv;
+        $this->lastValueType = $st;
+        return $o;
     }
-
-    /**
-     * Look through a pure boxing call to the value whose ownership actually
-     * decides a cell co-owner retain. `__mir_to_cell($x)` emits `$x` and boxes
-     * it — the call node is not a producer, `$x` is.
-     */
-    private function cellBoxSource(Node $value): Node
-    {
-        $value = \Compile\Mir\Ownership::promotedInvoke($value);
-        if ($value->kind !== Node::KIND_CALL) { return $value; }
-        if (\ltrim($value->function, '\\') !== '__mir_to_cell') { return $value; }
-        $args = $value->args;
-        if (\count($args) !== 1) { return $value; }
-        return $this->cellBoxSource($args[0]);
-    }
-
     private function isEmptyArrayLit(Node $n): bool
     {
         return $n->kind === Node::KIND_ARRAY_LIT
@@ -5598,39 +5391,8 @@ final class EmitLlvm implements EmitVisitor
         return ', i64 0, i64 0';
     }
 
-    /**
-     * The string hash — MUST match __mir_array_hash_str and __mc_refl_hash
-     * exactly: FNV-1a (basis 0xCBF29CE484222325, prime 0x100000001B3) over
-     * little-endian 8-byte words, then the tail bytes, then murmur's fmix64.
-     * Byte-at-a-time FNV made every fresh multi-KB key (a php-cs-fixer regex,
-     * rebuilt per call) cost a multiply per byte. PHP's `*` overflows to float, so the multiply goes through
-     * {@see mulmod64} (16-bit limb schoolbook) — exact under BOTH the Zend
-     * bootstrap and the native self-build, which native i64 `mul` would also give.
-     */
-    private function fnvHash64(string $s): int
-    {
-        $h = -3750763034362895579; // 0xCBF29CE484222325 as signed i64
-        $n = \strlen($s);
-        $i = 0;
-        // Eight bytes a step, little-endian — the runtime loads an unaligned i64.
-        while ($i + 8 <= $n) {
-            $w = 0;
-            for ($k = 7; $k >= 0; $k = $k - 1) { $w = ($w << 8) | \ord($s[$i + $k]); }
-            $h = $this->mulmod64($h ^ $w, 1099511628211);
-            $i = $i + 8;
-        }
-        for (; $i < $n; $i = $i + 1) {
-            $h = $this->mulmod64($h ^ \ord($s[$i]), 1099511628211);
-        }
-        // fmix64: a word step leaves the LOW bits — the bucket index — blind to
-        // a word's upper bytes, so everything is folded down before use.
-        $h = $h ^ (($h >> 33) & 0x7FFFFFFF);
-        $h = $this->mulmod64($h, -49064778989728563);
-        $h = $h ^ (($h >> 33) & 0x7FFFFFFF);
-        $h = $this->mulmod64($h, -4265267296055464877);
-        $h = $h ^ (($h >> 33) & 0x7FFFFFFF);
-        return $h;
-    }
+    /** {@see \Compile\MemoryAbi::stringHash} */
+    private function fnvHash64(string $s): int { return \Compile\MemoryAbi::stringHash($s); }
 
     // ── Arrays (unified PhpArray, docs/16) ─────────────────────
 

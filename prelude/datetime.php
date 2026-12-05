@@ -343,6 +343,13 @@ class DateInterval
         $this->daysSet = 1;
     }
 
+    /** json_encode's view: the public slots, then php's `days` and `from_string`. @return array<string,mixed> */
+    public function __mcJson(): array
+    {
+        return ['y' => $this->y, 'm' => $this->m, 'd' => $this->d, 'h' => $this->h, 'i' => $this->i, 's' => $this->s,
+            'f' => $this->f, 'invert' => $this->invert, 'days' => $this->daysSet === 1 ? $this->daysVal : false, 'from_string' => false];
+    }
+
     public function format(string $format): string
     {
         $out = '';

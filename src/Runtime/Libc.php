@@ -54,6 +54,9 @@ function memcmp(string $a, string $b, #[CType('size_t')] int $n): int {}
 #[Library('c'), Symbol('memchr')]
 function memchr(Ptr $hay, #[CType('int')] int $byte, #[CType('size_t')] int $n): Ptr {}
 
+#[Library('c'), Symbol('memmem')]
+function memmem(Ptr $hay, #[CType('size_t')] int $hn, Ptr $needle, #[CType('size_t')] int $nn): Ptr {}
+
 // ── Strings (NUL-terminated) ───────────────────────────────────────────
 
 #[Library('c'), Symbol('strlen')]
@@ -702,6 +705,10 @@ function sys_fork(): int {}
 // out slot. The W* macros are pure bit math on it and live in the PHP layer.
 #[Library('c'), Symbol('waitpid'), CType('int')]
 function sys_waitpid(#[CType('int')] int $pid, Ptr $status, #[CType('int')] int $options): int {}
+
+// `long sysconf(int name)` — -1 on error. The _SC_* numbers differ per host: the caller picks.
+#[Library('c'), Symbol('sysconf'), CType('long')]
+function sys_sysconf(#[CType('int')] int $name): int {}
 
 #[Library('c'), Symbol('getpid'), CType('int')]
 function sys_getpid(): int {}

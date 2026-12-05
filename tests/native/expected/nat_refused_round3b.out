@@ -1,0 +1,55 @@
+a!a!22
+array(4) {
+  [0]=>
+  int(1)
+  ["x"]=>
+  string(1) "y"
+  [1]=>
+  int(6)
+  ["z"]=>
+  float(1.5)
+}
+fresh 1
+array(2) {
+  [0]=>
+  string(5) "empty"
+  [1]=>
+  array(1) {
+    [0]=>
+    string(4) "none"
+  }
+}
+array(2) {
+  [0]=>
+  string(5) "empty"
+  [1]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+array(2) {
+  [0]=>
+  string(4) "abab"
+  [1]=>
+  array(1) {
+    [0]=>
+    int(2)
+  }
+}
+int(-1)
+string(4) "none"
+string(3) "def"
+int(7)
+int(-9)
+E(a)G(a)E(n)G(n)E(zz)int(1)
+string(3) "nul"
+string(4) "miss"
+{"j":1,"me":{"j":0}}
+array(2) {
+  [0]=>
+  int(20)
+  [1]=>
+  int(30)
+}
+int(6)

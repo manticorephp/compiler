@@ -6,6 +6,7 @@ array(3) {
   [2]=>
   int(3)
 }
+TypeError: Q::__construct(): Argument #1 ($j) must be of type int, null given
 array(3) {
   [0]=>
   int(1)

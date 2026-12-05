@@ -194,8 +194,82 @@ function __mc_int_seq(int $from, int $step, int $n): array
     return $out;
 }
 
-/** @param mixed[] $a */
-function __mc_sort_native(array &$a): bool { return false; }
+/**
+ * `sort($a)` (default flags, `$a` a list) when every element is an int: true and `$a` sorted, else false (the caller's
+ * merge sort). A codegen builtin on LLVM; this body is the native path and the bootstrap twin: the ints go into a raw
+ * buffer, are sorted there (insertion-sorted runs of 16, then bottom-up merges between two buffers) and written back.
+ * @param mixed[] $a
+ */
+function __mc_sort_native(array &$a): bool
+{
+    if (\__mc_sort_ints_raw($a)) { return true; }
+    $n = \count($a);
+    foreach ($a as $x) {
+        if (!\is_int($x)) { return false; }
+    }
+    $bs = \Runtime\Unsafe\str_alloc(8 * $n);
+    $ts = \Runtime\Unsafe\str_alloc(8 * $n);
+    $src = \Runtime\Unsafe\addr($bs);
+    $dst = \Runtime\Unsafe\addr($ts);
+    $i = 0;
+    foreach ($a as $x) {
+        \Runtime\Unsafe\store_i64($src, $i, (int)$x);
+        $i = $i + 8;
+    }
+    $end = 8 * $n;
+    for ($lo = 0; $lo < $end; $lo = $lo + 128) {
+        $hi = $lo + 128 < $end ? $lo + 128 : $end;
+        for ($j = $lo + 8; $j < $hi; $j = $j + 8) {
+            $v = \Runtime\Unsafe\load_i64($src, $j);
+            $k = $j;
+            while ($k > $lo) {
+                $u = \Runtime\Unsafe\load_i64($src, $k - 8);
+                if ($u <= $v) { break; }
+                \Runtime\Unsafe\store_i64($src, $k, $u);
+                $k = $k - 8;
+            }
+            \Runtime\Unsafe\store_i64($src, $k, $v);
+        }
+    }
+    for ($w = 128; $w < $end; $w = $w * 2) {
+        for ($lo = 0; $lo < $end; $lo = $lo + 2 * $w) {
+            $mid = $lo + $w < $end ? $lo + $w : $end;
+            $hi = $mid + $w < $end ? $mid + $w : $end;
+            $l = $lo;
+            $r = $mid;
+            $k = $lo;
+            while ($l < $mid && $r < $hi) {
+                $x1 = \Runtime\Unsafe\load_i64($src, $l);
+                $x2 = \Runtime\Unsafe\load_i64($src, $r);
+                if ($x1 <= $x2) {
+                    \Runtime\Unsafe\store_i64($dst, $k, $x1);
+                    $l = $l + 8;
+                } else {
+                    \Runtime\Unsafe\store_i64($dst, $k, $x2);
+                    $r = $r + 8;
+                }
+                $k = $k + 8;
+            }
+            \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($dst, $k), \Runtime\Unsafe\offset($src, $l), $mid - $l);
+            $k = $k + $mid - $l;
+            \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($dst, $k), \Runtime\Unsafe\offset($src, $r), $hi - $r);
+        }
+        $t = $src;
+        $src = $dst;
+        $dst = $t;
+    }
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $a[$i] = \Runtime\Unsafe\load_i64($src, 8 * $i);
+    }
+    return true;
+}
+
+/**
+ * `$a` sorted in place and true when its buffer is a packed list of raw ints, else false and `$a` untouched. A native
+ * builtin (ArrayRuntime::SORT_INT); this body is the twin for LLVM and the bootstrap.
+ * @param mixed[] $a
+ */
+function __mc_sort_ints_raw(array &$a): bool { return false; }
 
 /** @param mixed[] $a */
 function __mc_sort_assoc(array &$a, int $byValue, int $reverse): bool { return false; }
@@ -290,6 +364,12 @@ function range(int|float|string $start, int|float|string $end, int|float $step =
         $a = \is_int($start) ? (int)$start : (int)$fs;
         $b = \is_int($end) ? (int)$end : (int)$fe;
         $span = $a <= $b ? $b - $a : $a - $b;
+        if ($span < 0 || \intdiv($span, $s) >= 1073741823) {
+            // php's HT_MAX_SIZE: the list is refused before it is built
+            $cnt = $span < 0 ? \PHP_INT_MAX : \intdiv($span, $s);
+            throw new \ValueError('The supplied range exceeds the maximum array size by ' . ($cnt - 1073741823) . ' elements: start='
+                . $a . ', end=' . $b . ', step=' . $s . '. Calculated size: ' . $cnt . '. Maximum size: 1073741824.');
+        }
         if ($span >= 0 && $span < 4611686018427387904) {
             return __mc_int_seq($a, $a <= $b ? $s : -$s, intdiv($span, $s) + 1);
         }
@@ -301,6 +381,10 @@ function range(int|float|string $start, int|float|string $end, int|float $step =
         return $out;
     }
     $span = $fs <= $fe ? $fe - $fs : $fs - $fe;
+    if ($span / $fstep >= 1073741823.0) {
+        throw new \ValueError('The supplied range exceeds the maximum array size by ' . \sprintf('%.1F', \floor($span / $fstep) + 1.0 - 1073741824.0)
+            . ' elements: start=' . \sprintf('%.1F', $fs) . ', end=' . \sprintf('%.1F', $fe) . ', step=' . \sprintf('%.1F', $fstep) . '. Max size: 1073741824');
+    }
     $n = (int)($span / $fstep);
     $out = [];
     $i = 0;
@@ -354,6 +438,8 @@ function __mc_range_char(string $start, string $end, int $step): array
  */
 function __mc_count_recursive(mixed $arr): int
 {
+    // a Countable answers ->count() for every mode (the LLVM emitter intercepts it by name; the native backend runs this body)
+    if ($arr instanceof \Countable) { return $arr->count(); }
     $n = 0;
     foreach ($arr as $v) {
         $n = $n + 1;
@@ -374,6 +460,7 @@ function __mc_count_recursive(mixed $arr): int
  */
 function __mc_count_mode(mixed $arr, int $mode): int
 {
+    if ($arr instanceof \Countable) { return $arr->count(); }
     if ($mode === 0) { return \count($arr); }
     return __mc_count_recursive($arr);
 }

@@ -1029,6 +1029,73 @@ trait EmitLlvmModule
         return $out;
     }
 
+    /**
+     * A by-value param whose docblock claims a concrete element and that a cell site floored to cell elements
+     * ({@see \Compile\Mir\Param::$docClaim}): the claim is checked here, at entry, where php raises a param's
+     * TypeError — `f(): Argument #1 ($xs) must be of type int, string given`. The buffer is only read
+     * (`__mir_claim_check`); the param keeps its cell representation.
+     */
+    private function emitClaimChecks(FunctionDef $fn): string
+    {
+        $out = '';
+        $first = $fn->params[0]->name ?? '';
+        $base = $first === 'this' ? 0 : 1;
+        $dollar = \strpos($fn->name, '$');
+        $display = $dollar === false ? $fn->name : \substr($fn->name, 0, $dollar);
+        if (\str_starts_with($display, '__closure_')) {
+            $display = '{closure}';
+        } elseif (isset($this->fnDisplayNames[$display])) {
+            $display = \str_replace('->', '::', $this->fnDisplayNames[$display]);
+        }
+        foreach ($fn->params as $i => $p) {
+            $claim = $p->docClaim;
+            if ($claim === null || !$p->docElemClaim || $p->byRef || $p->variadic) { continue; }
+            if (!$p->type->isArray() || ($p->type->element->kind ?? '') !== Type::KIND_CELL) { continue; }
+            $el = $claim->element;
+            $outer = $this->elementHintCodeForType($el);
+            if ($outer === null || $outer === \Compile\MemoryAbi::ARRAY_ELEM_HINT_CELL) { continue; }
+            $inner = 0;
+            $want = $el;
+            if ($el !== null && $el->isArray() && !$el->isShape() && $el->element !== null) {
+                $ic = $this->elementHintCodeForType($el->element);
+                if ($ic !== null && $ic !== \Compile\MemoryAbi::ARRAY_ELEM_HINT_CELL) { $inner = $ic; $want = $el->element; }
+            }
+            $slot = $this->locals->slots[$p->name] ?? '';
+            if ($slot === '') { continue; }
+            $w = $this->ssa->allocReg();
+            $out .= '  ' . $w . ' = load i64, ptr ' . $slot . "\n";
+            $m = $this->ssa->allocReg();
+            $out .= '  ' . $m . ' = and i64 ' . $w . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
+            $pp = $this->ssa->allocReg();
+            $out .= '  ' . $pp . ' = inttoptr i64 ' . $m . " to ptr\n";
+            $bad = $this->ssa->allocReg();
+            $out .= '  ' . $bad . ' = call i64 @__mir_claim_check(ptr ' . $pp . ', i64 ' . (string)$outer . ', i64 ' . (string)$inner . ")\n";
+            $head = $display . '(): Argument #' . (string)($i + $base) . ' ($' . $p->name . ') must be of type '
+                . $this->claimKindName($want) . ', ';
+            $arms = [];
+            foreach ([[1, 'int'], [2, 'bool'], [3, 'null'], [4, 'string'], [6, 'float'], [7, 'array'], [8, 'object']] as $g) {
+                $c = $this->ssa->allocReg();
+                $out .= '  ' . $c . ' = icmp eq i64 ' . $bad . ', ' . (string)$g[0] . "\n";
+                $arms[] = [$c, $head . $g[1] . ' given'];
+            }
+            $out .= $this->emitColdRaise($arms, 'TypeError');
+        }
+        return $out;
+    }
+
+    /** php's name of a claimed element kind ({@see emitClaimChecks}). */
+    private function claimKindName(?Type $t): string
+    {
+        $k = $t === null ? '' : $t->kind;
+        if ($k === Type::KIND_INT) { return 'int'; }
+        if ($k === Type::KIND_FLOAT) { return 'float'; }
+        if ($k === Type::KIND_STRING) { return 'string'; }
+        if ($k === Type::KIND_BOOL) { return 'bool'; }
+        if ($k === Type::KIND_ARRAY) { return 'array'; }
+        if ($k === Type::KIND_OBJ && $t->class !== null && $t->class !== '') { return \ltrim($t->class, '\\'); }
+        return 'mixed';
+    }
+
     /** An emit failure names the function it came from. */
     private function emitFunction(FunctionDef $fn): string
     {
@@ -1116,6 +1183,8 @@ trait EmitLlvmModule
             }
         }
         $this->locals->aliasBoxNames = LocalSlots::aliasBoxNames($fn, $this->globalVarNames);
+        $this->locals->numLocals = \Compile\Mir\NumLocals::of($fn);
+        $this->locals->numSlots = [];
         $this->cf->reset();
         // By-ref params: the slot holds the caller's variable address;
         // loads/stores deref it.
@@ -1394,6 +1463,7 @@ trait EmitLlvmModule
             $thisW = \Compile\Debug::$btObjects && ($fn->params[0]->name ?? '') === 'this' ? '%arg.this' : '';
             $bodySink->write($this->btNameFix($this->methodDisplay[$fn->name], $thisW));
         }
+        $bodySink->write($this->ehLower($this->emitClaimChecks($fn)));
         // Keep top-level statement fragments separate while the function is
         // emitted. This is the same ordering contract as visitBlock(), but avoids
         // making one intermediate block string before emitFunction() joins the
@@ -2079,14 +2149,8 @@ trait EmitLlvmModule
         return $this->boxValueFlavor($t);
     }
 
-    /** {@see discardReleaseFlavor}, plus the closure env it leaves out. */
-    private function boxValueFlavor(Type $t): string
-    {
-        if ($t->kind === Type::KIND_CLOSURE) { return 'closure'; }
-        if ($t->kind === Type::KIND_OBJ && $this->isClosureClass($t->class ?? '')) { return 'closure'; }
-        if ($t->kind === Type::KIND_UNKNOWN) { return 'cell'; }
-        return $this->discardReleaseFlavor($t);
-    }
+    /** {@see \Compile\Mir\Ownership::boxValueFlavor} */
+    private function boxValueFlavor(Type $t): string { return $this->own->boxValueFlavor($t); }
 
     /**
      * A BY-VALUE parameter a storable reference points at (`function f($x) {
@@ -2991,7 +3055,9 @@ trait EmitLlvmModule
         // element, with its release stranded in the unreachable dead block.
         // The +1 this return takes — ONE decision, the pass reads the same one
         // ({@see \Compile\Mir\Ownership::returnRetain}); the branches below execute it.
-        $retKind = $v === null ? \Compile\Mir\Ownership::RET_NONE
+        // an unboxed int|float local is boxed fresh by the read: the caller takes that box, no retain (NumLocals)
+        $retKind = $v === null
+            || $v->kind === Node::KIND_LOAD_LOCAL && $this->isNumLocal($this->asLoadLocalNode($v)->name) ? \Compile\Mir\Ownership::RET_NONE
             : $this->own->returnRetain($v, $this->frame->returnType,
                 $this->frame->isClosure || $this->frame->isTrampoline, $this->frame->erasedArrayReturn,
                 $returnedLocal !== null && isset($this->frame->ownLocals[$returnedLocal]));
@@ -3357,7 +3423,14 @@ trait EmitLlvmModule
             if ($depth < 0) { $depth = 0; }
             $leaf = $p->type;
             for ($d = 0; $d < $depth && $leaf->element !== null; $d = $d + 1) { $leaf = $leaf->element; }
-            $sym = '@__mir_array_copy_deep' . $this->ownerVariantSuffix($this->discardReleaseFlavor($leaf));
+            // A leaf whose elements are arrays co-owns them as the param's drop walks them
+            // (`release_ownel_arrstr` for `array<string, string[]>`, {@see Ownership::arrayRetainFlavor}):
+            // the repr adopt reads elements no producer stamped and took the buffer alone.
+            $flavor = $this->discardReleaseFlavor($leaf);
+            if (($flavor === 'vec' || $flavor === 'assoc') && $leaf->element !== null && $leaf->element->kind === Type::KIND_ARRAY) {
+                $flavor = $this->own->nestedArrFlavor($leaf->element, $flavor);
+            }
+            $sym = '@__mir_array_copy_deep' . $this->ownerVariantSuffix($flavor);
             $out .= '  ' . $cp . ' = call ptr ' . $sym . '(ptr ' . $lp
                   . ', i64 ' . (string)$depth . ")\n";
         }

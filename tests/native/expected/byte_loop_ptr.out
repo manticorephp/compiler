@@ -1,0 +1,9 @@
+HELLO, WORLD! ZZ{
+int(-1)
+int(-128)
+int(127)
+bool(true)
+int(9223372036854775805)
+int(9223372036854775807)
+bool(true)
+ArithmeticError: Integer overflow

@@ -1902,6 +1902,27 @@ final class RuntimeLibrary
         $out .= "fin:\n";
         $out .= "  ret i64 %acc\n";
         $out .= "}\n";
+        // `{result, overflowed}` for exp >= 0: php's `int ** int` turns float when the product leaves i64 (#823)
+        $out .= "\ndefine {i64, i1} @__mir_ipow_ovf(i64 %base, i64 %exp) {\n";
+        $out .= "entry:\n  br label %loop\n";
+        $out .= "loop:\n";
+        $out .= "  %i = phi i64 [0, %entry], [%i2, %cont]\n";
+        $out .= "  %acc = phi i64 [1, %entry], [%acc2, %cont]\n";
+        $out .= "  %ov = phi i1 [false, %entry], [%ov2, %cont]\n";
+        $out .= "  %done = icmp sge i64 %i, %exp\n";
+        $out .= "  %stop = or i1 %done, %ov\n";
+        $out .= "  br i1 %stop, label %fin, label %cont\n";
+        $out .= "cont:\n";
+        $out .= "  %m = call {i64, i1} @llvm.smul.with.overflow.i64(i64 %acc, i64 %base)\n";
+        $out .= "  %acc2 = extractvalue {i64, i1} %m, 0\n";
+        $out .= "  %ov2 = extractvalue {i64, i1} %m, 1\n";
+        $out .= "  %i2 = add i64 %i, 1\n";
+        $out .= "  br label %loop\n";
+        $out .= "fin:\n";
+        $out .= "  %r0 = insertvalue {i64, i1} undef, i64 %acc, 0\n";
+        $out .= "  %r1 = insertvalue {i64, i1} %r0, i1 %ov, 1\n";
+        $out .= "  ret {i64, i1} %r1\n";
+        $out .= "}\n";
         return $out;
     }
 
@@ -6313,11 +6334,10 @@ no:
         $out .= "scan:\n";
         $out .= "  %i = load i64, ptr %kk\n";
         $out .= "  %iend = icmp sge i64 %i, %n\n";
-        // Input ending before the closing quote. php answers CTRL_CHAR here, not
-        // SYNTAX — its scanner reports the byte class it ran out on.
+        // Input ending before the closing quote: php answers SYNTAX (a raw control byte is CTRL_CHAR).
         $out .= "  br i1 %iend, label %unterm, label %scanb\n";
         $out .= "unterm:\n";
-        $out .= "  %unte = call i64 @manticore___mc_json_err(i64 3)\n";
+        $out .= "  %unte = call i64 @manticore___mc_json_err(i64 4)\n";
         $out .= "  br label %plain\n";
         $out .= "scanb:\n";
         $out .= "  %sp = getelementptr inbounds i8, ptr %s, i64 %i\n";
@@ -8900,7 +8920,7 @@ done:
         if ($op === 'set_f') { return 'iifv'; }
         if ($op === 'get_c') { return 'iic'; }
         if ($op === 'set_c') { return 'iicv'; }
-        if ($op === 'len' || $op === 'clone') { return 'ii'; }
+        if ($op === 'len' || $op === 'clone' || $op === 'kindof') { return 'ii'; }
         if ($op === 'free') { return 'iv'; }
         if ($op === 'insert' || $op === 'find_i') { return 'iiii'; }
         if ($op === 'find_f') { return 'ifii'; }

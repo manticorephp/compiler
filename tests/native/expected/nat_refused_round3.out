@@ -1,0 +1,25 @@
+1-2-z
+7 3
+4 1,2,3,9
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+BA
+12
+3
+Object of class Suit could not be converted to string
+string(2) "`c"
+int(6)
+int(5)
+int(-6)
+string(1) "ð"
+Unsupported operand types: array ^ int
+Cannot perform bitwise not on null
+float(2)
+float(3)
+string(67) "floor(): Argument #1 ($num) must be of type int|float, string given"
+neg
+arrow
+ft

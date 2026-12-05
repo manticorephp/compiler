@@ -352,6 +352,9 @@ trait InferCalls
         if ($n === '__mc_refl_invoke' || $n === '__mc_refl_call1'
             || $n === '__mc_refl_call0' || $n === '__mc_refl_clo_this' || $n === '__mc_refl_clo_cap') { return Type::cell(); }
         if ($n === '__mc_refl_prop_set') { return Type::void(); }
+        // the native json decoder's builtins (Compile\Native\JsonRuntime)
+        if ($n === '__mc_json_dec') { return Type::cell(); }
+        if ($n === '__mc_json_dec_ok') { return Type::int_(); }
         // ptr_to_int: a Ptr's raw address (the mirror of int_to_ptr above).
         if ($n === 'ptr_to_int') { return Type::int_(); }
         // str_bytes: the raw address of a headered string's DATA bytes (i.e. the
@@ -359,22 +362,24 @@ trait InferCalls
         // parameter). Used to poke an iovec.iov_base for a writev syscall
         // without materialising a Ptr handle. Returns i64.
         if ($n === 'str_bytes' || $n === 'manticore_raw_str_bytes') { return Type::int_(); }
+        // the raw tagged-word box: a cell (a value word, an inline int or a counted BIGINT)
+        if ($n === 'manticore_box_int') { return Type::cell(); }
 
         if ($n === 'strlen' || $n === 'count' || $n === 'sizeof'
             || $n === 'ord' || $n === '__mc_str_cmp_bytes' || $n === '__mc_mb_ascii_run' || $n === 'intval' || $n === 'intdiv'
-            || $n === 'printf' || $n === 'spl_object_id' || $n === '__mc_obj_addr' || $n === 'gc_collect_cycles' || $n === '__mc_gc_roots'
+            || $n === 'printf' || $n === 'spl_object_id' || $n === '__mc_obj_addr' || $n === '__mc_array_id' || $n === 'gc_collect_cycles' || $n === '__mc_gc_roots'
             || $n === 'strcspn' || $n === '__mc_crc32b'
             || $n === '__mc_b64_ok' || $n === '__mc_hex_ok'
             || $n === '__float_bits' || $n === '__ryu_msp'
             || $n === 'peek_i64' || $n === 'peek_i32' || $n === 'peek_i16'
-            || $n === 'peek_i8'
+            || $n === 'peek_i8' || $n === 'manticore_tag' || $n === 'manticore_unbox_int'
             || $n === 'peek_u32' || $n === 'peek_u16' || $n === 'peek_u8'
             || $n === 'poke_i64' || $n === 'poke_i32' || $n === 'poke_i16'
             || $n === 'poke_i8' || $n === 'poke_f64'
             || $n === 'array_unshift' || $n === '__str_byte_at') {
             return Type::int_();
         }
-        if ($n === '__ugt') { return Type::bool_(); }
+        if ($n === '__ugt' || $n === '__unsafe_checked') { return Type::bool_(); }
         if ($n === 'min' || $n === 'max') {
             // Mirrors {@see EmitLlvmBuiltins::biMinMax}: one argument is the
             // array form (an erased element); all ints / all floats / all
@@ -536,7 +541,13 @@ trait InferCalls
                 // An int/float/bool slot has no NULL: an empty array answers php's NULL
                 // only as a self-describing cell ({@see EmitLlvmBuiltins::takeSymbol}).
                 $ek = $args[0]->type->element->kind;
-                if ($ek === Type::KIND_INT || $ek === Type::KIND_FLOAT || $ek === Type::KIND_BOOL) {
+                // An erased element (`[]`, a bare `array`) is taken by the `_cell` variant too
+                // ({@see EmitLlvmBuiltins::takeSymbol}): the node says so.
+                if ($ek === Type::KIND_INT || $ek === Type::KIND_FLOAT || $ek === Type::KIND_BOOL || $ek === Type::KIND_UNKNOWN) {
+                    return Type::cell();
+                }
+                if ($ek === Type::KIND_ARRAY && \Manticore\CompileArgs::$backend === 'native') {
+                    // natively `[]` is the null buffer, so an array slot has no NULL either: the empty pop is a cell
                     return Type::cell();
                 }
                 return $args[0]->type->element;
@@ -545,7 +556,8 @@ trait InferCalls
             // `$_SERVER['argv']`) has no static element, but its slots DO carry
             // NaN-boxed cells — so the popped value is a cell, not a raw i64.
             // Left unknown it read back as the tagged word's integer value.
-            if (\count($args) >= 1 && $args[0]->type->kind === Type::KIND_CELL) {
+            // An erased (bare `array`) container answers through the same `_cell` take.
+            if (\count($args) >= 1 && ($args[0]->type->kind === Type::KIND_CELL || $args[0]->type->kind === Type::KIND_UNKNOWN)) {
                 return Type::cell();
             }
             return null;
@@ -590,16 +602,20 @@ trait InferCalls
             || $n === 'str_repeat' || $n === 'strtolower' || $n === 'strtoupper'
             || $n === 'sprintf' || $n === 'implode' || $n === 'join'
             || $n === '__mc_fmt_int' || $n === '__mc_fmt_float' || $n === '__mc_fmt_str'
-            || $n === 'addslashes' || $n === 'strrev' || $n === 'var_export' || $n === '__mc_json_escape'
+            || $n === 'addslashes' || $n === 'strrev' || $n === 'var_export' || $n === '__mc_json_escape' || $n === '__mc_json_walk'
             || $n === '__mc_b64_enc' || $n === '__mc_b64_dec' || $n === '__mc_bin2hex' || $n === '__mc_hex2bin'
             || $n === '__mir_str_replace_one' || $n === '__mc_url_encode' || $n === '__mc_url_decode' || $n === '__mc_str_ireplace_one'
-            || $n === 'str_from_buffer' || $n === 'cstr_to_str'
+            || $n === 'str_from_buffer' || $n === 'cstr_to_str' || $n === '__unsafe_str_alloc'
             || $n === 'gettype' || $n === 'get_debug_type'
             || $n === '__mir_float_repr') {
             return Type::string_();
         }
         if ($n === 'get_object_vars') {
             return Type::assoc(Type::string_(), Type::cell());
+        }
+        if ($n === '__mc_int_div') {
+            // int / int: int when exact, else float — the stdlib signature erases \`int|float\` to a plain cell
+            return Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT);
         }
         if ($n === 'abs') {
             // abs preserves the argument's numeric type.
@@ -609,6 +625,10 @@ trait InferCalls
             // A CELL (a `?float`/`float|false` value) keeps its int-or-float
             // nature at runtime — biAbs dispatches by tag and re-boxes, so the
             // result is a numeric cell, not a bare int.
+            if (\count($args) === 1 && $args[0]->type->isNumUnion()) {
+                // an int|float stays one (abs(PHP_INT_MIN) is a float); the backends keep it unboxed
+                return Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT);
+            }
             if (\count($args) === 1 && $args[0]->type->kind === Type::KIND_CELL) {
                 return Type::numericCell();
             }
@@ -681,7 +701,9 @@ trait InferCalls
         // would have to be matched by an unmask in every typed callee path.
         // `$c::$m()` and `[$c, $m]()`: an array callable takes the same erased invoke, and left
         // `unknown` its +1 had no owner: every Carbon::now() through DateFactory::__call stayed alive.
-        if ($ct->kind === Type::KIND_CELL || $ct->kind === Type::KIND_UNKNOWN || $ct->isArray()) {
+        // (so is a union of closures, `match ($sort) { 'name' => static fn …, 'path' => static fn … }`: which one is a
+        // run-time fact, and the uniform ABI hands back a tagged cell)
+        if ($ct->kind === Type::KIND_CELL || $ct->kind === Type::KIND_UNKNOWN || $ct->isArray() || $ct->kind === Type::KIND_UNION) {
             $node->type = Type::cell();
             return $node->type;
         }
@@ -900,6 +922,14 @@ trait InferCalls
             if ($node->method === 'isNull') { $node->type = Type::bool_(); return $node->type; }
             if ($node->method === 'offset') { $node->type = $objType; return $node->type; }
         }
+        // A method call on a scalar (`$cb->m()` in the object arm of an array-callable dispatch whose receiver is a class
+        // string) always raises "Call to a member function m() on string": no value is produced, and a cell joins with
+        // any sibling arm instead of erasing the join to `unknown`.
+        $sk = $objType->kind;
+        if (($sk === Type::KIND_STRING || $sk === Type::KIND_INT || $sk === Type::KIND_FLOAT || $sk === Type::KIND_BOOL) && $objType->typeDefClass() === null) {
+            $node->type = Type::cell();
+            return $node->type;
+        }
         $mcCls = $objType->class;
         if ($mcCls !== null && $mcCls !== '') {
             $this->adoptLitParamElem($node->args, $mcCls . '__' . $node->method, 1);
@@ -919,7 +949,7 @@ trait InferCalls
         $recvCls = $objType->class ?? '';
         if ($objType->kind === Type::KIND_CLOSURE || $recvCls === 'Closure' || \str_starts_with($recvCls, '__closure_')) {
             if ($node->method === 'bindTo') { $node->type = Type::closure(); return $node->type; }
-            if ($node->method === 'call')   { $node->type = Type::cell();    return $node->type; }
+            if ($node->method === 'call' || \strtolower($node->method) === '__invoke') { $node->type = Type::cell(); return $node->type; }
         }
         // Generator iterator protocol: current()/send() yield the value type
         // (the Generator's element); key() and getReturn() a cell; valid() a
@@ -1086,7 +1116,21 @@ trait InferCalls
             // unknown, the RESULT (a cell) would be re-boxed by the consumer's
             // boxToCell(UNKNOWN) and a returned string read back as an int.
             if ($rt === null) { $rt = $this->erasedMagicCallReturn($node->method); }
+            // a Closure method no class declares (`$cell->__invoke()`, `->call()`, `->bindTo()`): the uniform closure
+            // ABI hands back a tagged cell (bindTo's null too)
+            if ($rt === null && \in_array(\strtolower($node->method), ['__invoke', 'call', 'bindto', 'bind'], true)) { $rt = Type::cell(); }
+            // no class declares it (an uninstalled package's `$this->bus->dispatch()`): php's "undefined method" when it
+            // runs; its never-produced value is a cell, a type every backend can carry
+            if ($rt === null && $this->declarersOf($node->method) === []) { $rt = Type::cell(); }
+            // (every candidate void: a run-time dispatch's value is php's null, which a consumer can carry; `void` is no value)
+            if ($rt !== null && $rt->kind === Type::KIND_VOID) { $rt = Type::null_(); }
             if ($rt !== null) { $node->type = $rt; }
+        }
+        // a receiver of a class nothing declares (`$p = $this->run(); $p->isSuccessful()` with `run(): Process` of an
+        // uninstalled symfony/process): php's Error before any value; the never-produced value is a cell
+        if ($objType->kind === Type::KIND_OBJ && $node->type->kind === Type::KIND_UNKNOWN && ($objType->class ?? '') !== '' && $objType->class !== 'Ffi\\Ptr'
+            && !isset($this->classes[$objType->class]) && !isset($this->interfaceNames[$objType->class]) && !isset($this->typeDefs[$objType->class])) {
+            $node->type = Type::cell();
         }
         // A union receiver (`B|C`): resolve the method's return type from the
         // ATOMS — when every member agrees on the kind, the result is typed (so
@@ -1307,10 +1351,30 @@ trait InferCalls
         return '';
     }
 
+    /** Does `$class` or a class up its parent chain go undeclared (an uninstalled package's)? */
+    private function chainHitsUndeclared(string $class): bool
+    {
+        $c = \ltrim($class, '\\');
+        for ($g = 0; $c !== '' && $g < 64; $g++) {
+            $cd = $this->classes[$c] ?? null;
+            if ($cd === null) {
+                return !isset($this->interfaceNames[$c]) && !isset($this->enums[$c]);
+            }
+            $c = $cd->parent;
+        }
+        return false;
+    }
+
     private function inferStaticCall(StaticCall_ $node): Type
     {
         foreach ($node->args as $a) {
             $this->inferNode($a);
+        }
+        // `parent::m()` in a closure whose class has no parent (`fn ($n) => parent::get($n)` rebound with
+        // `bindTo($bag, $bag::class)`): the body is the bound scope's parent's, a run-time fact; its value a cell
+        if ($node->class === '') {
+            $node->type = Type::cell();
+            return $node->type;
         }
         // Closure::bind($fn, $obj, $scope?) → a (rebound) closure value.
         if (\strtolower(\ltrim($node->class, '\\')) === 'closure' && $node->method === 'bind') {
@@ -1343,6 +1407,12 @@ trait InferCalls
             return $node->type;
         }
         $cls = $this->resolveMethodClass($node->class, $node->method);
+        if ($cls === '' && $this->chainHitsUndeclared($node->class)) {
+            // `parent::m()` whose parent chain reaches a class nothing declares (KernelBrowser over an uninstalled
+            // symfony/browser-kit): php cannot even load the class; the never-produced value is a cell
+            $node->type = Type::cell();
+            return $node->type;
+        }
         if ($cls === '') { $cls = $node->class; }
         $sym = $cls . '__' . $node->method;
         if (isset($this->sigs[$sym])) { $node->type = $this->sigs[$sym]; }

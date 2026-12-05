@@ -190,12 +190,6 @@ final class Module
      *  @var array<string, bool> */
     public array $refStoredProps = [];
 
-    /** `fn#paramIdx` of every by-ref param some body keeps a reference to: the caller's
-     *  slot may be a ref cell, so a scalar param rides a cell too
-     *  ({@see Passes\InferScans::scanByRefParamRetype}).
-     *  @var array<string, bool> */
-    public array $refStoringParams = [];
-
     /** The error/shutdown prelude is compiled in, so main() registers the
      *  atexit trampoline that drains register_shutdown_function's queue and the
      *  uncaught path offers the Throwable to a set_exception_handler() first.
@@ -246,6 +240,10 @@ final class Module
 
     /** @var array<string, bool> `'Class::method'` string literals the module spells */
     public array $callableStaticStrings = [];
+
+    /** @var array<int, string> `spl_object_id` of an argument whose values meet a docblock element claim only at run time
+     *  (a cell, a cell-element array) → the php head of its TypeError (`C::m(): Argument #1 ($xs) `), set by TypeCheck */
+    public array $claimArgHeads = [];
 
     /** Method FunctionDef name ("Class__method") → backtrace frame display
      *  ("Class->method" / "Class::method"). Built at lowering (stable string
@@ -316,6 +314,13 @@ final class Module
      * @var array<string, array<string, bool>>
      */
     public array $inferByRefCellElemLocals = [];
+
+    /**
+     * `fn . "\0" . local` => the type of the concrete-element by-ref param a `[]`-built local is handed to
+     * ({@see Passes\InferScans::scanByRefElemWiden}): the local's `[]` takes it, as a `@var` would say.
+     * @var array<string, Type>
+     */
+    public array $inferByRefAdoptLocals = [];
 
     /**
      * Function => body digest at which re-inference last left it unmoved, for the
@@ -508,6 +513,28 @@ final class Module
     /** @var array<string, bool> names the emitter answers inline that read their arguments by count:
      *  their stdlib declarations list fewer parameters than php on purpose (LowerFns::emitterInlineNames) */
     public array $countReadInlineNames = [];
+    /** `Class::prop` keys of array properties an element of which is handed to a by-ref parameter
+     *  ({@see Passes\VivifyRefArgs}): their elements become cells ({@see Passes\InferTypes::scanCellElemProps}), so the
+     *  element can be a reference box the callee writes through: an address into a buffer the callee can reach (and
+     *  grow) through the object would dangle. Declared LAST.
+     *  @var array<string, bool> */
+    public array $refElemProps = [];
+    /** Compile-time warnings for a docblock claim the inferred truth contradicted ({@see docMismatch}). Declared LAST.
+     *  @var string[] */
+    public array $docWarnings = [];
+
+    /**
+     * A docblock is trusted when it REFINES what is known (an element or key type over a bare `array`); when the real
+     * producer contradicts it, the producer wins and the claim is dropped. This is the one place that says so: a
+     * warning naming the claim and the truth, never an error (php does not check a docblock).
+     */
+    public function docMismatch(FunctionDef $fn, int $line, string $what, Type $claimed, Type $actual): void
+    {
+        $file = $fn->file !== '' ? $fn->file : $this->sourceFile;
+        $name = \str_replace('->', '::', $this->methodDisplay[$fn->name] ?? $fn->name);
+        $this->docWarnings[] = $file . ':' . (string)$line . ': warning: ' . $name . '(): docblock does not match — '
+            . $what . ' claims ' . $claimed->toString() . ', actual ' . $actual->toString() . '; the claim is dropped';
+    }
 
 
     public function markPassApplied(string $name): void

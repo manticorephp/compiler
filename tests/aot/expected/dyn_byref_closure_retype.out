@@ -1,0 +1,6 @@
+int(10)
+Unsupported operand types: array * int
+bool(true)
+int(7)
+bool(false)
+string(2) "s3"

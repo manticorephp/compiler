@@ -1,0 +1,12 @@
+int(20)int(30)'y'float(1.5)falsearray
+int(1) 'two' float(3.5) null array true 
+int(20)'dflt''dflt''dflt''b''dflt'
+truefalsefalsetruetruefalsetrue
+'x'int(20)int(20)
+{int(5) int(9) '-' '-' a='-' k='-' } {int(5) '-' '-' '-' a='-' k='-' } {int(5) '-' '-' '-' a='-' k='-' } {int(5) '-' '-' '-' a='-' k='-' } 
+{int(1) '-' '-' '-' a='x' k=int(1) } {int(1) int(2) int(1) '-' a='x' k='-' } {int(1) '-' '-' '-' a='x' k='-' } 
+{'a' 't' '-' array a='-' k='-' } {int(1) 't' int(3) array a='-' k='-' } {float(1.5) 't' '-' array a='-' k='-' } 
+{int(1) int(2) '-' '-' a='-' k='-' } {'changed' int(2) '-' '-' a='-' k='-' } 
+{'x' 'y' '-' '-' a='-' k='-' } {'changed' 'y' '-' '-' a='-' k='-' } 
+{array array '-' '-' a='-' k='-' } {'changed' array '-' '-' a='-' k='-' } 
+Error: Cannot use a scalar value as an array|Error: Cannot use a scalar value as an array

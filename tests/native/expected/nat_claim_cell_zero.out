@@ -1,0 +1,3 @@
+3
+TypeError: Rows::sum(): Argument #1 ($xs) must be of type int, float given
+TypeError: Rows::sum(): Argument #1 ($xs) must be of type int, float given

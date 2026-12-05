@@ -38,20 +38,46 @@
  * addition is INLINE (no closure), so a float sum never round-trips through a
  * cell box (which would truncate the mantissa). A `0` seed keeps an all-int sum
  * integral; PHP promotes to float on the first float element.
+ * An int sum that overflows goes on in float from that element, as php's `+`
+ * does (the checked int `+` throws ArithmeticError here: caught, the result is
+ * `(float)` of the sum so far plus the rest; the catch keeps the declared
+ * `int|float`, so no caller reads a float through an int).
  *
  * @param int[]|float[] $a
  */
 function array_sum(array $a): int|float
 {
     $sum = 0;
-    foreach ($a as $v) { $sum = $sum + $v; }
+    $i = 0;
+    try {
+        foreach ($a as $v) { $sum = $sum + $v; $i++; }
+    } catch (\ArithmeticError) {
+        $f = (float)$sum;
+        $j = 0;
+        foreach ($a as $v) {
+            if ($j >= $i) { $f = $f + $v; }
+            $j++;
+        }
+        return $f;
+    }
     return $sum;
 }
 
 function array_product(array $a): int|float
 {
     $p = 1;
-    foreach ($a as $v) { $p = $p * $v; }
+    $i = 0;
+    try {
+        foreach ($a as $v) { $p = $p * $v; $i++; }
+    } catch (\ArithmeticError) {
+        $f = (float)$p;
+        $j = 0;
+        foreach ($a as $v) {
+            if ($j >= $i) { $f = $f * $v; }
+            $j++;
+        }
+        return $f;
+    }
     return $p;
 }
 
@@ -662,7 +688,7 @@ function array_pad(array $arr, int $size, mixed $value): array
 }
 
 /**
- * `explode(delim, subject [, limit])`. PRELUDE, not the stdlib .o: compiled WITH
+ * `explode(separator, string [, limit])`. PRELUDE, not the stdlib .o: compiled WITH
  * the user program its return narrows to `vec[string]` (every `$out[]` is a
  * `substr`); the standalone-.o build erased the bare-`array` return and box-
  * tagged each segment into a `vec[cell]` (~0.7x php — the boxing, NOT the loop,
@@ -671,23 +697,23 @@ function array_pad(array $arr, int $size, mixed $value): array
  * compiler itself calls explode (lexer/parser), so the Zend cold-seed must inject
  * this too — find_prelude_src reads via \file_get_contents + MANTICORE_PRELUDE.
  */
-function explode(string $delim, string $subject, int $limit = PHP_INT_MAX): array
+function explode(string $separator, string $string, int $limit = PHP_INT_MAX): array
 {
-    if ($delim === '') { return [$subject]; }
+    if ($separator === '') { return [$string]; }
     if ($limit === 0) { $limit = 1; }
-    $dLen = \strlen($delim);
-    $subLen = \strlen($subject);
+    $dLen = \strlen($separator);
+    $subLen = \strlen($string);
     $out = [];
     $pos = 0;
     while ($limit > 1) {
-        $hit = \strpos($subject, $delim, $pos);
+        $hit = \strpos($string, $separator, $pos);
         if ($hit === false) { break; }
         $h = (int)$hit;
-        $out[] = \substr($subject, $pos, $h - $pos);
+        $out[] = \substr($string, $pos, $h - $pos);
         $pos = $h + $dLen;
         $limit = $limit - 1;
     }
-    $out[] = \substr($subject, $pos, $subLen - $pos);
+    $out[] = \substr($string, $pos, $subLen - $pos);
     return $out;
 }
 

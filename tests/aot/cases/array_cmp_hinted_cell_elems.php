@@ -4,6 +4,9 @@
 /** @param int[] $a */
 function keep(array $a): array { return $a; }
 function viaMixed(mixed $v): array { return keep($v); }
+/** @param string[] $a */
+function keepS(array $a): array { return $a; }
+function viaMixedS(mixed $v): array { return keepS($v); }
 
 final class Box
 {
@@ -20,7 +23,7 @@ var_dump($c === $i, $i === $c, $c == $i, $c === [1, 2], $c !== $i);
 var_dump($c <=> $i, $c <=> [1, 3], [1, 1] <=> $c);
 
 $s = ['a', 'b'];
-$d = viaMixed($s);
+$d = viaMixedS($s);
 var_dump($d === $s, $d == $s, $d === ['a', 'c']);
 
 $m = ['x' => 1, 'y' => 2];

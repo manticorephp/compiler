@@ -1,0 +1,16 @@
+2 1
+b
+7
+NULL
+array(2) {
+  ["n"]=>
+  int(3)
+  ["s"]=>
+  string(3) "str"
+}
+Host 9
+array(1) {
+  ["k"]=>
+  string(2) "kk"
+}
+10

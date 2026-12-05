@@ -223,6 +223,8 @@ trait InferScans
             }
             $v = $valType ?? ($cur !== null && $cur->isVec()
                 ? ($cur->element ?? Type::unknown()) : Type::unknown());
+            // a slot only ever handed null (`$this->files[$f] = null`, a set) holds null CELLS: `null` is no element repr
+            if ($v->kind === Type::KIND_NULL) { $v = Type::cell(); }
             if ($this->setPropType($cd, $prop, Type::assoc(Type::string_(), $v))) { $changed = true; }
         }
         return $changed;
@@ -529,11 +531,15 @@ trait InferScans
      * {@see InferNodes::collectRefElemBases}. `$r = &$o->a[$k]` is not one: it
      * binds the local to the slot's address in the slot's own representation.
      */
-    private function findRefElemProps(Node $n): void
+    private function findRefElemProps(Node $n, bool $byRefRet = false): void
     {
         $src = null;
         if ($n instanceof \Compile\Mir\RefCell_ && $n->refSource->kind === Node::KIND_ARRAY_ACCESS) { $src = $n->refSource; }
         elseif ($n instanceof \Compile\Mir\ArrayAccess_ && $n->refStored) { $src = $n; }
+        // `$r = &$o->a[$k]` too: the reference must outlive any growth of the buffer the object can reach
+        elseif ($n instanceof \Compile\Mir\RefAddr_ && $n->lvalue->kind === Node::KIND_ARRAY_ACCESS) { $src = $n->lvalue; }
+        // `return $this->a[$k]` from a by-ref function hands the caller a reference to the element
+        elseif ($byRefRet && $n instanceof \Compile\Mir\Return_ && $n->value !== null && $n->value->kind === Node::KIND_ARRAY_ACCESS) { $src = $n->value; }
         if ($src !== null) {
             $b = $src;
             $guard = 0;
@@ -545,7 +551,7 @@ trait InferScans
                 }
             }
         }
-        foreach (Walk::children($n) as $c) { $this->findRefElemProps($c); }
+        foreach (Walk::children($n) as $c) { $this->findRefElemProps($c, $byRefRet); }
     }
 
     private function scanCellElemProps(Module $module): void
@@ -566,8 +572,11 @@ trait InferScans
         }
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
-            if (!$module->hasRefStoredElems && !$this->bodyHas($fn, Node::KIND_REF_CELL)) { continue; }
-            $this->findRefElemProps($fn->body);
+            if (!$module->hasRefStoredElems && !$fn->returnsByRef && !$this->bodyHas($fn, Node::KIND_REF_CELL) && !$this->bodyHas($fn, Node::KIND_REF_ADDR)) { continue; }
+            $this->findRefElemProps($fn->body, $fn->returnsByRef && !$fn->isGenerator);
+        }
+        foreach ($module->refElemProps as $key => $unused) {
+            $this->cellElemPropsFound[$key] ??= true;
         }
         foreach ($this->cellElemPropsFound as $key => $seen) {
             $cut = \strpos($key, '::');
@@ -693,6 +702,13 @@ trait InferScans
             $cd = $this->classes[$cls] ?? null;
             if ($cd === null) { continue; }
             $cur = $cd->propertyTypes[$prop] ?? null;
+            // An element GUESSED from a list-literal default is no claim: a store
+            // of another kind (`$o->a[] = 5` into `= ['a']`) widens it to cells.
+            if (($cd->propertyElemGuessed[$prop] ?? false) && $cur !== null && $cur->isArray()
+                && $cur->element !== null && !$this->sameElemShape($cur->element, $elem)) {
+                if ($this->widenPropElemToCell($key)) { $changed = true; }
+                continue;
+            }
             // Only fill an ERASED slot — never override a concrete or cell element.
             $isErased = $cur === null
                 || $cur->kind === Type::KIND_UNKNOWN
@@ -723,15 +739,18 @@ trait InferScans
         /** @var array<string, Type> */
         $observed = [];   // global cell symbol → element Type (cell when mixed)
         $unusable = [];   // global cell symbol → true
+        /** @var array<string, bool> $refStored global cell symbol → a REF element is stored */
+        $refStored = [];
         foreach ($module->functions as $fn) {
             if (!$this->bodyHas($fn, 'se:' . Node::KIND_STATIC_PROP)
-                && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)) { continue; }
-            $this->collectStaticPropElemStores($fn->body, $observed, $unusable);
+                && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)
+                && !$this->bodyHas($fn, Node::KIND_REF_ADDR) && !$this->bodyHas($fn, Node::KIND_REF_CELL)) { continue; }
+            $this->collectStaticPropElemStores($fn->body, $observed, $unusable, $refStored);
         }
         /** @var array<string, Type> $targets */
         $targets = [];
         foreach ($observed as $g => $elem) {
-            if (isset($unusable[$g])) { continue; }
+            if (isset($unusable[$g]) && !isset($refStored[$g])) { continue; }
             $ek = $elem->kind;
             $ok = $ek === Type::KIND_STRING || $ek === Type::KIND_INT
                 || $ek === Type::KIND_FLOAT || $ek === Type::KIND_BOOL
@@ -954,6 +973,7 @@ trait InferScans
     private function scanCallSiteArrayElems(Module $module): bool
     {
         $this->rescanTouched = [];
+        $this->omittedRefSites = [];
         $cand = [];                      // "fn#idx" → true
         $refined = [];                   // "fn#idx" → true (heuristic vec[scalar])
         foreach ($module->functions as $fn) {
@@ -998,7 +1018,8 @@ trait InferScans
                 // the pack ABI is one vec param either way.
                 if (($p->arrayHinted || $p->variadic) && $this->isUnknownArrayElem($p->type)) {
                     $cand[$fn->name . '#' . (string)$idx] = true;
-                } elseif (!$p->variadic && $p->type->isArray() && !$p->type->hasShape()) {
+                } elseif (!$p->variadic && $p->type->isArray() && !$p->type->hasShape()
+                    && !$p->monoDim) {
                     // A param the per-fn heuristic already refined (e.g. vec[string]
                     // from an ambiguous `$x=$p[$i]; $x[j]` subscript) stays
                     // re-examinable: if call sites CONCRETELY pass a nested array,
@@ -1145,6 +1166,12 @@ trait InferScans
                     $cur = $p->type;
                     $already = $cur->isArray() && $cur->element !== null
                         && $cur->element->kind === Type::KIND_CELL;
+                    // A BY-REF param is every caller's own buffer, and a method or a
+                    // static call gets no clone: its concrete callers' arrays follow
+                    // the param to cell elements ({@see retypeByRefParamElems}), or
+                    // the body read and wrote a `vec[vec[int]]` caller's raw buffer
+                    // as cells (#773).
+                    if ($p->byRef) { $this->byRefElemRetyped[$key] = true; }
                     if (!$already) {
                         $p->type = isset($assocKey[$key])
                             ? Type::assoc($assocKey[$key], Type::cell())
@@ -1184,6 +1211,7 @@ trait InferScans
                             : Type::vec(Type::cell());
                         $p->elemGuessed = false;
                         $p->elemGuessWithdrawn = true;
+                        if ($p->byRef) { $this->byRefElemRetyped[$key] = true; }
                         $this->rescanTouched[$fn->name] = true;
                         $changed = true;
                     } elseif ($p->siteRefinedFrom !== null && !$p->siteRefineWithdrawn) {
@@ -1198,7 +1226,13 @@ trait InferScans
                     }
                     continue;
                 }
-                if (!isset($observed[$key])) { continue; }
+                if (!isset($observed[$key])) {
+                    // Every site omits this by-ref `?array &$p = null`: nothing to
+                    // refine from: the declared array rides a cell slot, which
+                    // also holds the default null.
+                    if (isset($this->omittedRefSites[$key])) { $changed = $this->byRefArrayFloor($fn, $idx - 1) || $changed; }
+                    continue;
+                }
                 // An already-refined param is only overridden by a NESTED-array
                 // or a CELL observation — never fight a legitimate vec[string]
                 // whose call sites pass scalar-element arrays. A call site that
@@ -1207,9 +1241,21 @@ trait InferScans
                 // of vec[string] (raw ptr slots) reads the boxed cell as a raw
                 // string ptr → SIGSEGV (`f(array $a){ strlen($a[0]); }` fed a
                 // `["x",1,2.5]`). Retype to vec[cell] so the read unboxes.
+                $param = $fn->params[$idx - 1];
+                // The KEY is the other way round: sites that now hand a param refined to a vec (in an early round,
+                // off a site's `@return T[]` still trusted as packed) string or cell keys are ground truth over the
+                // guess. It moves to the cell key channel, which reads either kind, keeping its element; kept packed,
+                // its foreach read each string key as an int (symfony `ResolveInstanceofConditionalsPass::
+                // mergeConditionals(array $instanceofConditionals)`, fed a getter NarrowReturns re-keys late).
+                if (isset($refined[$key]) && isset($assocKey[$key]) && !$param->siteRefineWithdrawn
+                    && self::keyShapeOf($param->type) === 'v') {
+                    $param->type = Type::assoc(Type::cell(), $param->type->element ?? $observed[$key]);
+                    $this->rescanTouched[$fn->name] = true;
+                    $changed = true;
+                    continue;
+                }
                 if (isset($refined[$key]) && !$observed[$key]->isArray()
                     && $observed[$key]->kind !== Type::KIND_CELL) { continue; }
-                $param = $fn->params[$idx - 1];
                 if ($param->siteRefineWithdrawn) { continue; }
                 $newT = isset($assocKey[$key])
                     ? Type::assoc($assocKey[$key], $observed[$key])
@@ -1235,7 +1281,29 @@ trait InferScans
                 $changed = true;
             }
         }
+        // A closure's by-ref `array &$p`: no site this scan reads (invokes, spreads, callbacks), so the declared
+        // array rides a cell slot; its known invokes widen their locals ({@see refCellArgAt}).
+        foreach ($module->functions as $fn) {
+            if ($fn->isPrelude || !\str_starts_with($fn->name, '__closure_')) { continue; }
+            foreach ($fn->params as $i => $p) {
+                if ($p->byRef && $p->arrayHinted && !$p->variadic) { $changed = $this->byRefArrayFloor($fn, $i) || $changed; }
+            }
+        }
         return $changed;
+    }
+
+    /**
+     * A by-ref array param inference left `unknown` (an erased `array &$p` nothing refines) → a cell: the
+     * slot an untyped `&$p` has, which holds the caller's array, the `?array` null and a spread's REF box
+     * alike; its callers' slots widen to it ({@see refArgSlotSink}).
+     */
+    private function byRefArrayFloor(FunctionDef $fn, int $idx): bool
+    {
+        $p = $fn->params[$idx];
+        if (!$p->byRef || $p->type->kind !== Type::KIND_UNKNOWN) { return false; }
+        $p->type = Type::cell();
+        $this->rescanTouched[$fn->name] = true;
+        return true;
     }
 
     /**
@@ -1625,6 +1693,28 @@ trait InferScans
                     $changed = true;
                 }
             }
+            // A static a closure captures by reference is one word shared with
+            // the closure's capture param, which the capture-site type does not pin
+            // (`use (&$s)` over `static $s = 5` while the body stores a string):
+            // the slot is a cell, the initialiser boxed into it.
+            if ($this->bodyHas($fn, Node::KIND_CLOSURE)) {
+                /** @var array<string, bool> $capSrc */
+                $capSrc = [];
+                $this->collectRefCapturedNames($fn->body, $active, $capSrc);
+                foreach ($capSrc as $cname => $unusedC) {
+                    $ccell = $cells[$cname] ?? '';
+                    if ($ccell === '') { continue; }
+                    $cit = $initTypes[$cname] ?? null;
+                    if ($cit === null || $cit->kind === Type::KIND_NULL) {
+                        $this->setGlobalCellDefault($module, $ccell, new IntConst(\Compile\MemoryAbi::CELL_NULL, Type::int_()));
+                    }
+                    $cprev = $this->staticLocalTypes[$ccell] ?? null;
+                    if ($cprev !== null && $cprev->kind === Type::KIND_CELL) { continue; }
+                    $this->staticLocalTypes[$ccell] = Type::cell();
+                    $this->rescanTargets[$fn->name] = true;
+                    $changed = true;
+                }
+            }
             // An array static whose element stores disagree with the element
             // its initialiser gave it (`static $seen = ['k' => 'v']; $seen['n']
             // = 1;`) holds both kinds: its element is a cell, as for a global.
@@ -1643,6 +1733,33 @@ trait InferScans
                 $wt = $ot->isAssoc()
                     ? Type::assoc($ot->key ?? Type::string_(), Type::cell())
                     : Type::vec(Type::cell());
+                $prev = $this->staticLocalTypes[$cell] ?? null;
+                if ($prev !== null && $prev->exactString() === $wt->exactString()) { continue; }
+                $this->staticLocalTypes[$cell] = $wt;
+                $this->rescanTargets[$fn->name] = true;
+                $changed = true;
+            }
+            // An array static initialised erased (`static $data = [];`) and filled by element stores takes the
+            // element those stores join to (an array element included): the `[]` alone says nothing, and an erased
+            // element held no REF cell for `array_pop($data[$h])`.
+            foreach ($cells as $name => $cell) {
+                $it = $initTypes[$name] ?? null;
+                // (so does `static $cache;` with no initialiser that only element stores fill: `$cache[$k] ??= new C()`)
+                $bare = $it === null && !isset($kinds[$name]);
+                if ($cell === '' || (!$bare && ($it === null || !$it->isArray() || !$this->isErasedArrayType($it))) || isset($observed[$name])) { continue; }
+                /** @var array{0: ?Type, 1: bool, 2: bool, 3: bool} $acc element join, string key seen, unusable store seen, `[]` stored */
+                $acc = [null, false, false, false];
+                $this->collectStaticElemStores($fn->body, $name, $acc);
+                $ej = $acc[0];
+                if ($ej === null && !$acc[2] && !$acc[3]) { continue; }
+                if ($acc[3] && ($ej === null || $ej->isArray())) {
+                    // an empty literal is an array of whatever the elements stores put in it: the other arrays' shape, or cells
+                    $ej = $ej ?? Type::vec(Type::cell());
+                } elseif ($acc[3]) {
+                    $ej = Type::cell();
+                }
+                $ej = $acc[2] || $ej === null ? Type::cell() : $ej;
+                $wt = $acc[1] ? Type::assoc(Type::string_(), $ej) : Type::vec($ej);
                 $prev = $this->staticLocalTypes[$cell] ?? null;
                 if ($prev !== null && $prev->exactString() === $wt->exactString()) { continue; }
                 $this->staticLocalTypes[$cell] = $wt;
@@ -1699,6 +1816,41 @@ trait InferScans
         return $changed;
     }
 
+    /**
+     * Element stores `$name[k] = v` / `$name[] = v` in `$n`, for {@see scanStaticLocalTypes}: `$acc[0]` the joined
+     * element (a cell once two disagree), `$acc[1]` a string key seen, `$acc[2]` a store no static shape takes (an
+     * untyped value, a computed key). A copy of one of its own elements (`$name[$a] = $name[$b]`) adds nothing.
+     * `$acc[3]` an empty `[]` stored (no element evidence of its own).
+     * @param array{0: ?Type, 1: bool, 2: bool, 3: bool} $acc
+     */
+    private function collectStaticElemStores(Node $n, string $name, array &$acc): void
+    {
+        if ($n->kind === Node::KIND_STORE_ELEMENT && $n->array->kind === Node::KIND_LOAD_LOCAL && $n->array->name === $name) {
+            $v = $n->value;
+            $root = $v;
+            while ($root->kind === Node::KIND_ARRAY_ACCESS) { $root = $root->array; }
+            $self = $v->kind === Node::KIND_ARRAY_ACCESS && $root->kind === Node::KIND_LOAD_LOCAL && $root->name === $name;
+            if (!$self) {
+                $vt = $v->type;
+                $idx = $n->index;
+                if ($idx->kind !== Node::KIND_NULL_CONST) {
+                    if ($this->isStringKey($idx)) { $acc[1] = true; } elseif ($idx->type->kind !== Type::KIND_INT) { $acc[2] = true; }
+                }
+                if ($v instanceof \Compile\Mir\ArrayLit && $v->elements === []) {
+                    $acc[3] = true;
+                } elseif ($vt->kind === Type::KIND_UNKNOWN || $vt->kind === Type::KIND_VOID || $vt->kind === Type::KIND_NULL
+                    || ($vt->isArray() && $this->isErasedArrayType($vt))) {
+                    $acc[2] = true;
+                } elseif ($acc[0] === null) {
+                    $acc[0] = $vt;
+                } elseif ($acc[0]->kind !== Type::KIND_CELL && !$this->sameElemShape($acc[0], $vt)) {
+                    $acc[0] = Type::cell();
+                }
+            }
+        }
+        foreach (Walk::children($n) as $ch) { $this->collectStaticElemStores($ch, $name, $acc); }
+    }
+
     /** Uninitialised, non-global-backed static locals: name → true, name → cell.
      *  @param array<string,bool>   $active
      *  @param array<string,string> $cells */
@@ -1744,6 +1896,24 @@ trait InferScans
         foreach (Walk::children($n) as $c) { $this->collectPlainStaticLocals($c, $active, $cells, $initTypes); }
     }
 
+    /**
+     * The names of $active a closure literal in this body captures by reference.
+     * @param array<string,bool> $active
+     * @param array<string,bool> $out
+     */
+    private function collectRefCapturedNames(Node $n, array $active, array &$out): void
+    {
+        if ($n->kind === Node::KIND_CLOSURE) {
+            $i = -1;
+            foreach ($n->captures as $c) {
+                $i = $i + 1;
+                if (!($n->captureByRef[$i] ?? false) || $c->kind !== Node::KIND_LOAD_LOCAL) { continue; }
+                if (isset($active[$c->name])) { $out[$c->name] = true; }
+            }
+        }
+        foreach (Walk::children($n) as $ch) { $this->collectRefCapturedNames($ch, $active, $out); }
+    }
+
     private static function isSuperglobalVar(string $n): bool
     {
         return $n === '_SERVER' || $n === '_ENV' || $n === '_GET' || $n === '_POST'
@@ -1762,6 +1932,8 @@ trait InferScans
         $strKey = [];                    // var name → seen a string-keyed store
         /** @var array<string, Type> */
         $elemAll = [];                   // "name#kind" → an element store's Type
+        /** @var array<string, bool> $refCaptured */
+        $refCaptured = [];
         foreach ($module->functions as $fn) {
             $active = [];                // names that are global-backed HERE
             $this->collectGlobalBacked($fn->body, $active);
@@ -1776,8 +1948,16 @@ trait InferScans
             /** @var array<string,string> $aliasOf */
             $aliasOf = [];
             $this->collectGlobalStoreTypes($fn->body, $active, $observed, $elems, $elemBad, $strKey, $elemAll, $aliasOf);
+            // A `global $x` a closure inside a FUNCTION captures by reference: the capture
+            // param shares the module cell, and the stores `__main` makes are invisible to
+            // this frame's own disagreement test ({@see scanByRefCaptureWiden}). The cell
+            // is a CELL for every scope. `__main`'s own captures keep that test.
+            if ($fn->name !== '__main' && $this->bodyHas($fn, Node::KIND_CLOSURE)) {
+                $this->collectRefCapturedNames($fn->body, $active, $refCaptured);
+            }
         }
         $changed = false;
+        foreach ($refCaptured as $rname => $unusedR) { $observed[$rname] = Type::unknown(); unset($elems[$rname]); }
         // A global reached ONLY by appends (`$g = []` types the empty literal
         // unknown, so the join above records nothing) still has its element
         // evidence in $elems — walk both maps, not just $observed.
@@ -2517,6 +2697,7 @@ trait InferScans
             // A locally-CONSTRUCTED `[]` is ours to retype; a param only where
             // its representation is converted ({@see widenElemParam}).
             $found = [];
+            $this->byRefAdoptFound = [];
             foreach ($this->bodyNodesOf($fn, 'byref') as $bn) { $this->collectByRefWidenArgs($bn, $foreign, $found, false); }
             if ($this->scanVerifyOn()) {
                 $vFound = [];
@@ -2529,7 +2710,7 @@ trait InferScans
             }
             // The literal walk only answers for a candidate — most bodies have
             // none, and this scan runs twice per InferTypes run.
-            if ($found === []) { continue; }
+            if ($found === [] && $this->byRefAdoptFound === []) { continue; }
             $skip = [];
             foreach ($fn->params as $prm) { $skip[$prm->name] = true; }
             $lits = [];
@@ -2538,6 +2719,17 @@ trait InferScans
                 if (isset($this->byRefCellElemLocals[$fn->name][$name])) { continue; }
                 if (!$this->ownsElemRepr($fn, $name, $skip, $lits)) { continue; }
                 $this->byRefCellElemLocals[$fn->name][$name] = true;
+                $this->rescanTouched[$fn->name] = true;
+                $changed = true;
+            }
+            // A `[]`-built local handed by reference to a param of a concrete element (no clone: the callee writes that
+            // representation) takes the param's type, as a `@var` would: widened to cells instead, it was converted into
+            // the call and back out of it, per call
+            foreach ($this->byRefAdoptFound as $name => $pt) {
+                $ak = $fn->name . "\0" . $name;
+                if (isset($found[$name]) || isset($this->byRefCellElemLocals[$fn->name][$name]) || isset($this->byRefAdoptLocals[$ak])
+                    || isset($skip[$name]) || !isset($lits[$name])) { continue; }
+                $this->byRefAdoptLocals[$ak] = $pt;
                 $this->rescanTouched[$fn->name] = true;
                 $changed = true;
             }
@@ -2969,11 +3161,34 @@ trait InferScans
     {
         if (!isset($foreign[$key])) { return; }
         if ($a->kind !== Node::KIND_LOAD_LOCAL) { return; }
+        // A specialized clone's parameter is fixed (Monomorphize re-points calls by the generic's name only): when
+        // it takes typed elements, widening the caller's array would hand it a representation it was not specialized for, which
+        // the next inference run (NarrowReturns' full one, the native backend's) applies — boxed elements read raw
+        if (\str_contains($key, '$mono$')) {
+            $cut = (int)\strrpos($key, '#');
+            $pt = ($this->fnByName[\substr($key, 0, $cut)] ?? null)?->params[(int)\substr($key, $cut + 1)]->type ?? null;
+            if ($pt !== null && $pt->isArray() && $pt->element !== null && $pt->element->kind !== Type::KIND_CELL && $pt->element->kind !== Type::KIND_UNKNOWN) { return; }
+        }
         $t = $a->type;
         if (!$t->isArray()) { return; }
         $el = $t->element;
         if ($el === null) { return; }
         $ek = $el->kind;
+        // A param of a concrete element (a docblock `array<string, Type>`: no clone, Monomorphize specializes only
+        // erased params) is the buffer the callee writes, each store converted to that element: a caller array of the
+        // same element already speaks it. Widened, it went through a typed copy into the call and a cell copy out of
+        // it, per call — `callArgElemsAt(…, $observed, …)` storing a `?Type` into its `array<string, Type>` param
+        $cut = \strrpos($key, '#');
+        $pt = $cut === false ? null : (($this->fnByName[\substr($key, 0, $cut)] ?? null)?->params[(int)\substr($key, $cut + 1)]->type ?? null);
+        if ($pt !== null && $pt->isArray() && !$pt->hasShape() && $pt->element !== null && $pt->element->kind !== Type::KIND_CELL
+            && $pt->element->kind !== Type::KIND_UNKNOWN) {
+            if ($pt->element->exactString() === $el->exactString()) { return; }
+            // a `$x = []` local (erased element) takes the param's type instead ({@see scanByRefElemWiden})
+            if ($ek === Type::KIND_UNKNOWN) {
+                $this->byRefAdoptFound[$a->name] ??= $pt;
+                return;
+            }
+        }
         // A CELL element boxes anything — nothing to widen.
         if ($ek === Type::KIND_CELL) { return; }
         // An ERASED element used to be skipped here, deferring to
@@ -3210,12 +3425,21 @@ trait InferScans
             } elseif ($se->array->kind === Node::KIND_ARRAY_ACCESS) {
                 // A nested store `$a[k][…] = v` where the value is a scalar: mark
                 // the OUTER base local so an empty inner `[]` promotes to vec[cell].
+                $top = $se->array;
                 $base = $se->array->array;
                 // Any depth: `$a[k1][k2][…] = v` mutates the root just as `$a[k][…]` does.
-                while ($base->kind === Node::KIND_ARRAY_ACCESS) { $base = $base->array; }
+                while ($base->kind === Node::KIND_ARRAY_ACCESS) { $top = $base; $base = $base->array; }
                 if ($base->kind === Node::KIND_LOAD_LOCAL) {
                     $bname = $base->name;
                     $this->recordDisqualified[$bname] = true; // nested mutation
+                    // The key on the root vivifies an element of the root: `$g[$w][] = $i` with a
+                    // string `$w` makes `$g` string-keyed as surely as `$g[$w] = []` does.
+                    if ($top->index->type->kind === Type::KIND_CELL) {
+                        $this->assocLocals[$bname] = true;
+                        $this->cellKeyLocals[$bname] = true;
+                    } elseif ($this->isStringKey($top->index)) {
+                        $this->assocLocals[$bname] = true;
+                    }
                     $cls = $this->coarseValueClass($se->value);
                     if ($cls === 'int' || $cls === 'float' || $cls === 'string' || $cls === 'bool' || $cls === 'null') {
                         $this->nestedScalarStoreLocals[$bname] = true;
@@ -3351,15 +3575,18 @@ trait InferScans
                     continue;
                 }
                 if (!$this->isByRefStoredRetypeKind($p->type)) { continue; }
-                // An array has one reason only: the body keeps a reference to it, and the
-                // holder shares the caller's box. A capture binds an address already.
+                // An array has two reasons: the body keeps a reference to it, and the
+                // holder shares the caller's box; or the body rewrites its word with another
+                // kind, a hand-off to a cell by-ref param included (symfony's DeepClone
+                // forwards `array &$refs` to an untyped `&$refs`). A capture binds an address already.
                 if (!$this->isByRefRetypeKind($p->type) && ($idx < $caps
-                    || (!($module->refStoringParams[$fn->name . '#' . (string)$idx] ?? false)
-                        && !$this->refCellOfLocal($fn->body, $p->name)))) { continue; }
+                    || (!($p->refKept)
+                        && !$this->refCellOfLocal($fn->body, $p->name)
+                        && !($p->type->isArray() && $this->refWordForeign($fn->body, $p->name, Type::KIND_ARRAY, 0))))) { continue; }
                 // A param the body keeps a reference to is handed the caller's REF cell (a
                 // property slot retyped by scanRefCellProps): a raw scalar param would be fed a
                 // scratch copy written back only on a normal return.
-                if (!($module->refStoringParams[$fn->name . '#' . (string)$idx] ?? false)
+                if (!($p->refKept)
                     && !$this->refWordForeign($fn->body, $p->name, $p->type->kind, 0)
                     && !$this->refCellOfLocal($fn->body, $p->name)) { continue; }
                 $this->retypeByRefParamCell($fn, $p);
@@ -3913,7 +4140,10 @@ trait InferScans
                     if ($a->kind === Node::KIND_PROPERTY_ACCESS) {
                         $this->markByRefPropTypeError($n, $fname, $p, $a, $i + 1);
                     }
-                    if (isset($this->byRefElemRetyped[$fname . '#' . (string)($offset + $i)])) {
+                    // Only while the param IS still that array: a later retype to a whole
+                    // cell (a generator's by-ref param) shares the caller's SLOT instead,
+                    // which the slot sink below widens.
+                    if (isset($this->byRefElemRetyped[$fname . '#' . (string)($offset + $i)]) && $p->type->isArray()) {
                         // The callee's by-ref array became a cell-element one;
                         // the argument's buffer is that same buffer.
                         $this->refArrayArgSink($a, $elems, $props, $statics);
@@ -3934,8 +4164,12 @@ trait InferScans
                             continue;
                         }
                     }
+                    $this->erasedElemRefRoot($a, $elems, $props, $statics);
                     $this->refArgSlotSink($p, $a, $names, $elems, $props, $statics);
                 }
+            } elseif ($n->kind === Node::KIND_CALL && $n->args !== [] && \Compile\Mir\VecCopyOnAssign::mutatesArg0($fname)) {
+                // a builtin's in-out array (`array_unshift($this->a[$k], $v)`): the element is handed by reference too
+                $this->erasedElemRefRoot($n->args[0], $elems, $props, $statics);
             }
         } elseif ($n->kind === Node::KIND_INVOKE && $n->callee->kind === Node::KIND_DYN_PROP) {
             // `$o->$m($x)`: the name is a runtime value, so any method of the
@@ -4145,6 +4379,12 @@ trait InferScans
             if ($a->kind !== Node::KIND_ARRAY_ACCESS || !$this->isCoercibleScalarKind($ak)) { return; }
         } else {
             if (!$this->isCoercibleScalarKind($pk)) { return; }
+            if ($ak === $pk && !$p->refOut && $a->kind === Node::KIND_ARRAY_ACCESS && $a->array->kind === Node::KIND_LOAD_LOCAL) {
+                // `inc($m[3])` over `int &$n`: a missing key is vivified as null before php's TypeError for it, so the
+                // array must be able to hold that null (#839). ponytail: locals only; a present key is not proven.
+                $elems[$a->array->name] = true;
+                return;
+            }
             if (!$this->isCoercibleScalarKind($ak) || $ak === $pk) { return; }
             if ($a->kind === Node::KIND_LOAD_LOCAL) {
                 $names[$a->name] = true;
@@ -4162,6 +4402,36 @@ trait InferScans
             if ($cls !== null && $cls !== '') { $props[$cls . '::' . $pa->property] = true; }
         } elseif ($base->kind === Node::KIND_STATIC_PROP) {
             $statics[$base->global] = true;
+        }
+    }
+
+    /**
+     * An element handed by reference whose array erases its element (`vec[unknown]`, `assoc[string, unknown]`, at any
+     * level of the access chain): the element becomes a reference box, so the root array's channel is a cell (refs-m6
+     * decision 6: the front end promotes every array an element reference is taken of; a raw channel holds no REF).
+     *
+     * @param array<string,bool> $elems
+     * @param array<string,bool> $props
+     * @param array<string,bool> $statics
+     */
+    private function erasedElemRefRoot(Node $a, array &$elems, array &$props, array &$statics): void
+    {
+        $erased = false;
+        $b = $a;
+        $guard = 0;
+        while ($b->kind === Node::KIND_ARRAY_ACCESS && $guard < 16) {
+            $b = $b->array;
+            $guard = $guard + 1;
+            if ($b->type->isArray() && !$b->type->isShape() && ($b->type->element->kind ?? Type::KIND_UNKNOWN) === Type::KIND_UNKNOWN) { $erased = true; }
+        }
+        if (!$erased || !$b->type->isArray() || ($b->type->element->kind ?? '') === Type::KIND_CELL) { return; }
+        if ($b->kind === Node::KIND_LOAD_LOCAL) {
+            $elems[$b->name] = true;
+        } elseif ($b->kind === Node::KIND_PROPERTY_ACCESS) {
+            $cls = $b->object->type->class ?? null;
+            if ($cls !== null && $cls !== '') { $props[$cls . '::' . $b->property] = true; }
+        } elseif ($b->kind === Node::KIND_STATIC_PROP) {
+            $statics[$b->global] = true;
         }
     }
 

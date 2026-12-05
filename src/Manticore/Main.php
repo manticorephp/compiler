@@ -2631,6 +2631,14 @@ final class CompileArgs
      */
     public static string $backend = '';
 
+    /** `--emit-asm`: the native backend writes text assembly for cc instead of its own object. */
+    public static bool $emitAsm = false;
+
+    /** `--os`: native backend target OS (linux|darwin); empty = the host. */
+    public static string $targetOs = '';
+    /** `--arch`: native backend target architecture (arm64|x86_64); empty = the host. */
+    public static string $targetArch = '';
+
     /**
      * `dump-mir --prelude` includes the built-in Throwable / Exception
      * hierarchy in the dump. Off by default so golden snapshots stay
@@ -2659,6 +2667,12 @@ final class CompileArgs
      * lldb can actually walk.
      */
     public static bool $keepIr = false;
+
+    /** `-g` (native backend): full DWARF — subprograms and inlined frames; macOS runs dsymutil after the link. */
+    public static bool $debugInfo = false;
+
+    /** `--strip` (native backend): the linker drops local symbols and debug sections. */
+    public static bool $strip = false;
     public static string $selfDirCache = "";
     public static bool $selfDirKnown = false;
 
@@ -2891,6 +2905,9 @@ function apply_compile_args(\Cli\ParsedArgs $p): bool
     CompileArgs::$files = $p->positional;
     CompileArgs::$memory = $memory;
     CompileArgs::$backend = $p->value("backend", "");
+    CompileArgs::$emitAsm = $p->flag("emit-asm");
+    CompileArgs::$targetOs = $p->value("os", "");
+    CompileArgs::$targetArch = $p->value("arch", "");
     CompileArgs::$optLevel = $optLevel;
     CompileArgs::$dumpPrelude = $p->flag("prelude");
     CompileArgs::$dumpEffects = $p->flag("effects");
@@ -2901,6 +2918,8 @@ function apply_compile_args(\Cli\ParsedArgs $p): bool
     if ($p->flag("runtime")) { CompileArgs::$runtimeLibrary = true; CompileArgs::$exportTypes = false; }
     if ($p->flag("allow-undefined-traps")) { CompileArgs::$allowUndefinedTraps = true; }
     if ($p->flag("keep-ir")) { CompileArgs::$keepIr = true; }
+    CompileArgs::$debugInfo = $p->flag("g");
+    CompileArgs::$strip = $p->flag("strip");
     if ($p->flag("check")) { CompileArgs::$checkOnly = true; }
     if ($p->flag("all")) { CompileArgs::$showAllDiagnostics = true; }
     $jobs = $p->value("j", "");
@@ -3095,6 +3114,18 @@ function host_arch(): string
  * sysname). The single source emitters branch on instead of re-deriving it
  * from host_os() at each site. Same host==target assumption as host_os().
  */
+/**
+ * The OS family a compile-time constant resolves for: the `--os` target of a cross compile (the native backend's
+ * `--os linux` on macOS), else the build host. PHP_OS / PHP_OS_FAMILY and the host-divergent constants (FNM_*,
+ * signals, sockets, errno) fold through it, so a cross-compiled binary carries its target's values.
+ */
+function compile_os_family(): string
+{
+    // the native backend's cross compile only: the LLVM path keeps the build host
+    $t = CompileArgs::$backend === 'native' ? CompileArgs::$targetOs : '';
+    return $t === 'linux' ? 'Linux' : ($t === 'darwin' ? 'Darwin' : target_os_family());
+}
+
 function target_os_family(): string
 {
     $os = host_os();
@@ -4434,6 +4465,45 @@ function __mc_expr_is_pure(\Parser\Ast\Expr $e): bool
 }
 
 /**
+ * The native backend's `require` / `include` value (EmitLlvm builds the same chain as IR: `biRequireValue`):
+ * `__mc_incl_resolve($path, $required)` compares the resolved path with every compile unit — a unit with no
+ * top-level return answers int(1), a lazy unit runs its function, a returning one reads its value slot — and hands
+ * any other path to the run-time data-file reader. MirFixups points the parser's `__mc_require_value` at it.
+ *
+ * @param array<string, string> $slots resolved path → value-slot global ('' = no return)
+ * @param array<string, string> $units resolved path → the function running that file on its first `require`
+ */
+function __mc_native_incl_resolve(array $slots, array $units): \Parser\Ast\Stmt
+{
+    $sp = new \Parser\Ast\Span(0, 0);
+    $k = \Parser\Ast\Expr::variable('k', $sp);
+    $s = \Parser\Ast\Expr::variable('s', $sp);
+    $stmts = [
+        \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign($s, \Parser\Ast\Expr::cast('string', \Parser\Ast\Expr::variable('p', $sp), $sp), $sp), $sp),
+        \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign(\Parser\Ast\Expr::variable('r', $sp), \Parser\Ast\Expr::call('realpath', [$s], $sp, true), $sp), $sp),
+        \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign($k, \Parser\Ast\Expr::ternary(\Parser\Ast\Expr::binary('===', \Parser\Ast\Expr::variable('r', $sp),
+            \Parser\Ast\Expr::bool(false, $sp), $sp), $s, \Parser\Ast\Expr::variable('r', $sp), $sp), $sp), $sp),
+    ];
+    // one flat `if ($k === '<path>') return …;` per slot: a ternary nested once per included file of the program (symfony-app's
+    // thousands) recursed that deep in every pass and the lowering, and overflowed the native lowering's stack
+    foreach ($slots as $abs => $slot) {
+        $abs = (string)$abs;
+        $hit = $slot === '' ? \Parser\Ast\Expr::call('__mir_to_cell', [\Parser\Ast\Expr::int(1, $sp)], $sp)
+            : (isset($units[$abs]) ? \Parser\Ast\Expr::call($units[$abs], [], $sp, true)
+                : \Parser\Ast\Expr::arrayAccess(\Parser\Ast\Expr::variable('GLOBALS', $sp), \Parser\Ast\Expr::string($slot, $sp), $sp));
+        $stmts[] = \Parser\Ast\Stmt::if_(\Parser\Ast\Expr::binary('===', $k, \Parser\Ast\Expr::string($abs, $sp), $sp),
+            new \Parser\Ast\Block([\Parser\Ast\Stmt::return_($hit, $sp)]), [], null, $sp);
+    }
+    $stmts[] = \Parser\Ast\Stmt::return_(\Parser\Ast\Expr::call('__mc_require_runtime', [$s, \Parser\Ast\Expr::variable('req', $sp)], $sp, true), $sp);
+    $body = new \Parser\Ast\Block($stmts);
+    $params = [
+        new \Parser\Ast\Param('p', 'mixed', null, false, false, '', false, [], $sp),
+        new \Parser\Ast\Param('req', 'int', null, false, false, '', false, [], $sp),
+    ];
+    return \Parser\Ast\Stmt::function_(new \Parser\Ast\FunctionDecl('__mc_incl_resolve', $params, 'mixed', $body, $sp), $sp);
+}
+
+/**
  * Rewrite every top-level `return` of a NON-ENTRY file into "store the value,
  * then jump past the rest of this file".
  *
@@ -5394,6 +5464,9 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         ])
         // mysqli's fetch_object builds an object of the class the program names, through ReflectionClass in the prelude.
         || $fetchObjectClass;
+    // The native backend answers `new $cls`, `instanceof $t`, is_a / class_exists of a run-time name from the class
+    // registry: constructor trampolines and interface lists, none of the reflection API's per-member functions.
+    $useClassRegistry = !$useReflection && CompileArgs::$backend === 'native' && ($demand->dynClassLookup() || $demand->dynInstanceof()) && !CompileArgs::$emitLibrary;
     // PHP's reserved attribute classes. Their SEMANTICS (#[Override] checking,
     // #[Deprecated] / #[NoDiscard] diagnostics, target validation) are entirely
     // compiler-side — the declarations matter only so reflection can hand back a
@@ -5403,7 +5476,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     // stableClassId with them, for no runtime benefit.
     // SensitiveParameterValue is exempt — it is a plain value class a program can
     // construct without reflecting on anything.
-    $useReflDocs = $demand->mentionsAny(['getDocComment', 'getStartLine', 'getTraits', 'getTraitNames', 'isReadOnly']);
+    $useReflDocs = $demand->mentionsAny(['getDocComment', 'getStartLine', 'getEndLine', 'getTraits', 'getTraitNames', 'isReadOnly']);
     $useAttributes = ($useReflection
             && $demand->mentionsAny([
                 'Attribute',
@@ -5708,9 +5781,10 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     \Compile\Debug::$lazyObjects = $demand->mentionsAny(['newLazyGhost']);
     \Compile\Debug::$btObjects = $demand->calls('debug_backtrace');
     $useWeak = \Compile\Debug::$lazyObjects || $demand->mentionsAny(['WeakMap', 'WeakReference']);
-    $useVarDump = $demand->calls('var_dump');
+    // (the native printers, prelude/native/printers.php, call the prelude bodies by their own names)
+    $useVarDump = $demand->callsAny(['var_dump', '__mir_var_dump']);
     $useVarExport = $demand->calls('var_export');
-    $usePrintR = $demand->calls('print_r');
+    $usePrintR = $demand->callsAny(['print_r', '__mir_print_r_str']);
     // Token-based, so the compiler's own `$fn === 'serialize'` string literals
     // (EmitLlvm::isTagConsumer, CheckTypeDefs::observesObject) demand nothing,
     // and `unserialize(` does not match `serialize`.
@@ -5855,6 +5929,9 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         dprint("compile failed: prelude: cannot read datetime.php");
         return null;
     }
+    if (CompileArgs::$backend === 'native') {
+        $stmts[] = __mc_native_incl_resolve($includeSlots, $includeUnits);
+    }
     $program = new \Parser\Ast\Program($stmts, '', $aliases, $docs);
     // The pipeline throws RuntimeException on an unsupported construct.
     // Catch it so the compiler reports cleanly (and, in the self-hosted
@@ -5886,6 +5963,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $lower->includeArrayClasses = $useArrayClasses;
         $lower->includeClassUses = $useClassUses;
         $lower->includeReflection = $useReflection;
+        $lower->includeClassRegistry = $useClassRegistry;
         $lower->includeDocFactories = $useReflection && $useReflDocs;
         $lower->includeAttributes = $useAttributes;
         $lower->includeDateTime = $useDateTime;
@@ -5901,7 +5979,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $lower->externConstants = CompileArgs::$externConstants;
         $lower->exceptionsSrc = $coreInterfacesSrc . $exceptionsSrc;
         $lower->resourceSrc = $resourceSrc;
-        $lower->fiberSrc = $useFiber ? $fiberSrc : "";
+        // the native backend has its own \Fiber (prelude/native/fiber.php, from the stdlib unit by demand)
+        $lower->fiberSrc = $useFiber && CompileArgs::$backend !== "native" ? $fiberSrc : "";
         $lower->ioPollSrc = $useIoPoll ? $ioPollSrc : "";
         $lower->errorsSrc = $useErrors ? $errorsSrc : "";
         $lower->obSrc = $useOb ? $obSrc : "";
@@ -6151,6 +6230,14 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $monoLight = $mono->lightRoundRan;
         $mono = null;
         \Manticore\Allocator::release('after-monomorphize');
+        // Native: a parameter left `unknown` is a cell there (the LLVM path reads it as a raw word); type it so
+        // before the last inference so what flows from it — returns, joins, call nodes — agrees, and the memory
+        // passes see the cell.
+        if (CompileArgs::$backend === 'native' && \Compile\Native\Lower::eraseUnknownParams($module)) {
+            $statT = \Compile\Stats::begin('InferTypes native');
+            $module = (new \Compile\Mir\Passes\InferTypes(null, $analysisContext))->run($module);
+            \Compile\Stats::step('InferTypes native', $statT, \count($module->functions), -1);
+        }
         // Fuse implode(explode()) split-join round-trips into one native
         // str_replace (zero intermediate array/segment allocs). After Mono so
         // types + explode arg-counts are settled; before InferEffects so the
@@ -6196,14 +6283,26 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
             // itself) sets MANTICORE_TYPECHECK_STRICT and keeps it a build error.
             $tc->demoteArgMismatch = $collect === null && \getenv("MANTICORE_TYPECHECK_STRICT") !== "1";
             $module = $tc->run($module);
+            // A docblock key claim an argument contradicted was dropped: the callee's body was typed by the claim, so
+            // infer again and check over the real types (bounded: each round only ever moves a key to the cell channel).
+            for ($redo = 0; $redo < 3 && $tc->claimsDropped; $redo++) {
+                $module = (new \Compile\Mir\Passes\InferTypes(null, $analysisContext))->run($module);
+                $tc2 = new \Compile\Mir\Passes\TypeCheck();
+                $tc2->reprOnly = $tc->reprOnly;
+                $tc2->strictShapes = $tc->strictShapes;
+                $tc2->demoteArgMismatch = $tc->demoteArgMismatch;
+                $tc = $tc2;
+                $module = $tc->run($module);
+            }
             \Compile\Stats::step('TypeCheck', $statT, \count($module->functions), -1);
-            foreach ($tc->warnings as $tw) {
+            foreach (\array_merge($module->docWarnings, $tc->warnings) as $tw) {
                 if ($collect !== null) {
                     $collect->lines[] = $tw;
                 } else {
                     dprint($tw);
                 }
             }
+            $module->docWarnings = [];
             if ($collect !== null) {
                 foreach ($tc->errors as $te) {
                     $collect->lines[] = $te;
@@ -6224,6 +6323,15 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $narrow->needsFullInfer = $monoLight;
         $module = $narrow->run($module);
         \Compile\Stats::step('NarrowReturns (full)', $statT, \count($module->functions), -1);
+        // a `@return` the full narrowing found contradicted ({@see \Compile\Mir\Module::docMismatch})
+        foreach ($module->docWarnings as $dw) {
+            if ($collect !== null) {
+                $collect->lines[] = $dw;
+            } else {
+                dprint($dw);
+            }
+        }
+        $module->docWarnings = [];
         // The report's last `deps run` line must move nothing: the pass above has to
         // leave a true fixpoint, or a property stays narrower than what is stored in it.
         if (\Compile\Mir\ShadowDeps::enabled()) { $module = (new \Compile\Mir\Passes\InferTypes(null, $analysisContext))->run($module); }
@@ -6316,6 +6424,9 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $module = (new \Compile\Mir\Passes\SpillFreshBases())->run($module);
         \Compile\Stats::step('SpillFreshBases', $statT, -1, -1);
         if (CompileArgs::$stopBeforeMemoryOps) { return $module; }
+        $statT = \Compile\Stats::begin('MaterializeBoxes');
+        $module = (new \Compile\Mir\Passes\MaterializeBoxes())->run($module);
+        \Compile\Stats::step('MaterializeBoxes', $statT, -1, -1);
         $statT = \Compile\Stats::begin('InsertMemoryOps');
         $module = (new \Compile\Mir\Passes\InsertMemoryOps())->run($module);
         \Compile\Stats::step('InsertMemoryOps', $statT, -1, -1);
@@ -6350,7 +6461,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         if (\count($diag->items) > 0) {
             dprint($diag->render());
         }
-        dprint("compile failed: " . $e->getMessage());
+        dprint("compile failed: " . $e->getMessage()
+            . (\getenv('MANTICORE_FE_TRACE') === '1' ? "\n" . $e->getTraceAsString() : ''));
         return null;
     }
 }
@@ -6429,7 +6541,8 @@ function compile_via_mir(array $sources, array $paths = []): ?string
         $module = null;
         return $ir;
     } catch (\Throwable $e) {
-        dprint("compile failed (emit): " . $e->getMessage() . " ({$e->getFile()}:{$e->getLine()})");
+        dprint("compile failed (emit): " . $e->getMessage() . " ({$e->getFile()}:{$e->getLine()})"
+            . (\getenv('MANTICORE_FE_TRACE') === '1' ? "\n" . $e->getTraceAsString() : ''));
         return null;
     }
 }
@@ -6700,6 +6813,7 @@ function build_cache_key(
         'stdlib=' . ($withStdlib ? '1' : '0'),
         'link=' . $linkFlags,
         'opt=' . clang_opt_level() . clang_tuning_flags(),
+        'backend=' . CompileArgs::$backend,
         'split=' . (string)(\getenv('MANTICORE_SPLIT_JOBS') ?: ''),
         'prune=' . (string)(\getenv('MANTICORE_PRUNE_IR') ?: ''),
         'memory=' . (string)(\getenv('MANTICORE_MEMORY') ?: ''),

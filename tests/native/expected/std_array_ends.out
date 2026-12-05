@@ -1,0 +1,67 @@
+int(3)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(9)
+}
+string(1) "b"
+array(2) {
+  [5]=>
+  string(1) "a"
+  [6]=>
+  string(1) "c"
+}
+array(2) {
+  [0]=>
+  int(0)
+  [3]=>
+  string(1) "x"
+}
+string(1) "a"
+array(3) {
+  [0]=>
+  string(1) "b"
+  ["k"]=>
+  string(1) "v"
+  [1]=>
+  string(1) "c"
+}
+array(4) {
+  [0]=>
+  string(1) "b"
+  ["k"]=>
+  string(1) "v"
+  [1]=>
+  string(1) "c"
+  [2]=>
+  string(1) "d"
+}
+int(4)
+array(4) {
+  [0]=>
+  string(1) "p"
+  [1]=>
+  string(1) "q"
+  [2]=>
+  string(1) "x"
+  ["k"]=>
+  string(1) "y"
+}
+NULL
+NULL
+NULL
+NULL
+array(0) {
+}
+string(1) "p"
+string(1) "q"
+y2x10

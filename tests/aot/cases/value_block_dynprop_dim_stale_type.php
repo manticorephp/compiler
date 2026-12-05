@@ -11,6 +11,9 @@ function put(Call $c, string $n, Bag $v): int {
     $r = ($o->{$n}[0] = $v);
     return $r->tag + \count($o->{$n});
 }
+// a `mixed` element keeps the argument a cell array (the floored path) while honouring the `stdClass[]` claim
+/** @return mixed */
+function anyObj(): mixed { return new stdClass(); }
 for ($i = 0; $i < 3; $i++) {
-    echo put(new Call([new stdClass(), $i > 100 ? "x" : $i]), 'p', new Bag($i)), "\n";
+    echo put(new Call([new stdClass(), anyObj()]), 'p', new Bag($i)), "\n";
 }

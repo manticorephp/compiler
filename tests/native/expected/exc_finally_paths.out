@@ -1,0 +1,25 @@
+try
+fin1
+ok
+fin2 0
+none
+fin2 1
+caught t1
+fin3 100
+11
+2
+fin4
+outer t7
+body 0
+loopfin 0
+loopfin 1
+body 2
+loopfin 2
+loopfin 3
+inner 1
+outerfin 1
+inner 2
+outerfin 2
+inner 3
+outerfin 3
+end 3

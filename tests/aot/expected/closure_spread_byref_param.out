@@ -1,0 +1,14 @@
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(5)
+  [2]=>
+  int(5)
+}
+string(1) "d"
+string(1) "e"
+array(1) {
+  [0]=>
+  int(3)
+}

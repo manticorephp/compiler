@@ -532,6 +532,8 @@ trait LowerClasses
         /** @var array<string, bool> $neverObj */
         $neverObj = [];
         $docList = [];
+        /** @var array<string, bool> $guessed */
+        $guessed = [];
         $roProps = [];
         // Single inheritance: prepend the parent's properties so the
         // subclass instance shares the parent's field offsets, then
@@ -551,6 +553,7 @@ trait LowerClasses
                 $arrHinted[$slot] = $pcd->propertyArrayHinted[$pn] ?? false;
                 $neverObj[$slot] = $pcd->propertyNeverObject[$pn] ?? false;
                 $docList[$slot] = $pcd->propertyDocList[$pn] ?? false;
+                if ($pcd->propertyElemGuessed[$pn] ?? false) { $guessed[$slot] = true; }
                 // readonly is NOT propagated: `readonlyDeclClass` walks the parent
                 // chain so the ORIGINAL declaring class drives the scope check
                 // (only it may write the slot).
@@ -600,9 +603,11 @@ trait LowerClasses
             // homogeneous list-literal default, else from how the class's methods
             // push into it (usage inference) — both keep reads typed instead of
             // erased. Static props keep the default-only recovery (no $this stores).
+            unset($guessed[$prop->name]);
             if ($this->isBareArrayHint($veff)) {
                 $this->propStoreStrKey = false;
                 $elem = $prop->default !== null ? $this->inferBareArrayPropElem($prop->default) : null;
+                if ($elem !== null && !$prop->isStatic) { $guessed[$prop->name] = true; }
                 if ($elem === null && !$prop->isStatic) {
                     $elem = $this->inferPropElemFromStores($decl, $prop->name);
                 }
@@ -619,6 +624,13 @@ trait LowerClasses
                 // the hinted slot is an ERASED ARRAY, never a cell.
                 if ($pt->kind === Type::KIND_UNKNOWN && $this->isBareArrayHint($veff)) {
                     $pt = Type::vec(Type::unknown());
+                }
+                // A typed scalar static with no default starts UNINITIALIZED, which a raw int / float slot cannot say
+                // (`isset(self::$stdinIsInteractive)` read the zero as set, natively refused): a cell slot, whose null
+                // is that state (ponytail: a read before the first store answers null where php raises).
+                if ($prop->default === null && $prop->typeHint !== null && $prop->typeHint !== '' && \in_array($pt->kind,
+                    [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL, Type::KIND_STRING], true)) {
+                    $pt = Type::cell();
                 }
                 // A REIFIED specialization declares NO static of its own: PHP has
                 // ONE static slot per class, shared by every binding of it, and a
@@ -915,7 +927,8 @@ trait LowerClasses
             }
         }
         $this->currentLowerClass = $prevLowerClass;
-        $isStruct = $this->hasStructAttr($decl->attributes);
+        // native lays a `#[Struct]` out as a plain object: Zend, the oracle, ignores the attribute (no headerless values there)
+        $isStruct = $this->hasStructAttr($decl->attributes) && \Manticore\CompileArgs::$backend !== 'native';
         // #[AllowDynamicProperties] is INHERITED (php 8.2+). Without this a
         // subclass of a bag class had no bag slot, so an undeclared store on it
         // fell through to the fixed-slot path and WROTE A DECLARED SLOT —
@@ -930,6 +943,7 @@ trait LowerClasses
         $cd->propertyArrayHinted = $arrHinted;
         $cd->propertyNeverObject = $neverObj;
         $cd->propertyDocList = $docList;
+        $cd->propertyElemGuessed = $guessed;
         $cd->propertyReadonly = $roProps;
         $cd->propertyMeta = $propMeta;
         $cd->propertyMaybeUninit = $this->maybeUninitProps($decl, $parent, $propHooks);
@@ -1262,7 +1276,7 @@ trait LowerClasses
                     type: $pt,
                     byRef: $this->paramBindsByRef($p),
                     variadic: $isVariadic,
-                    default: $p->default !== null ? $this->lowerExpr($p->default) : null,
+                    default: $p->default !== null ? ConstFold::foldOne($this->lowerExpr($p->default)) : null,
                 );
                 $fnp->refOut = (bool)($p->refOut ?? false);
                 $fnp->cellArg = (bool)($p->cellArg ?? false);
@@ -1497,6 +1511,7 @@ trait LowerClasses
             );
         }
         $isTypeDefDecl = $this->isTypeDef($decl->name);
+        $classFile = $module->loweringFile;
         foreach ($methods as $m) {
             try {
                 $this->materializeMethodBody($m);
@@ -1512,6 +1527,8 @@ trait LowerClasses
             // needs it — `new` lowers to the normaliser (`__invoke`) or, for the bare
             // promoted-property shape, to the argument itself.
             if ($isTypeDefDecl && $m->name === '__construct') { continue; }
+            // A trait's method is the trait file's code (php's `__FILE__`, `getFile()`, a trace frame's file)
+            $module->loweringFile = $m->span->file !== '' ? $m->span->file : $classFile;
             // Normal copy: late-static scope == the lexical class.
             try {
                 $mfn = $this->lowerMethodFn(
@@ -1525,6 +1542,7 @@ trait LowerClasses
                 continue;
             }
             $module->addFunction($mfn);
+            $module->loweringFile = $classFile;
             $sep = $m->isStatic ? '::' : '->';
             $module->methodDisplay[$decl->name . '__' . $m->name] =
                 $decl->name . $sep . $m->name;

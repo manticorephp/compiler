@@ -1,0 +1,9 @@
+int(20)
+OutOfBoundsException: Undefined array key 9
+OutOfBoundsException: Undefined array key "zz"
+'x'
+TypeError: Trying to access array offset on value of type int
+TypeError: Trying to access array offset on value of type null
+TypeError: Trying to access array offset on value of type bool
+'e'
+'o'

@@ -1,0 +1,25 @@
+5|3|ab|3
+6|4.5|ab|3
+13
+7 2
+6
+11 30
+<xx
+18
+21
+0:6 1:10 2:8 
+99
+called
+2 -1
+bool(true)
+string(7) "Closure"
+bool(true)
+bool(true)
+bool(true)
+304
+[4|1.5|ab|3]
+still alive: captured
+~Tok captured
+after unset
+~Tok made
+end

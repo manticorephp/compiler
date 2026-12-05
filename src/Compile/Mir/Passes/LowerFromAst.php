@@ -287,6 +287,9 @@ final class LowerFromAst implements Pass
      */
     private array $constCallables = [];
 
+    /** The `call_user_func_array` argument spreads (by AST node id): their Spread_ is `bound`. @var array<int, bool> */
+    private array $boundSpreads = [];
+
     /**
      * Callable-literal bindings that survive control flow — a variable assigned a
      * string / ternary-of-strings function name EXACTLY ONCE in the body, so its
@@ -308,6 +311,8 @@ final class LowerFromAst implements Pass
      *  `func_num_args()` / `func_get_arg($k)` / `func_get_args()`.
      *  @var string[] */
     private array $currentLowerParams = [];
+    /** The variadic parameter of the body being lowered ('' none): func_get_args() spreads it. */
+    private string $currentLowerVariadic = '';
 
     /** Declared type hint of each entry in {@see $currentLowerParams} ('' when
      *  untyped), parallel by index.
@@ -348,6 +353,9 @@ final class LowerFromAst implements Pass
     /** @var array<string, bool> functions the PROGRAM declares (lowercased) —
      *  get_defined_functions()['user']. */
     private array $userFnNames = [];
+    /** @var array<string, bool> `f:name` (lowercased) of the functions a stdlib unit compiled from source declares
+     *  (the native backend's {@see \Compile\Native\StdlibSource}): php's internal functions, not the program's. */
+    public static array $internalFns = [];
 
     /** The body being lowered called one of the func-args family, so it needs
      *  the argument-count prologue. Saved/restored around every nested body the
@@ -577,6 +585,10 @@ final class LowerFromAst implements Pass
      *  which classes carry metadata: that is ReflectAnalysis's job, because
      *  PreludeDemand cannot see a name hidden in a string literal. */
     public bool $includeReflection = false;
+
+    /** Native, no reflection API: `new $c` / `instanceof $t` / class_exists of a run-time name read the class registry,
+     *  so each class gets its constructor trampoline (its constructor's parameter defaults) and interface list only. */
+    public bool $includeClassRegistry = false;
 
     /** The program asks a reflector for a doc comment or a start line, so every class gets its `__mc_cdoc_` factory. */
     public bool $includeDocFactories = false;
@@ -1410,14 +1422,16 @@ final class LowerFromAst implements Pass
         // reflectable set here (no ClassDef graph closure yet) — the emit gate
         // ({@see EmitLlvmRuntime::reflectWants}) prunes a non-reflectable class's
         // trampoline before clang, and dead-strip drops the rest.
-        if ($this->includeReflection) {
+        $fullRefl = $this->includeReflection;
+        if ($fullRefl || $this->includeClassRegistry) {
             // The constructor-less allocator hydration needs. Emitted even for a
             // module with no classes — the prelude's
             // newInstanceWithoutConstructor() calls it unconditionally, and an
             // undefined symbol here does not fail the link, it silently stubs to
             // `return 0`.
+            // (the class registry builds by constructor only: no allocator, no enum case tables)
             $allocProg = \Parser\Parser::parseSource(
-                "<?php\n" . $this->reflAllocSrc() . $this->reflEnumMetaSrc());
+                "<?php\n" . ($fullRefl ? $this->reflAllocSrc() . $this->reflEnumMetaSrc() : ''));
             foreach ($allocProg->statements as $astmt) {
                 if ($astmt->kind !== 'Function') { continue; }
                 $this->declareFn($astmt->decl->name, $astmt->decl);
@@ -1426,13 +1440,15 @@ final class LowerFromAst implements Pass
                 $module->addFunction($afn);
             }
             \Compile\Mir\Passes\TrampolineSynth::$bindByName = $module->namedSpread;
-            \Compile\Mir\Passes\TrampolineSynth::$ctorCall = true;
+            \Compile\Mir\Passes\TrampolineSynth::$ctorCall = $fullRefl;
+            \Compile\Mir\Passes\TrampolineSynth::$byRefMethods = $fullRefl;
+            \Compile\Mir\Passes\TrampolineSynth::$noCtor = false;
             // The parameter-default factories come first: a trampoline whose callee
             // can take its defaults explicitly calls them instead of carrying an arm
             // per arity ({@see TrampolineSynth::arms}). Declared now, lowered with
             // the other factories once the constant tables are complete (below).
             $defaultFactories = [];
-            foreach ($this->synthParamDefaultFactories($module) as $decl) {
+            foreach ($this->synthParamDefaultFactories($module, !$fullRefl) as $decl) {
                 $this->declareFn($decl->name, $decl);
                 $this->pendingSynthFns[] = $decl;
                 $defaultFactories[$decl->name] = true;
@@ -1475,6 +1491,10 @@ final class LowerFromAst implements Pass
             \Compile\Mir\Passes\TrampolineSynth::$countsArgs = $countsArgs;
             $trampSrc = '';
             foreach ($module->classes as $cd) {
+                if (!$fullRefl) {
+                    $trampSrc .= \Compile\Mir\Passes\TrampolineSynth::ctorSourceFor($cd);
+                    continue;
+                }
                 $trampSrc .= \Compile\Mir\Passes\TrampolineSynth::sourceFor($cd);
                 $trampSrc .= \Compile\Mir\Passes\ReflectSynth::sourceFor($cd);
             }
@@ -1500,24 +1520,30 @@ final class LowerFromAst implements Pass
             // factory raised `Undefined constant "DEFAULT_LABEL"` at runtime.
             // The declaration still has to be registered NOW: the params pre-pass
             // right below reads `$this->fnDecls`.
-            foreach ($this->synthAttrFactories($module) as $decl) {
-                $this->declareFn($decl->name, $decl);
-                $this->pendingSynthFns[] = $decl;
+            if ($fullRefl) {
+                foreach ($this->synthAttrFactories($module) as $decl) {
+                    $this->declareFn($decl->name, $decl);
+                    $this->pendingSynthFns[] = $decl;
+                }
             }
             // Ф5: a class-constants factory per class with any constant, built as
             // AST that references each constant by `\C::NAME` — reusing the
             // existing class-const resolution (self:: / inherited all resolve).
-            foreach ($this->synthConstFactories($module) as $decl) {
-                $this->declareFn($decl->name, $decl);
-                $this->pendingSynthFns[] = $decl;
+            if ($fullRefl) {
+                foreach ($this->synthConstFactories($module) as $decl) {
+                    $this->declareFn($decl->name, $decl);
+                    $this->pendingSynthFns[] = $decl;
+                }
             }
             foreach ($this->synthIfaceFactories($module) as $decl) {
                 $this->declareFn($decl->name, $decl);
                 $this->pendingSynthFns[] = $decl;
             }
-            foreach ($this->synthFileFactories($module) as $decl) {
-                $this->declareFn($decl->name, $decl);
-                $this->pendingSynthFns[] = $decl;
+            if ($fullRefl) {
+                foreach ($this->synthFileFactories($module) as $decl) {
+                    $this->declareFn($decl->name, $decl);
+                    $this->pendingSynthFns[] = $decl;
+                }
             }
             if ($this->includeDocFactories) {
                 foreach ($this->synthDocFactories($module) as $decl) {
@@ -1572,7 +1598,7 @@ final class LowerFromAst implements Pass
                 if ($isPrelude) { $fn->isPrelude = true; }
                 elseif (!$this->exportRuntimeTypes) {
                     $un = \ltrim($stmt->decl->name, '\\');
-                    if (\strncmp($un, '__mc_', 5) !== 0 && \strncmp($un, '__mir_', 6) !== 0) {
+                    if (\strncmp($un, '__mc_', 5) !== 0 && \strncmp($un, '__mir_', 6) !== 0 && !isset(self::$internalFns['f:' . \strtolower($un)])) {
                         $this->userFnNames[\strtolower($un)] = true;
                     }
                 }
@@ -1792,8 +1818,10 @@ final class LowerFromAst implements Pass
                 }
                 if ($byRef) { continue; }
                 $void = \strtolower($mm->returnType) === 'void';
+                // a function that counts its arguments takes the pack as one spread: the call pushes the count and the surplus
+                $counts = ($this->fnDecls[$fn] ?? null)?->countsArgs ?? false;
                 $fnTrampSrc .= \Compile\Mir\Passes\TrampolineSynth::functionTramp(
-                    $fn, $mm->requiredParams(), \count($mm->params), $void, $variadic);
+                    $fn, $mm->requiredParams(), \count($mm->params), $void, $variadic || $counts);
             }
             if ($fnTrampSrc !== '') {
                 $this->lowerTrampTooFew($module);
@@ -1909,8 +1937,11 @@ final class LowerFromAst implements Pass
             // here would define every constructor/method twice. Non-reflection
             // modules still need the dynamic ABI trampolines here.
             if (!$this->includeReflection) {
+                // (the class registry synthesized the constructor trampolines above)
+                \Compile\Mir\Passes\TrampolineSynth::$noCtor = $this->includeClassRegistry;
                 \Compile\Mir\Passes\TrampolineSynth::$bindByName = $module->namedSpread;
                 \Compile\Mir\Passes\TrampolineSynth::$ctorCall = false;
+                \Compile\Mir\Passes\TrampolineSynth::$byRefMethods = false;
                 // No default factories outside reflection: every trampoline keeps its arms.
                 \Compile\Mir\Passes\TrampolineSynth::$defaultFactories = [];
                 $dynamicTrampSrc = '';
@@ -1961,6 +1992,8 @@ final class LowerFromAst implements Pass
      * loop) binds `$v = &$xs[$k]` per iteration ({@see foreachBindRef}), as php
      * does. The copy-and-write-back form handed every such reference the loop's
      * one copy, and a boxed `$v` wrote its box ADDRESS back into the element.
+     * So does every loop over a local whose element references are observable
+     * after it ({@see \Compile\Mir\ForeachRefScope}, issue #720).
      */
     private function bindRefTakenForeachVars(Module $module): void
     {
@@ -1968,7 +2001,7 @@ final class LowerFromAst implements Pass
             /** @var array<string, true> $taken */
             $taken = [];
             self::collectRefTakenNames($fd->body, $taken);
-            if ($taken !== []) { $this->rebindRefTakenForeach($fd->body, $taken); }
+            $this->rebindRefTakenForeach($fd->body, $taken, $fd);
         }
     }
 
@@ -2006,6 +2039,7 @@ final class LowerFromAst implements Pass
     }
 
     private static function asArrayAccessNode(Node $n): ArrayAccess_ { return $n; }
+    private static function asPropertyAccessNode(Node $n): \Compile\Mir\PropertyAccess_ { return $n; }
     private static function asDynPropNode(Node $n): \Compile\Mir\DynProp_ { return $n; }
 
     /** @param array<string, true> $out */
@@ -2025,7 +2059,7 @@ final class LowerFromAst implements Pass
     }
 
     /** @param array<string, true> $taken */
-    private function rebindRefTakenForeach(Node $n, array $taken): void
+    private function rebindRefTakenForeach(Node $n, array $taken, \Compile\Mir\FunctionDef $fd): void
     {
         if ($n->kind === Node::KIND_BLOCK) {
             $b = self::asBlockNode($n);
@@ -2034,15 +2068,20 @@ final class LowerFromAst implements Pass
                 $s = $b->stmts[$i];
                 if ($s->kind === Node::KIND_FOREACH) {
                     $fe = self::asForeachNode($s);
-                    if ($fe->byRef && !$fe->bindRef && $fe->genSlotBase < 0 && isset($taken[$fe->valueVar])) {
+                    if ($fe->byRef && !$fe->bindRef && $fe->genSlotBase < 0 && (isset($taken[$fe->valueVar])
+                        || ($fe->array->kind === Node::KIND_LOAD_LOCAL && !\Compile\Mir\ForeachRefScope::scoped($fe, $fd))
+                        // a property / element / static property subject is never scoped (its elements may stay
+                        // references): bound per element too
+                        || $fe->array->kind === Node::KIND_PROPERTY_ACCESS || $fe->array->kind === Node::KIND_ARRAY_ACCESS
+                        || $fe->array->kind === Node::KIND_STATIC_PROP)) {
                         $b->stmts[$i] = $this->foreachBindRef($fe->array, $fe->keyVar, $fe->valueVar, $fe->body);
                     }
                 }
-                $this->rebindRefTakenForeach($b->stmts[$i], $taken);
+                $this->rebindRefTakenForeach($b->stmts[$i], $taken, $fd);
             }
             return;
         }
-        foreach (Walk::children($n) as $c) { $this->rebindRefTakenForeach($c, $taken); }
+        foreach (Walk::children($n) as $c) { $this->rebindRefTakenForeach($c, $taken, $fd); }
     }
 
     private static function asRefAliasNode(Node $n): \Compile\Mir\RefAlias_ { return $n; }
@@ -2582,7 +2621,11 @@ final class LowerFromAst implements Pass
     {
         if ($literals) {
             if ($n->kind === \Compile\Mir\Node::KIND_STRING_CONST && $n instanceof \Compile\Mir\StringConst) {
-                $this->registerReflFn(\ltrim($n->value, '\\'), $module);
+                // a `__`-named function (php reserves the prefix: the compiler's runtime helpers, `__nat_str`) is
+                // never one a computed ReflectionFunction name means
+                if (!\str_starts_with(\ltrim($n->value, '\\'), '__')) {
+                    $this->registerReflFn(\ltrim($n->value, '\\'), $module);
+                }
                 return;
             }
         } elseif ($n instanceof \Compile\Mir\NewObj
@@ -2697,7 +2740,7 @@ final class LowerFromAst implements Pass
      *
      * @return \Parser\Ast\FunctionDecl[]
      */
-    private function synthParamDefaultFactories(Module $module): array
+    private function synthParamDefaultFactories(Module $module, bool $ctorOnly = false): array
     {
         $out = [];
         foreach ($module->classes as $cd) {
@@ -2707,6 +2750,7 @@ final class LowerFromAst implements Pass
             $seen = [];
             foreach ($decl->methods as $m) {
                 $seen[$m->name] = true;
+                if ($ctorOnly && \strcasecmp($m->name, '__construct') !== 0) { continue; }
                 $this->paramDefaultFactoriesFor($cd->name, $m->name, $m, $out);
             }
             if ($cd->isPreludeClass) { continue; }
@@ -2718,11 +2762,12 @@ final class LowerFromAst implements Pass
                 foreach ($td->methods as $tm) {
                     if (isset($seen[$tm->name]) || isset($excluded[$tn . '::' . $tm->name])) { continue; }
                     $seen[$tm->name] = true;
+                    if ($ctorOnly && \strcasecmp($tm->name, '__construct') !== 0) { continue; }
                     $this->paramDefaultFactoriesFor($cd->name, $tm->name, $tm, $out);
                 }
             }
             foreach ($this->effectiveAdaptations($decl) as $a) {
-                if ($a->kind !== 'as' || $a->alias === '' || isset($seen[$a->alias])) { continue; }
+                if ($a->kind !== 'as' || $a->alias === '' || isset($seen[$a->alias]) || ($ctorOnly && \strcasecmp($a->alias, '__construct') !== 0)) { continue; }
                 $src = $this->traitAliasSource($this->adaptScope[\spl_object_id($a)] ?? $decl, $a);
                 if ($src === null) { continue; }
                 $seen[$a->alias] = true;
@@ -2730,6 +2775,7 @@ final class LowerFromAst implements Pass
             }
         }
         foreach ($module->interfaceNames as $iname => $_) {
+            if ($ctorOnly) { break; }
             $idecl = $this->classDecls[$iname] ?? null;
             if ($idecl === null) { continue; }
             foreach ($idecl->methods as $m) {
@@ -2883,7 +2929,7 @@ final class LowerFromAst implements Pass
             $module->classTraitNames[$cd->name] = $traitNames;
             $blob = 'a:5:{' . self::serStr('u') . 'a:' . (string)\count($traitNames) . ':{' . $traits . '}'
                 . self::serStr('r') . 'b:' . ($decl->isReadonly ? '1' : '0') . ';'
-                . self::serStr('c') . self::serDoc($decl->docComment, $decl->span->line)
+                . self::serStr('c') . self::serDoc($decl->docComment, $decl->span->line, $decl->endLine)
                 . self::serStr('m') . 'a:' . (string)$nm . ':{' . $methods . '}'
                 . self::serStr('p') . 'a:' . (string)$np . ':{' . $props . '}}';
             $body = new \Parser\Ast\Block([
@@ -3012,6 +3058,9 @@ final class LowerFromAst implements Pass
             if ($cd->isPreludeClass && \strncasecmp($cd->name, 'mysqli', 6) !== 0) { continue; }
             $targets[] = $cd->name;
         }
+        foreach ($module->enums as $en => $_) {
+            if (!isset($module->classes[$en])) { $targets[] = (string)$en; }
+        }
         // An interface has no ClassDef but does get a reflection row.
         foreach ($module->interfaceNames as $in => $_) {
             if (!isset($module->internalInterfaceNames[$in])) { $targets[] = $in; }
@@ -3053,6 +3102,11 @@ final class LowerFromAst implements Pass
         if (!$isIface && !\in_array('Stringable', $declared, true) && !\in_array('Stringable', $parent, true)
                 && isset($this->classDecls['Stringable']) && $this->declDeclaresToString($decl)) {
             $declared[] = 'Stringable';
+        }
+        if (($decl->kind ?? 'class') === 'enum') {
+            // php adds an enum's built-in interfaces after its declared ones (zend_enum_add_interfaces)
+            $declared[] = 'UnitEnum';
+            if ($decl->enumBackingType !== null) { $declared[] = 'BackedEnum'; }
         }
         if ($declared === []) { return \array_reverse($parent); }
         $out = $parent;
@@ -3384,7 +3438,7 @@ final class LowerFromAst implements Pass
             // function path. Without the Type::vec wrapper the callee reads the
             // param as a single T, so `$xs` is garbage (a raw arg, not the vec).
             $outType = $this->docTagType($m->docComment, '@param-out', $p->name);
-            $effHint = $this->effectiveHint(
+            $effHint = $this->observedCallableParam($p) ? 'mixed' : $this->effectiveHint(
                 $p->typeHint,
                 $outType ?? $this->docTagType($m->docComment, '@param', $p->name) ?? \Analyze\DocType::promotedVar($p),
             );
@@ -3398,14 +3452,17 @@ final class LowerFromAst implements Pass
                 type: $pt,
                 byRef: $this->paramBindsByRef($p),
                 variadic: $isVar,
-                default: $p->default !== null ? $this->lowerExpr($p->default) : null,
+                default: $p->default !== null ? ConstFold::foldOne($this->lowerExpr($p->default)) : null,
             );
             $mp->arrayHinted = $this->isBareArrayHint($p->typeHint) || $this->isBareArrayHint($effHint) || $pt->isArray();
+            $mp->nullHinted = $this->isNullableHint($p->typeHint);
             $mp->docOnly = ($p->typeHint === null || $p->typeHint === '') && !$isVar && $pt->isArray();
             $mp->refPack = $this->paramIsRefPack($p);
             // Variadic excluded for the same reason as the free-function path:
             // the pack's keys are the compiler's own 0..n.
             $mp->docList = !$isVar && $this->isElemOnlyArrayDoc($effHint);
+            $mp->docElemClaim = !$isVar && !$magicArgs && $this->isDocElemClaim($p->typeHint, $effHint, $pt);
+            $mp->docClaim = $mp->docElemClaim ? $pt : null;
             $mp->refOut = $outType !== null || isset($refOutNames[$p->name])
                 || $this->paramHasRefOutAttr($p);
             $params[] = $mp;
@@ -3455,6 +3512,9 @@ final class LowerFromAst implements Pass
         $usesFuncArgs = $this->sawFuncArgs;
         $this->sawFuncArgs = $savedSawFuncArgs;
         $mretDoc = $this->docTagType($m->docComment, '@return', '');
+        if ($mretDoc === null && $this->isBareArrayHint($m->returnType)) {
+            $mretDoc = $this->inheritedReturnDoc($decl, $m->name);
+        }
         $mret = $this->lowerTypeHint($this->effectiveReturnHint($m->returnType, $mretDoc));
         // `@return T` on a generic class: the shared body must see the ERASED
         // type (exactly what it saw before generics), so keep the un-erased form
@@ -3497,6 +3557,8 @@ final class LowerFromAst implements Pass
         $mfn->isGenerator = $isGen;
         $mfn->usesFuncArgs = $usesFuncArgs;
         $mfn->returnArrayHinted = $this->isBareArrayReturnHint($m->returnType);
+        $mfn->returnNullHinted = $this->isNullableHint($m->returnType);
+        $mfn->returnHint = (string)($m->returnType ?? '');
         $this->recordClassTemplate($mfn, $m->docComment, $m->params);
         $this->currentFnSym = $prevFnSym;
         $this->guardLocals = $prevGuardLocals;
@@ -3988,6 +4050,10 @@ final class LowerFromAst implements Pass
         $operand = $this->lowerExpr($e->operand);
         $op = $e->op;
         if ($op === '-') {
+            if ($operand instanceof \Compile\Mir\IntConst && $operand->type->kind === Type::KIND_INT && $operand->value !== \PHP_INT_MIN) {
+                // `-1` is a literal (a parameter default, a constant initializer: no ConstFold runs there)
+                return new \Compile\Mir\IntConst(-$operand->value, Type::int_());
+            }
             $type = $operand->type->kind === Type::KIND_FLOAT
                 ? Type::float_() : Type::int_();
             return new Neg($operand, $type);
@@ -4053,6 +4119,7 @@ final class LowerFromAst implements Pass
         // lowering once this expression is done.
         $savedParams = $this->currentLowerParams;
         $savedParamHints = $this->currentLowerParamHints;
+        $savedVariadic = $this->currentLowerVariadic;
         $savedRetToFloat = $this->currentRetToFloat;
         $savedRefParams = $this->currentRefParamNames;
         $savedSawFuncArgs = $this->sawFuncArgs;
@@ -4078,6 +4145,7 @@ final class LowerFromAst implements Pass
         $this->sawFuncArgs = $savedSawFuncArgs;
         $this->currentLowerParams = $savedParams;
         $this->currentLowerParamHints = $savedParamHints;
+        $this->currentLowerVariadic = $savedVariadic;
         $this->currentRetToFloat = $savedRetToFloat;
         $this->currentArrayCaps = $savedArrayCaps;
         $this->currentRefParamNames = $savedRefParams;
@@ -4136,6 +4204,7 @@ final class LowerFromAst implements Pass
         // Its own parameter scope, like a full closure — see lowerClosure.
         $savedParams = $this->currentLowerParams;
         $savedParamHints = $this->currentLowerParamHints;
+        $savedVariadic = $this->currentLowerVariadic;
         $savedRetToFloat = $this->currentRetToFloat;
         $savedRefParams = $this->currentRefParamNames;
         $savedSawFuncArgs = $this->sawFuncArgs;
@@ -4169,6 +4238,7 @@ final class LowerFromAst implements Pass
         $this->sawFuncArgs = $savedSawFuncArgs;
         $this->currentLowerParams = $savedParams;
         $this->currentLowerParamHints = $savedParamHints;
+        $this->currentLowerVariadic = $savedVariadic;
         $this->currentRetToFloat = $savedRetToFloat;
         $this->currentRefParamNames = $savedRefParams;
         // An arrow fn has no captures list — that argument stays at its default.
@@ -4454,6 +4524,7 @@ final class LowerFromAst implements Pass
                 $fp = new Param(name: $p->name, type: $t, byRef: $this->paramBindsByRef($p), variadic: (bool)($p->variadic ?? false),
                     default: $this->lowerParamDefault($p, $defaultScope));
                 $fp->arrayHinted = $this->isBareArrayHint($p->typeHint) || $t->isArray();
+                $fp->nullHinted = $this->isNullableHint($p->typeHint);
                 $fp->refPack = $this->paramIsRefPack($p);
                 $mir[] = $fp;
                 $loads[] = new LoadLocal($p->name, $t);
@@ -5668,7 +5739,7 @@ final class LowerFromAst implements Pass
 
     /**
      * `static $a = e, $b;` → one {@see StaticLocalDecl_} per binding,
-     * each backed by a module global cell `@<fn>__sl_<name>`. A binding
+     * each backed by a module global cell `@__sl_<fn>__<name>`. A binding
      * with an initialiser also gets a once-init guard cell so the init
      * runs on the first call only.
      *
@@ -5690,7 +5761,8 @@ final class LowerFromAst implements Pass
         $nodes = [];
         foreach ($stmt->decls as $d) {
             $this->cellDecls[$this->currentLowerClass . '::' . $this->currentLowerFn][$d->name] = true;
-            $cell = '@' . $this->sanitizeSym($rawBase . '__sl_' . $d->name);
+            // `@__sl_` first: `@<fn>__sl_<name>` of a function named `g` read as the global cell `@g__sl_t` of `$_sl_t`
+            $cell = '@__sl_' . $this->sanitizeSym($rawBase . '__' . $d->name);
             $this->module->addGlobalCell($cell, new IntConst(0, Type::int_()));
             $guard = '';
             $init = null;
@@ -5787,6 +5859,17 @@ final class LowerFromAst implements Pass
      */
     private function lowerRefAssign(\Parser\Ast\RefAssign $expr): Node
     {
+        $bind = $this->lowerRefAssignStmt($expr);
+        if ($expr !== $this->stmtAssign && $expr->target->kind === 'Variable' && ($bind instanceof RefAlias_ || $bind instanceof RefBind_ || $bind instanceof RefAddr_)) {
+            // a binding used as a value (`null !== $e = &self::$cache[$k]`, ClassExistenceResource): the binding, then
+            // the variable it bound
+            return new Block([$bind, new LoadLocal($this->varName($expr->target), Type::unknown())], Type::unknown());
+        }
+        return $bind;
+    }
+
+    private function lowerRefAssignStmt(\Parser\Ast\RefAssign $expr): Node
+    {
         if ($expr->target->kind === 'Variable' && $expr->source->kind === 'DynProp') {
             $dp = $this->dynPropBase($expr->source);
             if ($dp !== null) { return $this->lowerDynPropRef($dp, $expr); }
@@ -5865,6 +5948,14 @@ final class LowerFromAst implements Pass
                 $this->lowerExpr($this->asVarVar($expr->target)->nameExpr),
                 $this->lowerExpr($expr->value),
             ], Type::unknown())], Type::unknown());
+        }
+        if ($expr->value->kind === 'RefAssign' && $expr->value instanceof \Parser\Ast\RefAssign && $expr->value->target->kind === 'Variable') {
+            // `$v = $r = &$s->getUsageIndex()` (ProfilerListener): the binding, then `$v = $r` — the binding statement
+            // itself has no value
+            return new Block([
+                $this->lowerRefAssign($expr->value),
+                $this->lowerAssign(\Parser\Ast\Expr::assign($expr->target, $expr->value->target, $expr->span)),
+            ], Type::unknown());
         }
         if ($expr->target->kind === 'Variable') {
             $this->trackCallableAssign($this->varName($expr->target), $expr->value);
@@ -6508,8 +6599,10 @@ final class LowerFromAst implements Pass
         $this->currentRetToFloat = !$returnsByRef && TypeCheck::intToFloatHint($retHint);
         $this->currentLowerParams = [];
         $this->currentLowerParamHints = [];
+        $this->currentLowerVariadic = '';
         $this->currentRefParamNames = [];
         foreach ($params as $p) {
+            if ($p->variadic) { $this->currentLowerVariadic = $p->name; }
             $this->currentLowerParams[] = $p->name;
             if ($p->byRef) { $this->currentRefParamNames[$p->name] = true; }
             // The hint travels WITH the name: func_get_args() boxes each
@@ -7043,6 +7136,11 @@ final class LowerFromAst implements Pass
                 methodNames: $mnames,
                 interfaces: $decl->implements,
             );
+            if (\Manticore\CompileArgs::$backend === 'native' && !$this->inPreludeClass) {
+                // natively the registry rows of a user enum (get_class_methods, ReflectionEnum) come from methodMeta (a
+                // prelude enum's would root its methods' trampolines in every reflect-all program)
+                foreach ($decl->methods as $m) { $ecd->methodMeta[$m->name] = $this->buildMethodMeta($ed->name, $m); }
+            }
             $this->classTable[$ed->name] = $ecd;
             // Registered so InferTypes resolves `$case->method()`
             // return types + dispatch. Enum cases stay ordinals — the
@@ -7609,6 +7707,15 @@ final class LowerFromAst implements Pass
             $hint = $this->paramTypeHint($p);
             if ($hint === null) {
                 $pt = Type::vec(Type::cell());          // erased out-array → cell array
+            } elseif ($this->isBareArrayHint($hint)) {
+                // A bare `array` lowers to `unknown`, which is no array: the init was the scalar arm's untyped null, and
+                // the slot it seeded erased every later read of the variable (native refused an `unknown` load). A CELL
+                // slot holding null: the callee may leave it alone (`openssl_cms_read` on a bad input: `isset($certs)`
+                // stays false), and whatever array it writes rides the cell.
+                $sinit = new StoreLocal($this->variableName($a), new NullConst(Type::null_()), Type::cell());
+                $sinit->declaredType = Type::cell();
+                $this->pendingCallInits[] = $sinit;
+                continue;
             } else {
                 $pt = $this->lowerTypeHint($hint);
                 if (!$pt->isArray()) {
@@ -7918,7 +8025,145 @@ final class LowerFromAst implements Pass
             $m . ' (line ' . (string)$spread->span->line . ')');
     }
 
-    private function paramTypeHint(\Parser\Ast\Param $p): ?string { return $p->typeHint; }
+    private function paramTypeHint(\Parser\Ast\Param $p): ?string { return $this->observedCallableParam($p) ? 'mixed' : $p->typeHint; }
+
+    /** @var array<int, bool>|null spl_object_id of each function `callable` param {@see observedCallableParam} keeps as a value */
+    private ?array $observedCallables = null;
+
+    private const CALLABLE_IDENTITY_FNS = ['is_string' => true, 'is_array' => true, 'is_object' => true, 'is_scalar' => true,
+        'gettype' => true, 'get_debug_type' => true, 'var_dump' => true, 'var_export' => true, 'print_r' => true,
+        'json_encode' => true, 'serialize' => true, 'get_class' => true, 'spl_object_id' => true, 'spl_object_hash' => true,
+        'is_a' => true, 'is_subclass_of' => true, 'strval' => true, 'debug_zval_refcount' => true];
+
+    /**
+     * A `callable` parameter of a function whose body looks at the value itself (`is_string($c)`, `$c instanceof
+     * Closure`, `$c === 'f'`, `$c[0]`, echo …) rather than only calling it or passing it on: php keeps the string /
+     * array / object the caller passed, so such a parameter is `mixed` (a cell, called by value) instead of the closure
+     * slot a literal callable is converted into at the call site (#806, #615). A parameter only called keeps the slot
+     * and its per-closure specialization. A method's parameter representation must agree across its overrides, so a
+     * method's is decided per name and position over every class: one body that looks at it makes it `mixed` in all
+     * (symfony's `ControllerEvent::setController(callable $controller)` tests `is_array($controller)`).
+     */
+    private function observedCallableParam(\Parser\Ast\Param $p): bool
+    {
+        $h = $p->typeHint === null ? '' : \strtolower(\ltrim($p->typeHint, '?\\'));
+        if ($h !== 'callable' || $p->variadic || $p->byRef) { return false; }
+        if ($this->observedCallables === null) {
+            $this->observedCallables = [];
+            foreach ($this->fnDecls as $d) { $this->indexObservedCallables($d); }
+            $this->indexObservedMethodCallables();
+        }
+        return isset($this->observedCallables[\spl_object_id($p)]);
+    }
+
+    /** @var array<string, int> per {@see indexObservedCallables}: the uses of each param that only call it or pass it on */
+    private array $ocSafe = [];
+
+    /** @param array<string, \Parser\Ast\Param> $want */
+    private function ocMark(?\Parser\Ast\Expr $e, array $want): void
+    {
+        if ($e instanceof \Parser\Ast\NamedArg) { $e = $e->value; }
+        if ($e instanceof \Parser\Ast\Variable && isset($want[$e->name])) { $this->ocSafe[$e->name] = ($this->ocSafe[$e->name] ?? 0) + 1; }
+    }
+
+    /** {@see observedCallableParam} for methods: `lcname#position` observed in any body marks that position of every method of the name. */
+    private function indexObservedMethodCallables(): void
+    {
+        /** @var array<string, bool> $keys */
+        $keys = [];
+        foreach ($this->classDecls as $cd) {
+            foreach ($cd->methods as $m) {
+                if (!$this->hasCallableParam($m->params)) { continue; }
+                if ($m->body === null && $m->lazyBody !== null) {
+                    try { $m->body = \Parser\Parser::materializeLazyBody($m->lazyBody); $m->lazyBody = null; } catch (\Throwable $t) { continue; }
+                }
+                if ($m->body === null) { continue; }
+                $obs = $this->observedNames($m->params, $m->body);
+                foreach ($m->params as $i => $p) {
+                    if (isset($obs[$p->name])) { $keys[\strtolower($m->name) . '#' . (string)$i] = true; }
+                }
+            }
+        }
+        if ($keys === []) { return; }
+        foreach ($this->classDecls as $cd) {
+            foreach ($cd->methods as $m) {
+                foreach ($m->params as $i => $p) {
+                    $h = $p->typeHint === null ? '' : \strtolower(\ltrim($p->typeHint, '?\\'));
+                    if ($h === 'callable' && !$p->variadic && !$p->byRef && isset($keys[\strtolower($m->name) . '#' . (string)$i])) {
+                        $this->observedCallables[\spl_object_id($p)] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /** @param \Parser\Ast\Param[] $params */
+    private function hasCallableParam(array $params): bool
+    {
+        foreach ($params as $p) {
+            if ($p->typeHint !== null && \strtolower(\ltrim($p->typeHint, '?\\')) === 'callable') { return true; }
+        }
+        return false;
+    }
+
+    private function indexObservedCallables(\Parser\Ast\FunctionDecl $d): void
+    {
+        if (!$this->hasCallableParam($d->params)) { return; }
+        if ($d->body === null && $d->lazyBody !== null) {
+            try { $d->body = \Parser\Parser::materializeLazyBody($d->lazyBody); $d->lazyBody = null; } catch (\Throwable $t) { return; }
+        }
+        if ($d->body === null) { return; }
+        $obs = $this->observedNames($d->params, $d->body);
+        foreach ($d->params as $p) {
+            if (isset($obs[$p->name])) { $this->observedCallables[\spl_object_id($p)] = true; }
+        }
+    }
+
+    /**
+     * The `callable` params of a body that look at the value itself, by name.
+     * @param \Parser\Ast\Param[] $params
+     * @return array<string, bool>
+     */
+    private function observedNames(array $params, \Parser\Ast\Block $body): array
+    {
+        /** @var array<string, bool> $out */
+        $out = [];
+        /** @var array<string, \Parser\Ast\Param> $want */
+        $want = [];
+        foreach ($params as $p) {
+            $h = $p->typeHint === null ? '' : \strtolower(\ltrim($p->typeHint, '?\\'));
+            if ($h === 'callable' && !$p->variadic && !$p->byRef) { $want[$p->name] = $p; }
+        }
+        if ($want === []) { return $out; }
+        $w = new \Analyze\AstWalk();
+        $w->stmts($body->statements);
+        /** @var array<string, int> $uses */
+        $uses = [];
+        $this->ocSafe = [];
+        foreach ($w->exprs as $e) {
+            if ($e instanceof \Parser\Ast\Variable) {
+                if (isset($want[$e->name])) { $uses[$e->name] = ($uses[$e->name] ?? 0) + 1; }
+            } elseif ($e instanceof \Parser\Ast\Invoke) {
+                $this->ocMark($e->callee, $want);
+                foreach ($e->args as $a) { $this->ocMark($a, $want); }
+            } elseif ($e instanceof \Parser\Ast\CallExpr) {
+                $fn = \strtolower(\ltrim($e->function, '\\'));
+                if (\str_contains($fn, '\\')) { $fn = \substr($fn, (int)\strrpos($fn, '\\') + 1); }
+                if (!isset(self::CALLABLE_IDENTITY_FNS[$fn])) { foreach ($e->args as $a) { $this->ocMark($a, $want); } }
+            } elseif ($e instanceof \Parser\Ast\MethodCallExpr || $e instanceof \Parser\Ast\StaticCall || $e instanceof \Parser\Ast\NewExpr) {
+                foreach ($e->args as $a) { $this->ocMark($a, $want); }
+            } elseif ($e instanceof \Parser\Ast\Assign) {
+                $this->ocMark($e->value, $want);
+            } elseif ($e instanceof \Parser\Ast\BinaryOp && ($e->op === '===' || $e->op === '!==' || $e->op === '??')
+                && ($e->op === '??' || $e->right instanceof \Parser\Ast\NullLiteral)) {
+                $this->ocMark($e->left, $want);
+            }
+        }
+        foreach ($want as $name => $p) {
+            if (($uses[$name] ?? 0) > ($this->ocSafe[$name] ?? 0)) { $out[$name] = true; }
+        }
+        return $out;
+    }
 
     private function namedArgName(\Parser\Ast\NamedArg $a): string { return $a->name; }
     private function namedArgValue(\Parser\Ast\NamedArg $a): \Parser\Ast\Expr { return $a->value; }
@@ -7995,6 +8240,27 @@ final class LowerFromAst implements Pass
     }
 
     /**
+     * `is_object($r) ? get_class($r) : $r` — the class-name string of a dynamic `$r::member` receiver. A receiver that
+     * is not a plain variable or literal (`$this->cls()::m()`) is evaluated once, into a hidden local the other two
+     * operands read: php evaluates it once, and re-lowering it ran its side effects three times.
+     */
+    private function dynClassName(\Parser\Ast\Expr $recv, \Parser\Ast\Span $span): \Parser\Ast\Expr
+    {
+        $first = $recv;
+        if (!($recv instanceof \Parser\Ast\Variable) && !($recv instanceof \Parser\Ast\StringLiteral)) {
+            $recv = \Parser\Ast\Expr::variable('__dynrv' . (string)$this->destrCounter, $span);
+            $this->destrCounter = $this->destrCounter + 1;
+            $first = \Parser\Ast\Expr::assign($recv, $first, $span);
+        }
+        return \Parser\Ast\Expr::ternary(
+            \Parser\Ast\Expr::call('is_object', [$first], $span),
+            \Parser\Ast\Expr::call('get_class', [$recv], $span),
+            $recv,
+            $span,
+        );
+    }
+
+    /**
      * `$cls::CONST` / `$cls::$sp` with a runtime class-name string. Lower to a
      * ternary chain over every class that actually declares the member —
      * `$cls === "A" ? A::MEMBER : ($cls === "B" ? … : null)` — reusing the
@@ -8018,12 +8284,7 @@ final class LowerFromAst implements Pass
                 $names[] = $cname;
             }
         }
-        $nameExpr = \Parser\Ast\Expr::ternary(
-            \Parser\Ast\Expr::call('is_object', [$recv], $span),
-            \Parser\Ast\Expr::call('get_class', [$recv], $span),
-            $recv,
-            $span,
-        );
+        $nameExpr = $this->dynClassName($recv, $span);
         $tmp = '__dynrc' . (string)$this->destrCounter;
         $this->destrCounter = $this->destrCounter + 1;
         $chain = \Parser\Ast\Expr::null($span);
@@ -8056,12 +8317,7 @@ final class LowerFromAst implements Pass
         $val = '__dynsv' . (string)$this->destrCounter;
         $tmp = '__dynrc' . (string)$this->destrCounter;
         $this->destrCounter = $this->destrCounter + 1;
-        $nameExpr = \Parser\Ast\Expr::ternary(
-            \Parser\Ast\Expr::call('is_object', [$recv], $span),
-            \Parser\Ast\Expr::call('get_class', [$recv], $span),
-            $recv,
-            $span,
-        );
+        $nameExpr = $this->dynClassName($recv, $span);
         $v = \Parser\Ast\Expr::variable($val, $span);
         $chain = \Parser\Ast\Expr::null($span);
         for ($i = \count($names) - 1; $i >= 0; $i = $i - 1) {
@@ -8101,12 +8357,7 @@ final class LowerFromAst implements Pass
         $method = $e->method;
         $args = $e->args;
         $span = $e->span;
-        $nameExpr = \Parser\Ast\Expr::ternary(
-            \Parser\Ast\Expr::call('is_object', [$recv], $span),
-            \Parser\Ast\Expr::call('get_class', [$recv], $span),
-            $recv,
-            $span,
-        );
+        $nameExpr = $this->dynClassName($recv, $span);
         // `$c::$m(args)` / `$c::$m(...)`: class AND method are runtime values — the
         // static callable `[$c, $m]`, run through the one module-wide dispatcher
         // `__mc_static_callable` ({@see synthStaticCallable}). An arm per (class,
@@ -8134,7 +8385,13 @@ final class LowerFromAst implements Pass
         }
         $tmp = '__dynrc' . (string)$this->destrCounter;
         $this->destrCounter = $this->destrCounter + 1;
-        $chain = \Parser\Ast\Expr::null($span);
+        // no class matched: php's Error, not a null (an enum-typed chain has no null)
+        $n = $names === [] ? $nameExpr : \Parser\Ast\Expr::variable($tmp, $span);
+        $str = static fn(string $s): \Parser\Ast\Expr => \Parser\Ast\Expr::string($s, $span);
+        // ponytail: a class that exists but lacks the method is named "not found" too (php: "Call to undefined method
+        // C::m()"); telling them apart needs the class registry, which would root reflection in every dynamic program
+        $msg = \Parser\Ast\Expr::binary('.', \Parser\Ast\Expr::binary('.', $str('Class "'), $n, $span), $str('" not found'), $span);
+        $chain = \Parser\Ast\Expr::unary('throw', \Parser\Ast\Expr::new_('Error', [$msg], $span), $span);
         for ($i = \count($names) - 1; $i >= 0; $i = $i - 1) {
             $cname = $names[$i];
             $cond = \Parser\Ast\Expr::binary('===', $this->dynArmName($nameExpr, $tmp, $i, $span), new \Parser\Ast\StringLiteral($cname, $span), $span);
@@ -8423,7 +8680,7 @@ final class LowerFromAst implements Pass
             if ($el->value->kind === 'ArrayLit' && $this->destructureHasRef($el->value)) {
                 $stmts[] = $this->lowerRefDestructure($el->value, $access);
             } elseif ($el->byRef) {
-                $stmts[] = $this->lowerRefAssign(new \Parser\Ast\RefAssign($el->value, $access, $target->span));
+                $stmts[] = $this->lowerRefAssignStmt(new \Parser\Ast\RefAssign($el->value, $access, $target->span));
             } else {
                 $stmts[] = $this->storeToTarget($el->value, $this->lowerExpr($access));
             }
@@ -8704,6 +8961,17 @@ final class LowerFromAst implements Pass
      */
     private function lowerNewDynExpr(\Parser\Ast\NewDynExpr $expr): NewDynObj
     {
+        $named = false;
+        foreach ($expr->args as $a) { if ($a instanceof \Parser\Ast\NamedArg) { $named = true; } }
+        if ($named) {
+            // `new $c(1, b: 7)` → `new $c(...[1, 'b' => 7])`: both backends bind an unpacked array's string keys by
+            // each candidate constructor's parameter names (php's "Unknown named parameter" for none); any class is a
+            // candidate, so the result is a cell
+            $ndo = new NewDynObj($this->lowerExpr($expr->classExpr),
+                [$this->lowerExpr($this->foldSpreadNamed($expr->args, $expr->span, true)[0])], Type::cell());
+            $ndo->srcArgc = 1;
+            return $ndo;
+        }
         $args = [];
         foreach ($expr->args as $a) { $args[] = $this->lowerExpr($a); }
         $argc = \count($args);
@@ -9052,6 +9320,38 @@ final class LowerFromAst implements Pass
         }
         $this->methodDeclClassCache[$key] = '';
         return '';
+    }
+
+    /**
+     * The element-typed `@return` of the nearest ancestor (parent chain, then interfaces) declaring `$method`
+     * with a bare `array` hint: an override `children(): array` keeps the abstract's `@return Node[]`. Only an
+     * ancestor of the same namespace: its doc's short names resolve against the current one.
+     */
+    private function inheritedReturnDoc(\Parser\Ast\ClassDecl $decl, string $method): ?string
+    {
+        $ns = static fn(string $c): string => \substr(\ltrim($c, '\\'), 0, (int)\strrpos('\\' . \ltrim($c, '\\'), '\\'));
+        $own = $ns($decl->name);
+        /** @var string[] $work */
+        $work = \array_merge($decl->extends, $decl->implements);
+        /** @var array<string, bool> $seen */
+        $seen = [];
+        while ($work !== []) {
+            $c = \ltrim((string)\array_shift($work), '\\');
+            if (isset($seen[$c]) || !isset($this->classDecls[$c])) { continue; }
+            $seen[$c] = true;
+            $pd = $this->classDecls[$c];
+            if ($ns($pd->name) === $own) {
+                foreach ($pd->methods as $pm) {
+                    if (\strcasecmp($this->methodDeclName($pm), $method) !== 0) { continue; }
+                    if (!$this->isBareArrayHint($pm->returnType)) { return null; }
+                    $doc = $this->docTagType($pm->docComment, '@return', '');
+                    if ($doc !== null && $this->looksLikeArrayElemType($doc)) { return $doc; }
+                    break;
+                }
+            }
+            foreach (\array_merge($pd->extends, $pd->implements) as $x) { $work[] = (string)$x; }
+        }
+        return null;
     }
 
     /** A class in the chain uses a trait or extends a class not declared here: its method set is not visible to lowering. */

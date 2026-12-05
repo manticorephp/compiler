@@ -173,6 +173,11 @@ trait LowerTypes
             }
             if ($this->isSourceArrayLike($core) || \str_contains($core->toString(), '(')) { return Type::cell(); }
         }
+        if ($core->kind === \Semantic\SourceType::SHAPE && \Manticore\CompileArgs::$backend === 'native') {
+            // native `[]` is the null buffer: only a cell keeps a nullable shape's null apart from `[]` (an element of
+            // `array<K, array{…}|null>` above all). LLVM's empty array is a buffer, its null pointer the null
+            return Type::cell();
+        }
         return $this->lowerSourceCore($core, true);
     }
 
@@ -186,7 +191,7 @@ trait LowerTypes
             if (!($a->kind === \Semantic\SourceType::SCALAR && ($a->name === 'int' || $a->name === 'float'))) { $numeric = false; }
         }
         if ($arrays) { return Type::vec(Type::unknown()); }
-        if ($numeric) { return Type::numericCell(); }
+        if ($numeric) { return Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT); }
         return Type::cell();
     }
 
@@ -284,16 +289,17 @@ trait LowerTypes
         if ($low === 'mixed' || $low === 'iterable' || $low === 'object') { return Type::cell(); }
         if ($low === 'int' || $low === 'integer' || $low === 'positive-int' || $low === 'negative-int'
             || $low === 'non-negative-int' || $low === 'non-positive-int' || $low === 'non-zero-int') {
-            return $nullable ? Type::numericCell() : Type::int_();
+            return $nullable ? Type::numericCell(Type::NUM_INT | Type::NUM_NULL) : Type::int_();
         }
-        if ($low === 'float' || $low === 'double') { return $nullable ? Type::numericCell() : Type::float_(); }
-        if ($low === 'bool' || $low === 'boolean') { return $nullable ? Type::numericCell() : Type::bool_(); }
+        if ($low === 'float' || $low === 'double') { return $nullable ? Type::numericCell(Type::NUM_FLOAT | Type::NUM_NULL) : Type::float_(); }
+        if ($low === 'bool' || $low === 'boolean') { return $nullable ? Type::numericCell(Type::NUM_BOOL | Type::NUM_NULL) : Type::bool_(); }
         if ($low === 'string' || $low === 'non-empty-string' || $low === 'numeric-string' || $low === 'class-string'
             || $low === 'literal-string' || $low === 'lowercase-string' || $low === 'non-falsy-string'
             || $low === 'truthy-string') {
             return Type::string_();
         }
         if ($low === 'void') { return Type::void(); }
+        if ($low === 'false' || $low === 'true') { return $nullable ? Type::numericCell(Type::NUM_BOOL | Type::NUM_NULL) : Type::bool_(); }
         if ($low === 'null') { return Type::null_(); }
         if ($low === 'resource') { return Type::obj('Resource'); }
         if ($low === 'ffi\\ptr') { return Type::obj('Ffi\\Ptr'); }
@@ -361,7 +367,10 @@ trait LowerTypes
      */
     private function resolveClassHint(string $cls): string
     {
-        if (isset($this->classTable[$cls]) || isset($this->knownClassNames[$cls])) {
+        // (a global class of the same short name, `ParseError` beside `Parser\ParseError`, loses to the namespace's
+        // own: php resolves an unqualified class name in the current namespace, with no global fallback)
+        if (($this->currentDeclNamespace === '' || \strpos($cls, '\\') !== false)
+            && (isset($this->classTable[$cls]) || isset($this->knownClassNames[$cls]))) {
             return $cls;
         }
         // Unqualified short name: PHP resolves it in the current namespace
@@ -387,6 +396,9 @@ trait LowerTypes
                 $p = \strrpos($ns, '\\');
                 if ($p === false || $p < 0) { break; }
                 $ns = \substr($ns, 0, $p);
+            }
+            if (isset($this->classTable[$cls]) || isset($this->knownClassNames[$cls])) {
+                return $cls;
             }
         }
         // Unqualified short name of a namespaced class (`Stmt` →
@@ -451,6 +463,17 @@ trait LowerTypes
         return true;
     }
 
+    /** Whether `$hint` admits null: none, `?T`, a union naming `null` or `mixed`. */
+    private function isNullableHint(?string $hint): bool
+    {
+        if ($hint === null || $hint === '' || \str_starts_with($hint, '?')) { return true; }
+        foreach (\explode('|', \strtolower(\str_replace(' ', '', $hint))) as $part) {
+            $p = \ltrim($part, '\\');
+            if ($p === 'null' || $p === 'mixed') { return true; }
+        }
+        return false;
+    }
+
     /** Whether `$hint` denotes a bare `array` with no element type. */
     private function isBareArrayHint(?string $hint): bool
     {
@@ -468,6 +491,20 @@ trait LowerTypes
         if ($hint === null) { return false; }
         $low = \strtolower(\str_replace(' ', '', \ltrim($hint, '?\\')));
         return $low === 'array' || $low === 'array|null' || $low === 'null|array';
+    }
+
+    /** The param's concrete array ELEMENT came from its docblock ({@see \Compile\Mir\Param::$docElemClaim}): the native
+     *  hint is a bare `array` or absent, the effective hint is not it, and the lowered element is a real type. */
+    private function isDocElemClaim(?string $nativeHint, ?string $effHint, Type $pt): bool
+    {
+        if ($effHint === null || $effHint === $nativeHint) { return false; }
+        // a nullable element (`T|null`, `?T`) admits a tag the claimed kind does not name
+        if (\preg_match('/\?|\bnull\b/i', $effHint) === 1) { return false; }
+        if ($nativeHint !== null && $nativeHint !== '' && !$this->isBareArrayHint($nativeHint)) { return false; }
+        if (!$pt->isArray() || $pt->hasShape() || $pt->element === null) { return false; }
+        $ek = $pt->element->kind;
+        // a union element (`A|B`) is no claim one tag can judge
+        return $ek !== Type::KIND_UNKNOWN && $ek !== Type::KIND_CELL && $ek !== Type::KIND_UNION;
     }
 
     /**

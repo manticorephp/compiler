@@ -1,0 +1,17 @@
+in fiber 0
+main 0
+in fiber 1
+main 1
+in fiber 2
+main 2
+c3
+1
+pausing got s1
+from gen
+after send resumed
+rest 0 0
+rest 1 1
+driver x1
+driver between
+driver y2
+11,21

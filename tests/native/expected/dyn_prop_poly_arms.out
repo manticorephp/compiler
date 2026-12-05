@@ -1,0 +1,21 @@
+A->n = 1
+B->n = 1
+C->n = 1
+D->n = 1
+E->n = 1
+M->n = 1
+A->w = 3
+B->w = 2
+C->w = 7
+D->w = 4
+E->w = 9
+M->w = 0
+B->h = 5
+M->h = 'magic:h'
+E->u ! Typed property E::$u must not be accessed before initialization
+M->u = 'magic:u'
+M->p = 'magic:p'
+M->zz = 'magic:zz'
+dq
+25 73
+11

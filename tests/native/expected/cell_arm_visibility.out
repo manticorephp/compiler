@@ -1,0 +1,189 @@
+-- global p
+  Error: Cannot access private property A::$p
+  B skipped (undefined, a warning in php)
+  Error: Cannot access private property C::$p
+  D p='magic-get:p'
+  Error: Cannot access private property E::$p
+-- global q
+  Error: Cannot access protected property A::$q
+  Error: Cannot access protected property B::$q
+  Error: Cannot access protected property C::$q
+  D q='magic-get:q'
+  Error: Cannot access protected property E::$q
+-- global r
+  A r=3
+  B r=3
+  C r='cr'
+  D r='magic-get:r'
+  E r=3
+-- global sq
+  Error: Cannot access protected property A::$q
+  Error: Cannot access protected property B::$q
+  Error: Cannot access protected property C::$q
+  magic-set:q
+D sq ok
+  Error: Cannot access protected property E::$q
+-- global ip
+  A isset p=false
+  B isset p=false
+  C isset p=false
+  D isset p=true
+  E isset p=false
+-- global iq
+  A isset q=false
+  B isset q=false
+  C isset q=false
+  D isset q=true
+  E isset q=false
+-- global up
+  Error: Cannot access private property A::$p
+  B unset p ok
+  Error: Cannot access private property C::$p
+  magic-unset:p
+D unset p ok
+  Error: Cannot access private property E::$p
+-- global uq
+  Error: Cannot access protected property A::$q
+  Error: Cannot access protected property B::$q
+  Error: Cannot access protected property C::$q
+  magic-unset:q
+D unset q ok
+  Error: Cannot access protected property E::$q
+-- global cp
+  A p??='dflt'
+  B p??='dflt'
+  C p??='dflt'
+  D p??='magic-get:p'
+  E p??='dflt'
+-- in A p
+  Error: Cannot access private property A::$p
+  B skipped (undefined, a warning in php)
+  Error: Cannot access private property C::$p
+  D p='magic-get:p'
+  Error: Cannot access private property E::$p
+-- in B p
+  Error: Cannot access private property A::$p
+  B skipped (undefined, a warning in php)
+  Error: Cannot access private property C::$p
+  D p='magic-get:p'
+  Error: Cannot access private property E::$p
+-- in C p
+  Error: Cannot access private property A::$p
+  B skipped (undefined, a warning in php)
+  Error: Cannot access private property C::$p
+  D p='magic-get:p'
+  Error: Cannot access private property E::$p
+-- in A q
+  Error: Cannot access protected property A::$q
+  Error: Cannot access protected property B::$q
+  Error: Cannot access protected property C::$q
+  D q='magic-get:q'
+  Error: Cannot access protected property E::$q
+-- in B q
+  Error: Cannot access protected property A::$q
+  Error: Cannot access protected property B::$q
+  Error: Cannot access protected property C::$q
+  D q='magic-get:q'
+  Error: Cannot access protected property E::$q
+-- in C q
+  Error: Cannot access protected property A::$q
+  Error: Cannot access protected property B::$q
+  Error: Cannot access protected property C::$q
+  D q='magic-get:q'
+  Error: Cannot access protected property E::$q
+-- in A sq
+  Error: Cannot access protected property A::$q
+  Error: Cannot access protected property B::$q
+  Error: Cannot access protected property C::$q
+  magic-set:q
+D sq ok
+  Error: Cannot access protected property E::$q
+-- in B sq
+  Error: Cannot access protected property A::$q
+  Error: Cannot access protected property B::$q
+  Error: Cannot access protected property C::$q
+  magic-set:q
+D sq ok
+  Error: Cannot access protected property E::$q
+-- in C sq
+  Error: Cannot access protected property A::$q
+  Error: Cannot access protected property B::$q
+  Error: Cannot access protected property C::$q
+  magic-set:q
+D sq ok
+  Error: Cannot access protected property E::$q
+-- in A ip
+  A isset p=false
+  B isset p=false
+  C isset p=false
+  D isset p=true
+  E isset p=false
+-- in B ip
+  A isset p=false
+  B isset p=false
+  C isset p=false
+  D isset p=true
+  E isset p=false
+-- in C ip
+  A isset p=false
+  B isset p=false
+  C isset p=false
+  D isset p=true
+  E isset p=false
+-- in A iq
+  A isset q=false
+  B isset q=false
+  C isset q=false
+  D isset q=true
+  E isset q=false
+-- in B iq
+  A isset q=false
+  B isset q=false
+  C isset q=false
+  D isset q=true
+  E isset q=false
+-- in C iq
+  A isset q=false
+  B isset q=false
+  C isset q=false
+  D isset q=true
+  E isset q=false
+-- in A up
+  Error: Cannot access private property A::$p
+  B unset p ok
+  Error: Cannot access private property C::$p
+  magic-unset:p
+D unset p ok
+  Error: Cannot access private property E::$p
+-- in B up
+  Error: Cannot access private property A::$p
+  B unset p ok
+  Error: Cannot access private property C::$p
+  magic-unset:p
+D unset p ok
+  Error: Cannot access private property E::$p
+-- in C up
+  Error: Cannot access private property A::$p
+  B unset p ok
+  Error: Cannot access private property C::$p
+  magic-unset:p
+D unset p ok
+  Error: Cannot access private property E::$p
+-- in A cp
+  A p??='dflt'
+  B p??='dflt'
+  C p??='dflt'
+  D p??='magic-get:p'
+  E p??='dflt'
+-- in B cp
+  A p??='dflt'
+  B p??='dflt'
+  C p??='dflt'
+  D p??='magic-get:p'
+  E p??='dflt'
+-- in C cp
+  A p??='dflt'
+  B p??='dflt'
+  C p??='dflt'
+  D p??='magic-get:p'
+  E p??='dflt'

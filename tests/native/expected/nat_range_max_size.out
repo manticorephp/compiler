@@ -1,0 +1,4 @@
+The supplied range exceeds the maximum array size by 9223372035781033984 elements: start=0, end=9223372036854775807, step=1. Calculated size: 9223372036854775807. Maximum size: 1073741824.
+The supplied range exceeds the maximum array size by 1073741825 elements: start=0, end=8589934592, step=4. Calculated size: 2147483648. Maximum size: 1073741824.
+4
+The supplied range exceeds the maximum array size by 99999999998926258176.0 elements: start=0.0, end=100000000000000000000.0, step=1.0. Max size: 1073741824

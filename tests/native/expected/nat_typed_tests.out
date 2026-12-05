@@ -1,0 +1,22 @@
+7 8
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+1,0
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(false)
+[]F [0]F [a]T [00]T [0.0]T 
+float(2.6666666666666665)
+int(2)
+float(7.5)
+DivisionByZeroError: Division by zero
+int(1)
+float(0)
+yes
+no
+no
+[b][][z]

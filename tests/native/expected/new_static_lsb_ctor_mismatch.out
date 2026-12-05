@@ -1,0 +1,5 @@
+BadReq 400 bad
+HttpEx 418
+BadReq
+TypeError: BadReq::__construct(): Argument #2 ($previous) must be of type ?Throwable, string given
+405

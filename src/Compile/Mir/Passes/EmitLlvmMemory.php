@@ -415,43 +415,8 @@ trait EmitLlvmMemory
         return $ownEl && $this->isOwnElemFlavor($f) ? $f . 'own' : $f;
     }
 
-    /**
-     * The flavor for a buffer whose ELEMENTS are arrays, carrying the INNER
-     * element's flavor with it: `vec[vec[string]]` is `vecarrstr`, whose walk
-     * releases each element as a `vecstr`.
-     *
-     * Without the inner half the walk is `arr` — the repr-driven
-     * `__mir_array_release`, which goes only as deep as the element's OWN bits
-     * describe it, and a producer stamps none. So the nested BUFFERS were freed
-     * and their strings stranded. The outer static type has always known the
-     * answer; it had nowhere to put it.
-     *
-     * Depth three (`vec[vec[vec[…]]]`) falls back to `arr` and its repr walk —
-     * the inner flavor of a nested-array element is itself `vec`.
-     */
-    private function nestedArrFlavor(Type $el, string $prefix): string
-    {
-        $inner = $this->discardReleaseFlavor($el);
-        if ($inner === 'vecstr' || $inner === 'assocstr') { return $prefix . 'arrstr'; }
-        if ($inner === 'veccell' || $inner === 'assoccell') { return $prefix . 'arrcell'; }
-        if ($inner === 'vecbuf' || $inner === 'assocbuf') { return $prefix . 'arrbuf'; }
-        if ($inner === 'vecobj' || $inner === 'assocobj'
-            || $inner === 'vecobjown' || $inner === 'assocobjown') { return $prefix . 'arrobj'; }
-        // A nested array OF arrays: ask the same question one level down,
-        // so `vec[vec[vec[string]]]` is `vecarrarrstr`. Three levels are
-        // emitted ({@see \Compile\Runtime\UnifiedArrayRuntime::
-        // nestedFlavors}); deeper falls back to the repr walk.
-        if ($inner === 'vec' || $inner === 'assoc') {
-            $deeper = $el->element;
-            if ($deeper !== null && $deeper->kind === Type::KIND_ARRAY) {
-                $sub = $this->nestedArrFlavor($deeper, '');
-                // Bounded HERE, not by the comment: a fourth level asked for a
-                // helper nobody emits (`__mir_array_release_ownel_arrarrarrarrstr`).
-                if ($sub !== 'arr' && \substr_count('arr' . $sub, 'arr') <= 3) { return $prefix . 'arr' . $sub; }
-            }
-        }
-        return $prefix . 'arr';
-    }
+    /** {@see \Compile\Mir\Ownership::nestedArrFlavor} */
+    private function nestedArrFlavor(Type $el, string $prefix): string { return $this->own->nestedArrFlavor($el, $prefix); }
 
     /** {@see rcReleaseFlavor}'s answer before the ownership suffix. A buffer an
      *  unproven callee may keep with its element refs arrives as `vecbuf` /
@@ -517,6 +482,7 @@ trait EmitLlvmMemory
         if ($t === null || $t->kind !== Node::KIND_LOAD_LOCAL) { return ''; }
         $name = $t->name;
         if (!isset($this->frame->ownLocals[$name])) { return ''; }
+        if ($this->isNumLocal($name)) { return ''; }
         if (isset($this->locals->refLocals[$name]) || isset($this->locals->globalBacked[$name])) { return ''; }
         return $this->locals->slots[$name] ?? '';
     }
@@ -758,45 +724,8 @@ trait EmitLlvmMemory
         return $out;
     }
 
-    /**
-     * The DEPTH an array retain co-owns to — one owner for the question, so the
-     * pairwise-symmetric gate ({@see ownElemPairFlavor}) reads exactly what
-     * {@see rcRetainByType} emits instead of a copy that can drift.
-     *
-     * Depth is decided by the DESTINATION's type, never the value's: a
-     * bare-`array` property (`Isset_::$targets`) erases its element, so
-     * retaining by the value's type takes the buffer alone while the caller —
-     * who sees the declared `Node[]` — drops every element. The fallback IS what
-     * the other side assumes.
-     */
-    private function arrayRetainFlavor(Node $valueNode, ?Type $fallback): string
-    {
-        $at = $valueNode->type->kind === Type::KIND_ARRAY ? $valueNode->type : null;
-        // An UNKNOWN element is as uninformative as a missing one, and it is the
-        // common case: `$a = []` types as `vec[unknown]`, whose `element` is a
-        // real Type — so the `=== null` test never fired and the fallback never
-        // won. The flavor then stayed a plain buffer drop while the destination
-        // had long since been refined to `vec[obj<T>]`, and every element leaked.
-        $uninformative = $at === null || $at->element === null
-            || (\Compile\Debug::$rcElemType && $at->element->kind === Type::KIND_UNKNOWN);
-        if ($fallback !== null && $fallback->kind === Type::KIND_ARRAY && $uninformative) {
-            $at = $fallback;
-        }
-        $flavor = $at !== null ? $this->discardReleaseFlavor($at) : 'vec';
-        if ($flavor === '') { $flavor = 'vec'; }
-        // A NESTED array element, the same claim {@see rcReleaseFlavorPlain}
-        // makes on the release side — and it has to be made HERE too, or the
-        // two halves of one decision disagree: the release walked the elements
-        // while the entry retain took the buffer alone, and `array_merge_
-        // recursive` handed back an entry whose key had been freed. Kept out of
-        // `discardReleaseFlavor` on purpose — that one also answers for
-        // PROPERTIES and the erased repr path, where the claim over-releases.
-        if (($flavor === 'vec' || $flavor === 'assoc') && $at !== null
-            && $at->element !== null && $at->element->kind === Type::KIND_ARRAY) {
-            $flavor = $this->nestedArrFlavor($at->element, $flavor);
-        }
-        return $flavor;
-    }
+    /** {@see \Compile\Mir\Ownership::arrayRetainFlavor} */
+    private function arrayRetainFlavor(Node $valueNode, ?Type $fallback): string { return $this->own->arrayRetainFlavor($valueNode, $fallback); }
 
     /** Emit a release of the rc value held in `$slot` (obj / vec / vecobj / str). */
     private function rcReleaseSlot(string $slot, string $flavor, bool $nothrow = false): string
@@ -1021,126 +950,35 @@ trait EmitLlvmMemory
         return '';
     }
 
+    /**
+     * Execute the co-owner retain {@see \Compile\Mir\Ownership::storeRetainFlavor}
+     * decides for a container store of `$valueNode` (the word in `$i64reg`).
+     */
     private function rcRetainByType(Node $valueNode, string $i64reg, ?Type $fallback = null, int $cat = 6): string
     {
-        $valueNode = \Compile\Mir\Ownership::promotedInvoke($valueNode);
-        // By-handle rc for obj / vec / string / assoc (buffer rc).
-        $tk = $valueNode->type->kind;
-        $cls = $valueNode->type->class ?? '';
-        // A KIND_UNION value is a bare object pointer (an all-object union — its
-        // arms are concrete classes); rc-manage it exactly like KIND_OBJ so a
-        // borrowed union read stored into an obj slot/array gets a co-owner
-        // retain to balance the obj release. Without this the array's
-        // release_obj over-frees the borrowed arm → double-free.
-        if ($tk === Type::KIND_UNION) { $tk = Type::KIND_OBJ; $cls = ''; }
-        // Value type erased to unknown but the destination (e.g. a property)
-        // is a known rc-managed kind → co-own per the destination's type.
-        if (($tk === Type::KIND_UNKNOWN || $tk === Type::KIND_CELL) && $fallback !== null) {
-            $fk = $fallback->kind;
-            if ($fk === Type::KIND_OBJ || $fk === Type::KIND_ARRAY
-                || $fk === Type::KIND_STRING || $fk === Type::KIND_CLOSURE) {
-                $tk = $fk;
-                $cls = $fallback->class ?? '';
-            }
-        }
-        // A CAPTURING closure env now has a lifetime header of its own, so an
-        // alias / element / property store must co-own it — otherwise the
-        // producing local's scope-exit release frees an env the new owner still
-        // points at. Self-guarded on the magic, so a `Closure` value from any
-        // other producer is left alone exactly as before. An owned producer
-        // (the literal itself) is filtered by the borrow gate further down.
-        if ($tk === Type::KIND_CLOSURE || ($tk === Type::KIND_OBJ && $this->isClosureClass($cls))) {
-            // An OWNED producer transfers its +1 — the literal itself, and a
-            // call/invoke returning a closure under the +1 return convention.
-            // Only a borrow (an alias, an element / property read, a param)
-            // needs a co-owner.
-            $k0 = $valueNode->kind;
-            if ($k0 === Node::KIND_CLOSURE || $k0 === Node::KIND_CALL
-                || $k0 === Node::KIND_METHOD_CALL || $k0 === Node::KIND_STATIC_CALL
-                || $k0 === Node::KIND_INVOKE) { return ''; }
+        $flavor = $this->own->storeRetainFlavor($valueNode, $fallback,
+            $this->isPreEvaluated(\Compile\Mir\Ownership::promotedInvoke($valueNode)),
+            $this->frame !== null ? $this->frame->erasedCond : null);
+        if ($flavor === '') { return ''; }
+        if ($flavor === 'closure') {
             $this->rt->needsClosureRc = true;
             $cp = $this->ssa->allocReg();
             $co  = '  ' . $cp . ' = inttoptr i64 ' . $i64reg . " to ptr\n";
             $co .= '  call void @__mir_closure_retain(ptr ' . $cp . ")\n";
             return $co;
         }
-        if ($tk !== Type::KIND_OBJ && $tk !== Type::KIND_ARRAY
-            && $tk !== Type::KIND_STRING) { return ''; }
-        // #[Struct] classes have no rc header — never rc-manage them.
-        if ($tk === Type::KIND_OBJ) {
-            $scls = $cls;
-            // A raw foreign address has no rc header — retaining one writes into
-            // the allocator's metadata. Same guard as rcRetainRawByType.
-            if ($scls === 'Ffi\\Ptr') { return ''; }
-            if ($scls !== '' && isset($this->classes[$scls]) && $this->classes[$scls]->isStruct) {
-                return '';
-            }
-            if ($this->isClosureClass($scls)) { return ''; }
-            if ($this->isEnumClass($scls)) { return ''; }
-            // A Generator frame uses a string-style rc header (rc@-8) — retain
-            // it via the str path (treat as KIND_STRING below). The owned vs
-            // borrowed logic still applies: a gen() call / $g() invoke is a
-            // fresh owned +1 (skipped), only an alias gets a co-owner retain.
-            if ($scls === 'Generator') { $tk = Type::KIND_STRING; }
-        }
-        // An owned producer (`new` / array-literal / concat / call return)
-        // carries a fresh +1 that transfers to the new owner — retaining it
-        // would over-count. Only borrowed values (alias / property / array
-        // read) and owned locals need a retain to add a co-owner.
-        $k = $valueNode->kind;
-        if ($k === Node::KIND_CALL || $k === Node::KIND_METHOD_CALL || $k === Node::KIND_NEW_DYN_OBJ
-            || $k === Node::KIND_STATIC_CALL || $k === Node::KIND_INVOKE
-            || \Compile\Mir\BitOp::mintsFresh($valueNode)) {
-            return '';
-        }
-        // A normalized conditional already carries a +1 from whichever arm ran
-        // ({@see EmitLlvm::condOwnsResult}); retaining it here would over-count
-        // — that double retain is what made the half-fixed string ternary leak
-        // into every property / array-element / cell store.
-        if ($this->condOwnsResult($valueNode)) { return ''; }
-        if ($tk === Type::KIND_OBJ && ($k === Node::KIND_NEW_OBJ || $k === Node::KIND_NEW_DYN_OBJ || $k === Node::KIND_CLONE)) { return ''; }
-        // `(object)$v` is owned on every path: a fresh stdClass, or the object
-        // itself retained by the cast ({@see EmitLlvmExpr::emitCast}).
-        if (($tk === Type::KIND_OBJ || $tk === Type::KIND_CELL) && $valueNode instanceof \Compile\Mir\Cast && $valueNode->target === 'object') { return ''; }
-        // An array literal / spread is a fresh +1 that transfers; only
-        // borrowed arrays (alias / read) need a co-owner retain.
-        // An array `+` is `__mir_array_union`'s fresh +1, a literal's twin.
-        if ($tk === Type::KIND_ARRAY && ($k === Node::KIND_ARRAY_LIT || $k === Node::KIND_SPREAD || $k === Node::KIND_ADD)) { return ''; }
-        // `(array)` over a minting operand hands its +1 on ({@see \Compile\Mir\Ownership::castArrayMints}):
-        // `$out[$k] = (array) resolve($n)` retained it again and leaked the array.
-        if ($tk === Type::KIND_ARRAY && $valueNode instanceof \Compile\Mir\Cast
-            && \Compile\Mir\Ownership::castArrayMints($valueNode)) { return ''; }
-        // String owned producer: a concat is a fresh +1; a literal is
-        // immortal (retain is a sentinel no-op — skip it).
-        if ($tk === Type::KIND_STRING
-            && ($k === Node::KIND_CONCAT || $k === Node::KIND_STRING_CONST)) { return ''; }
-        // A `(string)` cast that mints or retains its result is +1 already —
-        // the verdict of {@see EmitLlvm::isFreshStringTemp} and its two twins.
-        // A co-owner retain on top double-counted it: `$chunks[] = (string)$c`
-        // over a `mixed` element stranded every string, which is the vectored
-        // `fwrite` path — two strings per HTTP response. Exactly a call's case.
-        if ($tk === Type::KIND_STRING && $k === Node::KIND_CAST
-            && $this->isFreshStringTemp($valueNode)) { return ''; }
         $p = $this->ssa->allocReg();
         $out  = $this->profBump(7 + $cat);
         $out .= '  ' . $p . ' = inttoptr i64 ' . $i64reg . " to ptr\n";
-        if ($tk === Type::KIND_STRING) {
+        if ($flavor === 'str') {
             $this->rt->needsStrRc = true;
             $out .= '  call void @__mir_rc_retain_str(ptr ' . $p . ")\n";
-        } elseif ($tk === Type::KIND_ARRAY) {
-            // Retain to the same DEPTH the paired release drops: a co-owner of
-            // a vec<obj> must co-own the elements, or its release frees refs it
-            // never took (the `Node[]` borrow-return that ate the AST).
-            //
-            // Depth is decided by the DESTINATION's type, never the value's: a
-            // bare-`array` property (`Isset_::$targets`) erases its element, so
-            // retaining by the value's type takes the buffer alone while the
-            // caller — who sees the declared `Node[]` — drops every element.
-            // The fallback IS what the other side assumes.
-            return $out . $this->rcRetainReg($i64reg, $this->arrayRetainFlavor($valueNode, $fallback));
-        } else {
+        } elseif ($flavor === 'obj') {
             $this->rt->needsRc = true;
             $out .= '  call void @__mir_rc_retain(ptr ' . $p . ")\n";
+        } else {
+            // Retain to the same DEPTH the paired release drops.
+            return $out . $this->rcRetainReg($i64reg, $flavor);
         }
         return $out;
     }

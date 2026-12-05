@@ -1,0 +1,20 @@
+unset
+fin inner
+dtor inner
+fin outer
+dtor outer
+--
+dtor ret
+--
+v 1
+in gen
+fin gen
+dtor gen
+--
+fin nested outer
+dtor nested inner
+dtor nested outer
+--
+end
+fin at end
+dtor at end

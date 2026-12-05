@@ -70,6 +70,9 @@ final class Monomorphize implements Pass
     /** @var FunctionDef[] fresh closure fns minted this round (spliced in runOnce). */
     private array $newClosureFns = [];
 
+    /** @var array<int, bool> closure ids the clone being built freshened ({@see unpointFreshened}) */
+    private array $freshenedIds = [];
+
     /** Deferred call-site repoints, applied AFTER every clone in the round is
      *  built (see specialize). Parallel arrays — a tuple array would erase the
      *  `Call` static type and native `->function` would resolve by the wrong
@@ -190,20 +193,49 @@ final class Monomorphize implements Pass
         // the pipeline ran just before this pass. The module scans have not seen
         // those bodies until the next full inference: {@see $lightRoundRan} makes
         // NarrowReturns run one, and it closes on a fixpoint.
-        if ($this->infer === null || $this->ctx !== null) {
+        $full = $this->infer === null || $this->ctx !== null;
+        if ($full) {
             $this->infer = new InferTypes(null, $this->ctx);
             $this->infer->run($module);
-            return true;
+        } else {
+            /** @var array<string, bool> $seed */
+            $seed = [];
+            foreach ($clonesByOrig as $clones) {
+                foreach ($clones as $clone) { $seed[$clone->name] = true; }
+            }
+            foreach ($this->newClosureFns as $clFn) { $seed[$clFn->name] = true; }
+            $this->infer->reinferAfterSplice($module, $seed);
+            $this->lightRoundRan = true;
         }
-        /** @var array<string, bool> $seed */
-        $seed = [];
-        foreach ($clonesByOrig as $clones) {
-            foreach ($clones as $clone) { $seed[$clone->name] = true; }
-        }
-        foreach ($this->newClosureFns as $clFn) { $seed[$clFn->name] = true; }
-        $this->infer->reinferAfterSplice($module, $seed);
-        $this->lightRoundRan = true;
+        $this->adoptCloneReturns($module, $full);
         return true;
+    }
+
+    /**
+     * A clone of a bare-`array` helper keeps the generic's `unknown` return
+     * until the late NarrowReturns, so a call repointed at it stays `unknown`
+     * through every round: an enclosing call fed that result
+     * (`array_merge([1], array_merge([2], [3]))`) never has a concrete key and
+     * stays on the generic, cell-floored body. Narrow the clones now, by the
+     * same concrete-only rule the pre-Monomorphize pass applies, and re-type
+     * their callers, so the next round sees them.
+     */
+    private function adoptCloneReturns(Module $module, bool $full): void
+    {
+        /** @var FunctionDef[] $mono */
+        $mono = [];
+        foreach ($module->functions as $fn) {
+            if (\str_contains($fn->name, '$mono$')) { $mono[] = $fn; }
+        }
+        $narrowed = (new NarrowReturns(true, $this->ctx))->narrowSome($module, $mono);
+        if (\count($narrowed) === 0 || $this->infer === null) { return; }
+        if ($full) {
+            if ($this->ctx !== null) { $this->ctx->refresh($module); }
+            $this->infer = new InferTypes(null, $this->ctx);
+            $this->infer->run($module);
+            return;
+        }
+        $this->infer->reinferAfterNarrow($module, $narrowed);
     }
 
     /**
@@ -364,6 +396,10 @@ final class Monomorphize implements Pass
             // tagged word. The attribute IS the repr decision; a dimension has
             // nothing left to choose.
             if ($p->cellArg) { continue; }
+            // A docblock element claim is the contract: a site whose array breaks it meets the TypeError (TypeCheck at the
+            // site, or the claim check at entry of a param a cell site floored), not a clone typed by that site. A site
+            // whose elements php would coerce (`int[]` into `string[]`) still gets its clone.
+            if ($p->docElemClaim && !$p->byRef && !$this->claimCoercedAt($p, $idx, $calls)) { continue; }
             // A dimension is either an erased-array param receiving a concrete
             // array, or a bare `callable` param receiving a concrete closure at
             // >=1 site. Retyping the callable param to the closure's obj type
@@ -407,6 +443,17 @@ final class Monomorphize implements Pass
             }
         }
         return $dims;
+    }
+
+    /** @param Call[] $calls  A site hands claimed param `$p` a concrete array whose elements coerce into the claim ({@see Type::claimCoerces}). */
+    private function claimCoercedAt(Param $p, int $idx, array $calls): bool
+    {
+        foreach ($calls as $call) {
+            if ($idx < \count($call->args) && $call->args[$idx]->type->isArray() && Type::claimCoerces($p->type, $call->args[$idx]->type)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -572,6 +619,10 @@ final class Monomorphize implements Pass
     {
         $isDim = [];
         foreach ($dims as $di) { $isDim[$di] = true; }
+        $spread = false;
+        foreach ($repCall->args as $ra) {
+            if ($ra->kind === Node::KIND_SPREAD) { $spread = true; }
+        }
         $newParams = [];
         foreach ($fn->params as $idx => $p) {
             $t = $p->type;
@@ -601,6 +652,12 @@ final class Monomorphize implements Pass
             $np->docList = $p->docList;
             $np->elemGuessed = $p->elemGuessed;
             $np->elemGuessWithdrawn = $p->elemGuessWithdrawn;
+            $np->refKept = $p->refKept;
+            $np->nullHinted = $p->nullHinted;
+            // (a dimension keyed off a spread is a run-time split, not the site's repr: the scan may still withdraw it)
+            $np->monoDim = isset($isDim[$idx]) && !$spread;
+            $np->docElemClaim = $p->docElemClaim && !isset($isDim[$idx]);
+            $np->docClaim = $np->docElemClaim ? $p->docClaim : null;
             $newParams[] = $np;
         }
         try {
@@ -614,7 +671,11 @@ final class Monomorphize implements Pass
         // closure fn per clone so a captured callable keeps its concrete type
         // (the uasort decorate chain). Bail (→ unspecialized, dynamic entry) if a
         // closure can't be safely freshened (generator / static local).
+        $this->freshenedIds = [];
+        $firstNew = \count($this->newClosureFns);
         if (!$this->freshenClosures($body)) { return null; }
+        $this->unpointFreshened($body);
+        for ($i = $firstNew; $i < \count($this->newClosureFns); $i++) { $this->unpointFreshened($this->newClosureFns[$i]->body); }
         // The DECLARED return, not the generic's adopted one. `array_sum` is
         // declared `int|float` (a numeric cell) and its erased body narrowed
         // that to `int`; a vec[float] clone inheriting `int` summed doubles
@@ -954,6 +1015,7 @@ final class Monomorphize implements Pass
         // Nested closures inside this one get their own fresh ids too.
         if (!$this->freshenClosures($clBody)) { return false; }
 
+        $this->freshenedIds[$node->id] = true;
         $newId = $this->nextClosureId;
         $this->nextClosureId = $this->nextClosureId + 1;
         $newName = '__closure_' . (string)$newId;
@@ -969,6 +1031,11 @@ final class Monomorphize implements Pass
             $np->docList = $p->docList;
             $np->elemGuessed = $p->elemGuessed;
             $np->elemGuessWithdrawn = $p->elemGuessWithdrawn;
+            $np->refKept = $p->refKept;
+            $np->nullHinted = $p->nullHinted;
+            $np->monoDim = $p->monoDim;
+            $np->docElemClaim = $p->docElemClaim;
+            $np->docClaim = $p->docClaim;
             $newParams[] = $np;
         }
         $clFn = new FunctionDef($newName, $newParams, $orig->returnType, $clBody, $orig->returnsByRef, $orig->isPrelude);
@@ -986,6 +1053,28 @@ final class Monomorphize implements Pass
         $node->id = $newId;
         $node->type = Type::obj($newName);
         return true;
+    }
+
+    /**
+     * A body cloned from a generic an earlier round already specialized carries calls repointed at a
+     * `f$mono$…___closure_N` keyed by a closure this clone has just freshened: that specialization invokes
+     * `__closure_N`, typed by the generic's captures, with the fresh closure's env (a capture the clone typed
+     * `obj<…>` read as the generic's cell). Point such a call back at `f`, so the next round specializes it
+     * on the fresh closure.
+     */
+    private function unpointFreshened(Node $n): void
+    {
+        if ($this->freshenedIds === []) { return; }
+        if ($n->kind === Node::KIND_CALL) {
+            $fname = $n->function;
+            $mp = \strpos($fname, '$mono$');
+            if ($mp !== false && \preg_match_all('/__closure_(\d+)/', \substr($fname, $mp), $mm) > 0) {
+                foreach ($mm[1] as $id) {
+                    if (isset($this->freshenedIds[(int)$id])) { $n->function = \substr($fname, 0, $mp); break; }
+                }
+            }
+        }
+        foreach (Walk::children($n) as $c) { $this->unpointFreshened($c); }
     }
 
     /** A STATIC_LOCAL_DECL anywhere in `$n` EXCEPT inside a nested closure (whose

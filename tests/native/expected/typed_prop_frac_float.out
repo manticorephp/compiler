@@ -1,0 +1,7 @@
+Implicit conversion from float 4.5 to int loses precision
+int(0)
+int(3)
+int(4)
+Implicit conversion from float 4.5 to int loses precision
+int(8)
+int(2)

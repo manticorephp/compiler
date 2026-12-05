@@ -1,0 +1,58 @@
+int(5)
+7
+Cannot assign string to reference held by property P::$i of type int
+int(7)
+int(7)
+9
+int(91)
+int(94)
+Cannot assign string to reference held by property P::$i of type int
+int(94)
+string(4) "free"
+string(1) "5"
+string(3) "1.5"
+string(1) "1"
+TypeError: Cannot assign array to reference held by property P::$s of type string
+float(1000)
+float(3)
+float(0)
+TypeError: Cannot assign string to reference held by property P::$f of type float
+bool(true)
+bool(false)
+TypeError: Cannot assign null to reference held by property P::$b of type bool
+int(2)
+TypeError: Cannot assign float to reference held by property P::$i of type int
+int(1)
+TypeError: Cannot assign null to reference held by property P::$i of type int
+Q
+NULL
+TypeError: Cannot assign int to reference held by property P::$o of type ?P
+TypeError: Cannot assign R to reference held by property P::$o of type ?P
+int(3)
+int(4)
+TypeError: Cannot assign null to reference held by property P::$i of type int
+int(4)
+TypeError: Reference with value of type int held by property P::$i of type int is not compatible with property P::$f of type float
+int(1)
+TypeError: Reference with value of type int held by property P::$i of type int is not compatible with property P::$f of type float
+int(1)
+int(12)
+int(13)
+TypeError: Cannot assign string to reference held by property P::$i of type int
+int(13)
+TypeError: Cannot assign string to property P::$i of type int
+int(1)
+int(9)
+TypeError: Cannot assign string to reference held by property P::$i of type int
+int(9)
+string(14) "no source left"
+55
+string(4) "free"
+Cannot assign string to reference held by property P::$i of type int
+4
+41
+str
+Cannot assign string to reference held by property P::$i of type int
+41
+20000988890
+flat

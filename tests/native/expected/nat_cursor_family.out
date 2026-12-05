@@ -1,0 +1,36 @@
+int(1)
+string(1) "x"
+int(2)
+string(1) "y"
+int(3)
+bool(false)
+NULL
+bool(false)
+bool(false)
+int(1)
+int(3)
+string(1) "z"
+int(2)
+string(1) "y"
+string(1) "y"
+string(1) "z"
+bool(false)
+NULL
+bool(false)
+bool(false)
+bool(false)
+int(30)
+int(2)
+int(2)
+int(40)
+int(3)
+int(3)
+bool(false)
+string(1) "c"
+int(2)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(3)
+}

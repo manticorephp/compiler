@@ -1,0 +1,12 @@
+-- 1
+reset b
+-- 2
+reset b
+reset a
+RuntimeException: boom a
+-- 3
+reset b
+reset a
+reset c
+RuntimeException: boom a
+2310

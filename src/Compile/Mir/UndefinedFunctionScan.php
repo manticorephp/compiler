@@ -22,6 +22,7 @@ final class UndefinedFunctionScan
     /** Every function name `emitBuiltinDispatch` matches literally (lowercase, source spelling). */
     public const BUILTIN_NAMES = [
         '__float_bits',
+        '__mc_array_id',
         '__mc_array_reindex',
         '__mc_count_mode',
         '__mc_count_recursive',
@@ -33,6 +34,7 @@ final class UndefinedFunctionScan
         '__mc_fmt_int',
         '__mc_fmt_str',
         '__mc_gc_roots',
+        '__mc_int_div',
         '__mc_int_seq',
         '__mc_json_encode_native',
         '__mc_json_escape',
@@ -144,6 +146,7 @@ final class UndefinedFunctionScan
         '__mir_init_map_ptr',
         '__mir_init_map_words',
         '__mir_member_call_error',
+        '__mir_name_keys',
         '__mir_obj_bag',
         '__mir_object_class_id',
         '__mir_out_write_str',
@@ -295,6 +298,8 @@ final class UndefinedFunctionScan
         'sqrt',
         'str_bytes',
         'str_from_buffer',
+        '__unsafe_str_alloc',
+        '__unsafe_checked',
         'str_repeat',
         'strcspn',
         'stripos',

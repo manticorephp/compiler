@@ -212,7 +212,7 @@ final class InferTypes implements Pass
         if ($cls !== null) { $c = $c + 3 * \crc32($cls); }
         if ($t->element !== null) { $c = $c + 5 * \crc32($t->element->kind); }
         if ($t->key !== null) { $c = $c + 11 * \crc32($t->key->kind); }
-        if ($t->numeric) { $c = $c + 17; }
+        if ($t->numeric) { $c = $c + 17 + ($t->numericAtoms === Type::NUM_ANY ? 0 : 19 * $t->numericAtoms); }
         return $c;
     }
 
@@ -512,6 +512,8 @@ final class InferTypes implements Pass
     private array $retypedProps = [];
     /** @var array<string, string[]> "fn#idx" → caller candidate params its erased sites forward */
     private array $callArgForward = [];
+    /** @var array<string, bool> "fn#idx" → a by-ref param some site omits (its default null) */
+    private array $omittedRefSites = [];
     private string $callArgScanFn = '';
     /** @var array<string, int> */
     private array $callArgScanParams = [];
@@ -869,6 +871,8 @@ final class InferTypes implements Pass
      *  concrete-element array param stays authoritative across a store: a
      *  cell-array value assigned to it de-cellifies (see inferStoreLocal). */
     private array $currentParamTypes = [];
+    /** @var array<string, bool> by-reference params of the function being inferred */
+    private array $currentByRefParams = [];
     /** @var array<string, bool> by-value bare-`array` params of the function being inferred */
     private array $arrayHintedParamNames = [];
     /** @var array<string,string> kind-alias local → object local: a `$k = $obj->kind`
@@ -936,6 +940,10 @@ final class InferTypes implements Pass
      *  the record has no slot repr for. {@see scanByRefElemWiden}
      *  @var array<string, array<string, bool>> */
     private array $byRefCellElemLocals = [];
+    /** @var array<string, Type> {@see Module::$inferByRefAdoptLocals} */
+    private array $byRefAdoptLocals = [];
+    /** @var array<string, Type> local => the param type it is handed to, the current body's ({@see InferScans::widenIfForeign}) */
+    private array $byRefAdoptFound = [];
     /** @var array<string, bool> {@see Module::$inferByRefElemRetyped} */
     private array $byRefElemRetyped = [];
     /** @var array<string, array<string, bool>> the {@see $forcedCellElemLocals} entries a by-ref CAPTURE proved; kept on the module across runs */
@@ -1001,6 +1009,9 @@ final class InferTypes implements Pass
      *  Discovered during inference (a call's kind isn't knowable to a pre-scan),
      *  so a promotion re-runs the function — see inferFunction. */
     private array $cellLoopLocals = [];
+    /** @var array<string, bool> the {@see $cellLoopLocals} a loop re-kinds between int, float and int|float only:
+     *  pinned `int|float` (a numeric cell), so the backends may keep them unboxed (Compile\Mir\NumLocals) */
+    private array $numLoopLocals = [];
     /** The body of the function being inferred ({@see InferNodes::inferForeach}'s
      *  read-past-the-loop test). */
     private ?Block $inferFnBody = null;
@@ -1163,6 +1174,15 @@ final class InferTypes implements Pass
      *  ({@see InferScans::scanRefPinnedNode}). */
     private array $refPinnedLocals = [];
 
+    /** @var array<string,bool> locals bound by `$r = &f()` to the address of a CELL slot: every store through them boxes */
+    private array $refBoundCell = [];
+
+    /** @var array<string,Type> locals bound by `$r = &$o->p` to a typed scalar property → the declared type: a store through the reference is coerced to it */
+    private array $refHeldType = [];
+
+    /** @var array<string,string> the same locals → php's TypeError text for a string that does not fit */
+    private array $refHeldMsg = [];
+
     /** @var array<string,bool> the current function's names whose slot is a word
      *  another frame writes too: a by-ref param, a by-ref capture param, a local
      *  a closure here captures by reference ({@see collectSharedWordLocals}). */
@@ -1214,6 +1234,8 @@ final class InferTypes implements Pass
     private array $fixedArrayIterPlainMemo = [];
     /** @var array<string, string[]> {@see Module::$interfaceAncestors} */
     private array $interfaceAncestors = [];
+    /** @var array<string, true> {@see Module::$interfaceNames} */
+    private array $interfaceNames = [];
 
     /** {@see declarersOf}: method => the classes whose OWN table names it, in
      *  `$classes` order. `methodNames` is fixed at lowering, so this is per run.
@@ -1238,6 +1260,10 @@ final class InferTypes implements Pass
      */
     private function withdrawDocArrayClaims(FunctionDef $fn): void
     {
+        // A prelude body stands in for a php builtin, which takes whatever it is given; an imported one is the library's.
+        if ($fn->isPrelude || $fn->isExtern) {
+            foreach ($fn->params as $p) { $p->docElemClaim = false; $p->docClaim = null; }
+        }
         foreach ($fn->params as $p) {
             if (!$p->docOnly || $fn->body === null) { continue; }
             if ($this->castsParamToArray($fn->body, $p->name)) {
@@ -1245,6 +1271,8 @@ final class InferTypes implements Pass
                 $p->arrayHinted = false;
                 $p->docList = false;
                 $p->docOnly = false;
+                $p->docElemClaim = false;
+                $p->docClaim = null;
             }
         }
     }
@@ -1264,11 +1292,13 @@ final class InferTypes implements Pass
         $tRun = \Compile\Stats::now();
         $this->sigs = [];
         $this->callGraph = null;
+        $this->recCallees = [];
         $this->rescanTouched = [];
         $this->bodyKinds = [];
         $this->resetScanNodes();
         $this->classes = $module->classes;
         $this->interfaceAncestors = $module->interfaceAncestors;
+        $this->interfaceNames = $module->interfaceNames;
         $this->declarersIdx = [];
         $this->anyDeclarerBuilt = false;
         $this->enums = $module->enums;
@@ -1304,6 +1334,7 @@ final class InferTypes implements Pass
         }
         $this->declaredReturns = $module->declaredReturnTypes;
         $this->byRefCellElemLocals = $module->inferByRefCellElemLocals;
+        $this->byRefAdoptLocals = $module->inferByRefAdoptLocals;
         $this->byRefElemRetyped = $module->inferByRefElemRetyped;
         $this->byRefCaptureCellLocals = $module->inferByRefCaptureCellLocals;
         $this->globalVarTypes = $module->inferGlobalVarTypes;
@@ -1722,6 +1753,7 @@ final class InferTypes implements Pass
         }
         if ($this->ctx !== null && $this->scopeNames === null) { $this->ctx->seeded = true; }
         $module->inferByRefCellElemLocals = $this->byRefCellElemLocals;
+        $module->inferByRefAdoptLocals = $this->byRefAdoptLocals;
         $module->inferByRefElemRetyped = $this->byRefElemRetyped;
         $module->inferByRefCaptureCellLocals = $this->byRefCaptureCellLocals;
         $module->inferGlobalVarTypes = $this->globalVarTypes;
@@ -1741,6 +1773,15 @@ final class InferTypes implements Pass
 
     /** @var ?Type running union of return-value types in the current fn body */
     private ?Type $fnReturnUnion = null;
+    /** A value return of the function being inferred was a call back into it ({@see InferNodes::inferReturn}). */
+    private int $fnSelfReturns = 0;
+    private int $fnOtherReturns = 0;
+    /** A return reading an untyped recursion was left out of the union in this pass ({@see InferNodes::inferReturn}). */
+    private bool $fnRecExcluded = false;
+    /** @var array<string, bool> functions whose recursion-free signature did not hold: recursion merged as before */
+    private array $recOff = [];
+    /** @var array<string, array<string, bool>> plain callees per function, this run ({@see InferNodes::callsBackInto}) */
+    private array $recCallees = [];
     /** A value-less `return;` was seen in the function being inferred. */
     private bool $fnBareReturn = false;
 
@@ -1959,6 +2000,15 @@ final class InferTypes implements Pass
             $se = $n;
             if ($se->array->kind === Node::KIND_PROPERTY_ACCESS) {
                 $owner = $this->propElemStoreOwner($se->array->object, $cls);
+                if ($owner === '' && $se->value->kind === Node::KIND_REF_CELL) {
+                    // a reference appended through a receiver of no known class (`$GLOBALS['h']->r[] = &$x`): every
+                    // class declaring the property may be it, and a reference lives in a cell element only
+                    foreach ($this->classes as $cn => $cd) {
+                        if (\in_array($se->array->property, $cd->propertyNames, true)) {
+                            $observed[$cn . '::' . $se->array->property] = Type::cell();
+                        }
+                    }
+                }
                 if ($owner !== '') {
                     $key = $owner . '::' . $se->array->property;
                     $vt = $se->value->type;
@@ -2007,15 +2057,20 @@ final class InferTypes implements Pass
      *
      * @param array<string, Type> $observed
      * @param array<string, bool> $unusable
+     * @param array<string, bool> $refStored
      */
-    private function collectStaticPropElemStores(Node $n, array &$observed, array &$unusable): void
+    private function collectStaticPropElemStores(Node $n, array &$observed, array &$unusable, array &$refStored): void
     {
         if ($n->kind === Node::KIND_STORE_ELEMENT) {
             $se = $n;
             if ($se->array->kind === Node::KIND_STATIC_PROP) {
                 $key = $se->array->global;
                 $vt = $se->value->type;
-                if (!$this->isBoxablePropElem($vt)) {
+                if ($se->value->kind === Node::KIND_REF_CELL) {
+                    // `self::$c[$a] = &self::$c[$b]`: a REF lives only in a cell element, whatever the other stores hold
+                    $refStored[$key] = true;
+                    $observed[$key] = Type::cell();
+                } elseif (!$this->isBoxablePropElem($vt)) {
                     $unusable[$key] = true;
                 } elseif (!isset($observed[$key])) {
                     $observed[$key] = $vt;
@@ -2035,7 +2090,18 @@ final class InferTypes implements Pass
                 if ($root->kind === Node::KIND_STATIC_PROP) { $observed[$root->global] = Type::cell(); }
             }
         }
-        foreach (Walk::children($n) as $c) { $this->collectStaticPropElemStores($c, $observed, $unusable); }
+        // `$e = &self::$cache[$k]` / a by-ref argument `f(self::$cache[$k])`: a REF taken of an element lives only in a
+        // cell element (ClassExistenceResource::$existsCache)
+        $refLv = $n instanceof \Compile\Mir\RefAddr_ ? $n->lvalue : ($n instanceof \Compile\Mir\RefCell_ ? $n->refSource : null);
+        if ($refLv !== null && $refLv->kind === Node::KIND_ARRAY_ACCESS) {
+            $root = $refLv;
+            while ($root->kind === Node::KIND_ARRAY_ACCESS) { $root = $root->array; }
+            if ($root->kind === Node::KIND_STATIC_PROP) {
+                $refStored[$root->global] = true;
+                $observed[$root->global] = Type::cell();
+            }
+        }
+        foreach (Walk::children($n) as $c) { $this->collectStaticPropElemStores($c, $observed, $unusable, $refStored); }
     }
 
     /**
@@ -2253,6 +2319,27 @@ final class InferTypes implements Pass
 
     /** `Owner__method` for the class in `$class`'s parent chain that declares
      *  `$method`; `$class__method` when none does — a name no candidate has. */
+    /** `fn#idx` names a by-ref param. */
+    private function byRefParamKey(string $key): bool
+    {
+        $cut = \strrpos($key, '#');
+        if ($cut === false) { return false; }
+        $fn = $this->fnByName[\substr($key, 0, $cut)] ?? null;
+        $p = $fn === null ? null : ($fn->params[(int)\substr($key, $cut + 1)] ?? null);
+        return $p !== null && $p->byRef;
+    }
+
+    /** `fn#idx` names a by-value docblock element claim ({@see \Compile\Mir\Param::$docElemClaim}) on the native backend. */
+    private function nativeClaimStands(string $key): bool
+    {
+        if (\Manticore\CompileArgs::$backend !== 'native') { return false; }
+        $cut = \strrpos($key, '#');
+        if ($cut === false) { return false; }
+        $fn = $this->fnByName[\substr($key, 0, $cut)] ?? null;
+        $p = $fn === null ? null : ($fn->params[(int)\substr($key, $cut + 1)] ?? null);
+        return $p !== null && $p->docElemClaim && !$p->byRef && !$p->variadic;
+    }
+
     private function declaringFn(string $class, string $method): string
     {
         $owner = $this->resolveMethodClass($class, $method);
@@ -2355,6 +2442,18 @@ final class InferTypes implements Pass
                 if ($lsbFn !== '' && isset($cand[$lsbFn . '#' . (string)($base + $i)])) { $key = $lsbFn . '#' . (string)($base + $i); }
                 $i = $i + 1;
                 if (!isset($cand[$key]) || isset($conflict[$key])) { continue; }
+                // A NULL at a by-ref param is its omitted default (php passes no
+                // literal by reference): no argument, nothing to observe. Read as
+                // one, it conflicted and masked every later site — a cell-floor
+                // `$m` included, so `?array &$m = null` stayed `unknown`.
+                if ($a->kind === Node::KIND_NULL_CONST && $this->byRefParamKey($key)) { $this->omittedRefSites[$key] = true; continue; }
+                // A synthesized dispatcher (an invoke trampoline, a callable arm) hands on an element of its
+                // `mixed[]` argument pack: a cell by construction, says nothing about the callee's callers, and is
+                // conformed to the parameter at the call ({@see EmitLlvmCalls::trampCellArrayArg}). As a site it
+                // floored every array parameter of every method once a module had one dynamic method call, and
+                // each direct caller then rebuilt its array as cells per call. A BY-REF parameter still counts:
+                // the callee writes the caller's buffer, which a conformed copy would not carry back.
+                if (!$this->byRefParamKey($key) && \Compile\Mir\Passes\TrampolineSynth::isSynthReturn($this->callArgScanFn)) { continue; }
                 // A self-recursive / forwarded arg whose OWN element type is
                 // still unknown (a recursive `f($a,...)` passing its own bare
                 // `array` param, or a vec[unknown]) carries NO element info — it
@@ -2418,7 +2517,14 @@ final class InferTypes implements Pass
                     // shape a specialized caller produces when it forwards its
                     // own erased element (`wrap$mono$…(assoc[string,cell])`
                     // calling `build($v)`).
-                    if ($a->type->kind === Type::KIND_CELL) { $sawCell[$key] = true; }
+                    //
+                    // Natively a docblock element claim is not floored by a bare cell: the call converts the cell's
+                    // array to the claimed class at the site ({@see \Compile\Native\LowerCells::cellArg}, a TypeError
+                    // when it breaks the claim), so the claim stands for every typed site. Floored, one nullable
+                    // array (`array_pop` of a list of arrays is a cell natively) re-typed a whole recursive group of
+                    // `array<string, int>` signatures to cell elements, and each typed caller then converted its
+                    // buffer at every call (Flow\Forward: 1.4 GB of per-node copies in the native-built compiler).
+                    if ($a->type->kind === Type::KIND_CELL && !$this->nativeClaimStands($key)) { $sawCell[$key] = true; }
                     $conflict[$key] = true; continue;
                 }
                 // All call sites must agree on the shape (all vec, or all assoc
@@ -2785,7 +2891,7 @@ final class InferTypes implements Pass
         // relies on — broadening to every cell SIGKILLs the self-build.
         if (($lt->isNumericCell() || $rt->isNumericCell())
             && $this->isNumericish($lt) && $this->isNumericish($rt)) {
-            return Type::numericCell();
+            return Type::numericCell(Type::arithAtoms($lt, $rt));
         }
         // Inside a CLOSURE body, a plain cell + cell (untyped callback params,
         // e.g. array_reduce's `fn($c, $x) => $c + $x`) is a runtime numeric op:
@@ -2818,14 +2924,14 @@ final class InferTypes implements Pass
         // {@see docs/design/unknown-cell-soundness.md §18.3}
         if (($lt->kind === Type::KIND_CELL || $rt->kind === Type::KIND_CELL)
             && $this->cellArithOperand($lt) && $this->cellArithOperand($rt)) {
-            return Type::numericCell();
+            return Type::numericCell(Type::arithAtoms($lt, $rt));
         }
         // A numeric STRING operand beside a string / int / cell: php decides
         // int-or-float from the text (`"10" + "5.5"` is float(15.5)), so the result
         // is a numeric cell and the tagged helper reads the strings at run time.
         if ($lt->kind === Type::KIND_STRING && ($rt->kind === Type::KIND_STRING || $this->cellArithOperand($rt))
             || $rt->kind === Type::KIND_STRING && $this->cellArithOperand($lt)) {
-            return Type::numericCell();
+            return Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT);
         }
         // Everything left takes the INTEGER path, and that path is total: it
         // coerces every operand to i64 first (strtol for a string, unbox_int
@@ -3066,26 +3172,36 @@ final class InferTypes implements Pass
      */
     public static function dropSettledBoxBacks(Module $module): void
     {
-        foreach ($module->functions as $fn) { self::dropSettledIn($fn->body); }
+        foreach ($module->functions as $fn) {
+            // A parameter ARRIVES in its declared representation: its box-back boxes that word, whatever the local settled on.
+            /** @var array<string, bool> $raw */
+            $raw = [];
+            foreach ($fn->params as $p) {
+                if ($p->type->kind !== Type::KIND_CELL) { $raw[$p->name] = true; }
+            }
+            self::dropSettledIn($fn->body, $raw);
+        }
     }
 
-    private static function dropSettledIn(Node $n): void
+    /** @param array<string, bool> $raw */
+    private static function dropSettledIn(Node $n, array $raw): void
     {
-        if ($n instanceof Block) { $n->stmts = self::withoutSettled($n->stmts); }
+        if ($n instanceof Block) { $n->stmts = self::withoutSettled($n->stmts, $raw); }
         if ($n instanceof Switch_) {
-            foreach ($n->arms as $arm) { $arm->body = self::withoutSettled($arm->body); }
+            foreach ($n->arms as $arm) { $arm->body = self::withoutSettled($arm->body, $raw); }
         }
         if ($n instanceof TryCatch_) {
-            $n->tryBody = self::withoutSettled($n->tryBody);
-            foreach ($n->catches as $c) { $c->body = self::withoutSettled($c->body); }
-            $n->finallyBody = self::withoutSettled($n->finallyBody);
+            $n->tryBody = self::withoutSettled($n->tryBody, $raw);
+            foreach ($n->catches as $c) { $c->body = self::withoutSettled($c->body, $raw); }
+            $n->finallyBody = self::withoutSettled($n->finallyBody, $raw);
         }
-        foreach (Walk::children($n) as $c) { self::dropSettledIn($c); }
+        foreach (Walk::children($n) as $c) { self::dropSettledIn($c, $raw); }
     }
 
     /** @param Node[] $stmts
+     *  @param array<string, bool> $raw
      *  @return Node[] */
-    private static function withoutSettled(array $stmts): array
+    private static function withoutSettled(array $stmts, array $raw): array
     {
         $out = [];
         $dropped = false;
@@ -3093,7 +3209,7 @@ final class InferTypes implements Pass
             if ($st instanceof StoreLocal && $st->declaredType !== null
                 && $st->declaredType->kind === Type::KIND_CELL
                 && $st->type->kind === Type::KIND_CELL
-                && self::selfStoreName($st) !== ''
+                && self::selfStoreName($st) !== '' && !isset($raw[$st->name])
                 && $st->value->type->kind === Type::KIND_CELL) {
                 $dropped = true;
                 continue;
@@ -3437,7 +3553,7 @@ final class InferTypes implements Pass
     private function unifyToCell(Type $a, Type $b): Type
     {
         if ($this->isNumericish($a) && $this->isNumericish($b)) {
-            return Type::numericCell();
+            return Type::numericCell(Type::numericAtomsOf($a) | Type::numericAtomsOf($b));
         }
         return Type::cell();
     }
@@ -3458,7 +3574,7 @@ final class InferTypes implements Pass
     {
         $k = $t->kind;
         if ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_BOOL) {
-            return Type::numericCell();
+            return Type::numericCell(Type::numericAtomsOf($t) | Type::NUM_NULL);
         }
         if ($k === Type::KIND_STRING || $k === Type::KIND_OBJ || $k === Type::KIND_ARRAY) {
             return Type::cell();
@@ -3587,6 +3703,19 @@ final class InferTypes implements Pass
                 }
                 continue;
             }
+            // An int (or float) entry the body turns into int|float (`$s = 0;` then `$s += $i / $k`): a numeric cell
+            // that says so — int|float, not a plain cell — so its operators and the backends' unboxed pair see it.
+            if ($st->kind !== $bt->kind && $st->isNumPure() && $bt->isNumPure()
+                && (Type::numericAtomsOf($st) | Type::numericAtomsOf($bt)) === (Type::NUM_INT | Type::NUM_FLOAT)
+                && !isset($this->refPinnedLocals[$name])) {
+                $out[$name] = Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT);
+                if (!isset($this->cellLoopLocals[$name])) {
+                    $this->cellLoopLocals[$name] = true;
+                    $this->numLoopLocals[$name] = true;
+                    $this->loopPromoGrew = true;
+                }
+                continue;
+            }
             if ($st->kind === $bt->kind) { continue; }
             // A `null` slot the body assigns a POINTER: keep the body's type for
             // the whole function ({@see $nullLoopLocals}). Must precede the
@@ -3683,9 +3812,14 @@ final class InferTypes implements Pass
         foreach ($aOut as $name => $at) {
             if (!isset($bOut[$name])) { continue; }
             $bt = $bOut[$name];
-            if ($at->kind === $bt->kind) { continue; }
+            if ($at->kind === $bt->kind && ($at->kind !== Type::KIND_OBJ || $at->class === $bt->class)) { continue; }
             $ea = self::armBinding($name, $pre, $aIn, $at);
             $eb = self::armBinding($name, $pre, $bIn, $bt);
+            if (isset($pre[$name]) && $ea === $pre[$name] && $eb === $pre[$name]) {
+                // neither arm stored it, a guard only narrowed its reads: past the join it is what it entered as
+                $out[$name] = $pre[$name];
+                continue;
+            }
             if ($this->pinDisagreeing($name, $ea, $eb)) { $out[$name] = Type::cell(); }
         }
         return $out;
@@ -4163,6 +4297,27 @@ final class InferTypes implements Pass
     private function objUnion(array $arms): Type
     {
         $u = Type::union($arms);
+        if ($u->kind === Type::KIND_UNKNOWN) {
+            // more classes than a static union carries (symfony's HttpException::fromStatusCode: fourteen subclasses in one
+            // `match`): their nearest common base or interface, else a cell — `unknown` rode the arms as raw words
+            /** @var string[] $cls */
+            $cls = [];
+            foreach ($arms as $a) {
+                foreach ($a->kind === Type::KIND_UNION ? $a->atoms : [$a] as $at) {
+                    if ($at->kind !== Type::KIND_OBJ || ($at->class ?? '') === '') { return $u; }
+                    if (isset($this->enums[$at->class])) { return Type::cell(); }
+                    $cls[] = (string)$at->class;
+                }
+            }
+            $lca = $cls[0];
+            $iface = $cls[0];
+            foreach ($cls as $c) {
+                $lca = $lca === '' ? '' : ($c === $lca ? $lca : $this->commonAncestor($lca, $c));
+                $iface = $iface === '' ? '' : ($c === $iface ? $iface : $this->commonInterface($iface, $c));
+            }
+            if ($lca !== '') { return Type::obj($lca); }
+            return $iface !== '' ? Type::obj($iface) : Type::cell();
+        }
         if ($u->kind !== Type::KIND_UNION) { return $u; }
         foreach ($u->atoms as $a) {
             if (isset($this->enums[$a->class ?? ''])) { return Type::cell(); }
@@ -4176,7 +4331,13 @@ final class InferTypes implements Pass
         foreach ($u->atoms as $atom) {
             $cd = $this->classes[$atom->class ?? ''] ?? null;
             if ($cd === null) { continue; }
-            if ($cd->propertyOffset($prop) >= 0) { $types[] = $cd->propertyTypes[$prop] ?? Type::unknown(); continue; }
+            if ($cd->propertyOffset($prop) >= 0) {
+                $pt = $cd->propertyTypes[$prop] ?? Type::unknown();
+                // a bare `array` hint erases the element, not the array (as inferPropertyAccess reads one class)
+                if ($pt->kind === Type::KIND_UNKNOWN && ($cd->propertyArrayHinted[$prop] ?? false)) { $pt = Type::vec(Type::unknown()); }
+                $types[] = $pt;
+                continue;
+            }
             // An arm that does not declare it may still hold it in a subclass.
             $sub = $this->subclassPropType($cd->name, $prop);
             if ($sub !== null) { $types[] = $sub; }

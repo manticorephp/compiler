@@ -424,7 +424,35 @@ final class BuildCommand extends Command
                 // lower_module releases raw source strings through the reference;
                 // retain the cache identity before that intentional mutation.
                 $cacheKey = \Manticore\build_cache_key($sources, $paths, $output, false, $linkObjs, $linkFlags, !$skipStdlib);
-                $rc = \Manticore\build_compile_module($sources, $output, false, $linkObjs, $linkFlags, !$skipStdlib, $paths);
+                if (\Manticore\CompileArgs::$backend === 'native') {
+                    // the native backend compiles the stdlib from source with the program; a user library is an LLVM object
+                    if ($linkObjs !== []) {
+                        \Manticore\dprint("build: --backend=native cannot link the library objects of application '" . $name . "' (" . \implode(', ', $linkObjs) . ')');
+                        return 65;
+                    }
+                    if (!\Manticore\import_stdlib_decls(false, false)) { return 65; }
+                    // as the LLVM build: a function nothing defines is php's run-time "Call to undefined function", listed
+                    $trapsBefore = \Manticore\CompileArgs::$allowUndefinedTraps;
+                    \Manticore\CompileArgs::$allowUndefinedTraps = true;
+                    \Compile\Native\Lower::$trapBuiltins = true;
+                    // an application is the big build `-j` exists for: without one, a job per core (as the LLVM
+                    // build's automatic split does), not the single-process inline loop
+                    $jobsBefore = \Manticore\CompileArgs::$jobs;
+                    if ($args->value('j', '') === '') {
+                        \Manticore\CompileArgs::$jobs = 0;
+                    }
+                    $rc = CompileCommand::runNative($sources, $paths, $output, false, $linkFlags);
+                    \Manticore\CompileArgs::$jobs = $jobsBefore;
+                    \Manticore\CompileArgs::$allowUndefinedTraps = $trapsBefore;
+                    \Compile\Native\Lower::$trapBuiltins = false;
+                    if ($rc === 0 && \Compile\Native\Lower::$undefinedFns !== []) {
+                        $un = \array_keys(\Compile\Native\Lower::$undefinedFns);
+                        \sort($un);
+                        \Manticore\dprint('build: undefined-function traps (' . (string)\count($un) . '): ' . \implode(', ', $un));
+                    }
+                } else {
+                    $rc = \Manticore\build_compile_module($sources, $output, false, $linkObjs, $linkFlags, !$skipStdlib, $paths);
+                }
                 if ($rc === 0 && !\Manticore\CompileArgs::$checkOnly) {
                     \Manticore\build_cache_store($sources, $paths, $output, false, $linkObjs, $linkFlags, !$skipStdlib, $cacheKey);
                 }

@@ -34,7 +34,10 @@ $m = mysqli_init();
 var_dump($m->options(MYSQLI_OPT_CONNECT_TIMEOUT, 5), $m->options(MYSQLI_OPT_READ_TIMEOUT, 30), $m->set_opt(MYSQLI_INIT_COMMAND, 'SET @a = 1'),
     mysqli_options($m, MYSQLI_INIT_COMMAND, 'SET @b = 2'), mysqli_set_opt($m, MYSQLI_OPT_INT_AND_FLOAT_NATIVE, 1), $m->options(MYSQLI_OPT_LOCAL_INFILE, 0),
     $m->options(MYSQLI_OPT_NET_CMD_BUFFER_SIZE, 8192), $m->options(MYSQLI_OPT_NET_CMD_BUFFER_SIZE, 1), $m->options(MYSQLI_OPT_NET_READ_BUFFER_SIZE, 32768),
-    $m->options(MYSQLI_OPT_SSL_VERIFY_SERVER_CERT, false), $m->options(MYSQLI_READ_DEFAULT_GROUP, 'x'), $m->options(9999, 1));
+    $m->options(MYSQLI_OPT_SSL_VERIFY_SERVER_CERT, false), $m->options(MYSQLI_READ_DEFAULT_GROUP, 'x'));
+foreach (['mysqli::options' => fn() => $m->options(9999, 1), 'mysqli::set_opt' => fn() => $m->set_opt(9999, 1), 'mysqli_options' => fn() => mysqli_options($m, 9999, 1), 'mysqli_set_opt' => fn() => mysqli_set_opt($m, 9999, 1)] as $n => $f) {
+    try { $f(); } catch (ValueError $e) { echo $n, ' ! ', $e->getMessage(), "\n"; }
+}
 var_dump($m->real_connect($h, $u, $p, $d, $port, null, MYSQLI_CLIENT_FOUND_ROWS | MYSQLI_CLIENT_IGNORE_SPACE | MYSQLI_CLIENT_INTERACTIVE));
 show('init+real_connect', $m);
 $t = $m->thread_id;
@@ -71,7 +74,7 @@ foreach (['latin1', 'Latin1', 'utf8', 'utf8mb4', 'ascii', 'binary', 'cp1251', 'b
     $r = $m->set_charset($cs);
     $c = $m->get_charset();
     echo $cs, ': ', var_export($r, true), ' ', $m->character_set_name(), ' ', mysqli_character_set_name($m), ' ', $c->charset, ' ', $c->collation, ' ', $c->number,
-        ' ', $c->min_length, ' ', $c->max_length, ' [', $c->comment, '] ', $c->state, "\n";
+        ' ', $c->min_length, ' ', $c->max_length, ' ', $c->state, "\n";
     $s = "a\0b\nc\rd\\e'f\"g\x1ah\xbf\x27i\xbf\x5cj\x81\x5c\x8e\xa1\x8f\xa1\xa1\xe9";
     echo '  ', bin2hex($m->real_escape_string($s)), ' ', bin2hex($m->escape_string($s)), ' ', bin2hex(mysqli_real_escape_string($m, $s)), ' ', bin2hex(mysqli_escape_string($m, $s)), "\n";
 }

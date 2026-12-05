@@ -138,8 +138,8 @@ function diskfreespace(string $directory)
 }
 
 /**
- * realpath cache introspection. Manticore keeps no realpath cache, so the cache
- * is always empty — the truthful answer, and what a fresh php process reports
+ * realpath cache introspection. The cache ({@see __mc_realpath_cache}) is not mirrored here: the answer
+ * is always empty, which is what a fresh php process reports
  * before any realpath() call.
  * @return array<string,mixed>
  */
@@ -206,6 +206,8 @@ function __mc_drain_pipe(\Ffi\Ptr $fp): string
 /**
  * php's exec(): the LAST line of output is returned, every line is appended to
  * `$output`, and the exit status lands in `$result_code`.
+ *
+ * @param string[] $output
  */
 function exec(string $command, #[\Manticore\Attr\RefOut] array &$output = [], #[\Manticore\Attr\RefOut] int &$result_code = 0): mixed
 {

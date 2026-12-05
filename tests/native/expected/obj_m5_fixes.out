@@ -1,0 +1,9 @@
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(false)
+{"m":{"amount":12.5},"i":[42]}
+7
+use_box(): Argument #1 ($b) must be of type Box, false given
+Call to a member function get() on false

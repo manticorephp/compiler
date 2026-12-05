@@ -1,0 +1,7 @@
+{"a":[1,2]}
+Error: Cannot use object of type Svc as array
+label TypeError: Cannot access offset of type string on string
+n Error: Cannot use a scalar value as an array
+flag Error: Cannot use a scalar value as an array
+maybe: ok
+{"a":[4]}

@@ -1,0 +1,26 @@
+A
+bool(false)
+B
+int(2)
+set null
+set w
+exists w
+bool(true)
+unset w
+["a#","b#","bag"]
+array(2) {
+  ["a#"]=>
+  array(2) {
+    [0]=>
+    string(5) "a#b#c"
+    [1]=>
+    string(3) "a#x"
+  }
+  ["a#b#"]=>
+  array(1) {
+    [0]=>
+    string(5) "a#b#c"
+  }
+}
+bool(false)
+string(4) "dflt"

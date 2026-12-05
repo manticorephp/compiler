@@ -1,0 +1,5 @@
+PHP native crash: SIGSEGV
+  #0 inner at crash_null_read.php:5
+  #1 outer at crash_null_read.php:8
+  #2 {main} at crash_null_read.php:11
+  #3 main

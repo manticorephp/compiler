@@ -1,0 +1,32 @@
+Circle Circle final=true abstract=false
+parent=Base grand=false
+subclass of Base: true, implements Shape: true
+interfaces: Shape
+instantiable: true / false
+area: true
+scale: true
+secret: true
+label: true
+nope: false
+__construct+ area+ label+ scale+ secret-
+scale: params=2 required=1 variadic=true returns Circle
+  $by type=float pos=0 variadic=false
+  $rest type=int pos=1 variadic=true
+area via invoke: 12.57
+area after scale: 50.27
+note: n3 count: 2
+  ctor $r optional=true default=1.0 nullable=false
+  ctor $note optional=true default=NULL nullable=true
+note prop: type=?string public=true value='n3'
+after set: changed
+label: protected=true value=b
+has r: true has zz: false
+consts: {"KIND":"circle"} KIND=circle
+attr Tag ["circle"] -> circle
+method attr Tag scale
+object: Circle
+exists: true
+greet params=2 required=1 returns string
+hi bob|hi amy hi amy
+ReflectionException: Class "Missing" does not exist
+ReflectionException: Method Circle::nope() does not exist

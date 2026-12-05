@@ -1,0 +1,8 @@
+big
+int(9223372036854775804)
+denormal
+bool(true)
+big
+int(9223372036854775804)
+retype
+string(3) "str"

@@ -285,6 +285,8 @@ trait EmitLlvmBuiltins
         if ($name === 'strlen')                       { return $this->biStrlen($args); }
         if ($name === '__str_byte_at')                { return $this->biStrByteAt($args); }
         if ($name === 'str_from_buffer')              { return $this->biStrFromBuffer($args); }
+        if ($name === '__unsafe_str_alloc')           { return $this->biUnsafeStrAlloc($args); }
+        if ($name === '__unsafe_checked')             { return $this->finishI64('', \Compile\Debug::$unsafeCheck ? '1' : '0'); }
         if ($name === 'str_bytes')                    { return $this->biStrBytes($args); }
         if ($name === 'manticore_str_bytes')                    { return $this->biStrBytes($args); }
         if ($name === 'manticore_raw_str_bytes')     { return $this->biRawStrBytes($args); }
@@ -327,6 +329,7 @@ trait EmitLlvmBuiltins
         if ($name === '__mir_throw_argcount_error') { return $this->biThrowError($args, 'ArgumentCountError'); }
         if ($name === '__mir_untag_str')              { return $this->biUntagStr($args); }
         if ($name === '__mir_obj_bag')                { return $this->biObjBag($args); }
+        if ($name === '__mir_name_keys')              { return $this->biNameKeys($args); }
         if ($name === '__mir_fiber_make')             { return $this->biFiberMake($args); }
         if ($name === '__mir_fiber_jump')             { return $this->biFiberJump($args); }
         if ($name === '__mir_fiber_current')          { return $this->biFiberCurrent($args); }
@@ -362,6 +365,7 @@ trait EmitLlvmBuiltins
         if ($name === 'abs')                          { return $this->biAbs($args); }
         if ($name === 'pow')                          { return $this->biPow($args); }
         if ($name === 'intdiv')                       { return $this->biIntdiv($args); }
+        if ($name === '__mc_int_div')                 { return $this->biIntDiv($args); }
         if ($name === 'floor')                        { return $this->biFloatUnary($args, 'llvm.floor.f64'); }
         if ($name === 'ceil')                         { return $this->biFloatUnary($args, 'llvm.ceil.f64'); }
         if ($name === 'sqrt')                         { return $this->biFloatUnary($args, 'llvm.sqrt.f64'); }
@@ -459,6 +463,7 @@ trait EmitLlvmBuiltins
         if ($name === '__mc_gc_roots')                { return $this->biGcRoots(); }
         if ($name === 'spl_object_id')                { return $this->biSplObjectId($args); }
         if ($name === '__mc_obj_addr')               { return $this->biObjAddr($args); }
+        if ($name === '__mc_array_id' && \count($args) === 1) { return $this->biArrayId($args); }
         // Reflection Tier-2 metadata reads. Internal (`__mc_` prefix) — the
         // public surface is prelude/reflection.php, which is generic code over
         // the data these return.
@@ -1978,9 +1983,20 @@ trait EmitLlvmBuiltins
             // out of a cell-element array is a BOXED array cell, and this
             // function inttoptr's what it is handed — strip the container tag
             // first or the recursion dereferences the tag bits.
+            // Only the pointer: the recursion decodes the inner buffer by its own hint into the copy.
+            // Unboxed by the claim, the inner buffer was first conformed IN PLACE — the source's,
+            // which its owner still holds: a claim the values do not meet rewrote them for the owner.
             $this->lastValue = $ev;
             $this->lastValueType = 'i64';
-            $out .= $this->unboxCellToType($elem);
+            if ($this->rt->needsRefCells) {
+                $this->rt->needsTagged = true;
+                $dr = $this->ssa->allocReg();
+                $out .= '  ' . $dr . ' = call i64 @__manticore_deref(i64 ' . $ev . ")\n";
+                $this->lastValue = $dr;
+            }
+            $pm = $this->ssa->allocReg();
+            $out .= '  ' . $pm . ' = and i64 ' . $this->lastValue . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
+            $this->lastValue = $pm;
             $out .= $this->emitCellArrayToTyped($elem, $coOwn);
             $raw = $this->lastValue;
         } else {
@@ -2273,6 +2289,29 @@ trait EmitLlvmBuiltins
     }
 
     /**
+     * `__mir_name_keys($view)`: a plain object's walk view (fresh, consumed) with its int keys made string keys,
+     * php's property names (#770). Only the emitter makes the call ({@see EmitLlvmControl::emitForeach}).
+     *
+     * @param Node[] $args
+     */
+    private function biNameKeys(array $args): string
+    {
+        $out = $this->emitNode($args[0]) . $this->coerceToPtr();
+        return $out . $this->nameKeysIr($this->lastValue);
+    }
+
+    /** `$arr` (an owned view) through `__mir_array_name_keys`; the result in lastValue. */
+    private function nameKeysIr(string $arr): string
+    {
+        $this->needsNameKeysFn = true;
+        $this->rt->needsIntStr = true;
+        $r = $this->ssa->allocReg();
+        $this->lastValue = $r;
+        $this->lastValueType = 'ptr';
+        return '  ' . $r . ' = call ptr @__mir_array_name_keys(ptr ' . $arr . ")\n";
+    }
+
+    /**
      * `__mir_untag_str($v): string` — the STRING behind an erased carrier,
      * whatever shape it arrived in: a NaN-boxed cell strips to its payload, a
      * scalar tag renders, and an already-raw pointer passes through unchanged
@@ -2359,6 +2398,27 @@ trait EmitLlvmBuiltins
         $n = $this->lastValue;
         $r = $this->ssa->allocReg();
         $out .= '  ' . $r . ' = call ptr @__mir_str_new(ptr ' . $p . ', i64 ' . $n . ")\n";
+        $this->lastValue = $r;
+        $this->lastValueType = 'ptr';
+        return $out;
+    }
+
+    /**
+     * `__unsafe_str_alloc(int $len): string` — a fresh rc-1 string of `$len`
+     * unspecified bytes, filled through its address (docs/design/native/unsafe-stdlib.md).
+     * @param Node[] $args
+     */
+    private function biUnsafeStrAlloc(array $args): string
+    {
+        $out = $this->emitIntArg($args[0]);
+        // __mir_str_alloc counts the NUL: len = n - 1
+        $n = $this->ssa->allocReg();
+        $out .= '  ' . $n . ' = add i64 ' . $this->lastValue . ", 1\n";
+        $r = $this->ssa->allocReg();
+        $out .= '  ' . $r . ' = call ptr @__mir_str_alloc(i64 ' . $n . ")\n";
+        $e = $this->ssa->allocReg();
+        $out .= '  ' . $e . ' = getelementptr i8, ptr ' . $r . ', i64 ' . $this->lastValue . "\n";
+        $out .= '  store i8 0, ptr ' . $e . "\n";
         $this->lastValue = $r;
         $this->lastValueType = 'ptr';
         return $out;
@@ -4534,6 +4594,9 @@ trait EmitLlvmBuiltins
     /** @param Node[] $args */
     private function biAbs(array $args): string
     {
+        if (\count($args) === 1 && $args[0]->type->isNumUnion()) {
+            return $this->numBoxLast($this->numAbs($args[0]));
+        }
         $isFloat = $args[0]->type->kind === Type::KIND_FLOAT;
         $out = $this->emitNode($args[0]);
         if ($isFloat) {
@@ -4633,6 +4696,18 @@ trait EmitLlvmBuiltins
     }
 
     /**
+     * `$a / $b` over two ints (`__mc_int_div`): an int when exact, else a float — the pair division of
+     * {@see EmitLlvmNum::numDiv}, boxed for a caller that wants the cell.
+     *
+     * @param Node[] $args
+     */
+    private function biIntDiv(array $args): ?string
+    {
+        if (\count($args) !== 2) { return null; }
+        return $this->numBoxLast($this->numDiv($args[0], $args[1]));
+    }
+
+    /**
      * `pow($a, $b)` / `$a ** $b`. Both args int → integer power
      * (`__mir_ipow`, matching PHP's int result for a non-negative int
      * exponent; a negative int exponent yields 0 here vs PHP's float — a
@@ -4648,6 +4723,7 @@ trait EmitLlvmBuiltins
         if ($bothInt && !\Compile\Mir\IntConst::isConstInt($args[1])) { return $this->biPowIntRuntime($args); }
         if ($bothInt && \Compile\Mir\IntConst::valueOf($args[1]) >= 0) {
             $this->rt->needsIpow = true;
+            $this->libcExtra['llvm.smul.with.overflow.i64'] = 'declare {i64, i1} @llvm.smul.with.overflow.i64(i64, i64)';
             $out = $this->emitNode($args[0]); $out .= $this->coerceIntArg($args[0]); $b = $this->lastValue;
             $out .= $this->emitNode($args[1]); $out .= $this->coerceIntArg($args[1]); $e = $this->lastValue;
             $reg = $this->ssa->allocReg();
@@ -4720,7 +4796,7 @@ trait EmitLlvmBuiltins
         $out .= $lInt . ":\n";
         $ri = $this->ssa->allocReg();
         $bi = $this->ssa->allocReg();
-        $out .= '  ' . $ri . ' = call i64 @__mir_ipow(i64 ' . $ia . ', i64 ' . $ib . ")\n";
+        $out .= $this->ipowOvfIr($ia, $ib, $ri, $lFlt, 'powc.ok');
         $out .= '  ' . $bi . ' = call i64 @__manticore_box_int(i64 ' . $ri . ")\n";
         $out .= '  br label %' . $lEnd . "\n";
         $out .= $lFlt . ":\n";
@@ -4735,7 +4811,7 @@ trait EmitLlvmBuiltins
         $out .= '  br label %' . $lEnd . "\n";
         $out .= $lEnd . ":\n";
         $res = $this->ssa->allocReg();
-        $out .= '  ' . $res . ' = phi i64 [ ' . $bi . ', %' . $lInt . ' ], [ ' . $bf . ', %' . $lFlt . " ]\n";
+        $out .= '  ' . $res . ' = phi i64 [ ' . $bi . ', %' . $this->ipowOkLbl . ' ], [ ' . $bf . ', %' . $lFlt . " ]\n";
         $out .= $this->dropOperandCell($args[0], $l);
         $out .= $this->dropOperandCell($args[1], $r);
         $ret = $this->finishI64($out, $res);
@@ -4766,7 +4842,7 @@ trait EmitLlvmBuiltins
         $out .= $lInt . ":\n";
         $ri = $this->ssa->allocReg();
         $bi = $this->ssa->allocReg();
-        $out .= '  ' . $ri . ' = call i64 @__mir_ipow(i64 ' . $b . ', i64 ' . $e . ")\n";
+        $out .= $this->ipowOvfIr($b, $e, $ri, $lFlt, 'pow.ok');
         $out .= '  ' . $bi . ' = call i64 @__manticore_box_int(i64 ' . $ri . ")\n";
         $out .= '  br label %' . $lEnd . "\n";
         $out .= $lFlt . ":\n";
@@ -4781,10 +4857,31 @@ trait EmitLlvmBuiltins
         $out .= '  br label %' . $lEnd . "\n";
         $out .= $lEnd . ":\n";
         $r = $this->ssa->allocReg();
-        $out .= '  ' . $r . ' = phi i64 [ ' . $bi . ', %' . $lInt . ' ], [ ' . $bf . ', %' . $lFlt . " ]\n";
+        $out .= '  ' . $r . ' = phi i64 [ ' . $bi . ', %' . $this->ipowOkLbl . ' ], [ ' . $bf . ', %' . $lFlt . " ]\n";
         $ret = $this->finishI64($out, $r);
         $this->markCellBoxed($this->lastValue);
         return $ret;
+    }
+
+    private string $ipowOkLbl = '';
+
+    /**
+     * `$dst = $b ** $e` (exp >= 0) through `__mir_ipow_ovf`; an overflow branches to `$flt`, php's float answer
+     * (#823). Leaves the block `ipowOkLbl` names open.
+     */
+    private function ipowOvfIr(string $b, string $e, string $dst, string $flt, string $okName): string
+    {
+        $this->libcExtra['llvm.smul.with.overflow.i64'] = 'declare {i64, i1} @llvm.smul.with.overflow.i64(i64, i64)';
+        $pr = $this->ssa->allocReg();
+        $ov = $this->ssa->allocReg();
+        $ok = $this->ssa->allocLabel($okName);
+        $out = '  ' . $pr . ' = call {i64, i1} @__mir_ipow_ovf(i64 ' . $b . ', i64 ' . $e . ")\n";
+        $out .= '  ' . $dst . ' = extractvalue {i64, i1} ' . $pr . ", 0\n";
+        $out .= '  ' . $ov . ' = extractvalue {i64, i1} ' . $pr . ", 1\n";
+        $out .= '  br i1 ' . $ov . ', label %' . $flt . ', label %' . $ok . "\n";
+        $out .= $ok . ":\n";
+        $this->ipowOkLbl = $ok;
+        return $out;
     }
 
     /** A unary float→float math builtin via an LLVM intrinsic (floor / ceil /
@@ -5123,7 +5220,7 @@ trait EmitLlvmBuiltins
         $len = $content + 1;
         return $sym . ' = private unnamed_addr constant { i64, i64, i64, i64, ['
             . (string)$len . ' x i8] } { i64 ' . (string)$hash . ', i64 '
-            . (string)$content . ', i64 ' . (string)$content . ', i64 -1, ['
+            . (string)$content . ', i64 ' . (string)$content . ', i64 ' . (string)\Compile\MemoryAbi::STRING_RC_IMMORTAL . ', ['
             . (string)$len . ' x i8] c"' . $bytes . '\\00" }, align 8' . "\n";
     }
 
@@ -5933,11 +6030,23 @@ trait EmitLlvmBuiltins
         }
         $len = '0';
         $haveLen = '0';
-        if (\count($args) >= 4) {
+        if (\count($args) >= 4 && $args[3]->type->kind === Type::KIND_NULL) {
+            // `strcspn($s, $c, 0, null)`: no length, to the end (#825)
             $out .= $this->emitNode($args[3]);
+        } elseif (\count($args) >= 4) {
+            $out .= $this->emitNode($args[3]);
+            if ($args[3]->type->kind === Type::KIND_CELL) {
+                // a `?int` length: a null cell is no length (#825)
+                $out .= $this->coerceToI64();
+                $nn = $this->ssa->allocReg();
+                $out .= '  ' . $nn . ' = icmp ne i64 ' . $this->lastValue . ', ' . (string)\Compile\MemoryAbi::CELL_NULL . "\n";
+                $haveLen = $this->ssa->allocReg();
+                $out .= '  ' . $haveLen . ' = zext i1 ' . $nn . " to i64\n";
+            } else {
+                $haveLen = '1';
+            }
             $out .= $this->coerceIntArg($args[3]);
             $len = $this->lastValue;
-            $haveLen = '1';
         }
         $reg = $this->ssa->allocReg();
         $out .= '  ' . $reg . ' = call i64 @__mir_strcspn(ptr ' . $s . ', ptr ' . $cs
@@ -5976,12 +6085,15 @@ trait EmitLlvmBuiltins
     }
 
     /** `__mc_crc32b(string): int` — the reflected CRC-32 (php's crc32()) as a
-     *  table-driven byte loop with no per-byte bounds or element checks
-     *  ({@see EmitLlvmRuntime}); the PHP body in Runtime/Stdlib/Hash.php is the
+     *  call of `__mir_crc32b` (CRC32 instructions on arm64, zlib on x86_64:
+     *  {@see EmitLlvmRuntime}); the PHP body in Runtime/Stdlib/Hash.php is the
      *  builder's fallback. @param Node[] $args */
     private function biCrc32b(array $args): string
     {
         $this->rt->needsCrc32 = true;
+        if (\Manticore\host_arch() !== 'arm64') {
+            $this->ffiLibs['z'] = true;   // __mir_crc32b calls zlib's crc32()
+        }
         $this->rt->needsConcat = true;   // __mir_strlen
         $out = $this->emitPtrArg($args[0]);
         $s = $this->lastValue;
@@ -8082,6 +8194,35 @@ trait EmitLlvmBuiltins
         return $this->finishI64($out, $reg);
     }
 
+    /** @param Node[] $args  __mc_array_id($v) — an array's buffer address (its identity while held), 0 for anything else. */
+    private function biArrayId(array $args): string
+    {
+        $t = $args[0]->type;
+        $out = $this->emitNode($args[0]);
+        if ($t->kind === Type::KIND_ARRAY) {
+            $out .= $this->coerceToPtr();
+            $reg = $this->ssa->allocReg();
+            $out .= '  ' . $reg . ' = ptrtoint ptr ' . $this->lastValue . " to i64\n";
+            return $this->finishI64($out, $reg);
+        }
+        if ($t->kind !== Type::KIND_CELL) {
+            return $this->finishI64($out, '0');
+        }
+        $out .= $this->coerceToI64();
+        $c = $this->lastValue;
+        $tag = $this->ssa->allocReg();
+        $out .= '  ' . $tag . ' = lshr i64 ' . $c . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_SHIFT . "\n";
+        $tm = $this->ssa->allocReg();
+        $out .= '  ' . $tm . ' = and i64 ' . $tag . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_MASK . "\n";
+        $is = $this->ssa->allocReg();
+        $out .= '  ' . $is . ' = icmp eq i64 ' . $tm . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_ARRAY . "\n";
+        $p = $this->ssa->allocReg();
+        $out .= '  ' . $p . ' = and i64 ' . $c . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
+        $reg = $this->ssa->allocReg();
+        $out .= '  ' . $reg . ' = select i1 ' . $is . ', i64 ' . $p . ", i64 0\n";
+        return $this->finishI64($out, $reg);
+    }
+
     /** @param Node[] $args  spl_object_id($o) — the object pointer as a
      * stable per-object int (unique among live objects). */
     private function biSplObjectId(array $args): string
@@ -9153,6 +9294,7 @@ trait EmitLlvmBuiltins
         // Closure and Generator are engine classes with no registry row.
         $nob = '0';
         if ($kind === '' || $kind === 'class') {
+            $this->libcExtra['strcasecmp'] = 'declare i32 @strcasecmp(ptr, ptr)';
             $c1 = $this->ssa->allocReg();
             $out .= '  ' . $c1 . ' = call i32 @strcasecmp(ptr ' . $nameP . ', ptr ' . $this->strLitId($this->pool->intern('Closure')) . ")\n";
             $c2 = $this->ssa->allocReg();
@@ -9282,9 +9424,9 @@ trait EmitLlvmBuiltins
         // [recv, "method"] two-element array literal.
         if ($a->kind === Node::KIND_ARRAY_LIT) {
             if (\count($a->elements) === 2) {
-                $recv = $a->elements[0]->value;
+                $recv = MaterializeBoxes::unboxed($a->elements[0]->value);
                 $cls = $this->reflClassName($recv);
-                $m   = $this->reflLitStr($a->elements[1]->value);
+                $m   = $this->reflLitStr(MaterializeBoxes::unboxed($a->elements[1]->value));
                 // A method NAME known only at run time (`[$loader, $method]`,
                 // symfony's ObjectLoader) asks the runtime tables.
                 if ($m === '') { return $this->emitIsCallableDyn($a); }
@@ -10417,7 +10559,7 @@ trait EmitLlvmBuiltins
      *  php's property set: no object view shows it. */
     private function isThrowableTraceSlot(\Compile\Mir\ClassDef $cd, string $pn): bool
     {
-        if ($pn !== 'traceNames' && $pn !== 'traceLines' && $pn !== 'traceFiles') { return false; }
+        if ($pn !== 'traceNames' && $pn !== 'traceLines' && $pn !== 'traceFiles' && $pn !== 'traceArgs') { return false; }
         $pm = $cd->propertyMeta[$pn] ?? null;
         $decl = $pm !== null && $pm->declaringClass !== '' ? $pm->declaringClass : $cd->name;
         return $decl === 'Exception' || $decl === 'Error';

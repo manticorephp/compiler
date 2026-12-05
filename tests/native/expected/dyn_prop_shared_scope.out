@@ -1,0 +1,56 @@
+-- p
+ok
+Error: Cannot access private property A::$p
+Error: Cannot access private property B::$p
+ok
+Error: Cannot access private property A::$p
+Error: Cannot access private property A::$p
+Error: Cannot access private property B::$p
+523 82030
+-- q
+ok
+Error: Cannot access protected property A::$q
+Error: Cannot access protected property B::$q
+ok
+ok
+Error: Cannot access protected property A::$q
+Error: Cannot access protected property B::$q
+593 8830
+-- r
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+594 884
+-- unset q
+Error: Cannot access protected property A::$q
+Error: Cannot access protected property A::$q
+Error: Cannot access protected property B::$q
+ok
+ok
+-- unset r
+ok
+ok
+ok
+ok
+ok
+-- unset p
+Error: Cannot access private property A::$p
+Error: Cannot access private property A::$p
+Error: Cannot access private property B::$p
+ok
+ok
+-- closures
+Error: Cannot access private property A::$p
+ok
+ok
+Error: Cannot access protected property B::$q
+ok
+ok
+object(stdClass)#2 (1) {
+  ["z"]=>
+  int(3)
+}

@@ -1,0 +1,35 @@
+'CONTENT_TYPE' false false
+'CONTENT_LENGTH' false false
+'X' false false
+'CONTENT_MD5x' false false
+'content_type' false false
+7 false false
+'' false false
+CONTENT_TYPE true
+CONTENT_MD5 true
+CONTENT_ false
+ false
+CONTENT_LENGTHS false
+1 true
+5 true
+9 true
+0 false
+2 false
+-1 false
+false false
+false true
+false false
+true true
+false true
+true true
+true false
+true false
+false false
+false false
+false false
+9
+Array
+(
+    [CONTENT_TYPE] => x
+)
+env ok

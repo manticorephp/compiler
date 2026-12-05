@@ -1,0 +1,15 @@
+{"a":"x","b":true}
+{"a":"x","c":{"e":"f"}} {"a":"S","c":{"e":"S"}}
+3
+-
+string(1) "b"
+array(1) {
+  [0]=>
+  int(1)
+}
+array(1) {
+  [0]=>
+  float(1.5)
+}
+NULL
+NULL

@@ -1,0 +1,20 @@
+0: 'dflt' int(0) int(11) int(0)
+1: 'dflt' '0' int(11) '0'
+2: 'dflt' '' int(11) ''
+3: 'dflt' 'dflt' int(11) int(12)
+4: 'dflt' float(0) int(11) float(0)
+5: 'dflt' false int(11) false
+6: 'a' 'a' 'a' 'a'
+7: int(5) int(5) int(5) int(5)
+8: float(2.5) float(2.5) float(2.5) float(2.5)
+9: true true true true
+10: 'dflt' array int(11) array
+11: array array array array
+12: float(9.2233720368548E+18) float(9.2233720368548E+18) float(9.2233720368548E+18) float(9.2233720368548E+18)
+530 int(9)int(9)int(4)
+int(42)int(42)'x'
+int(1)'no''no'
+'x''no''no'float(1.5)array
+TFFF
+int(20)'no'
+unsetsetset

@@ -71,12 +71,83 @@ final class VecCopyOnAssign
      * every call leaked the copy — `InferTypes` alone stranded a map per
      * mutated `array` param per call. A closure prologue copies the same way
      * (a closure CAPTURE is no array-hinted param); a generator's copies nothing.
+     * A reference taken into the param writes the buffer too ({@see refTaken}).
      */
     public static function paramCopiedOnEntry(FunctionDef $fn, Param $p, bool $isClosure): bool
     {
         if ($fn->isGenerator) { return false; }
         if ($p->byRef || !$p->arrayHinted) { return false; }
-        return self::storesInto($fn->body, $p->name) || self::mutatedByBuiltin($fn->body, $p->name);
+        // A param typed CELL (`?array` with an `array<K, V>|null` docblock) is not an array buffer: it may hold the null
+        // an omitted `?array` defaults to, and its element writes separate through the cell COW
+        // (`__mir_array_cow_cell`, after the entry retain). Copied, the null came back an empty array — `$only !== null`
+        // held for an omitted argument (#827) — and the copy was never released (OwnershipFlow owns no cell copy).
+        if ($p->type->kind === \Compile\Mir\Type::KIND_CELL) { return false; }
+        // (a reflection trampoline binds its args' elements on purpose: a REF cell writes through, a value is a throwaway)
+        return self::storesInto($fn->body, $p->name) || self::mutatedByBuiltin($fn->body, $p->name)
+            || self::refTaken($fn->body, $p->name, !\str_starts_with($fn->name, '__mc_rtramp_'));
+    }
+
+    /**
+     * Whether a reference into `$name` is taken anywhere in `$n`: a by-ref `foreach` over it (scoped, or
+     * rewritten into `$v = &$name[$k]`), an element reference `$r = &$name[…]`, or `$name` / an element
+     * path rooted at it handed to a free function's by-ref parameter. Each writes through to the buffer,
+     * so a by-value param must own a private copy first.
+     */
+    private static function refTaken(Node $n, string $name, bool $statics = true): bool
+    {
+        if ($n instanceof Foreach_ && $n->byRef && self::rootedAt($n->array, $name)) { return true; }
+        if ($n instanceof RefAddr_ && $n->lvalue->kind === Node::KIND_ARRAY_ACCESS && self::rootedAt($n->lvalue, $name)) { return true; }
+        if ($n->kind === Node::KIND_CALL) {
+            $c = self::asCall($n);
+            $fname = $c->function;
+            $mp = \strpos($fname, '$mono$');
+            if ($mp !== false) { $fname = \substr($fname, 0, $mp); }
+            $mask = self::$refMasks[$fname] ?? null;
+            if ($mask !== null) {
+                foreach ($c->args as $i => $arg) {
+                    if (($mask[$i] ?? false) && self::rootedAt($arg, $name)) { return true; }
+                }
+            }
+        }
+        if ($statics && $n instanceof StaticCall_) {
+            // a static method's by-ref parameter (`U::bump($a[0])` of `bump(array &$x)`)
+            $mask = self::$refMasks[$n->class . '__' . $n->method] ?? null;
+            if ($mask !== null) {
+                foreach ($n->args as $i => $arg) {
+                    if (($mask[$i] ?? false) && self::rootedAt($arg, $name)) { return true; }
+                }
+            }
+        }
+        if ($statics && $n instanceof NewObj) {
+            // a constructor's by-ref parameter (`new Section($a[1])` of `__construct(array &$sections)`), any declarer's
+            $mask = self::$methodRefMasks['__construct'] ?? null;
+            if ($mask !== null) {
+                foreach ($n->args as $i => $arg) {
+                    if (($mask[$i] ?? false) && self::rootedAt($arg, $name)) { return true; }
+                }
+            }
+        }
+        if ($statics && $n instanceof MethodCall_) {
+            // an instance method's by-ref parameter (`$this->add($box[0])`): any declarer of the name answers, php
+            // requires an override's by-ref-ness to match
+            $mask = self::$methodRefMasks[$n->method] ?? null;
+            if ($mask !== null) {
+                foreach ($n->args as $i => $arg) {
+                    if (($mask[$i] ?? false) && self::rootedAt($arg, $name)) { return true; }
+                }
+            }
+        }
+        foreach (Walk::children($n) as $ch) {
+            if (self::refTaken($ch, $name, $statics)) { return true; }
+        }
+        return false;
+    }
+
+    /** `$name` itself or an element path `$name[…][…]`. */
+    private static function rootedAt(Node $n, string $name): bool
+    {
+        while ($n->kind === Node::KIND_ARRAY_ACCESS) { $n = $n->array; }
+        return $n->kind === Node::KIND_LOAD_LOCAL && self::asLoadLocal($n)->name === $name;
     }
 
     /** Whether `$name` (or an element path rooted at it) is argument 0 of a
@@ -102,6 +173,12 @@ final class VecCopyOnAssign
      * @var array<string, bool[]>
      */
     public static array $refMasks = [];
+
+    /**
+     * Method name → by-ref mask over its ARGUMENTS (no `$this`), OR'd over every declaring class.
+     * @var array<string, bool[]>
+     */
+    public static array $methodRefMasks = [];
 
     /** Whether the local `$name` is handed to a free function's BY-REF parameter
      *  anywhere in `$n`. */

@@ -120,6 +120,26 @@ final class ReflectAnalysis
         if ($n instanceof \Compile\Mir\MethodCall_ && \strtolower($n->method) === 'fetch_object' && \count($n->args) >= 1) {
             $this->fromArg($n->args[0]);
         }
+        // PDOStatement::fetchAll / setFetchMode (PDO::FETCH_CLASS, 'C', …) and fetchObject('C') build the class by name in
+        // the prelude: a literal class names the root
+        if ($n instanceof \Compile\Mir\MethodCall_) {
+            $lm = \strtolower($n->method);
+            $at = $lm === 'fetchobject' ? 0 : ($lm === 'fetchall' || $lm === 'setfetchmode' ? 1 : -1);
+            $lit = $at >= 0 ? self::packedLit($n->args[$at] ?? null) : null;
+            if ($lit !== null) {
+                $this->fromArg($lit);
+            }
+        }
+        if ($n instanceof \Compile\Mir\Call) {
+            // the same calls resolved to the method's function (`PDOStatement__fetchAll($this, …)`)
+            $lf = \strtolower($n->function);
+            $at = \str_ends_with($lf, 'pdostatement__fetchobject') ? 1
+                : (\str_ends_with($lf, 'pdostatement__fetchall') || \str_ends_with($lf, 'pdostatement__setfetchmode') ? 2 : -1);
+            $lit = $at >= 0 ? self::packedLit($n->args[$at] ?? null) : null;
+            if ($lit !== null) {
+                $this->fromArg($lit);
+            }
+        }
         if ($n instanceof \Compile\Mir\Call) {
             $fname = \ltrim($n->function, '\\');
             if (($fname === 'mysqli_fetch_object' || \str_ends_with($fname, 'mysqli_result__fetch_object')) && \count($n->args) >= 2) {
@@ -129,6 +149,10 @@ final class ReflectAnalysis
                 $this->fromArg($n->args[0]);
             }
             if ($fname === 'get_parent_class' && \count($n->args) >= 1) {
+                $this->fromArg($n->args[0]);
+            }
+            // natively these answer from the registry's member rows (prelude/native/reflection.php); LLVM emits them inline
+            if (($fname === 'get_class_methods' || $fname === 'property_exists') && \count($n->args) >= 1 && \Manticore\CompileArgs::$backend === 'native') {
                 $this->fromArg($n->args[0]);
             }
             if ($fname === '__mc_get_class_vars' && \count($n->args) >= 1) {
@@ -177,6 +201,15 @@ final class ReflectAnalysis
     }
 
     /** A `new ReflectionClass(<arg>)` / `__mc_refl_find(<arg>)` operand. */
+    /** A class-name literal argument, or the first element of a variadic pack (`fetchAll($mode, ...$args)`); null otherwise. */
+    private static function packedLit(?Node $a): ?\Compile\Mir\StringConst
+    {
+        if ($a instanceof \Compile\Mir\ArrayLit && $a->elements !== [] && $a->elements[0]->key === null) {
+            $a = $a->elements[0]->value;
+        }
+        return $a instanceof \Compile\Mir\StringConst ? $a : null;
+    }
+
     private function fromArg(Node $a): void
     {
         if ($a instanceof \Compile\Mir\StringConst) {

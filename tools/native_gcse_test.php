@@ -1,0 +1,177 @@
+<?php
+
+// Randomized differential test of Compile\Native\Gcse and Sink, and of the Optimize pipeline minus LocalOpt (its folding is exact-int, the interpreter wraps mod 1000003): random multi-block
+// int LIR (seeds 1476/2496/3752/4891 pin Licm hoisting out of a loop headed by the entry block; multi-def locals, single-def temps, loops, and the exception ops setexc / takeexc / chkexc over a modelled
+// x28), interpreted before and after the passes; results (including the final x28) and step counts must match.
+//   php -d xdebug.mode=off tools/native_gcse_test.php [seeds]
+
+\spl_autoload_register(function ($class) {
+    $f = __DIR__ . '/../src/' . \str_replace('\\', '/', $class) . '.php';
+    if (\is_file($f)) {
+        require $f;
+    }
+});
+
+use Compile\Native\Gcse;
+use Compile\Native\LirBlock;
+use Compile\Native\LirFunc;
+use Compile\Native\LirOp;
+use Compile\Native\Optimize;
+use Compile\Native\Sink;
+
+function gen(int $seed): LirFunc
+{
+    \mt_srand($seed);
+    $f = new LirFunc('t', 't');
+    $nb = \mt_rand(2, 7);
+    $blocks = [];
+    for ($i = 0; $i < $nb; $i++) {
+        $blocks[] = $f->newBlock();
+        $f->blocks[] = $blocks[$i];
+    }
+    $locals = [];
+    for ($i = 0; $i < 4; $i++) {
+        $locals[] = $f->newVreg();
+        $blocks[0]->ops[] = new LirOp('const', $locals[$i], [], \mt_rand(-5, 9));
+    }
+    /** @var int[] $temps */
+    $temps = [];
+    foreach ($blocks as $bi => $b) {
+        $n = \mt_rand(1, 6);
+        for ($k = 0; $k < $n; $k++) {
+            $pool = \array_merge($locals, $temps);
+            $a = $pool[\mt_rand(0, \count($pool) - 1)];
+            $c = $pool[\mt_rand(0, \count($pool) - 1)];
+            $dst = \mt_rand(0, 2) === 0 ? $locals[\mt_rand(0, 3)] : $f->newVreg();
+            $kind = \mt_rand(0, 7);
+            $op = match ($kind) {
+                0 => new LirOp('add', $dst, [$a, $c]),
+                1 => new LirOp('sub', $dst, [$a, $c]),
+                2 => new LirOp('mul', $dst, [$a, $c]),
+                3 => new LirOp('eor', $dst, [$a, $c]),
+                4 => new LirOp('addi', $dst, [$a], \mt_rand(1, 9), true),
+                6 => new LirOp('setexc', -1, [$a]),
+                7 => new LirOp('takeexc', $dst),
+                default => new LirOp('mov', $dst, [$a]),
+            };
+            $b->ops[] = $op;
+            if (!\in_array($dst, $locals, true)) {
+                $temps[] = $dst;
+            }
+        }
+        $pool = \array_merge($locals, $temps);
+        if ($bi === $nb - 1) {
+            $b->ops[] = new LirOp('ret', -1, [$pool[\mt_rand(0, \count($pool) - 1)]]);
+        } elseif (\mt_rand(0, 3) === 0) {
+            $b->ops[] = new LirOp('chkexc', -1, [], 0, false, '', '', \mt_rand(0, $nb - 1), \mt_rand(0, $nb - 1));
+        } elseif (\mt_rand(0, 2) === 0) {
+            $b->ops[] = new LirOp('br', -1, [], 0, false, '', '', \mt_rand(0, $nb - 1));
+        } else {
+            $b->ops[] = new LirOp('cbr', -1, [$locals[\mt_rand(0, 3)], $locals[\mt_rand(0, 3)]], 0, false, '', 'lt', \mt_rand(0, $nb - 1), \mt_rand(0, $nb - 1));
+        }
+    }
+    return $f;
+}
+
+function interp(LirFunc $f): string
+{
+    $r = [];
+    $x = 0;
+    $byId = [];
+    foreach ($f->blocks as $blk) {
+        $byId[$blk->id] = $blk;
+    }
+    $bi = $f->blocks[0]->id;
+    for ($fuel = 0; $fuel < 400; $fuel++) {
+        foreach ($byId[$bi]->ops as $op) {
+            $s = $op->srcs;
+            $v = fn(int $i): int => $r[$s[$i]] ?? 0;
+            $m = fn(int $x): int => $x % 1000003;
+            switch ($op->op) {
+                case 'const': $r[$op->dst] = $op->imm; break;
+                case 'mov': $r[$op->dst] = $v(0); break;
+                case 'add': $r[$op->dst] = $m($v(0) + $v(1)); break;
+                case 'sub': $r[$op->dst] = $m($v(0) - $v(1)); break;
+                case 'mul': $r[$op->dst] = $m($v(0) * $v(1)); break;
+                case 'eor': $r[$op->dst] = $v(0) ^ $v(1); break;
+                case 'addi': $r[$op->dst] = $m($v(0) + $op->imm); break;
+                case 'setexc': $x = $v(0); break;
+                case 'takeexc': $r[$op->dst] = $x; $x = 0; break;
+                case 'chkexc': $bi = $x !== 0 ? $op->t1 : $op->t2; continue 3;
+                case 'ret': return 'ret ' . $v(0) . ' x' . $x;
+                case 'br': $bi = $op->t1; continue 3;
+                case 'cbr': $bi = $v(0) < $v(1) ? $op->t1 : $op->t2; continue 3;
+            }
+        }
+        return 'fell';
+    }
+    return 'fuel ' . \json_encode($r) . ' x' . $x;
+}
+
+$seeds = (int) ($argv[1] ?? 5000);
+$bad = 0;
+$changed = 0;
+for ($seed = 0; $seed < $seeds; $seed++) {
+    $f = gen($seed);
+    $want = interp($f);
+    $before = \json_encode(\array_map(fn($b) => \count($b->ops), $f->blocks));
+    $g = gen($seed);
+    Gcse::run($g);
+    Sink::run($g);
+    $got = interp($g);
+    $movs = 0;
+    foreach ($g->blocks as $b) {
+        foreach ($b->ops as $op) {
+            $movs += $op->op === 'mov' ? 1 : 0;
+        }
+    }
+    $changed += \json_encode($g) !== \json_encode($f) ? 1 : 0;
+    $h = gen($seed);
+    Optimize::$off['local'] = true;
+    Optimize::run($h);
+    $gotAll = interp($h);
+    foreach ([['gcse', $got], ['optimize', $gotAll]] as [$what, $res]) {
+    if (\strncmp($want, 'fuel', 4) === 0 ? \strncmp($res, 'fuel', 4) !== 0 : $want !== $res) {
+        $bad++;
+        echo "MISMATCH $what seed $seed: $want vs $res\n";
+        if ($bad > 5) {
+            break 2;
+        }
+    }
+    }
+}
+// Object ops: `ldh` (immutable header word) is pure — a repeat, even across a store or an indirect
+// call, becomes a mov and an unread one is dropped; field loads (`ld`, `ldf`) never are.
+$h = new LirFunc('h', 'h');
+$hb = $h->newBlock();
+$h->blocks[] = $hb;
+[$p, $d1, $d2, $x1, $x2, $d3, $dead, $fl] = [0, 1, 2, 3, 4, 5, 6, 7];
+$h->nextVreg = 8;
+$h->fpr[$fl] = true;
+$hb->ops = [
+    new LirOp('param', $p, [], 0),
+    new LirOp('ldh', $d1, [$p], 0),
+    new LirOp('ldh', $d2, [$p], 0),
+    new LirOp('st', -1, [$d2, $p], 8),
+    new LirOp('ld', $x1, [$p], 8),
+    new LirOp('ld', $x2, [$p], 8),
+    new LirOp('ldf', $fl, [$p], 16),
+    new LirOp('calli', -1, [$d1, $p, $x1, $x2]),
+    new LirOp('ldh', $d3, [$p], 0),
+    new LirOp('ldh', $dead, [$p], 8),
+    new LirOp('stf', -1, [$fl, $p], 16),
+    new LirOp('ret', -1, [$d3]),
+];
+Gcse::run($h);
+\Compile\Native\Dce::run($h);
+$seq = [];
+foreach ($hb->ops as $op) {
+    $seq[] = $op->op;
+}
+$wantSeq = 'param ldh mov st ld ld ldf calli mov stf ret';
+if (\implode(' ', $seq) !== $wantSeq) {
+    $bad++;
+    echo 'ldh purity: got ' . \implode(' ', $seq) . "\n  want $wantSeq\n";
+}
+echo $bad === 0 ? "gcse ok: $seeds programs ($changed rewritten)\n" : "gcse FAIL: $bad\n";
+exit($bad === 0 ? 0 : 1);

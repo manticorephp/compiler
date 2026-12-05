@@ -1,0 +1,25 @@
+Error: Cannot instantiate interface I
+Error: Cannot instantiate trait T
+Error: Cannot instantiate enum E
+Error: Cannot instantiate abstract class A
+Error: Call to private P::__construct() from global scope
+Error: Class "Nope" not found
+C 1 d
+C 1 d
+D 1 d
+Error: Class name must be a valid object or a string
+Error: Class name must be a valid object or a string
+Error: Class name must be a valid object or a string
+7 seven
+42
+TypeError
+3 three
+C 9
+inside
+3
+5
+3
+C
+D
+Box
+flat

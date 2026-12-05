@@ -1,0 +1,20 @@
+key a
+array(1) {
+  ["c"]=>
+  int(2)
+}
+key zz
+unset x
+key o
+key y
+unset y
+array(0) {
+}
+key a
+Cannot unset offset in a non-array variable
+key i
+outer get 1
+inner unset i
+key i
+key i
+Cannot unset offset in a non-array variable

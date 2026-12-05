@@ -1,0 +1,16 @@
+3,4
+Error: Cannot modify readonly property Point::$x
+Cannot modify readonly property Point::$x
+3,99
+Typed property Named::$name must not be accessed before initialization
+Cannot modify protected(set) readonly property Named::$name from global scope
+alice
+Cannot modify readonly property Named::$name
+Typed property Named::$count must not be accessed before initialization
+alice 2
+object(Named)#4 (2) {
+  ["name"]=>
+  string(5) "alice"
+  ["count"]=>
+  int(2)
+}

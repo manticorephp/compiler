@@ -1,0 +1,75 @@
+0
+s0:"k"=1,s0:5="five",s0:"boom"=0,s0:"s"="str",s0:7=70,s0:"f"=1.5,s0:true=false,s0:null={},~dt,s0:null=5,s0:null="x",s0:null=null,s0:null=[1,2],u0:"k",u0:"boom",u0:"k",u0:3
+RuntimeException: set1 @9 A1->offsetSet@35 put@54 
+6
+u1,u1,u1,u1
+LogicException: unset2 @10 A2->offsetUnset@39 del@59 
+102
+s2:string:integer,s2:integer:string,s2:string:integer,s2:string:string,s2:integer:integer,s2:string:double,s2:boolean:boolean,s2:NULL:object,~dt,s2:NULL:integer,s2:NULL:string,s2:NULL:NULL,s2:NULL:array,u2,u2,u2
+-3
+s3:'k',s3:5,s3:'boom',s3:'s',s3:7,s3:'f',s3:true,s3:NULL,~dt,s3:NULL,s3:NULL,s3:NULL,s3:NULL,u3:'k',u3:'boom',u3:'k',u3:3
+0
+s4:1,s4:"five",s4:0,s4:"str",s4:70,s4:1.5,s4:false,s4:{},~dt,s4:5,s4:"x",s4:null,s4:[1,2]
+DomainException: count5 @13 A5->count@41 cnt@61 
+s5,s5,s5,s5,s5,s5,s5,s5,~dt,s5,s5,s5,s5,u5,u5,u5,u5
+6
+s6:"k"=1,s6:5="five",s6:"boom"=0,s6:"s"="str",s6:7=70,s6:"f"=1.5,s6:true=false,s6:null={},~dt,s6:null=5,s6:null="x",s6:null=null,s6:null=[1,2],u6:"k",u6:"boom",u6:"k",u6:3
+RuntimeException: set7 @15 A7->offsetSet@35 put@54 
+6
+u7,u7,u7,u7
+LogicException: unset8 @16 A8->offsetUnset@39 del@59 
+108
+s8:string:integer,s8:integer:string,s8:string:integer,s8:string:string,s8:integer:integer,s8:string:double,s8:boolean:boolean,s8:NULL:object,~dt,s8:NULL:integer,s8:NULL:string,s8:NULL:NULL,s8:NULL:array,u8,u8,u8
+-9
+s9:'k',s9:5,s9:'boom',s9:'s',s9:7,s9:'f',s9:true,s9:NULL,~dt,s9:NULL,s9:NULL,s9:NULL,s9:NULL,u9:'k',u9:'boom',u9:'k',u9:3
+0
+s10:1,s10:"five",s10:0,s10:"str",s10:70,s10:1.5,s10:false,s10:{},~dt,s10:5,s10:"x",s10:null,s10:[1,2]
+DomainException: count11 @19 A11->count@41 cnt@61 
+s11,s11,s11,s11,s11,s11,s11,s11,~dt,s11,s11,s11,s11,u11,u11,u11,u11
+12
+s12:"k"=1,s12:5="five",s12:"boom"=0,s12:"s"="str",s12:7=70,s12:"f"=1.5,s12:true=false,s12:null={},~dt,s12:null=5,s12:null="x",s12:null=null,s12:null=[1,2],u12:"k",u12:"boom",u12:"k",u12:3
+RuntimeException: set13 @21 A13->offsetSet@35 put@54 
+6
+u13,u13,u13,u13
+LogicException: unset14 @22 A14->offsetUnset@39 del@59 
+114
+s14:string:integer,s14:integer:string,s14:string:integer,s14:string:string,s14:integer:integer,s14:string:double,s14:boolean:boolean,s14:NULL:object,~dt,s14:NULL:integer,s14:NULL:string,s14:NULL:NULL,s14:NULL:array,u14,u14,u14
+-15
+s15:'k',s15:5,s15:'boom',s15:'s',s15:7,s15:'f',s15:true,s15:NULL,~dt,s15:NULL,s15:NULL,s15:NULL,s15:NULL,u15:'k',u15:'boom',u15:'k',u15:3
+0
+s16:1,s16:"five",s16:0,s16:"str",s16:70,s16:1.5,s16:false,s16:{},~dt,s16:5,s16:"x",s16:null,s16:[1,2]
+DomainException: count17 @25 A17->count@41 cnt@61 
+s17,s17,s17,s17,s17,s17,s17,s17,~dt,s17,s17,s17,s17,u17,u17,u17,u17
+18
+s18:"k"=1,s18:5="five",s18:"boom"=0,s18:"s"="str",s18:7=70,s18:"f"=1.5,s18:true=false,s18:null={},~dt,s18:null=5,s18:null="x",s18:null=null,s18:null=[1,2],u18:"k",u18:"boom",u18:"k",u18:3
+RuntimeException: set19 @27 A19->offsetSet@35 put@54 
+6
+u19,u19,u19,u19
+LogicException: unset20 @28 A20->offsetUnset@39 del@59 
+120
+s20:string:integer,s20:integer:string,s20:string:integer,s20:string:string,s20:integer:integer,s20:string:double,s20:boolean:boolean,s20:NULL:object,~dt,s20:NULL:integer,s20:NULL:string,s20:NULL:NULL,s20:NULL:array,u20,u20,u20
+-21
+s21:'k',s21:5,s21:'boom',s21:'s',s21:7,s21:'f',s21:true,s21:NULL,~dt,s21:NULL,s21:NULL,s21:NULL,s21:NULL,u21:'k',u21:'boom',u21:'k',u21:3
+0
+s22:1,s22:"five",s22:0,s22:"str",s22:70,s22:1.5,s22:false,s22:{},~dt,s22:5,s22:"x",s22:null,s22:[1,2]
+DomainException: count23 @31 A23->count@41 cnt@61 
+s23,s23,s23,s23,s23,s23,s23,s23,~dt,s23,s23,s23,s23,u23,u23,u23,u23
+0
+sub,sub,sub,sub,sub,sub,sub,sub,~dt,sub,sub,sub,sub
+{"x":1}1
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, string given @41 cnt@70 
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, int given @41 cnt@71 
+TypeError: count(): Argument #1 ($value) must be of type Countable|array, Plain given @41 cnt@72 
+Error: Cannot use object of type Plain as array @35 put@73 
+Error: Cannot use object of type Plain as array @37 app@74 
+Error: Cannot use object of type Plain as array @39 del@75 
+"v"
+"v"
+"v"
+"v"
+in-set
+r1
+in-unset
+r2
+fiber done
+s0:"k"="v",s3:'k'

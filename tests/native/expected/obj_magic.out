@@ -1,0 +1,20 @@
+set foo
+get foo
+5
+bool(true)
+bool(false)
+bool(false)
+hello2
+sstat
+42
+1 v:anything 7
+bool(true)
+bool(false)
+15 11
+set k
+get k
+0set k
+get k
+1set k
+get k
+2

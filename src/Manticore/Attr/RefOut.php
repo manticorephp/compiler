@@ -25,6 +25,11 @@ namespace Manticore\Attr;
 #[\Attribute(\Attribute::TARGET_PARAMETER | \Attribute::TARGET_FUNCTION | \Attribute::TARGET_METHOD)]
 final class RefOut
 {
-    /** @param string ...$params names of pure-output by-ref params (function form) */
-    public function __construct(public readonly string ...$params) {}
+    /** @var string[] names of pure-output by-ref params (function form) */
+    public readonly array $params;
+
+    public function __construct(string ...$params)
+    {
+        $this->params = $params;
+    }
 }

@@ -1,0 +1,10 @@
+pack 3 11
+spread 8,3
+spread2 a!,q
+method spread 3,2
+cell recv 7
+Error: addTo(): Argument #1 ($acc) must be passed by reference, value given
+OK
+3,2
+200000 200000 200000
+flat

@@ -1,0 +1,40 @@
+T
+F
+0
+1
+T
+F
+T
+6
+-1
+T
+F
+F
+false
+-1
+F
+T
+T
+0
+0
+T
+T
+T
+0
+1
+T
+F
+F
+false
+-1
+F
+str_starts_with(): Argument #1 ($haystack) must be of type string, null given
+str_ends_with(): Argument #1 ($haystack) must be of type string, null given
+strpos(): Argument #1 ($haystack) must be of type string, null given
+strcmp(): Argument #1 ($string1) must be of type string, null given
+str_contains(): Argument #1 ($haystack) must be of type string, null given
+str_starts_with(): Argument #2 ($needle) must be of type string, null given
+str_ends_with(): Argument #2 ($needle) must be of type string, null given
+strpos(): Argument #2 ($needle) must be of type string, null given
+strcmp(): Argument #2 ($string2) must be of type string, null given
+str_contains(): Argument #2 ($needle) must be of type string, null given

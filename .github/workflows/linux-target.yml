@@ -52,7 +52,7 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       # The repo's own Dockerfile, `toolchain` target — the same image an end
-      # user builds and the same one run_tests.sh builds. php 8.5 + latest clang
+      # user builds and the same one run_tests.sh builds. php 8.6 + latest clang
       # come from it, so the toolchain is not a CI-only fiction.
       - name: Build the toolchain image
         uses: docker/build-push-action@v6

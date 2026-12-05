@@ -255,7 +255,9 @@ Corollaries:
 - **A checked-out binary is not its branch.** After switching branches, rebuild
   before drawing conclusions; a stale `.o` fakes a PASS and a stale binary fakes a
   FAIL.
-- **Int overflow wraps** (no value-range analysis yet); static properties are
+- **Int overflow throws `ArithmeticError`** on `+ - *`, `++ --`, unary `-`, `abs()` (php promotes to float;
+  `docs/differences.md`; no value-range analysis yet), on both backends; `Manticore\wrapping_*` wraps. `int ** int`
+  still wraps on LLVM (#823); static properties are
   external-linkage globals. Full gap list:
   `docs/ROADMAP.md`.
 

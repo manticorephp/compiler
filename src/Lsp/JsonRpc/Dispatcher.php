@@ -4,7 +4,7 @@ namespace Lsp\JsonRpc;
 
 class Dispatcher
 {
-    /** @var array<string, callable> */
+    /** @var array<string, \Closure> */
     private array $handlers = [];
 
     /** @var callable|null */
@@ -27,7 +27,7 @@ class Dispatcher
         $this->guard = $g;
     }
 
-    public function on(string $method, callable $h): void
+    public function on(string $method, \Closure $h): void
     {
         $this->handlers[$method] = $h;
     }

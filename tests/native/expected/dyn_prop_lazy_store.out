@@ -1,0 +1,18 @@
+init c1
+int(5)
+int(2)
+init c2
+string(3) "zed"
+int(10)
+int(20)
+init d
+int(3)
+string(2) "dd"
+ctor
+int(7)
+array(1) {
+  [0]=>
+  int(1)
+}
+Cannot assign string to property B::$n of type int
+Cannot assign array to property C2::$n2 of type int

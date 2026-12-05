@@ -1,0 +1,67 @@
+int(6)
+Aa
+string(2) "B5"
+B
+string(3) "m:1"
+name:0
+int(1)
+string(1) "a"
+NULL
+int(11)
+string(3) "Azz"
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+int(10)
+A::nothing
+int(7)
+float(2.5)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+float(4.25)
+set k
+string(1) "v"
+string(8) "no-other"
+bool(true)
+bool(false)
+unset k
+bool(false)
+string(10) "anything:3"
+bool(false)
+Error: Call to a member function m() on int
+Error: Attempt to read property "p" on int
+Error: Attempt to assign property "p" on int
+Error: Call to a member function m() on null
+Error: Attempt to read property "p" on null
+Error: Attempt to assign property "p" on null
+Error: Call to a member function m() on string
+Error: Attempt to read property "p" on string
+Error: Attempt to assign property "p" on string
+Error: Call to a member function m() on array
+Error: Attempt to read property "p" on array
+Error: Attempt to assign property "p" on array
+Error: Call to a member function m() on float
+Error: Attempt to read property "p" on float
+Error: Attempt to assign property "p" on float
+Error: Call to undefined method A::undefinedMethod()
+Error: Call to private method A::hidden() from global scope
+Error: Cannot access private property A::$secret
+Error: Cannot access protected property A::$prot
+Error: Cannot access private property A::$secret
+Error: Undefined property: A::$nope
+Error: Creation of dynamic property B::$nope is deprecated
+done

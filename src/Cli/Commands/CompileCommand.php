@@ -30,6 +30,9 @@ final class CompileCommand extends Command
             new Option('check', \Cli\ArgParse::FLAG, 'Report every front-end error (parse, lowering, declarations) and stop before type inference and codegen'),
             new Option('all', \Cli\ArgParse::FLAG, 'List unreachable undeclared names too'),
             new Option('analyze-strict', \Cli\ArgParse::FLAG, 'Fail with rc 65 on analyzer errors'),
+            new Option('g', \Cli\ArgParse::FLAG, 'With --backend=native: full DWARF (subprograms, inlined frames; line tables and unwind are always on); macOS runs dsymutil'),
+            new Option('strip', \Cli\ArgParse::FLAG, 'With --backend=native: the linker drops local symbols and debug sections'),
+            new Option('no-cache', \Cli\ArgParse::FLAG, 'With --backend=native: neither read nor write the compile cache (also NBE_CACHE=0)'),
         ], ProgressOptions::all());
     }
 
@@ -46,6 +49,8 @@ final class CompileCommand extends Command
         return $rc;
     }
 
+    private bool $noCache = false;
+
     private function execute(ParsedArgs $args): int
     {
         if (!\Manticore\apply_compile_args($args)) {
@@ -53,6 +58,7 @@ final class CompileCommand extends Command
             return 64;
         }
         $analyze = !$args->flag("no-analyze") && !\Manticore\CompileArgs::$checkOnly;
+        $this->noCache = $args->flag('no-cache');
         $strict = \Manticore\CompileArgs::$strictAnalyze;
         $output = \Manticore\CompileArgs::$output;
 
@@ -127,6 +133,9 @@ final class CompileCommand extends Command
         // (see discover_stdlib_files / the link tail) — built once, in isolation.
         if (\Manticore\CompileArgs::$checkOnly) {
             return \Manticore\lower_module($sources, null, $paths) === null ? 65 : 0;
+        }
+        if (\Manticore\CompileArgs::$backend === 'native' && !\Manticore\CompileArgs::$emitLibrary) {
+            return self::runNative($sources, $paths, $output, $this->noCache);
         }
         $ir = \Manticore\compile_with_backend($sources, $paths);
         if ($ir === null) {
@@ -297,6 +306,155 @@ final class CompileCommand extends Command
         // --keep-ir, which is the escape hatch for reading what was emitted.
         if (!$keep) {
             \Manticore\system("rm -f " . $llPath . " " . $objPath . " " . $objList . " " . $base . ".p*.ll " . $base . ".s*.ll");
+        }
+        return 0;
+    }
+    /**
+     * `--backend=native`: MIR -> LIR -> linear scan -> arm64 / x86_64 -> Mach-O / ELF .o, no LLVM.
+     * A Lower rejection is an error, never a fallback to LLVM. Also a manifest application's ({@see BuildCommand}),
+     * with its extensions' link flags in `$linkFlags`.
+     *
+     * @param string[] $sources
+     * @param string[] $paths
+     */
+    public static function runNative(array $sources, array $paths, string $output, bool $noCache, string $linkFlags = ''): int
+    {
+        \Compile\Native\PartCache::$on = !$noCache && \getenv('NBE_CACHE') !== '0';
+        $module = \Compile\Native\StdlibSource::frontEnd($sources, $paths);
+        if ($module === null) {
+            \Manticore\dprint("compile: front-end (parse/typeck/IR) returned null (rc=65)");
+            return 65;
+        }
+        $nbeOff = \getenv('NBE_OFF');
+        if (\is_string($nbeOff) && $nbeOff !== '') {
+            foreach (\explode(',', $nbeOff) as $pass) {
+                \Compile\Native\Optimize::$off[$pass] = true;
+                \Compile\Native\Arm64\Isel::$noLeaf = $pass === 'leaf' || \Compile\Native\Arm64\Isel::$noLeaf;
+                \Compile\Native\X64\Isel::$noLeaf = \Compile\Native\Arm64\Isel::$noLeaf;
+            }
+        }
+        $asm = \Manticore\CompileArgs::$emitAsm;
+        $os = \Manticore\CompileArgs::$targetOs === '' ? \strtolower(\Manticore\target_os_family()) : \Manticore\CompileArgs::$targetOs;
+        if ($os !== 'linux' && $os !== 'darwin') {
+            \Manticore\dprint('compile: --os must be linux or darwin');
+            return 64;
+        }
+        $hostArch = \Manticore\host_arch();
+        $arch = \Manticore\CompileArgs::$targetArch === '' ? $hostArch : \Manticore\CompileArgs::$targetArch;
+        if ($arch !== 'arm64' && $arch !== 'x86_64') {
+            \Manticore\dprint('compile: --arch must be arm64 or x86_64');
+            return 64;
+        }
+        \Compile\Native\Target::linux($os === 'linux');
+        \Compile\Native\Target::x64($arch === 'x86_64');
+        \Compile\Native\Debug::$full = \Manticore\CompileArgs::$debugInfo;
+        \Compile\Native\CrashTrace::$on = true;
+        \Compile\Native\Program::$jobs = \Manticore\CompileArgs::$jobs === 0 ? \Manticore\host_jobs() : \Manticore\CompileArgs::$jobs;
+        // Darwin links either arch (`cc -arch`, Rosetta runs x86_64); a foreign arch on Linux only writes the object
+        $cross = $os !== \strtolower(\Manticore\target_os_family()) || ($os === 'linux' && $arch !== $hostArch);
+        $objPath = $cross ? $output : $output . ($asm ? '.native.s' : '.native.o');
+        // macOS DWARF stays in the object: worth writing only when the object outlives the link
+        \Compile\Native\Debug::$machoDwarf = $cross || \Manticore\CompileArgs::$debugInfo || \Manticore\CompileArgs::$keepIr;
+        try {
+            $t = \Compile\Stats::begin('native backend');
+            // the assembly text writer reads `Inst`s; the object writers the text streamed during selection
+            \Compile\Native\Program::$keepInsts = $asm;
+            // one object per lowering chunk plus the program object (docs/design/native/object-chunks.md); a cross build
+            // writes them beside its output, `<out>.c<n>.o`, named in `<out>.ldflags`
+            \Compile\Native\Program::$objects = !$asm && \getenv('NBE_OBJ_CHUNKS') !== '0';
+            \Compile\Native\Program::$objPrefix = ($cross ? $output : $objPath) . '.c';
+            // (--keep-ir: kept beside the object, cached ones copied)
+            \Compile\Native\Program::$objCopy = $cross || \Manticore\CompileArgs::$keepIr;
+            $prog = \Compile\Native\Program::build($module);
+            \Compile\Stats::step('native backend', $t, $prog->text !== null ? \count($prog->text->off) : \count($prog->functions), $prog->instCount);
+            $t = \Compile\Stats::begin('native emit');
+            $text = $prog->text ?? \Compile\Native\Text::encode($prog->functions);
+            if (\Compile\Stats::reporting()) {
+                $marks = 0;
+                foreach ($text->markOff as $m) {
+                    $marks += \count($m);
+                }
+                \Compile\Stats::line('native text encoded: ' . (string)\intdiv(\strlen($text->bytes), 1 << 20) . ' MB, '
+                    . (string)\count($text->relocAt) . ' relocs, ' . (string)$marks . ' marks');
+            }
+            // the crash table's line rows need code offsets: exact for our objects and arm64 text, not for x86_64
+            // text (the assembler relaxes branches), which keeps function granularity
+            \Compile\Native\CrashTrace::finish($prog, $prog->index ?? $text, !$asm || !\Compile\Native\Target::$x64);
+            if ($asm) {
+                if (!\Manticore\write_file($objPath, \Compile\Native\Target::asm($prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs))) {
+                    \Manticore\dprint('compile: cannot write ' . $objPath . ' (rc=73)');
+                    return 73;
+                }
+            } else {
+                if (\Compile\Native\Target::$linux) {
+                    \Compile\Native\Elf\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs, $prog->debug, $text, $prog->shared);
+                } else {
+                    \Compile\Native\MachO\ObjectWriter::writeObject($objPath, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs, $prog->debug, $text, $prog->shared);
+                }
+            }
+            \Compile\Stats::step('native emit', $t, -1, -1);
+        } catch (\RuntimeException $e) {
+            \Manticore\dprint('compile: native backend: ' . $e->getMessage());
+            return 65;
+        } catch (\LogicException $e) {
+            // an invariant of the backend itself broke (Isel / encoder / runtime generator), not a refusal of the program
+            \Manticore\dprint('compile: internal compiler error: ' . $e->getMessage());
+            return 70;
+        } catch (\Error $e) {
+            // a crash of the backend's own code (a null read, an unhandled match): where, not just what
+            \Manticore\dprint('compile: internal compiler error: ' . $e->getMessage() . "\n" . $e->getTraceAsString());
+            return 70;
+        }
+        if ($cross) {
+            \Compile\Native\Program::finish();
+            // the link happens elsewhere: the chunk objects (by name, linked from the output's directory) and the
+            // libraries it needs ride beside the object
+            $ld = '';
+            foreach ($prog->objectPaths as $o) {
+                $ld .= \basename($o) . "\n";
+            }
+            foreach ($prog->libs as $l) {
+                $ld .= '-l' . $l . "\n";
+            }
+            if ($ld !== '' && !\Manticore\write_file($output . '.ldflags', $ld)) {
+                \Manticore\dprint('compile: cannot write ' . $output . '.ldflags (rc=73)');
+                return 73;
+            }
+            return 0;
+        }
+        $t = \Compile\Stats::begin('link');
+        $strip = \Manticore\CompileArgs::$strip ? ' -Wl,-S -Wl,-x' : '';
+        // the host's probed library paths are its own arch's: a foreign arch (Rosetta) links the SDK's by name
+        $libFlags = $prog->libs === [] ? '' : ($arch !== $hostArch ? ' -l' . \implode(' -l', $prog->libs) : \Manticore\ffi_link_flags($prog->libs));
+        $objs = '';
+        foreach ($prog->objectPaths as $o) {
+            $objs .= ' ' . \escapeshellarg($o);
+        }
+        // several objects on Linux: lld links them in parallel when it is there
+        $lld = $prog->objectPaths !== [] && $os === 'linux' && \Manticore\system('command -v ld.lld >/dev/null 2>&1') === 0 ? ' -fuse-ld=lld' : '';
+        $rc = \Manticore\system('cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . $objs . $libFlags . ($linkFlags === '' ? '' : ' ' . $linkFlags) . $lld . ' -o ' . $output . $strip);
+        \Compile\Stats::step('link', $t, -1, -1);
+        \Compile\Native\Program::finish();
+        // macOS keeps DWARF in the object (the binary's debug map points at it): -g copies it into <out>.dSYM
+        if ($rc === 0 && $os === 'darwin' && \Manticore\CompileArgs::$debugInfo && !\Manticore\CompileArgs::$strip && !$asm) {
+            $t = \Compile\Stats::begin('dsymutil');
+            \Manticore\system('dsymutil ' . $output);
+            \Compile\Stats::step('dsymutil', $t, -1, -1);
+        }
+        if (\Manticore\CompileArgs::$keepIr) {
+            \Manticore\dprint('compile: kept ' . ($asm ? 'assembly ' : 'object ') . $objPath);
+        } else {
+            \Manticore\system('rm -f ' . $objPath);
+            foreach ($prog->objectPaths as $o) {
+                // (a cached chunk object stays in the cache)
+                if (\str_starts_with($o, $objPath . '.c')) {
+                    @\unlink($o);
+                }
+            }
+        }
+        if ($rc !== 0) {
+            \Manticore\dprint("compile: cc link failed (rc=" . (string)$rc . ")");
+            return 76;
         }
         return 0;
     }

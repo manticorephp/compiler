@@ -62,9 +62,9 @@ final class Dump implements EmitVisitor
     }
 
     /** One function's MIR — what a failing verify prints for `MANTICORE_DUMP_FN`. */
-    public static function fn(FunctionDef $fn): string
+    public static function fn(FunctionDef $fn, bool $showEffects = false): string
     {
-        return self::function_($fn, false);
+        return self::function_($fn, $showEffects);
     }
 
     private static function function_(FunctionDef $fn, bool $showEffects): string
@@ -426,6 +426,15 @@ final class Dump implements EmitVisitor
         return $argOut . $this->indent . $name . ' = static_call '
              . $n->class . '::' . $n->method . '(' . $argLine . ')'
              . ' : ' . $n->type->toString() . $this->eff($n) . self::own($n->ownLive) . "\n";
+    }
+
+    public function visitBox(Box_ $n): string
+    {
+        $chunk = $n->value->accept($this);
+        $opName = $this->lastSlot;
+        $name = $this->allocSlot();
+        return $chunk . $this->indent . $name . ' = box' . ($n->owned ? '.own' : '') . ($n->retain !== '' ? '.retain=' . $n->retain : '') . ' ' . $opName
+             . ' : ' . $n->type->toString() . "\n";
     }
 
     public function visitNeg(Neg $n): string

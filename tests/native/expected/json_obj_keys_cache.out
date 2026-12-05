@@ -1,0 +1,20 @@
+[{"id":0,"name":"n\/a","kid":null,"f":0.5},{"id":1,"kid":null,"f":0.5},{"id":2,"name":"n\/a","kid":null,"f":0.5,"extra":[1,2]},{"id":3,"name":"n\/a","kid":{"id":1,"name":"n\/a","kid":null,"f":0.5},"f":0.5}]
+[{"a":1},{"a":1}]
+[{"\u043a\u043b\u044e\u0447":"\u0432","s":"a\/b"},{"\u043a\u043b\u044e\u0447":"\u0432","s":"a\/b"}]
+[{"ключ":"в","s":"a/b"}]
+{
+    "id": 1,
+    "name": "n\/a",
+    "kid": null,
+    "f": 0.5
+}
+[{"x":6},{"x":8}]
+bool(false)
+string(18) "Recursion detected"
+{"id":1,"name":"n\/a","kid":null,"f":0.5}
+[{"0":"z","q":1},{"0":"z","q":1},{}]
+6 Recursion detected
+int(242)
+bool(false)
+int(1)
+[get][get][{"real":1,"virt":42,"bk":8},{"real":1,"virt":42,"bk":8}]

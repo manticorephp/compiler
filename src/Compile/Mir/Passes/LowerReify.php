@@ -384,6 +384,8 @@ trait LowerReify
             $d->traitAdaptations,
             $d->docComment,
             $d->useDocs,
+            $d->errorMembers,
+            $d->endLine,
         );
     }
 
@@ -644,7 +646,7 @@ trait LowerReify
             // The defaults too: an erased caller pads an omitted arg from the arm it
             // calls, and a thunk without them left that register undefined.
             $d = $p->default === null ? null : \Compile\Mir\NodeClone::node($p->default);
-            $params[] = new \Compile\Mir\Param($p->name, $t, $p->byRef, $p->variadic, $d);
+            $params[] = self::sameHints(new \Compile\Mir\Param($p->name, $t, $p->byRef, $p->variadic, $d), $p);
             if ($i > 0) { $args[] = new \Compile\Mir\LoadLocal($p->name, $t); }
             $i = $i + 1;
         }
@@ -683,13 +685,29 @@ trait LowerReify
         return $thunk;
     }
 
+    /**
+     * `$np` carries the declared hints of the origin's param `$p` (a bare `array &$out` is `unknown` with `arrayHinted`):
+     * a backend reads them to agree with the callers on the representation, as on the origin itself.
+     */
+    private static function sameHints(\Compile\Mir\Param $np, \Compile\Mir\Param $p): \Compile\Mir\Param
+    {
+        $np->refOut = $p->refOut;
+        $np->cellArg = $p->cellArg;
+        $np->arrayHinted = $p->arrayHinted;
+        $np->docList = $p->docList;
+        $np->refPack = $p->refPack;
+        $np->nullHinted = $p->nullHinted;
+        $np->docOnly = $p->docOnly;
+        return $np;
+    }
+
     /** `Spec__m$misfit`: the erased signature, throws. What the thunk runs for an argument the binding's claim does not hold. */
     private function claimMisfitFor(string $spec, string $method, FunctionDef $base, FunctionDef $spun): FunctionDef
     {
         $params = [];
         $i = 0;
         foreach ($base->params as $p) {
-            $params[] = new \Compile\Mir\Param($p->name, $i === 0 ? Type::obj($spec) : $p->type, $p->byRef, $p->variadic, null);
+            $params[] = self::sameHints(new \Compile\Mir\Param($p->name, $i === 0 ? Type::obj($spec) : $p->type, $p->byRef, $p->variadic, null), $p);
             $i = $i + 1;
         }
         $msg = $this->reifyOrigin[$spec] . '::' . $method . '(): an argument does not fit the type its binding claims';

@@ -91,16 +91,42 @@ trait InferNodes
         $this->inferFnBody = $fn->body;
         $this->collectSharedWordLocals($fn);
         $this->cellLoopLocals = [];
+        $this->numLoopLocals = [];
         $this->tryStoreFrames = [];
         $this->floatLoopLocals = [];
         $this->nullLoopLocals = [];
         $this->elemLoopLocals = [];
         $rounds = 0;
+        $recTries = 0;
+        $startRet = $fn->returnType;
+        $startSig = $this->sigs[$fn->name] ?? null;
         while (true) {
             $this->loopPromoGrew = false;
+            $this->fnRecExcluded = false;
+            $sig0 = $this->sigs[$fn->name] ?? null;
             $this->inferFunctionOnce($fn);
             if (\Compile\Stats::$on) {
                 \Compile\Stats::bump('infer.fn_body_passes', 1);
+            }
+            if ($this->fnRecExcluded || $recTries > 0) {
+                // A return that read a still-untyped call back into this function was left out of the union
+                // ({@see inferReturn}): the signature the other returns gave holds only when a pass with those calls
+                // typed by it ends on the same signature and a known union; else the old verdict, recursion merged.
+                $sig1 = $this->sigs[$fn->name] ?? null;
+                $u = $this->fnReturnUnion;
+                $stable = $sig0 !== null && $sig1 !== null && $sig0->toString() === $sig1->toString()
+                    && ($u === null ? $this->fnOtherReturns === 0 : $u->kind !== Type::KIND_UNKNOWN);
+                if (!$stable || $this->fnRecExcluded && $recTries === 0) {
+                    $recTries = $recTries + 1;
+                    if ($recTries > 3) {
+                        $this->recOff[$fn->name] = true;
+                        $fn->returnType = $startRet;
+                        if ($startSig !== null) { $this->sigs[$fn->name] = $startSig; } else { unset($this->sigs[$fn->name]); }
+                        $recTries = 0;
+                    }
+                    continue;
+                }
+                $recTries = 0;
             }
             $rounds = $rounds + 1;
             if (!$this->loopPromoGrew || $rounds >= 4) {
@@ -191,6 +217,39 @@ trait InferNodes
             return;
         }
         foreach (\Compile\Mir\Walk::children($n) as $c) { $this->collectCellStaticLocals($c, $out); }
+    }
+
+    /**
+     * Locals `$x` of a `$x ??= v` whose read meets no store (typed unknown, or the cell this set made it) and whose
+     * stores there put a scalar (int / float / bool; natively an array) the null start could not be told from.
+     * @param array<string, bool> $out
+     */
+    private function collectCoalesceScalarLocals(Node $n, array &$out): void
+    {
+        if ($n->kind === Node::KIND_NULLCOALESCE) {
+            $l = $n->left;
+            if ($l->kind === Node::KIND_LOAD_LOCAL && !isset($this->currentParamTypes[$l->name])
+                && ($l->type->kind === Type::KIND_UNKNOWN || $l->type->kind === Type::KIND_CELL)
+                && $this->storesScalar($n->right, $l->name)) {
+                $out[$l->name] = true;
+            }
+        }
+        foreach (\Compile\Mir\Walk::children($n) as $c) { $this->collectCoalesceScalarLocals($c, $out); }
+    }
+
+    /** Does `$n` store an int / float / bool value into local `$name` (natively an array too: `[]` is the null buffer)? */
+    private function storesScalar(Node $n, string $name): bool
+    {
+        if ($n->kind === Node::KIND_STORE_LOCAL && $n->name === $name) {
+            $vt = $n->value->type;
+            $vk = $vt->kind;
+            if ($vk === Type::KIND_INT || $vk === Type::KIND_FLOAT || $vk === Type::KIND_BOOL) { return true; }
+            if ($vt->isArray() && \Manticore\CompileArgs::$backend === 'native') { return true; }
+        }
+        foreach (\Compile\Mir\Walk::children($n) as $c) {
+            if ($this->storesScalar($c, $name)) { return true; }
+        }
+        return false;
     }
 
     /**
@@ -306,9 +365,12 @@ trait InferNodes
             if ($all || isset($rl['refPinnedLocals'])) { $this->refPinnedLocals = []; }
         }
         $this->localTypes = [];
+        $this->refHeldType = [];
+        $this->refHeldMsg = [];
+        $this->refBoundCell = [];
         $this->narrowSlots = [];
         $this->kindAliasOf = [];
-        $this->currentParamTypes = []; $this->arrayHintedParamNames = [];
+        $this->currentParamTypes = []; $this->arrayHintedParamNames = []; $this->currentByRefParams = [];
         // Computed BEFORE the walk, not after it: a store re-derives its local's
         // type as it is visited, so a force applied at the end of the pass is
         // undone by `$a = 1` on the next round and the fixpoint never carries it.
@@ -323,6 +385,11 @@ trait InferNodes
         // reference alias of such a slot (`$t = &$g`) is the same slot.
         if ($this->bodyHas($fn, Node::KIND_STATIC_LOCAL_DECL)) {
             $this->collectCellStaticLocals($fn->body, $this->refCellLocalsCur);
+        }
+        // `$show ??= $opt ?? false` on a name no store reaches first (a loop's first pass): the slot holds null
+        // there and the scalar later, which only a cell tells apart (a raw `false` read as null re-ran the default)
+        if ($this->bodyHas($fn, Node::KIND_NULLCOALESCE)) {
+            $this->collectCoalesceScalarLocals($fn->body, $this->refCellLocalsCur);
         }
         if ($this->bodyHas($fn, Node::KIND_REF_ALIAS)) {
             foreach (\Compile\Mir\LocalSlots::aliasBoxNames($fn, \array_keys($this->mainGlobalNames)) as $an => $_) {
@@ -352,6 +419,7 @@ trait InferNodes
             }
             $this->localTypes[$p->name] = $pt;
             $this->currentParamTypes[$p->name] = $pt; if ($p->arrayHinted && !$p->byRef) { $this->arrayHintedParamNames[$p->name] = true; }
+            if ($p->byRef) { $this->currentByRefParams[$p->name] = true; }
         }
         // Closure body: seed its capture params (the first N) with the value
         // types observed at the capture site (recorded in pass 1). Safe — this
@@ -581,6 +649,8 @@ trait InferNodes
         $this->genValueType = null;
         $this->genKeyType = null;
         $this->fnReturnUnion = null;
+        $this->fnSelfReturns = 0;
+        $this->fnOtherReturns = 0;
         $this->fnBareReturn = false;
         $this->cellMergeLocals = [];
         $this->globalBackedNames = [];
@@ -604,7 +674,7 @@ trait InferNodes
         // first read would unbox garbage.
         foreach ($this->cellLoopLocals as $cln => $unused) {
             if ($this->isParamName($fn, $cln)) { continue; }
-            $this->localTypes[$cln] = Type::cell();
+            $this->localTypes[$cln] = isset($this->numLoopLocals[$cln]) ? Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT) : Type::cell();
         }
         // Same discipline for a `null`-seeded accumulator a loop assigns an
         // object ({@see loopMerge}): the name is that object type from ENTRY, so
@@ -657,6 +727,12 @@ trait InferNodes
             $fn->returnType = $u;
             $this->sigs[$fn->name] = $u;
         }
+        // Every value return is a call back into this function: it yields a value only if some call does, and none
+        // does — a mixed cell carries whatever a caller (a virtual override, a throw) hands back.
+        if ($rk === Type::KIND_UNKNOWN && $this->fnSelfReturns > 0 && $this->fnOtherReturns === 0 && !$fn->isGenerator) {
+            $fn->returnType = Type::cell();
+            $this->sigs[$fn->name] = $fn->returnType;
+        }
         // An untyped return that actually yields a cell (e.g. `return $mixed`)
         // is `mixed` — adopt cell so the CALL expression is typed cell (callers
         // then unbox/dispatch by tag instead of reading the raw boxed bits, e.g.
@@ -689,7 +765,7 @@ trait InferNodes
         // unknown sig otherwise, so a chained `create()->method()` reads the
         // result as a raw pointer. Narrow to that object type.
         if ($rk === Type::KIND_UNKNOWN && $u !== null
-            && $u->kind === Type::KIND_OBJ && $u->class !== null) {
+            && (($u->kind === Type::KIND_OBJ && $u->class !== null) || $u->kind === Type::KIND_CLOSURE)) {
             $fn->returnType = $u;
             $this->sigs[$fn->name] = $u;
         }
@@ -941,6 +1017,9 @@ trait InferNodes
     private function inferStoreLocal(StoreLocal $node): Type
     {
         $valueType = $this->inferNode($node->value);
+        // a void call's value held in a temp (`@parse_str(implode('&', $q), $q)`: the result kept across the out-copy
+        // of `$q`) is php's null
+        if ($valueType->kind === Type::KIND_VOID) { $valueType = Type::null_(); }
         unset($this->narrowSlots[$node->name]);
         // The slot is a CELL for its whole lifetime — the store does not get to
         // narrow it back to what this particular value happens to be. The value
@@ -1010,8 +1089,9 @@ trait InferNodes
         // is polymorphic across the back-edge, so every store boxes and every read
         // dispatches by tag.
         if (isset($this->cellLoopLocals[$node->name])) {
-            $this->localTypes[$node->name] = Type::cell();
-            $node->type = Type::cell();
+            $slot = isset($this->numLoopLocals[$node->name]) ? Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT) : Type::cell();
+            $this->localTypes[$node->name] = $slot;
+            $node->type = $slot;
             return $node->type;
         }
         // The same discipline one frame over: a BY-REF CAPTURED local whose two
@@ -1023,6 +1103,28 @@ trait InferNodes
             $this->localTypes[$node->name] = Type::cell();
             $node->type = Type::cell();
             return $node->type;
+        }
+        // The alias of a CELL slot stays a cell: a store boxes instead of retyping the word.
+        if (isset($this->refBoundCell[$node->name])) {
+            $this->localTypes[$node->name] = Type::cell();
+            $node->type = Type::cell();
+            return $node->type;
+        }
+        // A store through a reference to a typed scalar property lands in that property: it
+        // takes the property's coercion and TypeError, and the slot keeps the property's type.
+        if (isset($this->refHeldType[$node->name])) {
+            $slotT = $this->refHeldType[$node->name];
+            $node->value = \Compile\Mir\Passes\TypeCheck::coerceScalar($node->value, $slotT, $this->refHeldMsg[$node->name]);
+            if ($slotT->kind === Type::KIND_FLOAT && $node->value->type->kind === Type::KIND_INT) {
+                $node->value = new \Compile\Mir\Cast('float', $node->value, Type::float_());
+            }
+            // a bool slot takes any scalar as its truth value (php's weak mode)
+            if ($slotT->kind === Type::KIND_BOOL && \in_array($node->value->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING], true)) {
+                $node->value = new \Compile\Mir\Cast('bool', $node->value, Type::bool_());
+            }
+            $this->localTypes[$node->name] = $slotT;
+            $node->type = $slotT;
+            return $slotT;
         }
         // The opposite pin: a slot whose representation a CALLEE owns
         // ({@see InferScans::scanRefPinnedNode} — `int &$pos` writes it back
@@ -1087,6 +1189,25 @@ trait InferNodes
         // back to a typed param (uasort's `$arr = $new` undecorate) leaves boxed
         // values that a later typed read renders raw. {@see emitCellArrayToTyped}
         $pt = $this->currentParamTypes[$node->name] ?? null;
+        // A concrete-element array stored through a BY-REF param that the emitter
+        // CELLIFIES on the way in (an object list, or a cell/unknown-element
+        // param: `EmitLlvmBuiltins::needsRefOutCellify` / `refStoreNeedsCellify`)
+        // leaves a cell buffer in the slot, so the name reads as one from here on.
+        // Typed by the value instead, the next `array_unshift` / `$sib[0] = v`
+        // stored raw words into the cell buffer (#776).
+        if ($pt !== null && isset($this->currentByRefParams[$node->name]) && $valueType->isArray()
+            && $valueType->element !== null) {
+            $vk = $valueType->element->kind;
+            // (a CELL slot, `?array &$out`, takes the array flat instead: its buffer keeps the value's elements)
+            $pe = $pt->isArray() ? $pt->element : null;
+            if ($pe !== null && ($vk === Type::KIND_OBJ || ($vk !== Type::KIND_CELL && $vk !== Type::KIND_UNKNOWN
+                && ($pe->kind === Type::KIND_CELL || $pe->kind === Type::KIND_UNKNOWN)))) {
+                $ct = $valueType->withoutShape()->withElement(Type::cell());
+                $this->localTypes[$node->name] = $ct;
+                $node->type = $ct;
+                return $ct;
+            }
+        }
         if ($pt !== null && $this->isDeCellifyStore($pt, $valueType)) {
             $this->localTypes[$node->name] = $pt;
             $node->type = $pt;
@@ -1130,6 +1251,18 @@ trait InferNodes
             $this->localTypes[$node->name] = Type::cell();
             $node->type = Type::cell();
             return $node->type;
+        }
+        // A `[]` handed by reference to a concrete-element param takes that param's type
+        // ({@see InferScans::scanByRefElemWiden}) — the `@var` the binding does not spell.
+        if ($node->declaredType === null && $node->value instanceof \Compile\Mir\ArrayLit && $node->value->elements === []
+            && !isset($this->cellElemLocals[$node->name])) {
+            $at = $this->byRefAdoptLocals[$this->inferFnName . "\0" . $node->name] ?? null;
+            if ($at !== null) {
+                $node->value->type = $at;
+                $this->localTypes[$node->name] = $at;
+                $node->type = $at;
+                return $at;
+            }
         }
         // An inline `/** @var T $x */` on the binding is authoritative: seed the
         // slot with the declared type (retyping an array-literal init to match
@@ -1285,15 +1418,47 @@ trait InferNodes
         // is typed cell because the ABI usually boxes ({@see
         // InferCalls::inferInvoke}) — true for a normal closure, never for this
         // one. Erased is the honest answer: it is the repr the slot already has.
-        if ($t->kind === Type::KIND_CELL) { $t = Type::unknown(); }
+        //
+        // A named function / method / static call is the other case: a by-ref function returning its untyped
+        // by-ref parameter (`function &id(&$p) { return $p; }`) hands back the
+        // address of a slot that IS a cell, so the alias is a cell and a store
+        // through it boxes.
+        // Natively a dynamic `$r = &$f()` always binds a box of a cell (the thunk's REF answer, else a fresh box:
+        // MemoryAbi::THUNK_REF_ARGC), so the alias IS a cell there.
+        if ($t->kind === Type::KIND_CELL && $node->call->kind === Node::KIND_INVOKE && \Manticore\CompileArgs::$backend !== 'native') { $t = Type::unknown(); }
         $this->localTypes[$node->target] = $t;
+        unset($this->refHeldType[$node->target], $this->refHeldMsg[$node->target], $this->refBoundCell[$node->target]);
+        if ($t->kind === Type::KIND_CELL) { $this->refBoundCell[$node->target] = true; }
         return Type::void();
     }
 
     private function inferRefAddr(\Compile\Mir\RefAddr_ $node): Type
     {
         $t = $this->inferNode($node->lvalue);
-        $this->localTypes[$node->target] = $node->erased ? Type::unknown() : $t;
+        // Natively every array slot is one buffer representation whatever its element class (the run-time hint says), so
+        // an erased alias of the array properties (`$r = &$this->$name`) is an erased array, not an untyped word.
+        $this->localTypes[$node->target] = $node->erased
+            ? ($t->isArray() && \Manticore\CompileArgs::$backend === 'native' ? Type::vec(Type::unknown()) : Type::unknown()) : $t;
+        unset($this->refHeldType[$node->target], $this->refHeldMsg[$node->target], $this->refBoundCell[$node->target]);
+        // The alias of a CELL slot (an untyped property, a cell element) stays a cell: what other holders store
+        // there is not this name's flow, so a store boxes and a read is the cell, never the last value stored here.
+        if (!$node->erased && $t->kind === Type::KIND_CELL) { $this->refBoundCell[$node->target] = true; }
+        // A reference to a typed scalar property keeps the property's type: php coerces (or
+        // throws) what is stored through it, and the slot is the property's raw word.
+        $pa = $node->lvalue;
+        if (!$node->erased && $pa instanceof PropertyAccess_ && $this->isScalarReprKind($t)) {
+            $cls = $pa->object->type->class ?? '';
+            while ($cls !== '' && isset($this->classes[$cls])) {
+                $cd = $this->classes[$cls];
+                if (isset($cd->propertyTypes[$pa->property])) {
+                    $this->refHeldType[$node->target] = $t;
+                    $this->refHeldMsg[$node->target] = 'Cannot assign string to reference held by property '
+                        . $cls . '::$' . $pa->property . ' of type ' . $t->toString();
+                    break;
+                }
+                $cls = $cd->parent;
+            }
+        }
         return Type::void();
     }
 
@@ -1318,6 +1483,7 @@ trait InferNodes
         if (isset($this->localTypes[$n->source])) {
             $this->localTypes[$n->target] = $this->localTypes[$n->source];
         }
+        unset($this->refHeldType[$n->target], $this->refHeldMsg[$n->target], $this->refBoundCell[$n->target]);
         return Type::void();
     }
 
@@ -1378,7 +1544,7 @@ trait InferNodes
             // array's element is a cell ({@see scanStaticLocalTypes}).
             $st = $this->staticLocalTypes[$n->cell] ?? null;
             if ($st !== null && $st->isArray() && $t->isArray() && $st->element !== null
-                && $st->element->kind === Type::KIND_CELL) {
+                && ($st->element->kind === Type::KIND_CELL || $this->isErasedArrayType($t))) {
                 $t = $st;
             }
         }
@@ -1436,10 +1602,19 @@ trait InferNodes
     private function unionWithErased(Type $known): Type
     {
         $e = $known->element;
-        if ($known->isShape() || $e === null || $e->kind === Type::KIND_CELL || $e->kind === Type::KIND_UNKNOWN) {
+        // (a literal shape claims its own keys and elements, not the erased side's: a cell-keyed assoc, as below)
+        if ($known->isShape()) { return Type::assoc(Type::cell(), Type::cell()); }
+        if ($e === null || $e->kind === Type::KIND_CELL || $e->kind === Type::KIND_UNKNOWN) {
             return $known;
         }
-        return $known->isAssoc() ? Type::assoc($known->key ?? Type::string_(), Type::cell()) : Type::vec(Type::cell());
+        return $known->key !== null ? Type::assoc($known->key, Type::cell()) : Type::vec(Type::cell());
+    }
+
+    private function erasedArr(Node $n, Type $t): bool
+    {
+        // ponytail: property reads only; a local that held `[]` is typed the same and is no evidence ({@see elemEvidence})
+        return !$t->isShape() && ($t->element === null || $t->element->kind === Type::KIND_UNKNOWN)
+            && ($n instanceof \Compile\Mir\PropertyAccess_ || $n instanceof \Compile\Mir\StaticProp_);
     }
 
     private function isArrayHintedParamLoad(Node $n): bool
@@ -1468,6 +1643,11 @@ trait InferNodes
         // raw element reads only its own.
         if (!$rt->isArray()) { return $this->unionWithErased($lt); }
         if (!$lt->isArray()) { return $this->unionWithErased($rt); }
+        // An UNKNOWN element of a property read is an erased array (a bare `array` property): its buffer carries its
+        // own element hint, as an erased side above.
+        // (a literal shape on the other side carries its keys, not the erased side's: a cell-keyed assoc)
+        if ($this->erasedArr($left, $lt)) { return $rt->isShape() ? Type::assoc(Type::cell(), Type::cell()) : $this->unionWithErased($rt); }
+        if ($this->erasedArr($right, $rt)) { return $lt->isShape() ? Type::assoc(Type::cell(), Type::cell()) : $this->unionWithErased($lt); }
         // An absent / UNKNOWN element is NO EVIDENCE, not a conflict: `[] + $l`
         // copies `$l`'s slots verbatim, so the result has exactly `$l`'s element
         // repr. Flooring that to a cell made the reader unbox raw string
@@ -1477,11 +1657,13 @@ trait InferNodes
         $elem = $le === null ? $re : ($re === null ? $le
             : ($this->sameElemShape($le, $re) ? $le : Type::cell()));
         if ($elem === null) { $elem = Type::unknown(); }
-        // An assoc on either side wins: a union NEVER renumbers, so a vec+assoc
-        // result keeps the string keys the assoc side contributes.
-        if ($lt->isAssoc() || $rt->isAssoc()) {
-            $lk = $lt->isAssoc() ? $lt->key : null;
-            $rk = $rt->isAssoc() ? $rt->key : null;
+        // A KEYED side (string or cell key) wins: a union NEVER renumbers, so a vec+assoc
+        // result keeps the keys the keyed side contributes. Keyed-ness, not isAssoc(): a
+        // cell-keyed operand (a `T[]` return over an erased body) answers isVec(), and the
+        // result fell to a vec whose packed reader walked its string keys as ints.
+        if ($lt->key !== null || $rt->key !== null) {
+            $lk = $lt->key;
+            $rk = $rt->key;
             $key = $lk === null ? $rk : ($rk === null ? $lk
                 : ($this->sameElemShape($lk, $rk) ? $lk : Type::cell()));
             if ($key === null) { $key = Type::string_(); }
@@ -1499,12 +1681,21 @@ trait InferNodes
         $lt = $this->inferNode($n->left);
         $rt = $this->inferNode($n->right);
         // PHP `/` is float UNLESS both operands are int and evenly divisible
-        // (then int). A runtime int|float result would have to ride a numeric
-        // cell, which cascades into array-index / concat / `+=` contexts that
-        // expect a raw scalar (net regression for a low-value parity nit); the
-        // literal case is folded in ConstFold instead. A variable `int / int`
-        // stays float.
-        $t = $this->operatorHookType($lt, $rt) ?? Type::float_();
+        // (then int): int|float whenever both sides may be an int, from the
+        // first inference on (a closure capture or a return typed here must
+        // not see a float that InlineClosures' `__mc_int_div` later makes an
+        // int|float). Two literals are folded by ConstFold when exact, so an
+        // unfolded pair is a float. The backends keep the result unboxed
+        // (docs/design/numeric-union.md).
+        $t = $this->operatorHookType($lt, $rt);
+        if ($t === null) {
+            $t = Type::float_();
+            $lits = $n->left->kind === Node::KIND_INT_CONST && $n->right->kind === Node::KIND_INT_CONST;
+            if ($lt->isNumPure() && $rt->isNumPure() && !$lits
+                && (Type::numericAtomsOf($lt) & Type::NUM_INT) !== 0 && (Type::numericAtomsOf($rt) & Type::NUM_INT) !== 0) {
+                $t = Type::numericCell(Type::NUM_INT | Type::NUM_FLOAT);
+            }
+        }
         $n->type = $t;
         return $t;
     }
@@ -1548,7 +1739,7 @@ trait InferNodes
         } else if ($t->isNumericCell()) {
             // `-$x` on an int|float cell stays a dynamic numeric cell (EmitLlvm
             // negates via tagged_sub, preserving the runtime tag).
-            $node->type = Type::numericCell();
+            $node->type = Type::numericCell(Type::arithAtoms($t, $t));
         } else if ($t->kind === Type::KIND_CELL) {
             // A mixed/untyped operand is unboxed to int and negated as a raw
             // integer (EmitLlvm coerceArithOperand) → the result is an int.
@@ -1642,12 +1833,88 @@ trait InferNodes
         return $node->type;
     }
 
+    /** A call back into the function being inferred: a plain call to it, or a method call on `$this` / `self::` to its own method. */
+    private function isSelfCall(Node $v): bool
+    {
+        if ($v instanceof Call) {
+            return $v->function === $this->inferFnName;
+        }
+        if ($v instanceof \Compile\Mir\MethodCall_) {
+            $o = $v->object;
+            return $o instanceof LoadLocal && $o->name === 'this'
+                && \str_ends_with($this->inferFnName, '__' . $v->method);
+        }
+        return false;
+    }
+
+    /**
+     * `$v` reads a call still typed `unknown` to the function being inferred, or to an untyped function that calls back
+     * into it (mutual recursion). Plain calls only: a method call may dispatch to an override.
+     */
+    private function readsRecursion(Node $v): bool
+    {
+        if ($v instanceof Call && $v->type->kind === Type::KIND_UNKNOWN
+            && ($v->function === $this->inferFnName || $this->callsBackInto($v->function, $this->inferFnName))) {
+            return true;
+        }
+        if ($v->kind === Node::KIND_CLOSURE) { return false; }
+        foreach (Walk::children($v) as $c) {
+            if ($this->readsRecursion($c)) { return true; }
+        }
+        return false;
+    }
+
+    /** Untyped user function `$g` reaches `$target` through plain calls to untyped functions. */
+    private function callsBackInto(string $g, string $target): bool
+    {
+        /** @var array<string, bool> $seen */
+        $seen = [];
+        $stack = [$g];
+        while ($stack !== []) {
+            $name = \array_pop($stack);
+            if (isset($seen[$name])) { continue; }
+            $seen[$name] = true;
+            $fd = $this->fnByName[$name] ?? null;
+            if ($fd === null || $fd->isExtern || ($this->sigs[$name] ?? $fd->returnType)->kind !== Type::KIND_UNKNOWN) { continue; }
+            if (!isset($this->recCallees[$name])) {
+                /** @var array<string, bool> $cs */
+                $cs = [];
+                $this->collectPlainCallees($fd->body, $cs);
+                $this->recCallees[$name] = $cs;
+            }
+            foreach ($this->recCallees[$name] as $c => $_) {
+                if ($c === $target) { return true; }
+                $stack[] = $c;
+            }
+        }
+        return false;
+    }
+
+    /** @param array<string, bool> $out */
+    private function collectPlainCallees(Node $n, array &$out): void
+    {
+        if ($n instanceof Call) { $out[$n->function] = true; }
+        foreach (Walk::children($n) as $c) { $this->collectPlainCallees($c, $out); }
+    }
+
     private function inferReturn(Return_ $node): Type
     {
         $value = $node->value;
         if ($value === null) { $this->fnBareReturn = true; }
         if ($value !== null) {
             $rt = $this->inferNode($value);
+            // `return self(...)` on every path: the function yields a value only if some call does ({@see inferFunctionOnce})
+            $rec = $rt->kind === Type::KIND_UNKNOWN && !isset($this->recOff[$this->inferFnName]) && $this->readsRecursion($value);
+            if ($rt->kind === Type::KIND_UNKNOWN && ($rec || $this->isSelfCall($value))) {
+                $this->fnSelfReturns++;
+                if ($rec) {
+                    // a recursion adds nothing the other returns do not (by induction on the call depth)
+                    $this->fnRecExcluded = true;
+                    return $node->type;
+                }
+            } else {
+                $this->fnOtherReturns++;
+            }
             if ($this->fnReturnUnion === null) {
                 $this->fnReturnUnion = $rt;
             } else {
@@ -1890,6 +2157,9 @@ trait InferNodes
         // the left's type (the historic behaviour).
         if ($lt->kind === Type::KIND_NULL) {
             $node->type = $rt;
+        } elseif ($rt->kind === Type::KIND_NULL && $lt->isArray() && \Manticore\CompileArgs::$backend === 'native') {
+            // `$a[$k] ?? null` over an array: natively `[]` is the null buffer, so php's null rides a cell (stdlib.md §15)
+            $node->type = Type::cell();
         } elseif ($this->armArrayJoin($lt, $rt) !== null) {
             $node->type = $this->armArrayJoin($lt, $rt);
         } elseif ($lt->kind === Type::KIND_UNKNOWN && $this->undeclaredPropRead($node->left)) {
@@ -1914,10 +2184,11 @@ trait InferNodes
             // array-access emit path already boxes both arms for a cell node.
             $node->type = $this->unifyToCell($lt, $rt);
         } elseif ($rt->kind === Type::KIND_NULL
-            && $node->left->kind === Node::KIND_ARRAY_ACCESS
+            && ($node->left->kind === Node::KIND_ARRAY_ACCESS || $node->left->kind === Node::KIND_PROPERTY_ACCESS)
             && ($lt->kind === Type::KIND_INT || $lt->kind === Type::KIND_FLOAT
                 || $lt->kind === Type::KIND_BOOL || $lt->kind === Type::KIND_UNKNOWN)) {
-            // `$arr[$k] ?? null`: the key may be ABSENT. The emit path already
+            // `$arr[$k] ?? null` / `$o->p ?? null`: the key (an unset or uninitialized property, one only some
+            // subclasses declare) may be ABSENT. The emit path already
             // picks the null default by isset, but a raw-scalar result type would
             // coerce that null arm to 0 — colliding with a present 0 and defeating
             // `=== null` / var_dump. Ride a tagged cell so real null survives (a
@@ -1980,6 +2251,13 @@ trait InferNodes
      * keys over a buffer that may hold int ones, and left the arms two different
      * shapes, so the conditional stayed a borrow and its stored value dangled.
      */
+    /** Two concrete element types that are not the same representation. */
+    private function armElemsDisagree(?Type $a, ?Type $b): bool
+    {
+        if ($a === null || $b === null || $a->kind === Type::KIND_UNKNOWN || $b->kind === Type::KIND_UNKNOWN) { return false; }
+        return $a->kind !== $b->kind || ($a->class ?? '') !== ($b->class ?? '');
+    }
+
     private function armArrayJoin(Type $a, Type $b): ?Type
     {
         if (!$a->isArray() || !$b->isArray()) { return null; }
@@ -1999,7 +2277,11 @@ trait InferNodes
         $be = $b->element;
         if ($ae === null || $be === null) { return null; }
         if ($ae->kind === Type::KIND_UNKNOWN || $be->kind === Type::KIND_UNKNOWN) { return null; }
-        if ($ae->kind === $be->kind) { return null; }
+        // Two enums (or an enum beside a class) ride as ORDINALS: `$c ? E::cases() : F::cases()` read F's ordinals as
+        // E's cases under the then-arm's type. Elements of distinct classes there are a cell, each arm boxing its own.
+        $enumPair = $ae->kind === Type::KIND_OBJ && $be->kind === Type::KIND_OBJ && ($ae->class ?? '') !== ($be->class ?? '')
+            && (isset($this->enums[$ae->class ?? '']) || isset($this->enums[$be->class ?? '']));
+        if ($ae->kind === $be->kind && !$enumPair) { return null; }
         if ($a->isAssoc()) {
             $ak = $a->key;
             $bk = $b->key;
@@ -2082,11 +2364,26 @@ trait InferNodes
         // for both. A vec's absent key is INT keys, so `$c ? ["x" => "1"] :
         // ["2"]` typed the int arm's key as a string and its foreach printed
         // `=2` for key 0. Join them — {@see Type::unionWith} lifts the channel
-        // to a self-describing CELL key. Only this shape: taking the then-arm
-        // is right for two arrays that agree, and joining their ELEMENTS as
-        // well would erase a `vec[int]` / `vec[string]` pair to unknown.
+        // to a self-describing CELL key. Two concrete elements that disagree
+        // (`vec[int]` beside an int-keyed `vec[cell]` from an erased call) are a
+        // CELL element, as {@see armArrayJoin} answers: the element union is
+        // `unknown`, which a later join with `vec[int]` defers to, reading the
+        // cell buffer as raw ints. armCoerce cellifies the concrete arm.
         elseif ($t->isArray() && $e->isArray()
-            && ($t->key !== null) !== ($e->key !== null)) { $node->type = $t->unionWith($e); }
+            && ($t->key !== null) !== ($e->key !== null)) {
+            $u = $t->unionWith($e);
+            $node->type = $u->key !== null && $u->element !== null && $u->element->kind === Type::KIND_UNKNOWN
+                && $this->armElemsDisagree($t->element, $e->element)
+                ? Type::assoc($u->key, Type::cell()) : $u;
+        }
+        // One arm's elements cells, the other's a typed class (DateCaster's `$f ? $p : $p + $a` over an erased `$a`):
+        // cells, as the typed arm can be boxed into and the cell one cannot be read as the other's class.
+        elseif ($t->isArray() && $e->isArray() && $t->element !== null && $e->element !== null
+            && ($t->element->kind === Type::KIND_CELL) !== ($e->element->kind === Type::KIND_CELL)
+            && $t->element->kind !== Type::KIND_UNKNOWN && $e->element->kind !== Type::KIND_UNKNOWN) {
+            $node->type = $t->key === null && $e->key === null ? Type::vec(Type::cell())
+                : Type::assoc($t->key !== null && $e->key !== null && $t->key->kind === $e->key->kind ? $t->key : Type::cell(), Type::cell());
+        }
         elseif ($this->armArrayJoin($t, $e) !== null) { $node->type = $this->armArrayJoin($t, $e); }
         elseif ($t->kind === $e->kind)        { $node->type = $t; }
         elseif (($t->kind === Type::KIND_OBJ || $t->kind === Type::KIND_UNION)
@@ -2123,6 +2420,11 @@ trait InferNodes
             // this the result types `unknown` and e.g. the float rides as a raw
             // i64 → echo renders 0. A numeric (int|float) union stays arith-able.
             $node->type = $this->unifyToCell($t, $e);
+        }
+        elseif (($t->kind === Type::KIND_CLOSURE && $this->isValueKind($e)) || ($e->kind === Type::KIND_CLOSURE && $this->isValueKind($t))) {
+            // a Closure value beside a closure literal's object or another value (`$rev ? static fn … : $sort(...)`):
+            // a cell, which carries a closure as the object it is; `unknown` has no representation
+            $node->type = Type::cell();
         }
         else { $node->type = Type::unknown(); }
         return $node->type;
@@ -2448,6 +2750,13 @@ trait InferNodes
             elseif ($bt->kind === Type::KIND_NULL && $this->isValueKind($result)) {
                 $result = $this->nullableOf($result);
             }
+            // a `callable` arm beside a `null` one stays callable, as a ternary pairs them (null is the empty callable)
+            elseif ($result->kind === Type::KIND_NULL && $bt->kind === Type::KIND_CLOSURE) { $result = $bt; }
+            elseif ($bt->kind === Type::KIND_NULL && $result->kind === Type::KIND_CLOSURE) { /* keep */ }
+            // an object arm beside a `null` one: the object type, whose null is the 0 word — as a plain ternary pairs them
+            // (`default => null` of PhpConfigReferenceDumpPass::getConfiguration)
+            elseif ($result->kind === Type::KIND_NULL && ($bt->kind === Type::KIND_OBJ || $bt->kind === Type::KIND_UNION) && !isset($this->enums[$bt->class ?? ''])) { $result = $bt; }
+            elseif ($bt->kind === Type::KIND_NULL && ($result->kind === Type::KIND_OBJ || $result->kind === Type::KIND_UNION) && !isset($this->enums[$result->class ?? ''])) { /* keep */ }
             else { $result = Type::unknown(); }
         }
         $this->localTypes = $exit ?? $condState;
@@ -2721,7 +3030,8 @@ trait InferNodes
                 }
             }
         }
-        if ($at->kind === Type::KIND_CELL || $at->kind === Type::KIND_UNKNOWN) {
+        // (a `callable` may be an array callable: `method_exists(...$controller)` reads `$controller[0]`)
+        if ($at->kind === Type::KIND_CELL || $at->kind === Type::KIND_UNKNOWN || $at->kind === Type::KIND_CLOSURE) {
             $node->type = Type::cell();
         }
         // `$s[$i]` on a string yields a 1-char string.

@@ -13,6 +13,7 @@ graphify-out/
 !tests/expected/*.out
 !tests/bootstrap/expected/*.out
 !tests/aot/expected/*.out
+!tests/native/expected/*.out
 !tests/audit/probes/expected/*.out
 !tests/generic/cases/*.out
 

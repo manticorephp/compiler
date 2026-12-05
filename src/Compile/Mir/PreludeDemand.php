@@ -124,6 +124,27 @@ final class PreludeDemand
         'is_callable' => true, 'defined' => true, 'constant' => true, 'method_exists' => true, 'property_exists' => true,
         'is_a' => true, 'is_subclass_of' => true, 'class_implements' => true, 'class_parents' => true, 'get_class_methods' => true];
 
+    private const CALLABLE_TAKERS = ['call_user_func' => true, 'call_user_func_array' => true, 'array_map' => true,
+        'is_callable' => true, 'function_exists' => true, 'iterator_apply' => true, 'register_shutdown_function' => true,
+        'set_error_handler' => true, 'set_exception_handler' => true, 'spl_autoload_register' => true, 'forward_static_call' => true];
+
+    /**
+     * A string literal that spells a function name in a callable position: assigned (`$f = 'sort'`), returned,
+     * a ternary arm, or the first argument of a callable-taking function. The run-time call `$f(...)` reaches the
+     * prelude body only if the gate saw the name, and a literal anywhere else (a table key, a comparison, a list
+     * of names the compiler itself carries) is data that must not pull a prelude file in.
+     * @param Token[] $toks
+     */
+    private static function literalUsedAsCallable(array $toks, int $i): bool
+    {
+        if ($i < 1 || \preg_match('/^["\']\\\\?[A-Za-z_][A-Za-z0-9_]*["\']$/', $toks[$i]->lexeme) !== 1) { return false; }
+        $p = $toks[$i - 1];
+        if ($p->kind === TokenKind::Equals || $p->kind === TokenKind::Question || $p->kind === TokenKind::Colon) { return true; }
+        if ($p->kind === TokenKind::Keyword) { return \strtolower($p->lexeme) === 'return'; }
+        return $p->kind === TokenKind::OpenParen && $i >= 2 && $toks[$i - 2]->kind === TokenKind::Identifier
+            && isset(self::CALLABLE_TAKERS[\strtolower($toks[$i - 2]->lexeme)]);
+    }
+
     /** @param Token[] $toks */
     private static function literalUsedAsName(array $toks, int $i): bool
     {
@@ -205,6 +226,48 @@ final class PreludeDemand
 
     /** A class-name lookup (`class_exists`, `new ReflectionClass`, …) whose name is computed at run time. */
     private bool $dynClassLookup = false;
+
+    /** `$x instanceof $t` / `instanceof (expr)` / `is_a($x, <not a literal>)`: a class test against a run-time class. */
+    private bool $dynInstanceof = false;
+
+    public function dynInstanceof(): bool
+    {
+        return $this->dynInstanceof;
+    }
+
+    /**
+     * `is_a(` / `is_subclass_of(` at `$at` (the `(`): is its second argument something other than a string literal, its
+     * first a string literal (a class-name subject) or is there a third (allow_string)? Each needs the class registry.
+     * @param Token[] $toks
+     */
+    private static function dynClassArg(array $toks, int $at, int $n): bool
+    {
+        if ($at + 1 < $n && $toks[$at + 1]->kind === TokenKind::StringLiteral) {
+            return true;
+        }
+        $depth = 0;
+        $commas = 0;
+        for ($j = $at + 1; $j < $n; $j++) {
+            $k = $toks[$j]->kind;
+            if ($k === TokenKind::OpenParen || $k === TokenKind::OpenBracket || $k === TokenKind::OpenBrace) {
+                $depth++;
+            } elseif ($k === TokenKind::CloseParen || $k === TokenKind::CloseBracket || $k === TokenKind::CloseBrace) {
+                if ($depth === 0) {
+                    return false;
+                }
+                $depth--;
+            } elseif ($k === TokenKind::Comma && $depth === 0) {
+                if (++$commas > 1) {
+                    return true;
+                }
+                $nk = $j + 2 < $n ? $toks[$j + 2]->kind : '';
+                if (!($j + 1 < $n && $toks[$j + 1]->kind === TokenKind::StringLiteral && ($nk === TokenKind::CloseParen || $nk === TokenKind::Comma))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 
     /**
      * Any built-in class may be asked for by a name the source never spells, so
@@ -391,6 +454,9 @@ final class PreludeDemand
                     $this->mysqliLit = true;
                 }
                 $this->walkInterpolation($t->lexeme);
+                if (self::literalUsedAsCallable($toks, $i)) {
+                    $this->calls[\strtolower(\ltrim(\substr($t->lexeme, 1, -1), '\\'))] = true;
+                }
                 $i = $i + 1;
                 continue;
             }
@@ -406,12 +472,20 @@ final class PreludeDemand
                 && ($toks[$i + 1]->kind === TokenKind::Variable || $toks[$i + 1]->kind === TokenKind::OpenParen)) {
                 $this->dynClassLookup = true;
             }
+            if ($kind === TokenKind::Keyword && \strtolower($t->lexeme) === 'instanceof' && $i + 1 < $n
+                && ($toks[$i + 1]->kind === TokenKind::Variable || $toks[$i + 1]->kind === TokenKind::OpenParen)) {
+                $this->dynInstanceof = true;
+            }
             if ($kind !== TokenKind::Identifier) {
                 $i = $i + 1;
                 continue;
             }
             $lower = \strtolower($t->lexeme);
             $this->names[$lower] = true;
+            if (($lower === 'is_a' || $lower === 'is_subclass_of') && $i + 1 < $n && $toks[$i + 1]->kind === TokenKind::OpenParen
+                && self::dynClassArg($toks, $i + 1, $n)) {
+                $this->dynInstanceof = true;
+            }
             $pm = $i > 0 ? $toks[$i - 1]->kind : '';
             if ($pm !== TokenKind::Arrow && $pm !== TokenKind::NullsafeArrow && $pm !== TokenKind::DoubleColon) { $this->globalNames[$lower] = true; }
             if ($lower === 'pdo') { $this->noteDsnSite($toks, $i, $n); }

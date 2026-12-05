@@ -1,0 +1,11 @@
+array(2) {
+  [0]=>
+  array(1) {
+    [0]=>
+    string(3) "get"
+  }
+  [1]=>
+  array(0) {
+  }
+}
+Error: Call to undefined function mc_no_such_parse_body()

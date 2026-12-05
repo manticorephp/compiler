@@ -1,0 +1,14 @@
+set x
+set y
+int(40)
+get x
+int(10)
+get y
+int(10)
+get zz
+NULL
+set data
+get data
+string(7) "private"
+1288890
+flat

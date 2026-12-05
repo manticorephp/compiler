@@ -91,6 +91,8 @@ final class OwnershipFlow implements Pass
     private array $enums = [];
     /** @var array<string, bool> */
     private array $closureFns = [];
+    /** @var array<string, string> fn → one '0'/'1' per param: a by-ref `array` param (native: an untyped arg handed there is an array) */
+    private array $arrRefMasks = [];
     /** @var string[] */
     private array $errors = [];
 
@@ -191,6 +193,7 @@ final class OwnershipFlow implements Pass
         $this->errors = [];
         $refMasks = [];
         $refVariadic = [];
+        $this->arrRefMasks = [];
         // One '0'/'1' per param, a STRING: a map of nested bool arrays handed to
         // the constructor below is typed `vec[vec[…]]` by the previous compiler
         // generation, which then read every mask as all-by-ref — and the
@@ -204,6 +207,11 @@ final class OwnershipFlow implements Pass
             }
             $refMasks[$fn->name] = $mask;
             $refVariadic[$fn->name] = $tail;
+            $am = '';
+            foreach ($fn->params as $p) {
+                $am .= $p->byRef && $p->arrayHinted ? '1' : '0';
+            }
+            $this->arrRefMasks[$fn->name] = $am;
         }
         $this->mixedSlots = new MixedSlots($this->own, $this->enums, $this->classes, $refMasks,
             $refVariadic, $module->closureCaptures);
@@ -217,6 +225,7 @@ final class OwnershipFlow implements Pass
                 $this->retry = false;
                 $this->lowerFunction($fn);
             }
+            $this->markBoxBack($fn);
         }
         foreach ($this->errors as $e) { $module->ownFlowErrors[] = $e; }
         $module->markPassApplied(self::NAME);
@@ -335,6 +344,15 @@ final class OwnershipFlow implements Pass
                 $genParams[$p->name] = $k;
                 continue;
             }
+            if ($ks === '' && $p->type->kind === Type::KIND_UNKNOWN && !$p->arrayHinted && !$p->variadic && !$fn->isGenerator
+                && \Manticore\CompileArgs::$backend === 'native' && $this->wholeToArrRef($fn->body, $p->name)) {
+                // natively an untyped name handed whole to a by-ref `array` param is that array (the callee's box class);
+                // the callee's write releases what the slot held, so the borrowed value takes the frame's own count
+                // first (the by-ref-argument retain below), and the frame releases what it ends with
+                $k = $this->intern($p->name, Ownership::ERASED_ARR, $p->type);
+                $entry[$p->name] = OwnLattice::borrow($k);
+                continue;
+            }
             if ($ks === '') { continue; }
             $k = $this->intern($p->name, $ks, $p->type);
             // A generator's frame outlives the call that made it, so it owns
@@ -350,7 +368,11 @@ final class OwnershipFlow implements Pass
                 $this->noteOwnKey($p->name, $k);
                 continue;
             }
-            if (!$p->variadic && $p->type->kind === Type::KIND_CELL && isset($mutatedAny[$p->name])) {
+            // A string param written by offset (`$s[0] = 'x'`) owns a +1 too: the
+            // write separates a shared buffer, and a borrowed one (rc 1 in the
+            // caller) was written in place — the caller's string changed (#805).
+            if (!$p->variadic && ($p->type->kind === Type::KIND_CELL || $p->type->kind === Type::KIND_STRING)
+                && isset($mutatedAny[$p->name])) {
                 $entry[$p->name] = $k;
                 $entryRetain[$p->name] = $k;
                 continue;
@@ -1395,7 +1417,8 @@ final class OwnershipFlow implements Pass
         $key = $fe->keyVar;
         if ($key !== null && !isset($this->excluded[$key])) {
             $at = $fe->array->type;
-            $kt = $at->isArray() ? ($at->key ?? Type::cell()) : Type::cell();
+            // a vec (no key type) hands out int keys, as {@see InferNodes::inferForeach} types them
+            $kt = $at->isArray() ? ($at->key ?? Type::int_()) : Type::cell();
             // A string-keyed array hands its keys out as cells too (an int key
             // is a canonicalised numeric string, {@see InferNodes::inferForeach}).
             if ($kt->kind === Type::KIND_UNKNOWN || $kt->kind === Type::KIND_STRING) { $kt = Type::cell(); }
@@ -2040,7 +2063,85 @@ final class OwnershipFlow implements Pass
 
     // ── typed reads (a base-Node field read resolves by offset natively) ──
 
+    /** Plan the boxes: place the sink boxes ({@see MaterializeBoxes::sinks}), then
+     *  {@see \Compile\Mir\Box_::$owned} on every materialized box, {@see \Compile\Mir\Box_::$retain}
+     *  on every sink box, and {@see StoreLocal::$boxBack} on every store that boxes a
+     *  typed value into a cell slot, from this function's `own_local` registrations. */
+    private function markBoxBack(FunctionDef $fn): void
+    {
+        /** @var array<string, true> $owned */
+        $owned = [];
+        $this->collectOwnedNames($fn->body, $owned);
+        MaterializeBoxes::sinks($fn, $this->classes);
+        $this->markBoxBackIn($fn, $fn->body, $owned);
+    }
+
+    /** @param array<string, true> $owned */
+    private function collectOwnedNames(Node $n, array &$owned): void
+    {
+        if ($n->kind === Node::KIND_MEMORY_OP) {
+            $mo = self::asMemoryOp($n);
+            if (($mo->op === 'own_local' || $mo->op === 'own_local_b')
+                && $mo->target !== null && $mo->target->kind === Node::KIND_LOAD_LOCAL) {
+                $owned[self::asLoadLocal($mo->target)->name] = true;
+            }
+            return;
+        }
+        foreach (Walk::children($n) as $c) { $this->collectOwnedNames($c, $owned); }
+    }
+
+    /** @param array<string, true> $owned */
+    private function markBoxBackIn(FunctionDef $fn, Node $n, array $owned): void
+    {
+        if ($n->kind === Node::KIND_BOX) {
+            // A sink keeps the cell: it co-owns a borrowed payload (a scalar operand box answers '').
+            $b = self::asBox($n);
+            $b->owned = Ownership::boxMints($b);
+            $b->retain = $this->own->storeRetainFlavor($b->value, null);
+        }
+        if ($n->kind === Node::KIND_STORE_LOCAL) {
+            $sl = self::asStoreLocal($n);
+            $v = $sl->value;
+            if ($sl->type->kind === Type::KIND_CELL && $v->type->kind !== Type::KIND_CELL) {
+                $selfBox = $v->kind === Node::KIND_LOAD_LOCAL && self::asLoadLocal($v)->name === $sl->name;
+                $f = 0;
+                if (!$selfBox && isset($owned[$sl->name])) { $f = $f | StoreLocal::BOX_REBIND; }
+                if (\Compile\Mir\AliasOwn::coOwns($v)) { $f = $f | StoreLocal::BOX_COOWNS; }
+                if ($selfBox && $v->type->kind === Type::KIND_ARRAY && $sl->ownOld !== null) {
+                    $f = $f | StoreLocal::BOX_SELF_DROP;
+                }
+                $sl->boxBack = $f;
+            }
+        }
+        foreach (Walk::children($n) as $c) { $this->markBoxBackIn($fn, $c, $owned); }
+        if ($n->kind === Node::KIND_RETURN) {
+            // A return hands the caller the +1 {@see Ownership::returnRetain} names: none for a moved local.
+            $r = self::asReturn($n);
+            if ($r->value !== null && $r->value->kind === Node::KIND_BOX) {
+                $b = self::asBox($r->value);
+                $v = $b->value;
+                $moved = $r->ownMove && $v->kind === Node::KIND_LOAD_LOCAL && isset($owned[self::asLoadLocal($v)->name]);
+                if ($this->own->returnRetain($v, $fn->returnType, false, false, $moved) !== Ownership::RET_CELL_PAYLOAD) { $b->retain = ''; }
+            }
+        }
+        if (($n->kind === Node::KIND_TERNARY || $n->kind === Node::KIND_MATCH) && !$this->own->condOwnedTemp($n)) {
+            // An arm of a conditional that is no owned temp hands out what it read, no +1.
+            /** @var Node[] $arms */
+            $arms = [];
+            if ($n->kind === Node::KIND_TERNARY) {
+                $arms = Walk::children($n);
+            } else {
+                foreach (self::asMatch($n)->arms as $ma) { $arms[] = $ma->body; }
+            }
+            foreach ($arms as $x) {
+                if ($x->kind === Node::KIND_BOX) { self::asBox($x)->retain = ''; }
+            }
+        }
+    }
+
     private static function asStoreLocal(Node $n): StoreLocal { return $n; }
+    private static function asBox(Node $n): \Compile\Mir\Box_ { return $n; }
+    private static function asMatch(Node $n): \Compile\Mir\Match_ { return $n; }
     private static function asLoadLocal(Node $n): LoadLocal { return $n; }
     private static function asForeach(Node $n): Foreach_ { return $n; }
     private static function asUnset(Node $n): Unset_ { return $n; }
@@ -2050,6 +2151,25 @@ final class OwnershipFlow implements Pass
     private static function asIf(Node $n): If_ { return $n; }
     private static function asFor(Node $n): For_ { return $n; }
     private static function asCall(Node $n): \Compile\Mir\Call { return $n; }
+
+    /** Is `$name` an argument, whole, of a free call's by-ref `array` param anywhere under `$n`? */
+    private function wholeToArrRef(Node $n, string $name): bool
+    {
+        if ($n->kind === Node::KIND_CALL) {
+            $c = self::asCall($n);
+            $fname = $c->function;
+            $mp = \strpos($fname, '$mono$');
+            if ($mp !== false) { $fname = \substr($fname, 0, $mp); }
+            $am = $this->arrRefMasks[$fname] ?? '';
+            foreach ($c->args as $i => $a) {
+                if ($i < \strlen($am) && $am[$i] === '1' && $a->kind === Node::KIND_LOAD_LOCAL && self::asLoadLocal($a)->name === $name) { return true; }
+            }
+        }
+        foreach (Walk::children($n) as $ch) {
+            if ($this->wholeToArrRef($ch, $name)) { return true; }
+        }
+        return false;
+    }
     private static function asMethodCall(Node $n): \Compile\Mir\MethodCall_ { return $n; }
     private static function asStaticCall(Node $n): \Compile\Mir\StaticCall_ { return $n; }
     private static function asNewObj(Node $n): \Compile\Mir\NewObj { return $n; }

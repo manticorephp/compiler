@@ -99,6 +99,29 @@ final class Param
      *  handed to `newFromBuilder($attributes)`); {@see Passes\InferTypes::withdrawDocArrayClaims}. */
     public bool $docOnly = false;
 
+    /** A by-ref param whose callee KEEPS a reference to it past the call (stores it, aliases it into a
+     *  kept reference, captures it, forwards it to a keeper): {@see Passes\VivifyRefArgs::computeRefStoring},
+     *  a fixpoint over the module, conservative for dispatch. The caller's slot must then be a counted box. */
+    public bool $refKept = false;
+
+    /** The declared hint admits null (`?T`, `T|null`, `mixed`, none): a null argument is not a TypeError even when
+     *  the slot's type is a non-null scalar (`?string` lowers to `string`, null being the null pointer). Read by the
+     *  native backend's typed boundaries; appended, never reordered. */
+    public bool $nullHinted = false;
+
+    /** A {@see Passes\Monomorphize} clone's specialization dimension: its type is the key the clone was cut for
+     *  (the call sites' repr), so the call-site element scan never re-refines it. Appended, never reordered. */
+    public bool $monoDim = false;
+
+    /** The ELEMENT type of this array param is a docblock claim (`@param int[] $x`, `array<string, Foo>`) over a bare
+     *  `array` or no native type, in a user function. php does not check it; this compiler does: no call site floors
+     *  or re-refines it, and an argument whose values break it meets the typed boundary (TypeError at the site).
+     *  Cleared for prelude and imported bodies ({@see Passes\InferTypes::withdrawDocArrayClaims}). Appended, never reordered. */
+    public bool $docElemClaim = false;
+
+    /** The claimed array type itself ({@see $docElemClaim}): kept when a cell site floors the param to cell elements,
+     *  so the callee checks the claim at entry (EmitLlvm, `__mir_claim_check`). Appended, never reordered. */
+    public ?Type $docClaim = null;
     /** {@see \Parser\Ast\Param::$nullRejectHint}. */
     public string $nullRejectHint = '';
 }

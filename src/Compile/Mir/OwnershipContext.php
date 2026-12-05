@@ -47,7 +47,7 @@ final class OwnershipContext
     public array $interfaceAncestors = [];
 
     /** @var string[] builtins whose result is a BORROW ({@see AliasOwn::borrowingBuiltins}) */
-    public array $borrowingBuiltins = [];
+    public array $borrowingBuiltins = [];  /** {@see Module::$isLibraryModule}: its classes go into a `.sig` other programs read */ public bool $isLibrary = false;
 
     public static function fromModule(Module $module): self
     {
@@ -67,7 +67,7 @@ final class OwnershipContext
         $c->byRefMethodNames = $module->byRefMethodNames;
         $c->byRefBodiless = $module->byRefBodiless;
         $c->interfaceAncestors = $module->interfaceAncestors;
-        $c->borrowingBuiltins = AliasOwn::borrowingBuiltins();
+        $c->borrowingBuiltins = AliasOwn::borrowingBuiltins(); $c->isLibrary = $module->isLibraryModule;
         return $c;
     }
 }
