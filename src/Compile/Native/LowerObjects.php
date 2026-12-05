@@ -1005,7 +1005,9 @@ trait LowerObjects
             $cak = self::kind($ca->type);
             if ($pk === 'c' || ($cak === 'c' && $ca->kind !== Node::KIND_NULL_CONST)
                 || (self::enumOf($ca->type) === null && self::enumOf($p->type) === null && (($pk === 'a' && \in_array($cak, ['i', 'f', 's', 'o'], true))
-                    || ($pk === 'o' && \in_array($cak, ['i', 'f', 's', 'a'], true)) || (($pk === 'i' || $pk === 'f') && ($cak === 'a' || $cak === 'o'))))) {
+                    || ($pk === 'o' && \in_array($cak, ['i', 'f', 's', 'a'], true)) || (($pk === 'i' || $pk === 'f') && ($cak === 'a' || $cak === 'o'))
+                    // a string at an int / float parameter (a cell receiver's other-class arm): php's coercion or TypeError at the boundary
+                    || (($p->type->kind === Type::KIND_INT || $p->type->kind === Type::KIND_FLOAT) && $cak === 's' && $ca->kind !== Node::KIND_NULL_CONST)))) {
                 // (a value php never coerces to the parameter's class — a scalar at an array parameter, a string at an
                 // object one in a late-static `new static(…)` copy for a subclass whose constructor differs — a call the
                 // front end proved cannot succeed: boxed, so the boundary raises php's TypeError when it runs)
@@ -1033,7 +1035,9 @@ trait LowerObjects
                 continue;
             }
             if ($pk === 'a' && self::kind($a->type) === 'a' && self::cellElems($a->type) && $p->type->isArray() && $p->type->element !== null
-                && !self::cellElems($p->type) && $p->type->element->kind !== Type::KIND_UNKNOWN) {
+                && !self::cellElems($p->type) && $p->type->element->kind !== Type::KIND_UNKNOWN
+                // (the empty literal, a default `= []`, has no element to misread: it fits any element class)
+                && !($a instanceof \Compile\Mir\ArrayLit && $a->elements === [])) {
                 // a cell-element array into a parameter the front end narrowed to raw elements of a class TYPED cannot
                 // convert into (`vec[vec[int]]`): reading cells as raw words would be garbage
                 $this->reject('cell-element array ' . $a->type->toString() . ' into ' . $fd->name . '($' . $p->name . ': ' . $p->type->toString() . ')', $a->kind);

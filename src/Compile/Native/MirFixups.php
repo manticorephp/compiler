@@ -45,6 +45,7 @@ final class MirFixups
         self::erasedFuncArgs($m);
         ClassTable::$throwableStr = false;
         ReflData::$lits = [];
+        self::reflectScan($m);
         self::$rebinds = false;
         self::$quietReads = [];
         self::$shapeWhere = [];
@@ -109,13 +110,6 @@ final class MirFixups
             $stack = [$fd->body];
             while ($stack !== []) {
                 $n = \array_pop($stack);
-                if ($n instanceof \Compile\Mir\Call && ($n->function === 'is_a' || $n->function === 'is_subclass_of') && $user
-                    && \count($n->args) >= 2 && (!($n->args[1] instanceof \Compile\Mir\StringConst)
-                        || ((\count($n->args) === 3 || $n->function === 'is_subclass_of') && $n->args[0]->type->kind !== Type::KIND_OBJ))) {
-                    // a runtime class name (the target, or a class-string subject): the registry answers it (LowerBuiltins),
-                    // every class is in it
-                    $m->reflectAll = true;
-                }
                 if ($n instanceof \Compile\Mir\Closure_ && isset($lateThis[$n->id]) && isset($n->captures[$lateThis[$n->id]])
                     && $n->captures[$lateThis[$n->id]]->type->kind === Type::KIND_UNKNOWN) {
                     $n->captures[$lateThis[$n->id]] = new \Compile\Mir\NullConst(Type::cell());
@@ -232,15 +226,6 @@ final class MirFixups
                     // an untyped `new $c`: the object as a cell ({@see LowerRefl::newDyn})
                     $n->type = Type::cell();
                 }
-                if (($n instanceof \Compile\Mir\MethodCall_ && $user && \in_array(\strtolower($n->method), ['getpathinfo', 'getfileinfo', 'openfile'], true))
-                    || ($n instanceof \Compile\Mir\NewObj && $user && \in_array(\strtolower($n->class), ['filesystemiterator', 'globiterator', 'recursivedirectoryiterator'], true))) {
-                    // (a FilesystemIterator's current() is its getFileInfo())
-                    // SplFileInfo's prelude methods `new $c` over the info / file class: the registry builds it
-                    $m->reflectAll = true;
-                    // the default info / file classes are named by the prelude, not by a user string
-                    ReflData::$lits['splfileinfo'] = true;
-                    ReflData::$lits['splfileobject'] = true;
-                }
                 if ($n instanceof \Compile\Mir\NewDynObj && !$user && $n->classExpr instanceof LoadLocal) {
                     // internal code naming its class in a local (`$cls = 'Filter\\FilterFailedException'; new $cls(…)`: the
                     // stdlib cannot spell a prelude class): that class is rooted in the registry ({@see ReflData::roots})
@@ -252,10 +237,6 @@ final class MirFixups
                             }
                         }
                     }
-                }
-                if ($n instanceof \Compile\Mir\NewDynObj && $user) {
-                    // `new $c` builds through the reflection registry ({@see LowerRefl::newDyn}): every class is in it
-                    $m->reflectAll = true;
                 }
                 if ($n instanceof \Compile\Mir\Invoke_ && $n->callee instanceof \Compile\Mir\DynProp_) {
                     // `$o->$m(args)`: the callable array `[$o, $m]` (the dynamic-call tables find the method)
@@ -442,6 +423,51 @@ final class MirFixups
                 $n = \array_pop($stack);
                 if ($n instanceof \Compile\Mir\StringConst) {
                     ReflData::$lits[\strtolower(\ltrim($n->value, '\\'))] = true;
+                }
+                foreach ($n->children() as $c) {
+                    if ($c !== null) {
+                        $stack[] = $c;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * The user code that puts every class into the reflection registry (`$m->reflectAll`, and the lits the info classes
+     * need): a run-time class name, `new $c`, SplFileInfo's prelude methods. {@see run} applies it before the fixups; the
+     * stdlib rounds apply it before their extern walk ({@see Lower::externCallees}), so the walk reaches the methods the
+     * registry roots (their stdlib callees are then demanded in round 0, not met as bodiless externs by the final walk).
+     */
+    public static function reflectScan(Module $m): void
+    {
+        foreach ($m->functions as $fd) {
+            if (!self::userCode($m, $fd)) {
+                continue;
+            }
+            /** @var Node[] $stack */
+            $stack = [$fd->body];
+            while ($stack !== []) {
+                $n = \array_pop($stack);
+                if ($n instanceof \Compile\Mir\Call && ($n->function === 'is_a' || $n->function === 'is_subclass_of')
+                    && \count($n->args) >= 2 && (!($n->args[1] instanceof \Compile\Mir\StringConst)
+                        || ((\count($n->args) === 3 || $n->function === 'is_subclass_of') && $n->args[0]->type->kind !== Type::KIND_OBJ))) {
+                    // a runtime class name (the target, or a class-string subject): the registry answers it (LowerBuiltins),
+                    // every class is in it
+                    $m->reflectAll = true;
+                }
+                if (($n instanceof \Compile\Mir\MethodCall_ && \in_array(\strtolower($n->method), ['getpathinfo', 'getfileinfo', 'openfile'], true))
+                    || ($n instanceof \Compile\Mir\NewObj && \in_array(\strtolower($n->class), ['filesystemiterator', 'globiterator', 'recursivedirectoryiterator'], true))) {
+                    // (a FilesystemIterator's current() is its getFileInfo())
+                    // SplFileInfo's prelude methods `new $c` over the info / file class: the registry builds it
+                    $m->reflectAll = true;
+                    // the default info / file classes are named by the prelude, not by a user string
+                    ReflData::$lits['splfileinfo'] = true;
+                    ReflData::$lits['splfileobject'] = true;
+                }
+                if ($n instanceof \Compile\Mir\NewDynObj) {
+                    // `new $c` builds through the reflection registry ({@see LowerRefl::newDyn}): every class is in it
+                    $m->reflectAll = true;
                 }
                 foreach ($n->children() as $c) {
                     if ($c !== null) {
