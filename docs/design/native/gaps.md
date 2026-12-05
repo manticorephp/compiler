@@ -630,6 +630,12 @@ otherwise `bin/build` from a clean clone has no backend for the tree. Hence thre
 - fib's packed prologue measured (0.1511 → 0.1515 s) and dropped; the gap is LLVM keeping `$n - 2` across the call.
 - Tally (3 016 cases): **pass 2939, wrong 18, refused 57** (R16: 2933 / 18 / 58 on 3 011). No case that passed fails.
 
+## Round 49 (2026-12-05, `spike/native-r49`, on epic head `1c6e5e986`; detail: `stdlib.md` §89) — run-time: stdlib-internal calls unguarded, FastServicesResetter
+
+symfony-app native, 1 worker, `wrk -t2 -c16 -d8s`, back-to-back (load 5-8): `/` base 11 036, 11 039, 11 149 -> final 13 584, 13 643, 13 658 (**+23.6 %**); `/nope` 2 820, 2 830, 2 840 -> 3 062, 3 067, 3 082 (+8.5 %). Routes byte-identical to php (`d3d2bcff...`, `02d890be...`, `aefc8130...`). Gates: bin/build --native gen2 == gen3 (gen1 differs: seed lacks the new rc rewrite), `tests/native/run.sh -P 4` 639/0, tally 3107 pass / 3 wrong (var_dump_closure_nested, dyn_prop_parent_subclass_declared, dyn_prop_union_isset_magic) / 2 skip (magic_get_unresolved_method, parent_missing_method) / 2 refused = baseline. Compile cold `-j 8`: 114.9 s, 2.98 GB.
+
+Dropped with numbers: ref-box free list (-0.5 %, libc malloc/free ~4 % in total, ref boxes ~0.4 %), native strtr (2.3 % self, ceiling ~1.5 %), array dtor walk skip. Shared non-Native file touched: `src/Compile/Mir/Passes/TypeCheck.php` (Linux gate + difftest owed via CI). Fresh top self (worker, of 2 803): recvfrom 5.1, writev 4.6, cell_drop 4.0, a_dtor 3.9, str_release 3.2, a_find_int 2.8, strtr__bytes 2.3, a_find_str 2.2, cell_retain 2.1, `__closure_856` 2.1. Next: retain/release pairs around cell_drop/cell_retain (6 %), array dtor walk (3.9 %), index_find int/str (5 %).
+
 ## Round 48 (2026-12-04, `spike/native-r48`, on R47 head `d85ca1335`; detail: `stdlib.md` §88) — run-time: constant-list `in_array`, strtr
 
 symfony-app native, 1 worker, `wrk -t2 -c16 -d8s`, same-load back-to-back pairs (load 5-7, other sessions; base = the R47 head built in the same session):
