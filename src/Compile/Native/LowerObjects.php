@@ -888,6 +888,10 @@ trait LowerObjects
             $this->start($this->f->newBlock());
             return $pk === 'f' ? $this->asF(new \Compile\Mir\FloatConst(0.0, Type::float_())) : $this->kInt(0);
         }
+        if ($pk === 's' && $ak === 'i' && $a->type->kind === Type::KIND_BOOL) {
+            // a bool at a string parameter: php's '1' / ''
+            return $this->strOperand($a);
+        }
         if ($pk === 's' && $ak === 'i' && $a->type->kind === Type::KIND_INT) {
             // an int at a string parameter (`$cb($k)` of a `fn(string $s)`): php's coercion, the string held by the site
             $str = $this->call(Runtime::ITOA, [$this->expr($a)], 's');
