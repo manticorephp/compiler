@@ -1959,6 +1959,25 @@ trait LowerBuiltins
             return $this->call($name === 'Runtime\\Unsafe\\find_byte' ? StdRuntime::FIND_BYTE : StdRuntime::COUNT_BYTE,
                 [$this->intVal($a[0]), $this->intVal($a[1]), $this->intVal($a[2])], 'i');
         }
+        if ($name === '__mc_str_cmp_bytes' && \count($a) === 4 && self::kind($a[0]->type) === 's' && self::kind($a[1]->type) === 's') {
+            // strcmp & co.: one helper over the two byte buffers (StdRuntime::STR_CMP; the PHP body is the bootstrap twin)
+            $mark = \count($this->tmpV);
+            $x = $this->expr($a[0]);
+            $this->holdIfFresh($a[0], $x);
+            $y = $this->expr($a[1]);
+            $this->holdIfFresh($a[1], $y);
+            $lim = $this->intVal($a[2]);
+            $fold = $this->intVal($a[3]);
+            $this->truncTmp($mark);
+            $d = $this->call(StdRuntime::STR_CMP, [$x, $y, $lim, $fold], 'i');
+            if ($this->freshStr($a[1])) {
+                $this->release($y);
+            }
+            if ($this->freshStr($a[0])) {
+                $this->release($x);
+            }
+            return $d;
+        }
         if ($name === '__mc_crc32b' && \count($a) === 1 && self::kind($a[0]->type) === 's') {
             // crc32() / hash('crc32b'): the CRC instructions (arm64) or zlib (x86_64), StdRuntime::CRC32
             if (Target::$x64) {

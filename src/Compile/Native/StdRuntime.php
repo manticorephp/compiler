@@ -80,6 +80,8 @@ final class StdRuntime
     public const REPLACE_BYTE = '__nrt_x_replace_byte';
     /** `crc32(p, n)` → php's crc32() of [p, p + n) (zlib's reflected CRC-32): arm64 `crc32x` / `crc32b`, x86_64 zlib's crc32() */
     public const CRC32 = '__nrt_x_crc32';
+    /** `str_cmp(a, b, limit, fold)` → strcmp & co. in php's terms (`__mir_str_cmp_bytes`): the byte difference at the first mismatch, -1 / 1 for a prefix; `limit` < 0 = whole strings, `fold` != 0 folds ASCII case */
+    public const STR_CMP = '__nrt_x_str_cmp';
 
     private const PM = MemoryAbi::CELL_PAYLOAD_MASK;
 
@@ -191,6 +193,8 @@ final class StdRuntime
             $this->byteScan($b, $name);
         } elseif ($name === self::CRC32) {
             $this->crc32($b);
+        } elseif ($name === self::STR_CMP) {
+            $this->strCmp($b);
         } elseif ($name === self::STR_SET) {
             $this->strSet($b);
         } elseif ($name === self::ELEM_CELL) {
@@ -410,6 +414,98 @@ final class StdRuntime
         } else {
             $b->ret();
         }
+    }
+
+    /** {@see STR_CMP}: a byte loop; the case fold only runs on a mismatching pair. */
+    private function strCmp(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $c = $b->param();
+        $lim = $b->param();
+        $fold = $b->param();
+        $la = $b->f->newVreg();
+        $lb = $b->f->newVreg();
+        $b->mov($la, $b->ld($a, MemoryAbi::STRING_LEN_OFFSET));
+        $b->mov($lb, $b->ld($c, MemoryAbi::STRING_LEN_OFFSET));
+        $cap = $b->block();
+        $go = $b->block();
+        $b->cbr('ge', $lim, 0, true, $cap, $go);
+        $b->at($cap);
+        $ca = $b->block();
+        $cb = $b->block();
+        $cb2 = $b->block();
+        $b->cbr('gt', $la, $lim, false, $ca, $cb);
+        $b->at($ca);
+        $b->mov($la, $lim);
+        $b->br($cb);
+        $b->at($cb);
+        $b->cbr('gt', $lb, $lim, false, $cb2, $go);
+        $b->at($cb2);
+        $b->mov($lb, $lim);
+        $b->br($go);
+        $b->at($go);
+        $n = $b->f->newVreg();
+        $b->mov($n, $la);
+        $ml = $b->block();
+        $mk = $b->block();
+        $b->cbr('lt', $lb, $la, false, $ml, $mk);
+        $b->at($ml);
+        $b->mov($n, $lb);
+        $b->br($mk);
+        $b->at($mk);
+        $i = $b->k(0);
+        $head = $b->block();
+        $body = $b->block();
+        $tie = $b->block();
+        $next = $b->block();
+        $b->br($head);
+        $b->at($head);
+        $b->cbr('ge', $i, $n, false, $tie, $body);
+        $b->at($body);
+        $xa = $b->ldb($b->op('add', $a, $i));
+        $xb = $b->ldb($b->op('add', $c, $i));
+        $diff = $b->block();
+        $b->cbr('eq', $xa, $xb, false, $next, $diff);
+        $b->at($diff);
+        $fo = $b->block();
+        $cmp = $b->block();
+        $b->cbr('ne', $fold, 0, true, $fo, $cmp);
+        $b->at($fo);
+        foreach ([$xa, $xb] as $x) {
+            $up = $b->block();
+            $skip = $b->block();
+            $b->cbr('lo', $b->addi($x, -65), 26, true, $up, $skip);
+            $b->at($up);
+            $b->addi($x, 32, $x);
+            $b->br($skip);
+            $b->at($skip);
+        }
+        $b->br($cmp);
+        $b->at($cmp);
+        $same = $b->block();
+        $ret = $b->block();
+        $b->cbr('eq', $xa, $xb, false, $same, $ret);
+        $b->at($ret);
+        $b->ret($b->op('sub', $xa, $xb));
+        $b->at($same);
+        $b->br($next);
+        $b->at($next);
+        $b->addi($i, 1, $i);
+        $b->br($head);
+        $b->at($tie);
+        $z = $b->block();
+        $nz = $b->block();
+        $b->cbr('eq', $la, $lb, false, $z, $nz);
+        $b->at($z);
+        $b->ret($b->k(0));
+        $b->at($nz);
+        $lt = $b->block();
+        $gt = $b->block();
+        $b->cbr('lt', $la, $lb, false, $lt, $gt);
+        $b->at($lt);
+        $b->ret($b->k(-1));
+        $b->at($gt);
+        $b->ret($b->k(1));
     }
 
     /** {@see CRC32}: arm64 folds 8 bytes per `crc32x`, the tail per `crc32b`; x86_64 hands zlib chunks under its 32-bit length. */
