@@ -2217,6 +2217,7 @@ trait LowerClosures
         $r = $this->f->newVreg();
         $probe = $this->f->newBlock();
         $slow = $this->f->newBlock();
+        $go = $this->f->newBlock();
         $tagOf = fn(int $c): int => $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
         $tag = static fn(int $t): int => MemoryAbi::cellHeader($t) >> MemoryAbi::CELL_TAG_SHIFT;
         $ifTag = function (int $c, int $t, LirBlock $yes, LirBlock $no) use ($tagOf, $tag): void {
@@ -2250,7 +2251,23 @@ trait LowerClosures
             $this->emit(new LirOp('const', $k0, [], -1));
             $nameKey($c);
             $this->start($notStr);
-            $ifTag($c, MemoryAbi::CELL_TAG_ARRAY, $arr, $slow);
+            $notArr = $this->f->newBlock();
+            $ifTag($c, MemoryAbi::CELL_TAG_ARRAY, $arr, $notArr);
+            $this->start($notArr);
+            // a closure / invokable object: its thunk word sits in the descriptor, the object is the receiver (no cache entry needed)
+            $objB = $this->f->newBlock();
+            $ifTag($c, MemoryAbi::CELL_TAG_OBJ, $objB, $slow);
+            $this->start($objB);
+            $op = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+            $ot = $this->ldw($this->ldw($op, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), self::thunkAt());
+            $oGo = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$ot], 0, true, '', 'ne', $oGo->id, $slow->id));
+            $this->start($oGo);
+            $this->emit(new LirOp('mov', $tgt, [$ot]));
+            foreach ([$op, $this->kInt($argc), $argv] as $i => $v) {
+                $this->emit(new LirOp('mov', $av[$i], [$v]));
+            }
+            $this->br($go);
             $this->start($arr);
             // a packed two-element cell list: [object or class name, method name]
             $a = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
@@ -2310,7 +2327,6 @@ trait LowerClosures
         }
         // one call site for both arms (EhVerify wants the caller's chkexc right after it): a hit calls the thunk
         // (env, argc, argv), a miss the resolver with its own arguments; a thunk ignores the extra argument registers
-        $go = $this->f->newBlock();
         $this->start($fast);
         $this->emit(new LirOp('mov', $tgt, [$this->ldw($e, 16)]));
         foreach ([$this->alu('and', $rp, $this->ldw($e, 24)), $this->kInt($argc), $argv] as $i => $v) {

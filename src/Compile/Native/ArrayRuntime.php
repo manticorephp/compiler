@@ -60,6 +60,9 @@ final class ArrayRuntime
     public const IMPLODE_N = '__nrt_a_implode_n';
     /** `sort_int(a)` → 1 with unshared `a` sorted in place when it is a packed raw-int list (no tombstones), else 0 untouched */
     public const SORT_INT = '__nrt_a_sort_int';
+    /** `sort_str(a, fold)` / `rsort_str`: as SORT_INT for a packed raw-string list, ordered by strcmp (`fold` != 0: strcasecmp); stable */
+    public const SORT_STR = '__nrt_a_sort_str';
+    public const RSORT_STR = '__nrt_a_rsort_str';
     /** `is_list(a)` → php's array_is_list (compacts tombstones first, as every live-position reader) */
     public const IS_LIST = '__nrt_a_is_list';
     /** `key_msg*(key)` → php's `Undefined array key 5` / `Undefined array key "y"`, +1 (the missing-key raise). */
@@ -222,6 +225,8 @@ final class ArrayRuntime
             $this->strEq($b);
         } elseif ($name === self::CANON) {
             $this->canon($b);
+        } elseif ($name === self::SORT_STR || $name === self::RSORT_STR) {
+            $this->sortStr($b, $name === self::RSORT_STR);
         } elseif ($name === self::SORT_INT) {
             $this->sortInt($b);
         } elseif ($name === self::IS_LIST) {
@@ -3314,6 +3319,169 @@ final class ArrayRuntime
         $b->st($b->op('orr', self::lsr($b, $b->ld($at, 0), 16), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT))), $at, 0);
         $b->addi($q, 8, $q);
         $b->br($uh);
+    }
+
+    /**
+     * {@see SORT_STR} / {@see RSORT_STR}: the stable merge sort of {@see sortInt} over a packed raw-string list, the
+     * order from {@see StdRuntime::STR_CMP} (`fold` = SORT_FLAG_CASE). The elements are only permuted, so the counts stay.
+     */
+    private function sortStr(LirBuilder $b, bool $desc): void
+    {
+        $a = $b->param();
+        $fold = $b->param();
+        $no = $this->retBlock($b, 0);
+        $yes = $this->retBlock($b, 1);
+        $go = $b->block();
+        $b->cbr('eq', $a, 0, true, $yes, $go);
+        $b->at($go);
+        $fl = self::andk($b, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET),
+            MemoryAbi::ARRAY_FLAG_HASHED | MemoryAbi::ARRAY_TOMB_FIELD_MASK | MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $ok = $b->block();
+        $b->cbr('eq', $fl, MemoryAbi::ARRAY_ELEM_HINT_STR, true, $ok, $no);
+        $b->at($ok);
+        $p = $b->addi($a, self::H);
+        $end = self::shl($b, $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET), 3);
+        // in order: x may stay before y (a tie keeps the original order, the sort is stable)
+        $inOrder = function (LirBuilder $b, int $x, int $y, LirBlock $t, LirBlock $f) use ($fold, $desc): void {
+            $d = $b->call(StdRuntime::STR_CMP, [$x, $y, $b->k(-1), $fold]);
+            $b->cbr($desc ? 'ge' : 'le', $d, 0, true, $t, $f);
+        };
+        $min = function (LirBuilder $b, int $x, int $y): int {
+            $d = $b->f->newVreg();
+            $b->mov($d, $x);
+            $big = $b->block();
+            $okb = $b->block();
+            $b->cbr('gt', $d, $y, false, $big, $okb);
+            $b->at($big);
+            $b->mov($d, $y);
+            $b->at($okb);
+            return $d;
+        };
+        $lo = $b->k(0);
+        $rh = $b->block();
+        $rb = $b->block();
+        $merge = $b->block();
+        $b->br($rh);
+        $b->at($rh);
+        $b->cbr('ge', $lo, $end, false, $merge, $rb);
+        $b->at($rb);
+        $hi = $min($b, $b->addi($lo, 128), $end);
+        $j = $b->f->newVreg();
+        $b->mov($j, $b->addi($lo, 8));
+        $jh = $b->block();
+        $jb = $b->block();
+        $jn = $b->block();
+        $b->br($jh);
+        $b->at($jh);
+        $b->cbr('ge', $j, $hi, false, $jn, $jb);
+        $b->at($jb);
+        $v = $b->ld($b->op('add', $p, $j), 0);
+        $k = $b->f->newVreg();
+        $b->mov($k, $j);
+        $kh = $b->block();
+        $kc = $b->block();
+        $kb = $b->block();
+        $kd = $b->block();
+        $b->br($kh);
+        $b->at($kh);
+        $b->cbr('le', $k, $lo, false, $kd, $kc);
+        $b->at($kc);
+        $at = $b->op('add', $p, $k);
+        $u = $b->ld($at, -8);
+        $inOrder($b, $u, $v, $kd, $kb);
+        $b->at($kb);
+        $b->st($u, $at, 0);
+        $b->addi($k, -8, $k);
+        $b->br($kh);
+        $b->at($kd);
+        $b->st($v, $b->op('add', $p, $k), 0);
+        $b->addi($j, 8, $j);
+        $b->br($jh);
+        $b->at($jn);
+        $b->addi($lo, 128, $lo);
+        $b->br($rh);
+        $b->at($merge);
+        $done = $b->block();
+        $big = $b->block();
+        $b->cbr('le', $end, 128, true, $yes, $big);
+        $b->at($big);
+        $tmp = $b->call('malloc', [$end]);
+        $src = $b->f->newVreg();
+        $dst = $b->f->newVreg();
+        $b->mov($src, $p);
+        $b->mov($dst, $tmp);
+        $w = $b->k(128);
+        $wh = $b->block();
+        $wb = $b->block();
+        $b->br($wh);
+        $b->at($wh);
+        $b->cbr('ge', $w, $end, false, $done, $wb);
+        $b->at($wb);
+        $l0 = $b->k(0);
+        $lh = $b->block();
+        $lb = $b->block();
+        $ln = $b->block();
+        $b->br($lh);
+        $b->at($lh);
+        $b->cbr('ge', $l0, $end, false, $ln, $lb);
+        $b->at($lb);
+        $mid = $min($b, $b->op('add', $l0, $w), $end);
+        $hi2 = $min($b, $b->op('add', $mid, $w), $end);
+        $l = $b->f->newVreg();
+        $r = $b->f->newVreg();
+        $o = $b->f->newVreg();
+        $b->mov($l, $l0);
+        $b->mov($r, $mid);
+        $b->mov($o, $l0);
+        $mh = $b->block();
+        $mc = $b->block();
+        $mb = $b->block();
+        $left = $b->block();
+        $right = $b->block();
+        $mn = $b->block();
+        $tail = $b->block();
+        $b->br($mh);
+        $b->at($mh);
+        $b->cbr('ge', $l, $mid, false, $tail, $mc);
+        $b->at($mc);
+        $b->cbr('ge', $r, $hi2, false, $tail, $mb);
+        $b->at($mb);
+        $x1 = $b->ld($b->op('add', $src, $l), 0);
+        $x2 = $b->ld($b->op('add', $src, $r), 0);
+        $inOrder($b, $x1, $x2, $left, $right);
+        $b->at($left);
+        $b->st($x1, $b->op('add', $dst, $o), 0);
+        $b->addi($l, 8, $l);
+        $b->br($mn);
+        $b->at($right);
+        $b->st($x2, $b->op('add', $dst, $o), 0);
+        $b->addi($r, 8, $r);
+        $b->at($mn);
+        $b->addi($o, 8, $o);
+        $b->br($mh);
+        $b->at($tail);
+        $nl = $b->op('sub', $mid, $l);
+        $b->call('memcpy', [$b->op('add', $dst, $o), $b->op('add', $src, $l), $nl], false);
+        $o2 = $b->op('add', $o, $nl);
+        $b->call('memcpy', [$b->op('add', $dst, $o2), $b->op('add', $src, $r), $b->op('sub', $hi2, $r)], false);
+        $b->op('add', $l0, self::shl($b, $w, 1), $l0);
+        $b->br($lh);
+        $b->at($ln);
+        $t = $b->f->newVreg();
+        $b->mov($t, $src);
+        $b->mov($src, $dst);
+        $b->mov($dst, $t);
+        $b->op('add', $w, $w, $w);
+        $b->br($wh);
+        $b->at($done);
+        $back = $b->block();
+        $free = $b->block();
+        $b->cbr('eq', $src, $p, false, $free, $back);
+        $b->at($back);
+        $b->call('memcpy', [$p, $src, $end], false);
+        $b->at($free);
+        $b->call('free', [$tmp], false);
+        $b->ret($b->k(1));
     }
 
     /** `in_array(v, a)` strict over raw words (int / bool), or by string bytes (`$str`). */

@@ -230,6 +230,8 @@ function usort(array &$arr, callable $cmp): bool
     \__mc_array_reindex($arr);
     $n = count($arr);
     if ($n < 2) { return true; }
+    // `usort($a, 'strcmp')`: the list of strings sorted by byte order without a call per comparison
+    if (\is_string($cmp) && ($cmp === 'strcmp' || $cmp === 'strcasecmp') && \__mc_sort_strs_raw($arr, $cmp === 'strcmp' ? 0 : 8, 0)) { return true; }
     $tmp = [];
     for ($i = 0; $i < $n; $i = $i + 1) { $tmp[] = $arr[$i]; }
     $width = 1;
@@ -241,11 +243,11 @@ function usort(array &$arr, callable $cmp): bool
             $hi = $i + 2 * $width; if ($hi > $n) { $hi = $n; }
             $l = $i; $r = $mid; $k = $i;
             if ($inArr) {
-                while ($l < $mid && $r < $hi) { if ($cmp($arr[$l], $arr[$r]) <= 0) { $tmp[$k] = $arr[$l]; $l = $l + 1; } else { $tmp[$k] = $arr[$r]; $r = $r + 1; } $k = $k + 1; }
+                while ($l < $mid && $r < $hi) { if ((int)$cmp($arr[$l], $arr[$r]) <= 0) { $tmp[$k] = $arr[$l]; $l = $l + 1; } else { $tmp[$k] = $arr[$r]; $r = $r + 1; } $k = $k + 1; }
                 while ($l < $mid) { $tmp[$k] = $arr[$l]; $l = $l + 1; $k = $k + 1; }
                 while ($r < $hi)  { $tmp[$k] = $arr[$r]; $r = $r + 1; $k = $k + 1; }
             } else {
-                while ($l < $mid && $r < $hi) { if ($cmp($tmp[$l], $tmp[$r]) <= 0) { $arr[$k] = $tmp[$l]; $l = $l + 1; } else { $arr[$k] = $tmp[$r]; $r = $r + 1; } $k = $k + 1; }
+                while ($l < $mid && $r < $hi) { if ((int)$cmp($tmp[$l], $tmp[$r]) <= 0) { $arr[$k] = $tmp[$l]; $l = $l + 1; } else { $arr[$k] = $tmp[$r]; $r = $r + 1; } $k = $k + 1; }
                 while ($l < $mid) { $arr[$k] = $tmp[$l]; $l = $l + 1; $k = $k + 1; }
                 while ($r < $hi)  { $arr[$k] = $tmp[$r]; $r = $r + 1; $k = $k + 1; }
             }
@@ -301,6 +303,13 @@ function __mc_sort_cmp(mixed $a, mixed $b, int $flags): int
     return $a <=> $b;
 }
 
+/**
+ * `sort()` / `rsort()` (`$desc` 1) of a list of strings under SORT_STRING: true with `$arr` sorted. Native lowers it to a
+ * byte-compare merge sort over the raw pointers; this body is the twin every other path takes.
+ * @param mixed[] $a
+ */
+function __mc_sort_strs_raw(array &$a, int $fold, int $desc): bool { return false; }
+
 function sort(array &$arr, int $flags = 0): bool
 {
     // php renumbers the VALUES of a sparse or string-keyed array, and the
@@ -311,6 +320,9 @@ function sort(array &$arr, int $flags = 0): bool
     // A non-default flag routes through usort — decorate-free, and it reuses
     // the same proven merge sort instead of duplicating six flagged bodies.
     if ($flags !== 0) {
+        if (($flags & ~8) === 2 || ($flags & ~8) === 5) {
+            if (\__mc_sort_strs_raw($arr, $flags & 8, 0)) { return true; }
+        }
         return usort($arr, fn(mixed $x, mixed $y): int => __mc_sort_cmp($x, $y, $flags));
     }
     $n = count($arr);
@@ -356,6 +368,9 @@ function rsort(array &$arr, int $flags = 0): bool
     // co-owns its elements.
     \__mc_array_reindex($arr);
     if ($flags !== 0) {
+        if (($flags & ~8) === 2 || ($flags & ~8) === 5) {
+            if (\__mc_sort_strs_raw($arr, $flags & 8, 1)) { return true; }
+        }
         return usort($arr, fn(mixed $x, mixed $y): int => __mc_sort_cmp($y, $x, $flags));
     }
     $n = count($arr);
@@ -997,11 +1012,11 @@ function uksort(array &$arr, callable $cmp): bool
             $hi = $i + 2 * $width; if ($hi > $n) { $hi = $n; }
             $l = $i; $r = $mid; $k = $i;
             if ($inArr) {
-                while ($l < $mid && $r < $hi) { if ($cmp($keys[$l], $keys[$r]) <= 0) { $tmp[$k] = $keys[$l]; $l = $l + 1; } else { $tmp[$k] = $keys[$r]; $r = $r + 1; } $k = $k + 1; }
+                while ($l < $mid && $r < $hi) { if ((int)$cmp($keys[$l], $keys[$r]) <= 0) { $tmp[$k] = $keys[$l]; $l = $l + 1; } else { $tmp[$k] = $keys[$r]; $r = $r + 1; } $k = $k + 1; }
                 while ($l < $mid) { $tmp[$k] = $keys[$l]; $l = $l + 1; $k = $k + 1; }
                 while ($r < $hi)  { $tmp[$k] = $keys[$r]; $r = $r + 1; $k = $k + 1; }
             } else {
-                while ($l < $mid && $r < $hi) { if ($cmp($tmp[$l], $tmp[$r]) <= 0) { $keys[$k] = $tmp[$l]; $l = $l + 1; } else { $keys[$k] = $tmp[$r]; $r = $r + 1; } $k = $k + 1; }
+                while ($l < $mid && $r < $hi) { if ((int)$cmp($tmp[$l], $tmp[$r]) <= 0) { $keys[$k] = $tmp[$l]; $l = $l + 1; } else { $keys[$k] = $tmp[$r]; $r = $r + 1; } $k = $k + 1; }
                 while ($l < $mid) { $keys[$k] = $tmp[$l]; $l = $l + 1; $k = $k + 1; }
                 while ($r < $hi)  { $keys[$k] = $tmp[$r]; $r = $r + 1; $k = $k + 1; }
             }

@@ -1994,6 +1994,11 @@ trait LowerBuiltins
             // sort() of a raw-int list: in place in the separated buffer (ArrayRuntime::SORT_INT)
             return $this->call(ArrayRuntime::SORT_INT, [$this->separated($a[0])], 'i');
         }
+        if ($name === '__mc_sort_strs_raw' && \count($a) === 3 && self::kind($a[0]->type) === 'a' && $a[2] instanceof \Compile\Mir\IntConst) {
+            // sort() / rsort() of a raw-string list under SORT_STRING [| SORT_FLAG_CASE] (ArrayRuntime::SORT_STR / RSORT_STR)
+            $arr = $this->separated($a[0]);
+            return $this->call($a[2]->value === 0 ? ArrayRuntime::SORT_STR : ArrayRuntime::RSORT_STR, [$arr, $this->intVal($a[1])], 'i');
+        }
         if ($name === 'Runtime\\Unsafe\\replace_byte' && \count($a) === 5) {
             $this->call(StdRuntime::REPLACE_BYTE, [$this->intVal($a[0]), $this->intVal($a[1]), $this->intVal($a[2]), $this->intVal($a[3]), $this->intVal($a[4])], '');
             return $this->kInt(0);
