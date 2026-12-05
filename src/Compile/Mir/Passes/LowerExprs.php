@@ -312,7 +312,7 @@ trait LowerExprs
             // a bare `__mc_env` call) lets injectSuperglobals seed + keep the
             // builder; a direct call would be tree-shaken (undefined at link). The
             // single-arg `getenv($name)` stays the codegen builtin.
-            if ($fnBare === 'getenv' && \count($expr->args) === 0 && !$this->hasNamespacedGetenv()) {
+            if ($fnBare === 'getenv' && \count($expr->args) === 0 && ($fn === 'getenv' || !$this->hasNamespacedGetenv())) {
                 return new LoadLocal('_ENV', Type::assoc(Type::string_(), Type::cell()));
             }
             if ($fnBare === 'sscanf' && \count($expr->args) > 2) {

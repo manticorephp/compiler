@@ -1995,10 +1995,22 @@ trait LowerCells
         $yes = $this->f->newBlock();
         $no = $this->f->newBlock();
         $join = $this->f->newBlock();
+        $freshB = false;
+        $markB = 0;
+        $ab = -1;
         if ($l instanceof \Compile\Mir\ArrayAccess_) {
             // (an uninitialized typed array property holds the empty buffer: `$this->r[$k] ??= v` reads it as not set, no Error)
             $this->quietInit = $l->array instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->array->type) === 'a';
+            // `(array) $o)['k'] ?? d`: the fresh array is held across the probe and the arms, released at the join
+            $freshB = self::freshArr($l->array) && !($l->array instanceof \Compile\Mir\ArrayAccess_);
+            $markB = \count($this->tmpV);
+            if ($freshB) {
+                $ab = $this->expr($l->array);
+                $this->pushTmp($ab, 'a');
+                $this->probeFresh = [$l->array, $ab];
+            }
             [$c, $raw] = $this->probeElem($l, $no);
+            $this->probeFresh = null;
             $this->quietInit = false;
             $this->cellArmOf($l, $c, $raw, $d);
         } else {
@@ -2035,6 +2047,10 @@ trait LowerCells
         $this->start($no);
         $this->cellArm($n->right, $d);
         $this->start($join);
+        if ($freshB) {
+            $this->truncTmp($markB);
+            $this->releaseKind('a', $ab);
+        }
         if ($hold) {
             $this->holdFrameResult($d);
         }
