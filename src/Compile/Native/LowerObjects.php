@@ -871,12 +871,15 @@ trait LowerObjects
         }
         $ak = self::kind($a->type);
         if ((($pk === 'o' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'a')) || ($pk === 'a' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'o'))
-            || (($pk === 'i' || $pk === 'f') && ($ak === 'a' || $ak === 'o')))
+            || (($pk === 'i' || $pk === 'f') && ($ak === 'a' || $ak === 'o'))
+            || (($pk === 'i' || $pk === 'f') && $a instanceof \Compile\Mir\StringConst && !\is_numeric($a->value)))
             && !$a instanceof \Compile\Mir\NullConst) {
             if (!($a instanceof \Compile\Mir\LoadLocal || $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\StringConst)) {
                 // (an argument with effects, `new X(...)` at the `__construct` of every class an erased receiver may be: evaluated, then the error)
                 $this->expr($a);
             }
+            // (a non-numeric string constant at a scalar parameter: a cell receiver's ArrayAccess arm `$st['mtime']` over a class whose
+            // `offsetGet(int $o)` no run reaches)
             // a value php never coerces to the parameter's class (a monomorphized callback's arm no run reaches: `$cb($k)` of
             // a `fn(Location $l)`; a late-static `new static(…)` copy for a subclass whose constructor takes other
             // parameters): php's TypeError when it runs
@@ -925,6 +928,17 @@ trait LowerObjects
         return true;
     }
 
+    /** Are all of `$args` {@see pureConstExpr}? @param Node[] $args */
+    private static function pureConstArgs(array $args): bool
+    {
+        foreach ($args as $a) {
+            if (!self::pureConstExpr($a)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Evaluate `$args` against `$fd`'s parameters from index `$skip` on; a by-ref parameter takes an
      * address ({@see refArg}) where the call site copies back (`$refOk`, a plain user call).
@@ -960,7 +974,9 @@ trait LowerObjects
                 || ($dv instanceof \Compile\Mir\ArrayLit && $dv->elements === [])
                 || ($dv instanceof \Compile\Mir\Call && $dv->args === [] && \in_array($dv->function, ['__mir_stdin', '__mir_stdout', '__mir_stderr'], true))
                 // `$in = STDIN`: the cached stream resource (LowerPrelude::stdStreamNode)
-                || ($dv instanceof \Compile\Mir\Call && $dv->function === '__mc_std_res') || ($dv !== null && self::pureConstExpr($dv)))) {
+                || ($dv instanceof \Compile\Mir\Call && $dv->function === '__mc_std_res') || ($dv !== null && self::pureConstExpr($dv))
+                // `private readonly Z $z = new Z()`: the omitted argument is a fresh object, evaluated at the call and given back after it
+                || ($dv instanceof \Compile\Mir\NewObj && self::pureConstArgs($dv->args)))) {
                 break;
             }
             $args[] = $dv;
