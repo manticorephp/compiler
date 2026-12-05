@@ -2053,7 +2053,8 @@ trait LowerClosures
     {
         $want = self::kind($n->type);
         $hk = self::kind($have);
-        if ($have->kind === Type::KIND_VOID || $have->kind === Type::KIND_NULL) {
+        // (an unknown result class carries no value: the body answers nothing, php's null)
+        if ($have->kind === Type::KIND_VOID || $have->kind === Type::KIND_NULL || ($hk === '' && $have->kind === Type::KIND_UNKNOWN && $want === 'c')) {
             return $want === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $d;
         }
         if ($want === $hk || ($want === '' && $n->type->kind === Type::KIND_VOID)) {
