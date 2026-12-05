@@ -3,6 +3,7 @@
 namespace Compile\Native;
 
 use Compile\MemoryAbi;
+use Compile\Mir\EnumDef;
 use Compile\Mir\Add;
 use Compile\Mir\AliasOwn;
 use Compile\Mir\Box_;
@@ -1563,6 +1564,27 @@ trait LowerCells
             }
             return $v;
         }
+        if (self::enumArrayParam($p->type) !== null) {
+            // an enum array parameter (ordinals) handed a cell: its elements must be cases of the enum, converted to
+            // ordinals in a +1 copy the call gives back ({@see ArrayRuntime::ENUM_ORDS})
+            $en = self::enumArrayParam($p->type);
+            $pre = $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
+                . self::hintText($p->type, $nul);
+            $arr = $this->unboxPtr($p->type, $c, $pre, $suffix);
+            $this->raiseUsed['TypeError'] = true;
+            $cid = $this->ct->has($en->name) ? $this->ct->classId($en->name) : $en->classId;
+            $v = $this->call(ArrayRuntime::ENUM_ORDS, [$arr, $this->kInt($cid), $this->lit($pre), $this->sfx($suffix)], 'i');
+            $this->checkExc($this->stmtLive);
+            $this->truncTmp($mark);
+            if ($own) {
+                $this->cellDrop($c);
+            }
+            if ($rel !== '') {
+                $this->releaseKind($rel, $raw);
+            }
+            $this->holdArg($v, 'a', $v);
+            return $v;
+        }
         $borrow = $this->borrowStr && $p->type->kind === Type::KIND_STRING && !$own && $rel === '' && !$nul;
         $d = -1;
         $h = -1;
@@ -1754,6 +1776,12 @@ trait LowerCells
         }
         $k = self::kind($el);
         return $k === 'i' || $k === 'f' || $k === 's' || ($k === 'o' && $el->kind === Type::KIND_OBJ) || ($k === 'a' && (self::cellElems($el) || self::typedElems($el)));
+    }
+
+    /** The enum of a one-level enum array type (`Level[]`, ordinals under the INT hint), else null. */
+    private static function enumArrayParam(Type $t): ?EnumDef
+    {
+        return $t->kind === Type::KIND_ARRAY && $t->element !== null ? self::enumOf($t->element) : null;
     }
 
     /**

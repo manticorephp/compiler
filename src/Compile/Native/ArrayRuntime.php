@@ -81,6 +81,8 @@ final class ArrayRuntime
     public const ENUM_CELLS2 = '__nrt_a_enum_cells2';
     /** `(a, hint, site, suffix)`: `a` (borrowed) as a buffer of element class `hint` (+1), or 0 and php's TypeError. */
     public const TYPED = '__nrt_a_typed';
+    /** `(a, classId, site, suffix)`: cell array `a` (borrowed) as a typed enum array (ordinals under the INT hint, +1), or 0 and php's TypeError for an element that is not a case of enum class `classId`. */
+    public const ENUM_ORDS = '__nrt_a_enum_ords';
     /** `(a, desc, site, suffix)`: {@see TYPED} through nested arrays (`array<string, int[]>`): `desc` points at the level hints, outer first (ARR … the leaf class), 0xFF-terminated. */
     public const TYPED_DEEP = '__nrt_a_typed_deep';
     /** `(a, kind, inner)` → 0 when every element of `a` meets a docblock element claim (`kind` an `ARRAY_ELEM_HINT_*`,
@@ -259,6 +261,8 @@ final class ArrayRuntime
             $this->typed($b);
         } elseif ($name === self::TYPED_DEEP) {
             $this->typedDeep($b);
+        } elseif ($name === self::ENUM_ORDS) {
+            $this->enumOrds($b);
         } elseif ($name === self::CMP) {
             $this->cmp($b);
         } elseif ($name === self::NAME_KEYS) {
@@ -2372,6 +2376,89 @@ final class ArrayRuntime
         }
         $keep = self::andk($b, $b->ld($c, MemoryAbi::ARRAY_FLAGS_OFFSET), ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
         $b->st($b->op('orr', $keep, $hint), $c, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->ret($c);
+    }
+
+    /** {@see ENUM_ORDS}: pass 1 checks every element is an OBJ cell of enum class `cid`, pass 2 stores the case ordinals. */
+    private function enumOrds(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $cid = $b->param();
+        $site = $b->param();
+        $suffix = $b->param();
+        $some = $b->block();
+        $empty = $b->block();
+        $b->cbr('eq', $a, 0, true, $empty, $some);
+        $b->at($empty);
+        $b->ret($b->k(0));
+        $b->at($some);
+        $b->call(self::RETAIN, [$a], false);
+        $c = $b->call(self::CELLIFY, [$a]);
+        $len = $b->call(self::LIVE_LEN, [$c]);
+        $h = self::hashed($b, $c);
+        foreach ([1, 2] as $pass) {
+            $i = $b->k(0);
+            $loop = $b->block();
+            $body = $b->block();
+            $fin = $b->block();
+            $b->br($loop);
+            $b->at($loop);
+            $b->cbr('ge', $i, $len, false, $fin, $body);
+            $b->at($body);
+            $addr = $b->f->newVreg();
+            $hs = $b->block();
+            $pk = $b->block();
+            $go = $b->block();
+            $b->cbr('ne', $h, 0, true, $hs, $pk);
+            $b->at($pk);
+            $b->mov($addr, $b->op('add', self::slot($b, $c, $i), $b->k(self::H)));
+            $b->br($go);
+            $b->at($hs);
+            $b->mov($addr, $b->op('add', self::entry($b, $c, $i), $b->k(self::H + self::V_OFF)));
+            $b->at($go);
+            $w0 = $b->ld($addr, 0);
+            $w = $w0;
+            if (Program::$refCells) {
+                $w = $b->f->newVreg();
+                $b->mov($w, $w0);
+                $ref = $b->block();
+                $plain = $b->block();
+                RefRuntime::isRef($b, $w0, $ref, $plain);
+                $b->at($ref);
+                $b->mov($w, $b->ld(RefRuntime::boxOf($b, $w0), 0));
+                $b->at($plain);
+            }
+            $bad = $b->block();
+            $objTag = $b->block();
+            $fit = $b->block();
+            $b->cbr('hi', $w, $b->k(MemoryAbi::CELL_TAGGED_MIN), false, $objTag, $bad);
+            $b->at($objTag);
+            $tg = self::andk($b, self::lsr($b, $w, MemoryAbi::CELL_TAG_SHIFT), MemoryAbi::CELL_TAG_MASK);
+            $isObj = $b->block();
+            $b->cbr('eq', $tg, MemoryAbi::CELL_TAG_OBJ, true, $isObj, $bad);
+            $b->at($isObj);
+            $p = self::andk($b, $w, MemoryAbi::CELL_PAYLOAD_MASK);
+            $ecid = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+            $b->cbr('eq', $ecid, $cid, false, $fit, $bad);
+            $b->at($bad);
+            if ($pass === 1) {
+                $b->call(CellRuntime::ARG_FAIL, [$w, $site, $suffix], false);
+                $b->call(self::RELEASE, [$c], false);
+                $b->ret($b->k(0));
+            } else {
+                $b->trap();
+            }
+            $b->at($fit);
+            if ($pass === 2) {
+                $b->st($b->ld($p, Lower::ENUM_ORD), $addr, 0);
+                $b->call(CellRuntime::DROP, [$w0], false);
+            }
+            $b->addi($i, 1, $i);
+            $b->br($loop);
+            $b->at($fin);
+        }
+        $keep = self::andk($b, $b->ld($c, MemoryAbi::ARRAY_FLAGS_OFFSET), ~MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $b->st($b->op('orr', $keep, $b->k(MemoryAbi::ARRAY_ELEM_HINT_INT)), $c, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $b->ret($c);
     }
 

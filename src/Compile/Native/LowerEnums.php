@@ -26,7 +26,7 @@ trait LowerEnums
     private bool $enumHandles = false;
 
     public const ENUM_REC = 40;
-    private const ENUM_ORD = 24;
+    public const ENUM_ORD = 24;
 
     private static function enumOf(Type $t): ?EnumDef
     {

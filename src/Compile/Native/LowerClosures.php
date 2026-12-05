@@ -1204,7 +1204,7 @@ trait LowerClosures
         /** @var array<int, bool> $refs */
         $refs = [];
         foreach ($user as $i => $p) {
-            if ($p->variadic || self::kind($p->type) === '' || (!$p->byRef && $p->type->isArray() && !self::cellElems($p->type) && !self::typedElems($p->type))) {
+            if ($p->variadic || self::kind($p->type) === '' || (!$p->byRef && $p->type->isArray() && !self::cellElems($p->type) && !self::typedElems($p->type) && self::enumArrayParam($p->type) === null)) {
                 return null;
             }
             if ($p->byRef) {
