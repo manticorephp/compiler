@@ -702,9 +702,8 @@ final class __McMysqliConn
         $o->dir = '';
         $o->min_length = (int) $p[2];
         $o->max_length = (int) $p[3];
-        $o->number = (int) $p[0];
+        $o->number = 0;
         $o->state = 1;
-        $o->comment = $p[4];
         return $o;
     }
 
@@ -790,7 +789,7 @@ final class __McMysqliConn
     }
 
     /** mysqli_options(): true for an option mysqlnd knows (stored, applied by the next connect), false otherwise. */
-    public function option(int $option, mixed $value): bool
+    public function option(int $option, mixed $value, string $fn = 'mysqli::options', int $arg = 1): bool
     {
         $this->alive();
         if ($option === 0) { $this->connectTimeout = (int) $value; return true; }
@@ -807,8 +806,9 @@ final class __McMysqliConn
         if ($option === 202) { return (int) $value >= 4096; }
         // compress, named pipe, read_default_file/group, local_infile, protocol, ssl_verify_server_cert, server_public_key,
         // can_handle_expired_passwords, load_data_local_dir, net_read_buffer_size: accepted, nothing here acts on them
-        return $option === 1 || $option === 2 || $option === 4 || $option === 5 || $option === 8 || $option === 9
-            || $option === 21 || $option === 35 || $option === 37 || $option === 43 || $option === 203;
+        if ($option === 1 || $option === 2 || $option === 4 || $option === 5 || $option === 8 || $option === 9
+            || $option === 21 || $option === 35 || $option === 37 || $option === 43 || $option === 203) { return true; }
+        throw new ValueError($fn . '(): Argument #' . $arg . ' ($option) must be MYSQLI_INIT_COMMAND, MYSQLI_SET_CHARSET_NAME, MYSQLI_SERVER_PUBLIC_KEY, or one of the MYSQLI_OPT_* constants');
     }
 
     public function sslSet(?string $key, ?string $cert, ?string $ca, ?string $capath, ?string $cipher): void
@@ -1267,7 +1267,7 @@ class mysqli
 
     public function options(int $option, $value): bool
     {
-        return __McMysqliConn::of($this)->option($option, $value);
+        return __McMysqliConn::of($this)->option($option, $value, 'mysqli::options', 1);
     }
 
     public function ping(): bool
@@ -1404,7 +1404,7 @@ class mysqli
 
     public function set_opt(int $option, $value): bool
     {
-        return __McMysqliConn::of($this)->option($option, $value);
+        return __McMysqliConn::of($this)->option($option, $value, 'mysqli::set_opt', 1);
     }
 
     public function ssl_set(?string $key, ?string $certificate, ?string $ca_certificate, ?string $ca_path, ?string $cipher_algos): true
@@ -2037,8 +2037,9 @@ class mysqli_result implements IteratorAggregate
     }
 
     /**
-     * Zend's order: the class is looked up, a row is fetched (none: null), the object is created WITHOUT its
-     * constructor, the columns become properties (a later column of the same name wins), then the constructor runs.
+     * Zend 8.6's order: the class is looked up, the class and its constructor arguments are validated, a row is fetched
+     * (none: null), the object is created WITHOUT its constructor, the columns become properties (a later column of the
+     * same name wins), then the constructor runs.
      *
      * @param mixed[] $args
      */
@@ -2047,16 +2048,25 @@ class mysqli_result implements IteratorAggregate
         $rs = __McMysqliRs::of($this);
         $std = \strcasecmp($class, 'stdClass') === 0;
         if (!$std && !\class_exists($class) && !\interface_exists($class)) {
-            throw new TypeError($fn . '(): Argument #' . $arg . ' ($class) must be a valid class name, ' . $class . ' given');
+            throw new TypeError($fn . '(): Argument #' . $arg . ' ($class) must be a valid class name, "' . $class . '" given');
+        }
+        $ref = null;
+        if ($std) {
+            if (\count($args) > 0) {
+                throw new ValueError($fn . '(): Argument #' . ($arg + 1) . ' ($constructor_args) must be empty when the specified class (stdClass) does not have a constructor');
+            }
+        } else {
+            $ref = new \ReflectionClass($class);
+            if ($ref->isAbstract() || $ref->isInterface()) { throw new Error('Class ' . $ref->getName() . ' cannot be instantiated'); }
+            if (!$ref->hasMethod('__construct') && \count($args) > 0) {
+                throw new ValueError($fn . '(): Argument #' . ($arg + 1) . ' ($constructor_args) must be empty when the specified class (' . $ref->getName() . ') does not have a constructor');
+            }
         }
         $row = $rs->row();
         $r = $rs->r;
         if ($row === null || $r === null) { return $rs->lost ? false : null; }
         $n = \count($r->names);
-        if ($std) {
-            if (\count($args) > 0) {
-                throw new ValueError($fn . '(): Argument #' . ($arg + 1) . ' ($constructor_args) must be empty when the specified class (stdClass) does not have a constructor');
-            }
+        if ($ref === null) {
             $o = new \stdClass();
             for ($i = 0; $i < $n; $i++) {
                 $k = $r->names[$i];
@@ -2064,8 +2074,6 @@ class mysqli_result implements IteratorAggregate
             }
             return $o;
         }
-        $ref = new \ReflectionClass($class);
-        if ($ref->isAbstract() || $ref->isInterface()) { throw new Error('Class ' . $ref->getName() . ' cannot be instantiated'); }
         $o = $ref->newInstanceWithoutConstructor();
         __mc_mysqli_hydrate($o, $r, $row);
         if (\method_exists($o, '__construct')) {
@@ -2075,8 +2083,6 @@ class mysqli_result implements IteratorAggregate
             $cells = [];
             foreach ($args as $v) { $cells[] = $v; }
             $o->__construct(...$cells);
-        } elseif (\count($args) > 0) {
-            throw new ValueError($fn . '(): Argument #' . ($arg + 1) . ' ($constructor_args) must be empty when the specified class (' . $ref->getName() . ') does not have a constructor');
         }
         return $o;
     }
@@ -2754,6 +2760,7 @@ final class __McMysqliStmt
             $this->state = self::PREPARED;
             return false;
         }
+        if ($this->c !== null) { $this->c->affectedRows = 0; }
         $this->rows = $rows;
         $this->pos = 0;
         $this->rmode = 2;
@@ -3069,9 +3076,10 @@ final class __McMysqliStmt
         return $this->nr;
     }
 
-    public function dataSeek(int $offset): void
+    public function dataSeek(int $offset, string $fn): void
     {
-        if ($this->hasRes && $this->rmode === 2) { $this->pos = \min($offset, \count($this->rows)); }
+        if (!$this->hasRes || $this->rmode !== 2) { throw new Error($fn . '(): No result set associated with the statement'); }
+        $this->pos = \min($offset, \count($this->rows));
     }
 
     public function sendLongData(int $param, string $data): bool
@@ -3343,7 +3351,7 @@ class mysqli_stmt
     public function __mcDataSeek(int $offset, string $fn, int $arg): void
     {
         if ($offset < 0) { throw new ValueError($fn . '(): Argument #' . $arg . ' ($offset) must be greater than or equal to 0'); }
-        __McMysqliStmt::of($this, __McMysqliConn::VALID)->dataSeek($offset);
+        __McMysqliStmt::of($this, __McMysqliConn::VALID)->dataSeek($offset, $fn);
     }
 
     public function execute(?array $params = null): bool

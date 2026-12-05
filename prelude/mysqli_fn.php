@@ -275,7 +275,7 @@ function mysqli_num_rows(mysqli_result $result): int|string
 
 function mysqli_options(mysqli $mysql, int $option, $value): bool
 {
-    return $mysql->options($option, $value);
+    return __McMysqliConn::of($mysql)->option($option, $value, 'mysqli_options', 2);
 }
 
 function mysqli_ping(mysqli $mysql): bool
@@ -356,7 +356,7 @@ function mysqli_set_charset(mysqli $mysql, string $charset): bool
 
 function mysqli_set_opt(mysqli $mysql, int $option, $value): bool
 {
-    return $mysql->options($option, $value);
+    return __McMysqliConn::of($mysql)->option($option, $value, 'mysqli_set_opt', 2);
 }
 
 function mysqli_sqlstate(mysqli $mysql): string
