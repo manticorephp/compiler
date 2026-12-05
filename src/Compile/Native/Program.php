@@ -289,7 +289,10 @@ final class Program
         return $p;
     }
 
-    /** NBE_TIME: ms spent with k workers busy, per `$k` (a parallel loop's Gantt summary: the tail is the low-k time) */
+    /**
+     * NBE_TIME: ms spent with k workers busy, per `$k` (a parallel loop's Gantt summary: the tail is the low-k time)
+     * @param int[][] $ev [hrtime ns, workers busy] samples
+     */
     private static function ganttLine(string $what, array $ev, int $end): void
     {
         if (\getenv('NBE_TIME') !== '1' || $ev === []) {
