@@ -99,6 +99,17 @@ trait LowerExprs
         return $node;
     }
 
+    /** Does a user function carry exactly this (lowercased, namespace-qualified) name? */
+    private function declaresFnCi(string $lower): bool
+    {
+        foreach ($this->fnDecls as $declName => $_decl) {
+            if (\strtolower((string)$declName) === $lower) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private function hasNamespacedGetenv(): bool
     {
         // Keyed by the declaration count: a call lowered while fnDecls is still
@@ -312,7 +323,7 @@ trait LowerExprs
             // a bare `__mc_env` call) lets injectSuperglobals seed + keep the
             // builder; a direct call would be tree-shaken (undefined at link). The
             // single-arg `getenv($name)` stays the codegen builtin.
-            if ($fnBare === 'getenv' && \count($expr->args) === 0 && ($fn === 'getenv' || !isset($this->fnDecls[$fn]))) {
+            if ($fnBare === 'getenv' && \count($expr->args) === 0 && ($fn === 'getenv' || !$this->declaresFnCi($fn))) {
                 return new LoadLocal('_ENV', Type::assoc(Type::string_(), Type::cell()));
             }
             if ($fnBare === 'sscanf' && \count($expr->args) > 2) {
