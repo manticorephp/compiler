@@ -1908,9 +1908,22 @@ trait LowerRefs
             return $pk === 'c' ? $bx : $this->refConvert($bx, $p, $ctx, $pi, $line);
         }
         if (!($root instanceof LoadLocal)) {
+            if ($levels === [] && $pk !== '' && !($a instanceof \Compile\Mir\StaticProp_) && !($a instanceof StoreLocal)
+                && ($rel = $this->boxRelFor($p->type, $pk)) !== null && (self::kind($a->type) === $pk || $pk === 'c' && \in_array(self::kind($a->type), ['a', 'o', 's', 'i', 'f'], true))) {
+                // a temporary (`f(g())` of `function f(&$x)`; php: a Notice, bound by value): a fresh box owning its value
+                return $this->tempBox($a, $pk, $rel, self::kind($a->type));
+            }
             $this->reject('by-ref argument ' . $a->kind . ' (temporary)', $a->type->toString());
         }
         $name = $root->name;
+        if ($levels === [] && \str_starts_with($name, '__fb_') && (($lk0 = $this->localKind[$name] ?? '') === $pk
+            ? $ctx !== null && RefPlan::keeps($ctx, $p) && (!$this->isRef($name) || $this->ownExpr($name) < 0)
+            : $pk === 'c' && \in_array($lk0, ['a', 'o', 's', 'i', 'f'], true))
+            && ($rel = $this->boxRelFor($p->type, $pk)) !== null && \in_array($pk, ['c', 'a', 'o', 's', 'i', 'f'], true)) {
+            // a spilled temporary (`new C($u->changeSet())`; php: a Notice, bound by value) into a parameter the callee
+            // keeps, or of the erased class: a fresh box co-owning its value, nothing read back (the temp is dead after)
+            return $this->tempBox($a, $pk, $rel, $lk0);
+        }
         if ($ctx !== null && RefPlan::keeps($ctx, $p)) {
             // the callee keeps the address: it must be a box of the param's class
             if ($levels !== []) {
@@ -2164,6 +2177,54 @@ trait LowerRefs
             $sfx = ' given' . ($ctx !== null && !$ctx->isPrelude && $this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
             $v = $this->refUnboxIn($p->type, $c, $pre, $sfx, $nul);
             if ($pk === 'f') {
+                $bits = $this->f->newVreg();
+                $this->emit(new LirOp('fbits', $bits, [$v]));
+                $v = $bits;
+            }
+        }
+        $box = $this->call(RefRuntime::NEW, [$v], 'i');
+        $tmp = '__bk' . (string)$this->biTmp++;
+        $this->localKind[$tmp] = 'i';
+        $this->bkRel[$tmp] = $rel;
+        $slot = $this->slotTop++;
+        $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+        $this->emit(new LirOp('st', -1, [$box, $this->fslot($slot)], 0));
+        $this->emit(new LirOp('mov', $this->local($tmp), [$box]));
+        $this->postPush($tmp, $slot, false);
+        return $box;
+    }
+
+    /**
+     * {@see refArg}: a by-ref parameter bound to a temporary (php: a Notice, the callee writes a value nobody reads): a
+     * fresh box of the parameter's class holding the value, which it owns (retained unless the producer's +1 moves in);
+     * the caller's count of the box is given back after the call, so a callee that keeps the reference shares the box.
+     */
+    private function tempBox(Node $a, string $pk, string $rel, string $lk): int
+    {
+        if ($lk !== $pk) {
+            // a typed temp into an erased (cell) parameter: boxed, the box co-owning the value
+            [$c, $raw] = $this->boxNode($a);
+            $this->cellCoOwn($a, $c, $raw);
+            $v = $c;
+        } else {
+            $v = $pk === 'f' ? $this->asF($a) : $this->expr($a);
+            if ($pk === 's') {
+                if (!$this->own->tempStrOwned($a) && !($a instanceof \Compile\Mir\StringConst)) {
+                    $this->call(Runtime::RETAIN, [$v], '');
+                }
+            } elseif ($pk === 'o') {
+                if (!$this->freshObj($a)) {
+                    $this->call(ObjectRuntime::RETAIN, [$v], '');
+                }
+            } elseif ($pk === 'a') {
+                if (!self::freshArr($a)) {
+                    $this->call(ArrayRuntime::RETAIN, [$v], '');
+                }
+            } elseif ($pk === 'c') {
+                if (!$this->cellFresh($a)) {
+                    $this->cellRetain($v);
+                }
+            } elseif ($pk === 'f') {
                 $bits = $this->f->newVreg();
                 $this->emit(new LirOp('fbits', $bits, [$v]));
                 $v = $bits;
