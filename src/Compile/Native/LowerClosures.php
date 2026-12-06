@@ -559,7 +559,8 @@ trait LowerClosures
         if ($t === null) {
             return null;
         }
-        if ($t->kind === Type::KIND_CLOSURE) {
+        if ($t->kind === Type::KIND_CLOSURE || ($t->kind === Type::KIND_OBJ && \strcasecmp(\ltrim($t->class ?? '', '\\'), 'Closure') === 0)) {
+            // (`Closure` itself, as `instanceof \Closure` narrows a union property to: a closure is a cell natively)
             return Type::cell();
         }
         if ($t->kind === Type::KIND_UNION) {
