@@ -1322,6 +1322,17 @@ trait LowerObjects
         }
         $nullR = $r->kind === Node::KIND_NULL_CONST;
         $op = $n->op;
+        if (($op === '===' || $op === '!==') && ($r instanceof \Compile\Mir\BoolConst || $l instanceof \Compile\Mir\BoolConst)) {
+            // an object is never `=== false` / `=== true` (`$m !== false` of a docblock-only `X|false` the front end typed `X`): the
+            // operand is evaluated for its effects, the answer is a constant
+            $o = $r instanceof \Compile\Mir\BoolConst ? $l : $r;
+            if (self::kind($o->type) === 'o' && !$this->freshObj($o)) {
+                if (!($o instanceof \Compile\Mir\LoadLocal)) {
+                    $this->expr($o);
+                }
+                return $this->branchOn($this->kInt($op === '!==' ? 1 : 0), $dst, $t1, $t2);
+            }
+        }
         $eq = $op === '===' || ($op === '==' && $nullR);
         $ne = $op === '!==' || (($op === '!=' || $op === '<>') && $nullR);
         if (!$eq && !$ne && !$nullR && self::kind($l->type) === 'o' && self::kind($r->type) === 'o') {
