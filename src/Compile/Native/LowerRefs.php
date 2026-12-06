@@ -1307,7 +1307,7 @@ trait LowerRefs
     private function propSlotAddr(\Compile\Mir\PropertyAccess_ $p, Node $at, string $k = '', ?Type $want = null): int
     {
         $obj = $p->object;
-        if ($obj instanceof \Compile\Mir\ArrayAccess_ && self::kind($obj->type) === 'c') {
+        if (($obj instanceof \Compile\Mir\ArrayAccess_ || $obj instanceof \Compile\Mir\PropertyAccess_) && self::kind($obj->type) === 'c') {
             // an erased element's property (`f($rs[$id]->prop)`): the element cell, borrowed, bound as an erased receiver
             $p = clone $p;
             $obj = $p->object = new LoadLocal($this->bindCellRecv($this->cellOf($obj)), Type::cell());
