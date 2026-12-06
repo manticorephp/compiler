@@ -3184,6 +3184,16 @@ final class Lower
             }
             return $this->kInt($same ? 1 : 0);
         }
+        if (($n->op === '===' || $n->op === '!==') && (($n->left->type->kind === Type::KIND_VOID && $n->right instanceof BoolConst) || ($n->right->type->kind === Type::KIND_VOID && $n->left instanceof BoolConst))) {
+            // a void call's null against true / false (`$conn->commit() === false`): evaluated for its effects, never identical
+            $this->stmt($n->left->type->kind === Type::KIND_VOID ? $n->left : $n->right);
+            $same = $n->op === '!==';
+            if ($dst === '') {
+                $this->emit(new LirOp('cbr', -1, [$this->kInt($same ? 1 : 0)], 0, true, '', 'ne', $t1, $t2));
+                return -1;
+            }
+            return $this->kInt($same ? 1 : 0);
+        }
         if (($n->op === '===' || $n->op === '!==') && (($n->right instanceof BoolConst && $n->left instanceof LoadLocal
             && \in_array($n->left->type->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_ARRAY], true))
             || ($n->left instanceof BoolConst && $n->right instanceof LoadLocal

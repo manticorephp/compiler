@@ -1042,6 +1042,27 @@ trait LowerObjects
                 $vals[] = $t;
                 continue;
             }
+            if ($pk === 'a' && self::kind($a->type) === 'a' && self::cellElems($a->type) && self::enumArrayParam($p->type) !== null) {
+                // a cell-element array into an enum-array parameter (ordinals): its elements must be cases, converted in a +1 copy given back after
+                $en = self::enumArrayParam($p->type);
+                $v = $this->expr($a);
+                $mark = \count($this->tmpV);
+                if (self::freshArr($a)) {
+                    $this->pushTmp($v, 'a');
+                }
+                $this->truncTmp($mark);
+                $pre = $this->fnDisplay($fd) . '(): Argument #' . (string)($i + 1) . ' ($' . $p->name . ') must be of type ' . self::hintText($p->type, false);
+                $this->raiseUsed['TypeError'] = true;
+                $cid = $this->ct->has($en->name) ? $this->ct->classId($en->name) : $en->classId;
+                $t = $this->call(ArrayRuntime::ENUM_ORDS, [$v, $this->kInt($cid), $this->lit($pre), $this->sfx(' given')], 'i');
+                $this->checkExc($this->stmtLive);
+                if (self::freshArr($a)) {
+                    $this->arrRelease($v);
+                }
+                $this->holdArg($t, 'a', $t);
+                $vals[] = $t;
+                continue;
+            }
             if ($pk === 'a' && self::kind($a->type) === 'a' && self::cellElems($a->type) && $p->type->isArray() && $p->type->element !== null
                 && !self::cellElems($p->type) && $p->type->element->kind !== Type::KIND_UNKNOWN
                 // (the empty literal, a default `= []`, has no element to misread: it fits any element class)
@@ -1372,6 +1393,21 @@ trait LowerObjects
             $this->reject('array property write through a computed object', $base->object->kind);
         }
         $c = $this->objClass($base->object);
+        if ($this->ct->has($c) && $this->ct->classes[$c]->propertyOffset($base->property) < 0 && self::kind($base->object->type) === 'o') {
+            // declared by subclasses only (`reset($assoc->cols)` over an abstract parent): the arm of each receiver class
+            $prop = $base->property;
+            $key = function (string $cls) use ($prop): string {
+                $cd = $this->ct->classes[$cls];
+                return $cd->propertyOffset($prop) < 0 || $cd->propertyWidth($prop) !== 8 || self::kind($this->slotType($cls, $prop)) !== 'a' ? 'no' : 'slot:' . (string)$cd->propertyOffset($prop);
+            };
+            return $this->cellObjSwitch($this->cellOf($base->object), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop): int {
+                if ($key($cls) === 'no') {
+                    $this->raiseClassMsg($cid, 'Cannot access property ', '::$' . $prop);
+                    return $this->kInt(0);
+                }
+                return $this->separatedProp(new PropertyAccess_($recv, $prop, $this->slotType($cls, $prop)));
+            }, null, 'Attempt to modify property "' . $prop . '" on ');
+        }
         $off = $this->slotOf($c, $base->property);
         if (self::kind($this->slotType($c, $base->property)) !== 'a') {
             $this->rejectNode($base);
