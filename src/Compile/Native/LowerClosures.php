@@ -1743,12 +1743,13 @@ trait LowerClosures
             $this->cellCoOwn($a, $c, $raw);
             return $this->boxPayload($this->call(RefRuntime::NEW, [$c], 'i'), MemoryAbi::CELL_TAG_REF);
         }
-        $ek = $a instanceof \Compile\Mir\ArrayAccess_ ? self::kind($a->type) : '';
-        if ($a instanceof \Compile\Mir\ArrayAccess_ && self::kind($a->array->type) === 'a' && self::elemKind($a->array->type) !== 'c'
+        $ek = $a instanceof \Compile\Mir\ArrayAccess_ || $a instanceof \Compile\Mir\StaticProp_ ? self::kind($a->type) : '';
+        $typedStatic = $a instanceof \Compile\Mir\StaticProp_ && $this->staticKind($a->type, $a->global) === $ek && !isset($this->globalBinding[$a->global]);
+        if (($typedStatic || ($a instanceof \Compile\Mir\ArrayAccess_ && self::kind($a->array->type) === 'a' && self::elemKind($a->array->type) !== 'c'))
             && \in_array($ek, ['i', 'f', 's', 'a', 'o'], true) && $a->type->kind !== Type::KIND_BOOL && self::enumOf($a->type) === null) {
-            // an element of a raw-channel array (pinned: a local's buffer, LowerRefs::refArg): a temp box of its value,
-            // written back into the element after the call
-            $addr = $this->refArg(new \Compile\Mir\Param('__dyn' . (string)$i, $a->type, true), $a);
+            // an element of a raw-channel array (pinned: a local's buffer, LowerRefs::refArg), or a typed static property
+            // (its slot's address): a temp box of its value, written back after the call
+            $addr = $typedStatic ? $this->staticBox($a, $ek, $a) : $this->refArg(new \Compile\Mir\Param('__dyn' . (string)$i, $a->type, true), $a);
             if ($ek === 'f') {
                 $fv = $this->f->newFvreg();
                 $this->emit(new LirOp('ldf', $fv, [$addr], 0));
