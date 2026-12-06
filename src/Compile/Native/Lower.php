@@ -4220,8 +4220,12 @@ final class Lower
         $subj = $n->subject;
         $sk = self::kind($subj->type);
         $nullSubj = $sk === '' && ($subj->type->kind === Type::KIND_NULL || $subj->type->kind === Type::KIND_VOID);
-        if (($sk === '' && !$nullSubj) || $sk === 'a') {
+        if ($sk === '' && !$nullSubj) {
             $this->reject('match subject', $subj->type->toString());
+        }
+        if ($sk === 'a') {
+            // `match ([]) { array_filter(…) => … }`: the arms compare arrays, as cells
+            $sk = 'c';
         }
         $mark = \count($this->tmpV);
         $sc = -1;

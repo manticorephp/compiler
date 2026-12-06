@@ -1,0 +1,4 @@
+ok:a=1;b=2
+bad: a=1;bad
+pair
+other
