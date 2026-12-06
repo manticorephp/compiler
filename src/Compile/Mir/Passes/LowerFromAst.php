@@ -4487,6 +4487,15 @@ final class LowerFromAst implements Pass
                 $target = $resolved;
             }
         }
+        if ($decl === null && \Manticore\CompileArgs::$backend === 'native') {
+            // a builtin the native backend routes to a prelude stand-in (`property_exists` → `__nat_property_exists`): the stand-in's
+            // own parameters, not the unary guess below
+            $route = \Compile\Native\Routes::ROUTES[\strtolower(\ltrim($fnName, '\\'))] ?? '';
+            if ($route !== '' && isset($this->fnDecls[$route])) {
+                $decl = $this->fnDecls[$route];
+                $target = $route;
+            }
+        }
         if ($decl === null) {
             // Builtin / unknown target — best-effort unary wrapper closure
             // `fn($a) => name($a)`. Covers scalar builtins (strtoupper/strlen/

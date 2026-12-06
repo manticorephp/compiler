@@ -1208,6 +1208,11 @@ trait LowerArrays
                 // an object static (`isset(self::$reader)` before a lazy init): set unless null
                 $h = $this->f->newVreg();
                 $this->emit(new LirOp('cset', $h, [$this->expr($t), $this->kInt(0)], 0, false, '', 'ne'));
+            } elseif ($t instanceof LoadLocal && $t->type->kind === Type::KIND_UNKNOWN && !$this->isRef($t->name) && isset($this->locals[$t->name])
+                && \in_array($this->localKind[$t->name] ?? '', ['c', 'o'], true)) {
+                // a local the front end left untyped (`isset($e)` of a catch variable): set unless its word is null
+                $h = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $h, [$this->locals[$t->name], $this->kInt($this->localKind[$t->name] === 'c' ? MemoryAbi::CELL_NULL : 0)], 0, false, '', 'ne'));
             } elseif ($t instanceof \Compile\Mir\Call && self::kind($t->type) === 'c') {
                 // a desugared read the front end hands isset as a call (`isset($GLOBALS[$k])`: `__mc_globals`): set unless null
                 $c = $this->expr($t);
