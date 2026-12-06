@@ -1933,6 +1933,8 @@ trait LowerBuiltins
     private function ptrBuiltin(Call $n): int
     {
         $name = $n->function;
+        $mono = \strpos($name, '$mono$');
+        if ($mono !== false) { $name = \substr($name, 0, $mono); }
         $a = $n->args;
         if (($name === 'int_to_ptr' || $name === 'ptr_to_int') && \count($a) === 1 && (self::kind($a[0]->type) === 'i' || self::kind($a[0]->type) === 'c')) {
             return $this->intVal($a[0]);

@@ -271,6 +271,15 @@ function __mc_sort_native(array &$a): bool
  */
 function __mc_sort_ints_raw(array &$a): bool { return false; }
 
+/**
+ * `sort()` / `rsort()` (`$desc` 1) of a list of strings under SORT_STRING: true with `$arr` sorted. Native lowers it to a
+ * byte-compare merge sort over the raw pointers; this body is the twin for LLVM and the bootstrap.
+ * Lives in the stdlib beside `__mc_sort_ints_raw`: as a prelude body the old compiler's usort clone widened its list to cells
+ * @param mixed[] $a
+ */
+function __mc_sort_strs_raw(array &$a, int $fold, int $desc): bool { return false; }
+
+
 /** @param mixed[] $a */
 function __mc_sort_assoc(array &$a, int $byValue, int $reverse): bool { return false; }
 

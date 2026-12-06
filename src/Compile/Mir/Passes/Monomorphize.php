@@ -937,7 +937,7 @@ final class Monomorphize implements Pass
         // A same-named codegen builtin shadows this body at every direct call, `$mono$` clones
         // included ({@see emitBuiltin}); skipping the hot ones saves cloning a body that never runs.
         if ($fn->name === 'array_key_exists' || $fn->name === 'in_array' || $fn->name === 'array_keys'
-            || $fn->name === 'array_values' || $fn->name === 'array_is_list' || $fn->name === '__mc_sort_strs_raw') { return false; }
+            || $fn->name === 'array_values' || $fn->name === 'array_is_list') { return false; }
         if ($fn->isExtern || $fn->isGenerator) { return false; }
         if ($fn->ffiSymbol !== null) { return false; }
         // Already a specialization (`f$mono$…`) — its params are concrete, so

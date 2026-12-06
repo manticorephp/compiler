@@ -199,6 +199,14 @@ function array_filter(array $arr, ?callable $cb = null, int $mode = 0): array
     return $out;
 }
 
+/** `usort($a, 'strcmp')` / `'strcasecmp'`: the fold flag (0 / 8) for `__mc_sort_strs_raw`, -1 for any other comparator. */
+function __mc_usort_strfold(mixed $cmp): int
+{
+    if (!\is_string($cmp)) { return -1; }
+    if ($cmp === 'strcmp') { return 0; }
+    return $cmp === 'strcasecmp' ? 8 : -1;
+}
+
 /**
  * Bottom-up merge sort — O(n log n), STABLE (matches PHP 8+), and MOVE-BASED so
  * it is refcount-safe for string elements. A `$t`-temp 3-way swap (quicksort/
@@ -230,8 +238,9 @@ function usort(array &$arr, callable $cmp): bool
     \__mc_array_reindex($arr);
     $n = count($arr);
     if ($n < 2) { return true; }
-    // `usort($a, 'strcmp')`: the list of strings sorted by byte order without a call per comparison
-    if (\is_string($cmp) && ($cmp === 'strcmp' || $cmp === 'strcasecmp') && \__mc_sort_strs_raw($arr, $cmp === 'strcmp' ? 0 : 8, 0)) { return true; }
+    // `usort($a, 'strcmp')`: a list of strings sorted by byte order without a call per comparison
+    $fold = \__mc_usort_strfold($cmp);
+    if ($fold >= 0 && \__mc_sort_strs_raw($arr, $fold, 0)) { return true; }
     $tmp = [];
     for ($i = 0; $i < $n; $i = $i + 1) { $tmp[] = $arr[$i]; }
     $width = 1;
@@ -302,13 +311,6 @@ function __mc_sort_cmp(mixed $a, mixed $b, int $flags): int
     }
     return $a <=> $b;
 }
-
-/**
- * `sort()` / `rsort()` (`$desc` 1) of a list of strings under SORT_STRING: true with `$arr` sorted. Native lowers it to a
- * byte-compare merge sort over the raw pointers; this body is the twin every other path takes.
- * @param mixed[] $a
- */
-function __mc_sort_strs_raw(array &$a, int $fold, int $desc): bool { return false; }
 
 function sort(array &$arr, int $flags = 0): bool
 {
