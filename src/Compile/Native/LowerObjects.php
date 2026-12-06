@@ -3139,7 +3139,7 @@ trait LowerObjects
         }
         $c = \ltrim($n->class, '\\');
         $op = $n->operand;
-        return $c !== '' && !$this->ct->has($c) && !$this->ct->isInterface($c) && \strcasecmp($c, 'Closure') !== 0
+        return \str_contains($c, '\\') && !$this->ct->has($c) && !$this->ct->isInterface($c) && \strcasecmp($c, 'Closure') !== 0
             && self::enumOf(Type::obj($c)) === null && $this->ct->idsOf($c) === []
             && ($op instanceof \Compile\Mir\LoadLocal || $op instanceof PropertyAccess_ && $op->object instanceof \Compile\Mir\LoadLocal)
             && !Type::isClosureLike($op->type) && self::enumOf($op->type) === null;
