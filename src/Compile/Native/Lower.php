@@ -4219,13 +4219,21 @@ final class Lower
         }
         $subj = $n->subject;
         $sk = self::kind($subj->type);
-        if ($sk === '' || $sk === 'a') {
+        $nullSubj = $sk === '' && ($subj->type->kind === Type::KIND_NULL || $subj->type->kind === Type::KIND_VOID);
+        if (($sk === '' && !$nullSubj) || $sk === 'a') {
             $this->reject('match subject', $subj->type->toString());
         }
         $mark = \count($this->tmpV);
         $sc = -1;
         $sOwn = false;
-        if ($sk === 'c') {
+        if ($nullSubj) {
+            // `match (null) { $host => …, default => … }`: null's cell (the subject's effects first)
+            if ($subj->kind !== Node::KIND_NULL_CONST) {
+                $this->expr($subj);
+            }
+            $sk = 'c';
+            $sc = $this->cellConst(MemoryAbi::CELL_NULL);
+        } elseif ($sk === 'c') {
             $sc = $this->cellOf($subj);
             $sOwn = $this->cellOwned($subj);
             if ($sOwn) {
