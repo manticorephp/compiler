@@ -1147,6 +1147,10 @@ trait LowerRefs
             \array_unshift($levels, $root);
             $root = $root->array;
         }
+        if (!$open && $root instanceof \Compile\Mir\PropertyAccess_ && $root->object instanceof LoadLocal && self::kind($root->object->type) === 'c'
+            && self::kind($root->type) === 'c' && $this->ct->classes !== []) {
+            return $this->erasedElemBox($levels, $root, $at);
+        }
         if (self::kind($lv->array->type) === 'o' && self::enumOf($lv->array->type) === null && !$this->ct->isA(\ltrim((string)($lv->array->type->class ?? ''), '\\'), 'ArrayAccess')) {
             // `$this->$name[$k][] = v` of a name that, in this arm, is an object property (one arm per declared name): php's Error
             $cn = \ltrim((string)($lv->array->type->class ?? ''), '\\');
@@ -1225,6 +1229,39 @@ trait LowerRefs
         }
         $this->elemChainClose([$backs, $fs, $name, $top]);
         return $box;
+    }
+
+    /**
+     * The element box of `$recv->p[k]…` of an erased receiver (`[$multi, &$rs]` of a destructuring foreach): a switch on
+     * the receiver's class, each arm the typed walk of {@see elemBox} on that class's slot (its own type); a class with
+     * no such slot raises php's Error.
+     * @param ArrayAccess_[] $levels outermost last
+     */
+    private function erasedElemBox(array $levels, \Compile\Mir\PropertyAccess_ $root, Node $at): int
+    {
+        $prop = $root->property;
+        $key = function (string $cls) use ($prop): string {
+            $cd = $this->ct->classes[$cls];
+            $meta = $cd->propertyMeta[$prop] ?? null;
+            if ($cd->propertyOffset($prop) < 0 || $cd->propertyWidth($prop) !== 8 || ($cd->propertyReadonly[$prop] ?? false)
+                || ($cd->propHooks[$prop] ?? null) !== null || ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass))) {
+                return 'no';
+            }
+            return 'slot:' . (string)$cd->propertyOffset($prop) . ':' . $this->slotType($cls, $prop)->toString() . (isset(Program::$tref[$cls . '::' . $prop]) ? ':t' : '');
+        };
+        return $this->cellObjSwitch($this->cellOf($root->object), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop, $levels, $at): int {
+            if ($key($cls) === 'no') {
+                $this->raiseClassMsg($cid, 'Cannot pass property ', '::$' . $prop . ' by reference');
+                return $this->kInt(0);
+            }
+            $cur = new \Compile\Mir\PropertyAccess_($recv, $prop, $this->slotType($cls, $prop));
+            foreach ($levels as $l) {
+                $c = clone $l;
+                $c->array = $cur;
+                $cur = $c;
+            }
+            return $this->elemBox($cur, $at);
+        }, null, 'Attempt to modify property "' . $prop . '" on ');
     }
 
     /** @var array{0: int[][], 1: int, 2: string, 3: int}|null the walk {@see elemBox} left open for a write through its slot */
