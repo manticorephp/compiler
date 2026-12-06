@@ -1375,7 +1375,7 @@ trait LowerRefs
             $this->stamp($this->ldw($s, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
             return $box;
         }
-        if (!($obj instanceof LoadLocal || $obj instanceof \Compile\Mir\ArrayAccess_) || self::kind($obj->type) !== 'o' || $this->freshObj($obj)
+        if (!($obj instanceof LoadLocal || $obj instanceof \Compile\Mir\ArrayAccess_ || $obj instanceof \Compile\Mir\PropertyAccess_) || self::kind($obj->type) !== 'o' || $this->freshObj($obj)
             || $this->magicFn($obj->type, $p->property, '__get') !== '' || $this->hookFn($obj->type, $p->property, 'get') !== ''
             || $this->hookFn($obj->type, $p->property, 'set') !== '') {
             $this->reject('reference to property ' . $p->property . ' of ' . $obj->kind, $at->kind);
