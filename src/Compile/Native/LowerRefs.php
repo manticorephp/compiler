@@ -1270,6 +1270,11 @@ trait LowerRefs
     private function propSlotAddr(\Compile\Mir\PropertyAccess_ $p, Node $at, string $k = '', ?Type $want = null): int
     {
         $obj = $p->object;
+        if ($obj instanceof \Compile\Mir\ArrayAccess_ && self::kind($obj->type) === 'c') {
+            // an erased element's property (`f($rs[$id]->prop)`): the element cell, borrowed, bound as an erased receiver
+            $p = clone $p;
+            $obj = $p->object = new LoadLocal($this->bindCellRecv($this->cellOf($obj)), Type::cell());
+        }
         if ($obj instanceof LoadLocal && self::kind($obj->type) === 'c' && $k !== '' && $k !== 'c' && $this->ct->classes !== []) {
             // an erased receiver (`$o->i` of a `mixed $o`): a switch on its class, each class whose slot is of the
             // parameter's class hands that slot's address; any other class raises (php would bind a dynamic / magic one)
@@ -1333,7 +1338,7 @@ trait LowerRefs
             $this->stamp($this->ldw($s, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
             return $box;
         }
-        if (!($obj instanceof LoadLocal) || self::kind($obj->type) !== 'o' || $this->freshObj($obj)
+        if (!($obj instanceof LoadLocal || $obj instanceof \Compile\Mir\ArrayAccess_) || self::kind($obj->type) !== 'o' || $this->freshObj($obj)
             || $this->magicFn($obj->type, $p->property, '__get') !== '' || $this->hookFn($obj->type, $p->property, 'get') !== ''
             || $this->hookFn($obj->type, $p->property, 'set') !== '') {
             $this->reject('reference to property ' . $p->property . ' of ' . $obj->kind, $at->kind);
@@ -1372,7 +1377,7 @@ trait LowerRefs
     private function propBox(\Compile\Mir\PropertyAccess_ $p, Node $at): int
     {
         $obj = $p->object;
-        if (!($obj instanceof LoadLocal || $obj instanceof \Compile\Mir\PropertyAccess_) || self::kind($obj->type) !== 'o' || $this->freshObj($obj)
+        if (!($obj instanceof LoadLocal || $obj instanceof \Compile\Mir\PropertyAccess_ || $obj instanceof \Compile\Mir\ArrayAccess_) || self::kind($obj->type) !== 'o' || $this->freshObj($obj)
             || $this->magicFn($obj->type, $p->property, '__get') !== '' || $this->hookFn($obj->type, $p->property, 'get') !== ''
             || $this->hookFn($obj->type, $p->property, 'set') !== '') {
             $this->reject('reference to property ' . $p->property . ' of ' . $obj->kind, $at->kind);

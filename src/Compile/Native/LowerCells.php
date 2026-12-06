@@ -2736,6 +2736,10 @@ trait LowerCells
         if ($base instanceof LoadLocal && !$this->isRef($base->name) && isset($this->ownLocals[$base->name])) {
             return;
         }
+        if ($base instanceof LoadLocal && !$this->isRef($base->name) && $this->genPhase === 1 && isset($this->fd->ownGenParams[$base->name])) {
+            // a generator's parameter / capture the frame owns (its +1 is given back by the drop fn, as an owned local's)
+            return;
+        }
         if ($base instanceof LoadLocal && $this->isRef($base->name) && ($this->localKind[$base->name] ?? '') === 'c') {
             // a cell reference: its value word (a box, a module cell, a by-ref param's slot) owns the cell
             return;
@@ -2753,7 +2757,7 @@ trait LowerCells
             // root checked there), read and written back like a property slot
             return;
         }
-        $this->reject('element write through a cell base (not an owned local)', $base->kind);
+        $this->reject("element write through a cell base (not an owned local)" . ($base instanceof LoadLocal ? " [" . \json_encode([$this->genPhase, \array_keys($this->fd->ownGenParams), $base->name, $this->isRef($base->name)]) . "]" : ""), $base->kind);
     }
 
     /** The cell {@see cellBaseCheck} accepted (its count moves to the separated array). */

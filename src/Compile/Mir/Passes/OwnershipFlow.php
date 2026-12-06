@@ -353,6 +353,16 @@ final class OwnershipFlow implements Pass
                 $entry[$p->name] = OwnLattice::borrow($k);
                 continue;
             }
+            if ($ks === '' && $p->type->kind === Type::KIND_UNKNOWN && $fn->isGenerator && !$p->variadic && \Manticore\CompileArgs::$backend === 'native'
+                && isset($mutatedAny[$p->name]) && !isset($this->mixedHere[$p->name])) {
+                // a generator's untyped capture it element-writes (`unset($body[$i])` of a `use ($body)`): the frame's own
+                // count (the creator takes it, the body gives it back), as a typed param's
+                $k = $this->intern($p->name, Ownership::ERASED_ARR, $p->type);
+                $entry[$p->name] = $k;
+                $this->noteOwnKey($p->name, $k);
+                $genParams[$p->name] = $k;
+                continue;
+            }
             if ($ks === '') { continue; }
             $k = $this->intern($p->name, $ks, $p->type);
             // A generator's frame outlives the call that made it, so it owns

@@ -217,6 +217,8 @@ final class Lower
     private array $isLocal = [];
     /** @var array<string, bool> names {@see \Compile\Mir\Passes\OwnershipFlow} registered */
     private array $ownLocals = [];
+    /** the body being lowered is an untyped one that returns no value: its `ret` carries php's null */
+    private bool $nullRet = false;
     /** @var array<string, MemoryOp_> each {@see $ownLocals} name's registration (its drop flavor) */
     private array $ownLocalOps = [];
     /** @var array<string, bool> */
@@ -1197,6 +1199,8 @@ final class Lower
             && $fd->returnType->kind === Type::KIND_UNKNOWN;
         // an untyped function that never returns a value (`function inc(&$n) { $n++; }`): php's null, which no
         // caller can read natively (a value use of an `unknown` call is refused there)
+        // (the word it leaves is a cell site's value through a method call: null, not the return register)
+        $this->nullRet = !$ctor && $fd->returnType->kind === Type::KIND_UNKNOWN && !$fd->isGenerator && $fd->name !== '__main' && !self::returnsValue($fd->body);
         $ctor = $ctor || ($fd->returnType->kind === Type::KIND_UNKNOWN && !$fd->isGenerator && !self::returnsValue($fd->body));
         if ($rk === '' && $fd->returnType->kind !== Type::KIND_VOID && $fd->returnType->kind !== Type::KIND_NULL && !$ctor) {
             $this->reject('return type', $fd->returnType->toString());
@@ -1295,6 +1299,8 @@ final class Lower
             }
             if ($this->genPhase !== 1 && self::kind($fd->returnType) === 'c') {
                 // a body that ends without `return` (an untyped closure is typed cell): php's value is null
+                $this->emit(new LirOp('ret', -1, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+            } elseif ($this->genPhase !== 1 && $this->nullRet) {
                 $this->emit(new LirOp('ret', -1, [$this->cellConst(MemoryAbi::CELL_NULL)]));
             } else {
                 $this->emit(new LirOp('ret'));
@@ -2601,7 +2607,7 @@ final class Lower
                 $this->leaveArena();
             }
             $this->mainExit();
-            $this->emit(new LirOp('ret'));
+            $this->emit($this->nullRet && $this->genPhase !== 1 ? new LirOp('ret', -1, [$this->cellConst(MemoryAbi::CELL_NULL)]) : new LirOp('ret'));
             return;
         }
         $k = self::kind($this->fd->returnType);
