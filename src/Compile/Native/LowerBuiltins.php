@@ -951,7 +951,7 @@ trait LowerBuiltins
             return $this->aluK('addi', $d, MemoryAbi::STRING_HEADER_SIZE);
         }
         if ($name === 'substr' && ($argc === 2 || $argc === 3) && \in_array(self::kind($a[0]->type), ['s', 'c', 'i', 'f'], true)
-            && (self::kind($a[1]->type) === 'i' || self::kind($a[1]->type) === 'c') && ($argc === 2 || self::kind($a[2]->type) === 'i' || self::kind($a[2]->type) === 'c'
+            && \in_array(self::kind($a[1]->type), ['i', 'c', 'f'], true) && ($argc === 2 || \in_array(self::kind($a[2]->type), ['i', 'c', 'f'], true)
                 || $a[2] instanceof NullConst)) {
             $mark = \count($this->tmpV);
             $cellS = self::kind($a[0]->type) !== 's';
@@ -963,7 +963,7 @@ trait LowerBuiltins
                 $this->holdIfFresh($a[0], $s);
                 $this->nullStrArg('substr', 1, 'string', $s);
             }
-            $st = self::kind($a[1]->type) === 'c' ? $this->numOf($a[1], 'i') : $this->expr($a[1]);
+            $st = self::kind($a[1]->type) === 'c' ? $this->numOf($a[1], 'i') : $this->truncInt($a[1]);
             $has = $argc === 3 && !($a[2] instanceof NullConst);
             $hv = $this->kInt($has ? 1 : 0);
             if ($has && self::kind($a[2]->type) === 'c') {
@@ -975,7 +975,7 @@ trait LowerBuiltins
                     $this->cellDrop($c);
                 }
             } else {
-                $ln = $has ? $this->expr($a[2]) : $this->kInt(0);
+                $ln = $has ? $this->truncInt($a[2]) : $this->kInt(0);
             }
             $this->truncTmp($mark);
             $d = $this->call(StdRuntime::SUBSTR, [$s, $st, $ln, $hv], 's');
@@ -985,6 +985,18 @@ trait LowerBuiltins
             return $d;
         }
         return -1;
+    }
+
+    /** An int parameter's argument: a float (`substr($s, 0, floor($n / 2))`) is php's truncation toward zero. */
+    private function truncInt(Node $n): int
+    {
+        $v = $this->expr($n);
+        if (self::kind($n->type) !== 'f') {
+            return $v;
+        }
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('f2i', $d, [$v]));
+        return $d;
     }
 
     /**

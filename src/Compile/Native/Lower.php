@@ -2175,6 +2175,12 @@ final class Lower
             $this->memoryOp($n);
             return;
         }
+        if ($n instanceof If_ && $this->neverInstance($n->cond)) {
+            if ($n->else !== null) {
+                $this->stmt($n->else);
+            }
+            return;
+        }
         if ($n instanceof If_) {
             $then = $this->f->newBlock();
             $join = $this->f->newBlock();
@@ -3108,6 +3114,11 @@ final class Lower
         }
         if ($n instanceof Cmp) {
             $this->cmp($n, '', $t->id, $f->id);
+            return;
+        }
+        if ($n instanceof Ternary && $n->then !== null && $this->neverInstance($n->cond)) {
+            // `$x instanceof Undeclared && rest`: the rest never runs
+            $this->cond($n->else_, $t, $f);
             return;
         }
         if ($n instanceof Ternary) {

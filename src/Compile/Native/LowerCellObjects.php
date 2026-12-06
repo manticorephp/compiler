@@ -516,6 +516,11 @@ trait LowerCellObjects
                 // `count()` is untyped): boxed, then php's conversion to the site's class
                 return $this->typedResult($n->type, $this->cellMark($this->ownedCell($r, $rt)));
             }
+            if ($tk === 'c' && ($rk === 'a' || ($rk === 'o' && self::enumOf($n->type) === null && $n->type->class !== 'Ffi\\Ptr'))) {
+                // a class answering a cell (a `__call` forwarder, an untyped method) where the site reads an array / object
+                // (`$e->getTrace()` over a cell `$e` that may be a Doctrine repository): the cell's payload when its tag fits, else the TypeError
+                return $this->unboxPtr($n->type, $this->ownedCell($r, $rt), $k . '::' . $m . '(): Return value must be of type ' . $n->type->toString(), ' returned');
+            }
             if ($tk !== $rk) {
                 $this->reject('method ' . $k . '::' . $m . ' into', $n->type->toString());
             }
