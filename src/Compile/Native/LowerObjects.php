@@ -1429,7 +1429,9 @@ trait LowerObjects
     {
         $c = $this->objClass($base->object);
         $o = $this->expr($base->object);
-        $this->emit(new LirOp('st', -1, [$a, $o], $this->slotOf($c, $base->property)));
+        // (a cell slot, `?array $lines` / `mixed`: the array goes in boxed)
+        $w = self::kind($this->slotType($c, $base->property)) === 'c' ? $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY) : $a;
+        $this->emit(new LirOp('st', -1, [$w, $o], $this->slotOf($c, $base->property)));
         // an element write initializes an uninitialized typed array property (php: `$o->a[] = 1` before any store)
         $this->initMark($c, $base->property, $o);
     }
@@ -3085,7 +3087,13 @@ trait LowerObjects
             return $this->boundParentCall($n);
         }
         if (!$this->ct->has($n->class)) {
-            $this->reject('static call ' . $n->class . '::' . $n->method, '');
+            if ($n->class === '' || $this->ct->isInterface($n->class) || self::enumOf(Type::obj($n->class)) !== null) {
+                $this->reject('static call ' . $n->class . '::' . $n->method, '');
+            }
+            // a class of an uninstalled package (symfony/flex's `Composer\Util\ProcessExecutor`): php's Error at the site
+            $this->raiseText('Class "' . \ltrim($n->class, '\\') . '" not found');
+            $k = self::kind($n->type);
+            return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
         }
         $fn = $this->ct->methodFn($n->class, $n->method, $n->staticClass);
         if ($fn === '' && !isset($this->callees[$fn])) {

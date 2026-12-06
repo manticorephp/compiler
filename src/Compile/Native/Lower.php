@@ -1231,6 +1231,13 @@ final class Lower
             }
             if ($this->isRef($p->name)) {
                 // a by-value param a reference is taken to (`[&$x]`, `$y = &$x`): it arrives in a temp, boxed at entry
+                if ($this->genPhase === 2) {
+                    // a generator's creator only hands the value to its frame: no box here ({@see genParams} boxes it in the body)
+                    $this->localKind['__pc' . $p->name] = $k;
+                    $this->emit(new LirOp('param', $this->local('__pc' . $p->name), [], $k === 'f' ? $nf++ : $ng++));
+                    $this->locals[$p->name] = $this->locals['__pc' . $p->name];
+                    continue;
+                }
                 if ($this->genPhase !== 0) {
                     $this->reject('reference to param $' . $p->name . ' of a generator', $p->type->toString());
                 }
@@ -1449,9 +1456,9 @@ final class Lower
             $k = self::kind($n->type);
             $old = $this->localKind[$n->name] ?? '';
             $sv = self::under($n->value);
-            if ($k === 'o' && self::kind($sv->type) === 'c') {
+            if (($k === 'o' || ($k === 's' && $this->cellOwned($n->value))) && self::kind($sv->type) === 'c') {
                 // `/** @var C */ $o = new $class()` / `= $cell?->m()`: the docblock types the store, the run-time value is a cell (the
-                // plan owns it as one); reads typed C take its payload
+                // plan owns it as one); reads typed C take its payload. A string claim over an owned cell (`@var class-string $c = $params['k'] ?? X::class`) likewise
                 $k = 'c';
             }
             if ($k === '' && $n->type->kind === Type::KIND_UNKNOWN && $sv instanceof LoadLocal && ($this->localKind[$sv->name] ?? '') === 'c') {
@@ -4329,10 +4336,15 @@ final class Lower
         $ck = self::kind($c->type);
         if ($sk === 'c' || $ck === 'c') {
             $mark = \count($this->tmpV);
-            $sv = $sk === 'c' ? $s : $this->cellOfVreg($subj, $s);
+            // (an int subject against a cell condition, `match ($option) { \STREAM_OPTION_BLOCKING => ...}`: boxed for the compare, an int past 48 bits a BIGINT dropped after it)
+            $sBox = $sk === 'i' && $subj->type->kind === Type::KIND_INT && self::enumOf($subj->type) === null && !($subj instanceof IntConst && self::fits48($subj->value));
+            $sv = $sk === 'c' ? $s : ($sBox ? $this->boxInt($s) : $this->cellOfVreg($subj, $s));
             $cc = $this->cellOf($c);
             $own = $this->cellOwned($c);
             $r = $this->call(CellRuntime::SAME, [$sv, $cc, $this->kInt(0)], 'i');
+            if ($sBox) {
+                $this->cellDrop($sv);
+            }
             if ($own) {
                 $this->cellDrop($cc);
             }
@@ -4375,6 +4387,10 @@ final class Lower
         }
         if ($n->type->kind === Type::KIND_BOOL) {
             return $this->boxPayload($v, MemoryAbi::CELL_TAG_BOOL);
+        }
+        if ($k === 'i' && $n instanceof IntConst && self::fits48($n->value)) {
+            // `match (1) { preg_match(...) => ...}`: the subject is a literal, its cell a constant word
+            return $this->cellConst(($n->value & MemoryAbi::CELL_PAYLOAD_MASK) | MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT));
         }
         if ($k === 'i') {
             $this->reject('match of an int subject against a mixed condition', '');

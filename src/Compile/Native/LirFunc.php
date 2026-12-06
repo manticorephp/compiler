@@ -9,6 +9,7 @@ final class LirFunc
     public array $blocks = [];
     public int $nextVreg = 0;
     public int $nextBlock = 0;
+    private const MAX_BLOCKS = 300000;
     /** @var array<int, bool> vregs of class `float` (d registers); every other vreg is an X register */
     public array $fpr = [];
     /** 8-byte frame slots `fslot` addresses (a by-ref argument's copy), placed after the spill slots */
@@ -66,6 +67,14 @@ final class LirFunc
 
     public function newBlock(): LirBlock
     {
+        if ($this->nextBlock >= self::MAX_BLOCKS) {
+            // a lowering that fans out (an arm per class x member) is a refusal naming where, not a compiler that eats the machine
+            $at = '';
+            if (\getenv('NBE_REJECT_TRACE') === '1') {
+                $at = "\n" . (new \Exception())->getTraceAsString();
+            }
+            throw new \RuntimeException('native: ' . $this->name . ': lowering exceeds ' . (string)self::MAX_BLOCKS . ' blocks' . $at);
+        }
         return new LirBlock($this->nextBlock++);
     }
 }

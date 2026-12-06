@@ -564,7 +564,11 @@ trait LowerStmts
                 // The unnamed form only: `@var T $m` names ANOTHER variable and says nothing about this one.
                 if ($vt === null && !\preg_match('/@var\s[^$@]*\$[A-Za-z_]/', $stmt->docComment)) { $vt = $this->docTagType($stmt->docComment, '@var', ''); }
                 if ($vt !== null) {
-                    $lowered->declaredType = $this->lowerTypeHint($vt);
+                    // (a claim that resolves to no type — `Cls::*`, a template name — says nothing: the slot keeps the value's type, not `unknown`)
+                    $dt = $this->lowerTypeHint($vt);
+                    if ($dt->kind !== Type::KIND_UNKNOWN) {
+                        $lowered->declaredType = $dt;
+                    }
                     // `/** @var Box<float> $b */ $b = new Box();` — the binding is
                     // written on the SLOT (PHP has no syntax for it on `new`), so
                     // this is the one place the two meet, and the only one that

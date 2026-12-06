@@ -1,0 +1,2 @@
+plain:a b
+Error: Class "Composer\Util\ProcessExecutor" not found
