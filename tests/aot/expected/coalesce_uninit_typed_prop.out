@@ -1,0 +1,17 @@
+bool(false)
+array(1) {
+  [0]=>
+  string(1) "a"
+}
+bool(true)
+NULL
+bool(true)
+int(7)
+string(4) "dflt"
+array(1) {
+  [0]=>
+  string(1) "x"
+}
+bool(true)
+string(7) "no next"
+int(1)

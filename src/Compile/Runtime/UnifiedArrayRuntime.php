@@ -148,6 +148,7 @@ final class UnifiedArrayRuntime
         $this->emitCellToKind();
         $this->emitArrayConform();
         $this->emitArrayConformInner();
+        $this->emitClaimCheck();
         $this->emitArrayIsList();
         $this->emitArrayPosPrefix();
         $this->emitListRange();
@@ -870,6 +871,75 @@ final class UnifiedArrayRuntime
      * the entry set may change shape (a set that appends, an unset). The
      * index is rebuilt lazily on the next large-map lookup.
      */
+    /**
+     * `__mir_array_name_keys(arr) -> ptr` — `arr` (owned, consumed) with every int key a string key: php's
+     * property names, which a plain object's `foreach` hands out as strings while its `(array)` view keeps
+     * them ints (#770). An array holding an int key is separated (cow) and promoted, then each INT entry
+     * becomes a STRING one keyed by `__mir_int_to_str` (owned by the array, released with it); the bucket
+     * index is dropped (rebuilt from the new keys). Emitted only on demand (the caller defines int_to_str).
+     */
+    public function emitNameKeys(): void
+    {
+        $fn = $this->module->func('__mir_array_name_keys', Type::ptr());
+        $fn->linkage = 'linkonce_odr';
+        $arr = $fn->param(Type::ptr(), 'arr');
+        $e = $fn->block('entry');
+        $chk = $fn->block('chk');
+        $pk = $fn->block('packed');
+        $scan = $fn->block('scan');
+        $sbody = $fn->block('sbody');
+        $snext = $fn->block('snext');
+        $keep = $fn->block('keep');
+        $conv = $fn->block('conv');
+        $prom = $fn->block('prom');
+        $go = $fn->block('go');
+        $head = $fn->block('head');
+        $body = $fn->block('body');
+        $fix = $fn->block('fix');
+        $next = $fn->block('next');
+        $done = $fn->block('done');
+        $zero = Value::int(Type::i64(), 0);
+        $one = Value::int(Type::i64(), 1);
+        $kindInt = Value::int(Type::i64(), MemoryAbi::ARRAY_KIND_INT);
+        $iSlot = $e->alloca(Type::i64(), 'i');
+        $aSlot = $e->alloca(Type::ptr(), 'a');
+        $e->store($zero, $iSlot);
+        $e->brIf($e->icmp('eq', $arr, Value::null()), $keep, $chk);
+        $len = $chk->load(Type::i64(), $arr);
+        $flags = $chk->load(Type::i64(), $this->hdr($chk, $arr, MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $chk->brIf($chk->icmp('ne', $this->hashedBit($chk, $flags), $zero), $scan, $pk);
+        $pk->brIf($pk->icmp('eq', $len, $zero), $keep, $conv);
+        $si = $scan->load(Type::i64(), $iSlot);
+        $scan->brIf($scan->icmp('sge', $si, $len), $keep, $sbody);
+        $sk = $sbody->load(Type::i64(), $this->entryAddr($sbody, $arr, $si, MemoryAbi::ARRAY_ENTRY_KIND_OFFSET));
+        $sbody->brIf($sbody->icmp('eq', $sk, $kindInt), $conv, $snext);
+        $snext->store($snext->add($si, $one), $iSlot);
+        $snext->br($scan);
+        $keep->ret($arr);
+        $c = $conv->call('__mir_array_cow', Type::ptr(), [$arr]);
+        $conv->store($c, $aSlot);
+        $cf = $conv->load(Type::i64(), $this->hdr($conv, $c, MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $conv->brIf($conv->icmp('ne', $this->hashedBit($conv, $cf), $zero), $go, $prom);
+        $prom->store($prom->call('__mir_array_promote', Type::ptr(), [$c]), $aSlot);
+        $prom->br($go);
+        $a = $go->load(Type::ptr(), $aSlot);
+        $go->call('__mir_array_index_drop', Type::void(), [$a]);
+        $go->store($zero, $iSlot);
+        $go->br($head);
+        $hi = $head->load(Type::i64(), $iSlot);
+        $head->brIf($head->icmp('sge', $hi, $head->load(Type::i64(), $a)), $done, $body);
+        $bk = $body->load(Type::i64(), $this->entryAddr($body, $a, $hi, MemoryAbi::ARRAY_ENTRY_KIND_OFFSET));
+        $body->brIf($body->icmp('eq', $bk, $kindInt), $fix, $next);
+        $kAddr = $this->entryAddr($fix, $a, $hi, MemoryAbi::ARRAY_ENTRY_KEY_OFFSET);
+        $s = $fix->call('__mir_int_to_str', Type::ptr(), [$fix->load(Type::i64(), $kAddr)]);
+        $fix->store($s, $kAddr);
+        $fix->store(Value::int(Type::i64(), MemoryAbi::ARRAY_KIND_STRING), $this->entryAddr($fix, $a, $hi, MemoryAbi::ARRAY_ENTRY_KIND_OFFSET));
+        $fix->br($next);
+        $next->store($next->add($hi, $one), $iSlot);
+        $next->br($head);
+        $done->ret($a);
+    }
+
     private function emitIndexDrop(): void
     {
         $fn = $this->module->func('__mir_array_index_drop', Type::void());
@@ -3894,7 +3964,8 @@ final class UnifiedArrayRuntime
      * before promoting), and a raw int slot may hold the same bit pattern.
      * Null = the walk owns nothing, a plain load. Returns [continuation, word].
      *
-     * @return array{0: Block, 1: Value}
+     * (qualified: a docblock short name resolves without the file's `use`, and `Block` names several classes)
+     * @return array{0: \Codegen\Llvm\Block, 1: \Codegen\Llvm\Value}
      */
     private function loadElemForCopy(FunctionDef $fn, Block $b, Value $slot, ?Value $cellSlots, string $tag): array
     {
@@ -3917,6 +3988,13 @@ final class UnifiedArrayRuntime
         $phi->addIncoming($v, $chk);
         $phi->addIncoming($inner, $un);
         return [$join, $phi->value()];
+    }
+
+    /** The null word a vivified element of array `$arr` holds: CELL_NULL in a cell-hinted buffer, else 0. */
+    private function vivifyNullIr(Block $b, Value $arr): Value
+    {
+        $flags = $b->load(Type::i64(), $this->hdr($b, $arr, MemoryAbi::ARRAY_FLAGS_OFFSET));
+        return $b->select($this->cellHintIr($b, $flags), Value::int(Type::i64(), MemoryAbi::CELL_NULL), Value::int(Type::i64(), 0));
     }
 
     /** i1: the buffer's element hint says its slots are cells. */
@@ -3969,9 +4047,10 @@ final class UnifiedArrayRuntime
         $present = $live->call('__mir_array_isset_int', Type::i64(), [$cow, $key]);
         $live->brIf($live->icmp('eq', $present, Value::int(Type::i64(), 0)), $vivify, $locate);
 
-        // Auto-vivify the absent key to 0 (may relocate / promote to hashed).
+        // Auto-vivify the absent key to null (may relocate / promote to hashed): a cell buffer's null is CELL_NULL, a raw
+        // word 0 there decodes as float 0.0 (`f($m[5])` over an untyped by-ref param, #839).
         $sv = $vivify->call('__mir_array_set_int', Type::ptr(),
-            [$cow, $key, Value::int(Type::i64(), 0)]);
+            [$cow, $key, $this->vivifyNullIr($vivify, $cow)]);
         $vivify->store($vivify->ptrtoint($sv, Type::i64()), $slotAddr);
         $vivify->br($locate);
 
@@ -4565,7 +4644,7 @@ final class UnifiedArrayRuntime
         $live->brIf($live->icmp('eq', $present, Value::int(Type::i64(), 0)), $vivify, $locate);
 
         $sv = $vivify->call('__mir_array_set_str', Type::ptr(),
-            [$cow, $key, Value::int(Type::i64(), 0), Value::int(Type::i64(), 0), Value::int(Type::i64(), 0)]);
+            [$cow, $key, $this->vivifyNullIr($vivify, $cow), Value::int(Type::i64(), 0), Value::int(Type::i64(), 0)]);
         $vivify->store($vivify->ptrtoint($sv, Type::i64()), $slotAddr);
         $vivify->br($locate);
 
@@ -4701,7 +4780,19 @@ final class UnifiedArrayRuntime
         $phi = $chk->phi(Type::i64());
         $phi->addIncoming($pv, $packed);
         $phi->addIncoming($hv, $hashed);
-        $chk->ret($deref ? $chk->call('__mir_deref_cell', Type::i64(), [$phi->value()]) : $phi->value());
+        if (!$deref) {
+            $chk->ret($phi->value());
+            return;
+        }
+        // Only a CELL-hinted buffer can hold a REF cell (`__mir_elem_encode`
+        // cellifies before a promote stores one). A raw-hinted word is a raw
+        // value: a raw int with the bits 0xFFF9… is not a reference box.
+        $cellb = $fn->block('va_cell');
+        $rawb = $fn->block('va_raw');
+        $hint = $chk->and_($flags, Value::int(Type::i64(), MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $chk->brIf($chk->icmp('eq', $hint, Value::int(Type::i64(), MemoryAbi::ARRAY_ELEM_HINT_CELL)), $cellb, $rawb);
+        $cellb->ret($cellb->call('__mir_deref_cell', Type::i64(), [$phi->value()]));
+        $rawb->ret($phi->value());
     }
 
     /**
@@ -5011,6 +5102,8 @@ final class UnifiedArrayRuntime
         $nib = $body->and_($body->lshr($raw, Value::int(Type::i64(), 48)), Value::int(Type::i64(), 15));
         $isRef = $body->and_($body->icmp('ugt', $raw, Value::int(Type::i64(), -4503599627370496)),
             $body->icmp('eq', $nib, Value::int(Type::i64(), MemoryAbi::CELL_TAG_REF)));
+        $isRef = $body->and_($isRef, $body->icmp('eq', $body->and_($sfl, $hintM),
+            Value::int(Type::i64(), MemoryAbi::ARRAY_ELEM_HINT_CELL)));
         $refChk = $fn->block('sp_refchk');
         $refJoin = $fn->block('sp_refjoin');
         $body->brIf($isRef, $refChk, $refJoin);
@@ -5450,7 +5543,12 @@ final class UnifiedArrayRuntime
         $packedRaw = $init->and_($raw, $init->icmp('eq', $ishash, Value::int(Type::i1(), 0)));
         $init->brIf($packedRaw, $chunkSel, $head);
         $chunkSel->brIf($chunkSel->icmp('ne', $isF, Value::int(Type::i64(), 0)), $fHead, $iHead);
-        foreach ([[$iHead, $iBody, $iNext, false], [$fHead, $fBody, $fNext, true]] as [$ch, $cb, $cn, $isFloat]) {
+        // (two typed passes, not a loop over `[[$iHead, …, false], …]` tuples: those bind cells)
+        for ($g = 0; $g < 2; $g++) {
+            $isFloat = $g === 1;
+            $ch = $isFloat ? $fHead : $iHead;
+            $cb = $isFloat ? $fBody : $iBody;
+            $cn = $isFloat ? $fNext : $iNext;
             $ci = $ch->load(Type::i64(), $iSlot);
             $ni = $ch->add($ci, Value::int(Type::i64(), 8));
             $ch->brIf($ch->icmp('sgt', $ni, $len), $head, $cb);
@@ -6977,6 +7075,139 @@ final class UnifiedArrayRuntime
      * a `@param array<string, bool[]>` kept its inner buffers CELL-hinted, and
      * the callee read a boxed `false` raw — true.
      */
+    /**
+     * `__mir_claim_check(arr, kind, inner) -> i64` — does every element of `arr` meet a docblock element claim
+     * (`kind`, an `ARRAY_ELEM_HINT_*` code; `inner` the nested claim of an ARR kind, 0 for none)? 0 when it does, else
+     * the cell tag of the first element that does not (INT 1, BOOL 2, NULL 3, PTR 4, FLOAT 6, ARRAY 7, OBJ 8), which
+     * the caller turns into php's TypeError. A buffer already hinted `kind` answers at once; an int meets a float
+     * claim (php coerces it); a reference is seen through. Read-only: the buffer is the caller's.
+     */
+    private function emitClaimCheck(): void
+    {
+        $fn = $this->module->func('__mir_claim_check', Type::i64());
+        $arr = $fn->param(Type::ptr(), 'arr');
+        $kind = $fn->param(Type::i64(), 'kind');
+        $inner = $fn->param(Type::i64(), 'inner');
+        $i64 = static fn (int $v): Value => Value::int(Type::i64(), $v);
+        $e = $fn->block('entry');
+        $chk = $fn->block('chk');
+        $raw = $fn->block('raw');
+        $walk = $fn->block('walk');
+        $phead = $fn->block('phead');
+        $pbody = $fn->block('pbody');
+        $hhead = $fn->block('hhead');
+        $hbody = $fn->block('hbody');
+        $hlive = $fn->block('hlive');
+        $hadv = $fn->block('hadv');
+        $ok = $fn->block('ok');
+        $ok->ret($i64(0));
+        $e->brIf($e->icmp('eq', $arr, Value::null()), $ok, $chk);
+        $flags = $chk->load(Type::i64(), $this->hdr($chk, $arr, MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $hint = $chk->and_($flags, $i64(MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $len = $chk->load(Type::i64(), $arr);
+        $same = $chk->and_($chk->icmp('eq', $hint, $kind), $chk->icmp('eq', $inner, $i64(0)));
+        $done = $chk->or_($same, $chk->icmp('sle', $len, $i64(0)));
+        $cellish = $chk->or_($chk->icmp('eq', $hint, $i64(0)), $chk->icmp('eq', $hint, $i64(MemoryAbi::ARRAY_ELEM_HINT_CELL)));
+        $rawArr = $chk->and_($chk->icmp('eq', $hint, $i64(MemoryAbi::ARRAY_ELEM_HINT_ARR)), $chk->icmp('eq', $kind, $i64(MemoryAbi::ARRAY_ELEM_HINT_ARR)));
+        $chkWalk = $fn->block('chk_walk');
+        $chk->brIf($done, $ok, $chkWalk);
+        $chkWalk->brIf($chkWalk->or_($cellish, $rawArr), $walk, $raw);
+        // a typed buffer of another kind: its kind is every element's (an int meets a float claim, a scalar a string one)
+        $coerces = $raw->and_($raw->icmp('eq', $kind, $i64(MemoryAbi::ARRAY_ELEM_HINT_FLOAT)), $raw->icmp('eq', $hint, $i64(MemoryAbi::ARRAY_ELEM_HINT_INT)));
+        $numHint = $raw->or_($raw->icmp('eq', $hint, $i64(MemoryAbi::ARRAY_ELEM_HINT_INT)), $raw->or_(
+            $raw->icmp('eq', $hint, $i64(MemoryAbi::ARRAY_ELEM_HINT_FLOAT)), $raw->icmp('eq', $hint, $i64(MemoryAbi::ARRAY_ELEM_HINT_BOOL))));
+        $coerces = $raw->or_($coerces, $raw->and_($numHint, $raw->icmp('eq', $kind, $i64(MemoryAbi::ARRAY_ELEM_HINT_STR))));
+        $rawBad = $fn->block('raw_bad');
+        $raw->brIf($coerces, $ok, $rawBad);
+        $rawBad->ret($this->claimTagOfHint($rawBad, $hint));
+
+        $iSlot = $walk->alloca(Type::i64(), 'cci');
+        $walk->store($i64(0), $iSlot);
+        $walk->brIf($walk->icmp('ne', $this->hashedBit($walk, $flags), $i64(0)), $hhead, $phead);
+
+        $pi = $phead->load(Type::i64(), $iSlot);
+        $phead->brIf($phead->icmp('sge', $pi, $len), $ok, $pbody);
+        $pw = $pbody->load(Type::i64(), $this->packedSlot($pbody, $arr, $pi));
+        $pbody = $this->emitClaimCheckOne($fn, $pbody, $pw, $hint, $kind, $inner, 'p');
+        $pbody->store($pbody->add($pi, $i64(1)), $iSlot);
+        $pbody->br($phead);
+
+        $hi = $hhead->load(Type::i64(), $iSlot);
+        $hhead->brIf($hhead->icmp('sge', $hi, $len), $ok, $hbody);
+        $ek = $hbody->load(Type::i64(), $this->entryAddr($hbody, $arr, $hi, MemoryAbi::ARRAY_ENTRY_KIND_OFFSET));
+        $hbody->brIf($hbody->icmp('eq', $ek, $i64(MemoryAbi::ARRAY_KIND_DELETED)), $hadv, $hlive);
+        $hw = $hlive->load(Type::i64(), $this->entryAddr($hlive, $arr, $hi, MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET));
+        $hlive = $this->emitClaimCheckOne($fn, $hlive, $hw, $hint, $kind, $inner, 'h');
+        $hlive->br($hadv);
+        $hadv->store($hadv->add($hi, $i64(1)), $iSlot);
+        $hadv->br($hhead);
+    }
+
+    /** The cell tag every element of a buffer hinted `$hint` carries ({@see emitClaimCheck}). */
+    private function claimTagOfHint(Block $b, Value $hint): Value
+    {
+        $i64 = static fn (int $v): Value => Value::int(Type::i64(), $v);
+        $t = $i64(MemoryAbi::CELL_TAG_PTR);
+        foreach ([[MemoryAbi::ARRAY_ELEM_HINT_OBJ, MemoryAbi::CELL_TAG_OBJ], [MemoryAbi::ARRAY_ELEM_HINT_ARR, 7],
+                [MemoryAbi::ARRAY_ELEM_HINT_INT, MemoryAbi::CELL_TAG_INT], [MemoryAbi::ARRAY_ELEM_HINT_FLOAT, 6],
+                [MemoryAbi::ARRAY_ELEM_HINT_BOOL, 2]] as $m) {
+            $t = $b->select($b->icmp('eq', $hint, $i64($m[0])), $i64($m[1]), $t);
+        }
+        return $t;
+    }
+
+    /** Check one element word against the claim; returns the continuation block (the bad path returns). */
+    private function emitClaimCheckOne(FunctionDef $fn, Block $b, Value $w, Value $hint, Value $kind, Value $inner, string $tag): Block
+    {
+        $i64 = static fn (int $v): Value => Value::int(Type::i64(), $v);
+        $deref = $fn->block('cc_ref_' . $tag);
+        $judge = $fn->block('cc_judge_' . $tag);
+        $bad = $fn->block('cc_bad_' . $tag);
+        $judgeOk = $fn->block('cc_ok_' . $tag);
+        $nest = $fn->block('cc_nest_' . $tag);
+        $nestBad = $fn->block('cc_nestbad_' . $tag);
+        $join = $fn->block('cc_join_' . $tag);
+        // a raw nested-array buffer's word is the array itself; a cell carries its tag
+        $isRawArr = $b->icmp('eq', $hint, $i64(MemoryAbi::ARRAY_ELEM_HINT_ARR));
+        $isTag = $b->icmp('ugt', $w, $i64(-4503599627370496));
+        $nib = $b->and_($b->lshr($w, $i64(MemoryAbi::CELL_TAG_SHIFT)), $i64(MemoryAbi::CELL_TAG_MASK));
+        // A buffer stamped CELL holds cells only (#776 was its last raw-word producer): there an untagged word is a
+        // double, 0.0 and the denormals included. Only an unhinted buffer may still hold raw words; an untagged one
+        // with clear top bits answers for itself there (tag 0, accepted).
+        $rawW = $b->and_($b->icmp('eq', $b->lshr($w, $i64(48)), $i64(0)), $b->icmp('ne', $hint, $i64(MemoryAbi::ARRAY_ELEM_HINT_CELL)));
+        $t0 = $b->select($isRawArr, $i64(7), $b->select($isTag, $nib, $b->select($rawW, $i64(0), $i64(6))));
+        $b->brIf($b->icmp('eq', $t0, $i64(MemoryAbi::CELL_TAG_REF)), $deref, $judge);
+        $rp = $deref->inttoptr($deref->and_($w, $i64(MemoryAbi::CELL_PAYLOAD_MASK)), Type::ptr());
+        $rv = $deref->load(Type::i64(), $deref->gep(Type::i8(), $rp, [$i64(MemoryAbi::REF_VALUE_OFFSET)]));
+        $rTag = $deref->icmp('ugt', $rv, $i64(-4503599627370496));
+        $rNib = $deref->and_($deref->lshr($rv, $i64(MemoryAbi::CELL_TAG_SHIFT)), $i64(MemoryAbi::CELL_TAG_MASK));
+        $rRaw = $deref->icmp('eq', $deref->lshr($rv, $i64(48)), $i64(0));
+        $rt = $deref->select($rTag, $rNib, $deref->select($rRaw, $i64(0), $i64(6)));
+        $deref->br($judge);
+        $wPhi = $judge->phi(Type::i64());
+        $wPhi->addIncoming($w, $b)->addIncoming($rv, $deref);
+        $tPhi = $judge->phi(Type::i64());
+        $tPhi->addIncoming($t0, $b)->addIncoming($rt, $deref);
+        $t = $tPhi->value();
+        $want = $this->claimTagOfHint($judge, $kind);
+        $okTag = $judge->or_($judge->icmp('eq', $t, $want), $judge->icmp('eq', $t, $i64(0)));
+        $intLike = $judge->or_($judge->icmp('eq', $t, $i64(MemoryAbi::CELL_TAG_INT)), $judge->icmp('eq', $t, $i64(MemoryAbi::CELL_TAG_BIGINT)));
+        $okTag = $judge->or_($okTag, $judge->and_($intLike, $judge->or_(
+            $judge->icmp('eq', $kind, $i64(MemoryAbi::ARRAY_ELEM_HINT_FLOAT)), $judge->icmp('eq', $kind, $i64(MemoryAbi::ARRAY_ELEM_HINT_INT)))));
+        // a string claim takes any scalar, as a coercive `string` parameter does
+        $scalar = $judge->or_($intLike, $judge->or_($judge->icmp('eq', $t, $i64(MemoryAbi::CELL_TAG_FLOAT)), $judge->icmp('eq', $t, $i64(MemoryAbi::CELL_TAG_BOOL))));
+        $okTag = $judge->or_($okTag, $judge->and_($scalar, $judge->icmp('eq', $kind, $i64(MemoryAbi::ARRAY_ELEM_HINT_STR))));
+        $badTag = $judge->select($judge->icmp('eq', $t, $i64(MemoryAbi::CELL_TAG_BIGINT)), $i64(MemoryAbi::CELL_TAG_INT), $t);
+        $judge->brIf($okTag, $judgeOk, $bad);
+        $bad->ret($badTag);
+        $judgeOk->brIf($judgeOk->and_($judgeOk->icmp('eq', $t, $i64(7)), $judgeOk->icmp('ne', $inner, $i64(0))), $nest, $join);
+        $np = $nest->inttoptr($nest->and_($wPhi->value(), $i64(MemoryAbi::CELL_PAYLOAD_MASK)), Type::ptr());
+        $nr = $nest->call('__mir_claim_check', Type::i64(), [$np, $inner, $i64(0)]);
+        $nest->brIf($nest->icmp('ne', $nr, $i64(0)), $nestBad, $join);
+        $nestBad->ret($nr);
+        return $join;
+    }
+
     private function emitArrayConformInner(): void
     {
         $fn = $this->module->func('__mir_array_conform_inner', Type::void());

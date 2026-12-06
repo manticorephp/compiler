@@ -20,6 +20,10 @@ final class LocalSlots
 {
     /** @var array<string, string> local name → alloca SSA id */
     public array $slots = [];
+    /** @var array<string, true> the unboxed `int|float` locals of the current fn ({@see NumLocals}) */
+    public array $numLocals = [];
+    /** @var array<string, string[]> num local → [payload alloca, subtype-bit alloca] */
+    public array $numSlots = [];
     /** @var array<string, true> by-ref param names in the current fn */
     public array $refLocals = [];
     /** @var array<string, Type> by-ref param name → its DECLARED type.

@@ -29,7 +29,7 @@ plus a real toolchain, because it ends in `clang` and `cc`:
 | What | Version | Why |
 |---|---|---|
 | `clang` + `cc` on `PATH` | **LLVM ≥ 15** | Manticore emits opaque-pointer IR; clang 14 rejects it |
-| `php` | **8.5** | optional — only the `tools/difftest.sh` oracle (and a few Zend-hosted dev tools); building needs none |
+| `php` | **8.6** | optional — only the `tools/difftest.sh` oracle (and a few Zend-hosted dev tools); building needs none |
 | libpcre2 (**dev** package) | 10.x | `preg_*` rides host PCRE2; needs `pcre2-config`; emitted binaries link it |
 | OpenSSL 3 (**dev** package) | 3.x | TLS, `hash`/`hmac`; needs `pkg-config`; emitted binaries link it |
 | zlib (**dev** package) | 1.2+ | `gz*`, `deflate_*`/`inflate_*`; emitted binaries link it |
@@ -48,7 +48,7 @@ fixpoint; Alpine has its own image tag (`:alpine`) and `linux-musl` tarballs. Se
 # macOS
 brew install php pcre2 openssl@4 pkg-config
 
-# Debian / Ubuntu — plus clang from your distro or apt.llvm.org, and PHP 8.5 from sury.org
+# Debian / Ubuntu — plus clang from your distro or apt.llvm.org, and PHP 8.6 from sury.org
 sudo apt-get install -y build-essential pkg-config libpcre2-dev libssl-dev
 ```
 
@@ -516,8 +516,9 @@ The Linux gate is not optional for anything touching `src/Runtime/`, syscalls or
 
 ## Limitations
 
-- **Integer overflow wraps** (two's-complement) instead of promoting to float —
-  `PHP_INT_MAX + 1` gives `PHP_INT_MIN`.
+- **Integer overflow throws `ArithmeticError`** instead of promoting to float —
+  `PHP_INT_MAX + 1` at run time on `int` operands ([details](docs/differences.md#integer-overflow-throws));
+  `Manticore\wrapping_add/sub/mul` wrap on request.
 - **`goto` into a loop body** is unsupported (plain forward/backward `goto` works).
 - **Cycle collector** is linked in only by a program that references `gc_collect_cycles()`; without that, cycles leak.
 - **`trait`s and generic classes do not cross a compiled-library boundary.**

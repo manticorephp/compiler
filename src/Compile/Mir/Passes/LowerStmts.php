@@ -590,6 +590,25 @@ trait LowerStmts
     }
 
     /**
+     * A `yield` in an arm the fold drops still makes the function a generator (php decides at compile time):
+     * `function g() { if (false) { yield 1; } }` returns an empty Generator.
+     */
+    private function deadArmYields(\Parser\Ast\IfStmt $stmt): void
+    {
+        if ($this->sawYield) {
+            return;
+        }
+        $w = new \Analyze\AstWalk(true);
+        $w->stmts([$stmt]);
+        foreach ($w->exprs as $e) {
+            if ($e instanceof \Parser\Ast\YieldExpr) {
+                $this->sawYield = true;
+                return;
+            }
+        }
+    }
+
+    /**
      * Desugar `if cond { a } elseif c1 { b1 } elseif c2 { b2 } else { e }`
      * into `if cond { a } else { if c1 { b1 } else { if c2 { b2 } else { e } } }`.
      * Keeps the IR shape uniform and analysis straightforward.
@@ -603,6 +622,13 @@ trait LowerStmts
         // applies at top level, extended here to nested (method-body) `if`s.
         $gl = $this->ifGuardLabel($stmt);
         $live = $this->constIfBranch($stmt);
+        $dead = $live !== null || $this->foldGuard($stmt->condition) === self::GUARD_FALSE;
+        foreach ($stmt->elseifs as $pair) {
+            $dead = $dead || $this->foldGuard($pair->condition) === self::GUARD_FALSE;
+        }
+        if ($dead) {
+            $this->deadArmYields($stmt);
+        }
         if ($live !== null) {
             $stmts = [];
             if ($gl !== '') { $this->guardStack[] = $gl; }
@@ -841,7 +867,24 @@ trait LowerStmts
         $this->destrCounter = $this->destrCounter + 1;
         $pre = [];
         $sk = $array->kind;
-        if ($sk === Node::KIND_LOAD_LOCAL || $sk === Node::KIND_PROPERTY_ACCESS || $sk === Node::KIND_ARRAY_ACCESS) {
+        if ($sk === Node::KIND_LOAD_LOCAL || $sk === Node::KIND_PROPERTY_ACCESS || $sk === Node::KIND_ARRAY_ACCESS || $sk === Node::KIND_STATIC_PROP) {
+            // the body's `$v = &$subject[$k]` re-reads the subject per element: a chain over a computed object
+            // (`foreach (mk()->arr as &$v)`) has that object evaluated once, into a local, as php does
+            $up = null;
+            $bot = $array;
+            while ($bot->kind === Node::KIND_PROPERTY_ACCESS || $bot->kind === Node::KIND_ARRAY_ACCESS) {
+                $up = $bot;
+                $bot = $bot->kind === Node::KIND_PROPERTY_ACCESS ? self::asPropertyAccessNode($bot)->object : self::asArrayAccessNode($bot)->array;
+            }
+            if ($up !== null && $bot->kind !== Node::KIND_LOAD_LOCAL && $bot->kind !== Node::KIND_STATIC_PROP) {
+                $tmp = '__fe_rb_' . $n;
+                $pre[] = new StoreLocal($tmp, $bot, Type::void());
+                if ($up->kind === Node::KIND_PROPERTY_ACCESS) {
+                    self::asPropertyAccessNode($up)->object = new LoadLocal($tmp, Type::unknown());
+                } else {
+                    self::asArrayAccessNode($up)->array = new LoadLocal($tmp, Type::unknown());
+                }
+            }
             $base = \Compile\Mir\NodeClone::node($array);
         } else {
             $tmp = '__fe_rb_' . $n;

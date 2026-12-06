@@ -1,0 +1,16 @@
+counter 3
+fresh 1 old 4
+str abc
+str xy
+ret arr 1,2,3,4 copy 1,2,3
+1,2,3,4
+global 20 20
+static 21
+param 9
+shared 21
+nested 100
+fib 610
+bind 14
+unset keep
+loop 200000 s199999!
+flat

@@ -57,6 +57,11 @@ fi
 #     null/"" (a typed-slot i64 can't carry null without boxing).
 #   superglobals_env.php — $_ENV is populated; php's default variables_order
 #     ("GPCS") leaves it empty. A native binary has no php.ini to flip.
+#   native_shape_param_claim.php — a docblock shape claim is checked where its
+#     field is read (a TypeError naming the key); php checks only the return type.
+#   foreach_non_array.php, foreach_non_array_byref.php, native_foreach_null_interface_aggregate.php —
+#     foreach over a scalar or null raises php's warning text as a TypeError (warnings-are-exceptions,
+#     user decisions 2026-11-28 / 2026-11-29 for null); php warns and skips.
 # ⚠ A COMPILER GAP DOES NOT BELONG HERE. array_erased_elem_repr_gap.php was on
 # this list AND had no expected/ file, so the AOT suite skipped it and difftest
 # scored it a match — muted in both gates at once. Its expected/ now holds the
@@ -65,6 +70,8 @@ is_known_divergence() {
     case "$1" in
         assoc_missing.php) return 0;;
         superglobals_env.php) return 0;;
+        native_shape_param_claim.php) return 0;;
+        foreach_non_array.php|foreach_non_array_byref.php|native_foreach_null_interface_aggregate.php) return 0;;
     esac
     return 1
 }

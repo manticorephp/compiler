@@ -399,8 +399,9 @@ final class NothrowSummary
             if ($fe->ownDropValue === null && $fe->ownDropKey === null) { return null; }
             return $fe->array->type->element ?? Type::unknown();
         }
-        if ($k === Node::KIND_STORE_ELEMENT) { return self::asStoreElement($n)->value->type; }
-        if ($k === Node::KIND_STORE_PROPERTY) { return self::asStoreProperty($n)->value->type; }
+        // a sink box ({@see Passes\MaterializeBoxes::sinks}) is judged by the typed value under it
+        if ($k === Node::KIND_STORE_ELEMENT) { return Passes\MaterializeBoxes::unboxed(self::asStoreElement($n)->value)->type; }
+        if ($k === Node::KIND_STORE_PROPERTY) { return Passes\MaterializeBoxes::unboxed(self::asStoreProperty($n)->value)->type; }
         if ($k === Node::KIND_UNSET) { return Type::unknown(); }
         if ($k === Node::KIND_CALL || $k === Node::KIND_METHOD_CALL || $k === Node::KIND_STATIC_CALL
             || $k === Node::KIND_NEW_OBJ || $k === Node::KIND_INVOKE) {
@@ -422,11 +423,14 @@ final class NothrowSummary
             || $k === Node::KIND_FOR || $k === Node::KIND_DOWHILE || $k === Node::KIND_BREAK
             || $k === Node::KIND_CONTINUE || $k === Node::KIND_RETURN || $k === Node::KIND_ARRAY_LIT
             || $k === Node::KIND_MEMORY_OP || $k === Node::KIND_CAUGHT_VALUE || $k === Node::KIND_TRY_CATCH
-            || $k === Node::KIND_STATIC_LOCAL_DECL || $k === Node::KIND_STATIC_PROP || $k === Node::KIND_CLOSURE) {
+            || $k === Node::KIND_STATIC_LOCAL_DECL || $k === Node::KIND_STATIC_PROP || $k === Node::KIND_CLOSURE
+            || $k === Node::KIND_BOX) {
             return '';
         }
         if ($k === Node::KIND_ADD || $k === Node::KIND_SUB || $k === Node::KIND_MUL) {
-            $l = Walk::children($n);
+            /** @var Node[] $l */
+            $l = [];
+            foreach (Walk::children($n) as $c) { $l[] = $c->kind === Node::KIND_BOX ? Walk::children($c)[0] : $c; }
             if ($k === Node::KIND_ADD && $l[0]->type->kind === Type::KIND_ARRAY && $l[1]->type->kind === Type::KIND_ARRAY) {
                 return '';
             }
@@ -631,6 +635,9 @@ final class NothrowSummary
             'peek_i32', 'peek_i64', 'peek_i8', 'peek_u16', 'peek_u32', 'peek_u8', 'poke_f64', 'poke_i16',
             'poke_i32', 'poke_i64', 'poke_i8'] as $pred) {
             if ($pred === $fn) { return true; }
+        }
+        if ($fn === '__mc_array_id') {
+            return true;
         }
         if ($fn === 'spl_object_id' || $fn === '__mc_obj_addr' || $fn === 'spl_object_hash' || $fn === 'get_class') {
             return \count($args) === 1 && $args[0]->type->kind === Type::KIND_OBJ;

@@ -1,0 +1,35 @@
+a! a!(copy) 2 3 9
+bool(false)
+bool(true)
+d!(copy) 1 5 2
+object(Deep)#6 (6) {
+  ["name"]=>
+  string(8) "d!(copy)"
+  ["items"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  ["inner"]=>
+  object(Inner)#7 (1) {
+    ["v"]=>
+    int(5)
+  }
+  ["any"]=>
+  string(5) "loose"
+  ["peer"]=>
+  NULL
+  ["f"]=>
+  float(1.5)
+}
+bool(true)
+bye 1
+mid
+bye 2
+object(Inner)#8 (1) {
+  ["v"]=>
+  int(1)
+}
+end

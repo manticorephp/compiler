@@ -1,0 +1,12 @@
+Ab<c>inv:d
+none s:x a:y o:ZZ
+string(6) "strlen"
+array(2) {
+  [0]=>
+  string(1) "K"
+  [1]=>
+  string(2) "lo"
+}
+bool(true)
+bool(false)
+string array Closure+closure K

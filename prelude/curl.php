@@ -212,7 +212,7 @@ final class __McCurl
     public static array $errBuf = [];
     /** @var array<int,int> id => last CURLcode */
     public static array $errno = [];
-    /** @var array<int,mixed> id => a Throwable a callback could not throw through C */
+    /** @var array<int,\Throwable> id => a Throwable a callback could not throw through C */
     public static array $cbErr = [];
     /**
      * @var array<int,array<int,int>> multi id => the easy ids currently added.

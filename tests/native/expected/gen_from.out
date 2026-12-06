@@ -1,0 +1,20 @@
+0 => 0
+0 => 10
+1 => 20
+'a' => x
+'b' => y
+0 => 1
+inner got NULL
+1 => 2
+r=ret
+1 => 3
+inner got NULL
+r=ret
+outer
+1: 2
+2: 3
+k0 => s
+k1 => t
+k0 => p
+k1 => q
+321

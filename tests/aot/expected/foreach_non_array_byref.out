@@ -1,0 +1,10 @@
+null: foreach() argument must be of type array|object, null given
+array: 2
+foreach() argument must be of type array|object, float given
+foreach() argument must be of type array|object, float given
+foreach() argument must be of type array|object, string given
+foreach() argument must be of type array|object, string given
+foreach() argument must be of type array|object, int given
+foreach() argument must be of type array|object, int given
+foreach() argument must be of type array|object, bool given
+foreach() argument must be of type array|object, bool given

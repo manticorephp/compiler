@@ -1,0 +1,8 @@
+PHP native crash: SIGSEGV
+  #0 deep at crash_shadow_stack.php:5
+  #1 mid at crash_shadow_stack.php:8
+  #2 {main} at crash_shadow_stack.php:12
+  #3 main
+PHP frames (shadow stack):
+  deep() called at line 8
+  mid() called at line 12

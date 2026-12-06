@@ -1,0 +1,29 @@
+0=10 1=6 2=16 3=2 4=18 5=4
+b=12 a=13 c=11 d=13
+0='PEAR' 1='APPLE' 2='FIG' 3='BANANA' 4='CHERRY' 5='DATE'
+0=5 1=3 3=1 4=9
+b=2 c=1 d=3
+b=2 a=3
+1=1 3='x' 6=[1]
+28 >pAfbCd
+0=50 1=31 2=82 3=13 4=94 5=25
+0=b 1=e 2=d 3=a 4=c
+0=a 1=c 2=d 3=b 4=e
+c=1 b=2 a=3 d=3
+d=3 c=1 b=2 a=3
+0='Apple' 1='banana' 2='Cherry' 3='date' 4='fig' 5='pear'
+0=1 1=2 2=3 3=5 4=8 5=9
+0=9 1=8 2=5 3=3 4=2 5=1
+0='Apple' 1='Cherry' 2='banana' 3='date' 4='fig' 5='pear'
+0='Apple' 1='banana' 2='Cherry' 3='date' 4='fig' 5='pear'
+0='1' 1='10' 2='2' 3='9'
+0='1' 1='2' 2='9' 3='10'
+0='img1' 1='img2' 2='img10' 3='img12'
+c=1 b=2 a=3 d=3
+a=3 d=3 b=2 c=1
+a=3 b=2 c=1 d=3
+d=3 c=1 b=2 a=3
+string(1) "a"
+string(1) "a"
+bool(false)
+bool(false)

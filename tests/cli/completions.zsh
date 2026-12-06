@@ -35,7 +35,10 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
+        '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
+        '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
@@ -50,6 +53,9 @@ _manticore() {
         '--check[Report every front-end error (parse, lowering, declarations) and stop before type inference and codegen]' \
         '--all[List unreachable undeclared names too]' \
         '--analyze-strict[Fail with rc 65 on analyzer errors]' \
+        '-g[With --backend=native: full DWARF (subprograms, inlined frames; line tables and unwind are always on); macOS runs dsymutil]' \
+        '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
+        '--no-cache[With --backend=native: neither read nor write the compile cache (also NBE_CACHE=0)]' \
         '--progress=[Progress output: auto|live|plain|json|off (default auto)]:mode:' \
         '--quiet[Silence progress and timings (diagnostics stay)]' \
         '--timings[Print a per-stage time table at the end]' \
@@ -61,7 +67,10 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
+        '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
+        '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
@@ -87,7 +96,10 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
+        '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
+        '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
@@ -104,7 +116,10 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
+        '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
+        '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
@@ -127,7 +142,10 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
+        '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
+        '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
@@ -149,7 +167,10 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
+        '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
+        '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
@@ -166,7 +187,10 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
+        '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
+        '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
@@ -188,7 +212,10 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend override]:name:' \
+        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
+        '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
+        '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
         '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \

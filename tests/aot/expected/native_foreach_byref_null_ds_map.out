@@ -1,0 +1,2 @@
+Exception: You can only iterate a generator by-reference if it declared that it yields by-reference
+foreach() argument must be of type array|object, null given

@@ -480,6 +480,10 @@ trait EmitLlvmLocals
     private function emitLoadLocal(LoadLocal $n): string
     {
         $ll = $n;
+        if ($this->isNumLocal($ll->name)) {
+            // an unboxed int|float local read where a cell is wanted (EmitLlvmNum)
+            return $this->emitNumBox($ll);
+        }
         if (isset($this->locals->globalBacked[$ll->name])) {
             $reg = $this->ssa->allocReg();
             $out = '  ' . $reg . ' = load i64, ptr ' . $this->locals->globalBacked[$ll->name] . "\n";
@@ -706,6 +710,9 @@ trait EmitLlvmLocals
     private function emitStoreLocal(StoreLocal $n): string
     {
         $sl = $n;
+        if ($this->isNumLocal($sl->name)) {
+            return $this->numStoreLocal($sl);
+        }
         // Amortized `.=`: `$s = $s . rhs` on a plain (non-ref, non-global,
         // non-arena) heap string local → in-place append instead of a fresh
         // O(n²) concat. The helper owns the old value's lifetime, so this
@@ -823,9 +830,8 @@ trait EmitLlvmLocals
             // previous string on the floor.
             $v0 = $sl->value;
             $selfBox = $v0->kind === Node::KIND_LOAD_LOCAL && $v0->name === $sl->name;
-            $rebind = !$selfBox && !$refBox
-                && !isset($this->locals->globalBacked[$sl->name])
-                && isset($this->frame->ownLocals[$sl->name]);
+            $rebind = ($sl->boxBack & StoreLocal::BOX_REBIND) !== 0 && !$refBox
+                && !isset($this->locals->globalBacked[$sl->name]);
             // The enclosing frame's own slot of a by-ref captured name IS the
             // box the closure writes through ({@see ownedBoxOverwriteIr} covers
             // only a heap box): it holds a cell it owns, so a rebind gives the
@@ -835,7 +841,7 @@ trait EmitLlvmLocals
                 && isset($this->locals->byRefCaptured[$sl->name])
                 && !isset($this->locals->ownedBoxes[$sl->name])
                 && !isset($this->locals->refLocals[$sl->name]);
-            if (($rebind || $capRebind || ($refBox && !$selfBox)) && $coOwn === '' && \Compile\Mir\AliasOwn::coOwns($v0)) {
+            if (($rebind || $capRebind || ($refBox && !$selfBox)) && $coOwn === '' && ($sl->boxBack & StoreLocal::BOX_COOWNS) !== 0) {
                 $out .= $this->coerceToI64();
                 $rawV = $this->lastValue;
                 $out .= $this->rcRetainByType($v0, $rawV, null, 3);
@@ -847,8 +853,8 @@ trait EmitLlvmLocals
             // tag, but an array may be REBUILT as a fresh cell array that
             // co-owns every element — then the raw predecessor is this slot's
             // reference to give back. A shallow box keeps the pointer: moved.
-            $selfDrop = $selfBox && !$refBox && $v0->type->kind === Type::KIND_ARRAY
-                && !isset($this->locals->globalBacked[$sl->name]) && $sl->ownOld !== null
+            $selfDrop = ($sl->boxBack & StoreLocal::BOX_SELF_DROP) !== 0 && !$refBox
+                && !isset($this->locals->globalBacked[$sl->name])
                 && $this->ownOpSlot($sl->ownOld) !== '';
             $oldRaw = '';
             if ($selfDrop) {
@@ -1310,6 +1316,9 @@ trait EmitLlvmLocals
             $out .= $this->unboxCellToType($sl->type);
         }
         $val = $this->lastValue;
+        // The assignment's own value, for a consumer of `($y = <float>)`: the double, not the slot's bits (read as an
+        // int, `floor($y = 2.5)` converted the bit pattern)
+        $dbl = $this->lastValueType === 'double' && $sl->type->kind === Type::KIND_FLOAT ? $val : '';
         // Coerce float values back into the slot's i64 cell with a
         // bitcast. Pointers (strings) ptrtoint similarly so the
         // i64 slot stays the universal carrier.
@@ -1360,8 +1369,8 @@ trait EmitLlvmLocals
             $out .= '  store i64 ' . $val . ', ptr ' . $this->locals->slots[$sl->name] . "\n";
             $out .= $this->ownNewIr($sl);
         }
-        $this->lastValue = $val;
-        $this->lastValueType = 'i64';
+        $this->lastValue = $dbl !== '' ? $dbl : $val;
+        $this->lastValueType = $dbl !== '' ? 'double' : 'i64';
         return $out;
     }
 
@@ -1411,7 +1420,7 @@ trait EmitLlvmLocals
         }
         if ($pt === null || isset($this->locals->aliasLocals[$name])
             || isset($this->locals->ownedBoxes[$name])) { return ''; }
-        $flavor = $this->discardReleaseFlavor($pt);
+        $flavor = $this->own->refSlotDropFlavor($pt, false);
         // A closure's by-ref parameter is cell-typed by the ABI: the caller hands
         // over cell storage that owns its value. Only that cell flavor is known.
         if ($viaCapture) {
@@ -1511,13 +1520,10 @@ trait EmitLlvmLocals
         // $s->data; $_SESSION['x'] = 1;` then wrote into the property's own
         // buffer (rc 1, so the COW copied nothing).
         $dt = $this->locals->globalBackedType[$sl->name] ?? null;
-        $flavor = $dt === null ? '' : $this->discardReleaseFlavor($dt);
-        // A closure env carries its own lifetime header, but nothing else in
-        // the compiler releases one by slot, so {@see EmitLlvm::discardReleaseFlavor}
-        // answers '' for it. A module cell OWNS what it holds, so name the
-        // flavor here: `__mir_closure_release` self-guards on the magic, so a
-        // slot that disagrees with its decl releases nothing.
-        if ($flavor === '' && $dt !== null && $this->isClosureValueType($dt)) { $flavor = 'closure'; }
+        // A module cell OWNS what it holds, a closure env included
+        // (`__mir_closure_release` self-guards on the magic, so a slot that
+        // disagrees with its decl releases nothing).
+        $flavor = $dt === null ? '' : $this->own->refSlotDropFlavor($dt, true);
         $out = '';
         $v = $sl->value;
         $vk = $v->type->kind;

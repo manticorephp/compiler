@@ -1,0 +1,15 @@
+array(3) {
+  [0]=>
+  int(10)
+  [1]=>
+  int(20)
+  ["a"]=>
+  string(1) "a"
+}
+foreach() argument must be of type array|object, null given
+2 [5,6]
+foreach() argument must be of type array|object, string given
+[2]
+TypeError
+{"a":{"b":{"c":1,"on":true},"on":true}}
+{"x":[2,1]}

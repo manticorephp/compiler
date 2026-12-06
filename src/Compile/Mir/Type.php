@@ -121,6 +121,13 @@ final class Type
          * with a warning) or hand a wider literal to the same parameter.
          */
         public readonly bool $declared = false,
+        /**
+         * What a NUMERIC cell may hold, a {@see NUM_INT}… bit set: `?int` is
+         * int|null, an arithmetic result int|float. {@see NUM_ANY} (the
+         * default, and the only value a non-numeric type carries) claims
+         * nothing. A mask, not a Type[] atom list, for the reason {@see $numeric} gives.
+         */
+        public readonly int $numericAtoms = 31,
     ) {
         self::$nextId = self::$nextId + 1;
         $this->id = self::$nextId;
@@ -166,6 +173,16 @@ final class Type
     private static ?self $tClosure = null;
     private static ?self $tCell = null;
     private static ?self $tNumericCell = null;
+    /** @var array<int, self> numeric cells by a mask other than {@see NUM_ANY} */
+    private static array $tNumericCells = [];
+
+    public const NUM_INT = 1;
+    public const NUM_FLOAT = 2;
+    public const NUM_BOOL = 4;
+    public const NUM_NULL = 8;
+    /** A numeric string, an array union of a cell `+`, anything else a numeric cell has carried. */
+    public const NUM_OTHER = 16;
+    public const NUM_ANY = 31;
 
     private static function buildScalars(): void
     {
@@ -357,6 +374,26 @@ final class Type
     }
 
     /** True when this array carries a known per-field shape ({@see $fields}). */
+    /**
+     * Element kind `$have` meets a docblock element claim of kind `$want` by php's coercive scalar-parameter rules:
+     * an int a float claim, an int / float / bool a string claim ({@see \Compile\Mir\Param::$docElemClaim}).
+     */
+    public static function claimKindCoerces(string $want, string $have): bool
+    {
+        return ($want === self::KIND_FLOAT && $have === self::KIND_INT)
+            || ($want === self::KIND_STRING && ($have === self::KIND_INT || $have === self::KIND_FLOAT || $have === self::KIND_BOOL));
+    }
+
+    /** {@see claimKindCoerces} for two array types, compared at the innermost depth both name. */
+    public static function claimCoerces(self $want, self $have): bool
+    {
+        while ($want->isArray() && $have->isArray() && $want->element !== null && $have->element !== null) {
+            $want = $want->element;
+            $have = $have->element;
+        }
+        return self::claimKindCoerces($want->kind, $have->kind);
+    }
+
     public function isShape(): bool
     {
         return $this->kind === self::KIND_ARRAY && $this->fields !== null;
@@ -784,12 +821,59 @@ final class Type
         return new self(self::KIND_CELL, atoms: $atoms);
     }
 
-    /** A numeric (`int|float`) cell — a NaN-boxed value known to be int OR
-     *  float, so arithmetic over it promotes at runtime instead of forcing int. */
-    public static function numericCell(): self
+    /** A numeric cell — a NaN-boxed value whose arithmetic promotes at runtime
+     *  instead of forcing int. `$atoms` ({@see NUM_INT}…) narrows what it may
+     *  hold; {@see NUM_ANY} claims nothing. One instance per mask. */
+    public static function numericCell(int $atoms = self::NUM_ANY): self
     {
         self::buildScalars();
-        return self::$tNumericCell;
+        if ($atoms === self::NUM_ANY) { return self::$tNumericCell; }
+        if (!isset(self::$tNumericCells[$atoms])) {
+            self::$tNumericCells[$atoms] = new self(self::KIND_CELL, numeric: true, numericAtoms: $atoms);
+        }
+        return self::$tNumericCells[$atoms];
+    }
+
+    /** The {@see NUM_INT}… set a value of type `$t` may be: one bit for a
+     *  scalar, the mask of a numeric cell, {@see NUM_ANY} for anything else. */
+    public static function numericAtomsOf(self $t): int
+    {
+        $k = $t->kind;
+        if ($k === self::KIND_INT) { return self::NUM_INT; }
+        if ($k === self::KIND_FLOAT) { return self::NUM_FLOAT; }
+        if ($k === self::KIND_BOOL) { return self::NUM_BOOL; }
+        if ($k === self::KIND_NULL) { return self::NUM_NULL; }
+        if ($k === self::KIND_CELL && $t->numeric) { return $t->numericAtoms; }
+        return self::NUM_ANY;
+    }
+
+    /** The atoms of `+ - *` (or unary `-`) over operands of these types: int|float,
+     *  unless an operand may be a {@see NUM_OTHER} word (a cell `+` of two arrays
+     *  is their union). */
+    public static function arithAtoms(self $a, self $b): int
+    {
+        return ((self::numericAtomsOf($a) | self::numericAtomsOf($b)) & self::NUM_OTHER) !== 0
+            ? self::NUM_ANY : self::NUM_INT | self::NUM_FLOAT;
+    }
+
+    /** May this numeric cell hold any of `$atoms`? (True for a non-numeric type.) */
+    public function numericMay(int $atoms): bool
+    {
+        return ($this->numericAtoms & $atoms) !== 0;
+    }
+
+    /** Exactly `int|float` (or one of them) as a numeric cell: no null / bool / other atom. The backends keep it
+     *  unboxed (docs/design/numeric-union.md). */
+    public function isNumUnion(): bool
+    {
+        return $this->kind === self::KIND_CELL && $this->numeric && $this->numericAtoms !== 0
+            && ($this->numericAtoms & ~(self::NUM_INT | self::NUM_FLOAT)) === 0;
+    }
+
+    /** An int, a float, or {@see isNumUnion}. */
+    public function isNumPure(): bool
+    {
+        return $this->kind === self::KIND_INT || $this->kind === self::KIND_FLOAT || $this->isNumUnion();
     }
 
     /** A `cell` whose arms are all numeric (int|float) — arithmetic may promote. */
@@ -922,6 +1006,14 @@ final class Type
             if ($this->class !== $other->class) { return self::unknown(); }
             return $this;
         }
+        if ($this->numeric && $other->numeric && $this->numericAtoms !== $other->numericAtoms) {
+            return self::numericCell($this->numericAtoms | $other->numericAtoms);
+        }
+        // A plain cell beside a narrowed numeric one: the numeric flag survives
+        // (the merge returns `$this`), the narrowing does not.
+        if ($this->numeric && !$other->numeric && $this->numericAtoms !== self::NUM_ANY) {
+            return self::numericCell();
+        }
         // Two scalars of the same kind but a different `#[TypeDef]` tag (one of
         // them possibly untagged) join to the BARE carrier. Keeping the tag would
         // let a merge with a plain int smuggle the marker onto a value that is no
@@ -1042,7 +1134,7 @@ final class Type
     {
         $s = $this->kind;
         if ($this->class !== null) { $s .= '<' . (string)\strlen($this->class) . ':' . $this->class . '>'; }
-        if ($this->numeric) { $s .= '#n'; }
+        if ($this->numeric) { $s .= '#n' . ($this->numericAtoms === self::NUM_ANY ? '' : (string)$this->numericAtoms); }
         if ($this->declared) { $s .= '#d'; }
         if ($this->key !== null) { $s .= '{k' . $this->key->exactString() . '}'; }
         if ($this->element !== null) { $s .= '{e' . $this->element->exactString() . '}'; }

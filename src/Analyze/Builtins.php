@@ -115,7 +115,7 @@ final class Builtins
             '__mc_unser_native', '__mc_unser_ok', '__mc_url_encode', '__mc_url_decode',
             '__mc_b64_enc', '__mc_b64_dec', '__mc_b64_ok', '__mc_hex_ok', '__mc_bin2hex', '__mc_hex2bin',
             'ptr_offset', 'int_to_ptr', 'ptr_to_int', 'fn_to_ptr',
-            'str_from_buffer', 'cstr_to_str',
+            'str_from_buffer', 'cstr_to_str', '__unsafe_str_alloc', '__unsafe_checked',
             'str_bytes',
             'peek_i64', 'peek_i32', 'peek_i16', 'peek_i8', 'peek_u32', 'peek_u16',
             'peek_u8', 'poke_i64', 'poke_i32', 'poke_i16', 'poke_i8',

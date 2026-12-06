@@ -1,0 +1,26 @@
+string(2) "s5"
+string(2) "s6"
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(2) "s2"
+  [2]=>
+  int(3)
+}
+array(1) {
+  ["a"]=>
+  string(4) "s1.5"
+}
+array(2) {
+  [0]=>
+  string(2) "s1"
+  [1]=>
+  string(2) "s2"
+}
+Exception e
+array(1) {
+  [0]=>
+  int(7)
+}
+Exception e

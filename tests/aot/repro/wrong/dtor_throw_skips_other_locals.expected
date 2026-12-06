@@ -1,0 +1,7 @@
+body
+dtor a
+quiet
+dtor b
+caught from b
+previous from a
+end

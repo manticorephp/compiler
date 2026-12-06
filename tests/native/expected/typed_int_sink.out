@@ -1,0 +1,84 @@
+2.5
+ rf TypeError: Implicit conversion from float 2.5 to int loses precision
+ pf TypeError: Implicit conversion from float 2.5 to int loses precision
+ ff TypeError: Implicit conversion from float 2.5 to int loses precision
+NAN
+ rf TypeError: rf(): Return value must be of type int, float returned
+ pf TypeError: Cannot assign float to property A::$p of type int
+ ff TypeError: f(): Argument #1 ($x) must be of type int, float given
+INF
+ rf TypeError: rf(): Return value must be of type int, float returned
+ pf TypeError: Cannot assign float to property A::$p of type int
+ ff TypeError: f(): Argument #1 ($x) must be of type int, float given
+-1.0E+20
+ rf TypeError: rf(): Return value must be of type int, float returned
+ pf TypeError: Cannot assign float to property A::$p of type int
+ ff TypeError: f(): Argument #1 ($x) must be of type int, float given
+3.0
+ rf 3
+ pf 3
+ ff 3
+-2.0
+ rf -2
+ pf -2
+ ff -2
+'2.5'
+ rs TypeError: Implicit conversion from float-string "2.5" to int loses precision
+ ps TypeError: Implicit conversion from float-string "2.5" to int loses precision
+ fs TypeError: Implicit conversion from float-string "2.5" to int loses precision
+'1e20'
+ rs TypeError: rs(): Return value must be of type int, string returned
+ ps TypeError: Cannot assign string to property A::$p of type int
+ fs TypeError: f(): Argument #1 ($x) must be of type int, string given
+'3'
+ rs 3
+ ps 3
+ fs 3
+' 4'
+ rs 4
+ ps 4
+ fs 4
+'x'
+ rs TypeError: rs(): Return value must be of type int, string returned
+ ps TypeError: Cannot assign string to property A::$p of type int
+ fs TypeError: f(): Argument #1 ($x) must be of type int, string given
+'9223372036854775808'
+ rs TypeError: rs(): Return value must be of type int, string returned
+ ps TypeError: Cannot assign string to property A::$p of type int
+ fs TypeError: f(): Argument #1 ($x) must be of type int, string given
+'1e3'
+ rs 1000
+ ps 1000
+ fs 1000
+'-7.0'
+ rs -7
+ ps -7
+ fs -7
+2.5
+ rc TypeError: Implicit conversion from float 2.5 to int loses precision
+ pc TypeError: Implicit conversion from float 2.5 to int loses precision
+ fc TypeError: Implicit conversion from float 2.5 to int loses precision
+'2.5'
+ rc TypeError: Implicit conversion from float-string "2.5" to int loses precision
+ pc TypeError: Implicit conversion from float-string "2.5" to int loses precision
+ fc TypeError: Implicit conversion from float-string "2.5" to int loses precision
+NAN
+ rc TypeError: rc(): Return value must be of type int, float returned
+ pc TypeError: Cannot assign float to property A::$p of type int
+ fc TypeError: f(): Argument #1 ($x) must be of type int, float given
+'1e20'
+ rc TypeError: rc(): Return value must be of type int, string returned
+ pc TypeError: Cannot assign string to property A::$p of type int
+ fc TypeError: f(): Argument #1 ($x) must be of type int, string given
+4.0
+ rc 4
+ pc 4
+ fc 4
+'5'
+ rc 5
+ pc 5
+ fc 5
+true
+ rc 1
+ pc 1
+ fc 1

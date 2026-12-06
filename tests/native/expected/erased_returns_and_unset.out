@@ -1,0 +1,13 @@
+T
+nop 2
+F
+T
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+enum(E::B)
+int(7)
+{"x":{"z":2},"w":3}
+0
+Error: Cannot unset offset in a non-array variable

@@ -102,20 +102,24 @@ function __mc_iter_any(mixed $it): \Generator
 
 /**
  * `get_object_vars($o)` from inside class `$scope`: `(array)` carries each property's
- * visibility in its key (`"\0*\0p"` protected, `"\0C\0p"` private).
+ * visibility in its key (`"\0*\0p"` protected, `"\0C\0p"` private). `$related` names the classes whose objects
+ * show the protected members: `$scope`, its parents and the classes below it (the front end knows them); `C::p` names
+ * a protected member a class off that lineage shows (one a common ancestor declares).
+ * @param string[] $related
  * @return array<string, mixed>
  */
-function __mc_scoped_object_vars(object $o, string $scope): array
+function __mc_scoped_object_vars(object $o, string $scope, array $related = []): array
 {
-    $related = $o instanceof $scope || \is_a($scope, \get_class($o), true);
+    $cls = \get_class($o);
+    $rel = \in_array($cls, $related, true);
     $out = [];
     foreach ((array)$o as $k => $v) {
         $k = (string)$k;
         if ($k !== '' && $k[0] === "\0") {
             $end = \strpos($k, "\0", 1);
             $owner = \substr($k, 1, $end - 1);
-            if ($owner === '*' ? !$related : $owner !== $scope) { continue; }
             $k = \substr($k, $end + 1);
+            if ($owner === "*" ? !$rel && !\in_array($cls . '::' . $k, $related, true) : $owner !== $scope) { continue; }
         }
         $out[$k] = $v;
     }

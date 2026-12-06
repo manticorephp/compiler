@@ -5,6 +5,7 @@ namespace App;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\HttpKernel\Kernel as BaseKernel;
 
 class Kernel extends BaseKernel
@@ -52,6 +53,14 @@ class Kernel extends BaseKernel
                 $container->setParameter('container.runtime_mode', 'web=1');
             }
             $container->compile(true);
+            if ($container->hasDefinition('services_resetter')) {
+                $resetter = $container->getDefinition('services_resetter');
+                $resetter->setClass(FastServicesResetter::class);
+                if (!\array_key_exists(2, $resetter->getArguments())) {
+                    $resetter->setArgument(2, null);
+                }
+                $resetter->setArgument(3, new Reference('service_container'));
+            }
             self::$compiled = $container;
         }
         $this->container = $container;

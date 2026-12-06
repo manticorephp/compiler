@@ -77,7 +77,7 @@ final class FunctionDef
         $paramList = implode(', ', $parts);
         $prefix = 'define';
         if ($this->linkage !== '') {
-            $prefix = $this->linkage . ' ' . $prefix;
+            $prefix = $prefix . ' ' . $this->linkage;
         }
         $suffix = '';
         if ($this->attrs !== '') {

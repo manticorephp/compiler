@@ -1,0 +1,17 @@
+[6,7,8]
+[7,9,11] k=8
+[5,10,15]
+[10,21,32] n=3
+[1,2,3]
+[40,51]
+[1,2]
+[73]
+[43,44]
+[45]
+2
+RuntimeException: boom 7
+Error: Object of type Plain is not callable
+anon3
+"c4" "4" 40 40 4 
+[2,3]{"1":2,"3":4}
+5

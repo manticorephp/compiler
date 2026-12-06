@@ -1,0 +1,3 @@
+Cannot get fiber return value: The fiber has not been started
+boom
+Cannot get fiber return value: The fiber threw an exception

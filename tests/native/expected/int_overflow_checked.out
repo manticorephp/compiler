@@ -1,0 +1,32 @@
+add: ArithmeticError: Integer overflow
+add ok: int 9223372036854775807
+add neg: ArithmeticError: Integer overflow
+sub: ArithmeticError: Integer overflow
+sub ok: int -9223372036854775808
+mul: ArithmeticError: Integer overflow
+mul ok: int 9223372030926249001
+mul big: ArithmeticError: Integer overflow
+mul min -1: ArithmeticError: Integer overflow
+mul min 1: int -9223372036854775808
+neg: ArithmeticError: Integer overflow
+neg ok: int -5
+neg max: int -9223372036854775807
+inc: ArithmeticError: Integer overflow
+dec: ArithmeticError: Integer overflow
+inc ok: int 6
+preinc: ArithmeticError: Integer overflow
+postdec: ArithmeticError: Integer overflow
+postdec ok: int 3
+compound: ArithmeticError: Integer overflow
+compmul: ArithmeticError: Integer overflow
+compmul ok: int 4611686018427387904
+abs min: ArithmeticError: Integer overflow
+abs: int 7
+float return mul: float 1.844674407371E+19
+float return add: float 9.2233720368548E+18
+float sub: float -9.2233720368548E+18
+float ret ok: float 12
+arg: float 1.844674407371E+19
+cast: float 9.2233720368548E+18
+cast ok: float 5
+loop 2 9223372036854775807 Integer overflow

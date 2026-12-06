@@ -99,6 +99,17 @@ trait LowerExprs
         return $node;
     }
 
+    /** Does a user function carry exactly this (lowercased, namespace-qualified) name? */
+    private function declaresFnCi(string $lower): bool
+    {
+        foreach ($this->fnDecls as $declName => $_decl) {
+            if (\strtolower((string)$declName) === $lower) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private function hasNamespacedGetenv(): bool
     {
         // Keyed by the declaration count: a call lowered while fnDecls is still
@@ -186,13 +197,44 @@ trait LowerExprs
             // unsupported (StaticCall_/MethodCall_ don't expand a spread).
             if (($fnBare === 'call_user_func_array' || $fnBare === 'forward_static_call_array') && \count($expr->args) === 2) {
                 if ($expr->args[1]->kind === 'ArrayLit') {
+                    // a string key names the parameter (php's named argument); anything else rides the runtime spread.
+                    // A positional `&$v` entry is the variable itself: a by-ref parameter binds it, a by-value one reads it.
                     $spread = [];
+                    $named = false;
                     foreach ($this->arrayLitElements($expr->args[1]) as $el) {
-                        $spread[] = $this->elemValue($el);
+                        $v = $this->elemValue($el);
+                        $k = $el->key;
+                        if (($el->byRef && ($k !== null || $named)) || $v->kind === 'Spread' || ($k !== null && $k->kind !== 'StringLiteral' && $k->kind !== 'IntLiteral')) {
+                            $spread = null;
+                            break;
+                        }
+                        $ks = $k !== null && $k->kind === 'StringLiteral' ? $this->stringLitValue($k) : '';
+                        if ($ks !== '' && \preg_match('/^(0|-?[1-9][0-9]*)$/', $ks) !== 1) {
+                            $named = true;
+                            $spread[] = new \Parser\Ast\NamedArg($ks, $v, $expr->span);
+                        } elseif ($named && ($k === null || $k->kind === 'IntLiteral' || $ks !== '')) {
+                            // php binds call_user_func_array's array before the call: a positional entry after a named one
+                            // is its own Error, not the unpacking one a spread raises; the literal is evaluated first
+                            $evals = [];
+                            foreach ($this->arrayLitElements($expr->args[1]) as $el2) {
+                                $evals[] = $this->lowerExpr($this->elemValue($el2));
+                            }
+                            $evals[] = $this->lowerExpr(\Parser\Ast\Expr::call('__mir_throw_error',
+                                [\Parser\Ast\Expr::string('Cannot use positional argument after named argument', $expr->span)], $expr->span));
+                            return new Block($evals, Type::unknown());
+                        } elseif ($named || ($k !== null && $ks === '' && $k->kind === 'StringLiteral')) {
+                            $spread = null;
+                            break;
+                        } else {
+                            $spread[] = $v;
+                        }
                     }
-                    return $this->lowerInvoke(new \Parser\Ast\Invoke($expr->args[0], $spread, $expr->span));
+                    if ($spread !== null) {
+                        return $this->lowerInvoke(new \Parser\Ast\Invoke($expr->args[0], $spread, $expr->span));
+                    }
                 }
                 $spreadArg = new \Parser\Ast\Spread($expr->args[1], $expr->span);
+                $this->boundSpreads[\spl_object_id($spreadArg)] = true;
                 return $this->lowerInvoke(new \Parser\Ast\Invoke($expr->args[0], [$spreadArg], $expr->span));
             }
             // `array_map($cb, $a, $b, ...)` — the zip form; the prelude array_map
@@ -281,7 +323,7 @@ trait LowerExprs
             // a bare `__mc_env` call) lets injectSuperglobals seed + keep the
             // builder; a direct call would be tree-shaken (undefined at link). The
             // single-arg `getenv($name)` stays the codegen builtin.
-            if ($fnBare === 'getenv' && \count($expr->args) === 0 && !$this->hasNamespacedGetenv()) {
+            if ($fnBare === 'getenv' && \count($expr->args) === 0 && ($fn === 'getenv' || !$this->declaresFnCi($fn))) {
                 return new LoadLocal('_ENV', Type::assoc(Type::string_(), Type::cell()));
             }
             if ($fnBare === 'sscanf' && \count($expr->args) > 2) {
@@ -418,9 +460,58 @@ trait LowerExprs
                 && $this->currentLowerClass !== ''
                 && !($this->classTable[$this->currentLowerClass]->isPreludeClass ?? false)
                 && !($this->closureMagic !== '' && $expr->args[0]->kind === 'Variable' && $expr->args[0]->name === 'this')) {
+                // the classes whose objects show the protected members: the scope, its parents and the classes
+                // below it (php: the property's class and the scope are related), known here from the class table
+                $related = [];
+                foreach ($this->classTable as $cn => $_) {
+                    $lc = (string)$cn;
+                    $guard = 0;
+                    while ($lc !== '' && $guard < 256) {
+                        if ($lc === $this->currentLowerClass) {
+                            $related[\ltrim((string)$cn, '\\')] = true;
+                            break;
+                        }
+                        $lc = isset($this->classTable[$lc]) ? $this->classTable[$lc]->parent : '';
+                        $guard++;
+                    }
+                }
+                $lc = $this->currentLowerClass;
+                $guard = 0;
+                while ($lc !== '' && $guard < 256) {
+                    $related[\ltrim($lc, '\\')] = true;
+                    $lc = isset($this->classTable[$lc]) ? $this->classTable[$lc]->parent : '';
+                    $guard++;
+                }
+                $lineage = [];
+                foreach ($related as $rn => $_) {
+                    $lineage[] = new ArrayElement_(null, new StringConst((string)$rn, Type::string_()));
+                }
+                // a class off the lineage (a sibling) shows the protected members a common ancestor declares (php's
+                // check is against the property's declaring class): `C::p` per such member of its nearest lineage ancestor
+                foreach ($this->classTable as $cn => $cdef) {
+                    $bare = \ltrim((string)$cn, '\\');
+                    if (isset($related[$bare])) {
+                        continue;
+                    }
+                    $anc = $cdef->parent;
+                    $guard = 0;
+                    while ($anc !== '' && !isset($related[\ltrim($anc, '\\')]) && $guard < 256) {
+                        $anc = isset($this->classTable[$anc]) ? $this->classTable[$anc]->parent : '';
+                        $guard++;
+                    }
+                    if ($anc === '' || !isset($this->classTable[$anc])) {
+                        continue;
+                    }
+                    foreach ($this->classTable[$anc]->propertyMeta as $pn => $pm) {
+                        if ($pm->visibility === 'protected' && !$pm->isStatic) {
+                            $lineage[] = new ArrayElement_(null, new StringConst($bare . '::' . (string)$pn, Type::string_()));
+                        }
+                    }
+                }
                 return new Call('__mc_scoped_object_vars', [
                     $this->lowerExpr($expr->args[0]),
                     new StringConst($this->currentLowerClass, Type::string_()),
+                    new ArrayLit($lineage, Type::vec(Type::string_())),
                 ], Type::assoc(Type::string_(), Type::cell()));
             }
             // `array_multisort($a, SORT_DESC, $b, …)` — every array argument is
@@ -890,7 +981,11 @@ trait LowerExprs
             return $this->lowerUnary($expr);
         }
         if ($expr->kind === 'Call') { return $this->lowerCallExpr($expr); }
-        if ($expr->kind === 'Spread')         { return new Spread_($this->lowerExpr($expr->value), Type::unknown()); }
+        if ($expr->kind === 'Spread') {
+            $sp = new Spread_($this->lowerExpr($expr->value), Type::unknown());
+            $sp->bound = isset($this->boundSpreads[\spl_object_id($expr)]);
+            return $sp;
+        }
         if ($expr->kind === 'ArrayLit')       { return $this->lowerArrayLit($expr); }
         if ($expr->kind === 'ArrayAccess')    { return $this->lowerArrayAccess($expr); }
         if ($expr->kind === 'New')            { return $this->lowerNewExpr($expr); }

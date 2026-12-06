@@ -1,0 +1,32 @@
+012FeFe
+["u",1,2]
+int(4)
+bool(true)
+Array
+(
+    [0] => label
+    [1] => cases
+)
+new
+bool(false)
+bool(true)
+string(4) "dflt"
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+foreach() argument must be of type array|object, null given
+12walked
+40003
+YNY
+method_exists(): Argument #1 ($object_or_class) must be of type object|string, int given
+5 a-2 ell 5
+array(3) {
+  ["date"]=>
+  string(26) "2024-03-04 05:06:07.000000"
+  ["timezone_type"]=>
+  int(3)
+  ["timezone"]=>
+  string(3) "UTC"
+}

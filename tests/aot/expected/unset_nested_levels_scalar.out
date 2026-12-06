@@ -1,0 +1,26 @@
+Error: Cannot unset offset in a non-array variable
+Error: Cannot unset offset in a non-array variable
+Error: Cannot unset offset in a non-array variable
+Error: Cannot unset string offsets
+Error: Cannot use string offset as an array
+Error: Cannot unset string offsets
+Error: Cannot use string offset as an array
+Error: Cannot use string offset as an array
+Error: Cannot unset string offsets
+Error: Cannot unset string offsets
+Error: Cannot use string offset as an array
+Error: Cannot use string offset as an array
+Error: Cannot unset string offsets
+Error: Cannot use string offset as an array
+ok
+array(1) {
+  ["a"]=>
+  array(1) {
+    ["b"]=>
+    array(1) {
+      ["d"]=>
+      int(2)
+    }
+  }
+}
+ok

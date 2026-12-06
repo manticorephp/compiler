@@ -1,0 +1,18 @@
+finally a
+free a
+RuntimeException from fiber 7 10 LogicException
+bool(true)
+int(0)
+value v1
+caught inside d1
+int(1)
+caught inside d2
+string(4) "last"
+free g
+escaped out
+bool(true)
+outer finally
+main got inner boom
+5
+11
+end

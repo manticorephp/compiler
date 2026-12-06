@@ -1,0 +1,48 @@
+array(3) {
+  [0]=>
+  int(10)
+  [2]=>
+  int(3)
+  [3]=>
+  int(4)
+}
+array(3) {
+  [0]=>
+  int(1)
+  ["a"]=>
+  array(1) {
+    [0]=>
+    int(2)
+  }
+  ["n"]=>
+  string(1) "x"
+}
+array(3) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(5)
+  [2]=>
+  int(8)
+}
+int(6)
+array(2) {
+  [0]=>
+  int(6)
+  [1]=>
+  string(3) "<s>"
+}
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+int(11)
+float(3.5)
+int(20)
+bool(true)
+max(): Argument #1 ($value) must contain at least one element
+string(2) "t0"
+string(2) "t1"
+acba
+20001100000
+flat

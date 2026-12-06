@@ -1,0 +1,7 @@
+Error: Call to undefined method Envelope::alsoMissing()
+7
+42
+RuntimeException boom 4
+str
+v
+NULL

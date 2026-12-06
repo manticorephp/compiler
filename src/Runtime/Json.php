@@ -139,103 +139,275 @@ function __mc_json_numcheck(mixed $s): mixed {
     return $f;
 }
 
-/** `$w` lowercase hex digits of `$v` (JSON `\u` escapes are lowercase). */
-function __mc_json_hex(int $v, int $w): string {
-    $d = "0123456789abcdef";
-    $out = "";
-    for ($i = $w - 1; $i >= 0; $i = $i - 1) {
-        $out = $out . $d[($v >> ($i * 4)) & 15];
+/**
+ * The per-byte class table of {@see __mc_json_escape} under `$flags` (256 bytes, cached per flag set): 1 = copied,
+ * 6 = a `\u00XX` form (a control without a short form, or a JSON_HEX_* byte), 0 = non-ASCII (UTF-8 decoded), any
+ * other value = the letter of a two-byte `\x` escape.
+ */
+function __mc_json_esc_table(int $flags): string {
+    /** @var array<int, string> $tabs */
+    static $tabs = [];
+    $key = $flags & 79;   // HEX_TAG | HEX_AMP | HEX_APOS | HEX_QUOT | UNESCAPED_SLASHES
+    if (isset($tabs[$key])) { return $tabs[$key]; }
+    $t = '';
+    for ($o = 0; $o < 256; $o++) {
+        $k = $o >= 0x80 ? 0 : ($o < 0x20 ? 6 : 1);
+        if ($o === 0x0a) { $k = 0x6e; }
+        elseif ($o === 0x09) { $k = 0x74; }
+        elseif ($o === 0x0d) { $k = 0x72; }
+        elseif ($o === 0x08) { $k = 0x62; }
+        elseif ($o === 0x0c) { $k = 0x66; }
+        elseif ($o === 0x22) { $k = ($flags & 8) !== 0 ? 6 : 0x22; }
+        elseif ($o === 0x5c) { $k = 0x5c; }
+        elseif ($o === 0x2f && ($flags & 64) === 0) { $k = 0x2f; }
+        elseif (($o === 0x3c || $o === 0x3e) && ($flags & 1) !== 0) { $k = 6; }
+        elseif ($o === 0x26 && ($flags & 2) !== 0) { $k = 6; }
+        elseif ($o === 0x27 && ($flags & 4) !== 0) { $k = 6; }
+        $t .= \chr($k);
     }
+    $tabs[$key] = $t;
+    return $t;
+}
+
+/**
+ * Escape a string for a JSON string literal, php json_encode's rules: `"` `\` and `/` are backslash-escaped; the C0
+ * controls with a short form (\b \t \n \f \r) use it and any other control is `\u00XX`; every NON-ASCII byte is
+ * UTF-8-decoded and emitted as `\uXXXX` (a codepoint above the BMP as a surrogate pair), or as its own bytes under
+ * JSON_UNESCAPED_UNICODE; the JSON_HEX_* forms are php's uppercase literals. Two passes over the bytes on the unsafe
+ * surface ({@see __mc_json_esc_size}, {@see __mc_json_esc_fill}): size, then fill an exact-size string. `$s` itself when nothing changes; "\0"
+ * on malformed UTF-8 without IGNORE / SUBSTITUTE (JSON_ERROR_UTF8 set).
+ */
+function __mc_json_escape(string $s, int $flags = 0): string {
+    $n = \strlen($s);
+    if ($n === 0) { return $s; }
+    $t = \__mc_json_tab($flags);
+    $p = \Runtime\Unsafe\addr($s);
+    $len = \__mc_json_esc_size($p, $n, $flags, $t);
+    if ($len === -2) { return $s; }
+    if ($len === -1) { \__mc_json_err(5); return "\0"; }
+    $out = \Runtime\Unsafe\str_alloc($len);
+    \__mc_json_esc_fill($p, $n, $flags, $t, \Runtime\Unsafe\addr($out));
     return $out;
 }
 
 /**
- * Escape a string for a JSON string literal, matching php json_encode's DEFAULT
- * flags: `"` `\` and `/` are backslash-escaped; the C0 controls with a short
- * form (\b \t \n \f \r) use it and any other control is `\u00XX`; and every
- * NON-ASCII byte is UTF-8-decoded and emitted as `\uXXXX` (a codepoint above the
- * BMP as a `\uD800`-`\uDC00` surrogate pair). A fast-return skips the copy when
- * nothing needs escaping — the common case, plain ASCII words. `.=` is amortized.
+ * `"…"`, the escaped `$s` as a JSON string literal, appended to `$out` without the intermediate string when nothing
+ * needs escaping; false (nothing appended, JSON_ERROR_UTF8 set) on malformed UTF-8 that fails the call.
  */
-function __mc_json_escape(string $s, int $flags = 0): string {
-    $rawSlash = ($flags & 64) !== 0;      // JSON_UNESCAPED_SLASHES
-    $rawUni   = ($flags & 256) !== 0;     // JSON_UNESCAPED_UNICODE
-    $hexTag   = ($flags & 1) !== 0;       // JSON_HEX_TAG   < >
-    $hexAmp   = ($flags & 2) !== 0;       // JSON_HEX_AMP   &
-    $hexApos  = ($flags & 4) !== 0;       // JSON_HEX_APOS  '
-    $hexQuot  = ($flags & 8) !== 0;       // JSON_HEX_QUOT  "
+function __mc_json_esc_into(string &$out, string $s, int $flags): bool {
     $n = \strlen($s);
-    $needs = false;
-    for ($i = 0; $i < $n; $i = $i + 1) {
-        $o = \ord($s[$i]);
-        if ($o < 0x20 || $o === 0x22 || $o === 0x5c
-            || ($o === 0x2f && !$rawSlash) || ($o >= 0x80 && !$rawUni)
-            || ($hexTag && ($o === 0x3c || $o === 0x3e))
-            || ($hexAmp && $o === 0x26) || ($hexApos && $o === 0x27)
-        ) {
-            $needs = true;
-            break;
-        }
+    if ($n === 0) { $out .= '""'; return true; }
+    $t = \__mc_json_tab($flags);
+    $p = \Runtime\Unsafe\addr($s);
+    $len = \__mc_json_esc_size($p, $n, $flags, $t);
+    if ($len === -1) { \__mc_json_err(5); return false; }
+    $out .= '"';
+    if ($len === -2) {
+        $out .= $s;
+    } else {
+        $e = \Runtime\Unsafe\str_alloc($len);
+        \__mc_json_esc_fill($p, $n, $flags, $t, \Runtime\Unsafe\addr($e));
+        $out .= $e;
     }
-    if (!$needs) { return $s; }
-    $out = "";
+    $out .= '"';
+    return true;
+}
+
+/**
+ * The class table of `$flags` ({@see __mc_json_esc_table}): the default flag set's is a literal (no lookup); the
+ * others are built once and kept alive by the table cache, so the borrowed address stays valid.
+ */
+function __mc_json_tab(int $flags): \Ffi\Ptr {
+    if (($flags & 79) === 0) {
+        return \Runtime\Unsafe\addr("\x06\x06\x06\x06\x06\x06\x06\x06btn\x06fr\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x01\x01\x22\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01/\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x5c\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    }
+    $t = \__mc_json_esc_table($flags);
+    return \Runtime\Unsafe\addr($t);
+}
+
+/**
+ * Pass 1 of {@see __mc_json_escape} over `[$p, $p + $n)` with class table `$t`: the escaped length, -2 when nothing
+ * changes, -1 on malformed UTF-8 that fails the call. Kept apart from the fill so neither loop runs out of registers.
+ */
+function __mc_json_esc_size(\Ffi\Ptr $p, int $n, int $flags, \Ffi\Ptr $t): int {
+    $rawUni = ($flags & 256) !== 0;
+    $same = true;
+    $len = 0;
     $i = 0;
     while ($i < $n) {
-        $o = \ord($s[$i]);
-        // The four HEX_* forms are php's own literals and are UPPERCASE, unlike
-        // the lowercase \uXXXX the general path emits. Verified against the
-        // oracle, not assumed: json_encode("<", JSON_HEX_TAG) is "<".
-        if ($o === 0x22 && $hexQuot) { $out = $out . '\\u0022'; $i = $i + 1; }
-        elseif ($o === 0x3c && $hexTag) { $out = $out . '\\u003C'; $i = $i + 1; }
-        elseif ($o === 0x3e && $hexTag) { $out = $out . '\\u003E'; $i = $i + 1; }
-        elseif ($o === 0x26 && $hexAmp) { $out = $out . '\\u0026'; $i = $i + 1; }
-        elseif ($o === 0x27 && $hexApos) { $out = $out . '\\u0027'; $i = $i + 1; }
-        elseif ($o === 0x22) { $out = $out . '\\"'; $i = $i + 1; }
-        elseif ($o === 0x5c) { $out = $out . '\\\\'; $i = $i + 1; }
-        elseif ($o === 0x2f) { $out = $out . ($rawSlash ? '/' : '\\/'); $i = $i + 1; }
-        elseif ($o === 0x0a) { $out = $out . '\\n'; $i = $i + 1; }
-        elseif ($o === 0x09) { $out = $out . '\\t'; $i = $i + 1; }
-        elseif ($o === 0x0d) { $out = $out . '\\r'; $i = $i + 1; }
-        elseif ($o === 0x08) { $out = $out . '\\b'; $i = $i + 1; }
-        elseif ($o === 0x0c) { $out = $out . '\\f'; $i = $i + 1; }
-        elseif ($o < 0x20) { $out = $out . '\\u00' . \__mc_json_hex($o, 2); $i = $i + 1; }
-        elseif ($o < 0x80) { $out = $out . $s[$i]; $i = $i + 1; }
-        elseif ($rawUni) {
-            // JSON_UNESCAPED_UNICODE: the sequence rides through as its own
-            // bytes. Still decoded by LENGTH so a multi-byte character is
-            // copied whole — a byte-at-a-time passthrough would be identical
-            // here, but the length is what a validating pass will need.
-            $w = 1;
-            if ($o >= 0xF0) { $w = 4; }
-            elseif ($o >= 0xE0) { $w = 3; }
-            elseif ($o >= 0xC0) { $w = 2; }
-            $out = $out . \substr($s, $i, $w);
-            $i = $i + $w;
+        $k = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i));
+        $i = $i + 1;
+        if ($k === 1) { $len = $len + 1; continue; }
+        if ($k !== 0) { $same = false; $len = $len + ($k === 6 ? 6 : 2); continue; }
+        $u = \__mc_json_utf8($p, $i - 1, $n);
+        if ($u < 0) {
+            $same = false;
+            $i = $i - 1 - $u;
+            if (($flags & 1048576) !== 0) { continue; }         // JSON_INVALID_UTF8_IGNORE
+            if (($flags & 2097152) === 0) { return -1; }        // not SUBSTITUTE: the caller's null
+            $len = $len + ($rawUni ? 3 : 6);
+            continue;
         }
-        else {
-            // UTF-8 lead byte → decode the 2/3/4-byte sequence to a codepoint.
-            if ($o >= 0xF0) {
-                $cp = (($o & 7) << 18) | ((\ord($s[$i + 1]) & 0x3f) << 12)
-                    | ((\ord($s[$i + 2]) & 0x3f) << 6) | (\ord($s[$i + 3]) & 0x3f);
-                $i = $i + 4;
-            } elseif ($o >= 0xE0) {
-                $cp = (($o & 0xf) << 12) | ((\ord($s[$i + 1]) & 0x3f) << 6)
-                    | (\ord($s[$i + 2]) & 0x3f);
-                $i = $i + 3;
+        $cp = $u >> 3;
+        $i = $i - 1 + ($u & 7);
+        if ($rawUni && (($flags & 2048) !== 0 || $cp < 0x2028 || $cp > 0x2029)) {
+            $len = $len + ($u & 7);
+        } else {
+            $same = false;
+            $len = $len + ($cp > 0xFFFF ? 12 : 6);
+        }
+    }
+    return $same ? -2 : $len;
+}
+
+/** Pass 2 of {@see __mc_json_escape}: the escaped bytes of `[$p, $p + $n)` at `$d` (sized by {@see __mc_json_esc_size}). */
+function __mc_json_esc_fill(\Ffi\Ptr $p, int $n, int $flags, \Ffi\Ptr $t, \Ffi\Ptr $d): void {
+    $hex = \Runtime\Unsafe\addr('0123456789abcdef0123456789ABCDEF');
+    $j = 0;
+    $i = 0;
+    while ($i < $n) {
+        $o = \Runtime\Unsafe\load_u8($p, $i);
+        $k = \Runtime\Unsafe\load_u8($t, $o);
+        if ($k === 1) {
+            \Runtime\Unsafe\store_u8($d, $j, $o);
+            $j = $j + 1;
+            $i = $i + 1;
+            continue;
+        }
+        if ($k === 6) {
+            // a control is php's lowercase \u00xx; a JSON_HEX_* byte its uppercase literal
+            $h = $o < 0x20 ? 0 : 16;
+            \Runtime\Unsafe\store_u8($d, $j, 0x5c);
+            \Runtime\Unsafe\store_u8($d, $j + 1, 0x75);
+            \Runtime\Unsafe\store_u8($d, $j + 2, 0x30);
+            \Runtime\Unsafe\store_u8($d, $j + 3, 0x30);
+            \Runtime\Unsafe\store_u8($d, $j + 4, \Runtime\Unsafe\load_u8($hex, $h + ($o >> 4)));
+            \Runtime\Unsafe\store_u8($d, $j + 5, \Runtime\Unsafe\load_u8($hex, $h + ($o & 15)));
+            $j = $j + 6;
+            $i = $i + 1;
+            continue;
+        }
+        if ($k !== 0) {
+            \Runtime\Unsafe\store_u8($d, $j, 0x5c);
+            \Runtime\Unsafe\store_u8($d, $j + 1, $k);
+            $j = $j + 2;
+            $i = $i + 1;
+            continue;
+        }
+        $u = \__mc_json_utf8($p, $i, $n);
+        if ($u < 0) {
+            $i = $i - $u;
+            if (($flags & 1048576) !== 0) { continue; }
+            $cp = 0xFFFD;
+            $len = 0;
+        } else {
+            $cp = $u >> 3;
+            $len = $u & 7;
+        }
+        if (($flags & 256) !== 0 && (($flags & 2048) !== 0 || $cp < 0x2028 || $cp > 0x2029)) {
+            if ($len === 0) {
+                \Runtime\Unsafe\store_u8($d, $j, 0xEF);
+                \Runtime\Unsafe\store_u8($d, $j + 1, 0xBF);
+                \Runtime\Unsafe\store_u8($d, $j + 2, 0xBD);
+                $j = $j + 3;
             } else {
-                $cp = (($o & 0x1f) << 6) | (\ord($s[$i + 1]) & 0x3f);
-                $i = $i + 2;
+                \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($d, $j), \Runtime\Unsafe\offset($p, $i), $len);
+                $j = $j + $len;
             }
-            if ($cp > 0xFFFF) {
-                $cp = $cp - 0x10000;
-                $out = $out . '\\u' . \__mc_json_hex(0xD800 + ($cp >> 10), 4)
-                     . '\\u' . \__mc_json_hex(0xDC00 + ($cp & 0x3FF), 4);
-            } else {
-                $out = $out . '\\u' . \__mc_json_hex($cp, 4);
+        } elseif ($cp > 0xFFFF) {
+            $c = $cp - 0x10000;
+            \__mc_json_u4($d, $j, 0xD800 + ($c >> 10), $hex);
+            \__mc_json_u4($d, $j + 6, 0xDC00 + ($c & 0x3FF), $hex);
+            $j = $j + 12;
+        } else {
+            \__mc_json_u4($d, $j, $cp, $hex);
+            $j = $j + 6;
+        }
+        $i = $i + $len;
+    }
+}
+
+/** `\uXXXX` (lowercase hex) of `$v` at `$d + $j`. */
+function __mc_json_u4(\Ffi\Ptr $d, int $j, int $v, \Ffi\Ptr $hex): void {
+    \Runtime\Unsafe\store_u8($d, $j, 0x5c);
+    \Runtime\Unsafe\store_u8($d, $j + 1, 0x75);
+    \Runtime\Unsafe\store_u8($d, $j + 2, \Runtime\Unsafe\load_u8($hex, ($v >> 12) & 15));
+    \Runtime\Unsafe\store_u8($d, $j + 3, \Runtime\Unsafe\load_u8($hex, ($v >> 8) & 15));
+    \Runtime\Unsafe\store_u8($d, $j + 4, \Runtime\Unsafe\load_u8($hex, ($v >> 4) & 15));
+    \Runtime\Unsafe\store_u8($d, $j + 5, \Runtime\Unsafe\load_u8($hex, $v & 15));
+}
+
+/**
+ * The UTF-8 sequence at `$p + $i` (a non-ASCII lead, `$n` bytes in all): `cp << 3 | length`, or minus the bytes php
+ * skips over a malformed one (ext/standard/html.c php_next_utf8_char).
+ */
+function __mc_json_utf8(\Ffi\Ptr $p, int $i, int $n): int {
+    $c = \Runtime\Unsafe\load_u8($p, $i);
+    $avail = $n - $i;
+    // the well-formed sequences first; anything else takes the exact walk below
+    if ($c >= 0xC2 && $avail >= 2) {
+        $b1 = \Runtime\Unsafe\load_u8($p, $i + 1);
+        if (($b1 & 0xC0) === 0x80) {
+            if ($c < 0xE0) { return (((($c & 0x1F) << 6) | ($b1 & 0x3F)) << 3) | 2; }
+            if ($avail >= 3) {
+                $b2 = \Runtime\Unsafe\load_u8($p, $i + 2);
+                if (($b2 & 0xC0) === 0x80) {
+                    if ($c < 0xF0) {
+                        $cp = (($c & 0x0F) << 12) | (($b1 & 0x3F) << 6) | ($b2 & 0x3F);
+                        if ($cp >= 0x800 && ($cp < 0xD800 || $cp > 0xDFFF)) { return ($cp << 3) | 3; }
+                    } elseif ($c < 0xF5 && $avail >= 4) {
+                        $b3 = \Runtime\Unsafe\load_u8($p, $i + 3);
+                        $cp = (($c & 0x07) << 18) | (($b1 & 0x3F) << 12) | (($b2 & 0x3F) << 6) | ($b3 & 0x3F);
+                        if (($b3 & 0xC0) === 0x80 && $cp >= 0x10000 && $cp <= 0x10FFFF) { return ($cp << 3) | 4; }
+                    }
+                }
             }
         }
     }
-    return $out;
+    return \__mc_json_utf8_bad($p, $i, $n);
+}
+
+/** {@see __mc_json_utf8} past its well-formed fast path: php's exact skip lengths. */
+function __mc_json_utf8_bad(\Ffi\Ptr $p, int $i, int $n): int {
+    $c = \Runtime\Unsafe\load_u8($p, $i);
+    $avail = $n - $i;
+    $b1 = $avail > 1 ? \Runtime\Unsafe\load_u8($p, $i + 1) : 0;
+    $b2 = $avail > 2 ? \Runtime\Unsafe\load_u8($p, $i + 2) : 0;
+    $b3 = $avail > 3 ? \Runtime\Unsafe\load_u8($p, $i + 3) : 0;
+    $t1 = $b1 >= 0x80 && $b1 <= 0xBF;
+    $t2 = $b2 >= 0x80 && $b2 <= 0xBF;
+    $t3 = $b3 >= 0x80 && $b3 <= 0xBF;
+    $l1 = $b1 < 0x80 || ($b1 >= 0xC2 && $b1 <= 0xF4);
+    $l2 = $b2 < 0x80 || ($b2 >= 0xC2 && $b2 <= 0xF4);
+    $l3 = $b3 < 0x80 || ($b3 >= 0xC2 && $b3 <= 0xF4);
+    if ($c < 0xC2) { return -1; }
+    if ($c < 0xE0) {
+        if ($avail < 2) { return -1; }
+        if (!$t1) { return $l1 ? -1 : -2; }
+        return (((($c & 0x1F) << 6) | ($b1 & 0x3F)) << 3) | 2;
+    }
+    if ($c < 0xF0) {
+        if ($avail < 3 || !$t1 || !$t2) {
+            if ($avail < 2 || $l1) { return -1; }
+            if ($avail < 3 || $l2) { return -2; }
+            return -3;
+        }
+        $cp = (($c & 0x0F) << 12) | (($b1 & 0x3F) << 6) | ($b2 & 0x3F);
+        if ($cp < 0x800 || ($cp >= 0xD800 && $cp <= 0xDFFF)) { return -3; }
+        return ($cp << 3) | 3;
+    }
+    if ($c < 0xF5) {
+        if ($avail < 4 || !$t1 || !$t2 || !$t3) {
+            if ($avail < 2 || $l1) { return -1; }
+            if ($avail < 3 || $l2) { return -2; }
+            if ($avail < 4 || $l3) { return -3; }
+            return -4;
+        }
+        $cp = (($c & 0x07) << 18) | (($b1 & 0x3F) << 12) | (($b2 & 0x3F) << 6) | ($b3 & 0x3F);
+        if ($cp < 0x10000 || $cp > 0x10FFFF) { return -4; }
+        return ($cp << 3) | 4;
+    }
+    return -1;
 }
 
 /**
@@ -252,15 +424,39 @@ function json_decode(string $json, ?bool $associative = null, int $depth = 512,
     // DEFAULT) and JSON_OBJECT_AS_ARRAY is set. Otherwise stdClass.
     $assoc = $associative === true
         || ($associative === null && ($flags & 1) !== 0);
+    // the native decoder (`Compile\Native\JsonRuntime`, a codegen builtin of the native backend) under no flag but
+    // JSON_OBJECT_AS_ARRAY / JSON_THROW_ON_ERROR; the parser below takes whatever it does not decode, errors included
+    if (($flags & ~4194305) === 0) {
+        $v = \__mc_json_dec($json, $assoc, $depth);
+        if (\__mc_json_dec_ok() === 1) {
+            if (($flags & 4194304) === 0) { \__mc_json_err(0); }
+            return $v;
+        }
+    }
     \__mc_json_err(-2);
     \__mc_json_err(0);
-    $parser = new \Runtime\Json\Parser($json, $assoc, $depth);
+    $parser = new \Runtime\Json\Parser($json, $assoc, $depth, $flags);
     $v = $parser->parse();
     $e = \__mc_json_err(-1);
     \__mc_json_throw($flags);
     if ($e !== 0) { return null; }
     return $v;
 }
+
+/**
+ * The native decoder's value of `$json` (objects as assoc arrays when `$assoc`, else stdClass), meaningful only when
+ * {@see __mc_json_dec_ok} answers 1 right after; codegen builtins of the native backend. These bodies are the twins
+ * for a compiler without them (and LLVM): never decoded.
+ */
+function __mc_json_dec(string $json, bool $assoc, int $depth): mixed { return null; }
+
+function __mc_json_dec_ok(): int { return 0; }
+
+/**
+ * The stdClass the native decoder makes of a decoded JSON object (`(object)`: the array becomes its property bag).
+ * @param array<string, mixed> $a
+ */
+function __mc_json_object(array $a): object { return (object)$a; }
 
 /**
  * json_validate() (php 8.3+). Parses without keeping the result and reports
@@ -276,7 +472,7 @@ function json_validate(string $json, int $depth = 512, int $flags = 0): bool {
     if ($depth <= 0) { throw new \ValueError('json_validate(): Argument #2 ($depth) must be greater than 0'); }
     if ($depth >= 2147483647) { throw new \ValueError('json_validate(): Argument #2 ($depth) must be less than 2147483647'); }
     \__mc_json_err(0);
-    $parser = new \Runtime\Json\Parser($json, true, $depth);
+    $parser = new \Runtime\Json\Parser($json, true, $depth, $flags);
     $parser->parse();
     return \__mc_json_err(-1) === 0;
 }
@@ -289,7 +485,34 @@ function json_validate(string $json, int $depth = 512, int $flags = 0): bool {
  * codegen builtin; everything here is 64-bit and reads as the reference d2s.c.
  */
 function __mc_dtoa(float $value): string {
+    $a = \abs($value);
+    if ($a >= 0.0001 && $a < 1.0e15) {
+        // a short decimal (`3.25`, `0.1`, `1999.99`): the fewest fraction digits k with m / 10^k == the double (m < 2^52,
+        // so one ulp is under 10^-k and no other m of that k reads back the same) is the shortest round-trip
+        // representation Ryu finds; anything else (or a product that misses by rounding) takes Ryu
+        $p = 1.0;
+        for ($k = 0; $k <= 15; $k++) {
+            $t = $a * $p;
+            if ($t >= 4503599627370496.0) { break; }
+            $m = (int)($t + 0.5);
+            if ((float)$m === $t && (float)$m / $p === $a) {
+                return __mc_dtoa_dec($value < 0.0, $m, $k);
+            }
+            $p *= 10.0;
+        }
+    }
     return \__mc_dtoa_bits(\__float_bits($value));
+}
+
+/** `[-]m / 10^k` written plainly (no exponent: the caller keeps it in [1e-4, 1e15)), trailing zeros dropped. */
+function __mc_dtoa_dec(bool $neg, int $m, int $k): string {
+    while ($k > 0 && $m % 10 === 0) { $m = \intdiv($m, 10); $k--; }
+    $digits = (string)$m;
+    $sign = $neg ? "-" : "";
+    if ($k === 0) { return $sign . $digits; }
+    $dp = \strlen($digits) - $k;
+    if ($dp <= 0) { return $sign . "0." . \str_repeat("0", -$dp) . $digits; }
+    return $sign . \substr($digits, 0, $dp) . "." . \substr($digits, $dp);
 }
 
 /** As {@see __mc_dtoa} but from the raw IEEE-754 i64 bit pattern — the json
@@ -462,7 +685,10 @@ function __mc_dtoa_scal(int $bits, int $which): int {
  * {@see __mc_dtoa_scal}; this is only the string tail.
  */
 function __mc_dtoa_core(int $bits, int $upperE, int $forceDot): string {
-    $sig = \__mc_dtoa_scal($bits, 0);
+    // one Ryu run: the packed form, unless the digits need more than 51 bits
+    $pk = \__mc_dtoa_scal($bits, 2);
+    // (a packed word may have bit 63 set: digits up to 51 bits; -1 is never packed, its bit 0 is set)
+    $sig = $pk === -1 ? -1 : ($pk === 1 ? \__mc_dtoa_scal($bits, 0) : ($pk >> 13) & 2251799813685247);
     if ($sig < 0) {
         // ±0 / INF / NAN — the only -1 producers.
         $sign = ($bits >> 63) & 1;
@@ -474,9 +700,14 @@ function __mc_dtoa_core(int $bits, int $upperE, int $forceDot): string {
         if ($ieeeMantissa !== 0) { return "NAN"; }
         return $sign === 1 ? "-INF" : "INF";
     }
-    $meta = \__mc_dtoa_scal($bits, 1);
-    $sign = $meta & 1;
-    $exp = ($meta >> 1) - 1024;
+    if ($pk === 1) {
+        $meta = \__mc_dtoa_scal($bits, 1);
+        $sign = $meta & 1;
+        $exp = ($meta >> 1) - 1024;
+    } else {
+        $sign = ($pk >> 1) & 1;
+        $exp = (($pk >> 2) & 2047) - 1024;
+    }
     $output = $sig;
 
     // ── format like PHP: shortest digits placed decimal or scientific ──
@@ -497,10 +728,24 @@ function __mc_dtoa_core(int $bits, int $upperE, int $forceDot): string {
         return $neg . $digits . \str_repeat("0", $exp) . $tail;
     }
     $dp = $olen + $exp;                                    // digits before '.'
+    // `[-]int.frac` / `[-]0.000frac`, written once into an exact-size string
+    $sn = $sign;
+    $lead = $dp <= 0 ? 2 - $dp : 0;                         // "0." and the zeros after it
+    $out = \Runtime\Unsafe\str_alloc($sn + $olen + ($dp <= 0 ? $lead : 1));
+    $o = \Runtime\Unsafe\addr($out);
+    $d = \Runtime\Unsafe\addr($digits);
+    if ($sn === 1) { \Runtime\Unsafe\store_u8($o, 0, 0x2d); }
     if ($dp <= 0) {
-        return $neg . "0." . \str_repeat("0", -$dp) . $digits;
+        \Runtime\Unsafe\store_u8($o, $sn, 0x30);
+        \Runtime\Unsafe\store_u8($o, $sn + 1, 0x2e);
+        for ($z = 2; $z < $lead; $z++) { \Runtime\Unsafe\store_u8($o, $sn + $z, 0x30); }
+        \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $sn + $lead), $d, $olen);
+        return $out;
     }
-    return $neg . \substr($digits, 0, $dp) . "." . \substr($digits, $dp);
+    \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $sn), $d, $dp);
+    \Runtime\Unsafe\store_u8($o, $sn + $dp, 0x2e);
+    \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $sn + $dp + 1), \Runtime\Unsafe\offset($d, $dp), $olen - $dp);
+    return $out;
 }
 
 /** pow5bits(e) = ((e * 1217359) >> 19) + 1. */
@@ -534,70 +779,207 @@ function __mc_multiple_pow5(int $value, int $p): bool {
  *  object's place — itself, for a compiler that does not know the builtin. */
 function __mc_json_ser(mixed $v): mixed { return $v; }
 
+/**
+ * The buffer address of array `$v` (0 for anything else, or an empty array): identity while it is held.
+ * A codegen builtin on both backends; this body is the bootstrap twin (no identity: no recursion check).
+ */
+function __mc_array_id(mixed $v): int { return 0; }
+
+/**
+ * The JSON text of array `$v` from the native walker (`Compile\Native\JsonRuntime`: a codegen builtin of the native
+ * backend), or "" when it does not walk it; this body is the twin for a compiler without the builtin (and LLVM, whose
+ * own encoder is a builtin of `json_encode`).
+ */
+function __mc_json_walk(mixed $v, int $flags, int $maxDepth, int $depth): string { return ''; }
+
+/**
+ * For the native walker, object `$v` at `$depth` (< 32, no JSON_PARTIAL_OUTPUT_ON_ERROR: no recursion bookkeeping): its
+ * property view (`(array)`, read through the get hooks) the walker writes as `{…}` without the non-public members, or, when json encodes it as
+ * something else (a JsonSerializable's result, `Ds\JsonNumber`'s digits), that JSON text — {@see __mc_json_put}'s
+ * object arm, split at the point where the walk can go on natively.
+ */
+function __mc_json_props(mixed $v, int $flags, int $maxDepth, int $depth): mixed {
+    // a resource (an object natively): php's JSON_ERROR_UNSUPPORTED_TYPE, null in its place
+    if (\is_resource($v)) { \__mc_json_err(8); return "null"; }
+    $js = __mc_json_ser($v);
+    if (\is_string($js) && $js !== '' && \ctype_digit($js) && \get_class($v) === 'Manticore\\Ds\\JsonNumber') { return $js; }
+    if (!\is_object($js) || \spl_object_id($js) !== \spl_object_id($v)) { return __mc_json_enc($js, $flags, $maxDepth, $depth); }
+    return (array)$v;
+}
+
 function __mc_json_enc(mixed $v, int $flags = 0, int $maxDepth = 512, int $depth = 0): string {
-    if (is_null($v)) { return "null"; }
-    if (is_bool($v)) { return $v ? "true" : "false"; }
-    if (is_int($v)) { return (string)$v; }
-    if (is_float($v)) { return __mc_json_float($v, $flags); }
-    if (is_string($v)) {
-        // JSON_NUMERIC_CHECK re-reads a numeric string AS a number, so "012"
-        // encodes as 12 and "1.5" as 1.5. Non-numeric strings are untouched.
-        if (($flags & 32) !== 0 && is_numeric($v)) {
-            return __mc_json_numeric($v, $flags);
-        }
-        return '"' . __mc_json_escape($v, $flags) . '"';
-    }
-    // php stops at $depth and fails the WHOLE call; the caller turns a set slot
-    // into `false`. Emitting "null" here and carrying on was this epic's own
-    // divergence, introduced when the parameter was added.
-    if ($depth >= $maxDepth) { \__mc_json_err(1); return "null"; }
-    $pretty = ($flags & 128) !== 0;                 // JSON_PRETTY_PRINT
-    $nl = $pretty ? "\n" : "";
-    $pad = $pretty ? __mc_json_indent($depth + 1) : "";
-    $endPad = $pretty ? __mc_json_indent($depth) : "";
-    $colon = $pretty ? ": " : ":";
+    $out = \__mc_json_walk($v, $flags, $maxDepth, $depth);
+    if ($out !== '') { return $out; }
+    __mc_json_put($out, $v, $flags, $maxDepth, $depth);
+    return $out;
+}
+
+/**
+ * The encoder proper: appends the JSON text of `$v` to `$out`. One buffer for the whole document, grown in place by
+ * `.=` (a by-ref string appends without a copy on both backends), instead of a fresh string per node concatenated
+ * into its parent's.
+ */
+function __mc_json_put(string &$out, mixed $v, int $flags, int $maxDepth, int $depth): void {
+    if (is_string($v)) { __mc_json_put_str($out, $v, $flags); return; }
+    if (is_int($v)) { $out .= (string)$v; return; }
+    if (is_null($v)) { $out .= "null"; return; }
+    if (is_bool($v)) { $out .= $v ? "true" : "false"; return; }
+    if (is_float($v)) { $out .= __mc_json_float($v, $flags); return; }
+    // a resource: php's JSON_ERROR_UNSUPPORTED_TYPE, null in its place
+    if (\is_resource($v)) { \__mc_json_err(8); $out .= "null"; return; }
+    // php stops at $depth and fails the WHOLE call; the caller turns a set slot into `false`.
+    // Under JSON_PARTIAL_OUTPUT_ON_ERROR php sets the error and keeps encoding: `json_encode([[1]], PARTIAL, 1)` is "[[1]]".
+    if ($depth >= $maxDepth) { \__mc_json_err(1); if (($flags & 512) === 0) { $out .= "null"; return; } }
     if (is_object($v)) {
         // A JsonSerializable object is encoded as what its method returns, in
         // its place (same depth); the same object back means it has none.
         $js = __mc_json_ser($v);
-        if ($js !== $v) { return __mc_json_enc($js, $flags, $maxDepth, $depth); }
-        return __mc_json_obj((array)$v, $flags, $maxDepth, $depth, $nl, $pad, $endPad, $colon);
+        // `Manticore\Ds\JsonNumber` (prelude/ds.php): a number php's int cannot hold, its digits written bare
+        if (\is_string($js) && $js !== '' && \ctype_digit($js) && \get_class($v) === 'Manticore\\Ds\\JsonNumber') { $out .= $js; return; }
+        // (compared by id: `!==` on two mixed is a generic cell compare)
+        $id = \spl_object_id($v);
+        if (!\is_object($js) || \spl_object_id($js) !== $id) { __mc_json_put($out, $js, $flags, $maxDepth, $depth); return; }
+        // its public properties (read through their get hooks), not the `(array)` view's mangled non-public keys
+        if (!__mc_json_track($flags, $maxDepth, $depth)) {
+            $all = \__mc_public_object_vars($v);
+            if (!__mc_json_obj_keyed($out, $all, \get_class($v), $flags, $maxDepth, $depth)) { __mc_json_obj($out, $all, $flags, $maxDepth, $depth); }
+            return;
+        }
+        // an object already being encoded further up: php's JSON_ERROR_RECURSION, null in its place
+        static $open = [];
+        if (isset($open[$id])) { \__mc_json_err(6); $out .= "null"; return; }
+        $open[$id] = true;
+        __mc_json_obj($out, \__mc_public_object_vars($v), $flags, $maxDepth, $depth);
+        unset($open[$id]);
+        return;
     }
+    // an array already being encoded further up (reached through a reference to itself): php's
+    // JSON_ERROR_RECURSION, null in its place. Arrays have no identity in php; the buffer address
+    // is one while the array is open (a by-value copy shares it, a cycle needs a reference).
+    if (!__mc_json_track($flags, $maxDepth, $depth)) { __mc_json_arr($out, $v, $flags, $maxDepth, $depth); return; }
+    static $openA = [];
+    $aid = \__mc_array_id($v);
+    if ($aid !== 0) {
+        if (isset($openA[$aid])) { \__mc_json_err(6); $out .= "null"; return; }
+        $openA[$aid] = true;
+    }
+    __mc_json_arr($out, $v, $flags, $maxDepth, $depth);
+    if ($aid !== 0) { unset($openA[$aid]); }
+}
+
+/**
+ * An object's public properties `$all` ({@see __mc_public_object_vars}) written with class `$cls`'s keys escaped once:
+ * `"k":` / `,"k":` per class, kept while the escaping flags are the defaults and pretty print is off. The object's keys are
+ * checked against the class's first (an unset or a dynamic property changes them); false, nothing written, when the
+ * object does not fit (the generic {@see __mc_json_obj} writes it).
+ *
+ * @param array<mixed> $all
+ */
+function __mc_json_obj_keyed(string &$out, array $all, string $cls, int $flags, int $maxDepth, int $depth): bool {
+    // HEX_* 15, UNESCAPED_SLASHES 64, PRETTY_PRINT 128, UNESCAPED_UNICODE 256, UNESCAPED_LINE_TERMINATORS 2048,
+    // INVALID_UTF8_IGNORE / _SUBSTITUTE 3145728
+    if (($flags & 3148239) !== 0) { return false; }
+    /** @var array<string, string[]> $cache class → its n raw keys, then their n escaped fragments; ["\0"]: not cacheable */
+    static $cache = [];
+    $n = \count($all);
+    /** @var string[] $c */
+    $c = $cache[$cls] ?? [];
+    if (\count($c) === 1) { return false; }
+    if (\count($c) !== 2 * $n || $n === 0) {
+        $c = [];
+        foreach ($all as $k => $_) {
+            if (!\is_string($k) || ($k !== '' && $k[0] === "\0")) { $cache[$cls] = ["\0"]; return false; }
+            $c[] = $k;
+        }
+        for ($i = 0; $i < $n; $i++) {
+            $e = $i === 0 ? '' : ',';
+            if (!__mc_json_esc_into($e, $c[$i], $flags)) { return false; }
+            $c[] = $e . ':';
+        }
+        // ponytail: one row per class, never evicted (classes are fixed per program; anonymous classes are classes too)
+        $cache[$cls] = $c;
+    }
+    $i = 0;
+    foreach ($all as $k => $_) {
+        if ($k !== $c[$i]) { return false; }
+        $i++;
+    }
+    if ($n === 0) { $out .= "{}"; return true; }
+    $out .= "{";
+    $i = $n;
+    foreach ($all as $val) {
+        $out .= $c[$i];
+        $i++;
+        __mc_json_put($out, $val, $flags, $maxDepth, $depth + 1);
+    }
+    $out .= "}";
+    return true;
+}
+
+/**
+ * Whether a container at `$depth` joins the recursion check. A cycle recurses without end, so without
+ * JSON_PARTIAL_OUTPUT_ON_ERROR it is still found (the same error, the call still answers false) once it passes depth 32:
+ * the shallow containers of every document skip the bookkeeping. Under the partial flag the text around the cycle is
+ * the answer, so every level joins; a depth limit at or under 64 could fire before a late check would, so it does too.
+ */
+// ponytail: a cycle longer than $maxDepth - 32 levels reports the depth error where php reports the recursion; a per-call open set if one shows
+function __mc_json_track(int $flags, int $maxDepth, int $depth): bool {
+    return $depth >= 32 || ($flags & 512) !== 0 || $maxDepth <= 64;
+}
+
+/**
+ * A JSON string literal: JSON_NUMERIC_CHECK re-reads a numeric string AS a number ("012" → 12, "1.5" → 1.5; a value
+ * past the float range stays a string, php's php_json_is_valid_double); malformed UTF-8 (JSON_ERROR_UTF8 set) is
+ * null in its place.
+ */
+function __mc_json_put_str(string &$out, string $s, int $flags): void {
+    if (($flags & 32) !== 0) {
+        $num = \__mc_json_numcheck($s);
+        if (is_int($num)) { $out .= (string)$num; return; }
+        if (is_float($num)) { $out .= __mc_json_float($num, $flags); return; }
+    }
+    if (!__mc_json_esc_into($out, $s, $flags)) { $out .= "null"; }
+}
+
+/** The array half of {@see __mc_json_put} (`$v` an array, kept `mixed`: the walker's own representation). */
+function __mc_json_arr(string &$out, mixed $v, int $flags, int $maxDepth, int $depth): void {
     // An array encodes as a JSON list `[...]` only when its keys are
     // 0..n-1 in order; otherwise as a JSON object `{...}` with every key
     // stringified (PHP semantics). JSON_FORCE_OBJECT removes the list case.
-    if (($flags & 16) === 0 && array_is_list($v)) {
-        // `count(...) === 0`, not `=== []`: an identity compare against an array
-        // literal compares HANDLES, so over an erased carrier it is always false
-        // and the empty list rendered as a pretty-printed `[\n\n]`.
-        if (\count($v) === 0) { return "[]"; }
-        $out = "[" . $nl;
-        $first = true;
-        foreach ($v as $val) {
-            if (!$first) { $out = $out . "," . $nl; }
-            $first = false;
-            $out = $out . $pad . __mc_json_enc($val, $flags, $maxDepth, $depth + 1);
-        }
-        return $out . $nl . $endPad . "]";
+    if (($flags & 16) !== 0 || !array_is_list($v)) { __mc_json_obj($out, $v, $flags, $maxDepth, $depth); return; }
+    // `count(...) === 0`, not `=== []`: an identity compare against an array
+    // literal compares HANDLES, so over an erased carrier it is always false.
+    if (\count($v) === 0) { $out .= "[]"; return; }
+    $pretty = ($flags & 128) !== 0;                 // JSON_PRETTY_PRINT
+    $out .= $pretty ? "[\n" : "[";
+    $first = true;
+    foreach ($v as $val) {
+        if (!$first) { $out .= $pretty ? ",\n" : ","; }
+        $first = false;
+        if ($pretty) { $out .= __mc_json_indent($depth + 1); }
+        __mc_json_put($out, $val, $flags, $maxDepth, $depth + 1);
     }
-    return __mc_json_obj($v, $flags, $maxDepth, $depth, $nl, $pad, $endPad, $colon);
+    if ($pretty) { $out .= "\n"; $out .= __mc_json_indent($depth); }
+    $out .= "]";
 }
 
-/** The `{...}` half of {@see __mc_json_enc}, shared by the object arm, the
+/** The `{...}` half of {@see __mc_json_put}, shared by the object arm, the
  *  hashed-array arm and JSON_FORCE_OBJECT. @param array<mixed> $a */
-function __mc_json_obj(array $a, int $flags, int $maxDepth, int $depth,
-                       string $nl, string $pad, string $endPad, string $colon): string {
-    if (\count($a) === 0) { return "{}"; }
-    $out = "{" . $nl;
+function __mc_json_obj(string &$out, array $a, int $flags, int $maxDepth, int $depth): void {
+    if (\count($a) === 0) { $out .= "{}"; return; }
+    $pretty = ($flags & 128) !== 0;
+    $out .= $pretty ? "{\n" : "{";
     $first = true;
     foreach ($a as $k => $val) {
-        if (!$first) { $out = $out . "," . $nl; }
+        if (!$first) { $out .= $pretty ? ",\n" : ","; }
         $first = false;
-        $ks = is_string($k) ? $k : (string)$k;
-        $out = $out . $pad . '"' . __mc_json_escape($ks, $flags) . '"' . $colon
-             . __mc_json_enc($val, $flags, $maxDepth, $depth + 1);
+        if ($pretty) { $out .= __mc_json_indent($depth + 1); }
+        if (!__mc_json_esc_into($out, is_string($k) ? $k : (string)$k, $flags)) { $out .= '""'; }
+        $out .= $pretty ? ': ' : ':';
+        __mc_json_put($out, $val, $flags, $maxDepth, $depth + 1);
     }
-    return $out . $nl . $endPad . "}";
+    if ($pretty) { $out .= "\n"; $out .= __mc_json_indent($depth); }
+    $out .= "}";
 }
 
 /**
@@ -611,35 +993,6 @@ function __mc_json_indent(int $depth): string {
     static $pads = [];
     if (!isset($pads[$depth])) { $pads[$depth] = \str_repeat(" ", 4 * $depth); }
     return $pads[$depth];
-}
-
-/**
- * JSON_NUMERIC_CHECK's conversion, decided LEXICALLY rather than by arithmetic.
- * php's rule is the one `+ 0` uses: an integer string that fits gives an int,
- * and a fraction, an exponent or an overflow gives a float. Neither `$cell + 0`
- * nor `$string + 0` can answer that here — the first reads the erased carrier as
- * an integer, the second is statically typed `int` and truncates `"1.5"` to 1 —
- * so the shape of the string decides, and the cast that follows is exact.
- */
-function __mc_json_numeric(string $s, int $flags): string {
-    $t = \trim($s);
-    $isFloat = \strpos($t, ".") !== false || \strpos($t, "e") !== false
-            || \strpos($t, "E") !== false;
-    if (!$isFloat) {
-        $neg = $t !== "" && $t[0] === "-";
-        $d = \ltrim($t, "+-");
-        $d = \ltrim($d, "0");
-        if ($d === "") { return "0"; }
-        // Compare against the bound as TEXT: the int cast saturates, so it
-        // cannot detect its own overflow, and a float round-trip lands on the
-        // same double for both sides of the boundary.
-        $limit = $neg ? "9223372036854775808" : "9223372036854775807";
-        $ld = \strlen($d);
-        $ll = \strlen($limit);
-        if ($ld > $ll || ($ld === $ll && \strcmp($d, $limit) > 0)) { $isFloat = true; }
-    }
-    if ($isFloat) { return __mc_json_float((float)$t, $flags); }
-    return (string)(int)$t;
 }
 
 /** A float, with JSON_PRESERVE_ZERO_FRACTION's trailing `.0`. php prints an

@@ -1,0 +1,15 @@
+<a>|<b1>|<b2>|<c><a>,<b1>,<b2>,<c>4
+<a>|<b>|<c><a>,<b>,<c>3
+flat
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+1,0
+xxxxxxxx199999 flat
+Array
+(
+    [a] => 3
+    [b] => 2
+    [c] => 1
+)

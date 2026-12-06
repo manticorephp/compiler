@@ -1,0 +1,3 @@
+:id='a' :data='x' 
+:id='b' :data='y' 
+:id=7 :data='z' 

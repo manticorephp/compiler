@@ -199,8 +199,8 @@ trait EmitLlvmHmap
         if ($kind === '' && ($fe->fixedBuf || $this->foreachFixedArrayPlain($fe))) { $kind = 'vec'; }
         if ($kind === '') { return null; }
         // By reference: the Generator path iterates silently (#140), so the
-        // throw comes first, ahead of every bail-out. A null subject walks
-        // nothing, as a null array does.
+        // throw comes first, ahead of every bail-out. A null subject is php's
+        // warning text as the TypeError (warnings-are-exceptions).
         if ($fe->byRef) {
             $out = $this->emitNode($fe->array);
             $out .= $this->coerceToI64();
@@ -208,7 +208,10 @@ trait EmitLlvmHmap
             $out .= '  ' . $nz . ' = icmp ne i64 ' . $this->lastValue . ", 0\n";
             $thrL = $this->ssa->allocLabel('feds.byref');
             $doneL = $this->ssa->allocLabel('feds.byref.end');
-            $out .= '  br i1 ' . $nz . ', label %' . $thrL . ', label %' . $doneL . "\n" . $thrL . ":\n";
+            $nullL = $this->ssa->allocLabel('feds.byref.null');
+            $out .= '  br i1 ' . $nz . ', label %' . $thrL . ', label %' . $nullL . "\n" . $nullL . ":\n";
+            $out .= $this->emitThrowIf('true', 'TypeError', 'foreach() argument must be of type array|object, null given');
+            $out .= '  br label %' . $doneL . "\n" . $thrL . ":\n";
             $out .= $this->ehMarkRaise($this->emitNode(new \Compile\Mir\Call('Manticore\\Ds\\__iter_byref', [], Type::null_())), $fe->ownLive);
             $out .= '  br label %' . $doneL . "\n" . $doneL . ":\n";
             $this->lastValue = '0';
@@ -237,11 +240,10 @@ trait EmitLlvmHmap
         $endL = $this->ssa->allocLabel('feds.end');
         $pos = $this->ssa->allocReg();
         $out .= '  ' . $pos . " = alloca i64\n  store i64 0, ptr " . $pos . "\n";
-        // A null subject (`?Map`) walks nothing, as a null array does.
-        $nz = $this->ssa->allocReg();
-        $goL = $this->ssa->allocLabel('feds.go');
-        $out .= '  ' . $nz . ' = icmp ne i64 ' . $subj . ", 0\n";
-        $out .= '  br i1 ' . $nz . ', label %' . $goL . ', label %' . $endL . "\n" . $goL . ":\n";
+        // A null subject (`?Map`): php's warning text as the TypeError.
+        $isNull = $this->ssa->allocReg();
+        $out .= '  ' . $isNull . ' = icmp eq i64 ' . $subj . ", 0\n";
+        $out .= $this->emitThrowIf($isNull, 'TypeError', 'foreach() argument must be of type array|object, null given');
         $wantKey = $fe->keyVar !== null;
         if ($kind === 'vec') {
             $out .= '  br label %' . $condL . "\n" . $condL . ":\n";

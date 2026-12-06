@@ -118,7 +118,7 @@ trait LowerFns
             // `T ...$xs` collects trailing args into a vec[T] the callee
             // sees as a single vec param (caller packs at the call site).
             $outType = $this->docTagType($decl->docComment, '@param-out', $p->name);
-            $effHint = $this->effectiveHint(
+            $effHint = $this->observedCallableParam($p) ? 'mixed' : $this->effectiveHint(
                 $p->typeHint,
                 $outType ?? $this->docTagType($decl->docComment, '@param', $p->name),
             );
@@ -130,14 +130,17 @@ trait LowerFns
                 type: $pt,
                 byRef: $this->paramBindsByRef($p),
                 variadic: $isVariadic,
-                default: $p->default !== null ? $this->lowerExpr($p->default) : null,
+                default: $p->default !== null ? ConstFold::foldOne($this->lowerExpr($p->default)) : null,
             );
             $fp->arrayHinted = $this->isBareArrayHint($p->typeHint) || $this->isBareArrayHint($effHint) || $pt->isArray();
+            $fp->nullHinted = $this->isNullableHint($p->typeHint);
             $fp->docOnly = ($p->typeHint === null || $p->typeHint === '') && !($p->variadic ?? false) && $pt->isArray();
             $fp->refPack = $this->paramIsRefPack($p);
             // A VARIADIC pack is genuinely 0..n — its vec is the compiler's own
             // and its keys are not in question.
             $fp->docList = !$isVariadic && $this->isElemOnlyArrayDoc($effHint);
+            $fp->docElemClaim = !$isVariadic && $this->isDocElemClaim($p->typeHint, $effHint, $pt);
+            $fp->docClaim = $fp->docElemClaim ? $pt : null;
             $fp->refOut = $outType !== null || isset($refOutNames[$p->name])
                 || $this->paramHasRefOutAttr($p);
             $fp->cellArg = isset($cellArgNames[$p->name]) || $this->paramHasCellArgAttr($p);
@@ -236,6 +239,8 @@ trait LowerFns
         $fn->isGenerator = $isGen;
         $fn->usesFuncArgs = $usesFuncArgs;
         $fn->returnArrayHinted = $this->isBareArrayReturnHint($decl->returnType);
+        $fn->returnNullHinted = $this->isNullableHint($decl->returnType);
+        $fn->returnHint = (string)($decl->returnType ?? '');
         $this->recordClassTemplate($fn, $decl->docComment, $decl->params);
         if ($fn->isGenerator) {
             // A generator CALL returns a Generator (its frame ptr); type it so
@@ -315,7 +320,7 @@ trait LowerFns
                 type: $pt,
                 byRef: $this->paramBindsByRef($p),
                 variadic: $isVariadic,
-                default: $p->default !== null ? $this->lowerExpr($p->default) : null,
+                default: $p->default !== null ? ConstFold::foldOne($this->lowerExpr($p->default)) : null,
             );
             $fnp->refOut = $outType !== null || isset($refOutNames[$p->name]);
             $fnp->refPack = $this->paramIsRefPack($p);
@@ -488,7 +493,7 @@ trait LowerFns
             || $n === 'implode' || $n === 'join'
             || $n === 'sprintf' || $n === 'printf'
             || $n === 'exit' || $n === 'die' || $n === 'error_log'
-            || $n === 'gc_collect_cycles' || $n === 'gc_disable' || $n === 'gc_enable' || $n === 'gc_enabled' || $n === '__mc_gc_roots' || $n === 'spl_object_id' || $n === '__mc_obj_addr'
+            || $n === 'gc_collect_cycles' || $n === 'gc_disable' || $n === 'gc_enable' || $n === 'gc_enabled' || $n === '__mc_gc_roots' || $n === 'spl_object_id' || $n === '__mc_obj_addr' || $n === '__mc_array_id'
             || $n === 'get_class' || $n === 'array_pop' || $n === 'array_shift'
             || $n === 'array_unshift' || $n === 'addslashes' || $n === 'getenv'
             || $n === 'putenv' || $n === '__mir_fn_exists'
@@ -515,10 +520,10 @@ trait LowerFns
     private function lowerParamDefault(\Parser\Ast\Param $p, ?string $defaultScope): ?Node
     {
         if ($p->default === null) { return null; }
-        if ($defaultScope === null || $defaultScope === '') { return $this->lowerExpr($p->default); }
+        if ($defaultScope === null || $defaultScope === '') { return ConstFold::foldOne($this->lowerExpr($p->default)); }
         $saved = $this->currentLowerClass;
         $this->currentLowerClass = $defaultScope;
-        $d = $this->lowerExpr($p->default);
+        $d = ConstFold::foldOne($this->lowerExpr($p->default));
         $this->currentLowerClass = $saved;
         return $d;
     }
@@ -602,6 +607,7 @@ trait LowerFns
             // argument (`$f(mk())` with `mk(): mixed`) otherwise reached the
             // COW as a tagged word.
             $cp->arrayHinted = $this->isBareArrayHint($p->typeHint) || $cp->type->isArray();
+            $cp->nullHinted = $this->isNullableHint($p->typeHint);
             $cp->refPack = $this->paramIsRefPack($p);
             $params[] = $cp;
         }
@@ -1329,19 +1335,24 @@ trait LowerFns
     {
         $elems = [];
         $i = 0;
+        // A variadic parameter is the arguments past the fixed ones, each one of the vector (there is no
+        // surplus past it): joined as the tail, not as one array element.
+        $tail = new LoadLocal($this->argxLocalName(), Type::vec(Type::cell()));
         foreach ($this->currentLowerParams as $pn) {
             $hint = $this->currentLowerParamHints[$i] ?? '';
             $pt = $hint !== '' ? $this->lowerParamType($hint) : Type::cell();
-            $elems[] = new ArrayElement_(null, new LoadLocal($pn, $pt));
             $i = $i + 1;
+            if ($pn === $this->currentLowerVariadic) {
+                $tail = new LoadLocal($pn, Type::vec($hint !== '' ? $pt : Type::cell()));
+                continue;
+            }
+            $elems[] = new ArrayElement_(null, new LoadLocal($pn, $pt));
         }
         $declared = new ArrayLit($elems, Type::vec(Type::cell()));
         // The parameters answer for the arguments that HAVE a local — and they
         // answer with the parameter's CURRENT value, which is what php >= 7
         // reports. Anything the caller wrote past them arrives separately.
-        return new Call('__mc_func_args_join',
-            [$declared, new LoadLocal($this->argxLocalName(), Type::vec(Type::cell()))],
-            Type::vec(Type::cell()));
+        return new Call('__mc_func_args_join', [$declared, $tail], Type::vec(Type::cell()));
     }
 
     /**
@@ -1430,12 +1441,14 @@ trait LowerFns
     {
         if (!$this->currentRetToFloat) { return $this->lowerExpr($e); }
         $k = $e->kind;
-        if ($k === 'FloatLiteral' || $k === 'StringLiteral' || $k === 'NullLiteral' || $k === 'BoolLiteral') {
+        if ($k === 'FloatLiteral' || $k === 'StringLiteral' || $k === 'NullLiteral' || $k === 'BoolLiteral' || $k === 'ArrayLit') {
             return $this->lowerExpr($e);
         }
         $sp = $e->span;
         if ($k === 'IntLiteral') { return $this->lowerExpr(\Parser\Ast\Expr::cast('float', $e, $sp)); }
-        $v = $k === 'Variable' ? $e : \Parser\Ast\Expr::variable('__i2f', $sp);
+        // one temp per return site (named by its position, the same text in every program): a shared name joined every
+        // return's type (`array|float`'s array return read as the float arm's cast)
+        $v = $k === 'Variable' ? $e : \Parser\Ast\Expr::variable('__i2f' . (string)$sp->line . '_' . (string)$sp->column, $sp);
         $first = $k === 'Variable' ? $e : \Parser\Ast\Expr::assign($v, $e, $sp);
         return $this->lowerExpr(\Parser\Ast\Expr::ternary(
             \Parser\Ast\Expr::call('is_int', [$first], $sp),

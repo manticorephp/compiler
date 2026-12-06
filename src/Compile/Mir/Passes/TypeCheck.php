@@ -45,6 +45,9 @@ final class TypeCheck
      */
     public bool $demoteArgMismatch = false;
 
+    /** @var array<int, string> {@see Module::$claimArgHeads} */
+    private array $claimArgHeads = [];
+
     /**
      * `--strict=shapes`: a declared `array{…}` shape is CLOSED, an extra key in
      * the given array is an error. Off, php's view: the docblock is not checked,
@@ -78,6 +81,17 @@ final class TypeCheck
     /** @var array<string, \Compile\Mir\Param[]> fn / `Class__method` name → params */
     private array $paramsByFn = [];
 
+    /**
+     * A string-keyed docblock claim (`@param array<string, V>`) an argument known to be packed contradicted: the
+     * claim was dropped (the param moved to the cell key channel, {@see dropKeyClaim}); the caller re-infers and checks again.
+     */
+    public bool $claimsDropped = false;
+
+    /** @var array<string, \Compile\Mir\FunctionDef> */
+    private array $fnDefs = [];
+
+    private ?Module $module = null;
+
     /** @var array<string, bool> reified bodies: their params are a docblock CLAIM, the cell stays a cell */
     private array $claimFns = [];
 
@@ -90,12 +104,17 @@ final class TypeCheck
     /** @var array<string, Type> non-generator fn → declared int|float|string return type */
     private array $declaredScalarReturns = [];
 
+    /** @var array<string, bool> non-generator fn with a bare `array` / `?array` return hint → nullable */
+    private array $arrayHintedReturns = [];
+
     /** @var array<string, \Compile\Mir\ClassDef> */
     private array $classes = [];
 
     /** @var array<string, bool> `fn::name` of a `static` local: it may hold null whatever its slot type says */
     private array $staticLocals = [];
 
+    /** @var array<string, string> the source file of each user function (a prelude / internal one has none: php names no caller for it) */
+    private array $fileOf = [];
     /** @var array<string, bool> stdlib externs and prelude functions: php's internal functions */
     private array $internalFns = [];
 
@@ -105,14 +124,21 @@ final class TypeCheck
     /** The module is a library, or the prelude: internal code, whose calls php makes in C. */
     private bool $libModule = false;
 
+    /** @var array<string, bool> functions the native backend compiles from the stdlib source (php's C: their calls take no null guard) */
+    private array $stdlibCallers = [];
+
     public function run(Module $module): Module
     {
         $this->classes = $module->classes;
         $this->twinNullReject = $module->builtinTwinNullReject;
         $this->libModule = $module->isLibraryModule;
+        $this->module = $module;
         foreach ($module->functions as $fn) {
             $this->paramsByFn[$fn->name] = $fn->params;
+            $this->fnDefs[$fn->name] = $fn;
+            if ($fn->file !== '' && !$fn->isPrelude) { $this->fileOf[$fn->name] = $fn->file; }
             if ($fn->isExtern || $fn->isPrelude) { $this->internalFns[$fn->name] = true; }
+            if (LowerFromAst::$internalFns !== [] && self::ownedByStdlib($fn->name)) { $this->stdlibCallers[$fn->name] = true; }
             if ($fn->ffiSymbol !== null) { $this->ffiFns[$fn->name] = true; }
             if ($fn->claimOrigin !== '') { $this->claimFns[$fn->name] = true; }
             $this->returnTypes[$fn->name] = $module->declaredReturnTypes[$fn->name] ?? $fn->returnType;
@@ -120,12 +146,14 @@ final class TypeCheck
             if (!$fn->isGenerator && ($dk === Type::KIND_INT || $dk === Type::KIND_FLOAT || $dk === Type::KIND_STRING)) {
                 $this->declaredScalarReturns[$fn->name] = $module->declaredReturnTypes[$fn->name] ?? $fn->returnType;
             }
+            if (!$fn->isGenerator && $fn->returnArrayHinted) { $this->arrayHintedReturns[$fn->name] = $fn->returnNullHinted; }
         }
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
             if (!$this->reprOnly) { $this->checkReturns($fn); }
             $this->checkNode($fn->body, $fn->name);
         }
+        if (!$this->castOnly) { $module->claimArgHeads = $this->claimArgHeads; }
         return $module;
     }
 
@@ -205,9 +233,16 @@ final class TypeCheck
      * A literal null throws outright; a local is tested where the call reads it
      * (`is_null($s) ? throw : $s`). Internal code calling internal code is php's C: no check.
      */
+    private static function ownedByStdlib(string $name): bool
+    {
+        $base = \strtolower(\explode('$', $name)[0]);
+        $cut = \strpos($base, '__');
+        return isset(LowerFromAst::$internalFns['f:' . $base]) || ($cut !== false && $cut > 0 && isset(LowerFromAst::$internalFns['c:' . \substr($base, 0, $cut)]));
+    }
+
     private function nullArgsToInternal(Node $call, string $inFn): void
     {
-        if ($this->libModule || isset($this->internalFns[$inFn])) { return; }
+        if ($this->libModule || isset($this->internalFns[$inFn]) || isset($this->stdlibCallers[$inFn])) { return; }
         $fn = $call->function;
         /** @var array<int, string[]> $reject */
         $reject = [];
@@ -260,7 +295,17 @@ final class TypeCheck
     {
         if ($n->kind === Node::KIND_RETURN && $n->value !== null) {
             $want = $this->declaredScalarReturns[$inFn] ?? null;
-            if ($want !== null) { $n->value = $this->scalarCast($n->value, $want, $inFn); }
+            if ($want !== null) { $n->value = $this->scalarCast($n->value, $want, $inFn, $this->fnDisplay($inFn) . '(): Return value must be of type ' . $this->phpTypeName($want) . ', %s returned'); }
+            if (isset($this->arrayHintedReturns[$inFn]) && $n->value->type->kind === Type::KIND_OBJ) {
+                // an object out of a declared `: array` (a method's Generator, #842): evaluated, then php's TypeError
+                $msg = new \Compile\Mir\Concat(new \Compile\Mir\Concat(
+                    new \Compile\Mir\StringConst($this->fnDisplay($inFn) . '(): Return value must be of type ' . ($this->arrayHintedReturns[$inFn] ? '?' : '') . 'array, ', Type::string_()),
+                    new Call('get_debug_type', [$n->value], Type::string_())),
+                    new \Compile\Mir\StringConst(' returned', Type::string_()));
+                $t = new Call('__mir_throw_type_error', [$msg], Type::unknown());
+                $t->line = $n->line;
+                $n->value = $t;
+            }
         } elseif ($n->kind === Node::KIND_STORE_ELEMENT || $n->kind === Node::KIND_ARRAY_ACCESS) {
             // A local whose FINAL type is `null` used as an array key is php's "" key.
             if ($n->array->type->isArray() && $n->index->kind === Node::KIND_LOAD_LOCAL
@@ -283,7 +328,7 @@ final class TypeCheck
                         $n->value = self::intToFloatValue($n->value, true);
                         return;
                     }
-                    $n->value = $this->scalarCast($n->value, $pt, $inFn, 'Cannot assign string to property ' . $cls . '::$' . $n->property . ' of type ' . $this->phpTypeName($pt));
+                    $n->value = $this->scalarCast($n->value, $pt, $inFn, 'Cannot assign %s to property ' . $cls . '::$' . $n->property . ' of type ' . $this->phpTypeName($pt));
                     return;
                 }
                 $cls = $cd->parent;
@@ -403,10 +448,51 @@ final class TypeCheck
         return null;
     }
 
-    private function scalarCast(Node $v, Type $want, string $inFn, string $strErr = ''): Node
+    /**
+     * The coercion of `$v` into the scalar sink `$want`. `$err` is the sink's TypeError text up to the given type
+     * (`Cannot assign %s to property C::$p of type int`, `f(): Return value must be of type int, %s returned`): a
+     * float or a string into an int sink goes through {@see intSink}.
+     */
+    private function scalarCast(Node $v, Type $want, string $inFn, string $err): Node
     {
         if ($v->kind === Node::KIND_LOAD_LOCAL && isset($this->staticLocals[$inFn . '::' . $v->name])) { return $v; }
-        return self::coerceScalar($v, $want, $strErr);
+        if ($want->kind === Type::KIND_INT && ($v->type->kind === Type::KIND_FLOAT || $v->type->kind === Type::KIND_STRING)) { return self::intSink($v, $err); }
+        if ($want->kind === Type::KIND_STRING && $v->type->kind === Type::KIND_OBJ) {
+            // coercive mode: an object into a `string` property or return is its `__toString` (symfony
+            // `$arg->name = (new UnicodeString($n))->kebab()`, `Helper::substr`); left alone, the slot held the pointer
+            $cast = new \Compile\Mir\Cast('string', $v, Type::string_());
+            $cast->line = $v->line;
+            return $cast;
+        }
+        return self::coerceScalar($v, $want, \sprintf($err, 'string'));
+    }
+
+    /**
+     * A float / string into an int sink, php's coercive rules (`zend_verify_weak_scalar_type_hint`): NaN, an infinity,
+     * a value out of the int range or a non-numeric string raise the sink's TypeError (`$err` with the given type); a
+     * fractional value php only deprecates raises the deprecation's text (a deprecation throws here). A call of the
+     * prelude helper (prelude/exceptions.php), both backends.
+     */
+    private static function intSink(Node $v, string $err): Node
+    {
+        $isF = $v->type->kind === Type::KIND_FLOAT;
+        $c = new Call($isF ? '__mir_float_int_sink' : '__mir_string_int_sink',
+            [$v, new \Compile\Mir\StringConst(\sprintf($err, $isF ? 'float' : 'string'), Type::string_())], Type::int_());
+        $c->line = $v->line;
+        return $c;
+    }
+
+    /** php's name of function `$fn` in a message: `f`, `C::m`, `{closure}`. */
+    private function fnDisplay(string $fn): string
+    {
+        $fn = \explode('$', $fn)[0];
+        if (\str_starts_with($fn, '__closure_')) { return '{closure}'; }
+        $cut = \strpos($fn, '__');
+        while ($cut !== false && $cut > 0) {
+            if (isset($this->classes[\substr($fn, 0, $cut)])) { return \substr($fn, 0, $cut) . '::' . \substr($fn, $cut + 2); }
+            $cut = \strpos($fn, '__', $cut + 1);
+        }
+        return $fn;
     }
 
     /**
@@ -530,6 +616,23 @@ final class TypeCheck
             if (!isset($params[$pi])) { break; }
             $p = $params[$pi];
             if ($p->variadic) { $this->floatPack($arg, $p); break; }
+            // A docblock element claim the argument meets only at run time: the boundary's TypeError names the call.
+            if ($p->docElemClaim && !$p->byRef && $this->demoteArgMismatch) {
+                $brk = $this->litClaimBreak($arg, $p->type);
+                if ($brk !== null) {
+                    $this->demoteElemClaim($site, $arg, $p, $label, $ai, $inFn, $brk[0], $brk[1]);
+                    return;
+                }
+            }
+            if ($p->docElemClaim && !$p->byRef && !$this->castOnly) {
+                $at = $arg->type;
+                $ek = $at->isArray() && $at->element !== null ? $at->element->kind : '';
+                if ($at->kind === Type::KIND_CELL || $ek === Type::KIND_CELL || $ek === Type::KIND_UNKNOWN) {
+                    $callee = \str_replace('->', '::', $label);
+                    if (\str_starts_with($callee, 'new ')) { $callee = \substr($callee, 4) . '::__construct'; }
+                    $this->claimArgHeads[\spl_object_id($arg)] = $callee . '(): Argument #' . (string)($ai + 1) . ' ($' . $p->name . ') ';
+                }
+            }
             // Coercive mode: an object bound to a `string` param is rendered by its
             // `__toString`, a scalar by its text. Left alone, the callee read the
             // object POINTER, or the raw int (`$this->escape(404)`), as string bytes.
@@ -546,13 +649,23 @@ final class TypeCheck
                 continue;
             }
             // Coercive mode: a float or numeric string bound to an `int` param is
-            // converted at the call (an integral float is the int, a fractional one truncates).
+            // converted at the call by php's rules ({@see intSink}: an integral value is the int; a
+            // fractional one, NaN, out of range or a non-numeric string raise).
             // Left alone, the callee read the double's IEEE bits as the int.
-            if (!$p->byRef && (($p->type->kind === Type::KIND_INT && ($ak === Type::KIND_FLOAT || $ak === Type::KIND_STRING))
-                || ($p->type->kind === Type::KIND_FLOAT && $ak === Type::KIND_STRING))
+            if (!$p->byRef && $p->type->kind === Type::KIND_INT && ($ak === Type::KIND_FLOAT || $ak === Type::KIND_STRING)
                 && !isset($this->ffiFns[$fnName]) && !isset($this->claimFns[$fnName])
                 && $site->args[$ai] === $arg) {
-                $cast = new \Compile\Mir\Cast($p->type->kind === Type::KIND_INT ? 'int' : 'float', $arg, $p->type);
+                $callee = \str_replace('->', '::', $label);
+                if (\str_starts_with($callee, 'new ')) { $callee = \substr($callee, 4) . '::__construct'; }
+                $at = ($this->fileOf[$fnName] ?? '') !== '' && ($this->fileOf[$inFn] ?? '') !== '' && $site->line > 0
+                    ? ', called in ' . $this->fileOf[$inFn] . ' on line ' . (string)$site->line : '';
+                $site->args[$ai] = self::intSink($arg, \str_replace('%', '%%', $this->fnDisplay($callee) . '(): Argument #' . (string)($ai + 1) . ' ($' . $p->name) . ') must be of type int, %s given' . \str_replace('%', '%%', $at));
+                continue;
+            }
+            if (!$p->byRef && $p->type->kind === Type::KIND_FLOAT && $ak === Type::KIND_STRING
+                && !isset($this->ffiFns[$fnName]) && !isset($this->claimFns[$fnName])
+                && $site->args[$ai] === $arg) {
+                $cast = new \Compile\Mir\Cast('float', $arg, $p->type);
                 $cast->line = $arg->line;
                 $site->args[$ai] = $cast;
                 continue;
@@ -575,6 +688,16 @@ final class TypeCheck
                 continue;
             }
             $why = $this->arrayReprConflict($arg->type, $p->type);
+            // A docblock element claim the argument's known elements break is php code that runs: the claim is
+            // this compiler's, so it is checked where the call is made (TypeError), as the dynamic path does.
+            if ($why !== null && $p->docElemClaim && $this->demoteArgMismatch && \str_starts_with($why, 'array ELEMENT')
+                && !Type::claimCoerces($p->type, $arg->type)) {
+                $this->demoteElemClaim($site, $arg, $p, $label, $ai, $inFn);
+                return;
+            }
+            if ($why !== null && \str_starts_with($why, 'array KEY') && $this->dropKeyClaim($fnName, $p, $arg)) {
+                continue;
+            }
             if ($why !== null) {
                 $this->errors[] = $this->at($arg) . $inFn . '(): argument ' . (string)($ai + 1) . ' to '
                     . $label . '() — ' . $why . ' (' . $arg->type->toString()
@@ -588,6 +711,25 @@ final class TypeCheck
             }
             $this->takeShapeWarn($arg, $inFn . '(): argument ' . (string)($ai + 1) . ' to ' . $label . '() — ');
         }
+    }
+
+    /**
+     * A docblock is a claim the code may contradict: a param whose `array<string, V>` comes from its docblock alone,
+     * handed an array the compiler knows is packed (an `array_values()` result), keeps the element claim and drops
+     * the key claim — its key moves to the cell channel, which reads either kind — with a warning
+     * ({@see Module::docMismatch}). A user body only: a prelude or imported one has its own layout.
+     */
+    private function dropKeyClaim(string $fnName, \Compile\Mir\Param $p, Node $arg): bool
+    {
+        $fn = $this->fnDefs[$fnName] ?? null;
+        if ($fn === null || $this->module === null || $fn->isExtern || $fn->isPrelude || !$p->docElemClaim
+            || $p->byRef || $p->variadic || !$p->type->isAssoc() || $this->keyKindOf($arg->type) !== Type::KIND_INT) {
+            return false;
+        }
+        $this->module->docMismatch($fn, $arg->line, '@param $' . $p->name, $p->type, $arg->type);
+        $p->type = Type::assoc(Type::cell(), $p->type->element ?? Type::unknown());
+        $this->claimsDropped = true;
+        return true;
     }
 
     /**
@@ -620,6 +762,12 @@ final class TypeCheck
         if (\str_starts_with($callee, 'new ')) { $callee = \substr($callee, 4) . '::__construct'; }
         $msg = $callee . '(): Argument #' . (string)($ai + 1) . ' ($' . $p->name . ') must be of type '
             . $this->phpTypeName($p->type) . ', ' . $this->phpTypeName($this->provenType($arg)) . ' given';
+        $this->throwAtSite($site, $arg, $msg, $inFn);
+    }
+
+    /** The call's LAST argument becomes `true ? throw new TypeError($msg) : <arg>` ({@see demoteToTypeError}). */
+    private function throwAtSite(Node $site, Node $arg, string $msg, string $inFn): void
+    {
         $line = $arg->line;
         $str = new \Compile\Mir\StringConst($msg, Type::string_());
         $zero = new \Compile\Mir\IntConst(0, Type::int_());
@@ -634,6 +782,57 @@ final class TypeCheck
         $site->args = $args;
         foreach ([$str, $zero, $none, $err, $throw, $guard] as $made) { $made->line = $line; }
         $this->warnings[] = ($arg->line > 0 ? 'line ' . (string)$arg->line . ': warning: ' : 'warning: ') . $inFn . '(): ' . $msg . ' — throws TypeError if reached';
+    }
+
+    /**
+     * {@see demoteToTypeError} for a docblock ELEMENT claim: the message names the innermost element kinds that
+     * disagree (`int`, `string given`), the words the typed boundary of a dynamic call raises at run time.
+     */
+    private function demoteElemClaim(Node $site, Node $arg, \Compile\Mir\Param $p, string $label, int $ai, string $inFn,
+        ?Type $want = null, ?Type $have = null): void
+    {
+        if ($want === null || $have === null) {
+            $want = $p->type;
+            $have = $arg->type;
+            while ($want->isArray() && $have->isArray() && $want->element !== null && $have->element !== null) {
+                $want = $want->element;
+                $have = $have->element;
+            }
+        }
+        $callee = \str_replace('->', '::', $label);
+        if (\str_starts_with($callee, 'new ')) { $callee = \substr($callee, 4) . '::__construct'; }
+        $msg = $callee . '(): Argument #' . (string)($ai + 1) . ' ($' . $p->name . ') must be of type '
+            . $this->phpTypeName($want) . ', ' . $this->phpTypeName($have) . ' given';
+        $this->throwAtSite($site, $arg, $msg, $inFn);
+    }
+
+    /**
+     * The first element of an array literal, at any depth the claim names, whose own type breaks a docblock element
+     * claim: `[claimed, given]`, else null. The call builds such a literal straight in the claim's representation, so
+     * no run-time boundary would see it. A cell or union element is left to the run time; an object claim is not judged.
+     * @return Type[]|null
+     */
+    private function litClaimBreak(Node $lit, Type $claim): ?array
+    {
+        if (!$lit instanceof \Compile\Mir\ArrayLit || !$claim->isArray() || $claim->element === null) { return null; }
+        $want = $claim->element;
+        $wk = $want->kind;
+        foreach ($lit->elements as $el) {
+            $v = $el->value;
+            if ($v->kind === Node::KIND_SPREAD) { return null; }
+            if ($wk === Type::KIND_ARRAY && $v instanceof \Compile\Mir\ArrayLit) {
+                $r = $this->litClaimBreak($v, $want);
+                if ($r !== null) { return $r; }
+                continue;
+            }
+            $gk = $v->type->kind;
+            if ($gk === $wk || $gk === Type::KIND_CELL || $gk === Type::KIND_UNKNOWN || $gk === Type::KIND_UNION) { continue; }
+            if (Type::claimKindCoerces($wk, $gk)) { continue; }
+            if ($wk !== Type::KIND_INT && $wk !== Type::KIND_FLOAT && $wk !== Type::KIND_STRING && $wk !== Type::KIND_BOOL
+                && $wk !== Type::KIND_ARRAY) { continue; }
+            return [$want, $v->type];
+        }
+        return null;
     }
 
     private function phpTypeName(Type $t): string
@@ -734,6 +933,14 @@ final class TypeCheck
                 $this->errors[] = $this->at($n) . $fnName . '(): return ' . $n->value->type->toString()
                     . ' incompatible with declared ' . $rt->toString();
             }
+        }
+        if ($n instanceof \Compile\Mir\If_) {
+            // an arm the guard's static truth rules out (a Monomorphize clone's `is_string($d)` with `$d` an array)
+            // never runs: its return is not a mismatch, as {@see checkGuarded} skips it for the body checks
+            $truth = $this->staticTruth($n->cond);
+            if ($truth !== 0) { $this->checkReturnNodes($n->then, $rt, $fnName); }
+            if ($n->else !== null && $truth !== 1) { $this->checkReturnNodes($n->else, $rt, $fnName); }
+            return;
         }
         foreach (Walk::children($n) as $c) { $this->checkReturnNodes($c, $rt, $fnName); }
     }

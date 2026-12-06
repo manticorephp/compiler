@@ -19,5 +19,8 @@ final class Idx {
 }
 $ix = new Idx();
 for ($i = 0; $i < 4; $i++) {
-    $ix->add('k' . $i, new Call([new Lit(new Span($i)), $i > 100 ? "x" : $i]), $i % 2 === 0);
+    $ix->add('k' . $i, new Call([new Lit(new Span($i)), anyLit($i)]), $i % 2 === 0);
 }
+// a `mixed` element keeps the argument a cell array (the floored path) while honouring the `Lit[]` claim
+/** @return mixed */
+function anyLit(int $i): mixed { return new Lit(new Span($i)); }

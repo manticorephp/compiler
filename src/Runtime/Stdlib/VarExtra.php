@@ -15,8 +15,15 @@
  */
 function __mc_public_object_vars(object $o): array
 {
+    $all = (array)$o;
+    // all public (the common case): the cast itself, no second array
+    $mangled = false;
+    foreach ($all as $k => $_) {
+        if (\is_string($k) && $k !== '' && $k[0] === "\0") { $mangled = true; break; }
+    }
+    if (!$mangled) { return $all; }
     $out = [];
-    foreach ((array)$o as $k => $v) {
+    foreach ($all as $k => $v) {
         if (\is_string($k) && $k !== '' && $k[0] === "\0") { continue; }
         $out[(string)$k] = $v;
     }
@@ -89,7 +96,19 @@ function settype(mixed &$var, string $type): bool
             $var = null;
             return true;
         case "object":
-            $var = (object)$var;
+            // spelled per source class: a cast of a cell is no single conversion
+            if (\is_object($var)) {
+                return true;
+            }
+            if (\is_array($var)) {
+                $o = new \stdClass();
+                foreach ($var as $k => $v) {
+                    $o->{$k} = $v;
+                }
+                $var = $o;
+                return true;
+            }
+            $var = $var === null ? new \stdClass() : (object)['scalar' => $var];
             return true;
     }
     throw new \ValueError("settype(): Argument #2 (\$type) must be a valid type");

@@ -1,0 +1,4 @@
+bool(false)
+bool(true)
+a:3:{i:0;E:11:"Suit:Hearts";i:1;E:11:"Suit:Spades";i:2;r:2;}
+a:3:{s:1:"s";E:6:"Code:A";s:1:"t";r:2;s:1:"u";E:8:"Code:Bee";}

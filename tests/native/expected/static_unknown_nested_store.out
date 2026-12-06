@@ -1,0 +1,4 @@
+{"a":{"1":"ONE","22":"TWO"},"b":{"3":"THREE"}}
+{"a":{"1":"ONE","22":"TWO"},"b":{"3":"THREE"}}
+y2
+Unsupported operand types: string + array

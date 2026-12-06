@@ -1,0 +1,20 @@
+<?php
+echo str_pad("ab", 5, "-"), "|", str_pad("7", 3, "0", STR_PAD_LEFT), "|", str_pad("x", 6, "ab", STR_PAD_BOTH), "\n";
+echo trim("  x  "), "|", ltrim("xxhixx", "x"), "|", rtrim("hi\n"), "|", trim("[a]", "[]"), "\n";
+echo ucfirst("hello"), "|", lcfirst("World"), "|", ucwords("hello big world"), "\n";
+echo strtolower("MiXeD 123"), "|", strtoupper("MiXeD"), "\n";
+echo substr("abcdef", 1, 3), "|", substr("abcdef", -2), "|", substr("abc", 5), "|", substr("abcdef", 1, -2), "|", substr("abc", -9, 2), "\n";
+echo ord("A"), " ", ord("z"), " ", chr(66), chr(0x41), "\n";
+$s = "hello";
+echo $s[0], $s[4], $s[-1], "\n";
+$t = "abc";
+$t[1] = "X";
+$t[5] = "!";
+echo $t, "|", strlen($t), "\n";
+echo intval("12abc"), " ", (int)" 42", " ", (int)"x", " ", intval(7.9), " ", (float)"2.5e1", " ", floatval("3.5kg"), "\n";
+var_dump((bool)"0", (bool)"", (bool)"a");
+var_dump("abc" === "abc", "abc" == "ABC", "10" == "1e1", "a" < "b", "abc" <=> "abd", "2" > "10");
+echo str_contains("haystack", "st") ? "y" : "n", str_starts_with("haystack", "hay") ? "y" : "n", str_ends_with("haystack", "ck") ? "y" : "n", "\n";
+echo strpos("hello", "l"), " ", strrpos("hello", "l"), " ", var_export(strpos("hello", "z"), true), "\n";
+echo str_replace("l", "L", "hello world"), "|", strrev("abc"), "|", str_repeat("=", 3), "\n";
+echo number_format(1234567.891), "|", number_format(1234567.891, 2), "|", number_format(0.5), "|", number_format(-1234.5678, 3, ",", "."), "\n";

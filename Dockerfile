@@ -12,10 +12,10 @@
 #               the pinned release (BOOTSTRAP_VERSION).
 # `runtime`   — base + that compiler. What gets published; no php in it.
 #
-# Carries PHP 8.5 and the latest stable clang ON BOARD, deliberately -- Debian's
+# Carries PHP 8.6 and the latest stable clang ON BOARD, deliberately -- Debian's
 # stock php and clang are both wrong for this compiler:
-#   * PHP 8.5 is manticore's target language version, so the difftest oracle
-#     must be 8.5 or it disagrees with what the compiler implements.
+#   * the difftest oracle is the newest php (8.6); an older one disagrees with
+#     what the compiler implements.
 #   * clang 14 predates LLVM 15's opaque pointers and REJECTS the IR manticore
 #     emits ("ptr type is only supported in -opaque-pointers mode"). Verified,
 #     not assumed -- bookworm's DEFAULT clang-14 failed the seed assemble step.
@@ -114,16 +114,16 @@ USER manticore
 CMD ["/bin/bash"]
 
 
-# ---- + PHP 8.5, the difftest oracle ----
+# ---- + PHP 8.6, the difftest oracle ----
 #
 # A STAGE of its own, because the shipped compiler does not need it: php is what
 # difftest grades against, and that never happens in the image a user runs. `runtime` therefore branches off `base`, not off this.
 #
-# The `php8.5-*` extension packages are here for the ORACLE, not for linking:
+# The `php8.6-*` extension packages are here for the ORACLE, not for linking:
 # difftest grades our output against this php, so a case that calls curl_* or
 # PDO can only be graded where the interpreter has that extension too. They are
 # a different axis from the `lib*-dev` packages in `base`, which are what our own
-# FFI bindings link against — `libsqlite3-dev` without `php8.5-sqlite3` links
+# FFI bindings link against — `libsqlite3-dev` without `php8.6-sqlite3` links
 # fine and leaves the oracle unable to run a single pdo_* case.
 FROM base AS toolchain
 
@@ -133,9 +133,9 @@ RUN curl -sSLo /usr/share/keyrings/deb.sury.org-php.gpg https://packages.sury.or
         > /etc/apt/sources.list.d/php.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-        php8.5-cli php8.5-mbstring php8.5-curl php8.5-sqlite3 php8.5-intl php8.5-pgsql php8.5-mysql \
+        php8.6-cli php8.6-mbstring php8.6-curl php8.6-sqlite3 php8.6-intl php8.6-pgsql php8.6-mysql \
     && rm -rf /var/lib/apt/lists/* \
-    && update-alternatives --set php /usr/bin/php8.5
+    && update-alternatives --set php /usr/bin/php8.6
 
 RUN php --version \
     && php -r 'exit(function_exists("curl_init") ? 0 : 1);' \

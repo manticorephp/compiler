@@ -74,7 +74,13 @@ trait LowerClassDeclChecks
             if ($it !== null) { $ifaceTables[] = $it; }
         }
 
+        $seenMethods = [];
         foreach ($d->methods as $m) {
+            $lname = \strtolower($m->name);
+            if (isset($seenMethods[$lname])) {
+                $this->declFail('Cannot redeclare ' . $cls . '::' . $m->name . '()', $m->span);
+            }
+            $seenMethods[$lname] = true;
             $this->checkOwnMethod($d, $cls, $m, $parentTable, $ifaceTables);
         }
         if ($kind === 'class' && $parentTable !== null) { $this->checkTraitMethodVisibility($d, $cls, $parentTable); }

@@ -132,7 +132,7 @@ $MANTICORE_HOME/lib/prelude/*.php
 |---|---|---|
 | **`clang`**, LLVM **≥ 15** | assembling emitted LLVM IR → object | `Main.php` — `clang -c`, the compile and library paths |
 | **`cc`** | linking objects → executable | `Main.php` — the `system("cc …")` link step |
-| **PHP 8.5** (Zend) | *optional* — only the difftest oracle (and a few Zend-hosted dev tools) | `tools/difftest.sh` |
+| **PHP 8.6** (Zend) | *optional* — only the difftest oracle (and a few Zend-hosted dev tools) | `tools/difftest.sh` |
 | **`curl`** or `wget` | a first build fetches the pinned bootstrap release | `tools/fetch_bootstrap.sh` |
 | **libpcre2** (8-bit) + `pcre2-config` | `preg_*` | `Main.php::pcre2_link_flags()`, `src/Runtime/Pcre.php` |
 | **OpenSSL 3** (libssl + libcrypto) + `pkg-config` | TLS streams, `hash`/`hmac` | `Main.php::openssl_link_flags()`, `src/Runtime/Openssl.php`, `src/Runtime/Crypto.php` |
@@ -170,8 +170,8 @@ runtime.
 - **LLVM ≥ 15.** Manticore emits opaque-pointer IR. clang 14 and older reject
   it outright: `ptr type is only supported in -opaque-pointers mode`. Debian
   bookworm's stock clang is 14, so it cannot build Manticore.
-- **PHP 8.5 for the oracle** (`tools/difftest.sh`). 8.5 is Manticore's *target*
-  language version; an older Zend disagrees with the source it runs.
+- **PHP 8.6 for the oracle** (`tools/difftest.sh`). The newest php is the oracle
+  (the target language is a subset); an older Zend disagrees with the source it runs.
 - **glibc ≥ 2.34**, measured rather than assumed: `readelf -V` on a released
   binary reports `GLIBC_2.34` as the highest symbol version it references. The
   floor starts with `stat` / `lstat` / `fstat`, which manticore binds by name and
@@ -199,7 +199,7 @@ xcode-select --install                  # clang + cc + ld
 brew install php pcre2 openssl@4 pkg-config curl   # curl: only for ext/curl
 ```
 
-Homebrew's `php` tracks the current release; check `php -v` reports 8.5.
+Homebrew's `php` tracks the current release; check `php -v` reports 8.6.
 
 ### Debian / Ubuntu
 
@@ -219,9 +219,9 @@ sudo apt-get install -y clang-22 lld-22
 sudo ln -sf /usr/bin/clang-22 /usr/local/bin/clang
 sudo ln -sf /usr/bin/clang-22 /usr/local/bin/cc
 
-# PHP 8.5 (sury.org)
-sudo apt-get install -y php8.5-cli php8.5-mbstring
-sudo update-alternatives --set php /usr/bin/php8.5
+# PHP 8.6 (sury.org)
+sudo apt-get install -y php8.6-cli php8.6-mbstring
+sudo update-alternatives --set php /usr/bin/php8.6
 ```
 
 ⚠ **`netbase` is not optional.** It installs `/etc/services` and `/etc/protocols`,
@@ -250,10 +250,14 @@ apk add clang lld gcc musl-dev binutils pcre2-dev openssl-dev curl-dev sqlite-de
         php85-curl php85-pdo_sqlite
 ```
 
+Alpine stays on php 8.5 for now: php86 exists only in edge/testing, and its intl
+needs ICU 78 while alpine 3.23 ships ICU 76. It moves to php86 once a stable
+alpine release carries it.
+
 Alpine splits php far finer than Debian does, and the split is not cosmetic: `php85`
 alone has no **ctype**, and Zend dies on the first line of a Zend-hosted tool with
 `Call to undefined function ctype_digit()`. Everything after `php85-mbstring` above is
-what Debian's `php8.5-cli` bundles and Alpine does not.
+what Debian's `php8.6-cli` bundles and Alpine does not.
 
 `tzdata` because Alpine ships no zone database and the date functions read
 `/usr/share/zoneinfo` directly; `libxml2-dev` for the `libxml2.so` link symlink, as on
@@ -319,7 +323,7 @@ The root `Dockerfile` builds that image, and three stages lead to it:
 | Target | What it is |
 |---|---|
 | `base` | clang + the `-dev` libraries the compiler links against. **No php.** |
-| `toolchain` | `base` + PHP 8.5 — the difftest oracle |
+| `toolchain` | `base` + PHP 8.6 — the difftest oracle |
 | `build` | `toolchain` + the compiler: `bin/build` from the source tree, starting from the pinned release |
 | `runtime` | `base` + that compiler — what gets published |
 

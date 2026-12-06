@@ -1,0 +1,3 @@
+int: int
+csv: array
+str: string,int

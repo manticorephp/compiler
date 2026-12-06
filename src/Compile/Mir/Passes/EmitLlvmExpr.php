@@ -2318,7 +2318,7 @@ trait EmitLlvmExpr
      */
     private function cellPropBoxed(?Type $ptype, string $class, string $prop): bool
     {
-        return $ptype !== null && $ptype->kind === Type::KIND_CELL;
+        return \Compile\Mir\Ownership::cellPropBoxed($ptype);
     }
 
     private function emitStringConst(StringConst $n): string
@@ -2375,6 +2375,10 @@ trait EmitLlvmExpr
     {
         $toFloat = $this->floatSink;
         $this->floatSink = false;
+        // an int|float result over int / float / int|float operands: the unboxed pair (EmitLlvmNum)
+        if (self::numNode($self)) {
+            return $this->emitNumBox($self);
+        }
         // A numeric (int|float) cell result is dynamically int-or-float — its
         // runtime tag decides — so route to __manticore_tagged_<op>: box both
         // operands, the helper promotes to float iff either is float and
@@ -2397,13 +2401,21 @@ trait EmitLlvmExpr
         $isFloat = $self->type->kind === Type::KIND_FLOAT;
         $target = $isFloat ? 'double' : 'i64';
         $op = $isFloat ? $floatOp : $intOp;
-        $out = $isFloat ? $this->emitNodeFloatSink($left) : $this->emitNode($left);
-        $out .= $this->cellArithGuard($left, $left, $right, $intOp);
-        $out .= $this->coerceArithOperand($left, $isFloat);
+        if ($isFloat && self::numFloatOperand($left)) {
+            $out = $this->emitNumDouble($left);
+        } else {
+            $out = $isFloat ? $this->emitNodeFloatSink($left) : $this->emitNode($left);
+            $out .= $this->cellArithGuard($left, $left, $right, $intOp);
+            $out .= $this->coerceArithOperand($left, $isFloat);
+        }
         $l = $this->lastValue;
-        $out .= $isFloat ? $this->emitNodeFloatSink($right) : $this->emitNode($right);
-        $out .= $this->cellArithGuard($right, $left, $right, $intOp);
-        $out .= $this->coerceArithOperand($right, $isFloat);
+        if ($isFloat && self::numFloatOperand($right)) {
+            $out .= $this->emitNumDouble($right);
+        } else {
+            $out .= $isFloat ? $this->emitNodeFloatSink($right) : $this->emitNode($right);
+            $out .= $this->cellArithGuard($right, $left, $right, $intOp);
+            $out .= $this->coerceArithOperand($right, $isFloat);
+        }
         $r = $this->lastValue;
         if ($op === 'srem') {
             return $out . $this->emitIntRem($l, $r, $right);
@@ -2775,11 +2787,22 @@ trait EmitLlvmExpr
     private function emitDiv(Div $n): string
     {
         $d = $n;
-        $out = $this->emitNodeFloatSink($d->left);
-        $out .= $this->coerceDoubleOperand($d->left);
+        if (self::numNode($d)) {
+            return $this->emitNumBox($d);
+        }
+        if (self::numFloatOperand($d->left)) {
+            $out = $this->emitNumDouble($d->left);
+        } else {
+            $out = $this->emitNodeFloatSink($d->left);
+            $out .= $this->coerceDoubleOperand($d->left);
+        }
         $l = $this->lastValue;
-        $out .= $this->emitNodeFloatSink($d->right);
-        $out .= $this->coerceDoubleOperand($d->right);
+        if (self::numFloatOperand($d->right)) {
+            $out .= $this->emitNumDouble($d->right);
+        } else {
+            $out .= $this->emitNodeFloatSink($d->right);
+            $out .= $this->coerceDoubleOperand($d->right);
+        }
         $r = $this->lastValue;
         if (!$this->isNonZeroConst($d->right)) {
             $z = $this->ssa->allocReg();
@@ -2796,6 +2819,9 @@ trait EmitLlvmExpr
     private function emitNeg(Neg $n): string
     {
         $neg = $n;
+        if (self::numNode($neg)) {
+            return $this->emitNumBox($neg);
+        }
         // A numeric (int|float) cell is dynamic — negate as tagged `0 - $x` so a
         // float value keeps its float tag and the result stays a numeric cell.
         // The operand is ALREADY a boxed cell, so it is passed to tagged_sub
@@ -3246,6 +3272,7 @@ trait EmitLlvmExpr
         $nc = $n;
         if ($nc->left->kind === Node::KIND_DYN_PROP) { $this->dynQuietRead = $nc->left; }
         if ($nc->left->kind === Node::KIND_PROPERTY_ACCESS) {
+            $this->propQuietRead = $nc->left;
             $lpa = $nc->left;
             if ($lpa->object->kind === Node::KIND_PROPERTY_ACCESS
                 && $lpa->object->type->kind === Type::KIND_OBJ) {
@@ -5594,6 +5621,9 @@ trait EmitLlvmExpr
     private function emitCmp(Cmp $n): string
     {
         $c = $n;
+        if (self::numCmpNode($c)) {
+            return $this->numCmp($c);
+        }
         // null beside a float compares as BOOLS (php: null <=> x converts both),
         // so a NAN operand is truthy, not an unordered double.
         if (\in_array($c->op, ['<', '<=', '>', '>='], true)
@@ -5892,12 +5922,23 @@ trait EmitLlvmExpr
             if ($ak === Type::KIND_ARRAY || $ak === Type::KIND_UNKNOWN) {
                 $chunks = [$this->emitNode($arrNode)];
                 $chunks[] = $this->coerceToPtr();
+                $ptr = $this->lastValue;
                 // The LIVE count: the length word still counts unset entries.
-                $chunks[] = $this->arrayCountFromPtrIr($this->lastValue);
+                $chunks[] = $this->arrayCountFromPtrIr($ptr);
                 $len = $this->lastValue;
                 $cmpReg = $this->ssa->allocReg();
                 $chunks[] = '  ' . $cmpReg . ' = icmp ' . ($isEq ? 'eq' : 'ne')
                       . ' i64 ' . $len . ", 0\n";
+                if (($op === '===' || $op === '!==') && $ak === Type::KIND_ARRAY) {
+                    // a null pointer is a `?array`'s null (the empty array is a buffer): `null === []` is false (#824)
+                    $nul = $this->ssa->allocReg();
+                    $chunks[] = '  ' . $nul . ' = icmp eq ptr ' . $ptr . ", null\n";
+                    $both = $this->ssa->allocReg();
+                    $chunks[] = $isEq
+                        ? '  ' . $both . ' = select i1 ' . $nul . ', i1 false, i1 ' . $cmpReg . "\n"
+                        : '  ' . $both . ' = or i1 ' . $nul . ', ' . $cmpReg . "\n";
+                    $cmpReg = $both;
+                }
                 $extReg = $this->ssa->allocReg();
                 $chunks[] = '  ' . $extReg . ' = zext i1 ' . $cmpReg . " to i64\n";
                 $this->lastValue = $extReg;
@@ -6915,12 +6956,19 @@ trait EmitLlvmExpr
         $sym = '@' . $this->mirHelperSym('__mc_co_int');
         if (isset($this->dynamicMethodHelpers['coint'])) { return $sym; }
         $slow = '@' . $this->mirHelperSym('__mc_co_int_slow');
+        $this->rt->needsTaggedToFloat = true;
         $this->dynamicMethodHelpers['coint'] = 'define internal i64 ' . $sym . "(i64 %v, ptr %msgs) alwaysinline {\nentry:\n"
             . "  %hi = lshr i64 %v, 48\n  %isint = icmp eq i64 %hi, 65521\n  br i1 %isint, label %fast, label %slow\n"
             . "fast:\n  %s = shl i64 %v, 16\n  %r = ashr i64 %s, 16\n  ret i64 %r\n"
             . 'slow:' . "\n  %x = call i64 " . $slow . "(i64 %v, ptr %msgs)\n  ret i64 %x\n}\n\n"
             . 'define internal i64 ' . $slow . "(i64 %v, ptr %msgs) noinline cold {\nentry:\n"
-            . "  %istag = icmp ugt i64 %v, " . (string)\Compile\MemoryAbi::CELL_TAGGED_MIN . "\n  br i1 %istag, label %tagged, label %conv\n"
+            . "  %istag = icmp ugt i64 %v, " . (string)\Compile\MemoryAbi::CELL_TAGGED_MIN . "\n  br i1 %istag, label %tagged, label %untag\n"
+            // an untagged word with exponent bits is a double (a boxed denormal decodes too): php's int sink
+            // (`__mir_float_int_sink`, msgs[3] its TypeError); exponent 0 keeps the plain unbox (a raw int word)
+            . "untag:\n  %ex = and i64 %v, 9218868437227405312\n  %isd = icmp ne i64 %ex, 0\n  br i1 %isd, label %dbl, label %conv\n"
+            . "dbl:\n  %d = call double @__manticore_tagged_to_double(i64 %v)\n  %db = bitcast double %d to i64\n"
+            . "  %fg = getelementptr inbounds ptr, ptr %msgs, i64 3\n  %fm = load ptr, ptr %fg\n  %fmi = ptrtoint ptr %fm to i64\n"
+            . "  %fi = call i64 @manticore___mir_float_int_sink(i64 %db, i64 %fmi)\n  ret i64 %fi\n"
             . "tagged:\n  %bad = call i32 @__manticore_cell_int_bad_slow(i64 %v)\n  %ok = icmp eq i32 %bad, 0\n  br i1 %ok, label %conv, label %raise\n"
             . "conv:\n  %c = call i64 @__manticore_cell_to_int_arg_slow(i64 %v)\n  ret i64 %c\n"
             . "raise:\n  %b1 = sub i32 %bad, 1\n  %ix = zext i32 %b1 to i64\n"
@@ -7179,6 +7227,8 @@ trait EmitLlvmExpr
      * inttoptr's the tagged bits → fault).
      */
     private bool $intGuardOff = false;
+    /** `f(): Argument #N ($p) ` while a by-ref scratch unboxes the INPUT of a user function's typed parameter, else ''. */
+    private string $unboxArgCtx = '';
     /** "Class::$prop" while a typed-property store unboxes, else ''. */
     private string $unboxPropCtx = '';
 
@@ -7223,10 +7273,10 @@ trait EmitLlvmExpr
             $co = $this->intGuardOff ? '' : $this->coIntHelper();
             if ($co !== '') {
                 $msgs = [];
-                foreach (['null', 'array', 'string'] as $given) {
+                foreach (['null', 'array', 'string', 'float'] as $given) {
                     $msgs[] = $this->unboxPropCtx !== ''
                         ? 'Cannot assign ' . $given . ' to property ' . $this->unboxPropCtx . ' of type int'
-                        : 'Argument must be of type int, ' . $given . ' given';
+                        : ($this->unboxArgCtx !== '' ? $this->unboxArgCtx : 'Argument ') . 'must be of type int, ' . $given . ' given';
                 }
                 $r = $this->ssa->allocReg();
                 $this->lastValue = $r;
@@ -7243,7 +7293,9 @@ trait EmitLlvmExpr
                     $out .= '  ' . $cnd . ' = icmp eq i32 ' . $bad . ', ' . (string)$bw[0] . "\n";
                     $arms[] = [$cnd, $this->unboxPropCtx !== ''
                         ? 'Cannot assign ' . $bw[1] . ' to property ' . $this->unboxPropCtx . ' of type int'
-                        : 'Argument must be of type int, ' . $bw[1] . ' given'];
+                        : ($this->unboxArgCtx !== ''
+                            ? $this->unboxArgCtx . 'must be of type int, ' . $bw[1] . ' given'
+                            : 'Argument must be of type int, ' . $bw[1] . ' given')];
                 }
                 $out .= $this->emitColdRaise($arms, 'TypeError');
             }
@@ -7505,25 +7557,6 @@ trait EmitLlvmExpr
             $out .= $s[$i];
         }
         return $out;
-    }
-
-    /** (a * b) mod 2^64, exact (no float overflow) — 16-bit limb multiply. */
-    private function mulmod64(int $a, int $b): int
-    {
-        $a0 = $a & 0xFFFF; $a1 = ($a >> 16) & 0xFFFF; $a2 = ($a >> 32) & 0xFFFF; $a3 = ($a >> 48) & 0xFFFF;
-        $b0 = $b & 0xFFFF; $b1 = ($b >> 16) & 0xFFFF; $b2 = ($b >> 32) & 0xFFFF; $b3 = ($b >> 48) & 0xFFFF;
-        $c0 = $a0 * $b0;
-        $c1 = $a0 * $b1 + $a1 * $b0;
-        $c2 = $a0 * $b2 + $a1 * $b1 + $a2 * $b0;
-        $c3 = $a0 * $b3 + $a1 * $b2 + $a2 * $b1 + $a3 * $b0;
-        $r0 = $c0 & 0xFFFF;
-        $k1 = ($c0 >> 16) + $c1; $r1 = $k1 & 0xFFFF;
-        $k2 = ($k1 >> 16) + $c2; $r2 = $k2 & 0xFFFF;
-        $k3 = ($k2 >> 16) + $c3; $r3 = $k3 & 0xFFFF;
-        $low = $r0 | ($r1 << 16) | ($r2 << 32);   // < 2^48
-        $hiLow = ($r3 & 0x7FFF) << 48;            // < 2^63 (no overflow)
-        $bit63 = (($r3 >> 15) & 1) << 63;         // 0 or PHP_INT_MIN
-        return $low | $hiLow | $bit63;
     }
 
     /**

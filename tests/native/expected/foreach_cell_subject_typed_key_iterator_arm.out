@@ -1,0 +1,17 @@
+a1b2
+array(3) {
+  [0]=>
+  string(1) "x"
+  [1]=>
+  string(1) "y"
+  [2]=>
+  string(2) "y!"
+}
+array(2) {
+  [0]=>
+  string(1) "p"
+  [1]=>
+  string(2) "p!"
+}
+string(4) "a=b;"
+string(4) "k=v;"

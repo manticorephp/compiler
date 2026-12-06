@@ -1006,7 +1006,8 @@ trait LowerPrelude
         $dispatch = $dispatch
             . "  \$out = \$lead . \"(object) array(\\n\";\n"
             . "  foreach (\\__mir_obj_bag(\$v) as \$k => \$val) {\n"
-            . "    \$ks = is_int(\$k) ? (string)\$k : (\"'\" . __mc_var_export_qstr((string)\$k) . \"'\");\n"
+            // a property name, `1` included (the bag keeps it an int key)
+            . "    \$ks = \"'\" . __mc_var_export_qstr((string)\$k) . \"'\";\n"
             . "    \$out = \$out . \$ipad . \$ks . ' => ' . __mir_var_export(\$val, \$indent + 2) . \",\\n\";\n"
             . "  }\n"
             . "  return \$out . \$pad . ')';\n}\n";
@@ -1853,7 +1854,7 @@ trait LowerPrelude
         // sysname ("Darwin" / "Linux") is both PHP_OS and PHP_OS_FAMILY for the
         // two supported targets, matching the interpreter on the build host.
         if ($name === 'PHP_OS' || $name === 'PHP_OS_FAMILY') {
-            return new StringConst(\Manticore\target_os_family(), Type::string_());
+            return new StringConst(\Manticore\compile_os_family(), Type::string_());
         }
 
         // fnmatch(3) flags. Unlike LOCK_*, php does NOT invent its own values
@@ -1869,7 +1870,7 @@ trait LowerPrelude
         // the cold bootstrap. Like PHP_OS, this stays safe only as long as no
         // stdlib source mentions an FNM_* name.
         if (\substr($name, 0, 4) === 'FNM_') {
-            $isDarwin = \Manticore\is_darwin();
+            $isDarwin = \Manticore\compile_os_family() === 'Darwin';
             $fnm = [
                 'FNM_NOESCAPE' => $isDarwin ? 1 : 2,
                 'FNM_PATHNAME' => $isDarwin ? 2 : 1,
@@ -1886,7 +1887,7 @@ trait LowerPrelude
         // orders the categories differently from glibc. Resolved against the
         // build host like FNM_* / the socket constants below.
         if (\substr($name, 0, 3) === 'LC_') {
-            $isDarwin = \Manticore\is_darwin();
+            $isDarwin = \Manticore\compile_os_family() === 'Darwin';
             $lc = [
                 'LC_ALL' => $isDarwin ? 0 : 6,
                 'LC_COLLATE' => $isDarwin ? 1 : 3,
@@ -1910,7 +1911,7 @@ trait LowerPrelude
         // the header says — Linux's RLIM_INFINITY is ~0UL, which php surfaces as
         // PHP_INT_MAX, and __mc_rlimit_get translates.
         if (\substr($name, 0, 13) === 'POSIX_RLIMIT_') {
-            $isDarwin = \Manticore\is_darwin();
+            $isDarwin = \Manticore\compile_os_family() === 'Darwin';
             $rl = [
                 'POSIX_RLIMIT_CPU' => 0,
                 'POSIX_RLIMIT_FSIZE' => 1,
@@ -1945,7 +1946,7 @@ trait LowerPrelude
         // family — the classic silent-on-one-host bug if guessed.
         if (\substr($name, 0, 4) === 'SIG_' || \substr($name, 0, 3) === 'SIG'
             || $name === 'WNOHANG' || $name === 'WUNTRACED') {
-            $isDarwin = \Manticore\is_darwin();
+            $isDarwin = \Manticore\compile_os_family() === 'Darwin';
             $sig = [
                 // php's own handler sentinels, not the host's.
                 'SIG_DFL' => 0, 'SIG_IGN' => 1, 'SIG_ERR' => -1,
@@ -1999,7 +2000,7 @@ trait LowerPrelude
             || $name === 'SOL_SOCKET'
             || \substr($name, 0, 3) === 'SO_' || \substr($name, 0, 4) === 'MSG_'
             || \substr($name, 0, 8) === 'SOCKET_E') {
-            $isDarwin = \Manticore\is_darwin();
+            $isDarwin = \Manticore\compile_os_family() === 'Darwin';
             $sock = [
                 'AF_INET6' => $isDarwin ? 30 : 10,
                 'PF_INET6' => $isDarwin ? 30 : 10,

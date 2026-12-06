@@ -1,0 +1,13 @@
+int(6)
+int(2)
+int(4)
+int(10)
+string(2) "p0"
+array(2) {
+  [0]=>
+  string(2) "p1"
+  [1]=>
+  string(2) "p2"
+}
+p0 p0 p2
+flat

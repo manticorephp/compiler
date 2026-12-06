@@ -1,0 +1,25 @@
+NULL
+string(4) "none"
+string(1) "?"
+string(4) "none"
+NULL
+string(4) "none"
+string(8) "scheme@4"
+string(5) " bs@1"
+string(0) ""
+string(1) "b"
+string(1) "b"
+bool(true)
+bool(true)
+string(1) "b"
+string(1) "c"
+bool(true)
+bool(true)
+string(1) "x"
+bool(false)
+bool(false)
+bool(true)
+string(1) "b"
+bool(false)
+bool(false)
+bool(true)

@@ -1,0 +1,17 @@
+int(3)
+int(3)
+int(-5)
+int(4)
+int(2)
+int(3)
+int(5)
+int(1000000000000001)
+int(6)
+int(1)
+int(2)
+int(4)
+int(1000000000000000)
+int(7)
+int(8)
+TypeError
+TypeError

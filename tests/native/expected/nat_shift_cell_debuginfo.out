@@ -1,0 +1,29 @@
+int(1)
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(3)
+}
+string(1) "y"
+array(1) {
+  [0]=>
+  string(1) "x"
+}
+TypeError
+Hidden Object
+(
+    [shown] => 1
+    [7] => x
+)
+
+object(Hidden)#2 (2) {
+  ["shown"]=>
+  int(1)
+  [7]=>
+  string(1) "x"
+}
+bool(false)
+bool(true)
+bool(false)
+Cannot create dynamic property RO::$foo

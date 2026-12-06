@@ -1,0 +1,84 @@
+sort 0: ["","A","APPLE","Apple","Banana","Date","a","apple","b1","b10","b9","banana","banana","cherry","date","fig"]
+rsort 0: ["fig","date","cherry","banana","banana","b9","b10","b1","apple","a","Date","Banana","Apple","APPLE","A",""]
+sort 2: ["","A","APPLE","Apple","Banana","Date","a","apple","b1","b10","b9","banana","banana","cherry","date","fig"]
+rsort 2: ["fig","date","cherry","banana","banana","b9","b10","b1","apple","a","Date","Banana","Apple","APPLE","A",""]
+sort 10: ["","a","A","Apple","apple","APPLE","b1","b10","b9","banana","Banana","banana","cherry","date","Date","fig"]
+rsort 10: ["fig","date","Date","cherry","banana","Banana","banana","b9","b10","b1","Apple","apple","APPLE","a","A",""]
+sort 6: ["","A","APPLE","Apple","Banana","Date","a","apple","b1","b9","b10","banana","banana","cherry","date","fig"]
+rsort 6: ["fig","date","cherry","banana","banana","b10","b9","b1","apple","a","Date","Banana","Apple","APPLE","A",""]
+sort 14: ["","a","A","Apple","apple","APPLE","b1","b9","b10","banana","Banana","banana","cherry","date","Date","fig"]
+rsort 14: ["fig","date","Date","cherry","banana","Banana","banana","b10","b9","b1","Apple","apple","APPLE","a","A",""]
+sort 5: ["","A","APPLE","Apple","Banana","Date","a","apple","b1","b10","b9","banana","banana","cherry","date","fig"]
+rsort 5: ["fig","date","cherry","banana","banana","b9","b10","b1","apple","a","Date","Banana","Apple","APPLE","A",""]
+ci stable: ["a","A","a","A","b","B","b","B","c","C"]
+ci rstable: ["c","C","b","B","b","B","a","A","a","A"]
+71267fb8af86dcfc6d66952df2967c9c 00137fz z
+9d574c8535d504e90ef06ccddf305458 z 00137fz
+cddeb325e06393e0ee001fbfe6e38fb0
+71267fb8af86dcfc6d66952df2967c9c true
+cddeb325e06393e0ee001fbfe6e38fb0 true
+true
+ints: [-3,-3,0,5,5,7,9,12]
+rints: [12,9,7,5,5,0,-3,-3]
+ints as strings: [-3,-3,0,12,5,5,7,9]
+ints numeric: [-3,-3,0,5,5,7,9,12]
+floats: [-0.5,0,1.5,1.5,2.25,9.99,10]
+rfloats: [10,9.99,2.25,1.5,1.5,0,-0.5]
+bool(false)
+mixed string: [null," 5",true,10,"10","1e1",2.5,"9","ABC","abc"]
+mixed numeric: ["abc",null,"ABC",true,2.5," 5","9",10,"10","1e1"]
+numeric strings: ["0x1","1","1.0","2","9","10","1e1","100"]
+numeric strings as strings: ["0x1","1","1.0","10","100","1e1","2","9"]
+renumbered: ["a","b","c"]
+renumbered r: ["c","b","a"]
+tiny sort: []
+tiny rsort: []
+tiny usort: []
+tiny assoc: []
+tiny sort: ["x"]
+tiny rsort: ["x"]
+tiny usort: ["x"]
+tiny assoc: ["x"]
+src: ["pear","apple","fig"]
+dst: ["apple","fig","pear"]
+1:1 1:3 1:6 1:9 2:2 2:5 2:8 3:0 3:4 3:7
+3:0 3:4 3:7 2:2 2:5 2:8 1:1 1:3 1:6 1:9
+bool cb: [1,2,3,4,7,7,9]
+bool cb rev: [9,7,7,4,3,2,1]
+float cb: [4,2,1,3,9,7,7]
+float cb small: [4,2,9,1,7,7,3]
+int cb big: [1,2,3,4,7,7,9]
+closure fn: [9,7,7,4,3,2,1]
+named fn: ["a","e","bb","dd","ccc"]
+static method str: [1,2,3,4,7,7,9]
+static method arr: [1,2,3,4,7,7,9]
+inst method: [9,7,7,4,3,2,1]
+fcc: [9,7,7,4,3,2,1]
+[[1,"a"],[1,"z"],[2,"b"],[3,"a"],[3,"c"]]
+[[1,"a"],[1,"z"],[2,"b"],[3,"a"],[3,"c"]]
+[[3,"c"],[3,"a"],[2,"b"],[1,"z"],[1,"a"]]
+1:4 3:1 3:3 5:0 8:2
+1:4 3:1 3:3 5:0 8:2
+asort: {"c":1,"b":2,"a":3,"e":3,"d":4}
+arsort: {"d":4,"a":3,"e":3,"b":2,"c":1}
+ksort: {"a":3,"b":2,"c":1,"d":4,"e":3}
+krsort: {"e":3,"d":4,"c":1,"b":2,"a":3}
+uasort: {"c":1,"b":2,"a":3,"e":3,"d":4}
+uksort: {"e":3,"d":4,"c":1,"b":2,"a":3}
+asort str: {"c":1,"b":2,"a":3,"e":3,"d":4}
+ksort ci: {"a":3,"b":2,"c":1,"d":4,"e":3}
+asort ci: {"A":"w","b":"x","B":"y","a":"z"}
+ksort ci2: {"a":"z","A":"w","b":"x","B":"y"}
+arsort2: {"a":"z","B":"y","b":"x","A":"w"}
+ksort int: {"1":"d","9":"b","10":"a","100":"c"}
+ksort int as str: {"1":"d","10":"a","100":"c","9":"b"}
+krsort int: {"100":"c","10":"a","9":"b","1":"d"}
+asort int-keyed: {"10":"a","9":"b","100":"c","1":"d"}
+ref sorted: ["apple","fig","kiwi","pear"]
+ref usorted: ["apple","fig","kiwi","pear"]
+by ref: ["e","q","w"]
+prop: ["x","y","z"]
+static prop: ["3","22","1"]
+["61","6100","610061","610062","62","807a","ff"]
+["ff","807a","62","610062","610061","6100","61"]
+["61","6100","610061","610062","62","807a","ff"]

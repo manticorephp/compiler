@@ -2,7 +2,7 @@
 #
 # Canonical compiler rebuild — SELF-HOST by default.
 #
-#   bin/build [--verify] [--fast] [--pgo] [output]
+#   bin/build [--verify] [--fast] [--pgo] [--native] [output]
 #
 # Manticore builds Manticore. The self-built `bin/manticore` is the
 # canonical builder. With no binary yet, the build starts from the PINNED
@@ -24,6 +24,14 @@
 #   --pgo          after rebuilding, rebuild the compiler once more with a
 #                  profile from its own self-build (~15% less CPU in every
 #                  later compile; ~4 more minutes). Needs llvm-profdata.
+#   --native       the native backend end to end: pass 1 is `compile
+#                  --backend=native src`, the smoke test compiles natively, and
+#                  there is no pass 2 (no clang, no LLVM IR; lib/*.o untouched:
+#                  a native program compiles the stdlib from source). Run it
+#                  twice from an LLVM-built bin/manticore and the second
+#                  generation is built by a native-built compiler; a third
+#                  run reproduces it byte for byte (stdlib.md §47). LLVM
+#                  stays the default backend.
 #   output         target path (default bin/manticore)
 #
 # The self build goes to a temp path, is smoke-tested (compile+run a
@@ -96,6 +104,7 @@ CELLGUARD_PASS2="${CELLGUARD_PASS2:-strict}"
 VERIFY=0
 FAST=0
 PGO=0
+NATIVE=0
 OUT="bin/manticore"
 OUT_GIVEN=0
 for arg in "$@"; do
@@ -103,10 +112,16 @@ for arg in "$@"; do
         --verify)    VERIFY=1 ;;
         --fast)      FAST=1 ;;
         --pgo)       PGO=1 ;;
+        --native)    NATIVE=1 ;;
         -*)          echo "unknown flag: $arg" >&2; exit 2 ;;
         *)           OUT="$arg"; OUT_GIVEN=1 ;;
     esac
 done
+
+if [[ $NATIVE -eq 1 && ( $FAST -eq 1 || $PGO -eq 1 ) ]]; then
+    echo "bin/build: --native takes neither --fast nor --pgo (both are LLVM-path options)." >&2
+    exit 2
+fi
 
 # --fast exists to keep a fast, non-canonical binary OUT of the canonical slot.
 # Every combination that would defeat that is refused rather than silently
@@ -294,7 +309,14 @@ export MANTICORE_AUTO_SPLIT="${MANTICORE_AUTO_SPLIT:-1}"
 set +e
 # shellcheck disable=SC2086
 if [[ -n "${CELLGUARD_PASS1:-}" ]]; then export MANTICORE_CELLGUARD="$CELLGUARD_PASS1"; fi
-bin/manticore build $APPS_ONLY $OPT_FLAG "$TMP_MANIFEST" 2>&1 | tee "$BUILD_LOG"
+if [[ $NATIVE -eq 1 ]]; then
+    # --native: pass 1 through the native backend (no LLVM IR, no clang). The application is the manifest's `src`
+    # (entry src/main.php); the native backend compiles the stdlib it needs from source, as the manifest's
+    # `"stdlib": false` asks. Pass 2 below still builds lib/*.o with the new binary's LLVM path.
+    bin/manticore compile --backend=native --no-analyze -j 0 src -o "$TMP" 2>&1 | tee "$BUILD_LOG"
+else
+    bin/manticore build $APPS_ONLY $OPT_FLAG "$TMP_MANIFEST" 2>&1 | tee "$BUILD_LOG"
+fi
 BUILD_RC="${PIPESTATUS[0]}"
 unset MANTICORE_CELLGUARD
 set -e
@@ -309,7 +331,10 @@ fi
 
 echo "── smoke test the self build ──"
 echo '<?php echo "selfhost-ok\n";' > "$TMP.smoke.php"
-if ! "$TMP" compile "$TMP.smoke.php" -o "$TMP.smoke" >/dev/null 2>&1; then
+SMOKE_BACKEND=()
+# --native: the smoke test runs the native backend too: no clang, no lib/*.o
+if [[ $NATIVE -eq 1 ]]; then SMOKE_BACKEND=(--backend=native); fi
+if ! "$TMP" compile ${SMOKE_BACKEND[@]+"${SMOKE_BACKEND[@]}"} "$TMP.smoke.php" -o "$TMP.smoke" >/dev/null 2>&1; then
     bootstrap_gap "the compiler it produced cannot compile hello world"
 fi
 OUTPUT="$("$TMP.smoke" || true)"
@@ -328,6 +353,15 @@ if [[ $FAST -eq 0 ]]; then echo "ok: $OUT (self-built via manifest, smoke-tested
 if [[ $FAST -eq 1 ]]; then
     echo "ok: $OUT (--fast, -O1, apps only). lib/*.o untouched — this binary links"
     echo "    the stdlib bin/manticore built. Promote with a plain \`bin/build\`."
+    exit 0
+fi
+
+if [[ $NATIVE -eq 1 ]]; then
+    # No pass 2 and no stubs refresh: a native program compiles the stdlib it needs from source (src/Runtime beside
+    # the compiler) and never links lib/*.o. lib/*.o stay what the last plain bin/build wrote; the LLVM backend of
+    # this binary reads them, so run a plain bin/build before relying on it.
+    echo "ok: $OUT (native backend end to end; lib/*.o untouched — native programs compile the stdlib from source)"
+    rm -f "$TMP.smoke.php" "$TMP.smoke"
     exit 0
 fi
 

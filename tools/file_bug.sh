@@ -6,7 +6,8 @@
 #   tools/file_bug.sh -n tests/aot/repro/wrong/<name>.php     # print the body, file nothing
 #
 # The repro must already be red (`tests/aot/xfail.sh -k <name>` says XFAIL) and
-# carry its title as the comment on line 2. The issue body is the PHP source,
+# carry its title as the comment on line 2 (a `// @native` line, after it, compiles it with --backend=native and
+# labels the issue native-backend). The issue body is the PHP source,
 # the `.expected` beside it and what the binary printed HERE — so the issue can
 # be read without a checkout. A repro that already names an issue is skipped.
 # See AGENTS.md, "Reporting a bug you are not fixing now".
@@ -47,7 +48,12 @@ for src in "$@"; do
     fi
 
     crc=0; rc=0
-    mc_limit 300 bin/manticore compile "$src" -o "$WORK/p.bin" > "$WORK/p.err" 2>&1 || crc=$?
+    memargs=(); mm=""
+    mm=$(grep -o "@memory [a-z]*" "$src" | head -1 | cut -d" " -f2)
+    if [[ -n "$mm" ]]; then memargs=(--memory "$mm"); fi
+    native=0
+    if grep -q "^// @native" "$src"; then memargs+=(--backend=native); native=1; fi
+    mc_limit 300 bin/manticore compile ${memargs[@]+"${memargs[@]}"} "$src" -o "$WORK/p.bin" > "$WORK/p.err" 2>&1 || crc=$?
     if [[ $crc -ne 0 ]]; then
         actual="$(printf 'compile failed (rc=%s):\n%s' "$crc" \
             "$(grep -v -E '^$|warning:|Found 0 error' "$WORK/p.err" | head -8 \
@@ -87,7 +93,8 @@ for src in "$@"; do
     if [[ $DRY -eq 1 ]]; then
         printf '=== %s  [%s]\n' "$title" "$label"; cat "$body"; rm -f "$body"; continue
     fi
-    url="$(gh issue create --title "$title" --body-file "$body" --label bug --label "$label" 2>&1 | tail -1)"
+    extra=(); [[ $native -eq 1 ]] && extra=(--label native-backend)
+    url="$(gh issue create --title "$title" --body-file "$body" --label bug --label "$label" ${extra[@]+"${extra[@]}"} 2>&1 | tail -1)"
     rm -f "$body"
     num="${url##*/}"
     if [[ ! "$num" =~ ^[0-9]+$ ]]; then

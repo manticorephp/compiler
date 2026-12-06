@@ -1,0 +1,14 @@
+Spades S
+Hearts H
+bool(true)
+int(2)
+c=Clubs
+h=Hearts
+array(3) {
+  [0]=>
+  enum(Suit::Hearts)
+  [1]=>
+  enum(Suit::Spades)
+  [2]=>
+  enum(Suit::Clubs)
+}

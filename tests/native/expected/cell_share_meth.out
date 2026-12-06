@@ -1,0 +1,353 @@
+== 0 M0
+t1: 0:a0:b
+t2: 3/1.5/[1,0]/"s0"null/2.5
+t3: [1,0][1,2]
+t5: RuntimeException:boom0@16:M0thrower@316,t5@333
+t6: call0:nope:["nopearg"]
+t7: call0:hid:[]
+t8: ArgumentCountError:Too few arguments to function M0::add(), 1 passed in F on line 319 and exactly 2 expected
+t10: [0]
+t12: 0:q
+t4: 0:arg0
+== 1 M1
+t1: 1:a1:b
+t2: 4/2.5/[1,1]/"s1"null/3.5
+t3: [1,1][1,2]
+t5: 5
+t6: Call to undefined method M1::nope()@317
+t7: Call to protected method M1::hid() from global scope
+t8: ArgumentCountError:Too few arguments to function M1::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M1::st()
+t10: [0,1]
+t12: 1:q
+t4: 1:arg1
+== 2 M2
+t1: 2:a2:b
+t2: 5/3.5/[1,2]/"s2"null/4.5
+t3: [1,2][1,2]
+t5: Error:Call to undefined method M2::thrower()@316:t5@333
+t6: Call to undefined method M2::nope()@317
+t7: pub2
+t8: ArgumentCountError:Too few arguments to function M2::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M2::va()
+t10: Call to undefined method M2::br()
+t12: 2:q
+t4: 2:arg2
+== 3 M3
+t1: 3:a3:b
+t2: 6/4.5/[1,3]/"s3"null/5.5
+t3: [1,3][1,2]
+t5: RuntimeException:boom3@52:M3thrower@316,t5@333
+t6: Call to undefined method M3::nope()@317
+t7: Call to undefined method M3::hid()
+t8: ArgumentCountError:Too few arguments to function M3::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M3::va()
+t10: Call to undefined method M3::br()
+t12: 3:q
+t4: 3:arg3
+== 4 M4
+t1: 4:a4:b
+t2: 7/5.5/[1,4]/"s4"null/6.5
+t3: [1,4][1,2]
+t5: 8
+t6: Call to undefined method M4::nope()@317
+t7: Call to private method M4::hid() from global scope
+t8: ArgumentCountError:Too few arguments to function M4::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M4::va()
+t10: Call to undefined method M4::br()
+t12: 4:q
+t4: 4:arg4
+== 5 M5
+t1: 5:a5:b
+t2: 8/6.5/[1,5]/"s5"null/7.5
+t3: [1,5][1,2]
+t5: call5:thrower:["boom"]
+t6: call5:nope:["nopearg"]
+t7: call5:hid:[]
+t8: ArgumentCountError:Too few arguments to function M5::add(), 1 passed in F on line 319 and exactly 2 expected
+t10: [0]
+t12: 5:q
+t4: 5:arg5
+== 6 M6
+t1: 6:a6:b
+t2: 9/7.5/[1,6]/"s6"null/8.5
+t3: [1,6][1,2]
+t5: RuntimeException:boom6@84:M6thrower@316,t5@333
+t6: Call to undefined method M6::nope()@317
+t7: pub6
+t8: ArgumentCountError:Too few arguments to function M6::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M6::va()
+t10: Call to undefined method M6::br()
+t12: 6:q
+t4: 6:arg6
+== 7 M7
+t1: 7:a7:b
+t2: 3/1.5/[1,7]/"s0"null/2.5
+t3: [1,0][1,2]
+t5: 11
+t6: Call to undefined method M7::nope()@317
+t7: Call to undefined method M7::hid()
+t8: ArgumentCountError:Too few arguments to function M7::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M7::st()
+t10: [0,7]
+t12: 7:q
+t4: 7:arg7
+== 8 M8
+t1: 8:a8:b
+t2: 4/2.5/[1,8]/"s1"null/3.5
+t3: [1,1][1,2]
+t5: Error:Call to undefined method M8::thrower()@316:t5@333
+t6: Call to undefined method M8::nope()@317
+t7: Call to private method M8::hid() from global scope
+t8: ArgumentCountError:Too few arguments to function M8::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M8::va()
+t10: Call to undefined method M8::br()
+t12: 8:q
+t4: 8:arg8
+== 9 M9
+t1: 9:a9:b
+t2: 5/3.5/[1,9]/"s2"null/4.5
+t3: [1,2][1,2]
+t5: RuntimeException:boom9@119:M9thrower@316,t5@333
+t6: Call to undefined method M9::nope()@317
+t7: Call to protected method M9::hid() from global scope
+t8: ArgumentCountError:Too few arguments to function M9::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M9::va()
+t10: Call to undefined method M9::br()
+t12: 9:q
+t4: 9:arg9
+== 10 M10
+t1: 10:a10:b
+t2: 6/4.5/[1,10]/"s3"null/5.5
+t3: [1,3][1,2]
+t5: 14
+t6: call10:nope:["nopearg"]
+t7: pub10
+t8: ArgumentCountError:Too few arguments to function M10::add(), 1 passed in F on line 319 and exactly 2 expected
+t10: [0]
+t12: 10:q
+t4: 10:arg10
+== 11 M11
+t1: 11:a11:b
+t2: 7/5.5/[1,11]/"s4"null/6.5
+t3: [1,4][1,2]
+t5: Error:Call to undefined method M11::thrower()@316:t5@333
+t6: Call to undefined method M11::nope()@317
+t7: Call to undefined method M11::hid()
+t8: ArgumentCountError:Too few arguments to function M11::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M11::va()
+t10: Call to undefined method M11::br()
+t12: 11:q
+t4: 11:arg11
+== 12 M12
+t1: 12:a12:b
+t2: 8/6.5/[1,12]/"s5"null/7.5
+t3: [1,5][1,2]
+t5: RuntimeException:boom12@152:M12thrower@316,t5@333
+t6: Call to undefined method M12::nope()@317
+t7: Call to private method M12::hid() from global scope
+t8: ArgumentCountError:Too few arguments to function M12::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M12::va()
+t10: Call to undefined method M12::br()
+t12: 12:q
+t4: 12:arg12
+== 13 M13
+t1: 13:a13:b
+t2: 9/7.5/[1,13]/"s6"null/8.5
+t3: [1,6][1,2]
+t5: 17
+t6: Call to undefined method M13::nope()@317
+t7: Call to protected method M13::hid() from global scope
+t8: ArgumentCountError:Too few arguments to function M13::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M13::st()
+t10: [0,13]
+t12: 13:q
+t4: 13:arg13
+== 14 M14
+t1: 14:a14:b
+t2: 3/1.5/[1,14]/"s0"null/2.5
+t3: [1,0][1,2]
+t5: Error:Call to undefined method M14::thrower()@316:t5@333
+t6: Call to undefined method M14::nope()@317
+t7: pub14
+t8: ArgumentCountError:Too few arguments to function M14::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M14::va()
+t10: Call to undefined method M14::br()
+t12: 14:q
+t4: 14:arg14
+== 15 M15
+t1: 15:a15:b
+t2: 4/2.5/[1,15]/"s1"null/3.5
+t3: [1,1][1,2]
+t5: RuntimeException:boom15@189:M15thrower@316,t5@333
+t6: call15:nope:["nopearg"]
+t7: call15:hid:[]
+t8: ArgumentCountError:Too few arguments to function M15::add(), 1 passed in F on line 319 and exactly 2 expected
+t10: [0]
+t12: 15:q
+t4: 15:arg15
+== 16 M16
+t1: 16:a16:b
+t2: 5/3.5/[1,16]/"s2"null/4.5
+t3: [1,2][1,2]
+t5: 20
+t6: Call to undefined method M16::nope()@317
+t7: Call to private method M16::hid() from global scope
+t8: ArgumentCountError:Too few arguments to function M16::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M16::va()
+t10: Call to undefined method M16::br()
+t12: 16:q
+t4: 16:arg16
+== 17 M17
+t1: 17:a17:b
+t2: 6/4.5/[1,17]/"s3"null/5.5
+t3: [1,3][1,2]
+t5: Error:Call to undefined method M17::thrower()@316:t5@333
+t6: Call to undefined method M17::nope()@317
+t7: Call to protected method M17::hid() from global scope
+t8: ArgumentCountError:Too few arguments to function M17::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M17::va()
+t10: Call to undefined method M17::br()
+t12: 17:q
+t4: 17:arg17
+== 18 M18
+t1: 18:a18:b
+t2: 7/5.5/[1,18]/"s4"null/6.5
+t3: [1,4][1,2]
+t5: RuntimeException:boom18@223:M18thrower@316,t5@333
+t6: Call to undefined method M18::nope()@317
+t7: pub18
+t8: ArgumentCountError:Too few arguments to function M18::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M18::va()
+t10: Call to undefined method M18::br()
+t12: 18:q
+t4: 18:arg18
+== 19 M19
+t1: 19:a19:b
+t2: 8/6.5/[1,19]/"s5"null/7.5
+t3: [1,5][1,2]
+t5: 23
+t6: Call to undefined method M19::nope()@317
+t7: Call to undefined method M19::hid()
+t8: ArgumentCountError:Too few arguments to function M19::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M19::st()
+t10: [0,19]
+t12: 19:q
+t4: 19:arg19
+== 20 M20
+t1: 20:a20:b
+t2: 9/7.5/[1,20]/"s6"null/8.5
+t3: [1,6][1,2]
+t5: call20:thrower:["boom"]
+t6: call20:nope:["nopearg"]
+t7: call20:hid:[]
+t8: ArgumentCountError:Too few arguments to function M20::add(), 1 passed in F on line 319 and exactly 2 expected
+t10: [0]
+t12: 20:q
+t4: 20:arg20
+== 21 M21
+t1: 21:a21:b
+t2: 3/1.5/[1,21]/"s0"null/2.5
+t3: [1,0][1,2]
+t5: RuntimeException:boom21@257:M21thrower@316,t5@333
+t6: Call to undefined method M21::nope()@317
+t7: Call to protected method M21::hid() from global scope
+t8: ArgumentCountError:Too few arguments to function M21::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M21::va()
+t10: Call to undefined method M21::br()
+t12: 21:q
+t4: 21:arg21
+== 22 M22
+t1: 22:a22:b
+t2: 4/2.5/[1,22]/"s1"null/3.5
+t3: [1,1][1,2]
+t5: 26
+t6: Call to undefined method M22::nope()@317
+t7: pub22
+t8: ArgumentCountError:Too few arguments to function M22::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M22::va()
+t10: Call to undefined method M22::br()
+t12: 22:q
+t4: 22:arg22
+== 23 M23
+t1: 23:a23:b
+t2: 5/3.5/[1,23]/"s2"null/4.5
+t3: [1,2][1,2]
+t5: Error:Call to undefined method M23::thrower()@316:t5@333
+t6: Call to undefined method M23::nope()@317
+t7: Call to undefined method M23::hid()
+t8: ArgumentCountError:Too few arguments to function M23::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M23::va()
+t10: Call to undefined method M23::br()
+t12: 23:q
+t4: 23:arg23
+== 24 M24
+t1: 24:a24:b
+t2: 6/4.5/[1,24]/"s3"null/5.5
+t3: [1,3][1,2]
+t5: RuntimeException:boom24@289:M24thrower@316,t5@333
+t6: Call to undefined method M24::nope()@317
+t7: Call to private method M24::hid() from global scope
+t8: ArgumentCountError:Too few arguments to function M24::add(), 1 passed in F on line 319 and exactly 2 expected
+t9: Call to undefined method M24::va()
+t10: Call to undefined method M24::br()
+t12: 24:q
+t4: 24:arg24
+== 25 M25
+t1: 25:a25:b
+t2: 7/5.5/[1,25]/"s4"null/6.5
+t3: [1,4][1,2]
+t5: 29
+t6: call25:nope:["nopearg"]
+t7: call25:hid:[]
+t8: ArgumentCountError:Too few arguments to function M25::add(), 1 passed in F on line 319 and exactly 2 expected
+t10: [0,25]
+t12: 25:q
+t4: 25:arg25
+== 26 Wrap
+t1: wrap:awrap:b
+t2: t2 ! Error: Call to undefined method Wrap::add()
+t3: t3 ! Error: Call to undefined method Wrap::side()
+t5: Error:Call to undefined method Wrap::thrower()@316:t5@333
+t6: Call to undefined method Wrap::nope()@317
+t7: Call to undefined method Wrap::hid()
+t8: Error:Call to undefined method Wrap::add()
+t9: Call to undefined method Wrap::va()
+t10: Call to undefined method Wrap::br()
+t12: wrap:q
+t4: wrap:arg26
+== 27 Caller
+t1: t1 ! Error: Call to undefined method Caller::get()
+t2: t2 ! Error: Call to undefined method Caller::add()
+t3: t3 ! Error: Call to undefined method Caller::side()
+t5: Error:Call to undefined method Caller::thrower()@316:t5@333
+t6: Call to undefined method Caller::nope()@317
+t7: Call to private method Caller::hid() from global scope
+t8: Error:Call to undefined method Caller::add()
+t9: Call to undefined method Caller::va()
+t10: Call to undefined method Caller::br()
+t12: Call to undefined method Caller::get()
+t4: t4 ! Call to undefined method Caller::get()
+side0,nopearg,arg0,side1,arg1,side2,arg2,side3,arg3,side4,arg4,side5,nopearg,arg5,side6,arg6,side7,arg7,side8,arg8,side9,arg9,side10,nopearg,arg10,side11,arg11,side12,arg12,side13,arg13,side14,arg14,side15,nopearg,arg15,side16,arg16,side17,arg17,side18,arg18,side19,arg19,side20,nopearg,arg20,side21,arg21,side22,arg22,side23,arg23,side24,arg24,side25,nopearg,arg25,arg26
+t1: t1 ! Error: Call to a member function get() on null@312
+t4: t4 ! Error: Call to a member function get() on null@315
+t6: Call to a member function nope() on null@317
+t1: t1 ! Error: Call to a member function get() on int@312
+t4: t4 ! Error: Call to a member function get() on int@315
+t6: Call to a member function nope() on int@317
+t1: t1 ! Error: Call to a member function get() on string@312
+t4: t4 ! Error: Call to a member function get() on string@315
+t6: Call to a member function nope() on string@317
+t1: t1 ! Error: Call to a member function get() on array@312
+t4: t4 ! Error: Call to a member function get() on array@315
+t6: Call to a member function nope() on array@317
+t1: t1 ! Error: Call to a member function get() on float@312
+t4: t4 ! Error: Call to a member function get() on float@315
+t6: Call to a member function nope() on float@317
+t1: t1 ! Error: Call to a member function get() on true@312
+t4: t4 ! Error: Call to a member function get() on true@315
+t6: Call to a member function nope() on true@317
+callerhid|pub2|call0:hid:[]
+call0:callHid:[{}]|call0:callHid:[{}]|call5:hid:[]
+call0:callHid:[{}]|hid8|pro1
+side0,nopearg,arg0,side1,arg1,side2,arg2,side3,arg3,side4,arg4,side5,nopearg,arg5,side6,arg6,side7,arg7,side8,arg8,side9,arg9,side10,nopearg,arg10,side11,arg11,side12,arg12,side13,arg13,side14,arg14,side15,nopearg,arg15,side16,arg16,side17,arg17,side18,arg18,side19,arg19,side20,nopearg,arg20,side21,arg21,side22,arg22,side23,arg23,side24,arg24,side25,nopearg,arg25,arg26

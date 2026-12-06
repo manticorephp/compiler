@@ -1,0 +1,92 @@
+object(Node1)#2 (4) {
+  ["self"]=>
+  *RECURSION*
+  ["x"]=>
+  int(1)
+  ["o"]=>
+  object(Node1)#3 (4) {
+    ["self"]=>
+    NULL
+    ["x"]=>
+    int(1)
+    ["o"]=>
+    *RECURSION*
+    ["suit"]=>
+    enum(Suit::Spades)
+  }
+  ["suit"]=>
+  enum(Suit::Spades)
+}
+Node1 Object
+(
+    [self] => Node1 Object
+ *RECURSION*
+    [x] => 1
+    [o] => Node1 Object
+        (
+            [self] => 
+            [x] => 1
+            [o] => Node1 Object
+ *RECURSION*
+            [suit] => Suit Enum:string
+                (
+                    [name] => Spades
+                    [value] => S
+                )
+
+        )
+
+    [suit] => Suit Enum:string
+        (
+            [name] => Spades
+            [value] => S
+        )
+
+)
+
+enum(Suit::Hearts)
+enum(Level::High)
+enum(Flag::On)
+Suit Enum:string
+(
+    [name] => Hearts
+    [value] => H
+)
+
+Level Enum:int
+(
+    [name] => Low
+    [value] => 1
+)
+
+Flag Enum
+(
+    [name] => On
+)
+
+\Suit::Spades
+array(2) {
+  ["name"]=>
+  string(4) "High"
+  ["value"]=>
+  int(10)
+}
+\Node1::__set_state(array(
+   'self' => NULL,
+   'x' => 1,
+   'o' => NULL,
+   'suit' => 
+  \Suit::Spades,
+))
+
+Error: var_export does not handle circular references
+object(Node1)#8 (4) {
+  ["self"]=>
+  NULL
+  ["x"]=>
+  int(1)
+  ["o"]=>
+  NULL
+  ["suit"]=>
+  enum(Suit::Spades)
+}

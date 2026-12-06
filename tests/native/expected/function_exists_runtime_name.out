@@ -1,0 +1,14 @@
+strlen=y
+STRLEN=y
+\strlen=y
+array_map=y
+json_decode=y
+str_contains=y
+localHelper=y
+LOCALHELPER=y
+\localHelper=y
+no_such_function_zzz=n
+=n
+aaa=n
+zzzz=n
+bool(true)

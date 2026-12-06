@@ -1,0 +1,5 @@
+PHP native crash: SIGSEGV
+  #0 rows at crash_generator.php:7
+  #1 __nat_gen_go
+  #2 {main} at crash_generator.php:11
+  #3 main

@@ -1,0 +1,10 @@
+Base Kid
+bool(false)
+bool(true)
+TypeError: Cannot assign string to property Hand::$s of type Suit
+Kid
+no Kid
+drop r
+kept
+drop r
+end

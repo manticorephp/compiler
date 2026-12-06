@@ -1,0 +1,18 @@
+array(2) {
+  ["b"]=>
+  int(1)
+  ["c"]=>
+  int(2)
+}
+NULL
+array(2) {
+  ["b"]=>
+  int(1)
+  ["c"]=>
+  int(2)
+}
+array(1) {
+  ["none"]=>
+  int(0)
+}
+1

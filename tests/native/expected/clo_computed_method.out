@@ -1,0 +1,5 @@
+Name=ann callable
+ann
+Age=30 callable
+30
+Call to undefined method Getter::getMissing()

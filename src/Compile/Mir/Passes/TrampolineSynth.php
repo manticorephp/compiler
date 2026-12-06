@@ -48,6 +48,14 @@ final class TrampolineSynth
     /** Reflection is linked: a constructor also gets the instance-style trampoline. */
     public static bool $ctorCall = false;
 
+    /** Reflection is linked: a method with a by-ref parameter gets a trampoline too. Without reflection only
+     *  {@see invokable} ones do — the dynamic-method table dispatches no other, and a dead trampoline's
+     *  `$a[0]` argument still counted as a call site of the method's parameters. */
+    public static bool $byRefMethods = false;
+
+    /** The class registry already synthesized every constructor trampoline ({@see ctorSourceFor}): {@see sourceFor} skips them. */
+    public static bool $noCtor = false;
+
     /** @var array<string, bool> names of the synthesized parameter-default factories (`__mc_pdef_*`) */
     public static array $defaultFactories = [];
     /** @var array<string, bool> lower-cased `class::method` whose body counts its arguments ({@see \Parser\Ast\MethodDecl::$countsArgs}) */
@@ -153,6 +161,12 @@ final class TrampolineSynth
         return true;
     }
 
+    /** The class registry's trampoline of class `$cls`: its constructor only ('' for a struct or an abstract class). */
+    public static function ctorSourceFor(ClassDef $cls): string
+    {
+        return $cls->isStruct || $cls->isAbstract ? '' : self::ctorTramp($cls->name, $cls->methodMeta['__construct'] ?? null);
+    }
+
     /**
      * PHP source (no `<?php`) for every trampoline this class contributes: its
      * constructor (unless abstract) plus its OWN invokable methods. '' when it
@@ -165,10 +179,10 @@ final class TrampolineSynth
         // ReflectionClass::newInstance*, so it gets its constructor trampoline; its
         // methods stay un-reflected.
         if ($cls->isPreludeClass) {
-            return $cls->isAbstract ? '' : self::ctorTramp($cls->name, $cls->methodMeta['__construct'] ?? null);
+            return $cls->isAbstract || self::$noCtor ? '' : self::ctorTramp($cls->name, $cls->methodMeta['__construct'] ?? null);
         }
         $out = '';
-        if (!$cls->isAbstract) {
+        if (!$cls->isAbstract && !self::$noCtor) {
             $ctor = $cls->methodMeta['__construct'] ?? null;
             $out .= self::ctorTramp($cls->name, $ctor);
         }
@@ -188,7 +202,7 @@ final class TrampolineSynth
             if ($mn === '__construct' || $mn === '__call') { continue; }
             $decl = $mm->declaringClass !== '' ? $mm->declaringClass : $cls->name;
             if ($decl !== $cls->name) { continue; }   // emitted by the declaring class
-            if (!self::reflectable($mm)) { continue; }
+            if (!(self::$byRefMethods ? self::reflectable($mm) : self::invokable($mm))) { continue; }
             $out .= self::methodTramp($cls->name, $mn, $mm);
         }
         return $out;
@@ -390,7 +404,9 @@ final class TrampolineSynth
         $name = self::symBase($class, $symMethod !== '' ? $symMethod : $method);
         $variadic = $tot > 0 && $mm->params[$tot - 1]->variadic;
         $defaults = self::singleCallDefaults($class, $method, $mm);
-        $body = ($variadic || self::$bindByName) ? self::spreadBody($mk, $void) : self::arms($req, $tot, $mk, $void, $defaults);
+        // a method that counts its arguments takes the pack as one spread: the call pushes the count and the surplus
+        $counts = isset(self::$countsArgs[\strtolower(\ltrim($class, '\\') . '::' . $method)]);
+        $body = ($variadic || $counts || self::$bindByName) ? self::spreadBody($mk, $void) : self::arms($req, $tot, $mk, $void, $defaults);
         return self::ARGS_HINT . 'function ' . $name . '(' . $recv . ", array \$a): mixed {\n" . $body . "}\n";
     }
 

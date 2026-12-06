@@ -17,11 +17,11 @@
 
 function str_starts_with(string $haystack, string $needle): bool
 {
-    $nLen = \Runtime\Libc\strlen($needle);
+    $nLen = \strlen($needle);
     if ($nLen === 0) {
         return true;
     }
-    $hLen = \Runtime\Libc\strlen($haystack);
+    $hLen = \strlen($haystack);
     if ($nLen > $hLen) {
         return false;
     }
@@ -30,11 +30,11 @@ function str_starts_with(string $haystack, string $needle): bool
 
 function str_ends_with(string $haystack, string $needle): bool
 {
-    $nLen = \Runtime\Libc\strlen($needle);
+    $nLen = \strlen($needle);
     if ($nLen === 0) {
         return true;
     }
-    $hLen = \Runtime\Libc\strlen($haystack);
+    $hLen = \strlen($haystack);
     if ($nLen > $hLen) {
         return false;
     }
@@ -69,21 +69,60 @@ function __mask_has_byte(string $mask, int $b): bool
 }
 
 /**
+ * Internal (strspn / strcspn): the first offset in `[$from, $to)` of `$s` whose byte is (`$in` false) or is not
+ * (`$in` true) in `$mask`, else `$to`. The mask is a 256-bit set in four words, built once per call; a one-byte
+ * mask under strcspn is a `memchr`.
+ */
+function __mc_span(string $s, string $mask, int $from, int $to, bool $in): int
+{
+    if ($from >= $to) { return $from; }
+    $p = \Runtime\Unsafe\addr($s);
+    $mn = \strlen($mask);
+    if ($mn === 1 && !$in) {
+        $r = \Runtime\Unsafe\find_byte(\Runtime\Unsafe\offset($p, $from), $to - $from, \ord($mask));
+        return $r < 0 ? $to : $from + $r;
+    }
+    $b0 = 0; $b1 = 0; $b2 = 0; $b3 = 0;
+    if ($mn > 0) {
+        $m = \Runtime\Unsafe\addr($mask);
+        for ($j = 0; $j < $mn; $j++) {
+            $o = \Runtime\Unsafe\load_u8($m, $j);
+            $bit = 1 << ($o & 63);
+            $w = $o >> 6;
+            if ($w === 0) { $b0 = $b0 | $bit; }
+            elseif ($w === 1) { $b1 = $b1 | $bit; }
+            elseif ($w === 2) { $b2 = $b2 | $bit; }
+            else { $b3 = $b3 | $bit; }
+        }
+    }
+    $i = $from;
+    while ($i < $to) {
+        $o = \Runtime\Unsafe\load_u8($p, $i);
+        $w = $o >> 6;
+        $set = $w === 0 ? $b0 : ($w === 1 ? $b1 : ($w === 2 ? $b2 : $b3));
+        if ((($set >> ($o & 63)) & 1) === 1 ? !$in : $in) { return $i; }
+        $i++;
+    }
+    return $to;
+}
+/**
  * Internal: 256-byte membership table for a trim mask, php_charmask semantics
  * (`a..z` is a range when its end byte >= its start byte).
  */
 function __trim_table(string $mask): string
 {
-    $t = \str_repeat("\0", 256);
+    $t = \Runtime\Unsafe\str_alloc(256);
+    $tp = \Runtime\Unsafe\addr($t);
+    for ($k = 0; $k < 256; $k = $k + 8) { \Runtime\Unsafe\store_i64($tp, $k, 0); }
     $m = \strlen($mask);
     for ($k = 0; $k < $m; $k = $k + 1) {
         $c = \ord($mask[$k]);
         if ($k + 3 < $m && \ord($mask[$k + 1]) === 46 && \ord($mask[$k + 2]) === 46 && \ord($mask[$k + 3]) >= $c) {
             $e = \ord($mask[$k + 3]);
-            for (; $c <= $e; $c = $c + 1) { $t[$c] = "\1"; }
+            for (; $c <= $e; $c = $c + 1) { \Runtime\Unsafe\store_u8($tp, $c, 1); }
             $k = $k + 3;
         } else {
-            $t[$c] = "\1";
+            \Runtime\Unsafe\store_u8($tp, $c, 1);
         }
     }
     return $t;
@@ -109,6 +148,15 @@ function __trim_impl(string $s, string $mask, int $mode): string
                 if ($c !== 32 && $c !== 10 && $c !== 13 && $c !== 9 && $c !== 11 && $c !== 0) { break; }
                 $j = $j - 1;
             }
+        }
+    } elseif (\strlen($mask) === 1) {
+        // one byte (`ltrim($name, '\\')`, `rtrim($path, '/')`): no table
+        $c0 = \ord($mask);
+        if (($mode & 1) !== 0) {
+            while ($i < $j && \ord($s[$i]) === $c0) { $i = $i + 1; }
+        }
+        if (($mode & 2) !== 0) {
+            while ($j > $i && \ord($s[$j - 1]) === $c0) { $j = $j - 1; }
         }
     } else {
         $t = __trim_table($mask);
@@ -186,28 +234,15 @@ function strrpos(string $haystack, string $needle, int $offset = 0): int|false
  */
 function strpos(string $haystack, string $needle, int $offset = 0): int|false
 {
-    if ($offset > \strlen($haystack) || $offset < -\strlen($haystack)) {
+    $hLen = \strlen($haystack);
+    if ($offset > $hLen || $offset < -$hLen) {
         throw new \ValueError('strpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)');
     }
-    // Self-host robustness: the `?string` → `string` coerce sometimes
-    // hands us a null ptr that the strict-equal guards upstream
-    // miss. Belt-and-braces — treat null haystack/needle as "no
-    // match" rather than feeding it to libc strlen.
-    if ($haystack === null || $needle === null) { return false; }
-    $hLen = \strlen($haystack);
+    if ($offset < 0) { $offset = $hLen + $offset; }
     $nLen = \strlen($needle);
-    // PHP 8 allows an empty needle: it matches at the offset itself.
-    if ($nLen === 0) {
-        return $offset < 0 ? \max(0, $hLen + $offset) : \min($offset, $hLen);
-    }
-    if ($offset >= $hLen) { return false; }
-    if ($offset < 0) { $offset = \max(0, $hLen + $offset); }
-    for ($i = $offset; $i + $nLen <= $hLen; $i = $i + 1) {
-        if (\Runtime\Libc\memcmp(\substr($haystack, $i, $nLen), $needle, $nLen) === 0) {
-            return $i;
-        }
-    }
-    return false;
+    if ($nLen === 0) { return $offset; }
+    $r = \Runtime\Unsafe\find(\Runtime\Unsafe\offset(\Runtime\Unsafe\addr($haystack), $offset), $hLen - $offset, \Runtime\Unsafe\addr($needle), $nLen);
+    return $r < 0 ? false : $r + $offset;
 }
 
 /**
@@ -280,17 +315,7 @@ function str_replace__str(array|string $search, array|string $replace, string $s
         }
         return $out;
     }
-    $needle = (string)$search;
-    if ($needle === '') { return $subject; }
-    $rep = (string)$replace;
-    $d = \strlen($rep) - \strlen($needle);
-    if ($d === 0) {
-        $count = \substr_count($subject, $needle);
-        return __mir_str_replace_one($needle, $rep, $subject);
-    }
-    $out = __mir_str_replace_one($needle, $rep, $subject);
-    $count = \intdiv(\strlen($out) - \strlen($subject), $d);
-    return $out;
+    return \str_replace__s3((string)$search, (string)$replace, $subject, $count);
 }
 
 /**
@@ -300,33 +325,80 @@ function str_replace__str(array|string $search, array|string $replace, string $s
  */
 function __mir_str_replace_one(string $search, string $replace, string $subject): string
 {
-    if ($search === '') { return $subject; }
-    // `strpos` is the native (strstr-based) builtin: a real substring
-    // search, O(n) with NO per-byte `substr` allocation. `=== false` is
-    // the correct miss test on its tagged `int|false` return (the old
-    // `$hit < 0` misread the boxed false, hence the former memcmp walk).
-    //
-    // CHUNK-based output: copy the whole run between matches in one
-    // substr/concat — O(matches) appends, not byte-at-a-time. The `$out =
-    // $out . …` self-appends are amortized in place (capacity header), so
-    // this is O(n) total regardless of subject length.
+    $n = \strlen($subject);
     $sLen = \strlen($search);
-    $subLen = \strlen($subject);
-    if ($sLen > $subLen) { return $subject; }
-    $out = '';
-    $chunkStart = 0;
+    if ($sLen === 0 || $sLen > $n) { return $subject; }
+    $hits = \__mc_count_hits($subject, 0, $n, $search);
+    return $hits === 0 ? $subject : \__mc_replace_hits($search, $replace, $subject, $hits);
+}
+
+/** All three strings: the typed body a statically-string call reaches (no cell parameters). */
+#[\Manticore\Attr\Overload('str_replace')]
+function str_replace__s3(string $search, string $replace, string $subject, #[\Manticore\Attr\RefOut] int &$count = 0): string
+{
+    $count = 0;
+    $sLen = \strlen($search);
+    if ($sLen === 0 || $sLen > \strlen($subject)) { return $subject; }
+    // the replacement worker is an LLVM builtin (the PHP body natively); the count comes from the size change,
+    // or from one count pass when the sizes are equal
+    $d = \strlen($replace) - $sLen;
+    if ($d === 0) {
+        $count = \__mc_count_hits($subject, 0, \strlen($subject), $search);
+        return $count === 0 ? $subject : \__mir_str_replace_one($search, $replace, $subject);
+    }
+    $out = \__mir_str_replace_one($search, $replace, $subject);
+    $count = \intdiv(\strlen($out) - \strlen($subject), $d);
+    return $out;
+}
+
+/** Non-overlapping matches of `$needle` (not empty) in `$haystack` bytes `[$from, $to)`. */
+function __mc_count_hits(string $haystack, int $from, int $to, string $needle): int
+{
+    $p = \Runtime\Unsafe\addr($haystack);
+    $q = \Runtime\Unsafe\addr($needle);
+    $m = \strlen($needle);
+    if ($m === 1) {
+        return \Runtime\Unsafe\count_byte(\Runtime\Unsafe\offset($p, $from), $to - $from, \ord($needle));
+    }
+    $count = 0;
+    $pos = $from;
     while (true) {
-        $hit = \strpos($subject, $search, $chunkStart);
-        if ($hit === false) { break; }
-        if ($hit > $chunkStart) {
-            $out = $out . \substr($subject, $chunkStart, $hit - $chunkStart);
-        }
-        $out = $out . $replace;
-        $chunkStart = $hit + $sLen;
+        $h = \Runtime\Unsafe\find(\Runtime\Unsafe\offset($p, $pos), $to - $pos, $q, $m);
+        if ($h < 0) { break; }
+        $count = $count + 1;
+        $pos = $pos + $h + $m;
     }
-    if ($chunkStart < $subLen) {
-        $out = $out . \substr($subject, $chunkStart, $subLen - $chunkStart);
+    return $count;
+}
+
+/** `$subject` with its first `$hits` (its {@see __mc_count_hits}) matches of `$search` replaced: one exact-size output, each run copied once. */
+function __mc_replace_hits(string $search, string $replace, string $subject, int $hits): string
+{
+    $n = \strlen($subject);
+    $sLen = \strlen($search);
+    $rLen = \strlen($replace);
+    $p = \Runtime\Unsafe\addr($subject);
+    $q = \Runtime\Unsafe\addr($search);
+    $r = \Runtime\Unsafe\addr($replace);
+    $out = \Runtime\Unsafe\str_alloc($n + $hits * ($rLen - $sLen));
+    $o = \Runtime\Unsafe\addr($out);
+    if ($sLen === 1 && $rLen === 1) {
+        // one byte for another: every match ($hits counted them all), no runs to copy
+        \Runtime\Unsafe\replace_byte($o, $p, $n, \ord($search), \ord($replace));
+        return $out;
     }
+    $pos = 0;
+    $w = 0;
+    while ($hits > 0) {
+        $at = \Runtime\Unsafe\offset($p, $pos);
+        $h = \Runtime\Unsafe\find($at, $n - $pos, $q, $sLen);
+        \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $w), $at, $h);
+        \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $w + $h), $r, $rLen);
+        $w = $w + $h + $rLen;
+        $pos = $pos + $h + $sLen;
+        $hits = $hits - 1;
+    }
+    \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $w), \Runtime\Unsafe\offset($p, $pos), $n - $pos);
     return $out;
 }
 
@@ -387,17 +459,9 @@ function substr_count(string $haystack, string $needle, int $offset = 0, ?int $l
         if ($length < 0 || $length > $hl - $offset) {
             throw new \ValueError('substr_count(): Argument #4 ($length) must be contained in argument #1 ($haystack)');
         }
-        $haystack = \substr($haystack, $offset, $length);
-    } elseif ($offset > 0) {
-        $haystack = \substr($haystack, $offset);
+        $hl = $offset + $length;
     }
-    $count = 0;
-    $pos = \strpos($haystack, $needle, 0);
-    while ($pos !== false) {
-        $count = $count + 1;
-        $pos = \strpos($haystack, $needle, $pos + $nl);
-    }
-    return $count;
+    return \__mc_count_hits($haystack, $offset, $hl, $needle);
 }
 
 /**

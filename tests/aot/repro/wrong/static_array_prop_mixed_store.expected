@@ -1,0 +1,15 @@
+array(2) {
+  ["a"]=>
+  int(1)
+  ["b"]=>
+  array(1) {
+    [0]=>
+    int(2)
+  }
+}
+NULL
+array(1) {
+  [0]=>
+  int(3)
+}
+TypeError: Cannot assign string to property R::$acc of type array

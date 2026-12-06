@@ -45,6 +45,7 @@ class Exception implements Throwable
     /** @var string[] */ public array $traceNames = [];
     /** @var int[] */ public array $traceLines = [];
     /** @var string[] */ public array $traceFiles = [];
+    /** The arguments of the frames this Throwable left (php's trace args keep them alive, #841). @var mixed[] */ public array $traceArgs = [];
     /** php keeps the frames here; ours live in traceNames/traceLines. Declared so reflection (symfony/polyfill-deepclone resets it on a prototype) finds it. */
     private array $trace = [];
     private ?Throwable $previous;
@@ -70,7 +71,8 @@ class Exception implements Throwable
         $n = \count($this->traceNames);
         $i = 0;
         while ($i < $n) {
-            $s = $s . "#" . $i . " " . (($this->traceFiles[$i] ?? '') !== '' ? $this->traceFiles[$i] : $this->file) . "(" . $this->traceLines[$i] . "): " . $this->traceNames[$i] . "()\n";
+            $f = ($this->traceFiles[$i] ?? '') !== '' ? $this->traceFiles[$i] : $this->file;
+            $s = $s . "#" . $i . " " . ($f === "\0" ? "[internal function]" : $f . "(" . $this->traceLines[$i] . ")") . ": " . $this->traceNames[$i] . "()\n";
             $i = $i + 1;
         }
         return $s . "#" . $n . " {main}";
@@ -90,6 +92,7 @@ class Error implements Throwable
     /** @var string[] */ public array $traceNames = [];
     /** @var int[] */ public array $traceLines = [];
     /** @var string[] */ public array $traceFiles = [];
+    /** The arguments of the frames this Throwable left (php's trace args keep them alive, #841). @var mixed[] */ public array $traceArgs = [];
     /** php keeps the frames here; ours live in traceNames/traceLines. Declared so reflection (symfony/polyfill-deepclone resets it on a prototype) finds it. */
     private array $trace = [];
     private ?Throwable $previous;
@@ -115,7 +118,8 @@ class Error implements Throwable
         $n = \count($this->traceNames);
         $i = 0;
         while ($i < $n) {
-            $s = $s . "#" . $i . " " . (($this->traceFiles[$i] ?? '') !== '' ? $this->traceFiles[$i] : $this->file) . "(" . $this->traceLines[$i] . "): " . $this->traceNames[$i] . "()\n";
+            $f = ($this->traceFiles[$i] ?? '') !== '' ? $this->traceFiles[$i] : $this->file;
+            $s = $s . "#" . $i . " " . ($f === "\0" ? "[internal function]" : $f . "(" . $this->traceLines[$i] . ")") . ": " . $this->traceNames[$i] . "()\n";
             $i = $i + 1;
         }
         return $s . "#" . $n . " {main}";
@@ -445,4 +449,42 @@ function assert(mixed $assertion, mixed $description = null): bool
     if ($description instanceof Throwable) { throw $description; }
     if (is_string($description) && $description !== '') { throw new AssertionError($description); }
     throw new AssertionError('assert(false)');
+}
+
+/**
+ * A float into an int sink (a parameter, a property, a return; {@see \Compile\Mir\Passes\TypeCheck::intSink}): NaN,
+ * an infinity or a value out of the int range raise `$err` (php's text for that sink); a fractional value php only
+ * deprecates ("Implicit conversion from float 2.5 to int loses precision") raises that text (a deprecation throws).
+ */
+function __mir_float_int_sink(float $f, string $err): int
+{
+    if (!($f >= -9.2233720368547758E+18 && $f < 9.2233720368547758E+18)) {
+        throw new TypeError($err);
+    }
+    if (\floor($f) != $f) {
+        throw new TypeError('Implicit conversion from float ' . $f . ' to int loses precision');
+    }
+    return (int)$f;
+}
+
+/**
+ * A string into an int sink: a non-numeric string, or a float-string out of the int range, raises `$err`; a
+ * fractional float-string raises php's deprecation text ("Implicit conversion from float-string "2.5" to int …").
+ */
+function __mir_string_int_sink(string $s, string $err): int
+{
+    if (!\is_numeric($s)) {
+        throw new TypeError($err);
+    }
+    if (\is_int($s + 0)) {
+        return (int)$s;
+    }
+    $f = (float)$s;
+    if (!($f >= -9.2233720368547758E+18 && $f < 9.2233720368547758E+18)) {
+        throw new TypeError($err);
+    }
+    if (\floor($f) != $f) {
+        throw new TypeError('Implicit conversion from float-string "' . $s . '" to int loses precision');
+    }
+    return (int)$f;
 }

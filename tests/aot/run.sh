@@ -2,7 +2,7 @@
 #
 # Manticore AOT test runner.
 #
-# Compiles every case under tests/aot/cases via `bin/manticore`,
+# Compiles every case under tests/aot/cases via `bin/manticore` (`MANTICORE=<path>` overrides),
 # runs the resulting binary, and diffs stdout against the matching
 # .out file under tests/aot/expected.
 #
@@ -32,7 +32,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
-MANTICORE="$ROOT/bin/manticore"
+MANTICORE="${MANTICORE:-$ROOT/bin/manticore}"
 CASES="$ROOT/tests/aot/cases"
 EXPECTED="$ROOT/tests/aot/expected"
 WORK="$ROOT/tests/aot/.work"

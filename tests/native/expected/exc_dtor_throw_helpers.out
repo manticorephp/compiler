@@ -1,0 +1,17 @@
+cell body
+dtor cell
+caught RuntimeException: from cell
+cm body
+box dtor
+dtor in-box
+caught RuntimeException: from in-box
+dtor fin
+caught RuntimeException: from fin
+  prev LogicException: pending
+dtor deep0
+dtor deep1
+dtor deep2
+caught RuntimeException: from deep2
+  prev RuntimeException: from deep1
+  prev RuntimeException: from deep0
+end

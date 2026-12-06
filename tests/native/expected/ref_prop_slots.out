@@ -1,0 +1,9 @@
+[[1,102,3],["a","Z"],{"x":10,"new":7}]
+101 p! 101
+42 42
+1039
+5
+Cannot assign string to reference held by property Point::$x of type int
+2 3
+102 p! 103 200049
+flat

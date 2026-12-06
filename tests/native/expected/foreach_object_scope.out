@@ -1,0 +1,16 @@
+global a=1
+P::inside a=1
+P::inside b=2
+P::inside c=3
+global Q a=1
+global Q d=d
+Q::sub a=1
+Q::sub b=2
+Q::sub d=d
+Q::sub e=5
+P::inside a=1
+P::inside b=2
+P::inside c=3
+P::inside d=d
+400000
+flat

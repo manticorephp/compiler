@@ -539,6 +539,12 @@ trait EmitLlvmObjects
                 $cr = $this->ssa->allocReg();
                 $out .= $this->ctorCallIr($cr, $cd->name, $this->lsbTarget($ctorClass, '__construct', $cd->name), $argList);
                 $out .= $padDrops;
+            } elseif ($spreadArr !== '') {
+                // no constructor: a positional surplus is ignored, a string key is php's "Unknown named parameter"
+                $out .= $this->arrayCountFromPtrIr($spreadArr);
+                $cnt = $this->lastValue;
+                [$hs, $hit, $npos] = $this->emitSpreadNameHits($spreadArr, [], $cnt);
+                $out .= $hs . $this->emitSpreadUnknownNameCheck($spreadArr, $cnt, $npos, $hit, []);
             }
             // The MIR node is typed CELL (`new_dyn %n() : cell`), so the value
             // has to BE one — this stored the bare `ptrtoint` instead, and every
@@ -867,7 +873,7 @@ trait EmitLlvmObjects
                     // raw-payload by-ref param: hand over an untagged scratch
                     // slot and re-box what the ctor left. Passing the cell slot
                     // makes the ctor dereference the tag bits.
-                    $out .= $this->emitByRefCellUnboxArg($a, $ptypes[$ai + 1] ?? null);
+                    $out .= $this->emitByRefCellUnboxArg($a, $ptypes[$ai + 1] ?? null, $this->byRefArgErrCtx($ctorClass . '____construct', $ai + 1));
                     $reboxSlots[] = $this->refBoxSlot;
                     $reboxTmps[] = $this->refBoxTmp;
                 } elseif ($this->argIsByRef($mask, $ai + 1, $a)
@@ -1563,7 +1569,7 @@ trait EmitLlvmObjects
         // `$cell->prop` — a tagged object cell (array_first over an obj array,
         // a `mixed` field, a json_decode stdClass): resolve the holder's slot.
         if ($pa->object->type->kind === Type::KIND_CELL) {
-            $cr = $this->emitCellPropertyRead($pa);
+            $cr = $this->erasedRecvJoin($this->emitCellPropertyRead($pa));
             return $this->unboxNarrowedObjRead($pa, $cr);
         }
         if ($pa->object->type->kind === Type::KIND_UNION) {
@@ -1628,7 +1634,7 @@ trait EmitLlvmObjects
         // the real holder lays $prop elsewhere. Recover the class at runtime from
         // the object's class_id and read $prop's REAL per-holder offset.
         if ($pa->object->type->kind === Type::KIND_UNKNOWN) {
-            $rr = $this->emitRawPropByClassId($pa);
+            $rr = $this->erasedRecvJoin($this->emitRawPropByClassId($pa));
             return $this->unboxNarrowedObjRead($pa, $rr);
         }
         // The class is KNOWN but does not put `$prop` anywhere — neither on
@@ -1645,7 +1651,7 @@ trait EmitLlvmObjects
         // does exactly that — `fn &() => $this->instanceof` sits in the app
         // Kernel and is bound to a PhpFileLoader.
         if (!$this->propHasTypedSlot($pa->object, $pa->property)) {
-            $rr = $this->emitRawPropByClassId($pa);
+            $rr = $this->erasedRecvJoin($this->emitRawPropByClassId($pa));
             return $this->unboxNarrowedObjRead($pa, $rr);
         }
         $out = $this->emitNode($pa->object);
@@ -1847,7 +1853,8 @@ trait EmitLlvmObjects
             }
             $bodies .= $this->emitFixedPropLoad($obj, $cd, $prop);
             $fv = $this->lastValue;
-            if ($fresh) { $bodies .= $this->rcRetainReg($fv, 'cell'); }
+            // (a typed-array slot boxed a cellified copy: already the +1)
+            if ($fresh && $this->fixedPropLoadBorrows($cd, $prop)) { $bodies .= $this->rcRetainReg($fv, 'cell'); }
             $bodies .= '  store i64 ' . $fv . ', ptr ' . $res . "\n";
             $bodies .= '  br label %' . $end . "\n";
         }
@@ -1917,6 +1924,7 @@ trait EmitLlvmObjects
         $hasBag = $this->bagClassNames() !== [];
         /** @var string[] $outChunks */
         $outChunks = [$this->emitNode($pa->object)];
+        $outChunks[] = $this->erasedRecvGuard($pa);
         $outChunks[] = $this->cellToPtr();
         $objPtr = $this->lastValue;
         // An ENUM case reaching here through an erased carrier — `$e->name` where
@@ -1945,8 +1953,10 @@ trait EmitLlvmObjects
         // Runtime dispatch on the object's class_id. Fixed-slot-only reads are
         // extracted once per property: the caller keeps only the object coercion
         // and a normal call, while the helper owns the shared switch.
-        if (\count($fixed) + \count($enumArms) + \count($magic) > 1 || $hooked) {
-            $helper = $this->cellPropertyReadHelper($prop, $fixed, $enumArms, $magic, $hasBag, $this->own->hookFreshRead($pa), $pa->initCheck);
+        // (a fresh read too: its arms agree on a +1 only in the helper)
+        $freshRead = $this->own->hookFreshRead($pa);
+        if (\count($fixed) + \count($enumArms) + \count($magic) > 1 || $hooked || $freshRead) {
+            $helper = $this->cellPropertyReadHelper($prop, $fixed, $enumArms, $magic, $hasBag, $freshRead, $pa->initCheck);
             $r = $this->ssa->allocReg();
             $outChunks[] = '  ' . $r . ' = call i64 ' . $helper . '(ptr ' . $objPtr . ")\n";
             $this->lastValue = $r;
@@ -2154,6 +2164,15 @@ trait EmitLlvmObjects
      * cell by the slot's declared type (an untyped / cell slot already holds a
      * cell → passthrough). lastValue ← the cell.
      */
+    /** Does {@see emitFixedPropLoad} hand back a borrow of the slot (else a fresh cellified copy of a typed array)? */
+    private function fixedPropLoadBorrows(ClassDef $cd, string $prop): bool
+    {
+        $pt = $cd->propertyTypes[$prop] ?? null;
+        if ($pt !== null && $this->isEnumType($pt)) { return true; }
+        if (($cd->propertyArrayHinted[$prop] ?? false) && ($pt === null || $pt->kind === Type::KIND_UNKNOWN)) { return true; }
+        return $pt === null || $pt->kind !== Type::KIND_ARRAY || $this->boxRawValueBorrows($pt);
+    }
+
     private function emitFixedPropLoad(string $objPtr, ClassDef $cd, string $prop): string
     {
         $off = $cd->propertyOffset($prop);
@@ -2291,6 +2310,106 @@ trait EmitLlvmObjects
     }
 
     /**
+     * The receiver word of an erased property read (lastValue) must be an object: php reads a
+     * property of null / a scalar / an array as a warning and null; here a plain read throws
+     * `Error: Attempt to read property "p" on <type>` and an isset / `??` operand
+     * ({@see $propQuietRead}) reads null. Masking the word to a pointer and dispatching on its
+     * class id dereferenced 0 or a payload. A raw untagged non-zero word below 2^48 is an object
+     * pointer (an UNKNOWN receiver rides raw); an untagged word above it is a float. Opens a frame
+     * {@see erasedRecvJoin} closes. Leaves lastValue the receiver word.
+     */
+    private function erasedRecvGuard(PropertyAccess_ $pa): string
+    {
+        $out = $this->coerceToI64();
+        $w = $this->lastValue;
+        $quiet = $this->propQuietRead === $pa;
+        if ($quiet) { $this->propQuietRead = null; }
+        $istag = $this->ssa->allocReg();
+        $sh = $this->ssa->allocReg();
+        $nib = $this->ssa->allocReg();
+        $zero = $this->ssa->allocReg();
+        $out .= '  ' . $istag . ' = icmp ugt i64 ' . $w . ", -4503599627370496\n";
+        $out .= '  ' . $sh . ' = lshr i64 ' . $w . ", 48\n";
+        $out .= '  ' . $nib . ' = and i64 ' . $sh . ", 15\n";
+        $out .= '  ' . $zero . ' = icmp eq i64 ' . $w . ", 0\n";
+        $isNull = $this->erOr($this->erTag($istag, $nib, \Compile\MemoryAbi::CELL_TAG_NULL, $out), $zero, $out);
+        $isInt = $this->erOr($this->erTag($istag, $nib, \Compile\MemoryAbi::CELL_TAG_INT, $out),
+            $this->erTag($istag, $nib, \Compile\MemoryAbi::CELL_TAG_BIGINT, $out), $out);
+        $isStr = $this->erTag($istag, $nib, \Compile\MemoryAbi::CELL_TAG_PTR, $out);
+        $isBool = $this->erTag($istag, $nib, \Compile\MemoryAbi::CELL_TAG_BOOL, $out);
+        $bit = $this->ssa->allocReg();
+        $one = $this->ssa->allocReg();
+        $isT = $this->ssa->allocReg();
+        $isF = $this->ssa->allocReg();
+        $big = $this->ssa->allocReg();
+        $rawF = $this->ssa->allocReg();
+        $out .= '  ' . $bit . ' = and i64 ' . $w . ", 1\n";
+        $out .= '  ' . $one . ' = icmp eq i64 ' . $bit . ", 1\n";
+        $out .= '  ' . $isT . ' = and i1 ' . $isBool . ', ' . $one . "\n";
+        $out .= '  ' . $isF . ' = xor i1 ' . $isT . ', ' . $isBool . "\n";
+        // untagged and past the 48-bit pointer range: a raw double
+        $out .= '  ' . $big . ' = icmp uge i64 ' . $w . ", 281474976710656\n";
+        $out .= '  ' . $rawF . ' = select i1 ' . $istag . ', i1 false, i1 ' . $big . "\n";
+        $isFloat = $this->erOr($rawF, $this->erTag($istag, $nib, \Compile\MemoryAbi::CELL_TAG_FLOAT, $out), $out);
+        $isArr = $this->erTag($istag, $nib, \Compile\MemoryAbi::CELL_TAG_ARRAY, $out);
+        $head = 'Attempt to read property "' . $pa->property . '" on ';
+        $arms = [[$isNull, $head . 'null'], [$isInt, $head . 'int'], [$isStr, $head . 'string'],
+            [$isT, $head . 'true'], [$isF, $head . 'false'], [$isFloat, $head . 'float'], [$isArr, $head . 'array']];
+        if (!$quiet) {
+            $out .= $this->emitColdRaise($arms, 'Error');
+            $this->erRecvNul[] = '';
+            $this->erRecvSlot[] = '';
+        } else {
+            $any = $arms[0][0];
+            for ($i = 1; $i < \count($arms); $i++) { $any = $this->erOr($any, $arms[$i][0], $out); }
+            $slot = $this->ssa->allocReg();
+            $nul = $this->ssa->allocLabel('erq.null');
+            $go = $this->ssa->allocLabel('erq.read');
+            $out .= '  ' . $slot . " = alloca i64\n";
+            $out .= '  br i1 ' . $any . ', label %' . $nul . ', label %' . $go . "\n" . $go . ":\n";
+            $this->erRecvNul[] = $nul;
+            $this->erRecvSlot[] = $slot;
+        }
+        $this->lastValue = $w;
+        $this->lastValueType = 'i64';
+        return $out;
+    }
+
+    /** i1: the word is tagged `$tag` ({@see erasedRecvGuard}). */
+    private function erTag(string $istag, string $nib, int $tag, string &$out): string
+    {
+        $c = $this->ssa->allocReg();
+        $a = $this->ssa->allocReg();
+        $out .= '  ' . $c . ' = icmp eq i64 ' . $nib . ', ' . (string)$tag . "\n";
+        $out .= '  ' . $a . ' = and i1 ' . $istag . ', ' . $c . "\n";
+        return $a;
+    }
+
+    private function erOr(string $a, string $b, string &$out): string
+    {
+        $o = $this->ssa->allocReg();
+        $out .= '  ' . $o . ' = or i1 ' . $a . ', ' . $b . "\n";
+        return $o;
+    }
+
+    /** Close the frame {@see erasedRecvGuard} opened: a quiet read joins its null arm here. */
+    private function erasedRecvJoin(string $out): string
+    {
+        $nul = \array_pop($this->erRecvNul) ?? '';
+        $slot = \array_pop($this->erRecvSlot) ?? '';
+        if ($nul === '') { return $out; }
+        $out .= $this->coerceToI64();
+        $end = $this->ssa->allocLabel('erq.end');
+        $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $slot . "\n  br label %" . $end . "\n";
+        $out .= $nul . ":\n  store i64 " . (string)\Compile\MemoryAbi::CELL_NULL . ', ptr ' . $slot . "\n  br label %" . $end . "\n";
+        $v = $this->ssa->allocReg();
+        $out .= $end . ":\n  " . $v . ' = load i64, ptr ' . $slot . "\n";
+        $this->lastValue = $v;
+        $this->lastValueType = 'i64';
+        return $out;
+    }
+
+    /**
      * `$x->prop` where `$x` is KIND_UNKNOWN. Recover the runtime class from the
      * object's class_id and read `$prop` at its REAL per-holder offset, BOXED by
      * that slot's declared type so the result is a self-describing tagged cell
@@ -2312,6 +2431,7 @@ trait EmitLlvmObjects
         // a hook arm hands back a +1: then the read is fresh and the slot arms take one too
         $fresh = $this->own->hookFreshRead($pa);
         $out = $this->emitNode($pa->object);
+        $out .= $this->erasedRecvGuard($pa);
         $out .= $this->cellToPtr();
         $objPtr = $this->lastValue;
         // No class declares `$prop`: only a bag object can hold it; anything else
@@ -3915,7 +4035,16 @@ trait EmitLlvmObjects
     {
         $k = $def->kind;
         return $k === Node::KIND_INT_CONST || $k === Node::KIND_BOOL_CONST
-            || $k === Node::KIND_STRING_CONST || $k === Node::KIND_FLOAT_CONST;
+            || $k === Node::KIND_STRING_CONST || $k === Node::KIND_FLOAT_CONST || self::globalInitEmptyArray($def);
+    }
+
+    /**
+     * `static array $xs = []`: the immortal empty singleton as a link-time constant, not the zero word — a library
+     * runs no runtime initialiser, and a null array pointer is a `?array`'s null (#824).
+     */
+    private static function globalInitEmptyArray(Node $def): bool
+    {
+        return $def instanceof \Compile\Mir\ArrayLit && $def->elements === [] && \Compile\Debug::$emptyArraySingleton;
     }
 
     /**
@@ -3935,6 +4064,7 @@ trait EmitLlvmObjects
         if ($k === Node::KIND_FLOAT_CONST) {
             return 'bitcast (double ' . $this->formatFloat($def->value) . ' to i64)';
         }
+        if (self::globalInitEmptyArray($def)) { return 'ptrtoint (ptr ' . $this->emptyArraySingletonPtr() . ' to i64)'; }
         return '0';
     }
 
@@ -7652,6 +7782,7 @@ trait EmitLlvmObjects
     private function emitIssetTarget(Node $t): string
     {
         if ($t->kind === Node::KIND_DYN_PROP) { $this->dynQuietRead = $t; }
+        if ($t->kind === Node::KIND_PROPERTY_ACCESS) { $this->propQuietRead = $t; }
         // `isset($map[$k]->p[$x])`: nothing behind a missing element is set. The element once
         // into a hidden local, its property's own isset guards the index below it.
         if ($t->kind === Node::KIND_ARRAY_ACCESS) {
@@ -7760,7 +7891,14 @@ trait EmitLlvmObjects
                 if ($keyIsCell || $keyIsString) {
                     $out .= $this->keyTempRelease($aa->index, $key, $keyIsCell);
                 }
-                return $out . $this->lookupPresent($aa, $val);
+                $out .= $this->lookupPresent($aa, $val);
+                // the answer is a scalar: a fresh base (`isset(self::TABLE[$k])` builds the constant's
+                // array per evaluation) is dropped here, as the plain read drops it — it leaked per call
+                $set = $this->lastValue;
+                $out .= $this->baseTempRelease($aa->array, $arr, true, Type::bool_());
+                $this->lastValue = $set;
+                $this->lastValueType = 'i64';
+                return $out;
             }
             // String receiver: isset($s[$i]) — the binary-safe length lives in
             // the header (at ptr-16), NOT at ptr (that's the first data byte),
@@ -7974,6 +8112,275 @@ trait EmitLlvmObjects
         return $out;
     }
 
+    /**
+     * The containers of nested unset target `$aa` (root first, the outer level last) that are erased, each class-tested
+     * before the array walk runs (php's FETCH_DIM_UNSET, then UNSET_DIM on the outer one): an array goes on, null unsets
+     * nothing (to `$endL`), an object walks the rest through offsetGet ({@see emitUnsetObjChain}; without ArrayAccess
+     * classes php's "Cannot use object of type C as array"), a string / false / another scalar raises php's Error. ''
+     * when no container is erased or a key is not side-effect free (each guard reads the levels again).
+     */
+    private function emitUnsetLevelGuards(\Compile\Mir\ArrayAccess_ $aa, string $endL): string
+    {
+        /** @var Node[] $conts */
+        $conts = [];
+        /** @var Node[] $keys */
+        $keys = [];
+        $node = $aa;
+        $any = false;
+        while ($node instanceof \Compile\Mir\ArrayAccess_) {
+            $ik = $node->index->kind;
+            if ($ik !== Node::KIND_LOAD_LOCAL && $ik !== Node::KIND_INT_CONST && $ik !== Node::KIND_STRING_CONST && !$this->isPreEvaluated($node->index)) { return ''; }
+            $keys[] = $node->index;
+            $conts[] = $node->array;
+            $ck = $node->array->type->kind;
+            $cc = $node->array->type->class ?? '';
+            // php's ArrayObject / ArrayIterator answer their storage's element itself: the array walk below is theirs
+            if ($ck === Type::KIND_OBJ && $cc !== '' && ($this->classIsA($cc, 'ArrayObject') || $this->classIsA($cc, 'ArrayIterator'))) { return ''; }
+            if ($ck === Type::KIND_CELL || ($ck === Type::KIND_UNKNOWN && !($node->array instanceof \Compile\Mir\ArrayAccess_) && $this->reevaluableBase($node->array))
+                || (($ck === Type::KIND_OBJ || $ck === Type::KIND_STRING) && $node !== $aa)) { $any = true; }
+            $node = $node->array;
+        }
+        if (!$any) { return ''; }
+        $conts = \array_reverse($conts);
+        $keys = \array_reverse($keys);
+        $n = \count($keys);
+        $out = '';
+        foreach ($conts as $i => $c) {
+            $ck = $c->type->kind;
+            if ($ck === Type::KIND_OBJ && $i < $n - 1) {
+                // an object the front end typed, not the outer level: the rest goes through its offsetGet
+                $out .= $this->emitUnsetObjChain($c, \array_slice($keys, $i));
+                $out .= '  br label %' . $endL . "\n" . $this->ssa->allocLabel('nunset.dead') . ":\n";
+                break;
+            }
+            if ($ck === Type::KIND_STRING && $i < $n - 1) {
+                // a string the front end typed, not the outer level: an absent one unsets nothing, else php's Error
+                $out .= $this->emitNode($c);
+                $out .= $this->coerceToI64();
+                $sNull = $this->ssa->allocReg();
+                $sL = $this->ssa->allocLabel('nunset.str');
+                $out .= '  ' . $sNull . ' = icmp eq i64 ' . $this->lastValue . ", 0\n";
+                $out .= '  br i1 ' . $sNull . ', label %' . $endL . ', label %' . $sL . "\n" . $sL . ":\n";
+                if ($this->unsetStrKeyConst($keys[$i])) {
+                    $out .= $this->emitThrowIf('true', 'Error', $this->unsetStrFetchMsg($keys[$i]));
+                } else {
+                    $out .= $this->emitUnsetStrFetchRt('true', $keys[$i]);
+                }
+                $out .= '  br label %' . $endL . "\n" . $this->ssa->allocLabel('nunset.dead') . ":\n";
+                break;
+            }
+            if ($ck !== Type::KIND_CELL && !($ck === Type::KIND_UNKNOWN && !($c instanceof \Compile\Mir\ArrayAccess_) && $this->reevaluableBase($c))) { continue; }
+            $out .= $this->emitNode($c);
+            $out .= $this->coerceToI64();
+            $v = $this->lastValue;
+            $out .= $this->cellTagIr($v);
+            $tag = $this->cellTagReg;
+            $isArr = $this->ssa->allocReg();
+            $arrL = $this->ssa->allocLabel('nunset.arr');
+            $chkL = $this->ssa->allocLabel('nunset.chk');
+            $out .= '  ' . $isArr . ' = icmp eq i64 ' . $tag . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_ARRAY . "\n";
+            $out .= '  br i1 ' . $isArr . ', label %' . $arrL . ', label %' . $chkL . "\n" . $chkL . ":\n";
+            $isNull = $this->ssa->allocReg();
+            $errL = $this->ssa->allocLabel('nunset.err');
+            $out .= '  ' . $isNull . ' = icmp eq i64 ' . $v . ', ' . (string)\Compile\MemoryAbi::CELL_NULL . "\n";
+            $out .= '  br i1 ' . $isNull . ', label %' . $endL . ', label %' . $errL . "\n" . $errL . ":\n";
+            $isObj = $this->ssa->allocReg();
+            $out .= '  ' . $isObj . ' = icmp eq i64 ' . $tag . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_OBJ . "\n";
+            if ($this->moduleHasArrayAccess()) {
+                $objL = $this->ssa->allocLabel('nunset.obj');
+                $scL = $this->ssa->allocLabel('nunset.scalar');
+                $out .= '  br i1 ' . $isObj . ', label %' . $objL . ', label %' . $scL . "\n" . $objL . ":\n";
+                $out .= $this->emitUnsetObjChain($c, \array_slice($keys, $i));
+                $out .= '  br label %' . $endL . "\n" . $scL . ":\n";
+            } else {
+                $out .= $this->emitThrowIfClassMsg($isObj, $c, 'Cannot use object of type ', ' as array', []);
+            }
+            $isStr = $this->ssa->allocReg();
+            $out .= '  ' . $isStr . ' = icmp eq i64 ' . $tag . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_PTR . "\n";
+            if ($i === $n - 1 || $this->unsetStrKeyConst($keys[$i])) {
+                $out .= $this->emitThrowIf($isStr, 'Error', $i === $n - 1 ? 'Cannot unset string offsets' : $this->unsetStrFetchMsg($keys[$i]));
+            } else {
+                $out .= $this->emitUnsetStrFetchRt($isStr, $keys[$i]);
+            }
+            $isFalse = $this->ssa->allocReg();
+            $out .= '  ' . $isFalse . ' = icmp eq i64 ' . $v . ', ' . (string)\Compile\MemoryAbi::cellHeader(\Compile\MemoryAbi::CELL_TAG_BOOL) . "\n";
+            $out .= $this->emitThrowIf($isFalse, 'Error', 'Automatic conversion of false to array is deprecated');
+            $out .= $this->emitThrowIf('true', 'Error', 'Cannot unset offset in a non-array variable');
+            $out .= '  br label %' . $endL . "\n" . $arrL . ":\n";
+        }
+        $this->lastValue = '0';
+        $this->lastValueType = 'i64';
+        return $out;
+    }
+
+    /** The message of a string container fetched with key `$key` is known at compile time: a constant, or an int. */
+    private function unsetStrKeyConst(Node $key): bool
+    {
+        $k = $key->type->kind;
+        return $key instanceof \Compile\Mir\StringConst || $key instanceof \Compile\Mir\IntConst
+            || ($k !== Type::KIND_STRING && $k !== Type::KIND_CELL);
+    }
+
+    /**
+     * When `$isStr`: php's Error for a string fetched with the run-time string / cell key `$key` ({@see unsetStrFetchMsg}):
+     * an int (cell) or an integer-led string "Cannot use string offset as an array", any other string "Cannot unset
+     * string offsets" (`@__mir_str_int_lead`). ponytail: a float / bool / null cell key raises the first, without php's
+     * "String offset cast occurred" warning (as native)
+     */
+    private function emitUnsetStrFetchRt(string $isStr, Node $key): string
+    {
+        $this->libcExtra['__mir_str_int_lead'] = self::strIntLeadIr();
+        $strL = $this->ssa->allocLabel('nunset.skey');
+        $goL = $this->ssa->allocLabel('nunset.sgo');
+        $out = '  br i1 ' . $isStr . ', label %' . $strL . ', label %' . $goL . "\n" . $strL . ":\n";
+        $out .= $this->emitNode($key);
+        $out .= $this->coerceToI64();
+        $kv = $this->lastValue;
+        $scanL = $this->ssa->allocLabel('nunset.sscan');
+        $arrL = $this->ssa->allocLabel('nunset.sarr');
+        if ($key->type->kind === Type::KIND_CELL) {
+            $out .= $this->cellTagIr($kv);
+            $ks = $this->ssa->allocReg();
+            $out .= '  ' . $ks . ' = icmp eq i64 ' . $this->cellTagReg . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_PTR . "\n";
+            $out .= '  br i1 ' . $ks . ', label %' . $scanL . ', label %' . $arrL . "\n" . $scanL . ":\n";
+            $pl = $this->ssa->allocReg();
+            $out .= '  ' . $pl . ' = and i64 ' . $kv . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
+            $kv = $pl;
+        } else {
+            $out .= '  br label %' . $scanL . "\n" . $scanL . ":\n";
+        }
+        $kp = $this->ssa->allocReg();
+        $out .= '  ' . $kp . ' = inttoptr i64 ' . $kv . " to ptr\n";
+        $lead = $this->ssa->allocReg();
+        $out .= '  ' . $lead . ' = call i1 @__mir_str_int_lead(ptr ' . $kp . ")\n";
+        $out .= $this->emitThrowIf($lead, 'Error', 'Cannot use string offset as an array');
+        $out .= $this->emitThrowIf('true', 'Error', 'Cannot unset string offsets');
+        $out .= '  br label %' . $arrL . "\n" . $arrL . ":\n";
+        $out .= $this->emitThrowIf('true', 'Error', 'Cannot use string offset as an array');
+        $out .= '  br label %' . $goL . "\n" . $goL . ":\n";
+        return $out;
+    }
+
+    /**
+     * `i1 @__mir_str_int_lead(ptr s)`: the NUL-terminated `s` reads as an integer, garbage after it allowed ({@see intLeadRe}):
+     * optional whitespace, a sign, digits within int64, not followed by `.digit` or an exponent.
+     */
+    private static function strIntLeadIr(): string
+    {
+        return "define i1 @__mir_str_int_lead(ptr %s) {\nentry:\n  br label %ws\n"
+            . "ws:\n  %p = phi ptr [ %s, %entry ], [ %p1, %wsn ]\n  %c = load i8, ptr %p\n"
+            . "  %w1 = icmp eq i8 %c, 32\n  %w2 = icmp eq i8 %c, 9\n  %w3 = icmp eq i8 %c, 10\n  %w4 = icmp eq i8 %c, 13\n  %w5 = icmp eq i8 %c, 11\n  %w6 = icmp eq i8 %c, 12\n"
+            . "  %o1 = or i1 %w1, %w2\n  %o2 = or i1 %w3, %w4\n  %o3 = or i1 %w5, %w6\n  %o4 = or i1 %o1, %o2\n  %isws = or i1 %o4, %o3\n"
+            . "  br i1 %isws, label %wsn, label %sign\nwsn:\n  %p1 = getelementptr inbounds i8, ptr %p, i64 1\n  br label %ws\n"
+            . "sign:\n  %isp = icmp eq i8 %c, 43\n  %ism = icmp eq i8 %c, 45\n  %iss = or i1 %isp, %ism\n  %ps = getelementptr inbounds i8, ptr %p, i64 1\n"
+            . "  %d0 = select i1 %iss, ptr %ps, ptr %p\n  br label %dig\n"
+            . "dig:\n  %q = phi ptr [ %d0, %sign ], [ %q1, %acc ]\n  %v = phi i64 [ 0, %sign ], [ %v2, %acc ]\n  %n = phi i64 [ 0, %sign ], [ %n1, %acc ]\n"
+            . "  %dc = load i8, ptr %q\n  %ge0 = icmp uge i8 %dc, 48\n  %le9 = icmp ule i8 %dc, 57\n  %isd = and i1 %ge0, %le9\n  br i1 %isd, label %acc, label %end\n"
+            . "acc:\n  %big = icmp ugt i64 %v, 922337203685477580\n  %dz = zext i8 %dc to i64\n  %dd = sub i64 %dz, 48\n  %v10 = mul i64 %v, 10\n  %v2 = add i64 %v10, %dd\n"
+            . "  %neg = icmp slt i64 %v2, 0\n  %bad = or i1 %big, %neg\n  %q1 = getelementptr inbounds i8, ptr %q, i64 1\n  %n1 = add i64 %n, 1\n  br i1 %bad, label %no, label %dig\n"
+            . "end:\n  %none = icmp eq i64 %n, 0\n  br i1 %none, label %no, label %tail\n"
+            . "tail:\n  %q2 = getelementptr inbounds i8, ptr %q, i64 1\n  %isdot = icmp eq i8 %dc, 46\n  br i1 %isdot, label %dot, label %e0\n"
+            . "dot:\n  %c2 = load i8, ptr %q2\n  %g2 = icmp uge i8 %c2, 48\n  %l2 = icmp ule i8 %c2, 57\n  %f2 = and i1 %g2, %l2\n  br i1 %f2, label %no, label %yes\n"
+            . "e0:\n  %ise = icmp eq i8 %dc, 101\n  %isE = icmp eq i8 %dc, 69\n  %iee = or i1 %ise, %isE\n  br i1 %iee, label %ex, label %yes\n"
+            . "ex:\n  %c3 = load i8, ptr %q2\n  %s3p = icmp eq i8 %c3, 43\n  %s3m = icmp eq i8 %c3, 45\n  %s3 = or i1 %s3p, %s3m\n  br i1 %s3, label %exs, label %exd\n"
+            . "exs:\n  %q3 = getelementptr inbounds i8, ptr %q, i64 2\n  %c4 = load i8, ptr %q3\n  %g4 = icmp uge i8 %c4, 48\n  %l4 = icmp ule i8 %c4, 57\n  %f4 = and i1 %g4, %l4\n  br i1 %f4, label %no, label %yes\n"
+            . "exd:\n  %g3 = icmp uge i8 %c3, 48\n  %l3 = icmp ule i8 %c3, 57\n  %f3 = and i1 %g3, %l3\n  br i1 %f3, label %no, label %yes\n"
+            . "yes:\n  ret i1 true\nno:\n  ret i1 false\n}";
+    }
+
+    /**
+     * php's Error for a string an unset fetches constant / int key `$key` from (zend_check_string_offset): an integer or
+     * integer-led key "Cannot use string offset as an array", any other "Cannot unset string offsets".
+     */
+    private function unsetStrFetchMsg(Node $key): string
+    {
+        if ($key instanceof \Compile\Mir\StringConst && \preg_match(self::intLeadRe(), $key->value) !== 1) {
+            return 'Cannot unset string offsets';
+        }
+        return 'Cannot use string offset as an array';
+    }
+
+    /** A string php reads as an integer, garbage after it allowed (`_is_numeric_string_ex` answering IS_LONG). */
+    private static function intLeadRe(): string { return '/^[ \t\n\r\v\f]*[+-]?0*(?:[0-9]{1,18}|[0-8][0-9]{18}|9[01][0-9]{17}|92[01][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[01][0-9]{12}|9223372[0-9]{12})(?![0-9]|\.[0-9]|[eE][+-]?[0-9])/'; }
+
+    /**
+     * `unset($o[k1]…[kn])` with `$root` holding an object (php's FETCH_DIM_UNSET chain): each level but the last is the
+     * container's offsetGet, which must answer an object (php notices "Indirect modification of overloaded element of
+     * C has no effect" and unsets in a temporary: our rule, it throws); the last level is offsetUnset. A container that
+     * is not an ArrayAccess raises "Cannot use object of type C as array".
+     * @param Node[] $keys outermost first
+     */
+    private function emitUnsetObjChain(Node $root, array $keys): string
+    {
+        $out = '';
+        $recv = $root;
+        /** @var string[] $held */
+        $held = [];
+        $last = \count($keys) - 1;
+        foreach ($keys as $i => $k) {
+            $out .= $this->emitNode(new \Compile\Mir\Instanceof_($recv, 'ArrayAccess'));
+            $out .= $this->coerceToI64();
+            $notAa = $this->ssa->allocReg();
+            $out .= '  ' . $notAa . ' = icmp eq i64 ' . $this->lastValue . ", 0\n";
+            $out .= $this->emitThrowIfClassMsg($notAa, $recv, 'Cannot use object of type ', ' as array', $held);
+            if ($i === $last) {
+                $out .= $this->emitMethodCall(new \Compile\Mir\MethodCall_($recv, 'offsetUnset', [\Compile\Mir\IntConst::asWritten($k)], Type::void()));
+                break;
+            }
+            $hname = '__nug' . \str_replace('%', '', (string)$this->ssa->allocReg());
+            $hslot = $this->ssa->allocReg();
+            $this->locals->slots[$hname] = $hslot;
+            $out .= $this->localVarSlot($hslot);
+            $out .= $this->emitMethodCall(new \Compile\Mir\MethodCall_($recv, 'offsetGet', [\Compile\Mir\IntConst::asWritten($k)], Type::cell()));
+            $out .= $this->coerceToI64();
+            $v = $this->lastValue;
+            $out .= '  store i64 ' . $v . ', ptr ' . $hslot . "\n";
+            $out .= $this->cellTagIr($v);
+            $notObj = $this->ssa->allocReg();
+            $out .= '  ' . $notObj . ' = icmp ne i64 ' . $this->cellTagReg . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_OBJ . "\n";
+            $held[] = $hslot;
+            $out .= $this->emitThrowIfClassMsg($notObj, $recv, 'Indirect modification of overloaded element of ', ' has no effect', $held);
+            $recv = new \Compile\Mir\LoadLocal($hname, Type::cell());
+        }
+        foreach ($held as $hs) {
+            $hv = $this->ssa->allocReg();
+            $out .= '  ' . $hv . ' = load i64, ptr ' . $hs . "\n" . $this->rcReleaseReg($hv, 'cell');
+        }
+        $this->lastValue = '0';
+        $this->lastValueType = 'i64';
+        return $out;
+    }
+
+    /**
+     * Throw `Error($head . get_class($obj) . $tail)` when `$cond`; the cells in the `$held` slots are released first.
+     * @param string[] $held
+     */
+    private function emitThrowIfClassMsg(string $cond, Node $obj, string $head, string $tail, array $held): string
+    {
+        $thr = $this->ssa->allocLabel('nunset.throw');
+        $ok = $this->ssa->allocLabel('nunset.ok');
+        $out = '  br i1 ' . $cond . ', label %' . $thr . ', label %' . $ok . "\n" . $thr . ":\n";
+        // the message first (it names a held container's class), then the held cells go, then the throw
+        // ponytail: the message string is not released (a cold throw path)
+        $mname = '__num' . \str_replace('%', '', (string)$this->ssa->allocReg());
+        $mslot = $this->ssa->allocReg();
+        $this->locals->slots[$mname] = $mslot;
+        $out .= $this->localVarSlot($mslot);
+        $out .= $this->emitNode(new \Compile\Mir\Concat(new \Compile\Mir\Concat(new \Compile\Mir\StringConst($head, Type::string_()),
+            new \Compile\Mir\Call('get_class', [$obj], Type::string_())), new \Compile\Mir\StringConst($tail, Type::string_())));
+        $out .= $this->coerceToI64();
+        $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $mslot . "\n";
+        foreach ($held as $hs) {
+            $hv = $this->ssa->allocReg();
+            $out .= '  ' . $hv . ' = load i64, ptr ' . $hs . "\n" . $this->rcReleaseReg($hv, 'cell');
+        }
+        $out .= $this->emitNode(new \Compile\Mir\Throw_(new \Compile\Mir\NewObj('Error', [
+            new \Compile\Mir\LoadLocal($mname, Type::string_()), new \Compile\Mir\IntConst(0, Type::int_()), new \Compile\Mir\NullConst(Type::obj('Throwable')),
+        ], Type::obj('Error')), Type::void()));
+        $out .= '  br label %' . $ok . "\n" . $ok . ":\n";
+        return $out;
+    }
+
     private function emitUnset(Unset_ $n): string
     {
         $out = '';
@@ -8114,6 +8521,33 @@ trait EmitLlvmObjects
             }
             if ($t->kind === Node::KIND_ARRAY_ACCESS) {
                 $aa = $t;
+                // A nested unset whose levels are ERASED: each container is class-tested first
+                // ({@see emitUnsetLevelGuards}); the array walk below took an object / a scalar for a buffer header
+                // (SIGSEGV) and vivified past a null.
+                $nEndL = '';
+                $peMark = \count($this->preEvalNodes);
+                $peRel = '';
+                if ($aa->array instanceof \Compile\Mir\ArrayAccess_) {
+                    // a computed key is evaluated once, root level first, so the level guards may read the levels again
+                    /** @var \Compile\Mir\ArrayAccess_[] $lvls */
+                    $lvls = [];
+                    for ($x = $aa; $x instanceof \Compile\Mir\ArrayAccess_; $x = $x->array) { $lvls[] = $x; }
+                    foreach (\array_reverse($lvls) as $x) {
+                        $xk = $x->index->kind;
+                        if ($xk === Node::KIND_LOAD_LOCAL || $xk === Node::KIND_INT_CONST || $xk === Node::KIND_STRING_CONST) { continue; }
+                        $litMark = \count($this->litElemDropRegs);
+                        $out .= $this->emitNode($x->index);
+                        $out .= $this->preEvalTempOwner($x->index, $litMark);
+                        $peRel = $this->preEvalRelease . $peRel;
+                        $this->preEvalNodes[] = $x->index;
+                        $this->preEvalRegs[] = $this->lastValue;
+                        $this->preEvalTypes[] = $this->lastValueType;
+                    }
+                    $nEndL = $this->ssa->allocLabel('nunset.end');
+                    $g = $this->emitUnsetLevelGuards($aa, $nEndL);
+                    if ($g === '') { $nEndL = ''; }
+                    $out .= $g;
+                }
                 // An ERASED local base may hold an ArrayAccess object at run time:
                 // test the tag, an object arm calls offsetUnset (the array arm
                 // below took the object for a buffer header: SIGSEGV).
@@ -8172,8 +8606,7 @@ trait EmitLlvmObjects
                     // overwrite leak ({@see \Compile\Debug::$rcElemSlotDrop}).
                     // Read the word BEFORE the helper removes the entry; drop it
                     // after, so the array never observes a freed element.
-                    $sgBase = $this->superglobalCellBase($aa->array);
-                    $dropFlavor = $this->elemSlotDropFlavor($aa->array->type, $sgBase);
+                    $dropFlavor = $this->elemSlotDropFlavor($aa->array->type);
                     $curE = '';
                     if ($dropFlavor !== '') {
                         $curE = $this->ssa->allocReg();
@@ -8237,6 +8670,11 @@ trait EmitLlvmObjects
                 if ($uEndL !== '') {
                     $out .= '  br label %' . $uEndL . "\n" . $uEndL . ":\n";
                 }
+                if ($nEndL !== '') {
+                    $out .= '  br label %' . $nEndL . "\n" . $nEndL . ":\n";
+                }
+                $out .= $peRel;
+                $this->popPreEval($peMark);
             }
             // Property overloading: `unset($obj->undeclaredProp)` on a class
             // that defines __unset routes through `$obj->__unset('name')`.
@@ -9047,7 +9485,7 @@ trait EmitLlvmObjects
             ) {
                 // Cell lvalue → raw-payload by-ref param; see
                 // emitByRefCellUnboxArg. A vivified out-variable is exactly this.
-                $out .= $this->emitByRefCellUnboxArg($a, $ptypes[$ai] ?? null);
+                $out .= $this->emitByRefCellUnboxArg($a, $ptypes[$ai] ?? null, $this->byRefArgErrCtx($cls . '__' . $n->method, $ai));
                 $argList .= 'i64 ' . $this->lastValue;
                 $reboxSlots[] = $this->refBoxSlot;
                 $reboxTmps[] = $this->refBoxTmp;
@@ -11941,7 +12379,7 @@ trait EmitLlvmObjects
                 // slot and re-box afterwards; passing the cell slot itself makes
                 // the callee dereference the tag bits and `$obj->fill(1, $out)`
                 // read back float(6.36E-314).
-                $out .= $this->emitByRefCellUnboxArg($a, $ptypes[$ai + 1] ?? null);
+                $out .= $this->emitByRefCellUnboxArg($a, $ptypes[$ai + 1] ?? null, $this->byRefArgErrCtx($fallback . '__' . $mc->method, $ai + ($fbStatic ? 0 : 1)));
                 $argList .= ', i64 ' . $this->lastValue;
                 $reboxSlots[] = $this->refBoxSlot;
                 $reboxTmps[] = $this->refBoxTmp;
@@ -12608,81 +13046,28 @@ trait EmitLlvmObjects
     private function propStoreRetainType(\Compile\Mir\StoreProperty $n): ?Type { return $this->own->propStoreRetainType($n); }
 
     /**
-     * The release flavor for the value a property store OVERWRITES, or '' when
-     * the slot cannot say what it holds.
-     *
-     * A slot OWNS its value: every store retains (or moves) what it writes, and
-     * every read that outlives its statement co-owns — stored into a local
-     * ({@see \Compile\Mir\Ownership::propReadCoOwns}), or spilled across a call
-     * that may write the slot or suspend ({@see SpillFreshBases}). So the old
-     * value is always released. The refusals left are structural:
-     *   - a LIBRARY module ({@see EmitLlvm::$moduleIsLibrary}): its classes go
-     *     into a `.sig`, and a program compiled against an older one reads them;
-     *   - an extern class (its layout is foreign), a narrowed slot (a scalar);
-     *   - a CELL slot that is not boxed: a raw pointer whose static type claims
-     *     a tag it does not carry — `__mir_cell_drop` would dispatch on bits
-     *     that are an address;
-     *   - a value kind the rc vocabulary has no release for
-     *     ({@see EmitLlvm::discardReleaseFlavor} — '' for a #[Struct] / enum
-     *     ordinal / Ffi\Ptr).
+     * The release flavor for the value a property store OVERWRITES:
+     * {@see \Compile\Mir\Ownership::propSlotDropFlavor}, deepened to `…own` when
+     * this module's census proved the slot owns one ref per element.
      */
     private function propSlotDropsOldValue(\Compile\Mir\StoreProperty $n, ?Type $propType): string
     {
-        $dbg = \getenv('MANTICORE_DROP_TRACE') !== false;
-        $cls = $n->object->type->class ?? '';
-        if ($dbg) { \error_log('DROP? ' . $cls . '::' . $n->property); }
-        if ($this->moduleIsLibrary) { return $this->propDropRefused($dbg, 'library', true); }
-        // Compiler-owned MIR bodies: these internal classes can be absent from
-        // a target module's class table, which would silently disable the
-        // release exactly where it matters. The exact class-name guard is the
-        // proof, and target user objects cannot reach these compiler-only
-        // classes. Both declarations are source-level object references.
-        if ($n->property === 'body'
-            && ($cls === 'Compile\\Mir\\FunctionDef' || $cls === 'Compile\\Mir\\FunctionEmitFrame')) {
-            if ($dbg) { \error_log('  YES compiler-body obj'); }
-            return 'obj';
-        }
-        if ($cls === '' || !isset($this->classes[$cls])) { return $this->propDropRefused($dbg, 'class', false); }
-        $holder = $this->slotHolder($n->object, $n->property);
-        if ($holder === null || $holder->isExternClass) { return $this->propDropRefused($dbg, 'holder', $holder !== null); }
-        if ($holder->propertyWidth($n->property) !== 8) { return $this->propDropRefused($dbg, 'width', false); }
-        // A boxed CELL slot owns what it holds (every store takes a count, the
-        // class drop gives it back), so an overwrite gives the old one back by tag.
-        if ($this->cellPropBoxed($propType, $cls, $n->property)) {
-            if ($dbg) { \error_log('  YES cell'); }
-            return 'cell';
-        }
-        $t = $this->propStoreRetainType($n);
-        if ($t === null) { return $this->propDropRefused($dbg, 'type', false); }
-        if ($t->kind === Type::KIND_CELL) { return $this->propDropRefused($dbg, 'cell slot', true); }
-        $key = $this->cellPropKey($cls, $n->property);
-        // The slot owns the closure env it holds ({@see EmitLlvm::classDropFlavorFor}).
-        $flavor = $this->isClosureValueType($t) ? 'closure' : $this->discardReleaseFlavor($t);
+        $flavor = $this->own->propSlotDropFlavor($n, $propType);
+        if (!$this->isOwnElemFlavor($flavor)) { return $flavor; }
         // The slot owns one element ref per element (every store hands it a
         // reference that carries them — {@see EmitLlvm::$propOwnElem}), so it
         // gives one back on EVERY release. Without this the drop runs at rc > 0
         // whenever anything else holds the buffer, returns NOTHING, and strands
         // the ref its own store's retain took: `$m = build(); $h->set($m);` in a
         // loop leaked every key and value while the buffer itself was reclaimed.
-        if ($this->isOwnElemFlavor($flavor)
-            && isset($this->propOwnElem[$key])
+        $key = $this->cellPropKey($n->object->type->class ?? '', $n->property);
+        if (isset($this->propOwnElem[$key])
             && !isset($this->propOwnElemVeto[$key])
             && !isset($this->propOwnElemVeto[$n->property])
             && $this->propOwnElem[$key] === $flavor) {
-            if ($dbg) { \error_log('  YES ' . $flavor . 'own'); }
             return $flavor . 'own';
         }
-        if ($dbg) { \error_log('  YES ' . $flavor); }
         return $flavor;
-    }
-
-    /** A refusal of {@see propSlotDropsOldValue}, traced; `$residual` when the
-     *  slot may hold an rc value it now keeps (census `own.residual.prop-drop-*`). */
-    private function propDropRefused(bool $dbg, string $why, bool $residual): string
-    {
-        if ($dbg) { \error_log('  no: ' . $why); }
-        if ($residual && \Compile\Stats::$on) { \Compile\Stats::bump('own.residual.prop-drop-' . \str_replace(' ', '-', $why), 1); }
-        return '';
     }
 
     private function slotIsArrayHinted(Node $objExpr, string $prop, ?Type $propType): bool

@@ -2040,6 +2040,7 @@ function is_readable(string $path): bool
  */
 function unlink(string $filename, mixed $context = null): bool
 {
+    \__mc_realpath_cache(2);
     $path = $filename;
     if (\__mc_offload_active()) {
         \__mc_offload_cancel_point();

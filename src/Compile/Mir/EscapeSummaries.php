@@ -668,6 +668,17 @@ final class EscapeSummaries
     }
 
     /**
+     * A builtin that only BORROWS its array argument: reads it in place, never copies, keeps or writes
+     * it ({@see ForeachRefScope}; the native backend's scoped by-ref foreach). Both backends ask this one list.
+     */
+    public static function borrowsArrayArg(string $fn): bool
+    {
+        $p = \strrpos($fn, \chr(92));
+        $bare = $p === false ? $fn : \substr($fn, $p + 1);
+        return \in_array($bare, ['count', 'sizeof', 'implode', 'in_array', 'array_sum', 'array_key_exists'], true);
+    }
+
+    /**
      * Whether this builtin READS its arguments and keeps nothing. A NAME list
      * on purpose: the contract is php's, not our implementation's. `fwrite` /
      * `fputs` are NOT here — their stdlib body parks on back-pressure.
@@ -724,7 +735,7 @@ final class EscapeSummaries
                 'array_product', 'array_count_values', 'array_is_list', 'array_search',
                 'in_array', 'range', 'min', 'max', 'preg_match', 'preg_match_all',
                 'preg_replace', 'preg_split', 'preg_quote', 'preg_last_error', 'dirname',
-                'basename', 'pathinfo', 'microtime', 'hrtime', 'time', 'spl_object_id', '__mc_obj_addr',
+                'basename', 'pathinfo', 'microtime', 'hrtime', 'time', 'spl_object_id', '__mc_obj_addr', '__mc_array_id',
                 'spl_object_hash', 'get_class', 'get_parent_class', 'get_debug_type',
                 'gettype', 'method_exists', 'property_exists', 'class_exists',
                 'function_exists', 'is_a', 'is_subclass_of', 'fmod', 'pow', 'log', 'exp',

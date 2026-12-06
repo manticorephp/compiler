@@ -2269,6 +2269,7 @@ trait EmitLlvmArrays
         $ap = $this->ssa->allocReg();
         $out .= '  ' . $ap . ' = inttoptr i64 ' . $am . " to ptr\n";
         $av = $this->ssa->allocReg();
+        $quietMiss = '';
         if ($strict) {
             // Only an ARRAY subject raises the missing key: a boxed null / scalar
             // is php's other warning, and reads 0 as before. A raw word is the
@@ -2283,6 +2284,21 @@ trait EmitLlvmArrays
             $out .= '  ' . $ap2 . ' = select i1 ' . $isArr . ', ptr ' . $ap . ", ptr null\n";
             $out .= $this->emitMissThrowingRead($ap2, $key, $keyIsCell, $keyIsString, $hashArgs);
             $out .= '  ' . $av . ' = add i64 ' . $this->lastValue . ", 0\n";
+        } elseif ($decode) {
+            // a quiet CELL read (a write fetch, unset's level guard, `@`): a missing key is php's null, not the 0 word (#843)
+            if ($keyIsCell) {
+                $this->rt->needsCellKey = true;
+                $out .= '  ' . $av . ' = call ptr @__mir_array_lookup_cell(ptr ' . $ap . ', i64 ' . $key . ")\n";
+            } elseif ($keyIsString) {
+                $out .= '  ' . $av . ' = call ptr @__mir_array_lookup_str(ptr ' . $ap . ', ptr ' . $key . $hashArgs . ")\n";
+            } else {
+                $out .= '  ' . $av . ' = call ptr @__mir_array_lookup_int(ptr ' . $ap . ', i64 ' . $key . ")\n";
+            }
+            $quietMiss = $this->ssa->allocReg();
+            $out .= '  ' . $quietMiss . ' = icmp eq ptr ' . $av . ', @' . \Compile\MemoryAbi::ARRAY_LOOKUP_MISS_SYMBOL . "\n";
+            $w = $this->ssa->allocReg();
+            $out .= '  ' . $w . ' = load i64, ptr ' . $av . "\n";
+            $av = $w;
         } elseif ($keyIsCell) {
             $this->rt->needsCellKey = true;
             $out .= '  ' . $av . ' = call i64 @__mir_array_get_cell(ptr ' . $ap
@@ -2311,6 +2327,11 @@ trait EmitLlvmArrays
         }
         $avd = $this->ssa->allocReg();
         $out .= '  ' . $avd . ' = call i64 @__mir_deref_cell(i64 ' . $avx . ")\n";
+        if ($quietMiss !== '') {
+            $sel = $this->ssa->allocReg();
+            $out .= '  ' . $sel . ' = select i1 ' . $quietMiss . ', i64 ' . (string)\Compile\MemoryAbi::CELL_NULL . ', i64 ' . $avd . "\n";
+            $avd = $sel;
+        }
         $out .= '  store i64 ' . $avd . ', ptr ' . $slot . "\n";
         $out .= '  br label %' . $endL . "\n";
 
@@ -2427,11 +2448,26 @@ trait EmitLlvmArrays
             $key = $pre['key'];
         }
         $reg = $pre !== null ? $pre['word'] : $this->ssa->allocReg();
+        $quietMiss = '';
         if ($pre !== null) {
             // the word came from the probe
         } elseif ($aa->missThrows && !$aa->probe) {
             $out .= $this->emitMissThrowingRead($arrPtr, $key, $keyIsCell, $keyIsString, $keyIsString ? $this->litKeyHashArgs($aa->index) : '');
             $reg = $this->lastValue;
+        } elseif ($self->type->kind === Type::KIND_CELL) {
+            // a quiet CELL read (a write fetch, unset's level guard, `@`): a missing key is php's null, not the 0 word (#843)
+            $p = $this->ssa->allocReg();
+            if ($keyIsCell) {
+                $this->rt->needsCellKey = true;
+                $out .= '  ' . $p . ' = call ptr @__mir_array_lookup_cell(ptr ' . $arrPtr . ', i64 ' . $key . ")\n";
+            } elseif ($keyIsString) {
+                $out .= '  ' . $p . ' = call ptr @__mir_array_lookup_str(ptr ' . $arrPtr . ', ptr ' . $key . $this->litKeyHashArgs($aa->index) . ")\n";
+            } else {
+                $out .= '  ' . $p . ' = call ptr @__mir_array_lookup_int(ptr ' . $arrPtr . ', i64 ' . $key . ")\n";
+            }
+            $out .= '  ' . $reg . ' = load i64, ptr ' . $p . "\n";
+            $quietMiss = $this->ssa->allocReg();
+            $out .= '  ' . $quietMiss . ' = icmp eq ptr ' . $p . ', @' . \Compile\MemoryAbi::ARRAY_LOOKUP_MISS_SYMBOL . "\n";
         } elseif ($keyIsCell) {
             $this->rt->needsCellKey = true;
             $out .= '  ' . $reg . ' = call i64 @__mir_array_get_cell(ptr ' . $arrPtr . ', i64 ' . $key . ")\n";
@@ -2470,6 +2506,13 @@ trait EmitLlvmArrays
             $this->rt->needsTagged = true;
             $d = $this->ssa->allocReg();
             $out .= '  ' . $d . ' = call i64 @__manticore_deref(i64 ' . $reg . ")\n";
+            $this->propagateCellProvenance($reg, $d);
+            $reg = $d;
+            $this->lastValue = $reg;
+        }
+        if ($quietMiss !== '') {
+            $d = $this->ssa->allocReg();
+            $out .= '  ' . $d . ' = select i1 ' . $quietMiss . ', i64 ' . (string)\Compile\MemoryAbi::CELL_NULL . ', i64 ' . $reg . "\n";
             $this->propagateCellProvenance($reg, $d);
             $reg = $d;
             $this->lastValue = $reg;
@@ -3347,8 +3390,7 @@ trait EmitLlvmArrays
         // so only the keyed arms read the old word — and each of them already
         // reads it when reference cells are live, so the extra lookup is paid
         // only where the drop is what needs it.
-        $sgBase = $this->superglobalCellBase($se->array);
-        $dropFlavor = $isAppend ? '' : $this->elemSlotDropFlavor($se->array->type, $sgBase);
+        $dropFlavor = $isAppend ? '' : $this->elemSlotDropFlavor($se->array->type);
         // A REF-cell value (`$a[$k] = &$v`) REBINDS the slot: php replaces the
         // element's binding, it does not write through the reference the slot
         // held. So the old word is never read for write-through — but the slot

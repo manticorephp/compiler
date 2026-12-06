@@ -1,0 +1,16 @@
+a-b-c|
+6 0 9
+15 6
+1,1
+Array
+(
+    [0] => 0
+    [1] => 1
+    [2] => 2
+    [3] => 3
+    [k] => 9
+)
+Too few arguments to function {closure:CASES/clo_variadic.php:4}(), 0 passed in CASES/clo_variadic.php on line 24 and exactly 1 expected
+Too few arguments to function {closure:CASES/clo_variadic.php:28}(), 0 passed in CASES/clo_variadic.php on line 33 and at least 1 expected
+{closure:CASES/clo_variadic.php:28}(): Argument #1 ($x) must be of type int, string given, called in CASES/clo_variadic.php on line 38
+K::{closure:K::mk():44}(): Argument #1 ($a) must be of type int, array given, called in CASES/clo_variadic.php on line 48

@@ -1,0 +1,94 @@
+[{"pid":1,"ns":"n","id":2,"name":"item\"2\n","price":2.25,"active":true,"next":{"pid":1,"ns":null,"id":3,"name":"item\"3\n","price":3.25,"active":false,"next":null,"tags":["t3",3.5],"any":null,"opt":"x\/y","untyped":{"0":1,"a":2},"\u00fcn\u00ef":"\u00e9"},"tags":["t2",3.5],"any":{"b":2},"opt":"x\/y","untyped":{"0":1,"a":2},"\u00fcn\u00ef":"\u00e9"},{"b":2},{},{"s":{"ser":1},"e":{},"l":{"b":2}},{"q":1,"r":[{"b":2}]},[{"ser":1},{"pid":1,"ns":null,"id":5,"name":"item\"5\n","price":5.25,"active":false,"next":null,"tags":["t5",3.5],"any":null,"opt":"x\/y","untyped":{"0":1,"a":2},"\u00fcn\u00ef":"\u00e9"}]]
+[
+    {
+        "pid": 1,
+        "ns": "n",
+        "id": 2,
+        "name": "item\"2\n",
+        "price": 2.25,
+        "active": true,
+        "next": {
+            "pid": 1,
+            "ns": null,
+            "id": 3,
+            "name": "item\"3\n",
+            "price": 3.25,
+            "active": false,
+            "next": null,
+            "tags": [
+                "t3",
+                3.5
+            ],
+            "any": null,
+            "opt": "x\/y",
+            "untyped": {
+                "0": 1,
+                "a": 2
+            },
+            "\u00fcn\u00ef": "\u00e9"
+        },
+        "tags": [
+            "t2",
+            3.5
+        ],
+        "any": {
+            "b": 2
+        },
+        "opt": "x\/y",
+        "untyped": {
+            "0": 1,
+            "a": 2
+        },
+        "\u00fcn\u00ef": "\u00e9"
+    },
+    {
+        "b": 2
+    },
+    {},
+    {
+        "s": {
+            "ser": 1
+        },
+        "e": {},
+        "l": {
+            "b": 2
+        }
+    },
+    {
+        "q": 1,
+        "r": [
+            {
+                "b": 2
+            }
+        ]
+    },
+    [
+        {
+            "ser": 1
+        },
+        {
+            "pid": 1,
+            "ns": null,
+            "id": 5,
+            "name": "item\"5\n",
+            "price": 5.25,
+            "active": false,
+            "next": null,
+            "tags": [
+                "t5",
+                3.5
+            ],
+            "any": null,
+            "opt": "x\/y",
+            "untyped": {
+                "0": 1,
+                "a": 2
+            },
+            "\u00fcn\u00ef": "\u00e9"
+        }
+    ]
+]
+[{"pid":1,"ns":"n","id":2,"name":"item\"2\n","price":2.25,"active":true,"next":{"pid":1,"ns":null,"id":3,"name":"item\"3\n","price":3.25,"active":false,"next":null,"tags":["t3",3.5],"any":null,"opt":"x/y","untyped":{"0":1,"a":2},"ünï":"é"},"tags":["t2",3.5],"any":{"b":2},"opt":"x/y","untyped":{"0":1,"a":2},"ünï":"é"},{"b":2},{},{"s":{"ser":1},"e":{},"l":{"b":2}},{"q":1,"r":[{"b":2}]},[{"ser":1},{"pid":1,"ns":null,"id":5,"name":"item\"5\n","price":5.25,"active":false,"next":null,"tags":["t5",3.5],"any":null,"opt":"x/y","untyped":{"0":1,"a":2},"ünï":"é"}]]
+[{"pid":1,"ns":"n","id":2,"name":"item\u00222\n","price":2.25,"active":true,"next":{"pid":1,"ns":null,"id":3,"name":"item\u00223\n","price":3.25,"active":false,"next":null,"tags":["t3",3.5],"any":null,"opt":"x\/y","untyped":{"0":1,"a":2},"\u00fcn\u00ef":"\u00e9"},"tags":["t2",3.5],"any":{"b":2},"opt":"x\/y","untyped":{"0":1,"a":2},"\u00fcn\u00ef":"\u00e9"},{"b":2},{},{"s":{"ser":1},"e":{},"l":{"b":2}},{"q":1,"r":[{"b":2}]},[{"ser":1},{"pid":1,"ns":null,"id":5,"name":"item\u00225\n","price":5.25,"active":false,"next":null,"tags":["t5",3.5],"any":null,"opt":"x\/y","untyped":{"0":1,"a":2},"\u00fcn\u00ef":"\u00e9"}]]
+{"0":{"pid":1,"ns":"n","id":2,"name":"item\"2\n","price":2.25,"active":true,"next":{"pid":1,"ns":null,"id":3,"name":"item\"3\n","price":3.25,"active":false,"next":null,"tags":{"0":"t3","1":3.5},"any":null,"opt":"x\/y","untyped":{"0":1,"a":2},"\u00fcn\u00ef":"\u00e9"},"tags":{"0":"t2","1":3.5},"any":{"b":2},"opt":"x\/y","untyped":{"0":1,"a":2},"\u00fcn\u00ef":"\u00e9"},"1":{"b":2},"2":{},"3":{"s":{"ser":1},"e":{},"l":{"b":2}},"4":{"q":1,"r":{"0":{"b":2}}},"5":{"0":{"ser":1},"1":{"pid":1,"ns":null,"id":5,"name":"item\"5\n","price":5.25,"active":false,"next":null,"tags":{"0":"t5","1":3.5},"any":null,"opt":"x\/y","untyped":{"0":1,"a":2},"\u00fcn\u00ef":"\u00e9"}}}
+{"b":2,"c":"c"}

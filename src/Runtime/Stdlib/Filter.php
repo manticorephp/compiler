@@ -364,7 +364,7 @@ function __mc_filter_url(string $v, int $flags): ?string
     $scheme = isset($u['scheme']) ? (string)$u['scheme'] : null;
     $host = isset($u['host']) ? (string)$u['host'] : null;
     if ($scheme !== null && (\strcasecmp($scheme, 'http') === 0 || \strcasecmp($scheme, 'https') === 0)) {
-        if ($host === null) { return null; }
+        if ($host === null || $host === '') { return null; }
         $l = \strlen($host);
         $isV6 = $l > 1 && $host[0] === '[' && $host[$l - 1] === ']' && __mc_filter_ipv6_ok(\substr($host, 1, $l - 2));
         if (!$isV6 && !__mc_filter_domain_ok($host, true)) { return null; }

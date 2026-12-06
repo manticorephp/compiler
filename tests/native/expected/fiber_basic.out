@@ -1,0 +1,14 @@
+----
+susp 2 Ss--
+susp two
+inside
+NULL
+S--t
+start 1 b,got 10,got NULL
+NULL
+NULL
+int(42)
+bool(true)
+100000 9999900000
+w:0 w:1 done w
+2.5 3.5

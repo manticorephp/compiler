@@ -424,8 +424,11 @@ namespace Process {
      * The supervisor reaps dead workers and restarts any that crashed (non-zero
      * exit or killed by a signal) after a delay that doubles from 0.1 s up to 5 s;
      * a worker that stayed up for 10 s starts over at the bottom. A clean `exit(0)`
-     * is not restarted. SIGTERM and SIGINT sent to the supervisor are forwarded to
-     * every child, and no more restarts happen. The supervisor runs no scheduler
+     * is not restarted; `exit(Supervisor::RECYCLE)` (75) means "retire me and put a
+     * fresh one in my place" and is restarted at once, with no backoff. SIGTERM and
+     * SIGINT sent to the supervisor are forwarded to every child, and no more
+     * restarts happen; a child still alive `$drain` seconds after that is killed
+     * (SIGKILL), so a shutdown is bounded. The supervisor runs no scheduler
      * itself: each child calls `$worker($index)`, which is where `Async\async()`
      * goes. Returns once every child has exited.
      *
@@ -437,6 +440,7 @@ namespace Process {
      *
      * @param int $n  number of workers (at least 1)
      * @param callable $worker  called in each child with the worker index; the child exits when it returns
+     * @param float $drain  seconds a child may take to finish after a shutdown signal before it is killed
      */
     // Implementation notes (previous docblock, kept verbatim):
     // Fork $n workers and KEEP them running: reap the dead, restart them, and
@@ -451,9 +455,34 @@ namespace Process {
     // Returns once every child has exited. Forking happens BEFORE any scheduler
     // exists, which is the only safe order — a fork inside a running loop hands
     // the child a copy of the reactor fd and the run queue.
-    function supervise(int $n, callable $worker): void
+    function supervise(int $n, callable $worker, float $drain = 30.0): void
     {
-        (new Supervisor())->run($n, $worker);
+        (new Supervisor())->run($n, $worker, $drain);
+    }
+
+    /**
+     * Worker count that matches the machine: the online CPUs, divided by the SMT
+     * width on Linux (the sibling list of cpu0). Never below 1. A container CPU
+     * quota (cgroup) is not read: pass an explicit count there.
+     */
+    function cores(): int
+    {
+        $darwin = \__mc_host_is_darwin();
+        $n = \Runtime\Libc\sys_sysconf($darwin ? 58 : 84);
+        if ($n < 1) { return 1; }
+        if (!$darwin) {
+            $f = '/sys/devices/system/cpu/cpu0/topology/thread_siblings_list';
+            $t = \is_readable($f) ? \trim((string)\file_get_contents($f)) : '';
+            $w = 0;
+            if ($t !== '') {
+                foreach (\explode(',', $t) as $part) {
+                    $r = \explode('-', $part);
+                    $w = $w + (\count($r) === 2 ? (int)$r[1] - (int)$r[0] + 1 : 1);
+                }
+            }
+            if ($w > 1 && $n >= $w) { $n = \intdiv($n, $w); }
+        }
+        return $n;
     }
 
     /** @internal the state {@see supervise()} needs across its reap loop */
@@ -475,9 +504,18 @@ namespace Process {
         /** First delay, and the ceiling it doubles towards. */
         private const BACKOFF_MIN = 0.1;
         private const BACKOFF_MAX = 5.0;
+        /** Exit status of a worker that retired on purpose (EX_TEMPFAIL):
+         *  restarted immediately, unlike a crash. */
+        public const RECYCLE = 75;
 
-        public function run(int $n, callable $worker): void
+        /** When the shutdown signal arrived, and whether the SIGKILL went out. */
+        private float $stopAt = 0.0;
+        private bool $killed = false;
+        private float $drain = 30.0;
+
+        public function run(int $n, callable $worker, float $drain = 30.0): void
         {
+            $this->drain = $drain;
             if ($n < 1) { $n = 1; }
             for ($i = 0; $i < $n; $i = $i + 1) {
                 $this->start($i, $worker);
@@ -494,6 +532,12 @@ namespace Process {
                     // A clean exit(0) is the worker's own decision (Server::stop()
                     // in a worker); only a crash — non-zero or a signal — is put
                     // back, and never while we are shutting down.
+                    if ($idx >= 0 && !$this->stopping && \pcntl_wifexited($status)
+                        && \pcntl_wexitstatus($status) === self::RECYCLE) {
+                        $this->fails[$idx] = 0;
+                        $this->start($idx, $worker);
+                        continue;
+                    }
                     $crashed = \pcntl_wifsignaled($status)
                         || (\pcntl_wifexited($status) && \pcntl_wexitstatus($status) !== 0);
                     if ($idx >= 0 && !$this->stopping && $crashed) {
@@ -502,6 +546,14 @@ namespace Process {
                     continue;
                 }
                 $this->startDue($worker);
+                if ($this->stopping && !$this->killed && \__mc_monotonic_f() - $this->stopAt >= $this->drain) {
+                    $this->killed = true;
+                    foreach ($this->pids as $p) { \posix_kill($p, \SIGKILL); }
+                }
+                // A poll, not a SIGCHLD wake: signals here are blocked and read
+                // by sigpending (never EINTR), Darwin has no sigtimedwait, and a
+                // blocking waitpid would not see SIGTERM. 50 ms bounds a
+                // restart's latency and costs 20 wakeups a second.
                 \usleep(50000);
             }
         }
@@ -564,6 +616,7 @@ namespace Process {
         private function stop(int $signo): void
         {
             $this->stopping = true;
+            if ($this->stopAt === 0.0) { $this->stopAt = \__mc_monotonic_f(); }
             // A pending restart must not hold the reap loop open: its condition
             // counts these too, so leaving one queued would never let the
             // supervisor return.

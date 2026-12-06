@@ -178,29 +178,63 @@ function crc32(string $string): int
 
 /**
  * Reflected CRC-32 (poly 0xEDB88320, init/xorout 0xFFFFFFFF) — the crc32()
- * value and hash('crc32b'). Byte-wise over a 256-entry table (php's own
- * ext/standard/crc32.c shape), built on the first call: the bitwise loop it
- * replaces did eight shift/xor rounds per byte and ran 2.5× behind php. $crc
- * stays within 32 bits so `>>` is a logical shift on a positive int.
+ * value and hash('crc32b'). Slicing-by-8 over eight 256-entry tables (the
+ * LLVM builtin's shape, `__mir_crc32b`) on the unsafe surface: one 8-byte load
+ * and eight table words per step, a table step per byte for the tail. The
+ * tables are one 16 KiB string of 64-bit words, table k at byte k << 11,
+ * built on the first call. Little-endian hosts only (arm64, x86_64).
  */
 function __mc_crc32b(string $s): int
 {
-    static $t = [];
-    if (\count($t) === 0) {
-        for ($i = 0; $i < 256; $i = $i + 1) {
-            $c = $i;
-            for ($j = 0; $j < 8; $j = $j + 1) {
-                $c = ($c & 1) !== 0 ? (($c >> 1) ^ 0xEDB88320) : ($c >> 1);
-            }
-            $t[$i] = $c;
-        }
+    static $tab = '';
+    if ($tab === '') {
+        $tab = \__mc_crc32_tables();
     }
-    $crc = 0xFFFFFFFF;
+    $t = \Runtime\Unsafe\addr($tab);
+    $p = \Runtime\Unsafe\addr($s);
     $n = \strlen($s);
-    for ($i = 0; $i < $n; $i = $i + 1) {
-        $crc = $t[($crc ^ \ord($s[$i])) & 0xFF] ^ ($crc >> 8);
+    $crc = 0xFFFFFFFF;
+    $i = 0;
+    $lim = $n - 7;
+    while ($i < $lim) {
+        $w = \Runtime\Unsafe\load_i64($p, $i);
+        $lo = ($crc ^ $w) & 0xFFFFFFFF;
+        $crc = \Runtime\Unsafe\load_i64($t, 0x3800 | (($lo & 0xFF) << 3))
+            ^ \Runtime\Unsafe\load_i64($t, 0x3000 | ((($lo >> 8) & 0xFF) << 3))
+            ^ \Runtime\Unsafe\load_i64($t, 0x2800 | ((($lo >> 16) & 0xFF) << 3))
+            ^ \Runtime\Unsafe\load_i64($t, 0x2000 | (($lo >> 24) << 3))
+            ^ \Runtime\Unsafe\load_i64($t, 0x1800 | ((($w >> 32) & 0xFF) << 3))
+            ^ \Runtime\Unsafe\load_i64($t, 0x1000 | ((($w >> 40) & 0xFF) << 3))
+            ^ \Runtime\Unsafe\load_i64($t, 0x0800 | ((($w >> 48) & 0xFF) << 3))
+            ^ \Runtime\Unsafe\load_i64($t, (($w >> 56) & 0xFF) << 3);
+        $i = \Manticore\wrapping_add($i, 8);
+    }
+    while ($i < $n) {
+        $crc = \Runtime\Unsafe\load_i64($t, (($crc ^ \Runtime\Unsafe\load_u8($p, $i)) & 0xFF) << 3) ^ ($crc >> 8);
+        $i = $i + 1;
     }
     return $crc ^ 0xFFFFFFFF;
+}
+
+/** {@see __mc_crc32b}'s eight slicing tables: T0 the byte table, Tk[i] = (Tk-1[i] >> 8) ^ T0[Tk-1[i] & 0xFF]. */
+function __mc_crc32_tables(): string
+{
+    $tab = \Runtime\Unsafe\str_alloc(16384);
+    $t = \Runtime\Unsafe\addr($tab);
+    for ($i = 0; $i < 256; $i++) {
+        $c = $i;
+        for ($j = 0; $j < 8; $j++) {
+            $c = ($c & 1) !== 0 ? (($c >> 1) ^ 0xEDB88320) : ($c >> 1);
+        }
+        \Runtime\Unsafe\store_i64($t, $i << 3, $c);
+    }
+    for ($k = 1; $k < 8; $k++) {
+        for ($i = 0; $i < 256; $i++) {
+            $prev = \Runtime\Unsafe\load_i64($t, (($k - 1) << 11) | ($i << 3));
+            \Runtime\Unsafe\store_i64($t, ($k << 11) | ($i << 3), ($prev >> 8) ^ \Runtime\Unsafe\load_i64($t, ($prev & 0xFF) << 3));
+        }
+    }
+    return $tab;
 }
 
 /** MSB-first CRC-32/BZIP2 (poly 0x04C11DB7, init/xorout 0xFFFFFFFF, no reflect) —

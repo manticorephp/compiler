@@ -1,0 +1,14 @@
+array(2) {
+  ["a"]=>
+  string(1) "a"
+  ["B"]=>
+  string(1) "b"
+}
+array(2) {
+  ["a"]=>
+  string(2) "/y"
+  ["B"]=>
+  string(2) "/z"
+}
+k /q!
+m /w?

@@ -38,20 +38,46 @@
  * addition is INLINE (no closure), so a float sum never round-trips through a
  * cell box (which would truncate the mantissa). A `0` seed keeps an all-int sum
  * integral; PHP promotes to float on the first float element.
+ * An int sum that overflows goes on in float from that element, as php's `+`
+ * does (the checked int `+` throws ArithmeticError here: caught, the result is
+ * `(float)` of the sum so far plus the rest; the catch keeps the declared
+ * `int|float`, so no caller reads a float through an int).
  *
  * @param int[]|float[] $a
  */
 function array_sum(array $a): int|float
 {
     $sum = 0;
-    foreach ($a as $v) { $sum = $sum + $v; }
+    $i = 0;
+    try {
+        foreach ($a as $v) { $sum = $sum + $v; $i++; }
+    } catch (\ArithmeticError) {
+        $f = (float)$sum;
+        $j = 0;
+        foreach ($a as $v) {
+            if ($j >= $i) { $f = $f + $v; }
+            $j++;
+        }
+        return $f;
+    }
     return $sum;
 }
 
 function array_product(array $a): int|float
 {
     $p = 1;
-    foreach ($a as $v) { $p = $p * $v; }
+    $i = 0;
+    try {
+        foreach ($a as $v) { $p = $p * $v; $i++; }
+    } catch (\ArithmeticError) {
+        $f = (float)$p;
+        $j = 0;
+        foreach ($a as $v) {
+            if ($j >= $i) { $f = $f * $v; }
+            $j++;
+        }
+        return $f;
+    }
     return $p;
 }
 
@@ -173,6 +199,14 @@ function array_filter(array $arr, ?callable $cb = null, int $mode = 0): array
     return $out;
 }
 
+/** `usort($a, 'strcmp')` / `'strcasecmp'`: the fold flag (0 / 8) for `__mc_sort_strs_raw`, -1 for any other comparator. */
+function __mc_usort_strfold(mixed $cmp): int
+{
+    if (!\is_string($cmp)) { return -1; }
+    if ($cmp === 'strcmp') { return 0; }
+    return $cmp === 'strcasecmp' ? 8 : -1;
+}
+
 /**
  * Bottom-up merge sort — O(n log n), STABLE (matches PHP 8+), and MOVE-BASED so
  * it is refcount-safe for string elements. A `$t`-temp 3-way swap (quicksort/
@@ -204,6 +238,9 @@ function usort(array &$arr, callable $cmp): bool
     \__mc_array_reindex($arr);
     $n = count($arr);
     if ($n < 2) { return true; }
+    // `usort($a, 'strcmp')`: a list of strings sorted by byte order without a call per comparison
+    $fold = \__mc_usort_strfold($cmp);
+    if ($fold >= 0 && \__mc_sort_strs_raw($arr, $fold, 0)) { return true; }
     $tmp = [];
     for ($i = 0; $i < $n; $i = $i + 1) { $tmp[] = $arr[$i]; }
     $width = 1;
@@ -215,11 +252,11 @@ function usort(array &$arr, callable $cmp): bool
             $hi = $i + 2 * $width; if ($hi > $n) { $hi = $n; }
             $l = $i; $r = $mid; $k = $i;
             if ($inArr) {
-                while ($l < $mid && $r < $hi) { if ($cmp($arr[$l], $arr[$r]) <= 0) { $tmp[$k] = $arr[$l]; $l = $l + 1; } else { $tmp[$k] = $arr[$r]; $r = $r + 1; } $k = $k + 1; }
+                while ($l < $mid && $r < $hi) { if ((int)$cmp($arr[$l], $arr[$r]) <= 0) { $tmp[$k] = $arr[$l]; $l = $l + 1; } else { $tmp[$k] = $arr[$r]; $r = $r + 1; } $k = $k + 1; }
                 while ($l < $mid) { $tmp[$k] = $arr[$l]; $l = $l + 1; $k = $k + 1; }
                 while ($r < $hi)  { $tmp[$k] = $arr[$r]; $r = $r + 1; $k = $k + 1; }
             } else {
-                while ($l < $mid && $r < $hi) { if ($cmp($tmp[$l], $tmp[$r]) <= 0) { $arr[$k] = $tmp[$l]; $l = $l + 1; } else { $arr[$k] = $tmp[$r]; $r = $r + 1; } $k = $k + 1; }
+                while ($l < $mid && $r < $hi) { if ((int)$cmp($tmp[$l], $tmp[$r]) <= 0) { $arr[$k] = $tmp[$l]; $l = $l + 1; } else { $arr[$k] = $tmp[$r]; $r = $r + 1; } $k = $k + 1; }
                 while ($l < $mid) { $arr[$k] = $tmp[$l]; $l = $l + 1; $k = $k + 1; }
                 while ($r < $hi)  { $arr[$k] = $tmp[$r]; $r = $r + 1; $k = $k + 1; }
             }
@@ -285,6 +322,9 @@ function sort(array &$arr, int $flags = 0): bool
     // A non-default flag routes through usort — decorate-free, and it reuses
     // the same proven merge sort instead of duplicating six flagged bodies.
     if ($flags !== 0) {
+        if (($flags & ~8) === 2 || ($flags & ~8) === 5) {
+            if (\__mc_sort_strs_raw($arr, $flags & 8, 0)) { return true; }
+        }
         return usort($arr, fn(mixed $x, mixed $y): int => __mc_sort_cmp($x, $y, $flags));
     }
     $n = count($arr);
@@ -330,6 +370,9 @@ function rsort(array &$arr, int $flags = 0): bool
     // co-owns its elements.
     \__mc_array_reindex($arr);
     if ($flags !== 0) {
+        if (($flags & ~8) === 2 || ($flags & ~8) === 5) {
+            if (\__mc_sort_strs_raw($arr, $flags & 8, 1)) { return true; }
+        }
         return usort($arr, fn(mixed $x, mixed $y): int => __mc_sort_cmp($y, $x, $flags));
     }
     $n = count($arr);
@@ -662,7 +705,7 @@ function array_pad(array $arr, int $size, mixed $value): array
 }
 
 /**
- * `explode(delim, subject [, limit])`. PRELUDE, not the stdlib .o: compiled WITH
+ * `explode(separator, string [, limit])`. PRELUDE, not the stdlib .o: compiled WITH
  * the user program its return narrows to `vec[string]` (every `$out[]` is a
  * `substr`); the standalone-.o build erased the bare-`array` return and box-
  * tagged each segment into a `vec[cell]` (~0.7x php — the boxing, NOT the loop,
@@ -671,23 +714,23 @@ function array_pad(array $arr, int $size, mixed $value): array
  * compiler itself calls explode (lexer/parser), so the Zend cold-seed must inject
  * this too — find_prelude_src reads via \file_get_contents + MANTICORE_PRELUDE.
  */
-function explode(string $delim, string $subject, int $limit = PHP_INT_MAX): array
+function explode(string $separator, string $string, int $limit = PHP_INT_MAX): array
 {
-    if ($delim === '') { return [$subject]; }
+    if ($separator === '') { return [$string]; }
     if ($limit === 0) { $limit = 1; }
-    $dLen = \strlen($delim);
-    $subLen = \strlen($subject);
+    $dLen = \strlen($separator);
+    $subLen = \strlen($string);
     $out = [];
     $pos = 0;
     while ($limit > 1) {
-        $hit = \strpos($subject, $delim, $pos);
+        $hit = \strpos($string, $separator, $pos);
         if ($hit === false) { break; }
         $h = (int)$hit;
-        $out[] = \substr($subject, $pos, $h - $pos);
+        $out[] = \substr($string, $pos, $h - $pos);
         $pos = $h + $dLen;
         $limit = $limit - 1;
     }
-    $out[] = \substr($subject, $pos, $subLen - $pos);
+    $out[] = \substr($string, $pos, $subLen - $pos);
     return $out;
 }
 
@@ -971,11 +1014,11 @@ function uksort(array &$arr, callable $cmp): bool
             $hi = $i + 2 * $width; if ($hi > $n) { $hi = $n; }
             $l = $i; $r = $mid; $k = $i;
             if ($inArr) {
-                while ($l < $mid && $r < $hi) { if ($cmp($keys[$l], $keys[$r]) <= 0) { $tmp[$k] = $keys[$l]; $l = $l + 1; } else { $tmp[$k] = $keys[$r]; $r = $r + 1; } $k = $k + 1; }
+                while ($l < $mid && $r < $hi) { if ((int)$cmp($keys[$l], $keys[$r]) <= 0) { $tmp[$k] = $keys[$l]; $l = $l + 1; } else { $tmp[$k] = $keys[$r]; $r = $r + 1; } $k = $k + 1; }
                 while ($l < $mid) { $tmp[$k] = $keys[$l]; $l = $l + 1; $k = $k + 1; }
                 while ($r < $hi)  { $tmp[$k] = $keys[$r]; $r = $r + 1; $k = $k + 1; }
             } else {
-                while ($l < $mid && $r < $hi) { if ($cmp($tmp[$l], $tmp[$r]) <= 0) { $keys[$k] = $tmp[$l]; $l = $l + 1; } else { $keys[$k] = $tmp[$r]; $r = $r + 1; } $k = $k + 1; }
+                while ($l < $mid && $r < $hi) { if ((int)$cmp($tmp[$l], $tmp[$r]) <= 0) { $keys[$k] = $tmp[$l]; $l = $l + 1; } else { $keys[$k] = $tmp[$r]; $r = $r + 1; } $k = $k + 1; }
                 while ($l < $mid) { $keys[$k] = $tmp[$l]; $l = $l + 1; $k = $k + 1; }
                 while ($r < $hi)  { $keys[$k] = $tmp[$r]; $r = $r + 1; $k = $k + 1; }
             }

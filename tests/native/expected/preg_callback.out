@@ -1,0 +1,26 @@
+a2 b44 c666
+fooBarBaz
+fO0O0 boo|2
+cccc
+Array
+(
+    [0] => x<1>
+    [1] => y<2>z<3>
+)
+[hi] [there]
+cba fed
+Abc Def
+int(1)
+array(3) {
+  [0]=>
+  string(5) "12-34"
+  [1]=>
+  string(2) "12"
+  [2]=>
+  string(2) "34"
+}
+aXcX
+CELL7
+TypeError: strtoupper(): Argument #1 ($string) must be of type string, array given
+int(0)
+int(1)

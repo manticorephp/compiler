@@ -24,5 +24,7 @@ final class FunctionDecl
         public readonly ?string $docComment = null,
         public readonly array $attributes = [],
         public ?LazyBody $lazyBody = null,
+        /** The body calls func_get_args() / func_get_arg() / func_num_args() ({@see MethodDecl::$countsArgs}). */
+        public readonly bool $countsArgs = false,
     ) {}
 }

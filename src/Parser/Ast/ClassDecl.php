@@ -59,5 +59,7 @@ final class ClassDecl
          */
         public array $useDocs = [],
         public array $errorMembers = [],
+        /** The line of the closing `}`; 0 when unknown. */
+        public readonly int $endLine = 0,
     ) {}
 }

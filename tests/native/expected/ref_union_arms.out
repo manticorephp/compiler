@@ -1,0 +1,42 @@
+a ok 5
+a ok 1
+a ok false
+a Cannot assign null to reference held by property A::$a of type int|false
+a Cannot assign string to reference held by property A::$a of type int|false
+a Cannot assign array to reference held by property A::$a of type int|false
+a ok 7
+b ok true
+b ok ''
+b ok '3'
+b ok NULL
+b Cannot assign array to reference held by property A::$b of type string|true|null
+b ok 's'
+c ok array (
+  0 => 1,
+)
+c ok ArrayIterator
+c Cannot assign int to reference held by property A::$c of type Traversable|array
+c Cannot assign null to reference held by property A::$c of type Traversable|array
+d ok 1
+d ok 's'
+d ok NULL
+d ok array (
+  0 => 2,
+)
+e ok K
+e Cannot assign L to reference held by property A::$e of type (I&J)|null
+e ok NULL
+e Cannot assign int to reference held by property A::$e of type (I&J)|null
+f ok K
+f Cannot assign L to reference held by property A::$f of type (I&J)|int
+f ok 7
+f ok 2
+f Cannot assign null to reference held by property A::$f of type (I&J)|int
+g ok false
+g Cannot assign true to reference held by property A::$g of type false
+g Cannot assign int to reference held by property A::$g of type false
+h ok NULL
+h ok array (
+)
+h Cannot assign int to reference held by property A::$h of type Traversable|array|null
+h ok ArrayIterator

@@ -53,11 +53,11 @@ The image is the **root `Dockerfile`'s `toolchain` target** (or
 `Dockerfile.alpine`'s, with `--alpine`) -- the same one an end user builds (see
 `docs/install.md`). Each libc gets its own image tag and its own compiler-cache
 volume: a glibc binary does not run in a musl container, and a shared cache would
-hand the gate a compiler the loader refuses. It carries **PHP 8.5** (sury.org) and
+hand the gate a compiler the loader refuses. It carries **PHP 8.6** (sury.org) and
 the **latest stable clang** (apt.llvm.org, currently 22) on board, deliberately
 -- Debian's stock php and clang are both unusable here:
 
-- PHP 8.5 is manticore's target language, so the difftest oracle must be 8.5.
+- the difftest oracle is the newest php (8.6); an older one disagrees with what the compiler implements.
 - clang 14 predates LLVM 15's opaque pointers and **rejects the IR manticore
   emits** (`ptr type is only supported in -opaque-pointers mode`). Verified.
 

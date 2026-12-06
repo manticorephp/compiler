@@ -86,6 +86,13 @@ function __mc_refl_last_sep(string $s): int
  */
 function __mc_declared(int $mask, int $want): array
 {
+    // The class table is built once and never changes, so one answer per (mask, want) serves every call
+    // (a trace renderer asks for the list once per frame).
+    static $memo = [];
+    $mk = ($mask << 8) | $want;
+    if (isset($memo[$mk])) {
+        return $memo[$mk];
+    }
     /** @var string[] $out */
     $out = [];
     $cap = __mc_refl_cap();
@@ -95,24 +102,50 @@ function __mc_declared(int $mask, int $want): array
         if ((__mc_refl_flags($h) & $mask) !== $want) { continue; }
         $out[] = __mc_refl_name($h);
     }
-    // Insertion sort, rather than calling \sort(). A prelude file must not
+    // A merge sort, rather than calling \sort(). A prelude file must not
     // depend on another INDEPENDENTLY GATED one: array_fns.php (which defines
     // sort) is included only when the USER program calls one of its functions,
     // but this file is lowered wholesale the moment anything mentions
     // ReflectionClass — so `\sort()` here emitted a call to a symbol that was
     // not there, and an undefined symbol does not fail this link, it stubs to
     // `return 0`. Forcing array_fns in would drag all of it into every
-    // reflecting program instead. The list is one entry per class; n² is fine.
+    // reflecting program instead. n log n, not n²: a Symfony app declares 1 200+
+    // classes and its trace renderer asks for the list once per frame.
     $n = \count($out);
-    for ($i = 1; $i < $n; $i = $i + 1) {
-        $v = $out[$i];
-        $j = $i - 1;
-        while ($j >= 0 && $out[$j] > $v) {
-            $out[$j + 1] = $out[$j];
-            $j = $j - 1;
+    $buf = $out;
+    for ($w = 1; $w < $n; $w = $w * 2) {
+        for ($lo = 0; $lo < $n; $lo = $lo + 2 * $w) {
+            $mid = \min($lo + $w, $n);
+            $hi = \min($lo + 2 * $w, $n);
+            $i = $lo;
+            $j = $mid;
+            $k = $lo;
+            while ($i < $mid && $j < $hi) {
+                if (\strcmp($out[$i], $out[$j]) <= 0) {
+                    $buf[$k] = $out[$i];
+                    $i = $i + 1;
+                } else {
+                    $buf[$k] = $out[$j];
+                    $j = $j + 1;
+                }
+                $k = $k + 1;
+            }
+            while ($i < $mid) {
+                $buf[$k] = $out[$i];
+                $i = $i + 1;
+                $k = $k + 1;
+            }
+            while ($j < $hi) {
+                $buf[$k] = $out[$j];
+                $j = $j + 1;
+                $k = $k + 1;
+            }
         }
-        $out[$j + 1] = $v;
+        $t = $out;
+        $out = $buf;
+        $buf = $t;
     }
+    $memo[$mk] = $out;
     return $out;
 }
 
@@ -175,9 +208,15 @@ function __mc_lazy_make(object $o, mixed $init): object
         $saved[] = \peek_i64($p, $i * 8);
         \poke_i64($p, $i * 8, 0);
     }
-    __McLazy::$m ??= new \WeakMap();
-    __McLazy::$m[$o] = ['init' => $init, 'map' => $saved, 'run' => false];
+    $m = __mc_lazy_map();
+    $m[$o] = ['init' => $init, 'map' => $saved, 'run' => false];
     return $o;
+}
+
+/** The pending lazy objects (a local handle: the map is written through it, never through the static) */
+function __mc_lazy_map(): \WeakMap
+{
+    return __McLazy::$m ??= new \WeakMap();
 }
 
 function __mc_lazy_pending(object $o): bool
@@ -197,10 +236,12 @@ function __mc_lazy_restore(object $o, array $saved): void
 function __mc_lazy_init(object $o): void
 {
     if (!__mc_lazy_pending($o)) { return; }
-    $e = __McLazy::$m[$o];
+    $m = __mc_lazy_map();
+    /** @var array<string, mixed> $e */
+    $e = $m[$o];
     if ($e['run']) { return; }
     $e['run'] = true;
-    __McLazy::$m[$o] = $e;
+    $m[$o] = $e;
     __mc_lazy_restore($o, $e['map']);
     $init = $e['init'];
     try {
@@ -208,19 +249,21 @@ function __mc_lazy_init(object $o): void
     } catch (\Throwable $t) {
         if (__mc_lazy_pending($o)) {
             $e['run'] = false;
-            __McLazy::$m[$o] = $e;
+            $m[$o] = $e;
         }
         throw $t;
     }
-    unset(__McLazy::$m[$o]);
+    unset($m[$o]);
 }
 
 function __mc_lazy_mark(object $o): void
 {
     if (!__mc_lazy_pending($o)) { return; }
-    $e = __McLazy::$m[$o];
+    $m = __mc_lazy_map();
+    /** @var array<string, mixed> $e */
+    $e = $m[$o];
     if (!$e['run']) { __mc_lazy_restore($o, $e['map']); }
-    unset(__McLazy::$m[$o]);
+    unset($m[$o]);
 }
 
 /** @return string[] */
@@ -557,6 +600,9 @@ class ReflectionClass
         if ($t === 0) {
             throw new ReflectionException("Cannot instantiate " . $this->name);
         }
+        if ($args !== [] && !\array_is_list($args)) {
+            $args = $this->bindNamedCtorArgs($args);
+        }
         return __mc_refl_invoke($t, 0, $args);
     }
 
@@ -619,7 +665,47 @@ class ReflectionClass
         if ($t === 0) {
             throw new ReflectionException("Cannot instantiate " . $this->name);
         }
+        if ($args !== [] && !\array_is_list($args)) {
+            $args = $this->bindNamedCtorArgs($args);
+        }
         return __mc_refl_invoke($t, 0, $args);
+    }
+
+    /**
+     * php binds a string key of `newInstanceArgs`' array to the constructor parameter of that name; the trampoline
+     * takes a positional pack, so the keys are bound here: the int-keyed run first, then each parameter by name or its
+     * default, up to the last one given. (A string key a variadic would collect is refused as unknown.)
+     *
+     * @param mixed[] $args
+     * @return mixed[]
+     */
+    private function bindNamedCtorArgs(array $args): array
+    {
+        $pos = [];
+        foreach ($args as $k => $v) {
+            if (\is_int($k)) { $pos[] = $v; }
+        }
+        $ctor = $this->getConstructor();
+        $params = $ctor === null ? [] : $ctor->getParameters();
+        $out = [];
+        $seen = [];
+        $last = \count($pos) - 1;
+        foreach ($params as $i => $p) {
+            if ($p->isVariadic()) { break; }
+            $n = $p->getName();
+            if ($i < \count($pos)) { $out[] = $pos[$i]; continue; }
+            if (\array_key_exists($n, $args)) { $out[] = $args[$n]; $seen[$n] = true; $last = $i; continue; }
+            $out[] = $p->isDefaultValueAvailable() ? $p->getDefaultValue() : null;
+        }
+        foreach ($args as $k => $_) {
+            if (\is_string($k) && !isset($seen[$k])) { throw new Error('Unknown named parameter $' . $k); }
+        }
+        foreach ($params as $i => $p) {
+            if ($i <= $last && $i >= \count($pos) && !$p->isVariadic() && !isset($seen[$p->getName()]) && !$p->isDefaultValueAvailable()) {
+                throw new ArgumentCountError($this->name . '::__construct(): Argument #' . ($i + 1) . ' ($' . $p->getName() . ') not passed');
+            }
+        }
+        return \array_slice($out, 0, $last + 1);
     }
 
     /** The constructor as a ReflectionMethod, or null when none is declared. */
@@ -1003,6 +1089,13 @@ class ReflectionClass
         return $i['c'][1] ?? false;
     }
 
+    /** The line of the class's closing `}`. */
+    public function getEndLine(): int|false
+    {
+        $i = $this->__docInfo();
+        return $i['c'][2] ?? ($i['c'][1] ?? false);
+    }
+
     /** The rmeta address. Internal — the id of a class, for identity checks. */
     public function __handle(): int
     {
@@ -1075,11 +1168,10 @@ class ReflectionMethod extends ReflectionFunctionAbstract
     {
     }
 
-    /** The owning class's rmeta handle, the method's trampoline (0 = not
-     *  invokable), and its method-row address (for the parameter table). Raw
-     *  addresses carried as ints — nothing retains them. */
+    /** The owning class's rmeta handle and its method-row address (the parameter table; the trampoline, read
+     *  only by invoke: a program that never invokes compiles none). Raw addresses carried as ints — nothing
+     *  retains them. */
     private int $h = 0;
-    private int $tramp = 0;
     private int $row = 0;
 
     /** Internal: the method row a caller already holds (getMethods), so the constructor
@@ -1114,7 +1206,6 @@ class ReflectionMethod extends ReflectionFunctionAbstract
         if ($row === 0) {
             throw new ReflectionException("Method " . __mc_refl_name($h) . "::" . $method . "() does not exist");
         }
-        $this->tramp = __mc_refl_row_tramp($row);
         $this->row = $row;
         $this->h = $h;
         $this->class = $cls;
@@ -1188,10 +1279,11 @@ class ReflectionMethod extends ReflectionFunctionAbstract
      */
     public function invoke(?object $object, mixed ...$args): mixed
     {
-        if ($this->tramp === 0) {
+        $t = __mc_refl_row_tramp($this->row);
+        if ($t === 0) {
             throw new ReflectionException("Method " . $this->name . " is not invokable");
         }
-        return __mc_refl_invoke($this->tramp, $object, $args);
+        return __mc_refl_invoke($t, $object, $args);
     }
 
     /**
@@ -1203,10 +1295,11 @@ class ReflectionMethod extends ReflectionFunctionAbstract
      */
     public function invokeArgs(?object $object, array $args): mixed
     {
-        if ($this->tramp === 0) {
+        $t = __mc_refl_row_tramp($this->row);
+        if ($t === 0) {
             throw new ReflectionException("Method " . $this->name . " is not invokable");
         }
-        return __mc_refl_invoke($this->tramp, $object, $args);
+        return __mc_refl_invoke($t, $object, $args);
     }
 
     private function flags(): int
@@ -1844,7 +1937,8 @@ function __mc_refl_param_default_text(mixed $v): string
     if ($v === true) { return "true"; }
     if ($v === false) { return "false"; }
     if (\is_int($v)) { return (string) $v; }
-    if (\is_float($v)) { return \var_export($v, true); }
+    // var_export's float form (prelude/var_export.php), without demanding the var_export walk
+    if (\is_float($v)) { return __mc_dtoa_core(__float_bits($v), 1, 1); }
     if (\is_string($v)) { return "'" . $v . "'"; }
     if (\is_array($v)) {
         $parts = [];
@@ -2485,7 +2579,6 @@ class ReflectionFunction extends ReflectionFunctionAbstract
     public string $name = "";
 
     private int $row = 0;
-    private int $tramp = 0;
 
     private bool $internal = false;
 
@@ -2518,7 +2611,6 @@ class ReflectionFunction extends ReflectionFunctionAbstract
         }
         $this->row = $h;
         $this->name = $n;
-        $this->tramp = __mc_refl_row_tramp($h);
     }
 
     public function isInternal(): bool
@@ -2604,10 +2696,11 @@ class ReflectionFunction extends ReflectionFunctionAbstract
         if ($this->closure !== null) {
             return ($this->closure)(...$args);
         }
-        if ($this->tramp === 0) {
+        $t = $this->row === 0 ? 0 : __mc_refl_row_tramp($this->row);
+        if ($t === 0) {
             throw new ReflectionException("Function " . $this->name . " is not invokable");
         }
-        return __mc_refl_invoke($this->tramp, 0, $args);
+        return __mc_refl_invoke($t, 0, $args);
     }
 
     /** @param mixed[] $args */
@@ -2616,10 +2709,11 @@ class ReflectionFunction extends ReflectionFunctionAbstract
         if ($this->closure !== null) {
             return ($this->closure)(...$args);
         }
-        if ($this->tramp === 0) {
+        $t = $this->row === 0 ? 0 : __mc_refl_row_tramp($this->row);
+        if ($t === 0) {
             throw new ReflectionException("Function " . $this->name . " is not invokable");
         }
-        return __mc_refl_invoke($this->tramp, 0, $args);
+        return __mc_refl_invoke($t, 0, $args);
     }
 
     /**

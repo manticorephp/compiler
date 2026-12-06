@@ -1,0 +1,14 @@
+enum(Suit::Spades)
+enum(Suit::Spades)
+enum(Suit::Spades)
+true
+int(6)
+int(8)
+bool(false)
+Cannot instantiate interface I
+Cannot instantiate enum E
+Cannot modify readonly property E::$name
+37
+set unset
+bool(true)
+none:2 x

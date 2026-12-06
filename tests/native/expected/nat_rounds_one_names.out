@@ -1,0 +1,8 @@
+read
+free
+FiberError: Cannot resume a fiber that is not suspended
+5
+Q
+cba
+1
+12
