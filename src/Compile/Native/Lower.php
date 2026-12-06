@@ -3640,7 +3640,7 @@ final class Lower
                 // a loop body lowered before the condition that stores the local (`while (($r = f()) > 0) { … $r … }`)
                 $this->local($n->name);
             }
-            if (isset($this->locals[$n->name]) && self::kind($n->type) === 'o' && \in_array($this->localKind[$n->name] ?? '', ['s', 'i', 'f', 'a'], true)) {
+            if (isset($this->locals[$n->name]) && (self::kind($n->type) === 'o' || isset(self::$closureNarrowed[\spl_object_id($n)])) && \in_array($this->localKind[$n->name] ?? '', ['s', 'i', 'f', 'a'], true)) {
                 // a scalar / array local the front end narrowed to an object (`$rule instanceof \Transliterator` over a
                 // string: symfony AbstractUnicodeString::ascii): the branch never runs
                 $this->emit(new LirOp('trap'));

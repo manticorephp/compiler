@@ -67,6 +67,12 @@ trait LowerClosures
      * @var array<int, bool>
      */
     public static array $borrowedConds = [];
+    /**
+     * Local reads (spl_object_id) the front end narrowed to class `Closure` (`$rule instanceof \Closure`), erased to a cell: over a
+     * scalar / array local the branch never runs ({@see Lower::exprOf}).
+     * @var array<int, bool>
+     */
+    public static array $closureNarrowed = [];
 
     /**
      * A private / protected member of a typed receiver from a scope that may not see it raises php's Error: a function or
@@ -273,6 +279,9 @@ trait LowerClosures
                     }
                 }
                 if ($e !== null) {
+                    if ($n instanceof LoadLocal && $n->type->kind === Type::KIND_OBJ) {
+                        self::$closureNarrowed[\spl_object_id($n)] = true;
+                    }
                     if ($e->kind === Type::KIND_CELL && \Compile\Mir\CondOwn::isConditional($n)) {
                         self::$borrowedConds[\spl_object_id($n)] = true;
                     }
