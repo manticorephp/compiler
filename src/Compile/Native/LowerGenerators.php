@@ -793,6 +793,15 @@ trait LowerGenerators
         $cur->ops[] = new LirOp('ret');
         \array_splice($f->blocks, 1, 0, $chain);
         $this->prune();
+        // the values the entry block defines are defined on every entry: never stored across a yield, so out of the sets below
+        // (in them each is live through every block: blocks x entry constants, quadratic in a long body)
+        /** @var array<int, bool> $fixed */
+        $fixed = [];
+        foreach ($entry->ops as $op) {
+            if ($op->dst >= 0) {
+                $fixed[$op->dst] = true;
+            }
+        }
         // liveness over vregs (a block's dst is written, its srcs read; no op reads its dst)
         /** @var array<int, array<int, bool>> $use */
         $use = [];
@@ -805,7 +814,7 @@ trait LowerGenerators
             $d = [];
             foreach ($b->ops as $op) {
                 foreach ($op->srcs as $r) {
-                    if (!isset($d[$r])) {
+                    if (!isset($d[$r]) && !isset($fixed[$r])) {
                         $u[$r] = true;
                     }
                 }
@@ -847,8 +856,6 @@ trait LowerGenerators
                 }
             }
         } while ($changed);
-        /** @var array<int, bool> $fixed defined on every entry: the entry block's values */
-        $fixed = $def[$entry->id];
         /** @var array<int, bool> $slots */
         $slots = [];
         foreach ($f->blocks as $b) {
