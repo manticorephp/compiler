@@ -510,6 +510,36 @@ trait LowerStmts
             || $k === 'StringLiteral' || $k === 'BoolLiteral' || $k === 'NullLiteral'
             || $k === 'MagicConstant' || $k === 'Identifier' || $k === 'StaticAccess';
     }
+    /**
+     * `yield from $src;` as a statement: its temps (the inner generator, the walk's key and value) die with it, as in php.
+     * Left owned to the scope's exit, every later yield's raise pad dropped all of them again: quadratic in the number of
+     * `yield from` of a long body (a Twig template's `doDisplay`). The value is unused, so `getReturn()` is not read.
+     */
+    private function releaseYieldFromTemps(Node $lowered): Node
+    {
+        $genStore = null;
+        $fe = null;
+        if ($lowered instanceof Block && \count($lowered->stmts) === 3) {
+            $s0 = $lowered->stmts[0];
+            $s1 = $lowered->stmts[1];
+            if ($s0 instanceof StoreLocal && $s1 instanceof Foreach_) {
+                $genStore = $s0;
+                $fe = $s1;
+            }
+        } elseif ($lowered instanceof Foreach_) {
+            $fe = $lowered;
+        }
+        if ($fe === null || $fe->keyVar === null) {
+            return $lowered;
+        }
+        $dead = [new LoadLocal($fe->keyVar, Type::unknown()), new LoadLocal($fe->valueVar, Type::unknown())];
+        if ($genStore === null) {
+            return new Block([$fe, new Unset_($dead, Type::void())], Type::void());
+        }
+        $dead[] = new LoadLocal($genStore->name, Type::unknown());
+        return new Block([$genStore, $fe, new Unset_($dead, Type::void())], Type::void());
+    }
+
     private function lowerStmtInner(\Parser\Ast\Stmt $stmt): Node
     {
         if ($stmt->kind === 'Expression') {
@@ -520,6 +550,7 @@ trait LowerStmts
             $this->valueTemps = [];
             $this->stmtAssign = $se;
             $lowered = $this->lowerExpr($se);
+            if ($se->kind === 'Yield' && $this->yieldFrom($se)) { $lowered = $this->releaseYieldFromTemps($lowered); }
             $valueTemps = $this->valueTemps;
             $this->valueTemps = $outerValueTemps;
             // `(void) f();` — the cast lowered away, so mark the call itself so
