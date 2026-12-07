@@ -942,7 +942,7 @@ final class Type
     private static function isContainerish(string $kind): bool
     {
         return $kind === self::KIND_ARRAY || $kind === self::KIND_OBJ
-            || $kind === self::KIND_UNION || $kind === self::KIND_CELL;
+            || $kind === self::KIND_UNION || $kind === self::KIND_CELL || $kind === self::KIND_CLOSURE;
     }
 
     public function unionWith(Type $other): Type
