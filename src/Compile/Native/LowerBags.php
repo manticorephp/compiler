@@ -172,6 +172,12 @@ trait LowerBags
         return $extra === [] ? $fns : \array_merge($fns, $extra);
     }
 
+    /** A receiver the front end replaced with php's `Using $this when not in object context` throw: nothing after it runs, so no arm per class is lowered for the access. */
+    private static function throwsRecv(Node $o): bool
+    {
+        return $o instanceof \Compile\Mir\Call && $o->function === '__mir_throw_error';
+    }
+
     /** The helper's index parameter for `$o->$n = &$a[$i]`: an int or string key is passed as the cell it is anyway (an int and a cell key are one shape, one body). */
     private static function dynIndexType(Type $t): Type
     {
@@ -634,6 +640,10 @@ trait LowerBags
         if (self::kind($n->type) !== 'c') {
             $this->rejectNode($n);
         }
+        if (self::throwsRecv($n->object)) {
+            $this->expr($n->object);
+            return $this->cellConst(MemoryAbi::CELL_NULL);
+        }
         $mark = \count($this->tmpV);
         // a rebound closure's `$this` (LowerClosures::reboundThis): its members are not checked against a scope
         $any = $this->anyVis;
@@ -981,6 +991,10 @@ trait LowerBags
 
     private function dynPropIsset(\Compile\Mir\DynProp_ $t): int
     {
+        if (self::throwsRecv($t->object)) {
+            $this->expr($t->object);
+            return $this->kInt(0);
+        }
         if (self::kind($t->object->type) === 'o' && self::mayBeNull($t->object) && !isset($this->nonNullRecv[\spl_object_id($t)])) {
             if ($this->freshObj($t->object)) {
                 $this->reject('isset of a dynamic property of a nullable object', $t->object->type->toString());
@@ -1158,6 +1172,10 @@ trait LowerBags
      */
     private function dynPropStore(\Compile\Mir\StoreDynProp_ $n): int
     {
+        if (self::throwsRecv($n->object)) {
+            $this->expr($n->object);
+            return $this->kInt(0);
+        }
         $h = self::$dynOut[\spl_object_id($n)] ?? '';
         if ($h !== '' && !$this->anyVis && isset($this->callees[$h])) {
             // a statement the shared helper of this function's shape lowers ({@see outlineDynStores}): receiver, name, value, then the call
