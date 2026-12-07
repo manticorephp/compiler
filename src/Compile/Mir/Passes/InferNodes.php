@@ -3123,6 +3123,12 @@ trait InferNodes
                 return $vt;
             }
         }
+        // `$s = null; … $s[k] = v`: the write makes an array of the null local — it holds a cell from here on
+        if ($node->array->kind === Node::KIND_LOAD_LOCAL && $at->kind === Type::KIND_NULL) {
+            $node->array->type = Type::cell();
+            $this->localTypes[$node->array->name] = Type::cell();
+            $at = $node->array->type;
+        }
         // `$out[] = v` on a vec local refines its element type, so a
         // freshly-`[]`-built vec picks up its element shape (e.g. cell
         // when appending boxed JSON values).
