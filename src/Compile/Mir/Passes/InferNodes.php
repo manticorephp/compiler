@@ -3186,7 +3186,12 @@ trait InferNodes
                     ? Type::vec(Type::cell())
                     : (isset($this->cellElemLocals[$name])
                         ? Type::cell() : $this->arrayElemMerge($cur, $vt));
+                $unset = !isset($this->localTypes[$name]);
                 $this->localTypes[$name] = Type::vec($elem);
+                if ($unset) {
+                    // `$p[] = v` on a never-stored local creates its array: the write sees the array it makes
+                    $node->array->type = $this->localTypes[$name];
+                }
             }
         }
         $node->type = $vt;
