@@ -394,7 +394,7 @@ final class CompileCommand extends Command
             }
             \Compile\Stats::step('native emit', $t, -1, -1);
         } catch (\RuntimeException $e) {
-            \Manticore\dprint('compile: native backend: ' . $e->getMessage());
+            \Manticore\dprint('compile: native backend: ' . $e->getMessage() . (\getenv('MANTICORE_FE_TRACE') === '1' ? "\n" . $e->getTraceAsString() : ''));
             return 65;
         } catch (\LogicException $e) {
             // an invariant of the backend itself broke (Isel / encoder / runtime generator), not a refusal of the program

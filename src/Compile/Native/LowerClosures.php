@@ -780,6 +780,9 @@ trait LowerClosures
         if ($n instanceof Call && $n->function === 'is_callable') {
             self::$dynCalls = true;
             $need[] = self::IS_CALLABLE;
+            if (\count($n->args) >= 3) {
+                $need[] = self::CALLABLE_NAME;
+            }
         }
         foreach ($need as $x) {
             if (!isset($byName[$x]) && $collect) {
@@ -2878,6 +2881,11 @@ trait LowerClosures
             $this->cellCoOwn($a[0], $c, $raw);
             return $c;
         }
+        if ($fn === 'is_callable' && \count($a) === 3 && $a[0] instanceof LoadLocal && $a[2] instanceof LoadLocal && self::kind($a[2]->type) === 's') {
+            // (the textual name out-parameter: front end gave it a string local; `$syntax_only` is read as false, a full check)
+            $this->expr(new StoreLocal($a[2]->name, $this->synth(self::CALLABLE_NAME, [$a[0]], Type::string_(), $n), Type::string_()));
+            $a = [$a[0]];
+        }
         if ($fn === 'is_callable' && (\count($a) === 1 || \count($a) === 2)) {
             $k = self::kind($a[0]->type);
             if ($k === 'o') {
@@ -3187,6 +3195,8 @@ trait LowerClosures
         '__nat_tref_w' => true, '__nat_tref_s' => true, '__nat_tref_val' => true, '__nat_tref_put' => true, '__nat_tref_isa' => true,
         '__nat_a_refs' => true, '__nat_spread_c' => true, '__nat_elem_ref' => true];
     public const IS_CALLABLE = '__nat_is_callable';
+    /** is_callable's textual name (prelude/native/callables.php). */
+    public const CALLABLE_NAME = '__nat_callable_name';
     public const XH_DISPATCH = '__nat_xh_dispatch';
     public const XH_STACK = '__nat_xh_stack';
 

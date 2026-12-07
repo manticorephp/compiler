@@ -523,6 +523,26 @@ function __nat_named(array $acc, string $name, mixed $v): array
     return $acc;
 }
 
+/** is_callable's `$callable_name`: the string itself, `Class::method`, `Class::__invoke`, else the value as a string. */
+function __nat_callable_name(mixed $c): string
+{
+    if (is_string($c)) {
+        return $c;
+    }
+    if (is_object($c)) {
+        return get_class($c) . '::__invoke';
+    }
+    if (is_array($c)) {
+        $o = count($c) === 2 ? ($c[0] ?? null) : null;
+        $m = count($c) === 2 ? ($c[1] ?? null) : null;
+        if (is_string($m) && (is_object($o) || is_string($o))) {
+            return (is_object($o) ? get_class($o) : $o) . '::' . $m;
+        }
+        return 'Array';
+    }
+    return is_scalar($c) ? (string)$c : '';
+}
+
 /** php's is_callable, over what this program can call dynamically. */
 function __nat_is_callable(mixed $c): bool
 {

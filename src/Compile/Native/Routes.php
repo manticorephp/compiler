@@ -73,7 +73,7 @@ final class Routes
         'call_user_func' => self::DYN,
         'call_user_func_array' => ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_spread_ref', '__nat_call_arr_ref', '__nat_spread_bound'],
         'forward_static_call_array' => ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_spread_ref', '__nat_call_arr_ref', '__nat_spread_bound'],
-        'is_callable' => ['__nat_is_callable', '__nat_call_dyn'],
+        'is_callable' => ['__nat_is_callable', '__nat_callable_name', '__nat_call_dyn'],
         'in_array' => ['__mc_search', '__nat_in_array', 'array_search'],
         'max' => ['__mc_minmax_of', '__mc_minmax2', '__mc_minmax_n', '__mc_minmax_spread'],
         'array_sum' => ['__nat_array_sum'],
