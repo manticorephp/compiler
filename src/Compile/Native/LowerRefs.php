@@ -1930,6 +1930,15 @@ trait LowerRefs
                 // a temporary (`f(g())` of `function f(&$x)`; php: a Notice, bound by value): a fresh box owning its value
                 return $this->tempBox($a, $pk, $rel, self::kind($a->type));
             }
+            if ($a instanceof StoreLocal && $levels === [] && $ctx !== null) {
+                // `f($t = g())` into a by-ref param: the assignment runs, then php's Error (an assignment is no variable)
+                $this->expr($a);
+                $this->raise('Error', $this->lit($this->fnDisplay($ctx) . '(): Argument #' . (string)($pi + 1) . ' ($' . $p->name . ') could not be passed by reference'), false);
+                $this->start($this->f->newBlock());
+                $slot = $this->slotTop++;
+                $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+                return $this->fslot($slot);
+            }
             $this->reject('by-ref argument ' . $a->kind . ' (temporary)', $a->type->toString());
         }
         $name = $root->name;
