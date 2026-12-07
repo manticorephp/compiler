@@ -616,6 +616,9 @@ trait InferNodes
             // append works fine on a plain-cell element (the group idiom proves
             // it), so leave a heterogeneous local as cell.
             if (isset($this->cellElemLocals[$name])) { continue; }
+            // A PARAM arrives with the caller's element representation (cells, or raw inner
+            // arrays of other shapes): only a cell element holds every arrival.
+            if ($this->isParamName($fn, $name)) { $this->seedCellElemLocal($name); continue; }
             $this->nestedCellVecLocals[$name] = true;
             $val = Type::vec(Type::cell());
             if (isset($this->assocLocals[$name])) {
