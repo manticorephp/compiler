@@ -4870,6 +4870,25 @@ trait LowerObjects
             return $r;
         }
         $c = $this->objClass($t->object);
+        if ($this->hookFn($t->object->type, $t->property, 'get') !== '') {
+            // php runs the get hook for isset(): set when it answers non-null
+            if ($this->freshObj($t->object) || (self::mayBeNull($t->object) && !($t->object instanceof \Compile\Mir\LoadLocal))) {
+                $this->rejectNode($t);
+            }
+            if (!self::mayBeNull($t->object)) {
+                return $this->hookedIsset($t->object, $c, $t->property);
+            }
+            // a null receiver is not set (a plain local: read twice, no effect)
+            $dz = $this->f->newVreg();
+            $this->emit(new LirOp('const', $dz, [], 0));
+            $nz = $this->f->newBlock();
+            $zj = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->expr($t->object)], 0, true, '', 'eq', $zj->id, $nz->id));
+            $this->start($nz);
+            $this->emit(new LirOp('mov', $dz, [$this->hookedIsset($t->object, $c, $t->property)]));
+            $this->start($zj);
+            return $dz;
+        }
         $off = $this->slotOf($c, $t->property);
         $pk = self::kind($this->slotType($c, $t->property));
         if ($this->freshObj($t->object)) {

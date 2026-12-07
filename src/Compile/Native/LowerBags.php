@@ -637,7 +637,9 @@ trait LowerBags
         $this->anyVis = $any || $this->reboundThis($n->object);
         [$c, $owned, $base] = $this->dynRecv($n->object, 'Attempt to read property on ');
         [$nm, $nmFresh] = $this->dynName($n->name);
-        $d = $this->dynReadByName($c, $nm, $base, self::kind($n->object->type) === 'o');
+        $h = self::kind($n->object->type) === 'c' && self::kind($n->name->type) === 's' ? $this->cellShareDyn('R', $this->quietProp) : '';
+        // (a shared helper answers the same +1 cell the inline switch does: {@see LowerCellShare})
+        $d = $h !== '' ? $this->cellShareCall($h, $c, $n->line, [$this->strLocal($nm)]) : $this->dynReadByName($c, $nm, $base, self::kind($n->object->type) === 'o');
         $this->holdCellResult($d);
         $this->anyVis = $any;
         $this->truncTmp($mark);
@@ -686,6 +688,21 @@ trait LowerBags
             }
             $this->start($ok);
         }
+        foreach (['name', 'value'] as $ep) {
+            // an enum case: `name` (and `value` of a backed one) read the case tables; an enum need not be a class of the table
+            $isEp = $this->f->newBlock();
+            $aft = $this->f->newBlock();
+            $this->strIsLitBytes($nm, $ep, $isEp, $aft);
+            $this->start($isEp);
+            $ed = $this->cellEnumProp($c, $ep);
+            $this->br($aft);
+            if ($ed !== null) {
+                $this->start($ed[1]);
+                $this->emit(new LirOp('mov', $d, [$ed[0]]));
+                $this->br($join);
+            }
+            $this->start($aft);
+        }
         $name = $this->bindCellRecv($c);
         /** @var string[] $classes */
         $classes = [];
@@ -721,7 +738,30 @@ trait LowerBags
             $cd = $this->ct->classes[$k];
             $get = $this->ct->methodFn($k, '__get');
             if ($get !== '') {
-                // an undeclared name: php's __get with it
+                // an undeclared name: php's __get with it (under `??` / isset only when `__isset` says it is set)
+                $isFn = $this->quietProp ? $this->ct->methodFn($k, '__isset') : '';
+                if ($isFn !== '') {
+                    $fi = $this->callees[$isFn] ?? null;
+                    if ($fi === null || self::kind($fi->returnType) !== 'i') {
+                        $this->reject('__isset of a dynamic name (untyped result)', $k);
+                    }
+                    $t = $this->callMethod($isFn, $this->expr($recv), [$this->strLocal($nm)], $this->stmtLive);
+                    $res = $this->cellJoinVreg('c');
+                    $yes = $this->f->newBlock();
+                    $no = $this->f->newBlock();
+                    $jn = $this->f->newBlock();
+                    $this->emit(new LirOp('cbr', -1, [$t], 0, true, '', 'ne', $yes->id, $no->id));
+                    $this->start($no);
+                    $this->emit(new LirOp('mov', $res, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+                    $this->br($jn);
+                    $this->start($yes);
+                    $r = $this->magicGet(new PropertyAccess_($recv, '', Type::cell()), $get, true, $this->strLocal($nm));
+                    $this->cellRetain($r);
+                    $this->emit(new LirOp('mov', $res, [$r]));
+                    $this->br($jn);
+                    $this->start($jn);
+                    return $res;
+                }
                 $r = $this->magicGet(new PropertyAccess_($recv, '', Type::cell()), $get, true, $this->strLocal($nm));
                 $this->cellRetain($r);
                 return $r;
@@ -963,6 +1003,17 @@ trait LowerBags
         $mark = \count($this->tmpV);
         [$c, $owned, $base] = $this->dynRecv($t->object, '');
         [$nm, $nmFresh] = $this->dynName($t->name);
+        if (self::kind($t->object->type) === 'c' && self::kind($t->name->type) === 's' && ($h = $this->cellShareDyn('D', false)) !== '') {
+            $d = $this->cellShareCall($h, $c, $t->line, [$this->strLocal($nm)]);
+            $this->truncTmp($mark);
+            if ($nmFresh) {
+                $this->release($nm);
+            }
+            if ($owned) {
+                $this->cellDrop($c);
+            }
+            return $d;
+        }
         $magic = function (string $k, Node $recv) use ($nm): int {
             $fn = $this->ct->methodFn($k, '__isset');
             $fd = $this->callees[$fn] ?? null;
@@ -973,7 +1024,10 @@ trait LowerBags
         };
         $arm = function (string $k, Node $recv, int $cid) use ($nm, $magic): int {
             $cd = $this->ct->classes[$k];
-            return $this->nameSwitch($k, $nm, 'i', function (string $p) use ($k, $recv, $magic): int {
+            return $this->nameSwitch($k, $nm, 'i', function (string $p) use ($k, $recv, $magic, $cd): int {
+                if ($this->hookFn(Type::obj($k), $p, 'get') !== '') {
+                    return $this->hookedIsset($recv, $k, $p);
+                }
                 $g = $this->propKeyOf($k, $p, '__isset');
                 if (\str_starts_with($g, 'magic:')) {
                     return $magic($k, $recv);
@@ -998,13 +1052,78 @@ trait LowerBags
                 return $d;
             });
         };
-        $d = $this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '', $base);
+        $d = $this->f->newVreg();
+        $jn = $this->f->newBlock();
+        $this->dynEnumIsset($c, $nm, $d, $jn);
+        $this->emit(new LirOp('mov', $d, [$this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '', $base)]));
+        $this->br($jn);
+        $this->start($jn);
         $this->truncTmp($mark);
         if ($nmFresh) {
             $this->release($nm);
         }
         if ($owned) {
             $this->cellDrop($c);
+        }
+        return $d;
+    }
+
+    /**
+     * `isset($e->name)` / `->value` of an enum case in cell `$c` (an enum need not be a class of the table): true into `$d`
+     * and on to `$join` when the name is one the case's enum has; any other receiver or name falls through.
+     */
+    private function dynEnumIsset(int $c, int $nm, int $d, LirBlock $join): void
+    {
+        $obj = $this->f->newBlock();
+        $rest = $this->f->newBlock();
+        $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+        $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $obj->id, $rest->id));
+        $this->start($obj);
+        $cid = $this->cellCid($c);
+        foreach (['name', 'value'] as $ep) {
+            $isEp = $this->f->newBlock();
+            $aft = $this->f->newBlock();
+            $this->strIsLitBytes($nm, $ep, $isEp, $aft);
+            $this->start($isEp);
+            foreach (self::$enumDefs as $en) {
+                if ($ep === 'name' || $en->backing !== '') {
+                    $hit = $this->f->newBlock();
+                    $next = $this->f->newBlock();
+                    $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($en->classId)], 0, false, '', 'eq', $hit->id, $next->id));
+                    $this->start($hit);
+                    $this->emit(new LirOp('const', $d, [], 1));
+                    $this->br($join);
+                    $this->start($next);
+                }
+            }
+            $this->br($aft);
+            $this->start($aft);
+        }
+        $this->br($rest);
+        $this->start($rest);
+    }
+
+    /** `isset` of a slot-less property with a get hook: the hook runs, a non-null result is set. */
+    private function hookedIsset(Node $recv, string $k, string $p): int
+    {
+        $fn = $this->hookFn(Type::obj($k), $p, 'get');
+        $rt = $this->callee($fn)->returnType;
+        $rk = self::kind($rt);
+        $v = $this->expr(new PropertyAccess_($recv, $p, $rt));
+        $d = $this->f->newVreg();
+        if ($rk === 'c') {
+            $this->emit(new LirOp('cset', $d, [$v, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
+            $this->cellDrop($v);
+        } elseif ($rk === 'o') {
+            $this->emit(new LirOp('cset', $d, [$v], 0, true, '', 'ne'));
+            $this->objRelease($v);
+        } elseif ($rk === 's') {
+            $this->emit(new LirOp('cset', $d, [$v, $this->nullStr()], 0, false, '', 'ne'));
+            $this->release($v);
+        } elseif ($rk === 'i' || $rk === 'f') {
+            $this->emit(new LirOp('const', $d, [], 1));
+        } else {
+            $this->reject('isset of a hooked property returning ' . $rt->toString(), $k);
         }
         return $d;
     }

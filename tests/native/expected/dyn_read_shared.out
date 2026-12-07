@@ -1,0 +1,266 @@
+P->a = 'pa'
+  isset=true co='pa'
+P->n = 1
+  isset=true co=1
+P->prot ! Cannot access protected property P::$prot
+  isset=false co='dflt'
+P->priv ! Cannot access private property P::$priv
+  isset=false co='dflt'
+P->nul = NULL
+  isset=false co='dflt'
+P->ro ! Undefined property: P::$ro
+  isset=false co='dflt'
+P->un ! Undefined property: P::$un
+  isset=false co='dflt'
+P->up ! Undefined property: P::$up
+  isset=false co='dflt'
+P->virt ! Undefined property: P::$virt
+  isset=false co='dflt'
+P->real ! Undefined property: P::$real
+  isset=false co='dflt'
+P->magic ! Undefined property: P::$magic
+  isset=false co='dflt'
+P->decl ! Undefined property: P::$decl
+  isset=false co='dflt'
+P->extra ! Undefined property: P::$extra
+  isset=false co='dflt'
+P->x ! Undefined property: P::$x
+  isset=false co='dflt'
+P->name ! Undefined property: P::$name
+  isset=false co='dflt'
+P->value ! Undefined property: P::$value
+  isset=false co='dflt'
+P->zz ! Undefined property: P::$zz
+  isset=false co='dflt'
+Q->a = 'pa'
+  isset=true co='pa'
+Q->n = 1
+  isset=true co=1
+Q->prot ! Cannot access protected property Q::$prot
+  isset=false co='dflt'
+Q->priv ! Undefined property: Q::$priv
+  isset=false co='dflt'
+Q->nul = NULL
+  isset=false co='dflt'
+Q->ro = 7
+  isset=true co=7
+Q->un ! Typed property Q::$un must not be accessed before initialization
+  isset=false co='dflt'
+Q->up ! Undefined property: Q::$up
+  isset=false co='dflt'
+Q->virt ! Undefined property: Q::$virt
+  isset=false co='dflt'
+Q->real ! Undefined property: Q::$real
+  isset=false co='dflt'
+Q->magic ! Undefined property: Q::$magic
+  isset=false co='dflt'
+Q->decl ! Undefined property: Q::$decl
+  isset=false co='dflt'
+Q->extra ! Undefined property: Q::$extra
+  isset=false co='dflt'
+Q->x ! Undefined property: Q::$x
+  isset=false co='dflt'
+Q->name ! Undefined property: Q::$name
+  isset=false co='dflt'
+Q->value ! Undefined property: Q::$value
+  isset=false co='dflt'
+Q->zz ! Undefined property: Q::$zz
+  isset=false co='dflt'
+H->a ! Undefined property: H::$a
+  isset=false co='dflt'
+H->n ! Undefined property: H::$n
+  isset=false co='dflt'
+H->prot ! Undefined property: H::$prot
+  isset=false co='dflt'
+H->priv ! Undefined property: H::$priv
+  isset=false co='dflt'
+H->nul ! Undefined property: H::$nul
+  isset=false co='dflt'
+H->ro ! Undefined property: H::$ro
+  isset=false co='dflt'
+H->un ! Undefined property: H::$un
+  isset=false co='dflt'
+H->up = 'RAW'
+  isset=true co='RAW'
+H->virt = 42
+  isset=true co=42
+H->real ! Undefined property: H::$real
+  isset=false co='dflt'
+H->magic ! Undefined property: H::$magic
+  isset=false co='dflt'
+H->decl ! Undefined property: H::$decl
+  isset=false co='dflt'
+H->extra ! Undefined property: H::$extra
+  isset=false co='dflt'
+H->x ! Undefined property: H::$x
+  isset=false co='dflt'
+H->name ! Undefined property: H::$name
+  isset=false co='dflt'
+H->value ! Undefined property: H::$value
+  isset=false co='dflt'
+H->zz ! Undefined property: H::$zz
+  isset=false co='dflt'
+G->a = 'get:a'
+  isset=false co='dflt'
+G->n = 'get:n'
+  isset=false co='dflt'
+G->prot = 'get:prot'
+  isset=false co='dflt'
+G->priv = 'get:priv'
+  isset=false co='dflt'
+G->nul = 'get:nul'
+  isset=false co='dflt'
+G->ro = 'get:ro'
+  isset=false co='dflt'
+G->un = 'get:un'
+  isset=false co='dflt'
+G->up = 'get:up'
+  isset=false co='dflt'
+G->virt = 'get:virt'
+  isset=false co='dflt'
+G->real = 'r'
+  isset=true co='r'
+G->magic = 'get:magic'
+  isset=true co='get:magic'
+G->decl = 'get:decl'
+  isset=false co='dflt'
+G->extra = 'get:extra'
+  isset=false co='dflt'
+G->x = 'get:x'
+  isset=false co='dflt'
+G->name = 'get:name'
+  isset=false co='dflt'
+G->value = 'get:value'
+  isset=false co='dflt'
+G->zz = 'get:zz'
+  isset=false co='dflt'
+D->a ! Undefined property: D::$a
+  isset=false co='dflt'
+D->n ! Undefined property: D::$n
+  isset=false co='dflt'
+D->prot ! Undefined property: D::$prot
+  isset=false co='dflt'
+D->priv ! Undefined property: D::$priv
+  isset=false co='dflt'
+D->nul ! Undefined property: D::$nul
+  isset=false co='dflt'
+D->ro ! Undefined property: D::$ro
+  isset=false co='dflt'
+D->un ! Undefined property: D::$un
+  isset=false co='dflt'
+D->up ! Undefined property: D::$up
+  isset=false co='dflt'
+D->virt ! Undefined property: D::$virt
+  isset=false co='dflt'
+D->real ! Undefined property: D::$real
+  isset=false co='dflt'
+D->magic ! Undefined property: D::$magic
+  isset=false co='dflt'
+D->decl = 'd'
+  isset=true co='d'
+D->extra = 'dyn'
+  isset=true co='dyn'
+D->x ! Undefined property: D::$x
+  isset=false co='dflt'
+D->name ! Undefined property: D::$name
+  isset=false co='dflt'
+D->value ! Undefined property: D::$value
+  isset=false co='dflt'
+D->zz ! Undefined property: D::$zz
+  isset=false co='dflt'
+std->a ! Undefined property: stdClass::$a
+  isset=false co='dflt'
+std->n ! Undefined property: stdClass::$n
+  isset=false co='dflt'
+std->prot ! Undefined property: stdClass::$prot
+  isset=false co='dflt'
+std->priv ! Undefined property: stdClass::$priv
+  isset=false co='dflt'
+std->nul = NULL
+  isset=false co='dflt'
+std->ro ! Undefined property: stdClass::$ro
+  isset=false co='dflt'
+std->un ! Undefined property: stdClass::$un
+  isset=false co='dflt'
+std->up ! Undefined property: stdClass::$up
+  isset=false co='dflt'
+std->virt ! Undefined property: stdClass::$virt
+  isset=false co='dflt'
+std->real ! Undefined property: stdClass::$real
+  isset=false co='dflt'
+std->magic ! Undefined property: stdClass::$magic
+  isset=false co='dflt'
+std->decl ! Undefined property: stdClass::$decl
+  isset=false co='dflt'
+std->extra ! Undefined property: stdClass::$extra
+  isset=false co='dflt'
+std->x = 1
+  isset=true co=1
+std->name ! Undefined property: stdClass::$name
+  isset=false co='dflt'
+std->value ! Undefined property: stdClass::$value
+  isset=false co='dflt'
+std->zz ! Undefined property: stdClass::$zz
+  isset=false co='dflt'
+E->a ! Undefined property: E::$a
+  isset=false co='dflt'
+E->n ! Undefined property: E::$n
+  isset=false co='dflt'
+E->prot ! Undefined property: E::$prot
+  isset=false co='dflt'
+E->priv ! Undefined property: E::$priv
+  isset=false co='dflt'
+E->nul ! Undefined property: E::$nul
+  isset=false co='dflt'
+E->ro ! Undefined property: E::$ro
+  isset=false co='dflt'
+E->un ! Undefined property: E::$un
+  isset=false co='dflt'
+E->up ! Undefined property: E::$up
+  isset=false co='dflt'
+E->virt ! Undefined property: E::$virt
+  isset=false co='dflt'
+E->real ! Undefined property: E::$real
+  isset=false co='dflt'
+E->magic ! Undefined property: E::$magic
+  isset=false co='dflt'
+E->decl ! Undefined property: E::$decl
+  isset=false co='dflt'
+E->extra ! Undefined property: E::$extra
+  isset=false co='dflt'
+E->x ! Undefined property: E::$x
+  isset=false co='dflt'
+E->name = 'A'
+  isset=true co='A'
+E->value = 'aa'
+  isset=true co='aa'
+E->zz ! Undefined property: E::$zz
+  isset=false co='dflt'
+in a = 'pa'
+  inIs=true inCo='pa'
+in prot = 'pp'
+  inIs=true inCo='pp'
+in priv = 'ppriv'
+  inIs=true inCo='ppriv'
+in zz ! Undefined property: Q::$zz
+  inIs=false inCo='dflt'
+in un ! Typed property Q::$un must not be accessed before initialization
+  inIs=false inCo='dflt'
+other a = 'pa'
+other prot ! Cannot access protected property Q::$prot
+other priv ! Undefined property: Q::$priv
+scalar ! Attempt to read property "k" on null
+  isset=false co='dflt'
+scalar ! Attempt to read property "k" on int
+  isset=false co='dflt'
+scalar ! Attempt to read property "k" on string
+  isset=false co='dflt'
+scalar ! Attempt to read property "k" on array
+  isset=false co='dflt'
+scalar ! Attempt to read property "k" on float
+  isset=false co='dflt'
+scalar ! Attempt to read property "k" on true
+  isset=false co='dflt'
+pa chain-dflt chain-dflt
+[1,2]12
+get:k0 get:k1 get:k2 

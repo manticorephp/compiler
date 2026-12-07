@@ -6,6 +6,7 @@ use Compile\MemoryAbi;
 use Compile\Mir\ArrayAccess_;
 use Compile\Mir\Block;
 use Compile\Mir\Call;
+use Compile\Mir\DynProp_;
 use Compile\Mir\FunctionDef;
 use Compile\Mir\IntConst;
 use Compile\Mir\Foreach_;
@@ -134,7 +135,7 @@ trait LowerCellShare
             self::cellQuietChain($n->left);
         } elseif ($n instanceof Isset_) {
             foreach ($n->targets as $t) {
-                if ($t instanceof PropertyAccess_) {
+                if ($t instanceof PropertyAccess_ || $t instanceof DynProp_) {
                     self::$cellProbe[\spl_object_id($t)] = 'i';
                     self::cellQuietChain($t->object);
                 } elseif ($t instanceof ArrayAccess_) {
@@ -144,7 +145,7 @@ trait LowerCellShare
         }
         if ($n instanceof Unset_) {
             foreach ($n->targets as $t) {
-                if ($t instanceof PropertyAccess_) {
+                if ($t instanceof PropertyAccess_ || $t instanceof DynProp_) {
                     self::$cellProbe[\spl_object_id($t)] = 'u';
                 } elseif ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'c') {
                     $ix = IntConst::asWritten($t->index);
@@ -198,6 +199,18 @@ trait LowerCellShare
                         self::$cellWant[$hs[1]] = $hs[3];
                     }
                 }
+            }
+            return;
+        }
+        if ($n instanceof DynProp_ && $scope !== '' && self::kind($n->object->type) === 'c' && self::kind($n->name->type) === 's'
+            && !($n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$fd->name]))) {
+            $k = self::$cellProbe[\spl_object_id($n)] ?? 'R';
+            if ($k !== 'u') {
+                $q = $k === 'R' && isset(self::$cellQuiet[\spl_object_id($n)]);
+                $key = self::$cellNonPublic !== [] ? $scope : '';
+                $stem = $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell';
+                $k = $k === 'i' ? 'D' : 'R';
+                self::$cellWant[self::cellHelperName($k, '', $q, Type::string_(), $key, $stem)] = new CellHelperSpec($k, '', $q, Type::string_(), $fd->name, null);
             }
             return;
         }
@@ -298,9 +311,9 @@ trait LowerCellShare
     /** Mark the property reads of a `??` left / isset target chain: they are lowered with {@see $quietProp}. */
     private static function cellQuietChain(Node $n): void
     {
-        while ($n instanceof PropertyAccess_ || $n instanceof ArrayAccess_) {
+        while ($n instanceof PropertyAccess_ || $n instanceof ArrayAccess_ || $n instanceof DynProp_) {
             self::$cellQuiet[\spl_object_id($n)] = true;
-            $n = $n instanceof PropertyAccess_ ? $n->object : $n->array;
+            $n = $n instanceof ArrayAccess_ ? $n->array : $n->object;
         }
     }
 
@@ -360,6 +373,14 @@ trait LowerCellShare
             if ($k === 'o') {
                 $st = new StoreElement(new LoadLocal('o', $cell), $t === null ? new \Compile\Mir\NullConst(Type::null_()) : new LoadLocal('x', $t), new LoadLocal('v', $sp->value ?? $cell), Type::void());
                 $hd = new FunctionDef($h, $p, Type::void(), new Block([$st], Type::void()));
+                $fns[] = $hd;
+                self::cellRegister($h, $sp);
+                continue;
+            }
+            if ($k === 'R' || $k === 'D') {
+                $a = new DynProp_(new LoadLocal('o', $cell), new LoadLocal('x', $t), $cell);
+                $rt = $k === 'R' ? $cell : Type::bool_();
+                $hd = new FunctionDef($h, $p, $rt, new Block([new Return_($k === 'R' ? $a : new Isset_([$a], Type::bool_()), Type::void())], Type::void()));
                 $fns[] = $hd;
                 self::cellRegister($h, $sp);
                 continue;
@@ -424,6 +445,21 @@ trait LowerCellShare
             $key = isset(self::$cellNonPublic[$prop]) ? $scope : '';
             $h = self::cellHelperName($k, $prop, $quiet, null, $key, $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell');
         }
+        return isset($this->callees[$h]) && isset(self::$cellHelpers[$h]) ? $h : '';
+    }
+
+    /** The helper for a dynamic-name read (`R`) / isset (`D`) of a cell receiver at the current site ('' = the inline switch). */
+    private function cellShareDyn(string $k, bool $quiet): string
+    {
+        if ($this->inCellHelper || $this->anyVis || $this->fd->isPrelude || StdlibSource::owns($this->fn)) {
+            return '';
+        }
+        [$scope, $pre] = self::dynScope($this->fd, $this->ct->classes);
+        if ($scope === '') {
+            return '';
+        }
+        $key = self::$cellNonPublic !== [] ? $scope : '';
+        $h = self::cellHelperName($k, '', $quiet, Type::string_(), $key, $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell');
         return isset($this->callees[$h]) && isset(self::$cellHelpers[$h]) ? $h : '';
     }
 
@@ -531,7 +567,7 @@ trait LowerCellShare
         foreach ($extra as $e) {
             $args[] = $e;
         }
-        $call = new Call($h, $args, $k === 'g' || $k === 'r' ? Type::cell() : ($k === 'c' ? Type::int_() : ($k === 'u' || $k === 'n' || $k === 'o' || $k === 'k' ? Type::void() : Type::bool_())));
+        $call = new Call($h, $args, $k === 'g' || $k === 'r' || $k === 'R' ? Type::cell() : ($k === 'c' ? Type::int_() : ($k === 'u' || $k === 'n' || $k === 'o' || $k === 'k' ? Type::void() : Type::bool_())));
         $call->line = $line;
         return $this->expr($call);
     }
