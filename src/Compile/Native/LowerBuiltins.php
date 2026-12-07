@@ -2145,7 +2145,13 @@ trait LowerBuiltins
             // separates the buffer and boxes it back into the local
             $this->raiseUsed['TypeError'] = true;
             $a = $this->unboxPtr(Type::vec(Type::cell()), $this->expr($base), $n->function . '(): Argument #1 ($array) must be of type array', ' given');
-            if ($mode >= 2 && $base instanceof \Compile\Mir\ArrayAccess_) {
+            if ($mode >= 2 && $base instanceof \Compile\Mir\ArrayAccess_ && self::kind($base->array->type) === 'c') {
+                // a cell element of a cell (`end($link['constraints'])` over a mixed row): the level opened through its cell parents, the
+                // checked array separated, its box written back and the levels closed (the cursor moves in the buffer the box holds)
+                $this->cellBaseCheck($base);
+                $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base)], 'i');
+                $this->cellBaseWrite($base, $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY));
+            } elseif ($mode >= 2 && $base instanceof \Compile\Mir\ArrayAccess_) {
                 // a cell element (`end($m[1])` of a `preg_match_all` out array): its array separated in place, parents first
                 $sep = clone $base;
                 $sep->type = Type::vec(Type::cell());
