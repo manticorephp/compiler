@@ -7,7 +7,7 @@
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mc=${MC:-$root/bin/manticore}
-limit=${DYN_READ_LIMIT:-4000}
+limit=${DYN_READ_LIMIT:-600}
 tmp=${KEEPDIR:-$(mktemp -d)}
 trap '[ -n "${KEEPDIR:-}" ] || rm -rf "$tmp"' EXIT
 gen() {
@@ -20,9 +20,10 @@ gen() {
   done
   for j in $(seq 0 9); do
     echo "function rd$j(\$o, string \$n) { return \$o->\$n; } function is$j(\$o, string \$n): bool { return isset(\$o->\$n); } function co$j(\$o, string \$n) { return \$o->\$n ?? 'd'; }"
+    echo "function rdu$j(\$o, \$n) { return \$o->\$n; } function isu$j(\$o, \$n): bool { return isset(\$o->\$n); } function cou$j(\$o, \$n) { return \$o->\$n ?? 'd'; }"
   done
   echo 'foreach ([new C1, new C2, new C17] as $o) { foreach (["name", "shared", "zz", "q3_1", "r2_2"] as $k) {'
-  echo '  try { $r = isset($o->$k) ? var_export(rd0($o, $k), true) : "-"; } catch (Throwable $e) { $r = "!" . $e->getMessage(); } echo $r, isset($o->$k) ? "Y" : "N", co9($o, $k) === "d" ? "D" : "-", is5($o, $k) ? "T" : "F", "\n"; } }'
+  echo '  try { $r = isset($o->$k) ? var_export(rd0($o, $k), true) : "-"; } catch (Throwable $e) { $r = "!" . $e->getMessage(); } echo $r, isset($o->$k) ? "Y" : "N", co9($o, $k) === "d" ? "D" : "-", is5($o, $k) ? "T" : "F", isu5($o, $k) ? "T" : "F", cou9($o, $k) === "d" ? "D" : "-", isset($o->$k) ? var_export(rdu0($o, $k), true) : "-", "\n"; } }'
 }
 total() {
   gen "$1" > "$tmp/d$1.php"
@@ -31,7 +32,7 @@ total() {
   "$tmp/d$1" > "$tmp/got$1" 2>&1
   diff -q "$tmp/got$1" "$tmp/want$1" > /dev/null || { echo "FAIL dyn_read_size: output differs from php ($1 classes)"; diff "$tmp/got$1" "$tmp/want$1" | head -5; exit 1; }
   # the bodies of the reading functions (not the shared helpers: those hold the one switch)
-  LC_ALL=C /usr/bin/grep -aE '^worker lowered (rd|is|co)[0-9]*:' "$tmp/trace$1" | LC_ALL=C awk '{split($0, a, ": "); split(a[2], b, " "); t += b[1]} END {print t + 0}'
+  LC_ALL=C /usr/bin/grep -aE '^worker lowered (rd|is|co|rdu|isu|cou)[0-9]*:' "$tmp/trace$1" | LC_ALL=C awk '{split($0, a, ": "); split(a[2], b, " "); t += b[1]} END {print t + 0}'
 }
 small=$(total 20)
 big=$(total 160)

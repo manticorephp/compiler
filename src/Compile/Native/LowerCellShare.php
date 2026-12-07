@@ -211,7 +211,7 @@ trait LowerCellShare
             }
             return;
         }
-        if ($n instanceof DynProp_ && $scope !== '' && self::kind($n->object->type) === 'c' && self::kind($n->name->type) === 's'
+        if ($n instanceof DynProp_ && $scope !== '' && self::kind($n->object->type) === 'c' && self::kind($n->name->type) !== ''
             && !($n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$fd->name]))) {
             $k = self::$cellProbe[\spl_object_id($n)] ?? 'R';
             if ($k !== 'u') {

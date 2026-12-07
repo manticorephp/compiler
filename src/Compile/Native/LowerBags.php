@@ -638,7 +638,7 @@ trait LowerBags
         $this->anyVis = $any || $this->reboundThis($n->object);
         [$c, $owned, $base] = $this->dynRecv($n->object, 'Attempt to read property on ');
         [$nm, $nmFresh] = $this->dynName($n->name);
-        $h = self::kind($n->object->type) === 'c' && self::kind($n->name->type) === 's' ? $this->cellShareDyn('R', $this->quietProp) : '';
+        $h = self::kind($n->object->type) === 'c' && self::kind($n->name->type) !== '' ? $this->cellShareDyn('R', $this->quietProp) : '';
         // (a shared helper answers the same +1 cell the inline switch does: {@see LowerCellShare})
         $d = $h !== '' ? $this->cellShareCall($h, $c, $n->line, [$this->strLocal($nm)]) : $this->dynReadByName($c, $nm, $base, self::kind($n->object->type) === 'o');
         $this->holdCellResult($d);
@@ -1004,7 +1004,7 @@ trait LowerBags
         $mark = \count($this->tmpV);
         [$c, $owned, $base] = $this->dynRecv($t->object, '');
         [$nm, $nmFresh] = $this->dynName($t->name);
-        if (self::kind($t->object->type) === 'c' && self::kind($t->name->type) === 's' && ($h = $this->cellShareDyn('D', false)) !== '') {
+        if (self::kind($t->object->type) === 'c' && self::kind($t->name->type) !== '' && ($h = $this->cellShareDyn('D', false)) !== '') {
             $d = $this->cellShareCall($h, $c, $t->line, [$this->strLocal($nm)]);
             $this->truncTmp($mark);
             if ($nmFresh) {
