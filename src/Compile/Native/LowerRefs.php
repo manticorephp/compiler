@@ -1466,7 +1466,7 @@ trait LowerRefs
                 $this->reject('ref_cell of $' . $name . ' (a by-ref param / element binding, or not a cell)', $src->type->toString());
             }
         } elseif ($src instanceof ArrayAccess_) {
-            $box = $this->elemBox($src, $n);
+            $box = $this->elemBox($this->hoistRefKeys($src), $n);
         } elseif ($src instanceof \Compile\Mir\PropertyAccess_ && self::kind($src->object->type) === 'c' && $this->ct->classes !== []) {
             return $this->erasedPropRef($src);
         } elseif ($src instanceof \Compile\Mir\PropertyAccess_) {
