@@ -543,6 +543,23 @@ function __nat_callable_name(mixed $c): string
     return is_scalar($c) ? (string)$c : '';
 }
 
+/** is_callable's `$syntax_only` form: a name or a `[class|object, name]` pair is callable by its shape; the full check otherwise. */
+function __nat_is_callable_syntax(mixed $c, bool $syntax): bool
+{
+    if (!$syntax) {
+        return __nat_is_callable($c);
+    }
+    if (is_string($c)) {
+        return true;
+    }
+    if (is_array($c)) {
+        $o = count($c) === 2 ? ($c[0] ?? null) : null;
+        $m = count($c) === 2 ? ($c[1] ?? null) : null;
+        return is_string($m) && (is_string($o) || is_object($o));
+    }
+    return is_object($c) && __nat_is_callable($c);
+}
+
 /** php's is_callable, over what this program can call dynamically. */
 function __nat_is_callable(mixed $c): bool
 {

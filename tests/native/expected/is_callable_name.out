@@ -6,3 +6,7 @@ true K::s
 true K::__invoke
 false 5
 false Array
+true f
+true nope
+true K::__invoke
+true K::m

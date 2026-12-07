@@ -782,6 +782,7 @@ trait LowerClosures
             $need[] = self::IS_CALLABLE;
             if (\count($n->args) >= 3) {
                 $need[] = self::CALLABLE_NAME;
+                $need[] = self::CALLABLE_SYNTAX;
             }
         }
         foreach ($need as $x) {
@@ -2881,10 +2882,20 @@ trait LowerClosures
             $this->cellCoOwn($a[0], $c, $raw);
             return $c;
         }
-        if ($fn === 'is_callable' && \count($a) === 3 && $a[0] instanceof LoadLocal && $a[2] instanceof LoadLocal && self::kind($a[2]->type) === 's') {
-            // (the textual name out-parameter: front end gave it a string local; `$syntax_only` is read as false, a full check)
-            $this->expr(new StoreLocal($a[2]->name, $this->synth(self::CALLABLE_NAME, [$a[0]], Type::string_(), $n), Type::string_()));
-            $a = [$a[0]];
+        if ($fn === 'is_callable' && \count($a) === 3 && $a[2] instanceof LoadLocal && self::kind($a[2]->type) === 's' && self::kind($a[0]->type) !== ''
+            && isset($this->callees[self::CALLABLE_SYNTAX]) && isset($this->callees[self::CALLABLE_NAME])) {
+            // the textual name out-parameter (the front end gave it a string local; `$syntax_only` is read as false, a full check):
+            // the callable is evaluated once, as a cell
+            $mark = \count($this->tmpV);
+            [$c, $owned] = $this->cellRecv($a[0], []);
+            $recv = new LoadLocal($this->bindCellRecv($c), Type::cell());
+            $this->expr(new StoreLocal($a[2]->name, $this->synth(self::CALLABLE_NAME, [$recv], Type::string_(), $n), Type::string_()));
+            $r = $this->userCall($this->synth(self::CALLABLE_SYNTAX, [$recv, $a[1]], Type::bool_(), $n));
+            $this->truncTmp($mark);
+            if ($owned) {
+                $this->cellDrop($c);
+            }
+            return $r;
         }
         if ($fn === 'is_callable' && (\count($a) === 1 || \count($a) === 2)) {
             $k = self::kind($a[0]->type);
@@ -3197,6 +3208,8 @@ trait LowerClosures
     public const IS_CALLABLE = '__nat_is_callable';
     /** is_callable's textual name (prelude/native/callables.php). */
     public const CALLABLE_NAME = '__nat_callable_name';
+    /** is_callable's `$syntax_only` form (prelude/native/callables.php). */
+    public const CALLABLE_SYNTAX = '__nat_is_callable_syntax';
     public const XH_DISPATCH = '__nat_xh_dispatch';
     public const XH_STACK = '__nat_xh_stack';
 
