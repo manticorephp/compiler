@@ -874,7 +874,7 @@ trait LowerObjects
             }
         }
         $ak = self::kind($a->type);
-        if ((($pk === 'o' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'a')) || ($pk === 'a' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'o'))
+        if ((($pk === 'o' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'a')) || ($pk === 'a' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'o')) || ($pk === 's' && $ak === 'a')
             || (($pk === 'i' || $pk === 'f') && ($ak === 'a' || $ak === 'o'))
             || (($pk === 'i' || $pk === 'f') && $a instanceof \Compile\Mir\StringConst && !\is_numeric($a->value)))
             && !$a instanceof \Compile\Mir\NullConst) {
@@ -887,7 +887,7 @@ trait LowerObjects
             // a value php never coerces to the parameter's class (a monomorphized callback's arm no run reaches: `$cb($k)` of
             // a `fn(Location $l)`; a late-static `new static(…)` copy for a subclass whose constructor takes other
             // parameters): php's TypeError when it runs
-            $this->raise('TypeError', $this->lit('Argument must be of type ' . ['o' => 'object', 'a' => 'array', 'i' => 'int', 'f' => 'float'][$pk]
+            $this->raise('TypeError', $this->lit('Argument must be of type ' . ['o' => 'object', 'a' => 'array', 'i' => 'int', 'f' => 'float', 's' => 'string'][$pk]
                 . ', ' . $a->type->toString() . ' given'), false);
             $this->start($this->f->newBlock());
             return $pk === 'f' ? $this->asF(new \Compile\Mir\FloatConst(0.0, Type::float_())) : $this->kInt(0);
