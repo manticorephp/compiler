@@ -925,7 +925,7 @@ trait LowerObjects
             || $n instanceof \Compile\Mir\BoolConst || $n instanceof \Compile\Mir\NullConst) {
             return true;
         }
-        if (!\in_array($n->kind, [Node::KIND_BITOP, Node::KIND_BITNOT, Node::KIND_ADD, Node::KIND_SUB, Node::KIND_MUL, Node::KIND_NEG, Node::KIND_CONCAT, Node::KIND_ARRAY_LIT], true)) {
+        if (!\in_array($n->kind, [Node::KIND_BITOP, Node::KIND_BITNOT, Node::KIND_ADD, Node::KIND_SUB, Node::KIND_MUL, Node::KIND_DIV, Node::KIND_NEG, Node::KIND_CONCAT, Node::KIND_ARRAY_LIT], true)) {
             return false;
         }
         foreach ($n->children() as $c) {
