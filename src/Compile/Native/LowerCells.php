@@ -1998,12 +1998,22 @@ trait LowerCells
         $freshB = false;
         $markB = 0;
         $ab = -1;
+        $sv = -1;
         if ($l instanceof \Compile\Mir\ArrayAccess_) {
             // (an uninitialized typed array property holds the empty buffer: `$this->r[$k] ??= v` reads it as not set, no Error)
             $this->quietInit = $l->array instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->array->type) === 'a';
             // `(array) $o)['k'] ?? d`: the fresh array is held across the probe and the arms, released at the join
             $freshB = self::freshArr($l->array) && !($l->array instanceof \Compile\Mir\ArrayAccess_);
             $markB = \count($this->tmpV);
+            if (self::kind($l->array->type) === 's' && $this->freshStr($l->array)) {
+                // `f()[$i] ?? d` over a fresh string: held in a synthetic local across the probe and the arms, released at the join
+                $sv = $this->expr($l->array);
+                $this->pushTmp($sv, 's');
+                $tn = "\0sbase" . (string)$this->kfN++;
+                $this->locals[$tn] = $sv;
+                $this->localKind[$tn] = 's';
+                $l = new \Compile\Mir\ArrayAccess_(new LoadLocal($tn, $l->array->type), $l->index, $l->type);
+            }
             if ($freshB) {
                 $ab = $this->expr($l->array);
                 $this->pushTmp($ab, 'a');
@@ -2050,6 +2060,10 @@ trait LowerCells
         if ($freshB) {
             $this->truncTmp($markB);
             $this->releaseKind('a', $ab);
+        }
+        if ($sv >= 0) {
+            $this->truncTmp($markB);
+            $this->releaseKind('s', $sv);
         }
         if ($hold) {
             $this->holdFrameResult($d);

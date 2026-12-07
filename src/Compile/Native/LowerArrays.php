@@ -1542,7 +1542,8 @@ trait LowerArrays
             return $d;
         }
         if (($fk === 'i' || $fk === 'f') && self::kind($l->type) === $fk && $l->type->kind !== Type::KIND_NULL
-            && ($l instanceof IntConst || $l instanceof \Compile\Mir\FloatConst || $l instanceof \Compile\Mir\BoolConst
+            && ($l instanceof IntConst || $l instanceof \Compile\Mir\FloatConst || $l instanceof \Compile\Mir\BoolConst || $l instanceof Call
+            || $l instanceof \Compile\Mir\MethodCall_ || $l instanceof \Compile\Mir\StaticCall_
             || ($l instanceof LoadLocal && !$this->isRef($l->name) && $this->definedBefore($l->name, $n)))) {
             // an int / float / bool value is never null (a nullable one is a cell): the left itself
             return $fk === 'f' ? $this->asF($l) : $this->expr($l);
