@@ -4325,6 +4325,10 @@ final class Lower
                     if ($v->kind !== Node::KIND_NULL_CONST) {
                         $this->stmt($v);
                     }
+                } elseif ($v->type->kind === Type::KIND_VOID && $fk !== 'f') {
+                    // a `@return never` call that is `void` natively: evaluated, its arm yields nothing php observes
+                    $this->stmt($v);
+                    $this->emit(new LirOp('const', $d, [], $fk === 'c' ? MemoryAbi::CELL_NULL : 0));
                 } elseif ($fk === 'c') {
                     $this->cellArm($v, $d);
                 } elseif ($rc) {

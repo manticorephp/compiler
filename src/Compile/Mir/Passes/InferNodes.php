@@ -2708,6 +2708,7 @@ trait InferNodes
         $condState = $this->localTypes;
         $exit = null;
         $resultEmpty = false;
+        $sawVoid = false;
         foreach ($node->arms as $arm) {
             $this->localTypes = $condState;
             $conds = $arm->conds;
@@ -2724,6 +2725,8 @@ trait InferNodes
                 // printed the string's address.
                 continue;
             }
+            // a `void` arm (`@return never` over a native `void`, ObjectHelpers::strictStaticCall) yields no value: its siblings type the match
+            if ($bt->kind === Type::KIND_VOID) { $sawVoid = true; continue; }
             $arrJoin = $first ? null : $this->armArrayJoin($result, $bt);
             $emptyArm = $bt->isArray() && \Compile\Mir\CondOwn::isEmptyArrayLit($arm->body);
             if ($first) { $result = $bt; $first = false; $resultEmpty = $emptyArm; }
@@ -2765,6 +2768,7 @@ trait InferNodes
             else { $result = Type::unknown(); }
         }
         $this->localTypes = $exit ?? $condState;
+        if ($first && $sawVoid) { $result = Type::void(); }
         $node->type = $result;
         return $result;
     }
