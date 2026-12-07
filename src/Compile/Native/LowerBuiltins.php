@@ -2596,10 +2596,21 @@ trait LowerBuiltins
             $this->start($this->f->newBlock());
             return $this->kInt(0);
         }
-        if (!($base instanceof \Compile\Mir\LoadLocal) || $this->isRef($base->name) || !isset($this->locals[$base->name])
-            || !$this->ownsBuffer($base->name, true) || $n->index->kind === \Compile\Mir\Node::KIND_NULL_CONST
-            || self::kind($n->value->type) !== 's') {
+        // `$this->types[$i] = 'b'` over a string property: the slot owns its buffer as a local does
+        $pa = $base instanceof \Compile\Mir\PropertyAccess_ && $base->object instanceof \Compile\Mir\LoadLocal && !$this->isRef($base->object->name)
+            && self::kind($base->type) === 's' && self::kind($base->object->type) === 'o' ? $base : null;
+        if ($n->index->kind === \Compile\Mir\Node::KIND_NULL_CONST || self::kind($n->value->type) !== 's'
+            || ($pa === null && (!($base instanceof \Compile\Mir\LoadLocal) || $this->isRef($base->name) || !isset($this->locals[$base->name])
+            || !$this->ownsBuffer($base->name, true)))) {
             $this->reject('string offset write', $base->type->toString());
+        }
+        $pc = '';
+        if ($pa !== null) {
+            $pc = $this->objClass($pa->object);
+            $this->slotOf($pc, $pa->property);
+            if (self::kind($this->slotType($pc, $pa->property)) !== 's') {
+                $this->reject('string offset write', $base->type->toString());
+            }
         }
         // a cell offset (a local re-kinded at a join): php's offset rules, as a read's ({@see strAt})
         $cellKey = $n->index->type->kind === Type::KIND_CELL;
@@ -2617,6 +2628,19 @@ trait LowerBuiltins
         $this->raiseIf('eq', $vl, 0, true, 'Error', 'Cannot assign an empty string to a string offset');
         $c = $this->f->newVreg();
         $this->emit(new LirOp('ldb', $c, [$v]));
+        if ($pa !== null) {
+            $po = $this->expr($pa->object);
+            $this->readonlyGuard($pc, $pa->property, $po);
+            $r = $this->call(StdRuntime::STR_SET, [$this->expr($pa), $i, $c], 's');
+            $this->offsetRaise($r, 'eq', $i, 'Illegal string offset ');
+            $this->emit(new LirOp('st', -1, [$r, $po], $this->slotOf($pc, $pa->property)));
+            $res = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $res, [$v]));
+            if ($this->freshStr($n->value)) {
+                $this->release($v);
+            }
+            return $res;
+        }
         $l = $this->locals[$base->name];
         // a cell local the front end narrowed to a string here: its payload, re-boxed after the write
         $cellLocal = ($this->localKind[$base->name] ?? '') === 'c';
