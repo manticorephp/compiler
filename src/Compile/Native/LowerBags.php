@@ -1122,6 +1122,10 @@ trait LowerBags
             $this->release($v);
         } elseif ($rk === 'i' || $rk === 'f') {
             $this->emit(new LirOp('const', $d, [], 1));
+        } elseif ($rk === 'a') {
+            // (an array is never null; the hook's +1 is released)
+            $this->emit(new LirOp('const', $d, [], 1));
+            $this->arrRelease($v);
         } else {
             $this->reject('isset of a hooked property returning ' . $rt->toString(), $k);
         }
