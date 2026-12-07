@@ -656,6 +656,10 @@ trait LowerRefs
             if (isset($this->rp->kept[$name])) {
                 // the box the caller handed (a kept by-ref param, a thunk's by-ref `__aN` bound in thunkEntry): never
                 // a fresh / lazy one (a thunk calling a callee that keeps `__aN` gave it a box of null)
+                if (isset($this->rp->owning[$name]) && !isset($this->refOwn[$name])) {
+                    // (rebound by `=&`, `$array = &$array[$k]`: the binding that replaces the caller's box is the frame's to give back, none held yet)
+                    $this->refOwn[$name] = $this->kInt(0);
+                }
                 continue;
             }
             $k = $this->localKind[$name];
