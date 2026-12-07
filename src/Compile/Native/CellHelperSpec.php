@@ -21,6 +21,8 @@ final class CellHelperSpec
         public array $args = [],
         public ?Type $result = null,
         public int $srcArgc = -1,
+        /** a method call (`m`) from a site passing fewer arguments than some class requires: a last string parameter carries the site's " in FILE on line N" */
+        public bool $short = false,
     ) {
     }
 }

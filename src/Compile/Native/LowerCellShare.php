@@ -260,9 +260,9 @@ trait LowerCellShare
         $need = self::$cellMeth[\strtolower($n->method)] ?? 0;
         $why = \getenv('NBE_SHARE_WHY') === '1';
         $ref = self::$cellMethRef[\strtolower($n->method)] ?? \PHP_INT_MAX;
-        if (\count($n->args) > $ref || \count($n->args) < $need) {
+        if (\count($n->args) > $ref) {
             if ($why) {
-                \fwrite(\STDERR, 'share-skip ' . $n->method . (\count($n->args) > $ref ? ' argc ' . (string)\count($n->args) . ' reaches a by-ref/variadic parameter at ' . (string)$ref : ' argc ' . (string)\count($n->args) . ' < ' . (string)$need) . "\n");
+                \fwrite(\STDERR, 'share-skip ' . $n->method . (' argc ' . (string)\count($n->args) . ' reaches a by-ref/variadic parameter at ' . (string)$ref) . "\n");
             }
             return 0;
         }
@@ -279,6 +279,15 @@ trait LowerCellShare
             }
         }
         return $mode;
+    }
+
+    /**
+     * Does the site pass fewer arguments than some method of that name requires: its helper takes the site's " in FILE on line N" as a
+     * last parameter, for the ArgumentCountError an arm of such a class raises ({@see LowerCellObjects::cellRecvArgs}).
+     */
+    private static function cellMethShort(MethodCall_ $n): bool
+    {
+        return \count($n->args) < (self::$cellMeth[\strtolower($n->method)] ?? 0);
     }
 
     /** The result type a method-call helper answers for a site of type `$t`: a cell for any boxed class, void for none. */
@@ -307,10 +316,11 @@ trait LowerCellShare
             $args[] = $a->type;
         }
         $res = self::cellMethodResult($n->type);
-        $sig = $n->method . '|' . \implode(',', \array_map(static fn(Type $t): string => $t->toString(), $args)) . '|' . $res->toString() . '|' . (string)$n->srcArgc;
+        $short = self::cellMethShort($n);
+        $sig = $n->method . '|' . \implode(',', \array_map(static fn(Type $t): string => $t->toString(), $args)) . '|' . $res->toString() . '|' . (string)$n->srcArgc . ($short ? '|short' : '');
         $hm = self::cellHelperName('m', $sig, false, null, $key, $stem);
         $hk = $mode === 2 ? self::cellHelperName('k', $n->method, false, null, $key, $stem) : '';
-        return [$hm, $hk, new CellHelperSpec('m', $n->method, false, null, $owner, null, $args, $res, $n->srcArgc), new CellHelperSpec('k', $n->method, false, null, $owner, null)];
+        return [$hm, $hk, new CellHelperSpec('m', $n->method, false, null, $owner, null, $args, $res, $n->srcArgc, $short), new CellHelperSpec('k', $n->method, false, null, $owner, null)];
     }
 
     /**
@@ -373,6 +383,9 @@ trait LowerCellShare
                 foreach ($sp->args as $i => $at) {
                     $p[] = new Param('a' . (string)$i, $at);
                     $la[] = new LoadLocal('a' . (string)$i, $at);
+                }
+                if ($sp->short) {
+                    $p[] = new Param('__at', Type::string_());
                 }
                 foreach ($p as $pp) {
                     $pp->nullHinted = true;

@@ -425,7 +425,11 @@ trait LowerCellObjects
             if ($shared[1] !== '') {
                 $this->cellShareCall($shared[1], $c, $n->line);
             }
-            $call = new \Compile\Mir\Call($shared[0], \array_merge([new LoadLocal($this->bindCellRecv($c), Type::cell())], $n->args), $want === '' ? Type::void() : self::cellMethodResult($n->type));
+            $sargs = \array_merge([new LoadLocal($this->bindCellRecv($c), Type::cell())], $n->args);
+            if (self::cellMethShort($n)) {
+                $sargs[] = new \Compile\Mir\StringConst($this->fd->file !== '' && $n->line > 0 ? ' in ' . $this->fd->file . ' on line ' . (string)$n->line : '', Type::string_());
+            }
+            $call = new \Compile\Mir\Call($shared[0], $sargs, $want === '' ? Type::void() : self::cellMethodResult($n->type));
             $call->line = $n->line;
             $call->ownLive = $n->ownLive;
             $d = $this->expr($call);
@@ -554,10 +558,17 @@ trait LowerCellObjects
             }
         }
         if (\count($n->args) < $req) {
-            $msg = 'Too few arguments to function ' . $this->fnDisplay($fd) . '(), ' . (string)\count($n->args) . ' passed'
-                . ($this->fd->file !== '' && $n->line > 0 ? ' in ' . $this->fd->file . ' on line ' . (string)$n->line : '')
-                . ' and ' . ($req === $np ? 'exactly' : 'at least') . ' ' . (string)$req . ' expected';
-            $this->raise('ArgumentCountError', $this->lit($msg), false);
+            $pre = 'Too few arguments to function ' . $this->fnDisplay($fd) . '(), ' . (string)\count($n->args) . ' passed';
+            $post = ' and ' . ($req === $np ? 'exactly' : 'at least') . ' ' . (string)$req . ' expected';
+            if ($this->inCellHelper && isset($this->localKind['__at'])) {
+                // a shared helper: the site's position is its last parameter
+                $m1 = $this->call(Runtime::CONCAT, [$this->lit($pre), $this->expr(new LoadLocal('__at', Type::string_()))], 's');
+                $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($post)], 's');
+                $this->release($m1);
+                $this->raise('ArgumentCountError', $m2, true);
+            } else {
+                $this->raise('ArgumentCountError', $this->lit($pre . ($this->fd->file !== '' && $n->line > 0 ? ' in ' . $this->fd->file . ' on line ' . (string)$n->line : '') . $post), false);
+            }
             $this->start($this->f->newBlock());
             return null;
         }
