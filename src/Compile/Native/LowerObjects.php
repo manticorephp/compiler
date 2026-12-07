@@ -3128,7 +3128,7 @@ trait LowerObjects
      */
     /** `$strict`: is_subclass_of, the class itself excluded. */
     /**
-     * `$x instanceof C` of a class no package of the program declares (`\Predis\ClientInterface`, an optional cache backend):
+     * `$x instanceof C` of a class no package of the program declares (`\Predis\ClientInterface`, an optional cache backend; `\SoapFault` of an extension Manticore lacks):
      * false whatever `$x` is, so the branch it guards is dead and its body (typed against methods that class never had) is
      * not lowered. Only a pure operand: nothing is skipped that could throw or run.
      */
@@ -3139,7 +3139,7 @@ trait LowerObjects
         }
         $c = \ltrim($n->class, '\\');
         $op = $n->operand;
-        return \str_contains($c, '\\') && !$this->ct->has($c) && !$this->ct->isInterface($c) && \strcasecmp($c, 'Closure') !== 0
+        return (\str_contains($c, '\\') || !\in_array(\strtolower($c), ['generator', 'fiber', 'weakreference', 'weakmap'], true)) && !$this->ct->has($c) && !$this->ct->isInterface($c) && \strcasecmp($c, 'Closure') !== 0
             && self::enumOf(Type::obj($c)) === null && $this->ct->idsOf($c) === []
             && ($op instanceof \Compile\Mir\LoadLocal || $op instanceof PropertyAccess_ && $op->object instanceof \Compile\Mir\LoadLocal)
             && !Type::isClosureLike($op->type) && self::enumOf($op->type) === null;
