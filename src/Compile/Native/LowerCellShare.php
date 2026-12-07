@@ -261,10 +261,11 @@ trait LowerCellShare
             }
             return;
         }
-        if (!($n instanceof PropertyAccess_) || self::kind($n->object->type) !== 'c' || $scope === '') {
+        if (!($n instanceof PropertyAccess_) || $scope === '') {
             return;
         }
-        if ($n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$fd->name])) {
+        $rb = $n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$fd->name]);
+        if (self::kind($n->object->type) !== 'c' && !$rb) {
             return;
         }
         $key = isset(self::$cellNonPublic[$n->property]) ? $scope : '';
@@ -276,9 +277,12 @@ trait LowerCellShare
             // read is a borrow. A wide name (an arm per class at every site) reads through the helper, quiet or not.
             if ((self::$propClasses[$n->property] ?? 0) > self::DYN_WIDE_CLASSES) {
                 foreach ([false, true] as $q) {
-                    self::$cellWant[self::cellHelperName('r', $n->property, $q, null, $key, $stem)] = new CellHelperSpec('r', $n->property, $q, null, $fd->name, null);
+                    self::$cellWant[self::cellHelperName('r', $n->property, $q, null, $key . ($rb ? '|this' : ''), $stem)] = new CellHelperSpec('r', $n->property, $q, null, $fd->name, null, [], null, -1, false, $rb);
                 }
             }
+            return;
+        }
+        if ($rb) {
             return;
         }
         $q = false;
@@ -411,7 +415,7 @@ trait LowerCellShare
             $k = $sp->kind;
             $t = $sp->ix;
             $cell = Type::cell();
-            $p = [new Param('o', $cell)];
+            $p = [new Param($sp->thisRecv ? 'this' : 'o', $cell)];
             if ($t !== null) {
                 $p[] = new Param('x', $t);
             }
@@ -465,7 +469,7 @@ trait LowerCellShare
             if ($t !== null) {
                 $a = new ArrayAccess_(new LoadLocal('o', $cell), new LoadLocal('x', $t), $cell);
             } else {
-                $a = new PropertyAccess_(new LoadLocal('o', $cell), $sp->prop, $cell);
+                $a = new PropertyAccess_(new LoadLocal($sp->thisRecv ? 'this' : 'o', $cell), $sp->prop, $cell);
             }
             if ($k === 'u' || $k === 'n') {
                 $body = new Unset_([$a], Type::void());
@@ -507,7 +511,7 @@ trait LowerCellShare
     }
 
     /** The helper for kind `$k` the current site calls ('' = lower the switch inline here). */
-    private function cellShareFor(string $k, string $prop, bool $quiet, ?Type $ix): string
+    private function cellShareFor(string $k, string $prop, bool $quiet, ?Type $ix, bool $thisRecv = false): string
     {
         if ($this->inCellHelper || $this->fd->isPrelude || StdlibSource::owns($this->fn)) {
             return '';
@@ -520,7 +524,7 @@ trait LowerCellShare
                 return '';
             }
             $key = isset(self::$cellNonPublic[$prop]) ? $scope : '';
-            $h = self::cellHelperName($k, $prop, $quiet, null, $key, $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell');
+            $h = self::cellHelperName($k, $prop, $quiet, null, $key . ($thisRecv ? '|this' : ''), $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell');
         }
         return isset($this->callees[$h]) && isset(self::$cellHelpers[$h]) ? $h : '';
     }

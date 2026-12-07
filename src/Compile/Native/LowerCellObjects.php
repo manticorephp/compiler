@@ -724,7 +724,7 @@ trait LowerCellObjects
         $key = fn(string $k): string => $this->readSig($k, $p);
         // some class hooks the name: the read is the consumer's +1 on every arm (Ownership::hookFreshRead), as on LLVM
         $fresh = $this->own->hookFreshRead($n);
-        $h = $this->cellShareFor('r', $p, $this->quietProp, null);
+        $h = $this->cellShareFor('r', $p, $this->quietProp, null, $n->object instanceof LoadLocal && $this->reboundThis($n->object));
         if ($h !== '') {
             $r = $this->cellShareCall($h, $c, $n->line);
             $this->truncTmp($mark);

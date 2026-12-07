@@ -2084,6 +2084,9 @@ final class Lower
         if ($n instanceof \Compile\Mir\Call) {
             return $k . ':' . $n->function;
         }
+        if ($n instanceof \Compile\Mir\PropertyAccess_) {
+            return $k . ':' . $n->property . ':' . self::kind($n->object->type) . ':' . $n->object->type->toString();
+        }
         return $k;
     }
 
