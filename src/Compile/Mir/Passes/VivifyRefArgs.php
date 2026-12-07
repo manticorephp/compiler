@@ -275,8 +275,10 @@ final class VivifyRefArgs implements Pass
         }
         $this->closureProps = [];
         $this->classParent = [];
+        $this->propDeclarers = [];
         foreach ($module->classes as $cname => $cd) {
             foreach ($cd->propertyMeta as $pn => $pm) {
+                $this->propDeclarers[(string)$pn][] = (string)$cname;
                 if (\strtolower(\ltrim($pm->typeHint, '?\\')) === 'closure') { $this->closureProps[(string)$pn][(string)$cname] = true; }
             }
             $this->classParent[$cname] = $cd->parent;
@@ -505,8 +507,13 @@ final class VivifyRefArgs implements Pass
         if ($b->kind !== Node::KIND_PROPERTY_ACCESS) { return; }
         $pa = $this->asPropAccess($b);
         $cls = $pa->object->type->class ?? '';
-        if ($cls !== '') { $this->elemPropKeys[$cls . '::' . $pa->property] = true; }
+        if ($cls !== '') { $this->elemPropKeys[$cls . '::' . $pa->property] = true; return; }
+        // an erased receiver: whichever class it holds, that class's slot takes the element reference
+        foreach ($this->propDeclarers[$pa->property] ?? [] as $c) { $this->elemPropKeys[$c . '::' . $pa->property] = true; }
     }
+
+    /** @var array<string, string[]> property name → the classes declaring it */
+    private array $propDeclarers = [];
 
     /** @var array<string, bool> {@see Module::$refElemProps} */
     private array $elemPropKeys = [];
