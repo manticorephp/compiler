@@ -1179,7 +1179,7 @@ trait LowerRefs
             $this->raiseText('Cannot use a scalar value as an array');
             return $this->kInt(0);
         }
-        if (self::elemKind($lv->array->type) !== 'c' && self::kind($lv->array->type) !== 'c' && !self::erasedElems($lv->array->type)) {
+        if (self::elemKind($lv->array->type) !== 'c' && self::kind($lv->array->type) !== 'c' && !self::erasedElems($lv->array->type) && !self::cellLevel($lv->array)) {
             // (an erased-element array stores no REF raw: its buffer is cellified in place, {@see refElemAny}, before the element is boxed)
             $this->reject('reference to an element of ' . $lv->array->kind . ' ' . $lv->array->type->toString() . ' (a raw-channel array holds no REF cell)', $at->kind);
         }
@@ -1217,7 +1217,7 @@ trait LowerRefs
         // a typed property stored as a cell (Program::$tref) holds a cell whatever the front end types it
         $cellRoot = $root instanceof \Compile\Mir\PropertyAccess_ && isset(Program::$tref[($root->object->type->class ?? '') . '::' . $root->property]);
         foreach ($levels as $l) {
-            if (self::kind($l->array->type) === 'c' || ($cellRoot && $l === $levels[0])) {
+            if (self::kind($l->array->type) === 'c' || self::cellLevel($l->array) || ($cellRoot && $l === $levels[0])) {
                 // the slot holds a cell: its array, separated and cell-hinted, rides in a frame slot until written back
                 $this->raiseUsed['Error'] = true;
                 $sa = $this->call(CellRuntime::SEP, [$this->cellMark($this->ldw($e, 0))], 'i');
@@ -1246,6 +1246,16 @@ trait LowerRefs
         }
         $this->elemChainClose([$backs, $fs, $name, $top]);
         return $box;
+    }
+
+    /** An element of a cell (or of a cell-elemented array) the front end left typed `unknown` is a cell all the same. */
+    private static function cellLevel(Node $a): bool
+    {
+        if (!($a instanceof ArrayAccess_) || $a->type->kind !== Type::KIND_UNKNOWN) {
+            return false;
+        }
+        $p = $a->array;
+        return self::kind($p->type) === 'c' || self::elemKind($p->type) === 'c' || self::cellLevel($p);
     }
 
     /**
