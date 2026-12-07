@@ -1719,6 +1719,10 @@ final class Lower
             // a float operand of a bitwise / shift operator (`round($b / 255) << 2`): php's float → int, as a cell's
             return $this->call(CellRuntime::TO_INT, [$this->boxFloat($this->asF($n))], 'i');
         }
+        if ($n->type->kind === Type::KIND_BOOL) {
+            // `$read << 0 | $write << 3`: a bool is php's 0 / 1
+            return $this->expr($n);
+        }
         $this->int($n);
         return $this->expr($n);
     }
