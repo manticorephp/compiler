@@ -67,6 +67,9 @@ trait LowerCellShare
         return !isset(self::$descCount[$c]) || self::$descCount[$c] > self::DYN_WIDE_CLASSES;
     }
 
+    /** @var array<string, int> a property name → the concrete classes declaring it (a cell read of it has an arm per class) */
+    private static array $propClasses = [];
+
     /** @var array<int, bool> `spl_object_id` of a property read under `??` / isset: lowered quietly */
     private static array $cellQuiet = [];
 
@@ -152,7 +155,13 @@ trait LowerCellShare
         self::$cellQuiet = [];
         self::$cellProbe = [];
         self::$cellNonPublic = [];
+        self::$propClasses = [];
         foreach ($classes as $cd) {
+            if (!$cd->isAbstract) {
+                foreach ($cd->propertyMeta as $meta) {
+                    self::$propClasses[$meta->name] = (self::$propClasses[$meta->name] ?? 0) + 1;
+                }
+            }
             foreach ($cd->propertyMeta as $slot => $meta) {
                 if ($meta->visibility !== 'public') {
                     self::$cellNonPublic[(string)$slot] = true;
@@ -262,8 +271,14 @@ trait LowerCellShare
         $stem = $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell';
         $k = self::$cellProbe[\spl_object_id($n)] ?? 'r';
         if ($k === 'r') {
-            // a property read keeps its inline switch: the owned result a helper hands back is a frame-held slot, which a
-            // fiber abandoned while suspended never drops (leak_fiber), where the inline string read is a borrow
+            // a read keeps its inline switch while few classes declare the name: the owned result a helper hands back is a
+            // frame-held slot, which a fiber abandoned while suspended never drops (leak_fiber), where the inline string
+            // read is a borrow. A wide name (an arm per class at every site) reads through the helper, quiet or not.
+            if ((self::$propClasses[$n->property] ?? 0) > self::DYN_WIDE_CLASSES) {
+                foreach ([false, true] as $q) {
+                    self::$cellWant[self::cellHelperName('r', $n->property, $q, null, $key, $stem)] = new CellHelperSpec('r', $n->property, $q, null, $fd->name, null);
+                }
+            }
             return;
         }
         $q = false;
