@@ -343,6 +343,12 @@ final class ClassTable
         }
         /** @var array<string, bool> $set */
         $set = [];
+        if (isset($this->ifaces[$name]) && !isset($this->classes[$name])) {
+            $set[$name] = true;
+            foreach ($this->ifaceAncestors[$name] ?? [] as $ia) {
+                $set[$ia] = true;
+            }
+        }
         $c = $name;
         while ($c !== '' && isset($this->classes[$c])) {
             $cd = $this->classes[$c];

@@ -2159,7 +2159,7 @@ trait LowerCells
             $this->start($this->f->newBlock());
             return [$this->cellConst(MemoryAbi::CELL_NULL), $this->kInt(0)];
         }
-        if (self::kind($l->array->type) === 'o' && $oc !== '' && $this->ct->has($oc) && $this->ct->methodFn($oc, 'offsetGet') !== '') {
+        if (self::kind($l->array->type) === 'o' && $oc !== '' && (($this->ct->has($oc) && $this->ct->methodFn($oc, 'offsetGet') !== '') || $this->ct->isA($oc, 'ArrayAccess'))) {
             // `isset($o['a']['b'])` / `$o['a'] ?? d` over an ArrayAccess object the front end typed: offsetExists, then
             // offsetGet, as over a cell holding it
             return $this->cellOffsetProbe($l, $no);
