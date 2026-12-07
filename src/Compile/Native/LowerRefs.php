@@ -1151,6 +1151,19 @@ trait LowerRefs
             \array_unshift($levels, $root);
             $root = $root->array;
         }
+        if (!$open && $root instanceof \Compile\Mir\PropertyAccess_ && ($root->object instanceof ArrayAccess_ || $root->object instanceof \Compile\Mir\PropertyAccess_)
+            && self::kind($root->object->type) === 'c' && self::kind($root->type) === 'c' && $this->ct->classes !== []) {
+            // an erased element's property (`$v->vars['prototype']->vars['k']`): the element cell, borrowed, bound as an erased receiver
+            $rb = clone $root;
+            $rb->object = new LoadLocal($this->bindCellRecv($this->cellOf($root->object)), Type::cell());
+            $cur = $rb;
+            foreach ($levels as $l) {
+                $c = clone $l;
+                $c->array = $cur;
+                $cur = $c;
+            }
+            return $this->elemBox($cur, $at);
+        }
         if (!$open && $root instanceof \Compile\Mir\PropertyAccess_ && $root->object instanceof LoadLocal && self::kind($root->object->type) === 'c'
             && self::kind($root->type) === 'c' && $this->ct->classes !== []) {
             return $this->erasedElemBox($levels, $root, $at);
