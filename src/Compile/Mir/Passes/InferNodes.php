@@ -2413,7 +2413,7 @@ trait InferNodes
             // other and faults. int|float → a numeric cell (arith can promote).
             $node->type = $this->unifyToCell($t, $e);
         }
-        elseif ($this->isValueKind($t) && $this->isValueKind($e)) {
+        elseif (($this->isValueKind($t) && $this->isValueKind($e)) || $this->objUnionBesideValue($t, $e)) {
             // Distinct concrete value branches (`$b ? 3 : 2.5` = int|float,
             // int|string, obj|int, …): unify on a NaN-boxed cell so the value
             // carries its runtime tag; emitTernary boxes both branches. Without
@@ -2707,6 +2707,7 @@ trait InferNodes
         // (and the unhandled-match error) never reaches the join.
         $condState = $this->localTypes;
         $exit = null;
+        $resultEmpty = false;
         foreach ($node->arms as $arm) {
             $this->localTypes = $condState;
             $conds = $arm->conds;
@@ -2724,7 +2725,11 @@ trait InferNodes
                 continue;
             }
             $arrJoin = $first ? null : $this->armArrayJoin($result, $bt);
-            if ($first) { $result = $bt; $first = false; }
+            $emptyArm = $bt->isArray() && \Compile\Mir\CondOwn::isEmptyArrayLit($arm->body);
+            if ($first) { $result = $bt; $first = false; $resultEmpty = $emptyArm; }
+            // an EMPTY array literal carries no element type: the sibling arm answers (as a ternary's)
+            elseif ($resultEmpty && $bt->isArray()) { $result = $bt; $resultEmpty = $emptyArm; }
+            elseif ($emptyArm && $result->isArray()) { /* keep */ }
             elseif ($arrJoin !== null) { $result = $arrJoin; }
             // object arms of different classes: a static union, as a ternary does
             elseif (($result->kind === Type::KIND_OBJ || $result->kind === Type::KIND_UNION)
@@ -2733,7 +2738,7 @@ trait InferNodes
             }
             elseif ($result->kind === $bt->kind) { /* keep */ }
             elseif ($result->kind === Type::KIND_CELL || $bt->kind === Type::KIND_CELL
-                || ($this->isValueKind($result) && $this->isValueKind($bt))) {
+                || ($this->isValueKind($result) && $this->isValueKind($bt)) || $this->objUnionBesideValue($result, $bt)) {
                 // Heterogeneous concrete arms (`match(...) { => "s", => 1.5, => $n }`
                 // = string|float|int): unify on a NaN-boxed cell so each arm
                 // carries its runtime tag; emitMatch boxes every arm. An all-

@@ -3529,6 +3529,12 @@ final class InferTypes implements Pass
             || $k === Type::KIND_ARRAY || $k === Type::KIND_OBJ;
     }
 
+    /** `new A | new B` beside a string / scalar arm (a `match` of `DefaultExpression|string`): carried by a cell's tag. */
+    private function objUnionBesideValue(Type $a, Type $b): bool
+    {
+        return ($this->isObjectUnion($a) && $this->isValueKind($b)) || ($this->isValueKind($a) && $this->isObjectUnion($b));
+    }
+
     /** int / float / an already-numeric cell — a numeric arithmetic arm. */
     private function isNumericish(Type $t): bool
     {
