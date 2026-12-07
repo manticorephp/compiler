@@ -144,6 +144,7 @@ trait LowerClosures
     /** A dynamic call with a spread or named arguments: `(callee, args array)` → cell (+1), and its array builders. */
     public const DYN_ARR = '__nat_call_arr';
     public const DYN_SPREAD = '__nat_spread';
+    public const DYN_SPREAD_SET = '__nat_spread_set';
     /** A `call_user_func_array` argument array ({@see \Compile\Mir\Spread_::$bound}): php's message for a positional entry after a named one. */
     public const DYN_SPREAD_BOUND = '__nat_spread_bound';
     public const DYN_SPREAD_REF = '__nat_spread_ref';
@@ -696,9 +697,13 @@ trait LowerClosures
             }
         }
         if ($n instanceof \Compile\Mir\ArrayLit) {
+            $spread = false;
             foreach ($n->elements as $el) {
                 if ($el->value instanceof \Compile\Mir\Spread_) {
                     $need[] = self::DYN_SPREAD;
+                    $spread = true;
+                } elseif ($spread && $el->key !== null) {
+                    $need[] = self::DYN_SPREAD_SET;
                     break;
                 }
             }
@@ -2802,8 +2807,17 @@ trait LowerClosures
             }
             if ($acc !== null && $el->key !== null && !($el->key instanceof \Compile\Mir\StringConst && !\is_numeric($el->key->value))) {
                 // (a string key after a spread is kept by the spread of the elements after it, as the literal keeps it; an
-                // integer key would be renumbered)
-                $this->reject('keyed element after a spread', '');
+                // integer or computed key would be renumbered there: it is set as `$acc[$k] = $v`)
+                if (!isset($this->callees[self::DYN_SPREAD_SET])) {
+                    $this->reject('keyed element after a spread (' . self::DYN_SPREAD_SET . ' not loaded)', '');
+                }
+                if ($cur !== []) {
+                    $acc = new Call(self::DYN_SPREAD, [$acc, new \Compile\Mir\ArrayLit($cur, $vt)], $vt);
+                    $cur = [];
+                }
+                $acc = new Call(self::DYN_SPREAD_SET, [$acc, $el->key, $el->value], $vt);
+                $acc->line = $n->line;
+                continue;
             }
             $cur[] = $el;
         }

@@ -431,6 +431,17 @@ function __nat_call_arr(mixed $c, array $args, bool $spread = false): mixed
 }
 
 /**
+ * `$acc` with `$k => $v` set after a spread (`[...$a, $key => $v]`): php's `$acc[$k] = $v`, `$k` kept whatever it is.
+ * @param mixed[] $acc
+ * @return mixed[]
+ */
+function __nat_spread_set(array $acc, mixed $k, mixed $v): array
+{
+    $acc[$k] = $v;
+    return $acc;
+}
+
+/**
  * `$acc` with `$xs` spread onto it (a call's `...$xs`): integer keys appended, string keys kept (named arguments).
  * @param mixed[] $acc
  * @return mixed[]

@@ -156,7 +156,7 @@ final class Routes
     /** A call of a computed callee: the dynamic-call family and the wrappers a name it builds may reach. */
     private const DYN_VAR = ['__nat_call_dyn', '__mc_finally_chain', self::PARENT_CLASS, '__nat_bi_max', '__nat_bi_min', '__nat_bi_count', '__nat_bi_sizeof', '__nat_bi_sprintf',
         '__nat_bi_substr', '__nat_bi_implode', '__nat_bi_join', '__nat_bi_intval', '__nat_bi_round', '__nat_bi_pow', '__nat_ipow', '__nat_pow', '__mc_count_mode', '__mc_count_recursive'];
-    private const DYN_ALL = ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_spread_ref', '__nat_call_arr_ref'];
+    private const DYN_ALL = ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_spread_set', '__nat_named', '__nat_rest_extra', '__nat_spread_ref', '__nat_call_arr_ref'];
 
     /** Helpers demanded by name `$name` (lowercase, bare): its route, its over-arity worker, what it reaches. @return string[] */
     public static function helpers(string $name): array
