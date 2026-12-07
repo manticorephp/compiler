@@ -47,6 +47,26 @@ trait LowerCellShare
     /** @var array<string, bool> a property name some class declares non-public (a helper of it is per scope) */
     private static array $cellNonPublic = [];
 
+    /** A dynamic-name receiver typed with more concrete descendants than this reads through the shared helper, as a cell receiver does. */
+    private const DYN_WIDE_CLASSES = 8;
+
+    /** @var array<string, int> class → the concrete classes that are it or extend it (parent chain; an interface has none here) */
+    private static array $descCount = [];
+
+    /** A dynamic-name receiver of type `$t`: an object cell, or an object of a class whose inline switch would hold an arm per descendant and name. */
+    private static function dynWide(Type $t): bool
+    {
+        $k = self::kind($t);
+        if ($k === 'c') {
+            return true;
+        }
+        if ($k !== 'o') {
+            return false;
+        }
+        $c = $t->kind === Type::KIND_OBJ ? \ltrim($t->class ?? '', '\\') : '';
+        return !isset(self::$descCount[$c]) || self::$descCount[$c] > self::DYN_WIDE_CLASSES;
+    }
+
     /** @var array<int, bool> `spl_object_id` of a property read under `??` / isset: lowered quietly */
     private static array $cellQuiet = [];
 
@@ -80,6 +100,15 @@ trait LowerCellShare
         self::$cellMeth = [];
         self::$cellMethRef = [];
         self::$cellNonPublicM = [];
+        self::$descCount = [];
+        foreach ($classes as $cd) {
+            if ($cd->isAbstract) {
+                continue;
+            }
+            for ($p = $cd; $p !== null; $p = $p->parent !== '' ? ($classes[$p->parent] ?? null) : null) {
+                self::$descCount[$p->name] = (self::$descCount[$p->name] ?? 0) + 1;
+            }
+        }
         foreach ($classes as $cd) {
             foreach ($cd->methodMeta as $mm) {
                 $l = \strtolower($mm->name);
@@ -211,7 +240,7 @@ trait LowerCellShare
             }
             return;
         }
-        if ($n instanceof DynProp_ && $scope !== '' && self::kind($n->object->type) === 'c' && self::kind($n->name->type) !== ''
+        if ($n instanceof DynProp_ && $scope !== '' && self::dynWide($n->object->type) && self::kind($n->name->type) !== ''
             && !($n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$fd->name]))) {
             $k = self::$cellProbe[\spl_object_id($n)] ?? 'R';
             if ($k !== 'u') {

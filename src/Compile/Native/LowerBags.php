@@ -104,6 +104,9 @@ trait LowerBags
                             $shape = 's|' . $s->object->type->toString() . '|' . $s->name->type->toString() . '|' . $vn->type->toString() . '|' . $s->type->toString()
                                 . ($ref instanceof \Compile\Mir\ArrayAccess_ ? '|ref:' . self::dynIndexType($ref->index->type)->toString() . ':' . $ref->type->toString() : ($ref instanceof \Compile\Mir\LoadLocal ? '|reflocal:' . $s->value->type->toString() : ''));
                         }
+                        // (a rebound closure's `$this` keeps its name in the helper, which lowers it as the bind's object)
+                        $on = !$unset && $s->object instanceof \Compile\Mir\LoadLocal && $s->object->name === 'this' && isset(self::$rebound[$fd->name]) ? 'this' : 'o';
+                        $shape .= $on === 'this' ? '|this' : '';
                         $sites++;
                         $perFn[$fd->name . '|' . $shape] = true;
                         $key = ($scope === '' ? $fd->name : $scope) . '|' . $shape;
@@ -117,7 +120,7 @@ trait LowerBags
                             if ($unset) {
                                 $p = [new \Compile\Mir\Param('o', $obj->type), new \Compile\Mir\Param('n', $nm->type)];
                             } else {
-                                $p = [new \Compile\Mir\Param('o', $obj->type), new \Compile\Mir\Param('n', $nm->type), new \Compile\Mir\Param('v', $vn->type, $ref !== null)];
+                                $p = [new \Compile\Mir\Param($on, $obj->type), new \Compile\Mir\Param('n', $nm->type), new \Compile\Mir\Param('v', $vn->type, $ref !== null)];
                                 if ($ref instanceof \Compile\Mir\ArrayAccess_) {
                                     $p[] = new \Compile\Mir\Param('x', self::dynIndexType($ref->index->type));
                                 }
@@ -129,7 +132,7 @@ trait LowerBags
                                 // (the REF cell shares the local's box: every caller hands the box)
                                 $p[2]->refKept = true;
                             }
-                            $lo = new \Compile\Mir\LoadLocal('o', $obj->type);
+                            $lo = new \Compile\Mir\LoadLocal($on, $obj->type);
                             $ln = new \Compile\Mir\LoadLocal('n', $nm->type);
                             if ($unset) {
                                 $inner = new \Compile\Mir\Unset_([new \Compile\Mir\DynProp_($lo, $ln, $s->targets[0]->type)], $s->type);
@@ -246,8 +249,7 @@ trait LowerBags
         } elseif (self::kind($s->value->type) === '') {
             return false;
         }
-        // (the rebound `$this` of a closure: its scope is the bind's)
-        return !($o instanceof \Compile\Mir\LoadLocal && $o->name === 'this' && isset(self::$rebound[$fd->name]));
+        return true;
     }
 
     /** Lowering the left of `??`: an undefined property reads as null ({@see LowerCells::cellCoalesce}). */
@@ -638,7 +640,7 @@ trait LowerBags
         $this->anyVis = $any || $this->reboundThis($n->object);
         [$c, $owned, $base] = $this->dynRecv($n->object, 'Attempt to read property on ');
         [$nm, $nmFresh] = $this->dynName($n->name);
-        $h = self::kind($n->object->type) === 'c' && self::kind($n->name->type) !== '' ? $this->cellShareDyn('R', $this->quietProp) : '';
+        $h = self::dynWide($n->object->type) && self::kind($n->name->type) !== '' ? $this->cellShareDyn('R', $this->quietProp) : '';
         // (a shared helper answers the same +1 cell the inline switch does: {@see LowerCellShare})
         $d = $h !== '' ? $this->cellShareCall($h, $c, $n->line, [$this->strLocal($nm)]) : $this->dynReadByName($c, $nm, $base, self::kind($n->object->type) === 'o');
         $this->holdCellResult($d);
@@ -1004,7 +1006,7 @@ trait LowerBags
         $mark = \count($this->tmpV);
         [$c, $owned, $base] = $this->dynRecv($t->object, '');
         [$nm, $nmFresh] = $this->dynName($t->name);
-        if (self::kind($t->object->type) === 'c' && self::kind($t->name->type) !== '' && ($h = $this->cellShareDyn('D', false)) !== '') {
+        if (self::dynWide($t->object->type) && self::kind($t->name->type) !== '' && ($h = $this->cellShareDyn('D', false)) !== '') {
             $d = $this->cellShareCall($h, $c, $t->line, [$this->strLocal($nm)]);
             $this->truncTmp($mark);
             if ($nmFresh) {
@@ -1157,7 +1159,7 @@ trait LowerBags
     private function dynPropStore(\Compile\Mir\StoreDynProp_ $n): int
     {
         $h = self::$dynOut[\spl_object_id($n)] ?? '';
-        if ($h !== '' && !$this->anyVis && isset($this->callees[$h]) && !($n->object instanceof \Compile\Mir\LoadLocal && $this->reboundThis($n->object))) {
+        if ($h !== '' && !$this->anyVis && isset($this->callees[$h])) {
             // a statement the shared helper of this function's shape lowers ({@see outlineDynStores}): receiver, name, value, then the call
             $rs = $n->value instanceof \Compile\Mir\RefCell_ ? $n->value->refSource : null;
             $call = new \Compile\Mir\Call($h, $rs instanceof \Compile\Mir\ArrayAccess_ ? [$n->object, $n->name, $rs->array, $rs->index] : [$n->object, $n->name, $rs instanceof \Compile\Mir\LoadLocal ? $rs : $n->value], Type::void());
