@@ -53,8 +53,11 @@ trait LowerCellShare
     /** @var array<int, string> `spl_object_id` of a property node that is an isset (`i`) or unset (`u`) target, not a read */
     private static array $cellProbe = [];
 
-    /** @var array<string, int> lowercased method name → the most required arguments of any method of that name (-1: one takes a reference, is variadic or static: its calls keep the inline switch) */
+    /** @var array<string, int> lowercased method name → the most required arguments of any method of that name */
     private static array $cellMeth = [];
+
+    /** @var array<string, int> lowercased method name → the first argument position some method of that name takes by reference or variadically: a site passing more arguments keeps the inline switch (a helper would pass a copy) */
+    private static array $cellMethRef = [];
 
     /** @var array<string, bool> a lowercased method name some class declares non-public (a helper of it is per scope) */
     private static array $cellNonPublicM = [];
@@ -75,15 +78,18 @@ trait LowerCellShare
     private static function cellShareBegin(array $classes, array $fns = []): void
     {
         self::$cellMeth = [];
+        self::$cellMethRef = [];
         self::$cellNonPublicM = [];
         foreach ($classes as $cd) {
             foreach ($cd->methodMeta as $mm) {
                 $l = \strtolower($mm->name);
-                $bad = $mm->isStatic;
-                foreach ($mm->params as $pm) {
-                    $bad = $bad || $pm->byRef || $pm->variadic;
+                $ref = \PHP_INT_MAX;
+                foreach ($mm->params as $j => $pm) {
+                    if ($pm->byRef || $pm->variadic) {
+                        $ref = \min($ref, $j);
+                    }
                 }
-                self::cellMethNote($l, $bad ? -1 : $mm->requiredParams());
+                self::cellMethNote($l, $mm->requiredParams(), $ref);
                 if ($mm->visibility !== 'public') {
                     self::$cellNonPublicM[$l] = true;
                 }
@@ -91,23 +97,26 @@ trait LowerCellShare
         }
         // (a body whose name ends in a method's: the by-reference / variadic ones and the required count, whatever meta says)
         foreach ($fns as $fd) {
-            $bad = false;
+            $ref = \PHP_INT_MAX;
             $req = 0;
             $open = true;
+            $off = ($fd->params[0]->name ?? '') === 'this' ? 1 : 0;
             foreach ($fd->params as $i => $pp) {
-                $bad = $bad || $pp->byRef || $pp->variadic;
+                if ($pp->byRef || $pp->variadic) {
+                    $ref = \min($ref, \max(0, $i - $off));
+                }
                 if ($open && $pp->default === null && !$pp->variadic) {
                     $req = $i;
                 } else {
                     $open = false;
                 }
             }
-            if (!$bad && $req <= 0) {
+            if ($ref === \PHP_INT_MAX && $req <= 0) {
                 continue;
             }
             $nm = $fd->name;
             for ($i = \strpos($nm, '__'); $i !== false; $i = \strpos($nm, '__', $i + 1)) {
-                self::cellMethNote(\strtolower(\substr($nm, $i + 2)), $bad ? -1 : $req);
+                self::cellMethNote(\strtolower(\substr($nm, $i + 2)), $req, $ref);
             }
         }
         self::$cellWant = [];
@@ -232,10 +241,13 @@ trait LowerCellShare
         self::$cellWant[self::cellHelperName($k, $n->property, $q, null, $key, $stem)] = new CellHelperSpec($k, $n->property, $q, null, $fd->name, null);
     }
 
-    private static function cellMethNote(string $l, int $req): void
+    private static function cellMethNote(string $l, int $req, int $ref): void
     {
         $old = self::$cellMeth[$l] ?? 0;
-        self::$cellMeth[$l] = $old < 0 || $req < 0 ? -1 : ($req > $old ? $req : $old);
+        self::$cellMeth[$l] = $req > $old ? $req : $old;
+        if ($ref < (self::$cellMethRef[$l] ?? \PHP_INT_MAX)) {
+            self::$cellMethRef[$l] = $ref;
+        }
     }
 
     /**
@@ -246,12 +258,20 @@ trait LowerCellShare
     private static function cellMethodMode(MethodCall_ $n): int
     {
         $need = self::$cellMeth[\strtolower($n->method)] ?? 0;
-        if ($need < 0 || \count($n->args) < $need) {
+        $why = \getenv('NBE_SHARE_WHY') === '1';
+        $ref = self::$cellMethRef[\strtolower($n->method)] ?? \PHP_INT_MAX;
+        if (\count($n->args) > $ref || \count($n->args) < $need) {
+            if ($why) {
+                \fwrite(\STDERR, 'share-skip ' . $n->method . (\count($n->args) > $ref ? ' argc ' . (string)\count($n->args) . ' reaches a by-ref/variadic parameter at ' . (string)$ref : ' argc ' . (string)\count($n->args) . ' < ' . (string)$need) . "\n");
+            }
             return 0;
         }
         $mode = 1;
         foreach ($n->args as $a) {
             if ($a instanceof Spread_ || self::kind($a->type) === '') {
+                if ($why) {
+                    \fwrite(\STDERR, 'share-skip ' . $n->method . ($a instanceof Spread_ ? ' spread arg' : ' untyped arg ' . $a->kind) . "\n");
+                }
                 return 0;
             }
             if (!self::dupSafeArg($a)) {

@@ -73,6 +73,10 @@ final class LirFunc
             if (\getenv('NBE_REJECT_TRACE') === '1') {
                 $at = "\n" . (new \Exception())->getTraceAsString();
             }
+            if (Lower::$attr) {
+                // NBE_ATTR: where the blocks went
+                $at .= "\n" . Lower::attrDump();
+            }
             throw new \RuntimeException('native: ' . $this->name . ': lowering exceeds ' . (string)self::MAX_BLOCKS . ' blocks' . $at);
         }
         return new LirBlock($this->nextBlock++);
