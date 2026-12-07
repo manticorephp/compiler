@@ -3112,6 +3112,7 @@ trait InferNodes
 
     private function inferStoreElement(StoreElement $node): Type
     {
+        $undefBase = $node->array->kind === Node::KIND_LOAD_LOCAL && !isset($this->localTypes[$node->array->name]);
         $at = $this->inferNode($node->array);
         $it = $this->inferNode($node->index);
         $node->index = $this->normalizedArrayKey($node->index, $at->isArray());
@@ -3140,7 +3141,9 @@ trait InferNodes
         if ($node->array->kind === Node::KIND_LOAD_LOCAL) {
             $name = $node->array->name;
             if ($at->isAssoc()
-                || isset($this->assocLocals[$name]) && $at->isVec()) {
+                || isset($this->assocLocals[$name]) && $at->isVec()
+                // `$list['k'] = v` on a local undefined on this path (assigned in the else arm): the write makes the array
+                || ($undefBase && $at->kind === Type::KIND_UNKNOWN && $it->kind === Type::KIND_STRING && !isset($this->currentParamTypes[$name]))) {
                 // assoc local: refine the value element across string-keyed stores.
                 // The running element comes off the TYPE, not off `isAssoc()`: a
                 // CELL-KEYED assoc reports isVec() (isAssoc is string-key-only,
@@ -3164,6 +3167,9 @@ trait InferNodes
                 $key = isset($this->cellKeyLocals[$name]) ? Type::cell()
                     : ($at->isAssoc() ? ($at->key ?? Type::string_()) : Type::string_());
                 $this->localTypes[$name] = Type::assoc($key, $elem);
+                if ($undefBase && $at->kind === Type::KIND_UNKNOWN) {
+                    $node->array->type = $this->localTypes[$name];
+                }
             } elseif ($at->isVec()
                 || ($at->kind === Type::KIND_UNKNOWN && $it->kind !== Type::KIND_STRING
                     // An ERASED PARAM holds the caller's elements, which this
