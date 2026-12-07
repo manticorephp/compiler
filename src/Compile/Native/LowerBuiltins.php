@@ -29,13 +29,10 @@ trait LowerBuiltins
     {
         $name = $n->function;
         $argc = \count($n->args);
-        if ($name === 'var_dump' && $argc > 1 && isset($this->callees[Routes::VAR_DUMP_LIST])) {
+        if ($name === 'var_dump' && ($argc > 1 || self::hasSpread($n->args)) && isset($this->callees[Routes::VAR_DUMP_LIST])) {
             /** @var \Compile\Mir\ArrayElement_[] $els */
             $els = [];
             foreach ($n->args as $a) {
-                if ($a->kind === \Compile\Mir\Node::KIND_SPREAD) {
-                    $this->reject('builtin var_dump with a spread', '');
-                }
                 $els[] = new \Compile\Mir\ArrayElement_(null, $a);
             }
             return $this->userCall($this->synth(Routes::VAR_DUMP_LIST, [new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], Type::void(), $n));

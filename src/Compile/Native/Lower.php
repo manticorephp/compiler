@@ -939,7 +939,7 @@ final class Lower
                         // a ghost's clear slot runs its initializer ({@see LowerObjects::lazyInit})
                         $extra[] = '__mc_lazy_init';
                     }
-                    if ($n instanceof Call && $n->function === 'var_dump' && \count($n->args) > 1) {
+                    if ($n instanceof Call && $n->function === 'var_dump' && (\count($n->args) > 1 || self::hasSpread($n->args))) {
                         $extra[] = Routes::VAR_DUMP_LIST;
                     }
                     if ($n instanceof Call && (isset(self::BUILTIN_SET[$n->function]) || $n->function === 'print_r' || $n->function === 'var_export')) {
