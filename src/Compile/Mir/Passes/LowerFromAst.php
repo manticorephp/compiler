@@ -2063,25 +2063,41 @@ final class LowerFromAst implements Pass
     {
         if ($n->kind === Node::KIND_BLOCK) {
             $b = self::asBlockNode($n);
-            $cnt = \count($b->stmts);
-            for ($i = 0; $i < $cnt; $i++) {
-                $s = $b->stmts[$i];
-                if ($s->kind === Node::KIND_FOREACH) {
-                    $fe = self::asForeachNode($s);
-                    if ($fe->byRef && !$fe->bindRef && $fe->genSlotBase < 0 && (isset($taken[$fe->valueVar])
-                        || ($fe->array->kind === Node::KIND_LOAD_LOCAL && !\Compile\Mir\ForeachRefScope::scoped($fe, $fd))
-                        // a property / element / static property subject is never scoped (its elements may stay
-                        // references): bound per element too
-                        || $fe->array->kind === Node::KIND_PROPERTY_ACCESS || $fe->array->kind === Node::KIND_ARRAY_ACCESS
-                        || $fe->array->kind === Node::KIND_STATIC_PROP)) {
-                        $b->stmts[$i] = $this->foreachBindRef($fe->array, $fe->keyVar, $fe->valueVar, $fe->body);
-                    }
-                }
-                $this->rebindRefTakenForeach($b->stmts[$i], $taken, $fd);
-            }
+            $b->stmts = $this->rebindRefTakenList($b->stmts, $taken, $fd);
+            return;
+        }
+        if ($n instanceof \Compile\Mir\TryCatch_) {
+            $n->tryBody = $this->rebindRefTakenList($n->tryBody, $taken, $fd);
+            foreach ($n->catches as $c) { $c->body = $this->rebindRefTakenList($c->body, $taken, $fd); }
+            $n->finallyBody = $this->rebindRefTakenList($n->finallyBody, $taken, $fd);
             return;
         }
         foreach (Walk::children($n) as $c) { $this->rebindRefTakenForeach($c, $taken, $fd); }
+    }
+
+    /**
+     * @param Node[] $stmts
+     * @param array<string, true> $taken
+     */
+    private function rebindRefTakenList(array $stmts, array $taken, \Compile\Mir\FunctionDef $fd): array
+    {
+        $cnt = \count($stmts);
+        for ($i = 0; $i < $cnt; $i++) {
+            $s = $stmts[$i];
+            if ($s->kind === Node::KIND_FOREACH) {
+                $fe = self::asForeachNode($s);
+                if ($fe->byRef && !$fe->bindRef && $fe->genSlotBase < 0 && (isset($taken[$fe->valueVar])
+                    || ($fe->array->kind === Node::KIND_LOAD_LOCAL && !\Compile\Mir\ForeachRefScope::scoped($fe, $fd))
+                    // a property / element / static property subject is never scoped (its elements may stay
+                    // references): bound per element too
+                    || $fe->array->kind === Node::KIND_PROPERTY_ACCESS || $fe->array->kind === Node::KIND_ARRAY_ACCESS
+                    || $fe->array->kind === Node::KIND_STATIC_PROP)) {
+                    $stmts[$i] = $this->foreachBindRef($fe->array, $fe->keyVar, $fe->valueVar, $fe->body);
+                }
+            }
+            $this->rebindRefTakenForeach($stmts[$i], $taken, $fd);
+        }
+        return $stmts;
     }
 
     private static function asRefAliasNode(Node $n): \Compile\Mir\RefAlias_ { return $n; }
