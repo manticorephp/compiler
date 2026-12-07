@@ -882,6 +882,8 @@ final class InferTypes implements Pass
     /** @var array<string, Type> "Class::prop" → value type, built by
      *  {@see scanAssocProps} (instance state, not a by-ref recursion param). */
     private array $assocFound = [];
+    /** @var array<string, bool> "Class::prop" first met through a nested store (`$this->p[$k][] = $v`) */
+    private array $assocNested = [];
     /** @var array<string, Type> "Class::prop" → element type, built by
      *  {@see findPropReturns} (instance state — by-ref recursion is unsound
      *  under self-host, [[selfhost_array_ref_nesting]]). */

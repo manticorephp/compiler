@@ -198,8 +198,10 @@ trait InferScans
         // restore corrupts the buffer → set_str on garbage → abort). See
         // [[selfhost_array_ref_nesting]].
         $this->assocFound = [];
+        $this->assocNested = [];
         foreach ($module->functions as $fn) {
-            if (!$this->bodyHas($fn, 'se:' . Node::KIND_PROPERTY_ACCESS)) { continue; }
+            if (!$this->bodyHas($fn, 'se:' . Node::KIND_PROPERTY_ACCESS)
+                && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)) { continue; }
             // Reuse $this->localTypes (well-typed array<string,Type>) for
             // param lookups so isStringKey / scanObjClass resolve element
             // types under self-host (a bare local map would not).
@@ -220,6 +222,14 @@ trait InferScans
                 && $cur->kind !== Type::KIND_UNKNOWN
                 && !$cur->isVec()) {
                 continue;
+            }
+            // `$this->p[$name][] = $x`: the stored value is the inner container's element, so only a
+            // declared `X[][]` (the docblock's vec of vecs, its keys contradicted by the string key) keeps it
+            if (isset($this->assocNested[$key]) && ($cur === null || !$cur->isVec() || $cur->element === null)) {
+                continue;
+            }
+            if (isset($this->assocNested[$key])) {
+                $valType = $cur->element;
             }
             $v = $valType ?? ($cur !== null && $cur->isVec()
                 ? ($cur->element ?? Type::unknown()) : Type::unknown());
@@ -824,6 +834,22 @@ trait InferScans
                     $key = $cls . '::' . $se->array->property;
                     if (!isset($this->assocFound[$key])) {
                         $this->assocFound[$key] = $se->value->type;
+                    }
+                }
+            }
+            // `$this->p[$name][] = $x` / `[$name][$i] = $x`: the string key is the first level's
+            $lvl = $se->array;
+            while ($lvl->kind === Node::KIND_ARRAY_ACCESS && $lvl->array->kind === Node::KIND_ARRAY_ACCESS) {
+                $lvl = $lvl->array;
+            }
+            if ($lvl->kind === Node::KIND_ARRAY_ACCESS && $lvl->array->kind === Node::KIND_PROPERTY_ACCESS
+                && $this->isStringKey($lvl->index)) {
+                $cls = $this->scanObjClass($lvl->array->object);
+                if ($cls !== '') {
+                    $key = $cls . '::' . $lvl->array->property;
+                    if (!isset($this->assocFound[$key])) {
+                        $this->assocFound[$key] = Type::unknown();
+                        $this->assocNested[$key] = true;
                     }
                 }
             }
