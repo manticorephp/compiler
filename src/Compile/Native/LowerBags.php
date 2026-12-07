@@ -193,15 +193,16 @@ trait LowerBags
             $pre = '__closure_ndyn';
             $cls = '';
         } else {
-            if (\str_starts_with($n, '__') || \str_contains($n, '____')) {
-                // (compiler-synthesized `__mc_` / `__nat_` / `__mir_`, `C____clone`: names the lowering reads specially)
-                return ['', ''];
-            }
             $cls = '';
             for ($i = \strpos($n, '__', 1); $i !== false; $i = \strpos($n, '__', $i + 1)) {
                 if (isset($classes[\substr($n, 0, $i)])) {
                     $cls = \substr($n, 0, $i);
                 }
+            }
+            if (\str_contains($n, '____') || ($cls === '' && \str_starts_with($n, '__'))) {
+                // (compiler-synthesized `__mc_` / `__nat_` / `__mir_`, `C____clone`: names the lowering reads specially; a method of a
+                // user class named `__X` — twig's `__TwigTemplate_…` — is a method like any other)
+                return ['', ''];
             }
             $pre = $cls . '__ndyn';
             if ($cls === '' && \strpos($n, '__', 1) !== false) {
