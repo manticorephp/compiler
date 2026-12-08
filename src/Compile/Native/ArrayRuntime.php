@@ -448,6 +448,10 @@ final class ArrayRuntime
     private function blockFree(LirBuilder $b, int $a): void
     {
         $base = $b->addi($a, -8);
+        if (ObjectRuntime::$poison) {
+            $this->poisonBlock($b, $base, self::blockBytes($b, $a));
+            return;
+        }
         if (Program::$check) {
             $b->call('free', [$base], false);
             return;
@@ -455,9 +459,19 @@ final class ArrayRuntime
         $this->blockFreeSized($b, $base, self::blockBytes($b, $a));
     }
 
+    /** NBE_POOL_POISON=1: the freed block is filled with 0xDE and never reused or freed, so a dangling read meets a poisoned count or tag. */
+    private function poisonBlock(LirBuilder $b, int $base, int $bytes): void
+    {
+        $b->call('memset', [$base, $b->k(0xDE), $bytes], false);
+    }
+
     /** Block `$base` of `$bytes` (as {@see blockAlloc} was asked) back to its class list, or to libc past the class cap. */
     private function blockFreeSized(LirBuilder $b, int $base, int $bytes): void
     {
+        if (ObjectRuntime::$poison) {
+            $this->poisonBlock($b, $base, $bytes);
+            return;
+        }
         if (Program::$check) {
             $b->call('free', [$base], false);
             return;
