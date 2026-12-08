@@ -299,6 +299,18 @@ trait LowerClosures
                 }
             }
         }
+        foreach ($m->globalDefaults as $def) {
+            // a static property default (`array<string, callable>` of function names): its literal's types too
+            /** @var Node[] $stack */
+            $stack = [$def];
+            while ($stack !== []) {
+                $n = \array_pop($stack);
+                $n->type = self::eraseType($n->type) ?? $n->type;
+                foreach ($n->children() as $c) {
+                    $stack[] = $c;
+                }
+            }
+        }
         foreach ($m->classes as $cd) {
             foreach ($cd->propertyTypes as $p => $t) {
                 $e = self::eraseType($t);
@@ -2534,7 +2546,10 @@ trait LowerClosures
                 // the front end made each a reference first: a block ending in the local, LowerFns::lowerRefSpread)
                 $op = $a->operand;
                 $last = $op instanceof Block && $op->stmts !== [] ? $op->stmts[\count($op->stmts) - 1] : $op;
-                if ($byRef && $last instanceof LoadLocal && self::kind($last->type) === 'a' && self::cellElems($last->type) && isset($this->callees[self::DYN_SPREAD_REF])) {
+                // a borrowed param / capture named nowhere else is spread by value: a by-ref target's writes land in a copy nothing reads
+                $lent = $last instanceof LoadLocal && isset($this->paramNames[$last->name]) && !$this->ownsBuffer($last->name, true)
+                    && self::namedCount($this->fd->body, $last->name, $last) === 0;
+                if ($byRef && !$lent && $last instanceof LoadLocal && self::kind($last->type) === 'a' && self::cellElems($last->type) && isset($this->callees[self::DYN_SPREAD_REF])) {
                     // the block's statements (the promotion loop) run first: the argument array stays a fresh call result
                     foreach ($op instanceof Block ? \array_slice($op->stmts, 0, -1) : [] as $st) {
                         $this->stmt($st);

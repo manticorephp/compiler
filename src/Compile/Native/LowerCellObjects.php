@@ -525,6 +525,17 @@ trait LowerCellObjects
                 // (`$e->getTrace()` over a cell `$e` that may be a Doctrine repository): the cell's payload when its tag fits, else the TypeError
                 return $this->unboxPtr($n->type, $this->ownedCell($r, $rt), $k . '::' . $m . '(): Return value must be of type ' . $n->type->toString(), ' returned');
             }
+            if ($tk !== $rk && $tk !== '' && ($rk === 'a' || $rk === 'o')) {
+                // a class whose method answers a string / int / float (a `__call` forwarder `return $this->stack[..] ?? 'x'`) where the
+                // site reads an array / object: the value is released, php's TypeError when it runs
+                $tn = $this->call(CellRuntime::VALNAME, [$this->ownedCell($r, $rt), $this->kInt(CellRuntime::K_CELL)], 's');
+                $m1 = $this->call(Runtime::CONCAT, [$this->lit($k . '::' . $m . '(): Return value must be of type ' . $n->type->toString() . ', '), $tn], 's');
+                $m2 = $this->call(Runtime::CONCAT, [$m1, $this->sfx(' returned')], 's');
+                $this->release($m1);
+                $this->raise('TypeError', $m2, true);
+                $this->start($this->f->newBlock());
+                return $this->cellZero($rk);
+            }
             if ($tk !== $rk) {
                 $this->reject('method ' . $k . '::' . $m . ' into', $n->type->toString() . ' from ' . $rt->toString());
             }

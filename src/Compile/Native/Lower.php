@@ -3172,6 +3172,13 @@ final class Lower
             $this->br($f);
             return;
         }
+        if ($k === '' && $n instanceof LoadLocal && ($this->localKind[$n->name] ?? '') === 'c') {
+            // a local the front end left untyped (only nulled and passed to a by-ref `?array` param) is a cell here
+            $nc = clone $n;
+            $nc->type = Type::cell();
+            $this->cellCond($nc, $t, $f);
+            return;
+        }
         if ($k === '') {
             $this->rejectNode($n);
         }
