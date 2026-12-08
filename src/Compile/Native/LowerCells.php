@@ -290,7 +290,7 @@ trait LowerCells
         }
         if ($tk === Type::KIND_OBJ || $tk === Type::KIND_UNION) {
             // a `?C` value holding null (the front end types it `obj<C>`) boxes to CELL_NULL
-            $d = $this->boxPayload($v, MemoryAbi::CELL_TAG_OBJ);
+            $d = $this->boxPayload($v, MemoryAbi::CELL_TAG_OBJ, true);
             $nb = $this->f->newBlock();
             $join = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $nb->id, $join->id));
@@ -313,8 +313,11 @@ trait LowerCells
         return $v >= -(1 << 47) && $v < (1 << 47);
     }
 
-    private function boxPayload(int $v, int $tag): int
+    private function boxPayload(int $v, int $tag, bool $nullFixed = false): int
     {
+        if ($tag === MemoryAbi::CELL_TAG_OBJ && !$nullFixed && Program::$check && $this->rt !== null) {
+            $this->nullObjGuard($v, 'null object pointer boxed into an object cell (boxPayload)');
+        }
         $m = $this->f->newVreg();
         $this->emit(new LirOp('const', $m, [], MemoryAbi::CELL_PAYLOAD_MASK));
         $p = $this->alu('and', $v, $m);
@@ -323,6 +326,22 @@ trait LowerCells
         $d = $this->cellMark($this->f->newVreg());
         $this->emit(new LirOp('orr', $d, [$p, $h]));
         return $d;
+    }
+
+    /** NBE_CHECK: trap (naming the site) when object pointer `$v` is 0 where an object cell is about to be made. */
+    private function nullObjGuard(int $v, string $msg): void
+    {
+        $sym = 'nrt_chk_' . \substr(\md5($msg), 0, 10);
+        $this->rt->data[$sym] = $msg . "\0";
+        $bad = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $bad->id, $ok->id));
+        $this->start($bad);
+        $m = $this->f->newVreg();
+        $this->emit(new LirOp('adr', $m, [], 0, false, $sym));
+        $this->emit(new LirOp('call', -1, [$m], 0, false, Runtime::CHECK_FAIL));
+        $this->emit(new LirOp('trap'));
+        $this->start($ok);
     }
 
     /** Box int `$v`: the inline 48-bit form, a `box_big` call in a cold block past it. */

@@ -446,7 +446,7 @@ final class CompileCommand extends Command
         }
         // several objects on Linux: lld links them in parallel when it is there
         $lld = $prog->objectPaths !== [] && $os === 'linux' && \Manticore\system('command -v ld.lld >/dev/null 2>&1') === 0 ? ' -fuse-ld=lld' : '';
-        $lc = 'cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . $objs . $libFlags . ($linkFlags === '' ? '' : ' ' . $linkFlags) . $lld . ' -o ' . $output . $strip;
+        $lc = 'cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . $objs . $libFlags . ($linkFlags === '' ? '' : ' ' . $linkFlags) . (\Compile\Native\Program::$check && $os === 'darwin' ? ' -Wl,-no_compact_unwind' : '') . $lld . ' -o ' . $output . $strip;
         $rc = \Manticore\system($lc);
         \Compile\Stats::step('link', $t, -1, -1);
         if ($objList !== '') {
