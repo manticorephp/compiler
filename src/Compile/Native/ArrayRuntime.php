@@ -459,9 +459,10 @@ final class ArrayRuntime
         $this->blockFreeSized($b, $base, self::blockBytes($b, $a));
     }
 
-    /** NBE_POOL_POISON=1: the freed block is filled with 0xDE and never reused or freed, so a dangling read meets a poisoned count or tag. */
+    /** NBE_POOL_POISON=1: the freed block is filled with 0xDE and never reused or freed, so a dangling read meets a poisoned count or tag, and a second free of it traps ("double free of an array block"). */
     private function poisonBlock(LirBuilder $b, int $base, int $bytes): void
     {
+        $this->rt->checkIf($b, 'eq', $b->ld($base, 0), $b->k(-2387225703656530210), 'double free of an array block');
         $b->call('memset', [$base, $b->k(0xDE), $bytes], false);
     }
 
