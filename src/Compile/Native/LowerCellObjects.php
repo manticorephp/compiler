@@ -985,6 +985,77 @@ trait LowerCellObjects
     }
 
     /**
+     * The root property of an element chain over an erased receiver (`$r->multi->h[$id][]`, `multi` untyped): the
+     * chain's levels outermost last, else null.
+     * @return array{0: PropertyAccess_, 1: ArrayAccess_[]}|null
+     */
+    private function erasedChainRoot(Node $base): ?array
+    {
+        $levels = [];
+        $root = $base;
+        while ($root instanceof ArrayAccess_) {
+            \array_unshift($levels, $root);
+            $root = $root->array;
+        }
+        if ($levels === [] || !($root instanceof PropertyAccess_) || self::kind($root->object->type) !== 'c' || $this->ct->classes === []) {
+            return null;
+        }
+        return [$root, $levels];
+    }
+
+    /**
+     * `$r->multi->h[..]… = v` / `unset(…)` over an erased receiver: one arm per group of classes with the property,
+     * each `$lower` of the chain re-rooted on the receiver narrowed to that class (its slot's own type), as
+     * {@see cellRecvStoreElement}. A class with no array slot raises.
+     * @param array{0: PropertyAccess_, 1: ArrayAccess_[]} $ch
+     * @param callable(Node): int $lower
+     */
+    private function erasedChainFork(array $ch, string $rk, callable $lower): int
+    {
+        [$root, $levels] = $ch;
+        $p = $root->property;
+        $mark = \count($this->tmpV);
+        [$c, $owned] = $this->cellRecv($root->object);
+        $key = fn(string $k): string => $this->propKeyOf($k, $p, '__get');
+        $arm = function (string $k, Node $recv, int $cid) use ($p, $key, $rk, $levels, $lower): int {
+            if (!\str_starts_with($key($k), 'slot:')) {
+                $this->raiseClassMsg($cid, 'Indirect modification of property ', '::$' . $p . ' is not supported here');
+                return $this->cellZero($rk);
+            }
+            if (!\in_array(self::kind($this->slotType($k, $p)), ['a', 'c'], true)) {
+                $this->raiseClassMsg($cid, 'Cannot use a scalar value as an array in ', '::$' . $p);
+                return $this->cellZero($rk);
+            }
+            $cur = new PropertyAccess_($recv, $p, $this->slotType($k, $p));
+            foreach ($levels as $l) {
+                $cl = clone $l;
+                $cl->array = $cur;
+                if ($cur->type->kind === Type::KIND_ARRAY && $cur->type->element !== null) {
+                    // the level answers what the class's own slot type holds, not what the erased receiver let the front end say
+                    $cl->type = $cur->type->element;
+                }
+                $cur = $cl;
+            }
+            $r = $lower($cur);
+            if ($rk === 'c' && !isset($this->f->cellVregs[$r])) {
+                // the typed slot's value of a cell-typed write: boxed
+                $et = $cur->type->element;
+                if ($et === null || !\in_array(self::kind($et), ['i', 'f'], true)) {
+                    return $this->cellZero($rk);
+                }
+                return $et->kind === Type::KIND_BOOL ? $this->boxPayload($r, MemoryAbi::CELL_TAG_BOOL) : (self::kind($et) === 'f' ? $this->boxFloat($r) : $this->boxInt($r));
+            }
+            return $rk === '' ? 0 : (($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r);
+        };
+        $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Attempt to modify property "' . $p . '" on ');
+        $this->truncTmp($mark);
+        if ($owned) {
+            $this->cellDrop($c);
+        }
+        return $d;
+    }
+
+    /**
      * `$c->p[$k] = v` with `$c` a cell (an object from an erased `T|null` list): one arm per group of classes with
      * the property, each the typed element write through the payload narrowed to that class ({@see storeElement}).
      */

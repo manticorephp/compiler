@@ -382,6 +382,10 @@ trait LowerRefs
     }
     /** A post-call entry ({@see postPush}) converting a typed property slot back ({@see cellHintBack}). */
     private const PROP_BACK = "\0prop";
+    /** {@see PROP_BACK} of an erased receiver whose classes hold different slot types: the type {@see postSel} picked by the frame slot's index. */
+    private const PROP_SEL = "\0propsel";
+    /** @var array<int, Type[]> */
+    private array $postSel = [];
     /** {@see postPush} marker + local name: a typed local passed through a temp box ({@see refArg}) */
     private const BOX_BACK = "\0boxb:";
     public const TREF_ASSIGN = '__nat_tref_assign';
@@ -1365,19 +1369,34 @@ trait LowerRefs
                     $slotTypes[$st->toString()] = $st;
                 }
             }
-            $back = null;
-            foreach ($slotTypes as $st) {
+            // several slot types: the arm of a class owing a conversion stores its index in a frame slot, the post-call
+            // entry converts by it (PROP_SEL)
+            /** @var Type[] $backs */
+            $backs = [];
+            foreach ($slotTypes as $s => $st) {
                 if (self::typedElems($st) && ($want === null || $want->toString() !== $st->toString())) {
-                    if (\count($slotTypes) !== 1) {
-                        $this->reject('reference to property ' . $prop . ' of ' . $obj->kind, $at->kind);
-                    }
-                    $back = $st;
+                    $backs[$s] = $st;
                 }
             }
-            $addr = $this->cellObjSwitch($this->cellOf($obj), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop): int {
+            $multi = \count($slotTypes) > 1 && $backs !== [];
+            $selFs = -1;
+            $selSlot = -1;
+            if ($multi) {
+                $selSlot = $this->slotTop++;
+                $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+                $selFs = $this->fslot($selSlot);
+                $this->emit(new LirOp('st', -1, [$this->kInt(0), $selFs], 0));
+                $inner = $key;
+                $key = fn(string $cls): string => ($g = $inner($cls)) === 'no' ? 'no' : $g . ':' . $this->slotType($cls, $prop)->toString();
+            }
+            $backIdx = \array_flip(\array_keys($backs));
+            $addr = $this->cellObjSwitch($this->cellOf($obj), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop, $multi, $backIdx, $selFs): int {
                 if ($key($cls) === 'no') {
                     $this->raiseClassMsg($cid, 'Cannot pass property ', '::$' . $prop . ' by reference');
                     return $this->kInt(0);
+                }
+                if ($multi && isset($backIdx[$this->slotType($cls, $prop)->toString()])) {
+                    $this->emit(new LirOp('st', -1, [$this->kInt($backIdx[$this->slotType($cls, $prop)->toString()] + 1), $selFs], 0));
                 }
                 $o = $this->expr($recv);
                 $this->refInit($cls, $prop, $o);
@@ -1385,8 +1404,11 @@ trait LowerRefs
                 $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($cls, $prop), true));
                 return $a;
             }, null, 'Attempt to modify property "' . $prop . '" on ');
-            if ($back !== null) {
-                $this->postPush(self::PROP_BACK, -1, false, $addr, $back);
+            if ($multi) {
+                $this->postPush(self::PROP_SEL, $selSlot, false, $addr);
+                $this->postSel[\count($this->postName) - 1] = \array_values($backs);
+            } elseif ($backs !== []) {
+                $this->postPush(self::PROP_BACK, -1, false, $addr, \reset($backs));
             }
             return $addr;
         }
@@ -2617,6 +2639,20 @@ trait LowerRefs
             if ($name === self::PROP_BACK) {
                 if ($normal) {
                     $this->cellHintBack($this->postSrc[$i], $this->postPt[$i]);
+                }
+                continue;
+            }
+            if ($name === self::PROP_SEL) {
+                if ($normal) {
+                    foreach ($this->postSel[$i] as $j => $t) {
+                        $hit = $this->f->newBlock();
+                        $next = $this->f->newBlock();
+                        $this->emit(new LirOp('cbr', -1, [$this->ldw($this->fslot($this->postSlot[$i]), 0)], $j + 1, true, '', 'eq', $hit->id, $next->id));
+                        $this->start($hit);
+                        $this->cellHintBack($this->postSrc[$i], $t);
+                        $this->br($next);
+                        $this->start($next);
+                    }
                 }
                 continue;
             }

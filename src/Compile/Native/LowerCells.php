@@ -2377,6 +2377,14 @@ trait LowerCells
         if ($base instanceof \Compile\Mir\PropertyAccess_ && self::kind($base->object->type) === 'o' && $this->bagProp($base->object->type, $base->property)) {
             return $this->bagStoreElement($n, $base);
         }
+        if (($ch = $this->erasedChainRoot($base)) !== null) {
+            return $this->erasedChainFork($ch, self::kind($n->type) === '' ? 'i' : self::kind($n->type), function (Node $b) use ($n): int {
+                $se = clone $n;
+                $se->array = $b;
+                $se->value = self::under($n->value);
+                return $this->storeElement($se);
+            });
+        }
         $this->cellBaseCheck($base);
         $append = $n->index->kind === Node::KIND_NULL_CONST;
         $kk = $append ? '' : $this->keyKind($n->index);
@@ -2465,6 +2473,13 @@ trait LowerCells
             if ($this->cellOwned($base->object)) {
                 $this->cellDrop($c);
             }
+            return;
+        }
+        if (($ch = $this->erasedChainRoot($t)) !== null) {
+            $this->erasedChainFork($ch, '', function (Node $b): int {
+                $this->unsetStmt(new \Compile\Mir\Unset_([$b], Type::void()));
+                return 0;
+            });
             return;
         }
         $skip = null;
