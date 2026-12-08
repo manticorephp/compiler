@@ -430,10 +430,28 @@ final class CompileCommand extends Command
         foreach ($prog->objectPaths as $o) {
             $objs .= ' ' . \escapeshellarg($o);
         }
+        $objList = '';
+        if (\strlen($objs) > 100000) {
+            // thousands of chunk objects overflow ARG_MAX (execve fails, sh answers 127): hand them over in a list file
+            $objList = $objPath . '.objs';
+            $lines = '';
+            foreach ($prog->objectPaths as $o) {
+                $lines .= ($os === 'darwin' ? $o : \escapeshellarg($o)) . "\n";
+            }
+            if (!\Manticore\write_file($objList, $lines)) {
+                \Manticore\dprint('compile: cannot write ' . $objList . ' (rc=73)');
+                return 73;
+            }
+            $objs = $os === 'darwin' ? ' -Wl,-filelist,' . \escapeshellarg($objList) : ' @' . \escapeshellarg($objList);
+        }
         // several objects on Linux: lld links them in parallel when it is there
         $lld = $prog->objectPaths !== [] && $os === 'linux' && \Manticore\system('command -v ld.lld >/dev/null 2>&1') === 0 ? ' -fuse-ld=lld' : '';
-        $rc = \Manticore\system('cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . $objs . $libFlags . ($linkFlags === '' ? '' : ' ' . $linkFlags) . $lld . ' -o ' . $output . $strip);
+        $lc = 'cc ' . ($arch !== $hostArch ? '-arch ' . $arch . ' ' : '') . $objPath . $objs . $libFlags . ($linkFlags === '' ? '' : ' ' . $linkFlags) . $lld . ' -o ' . $output . $strip;
+        $rc = \Manticore\system($lc);
         \Compile\Stats::step('link', $t, -1, -1);
+        if ($objList !== '') {
+            @\unlink($objList);
+        }
         \Compile\Native\Program::finish();
         // macOS keeps DWARF in the object (the binary's debug map points at it): -g copies it into <out>.dSYM
         if ($rc === 0 && $os === 'darwin' && \Manticore\CompileArgs::$debugInfo && !\Manticore\CompileArgs::$strip && !$asm) {
