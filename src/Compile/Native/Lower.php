@@ -316,7 +316,7 @@ final class Lower
     public static function refused(string $fn, string $msg): bool
     {
         $mode = \getenv('NBE_REFUSE_ALL');
-        if ($mode !== '1' && $mode !== 'all') {
+        if ($mode !== '1' && $mode !== 'all' && $mode !== 'stub') {
             return false;
         }
         if (!isset(self::$refusals[$fn])) {

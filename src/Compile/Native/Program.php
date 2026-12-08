@@ -204,7 +204,18 @@ final class Program
         }
         if (Lower::$refusals !== []) {
             \fwrite(\STDERR, Lower::refusalReport());
-            throw new \RuntimeException('native: ' . (string)\count(Lower::$refusals) . ' functions refused (NBE_REFUSE_ALL)');
+            if (\getenv('NBE_REFUSE_ALL') !== 'stub') {
+                throw new \RuntimeException('native: ' . (string)\count(Lower::$refusals) . ' functions refused (NBE_REFUSE_ALL)');
+            }
+            // NBE_REFUSE_ALL=stub: a refused function traps when called (a program that never reaches it runs)
+            foreach (Lower::$refusals as $rfn => $_) {
+                if (!isset(Lower::$refusedExterns[$rfn])) {
+                    $sb = new LirBuilder(Lower::symbol($rfn));
+                    $sb->trap();
+                    $sb->ret();
+                    $lirs[] = $sb->f;
+                }
+            }
         }
         foreach (Lower::$dead as $name) {
             $sb = new LirBuilder(Lower::symbol($name));
