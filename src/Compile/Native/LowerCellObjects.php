@@ -997,7 +997,7 @@ trait LowerCellObjects
             \array_unshift($levels, $root);
             $root = $root->array;
         }
-        if ($levels === [] || !($root instanceof PropertyAccess_) || self::kind($root->object->type) !== 'c' || $this->ct->classes === []) {
+        if ($levels === [] || !($root instanceof PropertyAccess_) || (self::kind($root->object->type) !== 'c' && !$this->ifaceRecv($root->object)) || $this->ct->classes === []) {
             return null;
         }
         return [$root, $levels];

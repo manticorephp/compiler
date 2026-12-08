@@ -2096,6 +2096,10 @@ trait LowerArrays
                 return $r;
             }
         }
+        if ($base instanceof \Compile\Mir\PropertyAccess_ && $this->ifaceRecv($base->object)) {
+            // `$m->table[$k] = v` over an interface receiver (the property is its implementors'): the receiver as a cell, one arm per class
+            return $this->cellRecvStoreElement($n);
+        }
         if ($base instanceof \Compile\Mir\PropertyAccess_ && ($this->reboundThis($base->object) || $this->closureThisLacks($base))) {
             // `$this->p[$k] = v` in a closure a bind hands another class's object (`Closure::bind(fn () => …, $options,
             // $options)`): the bound object's class at run time, through the cell receiver's switch

@@ -1378,6 +1378,27 @@ trait LowerObjects
         return $d;
     }
 
+    private function ifaceRecv(Node $o): bool
+    {
+        return self::kind($o->type) === 'o' && $o->type->kind === Type::KIND_OBJ && $this->ct->isInterface(\ltrim($o->type->class ?? '', '\\'));
+    }
+
+    /** `$c` (an interface, or a parent) has no slot for the property: only its implementors / subclasses declare it. */
+    private function propBelow(string $c, PropertyAccess_ $base): bool
+    {
+        return self::kind($base->object->type) === 'o'
+            && ($this->ct->isInterface($c) || $this->ct->has($c) && $this->ct->classes[$c]->propertyOffset($base->property) < 0);
+    }
+
+    /** @return \Closure(string): string  receiver classes grouped by the array slot they declare for `$prop` ('no': none) */
+    private function belowKey(string $prop): \Closure
+    {
+        return function (string $cls) use ($prop): string {
+            $cd = $this->ct->classes[$cls];
+            return $cd->propertyOffset($prop) < 0 || $cd->propertyWidth($prop) !== 8 || self::kind($this->slotType($cls, $prop)) !== 'a' ? 'no' : 'slot:' . (string)$cd->propertyOffset($prop);
+        };
+    }
+
     /**
      * An array property made unique for an element write (`$o->a[k] = v`): COW the slot's
      * buffer when shared and store it back; NULL stays NULL until the store mints it.
@@ -1393,13 +1414,10 @@ trait LowerObjects
             $this->reject('array property write through a computed object', $base->object->kind);
         }
         $c = $this->objClass($base->object);
-        if ($this->ct->has($c) && $this->ct->classes[$c]->propertyOffset($base->property) < 0 && self::kind($base->object->type) === 'o') {
+        if ($this->propBelow($c, $base)) {
             // declared by subclasses only (`reset($assoc->cols)` over an abstract parent): the arm of each receiver class
             $prop = $base->property;
-            $key = function (string $cls) use ($prop): string {
-                $cd = $this->ct->classes[$cls];
-                return $cd->propertyOffset($prop) < 0 || $cd->propertyWidth($prop) !== 8 || self::kind($this->slotType($cls, $prop)) !== 'a' ? 'no' : 'slot:' . (string)$cd->propertyOffset($prop);
-            };
+            $key = $this->belowKey($prop);
             return $this->cellObjSwitch($this->cellOf($base->object), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop): int {
                 if ($key($cls) === 'no') {
                     $this->raiseClassMsg($cid, 'Cannot access property ', '::$' . $prop);
@@ -1428,6 +1446,19 @@ trait LowerObjects
     private function propWriteBack(PropertyAccess_ $base, int $a): void
     {
         $c = $this->objClass($base->object);
+        if ($this->propBelow($c, $base)) {
+            $prop = $base->property;
+            $key = $this->belowKey($prop);
+            $this->cellObjSwitch($this->cellOf($base->object), '', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop, $a): int {
+                if ($key($cls) === 'no') {
+                    $this->raiseClassMsg($cid, 'Cannot access property ', '::$' . $prop);
+                    return 0;
+                }
+                $this->propWriteBack(new PropertyAccess_($recv, $prop, $this->slotType($cls, $prop)), $a);
+                return 0;
+            }, null, 'Attempt to modify property "' . $prop . '" on ');
+            return;
+        }
         $o = $this->expr($base->object);
         // (a cell slot, `?array $lines` / `mixed`: the array goes in boxed)
         $w = self::kind($this->slotType($c, $base->property)) === 'c' ? $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY) : $a;
