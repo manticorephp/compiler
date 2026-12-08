@@ -1377,7 +1377,10 @@ trait LowerClosures
                 $this->emit(new LirOp('mov', $this->local('this'), [$this->aluK('andi', $w, MemoryAbi::CELL_PAYLOAD_MASK)]));
                 continue;
             }
-            if ($p === null || $k === '' || ($p->type->kind !== Type::KIND_UNKNOWN && self::kind($p->type) !== $k)) {
+            // a by-ref capture the front end widened to a cell inside the body only: the box is the OUTER variable's, so
+            // its class is the capture's (the body's loads are retyped below; a store of another class is refused there)
+            $boxWide = $p !== null && $p->byRef && $k !== 'c' && self::kind($p->type) === 'c';
+            if ($p === null || $k === '' || (!$boxWide && $p->type->kind !== Type::KIND_UNKNOWN && self::kind($p->type) !== $k)) {
                 $this->reject('closure capture ' . (string)$i, $t->toString() . ' param ' . ($p === null ? 'none' : $p->type->toString()));
             }
             $this->localKind[$p->name] = $k;
