@@ -526,7 +526,7 @@ trait LowerCellObjects
                 return $this->unboxPtr($n->type, $this->ownedCell($r, $rt), $k . '::' . $m . '(): Return value must be of type ' . $n->type->toString(), ' returned');
             }
             if ($tk !== $rk) {
-                $this->reject('method ' . $k . '::' . $m . ' into', $n->type->toString());
+                $this->reject('method ' . $k . '::' . $m . ' into', $n->type->toString() . ' from ' . $rt->toString());
             }
             return $r;
         };
@@ -1345,6 +1345,27 @@ trait LowerCellObjects
             && !$this->ct->ifaceExtends($c, 'Iterator') && !$this->ct->ifaceExtends($c, 'IteratorAggregate'));
     }
 
+    /**
+     * A loop over an object whose Iterator / IteratorAggregate is a run-time fact: a subject typed only `Traversable`,
+     * or one the static type does not call Traversable (an intersection `Selectable&Collection` the front end keeps as its
+     * first member) that a Traversable class can be.
+     */
+    private function travByCell(Foreach_ $n): bool
+    {
+        if ($n->iterClass !== '') {
+            return $this->travOnly($n->array->type);
+        }
+        if ($n->array->type->isGenerator() || self::enumOf($n->array->type) !== null) {
+            return false;
+        }
+        foreach ($this->ct->concreteOf($n->array->type) ?? [] as $c) {
+            if ($this->ct->isA($c, 'Traversable')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Does any class of the program implement `$iface`? */
     private function anyClassIs(string $iface): bool
     {
@@ -1478,7 +1499,11 @@ trait LowerCellObjects
     private function cellOffsetExists(ArrayAccess_ $t): int
     {
         if ($this->cellOwned($t->array)) {
-            $this->reject('isset off a fresh cell temp', '');
+            // a fresh base (`isset($ctx?->aliases[$k])`): the site holds it, the probe reads a borrow of it
+            $name = $this->bindCellRecv($this->holdCellResult($this->cellOf($t->array)));
+            $line = $t->line;
+            $t = new ArrayAccess_(new LoadLocal($name, $t->array->type), $t->index, $t->type);
+            $t->line = $line;
         }
         // the levels above the probed one are no reads: a missing key there answers null, not php's warning-as-throw
         for ($b = $t->array; $b instanceof ArrayAccess_; $b = $b->array) {

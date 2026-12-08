@@ -92,7 +92,7 @@ trait LowerArrays
         $el = $base->element;
         $h = ($el !== null && $el->kind !== Type::KIND_UNKNOWN) ? self::hintOf($el) : self::hintOf($value);
         if ($h < 0) {
-            $this->reject('array element', $base->toString());
+            $this->reject('array element', $base->toString() . ' <- ' . $value->toString());
         }
         return $h;
     }
@@ -387,6 +387,18 @@ trait LowerArrays
             if ($own) {
                 $this->cellDrop($c);
             }
+            return $w;
+        }
+        if (self::kind($v->type) === 'c' && $slot === 'f') {
+            // a cell into a float slot (`$a[$k] = $d += 1.5`, `$d` a float widened to a cell): its float value
+            $own = $this->cellOwned($v);
+            $c = $this->cellOf($v);
+            $fv = $this->call(CellRuntime::TO_FLOAT, [$c], 'f');
+            if ($own) {
+                $this->cellDrop($c);
+            }
+            $w = $this->f->newVreg();
+            $this->emit(new LirOp('fbits', $w, [$fv]));
             return $w;
         }
         $w = $this->elemWord($v, $slot);

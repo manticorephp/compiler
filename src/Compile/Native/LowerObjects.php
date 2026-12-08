@@ -909,6 +909,11 @@ trait LowerObjects
             // boxed, borrowed as the local or literal is
             return $this->cellOf($a);
         }
+        if ($ak === '' && $a instanceof StaticCall_ && $this->abstractMethod($a->class, $a->method) !== '') {
+            // (\`static::abstractM()\` of a base body no run reaches: it raises, the value is never read)
+            $this->expr($a);
+            return $pk === 'f' ? $this->asF(new \Compile\Mir\FloatConst(0.0, Type::float_())) : ($pk === 's' ? $this->nullStr() : ($pk === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0)));
+        }
         if ($ak !== $pk) {
             $this->reject($a->kind . " into a '" . $pk . "' parameter", $a->type->toString());
         }
@@ -1579,6 +1584,18 @@ trait LowerObjects
             $this->emit(new LirOp('mov', $d, [$v]));
             return;
         }
+        if ($borrowed && $fk === 'a' && $rt !== null && $rt->isArray() && self::cellElems($rt) && $arm->type->isArray() && !self::cellElems($arm->type)) {
+            // a typed-element array arm of a borrowed cell-element conditional (`$p ?: $last`): a boxed copy
+            // ({@see ArrayRuntime::CELLIFY} consumes the +1), held by the site as the enum arm's is
+            $v = $this->argFor('a', $arm);
+            if (!$this->armIsFresh($arm, $fl)) {
+                $this->call(ArrayRuntime::RETAIN, [$v], '');
+            }
+            $v = $this->call(ArrayRuntime::CELLIFY, [$v], 'a');
+            $this->holdFrameResult($this->boxPayload($v, MemoryAbi::CELL_TAG_ARRAY));
+            $this->emit(new LirOp('mov', $d, [$v]));
+            return;
+        }
         $v = $this->argFor($fk, $arm);
         if (!$borrowed && !$this->armIsFresh($arm, $fl)) {
             $this->retainFlavor($fl, $v, $arm);
@@ -1592,9 +1609,6 @@ trait LowerObjects
             $this->holdFrameResult($this->boxPayload($v, $tag));
         }
         if ($rt !== null && $fk === 'a' && $rt->isArray() && self::cellElems($rt) && $arm->type->isArray() && !self::cellElems($arm->type)) {
-            if ($borrowed) {
-                $this->reject('typed array arm of a borrowed cell-element conditional', $arm->type->toString());
-            }
             // a typed-element arm of a cell-element conditional: its +1 becomes a boxed copy
             $v = $this->call(ArrayRuntime::CELLIFY, [$v], 'a');
         } elseif ($rt !== null && $fk === 'a' && !$borrowed && self::typedElems($rt) && $arm->type->isArray() && self::cellElems($arm->type)
@@ -3078,6 +3092,18 @@ trait LowerObjects
         return $this->cellObjSwitch($this->cellOf($n->args[0]), 'c', $key, $arm, null, 'Call to a member function ' . $m . '() on ');
     }
 
+    /** `Class::method` when `$method` resolves from `$class` to an abstract declaration (no body to call), else ''. */
+    private function abstractMethod(string $class, string $method): string
+    {
+        $holder = $this->ct->resolve($class, $method);
+        foreach ($this->ct->classes[$holder]->methodMeta ?? [] as $mn => $mm) {
+            if ($mm->isAbstract && \strcasecmp((string)$mn, $method) === 0) {
+                return \ltrim($this->ct->classes[$holder]->display(), '\\') . '::' . $mm->name;
+            }
+        }
+        return '';
+    }
+
     /** `C::m(args)` / `parent::m()` / `self::m()`: one resolved body (an instance one already has `$this` as its first arg). */
     private function staticCall(StaticCall_ $n): int
     {
@@ -3131,6 +3157,13 @@ trait LowerObjects
             // no class in the chain declares it (`parent::__construct()` under a parent of an uninstalled package: php
             // never declares such a class, so this never runs): php's Error, as the LLVM build's trap
             $this->raise('Error', $this->lit('Call to undefined method ' . \ltrim($n->class, '\\') . '::' . $n->method . '()'), false);
+            $this->start($this->f->newBlock());
+            $k = self::kind($n->type);
+            return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
+        }
+        if (!isset($this->callees[$fn]) && ($abs = $this->abstractMethod($n->class, $n->method)) !== '') {
+            // `$class::m()` over a class set that holds the abstract declaration: php's Error at the site
+            $this->raise('Error', $this->lit('Cannot call abstract method ' . $abs . '()'), false);
             $this->start($this->f->newBlock());
             $k = self::kind($n->type);
             return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));

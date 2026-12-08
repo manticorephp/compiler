@@ -2031,6 +2031,24 @@ class ReflectionParameter
         return ($this->flags & 1) !== 0;
     }
 
+    /** Always false: the default's expression is not kept, only its value ({@see getDefaultValue}). */
+    public function isDefaultValueConstant(): bool
+    {
+        if (($this->flags & 1) === 0) {
+            throw new ReflectionException("Internal error: Failed to retrieve the default value");
+        }
+        return false;
+    }
+
+    /** Always null: the default's expression is not kept, only its value ({@see getDefaultValue}). */
+    public function getDefaultValueConstantName(): ?string
+    {
+        if (($this->flags & 1) === 0) {
+            throw new ReflectionException("Internal error: Failed to retrieve the default value");
+        }
+        return null;
+    }
+
     public function isVariadic(): bool
     {
         return ($this->flags & 4) !== 0;

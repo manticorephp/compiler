@@ -1239,7 +1239,7 @@ trait LowerBuiltins
      */
     private function foreachCell(Foreach_ $fe): void
     {
-        if ($fe->byRef || $fe->iterClass !== '') {
+        if ($fe->byRef) {
             $this->reject('foreach', $fe->array->type->toString());
         }
         $owned = false;

@@ -1366,7 +1366,7 @@ trait LowerClosures
                 continue;
             }
             if ($p === null || $k === '' || ($p->type->kind !== Type::KIND_UNKNOWN && self::kind($p->type) !== $k)) {
-                $this->reject('closure capture ' . (string)$i, $t->toString());
+                $this->reject('closure capture ' . (string)$i, $t->toString() . ' param ' . ($p === null ? 'none' : $p->type->toString()));
             }
             $this->localKind[$p->name] = $k;
             $this->paramNames[$p->name] = true;

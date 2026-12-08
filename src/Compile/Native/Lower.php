@@ -910,7 +910,7 @@ final class Lower
                         // `sprintf(...$parts)` ({@see LowerBuiltins}): the variadic PHP body
                         $extra[] = '__nat_sprintf_pack';
                     }
-                    if ($n instanceof Foreach_ && !$n->byRef && $n->iterClass === '' && self::kind($n->array->type) === 'c' && isset($byName[Routes::TRAV_ITER]) && isset($byName[Routes::ITER_OF])) {
+                    if ($n instanceof Foreach_ && !$n->byRef && self::kind($n->array->type) === 'c' && isset($byName[Routes::TRAV_ITER]) && isset($byName[Routes::ITER_OF])) {
                         // a cell subject: its Iterator by one run-time unwrap, the loop body lowered once ({@see LowerCellObjects::cellForeachObj})
                         $extra[] = Routes::TRAV_ITER;
                         $extra[] = Routes::ITER_OF;
@@ -2311,7 +2311,7 @@ final class Lower
             $this->foreachBindRef($n);
             return;
         }
-        if ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o' && !$n->byRef && $this->travOnly($n->array->type)
+        if ($n instanceof Foreach_ && self::kind($n->array->type) === 'o' && !$n->byRef && $this->travByCell($n)
             && !$this->freshObj($n->array)) {
             // a subject typed only `Traversable`: Iterator or IteratorAggregate is a run-time fact (the LLVM erased loop)
             $sub = clone $n;
@@ -2320,7 +2320,7 @@ final class Lower
             $this->cellForeachObj($sub, $this->cellOf($n->array));
             return;
         }
-        if ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o' && !$n->byRef && $this->travOnly($n->array->type)) {
+        if ($n instanceof Foreach_ && self::kind($n->array->type) === 'o' && !$n->byRef && $this->travByCell($n)) {
             // the same over a fresh subject (`foreach ($rows->getIterator() as …)` typed `Traversable`: symfony-console
             // Table::render): held by the loop as foreachIter holds its subject, released after it (a `return` out of the
             // body releases it with the loops' other objects)

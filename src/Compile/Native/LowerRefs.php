@@ -2460,6 +2460,10 @@ trait LowerRefs
         if (VecCopyOnAssign::paramCopiedOnEntry($this->fd, $this->paramOf($name), false)) {
             return true;
         }
+        if ($this->genPhase === 1 && isset($this->fd->ownGenParams[$name])) {
+            // a generator's parameter the frame owns (its +1 is given back by the drop fn): a write separates it
+            return true;
+        }
         return $whole && isset($this->ownLocals[$name]);
     }
 

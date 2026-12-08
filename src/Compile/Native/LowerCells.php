@@ -238,6 +238,11 @@ trait LowerCells
             }
             return [$this->cellMark($c), -1];
         }
+        if ($n instanceof \Compile\Mir\StaticCall_ && $k === '' && $this->abstractMethod($n->class, $n->method) !== '') {
+            // an abstract method called statically (php's Error, raised by the call): the value is never read
+            $this->expr($n);
+            return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
+        }
         return $this->boxTyped($this->expr($n), $n->type) ?? $this->rejectNode($n);
     }
 
@@ -1348,6 +1353,22 @@ trait LowerCells
             $arr = $this->unboxPtr($rt, $c, $pre, ' returned');
             $this->raiseUsed['TypeError'] = true;
             $r = $this->typedConv($arr, $rt, $this->lit($pre), $this->sfx(' returned'));
+            $this->checkExc($this->stmtLive);
+            $this->truncTmp($mark);
+            if ($own) {
+                $this->cellDrop($c);
+            }
+            $this->ownDrops($n, '');
+            return $r;
+        }
+        if (($en = self::enumArrayParam($rt)) !== null) {
+            // an enum-array return (ordinals) of a cell: its elements must be cases of the enum, converted to ordinals in a
+            // +1 copy ({@see ArrayRuntime::ENUM_ORDS}, as an enum-array parameter in {@see cellArg})
+            $pre = $this->fnDisplay($this->fd) . '(): Return value must be of type ' . self::hintText($rt, $nul);
+            $arr = $this->unboxPtr($rt, $c, $pre, ' returned');
+            $this->raiseUsed['TypeError'] = true;
+            $cid = $this->ct->has($en->name) ? $this->ct->classId($en->name) : $en->classId;
+            $r = $this->call(ArrayRuntime::ENUM_ORDS, [$arr, $this->kInt($cid), $this->lit($pre), $this->sfx(' returned')], 'i');
             $this->checkExc($this->stmtLive);
             $this->truncTmp($mark);
             if ($own) {
