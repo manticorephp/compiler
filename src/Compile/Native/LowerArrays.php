@@ -2392,10 +2392,19 @@ trait LowerArrays
     /**
      * `$o->p` the front end typed by what the slot holds while the slot itself is a cell (a typed property a reference is
      * taken to, {@see Program::$tref}): the same access typed cell, so a write / unset through it takes the cell-slot
-     * path; null for any other base.
+     * path; null for any other base. An element chain over such a slot (`$o->p[$k][$i]`): every level typed cell too.
      */
-    private function cellSlotView(Node $base): ?\Compile\Mir\PropertyAccess_
+    private function cellSlotView(Node $base): ?Node
     {
+        if ($base instanceof ArrayAccess_ && !($base->array instanceof \Compile\Mir\PropertyAccess_ && self::kind($base->array->type) === 'c')) {
+            if (($in = $this->cellSlotView($base->array)) === null) {
+                return null;
+            }
+            $lv = clone $base;
+            $lv->array = $in;
+            $lv->type = Type::cell();
+            return $lv;
+        }
         if (!($base instanceof \Compile\Mir\PropertyAccess_) || self::kind($base->type) === 'c' || self::kind($base->object->type) !== 'o') {
             return null;
         }
