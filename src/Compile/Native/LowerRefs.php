@@ -1995,6 +1995,18 @@ trait LowerRefs
                 return $this->elemBox($a, $a);
             }
             $box = $this->isRef($name) && $this->localKind[$name] === $pk ? $this->ownExpr($name) : -1;
+            $lk = $this->localKind[$name] ?? '';
+            if ($box < 0 && $pk === 'c' && !$this->isRef($name) && isset($this->locals[$name]) && $name !== 'this'
+                && \in_array($lk, ['i', 'f', 's', 'a', 'o', 'c'], true) && ($lk === 'i' || $lk === 'f' || isset($this->ownLocals[$name]))) {
+                // an owned local the plan did not box (an arm of a call the reach analysis never saw) into a kept cell param: a temp
+                // box of its value, written back after the call. ponytail: a reference the callee stores past the call stops seeing
+                // later writes of the local (as LLVM's __mir_ref_fresh)
+                [$c, $raw] = $this->boxNode($a);
+                $this->cellCoOwn($a, $c, $raw);
+                $box = $this->call(RefRuntime::NEW, [$c], 'i');
+                $this->postPush(self::BOX_BACK . $name, -1, false, $box, $a->type);
+                return $box;
+            }
             if ($box < 0) {
                 $this->reject('by-ref argument $' . $name . ' to kept $' . $p->name . ' (no box of its class)', $a->type->toString());
             }
