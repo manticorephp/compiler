@@ -4820,12 +4820,12 @@ trait LowerObjects
             if ($want !== 'c' || !isset($tags[$rk])) {
                 $this->rejectNode($n);
             }
-            return $this->boxPayload($r, $tags[$rk]);
+            return $rk === 'o' ? $this->objCell($r) : $this->boxPayload($r, $tags[$rk]);
         }
         if ($rk === 'c' || ($rk === '' && $fd->returnType->kind === Type::KIND_UNKNOWN)) {
             $c = $this->cellMark($r);
         } elseif (isset($tags[$rk])) {
-            $c = $this->boxPayload($r, $tags[$rk]);
+            $c = $rk === 'o' ? $this->objCell($r) : $this->boxPayload($r, $tags[$rk]);
         } else {
             $this->rejectNode($n);
         }
@@ -5389,7 +5389,8 @@ trait LowerObjects
             } elseif ($rk === 'i') {
                 $c = $fd->returnType->kind === Type::KIND_BOOL ? $this->boxPayload($r, MemoryAbi::CELL_TAG_BOOL) : $this->boxInt($r);
             } else {
-                $c = $this->boxPayload($r, $tags[$rk]);
+                // a `?C` arm answering NULL is the null cell, not an object cell over a null pointer
+                $c = $rk === 'o' ? $this->objCell($r) : $this->boxPayload($r, $tags[$rk]);
             }
             $this->emit(new LirOp('mov', $d, [$c]));
             $this->br($join);
