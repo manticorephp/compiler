@@ -2111,7 +2111,8 @@ trait LowerClosures
             }
             $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
             if (isset($tags[$hk]) && self::enumOf($have) === null) {
-                return $this->boxPayload($d, $tags[$hk]);
+                // a `?C` result answering NULL is the null cell, not an object cell over a null pointer
+                return $hk === 'o' ? $this->objCell($d) : $this->boxPayload($d, $tags[$hk]);
             }
         }
         if ($hk === 'c' && \in_array($want, ['i', 'f', 's', 'a', 'o'], true)) {
