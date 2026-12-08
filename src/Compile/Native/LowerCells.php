@@ -129,6 +129,10 @@ trait LowerCells
             $n = new LoadLocal($n->name, Type::cell());
             $k = 'c';
         }
+        if ($k === 'c' && $n instanceof LoadLocal && isset($this->locals[$n->name]) && \in_array($this->localKind[$n->name] ?? '', ['i', 's'], true)) {
+            // a loop variable read after the loop, merged with "unset" into a cell by the front end: the local holds its typed value
+            return $this->boxNode(new LoadLocal($n->name, $this->localKind[$n->name] === 'i' ? Type::int_() : Type::string_()));
+        }
         if ($n instanceof \Compile\Mir\PropertyAccess_ && $k !== 'c' && $k !== '' && $this->polyProp($n->object->type, $n->property, '__get') && !$this->freshObj($n->object)) {
             // a property only some subclasses declare: the class switch boxes the slot (null quietly under `??`)
             $c = $this->cellPropRead(new \Compile\Mir\PropertyAccess_($n->object, $n->property, Type::cell()));
