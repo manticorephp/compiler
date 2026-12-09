@@ -2721,6 +2721,8 @@ final class Lower
             if ($v instanceof Cast && self::freshArr($v)) {
                 // `(array) f()`: the call's +1 passes through the cast to the caller
                 $rk = Ownership::RET_NONE;
+            } elseif ($rk === Ownership::RET_NONE && self::heldOffsetRead($v)) {
+                $rk = Ownership::RET_TYPED;
             }
             if ($rk === Ownership::RET_TYPED || $rk === Ownership::RET_OBJ || $rk === Ownership::RET_ERASED) {
                 $this->call(ArrayRuntime::RETAIN, [$r], '');

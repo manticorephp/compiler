@@ -1337,6 +1337,9 @@ trait LowerCells
             $moved = '';
             $rk = Ownership::RET_CELL_TAG;
         }
+        if ($rk === Ownership::RET_NONE && !($v instanceof Box_) && self::heldOffsetRead($v)) {
+            $rk = Ownership::RET_CELL_TAG;
+        }
         if ($v instanceof Box_) {
             // a sink box: the plan named the payload's +1 for the caller
             $this->boxSinkRetain($v, $c, $raw);
@@ -1350,6 +1353,17 @@ trait LowerCells
         $this->retWord = $c;
         $this->ownDrops($n, $moved);
         return $c;
+    }
+
+    /**
+     * `$o[$k]` over a user ArrayAccess object: {@see offsetCall} holds offsetGet's +1 in a slot the function exit drops,
+     * so the shared ownership model (which counts it as owned, LLVM's reading) leaves a `return` of it with no count of
+     * its own for the caller.
+     */
+    private static function heldOffsetRead(Node $v): bool
+    {
+        $u = self::under($v);
+        return $u instanceof \Compile\Mir\ArrayAccess_ && !$u->probe && self::kind($u->array->type) === 'o';
     }
 
     /** php's spelling of a slot type in a TypeError: `?string` for a nullable scalar. */
