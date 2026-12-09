@@ -100,6 +100,15 @@ trait LowerCells
         if (self::isNull($n)) {
             return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
         }
+        if ($n instanceof \Compile\Mir\Block && \count($n->stmts) > 0) {
+            // an arm that is a statement list yielding its last (`self::$c[$k] ??= f() + g()` hoists the operand into a `__lv_` temp):
+            // the value is the last node's, boxed by its own type, not by the list's
+            $last = \count($n->stmts) - 1;
+            for ($i = 0; $i < $last; $i++) {
+                $this->stmt($n->stmts[$i]);
+            }
+            return $this->boxNode($n->stmts[$last]);
+        }
         if ($n instanceof \Compile\Mir\Ternary && self::enumOf($n->type) !== null && (self::isNull($n->else_) || ($n->then !== null && self::isNull($n->then)))) {
             // `$k === null ? null : $a[$k]` of an enum (the front end gives a null arm the other arm's type): natively a case is
             // its ordinal, which cannot say null, so the conditional is lowered as the cell its consumer boxes it into
