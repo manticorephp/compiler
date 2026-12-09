@@ -374,14 +374,15 @@ trait LowerObjects
             // boundary's +1, which the slot takes
             $val = self::under($n->value);
             $at = \strpos($n->global, '__sp_');
-            $where = $at === false ? $n->global : \str_replace('__', '\\', \substr($n->global, 0, $at)) . '::$' . \substr($n->global, $at + 5);
+            $where = $at === false ? $n->global : \str_replace('__', '\\', \ltrim(\substr($n->global, 0, $at), '@')) . '::$' . \substr($n->global, $at + 5);
             $mark = \count($this->tmpV);
             $cv = $this->cellOf($val);
             $own = $this->cellOwned($val);
             if ($own) {
                 $this->pushTmp($cv, 'c');
             }
-            $v = $this->unboxTo($dt, $cv, 'Cannot assign ', ' to property ' . $where . ' of type ' . $dt->toString());
+            $v = $this->unboxTo($dt, $cv, 'Cannot assign ', ' to property ' . $where . ' of type ' . $dt->toString(),
+                $dt->kind === Type::KIND_STRING && $this->staticAllowsNull($n->global));
             $this->truncTmp($mark);
             if ($own) {
                 $this->cellDrop($cv);
@@ -391,7 +392,7 @@ trait LowerObjects
             // a cell into an array / object static (a reflection setter): checked against the declared type, the slot's +1
             $val = self::under($n->value);
             $at = \strpos($n->global, '__sp_');
-            $where = $at === false ? $n->global : \str_replace('__', '\\', \substr($n->global, 0, $at)) . '::$' . \substr($n->global, $at + 5);
+            $where = $at === false ? $n->global : \str_replace('__', '\\', \ltrim(\substr($n->global, 0, $at), '@')) . '::$' . \substr($n->global, $at + 5);
             $mark = \count($this->tmpV);
             $cv = $this->cellOf($val);
             $own = $this->cellOwned($val);
@@ -463,12 +464,9 @@ trait LowerObjects
         }
         if ($k !== 'c' && self::kind($n->type) === 'c') {
             // the assignment's value typed a cell (`self::$table ??= require …`, a cell into an array static): the slot's
-            // word boxed again, borrowed as the slot is
-            $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
-            if ($k === 'i' && $dt->kind === Type::KIND_BOOL) {
-                return $this->boxPayload($v, MemoryAbi::CELL_TAG_BOOL);
-            }
-            return $k === 'i' ? $this->boxInt($v) : ($k === 'f' ? $this->boxFloat($v) : $this->boxPayload($v, $tags[$k]));
+            // word boxed again, borrowed as the slot is (a `?C` / `?string` slot's null is the null cell)
+            $en = self::enumOf($dt);
+            return $en !== null ? $this->boxPayload($this->enumCase($en, $v), MemoryAbi::CELL_TAG_OBJ) : ($this->boxTyped($v, $dt) ?? $this->rejectNode($n))[0];
         }
         return $k === 'c' ? $this->assignResult($n->value, $v) : $v;
     }
@@ -5603,7 +5601,7 @@ trait LowerObjects
             return $this->boxFloat($r);
         }
         if ($vk === 'c' && isset($tags[$rk])) {
-            return $this->boxPayload($r, $tags[$rk]);
+            return $rk === 'o' ? $this->objCell($r) : $this->boxPayload($r, $tags[$rk]);
         }
         if ($rk === 'c' && ($it->class === 'Generator' || $vk === 'o' || $vk === 'a')) {
             // (an Iterator's mixed `current()` the front end typed by a generic claim, `SplFixedArray<Item>`: its payload, as a
@@ -5684,7 +5682,7 @@ trait LowerObjects
             return $r;
         }
         $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
-        $c = $rk === 'c' ? $this->cellMark($r) : (isset($tags[$rk]) ? $this->boxPayload($r, $tags[$rk]) : -1);
+        $c = $rk === 'c' ? $this->cellMark($r) : (isset($tags[$rk]) ? ($rk === 'o' ? $this->objCell($r) : $this->boxPayload($r, $tags[$rk])) : -1);
         // a mixed offsetGet the front end typed by a generic claim (`SplFixedArray<Box>`): the held cell's payload, checked
         $claim = $rk === 'c' && ($wk === 'o' || $wk === 'a') && $want->kind !== Type::KIND_UNION;
         if ($c < 0 || ($wk !== 'c' && $wk !== $rk && !$claim)) {

@@ -4434,7 +4434,7 @@ final class Lower
         if (!isset($tags[$k])) {
             $this->rejectNode($n);
         }
-        return $this->boxPayload($v, $tags[$k]);
+        return $k === 'o' ? $this->objCell($v) : $this->boxPayload($v, $tags[$k]);
     }
 
     /** A match arm body: its leading statements lowered, the value node returned (null when it throws). */
