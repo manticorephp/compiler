@@ -1520,6 +1520,31 @@ trait LowerCellObjects
         for ($b = $t->array; $b instanceof ArrayAccess_; $b = $b->array) {
             $b->missThrows = false;
         }
+        if ($t->array instanceof ArrayAccess_ && !self::pureChain($t->array)) {
+            // a level whose key is no pure read (`isset($h['a'][$h['k']]['z'])`): the levels are probed once, in order, an
+            // absent one answering false; a plain read of the level above would raise on a missing outer key
+            $d = $this->cellJoinVreg('i');
+            $miss = $this->f->newBlock();
+            $ob = $this->f->newBlock();
+            $nb = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            [$c] = $this->probeElem($t->array, $miss);
+            $name = $this->bindCellRecv($c);
+            $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $nb->id));
+            $this->start($ob);
+            $this->emit(new LirOp('mov', $d, [$this->cellOffsetCall($c, 'offsetExists', $t, 'i')]));
+            $this->br($join);
+            $this->start($nb);
+            $a = new ArrayAccess_(new LoadLocal($name, $t->array->type), self::arrArmKey($t->index), $t->type);
+            $a->line = $t->line;
+            $this->emit(new LirOp('mov', $d, [$this->cellElemSet($a)]));
+            $this->br($join);
+            $this->start($miss);
+            $this->emit(new LirOp('const', $d, [], 0));
+            $this->br($join);
+            $this->start($join);
+            return $d;
+        }
         return $this->cellObjFork($t->array, 'i', fn(int $c): int => $this->cellOffsetCall($c, 'offsetExists', $t, 'i'),
             function (Node $base) use ($t): int {
                 $a = new ArrayAccess_($base, self::arrArmKey($t->index), $t->type);
