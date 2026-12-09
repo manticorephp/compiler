@@ -333,6 +333,7 @@ final class OwnershipFlow implements Pass
                 && VecCopyOnAssign::paramCopiedOnEntry($fn, $p, $isClosure)) {
                 $k = $this->intern($p->name, Ownership::ERASED_ARR, $p->type);
                 $entry[$p->name] = $k;
+                $fn->ownEntryCopied[$p->name] = true;
                 $this->noteOwnKey($p->name, $k);
                 continue;
             }

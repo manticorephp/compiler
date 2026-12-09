@@ -1287,10 +1287,14 @@ final class Lower
                 }
             }
         }
-        foreach ($fd->params as $p) {
+        foreach ($fd->params as $pi => $p) {
             if (!$p->byRef && $this->localKind[$p->name] === 'a' && isset($this->locals[$p->name]) && VecCopyOnAssign::paramCopiedOnEntry($fd, $p, false)) {
                 $l = $this->locals[$p->name];
                 $this->emit(new LirOp('call', $l, [$l], 0, false, ArrayRuntime::COPY));
+            } elseif ($pi < $first && !$p->byRef && $this->localKind[$p->name] === 'c' && isset($this->locals[$p->name]) && isset($fd->ownEntryCopied[$p->name])) {
+                // a cell capture the plan owns from entry (an element write into it, OwnershipFlow): the frame's own
+                // count, which the write's COW separates from the env's, and the scope exit gives back
+                $this->cellRetain($this->locals[$p->name]);
             }
         }
         $this->claimChecks($fd, $first);
