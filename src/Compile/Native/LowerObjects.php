@@ -434,7 +434,7 @@ trait LowerObjects
             // a fresh buffer of the slot's class (the slot's +1), as a typed local is
             $val = self::under($n->value);
             $r = $this->expr($val);
-            $v = $this->typedConv($r, $dt, $this->lit(''), $this->lit(''));
+            $v = $this->typedConv($r, $dt, $this->convPre($dt), $this->lit(' given'));
             $this->checkExc($this->stmtLive);
             if (self::freshArr($val)) {
                 $this->arrRelease($r);
@@ -641,7 +641,7 @@ trait LowerObjects
             $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $conv->id, $join->id));
             $this->start($conv);
             $this->raiseUsed['TypeError'] = true;
-            $a = $this->typedConv($p, $t, $this->lit(''), $this->lit(''));
+            $a = $this->typedConv($p, $t, $this->convPre($t), $this->lit(' given'));
             $this->checkExc($this->stmtLive);
             $this->holdCellResult($this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY));
             $this->emit(new LirOp('mov', $d, [$a]));

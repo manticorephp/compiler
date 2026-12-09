@@ -2143,7 +2143,7 @@ trait LowerRefs
             // `Type[]` while the local erased to cells): the callee reads words of its class, so the local's buffer is
             // converted first and boxed back after the call (a cell-element marker in the post list)
             $orig = $this->locals[$name];
-            $tv = $this->typedConv($orig, $p->type, $this->lit(''), $this->lit(''));
+            $tv = $this->typedConv($orig, $p->type, $this->convPre($p->type), $this->lit(' given'));
             $this->arrRelease($orig);
             $this->emit(new LirOp('mov', $orig, [$tv]));
             $back = Type::vec(Type::cell());
@@ -2707,7 +2707,7 @@ trait LowerRefs
         $h = $this->aluK('andi', $this->ldw($l, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
         $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $conv->id, $done->id));
         $this->start($conv);
-        $tv = $this->typedConv($l, $t, $this->lit(''), $this->lit(''));
+        $tv = $this->typedConv($l, $t, $this->convPre($t), $this->lit(' given'));
         $this->arrRelease($l);
         $this->emit(new LirOp('mov', $l, [$tv]));
         $this->emit(new LirOp('st', -1, [$tv, $addr], 0));

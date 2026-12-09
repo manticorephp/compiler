@@ -1466,7 +1466,7 @@ trait LowerBuiltins
                 // one: converted to the claim's class (the same buffer, retained, when its hint already is), held to
                 // the end of the statement as the borrow the read answers
                 $this->raiseUsed['TypeError'] = true;
-                $v = $this->typedConv($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK), $n->type, $this->lit(''), $this->lit(''));
+                $v = $this->typedConv($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK), $n->type, $this->convPre($n->type), $this->lit(' given'));
                 $this->checkExc($this->stmtLive);
                 $this->holdCellResult($this->boxPayload($v, MemoryAbi::CELL_TAG_ARRAY));
                 return $v;

@@ -1832,6 +1832,12 @@ trait LowerCells
         return $t->kind === Type::KIND_ARRAY && $t->element !== null ? self::enumOf($t->element) : null;
     }
 
+    /** The boundary message's prefix for a conversion with no argument of its own: `f(): <what> must be of type T, `. */
+    private function convPre(Type $t, string $what = 'Value'): int
+    {
+        return $this->lit($this->fnDisplay($this->fd) . '(): ' . $what . ' must be of type ' . self::hintText($t, false) . ', ');
+    }
+
     /**
      * Array `$a` (borrowed) converted to {@see typedElems} type `$t`: {@see ArrayRuntime::TYPED}, or TYPED_DEEP over the
      * level hints of a nested one (`array<string, int[]>`: ARR, INT). +1, or 0 with php's TypeError (`$site` . type . `$suffix`).

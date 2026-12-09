@@ -2860,7 +2860,7 @@ trait LowerClosures
         if (!self::typedElems($n->type) && !($n->type->isArray() && $n->type->element !== null && self::kind($n->type->element) === 'a')) {
             return $a;
         }
-        $t = $this->typedConv($a, $n->type, $this->lit(''), $this->lit(''));
+        $t = $this->typedConv($a, $n->type, $this->convPre($n->type), $this->lit(' given'));
         $this->checkExc($this->stmtLive);
         $this->arrRelease($a);
         return $t;

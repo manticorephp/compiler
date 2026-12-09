@@ -2161,7 +2161,7 @@ trait LowerArrays
             && self::cellElems($n->value->type) && self::typedElems($inner)) {
             // a cell list into a slot whose arrays hold one class (`array<string, bool[]>`, `T[][]`): converted, as a
             // typed parameter converts it, so a later typed read of the element is not a cell word
-            $t = $this->typedConv($w, $inner, $this->lit(''), $this->lit(''));
+            $t = $this->typedConv($w, $inner, $this->convPre($inner), $this->lit(' given'));
             $this->arrRelease($w);
             $w = $t;
         }
@@ -2554,7 +2554,7 @@ trait LowerArrays
             $this->start($set);
             $p = $this->unboxPtr(Type::vec(Type::cell()), $c, '$' . $n->name . ' must be of type array', ' given');
             if (self::typedElems($n->type)) {
-                $this->emit(new LirOp('mov', $t, [$this->typedConv($p, $n->type, $this->lit(''), $this->lit(''))]));
+                $this->emit(new LirOp('mov', $t, [$this->typedConv($p, $n->type, $this->convPre($n->type), $this->lit(' given'))]));
                 $this->checkExc($this->stmtLive);
             } else {
                 // a cell-element local: the buffer when it holds cells (or is empty), else a cell copy of it
@@ -2591,7 +2591,7 @@ trait LowerArrays
         if (self::cellElems($v->type) && self::typedElems($n->type) && isset($this->ownLocals[$n->name]) && !($v instanceof ArrayLit && $v->elements === [])) {
             // a cell-element array into a typed-element local (`/** @var string[] $t */ $t = mixed_array()`): the
             // elements converted into a fresh buffer of the local's class (php's values are typeless; LLVM rebuilds too)
-            $t = $this->typedConv($r, $n->type, $this->lit(''), $this->lit(''));
+            $t = $this->typedConv($r, $n->type, $this->convPre($n->type), $this->lit(' given'));
             $this->checkExc($this->stmtLive);
             if (self::freshArr($v)) {
                 $this->arrRelease($r);
@@ -2695,7 +2695,7 @@ trait LowerArrays
             // a typed claim is not a typed buffer (`array<string, int>` built from cell stores comes CELL-hinted): the
             // loop walks the buffer converted to its class — the same one, retained, when its hint already is
             $this->raiseUsed['TypeError'] = true;
-            $tv = $this->typedConv($arr, $fe->array->type, $this->lit(''), $this->lit(''));
+            $tv = $this->typedConv($arr, $fe->array->type, $this->convPre($fe->array->type), $this->lit(' given'));
             $this->checkExc($this->stmtLive);
             if ($owned) {
                 $this->arrRelease($arr);

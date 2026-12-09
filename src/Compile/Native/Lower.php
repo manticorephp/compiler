@@ -2696,7 +2696,7 @@ final class Lower
             // an array of unknown / cell elements out of a typed-element function (`/** @return Node[] */ … return $n->children();`
             // over overrides answering typed and cell-element arrays): converted to the declared class, a +1 of its own
             $a = $this->expr($v);
-            $r = $this->typedConv($a, $this->fd->returnType, $this->lit(''), $this->lit(''));
+            $r = $this->typedConv($a, $this->fd->returnType, $this->convPre($this->fd->returnType, 'Return value'), $this->lit(' returned'));
             $this->checkExc($this->stmtLive);
             if (self::freshArr($v)) {
                 $this->arrRelease($a);
@@ -5225,7 +5225,7 @@ final class Lower
         if (!RefPlan::retBox($fd) && $rk === 'a' && self::kind($n->type) === 'a' && self::cellElems($fd->returnType) && self::typedElems($n->type)) {
             // a callee whose body answers cell elements (stdlib `range(): array`) where the front end typed the call's
             // elements (`vec[int]`, builtinReturnType): converted, as a cell array into a typed local is
-            $t = $this->call(ArrayRuntime::TYPED, [$d, $this->kInt(self::hintOf($n->type->element ?? Type::cell())), $this->lit(''), $this->lit('')], 'i');
+            $t = $this->call(ArrayRuntime::TYPED, [$d, $this->kInt(self::hintOf($n->type->element ?? Type::cell())), $this->convPre($n->type), $this->lit(' given')], 'i');
             $this->checkExc($this->stmtLive);
             $this->arrRelease($d);
             return $t;
