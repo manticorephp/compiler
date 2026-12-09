@@ -1200,6 +1200,13 @@ final class Runtime
                 $b->at($isStr);
                 $b->mov($m, $b->op('and', $raw, $b->k(MemoryAbi::CELL_PAYLOAD_MASK)));
                 $b->at($notStr);
+                // Exception and Error keep their own slots: one may be a cell while the other holds the raw pointer (tag 0)
+                $isRaw = $b->block();
+                $joined = $b->block();
+                $b->cbr('eq', $tag, $b->k(0), false, $isRaw, $joined);
+                $b->at($isRaw);
+                $b->mov($m, $raw);
+                $b->at($joined);
             }
             $has = $b->block();
             $done = $b->block();

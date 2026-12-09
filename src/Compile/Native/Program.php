@@ -274,7 +274,7 @@ final class Program
         $rt->throwables = $lower->throwableNames();
         $rt->handlers = \implode(',', \array_keys($lower->handlers));
         $rt->messageOffset = $lower->messageOffset();
-        $rt->messageCell = isset(self::$tref['Exception::message']);
+        $rt->messageCell = isset(self::$tref['Exception::message']) || isset(self::$tref['Error::message']);
         self::$lowerUs = \intdiv(\hrtime(true) - $tl, 1000);
         // every body is lowered: the MIR is garbage before optimization and selection grow the LIR
         $void = \Compile\Mir\Type::void();
