@@ -2847,7 +2847,13 @@ trait LowerObjects
                         || ($i >= $given && (self::defaultKey($p->default) === null || self::defaultKey($pa->default) === null)))) {
                     // targets that agree on the result but not on the parameters (an override that widens or adds one):
                     // each arm calls its own target with the arguments converted to its own list
-                    return $this->dispatchBoxed($byFn, $recv, $whole, $live, $fa, $boxed ? null : self::methodRetKind($fd0));
+                    // (one result signature: the raw result, boxed once by the caller's invokeResult; boxed arms here box it twice,
+                    // a `?C` null cell turned into an object cell over a null pointer)
+                    $sig = true;
+                    foreach ($fds as $fdS) {
+                        $sig = $sig && self::methodRetSig($fdS) === self::methodRetSig($fd0);
+                    }
+                    return $this->dispatchBoxed($byFn, $recv, $whole, $live, $fa, $boxed && !$sig ? null : self::methodRetKind($fd0));
                 }
                 if ($p !== null && $i >= $given && self::defaultKey($p->default) !== self::defaultKey($pa->default) && ($diffAt < 0 || $i < $diffAt)) {
                     $diffAt = $i;
