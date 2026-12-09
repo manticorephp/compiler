@@ -2346,15 +2346,15 @@ trait LowerObjects
             return;
         }
         $bit = $cd->initMapBit($prop);
-        $gfn = $this->ct->methodFn($c, '__get');
-        if ($gfn !== '') {
-            foreach ($this->ct->concreteOf(Type::obj($c)) ?? [$c] as $k) {
-                if ($this->ct->methodFn($k, '__get') !== $gfn) {
-                    $gfn = '';
-                }
+        /** @var array<string, int[]> $byFn */
+        $byFn = [];
+        foreach ($this->ct->concreteOf(Type::obj($c)) ?? [$c] as $k) {
+            $gf = $this->ct->methodFn($k, '__get');
+            if ($gf !== '') {
+                $byFn[$gf][] = $this->ct->classId($k);
             }
         }
-        if ($gfn !== '') {
+        if ($byFn !== []) {
             // a declared property that is unset (php: `unset($this->p)` in the constructor for lazy init) reads through `__get`, which may initialize it.
             // ponytail: a never-initialized typed property of a class with __get takes this path too (php: Error); the result of __get is not the read's value
             $gw = $this->aluK('andi', $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS)), 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS));
@@ -2362,8 +2362,8 @@ trait LowerObjects
             $ok = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$gw], 0, true, '', 'eq', $lz->id, $ok->id));
             $saved = $this->enterCold($lz);
-            $fd = $this->callee($gfn);
-            $r = $this->callMethod($gfn, $o, [new \Compile\Mir\StringConst($prop, Type::string_())], $this->stmtLive);
+            $fd = $this->callee((string)\array_key_first($byFn));
+            $r = $this->dispatch($byFn, $o, [new \Compile\Mir\StringConst($prop, Type::string_())], '__get', $this->stmtLive);
             $rk = self::kind($fd->returnType);
             if ($rk === 'c' || ($rk === '' && $fd->returnType->kind === Type::KIND_UNKNOWN)) {
                 $this->cellDrop($this->cellMark($r));

@@ -19,3 +19,7 @@ $l = new Len(3);
 $l->add('x');
 echo json_encode($l->groups), "\n";
 $m = new Len(1, ['a']); $m->add('b'); echo json_encode($m->groups), "\n";
+final class Wrapped extends K {
+    public function __get(string $option): mixed { return parent::__get($option); }
+}
+$w = new Wrapped(); $w->add('y'); echo json_encode($w->groups), "\n";
