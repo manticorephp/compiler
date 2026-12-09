@@ -545,7 +545,7 @@ final class Program
             for ($k = 0; $k < $nf; $k++) {
                 $lf = new LirFunc($f[$at + 1], $f[$at + 2]);
                 $lf->parked = $f[$at + 3];
-                PartCache::parkedHead($lf->parked, $lf);
+                PartCache::parkedHead($lf->parked, $lf, true);
                 $lf->skel = $skels[$k];
                 $out[(int)$f[$at]] = $lf;
                 $at += 4;
