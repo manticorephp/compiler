@@ -1192,6 +1192,10 @@ final class Lower
         $this->own->fnName = $fd->name;
         $this->cellArgRel = [];
         $this->cellArgRaw = [];
+        // keyed by vreg: a body refused mid-call leaves its entries, which a later body's same-numbered vreg would answer
+        $this->propHeld = [];
+        $this->refArgV = [];
+        $this->faArgc = -1;
         $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
         $rk = self::kind($fd->returnType);
         $ctor = (\str_ends_with($fd->name, '____construct') || \str_contains($fd->name, '____construct__lsb')
