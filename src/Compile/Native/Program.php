@@ -557,6 +557,8 @@ final class Program
                 if (MemTrace::on()) {
                     $mtResumeOps += Inline::size($g);
                 }
+                // parked like every other body: kept whole, a resume body is as big as its generator
+                self::park($g);
                 $resumes[] = $g;
             }
             $left--;
