@@ -535,10 +535,23 @@ final class ArrayRuntime
         return $r;
     }
 
+    /**
+     * NBE_CHECK: trap when non-null `$a` handed to an array helper has neither array tag at `ptr-8` (a freed block under
+     * NBE_POOL_POISON, a string or object word in an ARRAY cell): the first bad operation, not the later corruption.
+     */
+    private function chkBlock(LirBuilder $b, int $a, string $what): void
+    {
+        if (Program::$check) {
+            $this->rt->checkIf($b, 'hi', $b->op('sub', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_MAGIC)), $b->k(1),
+                'array ' . $what . ' of a block that is not an array (freed, or not an array)');
+        }
+    }
+
     private function retain(LirBuilder $b): void
     {
         $a = $b->param();
         self::nullRet($b, $a, -1);
+        $this->chkBlock($b, $a, 'retain');
         $bump = $b->block();
         $done = $b->block();
         $b->cbr('eq', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_MAGIC), false, $bump, $done);
@@ -553,6 +566,7 @@ final class ArrayRuntime
     {
         $a = $b->param();
         self::nullRet($b, $a, -1);
+        $this->chkBlock($b, $a, 'release');
         $dec = $b->block();
         $done = $b->block();
         $free = $b->block();
@@ -1631,6 +1645,7 @@ final class ArrayRuntime
     {
         $a = $b->param();
         self::nullRet($b, $a, $a);
+        $this->chkBlock($b, $a, 'length');
         $comp = $b->block();
         $ret = $b->block();
         $b->cbr('eq', self::tombs($b, $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET)), 0, true, $ret, $comp);
