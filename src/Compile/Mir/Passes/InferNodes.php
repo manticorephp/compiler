@@ -2719,7 +2719,18 @@ trait InferNodes
                 foreach ($conds as $c) { $this->inferNode($c); }
             }
             $condState = $this->localTypes;
+            // `match (true) { $x instanceof C => … }`: the arm runs only when its condition holds, so it narrows as an `if` does
+            $narrowArm = $conds !== null && \count($conds) === 1 && $node->subject instanceof \Compile\Mir\BoolConst && $node->subject->value;
+            if ($narrowArm) {
+                $armNs = $this->narrowSlots;
+                $this->narrowFromCond($conds[0]);
+                $armIn = $this->localTypes;
+            }
             $bt = $this->inferNode($arm->body);
+            if ($narrowArm) {
+                $this->localTypes = $this->joinArmLocals($condState, $armIn, $this->localTypes, $condState, $condState);
+                $this->narrowSlots = $armNs;
+            }
             if ($arm->body->kind !== Node::KIND_THROW) {
                 $exit = $exit === null ? $this->localTypes : $this->joinLocals($exit, $this->localTypes);
             } else {
