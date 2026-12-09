@@ -1421,7 +1421,8 @@ trait LowerCells
         }
         $r = $this->unboxTo($rt, $c, $this->fnDisplay($this->fd) . '(): Return value must be of type ' . self::hintText($rt, $nul), ' returned', $nul);
         $this->truncTmp($mark);
-        $ptr = $rt->kind === Type::KIND_ARRAY || $rt->kind === Type::KIND_OBJ;
+        // (an enum or an Ffi\Ptr is a word, not a counted object: kind 'i')
+        $ptr = $rt->kind === Type::KIND_ARRAY || ($rt->kind === Type::KIND_OBJ && self::kind($rt) === 'o');
         if ($ptr && !$own) {
             // the caller gets a +1: the payload of a borrowed cell takes a count of its own
             $this->call($rt->kind === Type::KIND_ARRAY ? ArrayRuntime::RETAIN : ObjectRuntime::RETAIN, [$r], '');
