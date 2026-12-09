@@ -1,0 +1,9 @@
+array 010
+callable 101
+iterable 010
+string 100
+countable 010
+scalar 100
+resource 000
+object 001
+1

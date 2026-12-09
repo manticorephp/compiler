@@ -1156,7 +1156,7 @@ trait LowerClosures
     private const BI_SIGS = ['strlen' => [['s'], 'i'], 'strtoupper' => [['s'], 's'], 'strtolower' => [['s'], 's'],
         'ord' => [['s'], 'i'], 'chr' => [['i'], 's'], 'intval' => [['c'], 'i'], 'floatval' => [['c'], 'f'],
         'is_int' => [['c'], 'b'], 'is_float' => [['c'], 'b'], 'is_string' => [['c'], 'b'], 'is_bool' => [['c'], 'b'],
-        'is_null' => [['c'], 'b'], 'is_array' => [['c'], 'b'], 'is_object' => [['c'], 'b'], 'sqrt' => [['f'], 'f'],
+        'is_null' => [['c'], 'b'], 'is_array' => [['c'], 'b'], 'is_object' => [['c'], 'b'], 'is_callable' => [['c'], 'b'], 'sqrt' => [['f'], 'f'],
         'floor' => [['f'], 'f'], 'ceil' => [['f'], 'f'], 'abs' => [['c'], 'c'], 'sizeof' => [['c'], 'i'],
         'intdiv' => [['i', 'i'], 'i'], 'count' => [['c'], 'i'],
         'max' => [['c', 'c'], 'c'], 'min' => [['c', 'c'], 'c'], 'str_repeat' => [['s', 'i'], 's'],
