@@ -1005,6 +1005,7 @@ trait LowerObjects
                     $this->reject('by-ref argument to ' . $fd->name . ' (a call that does not copy back)', '');
                 }
                 $vals[] = $this->refArg($p, $a, $fd, $i, $line);
+                $this->refArgV[$vals[\count($vals) - 1]] = true;
                 continue;
             }
             $pk = self::kind($p->type);
@@ -1190,9 +1191,17 @@ trait LowerObjects
      * @param Node[] $args
      * @param int[] $vals
      */
+    /** @var array<int, bool> address vregs {@see argVals} passed at by-ref params, skipped by {@see releaseArgs} */
+    private array $refArgV = [];
+
     private function releaseArgs(array $args, array $vals): void
     {
         foreach ($args as $i => $a) {
+            if (isset($this->refArgV[$vals[$i]])) {
+                // a by-ref argument's word is an address: what it binds is the post-call write-back's ({@see refCheck})
+                unset($this->refArgV[$vals[$i]]);
+                continue;
+            }
             if ($this->cellArgDone($vals[$i])) {
                 continue;
             }
