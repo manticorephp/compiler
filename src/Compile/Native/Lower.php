@@ -4509,13 +4509,20 @@ final class Lower
         }
         if ($to === 's') {
             $v = $this->strOperand($n->operand, $n->allocKind === AllocationKind::ARENA);
-            if ($from === 's' && !$this->freshStr($n->operand) && !($n->operand instanceof \Compile\Mir\StringConst)) {
+            $op = $n->operand;
+            // (a call's fresh result may be that null too: `(string)$this->getValue()` over a `?string` getter)
+            if ($from === 's' && (!$this->freshStr($op) || $op instanceof \Compile\Mir\MethodCall_ || $op instanceof \Compile\Mir\StaticCall_
+                || $op instanceof Call || $op instanceof \Compile\Mir\Invoke_) && !($op instanceof \Compile\Mir\StringConst)) {
                 // `(string)$name` of a `?string` holding null: php's '' (the null string is only a distinct address, which a string argument check reads as null)
                 $d = $this->f->newVreg();
                 $null = $this->f->newBlock();
                 $join = $this->f->newBlock();
                 $this->emit(new LirOp('mov', $d, [$v]));
-                $this->emit(new LirOp('cbr', -1, [$v, $this->nullStr()], 0, false, '', 'eq', $null->id, $join->id));
+                $zero = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$v, $this->nullStr()], 0, false, '', 'eq', $null->id, $zero->id));
+                // (a `?string` never written is the word 0, not the null string's address)
+                $this->start($zero);
+                $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $null->id, $join->id));
                 $this->start($null);
                 $this->emit(new LirOp('mov', $d, [$this->lit('')]));
                 $this->start($join);
