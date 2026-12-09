@@ -996,6 +996,35 @@ trait InferScans
      * single observed kind; a disagreement or any non-array/unknown arg drops
      * the candidate.
      */
+    /**
+     * Lower-cased string literals of the module (a leading `\` dropped): the names a string callable can spell.
+     * Memoized per run; {@see run} resets it.
+     * @return array<string, true>
+     */
+    private function dynNameLiterals(Module $module): array
+    {
+        if ($this->dynNameLits !== null) { return $this->dynNameLits; }
+        /** @var array<string, true> $lits */
+        $lits = [];
+        foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
+            /** @var Node[] $st */
+            $st = [$fn->body];
+            while ($st !== []) {
+                $n = \array_pop($st);
+                if ($n instanceof StringConst) {
+                    $lits[\strtolower(\ltrim($n->value, '\\'))] = true;
+                    continue;
+                }
+                foreach (Walk::children($n) as $c) { $st[] = $c; }
+            }
+        }
+        $this->dynNameLits = $lits;
+        return $lits;
+    }
+
+    /** @var ?array<string, true> */
+    private ?array $dynNameLits = null;
     private function scanCallSiteArrayElems(Module $module): bool
     {
         $this->rescanTouched = [];
@@ -1007,6 +1036,11 @@ trait InferScans
             // A closure is reached through the erased invoke, never a Call this
             // scan can read — its param has no observable call sites.
             if (\str_starts_with($fn->name, '__closure_')) { continue; }
+            // A function a string callable can name (`$f(...$args)`, call_user_func, a factory option) is called with
+            // whatever array the callee string meets, through a thunk that conforms its arguments to the parameter
+            // types: narrowed to its static callers' shape it throws or crashes on any other. php resolves a
+            // string callable by name, so a name spelled as a literal anywhere keeps the declared (erased) params.
+            if (isset($this->dynNameLiterals($module)[\strtolower($fn->name)])) { continue; }
             $idx = 0;
             foreach ($fn->params as $p) {
                 // A prelude BY-REF array param must not be refined here — the

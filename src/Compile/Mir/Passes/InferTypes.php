@@ -1293,6 +1293,7 @@ final class InferTypes implements Pass
     {
         $tRun = \Compile\Stats::now();
         $this->sigs = [];
+        $this->dynNameLits = null;
         $this->callGraph = null;
         $this->recCallees = [];
         $this->rescanTouched = [];
