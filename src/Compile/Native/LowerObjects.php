@@ -2853,7 +2853,9 @@ trait LowerObjects
                     foreach ($fds as $fdS) {
                         $sig = $sig && self::methodRetSig($fdS) === self::methodRetSig($fd0);
                     }
-                    return $this->dispatchBoxed($byFn, $recv, $whole, $live, $fa, $boxed && !$sig ? null : self::methodRetKind($fd0));
+                    // (retKind folds a cell result into '', which dispatchBoxed reads as no result: a cell stays 'c')
+                    $rk0 = self::methodRetKind($fd0);
+                    return $this->dispatchBoxed($byFn, $recv, $whole, $live, $fa, $boxed && !$sig ? null : ($rk0 === '' && self::kind($fd0->returnType) === 'c' ? 'c' : $rk0));
                 }
                 if ($p !== null && $i >= $given && self::defaultKey($p->default) !== self::defaultKey($pa->default) && ($diffAt < 0 || $i < $diffAt)) {
                     $diffAt = $i;
