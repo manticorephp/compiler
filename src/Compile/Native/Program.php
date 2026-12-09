@@ -200,7 +200,7 @@ final class Program
             $nb = 0;
             foreach ($lirs as $lf) {
                 $cv += \count($lf->cellVregs);
-                $nb += $lf->skel !== null ? Skel::blockCount($lf) : \count($lf->blocks);
+                $nb += Skel::has($lf) ? Skel::blockCount($lf) : \count($lf->blocks);
                 $ops += Inline::size($lf);
                 $bytes += \strlen((string)$lf->parked);
             }
@@ -830,7 +830,7 @@ final class Program
             }
             // a parked body: stripped on its skeleton; a cleanup function's over the skeleton as blocks for the
             // moment (tolerate inserts checks), kept compact again after
-            $skel = $lf->skel !== null;
+            $skel = Skel::has($lf);
             if ($skel && !self::cleanup($lf->symbol)) {
                 Skel::strip($lf, $leaves);
                 continue;
