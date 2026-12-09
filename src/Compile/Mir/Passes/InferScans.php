@@ -1030,6 +1030,7 @@ trait InferScans
         $this->rescanTouched = [];
         $this->omittedRefSites = [];
         $cand = [];                      // "fn#idx" → true
+        $dynCand = [];
         $refined = [];                   // "fn#idx" → true (heuristic vec[scalar])
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
@@ -1039,8 +1040,9 @@ trait InferScans
             // A function a string callable can name (`$f(...$args)`, call_user_func, a factory option) is called with
             // whatever array the callee string meets, through a thunk that conforms its arguments to the parameter
             // types: narrowed to its static callers' shape it throws or crashes on any other. php resolves a
-            // string callable by name, so a name spelled as a literal anywhere keeps the declared (erased) params.
-            if (isset($this->dynNameLiterals($module)[\strtolower($fn->name)])) { continue; }
+            // string callable by name, so a name spelled as a literal anywhere keeps the declared (erased) params: its
+            // candidates stay in the scan but are forced to a conflict below, so a body-usage guess is withdrawn too.
+            $dynNamed = isset($this->dynNameLiterals($module)[\strtolower($fn->name)]);
             $idx = 0;
             foreach ($fn->params as $p) {
                 // A prelude BY-REF array param must not be refined here — the
@@ -1078,6 +1080,7 @@ trait InferScans
                 // the pack ABI is one vec param either way.
                 if (($p->arrayHinted || $p->variadic) && $this->isUnknownArrayElem($p->type)) {
                     $cand[$fn->name . '#' . (string)$idx] = true;
+                    if ($dynNamed) { $dynCand[$fn->name . '#' . (string)$idx] = true; }
                 } elseif (!$p->variadic && $p->type->isArray() && !$p->type->hasShape()
                     && !$p->monoDim) {
                     // A param the per-fn heuristic already refined (e.g. vec[string]
@@ -1091,6 +1094,7 @@ trait InferScans
                     // value was a field-blind `vec[cell]`. The runtime check
                     // guards the claim; TypeCheck refuses a repr that disagrees.
                     $cand[$fn->name . '#' . (string)$idx] = true;
+                    if ($dynNamed) { $dynCand[$fn->name . '#' . (string)$idx] = true; }
                     $refined[$fn->name . '#' . (string)$idx] = true;
                 }
                 $idx = $idx + 1;
@@ -1156,6 +1160,10 @@ trait InferScans
             if ($bad !== '') {
                 throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanCallSiteArrayElems replay differs from the walk:' . $bad);
             }
+        }
+        foreach ($dynCand as $dk => $_) {
+            $conflict[$dk] = true;
+            unset($observed[$dk]);
         }
         // A site that forwards its caller's still-erased candidate param says
         // what that param will say: nothing, if it resolves to no observation or
