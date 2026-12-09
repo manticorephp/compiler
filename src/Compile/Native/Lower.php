@@ -1549,6 +1549,12 @@ final class Lower
             $this->localKind[$tmp] = $pk;
             $this->locals[$tmp] = $this->locals[$p->name];
             unset($this->locals[$p->name]);
+            if ($pk === 'a' && isset($fd->ownEntryCopied[$p->name])) {
+                // the plan owns this array param from entry (OwnershipFlow): the frame's own copy, as an array local's
+                // below, or the first store into the cell releases the caller's buffer
+                $l = $this->locals[$tmp];
+                $this->emit(new LirOp('call', $l, [$l], 0, false, ArrayRuntime::COPY));
+            }
             $this->emit(new LirOp('mov', $this->local($p->name), [$this->cellOf(new LoadLocal($tmp, $p->type))]));
         }
     }

@@ -193,4 +193,10 @@ final class FunctionDef
     public bool $returnNullHinted = false;
     /** The declared return hint as written ('' = none). Appended, never reordered. */
     public string $returnHint = '';
+    /**
+     * Set by {@see Passes\OwnershipFlow}: the by-value array params the plan OWNS from entry (the prologue's private copy,
+     * {@see VecCopyOnAssign::paramCopiedOnEntry}), name → true. Appended, never reordered.
+     * @var array<string, bool>
+     */
+    public array $ownEntryCopied = [];
 }
