@@ -58,6 +58,12 @@ final class Ownership
      *  @var array<int, bool> */
     public array $borrowedConds = [];
 
+    /** The native backend's view: conditionals (spl_object_id) an erased-array return hands out as they stand, which
+     *  {@see returnCondNormalized} reads as normalized (+1 from every arm) whatever their arms' shapes. Empty for the
+     *  LLVM path.
+     *  @var array<int, bool> */
+    public array $normalizedConds = [];
+
     /** The function being classified: inside a property's own get/set hook its
      *  `$this->prop` reads the backing slot, not the hook ({@see hookFreshRead}). */
     public string $fnName = '';
@@ -810,6 +816,7 @@ final class Ownership
         if (!CondOwn::isConditional($n)) { return false; }
         if (isset($this->borrowedConds[\spl_object_id($n)])) { return false; }
         if ($this->condFlavor($n->type) === '') { return false; }
+        if (isset($this->normalizedConds[\spl_object_id($n)])) { return true; }
         return CondOwn::armsCoverable($n);
     }
 

@@ -2700,6 +2700,11 @@ final class Lower
             if (self::kind($v->type) !== 'a') {
                 $this->rejectNode($v);
             }
+            if (Ownership::erasedArrayReturn($this->fd) && \Compile\Mir\CondOwn::isConditional($v) && !$this->own->condOwnedTemp($v)) {
+                // an erased-array return takes no +1 on a conditional (returnCondNormalized): every arm gives its own, also
+                // when the arms' shapes differ (`$this->p ?? parent::get()`: a borrowed property, a fresh call)
+                $this->own->normalizedConds[\spl_object_id($v)] = true;
+            }
             $r = $this->expr($v);
             // a word of its own: a cast of a local is the local's vreg, which the drops below may clear
             $r = $this->retCopy($r);
