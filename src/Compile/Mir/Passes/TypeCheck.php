@@ -616,6 +616,7 @@ final class TypeCheck
             if (!isset($params[$pi])) { break; }
             $p = $params[$pi];
             if ($p->variadic) { $this->floatPack($arg, $p); break; }
+            if ($p->docElemClaim && !$this->castOnly && $this->dropStringClaim($fnName, $p, $arg)) { continue; }
             // A docblock element claim the argument meets only at run time: the boundary's TypeError names the call.
             if ($p->docElemClaim && !$p->byRef && $this->demoteArgMismatch) {
                 $brk = $this->litClaimBreak($arg, $p->type);
@@ -728,6 +729,28 @@ final class TypeCheck
         }
         $this->module->docMismatch($fn, $arg->line, '@param $' . $p->name, $p->type, $arg->type);
         $p->type = Type::assoc(Type::cell(), $p->type->element ?? Type::unknown());
+        $this->claimsDropped = true;
+        return true;
+    }
+
+    /**
+     * A `@param string[]` docblock claim handed an array of objects: php ignores the docblock, keeps the objects and
+     * renders each where it is used (`trim($s)` calls `__toString`). The element claim is dropped (the param's
+     * elements become cells, rendered at use) with a warning, as {@see dropKeyClaim} does for a key claim.
+     */
+    private function dropStringClaim(string $fnName, \Compile\Mir\Param $p, Node $arg): bool
+    {
+        $fn = $this->fnDefs[$fnName] ?? null;
+        $at = $arg->type;
+        if ($fn === null || $this->module === null || $fn->isExtern || $fn->isPrelude || !$p->docElemClaim || $p->byRef || $p->variadic
+            || !$p->type->isArray() || $p->type->element === null || $p->type->element->kind !== Type::KIND_STRING
+            || !$at->isArray() || $at->element === null || $at->element->kind !== Type::KIND_OBJ) {
+            return false;
+        }
+        $this->module->docMismatch($fn, $arg->line, '@param $' . $p->name, $p->type, $at);
+        $p->type = $p->type->isAssoc() ? Type::assoc($p->type->key ?? Type::cell(), Type::cell()) : Type::vec(Type::cell());
+        $p->docElemClaim = false;
+        $p->docClaim = null;
         $this->claimsDropped = true;
         return true;
     }
