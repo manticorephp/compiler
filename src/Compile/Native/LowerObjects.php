@@ -5705,6 +5705,22 @@ trait LowerObjects
         if ($value !== null) {
             $args[] = $value;
         }
+        if ($m === 'offsetExists' && $this->quietInit
+            && ($obj instanceof PropertyAccess_ || ($obj instanceof \Compile\Mir\StoreLocal && $obj->value instanceof PropertyAccess_))) {
+            // an unset typed object property holds the zero word: php's isset over it is false, no Error
+            $res = $this->f->newVreg();
+            $this->emit(new LirOp('const', $res, [], 0));
+            $call = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'eq', $join->id, $call->id));
+            $this->start($call);
+            $r = $this->protoCall($obj->type, $o, $m, $args, $this->stmtLive);
+            $this->emit(new LirOp('mov', $res, [$r]));
+            $this->br($join);
+            $this->start($join);
+            $this->truncTmp($mark);
+            return $res;
+        }
         $r = $this->protoCall($obj->type, $o, $m, $args, $this->stmtLive);
         $this->truncTmp($mark);
         if ($this->freshObj($obj)) {

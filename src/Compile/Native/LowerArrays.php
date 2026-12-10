@@ -1118,10 +1118,12 @@ trait LowerArrays
             // `isset($this->undeclared[$k])`: the property level reads quietly (php's isset raises nothing)
             $q0 = $this->quietProp;
             $qi0 = $this->quietInit;
+            // the co-owned base temp (SpillFreshBases) of `isset($this->p[$k])` tests the property, it does not read it
+            if ($pb instanceof \Compile\Mir\StoreLocal && \str_starts_with($pb->name, '__fb_')) { $pb = $pb->value; }
             if ($t instanceof ArrayAccess_ && $pb instanceof \Compile\Mir\PropertyAccess_) {
                 $this->quietProp = true;
                 // (an uninitialized typed array property holds the empty buffer: not set, no Error)
-                $this->quietInit = self::kind($pb->type) === 'a';
+                $this->quietInit = \in_array(self::kind($pb->type), ['a', 'c', 'o'], true);
             }
             if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'o') {
                 $h = $this->offsetCall($t->array, 'offsetExists', $t->index, null, Type::bool_());
