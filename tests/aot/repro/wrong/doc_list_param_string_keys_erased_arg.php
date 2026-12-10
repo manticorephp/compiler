@@ -1,5 +1,6 @@
 <?php
 // A `mixed[][]` docblock on a constructor parameter handed an erased array turns its string keys into raw pointers.
+// issue: #913
 final class Reg {
   /** @var array<string, object> */ private array $instances = [];
   private array $rev = [];
