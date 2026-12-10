@@ -47,7 +47,7 @@ final class CellRuntime
     public const INCDEC = '__nrt_cell_incdec';
     /**
      * `(c, key, mode)` → the element `key` of the array in cell `c`, as a BORROWED cell, or {@see MISSING}.
-     * mode: key class (0 int, 1 string, 2 cell) | 16 for a probe (`??` / isset: never raises). A string base with
+     * mode: key class (0 int, 1 string, 2 cell) | 32 for a destructuring element (a base that is no array answers the null cell) | 16 for a probe (`??` / isset: never raises). A string base with
      * an int key answers its one-byte string; any other non-array raises TypeError (a probe answers MISSING).
      */
     public const ELEM = '__nrt_cell_elem';
@@ -1145,6 +1145,12 @@ final class CellRuntime
         $b->at($pr);
         $b->ret($b->k(self::MISSING));
         $b->at($np);
+        $dz = $b->block();
+        $rz = $b->block();
+        $b->cbr('ne', $b->op('and', $mode, $b->k(32)), 0, true, $dz, $rz);
+        $b->at($dz);
+        $b->ret($b->k(MemoryAbi::CELL_NULL));
+        $b->at($rz);
         $tn = $b->call(self::TYPENAME, [$c, $b->k(self::K_CELL)]);
         $m = $b->call(Runtime::CONCAT, [$this->lit($b, 'Trying to access array offset on value of type '), $tn]);
         $this->raise($b, 'TypeError', $m, true);

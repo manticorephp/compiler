@@ -2399,7 +2399,7 @@ trait LowerCells
             $this->pushTmp($key, 's');
         }
         $this->raiseUsed['TypeError'] = true;
-        $r = $this->call(CellRuntime::ELEM, [$c, $key, $this->kInt($kk === 'i' ? 0 : ($kk === 's' ? 1 : 2))], 'c');
+        $r = $this->call(CellRuntime::ELEM, [$c, $key, $this->kInt(($kk === 'i' ? 0 : ($kk === 's' ? 1 : 2)) | ($n->destructure ? 32 : 0))], 'c');
         $miss = $this->f->newBlock();
         $ok = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$r, $this->kInt(CellRuntime::MISSING)], 0, false, '', 'eq', $miss->id, $ok->id));

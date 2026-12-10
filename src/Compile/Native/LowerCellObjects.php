@@ -41,6 +41,7 @@ trait LowerCellObjects
         $a->line = $n->line;
         $a->missThrows = $n->missThrows;
         $a->probe = $n->probe;
+        $a->destructure = $n->destructure;
         return $a;
     }
 
@@ -1490,6 +1491,7 @@ trait LowerCellObjects
             $a->line = $n->line;
             $a->missThrows = $n->missThrows;
             $a->probe = $n->probe;
+            $a->destructure = $n->destructure;
             return $this->cellBaseGet($a);
         });
     }
