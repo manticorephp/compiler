@@ -2892,7 +2892,9 @@ trait LowerClosures
             $this->truncTmp($m2);
             return $this->aluK('andi', $r, MemoryAbi::CELL_PAYLOAD_MASK);
         }
-        $v = $prefix !== '' ? $this->unboxTo($t, $r, $prefix, $suffix) : $this->unboxTo($t, $r, 'Return value must be of type ' . $t->toString(), ' returned');
+        // (a string slot is also a `?string` one: the type erases null, so a null cell is the null string)
+        $nul = $t->kind === Type::KIND_STRING;
+        $v = $prefix !== '' ? $this->unboxTo($t, $r, $prefix, $suffix, $nul) : $this->unboxTo($t, $r, 'Return value must be of type ' . $t->toString(), ' returned', $nul);
         $this->truncTmp($m2);
         $this->cellDrop($r);
         return $v;
