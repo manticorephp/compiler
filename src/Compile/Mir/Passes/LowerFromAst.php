@@ -9370,7 +9370,10 @@ final class LowerFromAst implements Pass
                     if (\strcasecmp($this->methodDeclName($pm), $method) !== 0) { continue; }
                     if (!$this->isBareArrayHint($pm->returnType)) { return null; }
                     $doc = $this->docTagType($pm->docComment, '@return', '');
-                    if ($doc !== null && $this->looksLikeArrayElemType($doc)) { return $doc; }
+                    if ($doc !== null && $this->looksLikeArrayElemType($doc)) {
+                        // `self[]` names the ancestor that wrote it, not the class that inherits the doc
+                        return \preg_replace('/(?<![\\\\\w$])self(?![\w\\\\])/', '\\' . \ltrim($pd->name, '\\'), $doc);
+                    }
                     break;
                 }
             }
