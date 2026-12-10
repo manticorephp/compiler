@@ -2142,7 +2142,7 @@ trait LowerBuiltins
             // separates the buffer and boxes it back into the local
             $this->raiseUsed['TypeError'] = true;
             $a = $this->unboxPtr(Type::vec(Type::cell()), $this->expr($base), $n->function . '(): Argument #1 ($array) must be of type array', ' given');
-            if ($mode >= 2 && $base instanceof \Compile\Mir\ArrayAccess_ && self::kind($base->array->type) === 'c') {
+            if ($mode >= 2 && $base instanceof \Compile\Mir\ArrayAccess_ && (self::kind($base->array->type) === 'c' || self::erasedElems($base->array->type))) {
                 // a cell element of a cell (`end($link['constraints'])` over a mixed row): the level opened through its cell parents, the
                 // checked array separated, its box written back and the levels closed (the cursor moves in the buffer the box holds)
                 $this->cellBaseCheck($base);
