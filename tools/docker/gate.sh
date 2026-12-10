@@ -26,6 +26,9 @@
 #                    Default 0 here: a gate machine is idle otherwise.
 #   MC_FILTER=<sub>  narrow the suite step to matching case names (`-k`), for
 #                    chasing ONE Linux-only failure. Never with MC_GATE=1.
+#   MC_GENERATIONS=<n> bin/build runs (default 2: the second one is the tree built by its own
+#                    compiler, the one the suite should judge). 1 is enough to answer "does
+#                    the pinned release build this tree" — what bootstrap-from-pin asks.
 #   MC_STABILITY_N   rebuild-stability rounds (default 2 — a container build
 #                    is minutes, and the local default of 5 is a different budget).
 #   MC_REPO          read-only source mount (default /repo)
@@ -64,6 +67,8 @@ MC_DIFFTEST="${MC_DIFFTEST:-$MC_GATE}"
 MC_FIXPOINT="${MC_FIXPOINT:-$MC_GATE}"
 MC_JOBS="${MC_JOBS:-0}"
 MC_STABILITY_N="${MC_STABILITY_N:-2}"
+MC_GENERATIONS="${MC_GENERATIONS:-2}"
+case "$MC_GENERATIONS" in ''|*[!0-9]*|0) echo "MC_GENERATIONS must be a positive integer (got '$MC_GENERATIONS')" >&2; exit 2 ;; esac
 MC_REPO="${MC_REPO:-/repo}"
 MC_WORK="${MC_WORK:-/build}"
 MC_LOGDIR="${MC_LOGDIR:-$MC_WORK}"
@@ -318,7 +323,7 @@ for source in cache "published seed" "pinned release"; do
     echo "=== bin/build (self-hosted from the $source, then by itself) ==="
     : > "$MC_LOGDIR/compile.log"
     rc=0
-    for gen in 1 2; do
+    for gen in $(seq 1 "$MC_GENERATIONS"); do
         echo "--- generation $gen: start"
         gen_t0=$SECONDS
         timed_build 2>&1 | tee -a "$MC_LOGDIR/compile.log"
@@ -327,7 +332,7 @@ for source in cache "published seed" "pinned release"; do
         [ "$rc" = 0 ] || break
     done
     if [ "$rc" = 0 ]; then
-        echo "bin/build: OK (two generations)"
+        echo "bin/build: OK ($MC_GENERATIONS generation(s))"
         BUILT="$source"
         break
     fi

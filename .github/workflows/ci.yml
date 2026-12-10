@@ -339,7 +339,7 @@ jobs:
   # row may still be green off a newer cached compiler. Release the feature and
   # raise the pin first. One row is enough: the gap (a builtin, syntax, a trap)
   # is a property of the source, not of the platform. No suite — gate.sh with
-  # MC_SUITE=0 builds two generations and runs the install smokes.
+  # MC_SUITE=0 MC_GENERATIONS=1 builds the tree once with the pin and runs the install smokes.
   bootstrap:
     name: bootstrap-from-pin
     runs-on: ubuntu-24.04-arm
@@ -363,6 +363,7 @@ jobs:
             -v "$PWD":/repo:ro \
             -v "$PWD/ci-logs":/logs \
             -e MC_SUITE=0 \
+            -e MC_GENERATIONS=1 \
             -e MC_XFAIL=0 \
             -e MC_LOGDIR=/logs \
             -e MC_COMMIT="${GITHUB_SHA::12} ${GITHUB_REF_NAME}" \
