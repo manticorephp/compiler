@@ -8656,6 +8656,8 @@ final class LowerFromAst implements Pass
         $this->destrCounter = $this->destrCounter + 1;
         $stmts = [];
         $stmts[] = new StoreLocal($tmp, $value, $value->type);
+        $vk = $value->type->kind;
+        $maybeNull = $vk === Type::KIND_CELL || $vk === Type::KIND_UNKNOWN || $vk === Type::KIND_UNION;
         $idx = 0;
         foreach ($target->elements as $el) {
             if ($el->value === null) { $idx = $idx + 1; continue; }
@@ -8668,7 +8670,12 @@ final class LowerFromAst implements Pass
                 Type::unknown(),
             );
             $access->missThrows = $this->silenceDepth === 0;
-            $stmts[] = $this->storeToTarget($el->value, $access);
+            $from = $access;
+            // php destructures null (a `?array` call result with no value) to null targets, silently
+            if ($maybeNull) {
+                $from = new Ternary(new Cmp(new LoadLocal($tmp, Type::unknown()), new NullConst(Type::null_()), '==='), new NullConst(Type::null_()), $access, Type::unknown());
+            }
+            $stmts[] = $this->storeToTarget($el->value, $from);
             $idx = $idx + 1;
         }
         return new Block($stmts, Type::void());
