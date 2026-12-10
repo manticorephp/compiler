@@ -521,6 +521,13 @@ final class InferTypes implements Pass
     private ?array $callArgCandByFn = null;
 
     /**
+     * The candidate set of the call-site scan in flight: read by every call node, so it is a field and not an argument
+     * (an array argument is copied into the callee's representation once per call).
+     * @var array<string,bool>
+     */
+    private array $callArgCand = [];
+
+    /**
      * Each candidate key under every prefix of it that ends in `#`, in `$cand`
      * order: the keys `str_starts_with($ck, $pre)` selects for a `$pre` that
      * ends in `#`, without a pass over every candidate per spread argument.
@@ -2364,11 +2371,11 @@ final class InferTypes implements Pass
      * @param array<string,bool> $sawCell
      * @param array<string,bool> $erasedArg
      */
-    private function collectCallArgElems(Node $n, array $cand, array &$observed, array &$conflict, array &$assocKey, array &$shape, array &$sawCell, array &$erasedArg): void
+    private function collectCallArgElems(Node $n, array &$observed, array &$conflict, array &$assocKey, array &$shape, array &$sawCell, array &$erasedArg): void
     {
-        $this->callArgElemsAt($n, $cand, $observed, $conflict, $assocKey, $shape, $sawCell, $erasedArg);
+        $this->callArgElemsAt($n, $observed, $conflict, $assocKey, $shape, $sawCell, $erasedArg);
         foreach (Walk::children($n) as $ch) {
-            $this->collectCallArgElems($ch, $cand, $observed, $conflict, $assocKey, $shape, $sawCell, $erasedArg);
+            $this->collectCallArgElems($ch, $observed, $conflict, $assocKey, $shape, $sawCell, $erasedArg);
         }
     }
 
@@ -2384,7 +2391,7 @@ final class InferTypes implements Pass
      * @param array<string,bool> $sawCell
      * @param array<string,bool> $erasedArg
      */
-    private function callArgElemsAt(Node $n, array $cand, array &$observed, array &$conflict, array &$assocKey, array &$shape, array &$sawCell, array &$erasedArg): void
+    private function callArgElemsAt(Node $n, array &$observed, array &$conflict, array &$assocKey, array &$shape, array &$sawCell, array &$erasedArg): void
     {
         // Resolve the target function name + a param-index base for each call
         // flavor. A free/static call's arg `i` maps to param `i`; an INSTANCE
@@ -2428,7 +2435,7 @@ final class InferTypes implements Pass
                     foreach ([$fnName, $lsbFn] as $sf) {
                         if ($sf === '') { continue; }
                         $pre = $sf . '#';
-                        foreach ($this->candKeysWithPrefix($cand, $pre) as $ck) {
+                        foreach ($this->candKeysWithPrefix($this->callArgCand, $pre) as $ck) {
                             if ((int)\substr($ck, \strlen($pre)) >= $base + $i) {
                                 $conflict[$ck] = true;
                                 $erasedArg[$ck] = true;
@@ -2439,9 +2446,9 @@ final class InferTypes implements Pass
                     break;
                 }
                 $key = $fnName . '#' . (string)($base + $i);
-                if ($lsbFn !== '' && isset($cand[$lsbFn . '#' . (string)($base + $i)])) { $key = $lsbFn . '#' . (string)($base + $i); }
+                if ($lsbFn !== '' && isset($this->callArgCand[$lsbFn . '#' . (string)($base + $i)])) { $key = $lsbFn . '#' . (string)($base + $i); }
                 $i = $i + 1;
-                if (!isset($cand[$key]) || isset($conflict[$key])) { continue; }
+                if (!isset($this->callArgCand[$key]) || isset($conflict[$key])) { continue; }
                 // A NULL at a by-ref param is its omitted default (php passes no
                 // literal by reference): no argument, nothing to observe. Read as
                 // one, it conflicted and masked every later site — a cell-floor
@@ -2473,7 +2480,7 @@ final class InferTypes implements Pass
                         && \count($a->elements) === 0) { continue; }
                     $srcIdx = $a->kind === Node::KIND_LOAD_LOCAL ? ($this->callArgScanParams[$a->name] ?? -1) : -1;
                     $srcKey = $srcIdx >= 0 ? $this->callArgScanFn . '#' . (string)$srcIdx : '';
-                    if ($srcKey !== '' && isset($cand[$srcKey])) {
+                    if ($srcKey !== '' && isset($this->callArgCand[$srcKey])) {
                         $this->callArgForward[$key][] = $srcKey;
                         continue;
                     }
