@@ -266,7 +266,11 @@ trait LowerCellObjects
         if ($rk === 'o') {
             return $this->objCell($r);
         }
-        return $this->boxPayload($r, $rk === 's' ? MemoryAbi::CELL_TAG_PTR : MemoryAbi::CELL_TAG_ARRAY);
+        if ($rk === 's') {
+            // a `?string` method answering null (0 or the NULL_STR word) is the null cell
+            return $this->boxTyped($r, $t)[0];
+        }
+        return $this->boxPayload($r, MemoryAbi::CELL_TAG_ARRAY);
     }
 
     /** An object pointer as a cell: NULL (a `?C` result) is the null cell. */
