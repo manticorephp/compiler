@@ -1046,6 +1046,7 @@ trait InferScans
         $sawCell = [];                   // "fn#idx" → true (a vec[cell] arg seen)
         $erasedArg = [];                 // "fn#idx" → true (an UNOBSERVABLE arg seen)
         $verify = $this->scanVerifyOn();
+        $this->callArgCand = $cand;
         /** @var array<string, Type> */
         $vObserved = [];
         $vConflict = [];
@@ -1063,7 +1064,7 @@ trait InferScans
                 $this->callArgScanParams = [];
                 $pi = 0;
                 foreach ($fn->params as $fp) { $this->callArgScanParams[$fp->name] = $pi; $pi = $pi + 1; }
-                $this->collectCallArgElems($fn->body, $cand, $vObserved, $vConflict, $vAssocKey, $vShape, $vSawCell, $vErasedArg);
+                $this->collectCallArgElems($fn->body, $vObserved, $vConflict, $vAssocKey, $vShape, $vSawCell, $vErasedArg);
             }
             $vForward = $this->callArgForward;
         }
@@ -1077,10 +1078,11 @@ trait InferScans
             $pi = 0;
             foreach ($fn->params as $fp) { $this->callArgScanParams[$fp->name] = $pi; $pi = $pi + 1; }
             foreach ($this->bodyNodesOf($fn, 'callsite') as $cn) {
-                $this->callArgElemsAt($cn, $cand, $observed, $conflict, $assocKey, $shape, $sawCell, $erasedArg);
+                $this->callArgElemsAt($cn, $observed, $conflict, $assocKey, $shape, $sawCell, $erasedArg);
             }
         }
         $this->callArgCandByFn = null;
+        $this->callArgCand = [];
         if ($verify) {
             $fwdA = [];
             foreach ($vForward as $fk => $srcs) { $fwdA[$fk] = \implode(',', $srcs); }
@@ -1307,6 +1309,16 @@ trait InferScans
     }
 
     /**
+     * The candidate sets of the doc-list key scan in flight: read by every call node, so fields and not arguments
+     * (an array argument is copied into the callee's representation once per call).
+     * @var array<string,bool>
+     */
+    private array $docListCand = [];
+
+    /** @var array<string,bool> */
+    private array $docListPropCand = [];
+
+    /**
      * Move a doc-declared `T[]` / `array<V>` param to the TAGGED KEY CHANNEL
      * when a call site hands it a string-keyed (or already cell-keyed) array.
      * Returns true when any param changed (callers re-run inference).
@@ -1383,21 +1395,25 @@ trait InferScans
         }
         if (\count($cand) === 0 && \count($propCand) === 0) { return false; }
         $promote = [];                   // "fn#idx" / "Class::prop" → true
+        $this->docListCand = $cand;
+        $this->docListPropCand = $propCand;
         foreach ($module->functions as $fn) {
             foreach ($this->bodyNodesOf($fn, 'callsite') as $cn) {
-                $this->docListKeyArgsAt($cn, $cand, $propCand, $promote);
+                $this->docListKeyArgsAt($cn, $promote);
             }
         }
         if ($this->scanVerifyOn()) {
             $vPromote = [];
             foreach ($module->functions as $fn) {
-                $this->collectDocListKeyArgs($fn->body, $cand, $propCand, $vPromote);
+                $this->collectDocListKeyArgs($fn->body, $vPromote);
             }
             $bad = self::scanSetDiff('promote', $vPromote, $promote);
             if ($bad !== '') {
                 throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanDocListKeyPromote replay differs from the walk:' . $bad);
             }
         }
+        $this->docListCand = [];
+        $this->docListPropCand = [];
         if (\count($promote) === 0) { return false; }
         $changed = false;
         foreach ($module->functions as $fn) {
@@ -1443,11 +1459,11 @@ trait InferScans
      * @param array<string,bool> $propCand
      * @param array<string,bool> $promote
      */
-    private function collectDocListKeyArgs(Node $n, array $cand, array $propCand, array &$promote): void
+    private function collectDocListKeyArgs(Node $n, array &$promote): void
     {
-        $this->docListKeyArgsAt($n, $cand, $propCand, $promote);
+        $this->docListKeyArgsAt($n, $promote);
         foreach (Walk::children($n) as $c) {
-            $this->collectDocListKeyArgs($c, $cand, $propCand, $promote);
+            $this->collectDocListKeyArgs($c, $promote);
         }
     }
 
@@ -1458,14 +1474,14 @@ trait InferScans
      * @param array<string,bool> $propCand
      * @param array<string,bool> $promote
      */
-    private function docListKeyArgsAt(Node $n, array $cand, array $propCand, array &$promote): void
+    private function docListKeyArgsAt(Node $n, array &$promote): void
     {
         // `$this->prop = <string-keyed array>` — the property analogue of an
         // argument, and the step that carries the promotion past the parameter.
         if ($n->kind === Node::KIND_STORE_PROPERTY) {
             $sp = $n;
             $cls = $sp->object->type->class ?? '';
-            if ($cls !== '' && isset($propCand[$cls . '::' . $sp->property])
+            if ($cls !== '' && isset($this->docListPropCand[$cls . '::' . $sp->property])
                 && $this->keyIsNonPacked($sp->value->type)) {
                 $promote[$cls . '::' . $sp->property] = true;
             }
@@ -1494,7 +1510,7 @@ trait InferScans
             foreach ($argl as $a) {
                 $key = $fnName . '#' . (string)($base + $i);
                 $i = $i + 1;
-                if (!isset($cand[$key])) { continue; }
+                if (!isset($this->docListCand[$key])) { continue; }
                 if ($this->keyIsNonPacked($a->type)) { $promote[$key] = true; }
             }
         }
