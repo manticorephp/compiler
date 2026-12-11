@@ -1587,7 +1587,7 @@ trait InferScans
     /**
      * Does this array type prove the packed int-key reader is the wrong one?
      *
-     * A STRING key is the witness; a CELL key is one already — both say the raw
+     * An UNKNOWN (never inferred) arg is erased too. A STRING key is the witness; a CELL key is one already — both say the raw
      * i64 key channel cannot read it. An erased array (a cell: `array` out of a
      * function the docblock never narrowed) is one too: its keys are the
      * program's, and a `mixed[]` doc is no promise they are packed. Anything else
@@ -1596,7 +1596,7 @@ trait InferScans
      */
     private function keyIsNonPacked(Type $t): bool
     {
-        if ($t->kind === Type::KIND_CELL) { return true; }
+        if ($t->kind === Type::KIND_CELL || $t->kind === Type::KIND_UNKNOWN) { return true; }
         if (!$t->isArray()) { return false; }
         $k = $t->key;
         if ($k === null) { return false; }
