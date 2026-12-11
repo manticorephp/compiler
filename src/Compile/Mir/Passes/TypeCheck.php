@@ -616,7 +616,7 @@ final class TypeCheck
             if (!isset($params[$pi])) { break; }
             $p = $params[$pi];
             if ($p->variadic) { $this->floatPack($arg, $p); break; }
-            if ($p->docElemClaim && !$this->castOnly && $this->dropStringClaim($fnName, $p, $arg)) { continue; }
+            if ($p->docElemClaim && $this->dropStringClaim($fnName, $p, $arg)) { continue; }
             // A docblock element claim the argument meets only at run time: the boundary's TypeError names the call.
             if ($p->docElemClaim && !$p->byRef && $this->demoteArgMismatch) {
                 $brk = $this->litClaimBreak($arg, $p->type);
