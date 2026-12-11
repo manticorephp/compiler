@@ -3527,8 +3527,8 @@ final class LowerFromAst implements Pass
         $this->sawYield = $savedSawYield;
         $usesFuncArgs = $this->sawFuncArgs;
         $this->sawFuncArgs = $savedSawFuncArgs;
-        $mretDoc = $this->docTagType($m->docComment, '@return', '');
-        if ($mretDoc === null && $this->isBareArrayHint($m->returnType)) {
+        $mretDoc = (bool)($m->returnsByRef ?? false) ? null : $this->docTagType($m->docComment, '@return', '');
+        if ($mretDoc === null && !($m->returnsByRef ?? false) && $this->isBareArrayHint($m->returnType)) {
             $mretDoc = $this->inheritedReturnDoc($decl, $m->name);
         }
         $mret = $this->lowerTypeHint($this->effectiveReturnHint($m->returnType, $mretDoc));
