@@ -1137,7 +1137,7 @@ final class SplitModule
                     $partHeader . "\n" . $declText . "\n" . $plan->gtext . $plan->dtext . $plan->usedText)) {
                 \Manticore\free($buf);
                 \Manticore\fclose($in);
-                return [];
+                return $this->splitFail('cannot write part header ' . $path);
             }
             $o = \Manticore\fopen($path, 'ab');
             foreach ($plan->mine as $s) {
@@ -1149,7 +1149,7 @@ final class SplitModule
                         \Manticore\fclose($o);
                         \Manticore\free($buf);
                         \Manticore\fclose($in);
-                        return [];
+                        return $this->splitFail('cannot copy promoted body of ' . $s . ' into ' . $path . ' (' . $this->copyWhy . ')');
                     }
                     continue;
                 }
@@ -1157,7 +1157,7 @@ final class SplitModule
                     \Manticore\fclose($o);
                     \Manticore\free($buf);
                     \Manticore\fclose($in);
-                    return [];
+                    return $this->splitFail('cannot copy body of ' . $s . ' into ' . $path . ' (' . $this->copyWhy . ')');
                 }
             }
             foreach ($plan->avail as $s) {
@@ -1168,7 +1168,7 @@ final class SplitModule
                     \Manticore\fclose($o);
                     \Manticore\free($buf);
                     \Manticore\fclose($in);
-                    return [];
+                    return $this->splitFail('cannot copy available body of ' . $s . ' into ' . $path . ' (' . $this->copyWhy . ')');
                 }
             }
             \Manticore\fclose($o);
@@ -1179,7 +1179,7 @@ final class SplitModule
             if (!\Manticore\write_file($path, $this->lineTablePart($headerText, $lineTable, $globals))) {
                 \Manticore\free($buf);
                 \Manticore\fclose($in);
-                return [];
+                return $this->splitFail('cannot write line-table part ' . $path);
             }
             $out[] = $path;
         }
@@ -1192,15 +1192,24 @@ final class SplitModule
     }
 
     /** Copy $len bytes at $off from $in to $o through the shared buffer. */
+    private string $copyWhy = '';
+
+    /** @return string[] always empty: the caller falls back to the serial path */
+    private function splitFail(string $what): array
+    {
+        \Manticore\dprint('split: ' . $what);
+        return [];
+    }
+
     private function copyRange(\Ffi\Ptr $in, \Ffi\Ptr $o, \Ffi\Ptr $buf, int $cap, int $off, int $len): bool
     {
-        if (\Manticore\fseek($in, $off, 0) !== 0) { return false; }
+        if (\Manticore\fseek($in, $off, 0) !== 0) { $this->copyWhy = 'fseek to ' . (string)$off . ' failed'; return false; }
         $left = $len;
         while ($left > 0) {
             $want = $left < $cap ? $left : $cap;
             $got = \Manticore\fread($buf, 1, $want, $in);
-            if ($got <= 0) { return false; }
-            if (\Manticore\fwrite_buf($buf, 1, $got, $o) !== $got) { return false; }
+            if ($got <= 0) { $this->copyWhy = 'read ' . (string)$got . ' of ' . (string)$want . ' bytes at offset ' . (string)($off + $len - $left) . ', ' . (string)$left . ' of ' . (string)$len . ' left'; return false; }
+            if (\Manticore\fwrite_buf($buf, 1, $got, $o) !== $got) { $this->copyWhy = 'short write of ' . (string)$got . ' bytes, ' . (string)$left . ' of ' . (string)$len . ' left'; return false; }
             $left = $left - $got;
         }
         return true;
