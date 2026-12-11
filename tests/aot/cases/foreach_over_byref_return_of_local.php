@@ -1,6 +1,5 @@
 <?php
 // foreach over a by-reference-returning method call (LLVM backend) throws TypeError "float given"
-// issue: #916
 class U {
     private array $sets = [];
     public function put(int $oid, array $cs): void { $this->sets[$oid] = $cs; }
