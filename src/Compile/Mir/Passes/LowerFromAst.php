@@ -4663,6 +4663,11 @@ final class LowerFromAst implements Pass
         // #[RefOut] out-params auto-vivify — `('preg_match')($p, $s, $matches)`
         // must define $matches by ref exactly like a direct `preg_match(...)`.
         $resolved = $this->resolveCallName($name);
+        // The closed-world name lookups are folded in lowerCallExpr; `$f = 'is_callable'; $f('strlen')` must meet them too.
+        $lcResolved = \strtolower(\ltrim($resolved, '\\'));
+        if (\count($astArgs) > 0 && ($lcResolved === 'is_callable' || $lcResolved === 'function_exists')) {
+            return $this->lowerExpr(\Parser\Ast\Expr::call($lcResolved, $astArgs, $astArgs[0]->span));
+        }
         $mm = $this->minMaxSpreadCall($resolved, $astArgs);
         if ($mm !== null) { return $this->lowerExpr($mm); }
         $savedPost = $this->pendingCallPost;
