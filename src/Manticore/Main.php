@@ -6348,6 +6348,19 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $tcCast->reprOnly = true;
         $tcCast->castOnly = true;
         $module = $tcCast->run($module);
+        // A `string[]` claim an argument NarrowReturns sharpened to objects contradicts was dropped: the callee's body was
+        // typed by the claim, so infer again over the real element type.
+        if ($tcCast->claimsDropped) {
+            $module = (new \Compile\Mir\Passes\InferTypes(null, $analysisContext))->run($module);
+            foreach ($module->docWarnings as $dw) {
+                if ($collect !== null) {
+                    $collect->lines[] = $dw;
+                } else {
+                    dprint($dw);
+                }
+            }
+            $module->docWarnings = [];
+        }
         $tcCast = null;
         \Manticore\Allocator::release('after-narrow');
         // The `#[TypeDef]` soundness gate: an erased value must never reach a

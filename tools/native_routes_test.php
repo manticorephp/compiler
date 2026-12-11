@@ -46,5 +46,55 @@ foreach (array_unique($names) as $h) {
         $bad++;
     }
 }
+// The other direction: a `__nat_*` helper the native lowering spells (src/Compile/Native/*.php) must be demanded, or a
+// program that takes that lowering path fails to link under NBE_ROUNDS=1 (#905). Demanded = named in Routes (a table
+// or a route) or reachable from one through the prelude bodies, or in a prelude file a construct pulls in whole.
+$body = [];
+foreach (array_merge(glob(__DIR__ . '/../prelude/*.php'), glob(__DIR__ . '/../prelude/native/*.php')) as $f) {
+    foreach (preg_split('/^(?=function\s+&?\w+\s*\()/m', (string)file_get_contents($f)) as $part) {
+        if (preg_match('/^function\s+&?(\w+)/', $part, $mm) && preg_match_all('/\b(__\w+)\s*\(/', $part, $c)) {
+            $body[strtolower($mm[1])] = array_map('strtolower', $c[1]);
+        }
+    }
+}
+$seen = [];
+$todo = array_map('strtolower', array_filter($names, 'is_string'));
+$self = (string)file_get_contents(__DIR__ . '/../src/Compile/Native/Routes.php');
+if (preg_match_all('/__nat_\w+/', $self, $m)) {
+    $todo = array_merge($todo, array_map('strtolower', $m[0]));
+}
+while ($todo) {
+    $n = array_pop($todo);
+    if (!isset($seen[$n])) {
+        $seen[$n] = true;
+        foreach ($body[$n] ?? [] as $c) {
+            $todo[] = $c;
+        }
+    }
+}
+// demanded whole: `yield` / `new Fiber` pull their file in (StdlibSource), the entry and the backtrace objects by their own roots
+$wholeFile = ['generators.php' => true, 'fiber.php' => true];
+$own = ['__nat_fib_run' => true, '__nat_bt_objs' => true];
+$nat = [];
+foreach (glob(__DIR__ . '/../prelude/native/*.php') as $f) {
+    if (preg_match_all('/^function\s+&?(__nat_\w+)\s*\(/m', (string)file_get_contents($f), $m)) {
+        foreach ($m[1] as $n) {
+            $nat[strtolower($n)] = basename($f);
+        }
+    }
+}
+foreach (glob(__DIR__ . '/../src/Compile/Native/*.php') as $f) {
+    if (basename($f) === 'Routes.php' || !preg_match_all('/[\'"](__nat_\w+)[\'"]/', (string)file_get_contents($f), $m)) {
+        continue;
+    }
+    foreach (array_unique($m[1]) as $h) {
+        $h = strtolower($h);
+        if (isset($nat[$h]) && !isset($seen[$h]) && !isset($wholeFile[$nat[$h]]) && !isset($own[$h])) {
+            echo "FAIL helper $h ({$nat[$h]}) is spelled by " . basename($f) . " but no Routes table demands it\n";
+            $bad++;
+        }
+    }
+}
+
 echo $bad === 0 ? "native routes: OK\n" : "native routes: $bad FAIL\n";
 exit($bad === 0 ? 0 : 1);
