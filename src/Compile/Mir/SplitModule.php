@@ -373,8 +373,7 @@ final class SplitModule
             $promoted[$s] = \strlen($h);
             $defHead[$s] = \substr($h, 0, $at) . ' hidden ' . \substr($h, $at + 10);
         }
-        $this->markOversized($defOrder, $defSize, $defHead, $promoted);
-        return $promoted;
+        return $this->markOversized($defOrder, $defSize, $defHead, $promoted);
     }
 
     /**
@@ -388,12 +387,13 @@ final class SplitModule
      * @param array<string, int>    $defSize
      * @param array<string, string> $defHead
      * @param array<string, int>    $promoted symbol => length of its head in the file
+     * @return array<string, int> $promoted plus the definitions this call left unoptimized
      */
-    private function markOversized(array $defOrder, array $defSize, array &$defHead, array &$promoted): void
+    private function markOversized(array $defOrder, array $defSize, array &$defHead, array $promoted): array
     {
         $env = \getenv('MANTICORE_OPTNONE_KB');
         $kb = $env === false ? self::OPTNONE_DEFAULT_KB : (int)$env;
-        if ($kb <= 0 || ($env === false && \Manticore\clang_opt_level() === '3')) { return; }
+        if ($kb <= 0 || ($env === false && \Manticore\clang_opt_level() === '3')) { return $promoted; }
         foreach ($defOrder as $s) {
             if (($defSize[$s] ?? 0) < $kb * 1024) { continue; }
             $h = $defHead[$s];
@@ -411,6 +411,7 @@ final class SplitModule
             if (!isset($promoted[$s])) { $promoted[$s] = \strlen($h); }
             $defHead[$s] = \substr($h, 0, $i + 1) . ' noinline optnone' . \substr($h, $i + 1);
         }
+        return $promoted;
     }
 
 
@@ -1149,7 +1150,7 @@ final class SplitModule
                         \Manticore\fclose($o);
                         \Manticore\free($buf);
                         \Manticore\fclose($in);
-                        return $this->splitFail('cannot copy promoted body of ' . $s . ' into ' . $path . ' (' . $this->copyWhy . ')');
+                        return $this->splitFail('cannot copy promoted body of ' . $s . ' into ' . $path . ' (' . $this->copyWhy . '; defOff=' . (string)$defOff[$s] . ' head=' . (string)$promoted[$s] . ' size=' . (string)$defSize[$s] . ')');
                     }
                     continue;
                 }
