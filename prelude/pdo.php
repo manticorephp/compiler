@@ -1202,22 +1202,16 @@ class PDO
         $this->errHasCode = $e->hasDriverCode;
         $this->errMsg = $e->driverMsg;
         $this->errHasMsg = $e->hasDriverMsg;
-        // with emulated prepares (mysql) HY093 comes from php core's parameter parser, an implementation error: like IM001 it
-        // warns even under ERRMODE_SILENT (measured). pdo_pgsql's execute()-time HY093 (too many params) follows the error mode, while
-        // its prepare()-time `mixed named and positional` warns under SILENT too in php (known gap here, not reproducible without a server).
-        $mode = $this->errmode === PDO::ERRMODE_SILENT && $e->sqlstate === 'HY093' && !$e->hasDriverCode
-            && $this->drv !== null && $this->drv->name() === 'mysql' ? PDO::ERRMODE_WARNING : $this->errmode;
-        __McPdo::raise($mode, $e->sqlstate, $e->driverCode, $e->hasDriverCode,
+        __McPdo::raise($this->errmode, $e->sqlstate, $e->driverCode, $e->hasDriverCode,
                        $e->driverMsg, $e->hasDriverMsg, $this->label !== '' ? $this->label : $fn);
         return false;
     }
 
-    /** php's IM001: the driver was asked for something it does not have. php raises it as an implementation
-     *  error, which warns even under ERRMODE_SILENT (measured). */
+    /** php's IM001: the driver was asked for something it does not have; php 8.6 follows the error mode (8.5 warned under SILENT). */
     private function unsupported(string $msg, string $fn): mixed
     {
         $this->errState = 'IM001'; // php's pdo_raise_impl_error sets the state only; code and message stay
-        __McPdo::raise($this->errmode === PDO::ERRMODE_SILENT ? PDO::ERRMODE_WARNING : $this->errmode, 'IM001', 0, false, $msg, true, $fn);
+        __McPdo::raise($this->errmode, 'IM001', 0, false, $msg, true, $fn);
         return false;
     }
 
@@ -1600,7 +1594,7 @@ class PDOStatement implements IteratorAggregate
     private function unsupported(string $msg, string $fn): mixed
     {
         $this->errState = 'IM001'; // php's pdo_raise_impl_error sets the state only; code and message stay
-        __McPdo::raise($this->errmode() === PDO::ERRMODE_SILENT ? PDO::ERRMODE_WARNING : $this->errmode(), 'IM001', 0, false, $msg, true, $fn);
+        __McPdo::raise($this->errmode(), 'IM001', 0, false, $msg, true, $fn);
         return false;
     }
 

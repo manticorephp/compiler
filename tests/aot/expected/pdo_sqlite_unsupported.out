@@ -3,21 +3,14 @@ set 0: false ["00000",null,null]
 set 2: true ["00000",null,null]
 set 9999: false ["00000",null,null]
 set 1: false ["00000",null,null]
-get 0: WARN: PDO::getAttribute(): SQLSTATE[IM001]: Driver does not support this function: driver does not support that attribute
-false ["IM001",null,null]
-get 1: WARN: PDO::getAttribute(): SQLSTATE[IM001]: Driver does not support this function: driver does not support that attribute
-false ["IM001",null,null]
-get 2: WARN: PDO::getAttribute(): SQLSTATE[IM001]: Driver does not support this function: driver does not support that attribute
-false ["IM001",null,null]
-get 9999: WARN: PDO::getAttribute(): SQLSTATE[IM001]: Driver does not support this function: driver does not support that attribute
-false ["IM001",null,null]
-get 7: WARN: PDO::getAttribute(): SQLSTATE[IM001]: Driver does not support this function: driver does not support that attribute
-false ["IM001",null,null]
-nextRowset: WARN: PDOStatement::nextRowset(): SQLSTATE[IM001]: Driver does not support this function: driver does not support multiple rowsets
-false ["IM001",null,null]
+get 0: false ["IM001",null,null]
+get 1: false ["IM001",null,null]
+get 2: false ["IM001",null,null]
+get 9999: false ["IM001",null,null]
+get 7: false ["IM001",null,null]
+nextRowset: false ["IM001",null,null]
 st set: false
-st get: WARN: PDOStatement::getAttribute(): SQLSTATE[IM001]: Driver does not support this function: driver doesn't support getting that attribute
-false
+st get: false
 == 1
 set 0: false ["00000",null,null]
 set 2: true ["00000",null,null]

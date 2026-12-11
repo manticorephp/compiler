@@ -26,6 +26,9 @@
 #                    Default 0 here: a gate machine is idle otherwise.
 #   MC_FILTER=<sub>  narrow the suite step to matching case names (`-k`), for
 #                    chasing ONE Linux-only failure. Never with MC_GATE=1.
+#   MC_GENERATIONS=<n> bin/build runs (default 2: the second one is the tree built by its own
+#                    compiler, the one the suite should judge). 1 is enough to answer "does
+#                    the pinned release build this tree" — what bootstrap-from-pin asks.
 #   MC_STABILITY_N   rebuild-stability rounds (default 2 — a container build
 #                    is minutes, and the local default of 5 is a different budget).
 #   MC_REPO          read-only source mount (default /repo)
@@ -64,6 +67,8 @@ MC_DIFFTEST="${MC_DIFFTEST:-$MC_GATE}"
 MC_FIXPOINT="${MC_FIXPOINT:-$MC_GATE}"
 MC_JOBS="${MC_JOBS:-0}"
 MC_STABILITY_N="${MC_STABILITY_N:-2}"
+MC_GENERATIONS="${MC_GENERATIONS:-2}"
+case "$MC_GENERATIONS" in ''|*[!0-9]*|0) echo "MC_GENERATIONS must be a positive integer (got '$MC_GENERATIONS')" >&2; exit 2 ;; esac
 MC_REPO="${MC_REPO:-/repo}"
 MC_WORK="${MC_WORK:-/build}"
 MC_LOGDIR="${MC_LOGDIR:-$MC_WORK}"
@@ -89,6 +94,14 @@ echo "=== clang: $(clang --version | head -1)"
 # checkout is a different owner than the container user, which `git` refuses.
 echo "=== commit:${MC_COMMIT:-$(git -C "$MC_REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 echo "=== gate:  difftest=$MC_DIFFTEST fixpoint=$MC_FIXPOINT MC_JOBS=$MC_JOBS MC_STABILITY_N=$MC_STABILITY_N opt=-O2 (default)"
+echo "=== runner: $(nproc) cpus, $(awk '/MemTotal/ {printf "%d MiB", $2/1024}' /proc/meminfo 2>/dev/null), $(awk '/MemAvailable/ {printf "%d MiB free", $2/1024}' /proc/meminfo 2>/dev/null)"
+
+# bin/build with every output line stamped "HH:MM:SS +elapsed": the stage markers it prints then double as a timing table.
+timed_build() {
+    local t0=$SECONDS l
+    bin/build 2>&1 | while IFS= read -r l; do printf '%s +%ss %s\n' "$(date +%H:%M:%S)" "$((SECONDS - t0))" "$l"; done
+    return "${PIPESTATUS[0]}"
+}
 
 TREE="$MC_WORK/src-tree"
 rm -rf "$TREE"
@@ -305,18 +318,25 @@ for source in cache "published seed" "pinned release"; do
     # fixes are only in its source, not in its code. A v0.11.0 seed built a
     # compiler that SIGSEGV'd compiling any http program on amd64 while the same
     # tree rebuilt by itself was clean. The suite must judge the self-built one.
+    # The output is streamed, timestamped, into the job log (and tee'd to compile.log):
+    # a build that dies or times out must leave its progress behind, not a bare tail.
     echo "=== bin/build (self-hosted from the $source, then by itself) ==="
-    if bin/build > "$MC_LOGDIR/compile.log" 2>&1 \
-            && bin/build >> "$MC_LOGDIR/compile.log" 2>&1; then
-        echo "bin/build: OK (two generations)"
-        tail -5 "$MC_LOGDIR/compile.log"
+    : > "$MC_LOGDIR/compile.log"
+    rc=0
+    for gen in $(seq 1 "$MC_GENERATIONS"); do
+        echo "--- generation $gen: start"
+        gen_t0=$SECONDS
+        timed_build 2>&1 | tee -a "$MC_LOGDIR/compile.log"
+        rc=${PIPESTATUS[0]}
+        echo "--- generation $gen: rc=$rc, $((SECONDS - gen_t0))s"
+        [ "$rc" = 0 ] || break
+    done
+    if [ "$rc" = 0 ]; then
+        echo "bin/build: OK ($MC_GENERATIONS generation(s))"
         BUILT="$source"
         break
-    else
-        rc=$?
     fi
     echo "bin/build: FAILED from the $source (exit $rc)"
-    tail -20 "$MC_LOGDIR/compile.log"
     rm -rf bin/manticore bin/.manticore.prev lib/
 done
 
