@@ -18,8 +18,8 @@ final class DocType
     public static function tag(?string $doc, string $tag, string $varName, bool $unnamedOnly = false): ?string
     {
         if ($doc === null) { return null; }
-        if (\str_contains($doc, '-' . \substr($tag, 1)) && !\str_contains($tag, '-')) {
-            // `@phpstan-return` / `@psalm-return` refine the plain tag (Doctrine: `@return mixed[][]` + `@phpstan-return array<string, array{..}|Coll>`)
+        if ($tag === '@return' && \str_contains($doc, '-return') && \preg_match('/@return[ \t]/', $doc) === 1) {
+            // `@phpstan-return` / `@psalm-return` correct a PLAIN `@return` that is present (a phpstan-only shape is a claim code may break, e.g. monolog's toArray) (Doctrine: `@return mixed[][]` + `@phpstan-return array<string, array{..}|Coll>`)
             $t = self::tag($doc, '@phpstan-' . \substr($tag, 1), $varName, $unnamedOnly)
                 ?? self::tag($doc, '@psalm-' . \substr($tag, 1), $varName, $unnamedOnly);
             if ($t !== null) { return $t; }
