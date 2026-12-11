@@ -587,7 +587,10 @@ final class InlineClosures implements Pass
         $rk = $fn->returnType->kind;
         if (($rk === Type::KIND_INT || $rk === Type::KIND_FLOAT || $rk === Type::KIND_STRING || $rk === Type::KIND_BOOL)
             && $body->type->kind !== $rk) {
-            return new Cast($rk, $body, $fn->returnType);
+            $cast = new Cast($rk, $body, $fn->returnType);
+            // `: ?string` shares the string kind: a null body stays the null string, not "".
+            $cast->keepNull = $rk === Type::KIND_STRING;
+            return $cast;
         }
         return $body;
     }
