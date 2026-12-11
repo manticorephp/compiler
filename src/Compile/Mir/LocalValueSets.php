@@ -50,8 +50,8 @@ final class LocalValueSets
     private function asBlock(Node $n): Block { return $n; }
     private function asMatchArm(MatchArm_ $a): MatchArm_ { return $a; }
 
-    /** @param array<string, FunctionDef> $fns every module function by symbol (by-ref parameters of a callee) */
-    public static function of(FunctionDef $fd, array $fns, bool $hasUnits): self
+    /** @param Reachability $fns resolves a callee by symbol (its by-ref parameters) */
+    public static function of(FunctionDef $fd, Reachability $fns, bool $hasUnits): self
     {
         $s = new self();
         // An include unit shares the top-level scope with `__main` and with other units: any of their locals may be rewritten.
@@ -156,8 +156,7 @@ final class LocalValueSets
         }
     }
 
-    /** @param array<string, FunctionDef> $fns */
-    private function scan(Node $root, array $fns): void
+    private function scan(Node $root, Reachability $fns): void
     {
         /** @var Node[] $stack */
         $stack = [$root];
@@ -205,7 +204,7 @@ final class LocalValueSets
                 $c = $this->asCall($n);
                 $fn = $c->function;
                 if (\str_starts_with($fn, '__mc_require') || \str_starts_with($fn, '__mc_include') || $fn === 'extract' || $fn === 'get_defined_vars' || \str_starts_with($fn, '__mc_extract')) { $this->all = true; }
-                $def = $fns[$fn] ?? null;
+                $def = $fns->fnDef($fn);
                 if ($def === null) {
                     $this->taintBareArgs($c->args);
                 } else {
