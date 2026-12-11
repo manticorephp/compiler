@@ -373,8 +373,7 @@ final class SplitModule
             $promoted[$s] = \strlen($h);
             $defHead[$s] = \substr($h, 0, $at) . ' hidden ' . \substr($h, $at + 10);
         }
-        $this->markOversized($defOrder, $defSize, $defHead, $promoted);
-        return $promoted;
+        return $this->markOversized($defOrder, $defSize, $defHead, $promoted);
     }
 
     /**
@@ -388,12 +387,13 @@ final class SplitModule
      * @param array<string, int>    $defSize
      * @param array<string, string> $defHead
      * @param array<string, int>    $promoted symbol => length of its head in the file
+     * @return array<string, int> $promoted plus the definitions this call left unoptimized
      */
-    private function markOversized(array $defOrder, array $defSize, array &$defHead, array &$promoted): void
+    private function markOversized(array $defOrder, array $defSize, array &$defHead, array $promoted): array
     {
         $env = \getenv('MANTICORE_OPTNONE_KB');
         $kb = $env === false ? self::OPTNONE_DEFAULT_KB : (int)$env;
-        if ($kb <= 0 || ($env === false && \Manticore\clang_opt_level() === '3')) { return; }
+        if ($kb <= 0 || ($env === false && \Manticore\clang_opt_level() === '3')) { return $promoted; }
         foreach ($defOrder as $s) {
             if (($defSize[$s] ?? 0) < $kb * 1024) { continue; }
             $h = $defHead[$s];
@@ -411,6 +411,7 @@ final class SplitModule
             if (!isset($promoted[$s])) { $promoted[$s] = \strlen($h); }
             $defHead[$s] = \substr($h, 0, $i + 1) . ' noinline optnone' . \substr($h, $i + 1);
         }
+        return $promoted;
     }
 
 
@@ -1137,7 +1138,7 @@ final class SplitModule
                     $partHeader . "\n" . $declText . "\n" . $plan->gtext . $plan->dtext . $plan->usedText)) {
                 \Manticore\free($buf);
                 \Manticore\fclose($in);
-                return [];
+                return $this->splitFail('cannot write part header ' . $path);
             }
             $o = \Manticore\fopen($path, 'ab');
             foreach ($plan->mine as $s) {
@@ -1149,7 +1150,7 @@ final class SplitModule
                         \Manticore\fclose($o);
                         \Manticore\free($buf);
                         \Manticore\fclose($in);
-                        return [];
+                        return $this->splitFail('cannot copy promoted body of ' . $s . ' into ' . $path . ' (' . $this->copyWhy . '; defOff=' . (string)$defOff[$s] . ' head=' . (string)$promoted[$s] . ' size=' . (string)$defSize[$s] . ')');
                     }
                     continue;
                 }
@@ -1157,7 +1158,7 @@ final class SplitModule
                     \Manticore\fclose($o);
                     \Manticore\free($buf);
                     \Manticore\fclose($in);
-                    return [];
+                    return $this->splitFail('cannot copy body of ' . $s . ' into ' . $path . ' (' . $this->copyWhy . ')');
                 }
             }
             foreach ($plan->avail as $s) {
@@ -1168,7 +1169,7 @@ final class SplitModule
                     \Manticore\fclose($o);
                     \Manticore\free($buf);
                     \Manticore\fclose($in);
-                    return [];
+                    return $this->splitFail('cannot copy available body of ' . $s . ' into ' . $path . ' (' . $this->copyWhy . ')');
                 }
             }
             \Manticore\fclose($o);
@@ -1179,7 +1180,7 @@ final class SplitModule
             if (!\Manticore\write_file($path, $this->lineTablePart($headerText, $lineTable, $globals))) {
                 \Manticore\free($buf);
                 \Manticore\fclose($in);
-                return [];
+                return $this->splitFail('cannot write line-table part ' . $path);
             }
             $out[] = $path;
         }
@@ -1192,15 +1193,24 @@ final class SplitModule
     }
 
     /** Copy $len bytes at $off from $in to $o through the shared buffer. */
+    private string $copyWhy = '';
+
+    /** @return string[] always empty: the caller falls back to the serial path */
+    private function splitFail(string $what): array
+    {
+        \Manticore\dprint('split: ' . $what);
+        return [];
+    }
+
     private function copyRange(\Ffi\Ptr $in, \Ffi\Ptr $o, \Ffi\Ptr $buf, int $cap, int $off, int $len): bool
     {
-        if (\Manticore\fseek($in, $off, 0) !== 0) { return false; }
+        if (\Manticore\fseek($in, $off, 0) !== 0) { $this->copyWhy = 'fseek to ' . (string)$off . ' failed'; return false; }
         $left = $len;
         while ($left > 0) {
             $want = $left < $cap ? $left : $cap;
             $got = \Manticore\fread($buf, 1, $want, $in);
-            if ($got <= 0) { return false; }
-            if (\Manticore\fwrite_buf($buf, 1, $got, $o) !== $got) { return false; }
+            if ($got <= 0) { $this->copyWhy = 'read ' . (string)$got . ' of ' . (string)$want . ' bytes at offset ' . (string)($off + $len - $left) . ', ' . (string)$left . ' of ' . (string)$len . ' left'; return false; }
+            if (\Manticore\fwrite_buf($buf, 1, $got, $o) !== $got) { $this->copyWhy = 'short write of ' . (string)$got . ' bytes, ' . (string)$left . ' of ' . (string)$len . ' left'; return false; }
             $left = $left - $got;
         }
         return true;
