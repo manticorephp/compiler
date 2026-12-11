@@ -100,6 +100,15 @@ trait LowerCells
         if (self::isNull($n)) {
             return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
         }
+        if ($n instanceof \Compile\Mir\Block && \count($n->stmts) > 0) {
+            // an arm that is a statement list yielding its last (`self::$c[$k] ??= f() + g()` hoists the operand into a `__lv_` temp):
+            // the value is the last node's, boxed by its own type, not by the list's
+            $last = \count($n->stmts) - 1;
+            for ($i = 0; $i < $last; $i++) {
+                $this->stmt($n->stmts[$i]);
+            }
+            return $this->boxNode($n->stmts[$last]);
+        }
         if ($n instanceof \Compile\Mir\Ternary && self::enumOf($n->type) !== null && (self::isNull($n->else_) || ($n->then !== null && self::isNull($n->then)))) {
             // `$k === null ? null : $a[$k]` of an enum (the front end gives a null arm the other arm's type): natively a case is
             // its ordinal, which cannot say null, so the conditional is lowered as the cell its consumer boxes it into
@@ -128,6 +137,10 @@ trait LowerCells
             // an erased read of a cell local (a loop variable bound to an erased list's element): the cell
             $n = new LoadLocal($n->name, Type::cell());
             $k = 'c';
+        }
+        if ($k === 'c' && $n instanceof LoadLocal && isset($this->locals[$n->name]) && \in_array($this->localKind[$n->name] ?? '', ['i', 's'], true)) {
+            // a loop variable read after the loop, merged with "unset" into a cell by the front end: the local holds its typed value
+            return $this->boxNode(new LoadLocal($n->name, $this->localKind[$n->name] === 'i' ? Type::int_() : Type::string_()));
         }
         if ($n instanceof \Compile\Mir\PropertyAccess_ && $k !== 'c' && $k !== '' && $this->polyProp($n->object->type, $n->property, '__get') && !$this->freshObj($n->object)) {
             // a property only some subclasses declare: the class switch boxes the slot (null quietly under `??`)
@@ -234,6 +247,11 @@ trait LowerCells
             }
             return [$this->cellMark($c), -1];
         }
+        if ($n instanceof \Compile\Mir\StaticCall_ && $k === '' && $this->abstractMethod($n->class, $n->method) !== '') {
+            // an abstract method called statically (php's Error, raised by the call): the value is never read
+            $this->expr($n);
+            return [$this->cellConst(MemoryAbi::CELL_NULL), -1];
+        }
         return $this->boxTyped($this->expr($n), $n->type) ?? $this->rejectNode($n);
     }
 
@@ -281,7 +299,7 @@ trait LowerCells
         }
         if ($tk === Type::KIND_OBJ || $tk === Type::KIND_UNION) {
             // a `?C` value holding null (the front end types it `obj<C>`) boxes to CELL_NULL
-            $d = $this->boxPayload($v, MemoryAbi::CELL_TAG_OBJ);
+            $d = $this->boxPayload($v, MemoryAbi::CELL_TAG_OBJ, true);
             $nb = $this->f->newBlock();
             $join = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $nb->id, $join->id));
@@ -304,8 +322,11 @@ trait LowerCells
         return $v >= -(1 << 47) && $v < (1 << 47);
     }
 
-    private function boxPayload(int $v, int $tag): int
+    private function boxPayload(int $v, int $tag, bool $nullFixed = false): int
     {
+        if ($tag === MemoryAbi::CELL_TAG_OBJ && !$nullFixed && Program::$check && $this->rt !== null) {
+            $this->nullObjGuard($v, 'null object pointer boxed into an object cell (boxPayload)');
+        }
         $m = $this->f->newVreg();
         $this->emit(new LirOp('const', $m, [], MemoryAbi::CELL_PAYLOAD_MASK));
         $p = $this->alu('and', $v, $m);
@@ -314,6 +335,22 @@ trait LowerCells
         $d = $this->cellMark($this->f->newVreg());
         $this->emit(new LirOp('orr', $d, [$p, $h]));
         return $d;
+    }
+
+    /** NBE_CHECK: trap (naming the site) when object pointer `$v` is 0 where an object cell is about to be made. */
+    private function nullObjGuard(int $v, string $msg): void
+    {
+        $sym = 'nrt_chk_' . \substr(\md5($msg), 0, 10);
+        $this->rt->data[$sym] = $msg . "\0";
+        $bad = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $bad->id, $ok->id));
+        $this->start($bad);
+        $m = $this->f->newVreg();
+        $this->emit(new LirOp('adr', $m, [], 0, false, $sym));
+        $this->emit(new LirOp('call', -1, [$m], 0, false, Runtime::CHECK_FAIL));
+        $this->emit(new LirOp('trap'));
+        $this->start($ok);
     }
 
     /** Box int `$v`: the inline 48-bit form, a `box_big` call in a cold block past it. */
@@ -1300,6 +1337,9 @@ trait LowerCells
             $moved = '';
             $rk = Ownership::RET_CELL_TAG;
         }
+        if ($rk === Ownership::RET_NONE && !($v instanceof Box_) && self::heldOffsetRead($v)) {
+            $rk = Ownership::RET_CELL_TAG;
+        }
         if ($v instanceof Box_) {
             // a sink box: the plan named the payload's +1 for the caller
             $this->boxSinkRetain($v, $c, $raw);
@@ -1313,6 +1353,17 @@ trait LowerCells
         $this->retWord = $c;
         $this->ownDrops($n, $moved);
         return $c;
+    }
+
+    /**
+     * `$o[$k]` over a user ArrayAccess object: {@see offsetCall} holds offsetGet's +1 in a slot the function exit drops,
+     * so the shared ownership model (which counts it as owned, LLVM's reading) leaves a `return` of it with no count of
+     * its own for the caller.
+     */
+    private static function heldOffsetRead(Node $v): bool
+    {
+        $u = self::under($v);
+        return $u instanceof \Compile\Mir\ArrayAccess_ && !$u->probe && self::kind($u->array->type) === 'o';
     }
 
     /** php's spelling of a slot type in a TypeError: `?string` for a nullable scalar. */
@@ -1352,9 +1403,26 @@ trait LowerCells
             $this->ownDrops($n, '');
             return $r;
         }
+        if (($en = self::enumArrayParam($rt)) !== null) {
+            // an enum-array return (ordinals) of a cell: its elements must be cases of the enum, converted to ordinals in a
+            // +1 copy ({@see ArrayRuntime::ENUM_ORDS}, as an enum-array parameter in {@see cellArg})
+            $pre = $this->fnDisplay($this->fd) . '(): Return value must be of type ' . self::hintText($rt, $nul);
+            $arr = $this->unboxPtr($rt, $c, $pre, ' returned');
+            $this->raiseUsed['TypeError'] = true;
+            $cid = $this->ct->has($en->name) ? $this->ct->classId($en->name) : $en->classId;
+            $r = $this->call(ArrayRuntime::ENUM_ORDS, [$arr, $this->kInt($cid), $this->lit($pre), $this->sfx(' returned')], 'i');
+            $this->checkExc($this->stmtLive);
+            $this->truncTmp($mark);
+            if ($own) {
+                $this->cellDrop($c);
+            }
+            $this->ownDrops($n, '');
+            return $r;
+        }
         $r = $this->unboxTo($rt, $c, $this->fnDisplay($this->fd) . '(): Return value must be of type ' . self::hintText($rt, $nul), ' returned', $nul);
         $this->truncTmp($mark);
-        $ptr = $rt->kind === Type::KIND_ARRAY || $rt->kind === Type::KIND_OBJ;
+        // (an enum or an Ffi\Ptr is a word, not a counted object: kind 'i')
+        $ptr = $rt->kind === Type::KIND_ARRAY || ($rt->kind === Type::KIND_OBJ && self::kind($rt) === 'o');
         if ($ptr && !$own) {
             // the caller gets a +1: the payload of a borrowed cell takes a count of its own
             $this->call($rt->kind === Type::KIND_ARRAY ? ArrayRuntime::RETAIN : ObjectRuntime::RETAIN, [$r], '');
@@ -1788,6 +1856,12 @@ trait LowerCells
         return $t->kind === Type::KIND_ARRAY && $t->element !== null ? self::enumOf($t->element) : null;
     }
 
+    /** The boundary message's prefix for a conversion with no argument of its own: `f(): <what> must be of type T, `. */
+    private function convPre(Type $t, string $what = 'Value'): int
+    {
+        return $this->lit($this->fnDisplay($this->fd) . '(): ' . $what . ' must be of type ' . self::hintText($t, false) . ', ');
+    }
+
     /**
      * Array `$a` (borrowed) converted to {@see typedElems} type `$t`: {@see ArrayRuntime::TYPED}, or TYPED_DEEP over the
      * level hints of a nested one (`array<string, int[]>`: ARR, INT). +1, or 0 with php's TypeError (`$site` . type . `$suffix`).
@@ -1998,12 +2072,22 @@ trait LowerCells
         $freshB = false;
         $markB = 0;
         $ab = -1;
+        $sv = -1;
         if ($l instanceof \Compile\Mir\ArrayAccess_) {
             // (an uninitialized typed array property holds the empty buffer: `$this->r[$k] ??= v` reads it as not set, no Error)
             $this->quietInit = $l->array instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->array->type) === 'a';
             // `(array) $o)['k'] ?? d`: the fresh array is held across the probe and the arms, released at the join
             $freshB = self::freshArr($l->array) && !($l->array instanceof \Compile\Mir\ArrayAccess_);
             $markB = \count($this->tmpV);
+            if (self::kind($l->array->type) === 's' && $this->freshStr($l->array)) {
+                // `f()[$i] ?? d` over a fresh string: held in a synthetic local across the probe and the arms, released at the join
+                $sv = $this->expr($l->array);
+                $this->pushTmp($sv, 's');
+                $tn = "\0sbase" . (string)$this->kfN++;
+                $this->locals[$tn] = $sv;
+                $this->localKind[$tn] = 's';
+                $l = new \Compile\Mir\ArrayAccess_(new LoadLocal($tn, $l->array->type), $l->index, $l->type);
+            }
             if ($freshB) {
                 $ab = $this->expr($l->array);
                 $this->pushTmp($ab, 'a');
@@ -2050,6 +2134,10 @@ trait LowerCells
         if ($freshB) {
             $this->truncTmp($markB);
             $this->releaseKind('a', $ab);
+        }
+        if ($sv >= 0) {
+            $this->truncTmp($markB);
+            $this->releaseKind('s', $sv);
         }
         if ($hold) {
             $this->holdFrameResult($d);
@@ -2145,7 +2233,7 @@ trait LowerCells
             $this->start($this->f->newBlock());
             return [$this->cellConst(MemoryAbi::CELL_NULL), $this->kInt(0)];
         }
-        if (self::kind($l->array->type) === 'o' && $oc !== '' && $this->ct->has($oc) && $this->ct->methodFn($oc, 'offsetGet') !== '') {
+        if (self::kind($l->array->type) === 'o' && $oc !== '' && (($this->ct->has($oc) && $this->ct->methodFn($oc, 'offsetGet') !== '') || $this->ct->isA($oc, 'ArrayAccess'))) {
             // `isset($o['a']['b'])` / `$o['a'] ?? d` over an ArrayAccess object the front end typed: offsetExists, then
             // offsetGet, as over a cell holding it
             return $this->cellOffsetProbe($l, $no);
@@ -2311,7 +2399,7 @@ trait LowerCells
             $this->pushTmp($key, 's');
         }
         $this->raiseUsed['TypeError'] = true;
-        $r = $this->call(CellRuntime::ELEM, [$c, $key, $this->kInt($kk === 'i' ? 0 : ($kk === 's' ? 1 : 2))], 'c');
+        $r = $this->call(CellRuntime::ELEM, [$c, $key, $this->kInt(($kk === 'i' ? 0 : ($kk === 's' ? 1 : 2)) | ($n->destructure ? 32 : 0))], 'c');
         $miss = $this->f->newBlock();
         $ok = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$r, $this->kInt(CellRuntime::MISSING)], 0, false, '', 'eq', $miss->id, $ok->id));
@@ -2362,6 +2450,14 @@ trait LowerCells
         }
         if ($base instanceof \Compile\Mir\PropertyAccess_ && self::kind($base->object->type) === 'o' && $this->bagProp($base->object->type, $base->property)) {
             return $this->bagStoreElement($n, $base);
+        }
+        if (($ch = $this->erasedChainRoot($base)) !== null) {
+            return $this->erasedChainFork($ch, self::kind($n->type) === '' ? 'i' : self::kind($n->type), function (Node $b) use ($n): int {
+                $se = clone $n;
+                $se->array = $b;
+                $se->value = self::under($n->value);
+                return $this->storeElement($se);
+            });
         }
         $this->cellBaseCheck($base);
         $append = $n->index->kind === Node::KIND_NULL_CONST;
@@ -2451,6 +2547,13 @@ trait LowerCells
             if ($this->cellOwned($base->object)) {
                 $this->cellDrop($c);
             }
+            return;
+        }
+        if (($ch = $this->erasedChainRoot($t)) !== null) {
+            $this->erasedChainFork($ch, '', function (Node $b): int {
+                $this->unsetStmt(new \Compile\Mir\Unset_([$b], Type::void()));
+                return 0;
+            });
             return;
         }
         $skip = null;

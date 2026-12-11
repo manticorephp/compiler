@@ -889,6 +889,8 @@ final class InferTypes implements Pass
     /** @var array<string, Type> "Class::prop" → value type, built by
      *  {@see scanAssocProps} (instance state, not a by-ref recursion param). */
     private array $assocFound = [];
+    /** @var array<string, bool> "Class::prop" first met through a nested store (`$this->p[$k][] = $v`) */
+    private array $assocNested = [];
     /** @var array<string, Type> "Class::prop" → element type, built by
      *  {@see findPropReturns} (instance state — by-ref recursion is unsound
      *  under self-host, [[selfhost_array_ref_nesting]]). */
@@ -1248,6 +1250,17 @@ final class InferTypes implements Pass
      *  `$classes` order. `methodNames` is fixed at lowering, so this is per run.
      *  @var array<string, string[]> */
     private array $declarersIdx = [];
+    private bool $declarersBuilt = false;
+
+    /** {@see subclassPropType}: base => the classes that transitively extend it, in `$classes` order. Per run, like {@see $declarersIdx}.
+     *  @var array<string, string[]> */
+    private array $descendantsIdx = [];
+
+    /** {@see concreteOverrideSig}: method => the classes `C` with a `C__method` signature, in `$classes` order; valid while
+     *  the signature table has {@see $overrideCandsAt} entries.
+     *  @var array<string, string[]> */
+    private array $overrideCands = [];
+    private int $overrideCandsAt = -1;
 
     /** @var array<string, \Compile\Mir\EnumDef> */
     private array $enums = [];
@@ -1298,6 +1311,7 @@ final class InferTypes implements Pass
     {
         $tRun = \Compile\Stats::now();
         $this->sigs = [];
+        $this->dynNameLits = null;
         $this->callGraph = null;
         $this->recCallees = [];
         $this->rescanTouched = [];
@@ -1307,6 +1321,10 @@ final class InferTypes implements Pass
         $this->interfaceAncestors = $module->interfaceAncestors;
         $this->interfaceNames = $module->interfaceNames;
         $this->declarersIdx = [];
+        $this->declarersBuilt = false;
+        $this->descendantsIdx = [];
+        $this->overrideCands = [];
+        $this->overrideCandsAt = -1;
         $this->anyDeclarerBuilt = false;
         $this->enums = $module->enums;
         $this->moduleSourceFile = $module->sourceFile;
@@ -3536,6 +3554,12 @@ final class InferTypes implements Pass
             || $k === Type::KIND_ARRAY || $k === Type::KIND_OBJ;
     }
 
+    /** `new A | new B` beside a string / scalar arm (a `match` of `DefaultExpression|string`): carried by a cell's tag. */
+    private function objUnionBesideValue(Type $a, Type $b): bool
+    {
+        return ($this->isObjectUnion($a) && $this->isValueKind($b)) || ($this->isValueKind($a) && $this->isObjectUnion($b));
+    }
+
     /** int / float / an already-numeric cell — a numeric arithmetic arm. */
     private function isNumericish(Type $t): bool
     {
@@ -4256,10 +4280,16 @@ final class InferTypes implements Pass
      */
     private function subclassPropType(string $base, string $prop): ?Type
     {
+        if (!isset($this->descendantsIdx[$base])) {
+            $sub = [];
+            foreach ($this->classes as $cd) {
+                if ($cd->name !== $base && $this->classExtends($cd->name, $base)) { $sub[] = $cd->name; }
+            }
+            $this->descendantsIdx[$base] = $sub;
+        }
         $types = [];
-        foreach ($this->classes as $cd) {
-            if ($cd->name === $base) { continue; }
-            if (!$this->classExtends($cd->name, $base)) { continue; }
+        foreach ($this->descendantsIdx[$base] as $cn) {
+            $cd = $this->classes[$cn];
             if ($cd->propertyOffset($prop) < 0) { continue; }
             // An untyped declaration still holds the slot: it joins as unknown.
             $types[] = $cd->propertyTypes[$prop] ?? Type::unknown();
@@ -4576,13 +4606,13 @@ final class InferTypes implements Pass
      */
     private function declarersOf(string $method): array
     {
-        if (isset($this->declarersIdx[$method])) { return $this->declarersIdx[$method]; }
-        $out = [];
-        foreach ($this->classes as $cd) {
-            if (isset($cd->methodNames[$method])) { $out[] = $cd->name; }
+        if (!$this->declarersBuilt) {
+            $this->declarersBuilt = true;
+            foreach ($this->classes as $cd) {
+                foreach ($cd->methodNames as $mn => $unused) { $this->declarersIdx[(string)$mn][] = $cd->name; }
+            }
         }
-        $this->declarersIdx[$method] = $out;
-        return $out;
+        return $this->declarersIdx[$method] ?? [];
     }
 
     /** Return type of iterator method `$m` on `$class`, resolving an interface

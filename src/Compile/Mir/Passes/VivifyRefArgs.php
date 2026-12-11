@@ -119,6 +119,9 @@ final class VivifyRefArgs implements Pass
     /** @var array<string, string> method name → some declaring fn (interface receivers) */
     private array $anyDeclarer = [];
 
+    /** @var array<string, string[]> method name → every declaring fn (an interface receiver: any implementation may keep the reference) */
+    private array $allDeclarers = [];
+
     /** @var array<string, string> class name → parent class name */
     private array $classParent = [];
 
@@ -227,11 +230,14 @@ final class VivifyRefArgs implements Pass
         // receiver. Keyed off the FIRST `__` so `C____construct` reads back as
         // `__construct` rather than `construct`.
         $this->anyDeclarer = [];
+        $this->allDeclarers = [];
         foreach ($this->refMasks as $fname => $unused) {
             $i = \strpos($fname, '__');
             if ($i === false) { continue; }
             $m = \substr($fname, $i + 2);
-            if ($m === '' || isset($this->anyDeclarer[$m])) { continue; }
+            if ($m === '') { continue; }
+            $this->allDeclarers[$m][] = $fname;
+            if (isset($this->anyDeclarer[$m])) { continue; }
             $this->anyDeclarer[$m] = $fname;
         }
         $this->closureCaptures = $module->closureCaptures;
@@ -269,8 +275,10 @@ final class VivifyRefArgs implements Pass
         }
         $this->closureProps = [];
         $this->classParent = [];
+        $this->propDeclarers = [];
         foreach ($module->classes as $cname => $cd) {
             foreach ($cd->propertyMeta as $pn => $pm) {
+                $this->propDeclarers[(string)$pn][] = (string)$cname;
                 if (\strtolower(\ltrim($pm->typeHint, '?\\')) === 'closure') { $this->closureProps[(string)$pn][(string)$cname] = true; }
             }
             $this->classParent[$cname] = $cd->parent;
@@ -499,8 +507,13 @@ final class VivifyRefArgs implements Pass
         if ($b->kind !== Node::KIND_PROPERTY_ACCESS) { return; }
         $pa = $this->asPropAccess($b);
         $cls = $pa->object->type->class ?? '';
-        if ($cls !== '') { $this->elemPropKeys[$cls . '::' . $pa->property] = true; }
+        if ($cls !== '') { $this->elemPropKeys[$cls . '::' . $pa->property] = true; return; }
+        // an erased receiver: whichever class it holds, that class's slot takes the element reference
+        foreach ($this->propDeclarers[$pa->property] ?? [] as $c) { $this->elemPropKeys[$c . '::' . $pa->property] = true; }
     }
+
+    /** @var array<string, string[]> property name → the classes declaring it */
+    private array $propDeclarers = [];
 
     /** @var array<string, bool> {@see Module::$refElemProps} */
     private array $elemPropKeys = [];
@@ -744,6 +757,12 @@ final class VivifyRefArgs implements Pass
             if ($recv === '') { $this->holdShimArgs($mc->method, $mc->args); }
             if ($target !== '') {
                 $this->scanArgs($target, $mc->args, 1, $mc->method);
+                if ($recv !== '' && !$this->declaredInAncestry($recv, $mc->method)) {
+                    // an interface receiver: whichever implementation runs may be the one that keeps the reference
+                    foreach ($this->allDeclarers[$mc->method] ?? [] as $d) {
+                        if ($d !== $target) { $this->scanArgs($d, $mc->args, 1, $mc->method); }
+                    }
+                }
             } elseif ($recv !== '') {
                 // Nothing in this closed world declares the method — the class
                 // lives in a package a lower tier does not include, or the
@@ -1058,6 +1077,18 @@ final class VivifyRefArgs implements Pass
      * an inherited one is only present under its DECLARING class. '' when no
      * ancestor declares it (an interface, a builtin, an erased receiver).
      */
+    private function declaredInAncestry(string $class, string $method): bool
+    {
+        $cur = $class;
+        $guard = 0;
+        while ($cur !== '' && $guard < 64) {
+            if (isset($this->refMasks[$cur . '__' . $method])) { return true; }
+            $cur = $this->classParent[$cur] ?? '';
+            $guard = $guard + 1;
+        }
+        return false;
+    }
+
     private function resolveMethodFn(string $class, string $method): string
     {
         $cur = $class;

@@ -432,23 +432,29 @@ final class PartCache
     /**
      * The header fields of {@see encodeLir}'s form into `$f` (counters, file, float / cell vregs, inline notes, scopes),
      * the body left parked: what a body lowered in a `-j` worker carries before its turn ({@see Program::build}).
+     * `$lean`: only the counters and the file; the float / cell vregs, inline notes and scopes are decoded from the
+     * body when it is unparked, and nothing reads them before (3.3 M cell vregs of the symfony-demo build otherwise
+     * sit in per-function hash tables until then).
      */
-    public static function parkedHead(string $s, LirFunc $f): void
+    public static function parkedHead(string $s, LirFunc $f, bool $lean = false): void
     {
         $cut = \strpos($s, "\x1e");
         if ($cut === false) {
             throw new \LogicException('native: LIR of `' . $f->symbol . '` has no body');
         }
-        self::head(\explode("\x1f", \substr($s, 0, $cut)), $f);
+        self::head(\explode("\x1f", \substr($s, 0, $cut)), $f, $lean);
     }
 
     /** @param list<string> $h */
-    private static function head(array $h, LirFunc $f): void
+    private static function head(array $h, LirFunc $f, bool $lean = false): void
     {
         $f->nextVreg = (int)$h[2];
         $f->nextBlock = (int)$h[3];
         $f->frameSlots = (int)$h[4];
         $f->file = $h[5];
+        if ($lean) {
+            return;
+        }
         $f->fpr = [];
         if ($h[6] !== '') {
             foreach (\explode(',', $h[6]) as $v) {

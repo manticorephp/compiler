@@ -316,7 +316,7 @@ final class Lower
     public static function refused(string $fn, string $msg): bool
     {
         $mode = \getenv('NBE_REFUSE_ALL');
-        if ($mode !== '1' && $mode !== 'all') {
+        if ($mode !== '1' && $mode !== 'all' && $mode !== 'stub') {
             return false;
         }
         if (!isset(self::$refusals[$fn])) {
@@ -910,7 +910,7 @@ final class Lower
                         // `sprintf(...$parts)` ({@see LowerBuiltins}): the variadic PHP body
                         $extra[] = '__nat_sprintf_pack';
                     }
-                    if ($n instanceof Foreach_ && !$n->byRef && $n->iterClass === '' && self::kind($n->array->type) === 'c' && isset($byName[Routes::TRAV_ITER]) && isset($byName[Routes::ITER_OF])) {
+                    if ($n instanceof Foreach_ && !$n->byRef && self::kind($n->array->type) === 'c' && isset($byName[Routes::TRAV_ITER]) && isset($byName[Routes::ITER_OF])) {
                         // a cell subject: its Iterator by one run-time unwrap, the loop body lowered once ({@see LowerCellObjects::cellForeachObj})
                         $extra[] = Routes::TRAV_ITER;
                         $extra[] = Routes::ITER_OF;
@@ -939,7 +939,7 @@ final class Lower
                         // a ghost's clear slot runs its initializer ({@see LowerObjects::lazyInit})
                         $extra[] = '__mc_lazy_init';
                     }
-                    if ($n instanceof Call && $n->function === 'var_dump' && \count($n->args) > 1) {
+                    if ($n instanceof Call && $n->function === 'var_dump' && (\count($n->args) > 1 || self::hasSpread($n->args))) {
                         $extra[] = Routes::VAR_DUMP_LIST;
                     }
                     if ($n instanceof Call && (isset(self::BUILTIN_SET[$n->function]) || $n->function === 'print_r' || $n->function === 'var_export')) {
@@ -1192,6 +1192,10 @@ final class Lower
         $this->own->fnName = $fd->name;
         $this->cellArgRel = [];
         $this->cellArgRaw = [];
+        // keyed by vreg: a body refused mid-call leaves its entries, which a later body's same-numbered vreg would answer
+        $this->propHeld = [];
+        $this->refArgV = [];
+        $this->faArgc = -1;
         $this->mutatedArrays = VecCopyOnAssign::mutatedLocals($fd->body);
         $rk = self::kind($fd->returnType);
         $ctor = (\str_ends_with($fd->name, '____construct') || \str_contains($fd->name, '____construct__lsb')
@@ -1231,6 +1235,13 @@ final class Lower
             }
             if ($this->isRef($p->name)) {
                 // a by-value param a reference is taken to (`[&$x]`, `$y = &$x`): it arrives in a temp, boxed at entry
+                if ($this->genPhase === 2) {
+                    // a generator's creator only hands the value to its frame: no box here ({@see genParams} boxes it in the body)
+                    $this->localKind['__pc' . $p->name] = $k;
+                    $this->emit(new LirOp('param', $this->local('__pc' . $p->name), [], $k === 'f' ? $nf++ : $ng++));
+                    $this->locals[$p->name] = $this->locals['__pc' . $p->name];
+                    continue;
+                }
                 if ($this->genPhase !== 0) {
                     $this->reject('reference to param $' . $p->name . ' of a generator', $p->type->toString());
                 }
@@ -1276,10 +1287,14 @@ final class Lower
                 }
             }
         }
-        foreach ($fd->params as $p) {
+        foreach ($fd->params as $pi => $p) {
             if (!$p->byRef && $this->localKind[$p->name] === 'a' && isset($this->locals[$p->name]) && VecCopyOnAssign::paramCopiedOnEntry($fd, $p, false)) {
                 $l = $this->locals[$p->name];
                 $this->emit(new LirOp('call', $l, [$l], 0, false, ArrayRuntime::COPY));
+            } elseif ($pi < $first && !$p->byRef && $this->localKind[$p->name] === 'c' && isset($this->locals[$p->name]) && isset($fd->ownEntryCopied[$p->name])) {
+                // a cell capture the plan owns from entry (an element write into it, OwnershipFlow): the frame's own
+                // count, which the write's COW separates from the env's, and the scope exit gives back
+                $this->cellRetain($this->locals[$p->name]);
             }
         }
         $this->claimChecks($fd, $first);
@@ -1449,9 +1464,9 @@ final class Lower
             $k = self::kind($n->type);
             $old = $this->localKind[$n->name] ?? '';
             $sv = self::under($n->value);
-            if ($k === 'o' && self::kind($sv->type) === 'c') {
+            if (($k === 'o' || ($k === 's' && $this->cellOwned($n->value))) && self::kind($sv->type) === 'c') {
                 // `/** @var C */ $o = new $class()` / `= $cell?->m()`: the docblock types the store, the run-time value is a cell (the
-                // plan owns it as one); reads typed C take its payload
+                // plan owns it as one); reads typed C take its payload. A string claim over an owned cell (`@var class-string $c = $params['k'] ?? X::class`) likewise
                 $k = 'c';
             }
             if ($k === '' && $n->type->kind === Type::KIND_UNKNOWN && $sv instanceof LoadLocal && ($this->localKind[$sv->name] ?? '') === 'c') {
@@ -1542,6 +1557,12 @@ final class Lower
             $this->localKind[$tmp] = $pk;
             $this->locals[$tmp] = $this->locals[$p->name];
             unset($this->locals[$p->name]);
+            if ($pk === 'a' && isset($fd->ownEntryCopied[$p->name])) {
+                // the plan owns this array param from entry (OwnershipFlow): the frame's own copy, as an array local's
+                // below, or the first store into the cell releases the caller's buffer
+                $l = $this->locals[$tmp];
+                $this->emit(new LirOp('call', $l, [$l], 0, false, ArrayRuntime::COPY));
+            }
             $this->emit(new LirOp('mov', $this->local($p->name), [$this->cellOf(new LoadLocal($tmp, $p->type))]));
         }
     }
@@ -1711,6 +1732,10 @@ final class Lower
         if (self::kind($n->type) === 'f') {
             // a float operand of a bitwise / shift operator (`round($b / 255) << 2`): php's float → int, as a cell's
             return $this->call(CellRuntime::TO_INT, [$this->boxFloat($this->asF($n))], 'i');
+        }
+        if ($n->type->kind === Type::KIND_BOOL) {
+            // `$read << 0 | $write << 3`: a bool is php's 0 / 1
+            return $this->expr($n);
         }
         $this->int($n);
         return $this->expr($n);
@@ -2073,6 +2098,9 @@ final class Lower
         if ($n instanceof \Compile\Mir\Call) {
             return $k . ':' . $n->function;
         }
+        if ($n instanceof \Compile\Mir\PropertyAccess_) {
+            return $k . ':' . $n->property . ':' . self::kind($n->object->type) . ':' . $n->object->type->toString();
+        }
         return $k;
     }
 
@@ -2166,6 +2194,12 @@ final class Lower
         }
         if ($n instanceof MemoryOp_) {
             $this->memoryOp($n);
+            return;
+        }
+        if ($n instanceof If_ && $this->neverInstance($n->cond)) {
+            if ($n->else !== null) {
+                $this->stmt($n->else);
+            }
             return;
         }
         if ($n instanceof If_) {
@@ -2291,7 +2325,7 @@ final class Lower
             $this->foreachBindRef($n);
             return;
         }
-        if ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o' && !$n->byRef && $this->travOnly($n->array->type)
+        if ($n instanceof Foreach_ && self::kind($n->array->type) === 'o' && !$n->byRef && $this->travByCell($n)
             && !$this->freshObj($n->array)) {
             // a subject typed only `Traversable`: Iterator or IteratorAggregate is a run-time fact (the LLVM erased loop)
             $sub = clone $n;
@@ -2300,7 +2334,7 @@ final class Lower
             $this->cellForeachObj($sub, $this->cellOf($n->array));
             return;
         }
-        if ($n instanceof Foreach_ && $n->iterClass !== '' && self::kind($n->array->type) === 'o' && !$n->byRef && $this->travOnly($n->array->type)) {
+        if ($n instanceof Foreach_ && self::kind($n->array->type) === 'o' && !$n->byRef && $this->travByCell($n)) {
             // the same over a fresh subject (`foreach ($rows->getIterator() as …)` typed `Traversable`: symfony-console
             // Table::render): held by the loop as foreachIter holds its subject, released after it (a `return` out of the
             // body releases it with the loops' other objects)
@@ -2662,7 +2696,7 @@ final class Lower
             // an array of unknown / cell elements out of a typed-element function (`/** @return Node[] */ … return $n->children();`
             // over overrides answering typed and cell-element arrays): converted to the declared class, a +1 of its own
             $a = $this->expr($v);
-            $r = $this->typedConv($a, $this->fd->returnType, $this->lit(''), $this->lit(''));
+            $r = $this->typedConv($a, $this->fd->returnType, $this->convPre($this->fd->returnType, 'Return value'), $this->lit(' returned'));
             $this->checkExc($this->stmtLive);
             if (self::freshArr($v)) {
                 $this->arrRelease($a);
@@ -2674,6 +2708,11 @@ final class Lower
             if (self::kind($v->type) !== 'a') {
                 $this->rejectNode($v);
             }
+            if (Ownership::erasedArrayReturn($this->fd) && \Compile\Mir\CondOwn::isConditional($v) && !$this->own->condOwnedTemp($v)) {
+                // an erased-array return takes no +1 on a conditional (returnCondNormalized): every arm gives its own, also
+                // when the arms' shapes differ (`$this->p ?? parent::get()`: a borrowed property, a fresh call)
+                $this->own->normalizedConds[\spl_object_id($v)] = true;
+            }
             $r = $this->expr($v);
             // a word of its own: a cast of a local is the local's vreg, which the drops below may clear
             $r = $this->retCopy($r);
@@ -2682,6 +2721,8 @@ final class Lower
             if ($v instanceof Cast && self::freshArr($v)) {
                 // `(array) f()`: the call's +1 passes through the cast to the caller
                 $rk = Ownership::RET_NONE;
+            } elseif ($rk === Ownership::RET_NONE && self::heldOffsetRead($v)) {
+                $rk = Ownership::RET_TYPED;
             }
             if ($rk === Ownership::RET_TYPED || $rk === Ownership::RET_OBJ || $rk === Ownership::RET_ERASED) {
                 $this->call(ArrayRuntime::RETAIN, [$r], '');
@@ -3103,6 +3144,11 @@ final class Lower
             $this->cmp($n, '', $t->id, $f->id);
             return;
         }
+        if ($n instanceof Ternary && $n->then !== null && $this->neverInstance($n->cond)) {
+            // `$x instanceof Undeclared && rest`: the rest never runs
+            $this->cond($n->else_, $t, $f);
+            return;
+        }
         if ($n instanceof Ternary) {
             if (self::kind($n->type) !== 'c' && self::kind($n->type) !== 's' && $n->type->kind !== Type::KIND_UNKNOWN) {
                 // (a cell / string conditional: each arm tested by its own truthiness below)
@@ -3146,6 +3192,16 @@ final class Lower
             $this->stmt($n);
             $this->br($f);
             return;
+        }
+        if ($k === '' && $n instanceof LoadLocal && isset($this->localKind[$n->name])) {
+            // a local the front end left untyped (only nulled and passed to a by-ref `?array` param) is tested as its class here
+            $n = clone $n;
+            $n->type = ['c' => Type::cell(), 'a' => Type::vec(Type::cell()), 's' => Type::string_(), 'i' => Type::int_(), 'f' => Type::float_()][$this->localKind[$n->name]] ?? Type::unknown();
+            $k = self::kind($n->type);
+            if ($k === 'c') {
+                $this->cellCond($n, $t, $f);
+                return;
+            }
         }
         if ($k === '') {
             $this->rejectNode($n);
@@ -4303,6 +4359,10 @@ final class Lower
                     if ($v->kind !== Node::KIND_NULL_CONST) {
                         $this->stmt($v);
                     }
+                } elseif ($v->type->kind === Type::KIND_VOID && $fk !== 'f') {
+                    // a `@return never` call that is `void` natively: evaluated, its arm yields nothing php observes
+                    $this->stmt($v);
+                    $this->emit(new LirOp('const', $d, [], $fk === 'c' ? MemoryAbi::CELL_NULL : 0));
                 } elseif ($fk === 'c') {
                     $this->cellArm($v, $d);
                 } elseif ($rc) {
@@ -4329,10 +4389,15 @@ final class Lower
         $ck = self::kind($c->type);
         if ($sk === 'c' || $ck === 'c') {
             $mark = \count($this->tmpV);
-            $sv = $sk === 'c' ? $s : $this->cellOfVreg($subj, $s);
+            // (an int subject against a cell condition, `match ($option) { \STREAM_OPTION_BLOCKING => ...}`: boxed for the compare, an int past 48 bits a BIGINT dropped after it)
+            $sBox = $sk === 'i' && $subj->type->kind === Type::KIND_INT && self::enumOf($subj->type) === null && !($subj instanceof IntConst && self::fits48($subj->value));
+            $sv = $sk === 'c' ? $s : ($sBox ? $this->boxInt($s) : $this->cellOfVreg($subj, $s));
             $cc = $this->cellOf($c);
             $own = $this->cellOwned($c);
             $r = $this->call(CellRuntime::SAME, [$sv, $cc, $this->kInt(0)], 'i');
+            if ($sBox) {
+                $this->cellDrop($sv);
+            }
             if ($own) {
                 $this->cellDrop($cc);
             }
@@ -4376,6 +4441,10 @@ final class Lower
         if ($n->type->kind === Type::KIND_BOOL) {
             return $this->boxPayload($v, MemoryAbi::CELL_TAG_BOOL);
         }
+        if ($k === 'i' && $n instanceof IntConst && self::fits48($n->value)) {
+            // `match (1) { preg_match(...) => ...}`: the subject is a literal, its cell a constant word
+            return $this->cellConst(($n->value & MemoryAbi::CELL_PAYLOAD_MASK) | MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT));
+        }
         if ($k === 'i') {
             $this->reject('match of an int subject against a mixed condition', '');
         }
@@ -4386,7 +4455,7 @@ final class Lower
         if (!isset($tags[$k])) {
             $this->rejectNode($n);
         }
-        return $this->boxPayload($v, $tags[$k]);
+        return $k === 'o' ? $this->objCell($v) : $this->boxPayload($v, $tags[$k]);
     }
 
     /** A match arm body: its leading statements lowered, the value node returned (null when it throws). */
@@ -4440,13 +4509,20 @@ final class Lower
         }
         if ($to === 's') {
             $v = $this->strOperand($n->operand, $n->allocKind === AllocationKind::ARENA);
-            if ($from === 's' && !$this->freshStr($n->operand) && !($n->operand instanceof \Compile\Mir\StringConst)) {
+            $op = $n->operand;
+            // (a call's fresh result may be that null too: `(string)$this->getValue()` over a `?string` getter)
+            if ($from === 's' && (!$this->freshStr($op) || $op instanceof \Compile\Mir\MethodCall_ || $op instanceof \Compile\Mir\StaticCall_
+                || $op instanceof Call || $op instanceof \Compile\Mir\Invoke_) && !($op instanceof \Compile\Mir\StringConst)) {
                 // `(string)$name` of a `?string` holding null: php's '' (the null string is only a distinct address, which a string argument check reads as null)
                 $d = $this->f->newVreg();
                 $null = $this->f->newBlock();
                 $join = $this->f->newBlock();
                 $this->emit(new LirOp('mov', $d, [$v]));
-                $this->emit(new LirOp('cbr', -1, [$v, $this->nullStr()], 0, false, '', 'eq', $null->id, $join->id));
+                $zero = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$v, $this->nullStr()], 0, false, '', 'eq', $null->id, $zero->id));
+                // (a `?string` never written is the word 0, not the null string's address)
+                $this->start($zero);
+                $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $null->id, $join->id));
                 $this->start($null);
                 $this->emit(new LirOp('mov', $d, [$this->lit('')]));
                 $this->start($join);
@@ -5158,7 +5234,7 @@ final class Lower
         if (!RefPlan::retBox($fd) && $rk === 'a' && self::kind($n->type) === 'a' && self::cellElems($fd->returnType) && self::typedElems($n->type)) {
             // a callee whose body answers cell elements (stdlib `range(): array`) where the front end typed the call's
             // elements (`vec[int]`, builtinReturnType): converted, as a cell array into a typed local is
-            $t = $this->call(ArrayRuntime::TYPED, [$d, $this->kInt(self::hintOf($n->type->element ?? Type::cell())), $this->lit(''), $this->lit('')], 'i');
+            $t = $this->call(ArrayRuntime::TYPED, [$d, $this->kInt(self::hintOf($n->type->element ?? Type::cell())), $this->convPre($n->type), $this->lit(' given')], 'i');
             $this->checkExc($this->stmtLive);
             $this->arrRelease($d);
             return $t;

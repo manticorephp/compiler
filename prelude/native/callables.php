@@ -431,6 +431,17 @@ function __nat_call_arr(mixed $c, array $args, bool $spread = false): mixed
 }
 
 /**
+ * `$acc` with `$k => $v` set after a spread (`[...$a, $key => $v]`): php's `$acc[$k] = $v`, `$k` kept whatever it is.
+ * @param mixed[] $acc
+ * @return mixed[]
+ */
+function __nat_spread_set(array $acc, mixed $k, mixed $v): array
+{
+    $acc[$k] = $v;
+    return $acc;
+}
+
+/**
  * `$acc` with `$xs` spread onto it (a call's `...$xs`): integer keys appended, string keys kept (named arguments).
  * @param mixed[] $acc
  * @return mixed[]
@@ -521,6 +532,43 @@ function __nat_named(array $acc, string $name, mixed $v): array
 {
     $acc[$name] = $v;
     return $acc;
+}
+
+/** is_callable's `$callable_name`: the string itself, `Class::method`, `Class::__invoke`, else the value as a string. */
+function __nat_callable_name(mixed $c): string
+{
+    if (is_string($c)) {
+        return $c;
+    }
+    if (is_object($c)) {
+        return get_class($c) . '::__invoke';
+    }
+    if (is_array($c)) {
+        $o = count($c) === 2 ? ($c[0] ?? null) : null;
+        $m = count($c) === 2 ? ($c[1] ?? null) : null;
+        if (is_string($m) && (is_object($o) || is_string($o))) {
+            return (is_object($o) ? get_class($o) : $o) . '::' . $m;
+        }
+        return 'Array';
+    }
+    return is_scalar($c) ? (string)$c : '';
+}
+
+/** is_callable's `$syntax_only` form: a name or a `[class|object, name]` pair is callable by its shape; the full check otherwise. */
+function __nat_is_callable_syntax(mixed $c, bool $syntax): bool
+{
+    if (!$syntax) {
+        return __nat_is_callable($c);
+    }
+    if (is_string($c)) {
+        return true;
+    }
+    if (is_array($c)) {
+        $o = count($c) === 2 ? ($c[0] ?? null) : null;
+        $m = count($c) === 2 ? ($c[1] ?? null) : null;
+        return is_string($m) && (is_string($o) || is_object($o));
+    }
+    return is_object($c) && __nat_is_callable($c);
 }
 
 /** php's is_callable, over what this program can call dynamically. */

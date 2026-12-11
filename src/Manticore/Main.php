@@ -35,6 +35,12 @@ function write(
     return 0;
 }
 
+// NBE_MEM_TRACE (Compile\Native\MemTrace): malloc's live bytes. Darwin only; `$zone` 0 = every zone.
+#[Library('c'), Symbol('malloc_zone_statistics')]
+function malloc_zone_statistics(#[CType('size_t')] int $zone, \Ffi\Ptr $stats): void
+{
+}
+
 #[Library('c'), Symbol('isatty'), CType('int')]
 function sys_isatty(#[CType('int')] int $fd): int
 {
@@ -6286,7 +6292,9 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
             // A docblock key claim an argument contradicted was dropped: the callee's body was typed by the claim, so
             // infer again and check over the real types (bounded: each round only ever moves a key to the cell channel).
             for ($redo = 0; $redo < 3 && $tc->claimsDropped; $redo++) {
+                $redoT = \Compile\Stats::begin('  TypeCheck InferTypes redo');
                 $module = (new \Compile\Mir\Passes\InferTypes(null, $analysisContext))->run($module);
+                \Compile\Stats::step('  TypeCheck InferTypes redo', $redoT, \count($module->functions), -1);
                 $tc2 = new \Compile\Mir\Passes\TypeCheck();
                 $tc2->reprOnly = $tc->reprOnly;
                 $tc2->strictShapes = $tc->strictShapes;
@@ -6342,6 +6350,19 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $tcCast->reprOnly = true;
         $tcCast->castOnly = true;
         $module = $tcCast->run($module);
+        // A `string[]` claim an argument NarrowReturns sharpened to objects contradicts was dropped: the callee's body was
+        // typed by the claim, so infer again over the real element type.
+        if ($tcCast->claimsDropped) {
+            $module = (new \Compile\Mir\Passes\InferTypes(null, $analysisContext))->run($module);
+            foreach ($module->docWarnings as $dw) {
+                if ($collect !== null) {
+                    $collect->lines[] = $dw;
+                } else {
+                    dprint($dw);
+                }
+            }
+            $module->docWarnings = [];
+        }
         $tcCast = null;
         \Manticore\Allocator::release('after-narrow');
         // The `#[TypeDef]` soundness gate: an erased value must never reach a

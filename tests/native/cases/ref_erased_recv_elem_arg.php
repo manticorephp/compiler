@@ -1,19 +1,18 @@
 <?php
-class CS { public array $h = []; public array $o = []; }
-class CS2 extends CS { public $extra = 1; }
-function run(array $running): void {
-    foreach ($running as $i => [$multi, &$responses]) {
-        foreach ($responses as $j => $r) {
-            while ($multi->h[$j] ?? false) {
-                $chunk = array_shift($multi->h[$j]);
-                echo "$i/$j: ", var_export($chunk, true), "\n";
-            }
-        }
+class V implements IteratorAggregate, ArrayAccess {
+    public array $vars = ['p' => ['a', 'b', 'c']];
+    public array $kids = [];
+    public function getIterator(): Traversable { return new ArrayIterator($this->kids); }
+    public function offsetExists(mixed $o): bool { return isset($this->kids[$o]); }
+    public function offsetGet(mixed $o): mixed { return $this->kids[$o]; }
+    public function offsetSet(mixed $o, mixed $v): void { $this->kids[$o] = $v; }
+    public function offsetUnset(mixed $o): void { unset($this->kids[$o]); }
+}
+function f(V $view) {
+    foreach ($view as $e) {
+        array_splice($e->vars['p'], -2, 0, 'ins');
     }
 }
-$a = new CS(); $a->h = [1 => ['x', 'y'], 2 => ['z']];
-$b = new CS2(); $b->h = [5 => ['p']];
-$ra = [1 => 'r1', 2 => 'r2'];
-$rb = [5 => 'r5'];
-run([[$a, &$ra], [$b, &$rb]]);
-var_dump($a->h, $b->h);
+$a = new V; $a['x'] = new V; $a['y'] = new V;
+f($a);
+echo json_encode($a['y']->vars), "\n";

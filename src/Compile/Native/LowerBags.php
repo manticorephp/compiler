@@ -104,6 +104,9 @@ trait LowerBags
                             $shape = 's|' . $s->object->type->toString() . '|' . $s->name->type->toString() . '|' . $vn->type->toString() . '|' . $s->type->toString()
                                 . ($ref instanceof \Compile\Mir\ArrayAccess_ ? '|ref:' . self::dynIndexType($ref->index->type)->toString() . ':' . $ref->type->toString() : ($ref instanceof \Compile\Mir\LoadLocal ? '|reflocal:' . $s->value->type->toString() : ''));
                         }
+                        // (a rebound closure's `$this` keeps its name in the helper, which lowers it as the bind's object)
+                        $on = !$unset && $s->object instanceof \Compile\Mir\LoadLocal && $s->object->name === 'this' && isset(self::$rebound[$fd->name]) ? 'this' : 'o';
+                        $shape .= $on === 'this' ? '|this' : '';
                         $sites++;
                         $perFn[$fd->name . '|' . $shape] = true;
                         $key = ($scope === '' ? $fd->name : $scope) . '|' . $shape;
@@ -117,7 +120,7 @@ trait LowerBags
                             if ($unset) {
                                 $p = [new \Compile\Mir\Param('o', $obj->type), new \Compile\Mir\Param('n', $nm->type)];
                             } else {
-                                $p = [new \Compile\Mir\Param('o', $obj->type), new \Compile\Mir\Param('n', $nm->type), new \Compile\Mir\Param('v', $vn->type, $ref !== null)];
+                                $p = [new \Compile\Mir\Param($on, $obj->type), new \Compile\Mir\Param('n', $nm->type), new \Compile\Mir\Param('v', $vn->type, $ref !== null)];
                                 if ($ref instanceof \Compile\Mir\ArrayAccess_) {
                                     $p[] = new \Compile\Mir\Param('x', self::dynIndexType($ref->index->type));
                                 }
@@ -129,7 +132,7 @@ trait LowerBags
                                 // (the REF cell shares the local's box: every caller hands the box)
                                 $p[2]->refKept = true;
                             }
-                            $lo = new \Compile\Mir\LoadLocal('o', $obj->type);
+                            $lo = new \Compile\Mir\LoadLocal($on, $obj->type);
                             $ln = new \Compile\Mir\LoadLocal('n', $nm->type);
                             if ($unset) {
                                 $inner = new \Compile\Mir\Unset_([new \Compile\Mir\DynProp_($lo, $ln, $s->targets[0]->type)], $s->type);
@@ -169,6 +172,12 @@ trait LowerBags
         return $extra === [] ? $fns : \array_merge($fns, $extra);
     }
 
+    /** A receiver the front end replaced with php's `Using $this when not in object context` throw: nothing after it runs, so no arm per class is lowered for the access. */
+    private static function throwsRecv(Node $o): bool
+    {
+        return $o instanceof \Compile\Mir\Call && $o->function === '__mir_throw_error';
+    }
+
     /** The helper's index parameter for `$o->$n = &$a[$i]`: an int or string key is passed as the cell it is anyway (an int and a cell key are one shape, one body). */
     private static function dynIndexType(Type $t): Type
     {
@@ -193,15 +202,16 @@ trait LowerBags
             $pre = '__closure_ndyn';
             $cls = '';
         } else {
-            if (\str_starts_with($n, '__') || \str_contains($n, '____')) {
-                // (compiler-synthesized `__mc_` / `__nat_` / `__mir_`, `C____clone`: names the lowering reads specially)
-                return ['', ''];
-            }
             $cls = '';
             for ($i = \strpos($n, '__', 1); $i !== false; $i = \strpos($n, '__', $i + 1)) {
                 if (isset($classes[\substr($n, 0, $i)])) {
                     $cls = \substr($n, 0, $i);
                 }
+            }
+            if (\str_contains($n, '____') || ($cls === '' && \str_starts_with($n, '__'))) {
+                // (compiler-synthesized `__mc_` / `__nat_` / `__mir_`, `C____clone`: names the lowering reads specially; a method of a
+                // user class named `__X` — twig's `__TwigTemplate_…` — is a method like any other)
+                return ['', ''];
             }
             $pre = $cls . '__ndyn';
             if ($cls === '' && \strpos($n, '__', 1) !== false) {
@@ -245,8 +255,7 @@ trait LowerBags
         } elseif (self::kind($s->value->type) === '') {
             return false;
         }
-        // (the rebound `$this` of a closure: its scope is the bind's)
-        return !($o instanceof \Compile\Mir\LoadLocal && $o->name === 'this' && isset(self::$rebound[$fd->name]));
+        return true;
     }
 
     /** Lowering the left of `??`: an undefined property reads as null ({@see LowerCells::cellCoalesce}). */
@@ -631,13 +640,19 @@ trait LowerBags
         if (self::kind($n->type) !== 'c') {
             $this->rejectNode($n);
         }
+        if (self::throwsRecv($n->object)) {
+            $this->expr($n->object);
+            return $this->cellConst(MemoryAbi::CELL_NULL);
+        }
         $mark = \count($this->tmpV);
         // a rebound closure's `$this` (LowerClosures::reboundThis): its members are not checked against a scope
         $any = $this->anyVis;
         $this->anyVis = $any || $this->reboundThis($n->object);
         [$c, $owned, $base] = $this->dynRecv($n->object, 'Attempt to read property on ');
         [$nm, $nmFresh] = $this->dynName($n->name);
-        $d = $this->dynReadByName($c, $nm, $base, self::kind($n->object->type) === 'o');
+        $h = self::dynWide($n->object->type) && self::kind($n->name->type) !== '' ? $this->cellShareDyn('R', $this->quietProp) : '';
+        // (a shared helper answers the same +1 cell the inline switch does: {@see LowerCellShare})
+        $d = $h !== '' ? $this->cellShareCall($h, $c, $n->line, [$this->strLocal($nm)]) : $this->dynReadByName($c, $nm, $base, self::kind($n->object->type) === 'o');
         $this->holdCellResult($d);
         $this->anyVis = $any;
         $this->truncTmp($mark);
@@ -686,6 +701,21 @@ trait LowerBags
             }
             $this->start($ok);
         }
+        foreach (['name', 'value'] as $ep) {
+            // an enum case: `name` (and `value` of a backed one) read the case tables; an enum need not be a class of the table
+            $isEp = $this->f->newBlock();
+            $aft = $this->f->newBlock();
+            $this->strIsLitBytes($nm, $ep, $isEp, $aft);
+            $this->start($isEp);
+            $ed = $this->cellEnumProp($c, $ep);
+            $this->br($aft);
+            if ($ed !== null) {
+                $this->start($ed[1]);
+                $this->emit(new LirOp('mov', $d, [$ed[0]]));
+                $this->br($join);
+            }
+            $this->start($aft);
+        }
         $name = $this->bindCellRecv($c);
         /** @var string[] $classes */
         $classes = [];
@@ -721,7 +751,30 @@ trait LowerBags
             $cd = $this->ct->classes[$k];
             $get = $this->ct->methodFn($k, '__get');
             if ($get !== '') {
-                // an undeclared name: php's __get with it
+                // an undeclared name: php's __get with it (under `??` / isset only when `__isset` says it is set)
+                $isFn = $this->quietProp ? $this->ct->methodFn($k, '__isset') : '';
+                if ($isFn !== '') {
+                    $fi = $this->callees[$isFn] ?? null;
+                    if ($fi === null || self::kind($fi->returnType) !== 'i') {
+                        $this->reject('__isset of a dynamic name (untyped result)', $k);
+                    }
+                    $t = $this->callMethod($isFn, $this->expr($recv), [$this->strLocal($nm)], $this->stmtLive);
+                    $res = $this->cellJoinVreg('c');
+                    $yes = $this->f->newBlock();
+                    $no = $this->f->newBlock();
+                    $jn = $this->f->newBlock();
+                    $this->emit(new LirOp('cbr', -1, [$t], 0, true, '', 'ne', $yes->id, $no->id));
+                    $this->start($no);
+                    $this->emit(new LirOp('mov', $res, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+                    $this->br($jn);
+                    $this->start($yes);
+                    $r = $this->magicGet(new PropertyAccess_($recv, '', Type::cell()), $get, true, $this->strLocal($nm));
+                    $this->cellRetain($r);
+                    $this->emit(new LirOp('mov', $res, [$r]));
+                    $this->br($jn);
+                    $this->start($jn);
+                    return $res;
+                }
                 $r = $this->magicGet(new PropertyAccess_($recv, '', Type::cell()), $get, true, $this->strLocal($nm));
                 $this->cellRetain($r);
                 return $r;
@@ -938,6 +991,10 @@ trait LowerBags
 
     private function dynPropIsset(\Compile\Mir\DynProp_ $t): int
     {
+        if (self::throwsRecv($t->object)) {
+            $this->expr($t->object);
+            return $this->kInt(0);
+        }
         if (self::kind($t->object->type) === 'o' && self::mayBeNull($t->object) && !isset($this->nonNullRecv[\spl_object_id($t)])) {
             if ($this->freshObj($t->object)) {
                 $this->reject('isset of a dynamic property of a nullable object', $t->object->type->toString());
@@ -963,6 +1020,17 @@ trait LowerBags
         $mark = \count($this->tmpV);
         [$c, $owned, $base] = $this->dynRecv($t->object, '');
         [$nm, $nmFresh] = $this->dynName($t->name);
+        if (self::dynWide($t->object->type) && self::kind($t->name->type) !== '' && ($h = $this->cellShareDyn('D', false)) !== '') {
+            $d = $this->cellShareCall($h, $c, $t->line, [$this->strLocal($nm)]);
+            $this->truncTmp($mark);
+            if ($nmFresh) {
+                $this->release($nm);
+            }
+            if ($owned) {
+                $this->cellDrop($c);
+            }
+            return $d;
+        }
         $magic = function (string $k, Node $recv) use ($nm): int {
             $fn = $this->ct->methodFn($k, '__isset');
             $fd = $this->callees[$fn] ?? null;
@@ -973,7 +1041,10 @@ trait LowerBags
         };
         $arm = function (string $k, Node $recv, int $cid) use ($nm, $magic): int {
             $cd = $this->ct->classes[$k];
-            return $this->nameSwitch($k, $nm, 'i', function (string $p) use ($k, $recv, $magic): int {
+            return $this->nameSwitch($k, $nm, 'i', function (string $p) use ($k, $recv, $magic, $cd): int {
+                if ($this->hookFn(Type::obj($k), $p, 'get') !== '') {
+                    return $this->hookedIsset($recv, $k, $p);
+                }
                 $g = $this->propKeyOf($k, $p, '__isset');
                 if (\str_starts_with($g, 'magic:')) {
                     return $magic($k, $recv);
@@ -998,13 +1069,82 @@ trait LowerBags
                 return $d;
             });
         };
-        $d = $this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '', $base);
+        $d = $this->f->newVreg();
+        $jn = $this->f->newBlock();
+        $this->dynEnumIsset($c, $nm, $d, $jn);
+        $this->emit(new LirOp('mov', $d, [$this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '', $base)]));
+        $this->br($jn);
+        $this->start($jn);
         $this->truncTmp($mark);
         if ($nmFresh) {
             $this->release($nm);
         }
         if ($owned) {
             $this->cellDrop($c);
+        }
+        return $d;
+    }
+
+    /**
+     * `isset($e->name)` / `->value` of an enum case in cell `$c` (an enum need not be a class of the table): true into `$d`
+     * and on to `$join` when the name is one the case's enum has; any other receiver or name falls through.
+     */
+    private function dynEnumIsset(int $c, int $nm, int $d, LirBlock $join): void
+    {
+        $obj = $this->f->newBlock();
+        $rest = $this->f->newBlock();
+        $t = $this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT);
+        $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $obj->id, $rest->id));
+        $this->start($obj);
+        $cid = $this->cellCid($c);
+        foreach (['name', 'value'] as $ep) {
+            $isEp = $this->f->newBlock();
+            $aft = $this->f->newBlock();
+            $this->strIsLitBytes($nm, $ep, $isEp, $aft);
+            $this->start($isEp);
+            foreach (self::$enumDefs as $en) {
+                if ($ep === 'name' || $en->backing !== '') {
+                    $hit = $this->f->newBlock();
+                    $next = $this->f->newBlock();
+                    $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($en->classId)], 0, false, '', 'eq', $hit->id, $next->id));
+                    $this->start($hit);
+                    $this->emit(new LirOp('const', $d, [], 1));
+                    $this->br($join);
+                    $this->start($next);
+                }
+            }
+            $this->br($aft);
+            $this->start($aft);
+        }
+        $this->br($rest);
+        $this->start($rest);
+    }
+
+    /** `isset` of a slot-less property with a get hook: the hook runs, a non-null result is set. */
+    private function hookedIsset(Node $recv, string $k, string $p): int
+    {
+        $fn = $this->hookFn(Type::obj($k), $p, 'get');
+        $rt = $this->callee($fn)->returnType;
+        $rk = self::kind($rt);
+        $v = $this->expr(new PropertyAccess_($recv, $p, $rt));
+        $d = $this->f->newVreg();
+        if ($rk === 'c') {
+            $this->emit(new LirOp('cset', $d, [$v, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
+            $this->cellDrop($v);
+        } elseif ($rk === 'o') {
+            $this->emit(new LirOp('cset', $d, [$v], 0, true, '', 'ne'));
+            $this->objRelease($v);
+        } elseif ($rk === 's') {
+            $this->emit(new LirOp('cset', $d, [$v, $this->nullStr()], 0, false, '', 'ne'));
+            $this->release($v);
+        } elseif ($rk === 'i' || $rk === 'f') {
+            $this->emit(new LirOp('const', $d, [], 1));
+        } elseif ($rk === 'a') {
+            // (an array is never null; the hook's +1 is released)
+            $this->emit(new LirOp('const', $d, [], 1));
+            $this->arrRelease($v);
+        } else {
+            $this->reject('isset of a hooked property returning ' . $rt->toString(), $k);
         }
         return $d;
     }
@@ -1032,8 +1172,12 @@ trait LowerBags
      */
     private function dynPropStore(\Compile\Mir\StoreDynProp_ $n): int
     {
+        if (self::throwsRecv($n->object)) {
+            $this->expr($n->object);
+            return $this->kInt(0);
+        }
         $h = self::$dynOut[\spl_object_id($n)] ?? '';
-        if ($h !== '' && !$this->anyVis && isset($this->callees[$h]) && !($n->object instanceof \Compile\Mir\LoadLocal && $this->reboundThis($n->object))) {
+        if ($h !== '' && !$this->anyVis && isset($this->callees[$h])) {
             // a statement the shared helper of this function's shape lowers ({@see outlineDynStores}): receiver, name, value, then the call
             $rs = $n->value instanceof \Compile\Mir\RefCell_ ? $n->value->refSource : null;
             $call = new \Compile\Mir\Call($h, $rs instanceof \Compile\Mir\ArrayAccess_ ? [$n->object, $n->name, $rs->array, $rs->index] : [$n->object, $n->name, $rs instanceof \Compile\Mir\LoadLocal ? $rs : $n->value], Type::void());

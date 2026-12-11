@@ -6,6 +6,7 @@ use Compile\MemoryAbi;
 use Compile\Mir\ArrayAccess_;
 use Compile\Mir\Block;
 use Compile\Mir\Call;
+use Compile\Mir\DynProp_;
 use Compile\Mir\FunctionDef;
 use Compile\Mir\IntConst;
 use Compile\Mir\Foreach_;
@@ -46,14 +47,40 @@ trait LowerCellShare
     /** @var array<string, bool> a property name some class declares non-public (a helper of it is per scope) */
     private static array $cellNonPublic = [];
 
+    /** A dynamic-name receiver typed with more concrete descendants than this reads through the shared helper, as a cell receiver does. */
+    private const DYN_WIDE_CLASSES = 8;
+
+    /** @var array<string, int> class → the concrete classes that are it or extend it (parent chain; an interface has none here) */
+    private static array $descCount = [];
+
+    /** A dynamic-name receiver of type `$t`: an object cell, or an object of a class whose inline switch would hold an arm per descendant and name. */
+    private static function dynWide(Type $t): bool
+    {
+        $k = self::kind($t);
+        if ($k === 'c') {
+            return true;
+        }
+        if ($k !== 'o') {
+            return false;
+        }
+        $c = $t->kind === Type::KIND_OBJ ? \ltrim($t->class ?? '', '\\') : '';
+        return !isset(self::$descCount[$c]) || self::$descCount[$c] > self::DYN_WIDE_CLASSES;
+    }
+
+    /** @var array<string, int> a property name → the concrete classes declaring it (a cell read of it has an arm per class) */
+    private static array $propClasses = [];
+
     /** @var array<int, bool> `spl_object_id` of a property read under `??` / isset: lowered quietly */
     private static array $cellQuiet = [];
 
     /** @var array<int, string> `spl_object_id` of a property node that is an isset (`i`) or unset (`u`) target, not a read */
     private static array $cellProbe = [];
 
-    /** @var array<string, int> lowercased method name → the most required arguments of any method of that name (-1: one takes a reference, is variadic or static: its calls keep the inline switch) */
+    /** @var array<string, int> lowercased method name → the most required arguments of any method of that name */
     private static array $cellMeth = [];
+
+    /** @var array<string, int> lowercased method name → the first argument position some method of that name takes by reference or variadically: a site passing more arguments keeps the inline switch (a helper would pass a copy) */
+    private static array $cellMethRef = [];
 
     /** @var array<string, bool> a lowercased method name some class declares non-public (a helper of it is per scope) */
     private static array $cellNonPublicM = [];
@@ -74,15 +101,27 @@ trait LowerCellShare
     private static function cellShareBegin(array $classes, array $fns = []): void
     {
         self::$cellMeth = [];
+        self::$cellMethRef = [];
         self::$cellNonPublicM = [];
+        self::$descCount = [];
+        foreach ($classes as $cd) {
+            if ($cd->isAbstract) {
+                continue;
+            }
+            for ($p = $cd; $p !== null; $p = $p->parent !== '' ? ($classes[$p->parent] ?? null) : null) {
+                self::$descCount[$p->name] = (self::$descCount[$p->name] ?? 0) + 1;
+            }
+        }
         foreach ($classes as $cd) {
             foreach ($cd->methodMeta as $mm) {
                 $l = \strtolower($mm->name);
-                $bad = $mm->isStatic;
-                foreach ($mm->params as $pm) {
-                    $bad = $bad || $pm->byRef || $pm->variadic;
+                $ref = \PHP_INT_MAX;
+                foreach ($mm->params as $j => $pm) {
+                    if ($pm->byRef || $pm->variadic) {
+                        $ref = \min($ref, $j);
+                    }
                 }
-                self::cellMethNote($l, $bad ? -1 : $mm->requiredParams());
+                self::cellMethNote($l, $mm->requiredParams(), $ref);
                 if ($mm->visibility !== 'public') {
                     self::$cellNonPublicM[$l] = true;
                 }
@@ -90,30 +129,39 @@ trait LowerCellShare
         }
         // (a body whose name ends in a method's: the by-reference / variadic ones and the required count, whatever meta says)
         foreach ($fns as $fd) {
-            $bad = false;
+            $ref = \PHP_INT_MAX;
             $req = 0;
             $open = true;
+            $off = ($fd->params[0]->name ?? '') === 'this' ? 1 : 0;
             foreach ($fd->params as $i => $pp) {
-                $bad = $bad || $pp->byRef || $pp->variadic;
+                if ($pp->byRef || $pp->variadic) {
+                    $ref = \min($ref, \max(0, $i - $off));
+                }
                 if ($open && $pp->default === null && !$pp->variadic) {
                     $req = $i;
                 } else {
                     $open = false;
                 }
             }
-            if (!$bad && $req <= 0) {
+            if ($ref === \PHP_INT_MAX && $req <= 0) {
                 continue;
             }
             $nm = $fd->name;
             for ($i = \strpos($nm, '__'); $i !== false; $i = \strpos($nm, '__', $i + 1)) {
-                self::cellMethNote(\strtolower(\substr($nm, $i + 2)), $bad ? -1 : $req);
+                self::cellMethNote(\strtolower(\substr($nm, $i + 2)), $req, $ref);
             }
         }
         self::$cellWant = [];
         self::$cellQuiet = [];
         self::$cellProbe = [];
         self::$cellNonPublic = [];
+        self::$propClasses = [];
         foreach ($classes as $cd) {
+            if (!$cd->isAbstract) {
+                foreach ($cd->propertyMeta as $meta) {
+                    self::$propClasses[$meta->name] = (self::$propClasses[$meta->name] ?? 0) + 1;
+                }
+            }
             foreach ($cd->propertyMeta as $slot => $meta) {
                 if ($meta->visibility !== 'public') {
                     self::$cellNonPublic[(string)$slot] = true;
@@ -134,7 +182,7 @@ trait LowerCellShare
             self::cellQuietChain($n->left);
         } elseif ($n instanceof Isset_) {
             foreach ($n->targets as $t) {
-                if ($t instanceof PropertyAccess_) {
+                if ($t instanceof PropertyAccess_ || $t instanceof DynProp_) {
                     self::$cellProbe[\spl_object_id($t)] = 'i';
                     self::cellQuietChain($t->object);
                 } elseif ($t instanceof ArrayAccess_) {
@@ -144,7 +192,7 @@ trait LowerCellShare
         }
         if ($n instanceof Unset_) {
             foreach ($n->targets as $t) {
-                if ($t instanceof PropertyAccess_) {
+                if ($t instanceof PropertyAccess_ || $t instanceof DynProp_) {
                     self::$cellProbe[\spl_object_id($t)] = 'u';
                 } elseif ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'c') {
                     $ix = IntConst::asWritten($t->index);
@@ -201,28 +249,53 @@ trait LowerCellShare
             }
             return;
         }
-        if (!($n instanceof PropertyAccess_) || self::kind($n->object->type) !== 'c' || $scope === '') {
+        if ($n instanceof DynProp_ && $scope !== '' && self::dynWide($n->object->type) && self::kind($n->name->type) !== ''
+            && !($n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$fd->name]))) {
+            $k = self::$cellProbe[\spl_object_id($n)] ?? 'R';
+            if ($k !== 'u') {
+                $q = $k === 'R' && isset(self::$cellQuiet[\spl_object_id($n)]);
+                $key = self::$cellNonPublic !== [] ? $scope : '';
+                $stem = $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell';
+                $k = $k === 'i' ? 'D' : 'R';
+                self::$cellWant[self::cellHelperName($k, '', $q, Type::string_(), $key, $stem)] = new CellHelperSpec($k, '', $q, Type::string_(), $fd->name, null);
+            }
             return;
         }
-        if ($n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$fd->name])) {
+        if (!($n instanceof PropertyAccess_) || $scope === '') {
+            return;
+        }
+        $rb = $n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$fd->name]);
+        if (self::kind($n->object->type) !== 'c' && !$rb) {
             return;
         }
         $key = isset(self::$cellNonPublic[$n->property]) ? $scope : '';
         $stem = $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell';
         $k = self::$cellProbe[\spl_object_id($n)] ?? 'r';
         if ($k === 'r') {
-            // a property read keeps its inline switch: the owned result a helper hands back is a frame-held slot, which a
-            // fiber abandoned while suspended never drops (leak_fiber), where the inline string read is a borrow
+            // a read keeps its inline switch while few classes declare the name: the owned result a helper hands back is a
+            // frame-held slot, which a fiber abandoned while suspended never drops (leak_fiber), where the inline string
+            // read is a borrow. A wide name (an arm per class at every site) reads through the helper, quiet or not.
+            if ((self::$propClasses[$n->property] ?? 0) > self::DYN_WIDE_CLASSES) {
+                foreach ([false, true] as $q) {
+                    self::$cellWant[self::cellHelperName('r', $n->property, $q, null, $key . ($rb ? '|this' : ''), $stem)] = new CellHelperSpec('r', $n->property, $q, null, $fd->name, null, [], null, -1, false, $rb);
+                }
+            }
+            return;
+        }
+        if ($rb) {
             return;
         }
         $q = false;
         self::$cellWant[self::cellHelperName($k, $n->property, $q, null, $key, $stem)] = new CellHelperSpec($k, $n->property, $q, null, $fd->name, null);
     }
 
-    private static function cellMethNote(string $l, int $req): void
+    private static function cellMethNote(string $l, int $req, int $ref): void
     {
         $old = self::$cellMeth[$l] ?? 0;
-        self::$cellMeth[$l] = $old < 0 || $req < 0 ? -1 : ($req > $old ? $req : $old);
+        self::$cellMeth[$l] = $req > $old ? $req : $old;
+        if ($ref < (self::$cellMethRef[$l] ?? \PHP_INT_MAX)) {
+            self::$cellMethRef[$l] = $ref;
+        }
     }
 
     /**
@@ -233,12 +306,20 @@ trait LowerCellShare
     private static function cellMethodMode(MethodCall_ $n): int
     {
         $need = self::$cellMeth[\strtolower($n->method)] ?? 0;
-        if ($need < 0 || \count($n->args) < $need) {
+        $why = \getenv('NBE_SHARE_WHY') === '1';
+        $ref = self::$cellMethRef[\strtolower($n->method)] ?? \PHP_INT_MAX;
+        if (\count($n->args) > $ref) {
+            if ($why) {
+                \fwrite(\STDERR, 'share-skip ' . $n->method . (' argc ' . (string)\count($n->args) . ' reaches a by-ref/variadic parameter at ' . (string)$ref) . "\n");
+            }
             return 0;
         }
         $mode = 1;
         foreach ($n->args as $a) {
             if ($a instanceof Spread_ || self::kind($a->type) === '') {
+                if ($why) {
+                    \fwrite(\STDERR, 'share-skip ' . $n->method . ($a instanceof Spread_ ? ' spread arg' : ' untyped arg ' . $a->kind) . "\n");
+                }
                 return 0;
             }
             if (!self::dupSafeArg($a)) {
@@ -246,6 +327,15 @@ trait LowerCellShare
             }
         }
         return $mode;
+    }
+
+    /**
+     * Does the site pass fewer arguments than some method of that name requires: its helper takes the site's " in FILE on line N" as a
+     * last parameter, for the ArgumentCountError an arm of such a class raises ({@see LowerCellObjects::cellRecvArgs}).
+     */
+    private static function cellMethShort(MethodCall_ $n): bool
+    {
+        return \count($n->args) < (self::$cellMeth[\strtolower($n->method)] ?? 0);
     }
 
     /** The result type a method-call helper answers for a site of type `$t`: a cell for any boxed class, void for none. */
@@ -274,10 +364,11 @@ trait LowerCellShare
             $args[] = $a->type;
         }
         $res = self::cellMethodResult($n->type);
-        $sig = $n->method . '|' . \implode(',', \array_map(static fn(Type $t): string => $t->toString(), $args)) . '|' . $res->toString() . '|' . (string)$n->srcArgc;
+        $short = self::cellMethShort($n);
+        $sig = $n->method . '|' . \implode(',', \array_map(static fn(Type $t): string => $t->toString(), $args)) . '|' . $res->toString() . '|' . (string)$n->srcArgc . ($short ? '|short' : '');
         $hm = self::cellHelperName('m', $sig, false, null, $key, $stem);
         $hk = $mode === 2 ? self::cellHelperName('k', $n->method, false, null, $key, $stem) : '';
-        return [$hm, $hk, new CellHelperSpec('m', $n->method, false, null, $owner, null, $args, $res, $n->srcArgc), new CellHelperSpec('k', $n->method, false, null, $owner, null)];
+        return [$hm, $hk, new CellHelperSpec('m', $n->method, false, null, $owner, null, $args, $res, $n->srcArgc, $short), new CellHelperSpec('k', $n->method, false, null, $owner, null)];
     }
 
     /**
@@ -298,9 +389,9 @@ trait LowerCellShare
     /** Mark the property reads of a `??` left / isset target chain: they are lowered with {@see $quietProp}. */
     private static function cellQuietChain(Node $n): void
     {
-        while ($n instanceof PropertyAccess_ || $n instanceof ArrayAccess_) {
+        while ($n instanceof PropertyAccess_ || $n instanceof ArrayAccess_ || $n instanceof DynProp_) {
             self::$cellQuiet[\spl_object_id($n)] = true;
-            $n = $n instanceof PropertyAccess_ ? $n->object : $n->array;
+            $n = $n instanceof ArrayAccess_ ? $n->array : $n->object;
         }
     }
 
@@ -324,7 +415,7 @@ trait LowerCellShare
             $k = $sp->kind;
             $t = $sp->ix;
             $cell = Type::cell();
-            $p = [new Param('o', $cell)];
+            $p = [new Param($sp->thisRecv ? 'this' : 'o', $cell)];
             if ($t !== null) {
                 $p[] = new Param('x', $t);
             }
@@ -340,6 +431,9 @@ trait LowerCellShare
                 foreach ($sp->args as $i => $at) {
                     $p[] = new Param('a' . (string)$i, $at);
                     $la[] = new LoadLocal('a' . (string)$i, $at);
+                }
+                if ($sp->short) {
+                    $p[] = new Param('__at', Type::string_());
                 }
                 foreach ($p as $pp) {
                     $pp->nullHinted = true;
@@ -364,10 +458,18 @@ trait LowerCellShare
                 self::cellRegister($h, $sp);
                 continue;
             }
+            if ($k === 'R' || $k === 'D') {
+                $a = new DynProp_(new LoadLocal('o', $cell), new LoadLocal('x', $t), $cell);
+                $rt = $k === 'R' ? $cell : Type::bool_();
+                $hd = new FunctionDef($h, $p, $rt, new Block([new Return_($k === 'R' ? $a : new Isset_([$a], Type::bool_()), Type::void())], Type::void()));
+                $fns[] = $hd;
+                self::cellRegister($h, $sp);
+                continue;
+            }
             if ($t !== null) {
                 $a = new ArrayAccess_(new LoadLocal('o', $cell), new LoadLocal('x', $t), $cell);
             } else {
-                $a = new PropertyAccess_(new LoadLocal('o', $cell), $sp->prop, $cell);
+                $a = new PropertyAccess_(new LoadLocal($sp->thisRecv ? 'this' : 'o', $cell), $sp->prop, $cell);
             }
             if ($k === 'u' || $k === 'n') {
                 $body = new Unset_([$a], Type::void());
@@ -409,7 +511,7 @@ trait LowerCellShare
     }
 
     /** The helper for kind `$k` the current site calls ('' = lower the switch inline here). */
-    private function cellShareFor(string $k, string $prop, bool $quiet, ?Type $ix): string
+    private function cellShareFor(string $k, string $prop, bool $quiet, ?Type $ix, bool $thisRecv = false): string
     {
         if ($this->inCellHelper || $this->fd->isPrelude || StdlibSource::owns($this->fn)) {
             return '';
@@ -422,8 +524,23 @@ trait LowerCellShare
                 return '';
             }
             $key = isset(self::$cellNonPublic[$prop]) ? $scope : '';
-            $h = self::cellHelperName($k, $prop, $quiet, null, $key, $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell');
+            $h = self::cellHelperName($k, $prop, $quiet, null, $key . ($thisRecv ? '|this' : ''), $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell');
         }
+        return isset($this->callees[$h]) && isset(self::$cellHelpers[$h]) ? $h : '';
+    }
+
+    /** The helper for a dynamic-name read (`R`) / isset (`D`) of a cell receiver at the current site ('' = the inline switch). */
+    private function cellShareDyn(string $k, bool $quiet): string
+    {
+        if ($this->inCellHelper || $this->anyVis || $this->fd->isPrelude || StdlibSource::owns($this->fn)) {
+            return '';
+        }
+        [$scope, $pre] = self::dynScope($this->fd, $this->ct->classes);
+        if ($scope === '') {
+            return '';
+        }
+        $key = self::$cellNonPublic !== [] ? $scope : '';
+        $h = self::cellHelperName($k, '', $quiet, Type::string_(), $key, $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell');
         return isset($this->callees[$h]) && isset(self::$cellHelpers[$h]) ? $h : '';
     }
 
@@ -531,7 +648,7 @@ trait LowerCellShare
         foreach ($extra as $e) {
             $args[] = $e;
         }
-        $call = new Call($h, $args, $k === 'g' || $k === 'r' ? Type::cell() : ($k === 'c' ? Type::int_() : ($k === 'u' || $k === 'n' || $k === 'o' || $k === 'k' ? Type::void() : Type::bool_())));
+        $call = new Call($h, $args, $k === 'g' || $k === 'r' || $k === 'R' ? Type::cell() : ($k === 'c' ? Type::int_() : ($k === 'u' || $k === 'n' || $k === 'o' || $k === 'k' ? Type::void() : Type::bool_())));
         $call->line = $line;
         return $this->expr($call);
     }

@@ -93,6 +93,7 @@ final class Program
         \Compile\Stats::line('native fixups');
         $fns = Lower::reachable($module);
         \Compile\Stats::line('native reachable: ' . (string)\count($fns) . ' functions');
+        MemTrace::mark('reachable', 'fns=' . (string)\count($fns));
         self::$refCells = $module->hasRefCells || self::refForms($fns) || Lower::dynRefUsed($fns);
         $dump = (string)\getenv('NBE_MIR');
         if ($dump !== '') {
@@ -147,6 +148,7 @@ final class Program
                 $par = false;
                 $byWorker = self::lowerParallel($lower, $fns, $rt, $verify);
                 \Compile\Stats::line('native lowering workers: ' . (string)\count($byWorker) . ' functions');
+                MemTrace::mark('lowering workers answered');
             }
             if (isset(Lower::$refusals[$fd->name])) {
                 continue;
@@ -187,7 +189,10 @@ final class Program
             }
             $lirs[] = $lf;
         }
+        MemTrace::mark('merged, before settle');
         $lower->settle($rt);
+        MemTrace::mark('settled');
+        MemTrace::census('lowered', $lirs);
         if (\Compile\Stats::reporting()) {
             $ops = 0;
             $cv = 0;
@@ -195,16 +200,28 @@ final class Program
             $nb = 0;
             foreach ($lirs as $lf) {
                 $cv += \count($lf->cellVregs);
-                $nb += $lf->skel !== null ? Skel::blockCount($lf) : \count($lf->blocks);
+                $nb += Skel::has($lf) ? Skel::blockCount($lf) : \count($lf->blocks);
                 $ops += Inline::size($lf);
                 $bytes += \strlen((string)$lf->parked);
             }
             \Compile\Stats::line('native lowered: ' . (string)\count($lirs) . ' functions, ' . (string)$ops . ' ops, ' . (string)$nb . ' blocks, ' . (string)$cv . ' cell vregs, '
                 . (string)\intdiv($bytes, 1 << 20) . ' MB parked (park ' . (string)\intdiv(self::$parkUs, 1000) . ' ms)');
         }
+        MemTrace::mark('stats block done');
         if (Lower::$refusals !== []) {
             \fwrite(\STDERR, Lower::refusalReport());
-            throw new \RuntimeException('native: ' . (string)\count(Lower::$refusals) . ' functions refused (NBE_REFUSE_ALL)');
+            if (\getenv('NBE_REFUSE_ALL') !== 'stub') {
+                throw new \RuntimeException('native: ' . (string)\count(Lower::$refusals) . ' functions refused (NBE_REFUSE_ALL)');
+            }
+            // NBE_REFUSE_ALL=stub: a refused function traps when called (a program that never reaches it runs)
+            foreach (Lower::$refusals as $rfn => $_) {
+                if (!isset(Lower::$refusedExterns[$rfn])) {
+                    $sb = new LirBuilder(Lower::symbol($rfn));
+                    $sb->trap();
+                    $sb->ret();
+                    $lirs[] = $sb->f;
+                }
+            }
         }
         foreach (Lower::$dead as $name) {
             $sb = new LirBuilder(Lower::symbol($name));
@@ -212,6 +229,7 @@ final class Program
             $sb->ret();
             $lirs[] = $sb->f;
         }
+        MemTrace::mark('lowering done, before static inits');
         $lower->staticInits($lirs);
         $rt->functions(Lower::runtimeRoots($lirs));
         foreach ($lower->raiseFunctions() as $rf) {
@@ -242,6 +260,7 @@ final class Program
         if ($rt->needsTostr) {
             $lirs[] = $lower->tostrFunction();
         }
+        MemTrace::mark('late functions made');
         Inline::$trace = \getenv('NBE_INLINE_TRACE') === '1';
         $knobs = \getenv('NBE_INLINE');
         if (\is_string($knobs) && $knobs !== '') {
@@ -255,6 +274,7 @@ final class Program
         $rt->throwables = $lower->throwableNames();
         $rt->handlers = \implode(',', \array_keys($lower->handlers));
         $rt->messageOffset = $lower->messageOffset();
+        $rt->messageCell = isset(self::$tref['Exception::message']) || isset(self::$tref['Error::message']);
         self::$lowerUs = \intdiv(\hrtime(true) - $tl, 1000);
         // every body is lowered: the MIR is garbage before optimization and selection grow the LIR
         $void = \Compile\Mir\Type::void();
@@ -281,11 +301,14 @@ final class Program
         $module->functions = [];
         $module->classes = [];
         \Compile\Stats::line('native MIR released');
+        MemTrace::mark('MIR released');
         $p = self::link($lirs, $rt, $data, \getenv('NBE_EH_ASSERT') === '1', $ptrData, $relocs, $rwData);
         $p->debug->names = $names;
         $p->debug->unit = $unit;
         $p->libs = $libs;
+        MemTrace::mark('link done');
         self::emitObjects($p);
+        MemTrace::mark('objects written');
         return $p;
     }
 
@@ -448,6 +471,9 @@ final class Program
         $failMsg = '';
         $whyFail = 'the workers could not start';
         $left = \count($chunks);
+        $mtSkel = 0;
+        $mtParked = 0;
+        $mtResumeOps = 0;
         /** @var list<array{0: int, 1: int}> $gev */
         $gev = [[\hrtime(true), 0]];
         $wtr = \getenv('NBE_CHUNK_TRACE') === '1' && \getenv('NBE_TIME') === '1';
@@ -503,6 +529,15 @@ final class Program
             }
             $f = Wire::unpack($res);
             $skels = Skel::unwire($f[1], $w);
+            if (MemTrace::on()) {
+                $mtSkel += \strlen($f[1]);
+                for ($mk = 0, $mn = (int)$f[4], $mat = 5; $mk < $mn; $mk++, $mat += 4) {
+                    $mtParked += \strlen($f[$mat + 3]);
+                }
+                if ($left % 1500 === 0) {
+                    MemTrace::mark('lowering results', 'left=' . (string)$left . ' skelWire=' . (string)($mtSkel >> 20) . 'MB parked=' . (string)($mtParked >> 20) . 'MB');
+                }
+            }
             self::$parkUs += (int)$f[2];
             self::$lowerCpuUs += (int)$f[3];
             $nf = (int)$f[4];
@@ -510,7 +545,7 @@ final class Program
             for ($k = 0; $k < $nf; $k++) {
                 $lf = new LirFunc($f[$at + 1], $f[$at + 2]);
                 $lf->parked = $f[$at + 3];
-                PartCache::parkedHead($lf->parked, $lf);
+                PartCache::parkedHead($lf->parked, $lf, true);
                 $lf->skel = $skels[$k];
                 $out[(int)$f[$at]] = $lf;
                 $at += 4;
@@ -519,11 +554,17 @@ final class Program
             for (; $at + 2 < $nr; $at += 3) {
                 $g = new LirFunc($f[$at], $f[$at + 1]);
                 PartCache::decodeLir($f[$at + 2], $g);
+                if (MemTrace::on()) {
+                    $mtResumeOps += Inline::size($g);
+                }
+                // parked like every other body: kept whole, a resume body is as big as its generator
+                self::park($g);
                 $resumes[] = $g;
             }
             $left--;
         }
         self::ganttLine('lowering', $gev, \hrtime(true));
+        MemTrace::mark('lowering results received');
         /** @var list<string> $deltas */
         $deltas = [];
         for ($w = 0; $w < $n; $w++) {
@@ -574,6 +615,7 @@ final class Program
                 throw $e;
             }
         }
+        MemTrace::mark('deltas merged', 'resumes=' . (string)\count($resumes) . ' resumeOps=' . (string)$mtResumeOps);
         foreach ($resumes as $g) {
             $lower->genResumes[] = $g;
         }
@@ -592,6 +634,7 @@ final class Program
     {
         $lower->parFork($rt);
         $lower->genResumes = [];
+        MemTrace::mark('lowering worker start');
         while (true) {
             $msg = Wire::recv($in);
             if ($msg === null) {
@@ -599,6 +642,7 @@ final class Program
             }
             $f = Wire::unpack($msg);
             if ($f[0] === 'Q') {
+                MemTrace::mark('lowering worker end');
                 /** @var list<string> $dfields */
                 $dfields = ['D', $lower->parDelta($rt)];
                 foreach (Lower::$refusals as $rfn => $rmsg) {
@@ -775,14 +819,20 @@ final class Program
             }
         }
         \Compile\Stats::line('native link start');
+        MemTrace::census('link start', $lirs);
         $leaves = EhVerify::leaves($lirs);
         \Compile\Stats::line('native eh leaves');
+        MemTrace::mark('eh leaves', 'leaves=' . (string)\count($leaves));
         /** @var array<string, bool> $tolerant */
         $tolerant = [];
+        $mtN = 0;
         foreach ($lirs as $lf) {
+            if (++$mtN % 40000 === 0) {
+                MemTrace::mark('eh strip at', (string)$mtN);
+            }
             // a parked body: stripped on its skeleton; a cleanup function's over the skeleton as blocks for the
             // moment (tolerate inserts checks), kept compact again after
-            $skel = $lf->skel !== null;
+            $skel = Skel::has($lf);
             if ($skel && !self::cleanup($lf->symbol)) {
                 Skel::strip($lf, $leaves);
                 continue;
@@ -810,6 +860,7 @@ final class Program
             }
         }
         \Compile\Stats::line('native eh tolerate + strip');
+        MemTrace::mark('eh strip');
         if ($assert) {
             foreach ($lirs as $lf) {
                 if (!isset($tolerant[$lf->symbol]) && $lf->parked === null) {
@@ -825,6 +876,7 @@ final class Program
         }
         $inl = new Inline($lirs, $leaves, $relocs);
         \Compile\Stats::line('native inline built');
+        MemTrace::mark('inline built');
         $time = \getenv('NBE_TIME') === '1';
         $cache = Inline::$trace ? null : PartCache::open();
         // objects mode (docs/design/native/object-chunks.md): every function selected, one object per lowering chunk;
@@ -838,9 +890,11 @@ final class Program
         /** @var array<string, list<string>> $pre chunk-cache hits: symbol → its bundle entry */
         $pre = self::$objOn && $cache !== null && self::$chunkOf !== [] ? self::chunkHits($lirs, $inl, $cache, $assert, $p) : [];
         \Compile\Stats::line('native chunk hits done');
+        MemTrace::mark('chunk hits done');
         // the skeletons are read: each parked body is next read whole, from its text
         Skel::release($lirs);
         \Compile\Stats::line('native inline graph');
+        MemTrace::mark('inline graph (skeletons released)');
         $inline = !isset(Optimize::$off['inline']);
         self::$openCache = $cache;
         self::$inl = $inl;
@@ -880,6 +934,7 @@ final class Program
                 }
             }
         }
+        MemTrace::mark('inline loop done');
         if (\Compile\Stats::reporting()) {
             $ops = 0;
             foreach ($lirs as $lf) {
@@ -891,6 +946,7 @@ final class Program
         }
         if (self::$objOn) {
             self::layoutObjects($p, $lirs, $pre, $inl, $cache !== null);
+            MemTrace::mark('objects laid out');
             $lirs = [];
         }
         if ($inline && !self::$objOn) {
@@ -1696,12 +1752,14 @@ final class Program
         self::$worker = true;
         self::$pending = [];
         self::$writer = 0;
+        MemTrace::mark('inline worker start');
         while (true) {
             $msg = Wire::recv($in);
             if ($msg === null) {
                 return;
             }
             if ($msg === Wire::pack(['Q'])) {
+                MemTrace::mark('inline worker end');
                 $cache = self::$openCache;
                 if ($cache !== null) {
                     self::writeEntries($cache, false);
@@ -2133,6 +2191,7 @@ final class Program
             }
             $paths[] = $path;
         }
+        MemTrace::mark('chunks indexed', 'todo=' . (string)\count($todo));
         self::writeChunks($p, $todo, $members);
         $p->objectPaths = $paths;
         $p->index = $index;

@@ -332,10 +332,11 @@ trait LowerTypes
         $fields = [];
         $nullable = [];
         $list = true;
+        $anyOpt = false;
         foreach ($t->args as $i => $v) {
             $keyStr = $t->keys[$i];
             $opt = \str_ends_with($keyStr, \Semantic\SourceType::OPT);
-            if ($opt) { $keyStr = \substr($keyStr, 0, \strlen($keyStr) - 1); }
+            if ($opt) { $keyStr = \substr($keyStr, 0, \strlen($keyStr) - 1); $anyOpt = true; }
             if (Type::isIntKey($keyStr)) {
                 $key = (int)$keyStr;
             } else {
@@ -354,7 +355,9 @@ trait LowerTypes
                 }
             }
         }
-        if (!$sealed || \count($fields) === 0) {
+        // an optional key marks the claim open: the value may carry keys the docblock never names, so its listed
+        // fields must not become one element class over the buffer (a cell value would be stringified)
+        if (!$sealed || $anyOpt || \count($fields) === 0) {
             return $list ? Type::vec(Type::cell()) : Type::assoc(Type::string_(), Type::cell());
         }
         return Type::shapeOf($fields, $nullable, true);

@@ -144,6 +144,7 @@ trait LowerClosures
     /** A dynamic call with a spread or named arguments: `(callee, args array)` → cell (+1), and its array builders. */
     public const DYN_ARR = '__nat_call_arr';
     public const DYN_SPREAD = '__nat_spread';
+    public const DYN_SPREAD_SET = '__nat_spread_set';
     /** A `call_user_func_array` argument array ({@see \Compile\Mir\Spread_::$bound}): php's message for a positional entry after a named one. */
     public const DYN_SPREAD_BOUND = '__nat_spread_bound';
     public const DYN_SPREAD_REF = '__nat_spread_ref';
@@ -293,6 +294,18 @@ trait LowerClosures
                     // the slot's declared type too (`array<class-string, array{get: \Closure}>`), as staticPropTypes below
                     $n->declared = $ed;
                 }
+                foreach ($n->children() as $c) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        foreach ($m->globalDefaults as $def) {
+            // a static property default (`array<string, callable>` of function names): its literal's types too
+            /** @var Node[] $stack */
+            $stack = [$def];
+            while ($stack !== []) {
+                $n = \array_pop($stack);
+                $n->type = self::eraseType($n->type) ?? $n->type;
                 foreach ($n->children() as $c) {
                     $stack[] = $c;
                 }
@@ -696,9 +709,13 @@ trait LowerClosures
             }
         }
         if ($n instanceof \Compile\Mir\ArrayLit) {
+            $spread = false;
             foreach ($n->elements as $el) {
                 if ($el->value instanceof \Compile\Mir\Spread_) {
                     $need[] = self::DYN_SPREAD;
+                    $spread = true;
+                } elseif ($spread && $el->key !== null) {
+                    $need[] = self::DYN_SPREAD_SET;
                     break;
                 }
             }
@@ -780,6 +797,10 @@ trait LowerClosures
         if ($n instanceof Call && $n->function === 'is_callable') {
             self::$dynCalls = true;
             $need[] = self::IS_CALLABLE;
+            if (\count($n->args) >= 3) {
+                $need[] = self::CALLABLE_NAME;
+                $need[] = self::CALLABLE_SYNTAX;
+            }
         }
         foreach ($need as $x) {
             if (!isset($byName[$x]) && $collect) {
@@ -1135,7 +1156,7 @@ trait LowerClosures
     private const BI_SIGS = ['strlen' => [['s'], 'i'], 'strtoupper' => [['s'], 's'], 'strtolower' => [['s'], 's'],
         'ord' => [['s'], 'i'], 'chr' => [['i'], 's'], 'intval' => [['c'], 'i'], 'floatval' => [['c'], 'f'],
         'is_int' => [['c'], 'b'], 'is_float' => [['c'], 'b'], 'is_string' => [['c'], 'b'], 'is_bool' => [['c'], 'b'],
-        'is_null' => [['c'], 'b'], 'is_array' => [['c'], 'b'], 'is_object' => [['c'], 'b'], 'sqrt' => [['f'], 'f'],
+        'is_null' => [['c'], 'b'], 'is_array' => [['c'], 'b'], 'is_object' => [['c'], 'b'], 'is_callable' => [['c'], 'b'], 'sqrt' => [['f'], 'f'],
         'floor' => [['f'], 'f'], 'ceil' => [['f'], 'f'], 'abs' => [['c'], 'c'], 'sizeof' => [['c'], 'i'],
         'intdiv' => [['i', 'i'], 'i'], 'count' => [['c'], 'i'],
         'max' => [['c', 'c'], 'c'], 'min' => [['c', 'c'], 'c'], 'str_repeat' => [['s', 'i'], 's'],
@@ -1356,8 +1377,11 @@ trait LowerClosures
                 $this->emit(new LirOp('mov', $this->local('this'), [$this->aluK('andi', $w, MemoryAbi::CELL_PAYLOAD_MASK)]));
                 continue;
             }
-            if ($p === null || $k === '' || ($p->type->kind !== Type::KIND_UNKNOWN && self::kind($p->type) !== $k)) {
-                $this->reject('closure capture ' . (string)$i, $t->toString());
+            // a by-ref capture the front end widened to a cell inside the body only: the box is the OUTER variable's, so
+            // its class is the capture's (the body's loads are retyped below; a store of another class is refused there)
+            $boxWide = $p !== null && $p->byRef && $k !== 'c' && self::kind($p->type) === 'c';
+            if ($p === null || $k === '' || (!$boxWide && $p->type->kind !== Type::KIND_UNKNOWN && self::kind($p->type) !== $k)) {
+                $this->reject('closure capture ' . (string)$i, $t->toString() . ' param ' . ($p === null ? 'none' : $p->type->toString()));
             }
             $this->localKind[$p->name] = $k;
             $this->paramNames[$p->name] = true;
@@ -2087,7 +2111,8 @@ trait LowerClosures
             }
             $tags = ['s' => MemoryAbi::CELL_TAG_PTR, 'a' => MemoryAbi::CELL_TAG_ARRAY, 'o' => MemoryAbi::CELL_TAG_OBJ];
             if (isset($tags[$hk]) && self::enumOf($have) === null) {
-                return $this->boxPayload($d, $tags[$hk]);
+                // a `?C` result answering NULL is the null cell, not an object cell over a null pointer
+                return $hk === 'o' ? $this->objCell($d) : $this->boxPayload($d, $tags[$hk]);
             }
         }
         if ($hk === 'c' && \in_array($want, ['i', 'f', 's', 'a', 'o'], true)) {
@@ -2525,7 +2550,10 @@ trait LowerClosures
                 // the front end made each a reference first: a block ending in the local, LowerFns::lowerRefSpread)
                 $op = $a->operand;
                 $last = $op instanceof Block && $op->stmts !== [] ? $op->stmts[\count($op->stmts) - 1] : $op;
-                if ($byRef && $last instanceof LoadLocal && self::kind($last->type) === 'a' && self::cellElems($last->type) && isset($this->callees[self::DYN_SPREAD_REF])) {
+                // a borrowed param / capture named nowhere else is spread by value: a by-ref target's writes land in a copy nothing reads
+                $lent = $last instanceof LoadLocal && isset($this->paramNames[$last->name]) && !$this->ownsBuffer($last->name, true)
+                    && self::namedCount($this->fd->body, $last->name, $last) === 0;
+                if ($byRef && !$lent && $last instanceof LoadLocal && self::kind($last->type) === 'a' && self::cellElems($last->type) && isset($this->callees[self::DYN_SPREAD_REF])) {
                     // the block's statements (the promotion loop) run first: the argument array stays a fresh call result
                     foreach ($op instanceof Block ? \array_slice($op->stmts, 0, -1) : [] as $st) {
                         $this->stmt($st);
@@ -2798,8 +2826,17 @@ trait LowerClosures
             }
             if ($acc !== null && $el->key !== null && !($el->key instanceof \Compile\Mir\StringConst && !\is_numeric($el->key->value))) {
                 // (a string key after a spread is kept by the spread of the elements after it, as the literal keeps it; an
-                // integer key would be renumbered)
-                $this->reject('keyed element after a spread', '');
+                // integer or computed key would be renumbered there: it is set as `$acc[$k] = $v`)
+                if (!isset($this->callees[self::DYN_SPREAD_SET])) {
+                    $this->reject('keyed element after a spread (' . self::DYN_SPREAD_SET . ' not loaded)', '');
+                }
+                if ($cur !== []) {
+                    $acc = new Call(self::DYN_SPREAD, [$acc, new \Compile\Mir\ArrayLit($cur, $vt)], $vt);
+                    $cur = [];
+                }
+                $acc = new Call(self::DYN_SPREAD_SET, [$acc, $el->key, $el->value], $vt);
+                $acc->line = $n->line;
+                continue;
             }
             $cur[] = $el;
         }
@@ -2823,7 +2860,7 @@ trait LowerClosures
         if (!self::typedElems($n->type) && !($n->type->isArray() && $n->type->element !== null && self::kind($n->type->element) === 'a')) {
             return $a;
         }
-        $t = $this->typedConv($a, $n->type, $this->lit(''), $this->lit(''));
+        $t = $this->typedConv($a, $n->type, $this->convPre($n->type), $this->lit(' given'));
         $this->checkExc($this->stmtLive);
         $this->arrRelease($a);
         return $t;
@@ -2855,7 +2892,9 @@ trait LowerClosures
             $this->truncTmp($m2);
             return $this->aluK('andi', $r, MemoryAbi::CELL_PAYLOAD_MASK);
         }
-        $v = $prefix !== '' ? $this->unboxTo($t, $r, $prefix, $suffix) : $this->unboxTo($t, $r, 'Return value must be of type ' . $t->toString(), ' returned');
+        // (a string slot is also a `?string` one: the type erases null, so a null cell is the null string)
+        $nul = $t->kind === Type::KIND_STRING;
+        $v = $prefix !== '' ? $this->unboxTo($t, $r, $prefix, $suffix, $nul) : $this->unboxTo($t, $r, 'Return value must be of type ' . $t->toString(), ' returned', $nul);
         $this->truncTmp($m2);
         $this->cellDrop($r);
         return $v;
@@ -2877,6 +2916,21 @@ trait LowerClosures
             [$c, $raw] = $this->boxNode($a[0]);
             $this->cellCoOwn($a[0], $c, $raw);
             return $c;
+        }
+        if ($fn === 'is_callable' && \count($a) === 3 && $a[2] instanceof LoadLocal && self::kind($a[2]->type) === 's' && self::kind($a[0]->type) !== ''
+            && isset($this->callees[self::CALLABLE_SYNTAX]) && isset($this->callees[self::CALLABLE_NAME])) {
+            // the textual name out-parameter (the front end gave it a string local; `$syntax_only` is read as false, a full check):
+            // the callable is evaluated once, as a cell
+            $mark = \count($this->tmpV);
+            [$c, $owned] = $this->cellRecv($a[0], []);
+            $recv = new LoadLocal($this->bindCellRecv($c), Type::cell());
+            $this->expr(new StoreLocal($a[2]->name, $this->synth(self::CALLABLE_NAME, [$recv], Type::string_(), $n), Type::string_()));
+            $r = $this->userCall($this->synth(self::CALLABLE_SYNTAX, [$recv, $a[1]], Type::bool_(), $n));
+            $this->truncTmp($mark);
+            if ($owned) {
+                $this->cellDrop($c);
+            }
+            return $r;
         }
         if ($fn === 'is_callable' && (\count($a) === 1 || \count($a) === 2)) {
             $k = self::kind($a[0]->type);
@@ -3187,6 +3241,10 @@ trait LowerClosures
         '__nat_tref_w' => true, '__nat_tref_s' => true, '__nat_tref_val' => true, '__nat_tref_put' => true, '__nat_tref_isa' => true,
         '__nat_a_refs' => true, '__nat_spread_c' => true, '__nat_elem_ref' => true];
     public const IS_CALLABLE = '__nat_is_callable';
+    /** is_callable's textual name (prelude/native/callables.php). */
+    public const CALLABLE_NAME = '__nat_callable_name';
+    /** is_callable's `$syntax_only` form (prelude/native/callables.php). */
+    public const CALLABLE_SYNTAX = '__nat_is_callable_syntax';
     public const XH_DISPATCH = '__nat_xh_dispatch';
     public const XH_STACK = '__nat_xh_stack';
 

@@ -29,13 +29,10 @@ trait LowerBuiltins
     {
         $name = $n->function;
         $argc = \count($n->args);
-        if ($name === 'var_dump' && $argc > 1 && isset($this->callees[Routes::VAR_DUMP_LIST])) {
+        if ($name === 'var_dump' && ($argc > 1 || self::hasSpread($n->args)) && isset($this->callees[Routes::VAR_DUMP_LIST])) {
             /** @var \Compile\Mir\ArrayElement_[] $els */
             $els = [];
             foreach ($n->args as $a) {
-                if ($a->kind === \Compile\Mir\Node::KIND_SPREAD) {
-                    $this->reject('builtin var_dump with a spread', '');
-                }
                 $els[] = new \Compile\Mir\ArrayElement_(null, $a);
             }
             return $this->userCall($this->synth(Routes::VAR_DUMP_LIST, [new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))], Type::void(), $n));
@@ -384,7 +381,8 @@ trait LowerBuiltins
             return $name === 'strlen' || $name === 'ord' ? $this->kInt(0) : $this->nullStr();
         }
         if (isset(StdRuntime::CURSOR_MODES[$name]) && $argc === 1 && (self::kind($a[0]->type) === 'a'
-            || (self::kind($a[0]->type) === 'c' && (($a[0] instanceof \Compile\Mir\LoadLocal && !$this->isRef($a[0]->name) && isset($this->locals[$a[0]->name]))
+            || (self::kind($a[0]->type) === 'c' && (($a[0] instanceof \Compile\Mir\LoadLocal && ($this->isRef($a[0]->name) || isset($this->locals[$a[0]->name])))
+                || $a[0] instanceof \Compile\Mir\PropertyAccess_
                 || $a[0] instanceof \Compile\Mir\ArrayAccess_)))) {
             return $this->cursorOp($n);
         }
@@ -950,7 +948,7 @@ trait LowerBuiltins
             return $this->aluK('addi', $d, MemoryAbi::STRING_HEADER_SIZE);
         }
         if ($name === 'substr' && ($argc === 2 || $argc === 3) && \in_array(self::kind($a[0]->type), ['s', 'c', 'i', 'f'], true)
-            && (self::kind($a[1]->type) === 'i' || self::kind($a[1]->type) === 'c') && ($argc === 2 || self::kind($a[2]->type) === 'i' || self::kind($a[2]->type) === 'c'
+            && \in_array(self::kind($a[1]->type), ['i', 'c', 'f'], true) && ($argc === 2 || \in_array(self::kind($a[2]->type), ['i', 'c', 'f'], true)
                 || $a[2] instanceof NullConst)) {
             $mark = \count($this->tmpV);
             $cellS = self::kind($a[0]->type) !== 's';
@@ -962,7 +960,7 @@ trait LowerBuiltins
                 $this->holdIfFresh($a[0], $s);
                 $this->nullStrArg('substr', 1, 'string', $s);
             }
-            $st = self::kind($a[1]->type) === 'c' ? $this->numOf($a[1], 'i') : $this->expr($a[1]);
+            $st = self::kind($a[1]->type) === 'c' ? $this->numOf($a[1], 'i') : $this->truncInt($a[1]);
             $has = $argc === 3 && !($a[2] instanceof NullConst);
             $hv = $this->kInt($has ? 1 : 0);
             if ($has && self::kind($a[2]->type) === 'c') {
@@ -974,7 +972,7 @@ trait LowerBuiltins
                     $this->cellDrop($c);
                 }
             } else {
-                $ln = $has ? $this->expr($a[2]) : $this->kInt(0);
+                $ln = $has ? $this->truncInt($a[2]) : $this->kInt(0);
             }
             $this->truncTmp($mark);
             $d = $this->call(StdRuntime::SUBSTR, [$s, $st, $ln, $hv], 's');
@@ -984,6 +982,18 @@ trait LowerBuiltins
             return $d;
         }
         return -1;
+    }
+
+    /** An int parameter's argument: a float (`substr($s, 0, floor($n / 2))`) is php's truncation toward zero. */
+    private function truncInt(Node $n): int
+    {
+        $v = $this->expr($n);
+        if (self::kind($n->type) !== 'f') {
+            return $v;
+        }
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('f2i', $d, [$v]));
+        return $d;
     }
 
     /**
@@ -1229,7 +1239,7 @@ trait LowerBuiltins
      */
     private function foreachCell(Foreach_ $fe): void
     {
-        if ($fe->byRef || $fe->iterClass !== '') {
+        if ($fe->byRef) {
             $this->reject('foreach', $fe->array->type->toString());
         }
         $owned = false;
@@ -1456,7 +1466,7 @@ trait LowerBuiltins
                 // one: converted to the claim's class (the same buffer, retained, when its hint already is), held to
                 // the end of the statement as the borrow the read answers
                 $this->raiseUsed['TypeError'] = true;
-                $v = $this->typedConv($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK), $n->type, $this->lit(''), $this->lit(''));
+                $v = $this->typedConv($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK), $n->type, $this->convPre($n->type), $this->lit(' given'));
                 $this->checkExc($this->stmtLive);
                 $this->holdCellResult($this->boxPayload($v, MemoryAbi::CELL_TAG_ARRAY));
                 return $v;
@@ -2132,7 +2142,13 @@ trait LowerBuiltins
             // separates the buffer and boxes it back into the local
             $this->raiseUsed['TypeError'] = true;
             $a = $this->unboxPtr(Type::vec(Type::cell()), $this->expr($base), $n->function . '(): Argument #1 ($array) must be of type array', ' given');
-            if ($mode >= 2 && $base instanceof \Compile\Mir\ArrayAccess_) {
+            if ($mode >= 2 && $base instanceof \Compile\Mir\ArrayAccess_ && (self::kind($base->array->type) === 'c' || self::erasedElems($base->array->type))) {
+                // a cell element of a cell (`end($link['constraints'])` over a mixed row): the level opened through its cell parents, the
+                // checked array separated, its box written back and the levels closed (the cursor moves in the buffer the box holds)
+                $this->cellBaseCheck($base);
+                $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base)], 'i');
+                $this->cellBaseWrite($base, $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY));
+            } elseif ($mode >= 2 && $base instanceof \Compile\Mir\ArrayAccess_) {
                 // a cell element (`end($m[1])` of a `preg_match_all` out array): its array separated in place, parents first
                 $sep = clone $base;
                 $sep->type = Type::vec(Type::cell());
@@ -2577,10 +2593,21 @@ trait LowerBuiltins
             $this->start($this->f->newBlock());
             return $this->kInt(0);
         }
-        if (!($base instanceof \Compile\Mir\LoadLocal) || $this->isRef($base->name) || !isset($this->locals[$base->name])
-            || !$this->ownsBuffer($base->name, true) || $n->index->kind === \Compile\Mir\Node::KIND_NULL_CONST
-            || self::kind($n->value->type) !== 's') {
+        // `$this->types[$i] = 'b'` over a string property: the slot owns its buffer as a local does
+        $pa = $base instanceof \Compile\Mir\PropertyAccess_ && $base->object instanceof \Compile\Mir\LoadLocal && !$this->isRef($base->object->name)
+            && self::kind($base->type) === 's' && self::kind($base->object->type) === 'o' ? $base : null;
+        if ($n->index->kind === \Compile\Mir\Node::KIND_NULL_CONST || self::kind($n->value->type) !== 's'
+            || ($pa === null && (!($base instanceof \Compile\Mir\LoadLocal) || $this->isRef($base->name) || !isset($this->locals[$base->name])
+            || !$this->ownsBuffer($base->name, true)))) {
             $this->reject('string offset write', $base->type->toString());
+        }
+        $pc = '';
+        if ($pa !== null) {
+            $pc = $this->objClass($pa->object);
+            $this->slotOf($pc, $pa->property);
+            if (self::kind($this->slotType($pc, $pa->property)) !== 's') {
+                $this->reject('string offset write', $base->type->toString());
+            }
         }
         // a cell offset (a local re-kinded at a join): php's offset rules, as a read's ({@see strAt})
         $cellKey = $n->index->type->kind === Type::KIND_CELL;
@@ -2598,6 +2625,19 @@ trait LowerBuiltins
         $this->raiseIf('eq', $vl, 0, true, 'Error', 'Cannot assign an empty string to a string offset');
         $c = $this->f->newVreg();
         $this->emit(new LirOp('ldb', $c, [$v]));
+        if ($pa !== null) {
+            $po = $this->expr($pa->object);
+            $this->readonlyGuard($pc, $pa->property, $po);
+            $r = $this->call(StdRuntime::STR_SET, [$this->expr($pa), $i, $c], 's');
+            $this->offsetRaise($r, 'eq', $i, 'Illegal string offset ');
+            $this->emit(new LirOp('st', -1, [$r, $po], $this->slotOf($pc, $pa->property)));
+            $res = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $res, [$v]));
+            if ($this->freshStr($n->value)) {
+                $this->release($v);
+            }
+            return $res;
+        }
         $l = $this->locals[$base->name];
         // a cell local the front end narrowed to a string here: its payload, re-boxed after the write
         $cellLocal = ($this->localKind[$base->name] ?? '') === 'c';

@@ -92,7 +92,7 @@ trait LowerArrays
         $el = $base->element;
         $h = ($el !== null && $el->kind !== Type::KIND_UNKNOWN) ? self::hintOf($el) : self::hintOf($value);
         if ($h < 0) {
-            $this->reject('array element', $base->toString());
+            $this->reject('array element', $base->toString() . ' <- ' . $value->toString());
         }
         return $h;
     }
@@ -387,6 +387,18 @@ trait LowerArrays
             if ($own) {
                 $this->cellDrop($c);
             }
+            return $w;
+        }
+        if (self::kind($v->type) === 'c' && $slot === 'f') {
+            // a cell into a float slot (`$a[$k] = $d += 1.5`, `$d` a float widened to a cell): its float value
+            $own = $this->cellOwned($v);
+            $c = $this->cellOf($v);
+            $fv = $this->call(CellRuntime::TO_FLOAT, [$c], 'f');
+            if ($own) {
+                $this->cellDrop($c);
+            }
+            $w = $this->f->newVreg();
+            $this->emit(new LirOp('fbits', $w, [$fv]));
             return $w;
         }
         $w = $this->elemWord($v, $slot);
@@ -1106,10 +1118,12 @@ trait LowerArrays
             // `isset($this->undeclared[$k])`: the property level reads quietly (php's isset raises nothing)
             $q0 = $this->quietProp;
             $qi0 = $this->quietInit;
+            // the co-owned base temp (SpillFreshBases) of `isset($this->p[$k])` tests the property, it does not read it
+            if ($pb instanceof \Compile\Mir\StoreLocal && \str_starts_with($pb->name, '__fb_')) { $pb = $pb->value; }
             if ($t instanceof ArrayAccess_ && $pb instanceof \Compile\Mir\PropertyAccess_) {
                 $this->quietProp = true;
                 // (an uninitialized typed array property holds the empty buffer: not set, no Error)
-                $this->quietInit = self::kind($pb->type) === 'a';
+                $this->quietInit = \in_array(self::kind($pb->type), ['a', 'c', 'o'], true);
             }
             if ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'o') {
                 $h = $this->offsetCall($t->array, 'offsetExists', $t->index, null, Type::bool_());
@@ -1542,9 +1556,12 @@ trait LowerArrays
             return $d;
         }
         if (($fk === 'i' || $fk === 'f') && self::kind($l->type) === $fk && $l->type->kind !== Type::KIND_NULL
-            && ($l instanceof IntConst || $l instanceof \Compile\Mir\FloatConst || $l instanceof \Compile\Mir\BoolConst
+            && ($l instanceof IntConst || $l instanceof \Compile\Mir\FloatConst || $l instanceof \Compile\Mir\BoolConst || $l instanceof Call
+            || $l instanceof \Compile\Mir\MethodCall_ || $l instanceof \Compile\Mir\StaticCall_
+            || \in_array($l->kind, [Node::KIND_TERNARY, Node::KIND_NOT, Node::KIND_CMP], true)
             || ($l instanceof LoadLocal && !$this->isRef($l->name) && $this->definedBefore($l->name, $n)))) {
             // an int / float / bool value is never null (a nullable one is a cell): the left itself
+            // (`$d && $d['k'] ?? null`: `??` binds below `&&`, its left a bool)
             return $fk === 'f' ? $this->asF($l) : $this->expr($l);
         }
         if ((\in_array($fk, ['i', 'f', 's'], true) || (\in_array($fk, ['a', 'o'], true) && $l instanceof \Compile\Mir\PropertyAccess_ && $this->polyProp($l->object->type, $l->property, '__get'))
@@ -2093,6 +2110,10 @@ trait LowerArrays
                 return $r;
             }
         }
+        if ($base instanceof \Compile\Mir\PropertyAccess_ && $this->ifaceRecv($base->object)) {
+            // `$m->table[$k] = v` over an interface receiver (the property is its implementors'): the receiver as a cell, one arm per class
+            return $this->cellRecvStoreElement($n);
+        }
         if ($base instanceof \Compile\Mir\PropertyAccess_ && ($this->reboundThis($base->object) || $this->closureThisLacks($base))) {
             // `$this->p[$k] = v` in a closure a bind hands another class's object (`Closure::bind(fn () => …, $options,
             // $options)`): the bound object's class at run time, through the cell receiver's switch
@@ -2142,7 +2163,7 @@ trait LowerArrays
             && self::cellElems($n->value->type) && self::typedElems($inner)) {
             // a cell list into a slot whose arrays hold one class (`array<string, bool[]>`, `T[][]`): converted, as a
             // typed parameter converts it, so a later typed read of the element is not a cell word
-            $t = $this->typedConv($w, $inner, $this->lit(''), $this->lit(''));
+            $t = $this->typedConv($w, $inner, $this->convPre($inner), $this->lit(' given'));
             $this->arrRelease($w);
             $w = $t;
         }
@@ -2385,10 +2406,19 @@ trait LowerArrays
     /**
      * `$o->p` the front end typed by what the slot holds while the slot itself is a cell (a typed property a reference is
      * taken to, {@see Program::$tref}): the same access typed cell, so a write / unset through it takes the cell-slot
-     * path; null for any other base.
+     * path; null for any other base. An element chain over such a slot (`$o->p[$k][$i]`): every level typed cell too.
      */
-    private function cellSlotView(Node $base): ?\Compile\Mir\PropertyAccess_
+    private function cellSlotView(Node $base): ?Node
     {
+        if ($base instanceof ArrayAccess_ && !($base->array instanceof \Compile\Mir\PropertyAccess_ && self::kind($base->array->type) === 'c')) {
+            if (($in = $this->cellSlotView($base->array)) === null) {
+                return null;
+            }
+            $lv = clone $base;
+            $lv->array = $in;
+            $lv->type = Type::cell();
+            return $lv;
+        }
         if (!($base instanceof \Compile\Mir\PropertyAccess_) || self::kind($base->type) === 'c' || self::kind($base->object->type) !== 'o') {
             return null;
         }
@@ -2526,7 +2556,7 @@ trait LowerArrays
             $this->start($set);
             $p = $this->unboxPtr(Type::vec(Type::cell()), $c, '$' . $n->name . ' must be of type array', ' given');
             if (self::typedElems($n->type)) {
-                $this->emit(new LirOp('mov', $t, [$this->typedConv($p, $n->type, $this->lit(''), $this->lit(''))]));
+                $this->emit(new LirOp('mov', $t, [$this->typedConv($p, $n->type, $this->convPre($n->type), $this->lit(' given'))]));
                 $this->checkExc($this->stmtLive);
             } else {
                 // a cell-element local: the buffer when it holds cells (or is empty), else a cell copy of it
@@ -2563,7 +2593,7 @@ trait LowerArrays
         if (self::cellElems($v->type) && self::typedElems($n->type) && isset($this->ownLocals[$n->name]) && !($v instanceof ArrayLit && $v->elements === [])) {
             // a cell-element array into a typed-element local (`/** @var string[] $t */ $t = mixed_array()`): the
             // elements converted into a fresh buffer of the local's class (php's values are typeless; LLVM rebuilds too)
-            $t = $this->typedConv($r, $n->type, $this->lit(''), $this->lit(''));
+            $t = $this->typedConv($r, $n->type, $this->convPre($n->type), $this->lit(' given'));
             $this->checkExc($this->stmtLive);
             if (self::freshArr($v)) {
                 $this->arrRelease($r);
@@ -2667,7 +2697,7 @@ trait LowerArrays
             // a typed claim is not a typed buffer (`array<string, int>` built from cell stores comes CELL-hinted): the
             // loop walks the buffer converted to its class — the same one, retained, when its hint already is
             $this->raiseUsed['TypeError'] = true;
-            $tv = $this->typedConv($arr, $fe->array->type, $this->lit(''), $this->lit(''));
+            $tv = $this->typedConv($arr, $fe->array->type, $this->convPre($fe->array->type), $this->lit(' given'));
             $this->checkExc($this->stmtLive);
             if ($owned) {
                 $this->arrRelease($arr);

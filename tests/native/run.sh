@@ -34,18 +34,19 @@ if [ -n "$linux" ]; then tmp=$(mktemp -d "$root/.nbe-linux.XXXXXX"); else tmp=$(
 trap 'rm -rf "$tmp"' EXIT
 # one case: compile (and run, on this host); a failed compile leaves <name>.cfail
 one() {
-  local name=$1 src="$root/tests/native/cases/$1.php" chk=${NBE_CHECK:-} out ext=o
+  local name=$1 src="$root/tests/native/cases/$1.php" chk=${NBE_CHECK:-} out ext=o ud=
   grep -q '^// @nbe-check' "$src" && chk=1
+  grep -q '^// @allow-undefined-traps' "$src" && ud=--allow-undefined-traps
   # a case whose reach the one-round static stdlib demand misses (lazy ghosts reach ReflectionClass: preg_match_all, str_getcsv, opendir ...) compiles with two rounds
   grep -q '^// @nbe-rounds' "$src" && export NBE_ROUNDS=2
   if [ -n "$linux" ]; then
     [ -n "$asm" ] && ext=s
     # a case whose FFI bindings name a library (preg_*: pcre2-8) gets <out>.ldflags beside the object
-    NBE_CHECK=$chk "$mc" compile --backend=native --os linux $arch $jobs $asm --quiet "$src" -o "$tmp/$name.$ext" 2> "$tmp/$name.cerr" \
+    NBE_CHECK=$chk "$mc" compile --backend=native --os linux $arch $jobs $asm $ud --quiet "$src" -o "$tmp/$name.$ext" 2> "$tmp/$name.cerr" \
       || touch "$tmp/$name.cfail"
     return
   fi
-  if ! NBE_CHECK=$chk "$mc" compile --backend=native $arch $jobs $asm --quiet "$src" -o "$tmp/$name" 2> "$tmp/$name.cerr"; then
+  if ! NBE_CHECK=$chk "$mc" compile --backend=native $arch $jobs $asm $ud --quiet "$src" -o "$tmp/$name" 2> "$tmp/$name.cerr"; then
     touch "$tmp/$name.cfail"; return
   fi
   { "$tmp/$name" > "$tmp/$name.out" 2> "$tmp/$name.err"; echo $? > "$tmp/$name.rc"; } 2> /dev/null

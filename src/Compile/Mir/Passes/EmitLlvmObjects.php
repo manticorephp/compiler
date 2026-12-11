@@ -7833,9 +7833,32 @@ trait EmitLlvmObjects
             // `isset($obj[$k])` on an ArrayAccess object → `offsetExists()`.
             if ($aa->array->type->kind === Type::KIND_OBJ
                 && $this->isArrayAccessClass($aa->array->type->class ?? '')) {
-                $mc = new \Compile\Mir\MethodCall_($aa->array, 'offsetExists', [$this->keyAsWritten($aa->array, $aa->index)], Type::bool_());
-                $out = $this->emitMethodCall($mc);
+                $recv = $aa->array;
+                // a typed property still unset holds null: php's isset over it is false, no Error
+                $guard = $recv->kind === Node::KIND_STORE_LOCAL && \str_starts_with($recv->name, '__fb_')
+                    && $recv->value->kind === Node::KIND_PROPERTY_ACCESS;
+                $out = '';
+                if ($guard) {
+                    $out = $this->emitNode($recv) . $this->coerceToPtr();
+                    $isNull = $this->ssa->allocReg();
+                    $res = $this->ssa->allocReg();
+                    $callL = $this->ssa->allocLabel('ie.call');
+                    $endL = $this->ssa->allocLabel('ie.end');
+                    $out .= '  ' . $res . " = alloca i64\n  store i64 0, ptr " . $res . "\n";
+                    $out .= '  ' . $isNull . ' = icmp eq ptr ' . $this->lastValue . ", null\n";
+                    $out .= '  br i1 ' . $isNull . ', label %' . $endL . ', label %' . $callL . "\n" . $callL . ":\n";
+                    $recv = new \Compile\Mir\LoadLocal($recv->name, $recv->type);
+                }
+                $mc = new \Compile\Mir\MethodCall_($recv, 'offsetExists', [$this->keyAsWritten($aa->array, $aa->index)], Type::bool_());
+                $out .= $this->emitMethodCall($mc);
                 $out .= $this->coerceToI64();
+                if ($guard) {
+                    $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $res . "\n  br label %" . $endL . "\n" . $endL . ":\n";
+                    $lv = $this->ssa->allocReg();
+                    $out .= '  ' . $lv . ' = load i64, ptr ' . $res . "\n";
+                    $this->lastValue = $lv;
+                    $this->lastValueType = 'i64';
+                }
                 $cmp = $this->ssa->allocReg();
                 $out .= '  ' . $cmp . ' = icmp ne i64 ' . $this->lastValue . ", 0\n";
                 $z = $this->ssa->allocReg();
@@ -13271,6 +13294,11 @@ trait EmitLlvmObjects
         if ($n->kind === Node::KIND_ARRAY_ACCESS) {
             $this->markInitLvalue($n->array);
             $this->markInitReads($n->index);
+            return;
+        }
+        // the co-owned base temp of `isset($this->p[$k])` ({@see SpillFreshBases}) tests, it does not read
+        if ($n->kind === Node::KIND_STORE_LOCAL && \str_starts_with($n->name, '__fb_')) {
+            $this->markInitLvalue($n->value);
             return;
         }
         $this->markInitReads($n);

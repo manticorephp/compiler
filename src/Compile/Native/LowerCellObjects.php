@@ -40,6 +40,8 @@ trait LowerCellObjects
         $a = new ArrayAccess_(new LoadLocal($this->bindCellRecv($c), $n->array->type), $n->index, $n->type);
         $a->line = $n->line;
         $a->missThrows = $n->missThrows;
+        $a->probe = $n->probe;
+        $a->destructure = $n->destructure;
         return $a;
     }
 
@@ -266,7 +268,11 @@ trait LowerCellObjects
         if ($rk === 'o') {
             return $this->objCell($r);
         }
-        return $this->boxPayload($r, $rk === 's' ? MemoryAbi::CELL_TAG_PTR : MemoryAbi::CELL_TAG_ARRAY);
+        if ($rk === 's') {
+            // a `?string` method answering null (0 or the NULL_STR word) is the null cell
+            return $this->boxTyped($r, $t)[0];
+        }
+        return $this->boxPayload($r, MemoryAbi::CELL_TAG_ARRAY);
     }
 
     /** An object pointer as a cell: NULL (a `?C` result) is the null cell. */
@@ -425,7 +431,11 @@ trait LowerCellObjects
             if ($shared[1] !== '') {
                 $this->cellShareCall($shared[1], $c, $n->line);
             }
-            $call = new \Compile\Mir\Call($shared[0], \array_merge([new LoadLocal($this->bindCellRecv($c), Type::cell())], $n->args), $want === '' ? Type::void() : self::cellMethodResult($n->type));
+            $sargs = \array_merge([new LoadLocal($this->bindCellRecv($c), Type::cell())], $n->args);
+            if (self::cellMethShort($n)) {
+                $sargs[] = new \Compile\Mir\StringConst($this->fd->file !== '' && $n->line > 0 ? ' in ' . $this->fd->file . ' on line ' . (string)$n->line : '', Type::string_());
+            }
+            $call = new \Compile\Mir\Call($shared[0], $sargs, $want === '' ? Type::void() : self::cellMethodResult($n->type));
             $call->line = $n->line;
             $call->ownLive = $n->ownLive;
             $d = $this->expr($call);
@@ -516,8 +526,24 @@ trait LowerCellObjects
                 // `count()` is untyped): boxed, then php's conversion to the site's class
                 return $this->typedResult($n->type, $this->cellMark($this->ownedCell($r, $rt)));
             }
+            if ($tk === 'c' && ($rk === 'a' || ($rk === 'o' && self::enumOf($n->type) === null && $n->type->class !== 'Ffi\\Ptr'))) {
+                // a class answering a cell (a `__call` forwarder, an untyped method) where the site reads an array / object
+                // (`$e->getTrace()` over a cell `$e` that may be a Doctrine repository): the cell's payload when its tag fits, else the TypeError
+                return $this->unboxPtr($n->type, $this->ownedCell($r, $rt), $k . '::' . $m . '(): Return value must be of type ' . $n->type->toString(), ' returned');
+            }
+            if ($tk !== $rk && $tk !== '' && ($rk === 'a' || $rk === 'o')) {
+                // a class whose method answers a string / int / float (a `__call` forwarder `return $this->stack[..] ?? 'x'`) where the
+                // site reads an array / object: the value is released, php's TypeError when it runs
+                $tn = $this->call(CellRuntime::VALNAME, [$this->ownedCell($r, $rt), $this->kInt(CellRuntime::K_CELL)], 's');
+                $m1 = $this->call(Runtime::CONCAT, [$this->lit($k . '::' . $m . '(): Return value must be of type ' . $n->type->toString() . ', '), $tn], 's');
+                $m2 = $this->call(Runtime::CONCAT, [$m1, $this->sfx(' returned')], 's');
+                $this->release($m1);
+                $this->raise('TypeError', $m2, true);
+                $this->start($this->f->newBlock());
+                return $this->cellZero($rk);
+            }
             if ($tk !== $rk) {
-                $this->reject('method ' . $k . '::' . $m . ' into', $n->type->toString());
+                $this->reject('method ' . $k . '::' . $m . ' into', $n->type->toString() . ' from ' . $rt->toString());
             }
             return $r;
         };
@@ -549,10 +575,17 @@ trait LowerCellObjects
             }
         }
         if (\count($n->args) < $req) {
-            $msg = 'Too few arguments to function ' . $this->fnDisplay($fd) . '(), ' . (string)\count($n->args) . ' passed'
-                . ($this->fd->file !== '' && $n->line > 0 ? ' in ' . $this->fd->file . ' on line ' . (string)$n->line : '')
-                . ' and ' . ($req === $np ? 'exactly' : 'at least') . ' ' . (string)$req . ' expected';
-            $this->raise('ArgumentCountError', $this->lit($msg), false);
+            $pre = 'Too few arguments to function ' . $this->fnDisplay($fd) . '(), ' . (string)\count($n->args) . ' passed';
+            $post = ' and ' . ($req === $np ? 'exactly' : 'at least') . ' ' . (string)$req . ' expected';
+            if ($this->inCellHelper && isset($this->localKind['__at'])) {
+                // a shared helper: the site's position is its last parameter
+                $m1 = $this->call(Runtime::CONCAT, [$this->lit($pre), $this->expr(new LoadLocal('__at', Type::string_()))], 's');
+                $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($post)], 's');
+                $this->release($m1);
+                $this->raise('ArgumentCountError', $m2, true);
+            } else {
+                $this->raise('ArgumentCountError', $this->lit($pre . ($this->fd->file !== '' && $n->line > 0 ? ' in ' . $this->fd->file . ' on line ' . (string)$n->line : '') . $post), false);
+            }
             $this->start($this->f->newBlock());
             return null;
         }
@@ -708,7 +741,7 @@ trait LowerCellObjects
         $key = fn(string $k): string => $this->readSig($k, $p);
         // some class hooks the name: the read is the consumer's +1 on every arm (Ownership::hookFreshRead), as on LLVM
         $fresh = $this->own->hookFreshRead($n);
-        $h = $this->cellShareFor('r', $p, $this->quietProp, null);
+        $h = $this->cellShareFor('r', $p, $this->quietProp, null, $n->object instanceof LoadLocal && $this->reboundThis($n->object));
         if ($h !== '') {
             $r = $this->cellShareCall($h, $c, $n->line);
             $this->truncTmp($mark);
@@ -966,6 +999,77 @@ trait LowerCellObjects
             return $this->cellZero($rk);
         }
         return \str_starts_with($g, 'magic:') || ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
+    }
+
+    /**
+     * The root property of an element chain over an erased receiver (`$r->multi->h[$id][]`, `multi` untyped): the
+     * chain's levels outermost last, else null.
+     * @return array{0: PropertyAccess_, 1: ArrayAccess_[]}|null
+     */
+    private function erasedChainRoot(Node $base): ?array
+    {
+        $levels = [];
+        $root = $base;
+        while ($root instanceof ArrayAccess_) {
+            \array_unshift($levels, $root);
+            $root = $root->array;
+        }
+        if ($levels === [] || !($root instanceof PropertyAccess_) || (self::kind($root->object->type) !== 'c' && !$this->ifaceRecv($root->object)) || $this->ct->classes === []) {
+            return null;
+        }
+        return [$root, $levels];
+    }
+
+    /**
+     * `$r->multi->h[..]… = v` / `unset(…)` over an erased receiver: one arm per group of classes with the property,
+     * each `$lower` of the chain re-rooted on the receiver narrowed to that class (its slot's own type), as
+     * {@see cellRecvStoreElement}. A class with no array slot raises.
+     * @param array{0: PropertyAccess_, 1: ArrayAccess_[]} $ch
+     * @param callable(Node): int $lower
+     */
+    private function erasedChainFork(array $ch, string $rk, callable $lower): int
+    {
+        [$root, $levels] = $ch;
+        $p = $root->property;
+        $mark = \count($this->tmpV);
+        [$c, $owned] = $this->cellRecv($root->object);
+        $key = fn(string $k): string => $this->propKeyOf($k, $p, '__get');
+        $arm = function (string $k, Node $recv, int $cid) use ($p, $key, $rk, $levels, $lower): int {
+            if (!\str_starts_with($key($k), 'slot:')) {
+                $this->raiseClassMsg($cid, 'Indirect modification of property ', '::$' . $p . ' is not supported here');
+                return $this->cellZero($rk);
+            }
+            if (!\in_array(self::kind($this->slotType($k, $p)), ['a', 'c'], true)) {
+                $this->raiseClassMsg($cid, 'Cannot use a scalar value as an array in ', '::$' . $p);
+                return $this->cellZero($rk);
+            }
+            $cur = new PropertyAccess_($recv, $p, $this->slotType($k, $p));
+            foreach ($levels as $l) {
+                $cl = clone $l;
+                $cl->array = $cur;
+                if ($cur->type->kind === Type::KIND_ARRAY && $cur->type->element !== null) {
+                    // the level answers what the class's own slot type holds, not what the erased receiver let the front end say
+                    $cl->type = $cur->type->element;
+                }
+                $cur = $cl;
+            }
+            $r = $lower($cur);
+            if ($rk === 'c' && !isset($this->f->cellVregs[$r])) {
+                // the typed slot's value of a cell-typed write: boxed
+                $et = $cur->type->element;
+                if ($et === null || !\in_array(self::kind($et), ['i', 'f'], true)) {
+                    return $this->cellZero($rk);
+                }
+                return $et->kind === Type::KIND_BOOL ? $this->boxPayload($r, MemoryAbi::CELL_TAG_BOOL) : (self::kind($et) === 'f' ? $this->boxFloat($r) : $this->boxInt($r));
+            }
+            return $rk === '' ? 0 : (($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r);
+        };
+        $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Attempt to modify property "' . $p . '" on ');
+        $this->truncTmp($mark);
+        if ($owned) {
+            $this->cellDrop($c);
+        }
+        return $d;
     }
 
     /**
@@ -1258,6 +1362,27 @@ trait LowerCellObjects
             && !$this->ct->ifaceExtends($c, 'Iterator') && !$this->ct->ifaceExtends($c, 'IteratorAggregate'));
     }
 
+    /**
+     * A loop over an object whose Iterator / IteratorAggregate is a run-time fact: a subject typed only `Traversable`,
+     * or one the static type does not call Traversable (an intersection `Selectable&Collection` the front end keeps as its
+     * first member) that a Traversable class can be.
+     */
+    private function travByCell(Foreach_ $n): bool
+    {
+        if ($n->iterClass !== '') {
+            return $this->travOnly($n->array->type);
+        }
+        if ($n->array->type->isGenerator() || self::enumOf($n->array->type) !== null) {
+            return false;
+        }
+        foreach ($this->ct->concreteOf($n->array->type) ?? [] as $c) {
+            if ($this->ct->isA($c, 'Traversable')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Does any class of the program implement `$iface`? */
     private function anyClassIs(string $iface): bool
     {
@@ -1365,6 +1490,8 @@ trait LowerCellObjects
             $a = new ArrayAccess_($base, self::arrArmKey($n->index), $n->type);
             $a->line = $n->line;
             $a->missThrows = $n->missThrows;
+            $a->probe = $n->probe;
+            $a->destructure = $n->destructure;
             return $this->cellBaseGet($a);
         });
     }
@@ -1391,11 +1518,40 @@ trait LowerCellObjects
     private function cellOffsetExists(ArrayAccess_ $t): int
     {
         if ($this->cellOwned($t->array)) {
-            $this->reject('isset off a fresh cell temp', '');
+            // a fresh base (`isset($ctx?->aliases[$k])`): the site holds it, the probe reads a borrow of it
+            $name = $this->bindCellRecv($this->holdCellResult($this->cellOf($t->array)));
+            $line = $t->line;
+            $t = new ArrayAccess_(new LoadLocal($name, $t->array->type), $t->index, $t->type);
+            $t->line = $line;
         }
         // the levels above the probed one are no reads: a missing key there answers null, not php's warning-as-throw
         for ($b = $t->array; $b instanceof ArrayAccess_; $b = $b->array) {
             $b->missThrows = false;
+        }
+        if ($t->array instanceof ArrayAccess_ && !self::pureChain($t->array)) {
+            // a level whose key is no pure read (`isset($h['a'][$h['k']]['z'])`): the levels are probed once, in order, an
+            // absent one answering false; a plain read of the level above would raise on a missing outer key
+            $d = $this->cellJoinVreg('i');
+            $miss = $this->f->newBlock();
+            $ob = $this->f->newBlock();
+            $nb = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            [$c] = $this->probeElem($t->array, $miss);
+            $name = $this->bindCellRecv($c);
+            $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $nb->id));
+            $this->start($ob);
+            $this->emit(new LirOp('mov', $d, [$this->cellOffsetCall($c, 'offsetExists', $t, 'i')]));
+            $this->br($join);
+            $this->start($nb);
+            $a = new ArrayAccess_(new LoadLocal($name, $t->array->type), self::arrArmKey($t->index), $t->type);
+            $a->line = $t->line;
+            $this->emit(new LirOp('mov', $d, [$this->cellElemSet($a)]));
+            $this->br($join);
+            $this->start($miss);
+            $this->emit(new LirOp('const', $d, [], 0));
+            $this->br($join);
+            $this->start($join);
+            return $d;
         }
         return $this->cellObjFork($t->array, 'i', fn(int $c): int => $this->cellOffsetCall($c, 'offsetExists', $t, 'i'),
             function (Node $base) use ($t): int {

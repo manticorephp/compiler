@@ -80,7 +80,8 @@ final class CondOwn
         if (\count($arms) === 0) { return false; }
         $values = 0;
         foreach ($arms as $arm) {
-            if ($arm->kind === Node::KIND_THROW) { continue; }
+            // (a `void` arm, `@return never` over a native `void`, yields no value either)
+            if ($arm->kind === Node::KIND_THROW || ($arm->type->kind === Type::KIND_VOID && $n->kind === Node::KIND_MATCH)) { continue; }
             $values++;
             if (self::isEmptyArrayLit($arm)) { continue; }
             if (!self::armCoverable($arm->type, $n->type)) { return false; }

@@ -198,8 +198,10 @@ trait InferScans
         // restore corrupts the buffer → set_str on garbage → abort). See
         // [[selfhost_array_ref_nesting]].
         $this->assocFound = [];
+        $this->assocNested = [];
         foreach ($module->functions as $fn) {
-            if (!$this->bodyHas($fn, 'se:' . Node::KIND_PROPERTY_ACCESS)) { continue; }
+            if (!$this->bodyHas($fn, 'se:' . Node::KIND_PROPERTY_ACCESS)
+                && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)) { continue; }
             // Reuse $this->localTypes (well-typed array<string,Type>) for
             // param lookups so isStringKey / scanObjClass resolve element
             // types under self-host (a bare local map would not).
@@ -220,6 +222,14 @@ trait InferScans
                 && $cur->kind !== Type::KIND_UNKNOWN
                 && !$cur->isVec()) {
                 continue;
+            }
+            // `$this->p[$name][] = $x`: the stored value is the inner container's element, so only a
+            // declared `X[][]` (the docblock's vec of vecs, its keys contradicted by the string key) keeps it
+            if (isset($this->assocNested[$key]) && ($cur === null || !$cur->isVec() || $cur->element === null)) {
+                continue;
+            }
+            if (isset($this->assocNested[$key])) {
+                $valType = $cur->element;
             }
             $v = $valType ?? ($cur !== null && $cur->isVec()
                 ? ($cur->element ?? Type::unknown()) : Type::unknown());
@@ -827,6 +837,22 @@ trait InferScans
                     }
                 }
             }
+            // `$this->p[$name][] = $x` / `[$name][$i] = $x`: the string key is the first level's
+            $lvl = $se->array;
+            while ($lvl->kind === Node::KIND_ARRAY_ACCESS && $lvl->array->kind === Node::KIND_ARRAY_ACCESS) {
+                $lvl = $lvl->array;
+            }
+            if ($lvl->kind === Node::KIND_ARRAY_ACCESS && $lvl->array->kind === Node::KIND_PROPERTY_ACCESS
+                && $this->isStringKey($lvl->index)) {
+                $cls = $this->scanObjClass($lvl->array->object);
+                if ($cls !== '') {
+                    $key = $cls . '::' . $lvl->array->property;
+                    if (!isset($this->assocFound[$key])) {
+                        $this->assocFound[$key] = Type::unknown();
+                        $this->assocNested[$key] = true;
+                    }
+                }
+            }
         }
         foreach (Walk::children($n) as $c) {
             $this->scanAssocPropsNode($c);
@@ -970,17 +996,53 @@ trait InferScans
      * single observed kind; a disagreement or any non-array/unknown arg drops
      * the candidate.
      */
+    /**
+     * Lower-cased string literals of the module (a leading `\` dropped): the names a string callable can spell.
+     * Memoized per run; {@see run} resets it.
+     * @return array<string, true>
+     */
+    private function dynNameLiterals(Module $module): array
+    {
+        if ($this->dynNameLits !== null) { return $this->dynNameLits; }
+        /** @var array<string, true> $lits */
+        $lits = [];
+        foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
+            /** @var Node[] $st */
+            $st = [$fn->body];
+            while ($st !== []) {
+                $n = \array_pop($st);
+                if ($n instanceof StringConst) {
+                    $lits[\strtolower(\ltrim($n->value, '\\'))] = true;
+                    continue;
+                }
+                foreach (Walk::children($n) as $c) { $st[] = $c; }
+            }
+        }
+        $this->dynNameLits = $lits;
+        return $lits;
+    }
+
+    /** @var ?array<string, true> */
+    private ?array $dynNameLits = null;
     private function scanCallSiteArrayElems(Module $module): bool
     {
         $this->rescanTouched = [];
         $this->omittedRefSites = [];
         $cand = [];                      // "fn#idx" → true
+        $dynCand = [];
         $refined = [];                   // "fn#idx" → true (heuristic vec[scalar])
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
             // A closure is reached through the erased invoke, never a Call this
             // scan can read — its param has no observable call sites.
             if (\str_starts_with($fn->name, '__closure_')) { continue; }
+            // A function a string callable can name (`$f(...$args)`, call_user_func, a factory option) is called with
+            // whatever array the callee string meets, through a thunk that conforms its arguments to the parameter
+            // types: narrowed to its static callers' shape it throws or crashes on any other. php resolves a
+            // string callable by name, so a name spelled as a literal anywhere keeps the declared (erased) params: its
+            // candidates stay in the scan but are forced to a conflict below, so a body-usage guess is withdrawn too.
+            $dynNamed = isset($this->dynNameLiterals($module)[\strtolower($fn->name)]);
             $idx = 0;
             foreach ($fn->params as $p) {
                 // A prelude BY-REF array param must not be refined here — the
@@ -1018,6 +1080,7 @@ trait InferScans
                 // the pack ABI is one vec param either way.
                 if (($p->arrayHinted || $p->variadic) && $this->isUnknownArrayElem($p->type)) {
                     $cand[$fn->name . '#' . (string)$idx] = true;
+                    if ($dynNamed) { $dynCand[$fn->name . '#' . (string)$idx] = true; }
                 } elseif (!$p->variadic && $p->type->isArray() && !$p->type->hasShape()
                     && !$p->monoDim) {
                     // A param the per-fn heuristic already refined (e.g. vec[string]
@@ -1031,6 +1094,7 @@ trait InferScans
                     // value was a field-blind `vec[cell]`. The runtime check
                     // guards the claim; TypeCheck refuses a repr that disagrees.
                     $cand[$fn->name . '#' . (string)$idx] = true;
+                    if ($dynNamed) { $dynCand[$fn->name . '#' . (string)$idx] = true; }
                     $refined[$fn->name . '#' . (string)$idx] = true;
                 }
                 $idx = $idx + 1;
@@ -1098,6 +1162,10 @@ trait InferScans
             if ($bad !== '') {
                 throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanCallSiteArrayElems replay differs from the walk:' . $bad);
             }
+        }
+        foreach ($dynCand as $dk => $_) {
+            $conflict[$dk] = true;
+            unset($observed[$dk]);
         }
         // A site that forwards its caller's still-erased candidate param says
         // what that param will say: nothing, if it resolves to no observation or
@@ -1519,13 +1587,16 @@ trait InferScans
     /**
      * Does this array type prove the packed int-key reader is the wrong one?
      *
-     * A STRING key is the witness; a CELL key is one already — both say the raw
-     * i64 key channel cannot read it. Anything else (int-keyed, or an erased
-     * array whose keys this site does not know) leaves the slot packed: the
-     * promotion only ever fires on positive evidence.
+     * An UNKNOWN (never inferred) arg is erased too. A STRING key is the witness; a CELL key is one already — both say the raw
+     * i64 key channel cannot read it. An erased array (a cell: `array` out of a
+     * function the docblock never narrowed) is one too: its keys are the
+     * program's, and a `mixed[]` doc is no promise they are packed. Anything else
+     * (int-keyed, a typed array without a string / cell key) leaves the slot
+     * packed.
      */
     private function keyIsNonPacked(Type $t): bool
     {
+        if ($t->kind === Type::KIND_CELL || $t->kind === Type::KIND_UNKNOWN) { return true; }
         if (!$t->isArray()) { return false; }
         $k = $t->key;
         if ($k === null) { return false; }

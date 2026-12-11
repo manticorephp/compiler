@@ -616,6 +616,9 @@ trait InferNodes
             // append works fine on a plain-cell element (the group idiom proves
             // it), so leave a heterogeneous local as cell.
             if (isset($this->cellElemLocals[$name])) { continue; }
+            // A PARAM arrives with the caller's element representation (cells, or raw inner
+            // arrays of other shapes): only a cell element holds every arrival.
+            if ($this->isParamName($fn, $name)) { $this->seedCellElemLocal($name); continue; }
             $this->nestedCellVecLocals[$name] = true;
             $val = Type::vec(Type::cell());
             if (isset($this->assocLocals[$name])) {
@@ -2413,7 +2416,7 @@ trait InferNodes
             // other and faults. int|float → a numeric cell (arith can promote).
             $node->type = $this->unifyToCell($t, $e);
         }
-        elseif ($this->isValueKind($t) && $this->isValueKind($e)) {
+        elseif (($this->isValueKind($t) && $this->isValueKind($e)) || $this->objUnionBesideValue($t, $e)) {
             // Distinct concrete value branches (`$b ? 3 : 2.5` = int|float,
             // int|string, obj|int, …): unify on a NaN-boxed cell so the value
             // carries its runtime tag; emitTernary boxes both branches. Without
@@ -2707,6 +2710,8 @@ trait InferNodes
         // (and the unhandled-match error) never reaches the join.
         $condState = $this->localTypes;
         $exit = null;
+        $resultEmpty = false;
+        $sawVoid = false;
         foreach ($node->arms as $arm) {
             $this->localTypes = $condState;
             $conds = $arm->conds;
@@ -2714,7 +2719,18 @@ trait InferNodes
                 foreach ($conds as $c) { $this->inferNode($c); }
             }
             $condState = $this->localTypes;
+            // `match (true) { $x instanceof C => … }`: the arm runs only when its condition holds, so it narrows as an `if` does
+            $narrowArm = $conds !== null && \count($conds) === 1 && $node->subject instanceof \Compile\Mir\BoolConst && $node->subject->value;
+            if ($narrowArm) {
+                $armNs = $this->narrowSlots;
+                $this->narrowFromCond($conds[0]);
+                $armIn = $this->localTypes;
+            }
             $bt = $this->inferNode($arm->body);
+            if ($narrowArm) {
+                $this->localTypes = $this->joinArmLocals($condState, $armIn, $this->localTypes, $condState, $condState);
+                $this->narrowSlots = $armNs;
+            }
             if ($arm->body->kind !== Node::KIND_THROW) {
                 $exit = $exit === null ? $this->localTypes : $this->joinLocals($exit, $this->localTypes);
             } else {
@@ -2723,8 +2739,14 @@ trait InferNodes
                 // printed the string's address.
                 continue;
             }
+            // a `void` arm (`@return never` over a native `void`, ObjectHelpers::strictStaticCall) yields no value: its siblings type the match
+            if ($bt->kind === Type::KIND_VOID) { $sawVoid = true; continue; }
             $arrJoin = $first ? null : $this->armArrayJoin($result, $bt);
-            if ($first) { $result = $bt; $first = false; }
+            $emptyArm = $bt->isArray() && \Compile\Mir\CondOwn::isEmptyArrayLit($arm->body);
+            if ($first) { $result = $bt; $first = false; $resultEmpty = $emptyArm; }
+            // an EMPTY array literal carries no element type: the sibling arm answers (as a ternary's)
+            elseif ($resultEmpty && $bt->isArray()) { $result = $bt; $resultEmpty = $emptyArm; }
+            elseif ($emptyArm && $result->isArray()) { /* keep */ }
             elseif ($arrJoin !== null) { $result = $arrJoin; }
             // object arms of different classes: a static union, as a ternary does
             elseif (($result->kind === Type::KIND_OBJ || $result->kind === Type::KIND_UNION)
@@ -2733,7 +2755,7 @@ trait InferNodes
             }
             elseif ($result->kind === $bt->kind) { /* keep */ }
             elseif ($result->kind === Type::KIND_CELL || $bt->kind === Type::KIND_CELL
-                || ($this->isValueKind($result) && $this->isValueKind($bt))) {
+                || ($this->isValueKind($result) && $this->isValueKind($bt)) || $this->objUnionBesideValue($result, $bt)) {
                 // Heterogeneous concrete arms (`match(...) { => "s", => 1.5, => $n }`
                 // = string|float|int): unify on a NaN-boxed cell so each arm
                 // carries its runtime tag; emitMatch boxes every arm. An all-
@@ -2760,6 +2782,7 @@ trait InferNodes
             else { $result = Type::unknown(); }
         }
         $this->localTypes = $exit ?? $condState;
+        if ($first && $sawVoid) { $result = Type::void(); }
         $node->type = $result;
         return $result;
     }
@@ -3107,6 +3130,7 @@ trait InferNodes
 
     private function inferStoreElement(StoreElement $node): Type
     {
+        $undefBase = $node->array->kind === Node::KIND_LOAD_LOCAL && !isset($this->localTypes[$node->array->name]);
         $at = $this->inferNode($node->array);
         $it = $this->inferNode($node->index);
         $node->index = $this->normalizedArrayKey($node->index, $at->isArray());
@@ -3123,13 +3147,21 @@ trait InferNodes
                 return $vt;
             }
         }
+        // `$s = null; … $s[k] = v`: the write makes an array of the null local — it holds a cell from here on
+        if ($node->array->kind === Node::KIND_LOAD_LOCAL && $at->kind === Type::KIND_NULL) {
+            $node->array->type = Type::cell();
+            $this->localTypes[$node->array->name] = Type::cell();
+            $at = $node->array->type;
+        }
         // `$out[] = v` on a vec local refines its element type, so a
         // freshly-`[]`-built vec picks up its element shape (e.g. cell
         // when appending boxed JSON values).
         if ($node->array->kind === Node::KIND_LOAD_LOCAL) {
             $name = $node->array->name;
             if ($at->isAssoc()
-                || isset($this->assocLocals[$name]) && $at->isVec()) {
+                || isset($this->assocLocals[$name]) && $at->isVec()
+                // `$list['k'] = v` on a local undefined on this path (assigned in the else arm): the write makes the array
+                || ($undefBase && $at->kind === Type::KIND_UNKNOWN && $it->kind === Type::KIND_STRING && !isset($this->currentParamTypes[$name]))) {
                 // assoc local: refine the value element across string-keyed stores.
                 // The running element comes off the TYPE, not off `isAssoc()`: a
                 // CELL-KEYED assoc reports isVec() (isAssoc is string-key-only,
@@ -3153,6 +3185,9 @@ trait InferNodes
                 $key = isset($this->cellKeyLocals[$name]) ? Type::cell()
                     : ($at->isAssoc() ? ($at->key ?? Type::string_()) : Type::string_());
                 $this->localTypes[$name] = Type::assoc($key, $elem);
+                if ($undefBase && $at->kind === Type::KIND_UNKNOWN) {
+                    $node->array->type = $this->localTypes[$name];
+                }
             } elseif ($at->isVec()
                 || ($at->kind === Type::KIND_UNKNOWN && $it->kind !== Type::KIND_STRING
                     // An ERASED PARAM holds the caller's elements, which this
@@ -3180,7 +3215,12 @@ trait InferNodes
                     ? Type::vec(Type::cell())
                     : (isset($this->cellElemLocals[$name])
                         ? Type::cell() : $this->arrayElemMerge($cur, $vt));
+                $unset = !isset($this->localTypes[$name]);
                 $this->localTypes[$name] = Type::vec($elem);
+                if ($unset) {
+                    // `$p[] = v` on a never-stored local creates its array: the write sees the array it makes
+                    $node->array->type = $this->localTypes[$name];
+                }
             }
         }
         $node->type = $vt;
