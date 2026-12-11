@@ -18,6 +18,12 @@ final class DocType
     public static function tag(?string $doc, string $tag, string $varName, bool $unnamedOnly = false): ?string
     {
         if ($doc === null) { return null; }
+        if (\str_contains($doc, '-' . \substr($tag, 1)) && !\str_contains($tag, '-')) {
+            // `@phpstan-return` / `@psalm-return` refine the plain tag (Doctrine: `@return mixed[][]` + `@phpstan-return array<string, array{..}|Coll>`)
+            $t = self::tag($doc, '@phpstan-' . \substr($tag, 1), $varName, $unnamedOnly)
+                ?? self::tag($doc, '@psalm-' . \substr($tag, 1), $varName, $unnamedOnly);
+            if ($t !== null) { return $t; }
+        }
         $n = \strlen($doc);
         $tlen = \strlen($tag);
         $i = 0;
