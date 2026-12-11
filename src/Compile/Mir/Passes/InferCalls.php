@@ -764,10 +764,20 @@ trait InferCalls
      *  method or an interface. */
     private function concreteOverrideSig(string $base, string $method): ?Type
     {
-        foreach ($this->classes as $cd) {
-            if (!isset($this->sigs[$cd->name . '__' . $method])) { continue; }
-            if ($cd->name === $base || $this->classImplementsT($cd->name, $base)) {
-                return $this->sigs[$cd->name . '__' . $method];
+        if ($this->overrideCandsAt !== \count($this->sigs)) {
+            $this->overrideCands = [];
+            $this->overrideCandsAt = \count($this->sigs);
+        }
+        if (!isset($this->overrideCands[$method])) {
+            $cands = [];
+            foreach ($this->classes as $cd) {
+                if (isset($this->sigs[$cd->name . '__' . $method])) { $cands[] = $cd->name; }
+            }
+            $this->overrideCands[$method] = $cands;
+        }
+        foreach ($this->overrideCands[$method] as $cn) {
+            if ($cn === $base || $this->classImplementsT($cn, $base)) {
+                return $this->sigs[$cn . '__' . $method];
             }
         }
         return null;
