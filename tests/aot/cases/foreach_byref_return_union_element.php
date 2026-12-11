@@ -1,6 +1,5 @@
 <?php
 // foreach over a by-ref returning method whose phpstan-return element is a shape|object union segfaults the LLVM backend
-// issue: #919
 class U {
     /** @var array<int, array<string, array{mixed, mixed}>> */
     private array $sets = [];
