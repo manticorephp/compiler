@@ -6292,7 +6292,9 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
             // A docblock key claim an argument contradicted was dropped: the callee's body was typed by the claim, so
             // infer again and check over the real types (bounded: each round only ever moves a key to the cell channel).
             for ($redo = 0; $redo < 3 && $tc->claimsDropped; $redo++) {
+                $redoT = \Compile\Stats::begin('  TypeCheck InferTypes redo');
                 $module = (new \Compile\Mir\Passes\InferTypes(null, $analysisContext))->run($module);
+                \Compile\Stats::step('  TypeCheck InferTypes redo', $redoT, \count($module->functions), -1);
                 $tc2 = new \Compile\Mir\Passes\TypeCheck();
                 $tc2->reprOnly = $tc->reprOnly;
                 $tc2->strictShapes = $tc->strictShapes;
