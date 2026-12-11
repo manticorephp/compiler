@@ -4113,7 +4113,19 @@ trait EmitLlvmExpr
             return $out;
         }
         if ($c->target === 'string') {
-            if ($ok === Type::KIND_STRING) { $out .= $this->coerceToPtr(); return $out; }
+            if ($ok === Type::KIND_STRING) {
+                $out .= $this->coerceToPtr();
+                // `?string` shares the string kind with null as the null pointer: (string) of it is "".
+                if (!$c->keepNull && $c->operand->type->kind === Type::KIND_STRING) {
+                    $isNull = $this->ssa->allocReg();
+                    $out .= '  ' . $isNull . ' = icmp eq ptr ' . $this->lastValue . ", null\n";
+                    $fixed = $this->ssa->allocReg();
+                    $out .= '  ' . $fixed . ' = select i1 ' . $isNull . ', ptr ' . $this->strSymBytes('@.cstr.empty')
+                          . ', ptr ' . $this->lastValue . "\n";
+                    $this->lastValue = $fixed;
+                }
+                return $out;
+            }
             if ($ok === Type::KIND_CELL) {
                 $out .= $this->coerceToI64();
                 $cv = $this->lastValue;
