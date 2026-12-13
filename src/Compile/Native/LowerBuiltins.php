@@ -1170,19 +1170,23 @@ trait LowerBuiltins
     }
 
     /**
-     * `$x instanceof T` on a cell: an OBJ atom whose class id is one of T's concrete classes. A class
-     * the program never declares (`\Resource` without the resource prelude) answers false.
+     * The class ids that are-a `$class`, enum cases included: the one set both the cell test and the object test match.
+     * `$strict` (is_subclass_of) leaves out `$class` itself.
+     * @return int[]
      */
-    private function instanceOfCell(Instanceof_ $n): int
+    private function instanceIds(string $class, bool $strict = false): array
     {
         /** @var array<int, bool> $want */
         $want = [];
-        foreach ($this->ct->idsOf($n->class) as $id) {
+        foreach ($this->ct->idsOf($class) as $id) {
             $want[$id] = true;
+        }
+        if ($strict && $this->ct->has($class) && !$this->ct->isInterface($class)) {
+            unset($want[$this->ct->classId($class)]);
         }
         /** @var int[] $ids */
         $ids = [];
-        foreach ($this->ct->concrete($n->class) as $k) {
+        foreach ($this->ct->concrete($class) as $k) {
             if (isset($want[$this->ct->classId($k)])) {
                 $ids[] = $this->ct->classId($k);
             }
@@ -1191,13 +1195,23 @@ trait LowerBuiltins
             // an enum case is an instance of `UnitEnum`, a backed one of `BackedEnum` (an enum without methods has
             // no ClassDef: its singletons carry its class id)
             $eid = $this->ct->has($en->name) ? $this->ct->classId($en->name) : $en->classId;
-            if ($this->enumIsA($en, $n->class) && !\in_array($eid, $ids, true)) {
+            if ($this->enumIsA($en, $class) && !\in_array($eid, $ids, true)) {
                 $ids[] = $eid;
             }
         }
-        if (\strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0) {
+        if (\strcasecmp(\ltrim($class, '\\'), 'Closure') === 0) {
             $ids[] = $this->ct->closureId;
         }
+        return $ids;
+    }
+
+    /**
+     * `$x instanceof T` on a cell: an OBJ atom whose class id is one of T's concrete classes. A class
+     * the program never declares (`\Resource` without the resource prelude) answers false.
+     */
+    private function instanceOfCell(Instanceof_ $n): int
+    {
+        $ids = $this->instanceIds($n->class);
         $c = $this->cellOf($n->operand);
         $own = $this->cellOwned($n->operand);
         $d = $this->f->newVreg();

@@ -3248,7 +3248,7 @@ trait LowerObjects
         $c = \ltrim($n->class, '\\');
         $op = $n->operand;
         return (\str_contains($c, '\\') || !\in_array(\strtolower($c), ['generator', 'fiber', 'weakreference', 'weakmap'], true)) && !$this->ct->has($c) && !$this->ct->isInterface($c) && \strcasecmp($c, 'Closure') !== 0
-            && self::enumOf(Type::obj($c)) === null && $this->ct->idsOf($c) === []
+            && $this->ct->idsOf($c) === [] && $this->instanceIds($c) === []
             && ($op instanceof \Compile\Mir\LoadLocal || $op instanceof PropertyAccess_ && $op->object instanceof \Compile\Mir\LoadLocal)
             && !Type::isClosureLike($op->type) && self::enumOf($op->type) === null;
     }
@@ -3292,24 +3292,10 @@ trait LowerObjects
             $o = $this->expr($op);
         }
         $d = $this->f->newVreg();
-        /** @var array<int, bool> $want */
-        $want = [];
-        foreach ($this->ct->idsOf($n->class) as $id) {
-            $want[$id] = true;
-        }
-        if ($strict && $this->ct->has($n->class) && !$this->ct->isInterface($n->class)) {
-            unset($want[$this->ct->classId($n->class)]);
-        }
         // the class-id test against every class that is-a T, never `$x !== null` from the operand's static type: a
         // loop-carried local is typed from its entry value at the loop head (`$b = $acc; while ($b instanceof Acc) {
         // $b = $b->array; }` reads `$b` as Acc), so the static claim may name a class the object is not
-        /** @var int[] $ids */
-        $ids = [];
-        foreach ($this->ct->concrete($n->class) as $k) {
-            if (isset($want[$this->ct->classId($k)])) {
-                $ids[] = $this->ct->classId($k);
-            }
-        }
+        $ids = $this->instanceIds($n->class, $strict);
         \sort($ids);
         $this->emit(new LirOp('const', $d, [], 0));
         if (\count($ids) === 0) {
