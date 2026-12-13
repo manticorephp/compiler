@@ -26,7 +26,7 @@ trait LowerUnser
     private const UC_ARR = 6;
     private const UC_OBJ = 7;
     private const UC_ENUM = 8;
-    /** row flags above the code byte; the aux word (56) is the class ids (OBJ), the enum's class id (ENUM, ENUMS) or the element hint (TYPED) / hint string (DEEP) */
+    /** row flags above the code byte; the aux word (48) is the class ids (OBJ), the enum's class id (ENUM, ENUMS) or the element hint (TYPED) / hint string (DEEP) */
     private const UF_NULL = 0x100;
     private const UF_NULLARR = 0x200;
     private const UF_BUF = 0x400;
@@ -34,7 +34,6 @@ trait LowerUnser
     private const UF_DEEP = 0x1000;
     private const UF_ENUMS = 0x2000;
     /** class record flags */
-    private const UK_SET = 1;
     private const UK_BAG = 2;
     private const UK_RO = 4;
 
@@ -65,7 +64,8 @@ trait LowerUnser
         $cd = $this->ct->classes[$k] ?? null;
         $fl = null;
         if ($cd !== null && $this->cellArmClass($k) && self::enumNamed($k) === null && $cd->virtualProps === []) {
-            $fl = ($this->ct->methodFn($k, '__set') !== '' ? self::UK_SET : 0) | ($cd->hasBag ? self::UK_BAG : 0) | ($this->readonlyChain($k) ? self::UK_RO : 0);
+            // (php's unserialize never calls __set: a class with one is no different here)
+            $fl = ($cd->hasBag ? self::UK_BAG : 0) | ($this->readonlyChain($k) ? self::UK_RO : 0);
             /** @var array<int, bool> $seen */
             $seen = [];
             foreach ($this->unserSlots($k) as $p) {
@@ -134,7 +134,9 @@ trait LowerUnser
         $auxStr = '';
         $en = self::enumOf($pt);
         if ($pk === 'c') {
-            $code = $drop === 'cell' ? self::UC_CELL : self::UC_CODE;
+            // a typed cell slot (`?int`, `?E`, a union) stays code: the generated PHP checks its hint ({@see LowerPrelude::unserHintCode})
+            $h = \strtolower($meta->typeHint);
+            $code = $drop === 'cell' && ($h === '' || $h === 'mixed' || self::nullableArrayHint($h)) ? self::UC_CELL : self::UC_CODE;
             $flags = self::nullableArrayHint($meta->typeHint) ? self::UF_NULLARR : 0;
         } elseif ($pk === 'i' && $en !== null && $drop === '') {
             // an enum slot holds the case's ordinal ({@see unboxTo})
@@ -184,18 +186,10 @@ trait LowerUnser
         $decl = $this->ct->has($meta->declaringClass) ? $this->ct->classes[$meta->declaringClass]->display() : $cd->display();
         $hint = $meta->typeHint !== '' ? $meta->typeHint : $pt->toString();
         $bit = $cd->initMapBit($p);
-        $ro = '';
-        for ($x = $k; $x !== '' && $this->ct->has($x); $x = $this->ct->classes[$x]->parent) {
-            if ($this->ct->classes[$x]->propertyReadonly[$p] ?? false) {
-                // the prelude is in scope: only a set bit raises ({@see readonlyGuard})
-                $ro = $bit < 0 ? '' : 'Cannot modify readonly property ' . \ltrim($this->ct->classes[$x]->display(), '\\') . '::$' . $p;
-                break;
-            }
-        }
         $row = ['code' => $code | $flags, 'off' => $cd->propertyOffset($p),
             'init' => $bit < 0 ? 0 : $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS),
             'mask' => $bit < 0 ? 0 : 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS),
-            'sfx' => ' to property ' . \ltrim($decl, '\\') . '::$' . $p . ' of type ' . $hint, 'ro' => $ro, 'ids' => $ids, 'aux' => $aux, 'auxStr' => $auxStr];
+            'sfx' => ' to property ' . \ltrim($decl, '\\') . '::$' . $p . ' of type ' . $hint, 'ids' => $ids, 'aux' => $aux, 'auxStr' => $auxStr];
         self::$unserRows[$key] = $row;
         return $row;
     }
@@ -213,13 +207,13 @@ trait LowerUnser
         if ($p === null) {
             // (the tail runs for a name `$ids` lacks: no slot of a class `__mc_unser_alloc` makes — every such name has an
             // id — so a CODE row is never what sends a store there)
-            return ($fl & self::UK_SET) !== 0;
+            return false;
         }
         $cd = $this->ct->classes[$k];
         if (!$cd->isShadowSlot($p) && $cd->propertyOffset($p) >= 0) {
             return $this->unserRow($k, $p) === null;
         }
-        return ($fl & self::UK_SET) !== 0;
+        return false;
     }
 
     /** Does any class a cell switch would arm need the code path for name `$p`? */
@@ -248,8 +242,8 @@ trait LowerUnser
             $byHash = [];
             foreach ($this->unserSlots($k) as $p) {
                 $r = $this->unserRow($k, $p);
-                $words = $r === null ? [0, self::UC_CODE, 0, 0, 0, 0, 0, 0] : [0, $r['code'], $r['off'], $r['init'], $r['mask'], 0, 0, $r['aux']];
-                $key = $p . "\0" . \implode(',', $words) . "\0" . ($r === null ? '' : $r['sfx'] . "\0" . $r['ro'] . "\0" . \implode(',', $r['ids']) . "\0" . $r['auxStr']);
+                $words = $r === null ? [0, self::UC_CODE, 0, 0, 0, 0, 0] : [0, $r['code'], $r['off'], $r['init'], $r['mask'], 0, $r['aux']];
+                $key = $p . "\0" . \implode(',', $words) . "\0" . ($r === null ? '' : $r['sfx'] . "\0" . \implode(',', $r['ids']) . "\0" . $r['auxStr']);
                 $rs = 'nrt_unser_r' . \substr(\md5($key), 0, 16);
                 if (!isset($this->ptrData[$rs])) {
                     $words[0] = MemoryAbi::STRING_HEADER_SIZE;
@@ -257,17 +251,13 @@ trait LowerUnser
                     if ($r !== null) {
                         $words[5] = MemoryAbi::STRING_HEADER_SIZE;
                         $rel[40] = $this->tabStr($r['sfx']);
-                        if ($r['ro'] !== '') {
-                            $words[6] = MemoryAbi::STRING_HEADER_SIZE;
-                            $rel[48] = $this->tabStr($r['ro']);
-                        }
                         if (($r['code'] & 0xFF) === self::UC_OBJ) {
                             $is = 'nrt_unser_i' . \substr(\md5(\implode(',', $r['ids'])), 0, 16);
                             $this->ptrData[$is] = \pack('P', \count($r['ids'])) . \implode('', \array_map(static fn(int $i): string => \pack('P', $i), $r['ids']));
-                            $rel[56] = $is;
+                            $rel[48] = $is;
                         } elseif ($r['auxStr'] !== '') {
-                            $words[7] = MemoryAbi::STRING_HEADER_SIZE;
-                            $rel[56] = $this->tabStr($r['auxStr']);
+                            $words[6] = MemoryAbi::STRING_HEADER_SIZE;
+                            $rel[48] = $this->tabStr($r['auxStr']);
                         }
                     }
                     $this->ptrData[$rs] = \implode('', \array_map(static fn(int $w): string => \pack('P', $w), $words));
@@ -352,9 +342,6 @@ trait LowerUnser
         // the class declares no slot of that name: what the old leaf / tail did for it
         $this->start($miss);
         $fl = $this->ldw($rec, 0);
-        $notSet = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $fl, self::UK_SET)], 0, true, '', 'ne', $code->id, $notSet->id));
-        $this->start($notSet);
         $keep = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$drop], 0, true, '', 'ne', $done->id, $keep->id));
         $this->start($keep);
@@ -406,7 +393,7 @@ trait LowerUnser
 
     /**
      * One row code's store of cell `$v` (borrowed) into object `$o` at row `$row` (code word `$cw`, TypeError suffix
-     * `$sfx`): the conversion or php's TypeError, the readonly guard, the value's count, the store, the init bit, the
+     * `$sfx`): the conversion or php's TypeError, the value's count, the store, the init bit, the
      * old value released. A REF slot the program cannot check here goes to `$code` before any effect.
      */
     private function unserArm(int $uc, int $o, int $row, int $cw, int $sfx, int $v, \Compile\Native\LirBlock $code): void
@@ -434,7 +421,6 @@ trait LowerUnser
             $this->emit(new LirOp('cbr', -1, [$w, $this->cellConst(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $go->id, $bad->id));
             $this->unserTypeError($bad, $w, $sfx);
             $this->start($go);
-            $this->unserReadonly($o, $row);
             $this->truncTmp($mark);
             if (Program::$refCells) {
                 $w0 = $this->ldw($sa, 0);
@@ -459,11 +445,10 @@ trait LowerUnser
             $ok = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $v, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $obj->id));
             $this->start($obj);
-            $this->emit(new LirOp('cbr', -1, [$this->cellCid($v), $this->ldw($row, 56)], 0, false, '', 'ne', $bad->id, $ok->id));
+            $this->emit(new LirOp('cbr', -1, [$this->cellCid($v), $this->ldw($row, 48)], 0, false, '', 'ne', $bad->id, $ok->id));
             $this->unserTypeError($bad, $v, $sfx);
             $this->start($ok);
             $x = $this->enumOrdinal($this->aluK('andi', $v, MemoryAbi::CELL_PAYLOAD_MASK));
-            $this->unserReadonly($o, $row);
             $this->emit(new LirOp('st', -1, [$x, $sa], 0));
             $this->unserInitMark($o, $row);
             return;
@@ -477,13 +462,14 @@ trait LowerUnser
                 $this->emit(new LirOp('mov', $x, [$this->intPayloadOr($v, $slow)]));
                 $this->br($join);
                 $this->start($slow);
+                $this->unserStrict($v, [MemoryAbi::CELL_TAG_BIGINT], $sfx);
                 $this->emit(new LirOp('mov', $x, [$this->call(CellRuntime::ARG_INT, [$v, $pre, $sfx], 'i')]));
                 $this->start($join);
             } else {
+                $this->unserStrict($v, $uc === self::UC_BOOL ? [MemoryAbi::CELL_TAG_BOOL] : [MemoryAbi::CELL_TAG_FLOAT, MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT], $sfx);
                 $x = $this->call($uc === self::UC_BOOL ? CellRuntime::ARG_BOOL : CellRuntime::ARG_FLOAT, [$v, $pre, $sfx], $uc === self::UC_BOOL ? 'i' : 'f');
             }
             $this->raiseUsed['TypeError'] = true;
-            $this->unserReadonly($o, $row);
             $this->emit(new LirOp($uc === self::UC_FLOAT ? 'stf' : 'st', -1, [$x, $sa], 0));
             $this->unserInitMark($o, $row);
             return;
@@ -502,11 +488,11 @@ trait LowerUnser
             $this->br($join);
             $this->start($conv);
             $this->raiseUsed['TypeError'] = true;
+            $this->unserStrict($v, [MemoryAbi::CELL_TAG_PTR], $sfx);
             $this->emit(new LirOp('mov', $x, [$this->call(CellRuntime::ARG_STR, [$v, $this->lit('Cannot assign '), $sfx], 's')]));
             $this->start($join);
             // (the null string is immortal: a release of it is a no-op, as the old store's retain and release were)
             $this->pushTmp($x, 's');
-            $this->unserReadonly($o, $row);
             $this->truncTmp($mark);
             $old = $this->ldw($sa, 0);
             $this->emit(new LirOp('st', -1, [$x, $sa], 0));
@@ -537,7 +523,7 @@ trait LowerUnser
             $this->emit(new LirOp('mov', $x, [$p]));
             $this->br($ok);
         } else {
-            $ids = $this->ldw($row, 56);
+            $ids = $this->ldw($row, 48);
             $in = $this->call(ObjectRuntime::CID_IN, [$this->cellCid($v), $this->aluK('addi', $ids, 8), $this->ldw($ids, 0)], 'i');
             $fit = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$in], 0, true, '', 'eq', $bad->id, $fit->id));
@@ -555,7 +541,7 @@ trait LowerUnser
             $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $cw, self::UF_TYPED | self::UF_DEEP | self::UF_ENUMS)], 0, true, '', 'ne', $cvt->id, $plain->id));
             $this->start($cvt);
             $this->raiseUsed['TypeError'] = true;
-            $aux = $this->ldw($row, 56);
+            $aux = $this->ldw($row, 48);
             $pre = $this->lit('Cannot assign ');
             $cj = $this->f->newBlock();
             foreach ([[self::UF_TYPED, ArrayRuntime::TYPED], [self::UF_DEEP, ArrayRuntime::TYPED_DEEP], [self::UF_ENUMS, ArrayRuntime::ENUM_ORDS]] as [$fl, $sym]) {
@@ -571,15 +557,12 @@ trait LowerUnser
             $this->start($cj);
             $this->checkExc($this->stmtLive);
             $this->pushTmp($x, 'a');
-            $this->unserReadonly($o, $row);
             $this->truncTmp($mark);
             $this->br($store);
             $this->start($plain);
-            $this->unserReadonly($o, $row);
             $this->call(ArrayRuntime::RETAIN, [$x], '');
             $this->start($store);
         } else {
-            $this->unserReadonly($o, $row);
             $nn = $this->f->newBlock();
             $go = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$x], 0, true, '', 'eq', $go->id, $nn->id));
@@ -606,6 +589,28 @@ trait LowerUnser
         }
     }
 
+    /** php's unserialize is strict: cell `$v` goes on only with one of `$tags` (only int widens to float), else the TypeError. */
+    private function unserStrict(int $v, array $tags, int $sfx): void
+    {
+        $t = $this->aluK('asri', $v, MemoryAbi::CELL_TAG_SHIFT);
+        $ok = $this->f->newBlock();
+        if (\in_array(MemoryAbi::CELL_TAG_FLOAT, $tags, true)) {
+            // (FLOAT is synthetic: any word at or below the tagged range)
+            $next = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$v, $this->kInt(MemoryAbi::CELL_TAGGED_MIN)], 0, false, '', 'ls', $ok->id, $next->id));
+            $this->start($next);
+        }
+        foreach (\array_diff($tags, [MemoryAbi::CELL_TAG_FLOAT]) as $tag) {
+            $next = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader($tag) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ok->id, $next->id));
+            $this->start($next);
+        }
+        $bad = $this->f->newBlock();
+        $this->br($bad);
+        $this->unserTypeError($bad, $v, $sfx);
+        $this->start($ok);
+    }
+
     /** php's TypeError "Cannot assign <type of $v><$sfx>" in cold block `$bad`. */
     private function unserTypeError(\Compile\Native\LirBlock $bad, int $v, int $sfx): void
     {
@@ -616,23 +621,6 @@ trait LowerUnser
         $this->release($m1);
         $this->raise('TypeError', $m2, true);
         $this->cur = $saved;
-    }
-
-    /** A readonly row whose init bit is set: php's "Cannot modify readonly property C::$p" (the prelude is in scope). */
-    private function unserReadonly(int $o, int $row): void
-    {
-        $msg = $this->ldw($row, 48);
-        $chk = $this->f->newBlock();
-        $ok = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$msg], 0, true, '', 'eq', $ok->id, $chk->id));
-        $this->start($chk);
-        $bad = $this->f->newBlock();
-        $set = $this->alu('and', $this->ldw($this->alu('add', $o, $this->ldw($row, 24)), 0), $this->ldw($row, 32));
-        $this->emit(new LirOp('cbr', -1, [$set], 0, true, '', 'ne', $bad->id, $ok->id));
-        $saved = $this->enterCold($bad);
-        $this->raise('Error', $msg, false);
-        $this->cur = $saved;
-        $this->start($ok);
     }
 
     /** Set the row's init bit (mask 0: none). */

@@ -1,0 +1,4 @@
+Cannot assign int to property C::$e of type ?E
+Cannot assign string to property C::$e of type ?E
+Cannot assign stdClass to property C::$b of type ?B
+A B

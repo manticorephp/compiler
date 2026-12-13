@@ -2470,7 +2470,8 @@ trait LowerObjects
                 break;
             }
         }
-        if ($decl === '' || \str_ends_with($this->fn, '____clone')) {
+        // unserialize restores the slot itself, a repeated key included: php raises nothing there
+        if ($decl === '' || \str_ends_with($this->fn, '____clone') || \str_starts_with($this->fn, '__mc_unser_set')) {
             return;
         }
         $shown = \ltrim($this->ct->classes[$decl]->display(), '\\');

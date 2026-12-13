@@ -1243,7 +1243,8 @@ trait LowerBags
         } else {
             $miss = function (string $k, Node $recv, int $cid) use ($n, $nm, $rk): int {
                 $cd = $this->ct->classes[$k];
-                $set = $this->ct->methodFn($k, '__set');
+                // (unserialize creates the property: php never calls __set there)
+                $set = $this->fn === '__mc_unser_set' ? '' : $this->ct->methodFn($k, '__set');
                 if ($set !== '') {
                     // an undeclared name: php's __set with it
                     $sp = new StoreProperty($recv, '', $n->value, $n->type);
@@ -1275,7 +1276,7 @@ trait LowerBags
                 return ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
             };
             $missKey = function (string $k): string {
-                $set = $this->ct->methodFn($k, '__set');
+                $set = $this->fn === '__mc_unser_set' ? '' : $this->ct->methodFn($k, '__set');
                 return $set !== '' ? 'set:' . $set : ($this->ct->classes[$k]->hasBag ? 'bag' : ($this->readonlyChain($k) ? 'ro' : 'none'));
             };
             /** @var array<string, LirBlock> $hit */

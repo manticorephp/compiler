@@ -18,7 +18,7 @@ One data table per program, one generic store, emitted once inside `__mc_unser_s
 ```
 nrt_unser_cls     {cid, class record}*         sorted by class id      ObjectRuntime::FIND
 class record      [flags, n, {hash, row}*n]    sorted by name hash     ObjectRuntime::FIND (hash = MemoryAbi::stringHash)
-row               [name, code|flags, slot offset, init word offset, init mask, suffix, readonly message, class ids]
+row               [name, code|flags, slot offset, init word offset, init mask, suffix, aux]
 class ids         [n, id*]                     sorted                  ObjectRuntime::CID_IN
 ```
 
@@ -26,25 +26,25 @@ class ids         [n, id*]                     sorted                  ObjectRun
   `.data.rel.ro` (`AsmData`, `Reloc`), so Mach-O and ELF, arm64 and x86_64 share the emitter.
 - Offsets, the init bitmap word and bit, tags and refcount words come from `ClassDef` / `MemoryAbi` only.
 - Rows are deduplicated by content (an inherited slot shares its row with the parent), class records likewise.
-- Row codes: `CELL` (untyped / `mixed` / any slot natively a cell; flag: php's `?array` check), `INT`, `BOOL`,
+- Row codes: `CELL` (untyped / `mixed` / `?array` slot natively a cell; flag: php's `?array` check), `INT`, `BOOL`,
   `FLOAT`, `STR` (flag: nullable), `ARR` (flags: typed elements `T[]` — one hint `TYPED` or a hint string `DEEP` —
   or an enum array `ENUMS`, converted into a +1 copy by `__nrt_a_typed*` / `__nrt_a_enum_ords` as `typedConv` does),
   `OBJ` (class ids from `instanceIds`; flag: nullable), `ENUM` (the enum's class id; stores the case ordinal), `CODE`.
   The row's last word is the aux operand: class ids (OBJ), enum class id (ENUM, ENUMS), hint (TYPED), hint string (DEEP).
   A row's checks and conversions are the ones `cellStoreArm` / `coercedStore` / `storeProperty` lower for the same
   slot: the same `ARG_*` helpers with the row's `" to property C::$p of type T"` suffix, the same TypeError text,
-  the readonly guard of the prelude scope (a set init bit: "Cannot modify readonly property C::$p"), the init bit
-  set, the old value released after the store with the slot's drop flavor (`Ownership::propSlotDropFlavor`).
+  no readonly guard (php's unserialize restores a readonly slot, a repeated key included), the init bit set, the old
+  value released after the store with the slot's drop flavor (`Ownership::propSlotDropFlavor`).
 - A class without the name: class flags `BAG` (the bag store, `BAG_SET`), `RO` (the readonly-class wording) or
-  none (php's dynamic-property Error, as the old leaf arm); `$drop` (the name is declared nowhere and the class is
-  in the prelude's `$nobag` list) drops it, as before.
+  none (php's dynamic-property Error, as the old leaf arm); `$drop` (the name is declared nowhere and the class is in
+  the prelude's `$nobag` list) drops it, as before. `__set` is never called there (php's rule).
 
 The builtin answers 0 (done: stored, dropped or raised) or 1 (not in the table). On 1 the generated PHP runs the old
 path unchanged (`__mc_unser_set_named($o, $id, $v)`, then the `$nobag` / `$o->$k = $v` tail). Natively those paths
 lower only the classes the builtin can answer 1 for (`unserCode`): the class switches of the leaves and of the tail
 filter on it, so a name whose every class is in the table keeps an empty leaf (a trap: unreachable by construction).
-The tail runs only for a name the `$ids` map lacks, i.e. a name no class declares, so only `__set` classes keep arms
-there.
+The tail runs only for a name the `$ids` map lacks, i.e. a name no class declares, so only classes without a record
+keep arms there.
 
 ## What stays code (`CODE` rows or no class record) and why
 
@@ -56,17 +56,23 @@ there.
 | lazy-ghost holder class | the lazy initializer protocol (`ClassTable::$lazyHolders`) |
 | `Ffi\Ptr`, narrow `#[TypeDef]` slot (width != 8), a union, `object` / `Generator` slot | their conversion is not one of the generic row codes |
 | a slot whose retain / drop flavor is not the plain one of its kind (library module, closures) | refcount rules differ |
-| class with `__set` (a missing name calls it), enum, class with two names of one hash | per-class behavior |
+| enum, class with two names of one hash | per-class behavior |
+| a typed slot natively a cell (`?int`, `?E`, a union) | php's strict hint check is the generated PHP's |
 | a cell slot holding a REF cell when the program has typed references but no `__nat_tref_assign` | the check needs it |
 
-## Differences from php that predate the table (kept as they were)
+## Strictness
 
-The table lowers the same conversions the old arms did, so these stay: the store is coercive where php's unserialize
-is strict (`"5"` / `5.0` / `true` into `int`, `1` into `string`, `"3.5"` into `float`, …; `5.5` into `int` raises
-"Implicit conversion" instead of "Cannot assign float"); an `object` slot takes an int; a readonly property set
-twice by one payload raises; an uninitialized readonly promoted property reads 0; a class without a bag rejects or
-drops a name php creates as a dynamic property; `__set` is called where php creates the property; `__wakeup` is
-not called. `tests/native/cases/unserialize_store_table.php` covers the cases where native and php agree.
+php's unserialize stores a typed property strictly (only int widens to float). The table's `INT` / `BOOL` / `FLOAT` /
+`STR` arms take only their own tag (`unserStrict`, int and bigint into `FLOAT`) and raise php's TypeError otherwise; a
+typed cell slot (`?int`, `?E`, a union) is no `CELL` row, so it stays code. The generated `__mc_unser_set` checks what
+reaches code (LLVM: every store) before the store: `static $ck` maps the name id to `LowerPrelude::unserHintCode`'s
+bits (`-1`: the classes declaring the name differ, then `$cv[cid][id]`), `__mc_unser_bad` tests them and
+`__mc_unser_fix` widens or raises the TypeError (`__mc_unser_msg` names the declaring class). A shadowed private slot's
+arm checks inline.
+
+Still different from php: a class without a bag drops a name php creates as a dynamic property (#931); a promoted
+property the payload leaves out reads its zero instead of raising (#930).
+`tests/native/cases/unserialize_store_table.php` covers the table.
 
 ## Reuse
 
