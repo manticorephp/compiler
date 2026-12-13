@@ -1504,7 +1504,8 @@ trait LowerPrelude
             . "  if (\$mi < 0) { return \$v; }\n"
             . "  if (is_int(\$v) && (\$c & 256) !== 0) { return (float)\$v; }\n"
             . "  static \$m = [" . \implode(', ', $m) . "];\n"
-            . "  \$t = is_bool(\$v) ? (\$v ? 'true' : 'false') : get_debug_type(\$v);\n"
+            // (not get_debug_type: natively that roots the resource prelude)
+            . "  \$t = is_bool(\$v) ? (\$v ? 'true' : 'false') : (is_int(\$v) ? 'int' : (is_float(\$v) ? 'float' : (is_string(\$v) ? 'string' : (is_array(\$v) ? 'array' : (is_null(\$v) ? 'null' : get_class(\$v))))));\n"
             . "  throw new \\TypeError('Cannot assign ' . \$t . ' to property ' . \$m[\$mi]);\n}\n";
     }
 
