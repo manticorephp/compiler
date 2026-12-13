@@ -32,6 +32,7 @@ final class Sender
 {
     public string $buf = '';
     public int $sent = 0;
+    public bool $cleared = false;
 
     public function __construct(private \Resource $sock) {}
 
@@ -77,9 +78,13 @@ async(function () use ($listener, $port) {
             $junk[] = str_repeat('JUNKJUNKJUNKJUNK', 1048576);
         }
         echo 'cleared junk=', count($junk), "\n";
+        $sender->cleared = true;
     });
 
-    delay(0.1);
+    // not a second timer: on a loaded runner both fire in one tick and the reader could run first
+    while (!$sender->cleared) {
+        delay(0.01);
+    }
     $got = '';
     while (strlen($got) < $want) {
         $part = fread($srv, 65536);
