@@ -286,6 +286,10 @@ progress_check() { # --progress/--quiet/--timings/--color behaviour; failures pr
     mkdir -p mf/src
     cp sp.php mf/src/app.php
     printf '{"applications":[{"name":"d","src":"src","entry":"src/app.php","output":"bin/d"}]}\n' > mf/manticore.json
+    # A manifest owns its output paths. Reject -o before writing any target (#925).
+    ( cd mf && "$MC" build -o other manticore.json >/dev/null 2>"$e" ); rc=$?
+    [ "$rc" = 64 ] && grep -qxF 'build: unknown flag: -o' "$e" && [ ! -e mf/bin/d ] && [ ! -e mf/other ]
+    ck "build rejects -o without writing outputs" $?
     ( cd mf && MANTICORE_SPLIT_JOBS=4 "$MC" build --progress=json >/dev/null 2>"$e" ); ck "split build rc" $?
     splitck "split json clang counters (build)" "$e"
     [ "$(./sp_off)" = "$(./mf/bin/d)" ]; ck "split build binary output same" $?

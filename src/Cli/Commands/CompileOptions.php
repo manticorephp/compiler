@@ -11,8 +11,15 @@ final class CompileOptions
     /** @return Option[] */
     public static function shared(): array
     {
-        return [
+        return \array_merge([
             new Option('o', ArgParse::VALUE, 'Output path (default a.out)', 'path'),
+        ], self::withoutOutput());
+    }
+
+    /** @return Option[] */
+    public static function withoutOutput(): array
+    {
+        return [
             new Option('memory', ArgParse::VALUE, 'Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)', 'mode'),
             new Option('backend', ArgParse::VALUE, 'Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)', 'name'),
             new Option('emit-asm', ArgParse::FLAG, 'With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s'),

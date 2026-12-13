@@ -185,7 +185,8 @@ analyzer and lowering continues.
 manticore build [options] <manticore.json>
 ```
 
-Takes the `compile` options above (except `--analyze`, `--analyze-strict`) plus:
+Each target sets its own `output` in the manifest. `build` rejects `-o` (exit code `64`).
+It takes the other `compile` options above (except `--analyze` and `--analyze-strict`) plus:
 
 | Option | Argument | Meaning |
 |---|---|---|

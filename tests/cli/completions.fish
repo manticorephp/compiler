@@ -47,7 +47,6 @@ complete -c manticore -n '__fish_seen_subcommand_from compile' -l quiet -d 'Sile
 complete -c manticore -n '__fish_seen_subcommand_from compile' -l timings -d 'Print a per-stage time table at the end'
 complete -c manticore -n '__fish_seen_subcommand_from compile' -l color -r -f -d 'Colour: auto|always|never (default auto)'
 complete -c manticore -n '__fish_seen_subcommand_from build' -l help -d 'Show this help text'
-complete -c manticore -n '__fish_seen_subcommand_from build' -s o -r -F -d 'Output path (default a.out)'
 complete -c manticore -n '__fish_seen_subcommand_from build' -l memory -r -f -d 'Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)'
 complete -c manticore -n '__fish_seen_subcommand_from build' -l backend -r -f -d 'Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)'
 complete -c manticore -n '__fish_seen_subcommand_from build' -l emit-asm -d 'With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s'
