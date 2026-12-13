@@ -1302,7 +1302,7 @@ trait LowerPrelude
             . $shadowDispatch
             . "  \$k = __mc_un_demangle(\$k);\n";
         if ($leaves !== []) {
-            $fillDispatch .= "  \$ids = [" . \implode(', ', $table) . "];\n"
+            $fillDispatch .= "  static \$ids = [" . \implode(', ', $table) . "];\n"
                 . "  \$id = \$ids[\$k] ?? -1;\n"
                 . "  if (\$id >= 0 && __mc_unser_set_named(\$o, \$id, \$v) !== null) { return; }\n";
         }
@@ -1310,7 +1310,7 @@ trait LowerPrelude
         // bag drops it, as its own fill did; stdClass, a bag class and a class
         // outside the table take it.
         $fillDispatch .= ($noBagIds === [] ? "  \$o->\$k = \$v;\n"
-                : "  \$nobag = [" . \implode(', ', $noBagIds) . "];\n"
+                : "  static \$nobag = [" . \implode(', ', $noBagIds) . "];\n"
                 . "  if (!isset(\$nobag[\$cid])) { \$o->\$k = \$v; }\n")
             . "}\n";
         // __unserialize keeps an arm per declaring class (few): the call goes to a
