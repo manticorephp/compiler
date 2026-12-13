@@ -1303,16 +1303,26 @@ trait LowerPrelude
             . "  \$k = __mc_un_demangle(\$k);\n";
         if ($leaves !== []) {
             $fillDispatch .= "  static \$ids = [" . \implode(', ', $table) . "];\n"
-                . "  \$id = \$ids[\$k] ?? -1;\n"
-                . "  if (\$id >= 0 && __mc_unser_set_named(\$o, \$id, \$v) !== null) { return; }\n";
+                . "  \$id = \$ids[\$k] ?? -1;\n";
+        }
+        if ($this->nativeUnserTable) {
+            // the per-class store table first (docs/design/native/unser-store-table.md): 0 = done; 1 = the code below,
+            // which the native backend lowers only for the classes the table leaves to it
+            $drop = $noBagIds === [] ? 'false' : (($leaves !== [] ? '$id < 0 && ' : '') . 'isset($nobag[$cid])');
+            $fillDispatch .= ($noBagIds === [] ? '' : "  static \$nobag = [" . \implode(', ', $noBagIds) . "];\n")
+                . "  if (__nat_unser_store(\$o, \$k, " . $drop . ", \$v) === 0) { return; }\n";
+        }
+        if ($leaves !== []) {
+            $fillDispatch .= "  if (\$id >= 0 && __mc_unser_set_named(\$o, \$id, \$v) !== null) { return; }\n";
         }
         // A name no class declares is a dynamic property: a known class without a
         // bag drops it, as its own fill did; stdClass, a bag class and a class
         // outside the table take it.
         $fillDispatch .= ($noBagIds === [] ? "  \$o->\$k = \$v;\n"
-                : "  static \$nobag = [" . \implode(', ', $noBagIds) . "];\n"
+                : ($this->nativeUnserTable ? '' : "  static \$nobag = [" . \implode(', ', $noBagIds) . "];\n")
                 . "  if (!isset(\$nobag[\$cid])) { \$o->\$k = \$v; }\n")
-            . "}\n";
+            . "}\n"
+            . ($this->nativeUnserTable ? "function __nat_unser_store(mixed \$o, string \$k, bool \$drop, mixed \$v): int { return \\is_object(\$o) ? 1 : 0; }\n" : '');
         // __unserialize keeps an arm per declaring class (few): the call goes to a
         // TYPED receiver, so each declaration's own `array<K, V>` parameter takes
         // the array; one erased call site coerced it to the first one's element.

@@ -127,7 +127,7 @@ final class ArrayRuntime
      * would match it.
      */
     public const REF_NEXT = '__nrt_a_ref_next';
-    private const HASH_STR = '__nrt_hash_str';
+    public const HASH_STR = '__nrt_hash_str';
     private const CANON = '__nrt_canon_int';
     private const CANON_V = 'nrt_canon_v';
 

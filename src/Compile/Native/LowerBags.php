@@ -1221,7 +1221,8 @@ trait LowerBags
         $names = [];
         foreach ($this->ct->classes as $k => $cd) {
             $k = (string)$k;
-            if (!$this->cellArmClass($k) || ($base !== '' && !$this->ct->isA($k, $base))) {
+            if (!$this->cellArmClass($k) || ($base !== '' && !$this->ct->isA($k, $base)) || ($this->fn === '__mc_unser_set' && !$this->unserCode($k, null))) {
+                // (unserialize's tail: only the classes its store table leaves to code, {@see LowerUnser})
                 continue;
             }
             $classes[] = $k;

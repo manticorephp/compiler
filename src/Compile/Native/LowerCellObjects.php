@@ -129,11 +129,13 @@ trait LowerCellObjects
         }
         $this->start($ok);
         $name = $this->bindCellRecv($c);
+        $only = $this->unserOnly;
+        $this->unserOnly = null;
         /** @var array<string, string[]> $groups */
         $groups = [];
         foreach ($this->ct->classes as $k => $_) {
             $k = (string)$k;
-            if ($this->cellArmClass($k) && ($base === '' || $this->ct->isA($k, $base))) {
+            if ($this->cellArmClass($k) && ($base === '' || $this->ct->isA($k, $base)) && ($only === null || $this->unserCode($k, $only))) {
                 $groups[$key($k)][] = $k;
             }
         }
@@ -933,6 +935,16 @@ trait LowerCellObjects
         }
         $key = fn(string $k): string => $this->storeSig($k, $p);
         $arm = fn(string $k, Node $recv, int $cid): int => $this->cellStoreArm($k, $recv, $cid, $n, $p, $rk);
+        // (unserialize's generated leaf: only the classes its store table leaves to code, {@see LowerUnser})
+        $this->unserOnly = \str_starts_with($this->fn, '__mc_unser_set_named') ? $p : null;
+        if ($this->unserOnly !== null && !$this->unserAnyCode($p)) {
+            // every class's store of this name is in the table: the leaf is unreachable
+            $this->unserOnly = null;
+            $this->emit(new LirOp('trap'));
+            $this->start($this->f->newBlock());
+            $this->truncTmp($mark);
+            return $this->cellZero($rk);
+        }
         $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Attempt to assign property "' . $p . '" on ');
         $this->truncTmp($mark);
         if ($vRel >= 0) {

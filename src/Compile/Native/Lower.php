@@ -92,6 +92,7 @@ final class Lower
     use LowerRefl;
     use LowerRefs;
     use LowerNum;
+    use LowerUnser;
 
     /** @var array<string, bool> codegen builtins the native backend lowers itself (their stdlib twins are not compiled) */
     public const BUILTIN_SET = ['Manticore\\wrapping_add' => true, 'Manticore\\wrapping_sub' => true, 'Manticore\\wrapping_mul' => true, 'strlen' => true, 'str_repeat' => true, 'abs' => true, 'sqrt' => true,

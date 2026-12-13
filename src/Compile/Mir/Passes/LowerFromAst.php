@@ -570,6 +570,8 @@ final class LowerFromAst implements Pass
     public bool $includeUnserialize = false;
     /** unserialize prelude source, read by Main from `prelude/unserialize.php`. */
     public string $unserializeSrc = '';
+    /** The native backend: `__mc_unser_set` asks the store table first (docs/design/native/unser-store-table.md). */
+    public bool $nativeUnserTable = false;
     /** Inject the built-in SPL ArrayIterator / ArrayObject classes (gated on
      *  the user program referencing them — see Main.php). */
     public bool $includeArrayClasses = false;

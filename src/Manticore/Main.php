@@ -5966,6 +5966,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $lower->serializeSrc = $serializeSrc;
         $lower->includeUnserialize = $useUnserialize;
         $lower->unserializeSrc = $unserializeSrc;
+        $lower->nativeUnserTable = CompileArgs::$backend === 'native';
         $lower->includeArrayClasses = $useArrayClasses;
         $lower->includeClassUses = $useClassUses;
         $lower->includeReflection = $useReflection;

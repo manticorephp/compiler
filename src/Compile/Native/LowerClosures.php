@@ -2960,6 +2960,9 @@ trait LowerClosures
         if (!isset(self::NAT[$fn])) {
             return -1;
         }
+        if ($fn === self::UNSER_STORE) {
+            return $this->unserStore($n);
+        }
         if ($fn === '__nat_word' || $fn === '__nat_str') {
             if (!($a[0] instanceof \Compile\Mir\IntConst)) {
                 $this->rejectNode($a[0]);
@@ -3239,7 +3242,7 @@ trait LowerClosures
         '__nat_clo_word' => true, '__nat_clo_str' => true, '__nat_clo_cap' => true,
         '__nat_argv_rest' => true, '__nat_fa_push' => true, '__nat_clo_rebind' => true, '__nat_xh_call' => true,
         '__nat_tref_w' => true, '__nat_tref_s' => true, '__nat_tref_val' => true, '__nat_tref_put' => true, '__nat_tref_isa' => true,
-        '__nat_a_refs' => true, '__nat_spread_c' => true, '__nat_elem_ref' => true];
+        '__nat_a_refs' => true, '__nat_spread_c' => true, '__nat_elem_ref' => true, '__nat_unser_store' => true];
     public const IS_CALLABLE = '__nat_is_callable';
     /** is_callable's textual name (prelude/native/callables.php). */
     public const CALLABLE_NAME = '__nat_callable_name';
