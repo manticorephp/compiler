@@ -56,7 +56,7 @@ function unserialize(string $data, array $options = []): mixed
         $ac = $options['allowed_classes'];
         if (is_array($ac)) {
             $st->allowAll = false;
-            foreach ($ac as $cn) { $st->allowed[(string)$cn] = true; }
+            foreach ($ac as $cn) { $st->allowed[strtolower((string)$cn)] = true; }
         } else {
             $st->allowAll = (bool)$ac;
         }

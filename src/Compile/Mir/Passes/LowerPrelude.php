@@ -1050,20 +1050,27 @@ trait LowerPrelude
         $this->uninitArmsEmitted = true;
         $src = '';
         $rows = [];
+        $lower = [];
         /** @var array<int, string> $leaves index => its call */
         $leaves = [];
         foreach ($this->walkableClassesDerivedFirst() as $cname) {
             $id = (string)$this->classTable[$cname]->classId;
             $src .= 'function __mc_uninit_' . $id . '(): mixed { return __mc_new_uninit("' . $this->dqBody($cname) . "\"); }\n";
             $rows[] = "'" . \addcslashes($cname, "'\\") . "' => " . (string)\count($leaves);
+            $lower[] = "'" . \addcslashes(\strtolower($cname), "'\\") . "' => " . (string)\count($leaves);
             $leaves[] = 'return __mc_uninit_' . $id . '();';
         }
         // The name is looked up in a static map (data), then a balanced tree of integer
         // compares picks the arm: the crc32 tree with a string compare per leaf, once in
         // each of the two callers, was 2 x 112K IR lines in a Laravel build.
-        return $src . "function __mc_uninit_by_name(string \$cls): mixed {\n"
+        // A class name is case-insensitive: a spelling other than the declared one takes the lowercase map.
+        return $src . "function __mc_uninit_ci(string \$cls): int {\n"
+            . '  static $__lx = [' . \implode(', ', $lower) . "];\n"
+            . "  return \$__lx[strtolower(\$cls)] ?? -1;\n}\n"
+            . "function __mc_uninit_by_name(string \$cls): mixed {\n"
             . '  static $__ix = [' . \implode(', ', $rows) . "];\n"
             . "  \$__i = \$__ix[\$cls] ?? -1;\n"
+            . "  if (\$__i < 0) { \$__i = __mc_uninit_ci(\$cls); }\n"
             . self::intTreeSrc('$__i', $leaves, 0, \count($leaves))
             . "  return null;\n}\n";
     }
@@ -1235,8 +1242,8 @@ trait LowerPrelude
             // allowed_classes is purely runtime, and the closed world is an ASSET
             // here: a disallowed name and an unknown one fall out of the same
             // chain onto the same __PHP_Incomplete_Class.
-            . "  if (!\$st->allowAll && !isset(\$st->allowed[\$cls])) { return __mc_incomplete(\$cls); }\n"
-            . "  if (\$cls === 'stdClass') { return new \\stdClass(); }\n";
+            . "  if (!\$st->allowAll && !isset(\$st->allowed[strtolower(\$cls)])) { return __mc_incomplete(\$cls); }\n"
+            . "  if (\$cls === 'stdClass' || (strlen(\$cls) === 8 && strtolower(\$cls) === 'stdclass')) { return new \\stdClass(); }\n";
         $alloc = $this->uninitArmsSrc() . $alloc . "  \$o = __mc_uninit_by_name(\$cls);\n  if (\$o !== null) { return \$o; }\n";
         $alloc .= "  return __mc_unser_unknown(\$cls, \$st);\n}\n";
 
