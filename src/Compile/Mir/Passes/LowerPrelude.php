@@ -1401,6 +1401,15 @@ trait LowerPrelude
         }
         $magic .= "  }\n  return false;\n}\n";
         $call = $callBody . $call . "  }\n}\n";
+        // __wakeup runs once the object's own properties are in (php delays it to the end of the parse, in the same
+        // completion order: innermost first); __unserialize, when the class has one, replaces it
+        $wake = '';
+        foreach ($names as $cname) {
+            if (!$this->declaresMethod($cname, '__wakeup') || $this->declaresMethod($cname, '__unserialize')) { continue; }
+            $wake .= "    case " . (string)$this->classTable[$cname]->classId . ": if (\$o instanceof \\" . $cname . ") { \$o->__wakeup(); } return;\n";
+        }
+        $call .= "function __mc_unser_wakeup(mixed \$o): void {\n"
+            . ($wake === '' ? '' : "  switch (__mir_object_class_id(\$o)) {\n" . $wake . "  }\n") . "}\n";
         $fill = $fillDispatch . $magic . $call;
         if ($ckMsg !== []) { $fill .= $msgMap . $this->unserCheckSrc($ckMsg, $ckSets); }
         $enum = "function __mc_unser_enum(string \$spec, \\__McUnSt \$st): mixed {\n";
