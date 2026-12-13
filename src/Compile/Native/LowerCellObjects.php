@@ -199,13 +199,7 @@ trait LowerCellObjects
     /** Raise php's Error `$head` + the receiver's class name + `$tail` (cold); lowering goes on in a dead block. */
     private function raiseClassMsg(int $cid, string $head, string $tail): void
     {
-        $this->rt->needsCname = true;
-        $cn = $this->call(CellRuntime::CNAME, [$cid], 's');
-        $m1 = $this->call(Runtime::CONCAT, [$this->lit($head), $cn], 's');
-        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($tail)], 's');
-        $this->release($m1);
-        $this->raise('Error', $m2, true);
-        $this->start($this->f->newBlock());
+        $this->raiseOut($cid, $this->lit($head), $this->lit($tail));
     }
 
     /** Raise php's Error `$msg` (a compile-time text); lowering goes on in a dead block. */

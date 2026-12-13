@@ -1152,15 +1152,7 @@ trait LowerBags
     /** php's "Undefined property: C::$name" for a runtime name (a warning in php), cold. */
     private function raiseUndefined(int $cid, int $nm): void
     {
-        $this->rt->needsCname = true;
-        $cn = $this->call(CellRuntime::CNAME, [$cid], 's');
-        $m1 = $this->call(Runtime::CONCAT, [$this->lit('Undefined property: '), $cn], 's');
-        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::$')], 's');
-        $m3 = $this->call(Runtime::CONCAT, [$m2, $nm], 's');
-        $this->release($m1);
-        $this->release($m2);
-        $this->raise('Error', $m3, true);
-        $this->start($this->f->newBlock());
+        $this->raiseOut($cid, $this->lit('Undefined property: '), $this->lit('::$'), $nm);
     }
 
     /**
