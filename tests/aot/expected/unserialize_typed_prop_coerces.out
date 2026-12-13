@@ -10,3 +10,5 @@ Cannot assign int to property A::$b of type bool
 float(3)
 int(7)
 bool(true)
+string(1) "x"
+int(2)

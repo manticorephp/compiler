@@ -1331,7 +1331,8 @@ trait LowerPrelude
         $check = '';
         $msgMap = '';
         if ($msgOf !== []) {
-            // a name every class types alike (the common case) answers from one list by its id; -1 = it varies by class
+            // a name every class declaring it types alike (the common case) answers from one list by its id, -1 = it varies by
+            // class; a class that does not declare the name has no text (`__mc_unser_msg` -1): its value is left alone
             $flat = [];
             $vary = [];
             for ($i = 0; $i < \count($ids); $i = $i + 1) {
@@ -1355,7 +1356,7 @@ trait LowerPrelude
                 $rows[] = (string)$cid . ' => [' . \implode(', ', $pairs) . ']';
             }
             $msgMap = "function __mc_unser_msg(int \$cid, int \$id): int {\n"
-                . "  static \$mm = [" . \implode(', ', $rows) . "];\n  return \$mm[\$cid][\$id] ?? 0;\n}\n";
+                . "  static \$mm = [" . \implode(', ', $rows) . "];\n  return \$mm[\$cid][\$id] ?? -1;\n}\n";
         }
         if (!$this->nativeUnserTable) {
             $fillDispatch .= $check;
@@ -1500,6 +1501,7 @@ trait LowerPrelude
             . "  return !__mc_unser_is_cls(\$v, (\$c >> 9) & 8388607);\n}\n"
             . "function __mc_unser_is_cls(mixed \$v, int \$e): bool {\n" . $isCls . "  return false;\n}\n"
             . "function __mc_unser_fix(mixed \$v, int \$c, int \$mi): mixed {\n"
+            . "  if (\$mi < 0) { return \$v; }\n"
             . "  if (is_int(\$v) && (\$c & 256) !== 0) { return (float)\$v; }\n"
             . "  static \$m = [" . \implode(', ', $m) . "];\n"
             . "  \$t = is_bool(\$v) ? (\$v ? 'true' : 'false') : get_debug_type(\$v);\n"
