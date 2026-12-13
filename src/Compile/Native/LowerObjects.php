@@ -1186,14 +1186,14 @@ trait LowerObjects
         $this->propHeld[$v] = $k;
     }
 
+    /** @var array<int, bool> address vregs {@see argVals} passed at by-ref params, skipped by {@see releaseArgs} */
+    private array $refArgV = [];
+
     /**
      * Give back the fresh temps a call borrowed.
      * @param Node[] $args
      * @param int[] $vals
      */
-    /** @var array<int, bool> address vregs {@see argVals} passed at by-ref params, skipped by {@see releaseArgs} */
-    private array $refArgV = [];
-
     private function releaseArgs(array $args, array $vals): void
     {
         foreach ($args as $i => $a) {

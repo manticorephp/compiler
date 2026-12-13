@@ -2078,6 +2078,7 @@ final class LowerFromAst implements Pass
     /**
      * @param Node[] $stmts
      * @param array<string, true> $taken
+     * @return Node[]
      */
     private function rebindRefTakenList(array $stmts, array $taken, \Compile\Mir\FunctionDef $fd): array
     {
