@@ -1,0 +1,25 @@
+array(1) {
+  ["e"]=>
+  array(2) {
+    [0]=>
+    enum(S::B)
+    [1]=>
+    enum(S::A)
+  }
+}
+array(1) {
+  ["e"]=>
+  array(2) {
+    [0]=>
+    enum(S::B)
+    [1]=>
+    enum(S::A)
+  }
+}
+array(2) {
+  [0]=>
+  enum(S::B)
+  [1]=>
+  enum(S::A)
+}
+O:1:"Q":1:{s:1:"e";a:2:{i:0;E:3:"S:B";i:1;E:3:"S:A";}}

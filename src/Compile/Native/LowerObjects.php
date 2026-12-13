@@ -4310,6 +4310,12 @@ trait LowerObjects
         if ($pk === 'a') {
             // native `[]` is NULL: an ARRAY cell with payload 0 is the empty array
             $b->call(ArrayRuntime::RETAIN, [$w], false);
+            $ec = self::enumCellsOf($pt, Type::vec(Type::cell()));
+            if ($ec !== null) {
+                // an enum array slot holds ordinals: the case singletons in a fresh copy (consumes the retain)
+                $this->usedEnums[$ec[1]->name] = true;
+                $w = $b->call($ec[0], [$w, $b->adr('nrt_enum_' . (string)$ec[1]->classId)]);
+            }
             return $this->tagB($b, $w, MemoryAbi::CELL_TAG_ARRAY);
         }
         // a `?C` slot's null is 0, a `?string` slot's 0 or Runtime::NULL_STR: the null cell
