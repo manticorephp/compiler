@@ -554,6 +554,14 @@ trait LowerArrays
             }
             return $this->callK($arena ? ArrayRuntime::ALLOC_A : ArrayRuntime::ALLOC, [0, 0]);
         }
+        if (!$arena) {
+            $sym = $this->constArray($n);
+            if ($sym !== '') {
+                $d = $this->f->newVreg();
+                $this->emit(new LirOp('adr', $d, [], -MemoryAbi::RC_TAG_OFFSET, false, $sym));
+                return $d;
+            }
+        }
         $dense = $cnt <= 4000;
         $strKey = false;
         foreach ($n->elements as $i => $el) {
@@ -618,6 +626,141 @@ trait LowerArrays
         }
         $this->stamp($a, $hint);
         return $a;
+    }
+
+    /**
+     * A constant literal as static data (LLVM's immortalLitPtr): tag, header and entries in the writable data section,
+     * rc {@see MemoryAbi::IMMORTAL_ARRAY_RC}, so every writer copies first and no release frees it; the hash index is
+     * built lazily into the static header, as for any buffer. Qualifies: a non-empty, non-arena literal whose keys are
+     * all absent or all distinct int / canonical string constants and whose values are constants of the element's slot
+     * class (int, bool, float, string, a nested such literal; in a cell buffer int, bool, float, null — a tagged
+     * pointer is not a relocation). Answers the data symbol ('' when the literal does not qualify).
+     */
+    private function constArray(ArrayLit $n): string
+    {
+        $cnt = \count($n->elements);
+        $slot = self::elemKind($n->type);
+        if ($cnt === 0 || ($slot !== 'i' && $slot !== 'f' && $slot !== 's' && $slot !== 'a' && $slot !== 'c')) {
+            return '';
+        }
+        $keyed = 0;
+        $packed = true;
+        $next = 0;
+        /** @var array<string, bool> $seen */
+        $seen = [];
+        foreach ($n->elements as $i => $el) {
+            $k = $el->key;
+            if ($k === null) {
+                continue;
+            }
+            $keyed++;
+            if ($k instanceof IntConst && self::kind($k->type) === 'i') {
+                $id = 'i' . (string)$k->value;
+                $packed = $packed && $k->value === $i;
+                $next = $k->value >= $next ? $k->value + 1 : $next;
+            } elseif ($k instanceof StringConst && !\Compile\Mir\Type::isIntKey($k->value)) {
+                $id = 's' . $k->value;
+                $packed = false;
+            } else {
+                return '';
+            }
+            if (isset($seen[$id])) {
+                return '';
+            }
+            $seen[$id] = true;
+        }
+        if ($keyed !== 0 && $keyed !== $cnt) {
+            return '';
+        }
+        $hdr = -MemoryAbi::RC_TAG_OFFSET + MemoryAbi::ARRAY_HEADER_SIZE;
+        $stride = $packed ? MemoryAbi::ARRAY_PACKED_ELEMENT_SIZE : MemoryAbi::ARRAY_ENTRY_SIZE;
+        /** @var array<int, int> $words byte offset / 8 → word */
+        $words = \array_fill(0, \intdiv($hdr + $cnt * $stride, 8), 0);
+        /** @var array<int, string> $rel */
+        $rel = [];
+        $hint = -2;
+        foreach ($n->elements as $i => $el) {
+            $v = $el->value;
+            $at = $hdr + $i * $stride;
+            if (!$packed) {
+                $k = $el->key;
+                $w = \intdiv($at + MemoryAbi::ARRAY_ENTRY_KEY_OFFSET, 8);
+                if ($k instanceof StringConst) {
+                    $words[\intdiv($at + MemoryAbi::ARRAY_ENTRY_KIND_OFFSET, 8)] = MemoryAbi::ARRAY_KIND_STRING;
+                    $words[$w] = MemoryAbi::STRING_HEADER_SIZE;
+                    $rel[$w * 8] = $this->litSym($k->value);
+                } elseif ($k instanceof IntConst) {
+                    $words[\intdiv($at + MemoryAbi::ARRAY_ENTRY_KIND_OFFSET, 8)] = MemoryAbi::ARRAY_KIND_INT;
+                    $words[$w] = $k->value;
+                }
+                $at += MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET;
+            }
+            $w = \intdiv($at, 8);
+            $vk = self::kind($v->type);
+            if ($slot === 'c') {
+                if ($v instanceof \Compile\Mir\NullConst) {
+                    $words[$w] = MemoryAbi::CELL_NULL;
+                } elseif ($v instanceof \Compile\Mir\BoolConst) {
+                    $words[$w] = MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BOOL) | ($v->value ? 1 : 0);
+                } elseif ($v instanceof IntConst && $vk === 'i' && $v->type->kind === Type::KIND_INT
+                    && $v->value >= -(1 << 47) && $v->value < (1 << 47)) {
+                    $words[$w] = MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT) | ($v->value & MemoryAbi::CELL_PAYLOAD_MASK);
+                } elseif ($v instanceof \Compile\Mir\FloatConst && !\is_nan($v->value) && ((\__float_bits($v->value) >> 48) & 0xffff) !== 0) {
+                    // (a NaN and a top-16-zero double are boxed at run time, boxFloat's cold arm)
+                    $words[$w] = \__float_bits($v->value);
+                } else {
+                    return '';
+                }
+            } elseif ($slot === 'i' && $v instanceof IntConst && $vk === 'i') {
+                $words[$w] = $v->value;
+            } elseif ($slot === 'i' && $v instanceof \Compile\Mir\BoolConst) {
+                $words[$w] = $v->value ? 1 : 0;
+            } elseif ($slot === 'f' && $v instanceof \Compile\Mir\FloatConst) {
+                $words[$w] = \__float_bits($v->value);
+            } elseif ($slot === 's' && $v instanceof StringConst) {
+                $words[$w] = MemoryAbi::STRING_HEADER_SIZE;
+                $rel[$w * 8] = $this->litSym($v->value);
+            } elseif ($slot === 'a' && $v instanceof ArrayLit && $vk === 'a') {
+                // (an empty array is the null word natively)
+                if ($v->elements !== []) {
+                    $child = $this->constArray($v);
+                    if ($child === '') {
+                        return '';
+                    }
+                    $words[$w] = -MemoryAbi::RC_TAG_OFFSET;
+                    $rel[$w * 8] = $child;
+                }
+            } else {
+                return '';
+            }
+            $h = $this->storeHint($n->type, $v->type);
+            if ($hint !== -2 && $hint !== $h) {
+                return '';
+            }
+            $hint = $h;
+        }
+        $at = -MemoryAbi::RC_TAG_OFFSET;
+        $words[0] = MemoryAbi::ARRAY_TAG_MAGIC;
+        $words[\intdiv($at + MemoryAbi::ARRAY_LENGTH_OFFSET, 8)] = $cnt;
+        $words[\intdiv($at + MemoryAbi::ARRAY_CAPACITY_OFFSET, 8)] = $cnt;
+        $words[\intdiv($at + MemoryAbi::ARRAY_NEXT_INT_OFFSET, 8)] = $packed ? $cnt : $next;
+        $words[\intdiv($at + MemoryAbi::ARRAY_RC_OFFSET, 8)] = MemoryAbi::IMMORTAL_ARRAY_RC;
+        $words[\intdiv($at + MemoryAbi::ARRAY_FLAGS_OFFSET, 8)] = $hint | ($packed ? 0 : MemoryAbi::ARRAY_FLAG_HASHED);
+        $bytes = '';
+        foreach ($words as $x) {
+            $bytes .= \pack('P', $x);
+        }
+        // named by content, like a string literal ({@see litSym})
+        $s = $bytes;
+        foreach ($rel as $off => $t) {
+            $s .= ' ' . (string)$off . ' ' . $t;
+        }
+        $sym = 'ka' . \sha1($s);
+        $this->rwData[$sym] = $bytes;
+        if ($rel !== []) {
+            $this->relocs[$sym] = $rel;
+        }
+        return $sym;
     }
 
     /** Every key of literal `$n` a string literal php keeps as a string (not `"12"`), no two alike. */
