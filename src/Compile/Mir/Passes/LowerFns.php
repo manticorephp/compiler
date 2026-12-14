@@ -120,7 +120,7 @@ trait LowerFns
             $outType = $this->docTagType($decl->docComment, '@param-out', $p->name);
             $effHint = $this->observedCallableParam($p) ? 'mixed' : $this->effectiveHint(
                 $p->typeHint,
-                $outType ?? $this->docTagType($decl->docComment, '@param', $p->name),
+                $outType ?? $this->paramDocType($decl->docComment, $p),
             );
             $pt = $isVariadic
                 ? $this->variadicPackType($p)
@@ -313,7 +313,7 @@ trait LowerFns
                 ? $this->variadicPackType($p)
                 : $this->lowerTypeHint($this->effectiveHint(
                     $p->typeHint,
-                    $outType ?? $this->docTagType($decl->docComment, '@param', $p->name),
+                    $outType ?? $this->paramDocType($decl->docComment, $p),
                 ));
             $fnp = new Param(
                 name: $p->name,
