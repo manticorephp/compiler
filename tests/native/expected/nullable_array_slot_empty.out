@@ -1,0 +1,55 @@
+null: array (
+  0 => false,
+  1 => 'd',
+  2 => true,
+  3 => true,
+)
+[]: array (
+  0 => true,
+  1 => 
+  array (
+  ),
+  2 => false,
+  3 => false,
+  4 => 0,
+)
+parameters(): array (
+)
+?array []: array (
+  0 => true,
+  1 => 
+  array (
+  ),
+  2 => false,
+  3 => false,
+  4 => 0,
+)
+?array null: array (
+  0 => false,
+  1 => 'd',
+  2 => true,
+)
+static null: array (
+  0 => false,
+  1 => true,
+  2 => false,
+  3 => true,
+)
+static []: array (
+  0 => true,
+  1 => 
+  array (
+  ),
+  2 => false,
+  3 => false,
+  4 => true,
+  5 => 0,
+)
+static after: array (
+  0 => 
+  array (
+    0 => 5,
+  ),
+  1 => false,
+)
+bool(true)

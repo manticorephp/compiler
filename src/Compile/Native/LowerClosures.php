@@ -489,11 +489,57 @@ trait LowerClosures
                 if (($t->kind === Type::KIND_UNKNOWN && \strtolower(\ltrim($hint, '\\')) !== 'array' && !self::nullableArrayHint($hint)) || self::undeclaredObj($t, $m)) {
                     $cd->propertyTypes[$pn] = Type::cell();
                     $changed = true;
-                } elseif ($t->kind !== Type::KIND_CELL && self::nullableArrayHint($cd->propertyMeta[$pn]->typeHint ?? '')) {
-                    // a `?array` slot: native `[]` is the null buffer, so only a cell keeps its null apart from `[]`
+                } elseif ($t->kind !== Type::KIND_CELL && (self::nullableArrayHint($hint)
+                    || ($hint === '' && $t->isArray() && isset($cd->propertyMeta[$pn]) && !$cd->propertyMeta[$pn]->arrayDefault))) {
+                    // a `?array` slot, or an untyped one inference typed array that starts as null (`@var array|null`
+                    // Route::$parameters): native `[]` is the null buffer, so only a cell keeps its null apart from `[]` (#846)
                     // (stores of a cell are checked against the hint: {@see LowerCellObjects::needsCoerce})
                     $cd->propertyTypes[$pn] = Type::cell();
                     $changed = true;
+                }
+            }
+        }
+        // the same for a static (`public static ?array $t = null`): its slot, every read and every store a cell
+        /** @var array<string, bool> $nullArr global → declared without a default */
+        $nullArr = [];
+        foreach ($m->classes as $cd) {
+            foreach ($cd->propertyMeta as $pn => $pm) {
+                // (an imported class's static lives in its library: its representation is that module's)
+                if ($pm->isStatic && !isset($cd->staticPropTypes[$pn]) && ($pm->declaringClass === '' || $pm->declaringClass === $cd->name)
+                    && (self::nullableArrayHint($pm->typeHint) || ($pm->typeHint === '' && !$pm->arrayDefault))) {
+                    // ponytail: the symbol is `sanitizeSym`'s; a class name with a byte >= 0x80 is not matched
+                    $nullArr['@' . \str_replace('\\', '_', $cd->name) . '__sp_' . $pn] = !$pm->hasDefault;
+                }
+            }
+        }
+        /** @var array<string, bool> $retyped the array statics among them, now cells */
+        $retyped = [];
+        if ($nullArr !== []) {
+            foreach ($m->functions as $fd) {
+                /** @var Node[] $stack */
+                $stack = [$fd->body];
+                while ($stack !== []) {
+                    $n = \array_pop($stack);
+                    if ($n instanceof \Compile\Mir\StaticProp_ && isset($nullArr[$n->global]) && $n->type->isArray()) {
+                        $n->type = Type::cell();
+                        $retyped[$n->global] = true;
+                    } elseif ($n instanceof \Compile\Mir\StoreStaticProp_ && isset($nullArr[$n->global]) && $n->declared !== null && $n->declared->isArray()) {
+                        $n->declared = Type::cell();
+                        $retyped[$n->global] = true;
+                    }
+                    foreach ($n->children() as $c) {
+                        $stack[] = $c;
+                    }
+                }
+            }
+        }
+        if ($retyped !== []) {
+            $changed = true;
+            foreach ($m->globalNames as $gi => $g) {
+                $def = $m->globalDefaults[$gi];
+                // no default: the raw 0 the front end gives a non-cell slot; as a cell it is the null
+                if (isset($retyped[$g]) && (($nullArr[$g] && $def instanceof \Compile\Mir\IntConst && $def->value === 0) || $def instanceof \Compile\Mir\NullConst)) {
+                    $m->globalDefaults[$gi] = new \Compile\Mir\IntConst(\Compile\MemoryAbi::CELL_NULL, Type::int_());
                 }
             }
         }

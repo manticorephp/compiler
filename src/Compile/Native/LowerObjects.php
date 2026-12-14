@@ -5050,16 +5050,6 @@ trait LowerObjects
         if ($pk === 'o' || $pk === 'c') {
             $w = $this->ldw($o, $off);
             $this->emit(new LirOp('cset', $d, [$w, $this->kInt($pk === 'o' ? 0 : MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
-        } elseif ($pk === 'a' && ($pm = $cd->propertyMeta[$t->property] ?? null) !== null && $pm->allowsNull() && !$pm->arrayDefault) {
-            // null is the word 0, and natively so is `[]` (#846): a slot that starts as `[]` or is typed `array` reads set.
-            // ponytail: an untyped slot without an array default that was assigned `[]` reads unset
-            $this->emit(new LirOp('cset', $d, [$this->ldw($o, $off)], 0, true, '', 'ne'));
-            if ($bit >= 0) {
-                $iw = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
-                $ib = $this->f->newVreg();
-                $this->emit(new LirOp('cset', $ib, [$this->aluK('andi', $iw, 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS))], 0, true, '', 'ne'));
-                $this->emit(new LirOp('and', $d, [$d, $ib]));
-            }
         } elseif ($pk === 's') {
             // a `?string` slot holds null as Runtime::NULL_STR (or a never-written 0)
             $w = $this->ldw($o, $off);
