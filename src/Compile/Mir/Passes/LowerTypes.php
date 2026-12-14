@@ -304,7 +304,7 @@ trait LowerTypes
         if ($low === 'resource') { return Type::obj('Resource'); }
         if ($low === 'ffi\\ptr') { return Type::obj('Ffi\\Ptr'); }
         if ($low === 'closure' || $low === 'callable') { return Type::closure(); }
-        if (($low === 'self' || $low === 'static') && $this->currentLowerClass !== '') {
+        if (($low === 'self' || $low === 'static' || $low === '$this') && $this->currentLowerClass !== '') {
             return Type::obj($this->currentLowerClass);
         }
         if ($low === 'parent' && isset($this->classTable[$this->currentLowerClass])) {
