@@ -440,10 +440,18 @@ trait LowerCellObjects
             }
             return $want === '' ? $this->kInt(0) : $d;
         }
-        $key = function (string $k) use ($m): string {
+        /** @var array<string, string[]> $calls `call:<__call fn>` → its classes (the `__call` arms of this site) */
+        $calls = [];
+        $callEntry = null;
+        $callArgs = '';
+        $inner = false;
+        $key = function (string $k) use ($m, &$calls): string {
             $fn = $this->ct->methodFn($k, $m);
             if ($fn === '') {
                 $call = $this->ct->methodFn($k, '__call');
+                if ($call !== '' && $m !== '__call' && !$this->cellCheck) {
+                    $calls['call:' . $call][] = $k;
+                }
                 return $call !== '' && $m !== '__call' ? ($this->cellCheck ? 'ok' : 'call:' . $call) : 'undef';
             }
             $meta = $this->ct->classes[$k]->methodMeta[$m] ?? null;
@@ -452,8 +460,38 @@ trait LowerCellObjects
             }
             return $this->cellCheck ? 'ok' : 'fn:' . $fn;
         };
-        $arm = function (string $k, Node $recv, int $cid) use ($n, $m, $key, $rk): int {
+        $arm = function (string $k, Node $recv, int $cid) use ($n, $m, $key, $rk, &$arm, &$calls, &$callEntry, &$callArgs, &$inner): int {
             $g = $key($k);
+            if (\str_starts_with($g, 'call:') && !$inner && \count($calls) > 1) {
+                // several `__call` bodies: the first such arm builds `[$m, [args]]` once and switches over the bodies;
+                // the others branch to it (an arm per class each built the argument array)
+                if ($callEntry !== null) {
+                    $this->br($callEntry);
+                    $this->start($this->f->newBlock());
+                    return $this->cellZero($rk);
+                }
+                $callEntry = $this->cur;
+                /** @var \Compile\Mir\ArrayElement_[] $els */
+                $els = [];
+                foreach ($n->args as $a) {
+                    $els[] = new \Compile\Mir\ArrayElement_(null, $a);
+                }
+                $mark = \count($this->tmpV);
+                $arr = $this->expr(new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell())));
+                $this->pushTmp($arr, 'a');
+                $callArgs = "\0cargs" . (string)$this->nCellRecv++;
+                $this->locals[$callArgs] = $arr;
+                $this->localKind[$callArgs] = 'a';
+                $d = $this->cellJoinVreg($rk);
+                $join = $this->f->newBlock();
+                $inner = true;
+                $this->cidSwitch($calls, $cid, $recv instanceof LoadLocal ? $recv->name : '', $arm, $rk, $d, $join);
+                $inner = false;
+                $this->start($join);
+                $this->truncTmp($mark);
+                $this->arrRelease($arr);
+                return $d;
+            }
             if ($g === 'undef') {
                 $this->raiseClassMsg($cid, 'Call to undefined method ', '::' . $m . '()');
                 return $this->cellZero($rk);
@@ -474,7 +512,7 @@ trait LowerCellObjects
                 foreach ($n->args as $a) {
                     $els[] = new \Compile\Mir\ArrayElement_(null, $a);
                 }
-                $args = [new \Compile\Mir\StringConst($m, Type::string_()), new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))];
+                $args = [new \Compile\Mir\StringConst($m, Type::string_()), $inner ? new LoadLocal($callArgs, Type::vec(Type::cell())) : new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))];
             } else {
                 $fn = \substr($g, 3);
                 $static = $this->ct->classes[$k]->methodMeta[$m]->isStatic ?? false;
