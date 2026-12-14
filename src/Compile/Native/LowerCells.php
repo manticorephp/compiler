@@ -1100,12 +1100,33 @@ trait LowerCells
             return true;
         }
         if (($this->localKind[$n->name] ?? '') === 'c') {
-            if ($n->type->kind !== Type::KIND_INT) {
+            if ($n->type->kind !== Type::KIND_INT && $n->type->kind !== Type::KIND_FLOAT) {
                 $this->rejectNode($n);
             }
             return true;
         }
         return false;
+    }
+
+    /**
+     * `$x++` / `--$x` on a float local (no overflow: +-1.0); the value is the old double (postfix) or the new
+     * one, -1 when `$n` is no float local step.
+     */
+    private function floatIncDec(IncDec $n): int
+    {
+        if ($n->type->kind !== Type::KIND_FLOAT || ($this->localKind[$n->name] ?? '') !== 'f' || $this->isRef($n->name)) {
+            return -1;
+        }
+        $l = $this->local($n->name);
+        $op = $n->op === '+' ? 'fadd' : 'fsub';
+        if ($n->prefix) {
+            $this->emit(new LirOp($op, $l, [$l, $this->fconst(1.0)]));
+            return $l;
+        }
+        $d = $this->f->newFvreg();
+        $this->emit(new LirOp('mov', $d, [$l]));
+        $this->emit(new LirOp($op, $l, [$d, $this->fconst(1.0)]));
+        return $d;
     }
 
     /**

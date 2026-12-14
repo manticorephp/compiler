@@ -2408,6 +2408,9 @@ final class Lower
                 $this->cellIncDec($n);
                 return;
             }
+            if ($this->floatIncDec($n) >= 0) {
+                return;
+            }
             $this->int($n);
             if ($this->isRef($n->name)) {
                 $this->refIncDec($n, false);
@@ -4083,7 +4086,12 @@ final class Lower
             }
             if ($this->cellIncDecNode($n)) {
                 $c = $this->cellIncDec($n);
-                return $n->type->kind === Type::KIND_CELL ? $c : $this->call(CellRuntime::TO_INT, [$c], 'i');
+                return $n->type->kind === Type::KIND_CELL ? $c
+                    : ($n->type->kind === Type::KIND_FLOAT ? $this->call(CellRuntime::TO_FLOAT, [$c], 'f') : $this->call(CellRuntime::TO_INT, [$c], 'i'));
+            }
+            $fd = $this->floatIncDec($n);
+            if ($fd >= 0) {
+                return $fd;
             }
             $this->int($n);
             if ($this->isRef($n->name)) {
