@@ -2765,6 +2765,7 @@ trait LowerClosures
         $mc = new MethodCall_($n->object, $n->method, $n->args, $void ? Type::void() : Type::cell());
         $mc->line = $n->line;
         $mc->ownLive = $n->ownLive;
+        $mc->srcArgc = $n->srcArgc;
         $this->anyVis = true;
         $r = $this->cellMethodCall($mc);
         $this->anyVis = false;
