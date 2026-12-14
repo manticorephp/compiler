@@ -179,9 +179,20 @@ function __mc_format(string $fmt, array $args): string
             $piece = $nonFinite
                 ? ($ev !== $ev ? 'NaN' : ($ev < 0.0 ? '-INF' : 'INF'))
                 : \__mc_fix_exp(\__mc_fmt_float($core, $ev));
+            // PHP keeps a fractional digit on an integral %g/%G mantissa in exponent form.
+            if ($conv === 'g' || $conv === 'G') {
+                $exp = \strpos($piece, $conv === 'g' ? 'e' : 'E');
+                if ($exp !== false && \strpos($piece, '.') === false) {
+                    $piece = \substr($piece, 0, $exp) . '.0' . \substr($piece, $exp);
+                }
+            }
             if ($width > 0 && !$nonFinite) {
                 $pc = $custom ? $pad[0] : (($zero && !$left) ? '0' : ' ');
-                $piece = \__mc_pad($piece, $width, $pc, $left);
+                if ($pc === '0' && ($piece[0] === '-' || $piece[0] === '+')) {
+                    $piece = $piece[0] . \__mc_pad(\substr($piece, 1), $width - 1, $pc, false);
+                } else {
+                    $piece = \__mc_pad($piece, $width, $pc, $left);
+                }
             }
         } elseif ($cv === 99) {
             $piece = \__mc_fmt_str('%s', \chr((int)$arg));
