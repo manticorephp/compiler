@@ -32,6 +32,8 @@ trait LowerExceptions
     private array $padIds = [];
     /** @var array<string, int[]> key → [block id, its parameter vregs…] of a shared message raise ({@see raiseOut}) */
     private array $outIds = [];
+    /** @var array<string, int[]> "class|pad|line|frame|fresh" → [block id, message vreg] of a shared raise ({@see raise}) */
+    private array $raiseIds = [];
     /** @var LirBlock[] pads, laid out after the body */
     private array $padList = [];
     /** @var int[] fresh temps held while later operands run (vregs), innermost last */
@@ -118,6 +120,7 @@ trait LowerExceptions
         $this->padX = -1;
         $this->siteIds = [];
         $this->outIds = [];
+        $this->raiseIds = [];
         $this->padList = [];
         $this->tmpV = [];
         $this->tmpK = [];
@@ -565,6 +568,7 @@ trait LowerExceptions
         }
         $this->padList = [];
         $this->outIds = [];
+        $this->raiseIds = [];
         $this->padIds = [];
         $this->padTails = [];
         $this->padX = -1;
@@ -583,21 +587,55 @@ trait LowerExceptions
         }
         $this->raiseUsed[$class] = true;
         $this->usedClasses[$class] = true;
-        $e = $this->f->newVreg();
-        $this->emit(new LirOp('call', $e, [$msg], 0, false, $this->raiseSym($class)));
-        // building the Throwable may itself throw (a destructor run by its constructor); stripped when it cannot
-        $mark = \count($this->tmpV);
-        if ($fresh) {
-            $this->pushTmp($msg, 's');
+        $pad = $this->pad($this->stmtLive);
+        // a site is the message's move and a branch: the call, the release and the pad are one block per key
+        $key = $class . '|' . (string)$pad . '|' . (string)$this->curLine . '|' . $this->raiseFrame . '|' . ($fresh ? '1' : '0');
+        if (!isset($this->raiseIds[$key])) {
+            $b = $this->f->newBlock();
+            $p = $this->f->newVreg();
+            $this->raiseIds[$key] = [$b->id, $p];
+            $saved = $this->enterCold($b);
+            $this->raiseCall($class, $p, $fresh, $pad);
+            $this->cur = $saved;
         }
-        $this->checkExc($this->stmtLive);
-        $this->truncTmp($mark);
+        [$bid, $p] = $this->raiseIds[$key];
+        $this->emit(new LirOp('mov', $p, [$msg]));
+        $this->emit(new LirOp('br', -1, [], 0, false, '', '', $bid));
+    }
+
+    /**
+     * The shared body of {@see raise}: `nrt_raise_<id>(msg, line, file[, depth])` builds the Throwable, stamps where and
+     * leaves it pending (or the exception its constructor threw); then the message's release and the pad.
+     */
+    private function raiseCall(string $class, int $msg, bool $fresh, int $pad): void
+    {
+        $args = [$msg, $this->kInt($this->f->file === '' ? 0 : $this->curLine), $this->fileLit()];
+        if ($this->btEnt >= 0) {
+            if ($this->raiseFrame !== '' && !$this->btPass) {
+                // raised inside a builtin (intdiv): php's trace starts with the builtin's own frame, called from this line
+                $this->emit(new LirOp('st', -1, [$this->lit($this->raiseFrame), $this->btEnt], 0));
+                $this->emit(new LirOp('st', -1, [$this->kInt($this->curLine), $this->btEnt], 8));
+                $this->emit(new LirOp('st', -1, [$this->fileLit(), $this->btEnt], 16));
+                $args[] = $this->btD1;
+            } else {
+                // (a cell helper's own entry, written by its caller, names a frame php does not have: the frames above it)
+                $args[] = isset(self::$cellHelpers[$this->fn]) ? $this->aluK('addi', $this->btD, -1) : $this->btD;
+            }
+        }
+        $this->emit(new LirOp('call', -1, $args, 0, false, $this->raiseHelperSym($class, $this->btEnt >= 0)));
+        $go = $this->f->newBlock();
+        $this->emit(new LirOp('chkexc', -1, [], 0, false, '', '', $go->id, $go->id));
+        $this->start($go);
         if ($fresh) {
             $this->release($msg);
         }
-        $this->captureSite($class, $e);
-        $this->emit(new LirOp('setexc', -1, [$e]));
-        $this->emit(new LirOp('br', -1, [], 0, false, '', '', $this->pad($this->stmtLive)));
+        $this->emit(new LirOp('br', -1, [], 0, false, '', '', $pad));
+    }
+
+    /** `nrt_raise_<id>` (with a trace: takes the depth) / `nrt_raisen_<id>` ({@see raiseFunctions}). */
+    private function raiseHelperSym(string $class, bool $trace): string
+    {
+        return ($trace ? 'nrt_raise_' : 'nrt_raisen_') . (string)$this->ct->classId($class);
     }
 
     /**
@@ -607,36 +645,72 @@ trait LowerExceptions
      */
     private function raiseOut(int $cid, int $head, int $tail, int $nm = -1): void
     {
-        $this->rt->needsCname = true;
-        $args = $nm < 0 ? [$cid, $head, $tail] : [$cid, $head, $tail, $nm];
+        $parts = [[$head, 's'], [$cid, 'n'], [$tail, 's']];
+        if ($nm >= 0) {
+            $parts[] = [$nm, 's'];
+        }
+        $this->raiseParts('Error', $parts);
+        $this->start($this->f->newBlock());
+    }
+
+    /** Raise `$class`(`$head` + php's value name of cell `$cv` + `$tail`), as {@see raiseParts}. */
+    private function raiseVal(string $class, string $head, int $cv, string $tail): void
+    {
+        $this->raiseParts($class, [[$this->lit($head), 's'], [$cv, 'v'], [$this->lit($tail), 's']]);
+    }
+
+    /**
+     * Raise `$class` with the message the parts concatenate: `s` a string (borrowed), `v` a cell's value name
+     * (`int`, `true`, `C`), `n` a class id's name. The build and the throw are one block per (pad, line, shape): a class
+     * or name switch has a site per arm, and each then costs the moves of its parts and a branch.
+     * @param array<int, array{0: int, 1: string}> $parts
+     */
+    private function raiseParts(string $class, array $parts): void
+    {
+        $shape = '';
+        foreach ($parts as [$_, $k]) {
+            $shape .= $k;
+        }
         // (what {@see raise} reads besides the message: the pad's state, the line, the builtin's frame)
-        $key = (string)$this->pad($this->stmtLive) . '|' . (string)$this->curLine . '|' . $this->raiseFrame . '|' . (string)\count($args);
+        $key = $class . '|' . (string)$this->pad($this->stmtLive) . '|' . (string)$this->curLine . '|' . $this->raiseFrame . '|' . $shape;
         if (!isset($this->outIds[$key])) {
             $b = $this->f->newBlock();
             $p = [];
-            foreach ($args as $_) {
+            foreach ($parts as $_) {
                 $p[] = $this->f->newVreg();
             }
             $ids = $p;
             \array_unshift($ids, $b->id);
             $this->outIds[$key] = $ids;
             $saved = $this->enterCold($b);
-            $cn = $this->call(CellRuntime::CNAME, [$p[0]], 's');
-            $m = $this->call(Runtime::CONCAT, [$p[1], $cn], 's');
-            for ($i = 2; $i < \count($p); $i++) {
-                $next = $this->call(Runtime::CONCAT, [$m, $p[$i]], 's');
-                $this->release($m);
+            $m = -1;
+            $own = false;
+            foreach ($parts as $i => [$_, $k]) {
+                if ($k === 'n' && $this->rt !== null) {
+                    $this->rt->needsCname = true;
+                }
+                // (both names are immortal strings)
+                $s = $k === 'v' ? $this->call(CellRuntime::VALNAME, [$p[$i], $this->kInt(CellRuntime::K_CELL)], 's')
+                    : ($k === 'n' ? $this->call(CellRuntime::CNAME, [$p[$i]], 's') : $p[$i]);
+                if ($m < 0) {
+                    $m = $s;
+                    continue;
+                }
+                $next = $this->call(Runtime::CONCAT, [$m, $s], 's');
+                if ($own) {
+                    $this->release($m);
+                }
                 $m = $next;
+                $own = true;
             }
-            $this->raise('Error', $m, true);
+            $this->raise($class, $m, $own);
             $this->cur = $saved;
         }
         $ids = $this->outIds[$key];
-        foreach ($args as $i => $v) {
+        foreach ($parts as $i => [$v, $_]) {
             $this->emit(new LirOp('mov', $ids[$i + 1], [$v]));
         }
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $ids[0]));
-        $this->start($this->f->newBlock());
     }
 
     /**
@@ -782,8 +856,45 @@ trait LowerExceptions
             $b->call(self::symbol($ctor), [$p, $msg, $b->k(0), $b->k(0)], false);
             $b->ret($p);
             $out[] = $b->f;
+            foreach ($this->bt ? [false, true] : [false] as $trace) {
+                $out[] = $this->raiseHelper($c, $trace);
+            }
         }
         return $out;
+    }
+
+    /**
+     * `nrt_raise[n]_<id>(msg, line, file[, depth])`: a raise site's Throwable built, its line and file stamped, with a
+     * trace the frames from `depth` down captured, and left pending; when its constructor throws, that one is.
+     */
+    private function raiseHelper(string $c, bool $trace): LirFunc
+    {
+        $cd = $this->ct->classes[$c];
+        $b = new LirBuilder($this->raiseHelperSym($c, $trace));
+        $msg = $b->param();
+        $line = $b->param();
+        $file = $b->param();
+        $depth = $trace ? $b->param() : -1;
+        $e = $b->call($this->raiseSym($c), [$msg]);
+        $ok = $b->block();
+        $thrown = $b->block();
+        $b->chkexc($thrown, $ok);
+        $b->at($ok);
+        $b->st($line, $e, $cd->propertyOffset('line'));
+        $b->st($file, $e, $cd->propertyOffset('file'));
+        if ($trace) {
+            $b->call(ObjectRuntime::BT_CAPTURE, [$e, $depth, $b->k($cd->propertyOffset('traceNames')), $b->k($cd->propertyOffset('traceLines')),
+                $b->k($cd->propertyOffset('traceFiles'))], false);
+            // (a fiber's capture may throw: that one leaves instead, as the inline raise's check did)
+            $go = $b->block();
+            $b->chkexc($thrown, $go);
+            $b->at($go);
+        }
+        $b->setexc($e);
+        $b->ret();
+        $b->at($thrown);
+        $b->ret();
+        return $b->f;
     }
 
     /** Class id → name of every instantiated Throwable, for `__nrt_uncaught`. @return array<int, string> */

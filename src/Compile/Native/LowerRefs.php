@@ -2319,11 +2319,7 @@ trait LowerRefs
         $pre = ($fd === null ? '' : $this->fnDisplay($fd)) . '(): Argument #' . (string)($pi + 1) . ' ($' . $p->name . ') must be of type ' . self::hintText($p->type, $nul) . ', ';
         $sfx = ' given' . ($fd !== null && !$fd->isPrelude && $this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : '');
         [$cv] = $this->boxNode($prop);
-        $tn = $this->call(CellRuntime::VALNAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
-        $m1 = $this->call(Runtime::CONCAT, [$this->lit($pre), $tn], 's');
-        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($sfx)], 's');
-        $this->release($m1);
-        $this->raise('TypeError', $m2, true);
+        $this->raiseVal('TypeError', $pre, $cv, $sfx);
         $this->start($this->f->newBlock());
         return $this->kInt(0);
     }

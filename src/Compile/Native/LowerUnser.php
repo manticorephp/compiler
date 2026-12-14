@@ -363,15 +363,11 @@ trait LowerUnser
         $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $fl, self::UK_RO)], 0, true, '', 'ne', $ro->id, $dep->id));
         foreach ([[$ro, 'Cannot create dynamic property ', ''], [$dep, 'Creation of dynamic property ', ' is deprecated']] as [$b, $head, $tail]) {
             $this->start($b);
-            $this->rt->needsCname = true;
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit($head), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::$')], 's');
-            $m3 = $this->call(Runtime::CONCAT, [$m2, $k], 's');
-            $m4 = $this->call(Runtime::CONCAT, [$m3, $this->lit($tail)], 's');
-            $this->release($m1);
-            $this->release($m2);
-            $this->release($m3);
-            $this->raise('Error', $m4, true);
+            $parts = [[$this->lit($head), 's'], [$cid, 'n'], [$this->lit('::$'), 's'], [$k, 's']];
+            if ($tail !== '') {
+                $parts[] = [$this->lit($tail), 's'];
+            }
+            $this->raiseParts('Error', $parts);
             $this->start($this->f->newBlock());
             $this->br($done);
         }
@@ -616,11 +612,7 @@ trait LowerUnser
     private function unserTypeError(\Compile\Native\LirBlock $bad, int $v, int $sfx): void
     {
         $saved = $this->enterCold($bad);
-        $tn = $this->call(CellRuntime::VALNAME, [$v, $this->kInt(CellRuntime::K_CELL)], 's');
-        $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot assign '), $tn], 's');
-        $m2 = $this->call(Runtime::CONCAT, [$m1, $sfx], 's');
-        $this->release($m1);
-        $this->raise('TypeError', $m2, true);
+        $this->raiseParts('TypeError', [[$this->lit('Cannot assign '), 's'], [$v, 'v'], [$sfx, 's']]);
         $this->cur = $saved;
     }
 

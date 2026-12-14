@@ -2567,11 +2567,7 @@ trait LowerBuiltins
         $ok = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
         $saved = $this->enterCold($bad);
-        $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
-        $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot access offset of type '), $tn], 's');
-        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' on string')], 's');
-        $this->release($m1);
-        $this->raise('TypeError', $m2, true);
+        $this->raiseVal('TypeError', 'Cannot access offset of type ', $c, ' on string');
         $this->cur = $saved;
         $this->start($ok);
         return $this->call(CellRuntime::TO_INT, [$c], 'i');

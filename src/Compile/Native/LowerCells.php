@@ -1482,11 +1482,7 @@ trait LowerCells
             $cid = $this->ct->has($en->name) ? $this->ct->classId($en->name) : $en->classId;
             $this->emit(new LirOp('cbr', -1, [$this->cellCid($c), $this->kInt($cid)], 0, false, '', 'ne', $bad->id, $ok->id));
             $saved = $this->enterCold($bad);
-            $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit($prefix . (\str_ends_with($prefix, ' ') ? '' : ', ')), $tn], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->sfx($suffix)], 's');
-            $this->release($m1);
-            $this->raise('TypeError', $m2, true);
+            $this->raiseParts('TypeError', [[$this->lit($prefix . (\str_ends_with($prefix, ' ') ? '' : ', ')), 's'], [$c, 'v'], [$this->sfx($suffix), 's']]);
             $this->cur = $saved;
             $this->start($ok);
             return $this->enumOrdinal($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
@@ -2672,11 +2668,7 @@ trait LowerCells
                 $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
                 $cid = $this->f->newVreg();
                 $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
-                if ($this->rt !== null) {
-                    $this->rt->needsCname = true;
-                }
-                $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot use object of type '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
-                $this->raise('Error', $this->call(Runtime::CONCAT, [$m1, $this->lit(' as array')], 's'), true);
+                $this->raiseParts('Error', [[$this->lit('Cannot use object of type '), 's'], [$cid, 'n'], [$this->lit(' as array'), 's']]);
             } elseif ($key !== null) {
                 $this->unsetStrFetch($key);
             } else {

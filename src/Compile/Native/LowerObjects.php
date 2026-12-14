@@ -732,11 +732,7 @@ trait LowerObjects
         $mark = \count($this->tmpV);
         $this->pushTmp($cv, 'c');
         $saved = $this->enterCold($bad);
-        $tn = $this->call(CellRuntime::VALNAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
-        $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot assign '), $tn], 's');
-        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' to property ' . \ltrim($decl, '\\') . '::$' . $p . ' of type ' . $meta->typeHint)], 's');
-        $this->release($m1);
-        $this->raise('TypeError', $m2, true);
+        $this->raiseVal('TypeError', 'Cannot assign ', $cv, ' to property ' . \ltrim($decl, '\\') . '::$' . $p . ' of type ' . $meta->typeHint);
         $this->cur = $saved;
         $this->truncTmp($mark);
         $this->start($ok);
@@ -2722,11 +2718,7 @@ trait LowerObjects
             $r = $this->expr($n->object);
             $this->nullGuard($n->object, $r, 'Call to a member function ' . $n->method . '() on null');
             $cid = $this->ldw($this->ldw($r, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
-            $this->rt->needsCname = true;
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Call to undefined method '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::' . $n->method . '()')], 's');
-            $this->release($m1);
-            $this->raise('Error', $m2, true);
+            $this->raiseParts('Error', [[$this->lit('Call to undefined method '), 's'], [$cid, 'n'], [$this->lit('::' . $n->method . '()'), 's']]);
             $this->start($this->f->newBlock());
             $k = self::kind($n->type);
             return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
@@ -2763,11 +2755,7 @@ trait LowerObjects
                 $this->start($next);
             }
             $saved = $this->enterCold($bad);
-            $this->rt->needsCname = true;
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Call to undefined method '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::' . $n->method . '()')], 's');
-            $this->release($m1);
-            $this->raise('Error', $m2, true);
+            $this->raiseParts('Error', [[$this->lit('Call to undefined method '), 's'], [$cid, 'n'], [$this->lit('::' . $n->method . '()'), 's']]);
             $this->cur = $saved;
         }
         if (\count($byFn) === 1) {
@@ -4778,8 +4766,7 @@ trait LowerObjects
                 $this->emit(new LirOp('mov', $d, [$this->nullStr()]));
                 $this->br($jn);
                 $this->start($bad);
-                $tn = $this->call(CellRuntime::VALNAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
-                $this->raise('TypeError', $this->call(Runtime::CONCAT, [$this->lit('Property ' . $p . ' read must be of type string, '), $tn], 's'), true);
+                $this->raiseParts('TypeError', [[$this->lit('Property ' . $p . ' read must be of type string, '), 's'], [$cv, 'v']]);
                 $this->start($this->f->newBlock());
                 $this->emit(new LirOp('mov', $d, [$this->nullStr()]));
                 $this->start($jn);

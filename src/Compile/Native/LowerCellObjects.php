@@ -116,8 +116,7 @@ trait LowerCellObjects
         $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
         if ($nonObj === null) {
             $saved = $this->enterCold($bad);
-            $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
-            $this->raise('Error', $this->call(Runtime::CONCAT, [$this->lit($errPrefix), $tn], 's'), true);
+            $this->raiseParts('Error', [[$this->lit($errPrefix), 's'], [$c, 'v']]);
             $this->cur = $saved;
         } else {
             $this->start($bad);
@@ -586,10 +585,7 @@ trait LowerCellObjects
             $post = ' and ' . ($req === $np ? 'exactly' : 'at least') . ' ' . (string)$req . ' expected';
             if ($this->inCellHelper && isset($this->localKind['__at'])) {
                 // a shared helper: the site's position is its last parameter
-                $m1 = $this->call(Runtime::CONCAT, [$this->lit($pre), $this->expr(new LoadLocal('__at', Type::string_()))], 's');
-                $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($post)], 's');
-                $this->release($m1);
-                $this->raise('ArgumentCountError', $m2, true);
+                $this->raiseParts('ArgumentCountError', [[$this->lit($pre), 's'], [$this->expr(new LoadLocal('__at', Type::string_())), 's'], [$this->lit($post), 's']]);
             } else {
                 $this->raise('ArgumentCountError', $this->lit($pre . ($this->fd->file !== '' && $n->line > 0 ? ' in ' . $this->fd->file . ' on line ' . (string)$n->line : '') . $post), false);
             }
@@ -933,11 +929,8 @@ trait LowerCellObjects
                 $next = $this->f->newBlock();
                 $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($ec)], 0, false, '', 'eq', $bad->id, $next->id));
                 $saved = $this->enterCold($bad);
-                $this->rt->needsCname = true;
-                $m1 = $this->call(Runtime::CONCAT, [$this->lit($p === 'name' || $p === 'value' ? 'Cannot modify readonly property ' : 'Cannot create dynamic property '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
-                $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::$' . $p)], 's');
-                $this->release($m1);
-                $this->raise('Error', $m2, true);
+                $this->raiseParts('Error', [[$this->lit($p === 'name' || $p === 'value' ? 'Cannot modify readonly property ' : 'Cannot create dynamic property '), 's'], [$cid, 'n'],
+                    [$this->lit('::$' . $p), 's']]);
                 $this->cur = $saved;
                 $this->start($next);
             }
@@ -1189,11 +1182,7 @@ trait LowerCellObjects
             $ok = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
             $saved = $this->enterCold($bad);
-            $tn = $this->call(CellRuntime::VALNAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot assign '), $tn], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($suffix)], 's');
-            $this->release($m1);
-            $this->raise('TypeError', $m2, true);
+            $this->raiseVal('TypeError', 'Cannot assign ', $cv, $suffix);
             $this->cur = $saved;
             $this->start($ok);
             $v = $this->aluK('andi', $cv, MemoryAbi::CELL_PAYLOAD_MASK);
@@ -1224,11 +1213,7 @@ trait LowerCellObjects
             $good = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$ok], 0, true, '', 'eq', $bad->id, $good->id));
             $saved = $this->enterCold($bad);
-            $tn = $this->call(CellRuntime::VALNAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot assign '), $tn], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($suffix)], 's');
-            $this->release($m1);
-            $this->raise('TypeError', $m2, true);
+            $this->raiseVal('TypeError', 'Cannot assign ', $cv, $suffix);
             $this->cur = $saved;
             $this->start($good);
             $v = $this->f->newVreg();
@@ -1241,11 +1226,7 @@ trait LowerCellObjects
             $this->start($vj);
         } elseif ($pk === 'o' && \in_array(self::kind($val->type), ['i', 'f', 's', 'a'], true) && $val->type->kind !== Type::KIND_NULL) {
             // a scalar or array into an object slot (a dynamic name picked it): php's TypeError
-            $tn = $this->call(CellRuntime::VALNAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot assign '), $tn], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($suffix)], 's');
-            $this->release($m1);
-            $this->raise('TypeError', $m2, true);
+            $this->raiseVal('TypeError', 'Cannot assign ', $cv, $suffix);
             $this->start($this->f->newBlock());
             $this->truncTmp($mark);
             return;

@@ -686,13 +686,7 @@ trait LowerBags
             if (!$this->quietProp) {
                 $saved = $this->enterCold($bad);
                 // php's `Attempt to read property "name" on string`
-                $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
-                $m1 = $this->call(Runtime::CONCAT, [$this->lit('Attempt to read property "'), $nm], 's');
-                $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('" on ')], 's');
-                $this->release($m1);
-                $m3 = $this->call(Runtime::CONCAT, [$m2, $tn], 's');
-                $this->release($m2);
-                $this->raise('Error', $m3, true);
+                $this->raiseParts('Error', [[$this->lit('Attempt to read property "'), 's'], [$nm, 's'], [$this->lit('" on '), 's'], [$c, 'v']]);
                 $this->cur = $saved;
             } else {
                 $this->start($bad);
@@ -1199,7 +1193,7 @@ trait LowerBags
         $ok = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
         $saved = $this->enterCold($bad);
-        $this->raiseAssignOn($nm, $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's'));
+        $this->raiseAssignOn($nm, [$c, 'v']);
         $this->cur = $saved;
         $this->start($ok);
         if (self::kind($n->object->type) === 'o' && self::mayBeNull($n->object)) {
@@ -1208,7 +1202,7 @@ trait LowerBags
             $live = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK)], 0, true, '', 'eq', $nul->id, $live->id));
             $saved = $this->enterCold($nul);
-            $this->raiseAssignOn($nm, $this->lit('null'));
+            $this->raiseAssignOn($nm, [$this->lit('null'), 's']);
             $this->cur = $saved;
             $this->start($live);
         }
@@ -1253,17 +1247,12 @@ trait LowerBags
                     return $this->cellZero($rk);
                 }
                 if (!$cd->hasBag) {
-                    $this->rt->needsCname = true;
-                    $cn = $this->call(CellRuntime::CNAME, [$cid], 's');
                     $ro = $this->readonlyChain($k);
-                    $m1 = $this->call(Runtime::CONCAT, [$this->lit($ro ? 'Cannot create dynamic property ' : 'Creation of dynamic property '), $cn], 's');
-                    $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::$')], 's');
-                    $m3 = $this->call(Runtime::CONCAT, [$m2, $nm], 's');
-                    $m4 = $this->call(Runtime::CONCAT, [$m3, $this->lit($ro ? '' : ' is deprecated')], 's');
-                    $this->release($m1);
-                    $this->release($m2);
-                    $this->release($m3);
-                    $this->raise('Error', $m4, true);
+                    $parts = [[$this->lit($ro ? 'Cannot create dynamic property ' : 'Creation of dynamic property '), 's'], [$cid, 'n'], [$this->lit('::$'), 's'], [$nm, 's']];
+                    if (!$ro) {
+                        $parts[] = [$this->lit(' is deprecated'), 's'];
+                    }
+                    $this->raiseParts('Error', $parts);
                     $this->start($this->f->newBlock());
                     return $this->cellZero($rk);
                 }
@@ -1345,14 +1334,10 @@ trait LowerBags
     }
 
     /** php's `Attempt to assign property "name" on <type>` (cold). */
-    private function raiseAssignOn(int $nm, int $tn): void
+    /** @param array{0: int, 1: string} $on the receiver's type name: a {@see raiseParts} part */
+    private function raiseAssignOn(int $nm, array $on): void
     {
-        $m1 = $this->call(Runtime::CONCAT, [$this->lit('Attempt to assign property "'), $nm], 's');
-        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('" on ')], 's');
-        $this->release($m1);
-        $m3 = $this->call(Runtime::CONCAT, [$m2, $tn], 's');
-        $this->release($m2);
-        $this->raise('Error', $m3, true);
+        $this->raiseParts('Error', [[$this->lit('Attempt to assign property "'), 's'], [$nm, 's'], [$this->lit('" on '), 's'], $on]);
     }
 
     /**

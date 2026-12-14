@@ -240,6 +240,12 @@ final class Inline
     {
         return \str_starts_with($sym, ObjectRuntime::NEW_POOLED);
     }
+    /** A call to a raise site's out-of-line Throwable builder (`nrt_raise_<id>`): the block is cold, as a `setexc` one. */
+    private static function raises(LirOp $op): bool
+    {
+        return $op->op === 'call' && \str_starts_with($op->sym, 'nrt_raise');
+    }
+
     /** A helper's slow path, split out of its inlinable fast path on purpose (inliner.md §3.3): kept a call. */
     public static function outlined(string $sym): bool
     {
@@ -345,7 +351,7 @@ final class Inline
             }
             $b = $byId[$id];
             foreach ($b->ops as $op) {
-                if ($op->op === 'setexc' || $op->op === 'takeexc') {
+                if ($op->op === 'setexc' || $op->op === 'takeexc' || self::raises($op)) {
                     continue 2;
                 }
             }
@@ -381,7 +387,7 @@ final class Inline
         $cold = [];
         foreach ($blocks as $b) {
             foreach ($b->ops as $op) {
-                if ($op->op === 'setexc' || $op->op === 'takeexc' || $op->op === 'trap') {
+                if ($op->op === 'setexc' || $op->op === 'takeexc' || $op->op === 'trap' || self::raises($op)) {
                     $cold[$b->id] = true;
                     break;
                 }
