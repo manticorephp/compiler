@@ -2750,11 +2750,30 @@ trait LowerBuiltins
             }
             return $this->arrayLit(new \Compile\Mir\ArrayLit($els, Type::assoc(Type::string_(), Type::cell())));
         }
-        if ($to === 'o' && $from === 'o' && self::enumOf($op->type) === null && ($op instanceof \Compile\Mir\LoadLocal || $op instanceof \Compile\Mir\PropertyAccess_)) {
-            // `(object)$o` of an object: the object itself, retained ({@see \Compile\Mir\Ownership}: the cast is owned on every path)
+        if ($to === 'o' && $from === 'o' && self::enumOf($op->type) === null) {
+            // `(object)$o` of an object: the object itself, retained unless the operand is already owned (a call's result;
+            // {@see \Compile\Mir\Ownership}: the cast is owned on every path); a `?C` holding null is php's empty stdClass
+            $fresh = !($op instanceof \Compile\Mir\LoadLocal || $op instanceof \Compile\Mir\PropertyAccess_) && $this->freshObj($op);
+            if (!$fresh && !($op instanceof \Compile\Mir\LoadLocal || $op instanceof \Compile\Mir\PropertyAccess_)) {
+                $this->reject('cast ' . $from . ' to ' . $to, $n->type->toString());
+            }
             $v = $this->expr($op);
-            $this->call(ObjectRuntime::RETAIN, [$v], '');
-            return $v;
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $d, [$v]));
+            $nul = $this->f->newBlock();
+            $obj = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $nul->id, $obj->id));
+            $this->start($obj);
+            if (!$fresh) {
+                $this->call(ObjectRuntime::RETAIN, [$v], '');
+            }
+            $this->br($join);
+            $this->start($nul);
+            $this->emit(new LirOp('mov', $d, [$this->arrayToObject(new \Compile\Mir\ArrayLit([], Type::assoc(Type::string_(), Type::cell())))]));
+            $this->br($join);
+            $this->start($join);
+            return $d;
         }
         if ($to === 'o' && ($n->type->class ?? '') === 'stdClass' && \in_array($from, ['s', 'i', 'f'], true) && self::enumOf($op->type) === null) {
             // `(object)$scalar`: a stdClass whose `scalar` property holds it (php's rule)
