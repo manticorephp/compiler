@@ -589,7 +589,8 @@ trait LowerUnser
         }
     }
 
-    /** php's unserialize is strict: cell `$v` goes on only with one of `$tags` (only int widens to float), else the TypeError. */
+    /** php's unserialize is strict: cell `$v` goes on only with one of `$tags` (only int widens to float), else the TypeError.
+     *  @param int[] $tags */
     private function unserStrict(int $v, array $tags, int $sfx): void
     {
         $t = $this->aluK('asri', $v, MemoryAbi::CELL_TAG_SHIFT);
