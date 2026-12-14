@@ -113,6 +113,8 @@ trait LowerExceptions
         $this->curLine = 0;
         $this->padIds = [];
         $this->padTails = [];
+        // a refusal thrown out of a pad (NBE_REFUSE_ALL) leaves this set: the next function would merge into its vreg
+        $this->mergeX = -1;
         $this->padX = -1;
         $this->siteIds = [];
         $this->outIds = [];
