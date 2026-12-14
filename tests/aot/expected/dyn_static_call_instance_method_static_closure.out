@@ -1,0 +1,4 @@
+opt
+obj
+Error: Non-static method Fac::create() cannot be called statically
+Fac

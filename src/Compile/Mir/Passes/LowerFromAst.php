@@ -223,6 +223,9 @@ final class LowerFromAst implements Pass
      *  can be rebound at run time, so no member-access check is made inside one. */
     private int $lowerClosureDepth = 0;
 
+    /** The innermost closure being lowered is `static`: no `$this` can ever be bound to it. */
+    private bool $lowerInStaticClosure = false;
+
     /** The statement being lowered belongs to the built-in prelude. */
     private bool $lowerInPrelude = false;
 
@@ -4148,11 +4151,14 @@ final class LowerFromAst implements Pass
         if ($expr->isStatic) { $this->currentLowerFnHasThis = false; }
         $savedClosureMagic = $this->closureMagic;
         $this->closureMagic = $this->closureMagicName($expr->span);
+        $savedInStaticClosure = $this->lowerInStaticClosure;
+        $this->lowerInStaticClosure = (bool)$expr->isStatic;
         $this->lowerClosureDepth = $this->lowerClosureDepth + 1;
         $this->enterClosureFrame();
         $body = $this->withIntToFloatPrologue($this->lowerBlockNode($expr->body), $expr->params);
         $this->leaveClosureFrame();
         $this->lowerClosureDepth = $this->lowerClosureDepth - 1;
+        $this->lowerInStaticClosure = $savedInStaticClosure;
         $this->closureMagic = $savedClosureMagic;
         $this->currentLowerFnHasThis = $savedHasThis;
         $isGen = $this->sawYield;
@@ -4240,12 +4246,15 @@ final class LowerFromAst implements Pass
         if ($expr->isStatic) { $this->currentLowerFnHasThis = false; }
         $savedClosureMagic = $this->closureMagic;
         $this->closureMagic = $this->closureMagicName($expr->span);
+        $savedInStaticClosure = $this->lowerInStaticClosure;
+        $this->lowerInStaticClosure = (bool)$expr->isStatic;
         $this->lowerClosureDepth = $this->lowerClosureDepth + 1;
         $this->enterClosureFrame();
         $body = new Block([new Return_($this->lowerReturnValue($expr->body), Type::void())], Type::void());
         $body = $this->withIntToFloatPrologue($body, $expr->params);
         $this->leaveClosureFrame();
         $this->lowerClosureDepth = $this->lowerClosureDepth - 1;
+        $this->lowerInStaticClosure = $savedInStaticClosure;
         $this->closureMagic = $savedClosureMagic;
         $this->currentLowerFnHasThis = $savedHasThis;
         $afIsGen = $this->sawYield;
@@ -5506,6 +5515,7 @@ final class LowerFromAst implements Pass
         $this->lowerInMain = false;
         $this->bindLateThis = false;
         $this->lowerClosureDepth = 0;
+        $this->lowerInStaticClosure = false;
         $this->closureMagic = '';
         $this->silenceDepth = 0;
         $this->sawYield = false;
@@ -9760,7 +9770,7 @@ final class LowerFromAst implements Pass
                 . '() from ' . $this->lowerScopeLabel();
         }
         if (!$mm->isStatic && !$hasThis && !$mm->isAbstract
-            && $this->lowerClosureDepth === 0 && !$this->lowerInPrelude) {
+            && ($this->lowerClosureDepth === 0 || $this->lowerInStaticClosure) && !$this->lowerInPrelude) {
             return 'Non-static method ' . $mm->declaringClass . '::' . $method . '() cannot be called statically';
         }
         return '';
