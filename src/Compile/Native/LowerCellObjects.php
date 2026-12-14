@@ -539,9 +539,10 @@ trait LowerCellObjects
                 return $this->cellZero($rk);
             }
             $void = $rt->kind === Type::KIND_VOID;
-            if ($tk !== $rk && ($void || ($tk === 'c' && $rk === 's'))) {
-                // a `__call` forwarder (`: void`, or returning mixed) where the site reads what the other classes of the
-                // name answer: its cell (null when void) as that class, php's TypeError when it is not one
+            if ($tk !== $rk && ($void || ($tk !== '' && $rk === 's'))) {
+                // a `__call` forwarder (`: void`, or returning mixed / another class: Process\Pipe's PendingProcess where
+                // the site reads Throwable::getMessage) where the site reads what the other classes of the name answer: its
+                // cell (null when void) as that class, php's TypeError when it is not one
                 $cv = $void ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->ownedCell($r, $rt);
                 if ($rk === 'i' || $rk === 'f') {
                     return $this->typedResult($n->type, $cv);
