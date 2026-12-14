@@ -25,6 +25,12 @@ use Compile\Mir\Type;
 trait LowerCellObjects
 {
     private int $nCellRecv = 0;
+    /**
+     * class-id vreg → the descriptor vreg it was loaded from ({@see cellCid}), in the function being lowered: a class
+     * switch compares the descriptor's address (one per class in a native program) instead of the 64-bit class id
+     * @var array<int, int>
+     */
+    private array $cidDesc = [];
 
     /**
      * `$base[$k]` whose cell base is a fresh temp: the site holds the base ({@see holdCellResult}) and the access reads it
@@ -73,6 +79,7 @@ trait LowerCellObjects
         $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
         $cid = $this->f->newVreg();
         $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
+        $this->cidDesc[$cid] = $desc;
         return $cid;
     }
 
@@ -164,13 +171,25 @@ trait LowerCellObjects
         $this->armSeq[] = 0;
         $this->armSlots[] = [];
         $np = \count($this->armSeq);
+        // the descriptor's address against each class's descriptor symbol (adrp + add) costs less than its 64-bit class id
+        // (movz + 3 movk); every object of a class carries that class's one descriptor
+        $desc = $this->cidDesc[$cid] ?? -1;
         foreach ($groups as $ks) {
             $armB = $this->f->newBlock();
             $skip = null;
             if ($j < $last) {
                 foreach ($ks as $k) {
                     $next = $this->f->newBlock();
-                    $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($this->ct->classId($k))], 0, false, '', 'eq', $armB->id, $next->id));
+                    if ($desc >= 0 && $k !== 'Closure' && $k !== 'Generator') {
+                        // (Closure and Generator objects carry a descriptor per closure / generator body; a class no `new`
+                        // reached has none: a bare one, which no object carries, keeps the symbol defined)
+                        $sym = $this->ct->descSym($k);
+                        $this->ptrData[$sym] ??= \pack('P', $this->ct->classId($k)) . \str_repeat("\0", ClassTable::descriptorSize() + 32);
+                        $test = [$desc, $this->adrSym($sym)];
+                    } else {
+                        $test = [$cid, $this->kInt($this->ct->classId($k))];
+                    }
+                    $this->emit(new LirOp('cbr', -1, $test, 0, false, '', 'eq', $armB->id, $next->id));
                     $this->start($next);
                 }
                 $skip = $this->cur;

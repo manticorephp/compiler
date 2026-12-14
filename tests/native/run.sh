@@ -130,5 +130,6 @@ if [ -z "$filter" ] && [ -z "$linux" ] && [ -z "$arch" ] && [ "${NBE_SCALING:-1}
   MC="$mc" bash "$root/tests/native/lsb_closure_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/icf_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/cell_call_share_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/cid_switch_size.sh" || dyn=1
 fi
 [ $fail -eq 0 ] && [ $scal -eq 0 ] && [ $dyn -eq 0 ]

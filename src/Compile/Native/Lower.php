@@ -1164,6 +1164,7 @@ final class Lower
         }
         $this->exprDepth = 0;
         $this->f = $this->genPhase === 1 ? new LirFunc($fd->name . '$gen', self::symbol($fd->name . '$gen')) : new LirFunc($fd->name, self::symbol($fd->name));
+        $this->cidDesc = [];
         // a stdlib / prelude/native body (or a method of such a class) has no user file: its frames print bare, as php's internal ones
         $cut = \strpos($fd->name, '__');
         $internal = isset(StdlibSource::$internal['f:' . \strtolower($fd->name)])
