@@ -4839,6 +4839,13 @@ trait LowerObjects
         }
         $rk = self::kind($fd->returnType);
         $want = self::kind($n->type);
+        if ($fd->returnType->kind === Type::KIND_VOID || $fd->returnType->kind === Type::KIND_NULL) {
+            // `__get(): void` (FnStream, EasyHandle: it throws): the call, then php's null
+            if ($want !== 'c' && $want !== '') {
+                $this->rejectNode($n);
+            }
+            return $this->cellConst(MemoryAbi::CELL_NULL);
+        }
         if ($rk === 'i' || $rk === 'f') {
             if ($want === $rk) {
                 return $r;
