@@ -572,7 +572,7 @@ trait LowerClasses
                         if (!isset($types[$p->name])) { $names[] = $p->name; $promNew[] = $p->name; }
                         $pdoc = $this->docTagType($m->docComment, '@param', $p->name) ?? \Analyze\DocType::promotedVar($p);
                         $peff = $this->effectiveHint($p->typeHint, $pdoc);
-                        $types[$p->name] = $this->lowerTypeHint($peff);
+                        $types[$p->name] = $this->lowerTypeHint($peff)->eraseTypeVars();
                         // untyped promoted param is `mixed`, same as an untyped property
                         if ($peff === null || $peff === '') { $types[$p->name] = Type::cell(); }
                         $arrHinted[$p->name] = $this->isBareArrayHint($peff) || $types[$p->name]->isArray();
