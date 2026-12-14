@@ -2622,8 +2622,8 @@ final class Lower
             return;
         }
         $main = $this->fn === '__main';
-        if ($v !== null && $this->fd->returnType->kind === Type::KIND_NULL && !$main) {
-            // a function the front end typed null (every return a bare null): no caller reads the word ({@see boxNode})
+        if ($v !== null && ($this->fd->returnType->kind === Type::KIND_NULL || $this->fd->returnType->kind === Type::KIND_VOID) && !$main) {
+            // a function the front end typed null / void (every return a bare null or a void call): no caller reads the word ({@see boxNode})
             if (!($v instanceof \Compile\Mir\NullConst)) {
                 $this->stmt($v);
             }
