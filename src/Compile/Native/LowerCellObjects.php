@@ -413,7 +413,7 @@ trait LowerCellObjects
      * private / protected from here); a non-object is "Call to a member function m() on <type>". The arguments are
      * evaluated inside each arm (php: after the method is found). The site gets an owned cell.
      */
-    private function cellMethodCall(MethodCall_ $n): int
+    private function cellMethodCall(MethodCall_ $n, string $base = ''): int
     {
         // the site's class: a cell, or the one class every target answers (the front end typed it so); void → a dropped cell
         $want = self::kind($n->type);
@@ -554,7 +554,7 @@ trait LowerCellObjects
             }
             return $r;
         };
-        $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Call to a member function ' . $m . '() on ');
+        $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Call to a member function ' . $m . '() on ', $base);
         $this->truncTmp($mark);
         if ($owned) {
             $this->cellDrop($c);

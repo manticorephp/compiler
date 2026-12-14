@@ -1156,7 +1156,8 @@ trait LowerBuiltins
             $this->start($objB);
             $mc = new \Compile\Mir\MethodCall_(new \Compile\Mir\LoadLocal($this->bindCellRecv($c), Type::cell()), 'count', [], Type::int_());
             $mc->line = $a->line;
-            $this->emit(new LirOp('mov', $r, [$this->cellMethodCall($mc)]));
+            // (only Countable classes: a `__call` class is not asked for count(), php's TypeError is)
+            $this->emit(new LirOp('mov', $r, [$this->cellMethodCall($mc, 'Countable')]));
             $this->br($join);
         }
         $this->start($arrB);
