@@ -6759,7 +6759,7 @@ trait EmitLlvmBuiltins
         // Translate specifiers + record per-arg conversion kind.
         $trans = '';
         $convs = [];
-        // Set when a `%e`/`%E`/`%g`/`%G` conversion is present: C pads the
+        // Set when a `%e`/`%E` conversion is present: C pads the
         // exponent to 2 digits, PHP uses the minimum → post-fix the result.
         $hasExp = false;
         $n = \strlen($fmt);
@@ -6811,8 +6811,10 @@ trait EmitLlvmBuiltins
             elseif ($conv === 'o') { $trans .= '%' . $prefix . 'llo'; $convs[] = 'd'; }
             elseif ($conv === 'c') { $trans .= '%' . $prefix . 'c'; $convs[] = 'd'; }
             elseif ($conv === 's') { $trans .= '%' . $prefix . 's'; $convs[] = 's'; }
-            elseif ($conv === 'f' || $conv === 'F' || $conv === 'e' || $conv === 'E'
-                || $conv === 'g' || $conv === 'G') {
+            elseif ($conv === 'g' || $conv === 'G') {
+                // Restore an integral mantissa's .0 per field, before width padding.
+                return $this->biFormatRuntime($args, $toStdout);
+            } elseif ($conv === 'f' || $conv === 'F' || $conv === 'e' || $conv === 'E') {
                 $trans .= '%' . $prefix . $conv; $convs[] = 'f';
                 if ($conv !== 'f' && $conv !== 'F') { $hasExp = true; }
             } elseif ($conv === 'b') {
@@ -6888,7 +6890,7 @@ trait EmitLlvmBuiltins
                 $vararg .= ', ptr ' . $this->lastValue;
             }
             elseif ($conv === 'f') {
-                // A `mixed`/cell `%f`/`%g`/`%e` arg → unbox to double BY TAG
+                // A `mixed`/cell `%f`/`%e` arg → unbox to double BY TAG
                 // (tagged_to_double); coerceTo('double') would sitofp the tagged
                 // i64 bits (a NaN-boxed double read as an integer → garbage).
                 if ($argNode->type->kind === Type::KIND_CELL) {
@@ -6973,7 +6975,7 @@ trait EmitLlvmBuiltins
             $this->lastValue = $n; $this->lastValueType = 'i64';
             return $out;
         }
-        // Format into a buffer (sprintf; also printf when %e/%g needs fixing).
+        // Format into a buffer (sprintf; also printf when %e/%E needs fixing).
         $this->libcExtra['snprintf'] = 'declare i32 @snprintf(ptr, i64, ptr, ...)';
         // Sized by a probe pass, as the stdout path is: a fixed 256-byte buffer
         // CLAMPED every sprintf to 255 bytes — php-cs-fixer's diff template cut
