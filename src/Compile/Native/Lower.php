@@ -361,7 +361,7 @@ final class Lower
                 $out .= '          e.g. ' . (\strlen($e) > 200 ? \substr($e, 0, 200) . '…' : $e) . "\n";
             }
         }
-        if (\getenv('NBE_REFUSE_ALL') === 'all') {
+        if (\getenv('NBE_REFUSE_ALL') !== '1') {
             foreach (self::$refusals as $fn => $msg) {
                 $out .= '  ' . $msg . "\n";
             }
