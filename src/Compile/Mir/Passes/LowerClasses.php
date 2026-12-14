@@ -201,7 +201,7 @@ trait LowerClasses
                     $p->name, $p->promoted, false, $ro,
                     $p->typeHint === null ? '' : $p->typeHint,
                     $p->default !== null, $decl->name,
-                    $this->attrNames($p->attributes));
+                    $this->attrNames($p->attributes), $p->default instanceof \Parser\Ast\ArrayLit);
             }
         }
         foreach ($decl->properties as $prop) {
@@ -211,7 +211,7 @@ trait LowerClasses
                 $prop->name, $vis, $prop->isStatic, $ro,
                 $prop->typeHint === null ? '' : $prop->typeHint,
                 $prop->default !== null, $decl->name,
-                $this->attrNames($prop->attributes));
+                $this->attrNames($prop->attributes), $prop->default instanceof \Parser\Ast\ArrayLit);
         }
         $seenTraitProp = [];
         foreach ($this->usedTraitsFlat($decl) as $traitName) {
@@ -229,7 +229,7 @@ trait LowerClasses
                     $tprop->name, $vis, $tprop->isStatic, $tprop->isReadonly,
                     $tprop->typeHint === null ? '' : $tprop->typeHint,
                     $tprop->default !== null, $decl->name,
-                    $this->attrNames($tprop->attributes));
+                    $this->attrNames($tprop->attributes), $tprop->default instanceof \Parser\Ast\ArrayLit);
             }
         }
         return $out;

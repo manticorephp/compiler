@@ -34,6 +34,8 @@ final class PropertyMeta
          *  origin, not the inheriting class. */
         public string $declaringClass = '',
         public array $attributes = [],
+        /** The default is an array literal: its slot does not start as null. */
+        public bool $arrayDefault = false,
     ) {}
 
     /** `?Foo` / `Foo|null` — what ReflectionNamedType::allowsNull() reports. */
