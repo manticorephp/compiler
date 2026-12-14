@@ -1050,20 +1050,27 @@ trait LowerPrelude
         $this->uninitArmsEmitted = true;
         $src = '';
         $rows = [];
+        $lower = [];
         /** @var array<int, string> $leaves index => its call */
         $leaves = [];
         foreach ($this->walkableClassesDerivedFirst() as $cname) {
             $id = (string)$this->classTable[$cname]->classId;
             $src .= 'function __mc_uninit_' . $id . '(): mixed { return __mc_new_uninit("' . $this->dqBody($cname) . "\"); }\n";
             $rows[] = "'" . \addcslashes($cname, "'\\") . "' => " . (string)\count($leaves);
+            $lower[] = "'" . \addcslashes(\strtolower($cname), "'\\") . "' => " . (string)\count($leaves);
             $leaves[] = 'return __mc_uninit_' . $id . '();';
         }
         // The name is looked up in a static map (data), then a balanced tree of integer
         // compares picks the arm: the crc32 tree with a string compare per leaf, once in
         // each of the two callers, was 2 x 112K IR lines in a Laravel build.
-        return $src . "function __mc_uninit_by_name(string \$cls): mixed {\n"
+        // A class name is case-insensitive: a spelling other than the declared one takes the lowercase map.
+        return $src . "function __mc_uninit_ci(string \$cls): int {\n"
+            . '  static $__lx = [' . \implode(', ', $lower) . "];\n"
+            . "  return \$__lx[strtolower(\$cls)] ?? -1;\n}\n"
+            . "function __mc_uninit_by_name(string \$cls): mixed {\n"
             . '  static $__ix = [' . \implode(', ', $rows) . "];\n"
             . "  \$__i = \$__ix[\$cls] ?? -1;\n"
+            . "  if (\$__i < 0) { \$__i = __mc_uninit_ci(\$cls); }\n"
             . self::intTreeSrc('$__i', $leaves, 0, \count($leaves))
             . "  return null;\n}\n";
     }
@@ -1235,8 +1242,8 @@ trait LowerPrelude
             // allowed_classes is purely runtime, and the closed world is an ASSET
             // here: a disallowed name and an unknown one fall out of the same
             // chain onto the same __PHP_Incomplete_Class.
-            . "  if (!\$st->allowAll && !isset(\$st->allowed[\$cls])) { return __mc_incomplete(\$cls); }\n"
-            . "  if (\$cls === 'stdClass') { return new \\stdClass(); }\n";
+            . "  if (!\$st->allowAll && !isset(\$st->allowed[strtolower(\$cls)])) { return __mc_incomplete(\$cls); }\n"
+            . "  if (\$cls === 'stdClass' || (strlen(\$cls) === 8 && strtolower(\$cls) === 'stdclass')) { return new \\stdClass(); }\n";
         $alloc = $this->uninitArmsSrc() . $alloc . "  \$o = __mc_uninit_by_name(\$cls);\n  if (\$o !== null) { return \$o; }\n";
         $alloc .= "  return __mc_unser_unknown(\$cls, \$st);\n}\n";
 
@@ -1264,6 +1271,16 @@ trait LowerPrelude
         $shadowDispatch = '';
         /** @var string[] $noBagIds */
         $noBagIds = [];
+        // php's unserialize stores a typed property STRICTLY (only int widens to float), where a plain store coerces:
+        // name id => class id => {@see unserHintCode}, checked before the store on every backend and path
+        /** @var array<int, array<int, int>> $byId */
+        $byId = [];
+        /** @var array<int, array<int, int>> $msgOf class id => name id => TypeError text index */
+        $msgOf = [];
+        /** @var array<string, int> $ckMsg */
+        $ckMsg = [];
+        /** @var array<string, int> $ckSets */
+        $ckSets = [];
         foreach ($names as $cname) {
             $cd = $this->classTable[$cname];
             if ($this->declaresMethod($cname, '__unserialize')) { continue; }
@@ -1271,14 +1288,20 @@ trait LowerPrelude
             $shadow = '';
             foreach ($cd->propertyNames as $p) {
                 if (isset($cd->virtualProps[$p])) { continue; }
+                $mi = 0;
+                $code = $this->unserHintCode($cd, $p, $ckMsg, $ckSets, $mi);
                 if ($cd->isShadowSlot($p)) {
-                    $shadow .="    if (\$k === \"" . $this->dqBody($this->serPropKey($cname, $p)) . "\") { \$o->" . $p . " = \$v; return true; }\n";
+                    $guard = $code === 0 ? '' : 'if (__mc_unser_bad($v, ' . (string)$code . ')) { $v = __mc_unser_fix($v, ' . (string)$code . ', ' . (string)$mi . '); } ';
+                    $shadow .="    if (\$k === \"" . $this->dqBody($this->serPropKey($cname, $p)) . "\") { " . $guard . "\$o->" . $p . " = \$v; return true; }\n";
                     continue;
                 }
-                if (isset($ids[$p])) { continue; }
-                $id = \count($ids);
-                $ids[$p] = $id;
-                $leaves[$id] = '$o->' . $p . ' = $v; return true;';
+                if (!isset($ids[$p])) {
+                    $id = \count($ids);
+                    $ids[$p] = $id;
+                    $leaves[$id] = '$o->' . $p . ' = $v; return true;';
+                }
+                $byId[$ids[$p]][$cd->classId] = $code;
+                if ($code !== 0) { $msgOf[$cd->classId][$ids[$p]] = $mi; }
             }
             if ($shadow !== '') {
                 $helper = '__mc_unser_set_shadow_' . (string)$cd->classId;
@@ -1302,17 +1325,61 @@ trait LowerPrelude
             . $shadowDispatch
             . "  \$k = __mc_un_demangle(\$k);\n";
         if ($leaves !== []) {
-            $fillDispatch .= "  \$ids = [" . \implode(', ', $table) . "];\n"
-                . "  \$id = \$ids[\$k] ?? -1;\n"
-                . "  if (\$id >= 0 && __mc_unser_set_named(\$o, \$id, \$v) !== null) { return; }\n";
+            $fillDispatch .= "  static \$ids = [" . \implode(', ', $table) . "];\n"
+                . "  \$id = \$ids[\$k] ?? -1;\n";
+        }
+        $check = '';
+        $msgMap = '';
+        if ($msgOf !== []) {
+            // a name every class declaring it types alike (the common case) answers from one list by its id, -1 = it varies by
+            // class; a class that does not declare the name has no text (`__mc_unser_msg` -1): its value is left alone
+            $flat = [];
+            $vary = [];
+            for ($i = 0; $i < \count($ids); $i = $i + 1) {
+                $codes = \array_values(\array_unique($byId[$i] ?? [0]));
+                $flat[] = \count($codes) === 1 ? (string)$codes[0] : '-1';
+                if (\count($codes) === 1) { continue; }
+                foreach ($byId[$i] as $cid => $code) {
+                    if ($code !== 0) { $vary[$cid][] = (string)$i . ' => ' . (string)$code; }
+                }
+            }
+            $rows = [];
+            foreach ($vary as $cid => $pairs) { $rows[] = (string)$cid . ' => [' . \implode(', ', $pairs) . ']'; }
+            $check = "  static \$ck = [" . \implode(', ', $flat) . "];\n"
+                . "  \$c = \$ck[\$id] ?? 0;\n"
+                . ($rows === [] ? '' : "  if (\$c < 0) { static \$cv = [" . \implode(', ', $rows) . "]; \$c = \$cv[\$cid][\$id] ?? 0; }\n")
+                . "  if (\$c !== 0 && __mc_unser_bad(\$v, \$c)) { \$v = __mc_unser_fix(\$v, \$c, __mc_unser_msg(\$cid, \$id)); }\n";
+            $rows = [];
+            foreach ($msgOf as $cid => $byName) {
+                $pairs = [];
+                foreach ($byName as $i => $m) { $pairs[] = (string)$i . ' => ' . (string)$m; }
+                $rows[] = (string)$cid . ' => [' . \implode(', ', $pairs) . ']';
+            }
+            $msgMap = "function __mc_unser_msg(int \$cid, int \$id): int {\n"
+                . "  static \$mm = [" . \implode(', ', $rows) . "];\n  return \$mm[\$cid][\$id] ?? -1;\n}\n";
+        }
+        if (!$this->nativeUnserTable) {
+            $fillDispatch .= $check;
+        } else {
+            // the per-class store table first (docs/design/native/unser-store-table.md): 0 = done; 1 = the code below,
+            // which the native backend lowers only for the classes the table leaves to it
+            $drop = $noBagIds === [] ? 'false' : (($leaves !== [] ? '$id < 0 && ' : '') . 'isset($nobag[$cid])');
+            $fillDispatch .= ($noBagIds === [] ? '' : "  static \$nobag = [" . \implode(', ', $noBagIds) . "];\n")
+                . "  if (__nat_unser_store(\$o, \$k, " . $drop . ", \$v) === 0) { return; }\n"
+                // (the table checks its rows as strictly itself; it leaves a typed cell slot to the check here)
+                . $check;
+        }
+        if ($leaves !== []) {
+            $fillDispatch .= "  if (\$id >= 0 && __mc_unser_set_named(\$o, \$id, \$v) !== null) { return; }\n";
         }
         // A name no class declares is a dynamic property: a known class without a
         // bag drops it, as its own fill did; stdClass, a bag class and a class
         // outside the table take it.
         $fillDispatch .= ($noBagIds === [] ? "  \$o->\$k = \$v;\n"
-                : "  \$nobag = [" . \implode(', ', $noBagIds) . "];\n"
+                : ($this->nativeUnserTable ? '' : "  static \$nobag = [" . \implode(', ', $noBagIds) . "];\n")
                 . "  if (!isset(\$nobag[\$cid])) { \$o->\$k = \$v; }\n")
-            . "}\n";
+            . "}\n"
+            . ($this->nativeUnserTable ? "function __nat_unser_store(mixed \$o, string \$k, bool \$drop, mixed \$v): int { return \\is_object(\$o) ? 1 : 0; }\n" : '');
         // __unserialize keeps an arm per declaring class (few): the call goes to a
         // TYPED receiver, so each declaration's own `array<K, V>` parameter takes
         // the array; one erased call site coerced it to the first one's element.
@@ -1335,7 +1402,17 @@ trait LowerPrelude
         }
         $magic .= "  }\n  return false;\n}\n";
         $call = $callBody . $call . "  }\n}\n";
+        // __wakeup runs once the object's own properties are in (php delays it to the end of the parse, in the same
+        // completion order: innermost first); __unserialize, when the class has one, replaces it
+        $wake = '';
+        foreach ($names as $cname) {
+            if (!$this->declaresMethod($cname, '__wakeup') || $this->declaresMethod($cname, '__unserialize')) { continue; }
+            $wake .= "    case " . (string)$this->classTable[$cname]->classId . ": if (\$o instanceof \\" . $cname . ") { \$o->__wakeup(); } return;\n";
+        }
+        $call .= "function __mc_unser_wakeup(mixed \$o): void {\n"
+            . ($wake === '' ? '' : "  switch (__mir_object_class_id(\$o)) {\n" . $wake . "  }\n") . "}\n";
         $fill = $fillDispatch . $magic . $call;
+        if ($ckMsg !== []) { $fill .= $msgMap . $this->unserCheckSrc($ckMsg, $ckSets); }
         $enum = "function __mc_unser_enum(string \$spec, \\__McUnSt \$st): mixed {\n";
         foreach ($this->enumTable as $ename => $ed) {
             foreach ($ed->caseNames as $case) {
@@ -1346,6 +1423,90 @@ trait LowerPrelude
         $enum .= "  \$st->ok = false;\n  return null;\n}\n";
 
         return $alloc . $fill . $enum;
+    }
+
+    /**
+     * What unserialize may store into typed `$cd::$p` without php's TypeError, 0 = anything (untyped, `mixed`,
+     * `callable`, an intersection): bits null 1, false 2, true 4, int 8, float 16, string 32, array 64, any object 128
+     * (`object`, or a class the program does not know), int-widens-to-float 256; the index of the hint's class set in
+     * `$sets` (`A|B` => index) from bit 9. `$mi` is set to the TypeError text's index in `$msgs`.
+     * @param array<string, int> $msgs
+     * @param array<string, int> $sets
+     */
+    private function unserHintCode(ClassDef $cd, string $p, array &$msgs, array &$sets, int &$mi): int
+    {
+        $meta = $cd->propertyMeta[$p] ?? null;
+        $h = $meta === null || $meta->isStatic ? '' : $meta->typeHint;
+        if ($h === '' || \str_contains($h, '&') || \str_contains($h, '(')) { return 0; }
+        $bits = $h[0] === '?' ? 1 : 0;
+        $declCls = $meta->declaringClass !== '' && isset($this->classTable[$meta->declaringClass]) ? $meta->declaringClass : $cd->name;
+        /** @var string[] $classes */
+        $classes = [];
+        foreach (\explode('|', \ltrim($h, '?')) as $part) {
+            $t = \ltrim($part, '\\');
+            $l = \strtolower($t);
+            if ($l === 'mixed' || $l === 'callable' || $l === 'void' || $l === 'never') { return 0; }
+            if ($l === 'null') { $bits |= 1; }
+            elseif ($l === 'false') { $bits |= 2; }
+            elseif ($l === 'true') { $bits |= 4; }
+            elseif ($l === 'bool') { $bits |= 6; }
+            elseif ($l === 'int') { $bits |= 8; }
+            elseif ($l === 'float') { $bits |= 16 | 256; }
+            elseif ($l === 'string') { $bits |= 32; }
+            elseif ($l === 'array') { $bits |= 64; }
+            elseif ($l === 'iterable') { $bits |= 64; $classes[] = 'Traversable'; }
+            elseif ($l === 'object') { $bits |= 128; }
+            elseif ($l === 'self' || $l === 'static') { $classes[] = $declCls; }
+            elseif ($l === 'parent' && $this->classTable[$declCls]->parent !== '') { $classes[] = $this->classTable[$declCls]->parent; }
+            elseif ($this->classIsDeclared($t)) { $classes[] = $t; }
+            else { $bits |= 128; }
+        }
+        if (($bits & 8) !== 0) { $bits &= ~256; }
+        $ei = 0;
+        if (($bits & 128) === 0 && $classes !== []) {
+            \sort($classes);
+            $set = \implode('|', \array_unique($classes));
+            if (!isset($sets[$set])) { $sets[$set] = \count($sets) + 1; }
+            $ei = $sets[$set];
+        }
+        $decl = $this->classTable[$declCls]->display();
+        $msg = \ltrim($decl, '\\') . '::$' . $p . ' of type ' . \str_replace(['?\\', '|\\'], ['?', '|'], \ltrim($h, '\\'));
+        if (!isset($msgs[$msg])) { $msgs[$msg] = \count($msgs); }
+        $mi = $msgs[$msg];
+        return $bits | ($ei << 9);
+    }
+
+    /**
+     * The checks {@see unserHintCode} encodes: `__mc_unser_bad($v, $c)` on the store path, `__mc_unser_fix` (int to
+     * float, else php's TypeError with text `$mi`) only when it answers true.
+     * @param array<string, int> $msgs
+     * @param array<string, int> $sets
+     */
+    private function unserCheckSrc(array $msgs, array $sets): string
+    {
+        $isCls = '';
+        foreach ($sets as $set => $i) {
+            $isCls .= '  if ($e === ' . (string)$i . ') { return $v instanceof \\' . \str_replace('|', ' || $v instanceof \\', $set) . "; }\n";
+        }
+        $m = [];
+        foreach ($msgs as $s => $_) { $m[] = "'" . \addcslashes($s, "'\\") . "'"; }
+        return "function __mc_unser_bad(mixed \$v, int \$c): bool {\n"
+            . "  if (is_int(\$v)) { return (\$c & 8) === 0; }\n"
+            . "  if (is_string(\$v)) { return (\$c & 32) === 0; }\n"
+            . "  if (is_float(\$v)) { return (\$c & 16) === 0; }\n"
+            . "  if (is_null(\$v)) { return (\$c & 1) === 0; }\n"
+            . "  if (is_bool(\$v)) { return (\$c & (\$v ? 4 : 2)) === 0; }\n"
+            . "  if (is_array(\$v)) { return (\$c & 64) === 0; }\n"
+            . "  if ((\$c & 128) !== 0) { return false; }\n"
+            . "  return !__mc_unser_is_cls(\$v, (\$c >> 9) & 8388607);\n}\n"
+            . "function __mc_unser_is_cls(mixed \$v, int \$e): bool {\n" . $isCls . "  return false;\n}\n"
+            . "function __mc_unser_fix(mixed \$v, int \$c, int \$mi): mixed {\n"
+            . "  if (\$mi < 0) { return \$v; }\n"
+            . "  if (is_int(\$v) && (\$c & 256) !== 0) { return (float)\$v; }\n"
+            . "  static \$m = [" . \implode(', ', $m) . "];\n"
+            // (not get_debug_type: natively that roots the resource prelude)
+            . "  \$t = is_bool(\$v) ? (\$v ? 'true' : 'false') : (is_int(\$v) ? 'int' : (is_float(\$v) ? 'float' : (is_string(\$v) ? 'string' : (is_array(\$v) ? 'array' : (is_null(\$v) ? 'null' : get_class(\$v))))));\n"
+            . "  throw new \\TypeError('Cannot assign ' . \$t . ' to property ' . \$m[\$mi]);\n}\n";
     }
 
     /**

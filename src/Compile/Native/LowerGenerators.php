@@ -336,6 +336,15 @@ trait LowerGenerators
                 }
                 continue;
             }
+            if ($this->isRef($p->name)) {
+                // a by-value param a reference is taken to (a dynamic call some target of which keeps it): its frame word is
+                // loaded into a temp, boxed at the start of the body as a plain function's param is ({@see paramBox})
+                $tmp = '__pa' . (string)$this->biTmp++;
+                $this->localKind[$tmp] = $k;
+                $this->paramBoxes[$p->name] = [$tmp, $p->type];
+                $this->genParamV[$p->name] = $this->local($tmp);
+                continue;
+            }
             $this->genParamV[$p->name] = $this->local($p->name);
         }
         return \count($fd->params);

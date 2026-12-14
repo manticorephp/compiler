@@ -231,7 +231,7 @@ trait LowerFns
             params: $params,
             returnType: $this->lowerTypeHint($this->effectiveReturnHint(
                 $decl->returnType,
-                $this->docTagType($decl->docComment, '@return', ''),
+                ($decl->returnsByRef ?? false) ? null : $this->docTagType($decl->docComment, '@return', ''),
             )),
             body: $loweredBody,
             returnsByRef: (bool)($decl->returnsByRef ?? false),
@@ -336,7 +336,7 @@ trait LowerFns
             params: $params,
             returnType: $this->lowerTypeHint($this->effectiveReturnHint(
                 $decl->returnType,
-                $this->docTagType($decl->docComment, '@return', ''),
+                ($decl->returnsByRef ?? false) ? null : $this->docTagType($decl->docComment, '@return', ''),
             )),
             body: new Block([], Type::void()),
             returnsByRef: (bool)($decl->returnsByRef ?? false),

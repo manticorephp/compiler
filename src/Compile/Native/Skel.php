@@ -213,6 +213,12 @@ final class Skel
         return $w;
     }
 
+    /** Is `$f` parked, its skeleton not yet released? (a read through the typed parameter: see {@see Program::link}'s strip loop) */
+    public static function has(LirFunc $f): bool
+    {
+        return $f->skel !== null;
+    }
+
     /** Blocks of a parked body (statistics) */
     public static function blockCount(LirFunc $f): int
     {

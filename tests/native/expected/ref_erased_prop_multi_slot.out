@@ -1,0 +1,34 @@
+array(3) {
+  ["a"]=>
+  object(GA)#1 (1) {
+    ["choices"]=>
+    array(2) {
+      [0]=>
+      object(CV)#4 (1) {
+        ["l"]=>
+        string(1) "a"
+      }
+      [1]=>
+      object(CV)#5 (1) {
+        ["l"]=>
+        string(1) "a"
+      }
+    }
+  }
+  ["b"]=>
+  object(GB)#2 (1) {
+    ["choices"]=>
+    array(1) {
+      [0]=>
+      int(5)
+    }
+  }
+  ["c"]=>
+  object(GC)#3 (1) {
+    ["choices"]=>
+    array(1) {
+      [0]=>
+      int(5)
+    }
+  }
+}

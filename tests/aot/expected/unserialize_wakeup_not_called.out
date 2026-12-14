@@ -1,0 +1,5 @@
+go
+wakeup inner
+wakeup outer
+wakeup 
+done inner

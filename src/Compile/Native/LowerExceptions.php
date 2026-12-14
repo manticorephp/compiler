@@ -30,6 +30,8 @@ trait LowerExceptions
     private ?Runtime $rt = null;
     /** @var array<string, int> pad key → block id */
     private array $padIds = [];
+    /** @var array<string, int[]> key → [block id, its parameter vregs…] of a shared message raise ({@see raiseOut}) */
+    private array $outIds = [];
     /** @var LirBlock[] pads, laid out after the body */
     private array $padList = [];
     /** @var int[] fresh temps held while later operands run (vregs), innermost last */
@@ -113,6 +115,7 @@ trait LowerExceptions
         $this->padTails = [];
         $this->padX = -1;
         $this->siteIds = [];
+        $this->outIds = [];
         $this->padList = [];
         $this->tmpV = [];
         $this->tmpK = [];
@@ -559,6 +562,7 @@ trait LowerExceptions
             $this->f->blocks[] = $b;
         }
         $this->padList = [];
+        $this->outIds = [];
         $this->padIds = [];
         $this->padTails = [];
         $this->padX = -1;
@@ -592,6 +596,45 @@ trait LowerExceptions
         $this->captureSite($class, $e);
         $this->emit(new LirOp('setexc', -1, [$e]));
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $this->pad($this->stmtLive)));
+    }
+
+    /**
+     * Raise php's Error `$head` + the class name of `$cid` + `$tail` (+ `$nm` when >= 0), cold; lowering goes on in
+     * a dead block. The message build and the throw are one block per (pad, line): a class or name switch has a site
+     * per arm, and each then costs the moves of its parts and a branch.
+     */
+    private function raiseOut(int $cid, int $head, int $tail, int $nm = -1): void
+    {
+        $this->rt->needsCname = true;
+        $args = $nm < 0 ? [$cid, $head, $tail] : [$cid, $head, $tail, $nm];
+        // (what {@see raise} reads besides the message: the pad's state, the line, the builtin's frame)
+        $key = (string)$this->pad($this->stmtLive) . '|' . (string)$this->curLine . '|' . $this->raiseFrame . '|' . (string)\count($args);
+        if (!isset($this->outIds[$key])) {
+            $b = $this->f->newBlock();
+            $p = [];
+            foreach ($args as $_) {
+                $p[] = $this->f->newVreg();
+            }
+            $ids = $p;
+            \array_unshift($ids, $b->id);
+            $this->outIds[$key] = $ids;
+            $saved = $this->enterCold($b);
+            $cn = $this->call(CellRuntime::CNAME, [$p[0]], 's');
+            $m = $this->call(Runtime::CONCAT, [$p[1], $cn], 's');
+            for ($i = 2; $i < \count($p); $i++) {
+                $next = $this->call(Runtime::CONCAT, [$m, $p[$i]], 's');
+                $this->release($m);
+                $m = $next;
+            }
+            $this->raise('Error', $m, true);
+            $this->cur = $saved;
+        }
+        $ids = $this->outIds[$key];
+        foreach ($args as $i => $v) {
+            $this->emit(new LirOp('mov', $ids[$i + 1], [$v]));
+        }
+        $this->emit(new LirOp('br', -1, [], 0, false, '', '', $ids[0]));
+        $this->start($this->f->newBlock());
     }
 
     /**

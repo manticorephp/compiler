@@ -722,6 +722,17 @@ final class StdlibSource
             }
         }
         \Compile\Stats::step('native stdlib index', $t, -1, -1);
+        // a run-time class name loads the gated prelude families whole (PreludeDemand::dynClassLookup), and unserialize
+        // allocates any loaded class by name, so their methods are reachable though the program names none of them
+        $demand = new \Compile\Mir\PreludeDemand($sources);
+        if ($demand->dynClassLookup() && $demand->callsAny(['unserialize', 'session_start', 'session_decode'])) {
+            // one class per family file; with `f:unserialize` demanded the file is taken whole ({@see source}, `$wide`)
+            $roots['f:unserialize'] = true;
+            $roots['r:splfileinfo'] = true;
+            $roots['r:arrayiterator'] = true;
+            $roots['r:datetime'] = true;
+        }
+        $demand = null;
         /** @var array<string, bool> $first the roots the program itself names */
         $first = $roots;
         // NBE_ROUNDS=1: the static demand must be complete, so no hint may paper over a miss (the native test runner sets it)
@@ -805,7 +816,8 @@ final class StdlibSource
                     // a Monomorphize clone (`f$mono$p0_vec_int`) of the stdlib function `f`
                     $bare = \substr($bare, 0, $mono);
                 }
-                if (!isset($roots['f:' . $bare]) && !(isset($roots['r:' . $bare]) && $lib->hasRef($bare)) && $lib->has($bare, $at === false)) {
+                // (a class unit already taken answers a literal thunked as a callee, `class_exists('stdClass')` beside a dynamic call)
+                if (!isset($roots['f:' . $bare]) && !($at === false && isset($taken['c:' . $bare])) && !(isset($roots['r:' . $bare]) && $lib->hasRef($bare)) && $lib->has($bare, $at === false)) {
                     $roots['f:' . $bare] = true;
                     $more = true;
                     $missed[] = $bare;

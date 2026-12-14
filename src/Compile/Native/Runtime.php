@@ -112,6 +112,8 @@ final class Runtime
     public array $throwables = [];
     /** Byte offset of `message` in the prelude Throwable layout; -1 = no exception objects (a bare value in x28). */
     public int $messageOffset = -1;
+    /** Is `Exception::$message` a cell slot (a typed reference to it exists)? */
+    public bool $messageCell = false;
     /** @var array<string, string> Throwable class → its `nrt_new_<id>` constructor helper, for raises inside helpers */
     public array $raiseSyms = [];
     /** @var array<string, bool> classes a generated helper raises (their `nrt_new_*` must be emitted) */
@@ -1177,6 +1179,35 @@ final class Runtime
                 $b->at($no);
             }
             $m = $b->ld($e, $this->messageOffset);
+            if ($this->messageCell) {
+                // a typed reference to Exception::$message made the slot a cell: a string rides as a tagged pointer
+                $raw = $b->k(0);
+                $b->mov($raw, $m);
+                $m = $b->k(0);
+                $t0 = $b->f->newVreg();
+                $b->emit(new LirOp('lsri', $t0, [$raw], MemoryAbi::CELL_TAG_SHIFT));
+                $isRef = $b->block();
+                $notRef = $b->block();
+                $b->cbr('eq', $t0, $b->k(0xFFF0 | MemoryAbi::CELL_TAG_REF), false, $isRef, $notRef);
+                $b->at($isRef);
+                $b->mov($raw, $b->ld($b->op('and', $raw, $b->k(MemoryAbi::CELL_PAYLOAD_MASK)), MemoryAbi::REF_VALUE_OFFSET));
+                $b->at($notRef);
+                $tag = $b->f->newVreg();
+                $b->emit(new LirOp('lsri', $tag, [$raw], MemoryAbi::CELL_TAG_SHIFT));
+                $isStr = $b->block();
+                $notStr = $b->block();
+                $b->cbr('eq', $tag, $b->k(0xFFF0 | MemoryAbi::CELL_TAG_PTR), false, $isStr, $notStr);
+                $b->at($isStr);
+                $b->mov($m, $b->op('and', $raw, $b->k(MemoryAbi::CELL_PAYLOAD_MASK)));
+                $b->at($notStr);
+                // Exception and Error keep their own slots: one may be a cell while the other holds the raw pointer (tag 0)
+                $isRaw = $b->block();
+                $joined = $b->block();
+                $b->cbr('eq', $tag, $b->k(0), false, $isRaw, $joined);
+                $b->at($isRaw);
+                $b->mov($m, $raw);
+                $b->at($joined);
+            }
             $has = $b->block();
             $done = $b->block();
             $b->cbr('ne', $m, 0, true, $has, $done);

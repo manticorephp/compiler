@@ -570,6 +570,8 @@ final class LowerFromAst implements Pass
     public bool $includeUnserialize = false;
     /** unserialize prelude source, read by Main from `prelude/unserialize.php`. */
     public string $unserializeSrc = '';
+    /** The native backend: `__mc_unser_set` asks the store table first (docs/design/native/unser-store-table.md). */
+    public bool $nativeUnserTable = false;
     /** Inject the built-in SPL ArrayIterator / ArrayObject classes (gated on
      *  the user program referencing them — see Main.php). */
     public bool $includeArrayClasses = false;
@@ -2063,25 +2065,42 @@ final class LowerFromAst implements Pass
     {
         if ($n->kind === Node::KIND_BLOCK) {
             $b = self::asBlockNode($n);
-            $cnt = \count($b->stmts);
-            for ($i = 0; $i < $cnt; $i++) {
-                $s = $b->stmts[$i];
-                if ($s->kind === Node::KIND_FOREACH) {
-                    $fe = self::asForeachNode($s);
-                    if ($fe->byRef && !$fe->bindRef && $fe->genSlotBase < 0 && (isset($taken[$fe->valueVar])
-                        || ($fe->array->kind === Node::KIND_LOAD_LOCAL && !\Compile\Mir\ForeachRefScope::scoped($fe, $fd))
-                        // a property / element / static property subject is never scoped (its elements may stay
-                        // references): bound per element too
-                        || $fe->array->kind === Node::KIND_PROPERTY_ACCESS || $fe->array->kind === Node::KIND_ARRAY_ACCESS
-                        || $fe->array->kind === Node::KIND_STATIC_PROP)) {
-                        $b->stmts[$i] = $this->foreachBindRef($fe->array, $fe->keyVar, $fe->valueVar, $fe->body);
-                    }
-                }
-                $this->rebindRefTakenForeach($b->stmts[$i], $taken, $fd);
-            }
+            $b->stmts = $this->rebindRefTakenList($b->stmts, $taken, $fd);
+            return;
+        }
+        if ($n instanceof \Compile\Mir\TryCatch_) {
+            $n->tryBody = $this->rebindRefTakenList($n->tryBody, $taken, $fd);
+            foreach ($n->catches as $c) { $c->body = $this->rebindRefTakenList($c->body, $taken, $fd); }
+            $n->finallyBody = $this->rebindRefTakenList($n->finallyBody, $taken, $fd);
             return;
         }
         foreach (Walk::children($n) as $c) { $this->rebindRefTakenForeach($c, $taken, $fd); }
+    }
+
+    /**
+     * @param Node[] $stmts
+     * @param array<string, true> $taken
+     * @return Node[]
+     */
+    private function rebindRefTakenList(array $stmts, array $taken, \Compile\Mir\FunctionDef $fd): array
+    {
+        $cnt = \count($stmts);
+        for ($i = 0; $i < $cnt; $i++) {
+            $s = $stmts[$i];
+            if ($s->kind === Node::KIND_FOREACH) {
+                $fe = self::asForeachNode($s);
+                if ($fe->byRef && !$fe->bindRef && $fe->genSlotBase < 0 && (isset($taken[$fe->valueVar])
+                    || ($fe->array->kind === Node::KIND_LOAD_LOCAL && !\Compile\Mir\ForeachRefScope::scoped($fe, $fd))
+                    // a property / element / static property subject is never scoped (its elements may stay
+                    // references): bound per element too
+                    || $fe->array->kind === Node::KIND_PROPERTY_ACCESS || $fe->array->kind === Node::KIND_ARRAY_ACCESS
+                    || $fe->array->kind === Node::KIND_STATIC_PROP)) {
+                    $stmts[$i] = $this->foreachBindRef($fe->array, $fe->keyVar, $fe->valueVar, $fe->body);
+                }
+            }
+            $this->rebindRefTakenForeach($stmts[$i], $taken, $fd);
+        }
+        return $stmts;
     }
 
     private static function asRefAliasNode(Node $n): \Compile\Mir\RefAlias_ { return $n; }
@@ -3511,8 +3530,8 @@ final class LowerFromAst implements Pass
         $this->sawYield = $savedSawYield;
         $usesFuncArgs = $this->sawFuncArgs;
         $this->sawFuncArgs = $savedSawFuncArgs;
-        $mretDoc = $this->docTagType($m->docComment, '@return', '');
-        if ($mretDoc === null && $this->isBareArrayHint($m->returnType)) {
+        $mretDoc = (bool)($m->returnsByRef ?? false) ? null : $this->docTagType($m->docComment, '@return', '');
+        if ($mretDoc === null && !($m->returnsByRef ?? false) && $this->isBareArrayHint($m->returnType)) {
             $mretDoc = $this->inheritedReturnDoc($decl, $m->name);
         }
         $mret = $this->lowerTypeHint($this->effectiveReturnHint($m->returnType, $mretDoc));
@@ -4647,6 +4666,11 @@ final class LowerFromAst implements Pass
         // #[RefOut] out-params auto-vivify — `('preg_match')($p, $s, $matches)`
         // must define $matches by ref exactly like a direct `preg_match(...)`.
         $resolved = $this->resolveCallName($name);
+        // The closed-world name lookups are folded in lowerCallExpr; `$f = 'is_callable'; $f('strlen')` must meet them too.
+        $lcResolved = \strtolower(\ltrim($resolved, '\\'));
+        if (\count($astArgs) > 0 && ($lcResolved === 'is_callable' || $lcResolved === 'function_exists')) {
+            return $this->lowerExpr(\Parser\Ast\Expr::call($lcResolved, $astArgs, $astArgs[0]->span));
+        }
         $mm = $this->minMaxSpreadCall($resolved, $astArgs);
         if ($mm !== null) { return $this->lowerExpr($mm); }
         $savedPost = $this->pendingCallPost;
@@ -8652,6 +8676,7 @@ final class LowerFromAst implements Pass
                 Type::unknown(),
             );
             $access->missThrows = $this->silenceDepth === 0;
+            $access->destructure = true;
             $stmts[] = $this->storeToTarget($el->value, $access);
             $idx = $idx + 1;
         }
@@ -9354,7 +9379,10 @@ final class LowerFromAst implements Pass
                     if (\strcasecmp($this->methodDeclName($pm), $method) !== 0) { continue; }
                     if (!$this->isBareArrayHint($pm->returnType)) { return null; }
                     $doc = $this->docTagType($pm->docComment, '@return', '');
-                    if ($doc !== null && $this->looksLikeArrayElemType($doc)) { return $doc; }
+                    if ($doc !== null && $this->looksLikeArrayElemType($doc)) {
+                        // `self[]` names the ancestor that wrote it, not the class that inherits the doc
+                        return \preg_replace('/(?<![\\\\\w$])self(?![\w\\\\])/', '\\' . \ltrim($pd->name, '\\'), $doc);
+                    }
                     break;
                 }
             }

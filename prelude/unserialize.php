@@ -56,7 +56,7 @@ function unserialize(string $data, array $options = []): mixed
         $ac = $options['allowed_classes'];
         if (is_array($ac)) {
             $st->allowAll = false;
-            foreach ($ac as $cn) { $st->allowed[(string)$cn] = true; }
+            foreach ($ac as $cn) { $st->allowed[strtolower((string)$cn)] = true; }
         } else {
             $st->allowAll = (bool)$ac;
         }
@@ -296,6 +296,7 @@ function __mc_unser_val(\__McUnSt $st): mixed
         __mc_un_ch($st, 125);
         if (!$st->ok) { return null; }
         if ($magic) { __mc_unser_magic($o, $props); }
+        else { __mc_unser_wakeup($o); }
         return $o;
     }
     if ($t === 17722) {

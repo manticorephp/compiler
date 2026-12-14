@@ -1702,6 +1702,9 @@ final class ArrayAccess_ extends Node
      */
     public bool $missThrows = false;
 
+    /** An element of `[$a, $b] = $rhs`: php reads a base that is no array (null, a scalar) as null targets, silently. Appended, never reordered. */
+    public bool $destructure = false;
+
     /**
      * A base php fetches AFTER the key in `$base[$k]` under isset / `??` (delayed
      * fetch): a variable, a property, a static property or an element of one.

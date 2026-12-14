@@ -97,6 +97,7 @@ final class VecCopyOnAssign
     {
         if ($n instanceof Foreach_ && $n->byRef && self::rootedAt($n->array, $name)) { return true; }
         if ($n instanceof RefAddr_ && $n->lvalue->kind === Node::KIND_ARRAY_ACCESS && self::rootedAt($n->lvalue, $name)) { return true; }
+        if ($n instanceof RefCell_ && $n->refSource->kind === Node::KIND_ARRAY_ACCESS && self::rootedAt($n->refSource, $name)) { return true; }
         if ($n->kind === Node::KIND_CALL) {
             $c = self::asCall($n);
             $fname = $c->function;

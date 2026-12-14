@@ -17,3 +17,7 @@ s1(['a' => true]); s2([1 => [5, 6]]); s3([1, 'x']); s4(new Box(3));
 echo count(C::$loaded), C::$deep[1][1], count(C::$plain), C::$box->v, "\n";
 s4(null); var_dump(C::$box);
 try { s3("no"); } catch (\TypeError $e) { echo "TE\n"; }
+final class D { public static ?Box $b = null; public static ?string $s = null; }
+function s5(mixed $v): mixed { return \D::$b = $v; }
+function s6(mixed $v): mixed { return \D::$s = $v; }
+var_dump(s5(null), s5(new Box(4))->v, s6(null), s6("y"));

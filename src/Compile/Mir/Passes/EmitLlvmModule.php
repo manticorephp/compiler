@@ -1944,6 +1944,31 @@ trait EmitLlvmModule
     }
 
     /**
+     * `return $local` of a by-ref function where `$local` is a plain frame slot:
+     * its alloca dies with the frame, so the caller would read a dead address.
+     * Hand back the address of a heap box holding a counted copy of the value
+     * instead (the box outlives the call, like the frame boxes of
+     * {@see newOwnedBoxIr}). Null when the slot is not a plain stack local.
+     */
+    private function byRefLocalReturnBox(Node $v): ?string
+    {
+        if ($v->kind !== Node::KIND_LOAD_LOCAL) { return null; }
+        $name = $this->asLoadLocalNode($v)->name;
+        if (!isset($this->locals->slots[$name]) || isset($this->locals->refLocals[$name])
+            || $this->byRefGlobalCellOf($name) !== '') { return null; }
+        $val = $this->ssa->allocReg();
+        $out = '  ' . $val . ' = load i64, ptr ' . $this->locals->slots[$name] . "\n";
+        $out .= $this->byRefValueCopyRetainIr($val);
+        $box = $this->ssa->allocReg();
+        $out .= '  ' . $box . ' = call ptr @__mir_ref_new(i64 ' . $val . ")\n";
+        $addr = $this->ssa->allocReg();
+        $out .= '  ' . $addr . ' = ptrtoint ptr ' . $box . " to i64\n";
+        $this->lastValue = $addr;
+        $this->lastValueType = 'i64';
+        return $out;
+    }
+
+    /**
      * A reference box for local `$name` holding `$init`, with this frame as its
      * first holder: the slot gets the box (the local is a refLocal from here
      * on) and a second alloca keeps it, so the exit release still finds the
@@ -3089,7 +3114,7 @@ trait EmitLlvmModule
         // returns its slot address) or `return $this->prop` (GEP to the field
         // slot). An unaddressable value falls through to the normal value path.
         if ($this->frame->returnsByRef) {
-            $addrIr = $this->byRefAddrOf($v);
+            $addrIr = $this->byRefLocalReturnBox($v) ?? $this->byRefAddrOf($v);
             if ($addrIr !== null) {
                 return $this->finishReturn($addrIr, $this->lastValue, $this->retLeave($r, $ownMoved, $this->lastValue, $leave));
             }

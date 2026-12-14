@@ -322,6 +322,7 @@ final class OwnershipFlow implements Pass
         /** @var array<string, int> $genParams name → class */
         $genParams = [];
         $fn->ownGenParams = [];
+        $fn->ownEntryCopied = [];
         foreach ($fn->params as $p) {
             if ($p->byRef || isset($this->excluded[$p->name])) { continue; }
             $ks = $this->keyString($p->type);
@@ -332,6 +333,7 @@ final class OwnershipFlow implements Pass
                 && VecCopyOnAssign::paramCopiedOnEntry($fn, $p, $isClosure)) {
                 $k = $this->intern($p->name, Ownership::ERASED_ARR, $p->type);
                 $entry[$p->name] = $k;
+                $fn->ownEntryCopied[$p->name] = true;
                 $this->noteOwnKey($p->name, $k);
                 continue;
             }
@@ -375,6 +377,7 @@ final class OwnershipFlow implements Pass
             }
             if ($p->type->kind !== Type::KIND_CELL && VecCopyOnAssign::paramCopiedOnEntry($fn, $p, $isClosure)) {
                 $entry[$p->name] = $k;
+                $fn->ownEntryCopied[$p->name] = true;
                 $this->noteOwnKey($p->name, $k);
                 continue;
             }

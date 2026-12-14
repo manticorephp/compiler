@@ -68,6 +68,7 @@ final class EscapeSummaries
     private array $byMethodMemo = [];
     /** @var array<string, string[]> class / interface → every class that is-a it */
     private array $isAMemo = [];
+    private bool $isABuilt = false;
     /** @var array<string, array<string, bool>> class → every class / interface it is-a */
     private array $ancestorsMemo = [];
     /** @var array<string, bool> */
@@ -780,13 +781,15 @@ final class EscapeSummaries
      */
     private function isAClasses(string $target): array
     {
-        if (isset($this->isAMemo[$target])) { return $this->isAMemo[$target]; }
-        $out = [];
-        foreach ($this->classes as $cd) {
-            if ($this->isA($cd->name, $target)) { $out[] = $cd->name; }
+        // Inverted once: a scan of every class per target asked was most of SpillFreshBases.
+        if (!$this->isABuilt) {
+            $this->isABuilt = true;
+            foreach ($this->classes as $cd) {
+                if (!isset($this->ancestorsMemo[$cd->name])) { $this->ancestorsMemo[$cd->name] = $this->ancestorsOf($cd->name); }
+                foreach ($this->ancestorsMemo[$cd->name] as $anc => $unused) { $this->isAMemo[(string)$anc][] = $cd->name; }
+            }
         }
-        $this->isAMemo[$target] = $out;
-        return $out;
+        return $this->isAMemo[$target] ?? [];
     }
 
     private function isA(string $name, string $target): bool

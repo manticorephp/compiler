@@ -1,0 +1,7 @@
+int(1)
+string(3) "two"
+array(1) {
+  [0]=>
+  int(1)
+}
+float(2.5)

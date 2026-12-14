@@ -1,0 +1,6 @@
+extra 2 extra
+a b
+extra 1 extra
+z extra
+end(): Argument #1 ($array) must be of type array, int given
+[{"c":["a","b"],"n":1},{"c":["z"],"n":2}]

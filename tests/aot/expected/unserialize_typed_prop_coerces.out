@@ -1,0 +1,14 @@
+Cannot assign string to property A::$i of type int
+Cannot assign float to property A::$i of type int
+Cannot assign true to property A::$i of type int
+Cannot assign float to property A::$i of type int
+Cannot assign null to property A::$i of type int
+Cannot assign string to property A::$n of type ?int
+Cannot assign int to property A::$s of type string
+Cannot assign string to property A::$f of type float
+Cannot assign int to property A::$b of type bool
+float(3)
+int(7)
+bool(true)
+string(1) "x"
+int(2)

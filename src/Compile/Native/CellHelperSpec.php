@@ -21,6 +21,10 @@ final class CellHelperSpec
         public array $args = [],
         public ?Type $result = null,
         public int $srcArgc = -1,
+        /** a method call (`m`) from a site passing fewer arguments than some class requires: a last string parameter carries the site's " in FILE on line N" */
+        public bool $short = false,
+        /** a property read (`r`) of a rebound closure's `$this`: the parameter is named `this` and the body lowers it as the bind's object */
+        public bool $thisRecv = false,
     ) {
     }
 }

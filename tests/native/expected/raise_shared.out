@@ -1,0 +1,169 @@
+Error: Cannot access private property A::$sec @raise_shared.php:13
+#0 CASES/raise_shared.php(41): rd()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+finally sec
+Error: Cannot access private property A::$sec @raise_shared.php:24
+#0 CASES/raise_shared.php(42): fin()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+zzz
+Error: Cannot access protected property A::$pro @raise_shared.php:13
+#0 CASES/raise_shared.php(41): rd()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+finally pro
+Error: Cannot access protected property A::$pro @raise_shared.php:24
+#0 CASES/raise_shared.php(42): fin()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+zzz
+Error: Undefined property: A::$own @raise_shared.php:13
+#0 CASES/raise_shared.php(41): rd()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+finally own
+Error: Undefined property: A::$own @raise_shared.php:24
+#0 CASES/raise_shared.php(42): fin()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+zzz
+3
+finally pa
+zzz3
+Error: Undefined property: A::$zz @raise_shared.php:13
+#0 CASES/raise_shared.php(41): rd()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+finally zz
+Error: Undefined property: A::$zz @raise_shared.php:24
+#0 CASES/raise_shared.php(42): fin()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+zzz
+Error: Cannot access private property A::$sec @raise_shared.php:17
+#0 CASES/raise_shared.php(44): rdt()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+Error: Call to undefined method A::nope() @raise_shared.php:35
+#0 CASES/raise_shared.php(45): call()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+Error: Cannot access private property B::$sec @raise_shared.php:13
+#0 CASES/raise_shared.php(41): rd()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+finally sec
+Error: Cannot access private property B::$sec @raise_shared.php:24
+#0 CASES/raise_shared.php(42): fin()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+zzz
+Error: Undefined property: B::$pro @raise_shared.php:13
+#0 CASES/raise_shared.php(41): rd()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+finally pro
+Error: Undefined property: B::$pro @raise_shared.php:24
+#0 CASES/raise_shared.php(42): fin()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+zzz
+Error: Cannot access private property B::$own @raise_shared.php:13
+#0 CASES/raise_shared.php(41): rd()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+finally own
+Error: Cannot access private property B::$own @raise_shared.php:24
+#0 CASES/raise_shared.php(42): fin()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+zzz
+Error: Undefined property: B::$pa @raise_shared.php:13
+#0 CASES/raise_shared.php(41): rd()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+finally pa
+Error: Undefined property: B::$pa @raise_shared.php:24
+#0 CASES/raise_shared.php(42): fin()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+zzz
+Error: Undefined property: B::$zz @raise_shared.php:13
+#0 CASES/raise_shared.php(41): rd()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+finally zz
+Error: Undefined property: B::$zz @raise_shared.php:24
+#0 CASES/raise_shared.php(42): fin()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+zzz
+Error: Cannot access private property B::$sec @raise_shared.php:17
+#0 CASES/raise_shared.php(44): rdt()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+Error: Call to undefined method B::nope() @raise_shared.php:35
+#0 CASES/raise_shared.php(45): call()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+Error: Undefined property: C::$sec @raise_shared.php:13
+#0 CASES/raise_shared.php(41): rd()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+finally sec
+Error: Undefined property: C::$sec @raise_shared.php:24
+#0 CASES/raise_shared.php(42): fin()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+zzz
+Error: Undefined property: C::$pro @raise_shared.php:13
+#0 CASES/raise_shared.php(41): rd()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+finally pro
+Error: Undefined property: C::$pro @raise_shared.php:24
+#0 CASES/raise_shared.php(42): fin()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+zzz
+Error: Undefined property: C::$own @raise_shared.php:13
+#0 CASES/raise_shared.php(41): rd()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+finally own
+Error: Undefined property: C::$own @raise_shared.php:24
+#0 CASES/raise_shared.php(42): fin()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+zzz
+Error: Undefined property: C::$pa @raise_shared.php:13
+#0 CASES/raise_shared.php(41): rd()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+finally pa
+Error: Undefined property: C::$pa @raise_shared.php:24
+#0 CASES/raise_shared.php(42): fin()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+zzz
+Error: Undefined property: C::$zz @raise_shared.php:13
+#0 CASES/raise_shared.php(41): rd()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+finally zz
+Error: Undefined property: C::$zz @raise_shared.php:24
+#0 CASES/raise_shared.php(42): fin()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+zzz
+Error: Undefined property: C::$sec @raise_shared.php:17
+#0 CASES/raise_shared.php(44): rdt()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+Error: Call to undefined method C::nope() @raise_shared.php:35
+#0 CASES/raise_shared.php(45): call()
+#1 CASES/raise_shared.php(48): all()
+#2 {main}
+~C
+end

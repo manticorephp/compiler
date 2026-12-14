@@ -1,0 +1,2 @@
+Error: Typed property R::$x must not be accessed before initialization
+Error: Typed property R::$a must not be accessed before initialization

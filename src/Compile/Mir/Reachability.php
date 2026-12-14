@@ -236,6 +236,12 @@ final class Reachability
         }
     }
 
+    /** The module function `$sym`, or null. An accessor, not the table: handing the table over copies it. */
+    public function fnDef(string $sym): ?FunctionDef
+    {
+        return $this->fnDefs[$sym] ?? null;
+    }
+
     /** Does an explicit call path from a root reach `$fnSymbol`? `@class:<FQN>` asks {@see classUsed}; a name that is no module function counts as reached. */
     public function reaches(string $fnSymbol): bool
     {
@@ -717,7 +723,7 @@ final class Reachability
         if ($k !== Node::KIND_LOAD_LOCAL && $k !== Node::KIND_TERNARY && $k !== Node::KIND_MATCH && $k !== Node::KIND_CONCAT) { return null; }
         if (!isset($this->localSets[$from])) {
             if (!isset($this->fnDefs[$from])) { return null; }
-            $this->localSets[$from] = LocalValueSets::of($this->fnDefs[$from], $this->fnDefs, $this->hasUnits);
+            $this->localSets[$from] = LocalValueSets::of($this->fnDefs[$from], $this, $this->hasUnits);
         }
         return $this->localSets[$from]->valueSet($e);
     }

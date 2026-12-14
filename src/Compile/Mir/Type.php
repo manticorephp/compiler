@@ -141,6 +141,8 @@ final class Type
      * cost more than the allocation it saves.
      */
     public int $id = 0;
+    /** {@see shapeString}, kept: a Type never changes, and the join of two shapes compares them by it. */
+    private ?string $shapeStr = null;
     private static int $nextId = 0;
 
     /**
@@ -544,11 +546,13 @@ final class Type
     public function shapeString(): string
     {
         if (!$this->isShape()) { return $this->toString(); }
+        if ($this->shapeStr !== null) { return $this->shapeStr; }
         $parts = [];
         foreach ($this->fields as $ek => $f) {
             $parts[] = self::shapeKeyLabel($ek) . (isset($this->nullableFields[$ek]) ? '?' : '') . ':' . $f->shapeString();
         }
-        return 'array{' . \implode(',', $parts) . '}';
+        $this->shapeStr = 'array{' . \implode(',', $parts) . '}';
+        return $this->shapeStr;
     }
 
     /**
@@ -599,6 +603,7 @@ final class Type
     public function sameShape(self $o): bool
     {
         if (!$this->isShape() || !$o->isShape()) { return false; }
+        if ($this === $o) { return true; }
         return $this->shapeString() === $o->shapeString();
     }
 
@@ -942,7 +947,7 @@ final class Type
     private static function isContainerish(string $kind): bool
     {
         return $kind === self::KIND_ARRAY || $kind === self::KIND_OBJ
-            || $kind === self::KIND_UNION || $kind === self::KIND_CELL;
+            || $kind === self::KIND_UNION || $kind === self::KIND_CELL || $kind === self::KIND_CLOSURE;
     }
 
     public function unionWith(Type $other): Type

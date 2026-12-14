@@ -302,7 +302,9 @@ trait LowerExprs
                 // offsetGet() only when that says yes. Only over a side-effect-free
                 // subscript, which is read twice here.
                 $arg = $expr->args[0];
-                if ($arg->kind === 'ArrayAccess' && $this->astIsPlainRead($arg)) {
+                // `empty($a[$k]->p)` over a missing element is true, not an Error: a property behind a chain probes the same way.
+                if (($arg->kind === 'ArrayAccess' || ($arg instanceof \Parser\Ast\PropertyAccess && $arg->object->kind !== 'Variable'))
+                    && $this->astIsPlainRead($arg)) {
                     return new Ternary(
                         new Isset_([$this->markProbe($this->lowerExpr($arg))], Type::bool_()),
                         new Not_($this->markProbe($this->lowerExpr($arg))),
