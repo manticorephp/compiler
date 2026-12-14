@@ -138,24 +138,25 @@ final class ObjectWriter
             $symIdx[$name] = $n++;
             $bo += ($size + 15) & ~15;
         }
+        $fns = $t->symbols();
         /** @var array<string, bool> $undef */
         $undef = [];
         foreach ($t->relocSym as $name) {
-            if (!isset($t->off[$name]) && !isset($symIdx[$name])) {
+            if (!isset($fns[$name]) && !isset($symIdx[$name])) {
                 $undef[$name] = true;
             }
         }
         foreach ($relocs as $rows) {
             foreach ($rows as $name) {
-                if (!isset($t->off[$name]) && !isset($symIdx[$name])) {
+                if (!isset($fns[$name]) && !isset($symIdx[$name])) {
                     $undef[$name] = true;
                 }
             }
         }
         // functions: readable names, local (all but `main`) with a Debug; the mangled names, all external, without
         $local = $dbg !== null && !$shared;
-        $names = $local ? $dbg->symbolNames(\array_keys($t->off), $undef + ['main' => true]) : [];
-        foreach ($t->off as $name => $o) {
+        $names = $local ? $dbg->symbolNames(\array_keys($fns), $undef + ['main' => true]) : [];
+        foreach ($fns as $name => $o) {
             if ($local && $name !== 'main') {
                 $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 1, 0, $o);
                 $strtab .= '_' . $names[$name] . "\0";
@@ -164,7 +165,7 @@ final class ObjectWriter
         }
         // (shared: the data symbols above are external too, so no symbol is local)
         $nLocal = $shared ? 0 : $n;
-        foreach ($t->off as $name => $o) {
+        foreach ($fns as $name => $o) {
             if (!$local || $name === 'main') {
                 $nlist[] = \pack('VCCvP', \strlen($strtab), $shared && $name !== 'main' ? 0x1F : 0x0F, 1, 0, $o);
                 $strtab .= '_' . $name . "\0";
