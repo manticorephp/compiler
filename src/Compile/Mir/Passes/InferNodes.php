@@ -3083,6 +3083,15 @@ trait InferNodes
                 && $this->fixedArrayGetPlain($at->class)) {
                 $node->type = $bound;
             }
+        } elseif ($at->kind === Type::KIND_OBJ && ($at->class ?? '') !== '' && $node->type->kind === Type::KIND_UNKNOWN) {
+            // an interface / base that is not ArrayAccess itself, held by an implementor that is (`Application $app`):
+            // whatever that class's offsetGet answers
+            foreach ($this->classes as $sub) {
+                if ($this->classImplementsT($sub->name, $at->class) && $this->classImplementsT($sub->name, 'ArrayAccess')) {
+                    $node->type = Type::cell();
+                    break;
+                }
+            }
         }
         return $node->type;
     }
