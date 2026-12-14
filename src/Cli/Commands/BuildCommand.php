@@ -35,7 +35,7 @@ final class BuildCommand extends Command
     /** @return \Cli\Option[] */
     public function options(): array
     {
-        return \array_merge(CompileOptions::shared(), [
+        return \array_merge(CompileOptions::withoutOutput(), [
             new Option('libs-only', \Cli\ArgParse::FLAG, 'Build library targets and stop (cold seed)'),
             new Option('apps-only', \Cli\ArgParse::FLAG, 'Build application targets only'),
             new Option('no-analyze', \Cli\ArgParse::FLAG, 'Accepted for compile parity; build does not run the analyzer'),
