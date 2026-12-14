@@ -790,9 +790,14 @@ trait LowerCells
                 $r = $this->f->newVreg();
                 $this->emit(new LirOp('cset', $r, [$v], 0, true, '', 'eq'));
             } elseif (($fn === 'is_null' || $fn === 'is_string') && $ak === 's' && !$this->freshStr($a)) {
-                // a `?string` local holds null as the null string (`$r = null` before a conditional string store)
+                // a `?string` holds null as the null string (`$r = null` before a conditional string store), or as
+                // the word 0 when never written (an untyped property with no default, inferred string)
+                $isNull = $fn === 'is_null';
                 $r = $this->f->newVreg();
-                $this->emit(new LirOp('cset', $r, [$v, $this->nullStr()], 0, false, '', $fn === 'is_null' ? 'eq' : 'ne'));
+                $this->emit(new LirOp('cset', $r, [$v, $this->nullStr()], 0, false, '', $isNull ? 'eq' : 'ne'));
+                $z = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $z, [$v], 0, true, '', $isNull ? 'eq' : 'ne'));
+                $r = $this->alu($isNull ? 'orr' : 'and', $r, $z);
             }
             // a fresh value read to a scalar is released once read (a call's result: php's temporary)
             if ($ak === 'o' && $this->freshObj($a) && self::enumOf($a->type) === null) {
