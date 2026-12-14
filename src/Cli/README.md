@@ -41,7 +41,8 @@ options; `Cli` parses, generates help, and dispatches on `argv[1]`.
 - Unknown command → `unknown command: <x>` on stderr, then root help.
 - Help goes through `\Manticore\puts`; diagnostics through `\Manticore\dprint` (stderr).
 - A command receives only its own parsed options; shared sets live in
-  `Cli\Commands\CompileOptions::shared()` (`compile`, `build`, `dump-*`).
+  `Cli\Commands\CompileOptions::shared()` (`compile`, `dump-*`) and
+  `CompileOptions::withoutOutput()` (`build`, which reads output paths from the manifest).
 
 ## Usage
 

@@ -62,7 +62,6 @@ build — Build all targets from a manticore.json manifest (libraries + applicat
 Usage: manticore build [options] <manticore.json>
 
 Options:
-  -o <path>                Output path (default a.out)
   --memory <mode>          Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)
   --backend <name>         Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)
   --emit-asm               With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s
