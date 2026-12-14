@@ -1050,7 +1050,7 @@ trait LowerTypes
         $d = $p->default;
         if ($t === null || $p->typeHint !== null || $d === null) { return $t; }
         $float = $d instanceof \Parser\Ast\FloatLiteral
-            || ($d instanceof \Parser\Ast\Identifier && \in_array(\strtoupper(\ltrim($d->name, '\\')), ['INF', 'NAN', 'PHP_FLOAT_MAX', 'PHP_FLOAT_MIN', 'PHP_FLOAT_EPSILON'], true));
+            || ($d instanceof \Parser\Ast\Identifier && \in_array(\strtoupper((string)\substr($d->name, (int)\strrpos('\\' . $d->name, '\\'))), ['INF', 'NAN', 'PHP_FLOAT_MAX', 'PHP_FLOAT_MIN', 'PHP_FLOAT_EPSILON'], true));
         if (!$float) { return $t; }
         $k = $this->lowerTypeHint($t)->kind;
         if ($k !== Type::KIND_INT && $k !== Type::KIND_BOOL && $k !== Type::KIND_STRING) { return $t; }

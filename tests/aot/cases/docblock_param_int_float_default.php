@@ -1,5 +1,7 @@
 <?php
 // `@param int $depth` on an untyped parameter whose default is INF: the float default arrives, php checks no docblock
+namespace App\Support;
+
 final class Arr {
     /**
      * @param iterable<mixed> $array
