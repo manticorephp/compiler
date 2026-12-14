@@ -4481,13 +4481,18 @@ final class InferTypes implements Pass
     {
         $seen = [];
         $stack = [$a];
+        /** @var string[] $common */
+        $common = [];
         while ($stack !== []) {
             $c = \array_pop($stack);
             if ($c === '' || isset($seen[$c])) { continue; }
             $seen[$c] = true;
             // `$c` (including `$a` itself, when `$b` is a subtype of `$a`) is a
-            // common supertype if `$b` also conforms to it.
-            if ($this->classImplementsT($b, $c)) { return $c; }
+            // common supertype if `$b` also conforms to it. The MOST SPECIFIC one
+            // answers: `Error | BadMethodCallException` is a Throwable, not the
+            // Stringable the walk may meet first (whose implementors add every
+            // `__toString` class, `__call` forwarders among them, to a dispatch).
+            if ($this->classImplementsT($b, $c)) { $common[] = $c; continue; }
             $cd = $this->classes[$c] ?? null;
             // An interface climbs its `extends` list: `DeprecatedOption extends
             // Option` beside `Option` is an Option, not a cell.
@@ -4498,7 +4503,14 @@ final class InferTypes implements Pass
             if ($cd->parent !== '') { $stack[] = $cd->parent; }
             foreach ($cd->interfaces as $i) { $stack[] = $i; }
         }
-        return '';
+        foreach ($common as $c) {
+            $below = true;
+            foreach ($common as $d) {
+                if ($d !== $c && !$this->classImplementsT($c, $d)) { $below = false; break; }
+            }
+            if ($below) { return $c; }
+        }
+        return $common[0] ?? '';
     }
 
     /** Nearest common ancestor of two class names (inclusive), '' if disjoint. */
