@@ -2218,7 +2218,8 @@ trait InferNodes
         // run-time fact, and pinning it int made the emitter `sub` the tagged
         // word ({@see EmitLlvmExpr::emitIncDec}).
         $cur = $this->localTypes[$node->name] ?? null;
-        if ($cur !== null && $cur->kind === Type::KIND_CELL) {
+        // A float slot also keeps its kind: integer arithmetic would update its bit pattern.
+        if ($cur !== null && ($cur->kind === Type::KIND_CELL || $cur->kind === Type::KIND_FLOAT)) {
             $node->type = $cur;
             return $cur;
         }
