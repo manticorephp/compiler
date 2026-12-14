@@ -646,6 +646,19 @@ trait LowerFns
         // ->call inject the bound object there (see emit). Prepended first, so
         // it is always struct slot 1.
         $this->module->closureHasThis[$fnName] = ($capNames[0] ?? '') === 'this';
+        $this->lastClosureShape = [$id, $capNames];
+        return $this->closureValue($id, $capNames, $capByRef);
+    }
+
+    /**
+     * The `Closure_` value of closure `$id`: its captures read in the scope being lowered.
+     * @param string[]           $capNames
+     * @param array<string,bool> $capByRef
+     */
+    private function closureValue(int $id, array $capNames, array $capByRef): Closure_
+    {
+        $fnName = '__closure_' . (string)$id;
+        $thisType = $this->currentLowerClass !== '' ? Type::obj($this->currentLowerClass) : Type::unknown();
         $captures = [];
         $captureByRef = [];
         foreach ($capNames as $cn) {

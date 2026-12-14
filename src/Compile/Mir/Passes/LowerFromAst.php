@@ -279,6 +279,17 @@ final class LowerFromAst implements Pass
 
     /** Set true while lowering a method body when `static::`/`new static` is seen. */
     private bool $sawStaticUse = false;
+    /** Lowering a per-descendant late-static-binding copy ({@see emitLsbSpecializations}) */
+    private bool $inLsbCopy = false;
+    /** The body being lowered read the late-static scope (`static`, a forwarding call, `$this->m(...)`): set, never cleared, per closure */
+    private bool $readStaticScope = false;
+    /** @var array{0: int, 1: string[]} id and captures of the closure {@see finishClosure} built last */
+    private array $lastClosureShape = [0, []];
+    /**
+     * @var array<string, array{0: int, 1: string[]}> "AST node|lexical class" → a closure of an LSB method whose body
+     * does not depend on the late-static scope and captures at most `$this`: every LSB copy of the method shares it
+     */
+    private array $lsbFreeClosures = [];
 
     /**
      * Straight-line callable const-propagation: a local assigned a callable
@@ -3616,10 +3627,12 @@ final class LowerFromAst implements Pass
                     $this->currentTypeBounds = $this->classTable[$owner]->typeParamBounds;
                 }
                 $this->currentDeclNamespace = $this->nsOf($owner);
+                $this->inLsbCopy = true;
                 $spec = $this->lowerMethodFn(
                     $p->decl, $p->method, $p->cd, $p->defaultStores,
                     $sub, $owner . '__' . $p->method->name . '__lsb' . $sub, $p->lexicalClass,
                 );
+                $this->inLsbCopy = false;
                 $module->addFunction($spec);
                 $lsep = $p->method->isStatic ? '::' : '->';
                 $module->methodDisplay[$owner . '__' . $p->method->name . '__lsb' . $sub] =
@@ -4122,6 +4135,33 @@ final class LowerFromAst implements Pass
      */
     private function lowerClosure(\Parser\Ast\Closure $expr): Node
     {
+        $key = (string)\spl_object_id($expr) . '|' . $this->currentLowerClass;
+        if ($this->inLsbCopy && isset($this->lsbFreeClosures[$key])) {
+            return $this->closureValue($this->lsbFreeClosures[$key][0], $this->lsbFreeClosures[$key][1], []);
+        }
+        $saved = $this->readStaticScope;
+        $this->readStaticScope = false;
+        $node = $this->lowerClosureFresh($expr);
+        $this->noteLsbFreeClosure($key, $saved);
+        return $node;
+    }
+
+    /**
+     * After a closure literal of a method's own lowering: one that read nothing of the late-static scope and captures
+     * at most `$this` (the same value and type in every copy) is shared by the method's LSB copies instead of lowered
+     * again per descendant. A captured local may type differently in a copy, and the closure body is typed from one site.
+     */
+    private function noteLsbFreeClosure(string $key, bool $saved): void
+    {
+        [$id, $caps] = $this->lastClosureShape;
+        if (!$this->inLsbCopy && !$this->readStaticScope && ($caps === [] || $caps === ['this'])) {
+            $this->lsbFreeClosures[$key] = [$id, $caps];
+        }
+        $this->readStaticScope = $saved || $this->readStaticScope;
+    }
+
+    private function lowerClosureFresh(\Parser\Ast\Closure $expr): Node
+    {
         $capNames = [];
         $capByRef = [];
         $myArrayCaps = [];
@@ -4214,6 +4254,19 @@ final class LowerFromAst implements Pass
     }
 
     private function lowerArrowFn(\Parser\Ast\ArrowFn $expr): Node
+    {
+        $key = (string)\spl_object_id($expr) . '|' . $this->currentLowerClass;
+        if ($this->inLsbCopy && isset($this->lsbFreeClosures[$key])) {
+            return $this->closureValue($this->lsbFreeClosures[$key][0], $this->lsbFreeClosures[$key][1], []);
+        }
+        $saved = $this->readStaticScope;
+        $this->readStaticScope = false;
+        $node = $this->lowerArrowFnFresh($expr);
+        $this->noteLsbFreeClosure($key, $saved);
+        return $node;
+    }
+
+    private function lowerArrowFnFresh(\Parser\Ast\ArrowFn $expr): Node
     {
         // Arrow fns capture every free variable by value.
         $paramNames = [];
@@ -4621,6 +4674,7 @@ final class LowerFromAst implements Pass
         // and called `m('a')` — php-cs-fixer's worker-crash callback lost its
         // reason.
         if ($cls === '' && $recv instanceof LoadLocal && $recv->name === 'this') {
+            $this->readStaticScope = true;
             $cls = $this->currentStaticClass !== '' ? $this->currentStaticClass : $this->currentLowerClass;
         }
         if ($cls !== '') { $declParams = $this->resolveMethodParams($cls, $method); }
@@ -4797,6 +4851,7 @@ final class LowerFromAst implements Pass
         if ($low === 'self') { return $this->currentLowerClass; }
         if ($low === 'static') {
             $this->sawStaticUse = true;
+            $this->readStaticScope = true;
             return $this->currentStaticClass !== ''
                 ? $this->currentStaticClass : $this->currentLowerClass;
         }
@@ -9686,6 +9741,7 @@ final class LowerFromAst implements Pass
         $thisCls = ($expr->object->kind === 'Variable' && $expr->object->name === 'this')
             ? $this->currentLowerClass : '';
         if ($thisCls !== '' && $this->methodIsStatic($thisCls, $expr->method)) {
+            $this->readStaticScope = true;
             $scope = $this->currentStaticClass !== ''
                 ? $this->currentStaticClass : $this->currentLowerClass;
             $decl = $this->resolveMethodDeclClass($thisCls, $expr->method);
@@ -9872,7 +9928,7 @@ final class LowerFromAst implements Pass
         // late-static scope to the callee, so the enclosing method must be
         // specialised per descendant too — else `parent::m()` reaching an LSB
         // ancestor binds `static` to the lexical class, not the called one.
-        if ($isSelfish) { $this->sawStaticUse = true; }
+        if ($isSelfish) { $this->sawStaticUse = true; $this->readStaticScope = true; }
         // ⚠ `methodIsStatic` answers FALSE for a method it cannot resolve, on
         // purpose — an unresolved `parent::m()` should still receive `$this`.
         // That default is only sound where a `$this` EXISTS. Inside a static
