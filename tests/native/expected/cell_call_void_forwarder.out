@@ -1,0 +1,8 @@
+got box
+mix getMessage
+got m
+int(4)
+call getMessage
+got 
+call count
+int(1)

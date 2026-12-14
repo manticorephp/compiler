@@ -538,6 +538,16 @@ trait LowerCellObjects
                 $this->start($this->f->newBlock());
                 return $this->cellZero($rk);
             }
+            $void = $rt->kind === Type::KIND_VOID;
+            if ($tk !== $rk && ($void || ($tk === 'c' && $rk === 's'))) {
+                // a `__call` forwarder (`: void`, or returning mixed) where the site reads what the other classes of the
+                // name answer: its cell (null when void) as that class, php's TypeError when it is not one
+                $cv = $void ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->ownedCell($r, $rt);
+                if ($rk === 'i' || $rk === 'f') {
+                    return $this->typedResult($n->type, $cv);
+                }
+                return $this->unboxTo($n->type, $cv, $k . '::' . $m . '(): Return value must be of type ' . $n->type->toString() . ', ', ' returned', true);
+            }
             if ($tk !== $rk) {
                 $this->reject('method ' . $k . '::' . $m . ' into', $n->type->toString() . ' from ' . $rt->toString());
             }
