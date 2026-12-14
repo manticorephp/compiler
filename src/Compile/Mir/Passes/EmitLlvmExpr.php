@@ -4566,7 +4566,7 @@ trait EmitLlvmExpr
         // as a cell. A raw `sub` on the tagged word decremented the TAG
         // (php-cs-fixer's `$tokens[--$previousTokenIndex]` on a ?int index).
         // Post returns the old cell.
-        if ($d->type->kind === Type::KIND_CELL) {
+        if ($d->type->kind === Type::KIND_CELL || $d->type->kind === Type::KIND_FLOAT) {
             $out = '';
             $ptr = '';
             if (isset($this->locals->globalBacked[$d->name])) {
@@ -4580,6 +4580,17 @@ trait EmitLlvmExpr
                 $ptr = $this->locals->slots[$d->name];
             }
             if ($ptr !== '') {
+                if ($d->type->kind === Type::KIND_FLOAT) {
+                    $old = $this->ssa->allocReg();
+                    $new = $this->ssa->allocReg();
+                    $op = $d->op === '+' ? 'fadd' : 'fsub';
+                    $out .= '  ' . $old . ' = load double, ptr ' . $ptr . "\n";
+                    $out .= '  ' . $new . ' = ' . $op . ' double ' . $old . ", 1.0\n";
+                    $out .= '  store double ' . $new . ', ptr ' . $ptr . "\n";
+                    $this->lastValue = $d->prefix ? $new : $old;
+                    $this->lastValueType = 'double';
+                    return $out;
+                }
                 $fn = $d->op === '+' ? '@manticore___mir_str_increment' : '@manticore___mir_str_decrement';
                 $old = $this->ssa->allocReg();
                 $out .= '  ' . $old . ' = load i64, ptr ' . $ptr . "\n";
