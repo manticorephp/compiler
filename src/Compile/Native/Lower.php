@@ -1278,7 +1278,13 @@ final class Lower
         $this->refKinds();
         $this->refEntry();
         $this->numLocalsEntry($fd);
+        $coalescedInts = self::coalescedLocals($fd->body);
         foreach ($this->localKind as $name => $k) {
+            if ($k === 'i' && isset($coalescedInts[$name]) && !isset($this->locals[$name]) && !$this->isRef($name)) {
+                // an int / bool local tested by `??` may be read before any store (`$failed ?? false` after the `catch`
+                // that sets it): its slot starts at 0, the zero default that `??` answers for it
+                $this->emit(new LirOp('const', $this->local($name), [], 0));
+            }
             if (($k === 's' || $k === 'a' || $k === 'c' || $k === 'o') && !isset($this->locals[$name]) && !$this->isRef($name)) {
                 if ($k === 's') {
                     // a string local read before its first store is null: the readable null string
@@ -1669,6 +1675,25 @@ final class Lower
         }
         // a callable is a cell natively ({@see eraseCallables}); the stdlib rounds' extern walk meets it unerased
         return $k === Type::KIND_CELL || $k === Type::KIND_CLOSURE ? 'c' : '';
+    }
+
+    /** @return array<string, bool> the locals read as the left of a `??` in `$n` */
+    private static function coalescedLocals(Node $n): array
+    {
+        $out = [];
+        $stack = [$n];
+        while ($stack !== []) {
+            $x = \array_pop($stack);
+            if ($x instanceof \Compile\Mir\NullCoalesce_ && $x->left instanceof LoadLocal) {
+                $out[$x->left->name] = true;
+            }
+            foreach (\Compile\Mir\Walk::children($x) as $c) {
+                if ($c !== null) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        return $out;
     }
 
     private function reject(string $what, string $type): never

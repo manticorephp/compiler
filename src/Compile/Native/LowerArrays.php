@@ -1702,9 +1702,13 @@ trait LowerArrays
             && ($l instanceof IntConst || $l instanceof \Compile\Mir\FloatConst || $l instanceof \Compile\Mir\BoolConst || $l instanceof Call
             || $l instanceof \Compile\Mir\MethodCall_ || $l instanceof \Compile\Mir\StaticCall_
             || \in_array($l->kind, [Node::KIND_TERNARY, Node::KIND_NOT, Node::KIND_CMP], true)
-            || ($l instanceof LoadLocal && !$this->isRef($l->name) && $this->definedBefore($l->name, $n)))) {
+            || ($l instanceof LoadLocal && !$this->isRef($l->name) && $this->definedBefore($l->name, $n))
+            || ($fk === 'i' && $l instanceof LoadLocal && !$this->isRef($l->name) && !self::unsets($this->fd->body, $l->name)
+                && (($n->right instanceof \Compile\Mir\BoolConst && !$n->right->value) || ($n->right instanceof IntConst && $n->right->value === 0))))) {
             // an int / float / bool value is never null (a nullable one is a cell): the left itself
             // (`$d && $d['k'] ?? null`: `??` binds below `&&`, its left a bool)
+            // (an int / bool local maybe never stored, `$failed ?? false` after a `catch` that sets it: its slot reads 0
+            // natively, which is the default)
             return $fk === 'f' ? $this->asF($l) : $this->expr($l);
         }
         if ((\in_array($fk, ['i', 'f', 's'], true) || (\in_array($fk, ['a', 'o'], true) && $l instanceof \Compile\Mir\PropertyAccess_ && $this->polyProp($l->object->type, $l->property, '__get'))
