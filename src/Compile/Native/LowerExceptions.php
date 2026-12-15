@@ -101,6 +101,10 @@ trait LowerExceptions
         $this->rt = $rt;
         $rt->hasToString = $this->hasToString();
         $rt->dtorsThrow = $this->hasDtors;
+        ObjectRuntime::$closureId = $this->ct->closureId;
+        $both = $this->ct->has('Exception') && $this->ct->has('Error');
+        ObjectRuntime::$excFileOff = $both ? $this->ct->classes['Exception']->propertyOffset('file') : -1;
+        ObjectRuntime::$excLineOff = $both ? $this->ct->classes['Exception']->propertyOffset('line') : -1;
         foreach (['TypeError', 'DivisionByZeroError', 'Error'] as $c) {
             if ($this->ct->has($c)) {
                 $rt->raiseSyms[$c] = $this->raiseSym($c);
@@ -333,16 +337,8 @@ trait LowerExceptions
         $this->cur = $b;
         $x = $this->f->newVreg();
         $this->emit(new LirOp('takeexc', $x));
-        // (not the exit or generator / fiber destroy marker: no Throwable, a class id past every class's)
-        $fix = $this->f->newBlock();
-        $back = $this->f->newBlock();
-        $cid = $this->ldw($this->ldw($x, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
-        $this->emit(new LirOp('cbr', -1, [$cid], $this->ct->closureId, true, '', 'gt', $back->id, $fix->id));
-        $this->start($fix);
-        $this->call(ObjectRuntime::EXC_SITE, [$x, $this->kInt($this->curLine), $this->fileLit(), $this->kInt($ex->propertyOffset('file')),
-            $this->kInt($ex->propertyOffset('line'))], '');
-        $this->br($back);
-        $this->start($back);
+        // (the helper tells a Throwable from the exit / destroy markers)
+        $this->call(ObjectRuntime::EXC_SITE, [$x, $this->kInt($this->curLine), $this->fileLit()], '');
         $this->emit(new LirOp('setexc', -1, [$x]));
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $pad));
         $this->takeColdBlocks($n0);

@@ -39,6 +39,11 @@ final class ObjectRuntime
     public const BT_CAP = 4096;
     /** log2 of an entry's bytes: {name, line, file}, plus {object, its method's name} when the program calls `debug_backtrace` ({@see LowerExceptions::useTrace}) */
     public static int $btShift = 4;
+    /** {@see EXC_SITE}'s program facts (LowerExceptions::useExceptions): the first class id past every class (the exit /
+     *  destroy markers' ids are past it) and the `file` / `line` slots Exception and Error share */
+    public static int $closureId = 1;
+    public static int $excFileOff = -1;
+    public static int $excLineOff = -1;
     /** The running context's state area (FiberRuntime), 0 = main never switched: a trace walks it, then its resumers'. */
     public const BT_CTX = 'nrt_bt_ctx';
     /** `bt_capture(obj, depth, off names, off lines, off files)`: the frames above the caller into a Throwable's trace vecs. */
@@ -857,21 +862,25 @@ final class ObjectRuntime
         $b->br($loop);
     }
 
-    /** {@see EXC_SITE}: line 0 (an internal body built it) → the given file and line. */
+    /**
+     * {@see EXC_SITE}`(e, line, file)`: a Throwable (not an exit / destroy marker: a class id past every class's) whose
+     * line is 0 (an internal body built it) → the given file and line. The test lives here, not in each call site's pad.
+     */
     private function excSite(LirBuilder $b): void
     {
         $e = $b->param();
         $line = $b->param();
         $file = $b->param();
-        $offF = $b->param();
-        $offL = $b->param();
-        $at = $b->op('add', $e, $offL);
         $fix = $b->block();
         $skip = $b->block();
-        $b->cbr('eq', $b->ld($at, 0), 0, true, $fix, $skip);
+        $thr = $b->block();
+        $cid = $b->ld($b->ld($e, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        $b->cbr('gt', $cid, self::$closureId, true, $skip, $thr);
+        $b->at($thr);
+        $b->cbr('eq', $b->ld($e, self::$excLineOff), 0, true, $fix, $skip);
         $b->at($fix);
-        $b->st($line, $at, 0);
-        $b->st($file, $b->op('add', $e, $offF), 0);
+        $b->st($line, $e, self::$excLineOff);
+        $b->st($file, $e, self::$excFileOff);
         $b->br($skip);
         $b->at($skip);
         $b->ret();
