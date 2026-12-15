@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Call-site size guard for a program that builds traces (the shadow stack is on): a call site writes the line and the
-# file into its frame's entry and nothing else: the callee names its own frame at entry (LowerExceptions::traceEntry; an
+# Call-site size guard for a program that builds traces (the shadow stack is on): a call site writes the line into
+# its frame's entry and nothing else (the file is stored once at frame entry; a frame whose named calls sit on raise
+# paths only stores it beside each bracketed call): the callee names its own frame at entry (LowerExceptions::traceEntry; an
 # inlined copy into the call site's entry, Inline::inlineAt), the depth word is stored once at entry and restored before
 # each `ret` (traceExit), and a string literal's address is adrp + add with the header offset in the relocation's addend
 # (no third `add #32`). 100 calls in g(); the output and the traces (functions, methods, static methods, an erased
@@ -9,11 +10,11 @@
 # word chained every inlined copy in a loop through the word).
 #   [MC=compiler] bash tests/native/trace_call_size.sh
 # Measured (instructions of g / adrp of the depth word in g / `add #0x20` after adrp+add in g): before 3535 / 101 / 500,
-# 2739 / 3 / 0 (depth word at entry), 2445 / 3 / 0 (the callee names its own frame).
+# 2739 / 3 / 0 (depth word at entry), 2445 / 3 / 0 (the callee names its own frame), 2046 / 3 / 0 (file once per frame).
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mc=${MC:-$root/bin/manticore}
-limit=${TRACE_CALL_LIMIT:-2600}
+limit=${TRACE_CALL_LIMIT:-2150}
 tmp=${KEEPDIR:-$(mktemp -d)}
 trap '[ -n "${KEEPDIR:-}" ] || rm -rf "$tmp"' EXIT
 {

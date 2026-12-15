@@ -90,6 +90,8 @@ trait LowerExceptions
     private int $btD1 = -1;
     /** The entry's `depth := btD1` ({@see traceEntry}); {@see traceExit} drops it from a body without calls */
     private ?LirOp $btStore = null;
+    /** @var list<LirOp> the entry's file, stored once at entry for every call site ({@see traceCall}); dropped by {@see traceExit} when the frame makes no named call */
+    private array $btFile = [];
     /** @var list<LirOp> this frame's calls to named program functions ({@see traceCall}) */
     private array $btCalls = [];
     /** The builtin a raise site sits in (`intdiv`): its frame heads the trace ({@see captureSite}). */
@@ -123,6 +125,7 @@ trait LowerExceptions
         $this->btD = -1;
         $this->btD1 = -1;
         $this->btStore = null;
+        $this->btFile = [];
         $this->btCalls = [];
         $this->btPass = false;
         $this->curLine = 0;
@@ -995,6 +998,13 @@ trait LowerExceptions
         $this->emit(new LirOp('addi', $this->btD1, [$this->btD], 1, true));
         $this->btStore = new LirOp('st', -1, [$this->btD1, $this->adrSym(ObjectRuntime::BT_DEPTH)], 0, false, 'bt');
         $this->emit($this->btStore);
+        // the file of every call this frame makes: only its own code writes this entry's file word (a callee names
+        // itself into it, a hop writes the name only), so one store here stands for one per call site
+        $fv = $this->f->newVreg();
+        $this->btFile = [new LirOp('adr', $fv, [], MemoryAbi::STRING_HEADER_SIZE, false, $this->litSym($this->fileName())),
+            new LirOp('st', -1, [$fv, $this->btEnt], 16)];
+        $this->emit($this->btFile[0]);
+        $this->emit($this->btFile[1]);
         $disp = $this->btNames[self::symbol($this->fd->name)] ?? '';
         $obj = ObjectRuntime::$btShift === 6 && $this->genPhase === 0 && $disp !== '' && ($this->fd->params[0]->name ?? '') === 'this'
             && ($this->localKind['this'] ?? '') === 'o';
@@ -1042,7 +1052,6 @@ trait LowerExceptions
         }
         // (marked: an inlined callee's own name store moves to this entry, {@see Inline::inlineAt})
         $this->cur->ops[] = new LirOp('st', -1, [$this->kInt($this->curLine), $this->btEnt], 8, false, 'btl');
-        $this->cur->ops[] = new LirOp('st', -1, [$this->fileLit(), $this->btEnt], 16);
         $this->btCalls[] = $op;
     }
 
@@ -1083,6 +1092,18 @@ trait LowerExceptions
         }
         if ($hot) {
             $isCall = [];
+        } elseif ($this->btFile !== []) {
+            // no named call on the hot path (none at all, or raise paths only): the file goes beside each bracketed call
+            foreach ($this->f->blocks as $b) {
+                $k = \array_search($this->btFile[1], $b->ops, true);
+                if ($k !== false) {
+                    if (($b->ops[(int)$k - 1] ?? null) !== $this->btFile[0]) {
+                        throw new \LogicException('native: ' . $this->fn . ': the frame file store lost its address');
+                    }
+                    \array_splice($b->ops, (int)$k - 1, 2);
+                    break;
+                }
+            }
         }
         /** @var array<int, bool> $after blocks that start with the index stored back: both edges of a bracketed call's `chkexc` */
         $after = [];
@@ -1102,6 +1123,9 @@ trait LowerExceptions
                     $a = $this->f->newVreg();
                     $out[] = new LirOp('adr', $a, [], 0, false, ObjectRuntime::BT_DEPTH);
                     $out[] = new LirOp('st', -1, [$this->btD1, $a], 0, false, 'bt');
+                    $fv = $this->f->newVreg();
+                    $out[] = new LirOp('adr', $fv, [], $this->btFile[0]->imm, false, $this->btFile[0]->sym);
+                    $out[] = new LirOp('st', -1, [$fv, $this->btEnt], 16);
                 }
                 if ($hot && $op->op === 'ret') {
                     $a = $this->f->newVreg();
@@ -1140,7 +1164,13 @@ trait LowerExceptions
 
     private function fileLit(): int
     {
-        return $this->lit($this->fd->isPrelude ? "\0" : ($this->fd->file !== '' ? $this->fd->file : $this->srcFile));
+        return $this->lit($this->fileName());
+    }
+
+    /** The file a frame of this function reports (a prelude body: none). */
+    private function fileName(): string
+    {
+        return $this->fd->isPrelude ? "\0" : ($this->fd->file !== '' ? $this->fd->file : $this->srcFile);
     }
 
     /**
