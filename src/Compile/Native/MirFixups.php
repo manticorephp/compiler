@@ -91,6 +91,7 @@ final class MirFixups
             self::unknownElemLocals($fd);
             self::quietNullsafe($fd->body);
             self::nullStatics($fd->body);
+            self::undefinedObjReads($fd);
             $cellStores = self::cellStores($fd->body);
             $arrayLocals = self::arrayLocals($fd->body);
             $nullSeen = Lower::nullObserved($fd->body);
@@ -1217,6 +1218,46 @@ final class MirFixups
         }
         $e = self::shapeErased($t->element);
         return $e === null ? null : $t->withElement($e);
+    }
+
+    /**
+     * A read the front end left untyped of a local every store types an object (`$e ?? 'none'` past a catch that
+     * rethrows, a `$$name` arm naming such a catch variable): no store reaches it, so php reads null; the slot's own
+     * class, whose word is the null object there.
+     */
+    private static function undefinedObjReads(\Compile\Mir\FunctionDef $fd): void
+    {
+        /** @var array<string, ?Type> $stored a parameter is bound by the call, not by a store */
+        $stored = [];
+        foreach ($fd->params as $p) {
+            $stored[$p->name] = null;
+        }
+        /** @var LoadLocal[] $loads */
+        $loads = [];
+        /** @var Node[] $st */
+        $st = [$fd->body];
+        while ($st !== []) {
+            $x = \array_pop($st);
+            if ($x instanceof StoreLocal) {
+                $prev = $stored[$x->name] ?? false;
+                $stored[$x->name] = $x->type->kind === Type::KIND_OBJ && ($prev === false || ($prev !== null && $prev->toString() === $x->type->toString())) ? $x->type : null;
+            } elseif ($x instanceof LoadLocal && $x->type->kind === Type::KIND_UNKNOWN) {
+                $loads[] = $x;
+            } elseif ($x instanceof LoadLocal && $x->type->kind !== Type::KIND_OBJ) {
+                // (a name read as another class somewhere is bound some other way too: left alone)
+                $stored[$x->name] = null;
+            }
+            foreach ($x->children() as $c) {
+                if ($c !== null && !($c instanceof \Compile\Mir\Closure_)) {
+                    $st[] = $c;
+                }
+            }
+        }
+        foreach ($loads as $l) {
+            if (($stored[$l->name] ?? null) !== null) {
+                $l->type = $stored[$l->name];
+            }
+        }
     }
 
     private static function nullStatics(Node $body): void
