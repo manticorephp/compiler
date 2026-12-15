@@ -215,6 +215,10 @@ final class Routes
             if ($t->lexeme === '$_ENV') {
                 return ['__mc_env_mixed'];
             }
+            if ($t->lexeme === '$') {
+                // `$$name` / `${expr}`: ExtractScope compares `strval(name)` against each candidate local
+                return ['strval'];
+            }
             if ($nk === TokenKind::OpenParen && $i > 0 && ($toks[$i - 1]->kind === TokenKind::Arrow || $toks[$i - 1]->kind === TokenKind::NullsafeArrow)) {
                 // `$o->$m(args)`: the callee goes through the visibility check (MirFixups)
                 return \array_merge(self::DYN, ['__nat_dyn_vis', '__nat_call_meth']);
