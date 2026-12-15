@@ -7293,21 +7293,14 @@ final class LowerFromAst implements Pass
     private function foldGuardBinary(\Parser\Ast\BinaryOp $e): int
     {
         $op = $e->op;
+        // An unknown left operand still runs even when the right fixes the result.
         if ($op === '&&' || $op === 'and') {
             $l = $this->foldGuard($e->left);
-            if ($l === self::GUARD_FALSE) { return self::GUARD_FALSE; }
-            $r = $this->foldGuard($e->right);
-            if ($r === self::GUARD_FALSE) { return self::GUARD_FALSE; }
-            return ($l === self::GUARD_UNKNOWN || $r === self::GUARD_UNKNOWN)
-                ? self::GUARD_UNKNOWN : self::GUARD_TRUE;
+            return $l === self::GUARD_TRUE ? $this->foldGuard($e->right) : $l;
         }
         if ($op === '||' || $op === 'or') {
             $l = $this->foldGuard($e->left);
-            if ($l === self::GUARD_TRUE) { return self::GUARD_TRUE; }
-            $r = $this->foldGuard($e->right);
-            if ($r === self::GUARD_TRUE) { return self::GUARD_TRUE; }
-            return ($l === self::GUARD_UNKNOWN || $r === self::GUARD_UNKNOWN)
-                ? self::GUARD_UNKNOWN : self::GUARD_FALSE;
+            return $l === self::GUARD_FALSE ? $this->foldGuard($e->right) : $l;
         }
         // Constant strict comparison — `'\\' === DIRECTORY_SEPARATOR`,
         // `PHP_OS_FAMILY === 'Windows'`. Both sides compile-time scalars ⇒ a
