@@ -124,7 +124,7 @@ trait LowerClasses
             $m->isStatic,
             $m->isAbstract,
             $m->isFinal,
-            $m->returnType === null ? '' : $m->returnType,
+            (string)$this->methodDeclReturnType($m),
             $params,
             $this->attrNames($m->attributes),
             $declaringClass,

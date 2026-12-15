@@ -3418,6 +3418,7 @@ final class LowerFromAst implements Pass
         $this->currentLowerClass = $lexicalClass !== '' ? $lexicalClass : $decl->name;
         $this->currentStaticClass = $staticClass;
         $this->currentLowerFn = $m->name;
+        $mrh = $this->methodDeclReturnType($m);
         $prevFnSym = $this->currentFnSym;
         $this->currentFnSym = $fnName;
         // Which class a lowered method body belongs to. `$this` is untyped until
@@ -3428,7 +3429,7 @@ final class LowerFromAst implements Pass
         // starts with `Box__`).
         $this->methodOwner[$fnName] = $decl->name;
         $this->constCallables = [];
-        $this->setCurrentLowerParams($m->params, $m->returnType, (bool)($m->returnsByRef ?? false));
+        $this->setCurrentLowerParams($m->params, $mrh, (bool)($m->returnsByRef ?? false));
         $this->scanStableCallables($m->body->statements);
         $prevGuardLocals = $this->guardLocals;
         $this->noteGuardHelper('m:' . \strtolower(\ltrim($decl->name, '\\')) . '::' . \strtolower($m->name), $m->name, $m->body);
@@ -3545,17 +3546,17 @@ final class LowerFromAst implements Pass
         $usesFuncArgs = $this->sawFuncArgs;
         $this->sawFuncArgs = $savedSawFuncArgs;
         $mretDoc = (bool)($m->returnsByRef ?? false) ? null : $this->docTagType($m->docComment, '@return', '');
-        if ($mretDoc === null && !($m->returnsByRef ?? false) && $this->isBareArrayHint($m->returnType)) {
+        if ($mretDoc === null && !($m->returnsByRef ?? false) && $this->isBareArrayHint($mrh)) {
             $mretDoc = $this->inheritedReturnDoc($decl, $m->name);
         }
-        $mret = $this->lowerTypeHint($this->effectiveReturnHint($m->returnType, $mretDoc));
+        $mret = $this->lowerTypeHint($this->effectiveReturnHint($mrh, $mretDoc));
         // `@return T` on a generic class: the shared body must see the ERASED
         // type (exactly what it saw before generics), so keep the un-erased form
         // aside for call sites to substitute against their receiver's binding.
         if ($mret->hasTypeVar()) {
             $cd->genericReturns[$m->name] = $mret;
             $mret = $mret->eraseTypeVars();
-        } elseif ($m->returnType !== null && $mretDoc !== null && $mretDoc !== '') {
+        } elseif ($mrh !== null && $mretDoc !== null && $mretDoc !== '') {
             // A real hint kept the body's type (`offsetGet(): int` + `@return T`),
             // and the docblock still says WHICH parameter the value is: a call
             // site that bound it names the result by it.
@@ -3589,9 +3590,9 @@ final class LowerFromAst implements Pass
         );
         $mfn->isGenerator = $isGen;
         $mfn->usesFuncArgs = $usesFuncArgs;
-        $mfn->returnArrayHinted = $this->isBareArrayReturnHint($m->returnType);
-        $mfn->returnNullHinted = $this->isNullableHint($m->returnType);
-        $mfn->returnHint = (string)($m->returnType ?? '');
+        $mfn->returnArrayHinted = $this->isBareArrayReturnHint($mrh);
+        $mfn->returnNullHinted = $this->isNullableHint($mrh);
+        $mfn->returnHint = (string)($mrh ?? '');
         $this->recordClassTemplate($mfn, $m->docComment, $m->params);
         $this->currentFnSym = $prevFnSym;
         $this->guardLocals = $prevGuardLocals;
@@ -8666,7 +8667,11 @@ final class LowerFromAst implements Pass
     private function methodDeclName(\Parser\Ast\MethodDecl $m): string { return $m->name; }
     /** @return \Parser\Ast\Param[] */
     private function methodDeclParams(\Parser\Ast\MethodDecl $m): array { return $m->params; }
-    private function methodDeclReturnType(\Parser\Ast\MethodDecl $m): ?string { return $m->returnType; }
+    /** The declared return hint; an unhinted `__toString` is `string`, as php declares it implicitly. */
+    private function methodDeclReturnType(\Parser\Ast\MethodDecl $m): ?string
+    {
+        return $m->returnType ?? (\strtolower($m->name) === '__tostring' ? 'string' : null);
+    }
     private function methodDeclByRef(\Parser\Ast\MethodDecl $m): bool { return $m->returnsByRef; }
     private function methodDeclBodiless(\Parser\Ast\MethodDecl $m): bool { return $m->body === null; }
 
