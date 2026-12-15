@@ -136,5 +136,6 @@ if [ -z "$filter" ] && [ -z "$linux" ] && [ -z "$arch" ] && [ "${NBE_SCALING:-1}
   MC="$mc" bash "$root/tests/native/hold_args_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/pad_merge_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/adr_fold_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/spill_share_size.sh" || dyn=1
 fi
 [ $fail -eq 0 ] && [ $scal -eq 0 ] && [ $dyn -eq 0 ]

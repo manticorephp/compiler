@@ -14,7 +14,8 @@ namespace Compile\Native;
  * arguments → x_k, call results / return values → x0; `mov` partners → each other's
  * register. Isel resolves argument and parameter shuffles as parallel moves.
  * No register free: evict the single conflicting interval ending last if it outlives
- * this one, else spill this one. ponytail: whole-interval spills, no splitting, no slot reuse.
+ * this one, else spill this one. ponytail: whole-interval spills, no splitting; spill slots shared by
+ * non-overlapping intervals ({@see shareSlots}).
  */
 final class RangeScan
 {
@@ -322,6 +323,9 @@ final class RangeScan
                 $callee[$base + $got] = true;
             }
         }
+        if ($ra->nSlots > 1 && !isset(Optimize::$off['slots'])) {
+            self::shareSlots($order, $start, $end, $ra);
+        }
         foreach ($calleeX as $r) {
             if ($callee[$r]) {
                 $ra->usedCallee[] = $r;
@@ -333,6 +337,39 @@ final class RangeScan
             }
         }
         return $ra;
+    }
+
+    /**
+     * Spilled vregs whose whole intervals do not overlap share a slot (interval colouring in start order, a slot freed
+     * once its holder's interval ended before the next one starts): a frame of thousands of spills shrinks to the most
+     * live at once, and its slots stay inside the reach of a one-instruction `ldr`/`str [sp, #off]` far more often.
+     * @param list<int> $order vregs in start order
+     * @param list<int> $start
+     * @param list<int> $end
+     */
+    private static function shareSlots(array $order, array $start, array $end, Alloc $ra): void
+    {
+        /** @var list<int> $prio vreg → minus its end: the heap answers the holder ending first */
+        $prio = [];
+        foreach ($end as $e) {
+            $prio[] = -$e;
+        }
+        $busy = new ReadyHeap($prio);
+        /** @var list<int> $free */
+        $free = [];
+        $n = 0;
+        foreach ($order as $v) {
+            if ($ra->slot[$v] < 0) {
+                continue;
+            }
+            $s = $start[$v];
+            while (!$busy->empty() && $end[$busy->top()] < $s) {
+                $free[] = $ra->slot[$busy->pop()];
+            }
+            $ra->slot[$v] = $free !== [] ? (int)\array_pop($free) : $n++;
+            $busy->push($v);
+        }
+        $ra->nSlots = $n;
     }
 
     /**

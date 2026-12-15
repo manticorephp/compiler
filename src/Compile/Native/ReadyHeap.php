@@ -25,6 +25,12 @@ final class ReadyHeap
         return $pa > $pb || ($pa === $pb && $a < $b);
     }
 
+    /** The index {@see pop} would answer, still held. */
+    public function top(): int
+    {
+        return $this->h[0];
+    }
+
     public function push(int $i): void
     {
         $k = \count($this->h);
