@@ -296,15 +296,24 @@ final class TypeCheck
         if ($n->kind === Node::KIND_RETURN && $n->value !== null) {
             $want = $this->declaredScalarReturns[$inFn] ?? null;
             if ($want !== null) { $n->value = $this->scalarCast($n->value, $want, $inFn, $this->fnDisplay($inFn) . '(): Return value must be of type ' . $this->phpTypeName($want) . ', %s returned'); }
-            if (isset($this->arrayHintedReturns[$inFn]) && $n->value->type->kind === Type::KIND_OBJ) {
-                // an object out of a declared `: array` (a method's Generator, #842): evaluated, then php's TypeError
+            $kind = $n->value->type->kind;
+            $nullable = $this->arrayHintedReturns[$inFn] ?? null;
+            $checked = $nullable !== null && $this->castOnly && $this->fnDefs[$inFn]->returnHint !== ''
+                && !$this->fnDefs[$inFn]->returnsByRef;
+            if ($nullable !== null && ($kind === Type::KIND_OBJ
+                || ($checked && (\in_array($kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_BOOL], true)
+                    || (!$nullable && $kind === Type::KIND_NULL))))) {
+                // A scalar must be boxed so get_debug_type cannot fold away its evaluation.
+                $value = $kind === Type::KIND_OBJ ? $n->value : new Call('__mir_to_cell', [$n->value], Type::cell());
                 $msg = new \Compile\Mir\Concat(new \Compile\Mir\Concat(
-                    new \Compile\Mir\StringConst($this->fnDisplay($inFn) . '(): Return value must be of type ' . ($this->arrayHintedReturns[$inFn] ? '?' : '') . 'array, ', Type::string_()),
-                    new Call('get_debug_type', [$n->value], Type::string_())),
+                    new \Compile\Mir\StringConst($this->fnDisplay($inFn) . '(): Return value must be of type ' . ($nullable ? '?' : '') . 'array, ', Type::string_()),
+                    new Call($kind === Type::KIND_OBJ ? 'get_debug_type' : '__mir_return_value_type', [$value], Type::string_())),
                     new \Compile\Mir\StringConst(' returned', Type::string_()));
                 $t = new Call('__mir_throw_type_error', [$msg], Type::unknown());
                 $t->line = $n->line;
                 $n->value = $t;
+            } elseif ($checked && $kind === Type::KIND_CELL) {
+                $n->value = $this->checkArrayReturnCell($n->value, $inFn, (bool)$nullable);
             }
         } elseif ($n->kind === Node::KIND_STORE_ELEMENT || $n->kind === Node::KIND_ARRAY_ACCESS) {
             // A local whose FINAL type is `null` used as an array key is php's "" key.
@@ -387,6 +396,33 @@ final class TypeCheck
         );
         $t->line = $v->line;
         return $t;
+    }
+
+    private function checkArrayReturnCell(Node $value, string $inFn, bool $nullable): Node
+    {
+        $local = '__array_return_value';
+        $cell = Type::cell();
+        $saved = new \Compile\Mir\StoreLocal($local, $value, $cell);
+        $load = new \Compile\Mir\LoadLocal($local, $cell);
+        $message = new \Compile\Mir\Concat(
+            new \Compile\Mir\StringConst($this->fnDisplay($inFn) . '(): Return value must be of type ' . ($nullable ? '?' : '') . 'array, ', Type::string_()),
+            new \Compile\Mir\Concat(
+                new Call('__mir_return_value_type', [new \Compile\Mir\LoadLocal($local, $cell)], Type::string_()),
+                new \Compile\Mir\StringConst(' returned', Type::string_()),
+            ),
+        );
+        $invalid = new Call('__mir_throw_type_error', [$message], $cell);
+        if ($nullable) {
+            $invalid = new \Compile\Mir\Ternary(
+                new Call('is_null', [new \Compile\Mir\LoadLocal($local, $cell)], Type::bool_()),
+                new \Compile\Mir\LoadLocal($local, $cell),
+                $invalid,
+                $cell,
+            );
+        }
+        $guard = new \Compile\Mir\Ternary(new Call('is_array', [$saved], Type::bool_()), $load, $invalid, $cell);
+        $guard->line = $value->line;
+        return $guard;
     }
 
     private function arrayPropTypeError(string $local, string $suffix): Node

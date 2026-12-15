@@ -843,6 +843,14 @@ trait LowerBuiltins
             $this->release($s);
             return $d;
         }
+        if ($name === '__mir_return_value_type' && $argc === 1 && self::kind($a[0]->type) === 'c') {
+            $cell = $this->cellOf($a[0]);
+            $typeName = $this->call(CellRuntime::TYPENAME, [$cell, $this->kInt(CellRuntime::K_CELL)], 's');
+            if ($this->cellOwned($a[0])) {
+                $this->cellDrop($cell);
+            }
+            return $typeName;
+        }
         if ($name === 'get_class' && $argc === 1 && self::kind($a[0]->type) === 'c') {
             // the class of an OBJ cell, php's TypeError for anything else
             $c = $this->cellOf($a[0]);

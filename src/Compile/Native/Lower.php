@@ -98,7 +98,7 @@ final class Lower
     public const BUILTIN_SET = ['Manticore\\wrapping_add' => true, 'Manticore\\wrapping_sub' => true, 'Manticore\\wrapping_mul' => true, 'strlen' => true, 'str_repeat' => true, 'abs' => true, 'sqrt' => true,
         'floor' => true, 'ceil' => true, 'memory_get_peak_usage' => true, 'count' => true, 'sizeof' => true, 'in_array' => true,
         'array_key_exists' => true, 'implode' => true, 'array_sum' => true, 'intdiv' => true, '__mc_int_div' => true, 'is_int' => true, 'is_float' => true,
-        'is_string' => true, 'is_bool' => true, 'is_null' => true, 'is_array' => true, 'get_class' => true, 'is_object' => true,
+        'is_string' => true, 'is_bool' => true, 'is_null' => true, 'is_array' => true, 'get_class' => true, '__mir_return_value_type' => true, 'is_object' => true,
         'ord' => true, 'chr' => true, 'substr' => true, '__ryu_msp' => true, 'intval' => true,
         'floatval' => true, 'spl_object_id' => true, '__mc_obj_addr' => true, '__mc_obj_from_addr' => true, '__mc_weak_arm' => true, '__nat_bt_objs' => true, '__mc_array_id' => true, '__mc_json_walk' => true, '__mc_json_dec' => true, '__mc_json_dec_ok' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,

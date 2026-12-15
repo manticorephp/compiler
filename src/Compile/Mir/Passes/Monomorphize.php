@@ -695,6 +695,10 @@ final class Monomorphize implements Pass
             $fn->isPrelude,
         );
         $clone->returnArrayHinted = $fn->returnArrayHinted;
+        if ($clone->returnArrayHinted) {
+            $clone->returnHint = $fn->returnHint;
+            $clone->returnNullHinted = $fn->returnNullHinted;
+        }
         return $clone;
     }
 
@@ -1040,6 +1044,10 @@ final class Monomorphize implements Pass
         }
         $clFn = new FunctionDef($newName, $newParams, $orig->returnType, $clBody, $orig->returnsByRef, $orig->isPrelude);
         $clFn->returnArrayHinted = $orig->returnArrayHinted;
+        if ($clFn->returnArrayHinted) {
+            $clFn->returnHint = $orig->returnHint;
+            $clFn->returnNullHinted = $orig->returnNullHinted;
+        }
 
         $m = $this->module;
         $m->closureCaptures[$newName] = $m->closureCaptures[$oldName] ?? \count($node->captures);

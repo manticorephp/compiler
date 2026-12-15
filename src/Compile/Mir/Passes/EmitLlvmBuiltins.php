@@ -409,7 +409,7 @@ trait EmitLlvmBuiltins
         if ($name === 'is_object')                    { return $this->biIsType($args, 8, Type::KIND_OBJ); }
         if ($name === 'is_callable')                  { return $this->biIsCallable($args); }
         if ($name === 'gettype')                      { return $this->biGettype($args, false); }
-        if ($name === 'get_debug_type')               { return $this->biGettype($args, true); }
+        if ($name === 'get_debug_type' || $name === '__mir_return_value_type')               { return $this->biGettype($args, true); }
         if ($name === 'min')                          { return $this->biMinMax($args, 'slt'); }
         if ($name === 'max')                          { return $this->biMinMax($args, 'sgt'); }
         if ($name === 'dechex')                       { return $this->biDechex($args); }
