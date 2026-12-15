@@ -1,0 +1,33 @@
+NULL
+int(0)
+NULL
+NULL
+NULL
+NULL
+int(2)
+int(2)
+object(M)#1 (1) {
+  ["n"]=>
+  int(1)
+}
+int(0)
+object(M)#2 (1) {
+  ["n"]=>
+  int(2)
+}
+object(M)#2 (1) {
+  ["n"]=>
+  int(2)
+}
+int(1)
+int(1)
+object(M)#1 (1) {
+  ["n"]=>
+  int(1)
+}
+int(0)
+NULL
+object(M)#1 (1) {
+  ["n"]=>
+  int(1)
+}

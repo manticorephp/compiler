@@ -383,6 +383,7 @@ trait LowerBuiltins
         if (isset(StdRuntime::CURSOR_MODES[$name]) && $argc === 1 && (self::kind($a[0]->type) === 'a'
             || (self::kind($a[0]->type) === 'c' && (($a[0] instanceof \Compile\Mir\LoadLocal && ($this->isRef($a[0]->name) || isset($this->locals[$a[0]->name])))
                 || $a[0] instanceof \Compile\Mir\PropertyAccess_
+                || ($a[0] instanceof \Compile\Mir\StaticProp_ && !isset($this->globalBinding[$a[0]->global]))
                 || $a[0] instanceof \Compile\Mir\ArrayAccess_)))) {
             return $this->cursorOp($n);
         }
