@@ -86,6 +86,8 @@ trait LowerExceptions
     private int $btEnt = -1;
     private int $btD = -1;
     private int $btD1 = -1;
+    /** The entry's `depth := btD1` ({@see traceEntry}); {@see traceExit} drops it from a body without calls */
+    private ?LirOp $btStore = null;
     /** The builtin a raise site sits in (`intdiv`): its frame heads the trace ({@see captureSite}). */
     private string $raiseFrame = '';
     /** A dynamic call's hop (a thunk, `__nat_call_dyn` / `_arr`): no frame of its own, its target's name goes into the caller's entry */
@@ -111,6 +113,7 @@ trait LowerExceptions
         $this->btEnt = -1;
         $this->btD = -1;
         $this->btD1 = -1;
+        $this->btStore = null;
         $this->btPass = false;
         $this->curLine = 0;
         $this->padIds = [];
@@ -919,10 +922,11 @@ trait LowerExceptions
 
     /**
      * Shadow stack for traces (only when the program queries one, as on the LLVM path): `nrt_bt` holds
-     * {name, line} entries, `nrt_bt_depth` the index the next callee gets. A frame reads its index at entry;
-     * each call site writes the callee's name and the call line into the frame's entry and the index + 1
-     * into the depth word, before the `call`. Nothing runs after a return, so an inlined callee keeps its
-     * frame and an exceptional exit needs no cleanup. ponytail: entries index modulo NBE_BT_CAP; a deeper
+     * {name, line} entries, `nrt_bt_depth` the index the next callee gets. A frame reads its index at entry and,
+     * when it makes calls, stores the index + 1 into the depth word there and its own index back before each `ret`
+     * (an exceptional exit is a `ret` too), so the word reads the index + 1 for every callee, one reached through a
+     * runtime helper included. Each call site writes the callee's name and the call line into the frame's entry.
+     * An inlined callee keeps its frame (its rets became branches, its stores stay). ponytail: entries index modulo NBE_BT_CAP; a deeper
      * recursion keeps the innermost frames only.
      */
     public function useTrace(\Compile\Mir\Module $m): void
@@ -1006,6 +1010,8 @@ trait LowerExceptions
         $this->btEnt = $this->alu('add', $this->adrSym(ObjectRuntime::BT), $o);
         $this->btD1 = $this->f->newVreg();
         $this->emit(new LirOp('addi', $this->btD1, [$this->btD], 1, true));
+        $this->btStore = new LirOp('st', -1, [$this->btD1, $this->adrSym(ObjectRuntime::BT_DEPTH)], 0);
+        $this->emit($this->btStore);
         $disp = $this->btNames[self::symbol($this->fd->name)] ?? '';
         if (ObjectRuntime::$btShift === 6 && $this->genPhase === 0 && $disp !== '' && ($this->fd->params[0]->name ?? '') === 'this'
             && ($this->localKind['this'] ?? '') === 'o') {
@@ -1033,7 +1039,6 @@ trait LowerExceptions
             if (isset($this->btNames[$sym])) {
                 $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0);
             }
-            $this->cur->ops[] = new LirOp('st', -1, [$this->btD1, $this->adrSym(ObjectRuntime::BT_DEPTH)], 0);
             return;
         }
         if ($this->btEnt < 0 || !isset($this->btNames[$sym])) {
@@ -1042,7 +1047,46 @@ trait LowerExceptions
         $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0);
         $this->cur->ops[] = new LirOp('st', -1, [$this->kInt($this->curLine), $this->btEnt], 8);
         $this->cur->ops[] = new LirOp('st', -1, [$this->fileLit(), $this->btEnt], 16);
-        $this->cur->ops[] = new LirOp('st', -1, [$this->btD1, $this->adrSym(ObjectRuntime::BT_DEPTH)], 0);
+    }
+
+    /**
+     * After the body: a frame that stored `depth := index + 1` at entry ({@see traceEntry}) stores its index back before
+     * every `ret`; one that makes no call drops the entry store (no callee reads the word while it runs).
+     */
+    private function traceExit(): void
+    {
+        $st = $this->btStore;
+        if ($st === null) {
+            return;
+        }
+        $calls = false;
+        foreach ($this->f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                if ($op->isCall()) {
+                    $calls = true;
+                    break 2;
+                }
+            }
+        }
+        foreach ($this->f->blocks as $b) {
+            /** @var list<LirOp> $out */
+            $out = [];
+            foreach ($b->ops as $op) {
+                if ($op === $st) {
+                    if ($calls) {
+                        $out[] = $op;
+                    }
+                    continue;
+                }
+                if ($calls && $op->op === 'ret') {
+                    $a = $this->f->newVreg();
+                    $out[] = new LirOp('adr', $a, [], 0, false, ObjectRuntime::BT_DEPTH);
+                    $out[] = new LirOp('st', -1, [$this->btD, $a], 0);
+                }
+                $out[] = $op;
+            }
+            $b->ops = $out;
+        }
     }
 
     private function fileLit(): int

@@ -1334,6 +1334,7 @@ final class Lower
         if ($this->genPhase === 1) {
             $this->genSuspend();
         }
+        $this->traceExit();
         $this->prune();
         return $this->f;
     }
