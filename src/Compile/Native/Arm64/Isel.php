@@ -49,6 +49,8 @@ final class Isel
     private array $pairs = [];
     private int $lastLine = 0;
     private int $lastScope = 0;
+    /** @var array<int, LirOp> address vreg → its `adr`, when its one use is the address of an 8-byte `ld` / `st` at an aligned page offset: `adrp` + `ldr/str [x, sym@PAGEOFF]` there, no `add` ({@see foldAdr}) */
+    private array $adrFold = [];
 
     /** @return InstList */
     public function select(LirFunc $f, Alloc $ra): InstList
@@ -68,6 +70,7 @@ final class Isel
         $this->trap = -1;
         $this->outArea = 0;
         $this->hasCall = false;
+        $this->adrFold = self::foldAdr($f);
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
                 if ($op->isCall()) {
@@ -118,6 +121,53 @@ final class Isel
         $out = $this->out;
         $this->out = new InstList();
         $this->ra = new Alloc();
+        return $out;
+    }
+
+    /**
+     * The `adr`s whose one use is the address of a `ld` / `ldh` / `st` (not its stored value) at a combined offset the
+     * page-offset load/store reaches: 0..MAX_ADDEND, a multiple of 8 (every data symbol is 8-aligned, ObjectWriter::blob).
+     * @return array<int, LirOp>
+     */
+    private static function foldAdr(LirFunc $f): array
+    {
+        /** @var array<int, int> $uses */
+        $uses = [];
+        /** @var array<int, int> $defs */
+        $defs = [];
+        /** @var array<int, LirOp> $adr */
+        $adr = [];
+        /** @var array<int, LirOp> $mem */
+        $mem = [];
+        foreach ($f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                foreach ($op->srcs as $v) {
+                    $uses[$v] = ($uses[$v] ?? 0) + 1;
+                }
+                if ($op->dst >= 0) {
+                    $defs[$op->dst] = ($defs[$op->dst] ?? 0) + 1;
+                    if ($op->op === 'adr') {
+                        $adr[$op->dst] = $op;
+                    }
+                }
+                if ($op->op === 'ld' || $op->op === 'ldh') {
+                    $mem[$op->srcs[0]] = $op;
+                } elseif ($op->op === 'st' && $op->srcs[0] !== $op->srcs[1]) {
+                    $mem[$op->srcs[1]] = $op;
+                }
+            }
+        }
+        /** @var array<int, LirOp> $out */
+        $out = [];
+        foreach ($mem as $v => $m) {
+            if (!isset($adr[$v]) || $uses[$v] !== 1 || $defs[$v] !== 1) {
+                continue;
+            }
+            $o = $adr[$v]->imm + $m->imm;
+            if ($o >= 0 && $o <= Reloc::MAX_ADDEND && ($o & 7) === 0) {
+                $out[$v] = $adr[$v];
+            }
+        }
         return $out;
     }
 
@@ -562,6 +612,21 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if (($o === 'ld' || $o === 'ldh') && isset($this->adrFold[$op->srcs[0]])) {
+            $a = $this->adrFold[$op->srcs[0]];
+            $d = $this->dstReg($op->dst);
+            $this->i('adrp', [$d], $a->imm + $op->imm, $a->sym);
+            $this->i('ldrpo', [$d, $d], $a->imm + $op->imm, $a->sym);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'st' && isset($this->adrFold[$op->srcs[1]])) {
+            $a = $this->adrFold[$op->srcs[1]];
+            $t = $this->src($op->srcs[0], 16);
+            $this->i('adrp', [17], $a->imm + $op->imm, $a->sym);
+            $this->i('strpo', [$t, 17], $a->imm + $op->imm, $a->sym);
+            return;
+        }
         if ($o === 'ld' || $o === 'ldh') {
             $a = $this->src($op->srcs[0], 16);
             $d = $this->dstReg($op->dst);
@@ -622,6 +687,9 @@ final class Isel
             return;
         }
         if ($o === 'adr') {
+            if (isset($this->adrFold[$op->dst])) {
+                return;
+            }
             $d = $this->dstReg($op->dst);
             // a small offset rides in the relocations' addend (a string literal's bytes past its header: one `add` less)
             $fold = $op->imm >= 0 && $op->imm <= Reloc::MAX_ADDEND ? $op->imm : 0;

@@ -11,6 +11,8 @@ final class Reloc
     public const BRANCH26 = 2;
     public const PAGE21 = 3;
     public const PAGEOFF12 = 4;
+    /** The page offset of an 8-byte `ldr` / `str` (scaled by 8): Mach-O's PAGEOFF12 reads the scale from the instruction, ELF names it */
+    public const PAGEOFF12_LD64 = 5;
     /** x86_64 `call rel32` */
     public const X64_BRANCH = 10;
     /** x86_64 rip-relative disp32 (`lea r, [rip + sym]`) */

@@ -120,6 +120,9 @@ final class Target
             $mt = $type === Reloc::X64_BRANCH ? 2 : 1;
             return (1 << 24) | (2 << 25) | ($mt << 28);
         }
+        if ($type === Reloc::PAGEOFF12_LD64) {
+            $type = Reloc::PAGEOFF12;
+        }
         $pcrel = $type === 4 ? 0 : 1;
         return ($pcrel << 24) | (2 << 25) | ($type << 28);
     }
@@ -135,7 +138,7 @@ final class Target
         if (self::$x64) {
             return $type === Reloc::X64_BRANCH ? 4 : 2;
         }
-        return $type === Reloc::BRANCH26 ? 283 : ($type === Reloc::PAGE21 ? 275 : 277);
+        return $type === Reloc::BRANCH26 ? 283 : ($type === Reloc::PAGE21 ? 275 : ($type === Reloc::PAGEOFF12_LD64 ? 286 : 277));
     }
 
     /** RELA addend of a text relocation: x86_64 pc-relative fields are relative to the end of the 4-byte field. */
