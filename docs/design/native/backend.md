@@ -784,3 +784,71 @@ Run time unchanged: bench/cases unserialize, fib, oop, dyn_dispatch, throw_catch
 best-of-7 user time equal to 10 ms; a traced loop of 9e7 small inlined calls 0.09 → 0.08 s, a traced loop through an
 inlined wrapper with a real call 0.26 → 0.27 s. Next by size: the name / line / file stores per traced call (8 instructions; the
 callee could write its own name), spill-slot reuse (far slots and frame size), `mov` coalescing at call arguments.
+
+### Measured: build phases and the second size round (2026-12-15, `spike/native-backend-3` from 917f39a1f)
+
+Where the symfony-demo build goes (`-j 0` = 8 jobs on 10 cores, `NBE_CACHE=0 NBE_REFUSE_ALL=stub`,
+`MANTICORE_PHASE_TRACE=1 NBE_TIME=1 NBE_MEM_TRACE=1`; seconds, parent RSS):
+
+| phase | at 917f39a1f | after | notes |
+|---|---|---|---|
+| front end to `InferTypes` | 0–101 | same | shared with LLVM |
+| TypeCheck, narrow rounds, `NarrowReturns` (full) | 101–165 | same | NarrowReturns 47 s; each narrow `InferTypes` 14–16 s |
+| escape, SpillFreshBases, OwnershipFlow, Verify | 165–185 | same | 3.4 GB |
+| native extern walk (serial) | 34 s | 23 s | stdlib demand check, every round |
+| native fixups (serial) | 10 s | 9 s | |
+| native reach walk (serial) | 37 s | 24 s | 157889 functions both |
+| pre-fork (Lower ctor, `useTrace`, chunking) + lowering in 8 workers | 59 s | 52 s | workers 232 → 211 CPU s |
+| merge, late functions, MIR release, eh leaves, strip, inline graph | 37 s | 30 s | parent peak 5.9 → 5.3 GB here |
+| inline + optimize + regalloc + isel (8 workers) | 71 s | 63 s | CPU: opt 185, regalloc 101, inline 54, ranges 54, isel 42 |
+| objects, emit, link | ~15 s | ~15 s | |
+
+Both walks spent most of their time in one place: a method call on a cell receiver scanned the whole class table
+(`isA`, `walkLive`, `methodFn` per class) at every site. `LowerObjects::cellArms` scans it once per method name and
+afterwards only the classes instantiated since (Throwables and enums do not change).
+
+Size changes (one commit each, a guard in `tests/native` each):
+
+| change | guard |
+|---|---|
+| a traced callee writes its own frame name into its caller's entry at entry, not every call site; an inlined copy writes into the call site's entry (`Inline::inlineAt` retargets the `btn` store to the last `btl` store's entry) | `trace_call_size.sh` (g 2739 → 2445) |
+| a pad's held trace arguments go into the Throwable through `__nrt_hold_{c,o,a}` (one call each) instead of an inline class test, retain, box, append and stamp | `hold_args_size.sh` (h 497 → 458, no inline `nrt_a_append`) |
+| in a landing pad, a release that may run a throwing destructor and the merge of a new exception over the pad's go through one `__nrt_px<helper>` call; a `chkexc` whose two edges meet is a plain branch | `pad_merge_size.sh` (g 339 → 279, no inline `nrt_exc_merge`) |
+| arm64: a data word read or written once through its symbol is `adrp` + `ldr/str [x, sym@PAGEOFF]` (`Reloc::PAGEOFF12_LD64`: Mach-O PAGEOFF12, ELF `R_AARCH64_LDST64_ABS_LO12_NC`) | `adr_fold_size.sh` (g 346 → 343; ELF not linked yet) |
+| spilled values whose intervals never overlap share a stack slot (`RangeScan::shareSlots`, interval colouring in start order) | `spill_share_size.sh` (frame 464 → 208 bytes) |
+| a traced frame stores its file into its entry once at entry (only its own code writes that word); a frame whose named calls sit on raise paths only stores it beside each bracketed call | `trace_call_size.sh` (g 2445 → 2046) |
+
+The first change broke a protocol assumption: a callee that names its own frame writes into the entry below the depth
+word's index, which is its caller's only when the caller bumped the word. A destructor run by a release helper, or a raise
+helper's Throwable constructor, from a frame that had not (no named call on its hot path) renamed that frame's caller's
+entry (`raise_shared`: `Error->__construct()` in place of `rdt()`). A call to a runtime helper that may run program code
+(`Runtime::runsCode`: an indirect call, `__toString` or a PHP function) now counts as a named call for the entry-or-bracket choice (`traceExit`); a raise helper
+`nrt_raise_<id>` sets the word to its capture depth + 1 around the constructor itself and restores it, so raise sites stay
+unbracketed (bracketing them cost 7 % on the unserialize bench: a store-back block beside every null check); case
+`trace_helper_frame` (the destructor's own frame now shows, as in php; the base showed none).
+
+| app | `__text` | build wall | max RSS / peak footprint |
+|---|---|---|---|
+| symfony-demo, 917f39a1f | 473.3 MB | 450 s | 6.23 / 8.08 GB |
+| symfony-demo, after the first five (5c157509e) | 422.9 MB (−10.7 %) | 402 s | 5.56 / 7.88 GB |
+| symfony-demo, all six (40817a2f7) | 415.3 MB (−12.3 %) | 397 s | 6.05 / 7.92 GB |
+| Laravel, 917f39a1f (earlier session) | 716.9 MB | 853 s | 9.1 GB |
+| Laravel, all six (40817a2f7) | 634.7 MB (−11.5 %) | 689 s | 7.17 / 11.87 GB |
+
+Both apps serve byte-identical to php afterwards (demo: blog, post, login, login POST, admin, edit, edit POST; Laravel:
+`/`, `/up`). Bench (55 cases, best of 7, vs 917f39a1f): geomean 0.999; unserialize back to 1.00 after the raise-helper
+change above. Still slower: `typed_coerce` and `crc32` ~5 %: a traced leaf called in a loop now pays the callee-side
+name store (load the depth word, mask, step back one entry, mask again, store: about five instructions more per call
+than the caller's store into an entry it already had in a register). Fix candidates: a guard entry in front of `nrt_bt`
+so the caller's entry is ours less 32 bytes without the second mask, or keeping the call-site store for leaf callees.
+
+By family (symfony-demo, 917f39a1f → 5c157509e, MB): user functions 218.4 → 186.5, LSB clones 39.6 → 35.4, rtramp
+36.9 → 32.5, other `__mc_` 36.2 → 34.2, `__cellmm_` 33.0 → 30.7, closures 29.6 → 26.5, `__ndyn` 26.6 → 25.1,
+`__cellp_R` 12.7, `__cellp_D` 9.8 (unchanged: not traced).
+
+Next by size: an rtramp argument read (~38 instructions with the missing-key raise and the reference unwrap, 7.7 % of the
+demo in rtramps); `__nrt_a_alloc` inlined at a literal site keeps a `mul` and the size-class arithmetic of constant
+arguments (its `esz` / `cap` have two defs, so `LocalOpt` does not fold them across blocks); the class-descriptor compare
+chains (`adrp`, `add`, `cmp`, `b.eq` per arm: 5 M `b.eq` in the demo) as a table; `mov` is 21 % of all instructions.
+Next by build time: the extern walk could be skipped in the final stdlib round when the reach walk reports the same
+demand; the front end (185 s of 400) is shared with LLVM.
