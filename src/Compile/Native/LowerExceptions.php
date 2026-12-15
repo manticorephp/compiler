@@ -858,11 +858,22 @@ trait LowerExceptions
         $line = $b->param();
         $file = $b->param();
         $depth = $trace ? $b->param() : -1;
+        $w = -1;
+        $dw = -1;
+        if ($trace) {
+            // the constructor (a traced frame) names itself into the entry below the depth word: past the captured ones
+            $dw = $b->adr(ObjectRuntime::BT_DEPTH);
+            $w = $b->ld($dw, 0);
+            $b->emit(new LirOp('st', -1, [$b->addi($depth, 1), $dw], 0, false, 'bt'));
+        }
         $e = $b->call($this->raiseSym($c), [$msg]);
         $ok = $b->block();
         $thrown = $b->block();
         $b->chkexc($thrown, $ok);
         $b->at($ok);
+        if ($trace) {
+            $b->emit(new LirOp('st', -1, [$w, $dw], 0, false, 'bt'));
+        }
         $b->st($line, $e, $cd->propertyOffset('line'));
         $b->st($file, $e, $cd->propertyOffset('file'));
         if ($trace) {
@@ -876,6 +887,10 @@ trait LowerExceptions
         $b->setexc($e);
         $b->ret();
         $b->at($thrown);
+        if ($trace) {
+            // (also the capture's exit: the word already holds $w there)
+            $b->emit(new LirOp('st', -1, [$w, $dw], 0, false, 'bt'));
+        }
         $b->ret();
         return $b->f;
     }
@@ -1080,9 +1095,9 @@ trait LowerExceptions
         $named = $isCall;
         foreach ($this->f->blocks as $b) {
             foreach ($b->ops as $op) {
-                // a runtime helper that may run program code (a destructor, a Throwable's constructor, `__toString`): that
+                // a runtime helper that may run program code (a destructor, `__toString`; a raise helper brackets its own): that
                 // code's frame takes the depth word's index and names itself into the entry below it, which must be ours
-                if ($op->op === 'call' && !isset($isCall[\spl_object_id($op)]) && (\str_starts_with($op->sym, 'nrt_raise_') || $this->helperMayThrow($op->sym))) {
+                if ($op->op === 'call' && !isset($isCall[\spl_object_id($op)]) && $this->helperMayThrow($op->sym)) {
                     $isCall[\spl_object_id($op)] = true;
                 }
             }
