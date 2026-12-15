@@ -52,6 +52,10 @@ final class ObjectRuntime
     public const BT_OBJS = '__nrt_bt_objs';
     /** `exc_site(e, line, file, off file, off line)`: a Throwable an internal body built (line 0) takes the user call site's file / line. */
     public const EXC_SITE = '__nrt_exc_site';
+    /** `hold_<k>(e, v)`: a frame's by-value argument `v` (k: `c` cell, `o` object, `a` array) retained into Throwable `e`'s `traceArgs` ({@see LowerExceptions::holdFrameArgs}). */
+    public const HOLD = '__nrt_hold_';
+    /** {@see HOLD}'s slot: the `traceArgs` offset Exception and Error share */
+    public static int $excArgsOff = -1;
     /** Live destructible objects in creation order (freed ones zeroed), count, capacity, sweep flag. */
     public const DTORS = 'nrt_dtors';
     public const DTOR_N = 'nrt_dtor_n';
@@ -94,7 +98,7 @@ final class ObjectRuntime
     {
         return $name === self::NEW || $name === self::RETAIN || $name === self::HANDLE || $name === self::RELEASE || $name === self::RELEASE_SLOW || $name === self::FREE
             || $name === self::CID_IN || $name === self::FIND
-            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE || $name === self::EXC_SITE || $name === self::BT_OBJS
+            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE || $name === self::EXC_SITE || \str_starts_with($name, self::HOLD) || $name === self::BT_OBJS
             || $name === self::REFILL || $name === self::QUAR || \str_starts_with($name, self::NEW_POOLED);
     }
 
@@ -152,6 +156,8 @@ final class ObjectRuntime
             $this->btCapture($b, $name === self::BT_OBJS);
         } elseif ($name === self::EXC_SITE) {
             $this->excSite($b);
+        } elseif (\str_starts_with($name, self::HOLD)) {
+            $this->hold($b, \substr($name, \strlen(self::HOLD)));
         } elseif ($name === self::REFILL) {
             $this->refill($b);
         } elseif ($name === self::QUAR) {
@@ -881,6 +887,45 @@ final class ObjectRuntime
         $b->at($fix);
         $b->st($line, $e, self::$excLineOff);
         $b->st($file, $e, self::$excFileOff);
+        $b->br($skip);
+        $b->at($skip);
+        $b->ret();
+    }
+
+    /**
+     * {@see HOLD}`<k>(e, v)`: a Throwable `e` (not an exit / destroy marker) holds argument `v` (`$k`: `c` a cell, `o` an
+     * object, `a` an array; a null object / the empty array holds nothing) in its `traceArgs`, as each pad did inline.
+     */
+    private function hold(LirBuilder $b, string $k): void
+    {
+        $e = $b->param();
+        $v = $b->param();
+        $skip = $b->block();
+        $go = $b->block();
+        $cid = $b->ld($b->ld($e, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        $b->cbr('gt', $cid, self::$closureId, true, $skip, $go);
+        $b->at($go);
+        if ($k === 'c') {
+            $rc = $b->block();
+            $add = $b->block();
+            $b->cbr('hs', $v, $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR)), false, $rc, $add);
+            $b->at($rc);
+            $b->call(CellRuntime::RETAIN, [$v], false);
+            $b->br($add);
+            $b->at($add);
+            $c = $v;
+        } else {
+            $add = $b->block();
+            $b->cbr('eq', $v, 0, true, $skip, $add);
+            $b->at($add);
+            $b->call($k === 'o' ? self::RETAIN : ArrayRuntime::RETAIN, [$v], false);
+            $c = $b->op('orr', $b->op('and', $v, $b->k(MemoryAbi::CELL_PAYLOAD_MASK)),
+                $b->k(MemoryAbi::cellHeader($k === 'o' ? MemoryAbi::CELL_TAG_OBJ : MemoryAbi::CELL_TAG_ARRAY)));
+        }
+        $arr = $b->call(ArrayRuntime::APPEND, [$b->ld($e, self::$excArgsOff), $c]);
+        $fl = $b->op('and', $b->ld($arr, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(~MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $b->st($b->op('orr', $fl, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)), $arr, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->st($arr, $e, self::$excArgsOff);
         $b->br($skip);
         $b->at($skip);
         $b->ret();

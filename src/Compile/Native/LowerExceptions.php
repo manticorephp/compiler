@@ -109,6 +109,7 @@ trait LowerExceptions
         $both = $this->ct->has('Exception') && $this->ct->has('Error');
         ObjectRuntime::$excFileOff = $both ? $this->ct->classes['Exception']->propertyOffset('file') : -1;
         ObjectRuntime::$excLineOff = $both ? $this->ct->classes['Exception']->propertyOffset('line') : -1;
+        ObjectRuntime::$excArgsOff = $both ? $this->ct->classes['Exception']->propertyOffset('traceArgs') : -1;
         foreach (['TypeError', 'DivisionByZeroError', 'Error'] as $c) {
             if ($this->ct->has($c)) {
                 $rt->raiseSyms[$c] = $this->raiseSym($c);
@@ -476,36 +477,11 @@ trait LowerExceptions
                 $args[] = [$this->locals[$p->name], $k];
             }
         }
-        if ($args === []) {
-            return;
-        }
-        // (not the exit or generator / fiber destroy marker: no Throwable, a class id past every class's)
-        $fix = $this->f->newBlock();
-        $back = $this->f->newBlock();
-        $cid = $this->ldw($this->ldw($x, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
-        $this->emit(new LirOp('cbr', -1, [$cid], $this->ct->closureId, true, '', 'gt', $back->id, $fix->id));
-        $this->start($fix);
+        // one shared helper call per argument: the Throwable test (not the exit or generator / fiber destroy marker), the
+        // retain, the box and the append inline were ~12 instructions an argument plus 8 per pad
         foreach ($args as [$v, $k]) {
-            $next = $this->f->newBlock();
-            if ($k === 'c') {
-                $this->cellRetain($v);
-                $c = $v;
-            } else {
-                // a null object / the empty array holds nothing
-                $go = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $next->id, $go->id));
-                $this->start($go);
-                $this->call($k === 'o' ? ObjectRuntime::RETAIN : ArrayRuntime::RETAIN, [$v], '');
-                $c = $this->boxPayload($v, $k === 'o' ? MemoryAbi::CELL_TAG_OBJ : MemoryAbi::CELL_TAG_ARRAY);
-            }
-            $arr = $this->call(ArrayRuntime::APPEND, [$this->ldw($x, $off), $c], 'i');
-            $this->stamp($arr, MemoryAbi::ARRAY_ELEM_HINT_CELL);
-            $this->emit(new LirOp('st', -1, [$arr, $x], $off));
-            $this->br($next);
-            $this->start($next);
+            $this->call(ObjectRuntime::HOLD . $k, [$x, $v], '');
         }
-        $this->br($back);
-        $this->start($back);
     }
 
     /**
