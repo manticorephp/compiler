@@ -110,6 +110,7 @@ final class UndefinedFunctionScan
         '__mc_require_value',
         '__mc_search',
         '__mc_ser_native',
+        '__mc_array_has_refs',
         '__mc_sort_assoc',
         '__mc_sort_native',
         '__mc_str_cmp_bytes',

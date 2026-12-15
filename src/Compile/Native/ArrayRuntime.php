@@ -63,6 +63,7 @@ final class ArrayRuntime
     /** `sort_str(a, fold)` / `rsort_str`: as SORT_INT for a packed raw-string list, ordered by strcmp (`fold` != 0: strcasecmp); stable */
     public const SORT_STR = '__nrt_a_sort_str';
     public const RSORT_STR = '__nrt_a_rsort_str';
+    public const HAS_REFS = '__nrt_a_has_refs';
     /** `is_list(a)` → php's array_is_list (compacts tombstones first, as every live-position reader) */
     public const IS_LIST = '__nrt_a_is_list';
     /** `key_msg*(key)` → php's `Undefined array key 5` / `Undefined array key "y"`, +1 (the missing-key raise). */
@@ -231,6 +232,8 @@ final class ArrayRuntime
             $this->sortStr($b, $name === self::RSORT_STR);
         } elseif ($name === self::SORT_INT) {
             $this->sortInt($b);
+        } elseif ($name === self::HAS_REFS) {
+            $this->hasRefs($b);
         } elseif ($name === self::IS_LIST) {
             $this->isList($b);
         } elseif ($name === self::IN_ARRAY) {
@@ -896,6 +899,39 @@ final class ArrayRuntime
         $b->at($keep);
         $b->call(CellRuntime::RETAIN, [$w], false);
         $b->ret($w);
+    }
+
+    private function hasRefs(LirBuilder $b): void
+    {
+        $arr = $b->param();
+        $hint = $b->block();
+        $scan = $b->block();
+        $head = $b->block();
+        $body = $b->block();
+        $next = $b->block();
+        $yes = $b->block();
+        $no = $b->block();
+        $b->cbr('eq', $arr, 0, true, $no, $hint);
+        $b->at($hint);
+        $elem = $b->op('and', $b->ld($arr, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $b->cbr('eq', $elem, MemoryAbi::ARRAY_ELEM_HINT_CELL, true, $scan, $no);
+        $b->at($scan);
+        $len = $b->call(self::LIVE_LEN, [$arr]);
+        $hashed = self::hashed($b, $arr);
+        $i = $b->k(0);
+        $b->br($head);
+        $b->at($head);
+        $b->cbr('lt', $i, $len, false, $body, $no);
+        $b->at($body);
+        $word = self::elemAt($b, $arr, $i, $hashed);
+        RefRuntime::isRef($b, $word, $yes, $next);
+        $b->at($next);
+        $b->mov($i, $b->addi($i, 1));
+        $b->br($head);
+        $b->at($yes);
+        $b->ret($b->k(1));
+        $b->at($no);
+        $b->ret($b->k(0));
     }
 
     private function refNext(LirBuilder $b): void
