@@ -310,7 +310,7 @@ final class Inline
         }
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
-                if ($op->op !== 'param' && !$op->isTerminator()) {
+                if ($op->op !== 'param' && !$op->isTerminator() && !$op->isTraceBook()) {
                     $n++;
                 }
             }
@@ -383,6 +383,28 @@ final class Inline
             return $this->hotSz[$sym];
         }
         $blocks = Skel::view($this->bySym[$sym]);
+        $cold = self::coldBlocks($blocks);
+        $n = 0;
+        foreach ($blocks as $b) {
+            if (!isset($cold[$b->id])) {
+                foreach ($b->ops as $op) {
+                    if ($op->op !== 'param' && !$op->isTerminator() && !$op->isTraceBook()) {
+                        $n++;
+                    }
+                }
+            }
+        }
+        return $this->hotSz[$sym] = $n;
+    }
+
+    /**
+     * The raise paths of `$blocks`: a block is cold when it raises (`setexc` / `takeexc`), traps, or every successor is
+     * cold (a throw site's message and constructor before its `setexc` included).
+     * @param list<LirBlock> $blocks
+     * @return array<int, bool> block id → cold
+     */
+    public static function coldBlocks(array $blocks): array
+    {
         /** @var array<int, bool> $cold */
         $cold = [];
         foreach ($blocks as $b) {
@@ -413,17 +435,7 @@ final class Inline
                 $more = true;
             }
         } while ($more);
-        $n = 0;
-        foreach ($blocks as $b) {
-            if (!isset($cold[$b->id])) {
-                foreach ($b->ops as $op) {
-                    if ($op->op !== 'param' && !$op->isTerminator()) {
-                        $n++;
-                    }
-                }
-            }
-        }
-        return $this->hotSz[$sym] = $n;
+        return $cold;
     }
 
     /**

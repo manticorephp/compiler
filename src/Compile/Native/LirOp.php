@@ -86,6 +86,15 @@ final class LirOp
         return false;
     }
 
+    /**
+     * The shadow stack's depth-word protocol (LowerExceptions::traceExit): its stores (`st` marked `bt`) and the depth
+     * word's address. Not work an inlining decision weighs: a copy runs them once per call either way.
+     */
+    public function isTraceBook(): bool
+    {
+        return ($this->op === 'st' && $this->sym === 'bt') || ($this->op === 'adr' && $this->sym === ObjectRuntime::BT_DEPTH);
+    }
+
     public function isCall(): bool
     {
         return $this->op === 'call' || $this->op === 'calli';

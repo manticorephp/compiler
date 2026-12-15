@@ -42,7 +42,7 @@ final class Skel
             for ($i = 0; $i < $n; $i++) {
                 $o = $ops[$i];
                 $term = $o->isTerminator();
-                if ($full && $o->op !== 'param' && !$term) {
+                if ($full && $o->op !== 'param' && !$term && !$o->isTraceBook()) {
                     $w++;
                 }
                 if (!$full || $term || $o->isCall() || $o->op === 'adr' || $o->op === 'setexc' || $o->op === 'takeexc'

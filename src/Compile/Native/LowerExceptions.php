@@ -88,6 +88,8 @@ trait LowerExceptions
     private int $btD1 = -1;
     /** The entry's `depth := btD1` ({@see traceEntry}); {@see traceExit} drops it from a body without calls */
     private ?LirOp $btStore = null;
+    /** @var list<LirOp> this frame's calls to named program functions ({@see traceCall}) */
+    private array $btCalls = [];
     /** The builtin a raise site sits in (`intdiv`): its frame heads the trace ({@see captureSite}). */
     private string $raiseFrame = '';
     /** A dynamic call's hop (a thunk, `__nat_call_dyn` / `_arr`): no frame of its own, its target's name goes into the caller's entry */
@@ -118,6 +120,7 @@ trait LowerExceptions
         $this->btD = -1;
         $this->btD1 = -1;
         $this->btStore = null;
+        $this->btCalls = [];
         $this->btPass = false;
         $this->curLine = 0;
         $this->padIds = [];
@@ -1006,7 +1009,7 @@ trait LowerExceptions
         $this->btEnt = $this->alu('add', $this->adrSym(ObjectRuntime::BT), $o);
         $this->btD1 = $this->f->newVreg();
         $this->emit(new LirOp('addi', $this->btD1, [$this->btD], 1, true));
-        $this->btStore = new LirOp('st', -1, [$this->btD1, $this->adrSym(ObjectRuntime::BT_DEPTH)], 0);
+        $this->btStore = new LirOp('st', -1, [$this->btD1, $this->adrSym(ObjectRuntime::BT_DEPTH)], 0, false, 'bt');
         $this->emit($this->btStore);
         $disp = $this->btNames[self::symbol($this->fd->name)] ?? '';
         if (ObjectRuntime::$btShift === 6 && $this->genPhase === 0 && $disp !== '' && ($this->fd->params[0]->name ?? '') === 'this'
@@ -1043,11 +1046,17 @@ trait LowerExceptions
         $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0);
         $this->cur->ops[] = new LirOp('st', -1, [$this->kInt($this->curLine), $this->btEnt], 8);
         $this->cur->ops[] = new LirOp('st', -1, [$this->fileLit(), $this->btEnt], 16);
+        $this->btCalls[] = $op;
     }
 
     /**
-     * After the body: a frame that stored `depth := index + 1` at entry ({@see traceEntry}) stores its index back before
-     * every `ret`; one that makes no call drops the entry store (no callee reads the word while it runs).
+     * After the body, the depth word's protocol (callees read index + 1 from it; every frame leaves it as it found it):
+     * a frame with a named call outside its raise paths keeps the entry store `depth := index + 1` ({@see traceEntry})
+     * and stores its index back before every `ret`. One whose named calls all sit on raise paths (a throw's
+     * constructor: a small callee inlined into a loop) drops the entry store and brackets each such call instead
+     * (index + 1 before, index after), so its hot path only reads the word: an entry store and a ret store per inlined
+     * copy chain every iteration through the word. A frame without named calls stores nothing (calls to runtime
+     * helpers read the word as its caller left it, as before).
      */
     private function traceExit(): void
     {
@@ -1055,33 +1064,80 @@ trait LowerExceptions
         if ($st === null) {
             return;
         }
-        $calls = false;
-        foreach ($this->f->blocks as $b) {
-            foreach ($b->ops as $op) {
-                if ($op->isCall()) {
-                    $calls = true;
-                    break 2;
+        /** @var array<int, bool> $isCall object ids of the named calls, then of the bracketed ones */
+        $isCall = [];
+        foreach ($this->btCalls as $c) {
+            $isCall[\spl_object_id($c)] = true;
+        }
+        $hot = false;
+        if ($isCall !== []) {
+            $cold = Inline::coldBlocks($this->f->blocks);
+            foreach ($this->f->blocks as $b) {
+                if (isset($cold[$b->id])) {
+                    continue;
+                }
+                foreach ($b->ops as $op) {
+                    if ($op->isCall() && isset($isCall[\spl_object_id($op)])) {
+                        $hot = true;
+                        break 2;
+                    }
                 }
             }
         }
+        if ($hot) {
+            $isCall = [];
+        }
+        /** @var array<int, bool> $after blocks that start with the index stored back: both edges of a bracketed call's `chkexc` */
+        $after = [];
         foreach ($this->f->blocks as $b) {
             /** @var list<LirOp> $out */
             $out = [];
-            foreach ($b->ops as $op) {
+            $ops = $b->ops;
+            foreach ($ops as $k => $op) {
                 if ($op === $st) {
-                    if ($calls) {
+                    if ($hot) {
                         $out[] = $op;
                     }
                     continue;
                 }
-                if ($calls && $op->op === 'ret') {
+                $br = isset($isCall[\spl_object_id($op)]);
+                if ($br) {
                     $a = $this->f->newVreg();
                     $out[] = new LirOp('adr', $a, [], 0, false, ObjectRuntime::BT_DEPTH);
-                    $out[] = new LirOp('st', -1, [$this->btD, $a], 0);
+                    $out[] = new LirOp('st', -1, [$this->btD1, $a], 0, false, 'bt');
+                }
+                if ($hot && $op->op === 'ret') {
+                    $a = $this->f->newVreg();
+                    $out[] = new LirOp('adr', $a, [], 0, false, ObjectRuntime::BT_DEPTH);
+                    $out[] = new LirOp('st', -1, [$this->btD, $a], 0, false, 'bt');
                 }
                 $out[] = $op;
+                if ($br) {
+                    $next = $ops[$k + 1] ?? null;
+                    if ($next !== null && $next->op === 'chkexc') {
+                        // (the call's `chkexc` must follow it: EhVerify) on both edges; a shared landing pad storing the
+                        // index again is harmless, the word holds it between bracketed calls anyway
+                        $after[$next->t1] = true;
+                        $after[$next->t2] = true;
+                    } else {
+                        $a = $this->f->newVreg();
+                        $out[] = new LirOp('adr', $a, [], 0, false, ObjectRuntime::BT_DEPTH);
+                        $out[] = new LirOp('st', -1, [$this->btD, $a], 0, false, 'bt');
+                    }
+                }
             }
             $b->ops = $out;
+        }
+        foreach ($this->f->blocks as $b) {
+            if (isset($after[$b->id])) {
+                $a = $this->f->newVreg();
+                /** @var list<LirOp> $out */
+                $out = [new LirOp('adr', $a, [], 0, false, ObjectRuntime::BT_DEPTH), new LirOp('st', -1, [$this->btD, $a], 0, false, 'bt')];
+                foreach ($b->ops as $op) {
+                    $out[] = $op;
+                }
+                $b->ops = $out;
+            }
         }
     }
 
