@@ -410,8 +410,8 @@ trait LowerArrays
     private function elemWord(Node $v, string $slot): int
     {
         $k = self::kind($v->type);
-        if ($k === '' && $slot === 'o' && $v instanceof \Compile\Mir\NullConst) {
-            // a null into an object slot (`static::$cache[$k] = null` of an `array<string, C>`): the null object
+        if ($k === '' && ($slot === 'o' || $slot === 's') && $v instanceof \Compile\Mir\NullConst) {
+            // a null into an object / string slot (`static::$cache[$k] = null` of an `array<string, C>`): the null object / string (0)
             return $this->kInt(0);
         }
         if ($k === '' || $k === 'c') {

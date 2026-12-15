@@ -1,0 +1,14 @@
+string(2) "va"
+NULL
+string(4) "dflt"
+string(2) "va"
+array(1) {
+  [0]=>
+  string(1) "a"
+}
+NULL
+string(4) "dflt"
+array(1) {
+  [0]=>
+  string(1) "a"
+}
