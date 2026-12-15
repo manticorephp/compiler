@@ -54,6 +54,8 @@ final class ObjectRuntime
     public const EXC_SITE = '__nrt_exc_site';
     /** `hold_<k>(e, v)`: a frame's by-value argument `v` (k: `c` cell, `o` object, `a` array) retained into Throwable `e`'s `traceArgs` ({@see LowerExceptions::holdFrameArgs}). */
     public const HOLD = '__nrt_hold_';
+    /** `px_<helper>(v, x)`: in a pad holding Throwable `x`, `<helper>(v)` (a release that may run a throwing destructor); a new exception takes `x` under it ({@see MERGE}). Answers the pad's exception. */
+    public const PX = '__nrt_px';
     /** {@see HOLD}'s slot: the `traceArgs` offset Exception and Error share */
     public static int $excArgsOff = -1;
     /** Live destructible objects in creation order (freed ones zeroed), count, capacity, sweep flag. */
@@ -98,7 +100,7 @@ final class ObjectRuntime
     {
         return $name === self::NEW || $name === self::RETAIN || $name === self::HANDLE || $name === self::RELEASE || $name === self::RELEASE_SLOW || $name === self::FREE
             || $name === self::CID_IN || $name === self::FIND
-            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE || $name === self::EXC_SITE || \str_starts_with($name, self::HOLD) || $name === self::BT_OBJS
+            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE || $name === self::EXC_SITE || \str_starts_with($name, self::HOLD) || \str_starts_with($name, self::PX) || $name === self::BT_OBJS
             || $name === self::REFILL || $name === self::QUAR || \str_starts_with($name, self::NEW_POOLED);
     }
 
@@ -156,6 +158,8 @@ final class ObjectRuntime
             $this->btCapture($b, $name === self::BT_OBJS);
         } elseif ($name === self::EXC_SITE) {
             $this->excSite($b);
+        } elseif (\str_starts_with($name, self::PX)) {
+            $this->px($b, \substr($name, \strlen(self::PX)));
         } elseif (\str_starts_with($name, self::HOLD)) {
             $this->hold($b, \substr($name, \strlen(self::HOLD)));
         } elseif ($name === self::REFILL) {
@@ -929,6 +933,21 @@ final class ObjectRuntime
         $b->br($skip);
         $b->at($skip);
         $b->ret();
+    }
+
+    /** {@see PX}`<sym>(v, x)`: `<sym>(v)`, then a pending exception merged over `x` ({@see LowerExceptions::mergeExc}'s sequence, once). */
+    private function px(LirBuilder $b, string $sym): void
+    {
+        $v = $b->param();
+        $x = $b->param();
+        $b->call($sym, [$v], false);
+        $m = $b->block();
+        $done = $b->block();
+        $b->chkexc($m, $done);
+        $b->at($m);
+        $b->ret($b->call(self::MERGE, [$b->takeexc(), $x]));
+        $b->at($done);
+        $b->ret($x);
     }
 
     /** {@see MERGE}: the prelude `__mc_finally_chain` links `old` under `new` (it keeps its own count). */

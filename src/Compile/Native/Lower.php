@@ -1956,6 +1956,13 @@ final class Lower
             $this->start($join);
             return $d;
         }
+        if ($this->mergeX >= 0 && $result === '' && \count($args) === 1 && \str_starts_with($sym, '__nrt_') && $this->helperMayThrow($sym)) {
+            // a pad's release that may run a throwing destructor: the release and the merge over the pad's exception in
+            // one shared helper (inline, the test, the take and the merge call were ~7 instructions a release)
+            $this->emit(new LirOp('call', $this->mergeX, [$args[0], $this->mergeX], 0, false, ObjectRuntime::PX . $sym));
+            $this->goOn($this->f->newBlock());
+            return -1;
+        }
         $d = $result === 'f' ? $this->f->newFvreg() : ($result === '' ? -1 : $this->f->newVreg());
         $this->emit(new LirOp('call', $d, $args, 0, false, $sym));
         if ($result === 'c') {

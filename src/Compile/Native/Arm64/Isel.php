@@ -805,6 +805,13 @@ final class Isel
             return;
         }
         if ($o === 'chkexc') {
+            if ($op->t1 === $op->t2) {
+                // both edges to one block (a call that only links Throwables, EhVerify's join): a plain branch
+                if ($op->t1 !== $next) {
+                    $this->i('b', [], 0, self::l($op->t1));
+                }
+                return;
+            }
             if ($op->t1 === $next) {
                 $this->i('cbz', [self::XEXC], 0, self::l($op->t2));
                 return;

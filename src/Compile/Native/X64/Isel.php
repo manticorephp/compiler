@@ -805,6 +805,13 @@ final class Isel
             return;
         }
         if ($o === 'chkexc') {
+            if ($op->t1 === $op->t2) {
+                // both edges to one block: a plain jump
+                if ($op->t1 !== $next) {
+                    $this->i('jmp', [], 0, self::l($op->t1));
+                }
+                return;
+            }
             $this->i('test', [self::XEXC, self::XEXC]);
             $this->branch(self::CC['ne'], $op->t1, $op->t2, $next);
             return;
