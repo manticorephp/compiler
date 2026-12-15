@@ -502,11 +502,9 @@ trait LowerObjects
             // a cell receiver: every instantiated class's body of the method ({@see LowerCellObjects::cellMethodCall});
             // a class the walk finds instantiated later gets it then ({@see lateCallees})
             self::$lateCell[$n->method] = true;
-            foreach ($ct->classes as $cd) {
-                if (!$cd->isAbstract && (self::walkLive($cd->name, $ct) || self::enumNamed($cd->name) !== null)) {
-                    $out[] = $ct->methodFn($cd->name, $n->method);
-                    $out[] = $ct->methodFn($cd->name, '__call');
-                }
+            foreach (self::cellArms('c' . $n->method, $ct, true) as $c) {
+                $out[] = $ct->methodFn($c, $n->method);
+                $out[] = $ct->methodFn($c, '__call');
             }
         } elseif ($n instanceof MethodCall_) {
             if ($n->direct !== '') {
@@ -537,10 +535,8 @@ trait LowerObjects
             // `clone` of a cell: every instantiated class's `__clone` / `__destruct` ({@see cloneCell}), later ones by lateCallees
             foreach (['__clone', '__destruct'] as $mm) {
                 self::$lateCell[$mm] = true;
-                foreach ($ct->classes as $cd) {
-                    if (!$cd->isAbstract && self::walkLive($cd->name, $ct)) {
-                        $out[] = $ct->methodFn($cd->name, $mm);
-                    }
+                foreach (self::cellArms('k' . $mm, $ct, false) as $c) {
+                    $out[] = $ct->methodFn($c, $mm);
                 }
             }
         } elseif ($n instanceof \Compile\Mir\Clone_) {
@@ -549,6 +545,43 @@ trait LowerObjects
                 $out[] = $ct->methodFn($c, '__destruct');
             }
         }
+        return $out;
+    }
+
+    /** @var array<string, int> a cell call's key → how many of {@see $newClasses} its last {@see cellArms} saw */
+    private static array $cellSeen = [];
+    /** @var string[] {@see $newClasses}' names in insertion order, as of {@see cellArms}' last look */
+    private static array $newList = [];
+
+    /**
+     * The concrete classes a cell call keyed `$key` dispatches over: on its first occurrence in the walk every live
+     * class (`$enums`: an enum named in the program too); after that only the classes instantiated since (the
+     * Throwables and enums do not change), so a method called on a cell at N sites scans the class table once, not N times.
+     * @return string[]
+     */
+    private static function cellArms(string $key, ClassTable $ct, bool $enums): array
+    {
+        /** @var string[] $out */
+        $out = [];
+        $n = \count(self::$newClasses);
+        if (!isset(self::$cellSeen[$key])) {
+            foreach ($ct->classes as $cd) {
+                if (!$cd->isAbstract && (self::walkLive($cd->name, $ct) || ($enums && self::enumNamed($cd->name) !== null))) {
+                    $out[] = $cd->name;
+                }
+            }
+        } elseif (self::$cellSeen[$key] < $n) {
+            if (\count(self::$newList) !== $n) {
+                self::$newList = \array_keys(self::$newClasses);
+            }
+            for ($i = self::$cellSeen[$key]; $i < $n; $i++) {
+                $c = self::$newList[$i];
+                if ($ct->has($c) && !$ct->classes[$c]->isAbstract) {
+                    $out[] = $c;
+                }
+            }
+        }
+        self::$cellSeen[$key] = $n;
         return $out;
     }
 

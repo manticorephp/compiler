@@ -492,6 +492,8 @@ final class Lower
         self::resetClosures();
         self::$lateCell = [];
         self::$lateIface = [];
+        self::$cellSeen = [];
+        self::$newList = [];
         self::$enumDefs = $m->enums;
         /** @var string[] $arms */
         $arms = [];
