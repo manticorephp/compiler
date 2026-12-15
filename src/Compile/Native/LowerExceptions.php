@@ -1061,8 +1061,9 @@ trait LowerExceptions
      * and stores its index back before every `ret`. One whose named calls all sit on raise paths (a throw's
      * constructor: a small callee inlined into a loop) drops the entry store and brackets each such call instead
      * (index + 1 before, index after), so its hot path only reads the word: an entry store and a ret store per inlined
-     * copy chain every iteration through the word. A frame without named calls stores nothing (calls to runtime
-     * helpers read the word as its caller left it, as before).
+     * copy chain every iteration through the word. A call to a runtime helper that may run program code counts as a named
+     * call here (that code names its frame into the entry below the word's index: ours, never our caller's). A frame
+     * without either stores nothing.
      */
     private function traceExit(): void
     {
@@ -1074,6 +1075,17 @@ trait LowerExceptions
         $isCall = [];
         foreach ($this->btCalls as $c) {
             $isCall[\spl_object_id($c)] = true;
+        }
+        /** @var array<int, bool> $named object ids of the named calls (a bracketed one also stores the file) */
+        $named = $isCall;
+        foreach ($this->f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                // a runtime helper that may run program code (a destructor, a Throwable's constructor, `__toString`): that
+                // code's frame takes the depth word's index and names itself into the entry below it, which must be ours
+                if ($op->op === 'call' && !isset($isCall[\spl_object_id($op)]) && (\str_starts_with($op->sym, 'nrt_raise_') || $this->helperMayThrow($op->sym))) {
+                    $isCall[\spl_object_id($op)] = true;
+                }
+            }
         }
         $hot = false;
         if ($isCall !== []) {
@@ -1092,8 +1104,9 @@ trait LowerExceptions
         }
         if ($hot) {
             $isCall = [];
-        } elseif ($this->btFile !== []) {
-            // no named call on the hot path (none at all, or raise paths only): the file goes beside each bracketed call
+        }
+        if ((!$hot || $this->btCalls === []) && $this->btFile !== []) {
+            // no named call on the hot path (none at all, or raise paths only): the file goes beside each bracketed named call
             foreach ($this->f->blocks as $b) {
                 $k = \array_search($this->btFile[1], $b->ops, true);
                 if ($k !== false) {
@@ -1123,9 +1136,11 @@ trait LowerExceptions
                     $a = $this->f->newVreg();
                     $out[] = new LirOp('adr', $a, [], 0, false, ObjectRuntime::BT_DEPTH);
                     $out[] = new LirOp('st', -1, [$this->btD1, $a], 0, false, 'bt');
-                    $fv = $this->f->newVreg();
-                    $out[] = new LirOp('adr', $fv, [], $this->btFile[0]->imm, false, $this->btFile[0]->sym);
-                    $out[] = new LirOp('st', -1, [$fv, $this->btEnt], 16);
+                    if (isset($named[\spl_object_id($op)])) {
+                        $fv = $this->f->newVreg();
+                        $out[] = new LirOp('adr', $fv, [], $this->btFile[0]->imm, false, $this->btFile[0]->sym);
+                        $out[] = new LirOp('st', -1, [$fv, $this->btEnt], 16);
+                    }
                 }
                 if ($hot && $op->op === 'ret') {
                     $a = $this->f->newVreg();
