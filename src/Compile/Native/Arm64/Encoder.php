@@ -286,10 +286,10 @@ final class Encoder implements CodeEncoder
             case 54:
                 return $this->pair(0x6D400000, $r, $imm);
             case 55:
-                $this->reloc($off, $in->sym, Reloc::PAGE21);
+                $this->reloc($off, $in->sym, Reloc::PAGE21 | ($in->imm << Reloc::ADDEND_SHIFT));
                 return 0x90000000 | $this->reg($r, 0);
             case 56:
-                $this->reloc($off, $in->sym, Reloc::PAGEOFF12);
+                $this->reloc($off, $in->sym, Reloc::PAGEOFF12 | ($in->imm << Reloc::ADDEND_SHIFT));
                 return 0x91000000 | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
             case 57:
                 return $this->alu(0x1E602800, $r);

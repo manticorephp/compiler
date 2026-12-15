@@ -5,6 +5,7 @@ namespace Compile\Native\MachO;
 use Compile\Native\Debug;
 use Compile\Native\Dwarf;
 use Compile\Native\Inst;
+use Compile\Native\Reloc;
 use Compile\Native\Target;
 use Compile\Native\Text;
 use Compile\Native\Unwind;
@@ -184,7 +185,13 @@ final class ObjectWriter
         $rel = [];
         $r0 = '';
         foreach ($t->relocAt as $i => $at) {
-            $r0 .= Text::le32($at & Text::OFF_MASK) . Text::le32($symIdx[$t->relocSym[$i]] | (1 << 27) | Target::machoReloc($at >> Text::TYPE_SHIFT));
+            $ty = $at >> Text::TYPE_SHIFT;
+            $add = $ty >> Reloc::ADDEND_SHIFT;
+            if ($add !== 0) {
+                // ARM64_RELOC_ADDEND (10) right before the PAGE21 / PAGEOFF12 it qualifies: the addend in r_symbolnum
+                $r0 .= Text::le32($at & Text::OFF_MASK) . Text::le32($add | (2 << 25) | (10 << 28));
+            }
+            $r0 .= Text::le32($at & Text::OFF_MASK) . Text::le32($symIdx[$t->relocSym[$i]] | (1 << 27) | Target::machoReloc($ty & Reloc::TYPE_MASK));
         }
         $rel[0] = $r0;
         $rel[2] = self::dataRelocs($pdOff, $relocs, $symIdx);

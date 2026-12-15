@@ -5,6 +5,7 @@ namespace Compile\Native\Elf;
 use Compile\Native\Debug;
 use Compile\Native\Dwarf;
 use Compile\Native\Inst;
+use Compile\Native\Reloc;
 use Compile\Native\Target;
 use Compile\Native\Text;
 use Compile\Native\Unwind;
@@ -186,7 +187,7 @@ final class ObjectWriter
 
         $relaText = '';
         foreach ($t->relocAt as $i => $at) {
-            $relaText .= Text::le64($at & Text::OFF_MASK) . Text::le64(($symIdx[$t->relocSym[$i]] << 32) | Target::elfReloc($at >> Text::TYPE_SHIFT)) . Text::le64(Target::elfAddend());
+            $relaText .= Text::le64($at & Text::OFF_MASK) . Text::le64(($symIdx[$t->relocSym[$i]] << 32) | Target::elfReloc(($at >> Text::TYPE_SHIFT) & Reloc::TYPE_MASK)) . Text::le64(Target::elfAddend() + ($at >> Text::TYPE_SHIFT >> Reloc::ADDEND_SHIFT));
         }
         $relaPd = '';
         $relaRw = '';

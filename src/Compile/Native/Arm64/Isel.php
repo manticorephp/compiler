@@ -8,6 +8,7 @@ use Compile\Native\Alloc;
 use Compile\Native\LirFunc;
 use Compile\Native\LirOp;
 use Compile\Native\Lower;
+use Compile\Native\Reloc;
 use Compile\Native\Runtime;
 use Compile\Native\Target;
 
@@ -622,9 +623,11 @@ final class Isel
         }
         if ($o === 'adr') {
             $d = $this->dstReg($op->dst);
-            $this->i('adrp', [$d], 0, $op->sym);
-            $this->i('addpo', [$d, $d], 0, $op->sym);
-            if ($op->imm !== 0) {
+            // a small offset rides in the relocations' addend (a string literal's bytes past its header: one `add` less)
+            $fold = $op->imm >= 0 && $op->imm <= Reloc::MAX_ADDEND ? $op->imm : 0;
+            $this->i('adrp', [$d], $fold, $op->sym);
+            $this->i('addpo', [$d, $d], $fold, $op->sym);
+            if ($op->imm !== $fold) {
                 $this->addImm('addi', $d, $d, $op->imm);
             }
             $this->writeBack($op->dst, $d);
