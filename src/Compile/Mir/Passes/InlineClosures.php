@@ -63,7 +63,8 @@ use Compile\Mir\While_;
  *
  * Runs AFTER {@see InferTypes} (callee / array-arg types are known) and BEFORE
  * {@see Monomorphize}; the caller re-runs InferTypes so the spliced / fused
- * expressions type from their (now concrete) operands.
+ * expressions type from their (now concrete) operands. In native builds that
+ * query backtraces, keep the calls so their PHP frames survive.
  *
  * Eligibility is deliberately narrow (the prelude / {@see emitInvoke} fallback
  * stays correct for everything skipped): captureless closure, body == a single
@@ -79,6 +80,7 @@ final class InlineClosures implements Pass
     /** @var array<string,int> closure fn name → capture count */
     private array $captureCount = [];
     private ?Module $module = null;
+    private bool $keepTraceFrames = false;
     private int $fuseCounter = 0;
     /** Rewriting a closure body: operator overloading only, no inlining / fusion. */
     private bool $opOnly = false;
@@ -102,6 +104,7 @@ final class InlineClosures implements Pass
     public function run(Module $module): Module
     {
         $this->module = $module;
+        $this->keepTraceFrames = $module->needsBacktrace && \Manticore\CompileArgs::$backend === 'native';
         $this->captureCount = $module->closureCaptures;
         $this->tpl = new TemplateReturns($module);
         // Snapshot the function list: synthesized fused loop fns are appended
@@ -549,6 +552,7 @@ final class InlineClosures implements Pass
 
     private function tryInline(Invoke_ $iv): ?Node
     {
+        if ($this->keepTraceFrames) { return null; }
         $cls = $iv->callee->type->class ?? '';
         if ($cls === '' || !isset($this->closures[$cls])) { return null; }
         if (($this->captureCount[$cls] ?? -1) !== 0) { return null; }
@@ -1218,6 +1222,7 @@ final class InlineClosures implements Pass
      */
     private function eligibleClosure(Node $closureArg, int $arity): ?FunctionDef
     {
+        if ($this->keepTraceFrames) { return null; }
         if ($closureArg->kind !== Node::KIND_CLOSURE) { return null; }
         $cls = $closureArg->type->class ?? '';
         if ($cls === '' || !isset($this->closures[$cls])) { return null; }
