@@ -1826,9 +1826,9 @@ trait LowerClosures
         $ek = $a instanceof \Compile\Mir\ArrayAccess_ || $a instanceof \Compile\Mir\StaticProp_ ? self::kind($a->type) : '';
         $typedStatic = $a instanceof \Compile\Mir\StaticProp_ && $this->staticKind($a->type, $a->global) === $ek && !isset($this->globalBinding[$a->global]);
         if (($typedStatic || ($a instanceof \Compile\Mir\ArrayAccess_ && self::kind($a->array->type) === 'a' && self::elemKind($a->array->type) !== 'c'))
-            && \in_array($ek, ['i', 'f', 's', 'a', 'o'], true) && $a->type->kind !== Type::KIND_BOOL && self::enumOf($a->type) === null) {
+            && \in_array($ek, ['i', 'f', 's', 'a', 'o'], true) && ($a->type->kind !== Type::KIND_BOOL || !$typedStatic) && self::enumOf($a->type) === null) {
             // an element of a raw-channel array (pinned: a local's buffer, LowerRefs::refArg), or a typed static property
-            // (its slot's address): a temp box of its value, written back after the call
+            // (its slot's address): a temp box of its value, written back after the call (a bool element: its 0 / 1 word)
             $addr = $typedStatic ? $this->staticBox($a, $ek, $a) : $this->refArg(new \Compile\Mir\Param('__dyn' . (string)$i, $a->type, true), $a);
             if ($ek === 'f') {
                 $fv = $this->f->newFvreg();
@@ -1836,7 +1836,9 @@ trait LowerClosures
                 $c = $this->boxFloat($fv);
             } else {
                 $w = $this->ldw($addr, 0);
-                if ($ek === 'i') {
+                if ($a->type->kind === Type::KIND_BOOL) {
+                    $c = $this->boxPayload($w, MemoryAbi::CELL_TAG_BOOL);
+                } elseif ($ek === 'i') {
                     $c = $this->boxInt($w);
                 } else {
                     $this->call($ek === 's' ? Runtime::RETAIN : ($ek === 'a' ? ArrayRuntime::RETAIN : ObjectRuntime::RETAIN), [$w], '');
