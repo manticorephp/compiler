@@ -772,14 +772,15 @@ What changed (one commit each, a guard in `tests/native` each):
 | change | guard |
 |---|---|
 | an `adr` offset ≤ 4095 rides in the PAGE21 / PAGEOFF12 addend (`ARM64_RELOC_ADDEND`, ELF RELA): a literal is adrp + add | `trace_call_size.sh` (no `add #0x20`) |
-| the depth word is stored at frame entry and restored before each `ret`, not before every call (13 → 8 per traced call) | `trace_call_size.sh` (g: 3535 → 2739 instructions) |
+| the depth word is stored at frame entry and restored before each `ret`, not before every call (13 → 8 per traced call); a frame whose named calls all sit on raise paths brackets them instead, and the protocol's ops do not count toward inlining | `trace_call_size.sh` (g: 3535 → 2739 instructions; no store before f's first branch) |
 | a call site's edge into an internal body passes the Throwable to `__nrt_exc_site` only; the marker class test and the line / file offsets live in the helper (~20 instructions less per site pad) | `site_pad_size.sh` (g: 6854 → 5852) |
 
 | app | `__text` before → after | build wall | peak RSS |
 |---|---|---|---|
-| symfony-demo | 524.4 → 474.2 MB (−9.6 %) | 497 → 522 s (machine load) | 7.7 → 7.1 GB |
-| laravel-app | 829.5 → 717.6 MB (−13.5 %) | 834 → 833 s | 8.8 → 9.1 GB |
+| symfony-demo | 524.4 → 473.3 MB (−9.7 %) | 497 → 509 s (machine load) | 7.7 → 7.7 GB |
+| laravel-app | 829.5 → 716.9 MB (−13.6 %) | 834 → 853 s (machine load) | 8.8 → 9.1 GB |
 
-Run time unchanged (bench/cases unserialize, fib, oop, dyn_dispatch, throw_catch, closures, strcat, json_decode_object:
-best-of-5 user time equal to 10 ms). Next by size: the name / line / file stores per traced call (8 instructions; the
+Run time unchanged: bench/cases unserialize, fib, oop, dyn_dispatch, throw_catch, closures, strcat, json_decode_object,
+best-of-7 user time equal to 10 ms; a traced loop of 9e7 small inlined calls 0.09 → 0.08 s, a traced loop through an
+inlined wrapper with a real call 0.26 → 0.27 s. Next by size: the name / line / file stores per traced call (8 instructions; the
 callee could write its own name), spill-slot reuse (far slots and frame size), `mov` coalescing at call arguments.
