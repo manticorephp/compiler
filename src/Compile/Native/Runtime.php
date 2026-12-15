@@ -108,6 +108,8 @@ final class Runtime
     private array $made = [];
     /** @var array<string, bool> */
     private array $throwMemo = [];
+    /** @var array<string, bool> */
+    private array $codeMemo = [];
     /** @var array<int, string> class id → name of every Throwable the program instantiates (`__nrt_uncaught`) */
     public array $throwables = [];
     /** Byte offset of `message` in the prelude Throwable layout; -1 = no exception objects (a bare value in x28). */
@@ -203,6 +205,42 @@ final class Runtime
     private function helper(string $name): LirFunc
     {
         return $this->made[$name] ??= $this->gen($name);
+    }
+
+    /**
+     * May helper `$sym` run program code: a destructor or drop (an indirect call), `__toString`, or a PHP function, itself or
+     * through a helper it reaches. A Throwable built by `nrt_raise_*` does not count: that helper brackets its constructor.
+     */
+    public function runsCode(string $sym): bool
+    {
+        if (isset($this->codeMemo[$sym])) {
+            return $this->codeMemo[$sym];
+        }
+        if (!\str_starts_with($sym, '__nrt_') || CycleRuntime::nothrow($sym)) {
+            return false;
+        }
+        /** @var array<string, bool> $seen */
+        $seen = [];
+        /** @var string[] $work */
+        $work = [$sym];
+        $runs = false;
+        while (!$runs && \count($work) > 0) {
+            $name = \array_pop($work);
+            if (isset($seen[$name])) {
+                continue;
+            }
+            $seen[$name] = true;
+            foreach ($this->helper($name)->blocks as $b) {
+                foreach ($b->ops as $op) {
+                    if ($op->op === 'calli' || ($op->op === 'call' && ($op->sym === CellRuntime::TOSTR || \str_starts_with($op->sym, 'php_')))) {
+                        $runs = true;
+                    } elseif ($op->op === 'call' && \str_starts_with($op->sym, '__nrt_') && !CycleRuntime::nothrow($op->sym)) {
+                        $work[] = $op->sym;
+                    }
+                }
+            }
+        }
+        return $this->codeMemo[$sym] = $runs;
     }
 
     /**

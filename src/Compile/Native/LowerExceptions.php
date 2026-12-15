@@ -213,6 +213,11 @@ trait LowerExceptions
     }
 
     /** Is a call to runtime helper `$sym` followed by a check? Read off the helper's own LIR. */
+    private function helperRunsCode(string $sym): bool
+    {
+        return $sym === 'nrt_carr' || $sym === 'nrt_oview' || $sym === 'nrt_hview' || ($this->rt !== null && $this->rt->runsCode($sym));
+    }
+
     private function helperMayThrow(string $sym): bool
     {
         // (the object views release arrays whose elements' destructors may throw: LowerObjects::oviewFunction)
@@ -1095,9 +1100,9 @@ trait LowerExceptions
         $named = $isCall;
         foreach ($this->f->blocks as $b) {
             foreach ($b->ops as $op) {
-                // a runtime helper that may run program code (a destructor, `__toString`; a raise helper brackets its own): that
+                // a runtime helper that may run program code (a destructor, `__toString`; not a raise: Runtime::runsCode): that
                 // code's frame takes the depth word's index and names itself into the entry below it, which must be ours
-                if ($op->op === 'call' && !isset($isCall[\spl_object_id($op)]) && $this->helperMayThrow($op->sym)) {
+                if ($op->op === 'call' && !isset($isCall[\spl_object_id($op)]) && $this->helperRunsCode($op->sym)) {
                     $isCall[\spl_object_id($op)] = true;
                 }
             }
