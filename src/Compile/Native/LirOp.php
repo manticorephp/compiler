@@ -92,7 +92,7 @@ final class LirOp
      */
     public function isTraceBook(): bool
     {
-        return ($this->op === 'st' && $this->sym === 'bt') || ($this->op === 'adr' && $this->sym === ObjectRuntime::BT_DEPTH);
+        return ($this->op === 'st' && ($this->sym === 'bt' || $this->sym === 'btn')) || ($this->op === 'adr' && $this->sym === ObjectRuntime::BT_DEPTH);
     }
 
     public function isCall(): bool

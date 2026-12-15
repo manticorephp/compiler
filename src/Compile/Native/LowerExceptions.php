@@ -82,6 +82,8 @@ trait LowerExceptions
     private bool $bt = false;
     /** @var array<string, string> callee symbol → php's frame name (`f`, `C->m`, `C::m`) */
     private array $btNames = [];
+    /** @var array<string, bool> callee symbol → it writes its own frame name into its caller's entry ({@see traceEntry}): a call site stores line and file only */
+    private array $btSelf = [];
     /** This frame's shadow-stack entry address and depth + 1 (-1 when not traced) */
     private int $btEnt = -1;
     private int $btD = -1;
@@ -952,6 +954,11 @@ trait LowerExceptions
             for ($p = \strpos($name, '__lsb'); $p !== false; $p = \strpos($name, '__lsb', $p + 1)) {
                 $lsb[\substr($name, 0, $p)][] = $name;
             }
+            // a body lowered with its own frame writes its name once at entry instead of every call site writing it
+            // (a generator's call reaches its creator, which has no frame; a hop has none either)
+            if (!$fd->isGenerator && $name !== '__main' && $this->btNames[self::symbol($name)] !== '' && !$this->btPassName($name)) {
+                $this->btSelf[self::symbol($name)] = true;
+            }
         }
         foreach ($this->ct->classes as $c => $cd) {
             foreach ($cd->methodMeta as $mn => $mm) {
@@ -982,10 +989,11 @@ trait LowerExceptions
         $this->rt->bss[ObjectRuntime::BT_DEPTH] = 8;
         $this->btD = $this->ldw($this->adrSym(ObjectRuntime::BT_DEPTH), 0);
         $n = $this->fd->name;
-        // a generator's resume steps (`foreach`, Generator methods) and a fiber's entry steps are hops too
-        $this->btPass = isset(self::$thunks[$n]) || isset(self::$dynHelpers[$n]) || isset(self::$cellHelpers[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF || $n === '__nat_call_meth' || $n === Routes::TRAV_ITER || $n === Routes::ITER_OF
-            || \str_starts_with($n, '__nat_gen_') || \str_starts_with($n, 'Generator__')
-            || $n === 'Fiber__enter' || $n === 'Fiber__natRun' || $n === 'Fiber__natCall' || $n === '__nat_fib_run';
+        $this->btPass = $this->btPassName($n);
+        $self = $this->genPhase === 0 && isset($this->btSelf[self::symbol($n)]);
+        if ($self && $this->btPass) {
+            throw new \LogicException('native: ' . $n . ': a hop marked as naming its own frame');
+        }
         $i = $this->f->newVreg();
         if ($this->btPass || $this->genPhase === 1) {
             // the caller's entry (its line stays): php shows no frame for the hop
@@ -1012,21 +1020,31 @@ trait LowerExceptions
         $this->btStore = new LirOp('st', -1, [$this->btD1, $this->adrSym(ObjectRuntime::BT_DEPTH)], 0, false, 'bt');
         $this->emit($this->btStore);
         $disp = $this->btNames[self::symbol($this->fd->name)] ?? '';
-        if (ObjectRuntime::$btShift === 6 && $this->genPhase === 0 && $disp !== '' && ($this->fd->params[0]->name ?? '') === 'this'
-            && ($this->localKind['this'] ?? '') === 'o') {
-            // `debug_backtrace`'s `object`: this method's `$this` into the entry naming its frame (the caller's), with
-            // the name it is valid beside; the name itself made exact (a virtual call site wrote its first target's)
-            $j = $this->f->newVreg();
-            $this->emit(new LirOp('addi', $j, [$this->btD], -1, true));
-            $this->emit(new LirOp('andi', $j, [$j], ObjectRuntime::BT_CAP - 1));
-            $jo = $this->f->newVreg();
-            $this->emit(new LirOp('lsli', $jo, [$j], ObjectRuntime::$btShift));
+        $obj = ObjectRuntime::$btShift === 6 && $this->genPhase === 0 && $disp !== '' && ($this->fd->params[0]->name ?? '') === 'this'
+            && ($this->localKind['this'] ?? '') === 'o';
+        if ($self || $obj) {
+            // this frame's name into the entry naming it (the caller's, ours less one entry, wrapped): one store here,
+            // none at the call sites ({@see traceCall}); exact where a virtual call site would have written its first
+            // target's. Inlined, the store takes the call site's entry instead ({@see Inline::inlineAt}).
+            // `debug_backtrace`'s `object`: this method's `$this` beside it, with the name it is valid beside
+            $jo = $this->aluK('andi', $this->aluK('addi', $o, -(1 << ObjectRuntime::$btShift)), (ObjectRuntime::BT_CAP - 1) << ObjectRuntime::$btShift);
             $pe = $this->alu('add', $this->adrSym(ObjectRuntime::BT), $jo);
             $nm = $this->lit($disp);
-            $this->emit(new LirOp('st', -1, [$nm, $pe], 0));
-            $this->emit(new LirOp('st', -1, [$this->local('this'), $pe], 24));
-            $this->emit(new LirOp('st', -1, [$nm, $pe], 32));
+            $this->emit(new LirOp('st', -1, [$nm, $pe], 0, false, $self ? 'btn' : ''));
+            if ($obj) {
+                $this->emit(new LirOp('st', -1, [$this->local('this'), $pe], 24));
+                $this->emit(new LirOp('st', -1, [$nm, $pe], 32));
+            }
         }
+    }
+
+    /** A dynamic call's hop: no frame of its own ({@see $btPass}) */
+    private function btPassName(string $n): bool
+    {
+        // a generator's resume steps (`foreach`, Generator methods) and a fiber's entry steps are hops too
+        return isset(self::$thunks[$n]) || isset(self::$dynHelpers[$n]) || isset(self::$cellHelpers[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF || $n === '__nat_call_meth' || $n === Routes::TRAV_ITER || $n === Routes::ITER_OF
+            || \str_starts_with($n, '__nat_gen_') || \str_starts_with($n, 'Generator__')
+            || $n === 'Fiber__enter' || $n === 'Fiber__natRun' || $n === 'Fiber__natCall' || $n === '__nat_fib_run';
     }
 
     /** Before a call to a program function: its frame name and our line into our entry, the depth past us. */
@@ -1035,7 +1053,7 @@ trait LowerExceptions
         $sym = $op->op === 'calli' ? \explode(',', $op->sym)[0] : $op->sym;
         if ($this->btEnt >= 0 && $this->btPass) {
             // a hop: the target's name only, and the depth back to the caller's for every call (an indirect one too)
-            if (isset($this->btNames[$sym])) {
+            if (isset($this->btNames[$sym]) && ($op->op === 'calli' || !isset($this->btSelf[$sym]))) {
                 $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0);
             }
             return;
@@ -1043,8 +1061,11 @@ trait LowerExceptions
         if ($this->btEnt < 0 || !isset($this->btNames[$sym])) {
             return;
         }
-        $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0);
-        $this->cur->ops[] = new LirOp('st', -1, [$this->kInt($this->curLine), $this->btEnt], 8);
+        if ($op->op === 'calli' || !isset($this->btSelf[$sym])) {
+            $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0);
+        }
+        // (marked: an inlined callee's own name store moves to this entry, {@see Inline::inlineAt})
+        $this->cur->ops[] = new LirOp('st', -1, [$this->kInt($this->curLine), $this->btEnt], 8, false, 'btl');
         $this->cur->ops[] = new LirOp('st', -1, [$this->fileLit(), $this->btEnt], 16);
         $this->btCalls[] = $op;
     }

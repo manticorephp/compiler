@@ -789,6 +789,15 @@ final class Inline
         $rets = $this->rets[$g->symbol] ??= EhVerify::retStates($g, $this->leaves);
         $ghot = $this->hot[$g->symbol] ??= self::hotBlocks($g);
         $d = $call->dst;
+        // the call site's shadow-stack entry (its line store, LowerExceptions::traceCall): the callee's own name store
+        // (`btn`, LowerExceptions::traceEntry) writes there, not through its address computed from the depth word
+        $ent = -1;
+        for ($i = \count($b->ops) - 1; $i >= 0; $i--) {
+            if ($b->ops[$i]->op === 'st' && $b->ops[$i]->sym === 'btl') {
+                $ent = $b->ops[$i]->srcs[1];
+                break;
+            }
+        }
         /** @var LirBlock[] $hotBlocks */
         $hotBlocks = [];
         /** @var LirBlock[] $coldBlocks */
@@ -818,8 +827,16 @@ final class Inline
                 foreach ($op->srcs as $s) {
                     $srcs[] = $map[$s] ?? $s + $ov;
                 }
+                $sym = $op->sym;
+                if ($op->op === 'st' && $sym === 'btn') {
+                    // (a copy is no callee's own store any more: a later inlining of this caller leaves it alone)
+                    $sym = 'bt';
+                    if ($ent >= 0) {
+                        $srcs[1] = $ent;
+                    }
+                }
                 $c = new LirOp($op->op, $op->dst >= 0 ? ($map[$op->dst] ?? $op->dst + $ov) : -1, $srcs,
-                    $op->op === 'fslot' ? $op->imm + $os : $op->imm, $op->hasImm, $op->sym, $op->cond,
+                    $op->op === 'fslot' ? $op->imm + $os : $op->imm, $op->hasImm, $sym, $op->cond,
                     $op->t1 >= 0 ? $op->t1 + $ob : -1, $op->t2 >= 0 ? $op->t2 + $ob : -1);
                 $c->line = $line;
                 $c->scope = $scope;
