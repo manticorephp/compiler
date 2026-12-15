@@ -4163,17 +4163,17 @@ final class Lower
             $this->switchLoose($n);
             return;
         }
-        if (!$fast && ($sk === 'c' || $sk === 's')) {
+        if (!$fast && \in_array($sk, ['c', 's', 'i', 'f'], true)) {
             // a computed cell subject (`switch ($o->p ?? null)`): evaluated once into a synthetic local, compared loosely,
             // an owned cell dropped on the way into the picked body. A computed string beside a non-literal arm (symfony
             // Yaml `switch ($line[$cursor])` with `case $quotation:`) goes the same way, boxed: the cell holds a fresh
-            // string's count
+            // string's count; so does a computed scalar compared loosely (Carbon `switch (round($fraction, 6))`)
             $c = $this->cellOf($n->subject);
-            $own = $sk === 's' ? $this->freshStr($n->subject) : $this->cellOwned($n->subject);
+            $own = $sk === 's' ? $this->freshStr($n->subject) : ($sk !== 'c' || $this->cellOwned($n->subject));
             $name = "\0swsub" . (string)$this->nCellRecv++;
             $this->locals[$name] = $c;
             $this->localKind[$name] = 'c';
-            $sw = new \Compile\Mir\Switch_(new LoadLocal($name, $sk === 's' ? Type::cell() : $n->subject->type), $n->arms);
+            $sw = new \Compile\Mir\Switch_(new LoadLocal($name, $sk === 'c' ? $n->subject->type : Type::cell()), $n->arms);
             $this->switchLoose($sw, $own ? $c : -1);
             return;
         }
