@@ -746,3 +746,40 @@ fresh `HOME` / `MANTICORE_HOME`, object / ThinLTO / build caches off.
 Native split (`MANTICORE_PHASE_TRACE=1`): stdlib index 92 ms (lexing all of `src/Runtime`, the largest single
 item: a disk cache keyed by compiler + file hash, like `PreludeDemand::definedFunctions`, is the next step),
 front end ~100 ms (one round, a 19.6 KB unit), backend 33 ms (115 functions), emit 10 ms, link 50 ms.
+
+### Measured: default output size (2026-12-15, `spike/native-backend-3`)
+
+The native backend has one pipeline: `-O` does not reach it (`Optimize::run` is the same at every level), so the size
+work goes into what it always emits. Instruction census of the symfony-demo binary at eeb11ae8f (`objdump` over the
+whole 524 MB `__text`, 131.1 M instructions):
+
+| what | instructions | share |
+|---|---|---|
+| shadow-stack bookkeeping per traced call (name 4, line 2, file 4, depth word 3; ~1.9 M traced calls) | ~24.7 M | ~19 % |
+| `adrp` (each with its `add`): 10.5 M, of which `nrt_bt` / depth word 2.2 M | ~21 M | ~16 % |
+| `add #32` after a string literal's adrp + add (the header) | 5.8 M | 4.4 % |
+| `mov` register-register (5.7 % into x0–x7: argument set-up), immediate 5.3 %, `xzr` 3.5 % | 24.8 M | 19 % |
+| `movk` (64-bit constants: class ids, NaN-box tags) | 7.8 M | 6 % |
+| spill `ldr` / `str` `[sp]` (+ 2.5 M prologue / epilogue pairs) | 4.9 M | 3.8 % |
+| far spill slots (> 4 KB frames: `mov` + `add xN, sp, xM` per access) | ~1.8 M | ~1.5 % |
+| dead constant defs overwritten in the block | ~0.1 % | |
+
+By symbol: user functions 63 %, closures 11 %, LSB clones 8 %, `__cellmm_` 7 %, `__cellp_R` 3.7 %, `__ndyn` 2.5 %,
+`__cellp_D` 1.8 %, `nrt_ocmp_in` 5.8 MB (1.1 %).
+
+What changed (one commit each, a guard in `tests/native` each):
+
+| change | guard |
+|---|---|
+| an `adr` offset ≤ 4095 rides in the PAGE21 / PAGEOFF12 addend (`ARM64_RELOC_ADDEND`, ELF RELA): a literal is adrp + add | `trace_call_size.sh` (no `add #0x20`) |
+| the depth word is stored at frame entry and restored before each `ret`, not before every call (13 → 8 per traced call) | `trace_call_size.sh` (g: 3535 → 2739 instructions) |
+| a call site's edge into an internal body passes the Throwable to `__nrt_exc_site` only; the marker class test and the line / file offsets live in the helper (~20 instructions less per site pad) | `site_pad_size.sh` (g: 6854 → 5852) |
+
+| app | `__text` before → after | build wall | peak RSS |
+|---|---|---|---|
+| symfony-demo | 524.4 → 474.2 MB (−9.6 %) | 497 → 522 s (machine load) | 7.7 → 7.1 GB |
+| laravel-app | 829.5 → 717.6 MB (−13.5 %) | 834 → 833 s | 8.8 → 9.1 GB |
+
+Run time unchanged (bench/cases unserialize, fib, oop, dyn_dispatch, throw_catch, closures, strcat, json_decode_object:
+best-of-5 user time equal to 10 ms). Next by size: the name / line / file stores per traced call (8 instructions; the
+callee could write its own name), spill-slot reuse (far slots and frame size), `mov` coalescing at call arguments.
