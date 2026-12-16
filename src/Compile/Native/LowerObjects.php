@@ -3041,13 +3041,27 @@ trait LowerObjects
     /**
      * Branch on class id `$cid` being one of `$ids` (an instanceof, a catch, a typed slot's object check): up to
      * {@see CID_INLINE} compares inline, else one `__nrt_cid_in` over the set's sorted table (content-named, shared program-wide).
-     * A compare chain per id was 24 bytes each: a `\Throwable` parameter of a trampoline compared ~70 ids.
+     * A compare chain per id was 24 bytes each: a `\Throwable` parameter of a trampoline compared ~70 ids. The class a
+     * site names (`$hot`: the catch type, the instanceof / parameter class) is compared inline first: the exact class is the
+     * common case, and the search call cost a throw-and-catch loop 12 %.
      * @param int[] $ids
+     * @param string[] $hot
      */
-    private function cidIn(int $cid, array $ids, LirBlock $yes, LirBlock $no): void
+    private function cidIn(int $cid, array $ids, LirBlock $yes, LirBlock $no, array $hot = []): void
     {
         $ids = \array_values(\array_unique($ids));
         \sort($ids);
+        if (\count($ids) > self::CID_INLINE) {
+            foreach ($hot as $h) {
+                $h = \ltrim($h, '\\');
+                if (!$this->ct->has($h) || $this->ct->isInterface($h) || !\in_array($this->ct->classId($h), $ids, true)) {
+                    continue;
+                }
+                $next = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($this->ct->classId($h))], 0, false, '', 'eq', $yes->id, $next->id));
+                $this->start($next);
+            }
+        }
         if (\count($ids) <= self::CID_INLINE) {
             foreach ($ids as $id) {
                 $next = $this->f->newBlock();
@@ -3365,7 +3379,7 @@ trait LowerObjects
         $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
         $cid = $this->f->newVreg();
         $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
-        $this->cidIn($cid, $ids, $yes, $join);
+        $this->cidIn($cid, $ids, $yes, $join, [(string)$n->class]);
         $this->start($yes);
         $this->emit(new LirOp('const', $d, [], 1));
         $this->start($join);

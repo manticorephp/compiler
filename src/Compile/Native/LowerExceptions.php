@@ -1615,7 +1615,7 @@ trait LowerExceptions
                 $set[$id] = true;
             }
         }
-        $this->cidIn($cid, \array_keys($set), $yes, $no);
+        $this->cidIn($cid, \array_keys($set), $yes, $no, $types);
     }
 
     /**

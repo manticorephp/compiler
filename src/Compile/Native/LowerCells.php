@@ -1550,7 +1550,7 @@ trait LowerCells
             $this->br($ok);
         } else {
             $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
-            $this->cidIn($cid, $this->ct->idsOf((string)$t->class), $ok, $bad);
+            $this->cidIn($cid, $this->ct->idsOf((string)$t->class), $ok, $bad, [(string)$t->class]);
         }
         $saved = $this->enterCold($bad);
         $this->raiseUsed['TypeError'] = true;

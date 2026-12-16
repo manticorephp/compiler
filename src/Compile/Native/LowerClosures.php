@@ -2532,7 +2532,7 @@ trait LowerClosures
         if ($k === 'o') {
             $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
             $hit = $this->f->newBlock();
-            $this->cidIn($cid, $this->ct->idsOf((string)$t->class), $hit, $bad);
+            $this->cidIn($cid, $this->ct->idsOf((string)$t->class), $hit, $bad, [(string)$t->class]);
             $this->start($hit);
         }
         $this->br($ok);
