@@ -1,0 +1,22 @@
+["ok"]
+TE
+TE
+TE
+TE
+called
+[1,2]
+called
+checked(): Return value must be of type array, string returned
+null
+null
+{"a":1}
+{"a":1}
+nullable(): Return value must be of type ?array, int returned
+union_nullable(): Return value must be of type ?array, int returned
+called
+bad(): Return value must be of type array, int returned
+closure rejected string
+NULL
+arrow rejected string
+NULL
+specialized rejected string
