@@ -892,6 +892,19 @@ trait LowerArrays
             return $d;
         }
         if ($kk === 'i') {
+            if (self::kind($n->type) === 'c' && \str_starts_with($this->fn, '__mc_rtramp_') && self::enumOf($n->array->type->element ?? Type::cell()) === null) {
+                // a trampoline's argument `$a[i]` (cold code, ~30k bodies in an app): one call for the lookup, the hint
+                // conversion and the reference unwrap; the miss raises here
+                $c = $this->cellMark($this->call(StdRuntime::ELEM_AT, [$a, $key], 'c'));
+                $miss = $this->f->newBlock();
+                $ok = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(StdRuntime::ELEM_MISS)], 0, false, '', 'eq', $miss->id, $ok->id));
+                $saved = $this->enterCold($miss);
+                $this->raise('OutOfBoundsException', $this->call(ArrayRuntime::KEY_MSG, [$key], 's'), true);
+                $this->cur = $saved;
+                $this->start($ok);
+                return $c;
+            }
             return $this->erasedRead($n, $a, $this->getInt($a, $key));
         }
         $mark = \count($this->tmpV);
