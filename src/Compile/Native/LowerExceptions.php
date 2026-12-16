@@ -955,7 +955,10 @@ trait LowerExceptions
             }
             // a body lowered with its own frame writes its name once at entry instead of every call site writing it
             // (a generator's call reaches its creator, which has no frame; a hop has none either)
-            if (!$fd->isGenerator && $name !== '__main' && $this->btNames[self::symbol($name)] !== '' && !$this->btPassName($name)) {
+            // A leaf keeps the call-site store: naming itself would cost it the depth load and both entry addresses, about
+            // five instructions per call more than the caller's store into an entry it already holds (hot small callees)
+            if (!$fd->isGenerator && $name !== '__main' && $this->btNames[self::symbol($name)] !== '' && !$this->btPassName($name)
+                && !$this->leafBody($fd->body)) {
                 $this->btSelf[self::symbol($name)] = true;
             }
         }
@@ -976,6 +979,24 @@ trait LowerExceptions
                 }
             }
         }
+    }
+
+    /** No call of a compiled function (a builtin's is none), method call, closure invocation or `new` anywhere in `$n`. */
+    private function leafBody(Node $n): bool
+    {
+        /** @var list<Node> $work */
+        $work = [$n];
+        while ($work !== []) {
+            $x = \array_pop($work);
+            if (($x instanceof Call && isset($this->callees[$x->function])) || $x instanceof \Compile\Mir\MethodCall_ || $x instanceof \Compile\Mir\StaticCall_ || $x instanceof \Compile\Mir\Invoke_
+                || $x instanceof \Compile\Mir\NewObj || $x instanceof \Compile\Mir\NewDynObj) {
+                return false;
+            }
+            foreach (\Compile\Mir\Walk::children($x) as $c) {
+                $work[] = $c;
+            }
+        }
+        return true;
     }
 
     /** At function entry, after the params: this frame's index and entry address. */
