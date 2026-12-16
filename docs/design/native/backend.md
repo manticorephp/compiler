@@ -837,10 +837,14 @@ unbracketed (bracketing them cost 7 % on the unserialize bench: a store-back blo
 
 Both apps serve byte-identical to php afterwards (demo: blog, post, login, login POST, admin, edit, edit POST; Laravel:
 `/`, `/up`). Bench (55 cases, best of 7, vs 917f39a1f): geomean 0.999; unserialize back to 1.00 after the raise-helper
-change above. Still slower: `typed_coerce` and `crc32` ~5 %: a traced leaf called in a loop now pays the callee-side
-name store (load the depth word, mask, step back one entry, mask again, store: about five instructions more per call
-than the caller's store into an entry it already had in a register). Fix candidates: a guard entry in front of `nrt_bt`
-so the caller's entry is ours less 32 bytes without the second mask, or keeping the call-site store for leaf callees.
+change above. `typed_coerce` and `crc32` were ~5 % slower: a traced leaf called in a loop paid the callee-side name
+store (load the depth word, mask, step back one entry, mask again, store: about five instructions more per call than the
+caller's store into an entry it already holds). A leaf (no call of a compiled function, method call, invocation or `new`
+in its MIR: `LowerExceptions::leafBody`) now keeps the call-site store; a guard entry in front of `nrt_bt` would save
+one of those instructions only. After it: geomean 0.996, `typed_coerce` 0.99, `crc32` 0.98 (A/B alternating, 21 runs,
+equal min on the noisy small cases); symfony-demo `__text` 415.3 → 415.5 MB (+0.04 %), bench cases' `__text` sum
+equal (10.766 → 10.764 MB). Linux arm64 (lima): trace, exc_, str, fiber_, gen_, crash_, json groups pass (one
+`new_dyn_registry` leak line fails with 917f39a1f too); the ELF objects carry `R_AARCH64_LDST64_ABS_LO12_NC`.
 
 By family (symfony-demo, 917f39a1f → 5c157509e, MB): user functions 218.4 → 186.5, LSB clones 39.6 → 35.4, rtramp
 36.9 → 32.5, other `__mc_` 36.2 → 34.2, `__cellmm_` 33.0 → 30.7, closures 29.6 → 26.5, `__ndyn` 26.6 → 25.1,
