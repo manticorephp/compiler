@@ -40,10 +40,8 @@ native compile). Plan row: `gaps.md` M8a. Async (prelude/async.php, io_poll.php)
 
 `prelude/native/fiber.php` is php's zend_fibers.c over the builtins (`LowerFibers::FIB_NAT`): stack / unstack, make,
 jump, ctx / unctx / main / save / load, cur (+1) / set / in, suspend, kill, env. The LLVM path's prelude/fiber.php is
-the model (same fields and switch bracketing); the native one differs where php differs from it:
-- php 8.5's FiberError messages: "Cannot get fiber return value: The fiber has not been started" / "…threw an
-  exception" (the LLVM prelude says "has not returned" for both: issue #767), states 0 init, 1 running,
-  2 suspended, 3 returned, 4 threw.
+the model (same fields and switch bracketing). Both use states 0 init, 1 running, 2 suspended, 3 returned, 4 threw,
+and report PHP's state-specific FiberError messages from `getReturn()`. The native prelude differs in these areas:
 - **Destruction** of a suspended fiber is php's unwinding: `__destruct` resumes it with the generators' destroy
   marker (`nrt_gen_kill`) raised at the suspension point; in a program with fibers **every** catch lets the marker
   pass (`genPass`, a compare per catch landing, only in fiber programs) and a throw from a finally run for it does not
