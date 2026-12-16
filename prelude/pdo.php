@@ -1904,7 +1904,9 @@ class PDOStatement implements IteratorAggregate
             return $o;
         }
 
-        $o = new $cls();
+        $name = \ltrim($cls, '\\');
+        $o = \strcasecmp($name, 'stdClass') === 0 ? new \stdClass() : __mc_refl_alloc($name, true);
+        if ($o === null) { throw new Error('Class "' . $cls . '" not found'); }
         for ($i = 0; $i < $n; $i++) {
             if ($i === $sk) { continue; }
             $k = $this->columnKey($i);

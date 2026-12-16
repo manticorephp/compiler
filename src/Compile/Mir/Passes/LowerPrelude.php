@@ -1055,10 +1055,15 @@ trait LowerPrelude
         $leaves = [];
         foreach ($this->walkableClassesDerivedFirst() as $cname) {
             $id = (string)$this->classTable[$cname]->classId;
-            $src .= 'function __mc_uninit_' . $id . '(): mixed { return __mc_new_uninit("' . $this->dqBody($cname) . "\"); }\n";
+            $class = $this->dqBody($cname);
+            $guard = $this->classTable[$cname]->isAbstract
+                ? 'if ($rejectAbstract) { throw new \Error("Cannot instantiate abstract class ' . $class . '"); } '
+                : '';
+            $src .= 'function __mc_uninit_' . $id . '(bool $rejectAbstract): mixed { ' . $guard
+                . 'return __mc_new_uninit("' . $class . '");' . " }\n";
             $rows[] = "'" . \addcslashes($cname, "'\\") . "' => " . (string)\count($leaves);
             $lower[] = "'" . \addcslashes(\strtolower($cname), "'\\") . "' => " . (string)\count($leaves);
-            $leaves[] = 'return __mc_uninit_' . $id . '();';
+            $leaves[] = 'return __mc_uninit_' . $id . '($rejectAbstract);';
         }
         // The name is looked up in a static map (data), then a balanced tree of integer
         // compares picks the arm: the crc32 tree with a string compare per leaf, once in
@@ -1067,7 +1072,7 @@ trait LowerPrelude
         return $src . "function __mc_uninit_ci(string \$cls): int {\n"
             . '  static $__lx = [' . \implode(', ', $lower) . "];\n"
             . "  return \$__lx[strtolower(\$cls)] ?? -1;\n}\n"
-            . "function __mc_uninit_by_name(string \$cls): mixed {\n"
+            . "function __mc_uninit_by_name(string \$cls, bool \$rejectAbstract = false): mixed {\n"
             . '  static $__ix = [' . \implode(', ', $rows) . "];\n"
             . "  \$__i = \$__ix[\$cls] ?? -1;\n"
             . "  if (\$__i < 0) { \$__i = __mc_uninit_ci(\$cls); }\n"
@@ -1167,9 +1172,9 @@ trait LowerPrelude
 
     private function reflAllocSrc(): string
     {
-        $src = "function __mc_refl_alloc(string \$cls): mixed {\n"
+        $src = "function __mc_refl_alloc(string \$cls, bool \$rejectAbstract = false): mixed {\n"
              . "  if (\$cls === 'stdClass') { return new \\stdClass(); }\n";
-        return $this->uninitArmsSrc() . $src . "  return __mc_uninit_by_name(\$cls);\n}\n";
+        return $this->uninitArmsSrc() . $src . "  return __mc_uninit_by_name(\$cls, \$rejectAbstract);\n}\n";
     }
 
     /**
