@@ -783,6 +783,14 @@ trait LowerPtab
     {
         $cid = $this->cellCid($c);
         $missB = $this->f->newBlock();
+        // the site cache keeps the visible row (class id, name) found (the scope is the helper's): a hit skips lookup and visibility
+        [$e, $hit, $icMiss] = $this->ptabIcProbe($cid, $nm);
+        $go = $this->f->newBlock();
+        $rw = $this->f->newVreg();
+        $this->start($hit);
+        $this->emit(new LirOp('mov', $rw, [$this->ldw($e, 16)]));
+        $this->br($go);
+        $this->start($icMiss);
         [$rec, $row] = $this->ptabLookup($cid, $nm, $missB);
         $vis = $this->f->newBlock();
         $hidden = $this->f->newBlock();
@@ -790,6 +798,16 @@ trait LowerPtab
         $this->start($hidden);
         $this->ptabHidden($rec, $row, $cid, $nm, MemoryAbi::PTAB_CLS_SET, $missB, null);
         $this->start($vis);
+        $this->emit(new LirOp('mov', $rw, [$row]));
+        $fill = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->ldw($nm, MemoryAbi::STRING_RC_OFFSET), $this->kInt(MemoryAbi::STRING_RC_IMMORTAL)], 0, false, '', 'eq', $fill->id, $go->id));
+        $this->start($fill);
+        $this->emit(new LirOp('st', -1, [$cid, $e], 0));
+        $this->emit(new LirOp('st', -1, [$nm, $e], 8));
+        $this->emit(new LirOp('st', -1, [$row, $e], 16));
+        $this->br($go);
+        $this->start($go);
+        $row = $rw;
         $cw = $this->ldw($row, MemoryAbi::PTAB_ROW_CODE);
         $kind = $this->aluK('andi', $cw, 0xFF);
         $b1 = $this->f->newBlock();

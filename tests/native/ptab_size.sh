@@ -3,7 +3,7 @@
 # unset over a cell receiver goes through shared helpers whose body reads `nrt_ptab` (class id, name -> row) instead of
 # switching over every class and every name. 30 classes x 6 names, read from global code and 6 class scopes (the private
 # `Hid::$k3` makes the reads per scope).
-# Measured: switches (NBE_OFF=ptab) 29 helpers 904.9 KB; table 29 helpers 70.0 KB.
+# Measured: switches (NBE_OFF=ptab) 29 helpers 904.9 KB; table 29 helpers 71.1 KB.
 #   [MC=compiler] bash tests/native/ptab_size.sh
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
