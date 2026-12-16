@@ -156,7 +156,15 @@ trait LowerCellShare
         self::$cellProbe = [];
         self::$cellNonPublic = [];
         self::$propClasses = [];
-        foreach ($classes as $cd) {
+        self::$npDecl = [];
+        self::$npAnc = [];
+        self::$parentOf = [];
+        foreach ($classes as $cn => $cd) {
+            if ($cd->parent !== '') {
+                self::$parentOf[(string)$cn] = $cd->parent;
+            }
+        }
+        foreach ($classes as $cn => $cd) {
             if (!$cd->isAbstract) {
                 foreach ($cd->propertyMeta as $meta) {
                     self::$propClasses[$meta->name] = (self::$propClasses[$meta->name] ?? 0) + 1;
@@ -166,9 +174,50 @@ trait LowerCellShare
                 if ($meta->visibility !== 'public') {
                     self::$cellNonPublic[(string)$slot] = true;
                     self::$cellNonPublic[$meta->name] = true;
+                    $d = $meta->declaringClass !== '' ? $meta->declaringClass : (string)$cn;
+                    foreach (['', (string)$slot, $meta->name] as $p) {
+                        self::$npDecl[$p][$d] = true;
+                        for ($k = $d; $k !== '' && !isset(self::$npAnc[$p][$k]); $k = self::$parentOf[$k] ?? '') {
+                            self::$npAnc[$p][$k] = true;
+                        }
+                    }
                 }
             }
         }
+    }
+
+    /** @var array<string, array<string, bool>> property name ('' any) → the classes declaring it non-public */
+    private static array $npDecl = [];
+    /** @var array<string, array<string, bool>> property name ('' any) → those classes and their ancestors */
+    private static array $npAnc = [];
+    /** @var array<string, string> class → parent */
+    private static array $parentOf = [];
+
+    /**
+     * The scope key of a shared property read / isset helper (`$prop` null: a dynamic name): a method scope `m:C` whose class
+     * can see no non-public property of that name — C neither declares one, nor extends or is extended by a class that
+     * does ({@see visibleFrom}) — reads it as global code does, so it shares the global helper (''). A read's errors do
+     * not name the scope; an unset's readonly errors do (it keeps its scope).
+     */
+    private static function readScopeKey(string $scope, ?string $prop): string
+    {
+        $p = $prop ?? '';
+        if (!isset(self::$npDecl[$p])) {
+            return '';
+        }
+        if (!\str_starts_with($scope, 'm:') || \str_contains(\substr($scope, 2), ':')) {
+            return $scope;
+        }
+        $cls = \substr($scope, 2);
+        if (isset(self::$npAnc[$p][$cls])) {
+            return $scope;
+        }
+        for ($k = $cls; $k !== ''; $k = self::$parentOf[$k] ?? '') {
+            if (isset(self::$npDecl[$p][$k])) {
+                return $scope;
+            }
+        }
+        return '';
     }
 
     /**
@@ -256,7 +305,7 @@ trait LowerCellShare
             $k = self::$cellProbe[\spl_object_id($n)] ?? 'R';
             if ($k !== 'u') {
                 $q = $k === 'R' && isset(self::$cellQuiet[\spl_object_id($n)]);
-                $key = self::$cellNonPublic !== [] ? $scope : '';
+                $key = self::readScopeKey($scope, null);
                 $stem = $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell';
                 $k = $k === 'i' ? 'D' : 'R';
                 self::$cellWant[self::cellHelperName($k, '', $q, Type::string_(), $key, $stem)] = new CellHelperSpec($k, '', $q, Type::string_(), $fd->name, null);
@@ -270,9 +319,9 @@ trait LowerCellShare
         if (self::kind($n->object->type) !== 'c' && !$rb) {
             return;
         }
-        $key = isset(self::$cellNonPublic[$n->property]) ? $scope : '';
-        $stem = $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell';
         $k = self::$cellProbe[\spl_object_id($n)] ?? 'r';
+        $key = $k === 'u' ? (isset(self::$cellNonPublic[$n->property]) ? $scope : '') : self::readScopeKey($scope, $n->property);
+        $stem = $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell';
         if ($k === 'r') {
             // a read keeps its inline switch while few classes declare the name: the owned result a helper hands back is a
             // frame-held slot, which a fiber abandoned while suspended never drops (leak_fiber), where the inline string
@@ -528,7 +577,7 @@ trait LowerCellShare
             if ($scope === '') {
                 return '';
             }
-            $key = isset(self::$cellNonPublic[$prop]) ? $scope : '';
+            $key = $k === 'u' ? (isset(self::$cellNonPublic[$prop]) ? $scope : '') : self::readScopeKey($scope, $prop);
             $h = self::cellHelperName($k, $prop, $quiet, null, $key . ($thisRecv ? '|this' : ''), $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell');
         }
         return isset($this->callees[$h]) && isset(self::$cellHelpers[$h]) ? $h : '';
@@ -544,7 +593,7 @@ trait LowerCellShare
         if ($scope === '') {
             return '';
         }
-        $key = self::$cellNonPublic !== [] ? $scope : '';
+        $key = self::readScopeKey($scope, null);
         $h = self::cellHelperName($k, '', $quiet, Type::string_(), $key, $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell');
         return isset($this->callees[$h]) && isset(self::$cellHelpers[$h]) ? $h : '';
     }
