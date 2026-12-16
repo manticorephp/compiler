@@ -782,7 +782,9 @@ trait LowerClosures
             }
         }
         if ($user && $n instanceof \Compile\Mir\MethodCall_ && $n->direct === '' && $n->object->type->kind === Type::KIND_CELL && isset($byName[self::MRES])) {
-            // a cell method call through the method-name table ({@see LowerCellObjects::cellTabCall})
+            // a cell method call through the method-name table ({@see LowerCellObjects::cellTabCall}); user code only, as the
+            // table serves user sites alone (a stdlib body is no body in the walk that collects the stdlib's demand)
+            self::$cellCallNames[$n->method] = true;
             $need[] = self::MRES;
             $need[] = self::MMSG;
             $need[] = self::MMISS;
@@ -980,19 +982,10 @@ trait LowerClosures
     }
 
     /**
-     * Once the walk has run dry in a program with dynamic calls: thunks for every function a string may name (the
-     * program's own), for the methods string literals name on instantiated classes (callable arrays) and on
-     * classes `'C::m'` literals name, and for `__invoke`. Returns the new names to walk (bodies and thunks).
-     * A method named only by a computed string is callable when some user code builds a callable array with a
-     * computed name ({@see $allMethods}: every method of the instantiated classes gets a thunk).
-     * @param array<string, FunctionDef> $byName
-     * @param array<string, bool> $externs
-     * @return string[]
-     */
-    /**
-     * The method-name table's demand (docs/design/native/name-tables.md): for every name some site calls on a cell
-     * receiver (and `__call`), each live class's body of it gets a thunk and a table 1 row, incrementally (new names ×
-     * every live class, new classes × the names so far). Returns the new names to walk.
+     * The method-name table's demand (docs/design/native/name-tables.md): for every name user code calls on a cell
+     * receiver that enough live classes answer ({@see cellTabMin}), and `__call`, each live class's body of it gets a
+     * thunk and an `nrt_mtab` row, incrementally (new names × every live class, new classes × the names so far). Returns
+     * the new names to walk.
      * @param array<string, FunctionDef> $byName
      * @return string[]
      */
@@ -1000,7 +993,7 @@ trait LowerClosures
     {
         /** @var string[] $out */
         $out = [];
-        if (self::$cellCallNames === []) {
+        if (self::$cellCallNames === [] || \str_contains((string)\getenv('NBE_OFF'), 'mtab')) {
             return $out;
         }
         /** @var array<string, bool> $failed method bodies no thunk can take */
@@ -1124,6 +1117,16 @@ trait LowerClosures
         }
     }
 
+    /**
+     * Once the walk has run dry in a program with dynamic calls: thunks for every function a string may name (the
+     * program's own), for the methods string literals name on instantiated classes (callable arrays) and on
+     * classes `'C::m'` literals name, and for `__invoke`. Returns the new names to walk (bodies and thunks).
+     * A method named only by a computed string is callable when some user code builds a callable array with a
+     * computed name ({@see $allMethods}: every method of the instantiated classes gets a thunk).
+     * @param array<string, FunctionDef> $byName
+     * @param array<string, bool> $externs
+     * @return string[]
+     */
     private static function callableRound(array &$byName, ClassTable $ct, bool $collect, array &$externs): array
     {
         foreach (self::$knownInvokes as $fn => $_) {

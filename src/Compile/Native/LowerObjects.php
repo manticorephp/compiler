@@ -502,7 +502,6 @@ trait LowerObjects
             // a cell receiver: every instantiated class's body of the method ({@see LowerCellObjects::cellMethodCall});
             // a class the walk finds instantiated later gets it then ({@see lateCallees})
             self::$lateCell[$n->method] = true;
-            self::$cellCallNames[$n->method] = true;
             foreach (self::cellArms('c' . $n->method, $ct, true) as $c) {
                 $out[] = $ct->methodFn($c, $n->method);
                 $out[] = $ct->methodFn($c, '__call');
