@@ -397,9 +397,9 @@ final class ClassDef
      *  {@see \Compile\MemoryAbi::RMETA_FLAG_INTERNAL}. */
     public bool $isInternal = false;
 
-    /** Typed instance properties php starts UNINITIALIZED: a native type, no
-     *  default, not promoted, not hooked. This class's own view (inherited +
-     *  own); a read of one that was never written throws. Filled at lowering.
+    /** Typed instance properties that may still be uninitialized at a read.
+     *  Includes inherited slots and typed promoted slots when allocation can
+     *  bypass the constructor. A read of one that was never written throws.
      *  @var array<string, bool> */
     public array $propertyMaybeUninit = [];
 

@@ -70,8 +70,8 @@ bits (`-1`: the classes declaring the name differ, then `$cv[cid][id]`), `__mc_u
 `__mc_unser_fix` widens or raises the TypeError (`__mc_unser_msg` names the declaring class). A shadowed private slot's
 arm checks inline.
 
-Still different from php: a class without a bag drops a name php creates as a dynamic property (#931); a promoted
-property the payload leaves out reads its zero instead of raising (#930).
+A typed property promoted by the class's own constructor stays uninitialized when the payload omits it.
+A class without a bag still drops a name php creates as a dynamic property (#931).
 `tests/native/cases/unserialize_store_table.php` covers the table.
 
 ## Reuse

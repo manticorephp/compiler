@@ -1,2 +1,13 @@
 Error: Typed property R::$x must not be accessed before initialization
 Error: Typed property R::$a must not be accessed before initialization
+Error: Typed property R::$n must not be accessed before initialization
+int(0)
+array(0) {
+}
+NULL
+int(42)
+int(1)
+array(0) {
+}
+NULL
+int(42)
