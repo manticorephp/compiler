@@ -183,6 +183,25 @@ final class Routes
      */
     public static function constructHelpers(array $toks, int $i, int $n): array
     {
+        $out = self::syntaxHelpers($toks, $i, $n);
+        $t = $toks[$i];
+        if ($t->kind === TokenKind::Identifier && $i > 0 && $i + 1 < $n && $toks[$i + 1]->kind === TokenKind::OpenParen
+            && ($toks[$i - 1]->kind === TokenKind::Arrow || $toks[$i - 1]->kind === TokenKind::NullsafeArrow)) {
+            // `$o->m(args)`: on a cell receiver, through the method-name table (LowerCellObjects::cellTabCall)
+            $out[] = Lower::MRES;
+            $out[] = Lower::MMSG;
+            $out[] = Lower::MMISS;
+            $out[] = Lower::MMAGIC;
+        }
+        return $out;
+    }
+
+    /**
+     * @param \Lexer\Token[] $toks
+     * @return string[]
+     */
+    private static function syntaxHelpers(array $toks, int $i, int $n): array
+    {
         $t = $toks[$i];
         $nk = $i + 1 < $n ? $toks[$i + 1]->kind : '';
         if ($t->kind === TokenKind::OpenBrace && $i > 0 && ($toks[$i - 1]->kind === TokenKind::Arrow || $toks[$i - 1]->kind === TokenKind::NullsafeArrow)) {

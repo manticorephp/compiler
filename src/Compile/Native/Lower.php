@@ -986,6 +986,7 @@ final class Lower
             }
         }
         self::$dead = \array_merge($arms, $uninitDead);
+        self::cellTabCover($ct, $seen);
         return $out;
     }
 

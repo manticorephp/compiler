@@ -408,7 +408,10 @@ trait LowerCellShare
             return null;
         }
         $l = \strtolower($n->method);
-        $key = isset(self::$cellNonPublicM[$l]) ? $scope : '';
+        // the method-name table serves the name (docs/design/native/name-tables.md): one helper for every scope, the scope
+        // a run-time operand; php's ArgumentCountError is the thunk's
+        $tab = !$rb && (self::$cellTabMemo[$l] ?? false) && !\str_contains($scope, ':r') && !\str_contains($scope, ':u');
+        $key = isset(self::$cellNonPublicM[$l]) && !$tab ? $scope : '';
         $stem = $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell';
         $args = [];
         foreach ($n->args as $a) {
@@ -416,13 +419,13 @@ trait LowerCellShare
         }
         // (a rebound `$this->m()` site asks a cell, or nothing: {@see reboundCall})
         $res = self::cellMethodResult($rb && self::kind($n->type) !== '' ? Type::cell() : $n->type);
-        $short = self::cellMethShort($n);
-        $sig = $n->method . '|' . \implode(',', \array_map(static fn(Type $t): string => $t->toString(), $args)) . '|' . $res->toString() . '|' . (string)$n->srcArgc . ($short ? '|short' : '');
-        $tk = $key . ($rb ? '|this' : '');
+        $short = !$tab && self::cellMethShort($n);
+        $sig = $n->method . '|' . \implode(',', \array_map(static fn(Type $t): string => $t->toString(), $args)) . '|' . $res->toString() . '|' . (string)$n->srcArgc . ($short ? '|short' : '') . ($tab ? '|tab' : '');
+        $tk = $key . ($rb ? '|this' : '') . ($tab ? '|tab' : '');
         $hm = self::cellHelperName('m', $sig, false, null, $tk, $stem);
         $hk = $mode === 2 ? self::cellHelperName('k', $n->method, false, null, $tk, $stem) : '';
-        return [$hm, $hk, new CellHelperSpec('m', $n->method, false, null, $owner, null, $args, $res, $n->srcArgc, $short, $rb),
-            new CellHelperSpec('k', $n->method, false, null, $owner, null, [], null, -1, false, $rb)];
+        return [$hm, $hk, new CellHelperSpec('m', $n->method, false, null, $owner, null, $args, $res, $n->srcArgc, $short, $rb, $tab),
+            new CellHelperSpec('k', $n->method, false, null, $owner, null, [], null, -1, false, $rb, $tab)];
     }
 
     /**
@@ -489,6 +492,15 @@ trait LowerCellShare
                 if ($sp->short) {
                     $p[] = new Param('__at', Type::string_());
                 }
+                if ($sp->tab) {
+                    // the calling scope: its class id (0 global, -1 every member visible) and name ({@see LowerCellObjects::cellTabCall})
+                    $p[] = new Param('__scope', Type::int_());
+                    $p[] = new Param('__sname', Type::string_());
+                    if ($k === 'm') {
+                        // the site's record for the thunk's ArgumentCountError text ({@see dynSite})
+                        $p[] = new Param('__site', Type::int_());
+                    }
+                }
                 foreach ($p as $pp) {
                     $pp->nullHinted = true;
                 }
@@ -543,6 +555,10 @@ trait LowerCellShare
     private static function cellRegister(string $h, CellHelperSpec $sp): void
     {
         self::$cellHelpers[$h] = $sp;
+        if ($sp->tab) {
+            // (shared by every scope: the scope is an operand)
+            return;
+        }
         // (the scope is the name's prefix; the bind flags are read by name, the key made owners of one scope agree on them)
         if (isset(self::$bound[$sp->owner])) {
             self::$bound[$h] = self::$bound[$sp->owner];
@@ -700,6 +716,9 @@ trait LowerCellShare
         $args = [new LoadLocal($this->bindCellRecv($c), Type::cell())];
         foreach ($extra as $e) {
             $args[] = $e;
+        }
+        if (self::$cellHelpers[$h]->tab) {
+            $args = \array_merge($args, $this->cellTabScope());
         }
         $call = new Call($h, $args, $k === 'g' || $k === 'r' || $k === 'R' ? Type::cell() : ($k === 'c' ? Type::int_() : ($k === 'u' || $k === 'n' || $k === 'o' || $k === 'k' ? Type::void() : Type::bool_())));
         $call->line = $line;

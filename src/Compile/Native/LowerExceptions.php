@@ -606,8 +606,9 @@ trait LowerExceptions
                 $this->emit(new LirOp('st', -1, [$this->fileLit(), $this->btEnt], 16));
                 $args[] = $this->btD1;
             } else {
-                // (a cell helper's own entry, written by its caller, names a frame php does not have: the frames above it)
-                $args[] = isset(self::$cellHelpers[$this->fn]) ? $this->aluK('addi', $this->btD, -1) : $this->btD;
+                // (a cell helper's own entry, written by its caller, names a frame php does not have: the frames above it; the
+                // method-name lookup's raise is the site's, whose call has no frame yet)
+                $args[] = isset(self::$cellHelpers[$this->fn]) || $this->fn === self::MRES ? $this->aluK('addi', $this->btD, -1) : $this->btD;
             }
         }
         $this->emit(new LirOp('call', -1, $args, 0, false, $this->raiseHelperSym($class, $this->btEnt >= 0)));
@@ -942,7 +943,7 @@ trait LowerExceptions
         $lsb = [];
         foreach ($this->callees as $name => $fd) {
             $name = (string)$name;
-            if (isset(self::$dynHelpers[$name])) {
+            if (isset(self::$dynHelpers[$name]) || $name === self::MRES || $name === self::MMSG || $name === self::MMISS || $name === self::MMAGIC) {
                 continue;
             }
             // php's name: a specialisation (`array_map$mono$…`) is its base's, a closure `C::{closure:C::m():7}`
@@ -1069,7 +1070,7 @@ trait LowerExceptions
     private function btPassName(string $n): bool
     {
         // a generator's resume steps (`foreach`, Generator methods) and a fiber's entry steps are hops too
-        return isset(self::$thunks[$n]) || isset(self::$dynHelpers[$n]) || isset(self::$cellHelpers[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF || $n === '__nat_call_meth' || $n === Routes::TRAV_ITER || $n === Routes::ITER_OF
+        return isset(self::$thunks[$n]) || isset(self::$dynHelpers[$n]) || isset(self::$cellHelpers[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF || $n === '__nat_call_meth' || $n === self::MRES || $n === self::MMAGIC || $n === Routes::TRAV_ITER || $n === Routes::ITER_OF
             || \str_starts_with($n, '__nat_gen_') || \str_starts_with($n, 'Generator__')
             || $n === 'Fiber__enter' || $n === 'Fiber__natRun' || $n === 'Fiber__natCall' || $n === '__nat_fib_run';
     }

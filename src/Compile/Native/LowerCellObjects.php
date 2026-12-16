@@ -439,6 +439,16 @@ trait LowerCellObjects
         $m = $n->method;
         $mark = \count($this->tmpV);
         [$c, $owned] = $this->cellRecv($n->object, $n->args);
+        $tsp = $this->inCellHelper ? (self::$cellHelpers[$this->fn] ?? null) : null;
+        if ($tsp !== null && $tsp->tab) {
+            // a table-backed helper's body: the lookup (`k`), or the lookup and the call (`m`)
+            $d = $this->cellTabCall($n, $c, $tsp->kind === 'k');
+            $this->truncTmp($mark);
+            if ($owned) {
+                $this->cellDrop($c);
+            }
+            return $d;
+        }
         $shared = $this->cellShareMeth($n);
         if ($shared !== null) {
             // the arms are the shared helper's: the receiver and the arguments are the site's ({@see LowerCellShare})
@@ -446,7 +456,10 @@ trait LowerCellObjects
                 $this->cellShareCall($shared[1], $c, $n->line);
             }
             $sargs = \array_merge([new LoadLocal($this->bindCellRecv($c), Type::cell())], $n->args);
-            if (self::cellMethShort($n)) {
+            if (self::$cellHelpers[$shared[0]]->tab) {
+                $sargs = \array_merge($sargs, $this->cellTabScope());
+                $sargs[] = new \Compile\Mir\Call('__nat_dsite', [new \Compile\Mir\StringConst($this->dynSiteAt($n->line), Type::string_())], Type::int_());
+            } elseif (self::cellMethShort($n)) {
                 $sargs[] = new \Compile\Mir\StringConst($this->fd->file !== '' && $n->line > 0 ? ' in ' . $this->fd->file . ' on line ' . (string)$n->line : '', Type::string_());
             }
             $call = new \Compile\Mir\Call($shared[0], $sargs, $want === '' ? Type::void() : self::cellMethodResult($n->type));
@@ -622,6 +635,100 @@ trait LowerCellObjects
         return $d;
     }
 
+    /**
+     * A table-backed method-call helper's scope operands for the function being lowered: its class id (0 global code,
+     * {@see MemoryAbi::MTAB_SCOPE_ANY} for a bound closure, which sees every member as {@see visibleFrom} has it) and name.
+     * @return Node[]
+     */
+    private function cellTabScope(): array
+    {
+        $cls = $this->fnClass();
+        $scope = isset(self::$bound[$this->fn]) ? MemoryAbi::MTAB_SCOPE_ANY : ($cls === '' ? 0 : $this->ct->classId($cls));
+        return [new IntConst($scope, Type::int_()), new \Compile\Mir\StringConst($cls === '' ? '' : \ltrim($this->ct->classes[$cls]->display(), '\\'), Type::string_())];
+    }
+
+    /**
+     * The body of a table-backed method-call helper ({@see LowerCellShare::cellMethodHelpers}), `$c->m(args)` through the
+     * method-name table: the helper's inline cache by (class id, calling scope); on a miss (or a non-object)
+     * `__nat_meth_res` — the row's lookup and visibility from the scope operand, the cache fill, php's Error for a
+     * non-object or an undefined / inaccessible method. A lookup helper (`$lookup`) stops there: its site runs the arguments
+     * after it. Else the arguments (the helper's parameters) boxed into the frame's argument slots and one call of the
+     * entry's thunk `(env, argc, argv, object, entry)` (a `__call` class's entry holds `__nat_magic_call`); the value is the
+     * result cell converted to the helper's result type (owned).
+     */
+    private function cellTabCall(MethodCall_ $n, int $c, bool $lookup): int
+    {
+        $m = $n->method;
+        $live = $n->ownLive !== [] ? $n->ownLive : $this->stmtLive;
+        $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        $scope = $this->expr(new LoadLocal('__scope', Type::int_()));
+        $sym = 'nrt_mic_' . $this->f->symbol . '_' . (string)$this->f->nextVreg;
+        $this->rt->bss[$sym] = MemoryAbi::MTAB_IC_SLOTS * MemoryAbi::MTAB_IC_ENTRY;
+        $ic = $this->adrSym($sym);
+        $e = $this->f->newVreg();
+        $got = $this->f->newBlock();
+        $miss = $this->f->newBlock();
+        $obj = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $miss->id, $obj->id));
+        $this->start($obj);
+        $key = $this->icKey($this->cellCid($c), $scope);
+        $this->emit(new LirOp('mov', $e, [$this->icSlot($ic, $key)]));
+        $this->emit(new LirOp('cbr', -1, [$this->ldw($e, 0), $key], 0, false, '', 'eq', $got->id, $miss->id));
+        $this->start($miss);
+        $r = $this->f->newVreg();
+        $this->emit(new LirOp('call', $r, [$c, $this->lit($m), $this->lit(\strtolower($m)), $scope, $this->expr(new LoadLocal('__sname', Type::string_())), $ic], 0, false, self::symbol(self::MRES)));
+        $this->checkExc($live);
+        $this->emit(new LirOp('mov', $e, [$r]));
+        $this->br($got);
+        $this->start($got);
+        if ($lookup) {
+            return $this->kInt(0);
+        }
+        // (the arguments are the helper's parameters: nothing between the lookup and the call refills the cache)
+        $th = $this->ldw($e, MemoryAbi::MTAB_IC_THUNK);
+        $env = $this->alu('and', $p, $this->ldw($e, MemoryAbi::MTAB_IC_MASK));
+        $mark = \count($this->tmpV);
+        /** @var array<int, array{0: string, 1: int}> $rel */
+        $rel = [];
+        /** @var int[] $vals */
+        $vals = [];
+        foreach ($n->args as $a) {
+            [$v, $raw] = $this->boxNode($a);
+            if ($this->cellOwned($a)) {
+                $this->pushTmp($v, 'c');
+                $rel[] = ['c', $v];
+            } elseif ($raw >= 0 && $this->rawRel($a) !== '') {
+                $this->pushTmp($raw, $this->rawRel($a));
+                $rel[] = [$this->rawRel($a), $raw];
+            }
+            $vals[] = $v;
+        }
+        $argc = \count($vals);
+        $base = $this->slotTop;
+        $argv = $this->kInt(0);
+        if ($argc > 0) {
+            $this->slotTop += $argc;
+            $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+            $argv = $this->fslot($base);
+            foreach ($vals as $i => $v) {
+                $this->emit(new LirOp('st', -1, [$v, $argv], 8 * $i));
+            }
+        }
+        $this->emit(new LirOp('st', -1, [$this->expr(new LoadLocal('__site', Type::int_())), $this->adrSym(self::DYN_SITE)], 0));
+        $out = $this->cellMark($this->f->newVreg());
+        $this->emit(new LirOp('calli', $out, [$th, $env, $this->kInt($argc), $argv, $c, $e], 0, false, self::symbol(self::MMAGIC) . ',*'));
+        $this->slotTop = $base;
+        $this->checkExc($live);
+        $this->truncTmp($mark);
+        foreach ($rel as [$k, $v]) {
+            $this->releaseKind($k, $v);
+        }
+        if (self::kind($n->type) === '') {
+            $this->cellDrop($out);
+            return $this->kInt(0);
+        }
+        return $this->cellResult($n->type, $out);
+    }
     /**
      * The arguments of `$n` for target `$fd` (the front end typed them against no signature): an argument of
      * another type than its parameter goes through php's coercion as a cell ({@see LowerCells::cellArg}); too few

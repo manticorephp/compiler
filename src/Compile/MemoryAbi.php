@@ -320,6 +320,41 @@ final class MemoryAbi
      */
     public const THUNK_REF_ARGC = 1 << 41;
 
+    /**
+     * Native method-name table (docs/design/native/name-tables.md): `nrt_mtab` `{cid, class record}*` sorted by class id,
+     * a class record `[n, {name hash, row}*n]` sorted by hash, a row of these word offsets (MASK: the receiver mask, 0 for a static method). Visibility 0 public,
+     * 1 protected, 2 private; the related ids `[n, id*]` (sorted) of a protected row are its declaring class's ancestors
+     * and descendants.
+     */
+    public const MTAB_ROW_NAME = 0;
+    public const MTAB_ROW_THUNK = 8;
+    public const MTAB_ROW_MASK = 16;
+    public const MTAB_ROW_VIS = 24;
+    public const MTAB_ROW_DECL = 32;
+    public const MTAB_ROW_REL = 40;
+    /** the declaring class's display name (an Error's text) */
+    public const MTAB_ROW_DNAME = 48;
+    public const MTAB_ROW_SIZE = 56;
+    /**
+     * A cell method-call helper's inline cache: {@see MTAB_IC_SLOTS} direct-mapped entries `(key, thunk, receiver mask, method
+     * name)`. The key: the class id, plus the calling scope's class id + 1 shifted by {@see MTAB_IC_KEY_SHIFT}; its slot: the
+     * two halves xor-ed, modulo the slots.
+     */
+    public const MTAB_IC_ENTRY = 32;
+    public const MTAB_IC_ENTRY_SHIFT = 5;
+    public const MTAB_IC_SLOTS = 8;
+    public const MTAB_IC_THUNK = 8;
+    public const MTAB_IC_MASK = 16;
+    public const MTAB_IC_NAME = 24;
+    public const MTAB_IC_KEY_SHIFT = 32;
+    /**
+     * The fewest live classes answering a method name for its cell calls to go through the method-name table; fewer keep the
+     * class switch (a direct call per arm: no boxed arguments through a thunk). `NBE_MTAB_MIN` overrides it.
+     */
+    public const MTAB_MIN_CLASSES = 9;
+    /** The scope word of a site that sees every member (prelude code, a bound closure). */
+    public const MTAB_SCOPE_ANY = -1;
+
     /** `(7 << 48) | 0xFFF0000000000000` — the header of an ARRAY cell, what a
      *  `mixed` slot holds when it holds an array. Same formula as the REF one. */
     public const CELL_ARRAY_TAG_BITS = -2533274790395904;

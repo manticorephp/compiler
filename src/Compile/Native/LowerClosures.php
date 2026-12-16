@@ -190,6 +190,16 @@ trait LowerClosures
     private static array $newClasses = [];
     /** @var array<string, bool> classes a `new C(...$xs)` instantiates: their constructor needs a thunk, a prelude one too */
     private static array $spreadNew = [];
+    /** @var array<string, bool> method names (as written) some site calls on a cell receiver: a thunk and a table row on every live class ({@see cellNameRound}) */
+    private static array $cellCallNames = [];
+    /** {@see cellNameRound}'s progress: names done, classes done */
+    private static int $cellRoundN = 0;
+    /** @var array<string, bool> the cell-called method names {@see cellNameRound} builds rows for, in order */
+    private static array $cellTabNames = [];
+    /** @var array<string, bool> */
+    private static array $cellRoundCls = [];
+    /** @var array<string, bool> lowercased name → every live class answering it has a row ({@see cellTabCover}) */
+    private static array $cellTabMemo = [];
 
     /** Byte offset of the thunk word in a native descriptor (after the pool class). */
     public static function thunkAt(): int
@@ -222,6 +232,11 @@ trait LowerClosures
         self::$fnTab = [];
         self::$methTab = [];
         self::$methTabSeen = [];
+        self::$cellCallNames = [];
+        self::$cellRoundN = 0;
+        self::$cellTabNames = [];
+        self::$cellRoundCls = [];
+        self::$cellTabMemo = [];
         self::$staticClasses = [];
         self::$strLits = [];
         self::$litFrom = [];
@@ -766,6 +781,13 @@ trait LowerClosures
                 }
             }
         }
+        if ($user && $n instanceof \Compile\Mir\MethodCall_ && $n->direct === '' && $n->object->type->kind === Type::KIND_CELL && isset($byName[self::MRES])) {
+            // a cell method call through the method-name table ({@see LowerCellObjects::cellTabCall})
+            $need[] = self::MRES;
+            $need[] = self::MMSG;
+            $need[] = self::MMISS;
+            $need[] = self::MMAGIC;
+        }
         if ($n instanceof Call && self::hasSpread($n->args)) {
             // a spread into a call of a fixed-arity function: bound at run time through its thunk ({@see spreadCall})
             self::$fnLits[$n->function] = true;
@@ -967,6 +989,141 @@ trait LowerClosures
      * @param array<string, bool> $externs
      * @return string[]
      */
+    /**
+     * The method-name table's demand (docs/design/native/name-tables.md): for every name some site calls on a cell
+     * receiver (and `__call`), each live class's body of it gets a thunk and a table 1 row, incrementally (new names ×
+     * every live class, new classes × the names so far). Returns the new names to walk.
+     * @param array<string, FunctionDef> $byName
+     * @return string[]
+     */
+    private static function cellNameRound(array &$byName, ClassTable $ct): array
+    {
+        /** @var string[] $out */
+        $out = [];
+        if (self::$cellCallNames === []) {
+            return $out;
+        }
+        /** @var array<string, bool> $failed method bodies no thunk can take */
+        static $failed = [];
+        if (self::$cellRoundN === 0) {
+            $failed = [];
+        }
+        // the names the table serves: enough live classes answer them ({@see cellTabMin}); append-only, so the rounds stay incremental
+        $min = self::cellTabMin();
+        foreach (self::$cellCallNames as $m => $_) {
+            $m = (string)$m;
+            if (!isset(self::$cellTabNames[$m]) && self::cellLiveCount($ct, $m, $min) >= $min) {
+                self::$cellTabNames[$m] = true;
+            }
+        }
+        $names = \array_keys(self::$cellTabNames);
+        $names[] = '__call';
+        $nNames = \count($names);
+        foreach ($ct->classes as $cd) {
+            $c = $cd->name;
+            // (an enum's methods keep the switch: a thunk's receiver is no enum case — {@see cellTabCover} sees the missing row)
+            if ($cd->isAbstract || $cd->isStruct || $cd->isExternClass || !self::walkLive($c, $ct) || self::enumNamed($c) !== null) {
+                continue;
+            }
+            $from = isset(self::$cellRoundCls[$c]) ? self::$cellRoundN : 0;
+            if ($from >= $nNames) {
+                continue;
+            }
+            self::$cellRoundCls[$c] = true;
+            for ($i = $from; $i < $nNames; $i++) {
+                $m = (string)$names[$i];
+                $mfn = $ct->methodFn($c, $m);
+                $mfd = $mfn === '' || isset($failed[$mfn]) ? null : ($byName[$mfn] ?? null);
+                if ($mfd === null) {
+                    continue;
+                }
+                $th = self::$thunkOf[$mfn] ?? '';
+                if ($th === '') {
+                    $inst = \count($mfd->params) > 0 && $mfd->params[0]->name === 'this';
+                    $t = self::makeThunk($mfd, $inst ? 1 : 0, $inst ? $mfd->params[0]->type : null, \ltrim($cd->display(), '\\') . '::' . $m, $inst ? 'method' : 'fn');
+                    if ($t === null) {
+                        $failed[$mfn] = true;
+                        continue;
+                    }
+                    $byName[$t->name] = $t;
+                    $th = $t->name;
+                    $out[] = $mfn;
+                    $out[] = $th;
+                }
+                $rk = $c . "\0" . $m . "\0" . $th;
+                if (!isset(self::$methTabSeen[$rk])) {
+                    self::$methTabSeen[$rk] = true;
+                    self::$methTab[] = [$c, $m, $th];
+                }
+            }
+        }
+        // ('__call' rides last: a new name lands before it next round, and is done for every class then)
+        self::$cellRoundN = $nNames - 1;
+        return $out;
+    }
+
+    /** {@see MemoryAbi::MTAB_MIN_CLASSES}, or `NBE_MTAB_MIN`. */
+    private static function cellTabMin(): int
+    {
+        $e = \getenv('NBE_MTAB_MIN');
+        return \is_string($e) && $e !== '' ? (int)$e : MemoryAbi::MTAB_MIN_CLASSES;
+    }
+
+    /** The live non-abstract classes answering method `$m`, counted up to `$cap`. */
+    private static function cellLiveCount(ClassTable $ct, string $m, int $cap): int
+    {
+        $n = 0;
+        foreach ($ct->holdersOf($m) as $c => $_) {
+            $cd = $ct->classes[(string)$c];
+            if (!$cd->isAbstract && !$cd->isStruct && !$cd->isExternClass && self::walkLive((string)$c, $ct) && ++$n >= $cap) {
+                break;
+            }
+        }
+        return $n;
+    }
+    /**
+     * After the walk: the method names called on a cell receiver that the method-name table serves ({@see $cellTabMemo}):
+     * every live class answering the name (its body, else its `__call`) has a row whose thunk the walk reached.
+     * @param array<string, bool|string> $seen
+     */
+    private static function cellTabCover(ClassTable $ct, array $seen): void
+    {
+        self::$cellTabMemo = [];
+        if (self::$cellCallNames === [] || !isset($seen[self::MRES]) || !isset($seen[self::MMSG]) || !isset($seen[self::MMISS]) || !isset($seen[self::MMAGIC]) || \str_contains((string)\getenv('NBE_OFF'), 'mtab')) {
+            return;
+        }
+        /** @var array<string, string> $rows `class\0lcname` → thunk */
+        $rows = [];
+        foreach (self::$methTab as [$c, $m, $th]) {
+            if (isset($seen[$th])) {
+                $rows[$c . "\0" . \strtolower($m)] ??= $th;
+            }
+        }
+        /** @var string[] $live */
+        $live = [];
+        foreach ($ct->classes as $cd) {
+            if (!$cd->isAbstract && !$cd->isStruct && !$cd->isExternClass && (self::walkLive($cd->name, $ct) || self::enumNamed($cd->name) !== null)) {
+                $live[] = $cd->name;
+            }
+        }
+        foreach (self::$cellTabNames as $m => $_) {
+            $m = (string)$m;
+            $l = \strtolower($m);
+            if (isset(self::$cellTabMemo[$l])) {
+                continue;
+            }
+            $ok = true;
+            foreach ($live as $c) {
+                $key = $ct->methodFn($c, $m) !== '' ? $l : ($ct->methodFn($c, '__call') !== '' ? '__call' : '');
+                if ($key !== '' && !isset($rows[$c . "\0" . $key])) {
+                    $ok = false;
+                    break;
+                }
+            }
+            self::$cellTabMemo[$l] = $ok;
+        }
+    }
+
     private static function callableRound(array &$byName, ClassTable $ct, bool $collect, array &$externs): array
     {
         foreach (self::$knownInvokes as $fn => $_) {
@@ -979,12 +1136,13 @@ trait LowerClosures
                 }
             }
         }
+        $cellOut = self::cellNameRound($byName, $ct);
         if (!self::$dynCalls) {
-            return [];
+            return $cellOut;
         }
         $dyn = isset($byName[self::DYN]) && !self::$dynSeen ? [self::DYN] : [];
         self::$dynSeen = true;
-        $out = \array_merge($dyn, self::namedInternals($byName, $collect, $externs, $ct));
+        $out = \array_merge($dyn, self::namedInternals($byName, $collect, $externs, $ct), $cellOut);
         /** @var string[] $prefixes */
         $prefixes = [];
         foreach ($ct->classes as $cd) {
@@ -1928,9 +2086,15 @@ trait LowerClosures
      */
     private function dynSite(int $line): void
     {
-        $user = !$this->fd->isPrelude && !isset(StdlibSource::$internal['f:' . \strtolower($this->fd->name)]) && $this->fd->file !== '' && $line > 0;
-        $sym = $this->dynSiteRec($user ? ' in ' . $this->fd->file . ' on line ' . (string)$line : '');
+        $sym = $this->dynSiteRec($this->dynSiteAt($line));
         $this->emit(new LirOp('st', -1, [$this->adrSym($sym), $this->adrSym(self::DYN_SITE)], 0));
+    }
+
+    /** The location text of a dynamic call on line `$line` of the function being lowered ('' = an internal caller). */
+    private function dynSiteAt(int $line): string
+    {
+        $user = !$this->fd->isPrelude && !isset(StdlibSource::$internal['f:' . \strtolower($this->fd->name)]) && $this->fd->file !== '' && $line > 0;
+        return $user ? ' in ' . $this->fd->file . ' on line ' . (string)$line : '';
     }
 
     /** The site record of location text `$at` ('' = an internal caller); defines {@see DYN_SITE} (initially that one). */
@@ -3007,6 +3171,39 @@ trait LowerClosures
         if ($fn === self::UNSER_STORE) {
             return $this->unserStore($n);
         }
+        if ($fn === '__nat_mres') {
+            return $this->methLookup($a);
+        }
+        if ($fn === '__nat_dsite' && $a[0] instanceof \Compile\Mir\StringConst) {
+            // a dynamic call site's record ({@see dynSite}): an argument of a table-backed method-call helper
+            return $this->adrSym($this->dynSiteRec($a[0]->value));
+        }
+        if ($fn === '__nat_mput' || $fn === '__nat_mname') {
+            if ($fn === '__nat_mname') {
+                return $this->ldw($this->expr($a[0]), MemoryAbi::MTAB_IC_NAME);
+            }
+            // a `__call` class's cache entry: (key, {@see MMAGIC}, no receiver, the name as written)
+            $this->tablesUsed = true;
+            $key = $this->icKey($this->cellCid($this->cellOf($a[0])), $this->expr($a[3]));
+            $e = $this->icSlot($this->expr($a[1]), $key);
+            $this->emit(new LirOp('st', -1, [$key, $e], 0));
+            $this->emit(new LirOp('st', -1, [$this->symAdr(self::symbol(self::MMAGIC)), $e], MemoryAbi::MTAB_IC_THUNK));
+            $this->emit(new LirOp('st', -1, [$this->kInt(0), $e], MemoryAbi::MTAB_IC_MASK));
+            $this->emit(new LirOp('st', -1, [$this->expr($a[2]), $e], MemoryAbi::MTAB_IC_NAME));
+            return $e;
+        }
+        if ($fn === '__nat_mdecl') {
+            // the declaring class's name of object cell `$a[0]`'s row for lowercased name `$a[1]` ('' none): an Error's text
+            $this->tablesUsed = true;
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $d, [$this->lit('')]));
+            $done = $this->f->newBlock();
+            $row = $this->methRow($this->cellOf($a[0]), $this->expr($a[1]), $done);
+            $this->emit(new LirOp('mov', $d, [$this->ldw($row, MemoryAbi::MTAB_ROW_DNAME)]));
+            $this->br($done);
+            $this->start($done);
+            return $d;
+        }
         if ($fn === '__nat_word' || $fn === '__nat_str') {
             if (!($a[0] instanceof \Compile\Mir\IntConst)) {
                 $this->rejectNode($a[0]);
@@ -3286,8 +3483,14 @@ trait LowerClosures
         '__nat_clo_word' => true, '__nat_clo_str' => true, '__nat_clo_cap' => true,
         '__nat_argv_rest' => true, '__nat_fa_push' => true, '__nat_clo_rebind' => true, '__nat_xh_call' => true,
         '__nat_tref_w' => true, '__nat_tref_s' => true, '__nat_tref_val' => true, '__nat_tref_put' => true, '__nat_tref_isa' => true,
-        '__nat_a_refs' => true, '__nat_spread_c' => true, '__nat_elem_ref' => true, '__nat_unser_store' => true];
+        '__nat_a_refs' => true, '__nat_spread_c' => true, '__nat_elem_ref' => true, '__nat_unser_store' => true, '__nat_mres' => true, '__nat_mdecl' => true, '__nat_mput' => true, '__nat_mname' => true, '__nat_dsite' => true];
     public const IS_CALLABLE = '__nat_is_callable';
+    /** A cell method call site's lookup (prelude/native/callables.php; docs/design/native/name-tables.md). */
+    public const MRES = '__nat_meth_res';
+    public const MMSG = '__nat_meth_msg';
+    public const MMISS = '__nat_meth_miss';
+    public const MMAGIC = '__nat_magic_call';
+    private const MTAB = 'nrt_mtab';
     /** is_callable's textual name (prelude/native/callables.php). */
     public const CALLABLE_NAME = '__nat_callable_name';
     /** is_callable's `$syntax_only` form (prelude/native/callables.php). */
@@ -3616,6 +3819,194 @@ trait LowerClosures
             }
         }
         $this->ptrData['nrt_ctab4'] = \pack('P', $n) . $bytes;
+        $this->methTable();
+    }
+
+    /**
+     * `nrt_mtab` (docs/design/native/name-tables.md, offsets {@see MemoryAbi}::MTAB_*): `[n, {cid, class record}*n]` sorted by
+     * class id; a record `[n, {name hash, row}*n]` sorted by the lowercased name's hash; rows and records shared by content.
+     * A class with two names of one hash gets no record (its calls go the slow way).
+     */
+    private function methTable(): void
+    {
+        /** @var array<int, array<int, string>> $byCls class id → name hash → row symbol */
+        $byCls = [];
+        /** @var array<int, bool> $clash */
+        $clash = [];
+        /** @var array<int, array<int, string>> $nameAt */
+        $nameAt = [];
+        /** @var array<string, string> $relOf declaring class → its related-ids symbol */
+        $relOf = [];
+        /** @var array<string, string[]> $kids */
+        $kids = [];
+        foreach ($this->ct->classes as $cd) {
+            if ($cd->parent !== '') {
+                $kids[$cd->parent][] = $cd->name;
+            }
+        }
+        foreach (self::$methTab as [$c, $m, $th]) {
+            if (!isset($this->callees[$th]) || !$this->ct->has($c)) {
+                continue;
+            }
+            $cid = $this->ct->classId($c);
+            $l = \strtolower($m);
+            $h = MemoryAbi::stringHash($l);
+            $fd = $this->callees[$this->ct->methodFn($c, $m)] ?? null;
+            $static = $fd === null || \count($fd->params) === 0 || $fd->params[0]->name !== 'this';
+            $meta = $this->ct->classes[$c]->methodMeta[$m] ?? null;
+            if ($meta === null) {
+                foreach ($this->ct->classes[$c]->methodMeta as $mk => $mm) {
+                    if (\strcasecmp((string)$mk, $m) === 0) {
+                        $meta = $mm;
+                        break;
+                    }
+                }
+            }
+            $vis = $meta === null ? 0 : ($meta->visibility === 'private' ? 2 : ($meta->visibility === 'protected' ? 1 : 0));
+            $decl = $meta !== null && $meta->declaringClass !== '' && $this->ct->has($meta->declaringClass) ? $meta->declaringClass : $c;
+            $words = [MemoryAbi::STRING_HEADER_SIZE, 0, $static ? 0 : -1, $vis, $vis === 0 ? 0 : $this->ct->classId($decl), 0, MemoryAbi::STRING_HEADER_SIZE];
+            $dn = \ltrim($this->ct->classes[$decl]->display(), '\\');
+            $rel = [MemoryAbi::MTAB_ROW_NAME => $this->tabStr($l), MemoryAbi::MTAB_ROW_THUNK => self::symbol($th), MemoryAbi::MTAB_ROW_DNAME => $this->tabStr($dn)];
+            if ($vis === 1) {
+                if (!isset($relOf[$decl])) {
+                    // php's protected rule as visibleFrom has it: the scope and the declaring class are one line
+                    /** @var array<int, bool> $ids */
+                    $ids = [];
+                    for ($k = $decl; $k !== '' && $this->ct->has($k); $k = $this->ct->classes[$k]->parent) {
+                        $ids[$this->ct->classId($k)] = true;
+                    }
+                    $st = $kids[$decl] ?? [];
+                    while ($st !== []) {
+                        $k = (string)\array_pop($st);
+                        $ids[$this->ct->classId($k)] = true;
+                        foreach ($kids[$k] ?? [] as $kk) {
+                            $st[] = $kk;
+                        }
+                    }
+                    \ksort($ids);
+                    $body = \pack('P', \count($ids)) . \implode('', \array_map(static fn(int $i): string => \pack('P', $i), \array_keys($ids)));
+                    $relOf[$decl] = 'nrt_mrel_' . \substr(\md5($body), 0, 16);
+                    $this->ptrData[$relOf[$decl]] = $body;
+                }
+                $rel[MemoryAbi::MTAB_ROW_REL] = $relOf[$decl];
+            }
+            $rs = 'nrt_mrow_' . \substr(\md5($l . "\0" . $th . "\0" . \implode(',', $words) . "\0" . ($rel[MemoryAbi::MTAB_ROW_REL] ?? '') . "\0" . $dn), 0, 16);
+            if (!isset($this->ptrData[$rs])) {
+                $this->ptrData[$rs] = \implode('', \array_map(static fn(int $w): string => \pack('P', $w), $words));
+                $this->relocs[$rs] = $rel;
+            }
+            // (a name written in two cases keeps its first row; two names of one hash are a clash)
+            if (($nameAt[$cid][$h] ?? $l) !== $l) {
+                $clash[$cid] = true;
+            }
+            $nameAt[$cid][$h] = $l;
+            $byCls[$cid][$h] ??= $rs;
+        }
+        /** @var array<int, string> $recs */
+        $recs = [];
+        foreach ($byCls as $cid => $rows) {
+            if (isset($clash[$cid])) {
+                continue;
+            }
+            \ksort($rows);
+            $body = \pack('P', \count($rows));
+            $rel = [];
+            foreach ($rows as $h => $rs) {
+                $rel[\strlen($body) + 8] = $rs;
+                $body .= \pack('P', $h) . \pack('P', 0);
+            }
+            $cs = 'nrt_mrec_' . \substr(\md5($body . \implode(',', $rel)), 0, 16);
+            $this->ptrData[$cs] = $body;
+            $this->relocs[$cs] = $rel;
+            $recs[$cid] = $cs;
+        }
+        \ksort($recs);
+        $tab = \pack('P', \count($recs));
+        $rel = [];
+        foreach ($recs as $cid => $cs) {
+            $rel[\strlen($tab) + 8] = $cs;
+            $tab .= \pack('P', $cid) . \pack('P', 0);
+        }
+        $this->ptrData[self::MTAB] = $tab;
+        $this->relocs[self::MTAB] = $rel;
+    }
+
+    /** A method-call inline cache entry's key: class id `$cid` seen from scope class id `$scope` ({@see MemoryAbi::MTAB_IC_KEY_SHIFT}). */
+    private function icKey(int $cid, int $scope): int
+    {
+        return $this->alu('add', $cid, $this->aluK('lsli', $this->aluK('addi', $scope, 1), MemoryAbi::MTAB_IC_KEY_SHIFT));
+    }
+
+    /** The entry of key `$key` in method-call inline cache `$ic` ({@see MemoryAbi::MTAB_IC_SLOTS}). */
+    private function icSlot(int $ic, int $key): int
+    {
+        $j = $this->aluK('andi', $this->alu('eor', $key, $this->aluK('lsri', $key, MemoryAbi::MTAB_IC_KEY_SHIFT)), MemoryAbi::MTAB_IC_SLOTS - 1);
+        return $this->alu('add', $ic, $this->aluK('lsli', $j, MemoryAbi::MTAB_IC_ENTRY_SHIFT));
+    }
+
+    /** The `nrt_mtab` row of object cell `$c`'s class (id `$cid`, -1: loaded here) for lowercased name `$l`; none branches to `$none`. */
+    private function methRow(int $c, int $l, LirBlock $none, int $cid = -1): int
+    {
+        $tab = $this->adrSym(self::MTAB);
+        $rec = $this->call(ObjectRuntime::FIND, [$this->aluK('addi', $tab, 8), $this->ldw($tab, 0), $cid >= 0 ? $cid : $this->cellCid($c)], 'i');
+        $b1 = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$rec], 0, true, '', 'eq', $none->id, $b1->id));
+        $this->start($b1);
+        $row = $this->call(ObjectRuntime::FIND, [$this->aluK('addi', $rec, 8), $this->ldw($rec, 0), $this->call(ArrayRuntime::HASH_STR, [$l], 'i')], 'i');
+        $b2 = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$row], 0, true, '', 'eq', $none->id, $b2->id));
+        $this->start($b2);
+        $b3 = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->call(ArrayRuntime::STR_EQ, [$this->ldw($row, MemoryAbi::MTAB_ROW_NAME), $l], 'i')], 0, true, '', 'eq', $none->id, $b3->id));
+        $this->start($b3);
+        return $row;
+    }
+
+    /**
+     * `__nat_mres($o, $l, $scope, $ic)`: object cell `$o`'s class row for lowercased name `$l` in `nrt_mtab`; visible from
+     * scope class id `$scope` (0 global, {@see MemoryAbi::MTAB_SCOPE_ANY} any) it fills the next entry of the site's
+     * inline cache `$ic` and answers that entry's address, else 0.
+     * @param Node[] $a
+     */
+    private function methLookup(array $a): int
+    {
+        $this->tablesUsed = true;
+        $c = $this->cellOf($a[0]);
+        $l = $this->expr($a[1]);
+        $scope = $this->expr($a[2]);
+        $ic = $this->expr($a[3]);
+        $d = $this->f->newVreg();
+        $this->emit(new LirOp('const', $d, [], 0));
+        $done = $this->f->newBlock();
+        $cid = $this->cellCid($c);
+        $row = $this->methRow($c, $l, $done, $cid);
+        $ok = $this->f->newBlock();
+        $vis = $this->ldw($row, MemoryAbi::MTAB_ROW_VIS);
+        $np = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$vis], 0, true, '', 'eq', $ok->id, $np->id));
+        $this->start($np);
+        $notAny = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$scope], MemoryAbi::MTAB_SCOPE_ANY, true, '', 'eq', $ok->id, $notAny->id));
+        $this->start($notAny);
+        $priv = $this->f->newBlock();
+        $prot = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$vis], 2, true, '', 'eq', $priv->id, $prot->id));
+        $this->start($priv);
+        $this->emit(new LirOp('cbr', -1, [$this->ldw($row, MemoryAbi::MTAB_ROW_DECL), $scope], 0, false, '', 'eq', $ok->id, $done->id));
+        $this->start($prot);
+        $rs = $this->ldw($row, MemoryAbi::MTAB_ROW_REL);
+        $in = $this->call(ObjectRuntime::CID_IN, [$scope, $this->aluK('addi', $rs, 8), $this->ldw($rs, 0)], 'i');
+        $this->emit(new LirOp('cbr', -1, [$in], 0, true, '', 'eq', $done->id, $ok->id));
+        $this->start($ok);
+        $key = $this->icKey($cid, $scope);
+        $e = $this->icSlot($ic, $key);
+        $this->emit(new LirOp('st', -1, [$key, $e], 0));
+        $this->emit(new LirOp('st', -1, [$this->ldw($row, MemoryAbi::MTAB_ROW_THUNK), $e], MemoryAbi::MTAB_IC_THUNK));
+        $this->emit(new LirOp('st', -1, [$this->ldw($row, MemoryAbi::MTAB_ROW_MASK), $e], MemoryAbi::MTAB_IC_MASK));
+        $this->emit(new LirOp('mov', $d, [$e]));
+        $this->br($done);
+        $this->start($done);
+        return $d;
     }
 
     /** Data symbol of an immortal string literal `$s` (shared). */
