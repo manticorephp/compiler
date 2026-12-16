@@ -1,6 +1,7 @@
 # Native backend: compile-time name tables for dispatch by name
 
-Status: design; stage 1 (method calls on a cell receiver) in progress. Native only; LLVM unchanged.
+Status: stage 1 (method calls on a cell receiver) landed; stage 2 (properties) designed, not built. Native only; LLVM
+unchanged.
 
 ## Problem
 
@@ -38,7 +39,7 @@ code, a bound closure); the messages name it through the class-name table, so th
 ```
 nrt_mtab      {cid, class record}*                  sorted by class id      ObjectRuntime::FIND
 class record  [n, {hash, row}*n]                    sorted by name hash     ObjectRuntime::FIND (MemoryAbi::stringHash)
-row           [lcname, thunk, static, vis, decl cid, related ids]           (MemoryAbi::MTAB_* offsets)
+row           [lcname, thunk, receiver mask, vis, decl cid, related ids, decl name]  (MemoryAbi::MTAB_ROW_*)
 related ids   [n, id*] sorted                       protected: decl's ancestors and descendants (ObjectRuntime::CID_IN)
 ```
 
@@ -46,34 +47,60 @@ related ids   [n, id*] sorted                       protected: decl's ancestors 
   php's argument coercion and TypeErrors, defaults, ArgumentCountError, by-value variadics, generators, return by
   reference — what `$o->$m()` and `call_user_func` already run. Rows are shared by content (an inherited method shares
   its parent's row).
-- A cell method call site `$c->m(args)` becomes: the receiver's tag test (php's "Call to a member function m() on T"),
-  a per-site inline cache keyed by class id (4 entries: class id, thunk, receiver mask), on a miss one call of the native
-  resolver `__nat_mres(o, lcname, scope, ic)` (two binary searches, the visibility test, the cache fill), the arguments
-  evaluated after the lookup (php's order: an undefined or inaccessible method raises before any argument runs), boxed
-  into the frame's argument slots, one indirect call, the result cell converted to the site's type.
-- The resolver answers 0 for what is not a plain visible row: then `__nat_meth_miss` (prelude PHP) raises php's
-  Error (undefined method, "Call to private method D::m() from scope S" / "global scope") or, for a class with
-  `__call`, the site's slow path `__nat_call_meth` calls it.
-- Visibility: public always; private when scope = declaring class; protected when scope and the declaring class are
-  one tree (the row's related id set). A cached entry is valid for the site's scope only: the cache is per site and
-  the scope a site constant.
-- A static method called through an instance: the row's static flag; the cache's receiver mask is 0 (the thunk takes
-  no receiver).
-- The table and the thunks are demand-driven: the reach walk records every method name called on a cell receiver
-  (`LowerObjects::$lateCell`), and the callable round builds a thunk and a row for that name on every live class (one
-  `new` reached, a Throwable, an enum).
+- Where it runs: inside the shared method-call helper (`LowerCellShare::cellMethodHelpers`), not at the site. A name the
+  table serves gets one helper per (name, argument types, result type) for every calling scope (`|tab` in the key):
+  the scope travels as two extra operands (class id: 0 global code, −1 a bound closure; and its display name for the
+  messages), so the per-scope helpers of a non-public name collapse into one. The site's code is what it was: one
+  call of the helper (plus the lookup helper `k` first when an argument has effects, php's order).
+- The helper body (`LowerCellObjects::cellTabCall`): the receiver's tag test, an 8-slot direct-mapped cache per helper
+  keyed by (class id, scope + 1 << 32) — slot = the key's halves xor-ed, mod 8 — holding (key, thunk, receiver mask,
+  method name); on a miss (or a non-object) one call of `__nat_meth_res` (prelude, a trace hop): the native
+  `__nat_mres` (two binary searches, the visibility test, the fill); a class answering through `__call` gets an entry
+  whose thunk is `__nat_magic_call`; anything else raises php's Error there ("Call to a member function m() on T",
+  "Call to undefined method C::m()", "Call to private method D::m() from scope S" / "global scope"), its text built by
+  `__nat_meth_msg` and `__nat_meth_miss` — frames of their own that name nothing, so the Error's trace is the site's.
+  Then the helper's arguments are boxed into the frame's argument slots and the entry's thunk is called
+  `(env, argc, argv, object, entry)`; the site's location record (`__nat_dsite`, an operand) gives the thunk's
+  ArgumentCountError its "passed in F on line N".
+- Visibility: public always; private when scope = declaring class; protected when the scope is in the row's related
+  id set; −1 sees every member.
+- A static method called through an instance: the cache's receiver mask is 0 (the thunk takes no receiver).
+- The rows and thunks are demand-driven: the reach walk records every method name user code calls on a cell receiver
+  (stdlib and prelude sites keep their switches: their bodies are absent from the walk that collects the stdlib's
+  demand), and the callable round builds a thunk and a row for that name on every live class (enums excluded: a
+  thunk's receiver is no enum case).
+- Only names at least `MemoryAbi::MTAB_MIN_CLASSES` (9) live classes answer take the table (`NBE_MTAB_MIN` overrides;
+  a test case forces it with `// @nbe-mtab-all`): a switch arm calls the method directly with the site's typed
+  arguments, the table boxes them through a thunk — `bench/cases/cell_mcall_mega.php` with the table forced runs
+  0.45 s against the switch's 0.30 s (8 classes, best of 7). The table pays where the switch is big: many classes per
+  name, and scoped names (one helper per calling scope before).
 
 What stays a switch (the existing `__cellmm_` helper or the inline switch), decided per method name at lowering time:
 
 | case | why |
 |---|---|
-| some live class's method of that name has no thunk (a signature taking no cells, an uncompiled prelude body) | no row to call: the table would answer "undefined" |
+| fewer than 9 live classes answer the name | the switch's direct calls are faster |
+| some live class's method of that name has no thunk (a signature taking no cells, an uncompiled prelude body), or an enum answers it | no row to call: the table would answer "undefined" |
 | a by-reference / variadic parameter in reach of the site's arguments, a spread, an untyped argument | the same exclusions the shared helpers have (`cellMethodMode`) |
-| a rebound closure's `$this->m()` | the scope is the bind's run-time scope |
-| more arguments than the argument registers carry together with the resolver's operands | none in practice; the switch handles it |
-
+| a rebound closure's `$this->m()`, an unscoped / rebound scope | the scope is the bind's run-time scope |
+| a site in prelude or stdlib code | inline switch as before |
 Not php-faithful before or after (unchanged): php calls the calling scope's own private method when the object is an
 instance of the scope and the scope declares `m` private; the native lookup takes the object's class row.
+
+### Stage 1 results
+
+Both apps built with `NBE_REFUSE_ALL=stub` (a03545688 refuses `League\Uri\UriTemplate\VariableCanNotBeExtracted::dueTo`
+on Laravel without it, before and after this change), `__text` MB:
+
+| | before (a03545688 binaries) | after | `__cellmm_` before → after |
+|---|---|---|---|
+| symfony-demo | 318.1 | 302.3 (−5.0 %) | 21.8 → 0 |
+| Laravel | 579.2 | 518.6 (−10.5 %) | 152.8 (16054 helpers) → 92.1 (12029) |
+
+The rest of the output is unchanged (thunks, closures, rtramps within 0.1 MB). Laravel's remaining 92 MB are names
+fewer than 9 classes answer (each still copied per scope when non-public) and the sites the table cannot take.
+Requests (300 sequential GETs, curl): Laravel `/` and `/up`, demo `/en/blog/` within run-to-run noise of the old
+binaries; RSS +0.5 MB (Laravel) / −0.9 MB (demo). Build (Laravel, -j all): 676 s wall, 7.9 GB max RSS.
 
 ### Properties (stage 2)
 
@@ -98,7 +125,12 @@ emitters and the resolver read only those constants. Strings are immortal litera
 
 ### Cost model
 
-A cell method call through the table: tag test, class-id load, the cache probe (≤ 4 compares), argument boxes into
-the frame, an indirect call, the thunk's unboxing. A switch arm called the method directly with the site's typed
-arguments; the table adds the boxing and the thunk hop on a hit and the resolver (two binary searches) on a miss. A
-site seeing more than four classes in rotation misses every time; `bench/cases/cell_mcall_mega.php` measures it.
+A cell method call through the table: the helper call, tag test, class-id load, one cache compare, argument boxes into
+the frame, an indirect call, the thunk's unboxing and the result's box. A switch arm called the method directly with
+the site's typed arguments. Hence the class-count threshold above.
+
+### Notes
+
+- `nrt_ctab1`'s method rows (the `$o->$m()` path) keep the declaring class as `classId << 2` in one word with the
+  visibility bits; the inaccessible-method message printed "object" for its class. The table's rows carry the
+  declaring class's display name instead (`MTAB_ROW_DNAME`). The `$o->$m()` path keeps that bug (not touched here).
