@@ -96,13 +96,14 @@ trait LowerUnser
 
     /**
      * The row of slot `$k::$p` the generic store serves, null when the store stays code: what {@see cellStoreArm},
-     * {@see coercedStore} and {@see storeProperty} lower for it in the prelude frame, as data.
+     * {@see coercedStore} and {@see storeProperty} lower for it in the prelude frame, as data. `$lazy`: a lazy-ghost
+     * holder's slot too (the property table runs the initializer before the store; unserialize does not).
      * @return ?array<string, mixed>
      */
-    private function unserRow(string $k, string $p): ?array
+    private function unserRow(string $k, string $p, bool $lazy = false): ?array
     {
         $this->unserMemo();
-        $key = $k . '|' . $p;
+        $key = $k . '|' . $p . ($lazy ? '|z' : '');
         if (\array_key_exists($key, self::$unserRows)) {
             return self::$unserRows[$key];
         }
@@ -110,7 +111,7 @@ trait LowerUnser
         $cd = $this->ct->classes[$k];
         $meta = $cd->propertyMeta[$p] ?? null;
         if ($meta === null || $cd->propertyWidth($p) !== 8 || isset(Program::$tref[$k . '::' . $p]) || ($cd->propHooks[$p] ?? []) !== []
-            || isset($cd->virtualProps[$p]) || isset(ClassTable::$lazyHolders[$k])) {
+            || isset($cd->virtualProps[$p]) || (!$lazy && isset(ClassTable::$lazyHolders[$k]))) {
             return null;
         }
         // (declSlotType's rules, without its refusal)

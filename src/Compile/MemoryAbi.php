@@ -379,6 +379,8 @@ final class MemoryAbi
     public const PTAB_ROW_SHADOW = 96;
     public const PTAB_ROW_SIZE = 104;
     public const PTAB_READ_INIT = 0x100;
+    /** the slot of a lazy-ghost holder class (`ClassTable::$lazyHolders`): a clear init bit runs the initializer first */
+    public const PTAB_READ_LAZY = 0x200;
     public const PTAB_VIS_UNDECL = 4;
     public const PTAB_VIS_RO = 8;
     /** Class record flags: a bag, a readonly class chain, and the magic methods it has. */

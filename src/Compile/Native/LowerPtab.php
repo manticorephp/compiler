@@ -151,8 +151,8 @@ trait LowerPtab
     }
 
     /**
-     * Does class `$k` (an armable class) keep all its arms in a table-backed helper: an enum, a virtual property, a
-     * lazy-ghost holder, or two names of one hash? (A single slot the generic code does not serve keeps only its own
+     * Does class `$k` (an armable class) keep all its arms in a table-backed helper: an enum, a virtual property, or two
+     * names of one hash? (A single slot the generic code does not serve keeps only its own
      * arm: {@see ptabCodeRow}.)
      */
     private function ptabResidual(string $k): bool
@@ -162,7 +162,7 @@ trait LowerPtab
             return self::$ptabResid[$k];
         }
         $cd = $this->ct->classes[$k];
-        $r = self::enumNamed($k) !== null || $cd->virtualProps !== [] || isset(ClassTable::$lazyHolders[$k]);
+        $r = self::enumNamed($k) !== null || $cd->virtualProps !== [];
         /** @var array<int, bool> $seen */
         $seen = [];
         foreach ($r ? [] : $this->ptabSlots($k) as $dn => $ss) {
@@ -249,10 +249,10 @@ trait LowerPtab
     {
         $cd = $this->ct->classes[$k];
         $meta = $cd->propertyMeta[$s] ?? null;
-        $u = $this->unserRow($k, $s);
+        $u = $this->unserRow($k, $s, true);
         $rc = $this->ptabCodeRow($k, $s) ? self::UC_CODE : $this->ptabReadCode($k, $s);
         if ($cd->initChecked($s)) {
-            $rc |= MemoryAbi::PTAB_READ_INIT;
+            $rc |= MemoryAbi::PTAB_READ_INIT | (isset(ClassTable::$lazyHolders[$k]) ? MemoryAbi::PTAB_READ_LAZY : 0);
         }
         $bit = $cd->initMapBit($s);
         $vis = $meta === null || $meta->visibility === 'public' || $meta->visibility === '' || $meta->declaringClass === '' ? 0
@@ -514,6 +514,32 @@ trait LowerPtab
         $this->start($go);
     }
 
+    /**
+     * A lazy ghost's clear slot (row flag `PTAB_READ_LAZY`): its initializer runs first, as {@see lazyInit} does for a
+     * named property (`$gate`: a store / isset, which internal code does raw).
+     */
+    private function ptabLazy(int $o, int $row, bool $gate): void
+    {
+        if (ClassTable::$lazyHolders === [] || !isset($this->callees['__mc_lazy_init'])
+            || ($gate && ($this->fd->isPrelude || ((\str_starts_with($this->fn, '__mir_') || \str_starts_with($this->fn, '__mc_')) && !\str_starts_with($this->fn, '__mc_pget_'))))) {
+            return;
+        }
+        $chk = $this->f->newBlock();
+        $lz = $this->f->newBlock();
+        $go = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $this->ldw($row, MemoryAbi::PTAB_ROW_READ), MemoryAbi::PTAB_READ_LAZY)], 0, true, '', 'eq', $go->id, $chk->id));
+        $this->start($chk);
+        $w = $this->ldw($this->alu('add', $o, $this->ldw($row, MemoryAbi::PTAB_ROW_INIT)), 0);
+        $this->emit(new LirOp('cbr', -1, [$this->alu('and', $w, $this->ldw($row, MemoryAbi::PTAB_ROW_MASK))], 0, true, '', 'eq', $lz->id, $go->id));
+        $saved = $this->enterCold($lz);
+        $lp = $this->callees['__mc_lazy_init']->params[0] ?? null;
+        $this->call(self::symbol('__mc_lazy_init'), [$lp !== null && self::kind($lp->type) === 'c' ? $this->boxPayload($o, MemoryAbi::CELL_TAG_OBJ) : $o], '');
+        $this->checkExc($this->stmtLive);
+        $this->br($go);
+        $this->cur = $saved;
+        $this->start($go);
+    }
+
     /** Entries of a table-backed helper's site cache: `(class id, name address, slot offset, kind: 0 cell, 1 int)`, direct-mapped. */
     private const PTAB_IC_SLOTS = 16;
 
@@ -596,6 +622,7 @@ trait LowerPtab
         $this->start($vis);
         $this->ptabCodeTest($row, $code);
         $o = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        $this->ptabLazy($o, $row, false);
         $this->ptabInit($o, $row, $nm, $nullB);
         $this->ptabReadArms($o, $row, $cid, $nm, $e, $d, $join);
         if ($nullB !== null) {
@@ -715,6 +742,7 @@ trait LowerPtab
         $this->ptabHidden($rec, $row, $cid, $nm, MemoryAbi::PTAB_CLS_ISSET, $missB, $no);
         $this->start($vis);
         $this->ptabCodeTest($row, $code);
+        $this->ptabLazy($o, $row, true);
         $this->ptabInit($o, $row, $nm, $no);
         $rc = $this->ldw($row, MemoryAbi::PTAB_ROW_READ);
         $kind = $this->aluK('andi', $rc, 0xFF);
@@ -798,7 +826,7 @@ trait LowerPtab
     /** Is the store of slot `$k::$s` code (class arms), not the table's? */
     private function ptabStoreRowCode(string $k, string $s): bool
     {
-        $u = $this->unserRow($k, $s);
+        $u = $this->unserRow($k, $s, true);
         if ($u === null || ((int)$u['code'] & 0xFF) === self::UC_ENUM) {
             return true;
         }
@@ -863,6 +891,7 @@ trait LowerPtab
             $this->pushTmp($relV, $rel);
         }
         $o = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        $this->ptabLazy($o, $row, true);
         $sfx = $this->ldw($row, MemoryAbi::PTAB_ROW_SFX);
         $done = $this->f->newBlock();
         /** @var array<int, LirBlock> $arms */
