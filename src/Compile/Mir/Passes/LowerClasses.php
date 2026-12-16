@@ -278,14 +278,18 @@ trait LowerClasses
      * promoted properties if unserialize or reflection can skip the constructor.
      *
      * @param array<string, array{get: ?string, set: ?string}> $propHooks
+     * @param array<string, bool> $ownSlots
      * @return array<string,bool>
      */
-    private function maybeUninitProps(\Parser\Ast\ClassDecl $decl, string $parent, array $propHooks): array
+    private function maybeUninitProps(\Parser\Ast\ClassDecl $decl, string $parent, array $propHooks, array $ownSlots): array
     {
         $canSkipCtor = $this->includeUnserialize || $this->includeReflection;
         $out = [];
         if ($parent !== '' && isset($this->rawMaybeUninit[$parent])) {
-            foreach ($this->rawMaybeUninit[$parent] as $pn => $_) { $out[$pn] = true; }
+            $pcd = $this->classTable[$parent];
+            foreach ($this->rawMaybeUninit[$parent] as $pn => $_) {
+                $out[$this->inheritedSlotName($pcd, $pn, $ownSlots)] = true;
+            }
         }
         foreach ($decl->properties as $prop) {
             if ($prop->isStatic) { continue; }
@@ -545,6 +549,7 @@ trait LowerClasses
         if ($decl->extends !== []) {
             $parent = \ltrim($decl->extends[0], '\\');
         }
+        $own = [];
         if ($parent !== '' && isset($this->classTable[$parent])) {
             $pcd = $this->classTable[$parent];
             $own = $this->ownInstancePropNames($decl);
@@ -948,7 +953,7 @@ trait LowerClasses
         $cd->propertyElemGuessed = $guessed;
         $cd->propertyReadonly = $roProps;
         $cd->propertyMeta = $propMeta;
-        $cd->propertyMaybeUninit = $this->maybeUninitProps($decl, $parent, $propHooks);
+        $cd->propertyMaybeUninit = $this->maybeUninitProps($decl, $parent, $propHooks, $own);
         $cd->virtualProps = $this->virtualHookProps($decl, $parent);
         $cd->methodMeta = $methodMeta;
         $cd->attributes = $this->attrNames($decl->attributes);
