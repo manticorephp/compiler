@@ -3035,6 +3035,40 @@ trait LowerObjects
         return \substr(\sha1($k), 0, 16);
     }
 
+    /** Class sets up to this size test inline (movz + 3 movk + cmp + b.eq per id); a larger one binary-searches its table. */
+    private const CID_INLINE = 2;
+
+    /**
+     * Branch on class id `$cid` being one of `$ids` (an instanceof, a catch, a typed slot's object check): up to
+     * {@see CID_INLINE} compares inline, else one `__nrt_cid_in` over the set's sorted table (content-named, shared program-wide).
+     * A compare chain per id was 24 bytes each: a `\Throwable` parameter of a trampoline compared ~70 ids.
+     * @param int[] $ids
+     */
+    private function cidIn(int $cid, array $ids, LirBlock $yes, LirBlock $no): void
+    {
+        $ids = \array_values(\array_unique($ids));
+        \sort($ids);
+        if (\count($ids) <= self::CID_INLINE) {
+            foreach ($ids as $id) {
+                $next = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $yes->id, $next->id));
+                $this->start($next);
+            }
+            $this->br($no);
+            return;
+        }
+        $sym = 'nrt_isa_' . self::tabHash($ids);
+        if (!isset($this->data[$sym])) {
+            $bytes = '';
+            foreach ($ids as $id) {
+                $bytes .= \pack('P', $id);
+            }
+            $this->data[$sym] = $bytes;
+        }
+        $hit = $this->call(ObjectRuntime::CID_IN, [$cid, $this->adrSym($sym), $this->kInt(\count($ids))], 'i');
+        $this->emit(new LirOp('cbr', -1, [$hit], 0, true, '', 'ne', $yes->id, $no->id));
+    }
+
     /**
      * The target of a dispatch over more than four classes: a load from a table indexed by `cid - min` when the ids
      * are dense enough (span <= 4n + 16 words; a hole holds 0, as a binary-search miss answers), else the binary
@@ -3318,7 +3352,6 @@ trait LowerObjects
         // loop-carried local is typed from its entry value at the loop head (`$b = $acc; while ($b instanceof Acc) {
         // $b = $b->array; }` reads `$b` as Acc), so the static claim may name a class the object is not
         $ids = $this->instanceIds($n->class, $strict);
-        \sort($ids);
         $this->emit(new LirOp('const', $d, [], 0));
         if (\count($ids) === 0) {
             return $d;
@@ -3332,24 +3365,7 @@ trait LowerObjects
         $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
         $cid = $this->f->newVreg();
         $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
-        if (\count($ids) <= 4) {
-            foreach ($ids as $id) {
-                $next = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $yes->id, $next->id));
-                $this->start($next);
-            }
-            $this->br($join);
-        } else {
-            $sym = 'nrt_isa_' . self::tabHash($ids);
-            $bytes = '';
-            foreach ($ids as $id) {
-                $bytes .= \pack('P', $id);
-            }
-            $this->data[$sym] = $bytes;
-            $tab = $this->adrSym($sym);
-            $hit = $this->call(ObjectRuntime::CID_IN, [$cid, $tab, $this->kInt(\count($ids))], 'i');
-            $this->emit(new LirOp('cbr', -1, [$hit], 0, true, '', 'ne', $yes->id, $join->id));
-        }
+        $this->cidIn($cid, $ids, $yes, $join);
         $this->start($yes);
         $this->emit(new LirOp('const', $d, [], 1));
         $this->start($join);

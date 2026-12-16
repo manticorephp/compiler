@@ -1594,7 +1594,7 @@ trait LowerExceptions
 
     /**
      * Branch to `$yes` when class id `$cid` is one a catch of `$types` accepts: all for `Throwable`
-     * (a class nothing declares adds none), a compare chain for ≤ 8 ids, else a sorted-table search.
+     * (a class nothing declares adds none), as {@see cidIn}.
      * @param string[] $types
      */
     private function classTest(array $types, int $cid, LirBlock $yes, LirBlock $no): void
@@ -1615,30 +1615,7 @@ trait LowerExceptions
                 $set[$id] = true;
             }
         }
-        /** @var int[] $ids */
-        $ids = \array_keys($set);
-        \sort($ids);
-        if (\count($ids) === 0) {
-            $this->br($no);
-            return;
-        }
-        if (\count($ids) <= 8) {
-            foreach ($ids as $id) {
-                $next = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $yes->id, $next->id));
-                $this->start($next);
-            }
-            $this->br($no);
-            return;
-        }
-        $sym = 'nrt_isa_' . self::tabHash($ids);
-        $bytes = '';
-        foreach ($ids as $id) {
-            $bytes .= \pack('P', $id);
-        }
-        $this->data[$sym] = $bytes;
-        $hit = $this->call(ObjectRuntime::CID_IN, [$cid, $this->adrSym($sym), $this->kInt(\count($ids))], 'i');
-        $this->emit(new LirOp('cbr', -1, [$hit], 0, true, '', 'ne', $yes->id, $no->id));
+        $this->cidIn($cid, \array_keys($set), $yes, $no);
     }
 
     /**

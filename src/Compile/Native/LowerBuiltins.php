@@ -1231,12 +1231,7 @@ trait LowerBuiltins
             $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
             $cid = $this->f->newVreg();
             $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
-            foreach ($ids as $id) {
-                $next = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $yes->id, $next->id));
-                $this->start($next);
-            }
-            $this->br($join);
+            $this->cidIn($cid, $ids, $yes, $join);
             $this->start($yes);
             $this->emit(new LirOp('const', $d, [], 1));
             $this->start($join);

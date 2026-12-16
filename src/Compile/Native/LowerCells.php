@@ -1550,12 +1550,7 @@ trait LowerCells
             $this->br($ok);
         } else {
             $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
-            foreach ($this->ct->idsOf((string)$t->class) as $id) {
-                $next = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $ok->id, $next->id));
-                $this->start($next);
-            }
-            $this->br($bad);
+            $this->cidIn($cid, $this->ct->idsOf((string)$t->class), $ok, $bad);
         }
         $saved = $this->enterCold($bad);
         $this->raiseUsed['TypeError'] = true;
