@@ -548,8 +548,13 @@ trait LowerBags
     {
         $d = $this->cellJoinVreg($rk);
         $join = $this->f->newBlock();
+        $only = $this->ptabNameOnly[$k] ?? null;
         foreach ($this->ct->classes[$k]->propertyNames as $prop) {
             if (isset($this->ct->classes[$k]->virtualProps[$prop]) && ($this->ct->classes[$k]->propHooks[$prop] ?? []) === []) {
+                continue;
+            }
+            if ($only !== null && !isset($only[$this->ct->classes[$k]->propDisplayName($prop)])) {
+                // the arms of a table class keep only its code rows; the table answered every other name
                 continue;
             }
             $hit = $this->f->newBlock();
@@ -806,13 +811,19 @@ trait LowerBags
             if ($tab !== []) {
                 $resB = $this->f->newBlock();
                 $this->ptabSplit($c, $resid, $resB);
-                $this->dynReadTab($c, $nm, $name, $tab, $miss, $missKey, $d, $join);
-                if ($resid === []) {
+                // the arms left: the residual classes, and the code rows of the others (LowerPtab::ptabCodeRow)
+                $codeNames = $this->ptabCodeNames($tab);
+                $this->dynReadTab($c, $nm, $name, $tab, $miss, $missKey, $d, $join, $codeNames === [] ? null : $resB);
+                if ($resid === [] && $codeNames === []) {
                     $this->start($join);
                     return $d;
                 }
                 $this->start($resB);
                 $classes = $resid;
+                foreach ($codeNames as $k => $dns) {
+                    $classes[] = $k;
+                    $slots[$k] = \array_intersect_key($slots[$k], $dns);
+                }
                 $names = [];
                 foreach ($classes as $k) {
                     foreach ($slots[$k] as $dn => $_) {
@@ -1014,13 +1025,17 @@ trait LowerBags
                 $resB = $this->f->newBlock();
                 $this->ptabSplit($c, $resid, $resB);
                 $missKey = fn(string $k): string => $this->ct->methodFn($k, '__unset') !== '' ? 'unset:' . $this->ct->methodFn($k, '__unset') : ($this->ct->classes[$k]->hasBag ? 'bag' : 'none');
-                $this->dynUnsetTab($c, $nm, $this->bindCellRecv($c), $tab, fn(string $k, Node $recv, int $cid): int => $miss($k, $recv), $missKey, $jn);
+                // the arms left: the residual classes, and the code rows of the others (LowerPtab::ptabCodeRow)
+                $this->ptabNameOnly = $this->ptabCodeNames($tab);
+                $this->dynUnsetTab($c, $nm, $this->bindCellRecv($c), $tab, fn(string $k, Node $recv, int $cid): int => $miss($k, $recv), $missKey, $jn, $this->ptabNameOnly === [] ? null : $resB);
+                $resid = \array_merge($resid, \array_keys($this->ptabNameOnly));
                 if ($resid !== []) {
                     $this->start($resB);
                     $this->ptabOnly = $resid;
                     $this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '', $base);
                     $this->ptabOnly = null;
                 }
+                $this->ptabNameOnly = null;
                 $this->start($jn);
             }
         }
@@ -1147,7 +1162,10 @@ trait LowerBags
                 $resB = $this->f->newBlock();
                 $this->ptabSplit($c, $resid, $resB);
                 $missKey = fn(string $k): string => $this->ct->methodFn($k, '__isset') !== '' ? 'isset:' . $this->ct->methodFn($k, '__isset') : ($this->ct->classes[$k]->hasBag ? 'bag' : 'none');
-                $this->dynIssetTab($c, $nm, $this->bindCellRecv($c), $tab, fn(string $k, Node $recv, int $cid): int => $miss($k, $recv), $missKey, $d, $jn);
+                // the arms left: the residual classes, and the code rows of the others (LowerPtab::ptabCodeRow)
+                $this->ptabNameOnly = $this->ptabCodeNames($tab);
+                $this->dynIssetTab($c, $nm, $this->bindCellRecv($c), $tab, fn(string $k, Node $recv, int $cid): int => $miss($k, $recv), $missKey, $d, $jn, $this->ptabNameOnly === [] ? null : $resB);
+                $resid = \array_merge($resid, \array_keys($this->ptabNameOnly));
                 if ($resid !== []) {
                     $this->start($resB);
                 }
@@ -1157,6 +1175,7 @@ trait LowerBags
             $this->ptabOnly = $resid;
             $this->emit(new LirOp('mov', $d, [$this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '', $base)]));
             $this->ptabOnly = null;
+            $this->ptabNameOnly = null;
             $this->br($jn);
         }
         $this->start($jn);

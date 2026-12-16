@@ -28,6 +28,8 @@ trait LowerPtab
     private int $ptabN = -1;
     /** @var ?string[] the classes a {@see cellObjSwitch} arms (a table-backed helper's residual), null all */
     private ?array $ptabOnly = null;
+    /** @var ?array<string, array<string, bool>> per class, the only display names its {@see nameSwitch} arms (its code rows) */
+    private ?array $ptabNameOnly = null;
     /** some row has a shadow chain */
     private bool $ptabShadows = false;
 
@@ -149,9 +151,9 @@ trait LowerPtab
     }
 
     /**
-     * Does class `$k` (an armable class) keep its arms in a table-backed helper: an enum, a virtual or hooked property, a
-     * lazy-ghost holder, a slot the generic read does not serve, two names of one hash, or `__get` beside a typed slot
-     * that may be uninitialized (php's unset-then-`__get` lazy init)?
+     * Does class `$k` (an armable class) keep all its arms in a table-backed helper: an enum, a virtual property, a
+     * lazy-ghost holder, or two names of one hash? (A single slot the generic code does not serve keeps only its own
+     * arm: {@see ptabCodeRow}.)
      */
     private function ptabResidual(string $k): bool
     {
@@ -161,7 +163,6 @@ trait LowerPtab
         }
         $cd = $this->ct->classes[$k];
         $r = self::enumNamed($k) !== null || $cd->virtualProps !== [] || isset(ClassTable::$lazyHolders[$k]);
-        $get = $this->ct->methodFn($k, '__get') !== '';
         /** @var array<int, bool> $seen */
         $seen = [];
         foreach ($r ? [] : $this->ptabSlots($k) as $dn => $ss) {
@@ -171,12 +172,6 @@ trait LowerPtab
                 break;
             }
             $seen[$h] = true;
-            foreach ($ss as $s) {
-                if ($this->ptabReadCode($k, $s) === self::UC_CODE || ($get && $cd->initChecked($s))) {
-                    $r = true;
-                    break 2;
-                }
-            }
         }
         self::$ptabResid[$k] = $r;
         return $r;
@@ -209,13 +204,53 @@ trait LowerPtab
         return $sym;
     }
 
+    /**
+     * Does slot `$k::$s` read through its class's arms (read code UC_CODE: {@see ptabReadCode}; or an init-checked slot of
+     * a class with `__get`, which php may answer through it)? Its row branches to them; the rest of the class stays in the table.
+     */
+    private function ptabCodeRow(string $k, string $s): bool
+    {
+        return $this->ptabReadCode($k, $s) === self::UC_CODE || ($this->ct->methodFn($k, '__get') !== '' && $this->ct->classes[$k]->initChecked($s));
+    }
+
+    /**
+     * The table classes among `$tab` with code rows ({@see ptabCodeRow}): class => the display names whose shadow chain has one.
+     * @param string[] $tab
+     * @return array<string, array<string, bool>>
+     */
+    private function ptabCodeNames(array $tab): array
+    {
+        $r = [];
+        foreach ($tab as $k) {
+            foreach ($this->ptabSlots($k) as $dn => $ss) {
+                foreach ($ss as $s) {
+                    if ($this->ptabCodeRow($k, $s)) {
+                        $r[$k][(string)$dn] = true;
+                    }
+                }
+            }
+        }
+        return $r;
+    }
+
+    /** Branch to `$code` when `$row` reads through its class's arms ({@see ptabCodeRow}); else on. */
+    private function ptabCodeTest(int $row, ?LirBlock $code): void
+    {
+        if ($code === null) {
+            return;
+        }
+        $on = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $this->ldw($row, MemoryAbi::PTAB_ROW_READ), 0xFF)], self::UC_CODE, true, '', 'eq', $code->id, $on->id));
+        $this->start($on);
+    }
+
     /** The row symbol of slot `$k::$s` (display name `$dn`, the next row of its shadow chain `$next`), built once. */
     private function ptabRow(string $k, string $s, string $dn, string $next): string
     {
         $cd = $this->ct->classes[$k];
         $meta = $cd->propertyMeta[$s] ?? null;
         $u = $this->unserRow($k, $s);
-        $rc = $this->ptabReadCode($k, $s);
+        $rc = $this->ptabCodeRow($k, $s) ? self::UC_CODE : $this->ptabReadCode($k, $s);
         if ($cd->initChecked($s)) {
             $rc |= MemoryAbi::PTAB_READ_INIT;
         }
@@ -529,7 +564,7 @@ trait LowerPtab
      * (or a hidden one the class answers through `__get`) runs `$miss` over the table classes, grouped by `$missKey`.
      * @param string[] $tab
      */
-    private function dynReadTab(int $c, int $nm, string $name, array $tab, callable $miss, callable $missKey, int $d, LirBlock $join): void
+    private function dynReadTab(int $c, int $nm, string $name, array $tab, callable $miss, callable $missKey, int $d, LirBlock $join, ?LirBlock $code): void
     {
         $cid = $this->cellCid($c);
         [$e, $hit, $icMiss] = $this->ptabIcProbe($cid, $nm);
@@ -559,6 +594,7 @@ trait LowerPtab
         }
         $this->ptabHidden($rec, $row, $cid, $nm, MemoryAbi::PTAB_CLS_GET, $missB, $nullB);
         $this->start($vis);
+        $this->ptabCodeTest($row, $code);
         $o = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
         $this->ptabInit($o, $row, $nm, $nullB);
         $this->ptabReadArms($o, $row, $cid, $nm, $e, $d, $join);
@@ -656,7 +692,7 @@ trait LowerPtab
      * undeclared); an undeclared name runs `$miss` over the table classes, grouped by `$missKey`.
      * @param string[] $tab
      */
-    private function dynIssetTab(int $c, int $nm, string $name, array $tab, callable $miss, callable $missKey, int $d, LirBlock $join): void
+    private function dynIssetTab(int $c, int $nm, string $name, array $tab, callable $miss, callable $missKey, int $d, LirBlock $join, ?LirBlock $code): void
     {
         $cid = $this->cellCid($c);
         $missB = $this->f->newBlock();
@@ -678,6 +714,7 @@ trait LowerPtab
         $this->start($hidden);
         $this->ptabHidden($rec, $row, $cid, $nm, MemoryAbi::PTAB_CLS_ISSET, $missB, $no);
         $this->start($vis);
+        $this->ptabCodeTest($row, $code);
         $this->ptabInit($o, $row, $nm, $no);
         $rc = $this->ldw($row, MemoryAbi::PTAB_ROW_READ);
         $kind = $this->aluK('andi', $rc, 0xFF);
@@ -761,7 +798,8 @@ trait LowerPtab
     /** Is the store of slot `$k::$s` code (class arms), not the table's? */
     private function ptabStoreRowCode(string $k, string $s): bool
     {
-        if ($this->unserRow($k, $s) === null) {
+        $u = $this->unserRow($k, $s);
+        if ($u === null || ((int)$u['code'] & 0xFF) === self::UC_ENUM) {
             return true;
         }
         for ($x = $k; $x !== '' && $this->ct->has($x); $x = $this->ct->classes[$x]->parent) {
@@ -836,8 +874,8 @@ trait LowerPtab
             $this->emit(new LirOp('cbr', -1, [$kind], $uc, true, '', 'eq', $arms[$uc]->id, $next->id));
             $this->start($next);
         }
-        // (an enum slot's code: its class is residual, never here)
-        $this->emit(new LirOp('trap'));
+        // any other code (an enum slot): the class arms
+        $this->br($code);
         foreach ($arms as $uc => $b) {
             $this->start($b);
             $this->unserArm($uc, $o, $row, $cw, $sfx, $v, $code, false);
@@ -866,7 +904,7 @@ trait LowerPtab
      * `$miss` over the table classes, grouped by `$missKey`. Then `$join`.
      * @param string[] $tab
      */
-    private function dynUnsetTab(int $c, int $nm, string $name, array $tab, callable $miss, callable $missKey, LirBlock $join): void
+    private function dynUnsetTab(int $c, int $nm, string $name, array $tab, callable $miss, callable $missKey, LirBlock $join, ?LirBlock $code): void
     {
         $cid = $this->cellCid($c);
         $missB = $this->f->newBlock();
@@ -877,6 +915,7 @@ trait LowerPtab
         $this->start($hidden);
         $this->ptabHidden($rec, $row, $cid, $nm, MemoryAbi::PTAB_CLS_UNSET, $missB, null);
         $this->start($vis);
+        $this->ptabCodeTest($row, $code);
         $o = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
         $mask = $this->ldw($row, MemoryAbi::PTAB_ROW_MASK);
         $iw = $this->alu('add', $o, $this->ldw($row, MemoryAbi::PTAB_ROW_INIT));
