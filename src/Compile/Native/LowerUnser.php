@@ -390,9 +390,10 @@ trait LowerUnser
     /**
      * One row code's store of cell `$v` (borrowed) into object `$o` at row `$row` (code word `$cw`, TypeError suffix
      * `$sfx`): the conversion or php's TypeError, the value's count, the store, the init bit, the
-     * old value released. A REF slot the program cannot check here goes to `$code` before any effect.
+     * old value released. A REF slot the program cannot check here goes to `$code` before any effect. `$strict`: php's
+     * unserialize (only int widens to float); else a store's coercion ({@see LowerPtab}).
      */
-    private function unserArm(int $uc, int $o, int $row, int $cw, int $sfx, int $v, \Compile\Native\LirBlock $code): void
+    private function unserArm(int $uc, int $o, int $row, int $cw, int $sfx, int $v, \Compile\Native\LirBlock $code, bool $strict = true): void
     {
         $sa = $this->alu('add', $o, $this->ldw($row, 16));
         $mark = \count($this->tmpV);
@@ -458,11 +459,15 @@ trait LowerUnser
                 $this->emit(new LirOp('mov', $x, [$this->intPayloadOr($v, $slow)]));
                 $this->br($join);
                 $this->start($slow);
-                $this->unserStrict($v, [MemoryAbi::CELL_TAG_BIGINT], $sfx);
+                if ($strict) {
+                    $this->unserStrict($v, [MemoryAbi::CELL_TAG_BIGINT], $sfx);
+                }
                 $this->emit(new LirOp('mov', $x, [$this->call(CellRuntime::ARG_INT, [$v, $pre, $sfx], 'i')]));
                 $this->start($join);
             } else {
-                $this->unserStrict($v, $uc === self::UC_BOOL ? [MemoryAbi::CELL_TAG_BOOL] : [MemoryAbi::CELL_TAG_FLOAT, MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT], $sfx);
+                if ($strict) {
+                    $this->unserStrict($v, $uc === self::UC_BOOL ? [MemoryAbi::CELL_TAG_BOOL] : [MemoryAbi::CELL_TAG_FLOAT, MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT], $sfx);
+                }
                 $x = $this->call($uc === self::UC_BOOL ? CellRuntime::ARG_BOOL : CellRuntime::ARG_FLOAT, [$v, $pre, $sfx], $uc === self::UC_BOOL ? 'i' : 'f');
             }
             $this->raiseUsed['TypeError'] = true;
@@ -484,7 +489,9 @@ trait LowerUnser
             $this->br($join);
             $this->start($conv);
             $this->raiseUsed['TypeError'] = true;
-            $this->unserStrict($v, [MemoryAbi::CELL_TAG_PTR], $sfx);
+            if ($strict) {
+                $this->unserStrict($v, [MemoryAbi::CELL_TAG_PTR], $sfx);
+            }
             $this->emit(new LirOp('mov', $x, [$this->call(CellRuntime::ARG_STR, [$v, $this->lit('Cannot assign '), $sfx], 's')]));
             $this->start($join);
             // (the null string is immortal: a release of it is a no-op, as the old store's retain and release were)

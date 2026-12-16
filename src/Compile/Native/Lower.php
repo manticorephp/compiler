@@ -92,6 +92,7 @@ final class Lower
     use LowerRefl;
     use LowerRefs;
     use LowerNum;
+    use LowerPtab;
     use LowerUnser;
 
     /** @var array<string, bool> codegen builtins the native backend lowers itself (their stdlib twins are not compiled) */

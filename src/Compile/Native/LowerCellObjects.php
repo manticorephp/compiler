@@ -137,11 +137,14 @@ trait LowerCellObjects
         $name = $this->bindCellRecv($c);
         $only = $this->unserOnly;
         $this->unserOnly = null;
+        $po = $this->ptabOnly;
+        $this->ptabOnly = null;
         /** @var array<string, string[]> $groups */
         $groups = [];
         foreach ($this->ct->classes as $k => $_) {
             $k = (string)$k;
-            if ($this->cellArmClass($k) && ($base === '' || $this->ct->isA($k, $base)) && ($only === null || $this->unserCode($k, $only))) {
+            if ($this->cellArmClass($k) && ($base === '' || $this->ct->isA($k, $base)) && ($only === null || $this->unserCode($k, $only))
+                && ($po === null || \in_array($k, $po, true))) {
                 $groups[$key($k)][] = $k;
             }
         }

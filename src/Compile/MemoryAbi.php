@@ -355,6 +355,42 @@ final class MemoryAbi
     /** The scope word of a site that sees every member (prelude code, a bound closure). */
     public const MTAB_SCOPE_ANY = -1;
 
+    /**
+     * Native property-name table (docs/design/native/name-tables.md, stage 2): `nrt_ptab` `{cid, class record}*` sorted by
+     * class id, a class record `[flags, n, {name hash, row}*n]` sorted by the display name's hash, a row of these word
+     * offsets. The store words (CODE .. AUX) are the unserialize row's (unser-store-table.md); READ is the read code
+     * (the same codes, 0 = code) with {@see PTAB_READ_INIT} when a read tests the init bit; VIS is 0 public, 1 protected,
+     * 2 private, plus {@see PTAB_VIS_UNDECL} (a private slot declared above the class: hidden, the name is undeclared)
+     * and {@see PTAB_VIS_RO} (readonly); REL the protected row's related ids `[n, id*]` (as MTAB_ROW_REL); SHADOW the row of
+     * the same name an ancestor declares private (`ClassDef::shadowSlot`), 0 none.
+     */
+    public const PTAB_ROW_NAME = 0;
+    public const PTAB_ROW_CODE = 8;
+    public const PTAB_ROW_OFF = 16;
+    public const PTAB_ROW_INIT = 24;
+    public const PTAB_ROW_MASK = 32;
+    public const PTAB_ROW_SFX = 40;
+    public const PTAB_ROW_AUX = 48;
+    public const PTAB_ROW_READ = 56;
+    public const PTAB_ROW_VIS = 64;
+    public const PTAB_ROW_DECL = 72;
+    public const PTAB_ROW_REL = 80;
+    public const PTAB_ROW_DNAME = 88;
+    public const PTAB_ROW_SHADOW = 96;
+    public const PTAB_ROW_SIZE = 104;
+    public const PTAB_READ_INIT = 0x100;
+    public const PTAB_VIS_UNDECL = 4;
+    public const PTAB_VIS_RO = 8;
+    /** Class record flags: a bag, a readonly class chain, and the magic methods it has. */
+    public const PTAB_CLS_BAG = 2;
+    public const PTAB_CLS_RO = 4;
+    public const PTAB_CLS_GET = 8;
+    public const PTAB_CLS_ISSET = 16;
+    public const PTAB_CLS_SET = 32;
+    public const PTAB_CLS_UNSET = 64;
+    /** The fewest armable classes for a dynamic-name helper to read through the table; `NBE_PTAB_MIN` overrides it. */
+    public const PTAB_MIN_CLASSES = 1;
+
     /** `(7 << 48) | 0xFFF0000000000000` — the header of an ARRAY cell, what a
      *  `mixed` slot holds when it holds an array. Same formula as the REF one. */
     public const CELL_ARRAY_TAG_BITS = -2533274790395904;

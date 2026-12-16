@@ -41,6 +41,8 @@ one() {
   grep -q '^// @nbe-rounds' "$src" && export NBE_ROUNDS=2
   # a case of the method-name table with few classes (docs/design/native/name-tables.md): every cell-called name takes it
   grep -q '^// @nbe-mtab-all' "$src" && export NBE_MTAB_MIN=1
+  # a case of the property-name table (name-tables.md stage 2) with few classes
+  grep -q '^// @nbe-ptab-all' "$src" && export NBE_PTAB_MIN=1
   if [ -n "$linux" ]; then
     [ -n "$asm" ] && ext=s
     # a case whose FFI bindings name a library (preg_*: pcre2-8) gets <out>.ldflags beside the object
@@ -126,6 +128,7 @@ if [ -z "$filter" ] && [ -z "$linux" ] && [ -z "$arch" ] && [ "${NBE_SCALING:-1}
   MC="$mc" bash "$root/tests/native/cell_share_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/cell_share_meth_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/mtab_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/ptab_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/cell_share_foreach_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/const_array_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/unser_size.sh" || dyn=1

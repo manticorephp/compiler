@@ -799,6 +799,28 @@ trait LowerBags
             return $r;
         };
         $missKey = fn(string $k): string => $this->ct->classes[$k]->hasBag ? 'bag:' . $k : 'get:' . $this->ct->methodFn($k, '__get');
+        if ($this->ptabOn()) {
+            // a shared helper: the property-name table serves every class but those that keep their arms (LowerPtab)
+            $resid = \array_values(\array_filter($classes, fn(string $k): bool => $this->ptabResidual($k)));
+            $tab = \array_values(\array_diff($classes, $resid));
+            if ($tab !== []) {
+                $resB = $this->f->newBlock();
+                $this->ptabSplit($c, $resid, $resB);
+                $this->dynReadTab($c, $nm, $name, $tab, $miss, $missKey, $d, $join);
+                if ($resid === []) {
+                    $this->start($join);
+                    return $d;
+                }
+                $this->start($resB);
+                $classes = $resid;
+                $names = [];
+                foreach ($classes as $k) {
+                    foreach ($slots[$k] as $dn => $_) {
+                        $names[(string)$dn] = true;
+                    }
+                }
+            }
+        }
         $ic = '';
         if (\count($names) > self::DYN_READ_IC_NAMES) {
             $ic = 'nrt_icp_' . $this->f->symbol . '_' . (string)$this->f->nextVreg;
@@ -941,8 +963,20 @@ trait LowerBags
             $this->callMethod($this->ct->methodFn($k, '__unset'), $this->expr($recv), [$this->strLocal($nm)], $this->stmtLive);
             return $this->kInt(0);
         };
-        $arm = function (string $k, Node $recv, int $cid) use ($nm, $magic): int {
-            $cd = $this->ct->classes[$k];
+        // an undeclared name (or one a class answers through __unset): __unset, the bag, or nothing
+        $miss = function (string $k, Node $recv) use ($nm, $magic): int {
+            if ($this->ct->methodFn($k, '__unset') !== '') {
+                return $magic($k, $recv);
+            }
+            if ($this->ct->classes[$k]->hasBag) {
+                $this->late[self::BAGSLOT] = true;
+                $this->late[self::BAG_UNSET] = true;
+                $this->call(self::BAG_UNSET, [$this->expr($recv), $nm], '');
+                $this->checkExc($this->stmtLive);
+            }
+            return $this->kInt(0);
+        };
+        $arm = function (string $k, Node $recv, int $cid) use ($nm, $magic, $miss): int {
             return $this->nameSwitch($k, $nm, 'i', function (string $p) use ($k, $recv, $magic, $cid): int {
                 $g = $this->propKeyOf($k, $p, '__unset');
                 if (\str_starts_with($g, 'magic:')) {
@@ -957,20 +991,42 @@ trait LowerBags
                 }
                 $this->propUnset(new PropertyAccess_($recv, $p, Type::cell()));
                 return $this->kInt(0);
-            }, function () use ($cd, $k, $recv, $nm, $magic): int {
-                if ($this->ct->methodFn($k, '__unset') !== '') {
-                    return $magic($k, $recv);
-                }
-                if ($cd->hasBag) {
-                    $this->late[self::BAGSLOT] = true;
-                    $this->late[self::BAG_UNSET] = true;
-                    $this->call(self::BAG_UNSET, [$this->expr($recv), $nm], '');
-                    $this->checkExc($this->stmtLive);
-                }
-                return $this->kInt(0);
-            });
+            }, fn(): int => $miss($k, $recv));
         };
-        $this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '', $base);
+        $resid = null;
+        if ($this->ptabUnsetOn()) {
+            // a shared helper: the property-name table serves every class but those that keep their arms (LowerPtab)
+            $all = [];
+            foreach ($this->ct->classes as $k => $_) {
+                if ($this->cellArmClass((string)$k) && ($base === '' || $this->ct->isA((string)$k, $base))) {
+                    $all[] = (string)$k;
+                }
+            }
+            $resid = \array_values(\array_filter($all, fn(string $k): bool => $this->ptabResidual($k)));
+            $tab = \array_values(\array_diff($all, $resid));
+            if ($tab === []) {
+                $resid = null;
+            } else {
+                $jn = $this->f->newBlock();
+                $obj = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $jn->id, $obj->id));
+                $this->start($obj);
+                $resB = $this->f->newBlock();
+                $this->ptabSplit($c, $resid, $resB);
+                $missKey = fn(string $k): string => $this->ct->methodFn($k, '__unset') !== '' ? 'unset:' . $this->ct->methodFn($k, '__unset') : ($this->ct->classes[$k]->hasBag ? 'bag' : 'none');
+                $this->dynUnsetTab($c, $nm, $this->bindCellRecv($c), $tab, fn(string $k, Node $recv, int $cid): int => $miss($k, $recv), $missKey, $jn);
+                if ($resid !== []) {
+                    $this->start($resB);
+                    $this->ptabOnly = $resid;
+                    $this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '', $base);
+                    $this->ptabOnly = null;
+                }
+                $this->start($jn);
+            }
+        }
+        if ($resid === null) {
+            $this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '', $base);
+        }
         $this->truncTmp($mark);
         if ($nmFresh) {
             $this->release($nm);
@@ -1033,9 +1089,24 @@ trait LowerBags
             }
             return $this->callMethod($fn, $this->expr($recv), [$this->strLocal($nm)], $this->stmtLive);
         };
-        $arm = function (string $k, Node $recv, int $cid) use ($nm, $magic): int {
-            $cd = $this->ct->classes[$k];
-            return $this->nameSwitch($k, $nm, 'i', function (string $p) use ($k, $recv, $magic, $cd): int {
+        // an undeclared name (or one a class answers through __isset): __isset, the bag, or not set
+        $miss = function (string $k, Node $recv) use ($nm, $magic): int {
+            if ($this->ct->methodFn($k, '__isset') !== '') {
+                return $magic($k, $recv);
+            }
+            if (!$this->ct->classes[$k]->hasBag) {
+                return $this->kInt(0);
+            }
+            $this->late[self::BAGSLOT] = true;
+            $this->late[self::BAG_GET] = true;
+            $w = $this->call(self::BAG_GET, [$this->expr($recv), $nm], 'i');
+            $v = $this->cellElemRead($this->orNull($w));
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $d, [$v, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
+            return $d;
+        };
+        $arm = function (string $k, Node $recv, int $cid) use ($nm, $magic, $miss): int {
+            return $this->nameSwitch($k, $nm, 'i', function (string $p) use ($k, $recv, $magic): int {
                 if ($this->hookFn(Type::obj($k), $p, 'get') !== '') {
                     return $this->hookedIsset($recv, $k, $p);
                 }
@@ -1047,27 +1118,47 @@ trait LowerBags
                     return $this->kInt(0);
                 }
                 return $this->propIsset(new PropertyAccess_($recv, $p, Type::cell()));
-            }, function () use ($cd, $k, $recv, $nm, $magic): int {
-                if ($this->ct->methodFn($k, '__isset') !== '') {
-                    return $magic($k, $recv);
-                }
-                if (!$cd->hasBag) {
-                    return $this->kInt(0);
-                }
-                $this->late[self::BAGSLOT] = true;
-                $this->late[self::BAG_GET] = true;
-                $w = $this->call(self::BAG_GET, [$this->expr($recv), $nm], 'i');
-                $v = $this->cellElemRead($this->orNull($w));
-                $d = $this->f->newVreg();
-                $this->emit(new LirOp('cset', $d, [$v, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
-                return $d;
-            });
+            }, fn(): int => $miss($k, $recv));
         };
         $d = $this->f->newVreg();
         $jn = $this->f->newBlock();
         $this->dynEnumIsset($c, $nm, $d, $jn);
-        $this->emit(new LirOp('mov', $d, [$this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '', $base)]));
-        $this->br($jn);
+        $resid = null;
+        if ($this->ptabOn()) {
+            // a shared helper: the property-name table serves every class but those that keep their arms (LowerPtab)
+            $all = [];
+            foreach ($this->ct->classes as $k => $_) {
+                if ($this->cellArmClass((string)$k) && ($base === '' || $this->ct->isA((string)$k, $base))) {
+                    $all[] = (string)$k;
+                }
+            }
+            $resid = \array_values(\array_filter($all, fn(string $k): bool => $this->ptabResidual($k)));
+            $tab = \array_values(\array_diff($all, $resid));
+            if ($tab === []) {
+                $resid = null;
+            } else {
+                $obj = $this->f->newBlock();
+                $non = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $non->id, $obj->id));
+                $this->start($non);
+                $this->emit(new LirOp('const', $d, [], 0));
+                $this->br($jn);
+                $this->start($obj);
+                $resB = $this->f->newBlock();
+                $this->ptabSplit($c, $resid, $resB);
+                $missKey = fn(string $k): string => $this->ct->methodFn($k, '__isset') !== '' ? 'isset:' . $this->ct->methodFn($k, '__isset') : ($this->ct->classes[$k]->hasBag ? 'bag' : 'none');
+                $this->dynIssetTab($c, $nm, $this->bindCellRecv($c), $tab, fn(string $k, Node $recv, int $cid): int => $miss($k, $recv), $missKey, $d, $jn);
+                if ($resid !== []) {
+                    $this->start($resB);
+                }
+            }
+        }
+        if ($resid !== []) {
+            $this->ptabOnly = $resid;
+            $this->emit(new LirOp('mov', $d, [$this->cellObjSwitch($c, 'i', fn(string $k): string => $k, $arm, fn(): int => $this->kInt(0), '', $base)]));
+            $this->ptabOnly = null;
+            $this->br($jn);
+        }
         $this->start($jn);
         $this->truncTmp($mark);
         if ($nmFresh) {
@@ -1268,6 +1359,39 @@ trait LowerBags
                 $set = $this->fn === '__mc_unser_set' ? '' : $this->ct->methodFn($k, '__set');
                 return $set !== '' ? 'set:' . $set : ($this->ct->classes[$k]->hasBag ? 'bag' : ($this->readonlyChain($k) ? 'ro' : 'none'));
             };
+            if ($this->ptabStoreOn($n)) {
+                // a shared helper: the property-name table stores into every class but those that keep their arms (LowerPtab);
+                // the arms left: those classes, and the code / readonly rows of the others
+                $resid = \array_values(\array_filter($classes, fn(string $k): bool => $this->ptabResidual($k)));
+                $tab = \array_values(\array_diff($classes, $resid));
+                if ($tab !== []) {
+                    $resB = $this->f->newBlock();
+                    $this->ptabSplit($c, $resid, $resB);
+                    $this->dynStoreTab($n, $c, $nm, $name, $tab, $miss, $missKey, $rk, $d, $join, $resB);
+                    $this->start($resB);
+                    $classes = $resid;
+                    $names = [];
+                    foreach ($tab as $k) {
+                        $own = [];
+                        foreach ($this->ptabSlots($k) as $dn => $ss) {
+                            foreach ($ss as $p) {
+                                if (isset($slots[$k][$dn]) && $this->ptabStoreRowCode($k, $p)) {
+                                    $own[$dn] = $slots[$k][$dn];
+                                }
+                            }
+                        }
+                        if ($own !== []) {
+                            $classes[] = $k;
+                            $slots[$k] = $own;
+                        }
+                    }
+                    foreach ($classes as $k) {
+                        foreach ($slots[$k] as $dn => $_) {
+                            $names[(string)$dn] = true;
+                        }
+                    }
+                }
+            }
             /** @var array<string, LirBlock> $hit */
             $hit = [];
             foreach ($names as $dn => $_) {

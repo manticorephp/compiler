@@ -1,0 +1,36 @@
+== store
+ok 'P2'
+ok 42
+TypeError: Cannot assign string to property Base::$typed of type int
+ok 3.0
+ok NULL
+TypeError: Cannot assign string to property Base::$arr of type array
+ok Base
+TypeError: Cannot assign Magic to property Base::$peer of type ?Shape
+Error: Cannot access protected property Kid::$prot | ok 'pr2'
+Error: Cannot access private property Kid::$priv | ok 'kp2'
+Error: Cannot modify readonly property Base::$ro | Error: Cannot modify readonly property Base::$ro
+ok 7 | Error: Cannot modify readonly property Base::$ro
+ok 'v2'
+set:hidden=h2
+ok
+set:fresh=array
+ok
+ok ok 'mm' 'mm' Y
+ok 'sy' ok 'sx2'
+== unset
+ok N 'dflt'
+ok Error: Typed property Base::$typed must not be accessed before initialization N
+Error: Cannot access protected property Kid::$prot | ok N
+Error: Cannot unset readonly property Base::$ro | Error: Cannot unset readonly property Base::$ro
+ok unset:hidden
+ok unset:zz
+ok
+ok N ok N ok
+== references
+'by-ref' 'by-ref'
+ok via-name
+7 Y
+== non-objects
+N 'dflt'
+Error: Attempt to assign property "x" on null
