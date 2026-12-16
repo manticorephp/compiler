@@ -3188,13 +3188,18 @@ trait LowerCells
             $b->ret($two2);
             $b->at($notClo);
         }
+        /** @var array<int, string> $plain class id → its property table symbol */
+        $plain = [];
         foreach ($this->usedClasses as $c => $_) {
-            $cd = $this->ct->classes[$c];
+            $mark = $this->cmpMark((string)$c);
+            if ($mark === '' && $this->cmpKeys((string)$c) === []) {
+                $plain[$this->ct->classId($c)] = $this->ocmpTable((string)$c);
+                continue;
+            }
             $y1 = $b->block();
             $n1 = $b->block();
             $b->cbr('eq', $cx, $b->k($this->ct->classId($c)), false, $y1, $n1);
             $b->at($y1);
-            $mark = $this->cmpMark((string)$c);
             if ($mark === 'CompareNone') {
                 // php's class has no properties: two instances are equal whatever hidden state this one keeps (a HashContext)
                 $b->ret($same);
@@ -3215,44 +3220,11 @@ trait LowerCells
                 $b->at($n1);
                 continue;
             }
-            if ($this->cmpKeys((string)$c) !== []) {
-                $this->ocmpKeyed($b, $x, $y, (string)$c, (string)$c, $mode, $same);
-                $b->at($n1);
-                continue;
-            }
-            foreach ($cd->propertyNames as $prop) {
-                $off = $this->slotOf($c, $prop);
-                $pt = $this->slotType($c, $prop);
-                $pk = self::kind($pt);
-                $after = null;
-                $bit = $cd->initMapBit($prop);
-                if ($bit >= 0) {
-                    // an uninitialized typed property: both sides uninitialized skip it, one side alone is uncomparable (php)
-                    $io = $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS);
-                    $mk = 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS);
-                    $ix = $b->op('and', $b->ld($x, $io), $b->k($mk));
-                    $iy = $b->op('and', $b->ld($y, $io), $b->k($mk));
-                    $after = $b->block();
-                    $both = $b->block();
-                    $chk = $b->block();
-                    $one = $b->block();
-                    $b->cbr('eq', $ix, $iy, false, $both, $one);
-                    $b->at($one);
-                    $u1 = $b->f->newVreg();
-                    $b->emit(new LirOp('lsli', $u1, [$order], 1));
-                    $b->ret($u1);
-                    $b->at($both);
-                    $b->cbr('eq', $ix, 0, true, $after, $chk);
-                    $b->at($chk);
-                }
-                $this->ocmpProp($b, $b->ld($x, $off), $b->ld($y, $off), $pt, $pk, $mode);
-                if ($after !== null) {
-                    $b->br($after);
-                    $b->at($after);
-                }
-            }
-            $b->ret($same);
+            $this->ocmpKeyed($b, $x, $y, (string)$c, (string)$c, $mode, $same);
             $b->at($n1);
+        }
+        if ($plain !== []) {
+            $this->ocmpWalk($b, $x, $y, $cx, $mode, $order, $same, $plain);
         }
         // no class arm: an enum case singleton, equal only to itself, else uncomparable (php's enum handler)
         $self = $b->block();
@@ -3265,6 +3237,160 @@ trait LowerCells
         $b->emit(new LirOp('lsli', $unc, [$order], 1));
         $b->ret($unc);
         return $b->f;
+    }
+
+    private const OCMP_ROW = 40;
+
+    /**
+     * Class `$c`'s compare layout for {@see ocmpWalk}: `{n}` then per property in declaration order
+     * `{slot offset, CellRuntime kind, box (0 none / 1 array / 2 object), init-map word offset (0 = none), init bit}`.
+     * Identical layouts share one symbol.
+     */
+    private function ocmpTable(string $c): string
+    {
+        $cd = $this->ct->classes[$c];
+        $t = \pack('P', \count($cd->propertyNames));
+        foreach ($cd->propertyNames as $prop) {
+            $pt = $this->slotType($c, $prop);
+            $pk = self::kind($pt);
+            $kind = match ($pk) {
+                'f' => CellRuntime::K_FLOAT,
+                's' => CellRuntime::K_STR,
+                'i' => $pt->kind === Type::KIND_BOOL ? CellRuntime::K_BOOL : CellRuntime::K_INT,
+                default => CellRuntime::K_CELL,
+            };
+            $box = $pk === 'a' ? 1 : (\in_array($pk, ['f', 's', 'c', 'i'], true) ? 0 : 2);
+            $bit = $cd->initMapBit($prop);
+            $io = $bit >= 0 ? $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS) : 0;
+            $mk = $bit >= 0 ? 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS) : 0;
+            $t .= \pack('P5', $this->slotOf($c, $prop), $kind, $box, $io, $mk);
+        }
+        $sym = 'nrt_ocp_' . \substr(\sha1($t), 0, 16);
+        $this->data[$sym] = $t;
+        return $sym;
+    }
+
+    /**
+     * The plain classes of {@see ocmpFunction} (no compare mark, no compare keys): class id `$cx` finds its
+     * {@see ocmpTable} by binary search and one loop compares the properties — the same steps a per-class arm
+     * took (an uninitialized typed property: both sides skip it, one side alone is uncomparable). A class the
+     * search misses falls through to the caller's next arm.
+     * @param array<int, string> $plain
+     */
+    private function ocmpWalk(LirBuilder $b, int $x, int $y, int $cx, int $mode, int $order, int $same, array $plain): void
+    {
+        \ksort($plain);
+        $tab = '';
+        /** @var array<int, string> $rel */
+        $rel = [];
+        foreach ($plain as $id => $sym) {
+            $rel[\strlen($tab) + 8] = $sym;
+            $tab .= \pack('P', $id) . \pack('P', 0);
+        }
+        $this->ptrData['nrt_ocmp_tab'] = $tab;
+        $this->relocs['nrt_ocmp_tab'] = $rel;
+        $p = $b->f->newVreg();
+        $b->mov($p, $b->call(ObjectRuntime::FIND, [$b->adr('nrt_ocmp_tab'), $b->k(\count($plain)), $cx]));
+        $found = $b->block();
+        $miss = $b->block();
+        $b->cbr('eq', $p, 0, true, $miss, $found);
+        $b->at($found);
+        $n = $b->ld($p, 0);
+        $i = $b->k(0);
+        $row = $b->addi($p, 8);
+        $test = $b->block();
+        $body = $b->block();
+        $next = $b->block();
+        $done = $b->block();
+        $b->br($test);
+        $b->at($test);
+        $b->cbr('lt', $i, $n, false, $body, $done);
+        $b->at($body);
+        $off = $b->ld($row, 0);
+        $kind = $b->ld($row, 8);
+        $box = $b->ld($row, 16);
+        $io = $b->ld($row, 24);
+        $chk = $b->block();
+        $init = $b->block();
+        $b->cbr('eq', $io, 0, true, $chk, $init);
+        $b->at($init);
+        $mk = $b->ld($row, 32);
+        $ix = $b->op('and', $b->ld($b->op('add', $x, $io), 0), $mk);
+        $iy = $b->op('and', $b->ld($b->op('add', $y, $io), 0), $mk);
+        $both = $b->block();
+        $one = $b->block();
+        $set = $b->block();
+        $b->cbr('eq', $ix, $iy, false, $both, $one);
+        $b->at($one);
+        $u = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $u, [$order], 1));
+        $b->ret($u);
+        $b->at($both);
+        $b->cbr('eq', $ix, 0, true, $next, $set);
+        $b->at($set);
+        $b->br($chk);
+        $b->at($chk);
+        $ax = $this->ocmpBox($b, $b->ld($b->op('add', $x, $off), 0), $box);
+        $ay = $this->ocmpBox($b, $b->ld($b->op('add', $y, $off), 0), $box);
+        $k4 = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $k4, [$kind], 4));
+        $k8 = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $k8, [$kind], 8));
+        $m = $b->op('orr', $k4, $k8);
+        $isO = $b->block();
+        $isE = $b->block();
+        $b->cbr('eq', $mode, ArrayRuntime::CMP_ORDER, true, $isO, $isE);
+        $b->at($isE);
+        $e = $b->call(CellRuntime::EQ, [$ax, $ay, $m]);
+        $this->ocmpLeave($b);
+        $eBad = $b->block();
+        $b->cbr('ne', $e, 0, true, $next, $eBad);
+        $b->at($eBad);
+        $b->ret($b->k(0));
+        $b->at($isO);
+        $o = $b->call(CellRuntime::CMP, [$ax, $ay, $m]);
+        $this->ocmpLeave($b);
+        $oBad = $b->block();
+        $b->cbr('eq', $o, 0, true, $next, $oBad);
+        $b->at($oBad);
+        $b->ret($o);
+        $b->at($next);
+        $b->addi($i, 1, $i);
+        $b->addi($row, self::OCMP_ROW, $row);
+        $b->br($test);
+        $b->at($done);
+        $b->ret($same);
+        $b->at($miss);
+    }
+
+    /** Slot word `$w` as a cell operand by run-time `$box` ({@see ocmpTable}); a null object slot is the null cell. */
+    private function ocmpBox(LirBuilder $b, int $w, int $box): int
+    {
+        $d = $b->f->newVreg();
+        $b->mov($d, $w);
+        $boxed = $b->block();
+        $arr = $b->block();
+        $obj = $b->block();
+        $live = $b->block();
+        $null = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $box, 0, true, $done, $boxed);
+        $b->at($boxed);
+        $m = $b->k(MemoryAbi::CELL_PAYLOAD_MASK);
+        $b->cbr('eq', $box, 1, true, $arr, $obj);
+        $b->at($arr);
+        $b->mov($d, $b->op('orr', $b->op('and', $w, $m), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY))));
+        $b->br($done);
+        $b->at($obj);
+        $b->cbr('eq', $w, 0, true, $null, $live);
+        $b->at($null);
+        $b->mov($d, $b->k(MemoryAbi::CELL_NULL));
+        $b->br($done);
+        $b->at($live);
+        $b->mov($d, $b->op('orr', $b->op('and', $w, $m), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ))));
+        $b->br($done);
+        $b->at($done);
+        return $d;
     }
 
     /** One property of {@see ocmpFunction}: words `$wx` / `$wy` of slot type `$pt` compared; a difference returns. */
