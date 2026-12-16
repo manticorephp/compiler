@@ -12,7 +12,7 @@
 // lazily build itself. Nesting works: the "resumer" ctx is the CURRENTLY-running
 // fiber's own ctx (or main's if none), captured per resume in $resumerCtx.
 //
-// State: 0=NEW 1=RUNNING 2=SUSPENDED 3=TERMINATED.
+// State: 0=NEW 1=RUNNING 2=SUSPENDED 3=RETURNED 4=THREW.
 
 class FiberError extends \Error
 {
@@ -136,7 +136,7 @@ class Fiber
             if ($this->pendingEx === null) { $this->pendingEx = $e2; }
         }
         unset($e2);
-        $this->state = 3;
+        $this->state = $this->pendingEx === null ? 3 : 4;
         \__mir_fiber_ctx_save($this->saveCtx);
         \__mir_fiber_ctx_load($this->resumerCtx);
         \__mir_fiber_jump($this->resumer);
@@ -211,15 +211,21 @@ class Fiber
 
     public function getReturn(): mixed
     {
-        if ($this->state !== 3) {
-            throw new \FiberError("Cannot get fiber return value: The fiber has not returned");
+        if ($this->state === 3) {
+            return $this->ret;
         }
-        return $this->ret;
+        if ($this->state === 4) {
+            throw new \FiberError("Cannot get fiber return value: The fiber threw an exception");
+        }
+        if ($this->state === 0) {
+            throw new \FiberError("Cannot get fiber return value: The fiber has not been started");
+        }
+        throw new \FiberError("Cannot get fiber return value: The fiber has not returned");
     }
     public function isStarted(): bool { return $this->started; }
     public function isRunning(): bool { return $this->state === 1; }
     public function isSuspended(): bool { return $this->state === 2; }
-    public function isTerminated(): bool { return $this->state === 3; }
+    public function isTerminated(): bool { return $this->state >= 3; }
 
     public static function suspend(mixed $value = null): mixed
     {
@@ -334,7 +340,7 @@ class Fiber
      */
     public function reclaim(): void
     {
-        if ($this->state !== 3) {
+        if (!$this->isTerminated()) {
             return;                       // only a terminated fiber is safe to free
         }
         if ($this->stackBase !== 0) {

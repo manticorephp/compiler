@@ -1,6 +1,5 @@
 <?php
-// Fiber::getReturn() says "has not returned" for an unstarted fiber and for one that threw, where php names each state.
-// issue: #767
+// Fiber::getReturn() distinguishes an unstarted fiber from one that threw.
 $f = new Fiber(function () { return 1; });
 try { $f->getReturn(); } catch (FiberError $e) { echo $e->getMessage(), "\n"; }
 $g = new Fiber(function () { throw new Exception("boom"); });
