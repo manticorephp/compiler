@@ -856,3 +856,75 @@ arguments (its `esz` / `cap` have two defs, so `LocalOpt` does not fold them acr
 chains (`adrp`, `add`, `cmp`, `b.eq` per arm: 5 M `b.eq` in the demo) as a table; `mov` is 21 % of all instructions.
 Next by build time: the extern walk could be skipped in the final stdlib round when the reach walk reports the same
 demand; the front end (185 s of 400) is shared with LLVM.
+
+### Measured: the third size round (2026-12-16, `spike/native-backend-3` from cba2bc50e)
+
+Census of the symfony-demo at cba2bc50e (`__text` 415.5 MB, 104.3 M instructions, 252528 text symbols). By family:
+user functions 157.0 MB (37.8 %), LSB clones 34.6 (8.3 %; Twig `Node::__toString` alone 10.7 MB in copies), rtramps
+32.4 (7.8 %, 30436 functions), closures 27.1, scoped `__cellmm_` 20.5 + shared 9.2, other `__mc_` 19.3, closure
+`__ndyn` 14.6 (4 functions), scoped `__cellp_R` 12.7 (16 × ~1 MB), scoped `__cellp_` 10.8, `__mc_unser` 10.6,
+`__ndyn` 10.4, `__mc_pset` 8.2, scoped `__cellp_D` 7.5, `nrt_ocmp_in` 5.8 (one function). 41 functions of 1 MB or more
+hold 82 MB. Opcodes: `mov` 21.4 %, `cmp` 8.7 %, `add` 8.5 %, `adrp` 7.0 %, `b` 6.8 %, `bl` 6.6 %, `movk` 6.4 %.
+Class-id compares (`mov` + 3 `movk` + `cmp` + `b.eq`, 24 bytes each): 842 k compares in 429 k runs towards one target
+(a set membership: instanceof, catch, typed slot), 420 k of them in runs of three or more; rtramps 196 k, LSB 217 k.
+
+Changes (one commit each, a guard in `tests/native` each, all run by a full host `run.sh`):
+
+| change | guard |
+|---|---|
+| a class-set test past two ids (instanceof, instanceof of a cell, typed object slot, closure binding, catch) binary-searches one sorted, content-named id table (`__nrt_cid_in`); the class the site names is compared inline first (the exact class is the common case: without it a throw-and-catch loop paid 12 %) | `cid_in_size.sh` (72 → 0 bytes per class) |
+| a reflection trampoline reads each argument of its pack through one `__nrt_x_elem_at` call (lookup, hint conversion, reference unwrap; the missing key raises beside it) | `rtramp_arg_size.sh` (157 → 61 bytes per argument) |
+| a method scope that sees no non-public declaration of the property (none declared in its line, none of its ancestors) shares the global property read / isset helper instead of a scoped copy | `read_scope_share_size.sh` (14 → 3 helpers) |
+| `static::class` in an instance method of a class reads `get_class($this)`: no per-descendant LSB copy of the method for it (shared front end, `LowerExprs`) | `lsb_static_class_size.sh` (100 → 60 copies) |
+| `==` / `<=>` of two objects of one plain class (no compare mark or keys) find the class's property table (`{offset, kind, box, init word, init bit}` per property, identical layouts shared) by binary search and walk it in one loop | `ocmp_size.sh` (1222 → 0 bytes per class) |
+
+| app | `__text` | build wall | max RSS / peak footprint |
+|---|---|---|---|
+| symfony-demo, cba2bc50e | 415.5 MB | 431 s | 5.78 GB |
+| symfony-demo, first four (0f36e2520) | 323.8 MB (−22.1 %) | 390 s | 5.18 / 7.36 GB |
+| symfony-demo, all five (836817672) | 318.1 MB (−23.4 %) | 407 s (load 30+) | 4.91 / 6.94 GB |
+| Laravel, cba2bc50e | 634.7 MB | 689 s | 7.17 / 11.87 GB |
+| Laravel, all (47e3890ec) | 579.2 MB (−8.7 %) | 693 s | 6.62 / 11.70 GB |
+
+The LLVM build of the demo is ~338 MB: the default native output is now below it.
+
+By family (symfony-demo, cba2bc50e → all five, MB): user functions 157.0 → 136.9, LSB clones 34.6 → 8.1, rtramps 32.4 →
+18.1, closures 27.1 → 22.3, scoped `__cellmm_` 20.5 → 14.0 (their arms no longer carry the class-set chains), scoped
+`__cellp_` 10.8 → 0.8, scoped `__cellp_R` 12.7 → 8.4 (16 → 10 functions), scoped `__cellp_Rq` 3.8 → 2.8, shared
+`__cellmm_` 9.2 → 6.9, `nrt_ocmp_in` 5.8 → 0.02; `__mc_unser` 10.6, `__ndyn` 10.4 → 9.6, closure `__ndyn` 14.6 → 13.2,
+`__mc_pset` 8.2 → 7.8, scoped `__cellp_D` 7.5 unchanged.
+
+Both apps serve byte-identical to php afterwards (demo: blog, post, page 2, rss, login, login POST, admin, edit, edit
+POST, edit after; Laravel: `/`, `/up`). Native suite 798/0 plus every size guard; arraytypes gate clean. Bench (55
+cases, best of 7, vs cba2bc50e, machine load 8–35 from other sessions): geomean 0.993; the outliers rerun A/B
+alternating 21 times: `throw_catch` 1.13 → 0.98–1.00 after the inline named-class compare; `sort` 1.07–1.09,
+`ksort_asort` 1.03–1.05, `json_deep` / `json_decode_records` 1.04 with every function on their path byte-identical
+to the base (instructions equal, `adrp` pages differ: `nrt_ocmp_in` shrank 13.8 KB in front of them, a layout shift;
+padding the base the other way moved `sort` 18.6–19.5 ms); `refslot` 0.65, `dijkstra` 0.88, the rest within ±3 %.
+
+Not done, and why:
+
+- the scoped store / unset helpers (`__ndyn`, `__cellp_u`) and the scoped method-call helpers (`__cellmm_`): their
+  messages name the calling scope (`Cannot modify readonly property X::$p` from scope / "Call to private method
+  X::m() from scope S"), so a shared helper needs the scope name as a run-time argument;
+- LSB copies made by a forwarding `self::` / `parent::` call (`sawStaticUse` at the call): a method that only forwards
+  to a method that never reads `static` needs no copy, which wants a fixpoint over the call graph before the drain; the
+  remaining 8.1 MB is a long tail (375 bases, the largest 1.1 MB);
+- `__mc_pset` (8609 per-property setters, ~120 instructions each with the type check and the TypeError message):
+  a shared cold raise helper would save ~0.7 MB.
+
+The structural ceiling. What still separates this output from a compact one is whole-program dispatch by name,
+materialized per scope: the dynamic property switches (`__cellp_R/D/Rq`, `__ndyn`, closure `__ndyn`, about 45 MB in a
+few dozen functions of 1–4.6 MB each) compare the name against every declared property and then the class id against
+every class that declares it. A per-class name → slot table (hashed, built at compile time beside the descriptor) read
+by one runtime helper would turn those 45 MB into tables of a few MB, at the price of a hash probe per dynamic access
+(today's switch is a string compare chain, so probably not slower). The same table would serve `__mc_pset` / `pget`
+and the unserialize stores. The rest is user code (137 MB, 43 %): `mov` is a fifth of all instructions (spill traffic
+of a linear-scan allocator without rematerialization of constants), and a class id is a 64-bit hash (4 instructions
+per compare; dense per-program ids would make it 1–2 and allow range tests for a class and its subclasses).
+Laravel shows the same shape louder: method calls on a cell receiver (`__cellmm_`, shared 66 MB + scoped 66 MB, 23 %)
+and closures (89 MB) lead, and its scoped dynamic reads (`__cellp_R/D/Rq`, 66 MB in 141 functions) did not collapse:
+almost every Laravel class declares some non-public property, so a dynamic name keeps its scope. A per-class method
+table by name (the same hashed table, methods beside properties) is the matching structural step for `__cellmm_`.
+Estimated from the families those two tables replace: the demo near 260 MB, Laravel near 400 MB; peepholes on what
+remains are worth a few percent each.
