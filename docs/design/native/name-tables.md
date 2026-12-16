@@ -104,22 +104,86 @@ binaries; RSS +0.5 MB (Laravel) / −0.9 MB (demo). Build (Laravel, -j all): 676
 
 ### Properties (stage 2)
 
-The unserialize table (`unser-store-table.md`) already holds, per (class id, property name), the slot offset, kind,
-init word and bit, and the type check of a store. A dynamic read / isset / store (`$o->$name` over a cell or a wide
-class: `__cellp_R/Rq/D`, `__ndyn`) reads the same records with two more words per row: the visibility and the declaring
-class id (+ related ids for protected), and the class record's magic methods (`__get`, `__isset`, `__set`, `__unset`
-thunks) and bag flag. One runtime helper per operation (`read`, `quiet read`, `isset`, `store`, `unset`) takes
-(object, name, scope) and does what the switch arm did for the row's code: init check ("must not be accessed before
-initialization"), readonly ("Cannot modify readonly property C::$p" — scope-dependent: modifiable only from the
-declaring scope), typed store (the row's conversion and TypeError suffix), the bag for a dynamic property, the magic
-method when the name is not visible / not declared. Rows the generic code cannot serve (hooks, virtual and lazy
-classes, typed references, narrow `#[TypeDef]` slots, unions) keep their class in the residual switch, which the
-lowering filters to them as `unserCode` does today. `__mc_pset` / `__mc_pget` (reflection, prelude scope: every
-member visible) and the unserialize store read the same rows.
+As landed (`LowerPtab`). `nrt_ptab = [n, {cid, record}*]`, sorted by class id. A class record `nrt_pcls_*` is
+`[flags, n, {hash, row}*]`, sorted by name hash. `flags` holds the bag, readonly and `__get` / `__isset` / `__set` /
+`__unset` bits (`MemoryAbi::PTAB_CLS_*`). A row `nrt_prow_*` has `MemoryAbi::PTAB_ROW_*` words. The first seven are
+the unserialize store row (`unserRow`: name, store code | flags, offset, init word, init bit, TypeError suffix, aux).
+After them come the read code (| `PTAB_READ_INIT`, `PTAB_READ_LAZY`), the visibility (| `PTAB_VIS_UNDECL`, `PTAB_VIS_RO`), the declaring
+class id, its related-ids set (`nrt_mrel_*`, shared with stage 1), the declaring class's display name, and the next row
+of the same name (php's private shadowing: a subclass's slot first, then each ancestor's private one).
+
+The helpers stay per scope (`__cellp_R/Rq/D`, `__ndyn`). The scope is a compile-time constant in each one, and the
+residual arms need it. The brief asked for the scope as a run-time argument, which was not done: with the class switch
+gone, a per-scope helper is ~2 KB, so sharing across scopes would save little. Inside a helper:
+
+1. `CID_IN` against the residual set (`nrt_pres_*`). A residual class keeps all its old arms: an enum, a class with
+   virtual properties, or a name-hash clash. A single slot the generic code cannot serve has read code `UC_CODE`, and
+   its row branches to its class's arms, restricted to those rows (`ptabCodeRow`; `ptabNameOnly` for the isset /
+   unset switch). Such a slot is a hook, a narrow `#[TypeDef]` slot, an enum or `Ffi\Ptr` slot, a union, or an
+   init-checked slot of a class with `__get`. A store sends a slot without an unserialize row, or a readonly or enum
+   one, the same way.
+2. A direct-mapped 16-entry site cache `nrt_icq_<fn>_<n>` of `[cid, name, word, kind]`.
+   - A read or isset caches the slot offset of a plain slot, one with no init check.
+   - A store caches the visible row.
+   - Only immortal names (literals) enter the cache, because their address is their identity.
+3. On a miss: `FIND` the class record, `FIND` the name hash, `STR_EQ`, then walk the shadow chain to the row this
+   scope sees. Then check visibility. A hidden or undeclared name goes to the magic method or the bag (the class
+   switch, now over table classes grouped by miss behaviour), or raises php's "Cannot access private/protected
+   property C::$p".
+4. Run the row's code:
+   - a lazy-ghost holder's clear slot (`PTAB_READ_LAZY`) runs `__mc_lazy_init` first: read, isset, store;
+   - read: the init check, then box by read code;
+   - isset: null / empty tests;
+   - store: `unserArm` in coercive mode (`$strict = false`), with the row's TypeError suffix. A readonly or code row
+     goes to the class arms;
+   - unset: a readonly row gets php's "Cannot unset readonly property" unless it is uninitialized and in its
+     declaring scope; a typed slot has its init bit cleared; the old value is released.
+
+`PTAB_MIN_CLASSES` (1; env `NBE_PTAB_MIN`, `NBE_OFF=ptab` disables) is the threshold. The table measured faster
+than the switch on `dyn_prop_mega`, so it always applies.
+
+Reuse, as decided:
+- The store words are the unserialize rows' (`unserRow`, `unserArm`). The unserialize table itself stays separate:
+  its keys exclude shadow slots and its codes are strict (only int widens to float), so merging the two would change
+  `unserialize`.
+- `__mc_pset` / `__mc_pget` (prelude scope: every member visible) are untouched. Their 9.2 MB (demo) / 5.8 MB
+  (Laravel) is the next candidate. They would read the same rows with scope "any".
+
+Fixed as a side effect (php-faithful now, covered by `dyn_prop_tab*`):
+- private shadow slots no longer leak as `_shadow__Base__p` dynamic names on store;
+- a subclass scope reads and writes its own private slot;
+- `unset()` of an initialized readonly property raises.
+
+### Stage 2 results
+
+Builds use `NBE_REFUSE_ALL=stub`, `-j 0`. `__text` is in MB; the "before" column is stage 1 (b55491be3).
+
+| | before | after | dynamic-name helpers before (a03545688 binaries; stage 1 did not touch them) → after |
+|---|---|---|---|
+| Laravel (a8bd56309) | 518.6 | 423.1 (−18.4 %) | `cellp_R/D/Rq` 78.2 → 3.8, `ndyn` + closure 19.1 → 2.5 |
+| symfony-demo (fefa3fc1c) | 302.3 | 268.7 (−11.1 %) | `cellp_R/D/Rq` 22.0 → 2.0, `ndyn` + closure 21.8 → 9.7 |
+
+Most of Laravel's helpers were lazy-ghost holders. A program that makes lazy ghosts tracks every typed slot, and
+each holder kept its per-name arms until the `PTAB_READ_LAZY` row flag. The demo build predates the last two
+commits (per-row code arms, lazy holders), so its remaining `ndyn` is expected to drop further; it was not rebuilt.
+
+Laravel build: 676 → 639 s wall, 7.9 → 7.4 GB max RSS. Responses for `/` and `/up` are byte-identical to php. 300
+sequential GETs of `/` take the same time as on the a03545688 binary (within curl noise), and RSS is −0.5 MB. The
+demo smoke at fefa3fc1c (pages, login, admin, edit POST) matched php, timestamps aside.
+
+Runtime (`bench/cases`, best of 7; the baseline is the same compiler with `NBE_OFF=ptab`):
+
+| case | switch | table |
+|---|---|---|
+| dyn_prop_mega | 0.13 s | 0.10 s |
+| dyn_dispatch | 0.22 s | 0.22 s (prop-write mono 5 → 8 ms, the rest equal) |
+| cell_mcall_mega, oop, unserialize, loop | equal | equal |
+
+`tests/native/ptab_size.sh` (30 classes × 6 names, 7 scopes) shrinks from 904.9 KB of helpers to 71.1 KB.
 
 ### Layout ownership
 
-Row and record offsets are `MemoryAbi::MTAB_*` (methods) and the existing unserialize row layout (properties); the
+Row and record offsets are `MemoryAbi::MTAB_*` (methods) and `MemoryAbi::PTAB_*` (properties; the first seven words are the unserialize row); the
 emitters and the resolver read only those constants. Strings are immortal literals; every pointer is a relocation
 (`AsmData`, `Reloc`), so Mach-O / ELF and arm64 / x86_64 share the emitter.
 
@@ -132,5 +196,7 @@ the site's typed arguments. Hence the class-count threshold above.
 ### Notes
 
 - `nrt_ctab1`'s method rows (the `$o->$m()` path) keep the declaring class as `classId << 2` in one word with the
-  visibility bits; the inaccessible-method message printed "object" for its class. The table's rows carry the
-  declaring class's display name instead (`MTAB_ROW_DNAME`). The `$o->$m()` path keeps that bug (not touched here).
+  visibility bits. The "object" in the inaccessible-method message no longer reproduces (`__nat_class_disp`). The scope
+  the same message names is wrong inside a `Closure::bind`-scoped closure: #951.
+- Pre-existing, on both backends and both native paths: `unset($o->$name)` of a typed property with a default does
+  not uninitialize it (#952), and a read of a typed property unset in the constructor does not call `__get` (#953).
