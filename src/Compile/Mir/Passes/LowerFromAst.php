@@ -7402,6 +7402,9 @@ final class LowerFromAst implements Pass
                 return self::GUARD_UNKNOWN;
             }
             $method = $this->stringLitValue($e->args[1]);
+            if (\strcasecmp($cn, 'Closure') === 0 && \strcasecmp($method, '__construct') === 0) {
+                return self::GUARD_TRUE;
+            }
             $state = $this->classDeclMethodState($cn, $method);
             if ($state !== null) { return $this->guardOf($state); }
             if (isset($this->classTable[$cn])) {

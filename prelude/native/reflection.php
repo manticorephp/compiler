@@ -494,12 +494,15 @@ function __nat_method_exists_cls(mixed $v, string $names): bool
 function __nat_method_exists_dyn(mixed $object_or_class, string $method, string $table): bool
 {
     if ($object_or_class instanceof \Closure) {
-        return \in_array(\strtolower($method), ['bind', 'bindto', 'call', 'fromcallable', '__invoke'], true);
+        return \in_array(\strtolower($method), ['bind', 'bindto', 'call', 'fromcallable', '__invoke', '__construct'], true);
     }
     if (\is_object($object_or_class)) {
         $c = \get_class($object_or_class);
     } elseif (\is_string($object_or_class)) {
         $c = \ltrim($object_or_class, '\\');
+        if (\strcasecmp($c, 'Closure') === 0 && \strcasecmp($method, '__construct') === 0) {
+            return true;
+        }
     } else {
         throw new TypeError('method_exists(): Argument #1 ($object_or_class) must be of type object|string, ' . get_debug_type($object_or_class) . ' given');
     }

@@ -29,3 +29,4 @@ for ($i = 0; $i < 6000; $i++) {
     $a = ask(new Lone, 'm' . $i);
 }
 echo ask(new Lone, 'm5999'), ask(new Child, 'reset'), ask(new Child, 'm17'), "\n";
+echo ask(function () {}, '__construct'), ask('cLoSuRe', '__CoNsTrUcT'), "\n";
