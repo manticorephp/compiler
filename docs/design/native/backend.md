@@ -928,3 +928,81 @@ almost every Laravel class declares some non-public property, so a dynamic name 
 table by name (the same hashed table, methods beside properties) is the matching structural step for `__cellmm_`.
 Estimated from the families those two tables replace: the demo near 260 MB, Laravel near 400 MB; peepholes on what
 remains are worth a few percent each.
+
+### Measured: the fourth size round (2026-12-17, `spike/native-backend-3` from 0bde982fc)
+
+Census at 0bde982fc (after name tables stage 2). symfony-demo `__text` 266.0 MB (nm families, 253.7 MB): user
+functions 153.3 MB (60 %), closures 20.4, rtramps 17.3, `__mc_unser` 10.0, LSB clones 7.7, `__mc_pset` 7.4 (8609),
+shared `__cellmm_` 4.5. 66.5 M instructions: `mov` 16.3 M (2.66 M of them `mov xN, xzr`), `bl` 5.4 M, `adrp` 4.7 M;
+spill traffic through x16: `mov x16, xzr; str x16` 392 k, `ldr x16; mov xN, x16` 446 k; 12684 `get_debug_type` calls,
+10008 of them in `__mc_pset` typed-slot messages. Laravel `__text` 423.1 MB (403.5 MB in families): user 161.7,
+closures 64.8 (rebound closures of 2.2–5.6 MB each: `$this->$k` in a `Closure::bind` body lowered the switch over
+every class inline), shared `__cellmm_` 50.4 (1594 helpers over 20 KB, 47.7 MB: names few classes declare and dozens
+of `__call` classes answer stayed switches under the table threshold), LSB 23.7, rtramps 22.4, scoped `__cellmm_` 18.5;
+magic method bodies `__serialize` 12.2 MB, `__get` 5.4, `__isset` 3.4 (each with its own scoped helpers).
+
+Changes (one commit each, a guard in `tests/native` each):
+
+| change | guard |
+|---|---|
+| magic methods share their class scope's dynamic-name and cell-call helpers (`dynScope` keeps only clone, hook and `__mc_` bodies apart) | `magic_share_size.sh` (84480 → 12320 bytes) |
+| arm64 isel: a spilled zero stores `xzr`; a spilled move source loads into the destination's register; x16 reuses the constant it already holds | `spill_move_size.sh` (1411 zero spills, 1535 load-move pairs → 0 / 1) |
+| the typed array-slot guard's TypeError (`TypeCheck::arrayPropGuard`: `'Cannot assign ' . get_debug_type($v) . …`) is one shared cold raise naming the value (`raiseVal`); it also prints `true` / `false` as php does where it printed `bool` | `prop_type_raise_size.sh` (0 `get_debug_type` calls) |
+| a class answering a name through `__call` counts toward the method-table threshold (name-tables.md) | `mtab_call_size.sh` (2388 → 420 bytes) |
+| a rebound closure's `$this->$k` read and isset call the bound scope's shared helper (the bound scope sees every member) | `rebound_dyn_size.sh` (62.5 → 7.0 KB) |
+| a raise whose message names a value or a class calls `nrt_raisep[n]_<shape>_<cid>(parts…, line, file[, depth])`: lookups, concatenations and releases leave the site's cold block | `raise_parts_size.sh` (40 raising functions 134.2 → 99.8 KB) |
+| `get_defined_vars()` demands `__mc_gdv_filter` statically: Laravel ran the whole front end twice for it (build time, not size) | `cases/get_defined_vars_demand.php` under `NBE_ROUNDS=1` |
+
+| app | `__text` | build wall | max RSS / peak footprint |
+|---|---|---|---|
+| symfony-demo, 0bde982fc | 266.0 MB | 343.0 s | 4.91 / 7.33 GB |
+| symfony-demo, 006bdee82 | 245.0 MB (−7.9 %) | 342.3 s | 5.15 / 7.41 GB |
+| Laravel, 0bde982fc | 423.1 MB | 584.4 s | 6.61 / 10.97 GB |
+| Laravel, 006bdee82 | 318.1 MB (−24.8 %) | 348.6 s (−40 %) | 5.81 / 7.88 GB |
+
+The demo's RSS line is page residency, not the heap: the main process's live heap is lower at every memtrace point
+(inline graph 3745 → 3726 MB, inline loop done 4528 → 4471 MB) and its peak is the inline loop, whose rss moved with
+the machine's memory pressure (after the loop: 1287 MB base, 1854 MB new, live equal). Both apps' default output is
+now below the LLVM build (demo ~338 MB).
+
+By family, MB (demo / Laravel): closures 20.4 → 15.6 / 64.8 → 32.4; shared `__cellmm_` 4.5 → 0.9 / 50.4 → 16.5;
+scoped `__cellmm_` 0.85 → 0 / 18.5 → 16.6; user functions 153.3 → 146.0 / 161.7 → 136.5; `__mc_pset` 7.4 → 5.3 /
+4.1 → 3.4; rtramps 17.3 / 22.4 → 17.6; LSB 7.7 → 6.9 / 23.7 → 22.6.
+
+Build phases after the round (`MANTICORE_PHASE_TRACE=1 NBE_TIME=1`, `-j 0`, cache off, s; base in parentheses):
+
+| phase | demo | Laravel |
+|---|---|---|
+| stdlib index | 2.9 (3.3) | 2.4 (2.4) |
+| front end, input → Verify | 176.1 (169.3) | 148.5 (156.8 + 32.6 extern walk + 143.1: two rounds) |
+| extern walk | 25.4 (21.7) | 32.3 (32.5) |
+| fixups + reach walk | 32.3 (31.0) | 41.1 (43.5) |
+| lowering (fork + workers + merge) | 34.4 (36.1) | 33.2 (35.7) |
+| MIR released, EH leaves / strip | 12.0 (13.6) | 14.9 (19.4) |
+| inline built | 7.3 (8.6) | 10.5 (15.1) |
+| inline + optimize + regalloc + isel loop | 34.5 (42.0) | 49.0 (74.7) |
+| select, encode, emit, link | 11.2 (11.7) | 11.0 (13.4) |
+| wall | 342.3 (343.0) | 348.6 (584.4) |
+
+What no longer depends on output size: the front end (≈ 150–175 s, half the wall), the stdlib index and the
+extern / reach walks (≈ 60–75 s) are functions of the PHP input; the lowering is of the reachable MIR (≈ 34 s either
+app, its ops fell 23.3 → 21.7 M demo, 46.2 → 33.6 M Laravel). What still tracks the output: inline + optimize (the
+loop fell 18 % demo, 34 % Laravel with the code), EH and encoding (≈ 20 s). Front-end variance between runs is
+±10 s on this shared machine (load 3–8), so the demo's +7 s there is not this round's (no front-end change in it).
+
+Bench (60 cases, best of 7, interleaved against 0bde982fc, load 3–7): geomean 0.997; every case within ±4 % but
+`json_escape_heavy` 13 → 14 ms (1.077 at 1 ms resolution; 21 reps the same; instructions retired 199.74 → 199.72 M),
+`bcmath_big` 0.86, `sort` 0.93. `cell_mcall_mega` 1.03 at 32 → 33 ms (instructions 624.8 → 608.8 M).
+
+Smoke: demo blog, post, page 2, rss, login, login POST, admin, edit, edit POST (303), edit after, post after: byte-
+identical to php (`php -S` + the plain Symfony front controller) up to the render timestamp, the port and the form
+token; Laravel `/` and `/up` byte-identical. Native suite 804/0 plus every size guard; arraytypes gate clean.
+
+Open:
+
+- the static stdlib demand misses `get_debug_type` / `is_scalar` for a typed-array property store
+  (`TypeCheck::arrayPropGuard`) and the reflection prelude's closure for `ReflectionProperty`; neither app hits them
+  (a program that does pays one more front-end round; `NBE_ROUNDS=1` names them);
+- the LLVM backend likely still prints `bool` in the typed-slot TypeError (shared front-end message), unverified;
+- next by size: the rebound-closure stores and unsets beside the reads (Laravel closures still 32 MB), `__cellmm_`
+  scoped 16.6 MB (the scope name as a run-time argument), LSB 22.6 MB, rtramps 17.6 MB.

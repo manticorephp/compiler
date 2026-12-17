@@ -73,7 +73,12 @@ related ids   [n, id*] sorted                       protected: decl's ancestors 
   a test case forces it with `// @nbe-mtab-all`): a switch arm calls the method directly with the site's typed
   arguments, the table boxes them through a thunk — `bench/cases/cell_mcall_mega.php` with the table forced runs
   0.45 s against the switch's 0.30 s (8 classes, best of 7). The table pays where the switch is big: many classes per
-  name, and scoped names (one helper per calling scope before).
+  name, and scoped names (one helper per calling scope before). A class answering the name through `__call` counts
+  toward the 9 (the switch holds an arm for it too): Laravel's names declared by a few classes and answered by dozens
+  of `__call` classes were 1594 switches over 20 KB, 47.7 MB (`mtab_call_size.sh`: 2388 → 420 bytes). The price is
+  the thunk on a hot name few classes declare: 2 declaring + 10 `__call` classes, 2e7 calls, 0.17 → 0.22 s.
+- Magic methods (`__get`, `__isset`, `__call`, `__serialize`, `__construct`, …) share the dynamic-name and cell-call
+  helpers of their class's scope (`LowerBags::dynScope`); only clone, hook and `__mc_` bodies keep a scope of their own.
 
 What stays a switch (the existing `__cellmm_` helper or the inline switch), decided per method name at lowering time:
 
