@@ -151,5 +151,6 @@ if [ -z "$filter" ] && [ -z "$linux" ] && [ -z "$arch" ] && [ "${NBE_SCALING:-1}
   MC="$mc" bash "$root/tests/native/magic_share_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/spill_move_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/prop_type_raise_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/mtab_call_size.sh" || dyn=1
 fi
 [ $fail -eq 0 ] && [ $scal -eq 0 ] && [ $dyn -eq 0 ]

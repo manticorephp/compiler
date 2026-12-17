@@ -1028,6 +1028,9 @@ trait LowerClosures
                 $mfn = $ct->methodFn($c, $m);
                 $mfd = $mfn === '' || isset($failed[$mfn]) ? null : ($byName[$mfn] ?? null);
                 if ($mfd === null) {
+                    if ($mfn !== '' && !isset($failed[$mfn]) && \getenv('NBE_SHARE_WHY') === '1') {
+                        \fwrite(\STDERR, 'mtab-nobody ' . $mfn . "\n");
+                    }
                     continue;
                 }
                 $th = self::$thunkOf[$mfn] ?? '';
@@ -1035,6 +1038,9 @@ trait LowerClosures
                     $inst = \count($mfd->params) > 0 && $mfd->params[0]->name === 'this';
                     $t = self::makeThunk($mfd, $inst ? 1 : 0, $inst ? $mfd->params[0]->type : null, \ltrim($cd->display(), '\\') . '::' . $m, $inst ? 'method' : 'fn');
                     if ($t === null) {
+                        if (\getenv('NBE_SHARE_WHY') === '1') {
+                            \fwrite(\STDERR, 'mtab-nothunk ' . $mfn . "\n");
+                        }
                         $failed[$mfn] = true;
                         continue;
                     }
@@ -1062,17 +1068,27 @@ trait LowerClosures
         return \is_string($e) && $e !== '' ? (int)$e : MemoryAbi::MTAB_MIN_CLASSES;
     }
 
-    /** The live non-abstract classes answering method `$m`, counted up to `$cap`. */
+    /**
+     * The live non-abstract classes answering method `$m`, by its body or by `__call` (each an arm of the switch), counted
+     * up to `$cap`.
+     */
     private static function cellLiveCount(ClassTable $ct, string $m, int $cap): int
     {
-        $n = 0;
-        foreach ($ct->holdersOf($m) as $c => $_) {
-            $cd = $ct->classes[(string)$c];
-            if (!$cd->isAbstract && !$cd->isStruct && !$cd->isExternClass && self::walkLive((string)$c, $ct) && ++$n >= $cap) {
-                break;
+        /** @var array<string, bool> $seen */
+        $seen = [];
+        foreach ([$m, '__call'] as $h) {
+            foreach ($ct->holdersOf($h) as $c => $_) {
+                $c = (string)$c;
+                $cd = $ct->classes[$c];
+                if (!isset($seen[$c]) && !$cd->isAbstract && !$cd->isStruct && !$cd->isExternClass && self::walkLive($c, $ct)) {
+                    $seen[$c] = true;
+                    if (\count($seen) >= $cap) {
+                        return $cap;
+                    }
+                }
             }
         }
-        return $n;
+        return \count($seen);
     }
     /**
      * After the walk: the method names called on a cell receiver that the method-name table serves ({@see $cellTabMemo}):
@@ -1109,6 +1125,9 @@ trait LowerClosures
             foreach ($live as $c) {
                 $key = $ct->methodFn($c, $m) !== '' ? $l : ($ct->methodFn($c, '__call') !== '' ? '__call' : '');
                 if ($key !== '' && !isset($rows[$c . "\0" . $key])) {
+                    if (\getenv('NBE_SHARE_WHY') === '1') {
+                        \fwrite(\STDERR, 'mtab-skip ' . $m . ': no row for ' . $c . ' (' . $ct->methodFn($c, $key) . ")\n");
+                    }
                     $ok = false;
                     break;
                 }
