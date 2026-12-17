@@ -3116,6 +3116,20 @@ trait LowerClosures
     {
         $a = $n->args;
         $fn = $n->function;
+        $msg = \count($a) === 1 && $a[0] instanceof \Compile\Mir\StoreLocal ? $a[0]->value : ($a[0] ?? null);
+        if ($fn === '__mir_throw_type_error' && \count($a) === 1 && $msg instanceof \Compile\Mir\Concat && $msg->left instanceof \Compile\Mir\StringConst
+            && $msg->right instanceof \Compile\Mir\Concat && $msg->right->right instanceof \Compile\Mir\StringConst
+            && $msg->right->left instanceof Call && $msg->right->left->function === 'get_debug_type' && \count($msg->right->left->args) === 1) {
+            // `TypeError(head . get_debug_type($v) . tail)` (the front end's typed-slot guard, TypeCheck::arrayPropTypeError; its
+            // message spilled to a temp): the shared cold raise names the value as php's message does ("true", not "bool")
+            if ($a[0] instanceof \Compile\Mir\StoreLocal) {
+                $this->expr(new \Compile\Mir\StoreLocal($a[0]->name, new \Compile\Mir\StringConst('', Type::string_()), $a[0]->type));
+            }
+            [$cv, $_] = $this->boxNode($msg->right->left->args[0]);
+            $this->raiseVal('TypeError', $msg->left->value, $cv, $msg->right->right->value);
+            $this->start($this->f->newBlock());
+            return self::kind($n->type) === 'i' ? $this->kInt(0) : $this->cellConst(MemoryAbi::CELL_NULL);
+        }
         if (($fn === '__mir_throw_error' || $fn === '__mir_throw_type_error' || $fn === '__mir_throw_argcount_error') && \count($a) === 1 && self::kind($a[0]->type) === 's') {
             $m = $this->expr($a[0]);
             $this->raise($fn === '__mir_throw_error' ? 'Error' : ($fn === '__mir_throw_type_error' ? 'TypeError' : 'ArgumentCountError'), $m, $this->freshStr($a[0]));
