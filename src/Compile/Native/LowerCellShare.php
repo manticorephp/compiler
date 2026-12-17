@@ -300,8 +300,10 @@ trait LowerCellShare
             }
             return;
         }
-        if ($n instanceof DynProp_ && $scope !== '' && self::dynWide($n->object->type) && self::kind($n->name->type) !== ''
-            && !($n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$fd->name]))) {
+        // (a rebound closure's `$this->$k`: the bound object's class is known at run time only, so its helper is the bound
+        // scope's, which sees every member)
+        if ($n instanceof DynProp_ && $scope !== '' && self::kind($n->name->type) !== ''
+            && (self::dynWide($n->object->type) || ($n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$fd->name])))) {
             $k = self::$cellProbe[\spl_object_id($n)] ?? 'R';
             if ($k !== 'u') {
                 $q = $k === 'R' && isset(self::$cellQuiet[\spl_object_id($n)]);
@@ -602,7 +604,8 @@ trait LowerCellShare
     /** The helper for a dynamic-name read (`R`) / isset (`D`) of a cell receiver at the current site ('' = the inline switch). */
     private function cellShareDyn(string $k, bool $quiet): string
     {
-        if ($this->inCellHelper || $this->anyVis || $this->fd->isPrelude || StdlibSource::owns($this->fn)) {
+        // (every member visible: a bound closure's helper is its bound scope's, which sees them all)
+        if ($this->inCellHelper || ($this->anyVis && !isset(self::$bound[$this->fn])) || $this->fd->isPrelude || StdlibSource::owns($this->fn)) {
             return '';
         }
         [$scope, $pre] = self::dynScope($this->fd, $this->ct->classes);
