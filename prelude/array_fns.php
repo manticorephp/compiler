@@ -314,6 +314,20 @@ function __mc_sort_cmp(mixed $a, mixed $b, int $flags): int
 
 function sort(array &$arr, int $flags = 0): bool
 {
+    if (\__mc_array_has_refs($arr)) {
+        // Sort the keys, then move the reference slots in the new order.
+        // Reading the values into a merge buffer would detach their aliases.
+        $keys = \array_keys($arr);
+        usort($keys, fn ($left, $right) => __mc_sort_cmp($arr[$left], $arr[$right], $flags));
+        /** @var mixed[] $sorted */
+        $sorted = [];
+        foreach ($keys as $key) {
+            $sorted[] =& $arr[$key];
+        }
+        $arr = $sorted;
+        return true;
+    }
+
     // php renumbers the VALUES of a sparse or string-keyed array, and the
     // merge below walks 0..n-1 (php-cs-fixer sorts `$cases[$index]`). A
     // codegen builtin — never `$arr = …` here, which changed how the body

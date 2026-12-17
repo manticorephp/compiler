@@ -2024,6 +2024,9 @@ trait LowerBuiltins
             }
             return $d;
         }
+        if ($name === '__mc_array_has_refs' && \count($a) === 1) {
+            return $this->call(ArrayRuntime::HAS_REFS, [$this->natArr($a[0])], 'i');
+        }
         if ($name === '__mc_sort_ints_raw' && \count($a) === 1 && self::kind($a[0]->type) === 'a') {
             // sort() of a raw-int list: in place in the separated buffer (ArrayRuntime::SORT_INT)
             return $this->call(ArrayRuntime::SORT_INT, [$this->separated($a[0])], 'i');

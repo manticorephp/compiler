@@ -109,6 +109,7 @@ final class Builtins
             '__mc_str_ireplace_one', '__mc_crc32b', 'strtr__bytes', '__mc_search', '__mc_gc_roots',
             '__mc_obj_addr', '__mc_refl_param_nattrs', '__mc_refl_param_attrs', '__mc_refl_param_deffn',
             '__mir_object_class_id', '__mir_prop_inited', '__mir_init_map_ptr', '__mir_init_map_words',
+            '__mc_array_has_refs',
             '__mc_array_reindex', '__mc_list_range_into', '__mc_sort_native', '__mc_sort_assoc',
             '__mc_int_seq', '__mc_fast_list', '__mc_fast_cat', '__mc_list_cat_into', '__mc_weak_arm',
             '__mc_obj_from_addr', '__mc_json_ser', '__mc_json_encode_native', '__mc_ser_native',

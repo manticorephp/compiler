@@ -4400,6 +4400,7 @@ trait EmitLlvmObjects
         $out .= '  ' . $c . ' = or i64 ' . $m . ', '
               . (string)\Compile\MemoryAbi::CELL_REF_TAG_BITS . "\n";
         $this->lastValue = $c;
+        $this->markCellBoxed($c);
         $this->lastValueType = 'i64';
         return $out;
     }
