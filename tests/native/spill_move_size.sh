@@ -18,7 +18,8 @@ foreach (['i', 's', 'a', 'f', 'm'] as $p) { $rp = new ReflectionProperty(A::clas
 try { (new ReflectionProperty(A::class, 'i'))->setValue($o, 'x'); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
 EOF
 php -d xdebug.mode=off "$tmp/c.php" > "$tmp/want" 2>&1
-"$mc" compile --backend=native --quiet "$tmp/c.php" -o "$tmp/c" > "$tmp/log" 2>&1 || { echo "FAIL spill_move_size: compile" >&2; tail -5 "$tmp/log" >&2; exit 1; }
+# (ReflectionProperty reaches the reflection prelude, whose stdlib demand needs a second round: like `// @nbe-rounds`)
+NBE_ROUNDS=2 "$mc" compile --backend=native --quiet "$tmp/c.php" -o "$tmp/c" > "$tmp/log" 2>&1 || { echo "FAIL spill_move_size: compile" >&2; tail -5 "$tmp/log" >&2; exit 1; }
 "$tmp/c" > "$tmp/got" 2>&1
 cmp -s "$tmp/want" "$tmp/got" || { echo "FAIL spill_move_size: output differs from php" >&2; diff "$tmp/want" "$tmp/got" | head -10 >&2; exit 1; }
 n=$(objdump -d --no-show-raw-insn "$tmp/c" | awk '$1 ~ /:$/ && NF >= 2 { op = $2; a = $3; b = $4; sub(/,$/, "", a); sub(/,$/, "", b)
