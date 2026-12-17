@@ -208,9 +208,10 @@ trait LowerBags
                     $cls = \substr($n, 0, $i);
                 }
             }
-            if (\str_contains($n, '____') || ($cls === '' && \str_starts_with($n, '__'))) {
-                // (compiler-synthesized `__mc_` / `__nat_` / `__mir_`, `C____clone`: names the lowering reads specially; a method of a
-                // user class named `__X` — twig's `__TwigTemplate_…` — is a method like any other)
+            if (\str_contains($n, '____clone') || \str_contains($n, '____hook_') || \str_contains($n, '____mc_') || ($cls === '' && \str_starts_with($n, '__'))) {
+                // (compiler-synthesized `__mc_` / `__nat_` / `__mir_`, `C____clone`, a hook, `C____mc_defaults`: names the lowering
+                // reads specially; a magic method (`C____get`, `C____serialize`) and a method of a user class named `__X` — twig's
+                // `__TwigTemplate_…` — are methods like any other)
                 return ['', ''];
             }
             $pre = $cls . '__ndyn';
