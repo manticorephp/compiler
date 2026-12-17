@@ -68,6 +68,7 @@ final class Isel
         }
         $this->label = $f->nextBlock;
         $this->trap = -1;
+        $this->x16k = [0, -1];
         $this->outArea = 0;
         $this->hasCall = false;
         $this->adrFold = self::foldAdr($f);
@@ -426,6 +427,9 @@ final class Isel
     /** @var list<bool> vreg → of class float ({@see LirFunc::$fpr}) */
     private array $fl = [];
 
+    /** @var array{int, int} [the constant x16 holds, the instruction count right after its spill store] */
+    private array $x16k = [0, -1];
+
     private function isF(int $v): bool
     {
         return $this->fl[$v] ?? false;
@@ -548,8 +552,19 @@ final class Isel
         $o = $op->op;
         if ($o === 'const') {
             $d = $this->dstReg($op->dst);
-            $this->movImm($d, $op->imm);
+            if ($d === 16 && $op->imm === 0) {
+                // a spilled zero: the store takes xzr
+                $this->writeBack($op->dst, 31);
+                return;
+            }
+            // a spilled constant right after the store of the same one (a run of slot initialisations): x16 still holds it
+            if ($d !== 16 || $this->x16k !== [$op->imm, $this->out->count()]) {
+                $this->movImm($d, $op->imm);
+            }
             $this->writeBack($op->dst, $d);
+            if ($d === 16) {
+                $this->x16k = [$op->imm, $this->out->count()];
+            }
             return;
         }
         if ($o === 'fconst') {
@@ -564,7 +579,9 @@ final class Isel
             return;
         }
         if ($o === 'mov') {
-            $this->setFrom($op->dst, $this->src($op->srcs[0], $this->isF($op->dst) ? 0 : 16));
+            // (a spilled source loads straight into an allocated destination)
+            $r = $this->ra->reg[$op->dst] ?? -1;
+            $this->setFrom($op->dst, $this->src($op->srcs[0], $r >= 0 ? $r : ($this->isF($op->dst) ? 0 : 16)));
             return;
         }
         if ($o === 'add' || $o === 'sub' || $o === 'mul' || $o === 'and' || $o === 'orr' || $o === 'eor'
