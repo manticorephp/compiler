@@ -117,6 +117,8 @@ final class Routes
         'func_get_args' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args'],
         'func_get_arg' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args'],
         'func_num_args' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args'],
+        // ExtractScope: `get_defined_vars()` → `__mc_gdv_filter([…], […])`
+        'get_defined_vars' => ['__mc_gdv_filter'],
     ];
 
     /** The parenthesis opened at token `$i` holds a top-level comma. @param \Lexer\Token[] $toks */
