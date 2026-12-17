@@ -231,6 +231,9 @@ final class Program
         }
         MemTrace::mark('lowering done, before static inits');
         $lower->staticInits($lirs);
+        foreach ($lower->raisePartFunctions() as $rf) {
+            $lirs[] = $rf;
+        }
         $rt->functions(Lower::runtimeRoots($lirs));
         foreach ($lower->raiseFunctions() as $rf) {
             $lirs[] = $rf;

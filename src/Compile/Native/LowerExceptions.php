@@ -76,6 +76,8 @@ trait LowerExceptions
     private int $caught = -1;
     /** @var array<string, bool> classes a raise site builds */
     private array $raiseUsed = [];
+    /** @var array<string, bool> `class|shape` of the message-building raise helpers the sites call ({@see raiseParts}) */
+    private array $raisePartsUsed = [];
     /** @var int while a pad is lowered: the vreg holding its exception; a release that throws there chains under it */
     private int $mergeX = -1;
     /** The program queries a trace (`Module::$needsBacktrace`): every call site writes the shadow stack. */
@@ -621,6 +623,66 @@ trait LowerExceptions
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $pad));
     }
 
+    /** `nrt_raisep_<shape>_<id>` (with a trace: takes the depth) / `nrt_raisepn_<shape>_<id>` ({@see raisePartFunctions}). */
+    private function raisePartsSym(string $class, string $shape, bool $trace): string
+    {
+        return ($trace ? 'nrt_raisep_' : 'nrt_raisepn_') . $shape . '_' . (string)$this->ct->classId($class);
+    }
+
+    /**
+     * `nrt_raisep[n]_<shape>_<id>(part..., line, file[, depth])`: the message of {@see raiseParts} built (`s` a borrowed
+     * string, `v` a cell's value name, `n` a class id's name) and handed to `nrt_raise[n]_<id>`. Built before the
+     * runtime's functions are chosen: its calls are runtime roots.
+     * @return LirFunc[]
+     */
+    public function raisePartFunctions(): array
+    {
+        \ksort($this->raisePartsUsed);
+        /** @var LirFunc[] $out */
+        $out = [];
+        foreach ($this->raisePartsUsed as $cs => $_) {
+            [$c, $shape] = \explode('|', $cs, 2);
+            foreach ($this->bt ? [false, true] : [false] as $trace) {
+                $b = new LirBuilder($this->raisePartsSym($c, $shape, $trace));
+                /** @var int[] $p */
+                $p = [];
+                for ($i = 0; $i < \strlen($shape); $i++) {
+                    $p[] = $b->param();
+                }
+                $line = $b->param();
+                $file = $b->param();
+                $depth = $trace ? $b->param() : -1;
+                $m = -1;
+                $own = false;
+                foreach ($p as $i => $v) {
+                    $k = $shape[$i];
+                    $s = $k === 'v' ? $b->call(CellRuntime::VALNAME, [$v, $b->k(CellRuntime::K_CELL)]) : ($k === 'n' ? $b->call(CellRuntime::CNAME, [$v]) : $v);
+                    if ($m < 0) {
+                        $m = $s;
+                        continue;
+                    }
+                    $next = $b->call(Runtime::CONCAT, [$m, $s]);
+                    if ($own) {
+                        $b->call(Runtime::RELEASE, [$m], false);
+                    }
+                    $m = $next;
+                    $own = true;
+                }
+                $b->call($this->raiseHelperSym($c, $trace), $trace ? [$m, $line, $file, $depth] : [$m, $line, $file], false);
+                // (pending either way: the raised Throwable, or the one its constructor threw)
+                $go = $b->block();
+                $b->chkexc($go, $go);
+                $b->at($go);
+                if ($own) {
+                    $b->call(Runtime::RELEASE, [$m], false);
+                }
+                $b->ret();
+                $out[] = $b->f;
+            }
+        }
+        return $out;
+    }
+
     /** `nrt_raise_<id>` (with a trace: takes the depth) / `nrt_raisen_<id>` ({@see raiseFunctions}). */
     private function raiseHelperSym(string $class, bool $trace): string
     {
@@ -672,6 +734,32 @@ trait LowerExceptions
             \array_unshift($ids, $b->id);
             $this->outIds[$key] = $ids;
             $saved = $this->enterCold($b);
+            if ($this->raiseFrame === '' && $this->ct->has($class)) {
+                // the message built and the Throwable raised by one shared helper per (class, shape): the site passes the parts
+                if (\str_contains($shape, 'n') && $this->rt !== null) {
+                    $this->rt->needsCname = true;
+                }
+                $this->raiseUsed[$class] = true;
+                $this->usedClasses[$class] = true;
+                $this->raisePartsUsed[$class . '|' . $shape] = true;
+                $pad = $this->pad($this->stmtLive);
+                $args = \array_merge($p, [$this->kInt($this->f->file === '' ? 0 : $this->curLine), $this->fileLit()]);
+                if ($this->btEnt >= 0) {
+                    $args[] = isset(self::$cellHelpers[$this->fn]) || $this->fn === self::MRES ? $this->aluK('addi', $this->btD, -1) : $this->btD;
+                }
+                $this->emit(new LirOp('call', -1, $args, 0, false, $this->raisePartsSym($class, $shape, $this->btEnt >= 0)));
+                $go = $this->f->newBlock();
+                $this->emit(new LirOp('chkexc', -1, [], 0, false, '', '', $go->id, $go->id));
+                $this->start($go);
+                $this->emit(new LirOp('br', -1, [], 0, false, '', '', $pad));
+                $this->cur = $saved;
+                $ids = $this->outIds[$key];
+                foreach ($parts as $i => [$v, $_]) {
+                    $this->emit(new LirOp('mov', $ids[$i + 1], [$v]));
+                }
+                $this->emit(new LirOp('br', -1, [], 0, false, '', '', $ids[0]));
+                return;
+            }
             $m = -1;
             $own = false;
             foreach ($parts as $i => [$_, $k]) {
