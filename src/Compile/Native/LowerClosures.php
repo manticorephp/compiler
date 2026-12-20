@@ -1169,14 +1169,14 @@ trait LowerClosures
         $dyn = isset($byName[self::DYN]) && !self::$dynSeen ? [self::DYN] : [];
         self::$dynSeen = true;
         $out = \array_merge($dyn, self::namedInternals($byName, $collect, $externs, $ct), $cellOut);
-        /** @var string[] $prefixes */
-        $prefixes = [];
+        /** @var array<string, bool> $classNames */
+        $classNames = [];
         foreach ($ct->classes as $cd) {
-            $prefixes[] = $cd->name . '__';
+            $classNames[$cd->name] = true;
         }
         foreach ($byName as $name => $fd) {
             $name = (string)$name;
-            if (isset(self::$thunkOf[$name]) || $fd->isPrelude || $fd->isExtern || self::hasPrefix($name, $prefixes)
+            if (isset(self::$thunkOf[$name]) || $fd->isPrelude || $fd->isExtern || self::hasClassPrefix($name, $classNames)
                 || \str_starts_with($name, '__') || \str_contains($name, '$')
                 || isset(StdlibSource::$internal['f:' . \strtolower($name)]) || isset(StdlibSource::$ownStd[\strtolower($name)]) || self::defersToBuiltin($fd)) {
                 continue;
@@ -1425,11 +1425,15 @@ trait LowerClosures
         return false;
     }
 
-    /** @param string[] $prefixes */
-    private static function hasPrefix(string $s, array $prefixes): bool
+    /**
+     * Does `$s` start with `C__` for a class `C` (a method's function name)? One probe per `__` of the name, not one
+     * `str_starts_with` per class of the program per function.
+     * @param array<string, bool> $classNames
+     */
+    private static function hasClassPrefix(string $s, array $classNames): bool
     {
-        foreach ($prefixes as $p) {
-            if (\str_starts_with($s, $p)) {
+        for ($i = \strpos($s, '__'); $i !== false; $i = \strpos($s, '__', $i + 1)) {
+            if (isset($classNames[\substr($s, 0, $i)])) {
                 return true;
             }
         }
