@@ -5731,6 +5731,15 @@ trait LowerObjects
         return $r;
     }
 
+    /** @param string[] $cands */
+    private function anyArrayAccess(array $cands): bool
+    {
+        foreach ($cands as $c) {
+            if ($this->ct->isA($c, 'ArrayAccess')) { return true; }
+        }
+        return false;
+    }
+
     /**
      * `$o[$k]` (offsetGet, its result held by the site like a `__get`: an element read is a borrow), `isset`
      * (offsetExists), `$o[$k] = v` / `$o[] = v` (offsetSet, null key), `unset` (offsetUnset) on an ArrayAccess.
@@ -5741,6 +5750,15 @@ trait LowerObjects
         $o = $this->expr($obj);
         $this->holdIfFresh($obj, $o);
         $cands = $obj->type->kind === Type::KIND_OBJ ? $this->ct->concreteOf($obj->type) : null;
+        if ($cands !== null && \count($cands) > 1 && !$this->anyArrayAccess($cands)) {
+            // an interface none of whose implementors is an ArrayAccess (`$this->{$name}[] = v` past an expanded name that
+            // holds a ConnectionInterface): php's Error, named by the class the object is
+            $cid = $this->ldw($this->ldw($o, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+            $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
+            $this->truncTmp($mark);
+            $k = self::kind($want);
+            return $m !== 'offsetGet' ? $this->kInt(0) : ($k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0)));
+        }
         if ($cands !== null && \count($cands) === 1 && !$this->ct->isA($cands[0], 'ArrayAccess')) {
             // the one class the object can be does not implement ArrayAccess: php's Error (the key is not evaluated)
             $this->raise('Error', $this->lit('Cannot use object of type ' . $cands[0] . ' as array'), false);
