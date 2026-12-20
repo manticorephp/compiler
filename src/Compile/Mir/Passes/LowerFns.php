@@ -634,7 +634,12 @@ trait LowerFns
         );
         $clFn->isGenerator = $isGenerator;
         $clFn->usesFuncArgs = $usesFuncArgs;
-        $clFn->returnArrayHinted = $forwardsErasedArray || $this->isBareArrayReturnHint($retHint);
+        $hasArrayReturnHint = $this->isBareArrayReturnHint($retHint);
+        $clFn->returnArrayHinted = $forwardsErasedArray || $hasArrayReturnHint;
+        if ($hasArrayReturnHint) {
+            $clFn->returnHint = (string)$retHint;
+            $clFn->returnNullHinted = $this->isNullableHint($retHint);
+        }
         $this->module->addFunction($clFn);
         $this->module->closureCaptures[$fnName] = \count($capNames);
         if ($this->currentLowerClass === '') { $this->module->unscopedClosures[$fnName] = true; }

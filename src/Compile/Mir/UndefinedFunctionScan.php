@@ -159,6 +159,7 @@ final class UndefinedFunctionScan
         '__mir_throw_error',
         '__mir_throw_type_error',
         '__mir_to_cell',
+        '__mir_return_value_type',
         '__mir_untag_str',
         '__ryu_msp',
         '__str_byte_at',

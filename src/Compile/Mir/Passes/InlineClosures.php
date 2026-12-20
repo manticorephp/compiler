@@ -112,7 +112,8 @@ final class InlineClosures implements Pass
             $fn = $this->fnDef($rawFn);
             $fns[] = $fn;
             $this->fnByName[$fn->name] = $fn;
-            if (isset($this->captureCount[$fn->name])) {
+            // An explicit array return is checked at the function boundary.
+            if (isset($this->captureCount[$fn->name]) && !($fn->returnArrayHinted && $fn->returnHint !== '')) {
                 $this->closures[$fn->name] = $fn;
             }
         }
