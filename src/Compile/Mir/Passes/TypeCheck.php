@@ -391,6 +391,7 @@ final class TypeCheck
         if ($v->kind === Node::KIND_FLOAT_CONST || $v->kind === Node::KIND_STRING_CONST
             || $v->kind === Node::KIND_NULL_CONST || $v->kind === Node::KIND_BOOL_CONST) { return $v; }
         if ($k !== Type::KIND_CELL && ($late || $k !== Type::KIND_UNKNOWN)) { return $v; }
+        if (self::isGuard($v, 'is_int', '__i2f')) { return $v; }
         $local = $v->kind === Node::KIND_LOAD_LOCAL;
         $name = $local ? $v->name : '__i2f';
         $first = $local ? $v : new \Compile\Mir\StoreLocal($name, $v, $late ? Type::cell() : $v->type);
@@ -403,6 +404,22 @@ final class TypeCheck
         );
         $t->line = $v->line;
         return $t;
+    }
+
+    /**
+     * `$v` is a run-time guard an earlier check already planted (`$test($tmp = …) ? … : …`, or `$test($local)` on a
+     * local): TypeCheck runs more than once, and a second wrap only tests the same value again.
+     */
+    private static function isGuard(Node $v, string $test, string $tmp): bool
+    {
+        if (!($v instanceof \Compile\Mir\Ternary) || !($v->cond instanceof Call) || $v->cond->function !== $test) { return false; }
+        $a = $v->cond->args[0] ?? null;
+        if ($test !== 'is_int') { return $a instanceof \Compile\Mir\StoreLocal && $a->name === $tmp; }
+        $name = $a instanceof \Compile\Mir\StoreLocal ? $a->name : ($a instanceof \Compile\Mir\LoadLocal ? $a->name : '');
+        return $name !== '' && ($a instanceof \Compile\Mir\LoadLocal || $name === $tmp)
+            && $v->then instanceof \Compile\Mir\Cast && $v->then->target === 'float'
+            && $v->then->operand instanceof \Compile\Mir\LoadLocal && $v->then->operand->name === $name
+            && $v->else_ instanceof \Compile\Mir\LoadLocal && $v->else_->name === $name;
     }
 
     private function arrayPropTypeError(string $local, string $suffix): Node
@@ -430,7 +447,7 @@ final class TypeCheck
         if ($given !== '') {
             return new Call('__mir_throw_type_error', [new \Compile\Mir\StringConst('Cannot assign ' . $given . $suffix, Type::string_())], $v->type);
         }
-        if ($k === Type::KIND_CELL) {
+        if ($k === Type::KIND_CELL && !self::isGuard($v, 'is_scalar', '__aap')) {
             // `is_scalar($t = v) || $t === null ? throw TypeError : $t` through a temp, the
             // {@see intToFloatValue} shape: the store reads a LOCAL, so ownership is the ordinary
             // local-copy one. (A call wrapping the value was owned-or-borrowed wrong either way: a
