@@ -3497,6 +3497,7 @@ final class LowerFromAst implements Pass
             $mp->docList = !$isVar && $this->isElemOnlyArrayDoc($effHint);
             $mp->docElemClaim = !$isVar && !$magicArgs && $this->isDocElemClaim($p->typeHint, $effHint, $pt);
             $mp->docClaim = $mp->docElemClaim ? $pt : null;
+            $mp->docClassClaim = !$magicArgs && $this->isDocClassClaim($p->typeHint, $pt, $mp->byRef, $isVar);
             $mp->refOut = $outType !== null || isset($refOutNames[$p->name])
                 || $this->paramHasRefOutAttr($p);
             $params[] = $mp;

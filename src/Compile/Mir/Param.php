@@ -124,4 +124,9 @@ final class Param
     public ?Type $docClaim = null;
     /** {@see \Parser\Ast\Param::$nullRejectHint}. */
     public string $nullRejectHint = '';
+
+    /** The param's OBJECT class comes from its docblock alone (`@param Foo $x`, no native hint). php checks no docblock, so a
+     *  call site handing a class that is not a Foo breaks the claim: {@see Passes\TypeCheck::dropClassClaim} widens it to a cell.
+     *  Appended, never reordered. */
+    public bool $docClassClaim = false;
 }

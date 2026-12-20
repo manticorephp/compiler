@@ -1,6 +1,5 @@
 <?php
 // A docblock-only @param class claim narrower than what a call site passes devirtualizes calls and get_class on the parameter.
-// issue: #942
 class Resp { public function code(): int { return 200; } }
 class IlluminateResp extends Resp {}
 class JsonResp extends Resp { public function code(): int { return 201; } }

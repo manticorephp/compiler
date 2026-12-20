@@ -496,6 +496,13 @@ trait LowerTypes
         return $low === 'array' || $low === 'array|null' || $low === 'null|array';
     }
 
+    /** The param's object CLASS came from its docblock alone ({@see \Compile\Mir\Param::$docClassClaim}). */
+    private function isDocClassClaim(?string $nativeHint, Type $pt, bool $byRef, bool $variadic): bool
+    {
+        return ($nativeHint === null || $nativeHint === '') && !$byRef && !$variadic
+            && $pt->kind === Type::KIND_OBJ && $pt->class !== null && !Type::isClosureLike($pt);
+    }
+
     /** The param's concrete array ELEMENT came from its docblock ({@see \Compile\Mir\Param::$docElemClaim}): the native
      *  hint is a bare `array` or absent, the effective hint is not it, and the lowered element is a real type. */
     private function isDocElemClaim(?string $nativeHint, ?string $effHint, Type $pt): bool

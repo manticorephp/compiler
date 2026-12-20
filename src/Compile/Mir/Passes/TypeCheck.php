@@ -182,6 +182,15 @@ final class TypeCheck
             if ($cls !== '') {
                 $this->nullArgsToScalar($cls . '__' . $n->method, $n, 1);
                 $this->checkArgs($cls . '__' . $n->method, $cls . '->' . $n->method, $n->args, $inFn, 1, $n);
+                // An interface / base receiver: the call lands in a descendant that declares the method, and a
+                // docblock class claim there is judged against these arguments too.
+                if (!isset($this->paramsByFn[$cls . '__' . $n->method])) {
+                    foreach ($this->classes as $cn => $cd) {
+                        if ($cn !== $cls && isset($this->paramsByFn[$cn . '__' . $n->method]) && self::hasClassClaim($this->paramsByFn[$cn . '__' . $n->method]) && $this->classSubOf($cn, $cls, 0)) {
+                            $this->checkArgs($cn . '__' . $n->method, $cn . '->' . $n->method, $n->args, $inFn, 1, $n);
+                        }
+                    }
+                }
             }
         }
         if ($n->kind === Node::KIND_STATIC_LOCAL_DECL) { $this->staticLocals[$inFn . '::' . $n->name] = true; }
@@ -677,6 +686,7 @@ final class TypeCheck
                 $site->objArgHeads[$ai] = $label . '(): Argument #' . (string)($ai + 1) . ' ($' . $p->name
                     . ') must be of type ' . $p->type->class . ', ';
             }
+            if ($p->docClassClaim && $this->dropClassClaim($fnName, $p, $arg)) { continue; }
             if ($this->castOnly) { continue; }
             if (!$this->reprOnly &&$this->incompatible($this->provenType($arg), $p->type)) {
                 if ($this->demoteArgMismatch) {
@@ -733,6 +743,51 @@ final class TypeCheck
         return true;
     }
 
+    /**
+     * A `@param Foo $x` docblock claim on an untyped param, handed an object the compiler knows is not a Foo (a sibling
+     * or an ancestor): php checks no docblock and runs the code, so the claim is dropped (the param becomes a cell) with
+     * a warning. Left standing, the closed-world class facts (`get_class`, method resolution) answer for Foo and not for
+     * what arrived. A user body only.
+     */
+    private function dropClassClaim(string $fnName, \Compile\Mir\Param $p, Node $arg): bool
+    {
+        $fn = $this->fnDefs[$fnName] ?? null;
+        if ($fn === null || $this->module === null || $fn->isExtern || $fn->isPrelude || $p->type->kind !== Type::KIND_OBJ
+            || $p->type->class === null) {
+            return false;
+        }
+        $at = $arg->type;
+        $bad = false;
+        foreach ($at->kind === Type::KIND_UNION ? $at->atoms : [$at] as $m) {
+            if ($m->kind === Type::KIND_OBJ && $m->class !== null && !$this->classSubOf($m->class, $p->type->class, 0)) { $bad = true; }
+        }
+        if (!$bad) { return false; }
+        $this->module->docMismatch($fn, $arg->line, '@param $' . $p->name, $p->type, $at);
+        $p->type = Type::cell();
+        $p->docClassClaim = false;
+        $this->claimsDropped = true;
+        return true;
+    }
+
+    /** @param \Compile\Mir\Param[] $params */
+    private static function hasClassClaim(array $params): bool
+    {
+        foreach ($params as $p) { if ($p->docClassClaim) { return true; } }
+        return false;
+    }
+
+    /** `$c` is `$anc` or extends / implements it. A class the module does not declare answers true: no proof, no drop. */
+    private function classSubOf(string $c, string $anc, int $depth): bool
+    {
+        if ($c === $anc || $depth > 32) { return true; }
+        $cd = $this->classes[$c] ?? null;
+        if ($cd === null) { return true; }
+        if ($cd->parent !== null && $cd->parent !== '' && $this->classSubOf($cd->parent, $anc, $depth + 1)) { return true; }
+        foreach ($cd->interfaces as $i) {
+            if ($this->classSubOf($i, $anc, $depth + 1)) { return true; }
+        }
+        return false;
+    }
     /**
      * A `@param string[]` docblock claim handed an array of objects: php ignores the docblock, keeps the objects and
      * renders each where it is used (`trim($s)` calls `__toString`). The element claim is dropped (the param's
