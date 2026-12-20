@@ -1,6 +1,5 @@
 <?php
 // A static property docblock element claim (array<string, array>) that the stores contradict reads back a cached string as a garbage array.
-// issue: #943
 class T { public function __construct(public string $name = 'x') {} }
 class M {
     /** @var array<string, array<string, mixed>> */

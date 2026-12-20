@@ -769,9 +769,13 @@ trait InferScans
             if ($ok) { $targets[$g] = $elem; }
         }
         if ($targets === []) { return false; }
+        $changed = false;
+        foreach ($this->staticElemContra as $g => $unused) {
+            // the declared default was built from the claim: it follows the nodes
+            if (isset($targets[$g]) && $this->widenStaticPropElem($module, $g)) { $changed = true; }
+        }
         // ONE walk for every retyped slot — a walk per slot was the module
         // times the static properties that have stores.
-        $changed = false;
         $this->rescanTouched = [];
         foreach ($module->functions as $fn) {
             if (!$this->bodyHas($fn, Node::KIND_STATIC_PROP)) { continue; }
@@ -806,7 +810,8 @@ trait InferScans
             // the element is an array, and a scalar element type would index a
             // string. Writes that prove a cell element win over a scalar claim.
             elseif ($elem->kind === Type::KIND_CELL && $cur->isArray() && $cur->element !== null
-                && ($cur->element->kind === Type::KIND_STRING || $cur->element->kind === Type::KIND_INT
+                && (isset($this->staticElemContra[$n->global]) && $cur->element->kind !== Type::KIND_CELL && $cur->element->kind !== Type::KIND_UNKNOWN
+                    || $cur->element->kind === Type::KIND_STRING || $cur->element->kind === Type::KIND_INT
                     || $cur->element->kind === Type::KIND_FLOAT || $cur->element->kind === Type::KIND_BOOL)) {
                 $keyT = $cur->key;
                 $n->type = $keyT !== null ? Type::assoc($keyT, $elem) : Type::vec($elem);

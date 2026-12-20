@@ -1996,6 +1996,17 @@ final class InferTypes implements Pass
     }
 
     /** Whether `$t` is a concrete element a store can box into a cell slot. */
+    /** @var array<string, bool> static cell symbol → a store contradicts its declared element ({@see staticElemContradicted}) */
+    private array $staticElemContra = [];
+
+    /** A store of `$vt` into an element of array `$arrT` whose declared element is an array and `$vt` is not (or the reverse). */
+    private function staticElemContradicted(Type $arrT, Type $vt): bool
+    {
+        $ce = $arrT->isArray() ? $arrT->element : null;
+        if ($ce === null || $ce->kind === Type::KIND_CELL || $ce->kind === Type::KIND_UNKNOWN || $vt->kind === Type::KIND_CELL || $vt->kind === Type::KIND_UNKNOWN) { return false; }
+        return $ce->isArray() !== $vt->isArray();
+    }
+
     private function isBoxablePropElem(Type $t): bool
     {
         $k = $t->kind;
@@ -2108,6 +2119,12 @@ final class InferTypes implements Pass
                 $vt = $se->value->type;
                 if ($se->value->kind === Node::KIND_REF_CELL) {
                     // `self::$c[$a] = &self::$c[$b]`: a REF lives only in a cell element, whatever the other stores hold
+                    $refStored[$key] = true;
+                    $observed[$key] = Type::cell();
+                } elseif ($this->staticElemContradicted($se->array->type, $vt)) {
+                    // the docblock's element (`array<string, array<string, mixed>>`) is not what the program stores (null, an
+                    // object): the claim is dropped, the element is a cell
+                    $this->staticElemContra[$key] = true;
                     $refStored[$key] = true;
                     $observed[$key] = Type::cell();
                 } elseif (!$this->isBoxablePropElem($vt)) {
