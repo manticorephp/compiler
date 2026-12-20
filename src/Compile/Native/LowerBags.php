@@ -85,6 +85,10 @@ trait LowerBags
                         $lists[] = $mc->body;
                     }
                     $lists[] = $n->finallyBody;
+                } elseif ($n instanceof \Compile\Mir\Switch_) {
+                    foreach ($n->arms as $arm) {
+                        $lists[] = $arm->body;
+                    }
                 }
                 foreach ($lists as $list) {
                     foreach ($list as $s) {
